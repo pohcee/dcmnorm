@@ -1,7 +1,8 @@
 // Storages that break the host contract, each in one way, to test the conformance suite with (test/conformance-kit.test.js,
 // test/ui/conformance.spec.js): `break_` changes a fakeHost() (and the suite's options) so. `fails` are the cases that have to
 // fail, and no other; `error` is in what is said. `only`: where other cases fail for the same reason, or wait long for the
-// viewer to ask again, these are run. And right storages of other habits, RIGHT. Runs in a page and in Node.
+// viewer to ask again, these are run. `asks`: it is about events or changes(), so case 2 (10 s long) is run with it too. And
+// right storages, RIGHT. Runs in a page and in Node.
 
 const studyOf = (host, uid) => host.storage.study(uid);
 
@@ -32,22 +33,21 @@ function told(host, { state = (s) => s, level = (l) => l }) {
 const without = (object, ...names) => Object.fromEntries(Object.entries(object).filter(([name]) => !names.includes(name)));
 
 export const FAULTS = {
-  "headers come only with the first bytes of a study": {
+  "headers are said to be ready and come only with the first bytes of a study": {
     fails: [1],
     error: /three series are laid out/,
-    break_(host) {
-      const started = new Set();
-      const { arrive } = host;
-      host.list = (uid, objects, more) => void studyOf(host, uid).list(objects, { ...more, header: started.has(uid) });
-      host.arrive = (object, available) => {
-        const study = studyOf(host, object.study);
-        if (!started.has(object.study)) for (const [sop, item] of study.items) if (item.state.header === "none") study.header(sop);
-        started.add(object.study);
-        return arrive(object, available);
-      };
-    },
+    break_: (host) =>
+      handles(host, (handle, study) => {
+        const { headers } = handle;
+        return {
+          async *headers(sops) {
+            if ([...study.items.values()].some((item) => item.parts.length)) yield* headers.call(handle, sops);
+          },
+        };
+      }),
   },
   "changes() only knows what it told a listener": {
+    asks: true,
     fails: [2],
     error: /the first image, without an event/,
     break_: (host) =>
@@ -75,8 +75,94 @@ export const FAULTS = {
       };
     },
   },
-  "a study that was taken back isn't told": { fails: [7], error: /the element is empty/, break_: (host) => (host.revoke = () => {}) },
-  "a study can be opened only once": {
+  "a study is taken back for another reason than the host's": {
+    fails: [7],
+    error: /the reason "access", not "signed-out"/,
+    break_(host) {
+      const { revoke } = host;
+      host.revoke = (uid) => revoke(uid, "signed-out");
+    },
+  },
+  "a study that was taken back keeps a file in use": {
+    fails: [7],
+    only: [7],
+    error: /every file can be deleted: not within/,
+    contract: /can't be deleted/,
+    break_(host) {
+      const { revoke } = host;
+      host.revoke = async (uid, reason) => {
+        const [{ parts: [{ handle }] }] = studyOf(host, uid).items.values();
+        revoke(uid, reason);
+        // As soon as the viewer's worker has let it go.
+        for (let i = 0; i < 100 && !host.writing; i += 1) {
+          host.writing = await handle.createWritable().catch(() => null);
+          if (!host.writing) await later(10);
+        }
+      };
+    },
+  },
+  "a study that was taken back isn't told": {
+    fails: [7, "revocation"],
+    only: [7, "revocation"],
+    contract: /every open handle of that study has been told/,
+    break_: (host) => (host.revoke = (uid, reason) => void (studyOf(host, uid).revoked = reason)),
+  },
+  "only the first handle is told that a study was taken back": {
+    fails: ["revocation"],
+    error: /told 1 of 2 open handles/,
+    contract: /every open handle of that study has been told/,
+    break_(host) {
+      host.revoke = (uid, reason) => {
+        studyOf(host, uid).revoked = reason;
+        [...host.storage.opened].find((handle) => handle.studyUid === uid).tell({ type: "revoked", reason });
+      };
+    },
+  },
+  "a study that was taken back can be opened again": {
+    fails: ["revocation"],
+    error: /open\(\) gives it again/,
+    contract: /DV_ACCESS_DENIED/,
+    break_(host) {
+      const { revoke } = host;
+      host.revoke = (uid, reason) => {
+        revoke(uid, reason);
+        studyOf(host, uid).revoked = null;
+      };
+    },
+  },
+  "every handle answers for the study that was opened last": {
+    fails: ["studies"],
+    error: /the handle of the study \S+ \(SYNTHETIC\^ALPHA\) gives .* of SYNTHETIC\^GAMMA/,
+    contract: /Opening a prior is `open`/,
+    break_(host) {
+      const { open } = host.storage;
+      let last = null;
+      host.storage.open = async (uid, more) => {
+        const handle = await open(uid, more);
+        last = handle;
+        return {
+          studyUid: uid, prepared: handle.prepared, snapshot: () => last.snapshot(), changes: (since) => last.changes(since), headers: (sops) => last.headers(sops),
+          readable: (sop) => last.readable(sop), subscribe: (fn) => handle.subscribe(fn), demand: (items) => handle.demand(items), close: () => handle.close(),
+        };
+      };
+    },
+  },
+  "related() names every study there is": {
+    fails: ["other-patient"],
+    error: /related\(\) of SYNTHETIC\^ALPHA's study names the study \S+ of SYNTHETIC\^GAMMA, another patient: a reader would see/,
+    contract: /same patient only/,
+    break_(host) {
+      const all = new Map();
+      const { list, clear } = host;
+      host.list = (uid, objects, more) => (all.set(uid, more.summary), list(uid, objects, more));
+      host.clear = async (uid) => {
+        await clear(uid);
+        all.delete(uid);
+      };
+      host.storage.related = async (uid) => [...all].filter(([other]) => other !== uid).map(([, summary]) => summary);
+    },
+  },
+  "a study that was closed can't be opened again": {
     fails: [9],
     error: /in use/,
     break_(host) {
@@ -85,13 +171,14 @@ export const FAULTS = {
       host.storage.open = async (uid, more) => {
         if (had.has(uid)) throw Object.assign(new Error("the study is in use"), { code: "DV_STORAGE_FAILED" });
         const handle = await open(uid, more);
-        had.add(uid);
-        return handle;
+        const { close } = handle;
+        return Object.assign(handle, { close: () => (had.add(uid), close.call(handle)) });
       };
     },
   },
 
   "the revision doesn't rise for a part of an object": {
+    asks: true,
     fails: ["revision"],
     error: /the revision was \d+ and is \d+ after half of/,
     contract: /only ever goes up/,
@@ -136,6 +223,7 @@ export const FAULTS = {
     },
   },
   "changes() goes back ten revisions and doesn't say that it can't go further": {
+    asks: true,
     fails: ["changes"],
     error: /leaves out that the instance \S+ changed/,
     contract: /current state of each one that changed/,
@@ -161,6 +249,7 @@ export const FAULTS = {
     break_: (host) => handles(host, () => ({ changes: async (since) => ({ revision: since }) })),
   },
   "an event is told before its change is stored": {
+    asks: true,
     fails: ["events"],
     error: /the event came before the change was stored/,
     contract: /an event is a hint/,
@@ -277,6 +366,31 @@ export const FAULTS = {
       };
     },
   },
+  "other bytes are written over the old ones, in the part that was handed out": {
+    fails: ["content"],
+    only: ["content"],
+    error: /what readable\(\) gave before .* gives other bytes now/,
+    contract: /A published part never changes/,
+    break_(host) {
+      const { arrive } = host;
+      const over = new Map();
+      host.replace = (object) => {
+        const study = studyOf(host, object.study);
+        const item = study.items.get(object.sop);
+        over.set(object.sop, item.parts[0].name);
+        study.replace(object, { header: false });
+      };
+      host.arrive = async (object, available) => {
+        const name = over.get(object.sop);
+        if (!name) return arrive(object, available);
+        over.delete(object.sop);
+        const study = studyOf(host, object.study);
+        const item = study.items.get(object.sop);
+        item.parts = [{ at: 0, handle: await host.storage.disk.write(name, object.bytes), offset: 0, length: object.bytes.length, name }];
+        study._bytes(item, object.bytes.length);
+      };
+    },
+  },
   "there is no content": { fails: ["content"], only: ["content"], error: /no `content`, before and after/, break_: (host) => told(host, { state: (s) => without(s, "content") }) },
   "a replaced object keeps its old bytes": { fails: ["content"], only: ["content"], error: /gives the new bytes of an object that was replaced/, break_: (host) => (host.replace = () => {}) },
   "a header is corrected under the same headerContent": {
@@ -285,9 +399,15 @@ export const FAULTS = {
     contract: /fingerprint of the header as given/,
     break_: (host) => told(host, { state: (s) => (s.headerContent ? { ...s, headerContent: "h" } : s) }),
   },
+  "headerContent is made of the name alone": {
+    fails: ["correction"],
+    error: /the Patient ID was corrected.*the same `headerContent` as before/,
+    contract: /changes when an attribute is corrected/,
+    break_: (host) => told(host, { state: (s, study) => (s.headerContent ? { ...s, headerContent: study.items.get(s.sop).given["00100010"].Value[0].Alphabetic } : s) }),
+  },
   "a correction leaves the summary as it was": {
     fails: ["correction"],
-    error: /the summary has the corrected name and ID/,
+    error: /the Patient ID was corrected, and the summary says so/,
     break_(host) {
       const { correct } = host;
       host.correct = (uid, objects) => correct(uid, objects, { summary: {} });
@@ -385,6 +505,37 @@ export const FAULTS = {
       host.clear = (uid) => clear(uid).catch(() => {});
     },
   },
+  "clear() leaves the files that were replaced or taken back": {
+    fails: ["clear"],
+    error: /clear\(\) resolved, and \d+ of \d+ files of the study are still there/,
+    break_(host) {
+      const { clear } = host;
+      host.clear = (uid) => {
+        const study = studyOf(host, uid);
+        study.written = new Set([...study.items.values()].flatMap((item) => item.parts.map((p) => p.name)));
+        return clear(uid);
+      };
+    },
+  },
+  "clear() deletes the files and leaves the study": {
+    fails: ["clear"],
+    error: /clear\(\) resolved, and the study can still be opened, as SYNTHETIC\^ALPHA's/,
+    break_(host) {
+      host.clear = async (uid) => {
+        const study = studyOf(host, uid);
+        for (const name of [...study.written]) {
+          await host.storage.disk.remove(name);
+          study.written.delete(name);
+        }
+        for (const item of study.items.values()) study.withdraw(item.state.sop);
+      };
+    },
+  },
+  "a header lacks a large element without a mark": {
+    fails: ["headers"],
+    error: /lacks \(0028,2000\) and doesn't mark it as left out/,
+    break_: (host) => header(host, (dicom) => without(dicom, "00282000")),
+  },
   "a study that isn't there opens as nothing": {
     fails: ["unknown"],
     error: /gives null/,
@@ -440,25 +591,101 @@ function studies(host, change) {
   };
 }
 
+// What the storage says and gives of an object that is still arriving: `most(available)` of its bytes.
+function announces(host, most) {
+  told(host, {
+    state: (s) => {
+      if (s.bytes !== "partial") return s;
+      const available = most(s.available);
+      return available ? { ...s, available } : { ...without(s, "available", "content"), bytes: "none" };
+    },
+  });
+  handles(host, (handle, study) => {
+    const { readable } = handle;
+    return {
+      async readable(sop) {
+        const given = await readable.call(handle, sop);
+        if (study.items.get(sop).state.bytes === "complete") return given;
+        const end = most(study.items.get(sop).state.available);
+        const parts = given.parts.filter((p) => p.at < end).map((p) => ({ ...p, length: Math.min(p.length, end - p.at) }));
+        if (!parts.length) throw Object.assign(new Error("nothing of it is here"), { code: "DV_STORAGE_FAILED" });
+        return { ...given, parts };
+      },
+    };
+  });
+}
+
+/**
+ * Storages that keep to the contract, each with a habit of its own. `untried`: the cases that can't be tried over it (ok is null).
+ * `about`: the viewer's cases that the habit can make a difference to; without it, all. Only these are run in a page by default.
+ */
 export const RIGHT = {
-  "as the kit brings it": () => {},
-  "every answer takes a while": (host) => studies(host, (study) => (study.before = () => later(120))),
-  "few events come": (host) =>
-    studies(host, (study) => {
-      let n = 0;
-      study.deliver = (event, send) => (event.type === "revoked" || (n += 1) % 3 === 0) && send(event);
-    }),
-  "no event comes but that a study is taken back": (host) => studies(host, (study) => (study.deliver = (event, send) => event.type === "revoked" && send(event))),
-  "events come late, twice and in another order": (host) =>
-    studies(host, (study) => {
-      let n = 0;
-      study.deliver = (event, send) => {
-        if (event.type === "revoked") return send(event);
-        n += 1;
-        setTimeout(() => send(event), n % 2 ? 90 : 10);
-        setTimeout(() => send(event), 130);
+  "as the kit brings it": { make() {} },
+  "every answer takes a while": { asks: true, make: (host) => studies(host, (study) => (study.before = () => later(60))) },
+  "few events come": {
+    asks: true,
+    make: (host) =>
+      studies(host, (study) => {
+        let n = 0;
+        study.deliver = (event, send) => (event.type === "revoked" || (n += 1) % 3 === 0) && send(event);
+      }),
+  },
+  "no event comes but that a study is taken back": {
+    asks: true,
+    untried: ["events"],
+    make: (host) => studies(host, (study) => (study.deliver = (event, send) => event.type === "revoked" && send(event))),
+  },
+  "events come late, twice and in another order": {
+    asks: true,
+    make: (host) =>
+      studies(host, (study) => {
+        let n = 0;
+        study.deliver = (event, send) => {
+          if (event.type === "revoked") return send(event);
+          n += 1;
+          setTimeout(() => send(event), n % 2 ? 90 : 10);
+          setTimeout(() => send(event), 130);
+        };
+      }),
+  },
+  "changes() always gives all there is": {
+    asks: true,
+    make: (host) => handles(host, (handle, study) => ({ changes: async () => ({ revision: study.revision, full: study.snapshot() }) })),
+  },
+  "its handles are frozen": {
+    about: [1, 7, "content"],
+    make(host) {
+      const { open } = host.storage;
+      host.storage.open = async (uid, more) => {
+        const handle = await open(uid, more);
+        return Object.freeze({
+          studyUid: uid, prepared: handle.prepared, snapshot: async () => Object.freeze(await handle.snapshot()), changes: (since) => handle.changes(since), headers: (sops) => handle.headers(sops),
+          readable: (sop) => handle.readable(sop), subscribe: (fn) => handle.subscribe(fn), demand: (items) => handle.demand(items), close: () => handle.close(),
+        });
       };
-    }),
-  "changes() always gives all there is": (host) =>
-    handles(host, (handle, study) => ({ changes: async () => ({ revision: study.revision, full: study.snapshot() }) })),
+    },
+  },
+  "the host object is frozen": { about: [1, 7, "content"], make: (host) => void Object.freeze(host) },
+  "an object is announced when all of it is there": { about: [1, 3, "withdrawal"], untried: [3], make: (host) => announces(host, () => 0) },
+  "parts are announced in blocks of 64 KB": { about: [3, "withdrawal"], make: (host) => announces(host, (n) => n - (n % 65536)) },
+  "parts are announced in blocks of 4 KB": { about: [3, "withdrawal"], make: (host) => announces(host, (n) => n - (n % 4096)) },
+  "revoked comes after 700 ms": {
+    about: [7, "revocation"],
+    make: (host) => studies(host, (study) => (study.deliver = (event, send) => (event.type === "revoked" ? void setTimeout(() => send(event), 700) : send(event)))),
+  },
+  "the summary follows a correction 1.5 s later": {
+    about: ["correction"],
+    make(host) {
+      const { correct } = host;
+      host.correct = (uid, objects, { summary: next }) => {
+        setTimeout(() => studyOf(host, uid).describe(next), 1500);
+        return correct(uid, objects, { summary: {} });
+      };
+    },
+  },
+  "it has no headers": {
+    about: [1, 3, 6, "failure", "correction"],
+    untried: [1, "headers"],
+    make: (host) => (host.list = (uid, objects, more) => void studyOf(host, uid).list(objects, { ...more, header: false })),
+  },
 };

@@ -87,9 +87,10 @@ const PATIENT = Object.freeze({ name: "SYNTHETIC^ALPHA", id: "SYN-90", birthDate
 /**
  * One synthetic image object -> TestObject {study, series, sop, sopClass, transferSyntax, frames, size, header, bytes,
  * levels}. `levels`: the grey level (0 to 255, as displayed under the object's own window) of each frame; `rows` x `cols`
- * samples of 16 bits with a border 4 samples wide of level 0.
+ * samples of 16 bits with a border 4 samples wide of level 0. `profile`: bytes of filler in its ICC Profile, which the header
+ * marks as left out.
  */
-export function syntheticImage({ study, series, sop, levels, number = 1, seriesNumber = 1, rows = 64, cols = 64, description = "SYNTHETIC", seriesDescription = `SERIES ${seriesNumber}`, date = "20261101", patient = PATIENT, padding = 0 }) {
+export function syntheticImage({ study, series, sop, levels, number = 1, seriesNumber = 1, rows = 64, cols = 64, description = "SYNTHETIC", seriesDescription = `SERIES ${seriesNumber}`, date = "20261101", patient = PATIENT, padding = 0, profile = 0 }) {
   const one = (vr, value) => ({ vr, Value: [value] });
   const header = {
     "00080005": one("CS", "ISO_IR 192"),
@@ -132,17 +133,18 @@ export function syntheticImage({ study, series, sop, levels, number = 1, seriesN
     ...(padding ? { "00204000": one("LT", "x".repeat(padding)) } : {}),
   };
   const object = { study, series, sop, sopClass: header["00080016"].Value[0], transferSyntax: EXPLICIT_LITTLE, header };
-  return withLevels(object, levels);
+  if (profile) header["00282000"] = { vr: "OB" };
+  return withLevels(object, levels, profile ? { "00282000": { vr: "OB", bytes: new Uint8Array(profile).fill(7) } } : {});
 }
 
-/** The same object with other pixels: its frames have these grey levels. */
-export function withLevels(object, levels) {
+/** The same object with other pixels: its frames have these grey levels. `binary`: elements that its header marks as left out. */
+export function withLevels(object, levels, binary = {}) {
   const [rows, cols] = ["00280010", "00280011"].map((tag) => object.header[tag].Value[0]);
   const px = new Uint16Array(rows * cols * levels.length);
   levels.forEach((level, k) => {
     for (let r = 4; r < rows - 4; r += 1) px.fill(level, (k * rows + r) * cols + 4, (k * rows + r + 1) * cols - 4);
   });
-  const bytes = part10({ ...object.header, "7FE00010": { vr: "OW", bytes: new Uint8Array(px.buffer) } });
+  const bytes = part10({ ...object.header, ...binary, "7FE00010": { vr: "OW", bytes: new Uint8Array(px.buffer) } });
   return { ...object, frames: levels.length, size: bytes.length, bytes, levels };
 }
 

@@ -3,42 +3,53 @@
 // with. Those that take a `mount` then look at the page too. Each is a function over conformance.js's Kit.
 
 import { RULES } from "./rules.js";
-import { changesFault, filesOf, headerFault, nameOf, readableFault, summaryFault } from "./answers.js";
-import { corrected, summaryOf, withLevels } from "./synthetic.js";
+import { changesFault, differsAt, filesOf, headerFault, nameOf, readAll, readableFault, summaryFault } from "./answers.js";
+import { corrected, summaryOf, syntheticImage, withLevels } from "./synthetic.js";
 
 const half = (object) => Math.floor(object.bytes.length / 2);
 const fault = (kit, found) => found && kit.check(false, ...found);
 
-// What a study goes through while it arrives: [what, do()].
+const PART_MS = 2000; // a storage needn't say that a part of an object is there: one that hasn't by then is taken not to
+const OTHER = Object.freeze({ name: "SYNTHETIC^GAMMA", id: "SYN-77", birthDate: "19750615", sex: "O" });
+
+// What a study goes through while it arrives: [what, do(), whether a snapshot says so, may it stay unsaid?].
 function arrival(kit) {
   const { objects } = kit.made;
   const [first, late] = [objects.slice(0, 4), objects.slice(4)];
+  const whole = (object) => [`all of ${nameOf(object)} arrived`, () => kit.host.arrive(object), (now) => now.of(object).bytes === "complete"];
   return [
     ["four objects were listed", () => kit.list(first, "partial", { studyDescription: "SYNTHETIC, EARLY" })],
     ...first.flatMap((object) => [
-      [`half of ${nameOf(object)} arrived`, () => kit.host.arrive(object, half(object))],
-      [`all of ${nameOf(object)} arrived`, () => kit.host.arrive(object)],
+      [`half of ${nameOf(object)} arrived`, () => kit.host.arrive(object, half(object)), (now) => now.of(object).bytes === "partial", true],
+      whole(object),
     ]),
-    ["the other objects were listed", () => kit.list(late)],
-    ...late.map((object) => [`all of ${nameOf(object)} arrived`, () => kit.host.arrive(object)]),
+    ["the other objects were listed", () => kit.list(late), (now) => now.listing === "complete" && late.every((o) => now.of(o))],
+    ...late.map(whole),
   ];
 }
 
-// Does them one after the other. step(what, before, after): the snapshots around each, once it is in the stored state.
+// Does them one after the other -> {held, last, steps}. step(what, before, after): the snapshots around each that the stored state
+// has told of.
 async function arriving(kit, step = () => {}) {
   const [[, begin], ...steps] = arrival(kit);
   await begin();
   const held = await kit.hold();
-  let before = await held.snapshot();
+  const listed = kit.made.objects.slice(0, 4);
+  let before = await kit.state(held, (now) => listed.every((o) => now.of(o)), "the snapshot has the four objects that were listed", RULES.listing);
   step("the study was opened", null, before);
-  for (const [what, go] of steps) {
+  let patience = PART_MS;
+  for (const [what, go, said, optional] of steps) {
     await go();
-    const was = JSON.stringify({ ...before, revision: 0 });
-    const after = await kit.state(held, (now) => JSON.stringify({ ...now, revision: 0 }) !== was, `the snapshot says that ${what}`, RULES.truth);
+    let after = null;
+    if (optional) {
+      after = await kit.state(held, said, "", RULES.partial, patience).catch(() => null);
+      if (!after) patience = 100; // it won't say so of the next one either
+    } else after = await kit.state(held, said, `the snapshot says that ${what}`, RULES.truth);
+    if (!after) continue;
     step(what, before, after);
     before = after;
   }
-  return { held, last: before };
+  return { held, last: before, steps: steps.length };
 }
 
 export async function revisionRises(kit) {
@@ -75,11 +86,11 @@ export async function eventsTellStored(kit) {
     }
     answers.push(kit.answer(() => asked, "changes(0)", RULES.hint).then((changes) => ({ event, revision: changes.revision }), (error) => ({ error })));
   };
-  let changes = 0;
-  const { held, last } = await arriving(kit, (what, before) => (changes += before ? 1 : 0));
-  // The last one may be late.
+  const { held, last, steps: changes } = await arriving(kit);
+  // The last one may be late; or lost, where fewer came than there were changes.
   const named = () => Math.max(...held.events.filter((e) => e.type === "changed").map((e) => e.revision));
   await kit.until(() => named() >= last.revision, "", 1000).catch(() => {});
+  if (answers.length >= changes) await kit.until(() => named() >= last.revision, "").catch(() => {});
   for (const { event, revision, error } of await Promise.all(answers)) {
     if (error) throw error;
     kit.check(Number.isFinite(event.revision), `an event "changed" has the revision ${JSON.stringify(event.revision)}`, RULES.hint);
@@ -96,11 +107,12 @@ export async function bytesAreTheFiles(kit) {
   // What was handed out for a part of an object goes on being those bytes.
   const [object] = stack;
   await kit.host.arrive(object, half(object));
-  await kit.state(held, (now) => now.of(object).bytes !== "none", `bytes of ${nameOf(object)} are there`, RULES.answers);
-  const early = await held.ask("readable", object.sop);
+  const part = await kit.state(held, (now) => now.of(object).bytes === "partial", "", RULES.partial, PART_MS).catch(() => null);
+  if (!part) kit.note("not checked: whether the part of an object that readable() gives stays as it is while the rest arrives. The storage didn't say that a part is there");
+  const early = part && (await held.ask("readable", object.sop));
   await kit.arrive(objects);
   const now = await kit.state(held, (s) => objects.every((o) => s.of(o).bytes === "complete"), "every instance is \"complete\"", RULES.answers);
-  fault(kit, await readableFault(object, early, 0).then((found) => found && [`what readable() gave while the object was arriving is wrong now that it is whole: ${found[0]}`, RULES.published]));
+  if (early) fault(kit, await readableFault(object, early, 0).then((found) => found && [`what readable() gave while the object was arriving is wrong now that it is whole: ${found[0]}`, RULES.published]));
   for (const o of objects) {
     const state = now.of(o);
     const says = (field, want, rule) => kit.check(state[field] === want, `the state of ${nameOf(o)} says ${field} ${JSON.stringify(state[field])}, the file ${JSON.stringify(want)}`, rule);
@@ -114,18 +126,26 @@ export async function bytesAreTheFiles(kit) {
 }
 
 export async function headersAreTheFiles(kit) {
-  const { objects } = kit.made;
-  await kit.list();
+  // One has a large binary element, which a header may leave out with a mark.
+  const { studyUid, single, objects: made } = kit.made;
+  const marked = syntheticImage({ study: studyUid, series: single.series, sop: single.sop, seriesNumber: 3, levels: single.levels, profile: 4096 });
+  const objects = made.map((o) => (o === single ? marked : o));
+  await kit.list(objects);
   await kit.arrive(objects);
   const held = await kit.hold();
-  await kit.state(held, (now) => objects.every((o) => now.of(o).header === "ready"), "every instance's header is \"ready\"", RULES.layout);
-  const given = await held.headers(objects.map((o) => o.sop));
-  for (const object of objects) {
-    const own = given.filter(({ sop }) => sop === object.sop);
-    kit.check(own.length === 1, `headers() of ${objects.length} instances gives ${own.length} for ${nameOf(object)}`, RULES.header);
-    fault(kit, headerFault(object, own[0].dicom));
+  const now = await kit.state(held, (s) => objects.every((o) => s.of(o).bytes === "complete"), "every instance is \"complete\"", RULES.answers);
+  const ready = (s) => objects.filter((o) => s.of(o).header === "ready");
+  let own = ready(now);
+  if (own.length < objects.length) await kit.until(async () => (own = ready(await held.snapshot())).length === objects.length, "", PART_MS).catch(() => {});
+  if (!own.length) kit.untested("the storage has no headers (`header` stays \"none\", and the viewer reads the files)");
+  if (own.length < objects.length) kit.note(`not checked: the headers of ${objects.length - own.length} instances whose \`header\` stays "none"`);
+  const given = await held.headers(own.map((o) => o.sop));
+  for (const object of own) {
+    const its = given.filter(({ sop }) => sop === object.sop);
+    kit.check(its.length === 1, `headers() of ${own.length} instances gives ${its.length} for ${nameOf(object)}`, RULES.header);
+    fault(kit, headerFault(object, its[0].dicom));
   }
-  kit.check(given.length === objects.length, `headers() of ${objects.length} instances gives ${given.length}`, RULES.header);
+  kit.check(given.length === own.length, `headers() of ${own.length} instances gives ${given.length}`, RULES.header);
 }
 
 export async function summaryAgrees(kit) {
@@ -146,6 +166,7 @@ export async function contentChanges(kit) {
   await kit.shows(old.levels[0], "the first image");
   const held = kit.viewers();
   const before = (await held.snapshot()).of(old);
+  const handed = await held.ask("readable", old.sop);
   const next = withLevels(old, [200]);
   await kit.host.replace(next);
   await kit.host.arrive(next);
@@ -158,7 +179,11 @@ export async function contentChanges(kit) {
   }, "readable() gives the new bytes of an object that was replaced").catch((late) => kit.check(false, `${late.message} (${found[0]})`, RULES.newBytes));
   const content = async () => (await held.snapshot()).of(old).content;
   const says = before.content === undefined ? "no `content`, before and after" : `the same \`content\` (${JSON.stringify(before.content)}) as before`;
-  await kit.until(async () => ![undefined, before.content].includes(await content()), "", 1000).catch(() =>
+  // A worker may still be reading what was handed out before.
+  const { bytes } = await readAll(handed, nameOf(old));
+  const at = bytes ? differsAt(bytes, old.bytes) : -1;
+  kit.check(at < 0, `${nameOf(old)} was replaced, and what readable() gave before that gives other bytes now, from byte ${at} on: a worker that is reading it gets a picture that is half the old one and half the new`, RULES.published);
+  await kit.late(async () => ![undefined, before.content].includes(await content()), "", RULES.content, "another `content` after the new bytes").catch(() =>
     kit.check(false, `the bytes of ${nameOf(old)} were replaced, and its state has ${says}: the viewer can't know, and goes on showing the old image`, RULES.content));
   await kit.shows(200, "the image that took its place", { wait: "follows" });
   await kit.whole();
@@ -174,25 +199,41 @@ export async function correctionReaches(kit) {
   await kit.shows(stack[0].levels[0], "the first image");
   kit.check(page.patient().includes("ALPHA"), `the patient is named before the correction, and not "${page.patient()}"`);
   const held = kit.viewers();
-  const before = await held.snapshot();
-  const now = objects.map((o) => ({ ...o, header: corrected(o.header, { [NAME]: "SYNTHETIC^BETA", [ID]: "SYN-91", [ACCESSION]: null }) }));
-  const summary = summaryOf(studyUid, now);
-  await kit.host.correct(studyUid, now, { summary });
-  const value = (dicom, tag) => JSON.stringify((dicom[tag] && dicom[tag].Value) || null);
-  let given = [];
-  await kit.until(async () => {
-    given = await held.headers(objects.map((o) => o.sop));
-    return now.every((o) => given.some(({ sop, dicom }) => sop === o.sop && value(dicom, NAME) === value(o.header, NAME) && value(dicom, ID) === value(o.header, ID)));
-  }, "headers() gives every instance's corrected name and ID").catch((late) => kit.check(false, late.message, RULES.corrected));
-  for (const { sop, dicom } of given) kit.check(!dicom[ACCESSION], `the Accession Number was removed, and the header of ${sop} still has ${dicom[ACCESSION] && dicom[ACCESSION].Value ? `"${dicom[ACCESSION].Value}"` : "the element (as left out: the viewer reads it from the file)"}`, RULES.left);
-  let after = null;
-  const still = () => objects.find((o) => [undefined, before.of(o).headerContent].includes(after.of(o).headerContent));
-  await kit.until(async () => ((after = await held.snapshot()), !still()), "", 1000).catch(() =>
-    kit.check(false, `the header of ${nameOf(still())} was corrected, and its state has ${after.of(still()).headerContent === undefined ? "no `headerContent`" : "the same `headerContent` as before"}: the viewer doesn't read it again, and shows the old patient`, RULES.headerContent));
-  await kit.state(held, (s) => !["patientName", "patientId"].some((f) => s.summary[f] !== undefined && s.summary[f] !== summary[f]) && !s.summary.accessionNumber, "the summary has the corrected name and ID, and no accession number", RULES.summary, 1000);
+  // One after the other: a fingerprint made of some of them would miss the rest.
+  const all = {};
+  let summary = null;
+  for (const [attribute, tag, to] of [["Patient ID", ID, "SYN-91"], ["Accession Number", ACCESSION, null], ["Patient's Name", NAME, "SYNTHETIC^BETA"]]) {
+    all[tag] = to;
+    const now = objects.map((o) => ({ ...o, header: corrected(o.header, all) }));
+    summary = summaryOf(studyUid, now);
+    await correctedOnce(kit, held, { now, summary, tag, what: to === null ? `the ${attribute} was removed` : `the ${attribute} was corrected` });
+  }
   await kit.follows(() => page.patient().includes("BETA") && !page.patient().includes("ALPHA"), () => `the page names the corrected patient, and says "${page.patient()}"`);
   await kit.shows(stack[0].levels[0], "the image that was shown");
   await kit.whole();
+}
+
+async function correctedOnce(kit, held, { now, summary, tag, what }) {
+  const before = await held.snapshot();
+  const value = (dicom) => JSON.stringify((dicom[tag] && dicom[tag].Value) || null);
+  await kit.host.correct(summary.studyInstanceUID, now, { summary });
+  let given = [];
+  const reached = async () => {
+    given = await held.headers(now.map((o) => o.sop));
+    return now.every((o) => given.some(({ sop, dicom }) => sop === o.sop && value(dicom) === value(o.header) && (o.header[tag] || !dicom[tag])));
+  };
+  await kit.late(reached, () => {
+    const [still] = given.filter(({ sop, dicom }) => now.some((o) => o.sop === sop && !o.header[tag] && dicom[tag]));
+    return still ? `${what}, and the header of ${still.sop} has the element no more (it is there ${still.dicom[tag].Value ? "as before" : "as left out: the viewer reads it from the file"})` : `${what}, and headers() gives it so for every instance`;
+  }, now[0].header[tag] ? RULES.corrected : RULES.left, `${what}: headers()`);
+  let after = null;
+  const still = () => now.find((o) => [undefined, before.of(o).headerContent].includes(after.of(o).headerContent));
+  await kit.late(async () => ((after = await held.snapshot()), !still()), "", RULES.headerContent, `${what}: another \`headerContent\``).catch(() =>
+    kit.check(false, `${what} in the header of ${nameOf(still())}, and its state has ${after.of(still()).headerContent === undefined ? "no `headerContent`" : "the same `headerContent` as before"}: the viewer doesn't read it again, and shows the old patient's`, RULES.headerContent));
+  const fields = ["patientName", "patientId", "accessionNumber"];
+  let says = null;
+  await kit.late(async () => ((says = (await held.snapshot()).summary), !fields.some((f) => says[f] !== undefined && says[f] !== null && says[f] !== (summary[f] ?? ""))),
+    () => `${what}, and the summary says so (${fields.map((f) => `${f} ${JSON.stringify(says[f])}`).join(", ")})`, RULES.summary, `${what}: the summary`);
 }
 
 export async function partTakenBack(kit) {
@@ -237,8 +278,14 @@ export async function failureIsTold(kit) {
   const now = await kit.state(held, (s) => s.of(object).bytes === "failed", `${nameOf(object)} could not be fetched, and its state is "failed"`, RULES.answers);
   const { error } = now.of(object);
   kit.check(error && error.code && error.message && typeof error.retrying === "boolean", `the state of ${nameOf(object)} is "failed" with the error ${JSON.stringify(error)}: a code, a message and \`retrying\` are for the reader`, RULES.failed);
-  page.scroll();
-  await kit.until(() => page.level() === null && page.note(), "the pane shows no image and says why");
+  // Without its header the image has another place in its series: first down the series, then up.
+  const said = () => page.level() === null && page.note();
+  const known = now.of(object).header === "ready";
+  for (let k = 0; k < (known ? 1 : 2 * stack.length) && !said(); k += 1) {
+    page.scroll(0, k < stack.length ? 1 : -1);
+    await kit.until(said, "", known ? undefined : 500).catch(() => {});
+  }
+  kit.check(said(), "an image of the series has failed, and its pane doesn't say so, or shows another one", RULES.failed);
   await kit.until(() => page.missing() && page.studyMissing(), "pane and status bar say that the study is incomplete");
   await kit.host.arrive(object);
   await kit.shows(object.levels[0], "the image that failed, once it is there");
@@ -284,9 +331,85 @@ export async function relatedAnswers(kit) {
   await openAll(kit, await relatedOf(kit));
 }
 
+export async function othersNotNamed(kit) {
+  const other = await kit.study(1, { patient: OTHER });
+  await kit.list();
+  await kit.host.list(other.studyUid, other.objects, { listing: "complete", summary: summaryOf(other.studyUid, other.objects) });
+  await kit.arrive(other.objects);
+  if (kit.has("relate")) {
+    const prior = await kit.study(2, { date: "20250301" });
+    const summary = summaryOf(prior.studyUid, prior.objects);
+    await kit.host.list(prior.studyUid, prior.objects, { listing: "complete", summary });
+    await kit.host.relate(kit.made.studyUid, [summary]);
+  }
+  const named = await relatedOf(kit).catch((error) => kit.untested(`related() gives no list (${error.message}), which the case "related" is about`));
+  const mine = summaryOf(kit.made.studyUid, kit.made.objects);
+  kit.check(!named.some((s) => s.studyInstanceUID === other.studyUid), `related() of ${mine.patientName}'s study names the study ${other.studyUid} of ${OTHER.name}, another patient: a reader would see that person's images as a prior of ${mine.patientName}'s. The viewer doesn't compare the patients, the host decides who is the same`, RULES.related);
+}
+
+// What the handle of one study says and gives is that study's: instances, summary, a header, an object's bytes.
+async function ownFault(kit, held, made, other) {
+  const want = summaryOf(made.studyUid, made.objects);
+  const others = summaryOf(other.studyUid, other.objects);
+  const now = await held.snapshot();
+  const whose = (what, of) => kit.check(false, `two studies were open at once, and the handle of the study ${made.studyUid} (${want.patientName}) gives ${what} of ${of}: a reader would see one patient's images under the other's name`, RULES.prior);
+  const { summary } = now;
+  if (summary.studyInstanceUID !== made.studyUid || summary.patientId === others.patientId) whose(`the summary of the study ${summary.studyInstanceUID},`, summary.patientName);
+  const strange = now.instances.find((i) => !made.objects.some((o) => o.sop === i.sop));
+  if (strange) whose(`the instance ${strange.sop}`, "another study");
+  const [object] = made.objects;
+  if (now.of(object).header === "ready") {
+    const [{ dicom }] = await held.headers([object.sop]);
+    const uid = dicom["0020000D"] && dicom["0020000D"].Value[0];
+    if (uid !== made.studyUid) whose("the header", `the study ${uid}`);
+  }
+  if (now.of(object).bytes === "complete") fault(kit, await readableFault(object, await held.ask("readable", object.sop)));
+}
+
+export async function studiesKeptApart(kit) {
+  const other = await kit.study(1, { patient: OTHER });
+  const both = [kit.made, other];
+  const helds = [];
+  for (const { studyUid, objects } of both) {
+    await kit.host.list(studyUid, objects, { listing: "complete", summary: summaryOf(studyUid, objects) });
+    await kit.host.arrive(objects[0]);
+  }
+  for (const { studyUid } of both) helds.push(await kit.hold(studyUid));
+  const each = async () => {
+    for (const [i, made] of both.entries()) await ownFault(kit, helds[i], made, both[1 - i]);
+  };
+  await each();
+  const [mine, theirs] = helds;
+  // A change to one of them is that one's alone.
+  const before = await mine.snapshot();
+  await kit.arrive(other.objects);
+  await kit.state(theirs, (now) => other.objects.every((o) => now.of(o).bytes === "complete"), `every instance of the study ${other.studyUid} is "complete"`, RULES.answers);
+  const { instances = [], full } = await mine.ask("changes", before.revision);
+  const strange = [...instances, ...((full && full.instances) || [])].find((i) => !kit.made.objects.some((o) => o.sop === i.sop));
+  kit.check(!strange, `two studies were open at once, and changes() of the study ${kit.made.studyUid} names the instance ${strange && strange.sop} of the other one`, RULES.prior);
+  await each();
+  theirs.close();
+  await ownFault(kit, mine, kit.made, other);
+}
+
+export async function revokedForAll(kit) {
+  const { studyUid, objects } = kit.made;
+  await kit.list();
+  await kit.arrive(objects);
+  const open = [await kit.hold(), await kit.hold()]; // two pages of the same person, or two windows
+  await kit.host.revoke(studyUid, "access");
+  const told = () => open.filter(({ events }) => events.some((e) => e && e.type === "revoked")).length;
+  await kit.late(() => told() === open.length, () => `a study was taken back, and "revoked" was told ${told()} of ${open.length} open handles: the others go on showing it`, RULES.told, "`revoked`");
+  const gave = await kit.within(() => kit.host.storage.open(studyUid, {}), "open()").then((handle) => ({ handle }), (error) => ({ error }));
+  if (gave.handle && typeof gave.handle.close === "function") gave.handle.close();
+  kit.check(gave.error, `a study was taken back, and open() gives it again: who may not see it any more has it back on the screen with the next click`, RULES.refused);
+  kit.check(gave.error.code === "DV_ACCESS_DENIED", `open() of a study that was taken back rejects with the code ${JSON.stringify(gave.error.code)} (${gave.error.message}), not "DV_ACCESS_DENIED"`, RULES.refused);
+}
+
 export async function priorsOpen(kit) {
   // One of which everything is here, one of which nothing has been stored yet.
-  const [near, far] = [kit.study(1, { date: "20250301" }), kit.study(2, { date: "20240301" })];
+  const near = await kit.study(1, { date: "20250301" });
+  const far = await kit.study(2, { date: "20240301" });
   const priors = [near, far];
   const want = new Map(priors.map((p) => [p.studyUid, summaryOf(p.studyUid, p.objects)]));
   await kit.list();
@@ -343,24 +466,47 @@ export async function clearDeletes(kit) {
   const held = await kit.hold();
   await kit.state(held, (now) => objects.every((o) => now.of(o).bytes === "complete"), "every instance is \"complete\"", RULES.answers);
   const files = [];
-  for (const { sop } of objects) files.push(...filesOf(await held.ask("readable", sop)));
+  const collect = async (some) => {
+    for (const { sop } of some) files.push(...filesOf(await held.ask("readable", sop)));
+  };
+  await collect(objects);
+  // Files that are no longer an object's are the study's too.
+  const [replaced, withdrawn] = objects;
+  if (kit.has("replace")) {
+    const next = withLevels(replaced, [200]);
+    await kit.host.replace(next);
+    await kit.host.arrive(next);
+    await kit.until(async () => !(await held.ask("readable", next.sop).then((r) => readableFault(next, r), () => true)), "readable() gives the new bytes of an object that was replaced", undefined, RULES.newBytes);
+    await collect([next]);
+  }
+  if (kit.has("withdraw")) await kit.host.withdraw(withdrawn, 0);
   held.close();
+  const refused = async () => {
+    const gave = await kit.within(() => kit.host.storage.open(kit.made.studyUid, {}), "open()").then((handle) => ({ handle }), () => null);
+    if (!gave || !gave.handle) return;
+    const { summary } = await kit.within(() => gave.handle.snapshot(), "snapshot()").catch(() => ({ summary: null }));
+    gave.handle.close();
+    kit.check(false, `clear() resolved, and the study can still be opened, as ${(summary && summary.patientName) || "someone"}'s: its name and headers were kept`, RULES.notFound);
+  };
   if (!files.length) {
     await kit.host.clear(kit.made.studyUid);
+    await refused();
     kit.untested("the storage gives no files of the private file system, so whether they were deleted can't be seen");
   }
   const left = async () => (await Promise.all(files.map((f) => f.getFile().then(() => 1, () => 0)))).reduce((n, one) => n + one, 0);
   // While one of them is in use (as a worker has it), clear() has to reject: what it says is how the suite finds a file left open.
-  const lock = await inUse(files[files.length - 1]);
+  let lock = null;
+  for (let i = files.length - 1; i >= 0 && !lock; i -= 1) lock = await inUse(files[i]);
   if (lock) {
     const error = await kit.host.clear(kit.made.studyUid).then(() => null, (e) => e);
     const there = await left();
     await lock();
     kit.check(error || !there, `clear() resolved while a file of the study was open and could not be deleted: cases 7 and 9 would miss a file that is left open`, RULES.released);
-  }
+  } else kit.note("not checked: whether clear() rejects while a file is open. No file of the study could be opened for writing to see it; cases 7 and 9 rely on it");
   let last = null;
   await kit.until(() => kit.host.clear(kit.made.studyUid).then(() => true, (e) => ((last = e), false)), "clear() deletes the files of a study that is closed").catch((late) => kit.check(false, `${late.message} (${last && last.message})`, RULES.holds));
-  kit.check(!(await left()), `clear() resolved, and ${await left()} of ${files.length} files of the study are still there: cases 7 and 9 would pass without a look at any file`, RULES.released);
+  kit.check(!(await left()), `clear() resolved, and ${await left()} of ${files.length} files of the study are still there${kit.has("replace") || kit.has("withdraw") ? " (those of objects that were replaced or taken back are the study's too)" : ""}: a person's data stays, and cases 7 and 9 would pass without a look at any file`, RULES.released);
+  await refused();
 }
 
 // Opens the file as something that keeps it from being deleted -> a function that lets go, or null where that can't be done.

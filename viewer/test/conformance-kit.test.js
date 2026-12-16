@@ -41,29 +41,27 @@ test("every case has an id of its own, a rule, and a faulty storage that fails i
   }
 });
 
-test("right storages pass, and what wasn't looked at is said", async () => {
+test("right storages pass, and what couldn't be tried over one is said", { concurrency: 8 }, async (t) => {
   const { CASES, RIGHT } = await load();
-  for (const [what, change] of Object.entries(RIGHT)) {
-    const results = await run(change, { timeout: 5000 });
-    for (const { id, ok, error, skipped } of results) {
-      const alone = !CASES.find((c) => c.id === id).needs.includes("mount");
-      if (alone && id === "events" && what.startsWith("no event")) {
-        assert.match(skipped, /no event came/);
-        continue;
+  const all = Object.entries(RIGHT).map(([name, { make, untried = [] }]) =>
+    t.test(name, async () => {
+      for (const { id, ok, error, skipped } of await run(make, { timeout: 8000 })) {
+        const alone = !CASES.find((c) => c.id === id).needs.includes("mount");
+        assert.equal(ok, alone && !untried.includes(id) ? true : null, `case ${id}: ${error || skipped}`);
+        if (!alone) assert.match(skipped, /no viewer was given.*Not checked: ./);
+        else if (ok === null) assert.match(skipped, /.+\. Not checked: ./);
       }
-      assert.equal(ok, alone ? true : null, `${what}, case ${id}: ${error}`);
-      if (!alone) assert.match(skipped, /no viewer was given.*Not checked: ./);
-    }
-  }
+    }));
+  await Promise.all(all);
 });
 
-test("each faulty storage fails its case, with the sentence it breaks", async (t) => {
+test("each faulty storage fails its case, with the sentence it breaks", { concurrency: 8 }, async (t) => {
   const { CASES, FAULTS } = await load();
   const alone = (id) => !CASES.find((c) => c.id === id).needs.includes("mount");
-  for (const [what, { fails, error, contract, break_, only = null }] of Object.entries(FAULTS)) {
-    if (only && !only.some(alone)) continue;
-    await t.test(what, async () => {
-      const results = (await run(break_, { only })).filter((r) => r.ok !== null);
+  const tried = Object.entries(FAULTS).filter(([, { only }]) => !only || only.some(alone));
+  const all = tried.map(([what, { fails, error, contract, break_, only = null }]) =>
+    t.test(what, async () => {
+      const results = (await run(break_, { only, timeout: 3000 })).filter((r) => r.ok !== null);
       const failed = results.filter((r) => !r.ok);
       assert.deepEqual(failed.map((r) => r.id), fails.filter(alone), JSON.stringify(failed, null, 1));
       for (const r of failed) {
@@ -71,8 +69,8 @@ test("each faulty storage fails its case, with the sentence it breaks", async (t
         assert.match(r.contract, /^[\d.]+: ".+"$/);
         if (contract) assert.match(r.contract, contract);
       }
-    });
-  }
+    }));
+  await Promise.all(all);
 });
 
 test("a host without an ability: its case is skipped by name, not passed", async () => {
@@ -93,11 +91,35 @@ test("a host without an ability: its case is skipped by name, not passed", async
 
 test("a storage that never sends an event isn't said to send them right; one that never answers doesn't hold the suite", async () => {
   const { RIGHT } = await load();
-  const [events] = await run(RIGHT["no event comes but that a study is taken back"], { only: ["events"] });
+  const [events] = await run(RIGHT["no event comes but that a study is taken back"].make, { only: ["events"] });
   assert.equal(events.ok, null);
   assert.match(events.skipped, /no event came/);
   const [demand] = await run((host) => (host.storage.open = () => new Promise(() => {})), { only: ["demand"], timeout: 100 });
   assert.match(demand.error, /open\("[\d.]+"\) didn't answer within 100 ms/);
+});
+
+test("`only` with an id that isn't there is refused, not an empty list of passes", async () => {
+  await assert.rejects(run(null, { only: ["7"] }), /no case "7".*7, 9/s);
+});
+
+test("what an earlier run left is cleared first, and a clear() that rejects at the end is said", async () => {
+  const { syntheticStudy, summaryOf } = await load();
+  const n = (await load()).CASES.findIndex((c) => c.id === "summary") + 101;
+  const old = syntheticStudy(n, { patient: { name: "SYNTHETIC^OLD", id: "SYN-1", birthDate: "19500101", sex: "O" }, slices: 9 });
+  const [left] = await run((host) => host.list(old.studyUid, old.objects, { summary: summaryOf(old.studyUid, old.objects), listing: "partial" }), { only: ["summary"] });
+  assert.equal(left.ok, true, left.error);
+  const [kept] = await run((host) => (host.clear = async () => Promise.reject(new Error("the disk says no"))), { only: ["summary"] });
+  assert.equal(kept.ok, true);
+  assert.match(kept.note, /clear\(\) .*the disk says no/);
+});
+
+test("a storage that is slow passes, and the result says how long it took", async () => {
+  const [late] = await run((host) => {
+    const { revoke } = host;
+    host.revoke = (uid, reason) => void setTimeout(() => revoke(uid, reason), 1200);
+  }, { only: ["revocation"], timeout: 5000 });
+  assert.equal(late.ok, true, late.error);
+  assert.match(late.note, /took 1\.\d s/);
 });
 
 test("clear() of the fake storage deletes one study's files and leaves the others'", async () => {

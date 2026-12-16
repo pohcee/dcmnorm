@@ -31,9 +31,12 @@ export interface ConformanceHost {
   ): unknown;
   /** The object's first `available` bytes are there; left out, all of it is. */
   arrive(object: TestObject, available?: number): unknown;
-  /** The study is taken back. */
+  /** The study is taken back: every open handle is told `revoked`, and `open` refuses the study. */
   revoke(studyUid: string, reason: "access"): unknown;
-  /** Deletes the study's files. Rejects while one of them is open: by that the suite finds a file that is never closed. */
+  /**
+   * The study is gone, with every file that was ever its own. Rejects while one of them is open: by that the suite finds a file
+   * that is never closed. Also called before a case, for what an earlier run left.
+   */
   clear(studyUid: string): unknown;
 
   // What may happen to a study later. Without one of these its case is skipped, and the result says what wasn't checked.
@@ -69,7 +72,7 @@ export interface ConformanceResult {
   contract?: string;
   /** Why the case was skipped, and what wasn't checked. */
   skipped?: string;
-  /** Of a case that passed: what the contract allows, and a reader would be better off without (an event that never came). */
+  /** Of a case that passed, to be read: what took long, what couldn't be checked, a change that no event told of. */
   note?: string;
 }
 
@@ -92,7 +95,7 @@ export function runConformance(options: {
   mount?: typeof mount;
   element?: Element;
   host: ConformanceHost;
-  /** The `id`s to run. Default: all. */
+  /** The `id`s to run; an unknown one is a TypeError. Default: all. */
   only?: CaseId[] | null;
   /** Milliseconds for what the contract sets no limit for. Default 20000. */
   timeout?: number;
@@ -214,6 +217,8 @@ export function syntheticImage(options: {
   patient?: SyntheticPatient;
   /** Characters of filler in the header. */
   padding?: number;
+  /** Bytes of an ICC Profile: in the file, and marked as left out in the header. */
+  profile?: number;
 }): SyntheticObject;
 
 /** Study number `n`: a series of single images, one of one multi-frame object, one of one image. */
@@ -236,8 +241,8 @@ export function syntheticStudy(
   single: SyntheticObject;
 };
 
-/** The same object with other pixels: a file that replaces it. */
-export function withLevels(object: TestObject, levels: number[]): SyntheticObject;
+/** The same object with other pixels: a file that replaces it. `binary`: elements that its header leaves out, as `part10` takes them. */
+export function withLevels(object: TestObject, levels: number[], binary?: Record<string, DicomJsonElement & { bytes: Uint8Array }>): SyntheticObject;
 
 /** The summary of objects, from the first one's header. `patient`: for what that doesn't say, and where there is none. */
 export function summaryOf(studyUid: string, objects: TestObject[], patient?: SyntheticPatient): StudySummary;

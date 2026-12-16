@@ -3,9 +3,10 @@ const path = require("node:path");
 const { test, expect } = require("./fixtures");
 const { hostPage } = require("./host-page");
 
-// The conformance suite (src/testing/conformance.js) with the viewer, and the suite itself: right storages of all habits pass
-// every case; a storage with one fault, and a viewer with one, fail the case that says so and no other. The cases that need no
-// viewer are also run in Node, with more faults (conformance-kit.test.js).
+// The conformance suite (src/testing/conformance.js) with the viewer, and the suite itself: every right storage passes the cases
+// that its habit can touch, and each case that looks at the viewer is failed by the first fault made for it. The cases that ask
+// the storage alone are tried with all their faults in Node (conformance-kit.test.js). DV_CONFORMANCE=all: every right storage
+// and every fault over every case, a fault failing its own and no other (docs/viewer.md).
 
 const FILE = path.join(__dirname, "../storage-faults.mjs");
 const faults = import(FILE);
@@ -21,7 +22,7 @@ async function run(page, options = {}, { fault, right, viewer } = {}) {
       const { FAULTS, RIGHT } = await import("/host/storage-faults.js");
       const host = testing.fakeHost();
       if (fault) FAULTS[fault].break_(host);
-      if (right) RIGHT[right](host);
+      if (right) RIGHT[right].make(host);
       const given = { mount, element: document.getElementById("viewer"), host, ...options };
       if (viewer === "keptOpen") given.mount = async (...args) => Object.assign(Object.create(await mount(...args)), { close: async () => {} });
       return testing.runConformance(given);
@@ -30,32 +31,36 @@ async function run(page, options = {}, { fault, right, viewer } = {}) {
   );
 }
 
-const all = async (page, options, how) => {
+// Every case that is worth its time, in two pages side by side: their order doesn't matter, each has a study of its own.
+const EVERYTHING = process.env.DV_CONFORMANCE === "all";
+const all = async (page, options, how, { asks, about } = {}) => {
   const { CASES } = await import("../../src/testing/index.js");
-  // Case 2 waits for the viewer to ask without an event, 10 s long: beside the others, in a page of its own.
-  const ids = CASES.map((c) => c.id).filter((id) => id !== 2);
-  const other = await page.context().newPage();
-  const [rest, second] = await Promise.all([run(page, { ...options, only: ids }, how), run(other, { ...options, only: [2] }, how)]);
-  return [...second, ...rest];
+  // Case 2 waits for the viewer to ask without an event, 10 s long.
+  const ids = CASES.filter((c) => c.id !== 2 && (EVERYTHING || !about || (about === "seen" ? seen(c) : about.includes(c.id)))).map((c) => c.id);
+  const parts = [ids.filter((id, i) => i % 2 === 0), ids.filter((id, i) => i % 2 === 1)];
+  if (asks || EVERYTHING) parts.push([2]);
+  const pages = [page, ...(await Promise.all(parts.slice(1).map(() => page.context().newPage())))];
+  const results = (await Promise.all(parts.map((only, i) => run(pages[i], { ...options, only }, how)))).flat();
+  return CASES.flatMap((c) => results.filter((r) => r.id === c.id));
 };
+const seen = (c) => c.needs.includes("mount");
 const failed = (results) => results.filter((r) => r.ok !== true);
 
-test("the suite over the fake storage: every case is tried and passes, in order", async ({ page }) => {
-  test.setTimeout(120000);
-  const { CASES } = await import("../../src/testing/index.js");
-  expect(await run(page)).toEqual(CASES.map(({ id, title }) => ({ id, title, ok: true })));
+// The names are needed before the file, an ES module, can be loaded.
+const [faulty, right] = fs.readFileSync(FILE, "utf8").split("export const RIGHT").map((text) => [...text.matchAll(/^ {2}"(.+?)": \{/gm)].map((m) => m[1]));
+
+test.beforeEach(() => {
+  test.skip(!!process.env.DV_UITEST_SITE, "src/testing is not a part of a built site");
 });
 
-// The names are needed before the file, an ES module, can be loaded.
-const [faulty, right] = fs.readFileSync(FILE, "utf8").split("export const RIGHT").map((text) => [...text.matchAll(/^ {2}"(.+?)": /gm)].map((m) => m[1]));
-
-for (const name of right.slice(1)) {
+for (const name of right) {
   test(`a right storage passes every case: ${name}`, async ({ page }) => {
+    const { asks = name === right[0], about = name === right[0] ? undefined : "seen", untried = [] } = (await faults).RIGHT[name];
     test.setTimeout(150000);
-    const untried = name.startsWith("no event") ? ["events"] : [];
-    const wrong = failed(await all(page, {}, { right: name }));
+    const results = await all(page, {}, { right: name }, { asks, about });
+    const wrong = failed(results);
     expect(wrong.filter((r) => !(r.ok === null && untried.includes(r.id)))).toEqual([]);
-    expect(wrong.map((r) => r.id)).toEqual(untried);
+    expect(wrong.map((r) => r.id)).toEqual(untried.filter((id) => results.some((r) => r.id === id)));
   });
 }
 
@@ -63,16 +68,20 @@ for (const name of faulty) {
   test(`the suite finds: ${name}`, async ({ page, consoleErrors }) => {
     const { FAULTS } = await faults;
     const { CASES } = await import("../../src/testing/index.js");
-    const { fails, error, contract, only } = FAULTS[name];
-    const seen = (id) => CASES.find((c) => c.id === id).needs.includes("mount");
-    test.skip(!!only && !only.some(seen), "in Node: conformance-kit.test.js");
+    const { fails, error, contract, only, asks } = FAULTS[name];
+    const shown = (ids) => CASES.filter(seen).some((c) => ids.includes(c.id));
+    test.skip(only ? !shown(only) : !EVERYTHING && !shown(fails), "in Node: conformance-kit.test.js");
+    const first = Object.keys(FAULTS).find((other) => FAULTS[other].fails[0] === fails[0]);
+    test.skip(!EVERYTHING && name !== first, "with DV_CONFORMANCE=all");
+    const alone = only || (EVERYTHING ? null : fails);
     test.setTimeout(150000);
     consoleErrors.allow(/storage|demand|related|prior/i); // what the viewer says of it
-    const results = only ? await run(page, { only, timeout: 8000 }, { fault: name }) : await all(page, { timeout: 8000 }, { fault: name });
+    const how = { fault: name };
+    const results = alone ? await run(page, { only: alone, timeout: 8000 }, how) : await all(page, { timeout: 8000 }, how, { asks });
     const wrong = failed(results);
     expect(wrong.map((r) => r.id), JSON.stringify(wrong, null, 1)).toEqual(fails);
     if (fails.length === 1) expect(wrong[0].error).toMatch(error);
-    if (contract) expect(wrong[0].contract).toMatch(contract);
+    if (contract) expect(wrong.at(-1).contract).toMatch(contract);
   });
 }
 

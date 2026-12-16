@@ -97,6 +97,7 @@ export function headerFault(object, dicom) {
     if (tag === CHARSET) continue;
     const given = dicom[tag];
     if (!given) return [`the header of ${name} lacks (${tag.slice(0, 4)},${tag.slice(4)}) and doesn't mark it as left out: for the viewer it was removed`, RULES.headerComplete];
+    if (!Value) continue; // a large binary one: left out with a mark, or given as it is
     if (!Array.isArray(given.Value)) return [`the header of ${name} marks (${tag.slice(0, 4)},${tag.slice(4)}), a short text or number, as left out`, RULES.leftOut];
     if (given.Value.length !== Value.length || !Value.every((v, i) => sameValue(v, given.Value[i], vr))) {
       const say = (values) => values.map(text).join("\\");

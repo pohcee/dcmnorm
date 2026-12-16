@@ -30,11 +30,12 @@ import { viewerPage } from "./page.js";
 import { seeded } from "./random.js";
 import { RULES, quoted } from "./rules.js";
 import * as storageCases from "./storage-cases.js";
-import { summaryOf, syntheticStudy } from "./synthetic.js";
+import { summaryOf, syntheticImage, syntheticStudy } from "./synthetic.js";
 
 const RELEASED_MS = 2000; // after close and revoked (contract 3.2)
 const EVENT_MS = 2000; // an event that hasn't come by then is taken for lost
 const near = (level, want) => level !== null && Math.abs(level - want) <= 2;
+const SLOW_MS = 1000; // what takes longer is said in the result
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // What isn't as it has to be. `rule`: the sentence of the contract (rules.js); without one, the case's own.
@@ -57,7 +58,7 @@ function check(ok, what, rule) {
 // ---- one case's surroundings ------------------------------------------------------------------------------------------------
 
 // The storage, with every handle noted: {studyUid, handle, closed}, and in `threw` what its calls threw while the viewer had it
-// (it makes the best of that, and the host's developer would never know). heard(): an event reached it. `deaf`: none does.
+// (it makes the best of that, and the host's developer would never know). heard(event): it reached the viewer. `deaf`: none does.
 function watched(storage, heard, { deaf = false } = {}) {
   const handles = [];
   const threw = [];
@@ -79,16 +80,17 @@ function watched(storage, heard, { deaf = false } = {}) {
     const handle = await storage.open(studyUid, ...more);
     const note = { studyUid, handle, closed: false };
     handles.push(note);
-    return new Proxy(handle, {
-      get(target, name) {
-        const value = target[name];
+    // Over an object of its own: a Proxy of a frozen handle couldn't give other functions than that one has.
+    return new Proxy({}, {
+      get(own, name) {
+        const value = handle[name];
         if (typeof value !== "function") return value;
         if (name === "subscribe" && deaf) return () => () => {};
         return (...args) =>
           call(note, name, () => {
             if (name === "close") queueMicrotask(() => (note.closed = true));
-            if (name === "subscribe") return target.subscribe((event) => (heard(), args[0](event)));
-            return value.apply(target, args);
+            if (name === "subscribe") return handle.subscribe((event) => (heard(event), args[0](event)));
+            return value.apply(handle, args);
           });
       },
     });
@@ -149,17 +151,39 @@ class Kit {
     this.threw = [];
     this.heard = null; // (handle, event): called in the event
     this.told = 0; // events that the viewer got since the host was last told to do something
+    this.revokedAt = null; // when the viewer was told `revoked`
     this.notes = [];
+    this.cleared = new Set(); // studies that clear() has deleted, and nothing was listed for since
   }
 
-  // The host, whose methods have the suite's time limit.
+  // The host, whose methods have the suite's time limit. (Over an object of its own, as in watched().)
   _timed(host) {
-    return new Proxy(host, {
-      get: (target, name) => {
-        const value = target[name];
-        return typeof value === "function" ? (...args) => ((this.told = 0), this.within(() => value.apply(target, args), `host.${name}()`)) : value;
-      },
-    });
+    const call = async (name, args) => {
+      this.told = 0;
+      if (name === "list") this.cleared.delete(args[0]);
+      const answer = await this.within(() => host[name](...args), `host.${name}()`);
+      if (name === "clear") this.cleared.add(args[0]);
+      return answer;
+    };
+    return new Proxy({}, { get: (own, name) => (typeof host[name] === "function" ? (...args) => call(name, args) : host[name]) });
+  }
+
+  /** Nothing of an earlier run that was cut off is left: the UIDs are the same every time. */
+  async begin() {
+    await this.host.clear(this.made.studyUid).catch(() => {});
+  }
+
+  /** For the result of a case that passes: what a host's developer should know all the same. */
+  note(what) {
+    if (!this.notes.includes(what)) this.notes.push(what);
+  }
+
+  /** until() for what the contract allows to come late: the result says how long it took. */
+  async late(is, what, rule, of = what) {
+    const began = performance.now();
+    await this.until(is, what, this.timeout, rule);
+    const took = performance.now() - began;
+    if (took > SLOW_MS) this.note(`${typeof of === "function" ? of() : of} took ${(took / 1000).toFixed(1)} s`);
   }
 
   /** What `call` gives, or its own error; one that takes longer than the suite waits is an error too. */
@@ -182,14 +206,20 @@ class Kit {
     });
   }
 
+  /** Whether the host has this optional method. */
+  has(name) {
+    return typeof this.host[name] === "function";
+  }
+
   untested(why) {
     throw new Untested(why);
   }
 
-  /** Another study of the same patient, for the case to list. */
-  study(k, options) {
+  /** Another study for the case to list: of the same patient, or of options.patient. */
+  async study(k, options) {
     const made = syntheticStudy(`${this.n}.${k}`, options);
     this.studies.push(made.studyUid);
+    await this.host.clear(made.studyUid).catch(() => {});
     return made;
   }
 
@@ -230,7 +260,10 @@ class Kit {
   }
 
   async open(options) {
-    const { handles, threw, storage } = watched(this.host.storage, () => (this.told += 1), options);
+    const { handles, threw, storage } = watched(this.host.storage, (event) => {
+      this.told += 1;
+      if (event && event.type === "revoked") this.revokedAt = performance.now();
+    }, options);
     this.handles.push(handles); // filled as the viewer opens studies
     this.threw.push(threw);
     this.closed = null;
@@ -264,9 +297,10 @@ class Kit {
   async follows(is, what) {
     const soon = await this.until(is, what, EVENT_MS).then(() => true, () => false);
     if (soon) return;
-    if (!this.told) this.notes.push(`no event told the viewer within ${EVENT_MS} ms of a change to a study that was whole: until a reader comes back to the page, or the viewer asks by itself, the old state stays on the screen`);
+    const { told } = this;
     document.dispatchEvent(new Event("visibilitychange"));
     await this.until(is, what);
+    if (!told) this.note(`no event told the viewer within ${EVENT_MS / 1000} s of a change to a study that was whole: until a reader comes back to the page, or the viewer asks by itself, the old state stays on the screen`);
   }
 
   // Pane n shows the image of this level.
@@ -295,7 +329,20 @@ class Kit {
     if (this.session) await this.within(() => this.session.close(), "the session's close()", RULES.closed);
     this.session = null;
     for (const held of this.helds) held.close();
-    for (const studyUid of this.studies) await this.host.clear(studyUid).catch(() => {});
+    // A file that a worker had is let go a moment after the session is closed.
+    for (const studyUid of this.studies) {
+      if (this.cleared.has(studyUid)) continue;
+      const end = performance.now() + RELEASED_MS;
+      for (;;) {
+        const error = await this.host.clear(studyUid).then(() => null, (e) => e);
+        if (!error) break;
+        if (performance.now() < end) await pause(100);
+        else {
+          this.note(`clear() at the end of the case rejected (${textOf(error)}): files of the study ${studyUid} may be left`);
+          break;
+        }
+      }
+    }
   }
 
   /** What the storage's calls threw while the viewer had it, for the message of a case that failed. */
@@ -311,10 +358,15 @@ async function headersAlone(kit) {
   const { made, page } = kit;
   await kit.list();
   await kit.open();
-  await kit.until(() => page.series().length === 3, "three series are laid out from their headers");
-  check(page.patient().includes("SYNTHETIC"), "the patient is named from the headers");
+  const held = kit.viewers();
+  const none = async () => !(await held.snapshot()).instances.some((i) => i.header === "ready");
+  await kit.until(() => page.series().length === 3, "", EVENT_MS).catch(async () => {
+    if (!(await none())) await kit.until(() => page.series().length === 3, "three series are laid out from their headers");
+  });
+  const headers = page.series().length === 3;
+  check(page.patient().includes("SYNTHETIC"), "the patient is named before an image has come");
   check(page.level() === null, "no image is shown before one has come");
-  await kit.until(() => page.missing() && page.studyMissing() && page.note(), "pane and status bar say that the study is incomplete");
+  await kit.until(() => page.missing() && page.studyMissing() && (page.note() || !headers), "pane and status bar say that the study is incomplete");
   // Any order: a seed, so that a failure can be run again.
   const random = seeded(1);
   const order = [...made.objects];
@@ -325,11 +377,14 @@ async function headersAlone(kit) {
   for (const object of order) {
     check(page.studyMissing(), "the study says that it is incomplete while one of its images has yet to come");
     await kit.host.arrive(object);
+    if (!headers) continue; // which image is the first one isn't known yet
     if (object === made.stack[0]) await kit.shows(made.stack[0].levels[0], "the first image");
     else if (page.level() !== null) check(near(page.level(), made.stack[0].levels[0]), "no other image is shown in the place of the one that is selected");
   }
-  await kit.shows(made.stack[0].levels[0], "the first image");
+  if (headers) await kit.shows(made.stack[0].levels[0], "the first image");
+  else await kit.until(() => page.level() !== null, "an image is shown");
   await kit.whole();
+  if (!headers) kit.untested("the storage gives no header before the bytes are there (its state `header` is \"none\"), so the study can't be laid out before they are. The images came in any order, and are shown");
 }
 
 async function eventsLost(kit) {
@@ -347,24 +402,39 @@ async function eventsLost(kit) {
 
 async function partialMultiframe(kit) {
   const { made, page } = kit;
-  const { multiframe } = made;
-  const frame = 64 * 64 * 2; // bytes
-  await kit.list();
-  // Two frames, and a part of the third.
-  await kit.host.arrive(multiframe, multiframe.size - (multiframe.frames - 2) * frame + 100);
+  // Of a real size (4 MB), as a storage may say what is there of an object in steps.
+  const multiframe = syntheticImage({ study: made.studyUid, series: made.multiframe.series, sop: made.multiframe.sop, seriesNumber: 2, rows: 512, cols: 512, levels: made.multiframe.levels });
+  const { frames, levels, size } = multiframe;
+  const frame = 512 * 512 * 2; // bytes
+  const objects = made.objects.map((o) => (o === made.multiframe ? multiframe : o));
+  await kit.list(objects);
+  await kit.arrive(objects.filter((o) => o !== multiframe));
+  // Two frames, and half of the third.
+  const given = size - (frames - 2.5) * frame;
+  await kit.host.arrive(multiframe, given);
   await kit.open();
   const held = kit.viewers();
-  await storageCases.partFault(kit, held, multiframe, (await held.snapshot()).of(multiframe), multiframe.size - (multiframe.frames - 2) * frame + 100);
-  await kit.until(() => page.series().length === 3, "three series are laid out");
-  page.open(1);
-  await kit.shows(multiframe.levels[0], "the first frame of a part of the object");
-  check(page.missing(), "the pane says that its series is incomplete");
-  page.scroll();
-  await kit.shows(multiframe.levels[1], "the second frame of a part of the object");
-  page.scroll();
-  await kit.until(() => page.note() && page.level() === null, "the third frame, of which a part is there, isn't shown");
+  let state = null;
+  await kit.until(async () => (state = (await held.snapshot()).of(multiframe)).bytes !== "none", "", EVENT_MS).catch(() => {});
+  await storageCases.partFault(kit, held, multiframe, state, given);
+  const whole = state.bytes === "partial" ? Math.max(0, Math.floor((state.available - (size - frames * frame)) / frame)) : 0;
+  if (whole) {
+    await kit.until(() => page.series().length === 3, "three series are laid out");
+    page.open(1);
+    for (let k = 0; k < whole; k += 1) {
+      if (k) page.scroll();
+      await kit.shows(levels[k], `frame ${k + 1} of a part of the object`);
+      check(page.missing(), "the pane says that its series is incomplete");
+    }
+    page.scroll();
+    await kit.until(() => page.note() && page.level() === null, `frame ${whole + 1}, of which not all is there, isn't shown`);
+  }
   await kit.host.arrive(multiframe);
-  await kit.shows(multiframe.levels[2], "the third frame once it is there");
+  await kit.until(() => page.series().length === 3, "three series are laid out");
+  if (!whole) page.open(1);
+  await kit.shows(levels[whole], "the next frame, once all of the object is there");
+  await kit.whole();
+  if (!whole) kit.untested(`the storage doesn't say that a part of an object is there (${given} of ${size} bytes were: it says "${state.bytes}"${state.available ? `, ${state.available} bytes` : ""}). It may; a large object is then shown only when all of it has come`);
 }
 
 async function objectsAdded(kit) {
@@ -398,12 +468,13 @@ async function revoked(kit) {
   await kit.arrive(made.objects);
   await kit.open();
   await kit.shows(made.stack[0].levels[0], "the first image");
-  const since = performance.now();
   kit.ending = true;
   await host.revoke(made.studyUid, "access");
+  await kit.late(() => kit.revokedAt !== null, "the viewer's handle is told `revoked`", RULES.told);
+  // From here on it is the viewer's time.
   await kit.until(() => !element.firstElementChild, "the element is empty", 500);
   check(page.level() === null && !element.ownerDocument.body.innerText.includes("SYNTHETIC"), "nothing of the patient is on the page");
-  await kit.released(since);
+  await kit.released(kit.revokedAt);
   await kit.until(() => kit.closed, "`closed` is told", RELEASED_MS);
   check(kit.closed.reason === "access", `closed has the reason "access", not "${kit.closed.reason}"`);
 }
@@ -466,6 +537,9 @@ export const CASES = Object.freeze([
     id: "removal", title: "a removed object stays in the list, as removed", rule: RULES.removed, needs: [...SEEN, "remove"], run: storageCases.removedStaysListed,
     unchecked: "whether an image that was removed from the study goes from the screen",
   },
+  { id: "revocation", title: "every handle of a study that was taken back is told, and it can't be opened again", rule: RULES.told, run: storageCases.revokedForAll },
+  { id: "studies", title: "two studies open at once each answer for themselves", rule: RULES.prior, run: storageCases.studiesKeptApart },
+  { id: "other-patient", title: "related() doesn't name another patient's study", rule: RULES.related, run: storageCases.othersNotNamed },
   { id: "related", title: "related() answers for a study without others, and names only what can be opened", rule: RULES.related, run: storageCases.relatedAnswers },
   {
     id: "priors", title: "the patient's other studies are named and can be opened, also before anything of them is stored", rule: RULES.prior, needs: ["relate"], run: storageCases.priorsOpen,
@@ -489,10 +563,12 @@ function lacks({ needs, unchecked }, { mount, element, host }) {
  * Runs the cases one after the other -> [{id, title, ok, error?, contract?, skipped?, note?}]. `ok` is null for a case that was skipped:
  * nothing is known of it, and `skipped` says why and what. `contract`: the sentence that `error` breaks.
  * `note`: what the contract allows and a reader would still be better off without. Never rejects for a case
- * that fails. `only`: ids. `timeout`: ms for what has to happen without a limit of its own in the contract (default 20000; the
+ * that fails. `only`: ids; one that isn't there is a TypeError. `timeout`: ms for what has to happen without a limit of its own in the contract (default 20000; the
  * viewer asks for changes every 5 s). Without `mount` and `element` only the cases run that ask the storage alone.
  */
 export async function runConformance({ mount, element, host, only = null, timeout = 20000 }) {
+  const unknown = (only || []).filter((id) => !CASES.some((c) => c.id === id));
+  if (unknown.length) throw new TypeError(`there is no case ${unknown.map((id) => JSON.stringify(id)).join(", ")}. The cases: ${CASES.map((c) => c.id).join(", ")}`);
   const results = [];
   for (const [i, one] of CASES.entries()) {
     const { id, title, rule, run } = one;
@@ -505,6 +581,7 @@ export async function runConformance({ mount, element, host, only = null, timeou
     const kit = new Kit({ mount, element, host, timeout }, 101 + i);
     let error = null;
     try {
+      await kit.begin();
       await run(kit);
     } catch (e) {
       error = e;
