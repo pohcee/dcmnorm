@@ -73,6 +73,71 @@ test("a key typed in the host's own controls does nothing in the viewer", async 
   expect(await stateOf(page)).not.toBe(before);
 });
 
+// The focus stays on the host's control until something in the viewer is pressed, with no blur between.
+for (const control of CONTROLS) {
+  test(`after a click on an image the keys are the viewer's, ${control} had the focus`, async ({ page }) => {
+    await controlsPage(page);
+    await page.evaluate(() => window.__host.open());
+    await expectImage(page);
+    const before = await stateOf(page);
+    await focusOn(page, control);
+    await page.keyboard.press("w");
+    expect(await stateOf(page)).toBe(before);
+    expect(await keysOf(page)).toEqual(["w"]);
+    const text = await page.locator(control).evaluate((el) => el.value ?? el.textContent);
+    const area = await page.locator("#viewer .viewport-pane .viewport-area").first().boundingBox();
+    await page.mouse.click(area.x + area.width / 2, area.y + area.height / 2);
+    await page.keyboard.press("w");
+    await expect
+      .poll(() => page.evaluate(() => globalThis.DV.viewportGrid.activeController.viewerToolMode))
+      .toBe("window");
+    await page.keyboard.press("ArrowDown");
+    expect(await keysOf(page)).toEqual(["w taken", "ArrowDown taken"]);
+    expect(await page.locator(control).evaluate((el) => el.value ?? el.textContent)).toBe(text);
+    // Back in the host's control, they are its own again.
+    const now = await stateOf(page);
+    await page.locator(control).click();
+    await page.keyboard.press("m");
+    expect(await stateOf(page)).toBe(now);
+    expect(await keysOf(page)).toEqual(["m"]);
+  });
+}
+
+test("a press in the viewer takes the focus from an element around it, and scrolls nothing", async ({ page }) => {
+  await hostPage(page, {
+    head: '<link rel="stylesheet" href="layout.css">',
+    body: '<main tabindex="-1"><div id="viewer"></div><p id="below">Below</p></main>',
+    assets: { "layout.css": "#viewer { height: 1200px; }" },
+  });
+  await page.evaluate(() => window.__host.open());
+  await expectImage(page);
+  const mode = () => page.evaluate(() => globalThis.DV.viewportGrid.activeController.viewerToolMode);
+  await page.evaluate(() => {
+    document.querySelector("main").focus();
+    window.scrollTo(0, 150);
+  });
+  const press = (x, y) => page.locator("#viewer .viewport-pane .viewport-area").first().click({ position: { x, y } });
+  await press(300, 200);
+  await page.keyboard.press("w");
+  await expect.poll(mode).toBe("window");
+  expect(await page.evaluate(() => window.scrollY)).toBe(150);
+  // No ring is drawn around the viewer, and Tab goes on to what is in it.
+  expect(await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle)).toBe("none");
+  await page.keyboard.press("Tab");
+  expect(
+    await page.evaluate(() => document.activeElement !== globalThis.DV.root && globalThis.DV.root.contains(document.activeElement)),
+  ).toBe(true);
+  // A field of the viewer keeps the focus that a press gives it.
+  await page.evaluate(() => document.querySelector("main").focus());
+  await page.keyboard.press("t");
+  expect(await mode()).toBe("window");
+  await press(300, 200);
+  await page.keyboard.press("t");
+  await press(200, 250);
+  await page.keyboard.type("wm");
+  await expect(page.locator("#viewer .viewer-measure-text-input")).toHaveValue("wm");
+});
+
 test("Escape in a host's field leaves the viewer's menus open", async ({ page }) => {
   await page.setViewportSize({ width: 820, height: 800 });
   await controlsPage(page);

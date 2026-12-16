@@ -1,7 +1,7 @@
 /* The viewer's element (src/index.js), as large as the page's element it is in, and nothing of the viewer is outside
    it: `contain` makes it what `position: fixed` refers to, and clips. Its size is what vh, vw and the width conditions
    of these sheets are about (scripts/build-css.mjs): without a padding, which those would leave out. The room of the
-   top bar and the status bar is .viewer-shell's. */
+   top bar and the status bar is .viewer-shell's. It takes the focus of a press (src/index.js), and shows no ring. */
 body {
   position: relative;
   contain: strict;
@@ -9,6 +9,7 @@ body {
   height: 100%;
   background: var(--bg-darker);
   color: var(--text-light);
+  outline: none;
 }
 
 /* Chrome-less viewer: a reading station's primary viewer window (DVReadingStation.isChromeless)

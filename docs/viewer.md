@@ -106,8 +106,8 @@ nothing in the viewer; one with `!important`, or with more than one `#id` in its
 are its own: the page's `$`, `jQuery` and Bootstrap are neither used nor changed. On `window` it adds only names that
 start with `DV` (and `__dv`, for debugging). The page's title and icon are the page's. The viewer's shortcuts work while
 the focus is in the viewer or nowhere: a key typed in any other element of the page is the page's, and so are drops on
-one. Two things a browser keeps per document, not per element: the names of the viewer's fonts (all start with "DV "),
-and the fonts of a PDF that is shown.
+one. A press anywhere in the viewer moves the focus into it. Two things a browser keeps per document, not per element:
+the names of the viewer's fonts (all start with "DV "), and the fonts of a PDF that is shown.
 
 **One at a time.** A page has one viewer: `mount` rejects while one is there. After `session.close()` a second `mount`,
 on the same element or another, works. From the call of `close()` on, nothing of the closed session is drawn, in the

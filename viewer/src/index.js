@@ -48,6 +48,7 @@ function build() {
   const root = document.createElement("div");
   root.className = "dv-viewer local-viewer";
   root.style.visibility = "hidden";
+  root.tabIndex = -1; // takes the focus, not in the order of Tab
   root.innerHTML = MARKUP.replaceAll(' style="', ' data-dv-style="');
   const apply = (parent) => {
     for (const el of parent.querySelectorAll("[data-dv-style]")) {
@@ -63,6 +64,20 @@ function build() {
     root.classList.add("embedded-viewer", "station-viewer");
   }
   return root;
+}
+
+// What a press in the viewer does before anything in it has the press.
+function takePresses(root) {
+  root.addEventListener(
+    "mousedown",
+    () => {
+      // The keys after it are the viewer's: a pane keeps the browser from moving the focus, which can be on a control of
+      // the page or on an element of it around the viewer. With the focus nowhere they are the viewer's already.
+      const focused = root.getRootNode().activeElement || document.activeElement;
+      if (focused && focused !== document.body && !root.contains(focused)) root.focus({ preventScroll: true });
+    },
+    true,
+  );
 }
 
 function loadStyles(root) {
@@ -109,6 +124,7 @@ export async function mount(element, options = {}) {
     element.replaceChildren(root);
     await Promise.all([loadStyles(root), loadScripts(root)]);
     DV.root = root;
+    takePresses(root);
     unbind = bindPage();
     const session = await DV.DcmnormViewer.start(options);
     root.style.visibility = "";

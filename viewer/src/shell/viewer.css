@@ -2666,7 +2666,7 @@
   .dv-viewer:not(#_) .dv-brand-subtitle, .dv-viewer:not(#_) .dv-pill { display: none; }
 }
 /* app/css/viewer.css */
-.dv-viewer:not(#_) { position: relative; contain: strict; container: dv-viewer / size; height: 100%; background: var(--bg-darker); color: var(--text-light); }
+.dv-viewer:not(#_) { position: relative; contain: strict; container: dv-viewer / size; height: 100%; background: var(--bg-darker); color: var(--text-light); outline: none; }
 .dv-viewer:not(#_).embedded-viewer .viewer-shell { height: calc(100% - 30px); margin-top: 0; }
 .dv-viewer:not(#_).embedded-viewer nav.navbar { display: none; }
 .dv-viewer:not(#_) .viewer-shell { display: grid; grid-template-columns: 180px minmax(0, 1fr); grid-template-rows: auto 1fr; gap: 0; height: calc(100% - 100px); margin-top: 70px; padding: 0; }
