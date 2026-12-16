@@ -100,9 +100,14 @@ class ToolbarOverflow {
     this._onScroll = () => this._follow();
     this._onWheel = (event) => this._wheel(event);
     this._onTouch = (event) => this._touch(event);
-    this._onFocus = (event) => {
-      if (this.isOpen() && event.target.closest("[data-tb-slot]")) this._show(event.target);
+    // A focus that a press gives scrolls nothing: the entry would go from under the pointer, and the release be on another.
+    this._onPress = (event) => {
+      this._pressing = event.type === "mousedown";
     };
+    this._onFocus = (event) => {
+      if (this.isOpen() && !this._pressing && event.target.closest("[data-tb-slot]")) this._show(event.target);
+    };
+    for (const type of ["mousedown", "mouseup", "keydown"]) win.addEventListener(type, this._onPress, true);
     this.panel.addEventListener("scroll", this._onScroll);
     root.addEventListener("wheel", this._onWheel, { passive: false });
     root.addEventListener("pointerdown", this._onTouch);
@@ -136,6 +141,7 @@ class ToolbarOverflow {
         this.root.removeEventListener("pointerdown", this._onTouch);
         this.root.removeEventListener("pointermove", this._onTouch);
         this.root.removeEventListener("focusin", this._onFocus);
+        for (const type of ["mousedown", "mouseup", "keydown"]) this.win.removeEventListener(type, this._onPress, true);
       }
       if (this._onMoreClick) this.moreButton.removeEventListener("click", this._onMoreClick);
       if (this._onDocumentClick) this.doc.removeEventListener("click", this._onDocumentClick, true);

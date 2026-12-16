@@ -422,8 +422,69 @@ test("a tool in More tools that gets the focus is scrolled to, and its own menu 
   }
 });
 
+// An entry at the lower edge of the open menu, of which `seen` px are above the edge: -> a point on what is seen of it.
+async function halfSeen(page, id, seen) {
+  const more = page.locator("#viewer #btn-toolbar-more");
+  const at = () =>
+    page.evaluate((wanted) => {
+      const r = document.querySelector(`#viewer #${wanted}`).getBoundingClientRect();
+      const panel = document.querySelector("#viewer #toolbar-more-panel").getBoundingClientRect();
+      return { x: r.left + 30, top: r.top, edge: panel.bottom };
+    }, id);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await look(page);
+  await more.click();
+  const whole = await at();
+  await page.setViewportSize({ width: 1280, height: 480 });
+  await look(page);
+  const low = await at();
+  await page.setViewportSize({ width: 1280, height: Math.round(480 + whole.top + seen - low.edge) });
+  await look(page);
+  const now = await at();
+  expect(Math.abs(now.edge - now.top - seen), `${id}: px seen`).toBeLessThan(3);
+  const point = { x: now.x, y: now.top + seen / 2 };
+  expect(
+    await page.evaluate(([p, wanted]) => {
+      const el = document.querySelector(`#viewer #${wanted}`);
+      el.addEventListener("click", () => (window.__pressed = wanted), { once: true });
+      return el.contains(document.elementFromPoint(p.x, p.y));
+    }, [point, id]),
+  ).toBe(true);
+  return point;
+}
+
+for (const [id, seen] of [["btn-save-image", 8], ["btn-save-image", 16], ["btn-tool-link", 10], ["btn-info-select", 16]]) {
+  test(`a press on the ${seen} px that are seen of an entry works: ${id}`, async ({ page }) => {
+    await open(page);
+    await patient(page, { name: LONG });
+    const { x, y } = await halfSeen(page, id, seen);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await look(page); // three frames: as long as a person presses, at least
+    await page.mouse.up();
+    expect(await page.evaluate(() => window.__pressed)).toBe(id);
+    if (id !== "btn-info-select") return;
+    await expect(page.locator(`#viewer #${id}`)).toHaveClass(/open/); // its own menu, and all of the entry
+    await look(page);
+    const bottom = await page.locator(`#viewer #${id}`).evaluate((el) => el.getBoundingClientRect().bottom);
+    const edge = await page.locator("#viewer #toolbar-more-panel").evaluate((el) => el.getBoundingClientRect().bottom);
+    expect(bottom).toBeLessThanOrEqual(edge);
+  });
+}
+
 test.describe("by touch", () => {
   test.use({ hasTouch: true });
+  test("a tap on what is seen of an entry works", async ({ page }) => {
+    await open(page);
+    await patient(page, { name: LONG });
+    const { x, y } = await halfSeen(page, "btn-save-image", 12);
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+    await look(page);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await expect.poll(() => page.evaluate(() => window.__pressed)).toBe("btn-save-image");
+  });
+
   test("a finger scrolls More tools, and presses nothing on the way", async ({ page }) => {
     await open(page);
     await patient(page, { name: LONG });
