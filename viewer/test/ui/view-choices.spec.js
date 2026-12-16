@@ -119,3 +119,87 @@ for (const change of ["withdrawn", "corrected", "arrived"]) {
     expect(shape(await page.evaluate(() => window.__s.session.layout.get()))).toEqual(shape(layout));
   });
 }
+
+// ---- a view and a change of the series close together (found by random-views.spec.js) ----
+
+const incomplete = (page) => expect.poll(() => page.evaluate(() => window.__s.missing(0))).toContain("4 of 5");
+
+test("a plane chosen right after an image was withdrawn, while the stack showed another, and chosen again: never one of the old volume", async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => {
+    const s = window.__s;
+    const { study, made } = s;
+    const gone = new Promise((resolve) => {
+      window.DV.studyViews.register({ name: "this test", shows: ["nothing"], replaced: () => setTimeout(resolve) });
+    });
+    study.withdraw(made.stack[3].sop);
+    return gone.then(() => s.choose("sagittal"));
+  });
+  for (const choice of ["sagittal", "stack", "coronal"]) {
+    if (choice !== "sagittal") await page.evaluate((name) => window.__s.choose(name), choice);
+    await page.waitForTimeout(700);
+    expect(await seen(page)).toEqual({ view: choice, ...(choice === "stack" ? SHOWN : AWAITED) });
+  }
+  await page.evaluate(() => window.__s.arrive(window.__s.made.stack[3].sop));
+  await expect.poll(() => seen(page)).toEqual({ view: "coronal", ...SHOWN });
+});
+
+test("a plane that has just been chosen isn't ready before it is drawn", async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => window.__s.study.withdraw(window.__s.made.stack[3].sop));
+  await incomplete(page);
+  const at = await page.evaluate(() => {
+    window.__s.choose("coronal");
+    return window.__s.seen().state;
+  });
+  expect(at).toBe("waiting");
+});
+
+test("a plane goes with an image of its volume, and the pane is back on the stack: at the image it had, and tiles stay", async ({ page }) => {
+  await open(page);
+  const index = () => page.evaluate(() => window.DV.viewportGrid.controllers[0].selectedSeriesImageIndex);
+  await page.evaluate(() => {
+    window.__s.scroll();
+    window.__s.scroll();
+  });
+  await expect.poll(index).toBe(2);
+  for (const view of ["stack", "2x2"]) {
+    await page.evaluate(() => window.__s.choose("coronal"));
+    await expect.poll(() => seen(page)).toEqual({ view: "coronal", ...SHOWN });
+    await page.evaluate(() => window.__s.study.withdraw(window.__s.made.stack[4].sop));
+    await expect.poll(() => seen(page)).toEqual({ view: "coronal", ...AWAITED });
+    await page.evaluate((name) => ["stack", name].forEach(window.__s.choose), view);
+    await page.evaluate(() => window.__s.arrive(window.__s.made.stack[4].sop));
+    await page.waitForTimeout(700);
+    expect(await seen(page)).toMatchObject({ view: view === "2x2" ? "tiles" : "stack", state: "ready" });
+    if (view === "stack") expect(await index()).toBe(2);
+  }
+});
+
+for (const view of ["coronal", "3d"]) {
+  test(`${view} waits for an image, and another one is replaced before that comes: it is there once both are`, async ({ page }) => {
+    await open(page);
+    await page.evaluate(() => window.__s.study.withdraw(window.__s.made.stack[3].sop));
+    await incomplete(page);
+    await page.evaluate((name) => window.__s.choose(name), view);
+    await expect.poll(() => seen(page)).toEqual({ view, ...AWAITED });
+    await page.waitForTimeout(300);
+    await page.evaluate(() => {
+      const s = window.__s;
+      const { study, series, sop } = s.made.stack[1];
+      s.study.replace(s.synthetic.syntheticImage({ study, series, sop, number: 2, levels: [90] }));
+      return s.arrive([sop, s.made.stack[3].sop]);
+    });
+    await expect.poll(() => seen(page)).toEqual({ view, ...SHOWN });
+  });
+}
+
+test("an image that failed for good is fetched again after all: the pane says that it is to come", async ({ page }) => {
+  await open(page);
+  const note = () => page.evaluate(() => window.__s.note(0));
+  await page.evaluate(() => window.__s.study.fail(window.__s.made.stack[0].sop, { message: "the archive refused it" }));
+  await expect.poll(note).toBe("Image 1 of 5 could not be loaded: the archive refused it");
+  await page.evaluate(() => window.__s.study.withdraw(window.__s.made.stack[0].sop)); // no bytes of it, and no error
+  await expect.poll(note).toBe("Image 1 of 5 has not arrived yet");
+  expect(await seen(page)).toMatchObject({ view: "stack", ...AWAITED });
+});

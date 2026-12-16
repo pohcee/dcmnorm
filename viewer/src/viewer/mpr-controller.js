@@ -330,7 +330,7 @@ class MprController {
       if (!storedVolumeFirst && this.isVolumeRendering() && (await this._showDownsampledFirstFrame(seriesInfo, activationToken))) return true;
       if (isOver()) return null;
       if (isLeft()) return false;
-      meta = await this._loadGpuVolume(seriesInfo);
+      meta = await this._loadCurrentVolume(seriesInfo, isOver);
       if (isOver()) return null;
       const shown = !!meta && this.isVolumeRendering();
       if (shown) this._reportVolumeFrame("full", true);
@@ -1102,6 +1102,7 @@ class MprController {
     // there. cacheOnly means this never blocks on a network round trip - a genuine cache miss
     // falls straight through to the existing reformat-then-background-upgrade path, unchanged.
     if (gpuEligible) {
+      this._setAwaitingPlane(true); // the stack's image isn't this plane
       const volumeMeta = await this._loadGpuVolume(seriesInfo, { cacheOnly: true });
       // The pane moved on (a series switch or deactivate) while the cache was read: this activation sets nothing.
       if (activationToken !== this._activationToken || !this.active) return false;
@@ -1127,7 +1128,7 @@ class MprController {
       this._showBuilding();
       this._setAwaitingPlane(true);
       try {
-        await this._loadGpuVolume(seriesInfo);
+        await this._loadCurrentVolume(seriesInfo, () => activationToken !== this._activationToken);
       } catch (error) {
         // A volume refused for good (VOLUME_UNSUPPORTED), or any failure with no server reformat to fall back to:
         // back to the stack, labelled as the stack, with the reason on the status line.
@@ -1218,6 +1219,7 @@ class MprController {
   deactivate() {
     if (!this.active) return;
     this.active = false;
+    this.controller._contentGone = false; // of the volume: the stack sees to its own images
     this._shownPlane = null;
     this.buildingVolume = false;
     if (DV.studyArrival) DV.studyArrival.viewChanged();
@@ -1733,11 +1735,21 @@ class MprController {
     return typeof DV.contentMark === "function" && entry ? `${uid}${DV.contentMark(entry.studyInstanceUID, uid)}` : uid;
   }
 
+  // The version of each image of the series: what a volume made now is made of.
+  _imageMarks(seriesInfo) {
+    const entry = this.controller.studyEntry;
+    const mark = (sop) => (typeof DV.contentMark === "function" && entry ? DV.contentMark(entry.studyInstanceUID, seriesInfo.seriesInstanceUID, sop) : "");
+    return new Map((seriesInfo.instances || []).map(({ sopInstanceUID: sop }) => [sop, mark(sop)]));
+  }
+
   // Images joined the series whose volume this is, and none of those in it changed: MPR and 3D go on with it until the new
   // one is here (reloadVolume); 2D doesn't, it would show an image between two others for the new one.
   keepVolumeMeanwhile(seriesInfo) {
     if (!this._residentVolumeSeriesUid || String(this._residentVolumeSeriesUid).split("@")[0] !== seriesInfo.seriesInstanceUID) return;
     if (this._residentVolumeSeriesUid === this._volumeId(seriesInfo)) return;
+    // One of them is another one now, or was taken back, perhaps while the pane showed an image of the stack.
+    const now = this._imageMarks(seriesInfo);
+    if (!this._volumeImages || ![...this._volumeImages].every(([sop, mark]) => now.get(sop) === mark)) return;
     this._volumeOutOfDate = true;
     this._residentVolumeSeriesUid = this._volumeId(seriesInfo);
   }
@@ -1896,6 +1908,7 @@ class MprController {
     const renderer = this.ensureGpuRenderer();
     const cacheKey = this._gpuVolumeCacheKey(seriesInfo);
     const volumeId = this._volumeId(seriesInfo);
+    const images = this._imageMarks(seriesInfo);
     // `response.adopted`: the volume another pane of this window holds, already in this renderer.
     const volumeMeta = response.adopted || await renderer.uploadVolumeTexture(response.texture, response.dataBytes, {
       textureKey: cacheKey,
@@ -1909,6 +1922,7 @@ class MprController {
     this._coarseVolume = false;
     this._coarseSeriesUid = null;
     this._residentVolumeSeriesUid = volumeId;
+    this._volumeImages = images;
     this._volumeOutOfDate = false;
     if (stillRelevant && !stillRelevant()) return null;
     renderer.resize();
@@ -2122,6 +2136,17 @@ class MprController {
     );
     if (!stillRelevant()) return null;
     return this._applyGpuVolumeTexture(seriesInfo, fullResponse, draw, stillRelevant);
+  }
+
+  // The volume of the series as it is when it lands: one whose images changed while it was made is asked for again.
+  async _loadCurrentVolume(seriesInfo, isOver) {
+    for (;;) {
+      const { selectedSeries: now } = this.controller; // another object once the study has been read again
+      const series = now && now.seriesInstanceUID === seriesInfo.seriesInstanceUID ? now : seriesInfo;
+      const id = this._volumeId(series);
+      const meta = await this._loadGpuVolume(series);
+      if (meta || isOver() || id === this._volumeId(series)) return meta;
+    }
   }
 
   // Called from ViewportController.destroy() - releases the WebGL2 context, if this pane ever

@@ -4199,6 +4199,7 @@ class ViewportController {
     } catch (error) {
       // !selectedSeries: the pane was reserved (showReserved) while this render was in flight.
       if (this.destroyed || !this.selectedSeries || (error && error.rendererDisposed)) return;
+      if (this._paneWindowGone()) return; // closed or reloading: there is nothing to draw on
       // The local viewer's WasmSource refuses a video or an over-size file with a coded error: the pane and the
       // status bar get a plain sentence instead of the technical message. The cloud viewer's errors are unchanged.
       const plain = ViewportController.localLoadFailureText(error);
