@@ -1,7 +1,9 @@
 /**
  * ToolbarOverflow (docs/workstation-architecture.md "Toolbar") - keeps #patient-info-bar on one row. When the
- * patient details, the reading state, the tools and the reading actions do not fit, controls go into the "More
- * tools" menu at the end of the tools, lowest priority first, and come back when there is room. One instance per
+ * patient details, the Documents button and the tools do not fit, the tools go into the "More tools" menu at the end of
+ * the row, lowest priority first; then a long name is cut; then the patient details get a row of their own, which the
+ * fields other than name and ID leave when it is too short for all. The name (its first NAME_CHARS characters) and the
+ * ID stay: they say whose images these are. All come back when there is room. One instance per
  * window: the viewer's bar, and each secondary screen's mirrored copy (ToolbarMirror creates it with that window, so
  * its own ResizeObserver, its own width and its own open menu).
  *
@@ -19,24 +21,24 @@
 (function (DV) {
 class ToolbarOverflow {
   // Lowest priority first. hide: only leaves the row (its value stays in a title) instead of going in the menu.
-  // core: the tools a reader uses on every image; the name truncates before these leave.
-  // Never listed, so always on the row: name, ID, DOB.
+  // core: the tools a reader uses on every image; they leave only a row of their own that is too short for them.
   static ITEMS = [
     { selector: "#btn-nav-group" },
     { selector: "#btn-overlay-select" },
     { selector: "#btn-save-movie" },
     { selector: "#btn-save-image-dicom" },
     { selector: "#btn-save-image" },
-    { selector: '[data-meta="accession"]', hide: true },
     { selector: "#btn-transform-select" },
-    { selector: '[data-meta="sex"]', hide: true },
     // The muted "Notes" with no notes yet: its word leaves, the icon stays (title + aria-label say it all).
     { selector: "#study-notes-btn.study-notes-empty .meta-value", hide: true },
     { selector: "#btn-info-select" },
-    { selector: "#multiframe-controls" },
+    { selector: "#extension-tools" },
     { selector: "#btn-tool-crosshair-group" },
     { selector: "#btn-mpr-select" },
     { selector: "#btn-link-select" },
+    // Only there for an image that plays, which is what its reader does with it.
+    { selector: "#multiframe-controls" },
+    { selector: "#btn-documents" },
     { selector: "#btn-tool-measure-group" },
     { selector: "#btn-tool-pan" },
     // Before a reader loses the core tools, the empty notes entry leaves the row too (it comes back with the room, and
@@ -47,11 +49,15 @@ class ToolbarOverflow {
     { selector: "#btn-layout-select", core: true },
     { selector: "#btn-tool-mode-group", core: true },
   ];
+  // The patient's fields that leave their own row when it is too short, first to last; the name's title has them.
+  static FIELDS = ["accession", "sex", "dob"];
   // Below this width of the bar the patient details get their own row.
   static WRAP_BELOW = 900;
-  // The patient name truncates to this (its title holds the full value), once only the core tools are left to move:
-  // enough of a name to recognise it, and a reader keeps the tools.
-  static NAME_MIN = 120;
+  // The patient name truncates to this many characters (its title holds the full value), once only the core tools are
+  // left on the row: enough of a name to recognise it, and a reader keeps the tools.
+  static NAME_CHARS = 20;
+  // Widths are measured in whole px: the row keeps this much free, or the name would end in "..." for a fraction of one.
+  static SLACK = 2;
   static ROW_HEIGHT = 44;
   static PANEL_WIDTH = 290;
   static MAX_SLOTS = ToolbarOverflow.ITEMS.length;
@@ -157,12 +163,70 @@ class ToolbarOverflow {
     if (!inMenu || !ToolbarOverflow.keepsMenuOpen(target)) this.setOpen(false);
   }
 
-  // What the row needs: with the patient details on their own row (wrap), everything but them.
-  _rowWidth(tools, wrap) {
-    const items = [wrap ? null : this.root.querySelector("#patient-info-meta"), tools];
-    const widths = items.map((el) => (el ? el.offsetWidth : 0)).filter((width) => width > 0);
+  // What the row needs: everything on it, also what another file put there; with the patient details on their own row
+  // (wrap), everything but them.
+  _rowWidth(wrap) {
+    const onRow = Array.from(this.root.children).filter(
+      (el) => el.offsetWidth > 0 && !(wrap && el.id === "patient-info-meta") && this.win.getComputedStyle(el).position !== "absolute",
+    );
     const gap = parseFloat(this.win.getComputedStyle(this.root).columnGap) || 0;
-    return widths.reduce((sum, width) => sum + width, 0) + gap * Math.max(0, widths.length - 1);
+    return onRow.reduce((sum, el) => sum + el.offsetWidth, 0) + gap * Math.max(0, onRow.length - 1);
+  }
+
+  // The width below which the name does not go: that of its first NAME_CHARS characters, or of all of a shorter one.
+  _nameMin(name) {
+    const value = name.querySelector(".meta-value") || name;
+    const chars = Array.from(value.textContent);
+    if (chars.length <= ToolbarOverflow.NAME_CHARS) return name.offsetWidth;
+    const pen = this.doc.createElement("canvas").getContext("2d");
+    pen.font = this.win.getComputedStyle(value).font;
+    const start = pen.measureText(`${chars.slice(0, ToolbarOverflow.NAME_CHARS).join("")}\u2026`).width;
+    return Math.min(name.offsetWidth, Math.ceil(start) + 1);
+  }
+
+  // Moves and hides what it takes to fit `available` px, with the patient details on the tools' row or (wrap) on their
+  // own. -> the moved controls, or null when one row is too short for the patient and the core tools.
+  _fit(available, wrap) {
+    const root = this.root;
+    for (const mark of ["data-tb-over", "data-tb-hide", "data-tb-slot"]) {
+      root.querySelectorAll(`[${mark}]`).forEach((el) => el.removeAttribute(mark));
+    }
+    root.toggleAttribute("data-tb-wrap", wrap);
+    root.removeAttribute("data-tb-id-gives");
+    root.setAttribute("data-tb-measure", ""); // natural widths: the name does not shrink while this looks for room
+    this.more.hidden = true;
+
+    const name = root.querySelector('[data-meta="name"]');
+    const nameMin = name ? this._nameMin(name) : 0;
+    const nameGives = name ? name.offsetWidth - nameMin : 0;
+    const moved = [];
+    for (const item of ToolbarOverflow.ITEMS) {
+      if ((item.core && !wrap) || this._rowWidth(wrap) <= available) break;
+      const elements = Array.from(root.querySelectorAll(item.selector)).filter((el) => el.offsetWidth > 0);
+      elements.forEach((el) => {
+        el.setAttribute(item.hide ? "data-tb-hide" : "data-tb-over", "");
+        if (!item.hide) moved.push(el);
+      });
+      if (moved.length) this.more.hidden = false;
+    }
+
+    const fits = () => (wrap ? meta.offsetWidth : this._rowWidth(false)) - nameGives <= available;
+    const meta = root.querySelector("#patient-info-meta");
+    for (const field of wrap ? ToolbarOverflow.FIELDS : []) {
+      const el = fits() ? null : meta.querySelector(`[data-meta="${field}"]`);
+      if (el) el.setAttribute("data-tb-hide", "");
+    }
+    const fit = fits();
+    // Only an ID that is longer than a whole row beside the name is cut too (its title has all of it).
+    root.toggleAttribute("data-tb-id-gives", wrap && !fit);
+    root.removeAttribute("data-tb-measure");
+    this._host().style.setProperty("--tb-name-min", `${nameMin}px`);
+    return fit || wrap ? moved : null;
+  }
+
+  // Where this window's own values are: not in a style attribute that ToolbarMirror copies.
+  _host() {
+    return this.root.closest(".dv-viewer") || this.doc.documentElement;
   }
 
   layout() {
@@ -172,36 +236,8 @@ class ToolbarOverflow {
     const available = root.clientWidth - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0);
     if (available <= 0) return; // not laid out (a minimised or hidden window): the observer comes back
     this._width = root.clientWidth;
-    root.querySelectorAll("[data-tb-over], [data-tb-hide], [data-tb-slot]").forEach((el) => {
-      el.removeAttribute("data-tb-over");
-      el.removeAttribute("data-tb-hide");
-      el.removeAttribute("data-tb-slot");
-    });
-    const wrap = root.clientWidth < ToolbarOverflow.WRAP_BELOW;
-    root.toggleAttribute("data-tb-wrap", wrap);
-    root.setAttribute("data-tb-measure", ""); // natural widths: the name does not shrink while this looks for room
-    this.more.hidden = true;
-
-    const tools = root.querySelector(".patient-info-toolbar");
-    const name = root.querySelector('[data-meta="name"]');
-    const nameGives = name ? Math.max(0, name.offsetWidth - ToolbarOverflow.NAME_MIN) : 0;
-    const moved = [];
-    for (const item of ToolbarOverflow.ITEMS) {
-      const excess = this._rowWidth(tools, wrap) - available;
-      if (excess <= 0 || (item.core && !wrap && excess <= nameGives)) break;
-      if (wrap && item.hide) continue; // the patient details have their own row
-      const elements = Array.from(root.querySelectorAll(item.selector)).filter((el) => el.offsetWidth > 0);
-      elements.forEach((el) => {
-        el.setAttribute(item.hide ? "data-tb-hide" : "data-tb-over", "");
-        if (!item.hide) moved.push(el);
-      });
-      if (moved.length) this.more.hidden = false;
-    }
-
-    // What the name cannot give up: wrap. Nothing about a patient or an action is ever clipped away.
-    const excess = this._rowWidth(tools, wrap) - available;
-    root.removeAttribute("data-tb-measure");
-    if (!wrap && excess > nameGives) root.setAttribute("data-tb-wrap", "");
+    const room = available - ToolbarOverflow.SLACK;
+    const moved = (root.clientWidth >= ToolbarOverflow.WRAP_BELOW && this._fit(room, false)) || this._fit(room, true);
 
     // A control inside a moved group goes with the group (the tool mode group, last of all).
     const inMenu = moved.filter((el) => el.isConnected);
@@ -216,7 +252,7 @@ class ToolbarOverflow {
     if (!slots.length) {
       if (this.isOpen()) this.setOpen(false);
     } else {
-      const html = root.closest(".dv-viewer") || this.doc.documentElement;
+      const html = this._host();
       const bar = DV.ownRect(root);
       const right = Math.max(0, bar.right - DV.ownRect(this.more).right);
       html.style.setProperty("--tb-more-right", `${Math.round(Math.min(right, Math.max(0, bar.width - ToolbarOverflow.PANEL_WIDTH)))}px`);

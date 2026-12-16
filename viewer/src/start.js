@@ -56,7 +56,8 @@
 //   DcmnormViewer.session: the running session, or null. DcmnormViewer.can(name) / plugins() / sink(): the running
 //   session's plugins and sink.
 //
-// "Open..." in the top bar, once a study is open, closes the session and reloads the page (the open screen again).
+// "Open..." in the top bar, once a study is open, closes the session and reloads the page (the open screen again). An
+// extension that wants to be asked before the study is changed is asked first (src/extensions/page.js).
 (function (root) {
   "use strict";
   var DV = (globalThis.DV = globalThis.DV || {});
@@ -247,7 +248,12 @@
       frameIndexCache: opts.frameIndexCache,
       wholeReadMaxBytes: opts.wholeReadMaxBytes,
       onOpenAgain: function () {
-        session.close().then(function () { root.location.reload(); });
+        var leave = function () {
+          session.close({ ask: false }).then(function () { root.location.reload(); });
+        };
+        var extensions = DV.viewerExtensions;
+        if (!extensions || !extensions.asks("change-study")) return leave();
+        return extensions.before("change-study").then(function (go) { if (go && !closed) leave(); });
       },
     });
     session.opened = shell.opened.then(function (got) {

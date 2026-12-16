@@ -329,11 +329,131 @@ export interface StoredRegistration {
   [member: string]: unknown;
 }
 
-/** Not used yet: `mount` has no `extensions` option. What `session` will give an extension isn't described here. */
+/** What a host adds to the viewer (docs/viewer.md "Extensions"). An error of any of its functions switches it off. */
 export interface ViewerExtension {
   id: string;
-  /** `signal`: the session ends. */
-  activate(ctx: { session: object; signal: AbortSignal }): void;
+  /** Once the study is open. `signal`: the session ends, or the extension was switched off. */
+  activate(ctx: ExtensionContext): void | Promise<void>;
+}
+export interface ExtensionContext {
+  readonly session: ExtensionSession;
+  readonly signal: AbortSignal;
+}
+
+/**
+ * What `add` and `register` take is the extension's until the session ends. They throw on what can't be used. Once the
+ * session has ended, or the extension was switched off, nothing here does or gives anything any more.
+ * Each time they are asked, every `text` and `when` of the extension together have 50 ms, for all panes and series; three
+ * times running over it is an error.
+ */
+export interface ExtensionSession {
+  readonly commands: { register(command: ExtensionCommand): void };
+  /** `command`: the id of one of the extension's own. Buttons of the same `group` are together. */
+  readonly toolbar: { add(item: { command: string; group: string; order?: number }): void };
+  readonly paneMenu: { add(item: { command: string; order?: number }): void };
+  readonly panels: { add(panel: ExtensionPanel): void };
+  readonly badges: { add(badge: ExtensionBadge): void };
+  /** A line in a corner of every pane with an image or a document. */
+  readonly overlay: { add(line: { corner: Corner; text(pane: PanePlace): string | null }): void };
+  readonly view: {
+    /** The active pane; null once the session has ended. */
+    state(): ViewPlace | null;
+    /** Shows it in the active pane. -> whether it is shown: `false` for what isn't in a study that is open here. */
+    open(reference: ViewReference): Promise<boolean>;
+    /**
+     * What a pane shows, as a PNG: the active one, the one with that number, or the place given. null when the pane
+     * doesn't show that study, series, image and frame any more, without an image, and without allow.exportImage.
+     */
+    capture(pane?: number | PanePlace | ViewPlace): Promise<Blob | null>;
+  };
+  readonly annotations: { list(): AnnotationSummary[] };
+  readonly keyImages: { list(): KeyImageSummary[] };
+  /** The answer `false` or a reason: the reader is asked. One that takes over 5 seconds is an error. */
+  before(moment: "close" | "change-study", answer: () => boolean | string | Promise<boolean | string>): void;
+}
+
+export interface ExtensionCommand {
+  id: string;
+  title: string;
+  /** The name of a Glyphicon of Bootstrap 3, "pencil". Without one the toolbar shows the title. */
+  icon?: string;
+  /**
+   * As in ViewerConfig.shortcuts: "N", "Shift+N". One that is another command's, or the browser's copy, cut, paste or
+   * select all, is left out.
+   */
+  shortcut?: string;
+  /** Whether it can be used now. Asked often: it has to answer from what is known. */
+  when?(): boolean;
+  /** What it throws switches the extension off: an error that is expected (a server out of reach) is caught in it. */
+  run(asked: {
+    /** Where the reader asked for it: the viewer's page or another screen's window. Only its open() isn't blocked. */
+    readonly window: Window;
+  }): void | Promise<void>;
+}
+
+export interface ExtensionPanel {
+  id: string;
+  title: string;
+  side: "left" | "right" | "top";
+  /** The reader can change its size. */
+  resizable?: boolean;
+  /** `el` is empty and in a shadow root: the viewer's and the page's styles don't reach it. It is clipped to the panel. */
+  mount(el: HTMLElement): void | Promise<void>;
+  unmount(): void | Promise<void>;
+}
+
+export type ExtensionBadge =
+  | { target: "series"; text(series: { study: string; series: string }): string | null }
+  | { target: "study"; text(study: { study: string }): string | null }
+  | { target: "pane"; text(pane: PanePlace): string | null };
+
+/** What a pane shows. */
+export interface PanePlace {
+  /** Its number, from 0. */
+  pane: number;
+  study: string;
+  series: string;
+  /** null where there is no one image: a plane, a volume, a grid of tiles. */
+  sop: string | null;
+  /** From 1; null for an image with one frame, and where `sop` is null. */
+  frame: number | null;
+}
+export interface ViewPlace extends Omit<PanePlace, "study" | "series"> {
+  study: string | null;
+  /** null for an empty pane. */
+  series: string | null;
+  window: { center: number; width: number } | null;
+  layout: string;
+}
+
+/** Any part of it: ViewPlace is one. Without `study` the one that was opened. `measurement` is an AnnotationSummary's id. */
+export interface ViewReference {
+  study?: string | null;
+  series?: string | null;
+  sop?: string | null;
+  frame?: number | null;
+  window?: { center: number; width: number } | null;
+  measurement?: string | null;
+}
+
+/** A measurement or an annotation of the opened study. */
+export interface AnnotationSummary {
+  id: string;
+  /** "length", "angle", "cobb", "ellipse", "rect", "freehand", "arrow", "text". */
+  type: string;
+  study: string;
+  series: string;
+  sop?: string;
+  frame?: number;
+  text?: string;
+  /** As the viewer shows it: "3.2 cm". */
+  value: string;
+}
+export interface KeyImageSummary {
+  study: string;
+  series: string;
+  sop: string;
+  frame?: number;
 }
 
 export interface Identity {

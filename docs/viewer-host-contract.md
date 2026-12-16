@@ -505,10 +505,16 @@ annotations.list(); keyImages.list();
 before("close" | "change-study", async () => boolean | string);   // false or a reason: ask the reader
 ```
 
-- A panel gets an element. The viewer keeps the layout and resizes panes round it. Panels also work in a surface window when the
-  station says so.
+- A panel gets an element. The viewer keeps the layout and resizes panes round it. Panels are in the owner's window only; a station
+  can't ask for them in a surface yet.
+- Commands, lines and pane badges are in the surfaces too. `run({ window })` gets the window it was asked in, which is the one a
+  browser lets open another.
 - A host shortcut that clashes with another is refused when it's registered, naming both.
-- An extension that throws is switched off and reported. It can't take the images with it.
+- An extension that throws is switched off and reported. It can't take the images with it. A rejected promise counts, and so does no
+  answer to `before` within 5 seconds, and its `text`s and `when`s taking more
+  than 50 ms together, three times running.
+- `view.capture(place)` is a picture of that place, or null when the pane doesn't show it any more.
+- `session.close()` resolves with false when the reader stays; `session.close({ ask: false })` asks nobody.
 
 ## 10. Saving and persistent objects
 
