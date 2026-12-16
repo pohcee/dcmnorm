@@ -4181,7 +4181,7 @@ class ViewportController {
     }
 
     // Persist without holding up the paint - the frame is already in the memory cache above.
-    if (canUseOpfsCache) {
+    if (canUseOpfsCache && !this.studyStore.closed) {
       DV.opfsCache.set(
         selected.studyInstanceUID,
         selected.seriesInstanceUID,
@@ -5199,7 +5199,7 @@ class ViewportController {
         this.studyStore.markInstanceFrameFailed(selected, DV.StudyStore.PDF_CACHE_FRAME_INDEX);
         throw error;
       }
-      if (typeof DV.opfsCache !== 'undefined' && DV.opfsCache.set) {
+      if (!this.studyStore.closed && typeof DV.opfsCache !== 'undefined' && DV.opfsCache.set) {
         await DV.opfsCache.set(
           selected.studyInstanceUID,
           selected.seriesInstanceUID,
