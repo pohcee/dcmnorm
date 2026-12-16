@@ -11,7 +11,7 @@ const GRID = { cols: 128, rows: 104, slices: 110, spacing: 3, step: 2.5, centre:
 const registrationWorkers = (page) => page.workers().filter((w) => w.url().endsWith("/registration-worker.js")).length;
 
 // The current study (2) and one prior (1) of one patient, in two panes side by side; -> the transform that aligns them.
-async function openPair(page, testInfo, { prior = {}, degrees = [0, 0, 4], moved = [9, -7, 22], idleMs = null } = {}) {
+async function openPair(page, testInfo, { prior = {}, table = [0, 0, 0], degrees = [0, 0, 4], moved = [9, -7, 22], idleMs = null } = {}) {
   const F = await import("../fixtures.mjs");
   const R = await import("../registration-fixtures.mjs");
   const wasm = await F.loadWasm();
@@ -25,16 +25,13 @@ async function openPair(page, testInfo, { prior = {}, degrees = [0, 0, 4], moved
     }
   };
   write(2, R.bodyVolume("CT", GRID));
-  write(1, R.bodyVolume("CT", { ...GRID, ...prior }, truth));
-  if (idleMs !== null) {
-    await page.route("**/src/core/decode/registration-jobs.js", async (route) => {
-      const response = await route.fetch({ maxRetries: 3 });
-      const body = await response.text();
-      expect(body).toContain("const IDLE_MS = 30000;");
-      await route.fulfill({ response, body: body.replace("const IDLE_MS = 30000;", `const IDLE_MS = ${idleMs};`) });
-    });
-  }
+  write(1, R.placed(R.bodyVolume("CT", { ...GRID, ...prior }, truth), table));
   await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
+  if (idleMs !== null) {
+    await page.evaluate((registrationIdleMs) => {
+      window.DVStudySource.register("wasm", (opts) => window.DVWasmStudySource.createWasmSource({ ...opts, registrationIdleMs }));
+    }, idleMs);
+  }
   await openFolder(page, dir);
   await expect(page.locator("#local-start")).toBeHidden({ timeout: 30000 });
   const thumb = (n) => page.locator(`.thumb-item[data-study-uid="${ORG}.${n}"]`).first();
@@ -89,7 +86,6 @@ test("a prior is aligned while the reader scrolls on; the rigid run is the reade
     return { ...out, pictures: pictures.size };
   });
   testInfo.annotations.push({ type: "while it ran", description: JSON.stringify(during) });
-  console.log(`while it ran: ${JSON.stringify(during)}`);
   expect(during.line).toBe("Registering…");
   expect(during.steps).toBeGreaterThan(5);
   expect(during.pictures).toBeGreaterThan(5);
@@ -107,9 +103,9 @@ test("a prior is aligned while the reader scrolls on; the rigid run is the reade
   expect(R.errorMm((await edge(page)).matrix, truth)).toBeLessThan(3);
 });
 
-test("a prior of other anatomy isn't aligned; the worker ends when idle", async ({ page }, testInfo) => {
+test("a prior of other anatomy, in the same place of the scanner, isn't aligned; the worker ends when idle", async ({ page }, testInfo) => {
   test.setTimeout(120000);
-  await openPair(page, testInfo, { prior: { centre: [0, 10, -520], slices: 80 }, idleMs: 300 });
+  await openPair(page, testInfo, { prior: { centre: [0, 10, -520], slices: 80 }, table: [4, 0, 586], idleMs: 300 });
   await link(page);
   await expect(line(page)).toHaveText(/^Not aligned/, { timeout: 60000 });
   const captured = await edge(page);

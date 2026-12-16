@@ -81,15 +81,15 @@ const VALUE = {
 const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 
 /**
- * One series as a page holds it. grid: {cols, rows, slices, spacing (mm, in plane), step (mm, slice to slice), centre [x, y, z],
- * rowDir?, colDir?, tilt? (mm along the columns from slice to slice: a gantry tilt)}; `seen` is the patient's own movement: the
- * moving -> fixed transform of what is made with it.
+ * One series as a page holds it. grid: {cols, rows, slices, spacing (mm, in plane), rowSpacing? (mm, from row to row, when
+ * it isn't `spacing`), step (mm, slice to slice), centre [x, y, z], rowDir?, colDir?, tilt? (mm along the columns from slice
+ * to slice: a gantry tilt)}; `seen` is the patient's own movement: the moving -> fixed transform of what is made with it.
  */
 export function bodyVolume(modality, grid, seen = IDENTITY) {
-  const { cols, rows, slices, spacing, step, centre, rowDir = [1, 0, 0], colDir = [0, 1, 0], tilt = 0 } = grid;
+  const { cols, rows, slices, spacing, step, centre, rowSpacing = spacing, rowDir = [1, 0, 0], colDir = [0, 1, 0], tilt = 0 } = grid;
   const normal = cross(rowDir, colDir);
   const along = normal.map((n, i) => n * step + colDir[i] * tilt);
-  const origin = centre.map((c, i) => c - ((cols - 1) * spacing * rowDir[i] + (rows - 1) * spacing * colDir[i] + (slices - 1) * along[i]) / 2);
+  const origin = centre.map((c, i) => c - ((cols - 1) * spacing * rowDir[i] + (rows - 1) * rowSpacing * colDir[i] + (slices - 1) * along[i]) / 2);
   const samples = new Int16Array(cols * rows * slices);
   const positions = [];
   let i = 0;
@@ -98,12 +98,17 @@ export function bodyVolume(modality, grid, seen = IDENTITY) {
     positions.push(...o);
     for (let r = 0; r < rows; r += 1) {
       for (let c = 0; c < cols; c += 1) {
-        samples[i] = Math.round(VALUE[modality](apply(seen, o.map((v, a) => v + (c * rowDir[a] + r * colDir[a]) * spacing)), i));
+        samples[i] = Math.round(VALUE[modality](apply(seen, o.map((v, a) => v + c * spacing * rowDir[a] + r * rowSpacing * colDir[a])), i));
         i += 1;
       }
     }
   }
-  return { samples, width: cols, height: rows, depth: slices, rowSpacingMm: spacing, colSpacingMm: spacing, rowDir, colDir, positions, rescaleSlope: 1, rescaleIntercept: 0, modality };
+  return { samples, width: cols, height: rows, depth: slices, rowSpacingMm: rowSpacing, colSpacingMm: spacing, rowDir, colDir, positions, rescaleSlope: 1, rescaleIntercept: 0, modality };
+}
+
+/** The volume with its scanner's coordinates moved by `offset` mm: where the table's zero is says nothing of the patient. */
+export function placed(volume, offset) {
+  return { ...volume, positions: volume.positions.map((v, i) => v + offset[i % 3]) };
 }
 
 const el = (tag, vr, value) => ({ tag, vr, value });

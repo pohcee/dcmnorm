@@ -115,8 +115,8 @@ test("a prior is registered from its files: the estimate's answer is the rigid t
   assert.equal(source.stats.decodes, decodes, "the decode workers had nothing to do with it");
 });
 
-test("a pair that doesn't match is not aligned: below the viewer's limit, and poor when asked for rigid", async (t) => {
-  const { source } = await open(t, [files(1, ct()), files(2, ct({ centre: [0, 10, -520] }))]);
+test("a pair that doesn't match, in the same place of the scanner, is not aligned: below the viewer's limit, and poor when asked for rigid", async (t) => {
+  const { source } = await open(t, [files(1, ct()), files(2, R.placed(ct({ centre: [0, 10, -520] }), [4, 0, 586]))]);
   const answer = await source.wsRequest("studies.register", ask()).catch((error) => error);
   if (answer instanceof Error) assert.equal(answer.code, "REGISTRATION_NO_OVERLAP");
   else assert.ok(answer.confidence < 0.3 && answer.type === "translation", `confidence ${answer.confidence}`);
@@ -261,6 +261,21 @@ test("the worker ends when nothing was asked of it for a while, and a later requ
     await run;
     await until(() => log[i].terminated, "it ends when idle");
   }
+});
+
+test("released, the worker ends at once when it has nothing to do; one that works goes on", async (t) => {
+  const log = [];
+  const { source } = await open(t, [files(1, ct()), files(2, ct())], { registrationWorker: scripted(log) });
+  source.releaseRegistration();
+  const run = source.wsRequest("studies.register", ask());
+  await until(() => log.length && log[0].jobs.length, "it runs");
+  source.releaseRegistration();
+  assert.equal(log[0].terminated, false);
+  log[0].answer();
+  await run;
+  assert.equal(log[0].terminated, false);
+  source.releaseRegistration();
+  assert.equal(log[0].terminated, true);
 });
 
 test("a worker that died is replaced for the next request; a refusal keeps it", async (t) => {

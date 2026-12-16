@@ -117,29 +117,56 @@ for (const [fixed, moving] of [["CT", "CT"], ["MR", "MR"], ["PT", "PT"], ["CT", 
   });
 }
 
+test("rows and columns that aren't equally far apart", () => {
+  const truth = TRUTH();
+  const pair = [body("CT", { ...GRID, rows: 48, rowSpacing: 6 }), body("CT", { ...at(40), cols: 66, spacing: 6, rowSpacing: 3.6 }, truth)];
+  const answer = M.matchVolumes(wasm, ...pair, { mode: "estimate" });
+  assert.equal(answer.type, "rigid");
+  assert.ok(R.errorMm(answer.matrix, truth) < 4, `${R.errorMm(answer.matrix, truth)} mm off`);
+});
+
+// Not aligned: no overlap, or an estimate under the viewer's limit and a poor rigid answer.
+function notAligned(pair, name) {
+  let auto = null;
+  try {
+    auto = M.matchVolumes(wasm, ...pair, { mode: "estimate" });
+  } catch (error) {
+    assert.equal(error.code, "REGISTRATION_NO_OVERLAP", error.message);
+    return;
+  }
+  assert.ok(auto.confidence < 0.3, `${name}: confidence ${auto.confidence}`);
+  assert.equal(M.matchVolumes(wasm, ...pair, { mode: "rigid" }).qualityLabel, "poor", name);
+}
+
 test("anatomy that isn't in both: not aligned, whatever the modality", () => {
   const regions = [[60, -420], [60, 350], [-100, -420], [350, -420], [130, -130]];
   for (const modality of ["CT", "MR", "PT"]) {
-    for (const [a, b] of regions) {
-      const pair = [body(modality, at(a, 40)), body(modality, at(b, 40))];
-      let auto = null;
-      try {
-        auto = M.matchVolumes(wasm, ...pair, { mode: "estimate" });
-      } catch (error) {
-        assert.equal(error.code, "REGISTRATION_NO_OVERLAP", error.message);
-        continue;
-      }
-      assert.ok(auto.confidence < 0.3, `${modality} at ${a} and ${b}: confidence ${auto.confidence}`);
-      const rigid = M.matchVolumes(wasm, ...pair, { mode: "rigid" });
-      assert.equal(rigid.qualityLabel, "poor", `${modality} at ${a} and ${b}`);
-    }
+    for (const [a, b] of regions) notAligned([body(modality, at(a, 40)), body(modality, at(b, 40))], `${modality} at ${a} and ${b}`);
   }
 });
 
+// Where a scan's middle is at the scanner's zero, dcmnorm's starts at the two middles and at the scanner's own position are a
+// few mm apart, and end in one wrong place together.
+test("anatomy that isn't in both, in the same place of the scanner, thin slabs too: not aligned", () => {
+  const small = (modality, z, slices) => R.placed(body(modality, { cols: 80, rows: 64, spacing: 5, step: 4, slices, centre: [0, 5, z] }), [0, 0, -z]);
+  const regions = [
+    // dcmnorm calls these two pairs good and fair, and its starts agree.
+    ["CT", 50, 8, 200, 40, [2, -3, -8]],
+    ["MR", -60, 9, 240, 51, [2, -3, 2]],
+    ["PT", 60, 7, 200, 40, [2, -3, 8]],
+    ["PT", -40, 12, 160, 40, [2, -3, 4]],
+    ["CT", 60, 40, -420, 40, [0, 0, 6]],
+    ["MR", 130, 30, -130, 30, [0, 0, 6]],
+    ["PT", 60, 40, 350, 40, [0, 0, 6]],
+  ];
+  for (const [modality, a, thin, b, slices, offset] of regions) {
+    notAligned([small(modality, a, thin), R.placed(small(modality, b, slices), offset)], `${modality} at ${a} and ${b}`);
+  }
+});
 test("the estimate alone is never believed: one that is sure of itself and wrong is not aligned", () => {
   // The chest against the abdomen, as PET: dcmnorm's estimate alone answers with a confidence over the viewer's limit.
   const answers = { estimateTranslation: () => ({ matrix: R.transform([0, 0, 0], [48, 48, 288]), translationMm: [48, 48, 288], confidence: 0.9, profiles: ["body"], overlapMm: 60 }) };
-  const slab = { modality: "PT", depth: 20, positions: Array.from({ length: 20 }, (_, k) => [0, 0, 4 * k]).flat() };
+  const slab = boxed({ more: { modality: "PT" } });
   const rigidFails = { ...answers, registerVolumes: () => { throw Object.assign(new Error("registration: no body"), { code: "DV_REGISTRATION_MEMORY" }); } };
   assert.ok(M.matchVolumes(rigidFails, slab, slab, { mode: "estimate" }).confidence < 0.3);
   const poor = { ...answers, registerVolumes: () => ({ matrix: R.IDENTITY, centerMm: [0, 0, 0], quality: 0.1, qualityLabel: "poor", starts: [], plausible: true }) };
@@ -150,9 +177,8 @@ test("the estimate alone is never believed: one that is sure of itself and wrong
 });
 
 test("what makes a good-looking rigid result poor", () => {
-  const starts = [{ start: "translation", agrees: true }, { start: "centroid", agrees: true }, { start: "none", agrees: false }];
-  const good = { matrix: R.IDENTITY, centerMm: [0, 0, 0], quality: 0.9, qualityLabel: "good", plausible: true, consistent: true, metric: "ncc", bodyOverlapFraction: 0.8, starts, stopReason: "converged", rotationAngleDeg: 2 };
-  const judge = (over, opts = { sameModality: true }) => M.judgeRigid({ ...good, ...over }, opts);
+  const good = { matrix: R.IDENTITY, centerMm: [0, 0, 0], quality: 0.9, qualityLabel: "good", plausible: true, metric: "ncc", bodyOverlapFraction: 0.8, stopReason: "converged", rotationAngleDeg: 2 };
+  const judge = (over, opts = {}) => M.judgeRigid({ ...good, ...over }, { sameModality: true, shared: 100, ...opts });
   assert.deepEqual(judge({}), { qualityLabel: "good", qualityNote: null });
   const poor = (over, note, opts) => {
     const got = judge(over, opts);
@@ -160,21 +186,147 @@ test("what makes a good-looking rigid result poor", () => {
     assert.match(got.qualityNote, note);
   };
   poor({ plausible: false, rotationAngleDeg: 41.2 }, /41.2 degrees/);
-  poor({ consistent: false }, /starts disagree/);
+  poor({ quality: 0.49, qualityLabel: "fair" }, /match too little/);
+  assert.equal(judge({ quality: 0.5, qualityLabel: "fair" }).qualityLabel, "fair");
   poor({ bodyOverlapFraction: 0.2 }, /little anatomy in common/);
+  poor({}, /little anatomy in common \(39 mm\)/, { shared: 39 });
+  assert.equal(judge({}, { shared: 40 }).qualityLabel, "good");
   poor({ metric: "mattes-mi" }, /don't correlate/);
   assert.equal(judge({ metric: "mattes-mi" }, { sameModality: false }).qualityLabel, "good");
   poor({ matrix: R.transform([0, 0, 0], [160, 0, 0]) }, /160 mm sideways/);
   assert.equal(judge({ matrix: R.transform([0, 0, 0], [0, 0, 400]) }).qualityLabel, "good", "a table can be anywhere along the patient");
-  // One start only: they were all the same place. Enough for a good one, unless the time ran out before the others.
-  const one = { consistent: false, starts: starts.slice(0, 1) };
-  assert.equal(judge(one).qualityLabel, "good");
-  poor({ ...one, qualityLabel: "fair" }, /no other start/);
-  poor({ ...one, stopReason: "time-limit" }, /no other start/);
-  // The reader's own transform confirms what comes out beside it.
-  const beside = { consistent: false, matrix: R.transform([0, 0, 0], [0, 0, 5]) };
-  assert.equal(judge(beside, { sameModality: true, initialMatrix: R.IDENTITY }).qualityLabel, "good");
-  poor({ ...beside, matrix: R.transform([0, 0, 0], [0, 0, 50]) }, /starts disagree/, { sameModality: true, initialMatrix: R.IDENTITY });
+});
+
+// What both volumes show under a transform, along the stacks.
+const boxed = (over = {}) => {
+  const { depth = 26, step = 4, colDir = [0, 1, 0], rowDir = [1, 0, 0], origin = [-100, -100, 0], normal = [0, 0, 1] } = over;
+  return { width: 51, height: 41, depth, rowSpacingMm: 5, colSpacingMm: 4, rowDir, colDir, modality: "CT", ...over.more, positions: Array.from({ length: depth }, (_, k) => origin.map((v, i) => v + k * step * normal[i])).flat() };
+};
+
+test("the mm that two series have in common under a transform", () => {
+  const near = (got, want, why) => assert.ok(Math.abs(got - want) <= 5, `${why}: ${got}, not ${want}`);
+  const a = boxed();
+  near(M.sharedMm(a, a, R.IDENTITY), 102, "one place");
+  near(M.sharedMm(a, a, R.transform([0, 0, 0], [0, 0, 70])), 32, "70 mm up");
+  assert.equal(M.sharedMm(a, a, R.transform([0, 0, 0], [0, 0, 120])), 0);
+  assert.equal(M.sharedMm(a, a, R.transform([0, 0, 0], [300, 0, 0])), 0);
+  near(M.sharedMm(a, boxed({ depth: 8 }), R.transform([0, 0, 0], [0, 0, 40])), 32, "a slab inside");
+  // Slices that go down, and a stack that leans over.
+  near(M.sharedMm(a, boxed({ origin: [-100, -100, 100], normal: [0, 0, -1] }), R.IDENTITY), 102, "the other way round");
+  near(M.sharedMm(a, boxed({ normal: [0, 0.3, 1] }), R.IDENTITY), 102, "tilted");
+  // Sagittal, 40 mm from side to side, against axial: what they share is narrow along the sagittal stack only.
+  const sagittal = boxed({ depth: 10, rowDir: [0, 1, 0], colDir: [0, 0, 1], origin: [-20, -100, -50], normal: [1, 0, 0] });
+  near(M.sharedMm(a, sagittal, R.IDENTITY), 39, "across");
+  near(M.sharedMm(sagittal, a, R.IDENTITY), 39, "across, the other way");
+});
+
+// dcmnorm's answers by where a run starts: `multi` of the run from several starts, `from(shift)` of one that starts `shift`
+// mm from its result, `swapped` of one that registers
+// the fixed volume to the moving one.
+function answering({ multi = {}, from = () => ({}), swapped = () => ({}), burnMs = 0 }) {
+  const result = { matrix: R.IDENTITY, centerMm: [0, 0, 50], quality: 0.9, qualityLabel: "good", plausible: true, consistent: true, metric: "ncc", normalizedMetric: 0.9, bodyOverlapFraction: 0.8, starts: [], stopReason: "converged", rotationAngleDeg: 0 };
+  const calls = [];
+  return {
+    calls,
+    registerVolumes(fixed, moving, options) {
+      calls.push({ ...options, volumes: [fixed, moving] });
+      for (const until = performance.now() + burnMs; performance.now() < until; );
+      if (options.initialize === "multi") return { ...result, ...multi };
+      if (fixed === calls[0].volumes[1]) return { ...result, ...swapped(options) };
+      return { ...result, ...from([3, 7, 11].map((i) => options.initialMatrix[i] - (multi.matrix || R.IDENTITY)[i]), options) };
+    },
+  };
+}
+const ask = (mock, more = {}) => M.matchVolumes(mock, boxed(), boxed(), { mode: "rigid", ...more });
+
+test("a result is believed when runs that begin clearly apart from it come back to it", () => {
+  const mock = answering({});
+  const answer = ask(mock);
+  assert.deepEqual([answer.qualityLabel, answer.qualityNote, answer.consistent], ["good", null, true]);
+  const probes = mock.calls.slice(1).filter((o) => o.volumes[0] === mock.calls[0].volumes[0]);
+  const shifts = probes.map((o) => o.initialMatrix[11]);
+  for (const mm of [-40, 40]) assert.ok(shifts.includes(mm), `${mm} of ${shifts}`);
+  for (const o of probes) {
+    assert.deepEqual([o.initialize, o.metric, o.starts], ["none", "ncc", undefined], "one start, with the metric of the result");
+    assert.ok(Math.abs(o.initialMatrix[11]) >= 40);
+  }
+});
+
+test("dcmnorm's starts that agree don't confirm a result: they may have begun in one place", () => {
+  for (const side of [-1, 1]) {
+    const answer = ask(answering({ multi: { consistent: true }, from: ([, , z]) => (z * side === 40 ? { matrix: R.transform([0, 0, 0], [0, 0, 37]), normalizedMetric: 0.3 } : {}) }));
+    assert.deepEqual([answer.qualityLabel, answer.consistent], ["poor", false]);
+    assert.match(answer.qualityNote, /other starts disagree/);
+  }
+  // One that ends at the same centre, but turned.
+  const turned = ask(answering({ from: () => ({ matrix: R.transform([0, 0, 12], [0, 0, 0], [0, 0, 50]) }) }));
+  assert.equal(turned.qualityLabel, "poor");
+  // Nowhere to go at all.
+  const lost = ask(answering({ from: () => { throw Object.assign(new Error("registration: no overlap"), { code: "DV_REGISTRATION_NO_OVERLAP" }); } }));
+  assert.equal(lost.qualityLabel, "poor");
+});
+
+test("a result that doesn't hold the other way round is poor", () => {
+  const matrix = R.transform([2, 0, 5], [10, 0, 30], [0, 0, 50]);
+  const back = R.transform([0, 0, 0], [0, 0, 0]);
+  for (let i = 0; i < 3; i += 1) {
+    for (let j = 0; j < 3; j += 1) back[4 * i + j] = matrix[4 * j + i];
+    back[4 * i + 3] = -(matrix[i] * matrix[3] + matrix[4 + i] * matrix[7] + matrix[8 + i] * matrix[11]);
+  }
+  const close = (a, b) => a.every((v, i) => Math.abs(v - b[i]) < 1e-9);
+  const run = (over) => {
+    const mock = answering({ multi: { matrix }, from: () => ({ matrix }), swapped: () => ({ matrix: back, ...over }) });
+    const answer = M.matchVolumes(mock, boxed(), boxed({ more: { modality: "PT" } }), { mode: "rigid" });
+    return { answer, calls: mock.calls.filter((o) => o.volumes[0] === mock.calls[0].volumes[1]) };
+  };
+  const { answer, calls } = run({});
+  assert.equal(answer.qualityLabel, "good");
+  assert.equal(calls.length, 2);
+  for (const [i, mm] of [20, -20].entries()) {
+    const start = back.map((v, at) => (at % 4 === 3 && at < 12 ? v - mm * matrix[8 + (at - 3) / 4] : v));
+    assert.ok(close(calls[i].initialMatrix, start), `it starts ${mm} mm from the result`);
+    assert.deepEqual([calls[i].initialize, calls[i].metric, calls[i].fixedModality, calls[i].movingModality], ["none", "ncc", "PT", "CT"]);
+  }
+  const other = run({ matrix: back.map((v, i) => (i === 11 ? v + 4 : v)) }).answer;
+  assert.equal(other.qualityLabel, "poor");
+  assert.match(other.qualityNote, /other starts disagree/);
+});
+
+test("another place that fits nearly as well: not aligned", () => {
+  const elsewhere = (over) => ask(answering({ from: ([, , z]) => (z === 120 ? { matrix: R.transform([0, 0, 0], [0, 0, 110]), ...over } : {}) }));
+  const rival = elsewhere({ normalizedMetric: 0.85 });
+  assert.equal(rival.qualityLabel, "poor");
+  assert.match(rival.qualityNote, /another place fits/);
+  assert.equal(elsewhere({ normalizedMetric: 0.5 }).qualityLabel, "good");
+  assert.equal(elsewhere({ matrix: R.transform([0, 0, 0], [0, 0, 11]), normalizedMetric: 0.85 }).qualityLabel, "poor", "11 mm is another place");
+  // One of dcmnorm's own starts found it: refused without another run.
+  const found = (over) => answering({ multi: { starts: [{ matrix: R.IDENTITY, normalizedMetric: 0.9 }, { matrix: R.transform([0, 0, 0], [0, 0, 60]), ...over }] } });
+  const own = found({ normalizedMetric: 0.85 });
+  assert.match(ask(own).qualityNote, /another place fits/);
+  assert.equal(own.calls.length, 1);
+  assert.equal(ask(found({ normalizedMetric: 0.5 })).qualityLabel, "good");
+  assert.equal(elsewhere({ normalizedMetric: 0.95, bodyOverlapFraction: 0.02 }).qualityLabel, "good", "next to nothing matches anything");
+});
+
+test("the reader's own transform is one more start: it confirms nothing", () => {
+  const mock = answering({ multi: { consistent: false }, from: () => ({ matrix: R.transform([0, 0, 0], [0, 0, 60]), normalizedMetric: 0.2 }) });
+  const answer = ask(mock, { initialMatrix: R.IDENTITY });
+  assert.deepEqual(mock.calls[0].initialMatrix, R.IDENTITY);
+  assert.equal(answer.qualityLabel, "poor");
+});
+
+test("the time limit is for all the runs together; what isn't confirmed in time is poor", () => {
+  const within = answering({ burnMs: 20 });
+  assert.equal(ask(within, { timeLimitMs: 5000 }).qualityLabel, "good");
+  const limits = within.calls.map((o) => o.timeLimitMs);
+  limits.forEach((ms, i) => assert.ok(i === 0 ? ms === 5000 : ms <= limits[i - 1] - 19, `${limits}`));
+  const late = answering({ burnMs: 30 });
+  const answer = ask(late, { timeLimitMs: 45 });
+  assert.deepEqual([answer.qualityLabel, answer.stopReason], ["poor", "time-limit"]);
+  assert.match(answer.qualityNote, /no time/);
+  assert.equal(late.calls.length, 2);
+  const cut = ask(answering({ from: () => ({ stopReason: "time-limit" }) }));
+  assert.deepEqual([cut.qualityLabel, cut.stopReason], ["poor", "time-limit"]);
 });
 
 test("too few slices are refused before anything is matched", () => {

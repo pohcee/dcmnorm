@@ -665,20 +665,36 @@ Error codes: `LOCAL_UNSUPPORTED_VIDEO` (with `reason` where there is one to give
 With Link on, a CT, MR or PET series of another study (or frame of reference) of the same patient is registered to the
 current study, and the panes then scroll by anatomy. The line in the pane says what they are linked by.
 
-- **Registered: auto**: dcmnorm found one rigid transform (shift and rotation) from several independent starts.
+- **Registered: auto**: dcmnorm found one rigid transform (shift and rotation), and runs that began 40 mm above and below
+  it came back to it.
 - **Not aligned**: it didn't, or it isn't sure. The panes are then linked at the positions they showed, which may be
   other anatomy. Click the line to align by scrolling.
 - **Rigid registration (6-DOF)** in the line's menu runs it again from the present transform and shows a preview: Enter
   accepts it, Esc rejects it. Enter doesn't accept a poor one.
 
-The viewer prefers "Not aligned" to an alignment that may be wrong. A result is only used when independent starts agree
-on it, the two series share at least a quarter of the body, the rotation is under 30 degrees, the shift to the side is
-under 100 mm, and two scans of one modality correlate. dcmnorm's quick estimate of the shift is never used alone. A
-series needs at least 5 slices and 25 mm. A registration stays a proposal: check it on the images.
+The viewer prefers "Not aligned" to an alignment that may be wrong. dcmnorm registers from a few starts of its own, but
+these can begin in nearly the same place, when both scans have their middle at the scanner's zero, so that they agree says
+little. The viewer therefore runs it again from 40, 80 and 120 mm above and below the result, and twice the other way round
+(the current series to the prior). The result is used only when
+
+- both runs from 40 mm away and the two the other way round come back to it (within 3 mm), and no run, dcmnorm's own starts
+  included, finds another place that fits nearly as well,
+- both series show at least 40 mm of the same anatomy along their slices, and a quarter of the current one's body is in the
+  other,
+- the two match well enough, and two scans of one modality correlate,
+- the rotation is under 30 degrees and the shift to the side under 100 mm.
+
+dcmnorm's quick estimate of the shift is never used alone, and the reader's own alignment is one more start, which confirms
+nothing. A series needs at least 5 slices and 25 mm.
+
+On 6,000 synthetic pairs of CT, MR and PT series, a third of them with nothing in common, 1,046 were registered: all within
+4 mm in the anatomy that both series show, up to 19 mm off at the middle of a current series that lies mostly outside it.
+Of those that could have been registered, 4 in 10 stayed "Not aligned". Patients differ from synthetic bodies: a
+registration stays a proposal, check it on the images.
 
 For local files this runs in a worker of its own, which reads both series from the files, so scrolling and decoding go
 on. It works on both series at about 2 mm: 512 x 512 x 300 becomes 171 x 171 x 150, and a pair of those takes about
-140 MB and some seconds, most of it the reading. Longer series are taken coarser, up to 8 mm, and refused beyond that.
+140 MB and some seconds. Longer series are taken coarser, up to 8 mm, and refused beyond that.
 The run ends when one of the two series leaves the screen, Link is turned off, the reader does something else with the
 pair or the study is closed, and the worker ends with the pair, or 30 seconds after its last run. A run that takes over 20
 seconds isn't used. Nothing is stored or sent.
