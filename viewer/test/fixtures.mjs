@@ -584,6 +584,91 @@ export function mixedSlopeStack(wasm, { slopes = [1, 2], signed = [false, false]
   });
 }
 
+export const STUDY_CLIP = "1.2.826.0.1.3680043.10.1512.31";
+
+// The colour of a frame of colourClip at (row, column): red, green and blue quarters, and one that tells the frame.
+export function clipColour(k, r, c, { rows, cols }) {
+  const right = c >= cols / 2;
+  if (r < rows / 2) return right ? [40, 180, 60] : [200, 40, 40];
+  return right ? [16 + (90 * k) % 200, 16 + (90 * k) % 200, 16 + (90 * k) % 200] : [40, 60, 200];
+}
+
+/**
+ * A multi-frame that is no video and has no volume geometry (patient SYN-A, study STUDY_CLIP): 8-bit RGB frames of
+ * clipColour, or with `overlay` grey ones (the mean of the three) with one graphic overlay plane over the top left
+ * quarter. No frame rate. Written native, then transcoded to `ts`. {path, bytes, kind, sop, study, series, patient}.
+ */
+export function colourClip(wasm, { frames = 30, rows = 96, cols = 128, ts = "1.2.840.10008.1.2.1", overlay = false } = {}) {
+  const series = `${STUDY_CLIP}.1`;
+  const sop = `${series}.1`;
+  const samples = overlay ? 1 : 3;
+  const px = new Uint8Array(frames * rows * cols * samples);
+  const bits = new Uint8Array(2 * Math.ceil((rows * cols) / 16));
+  let at = 0;
+  for (let k = 0; k < frames; k += 1) for (let r = 0; r < rows; r += 1) for (let c = 0; c < cols; c += 1) {
+    const rgb = clipColour(k, r, c, { rows, cols });
+    if (overlay) px[at++] = Math.round((rgb[0] + rgb[1] + rgb[2]) / 3);
+    else for (const v of rgb) px[at++] = v;
+    if (r < rows / 2 && c < cols / 2) bits[(r * cols + c) >> 3] |= 1 << ((r * cols + c) & 7);
+  }
+  const plane = !overlay ? [] : [
+    el(0x60000010, "US", rows), el(0x60000011, "US", cols), el(0x60000040, "CS", "G"), el(0x60000050, "SS", [1, 1]),
+    el(0x60000100, "US", 1), el(0x60000102, "US", 0), el(0x60003000, "OW", bits),
+  ];
+  const document = doc([
+    ...common({ ...ALPHA, study: STUDY_CLIP, series, sop, sopClass: "1.2.840.10008.5.1.4.1.1.3.1", modality: "US", number: 1, seriesNumber: 1, date: "20261206", description: "CLIP SYNTHETIC" }),
+    el(0x00280002, "US", samples),
+    el(0x00280004, "CS", overlay ? "MONOCHROME2" : "RGB"),
+    ...(overlay ? [] : [el(0x00280006, "US", 0)]),
+    el(0x00280008, "IS", String(frames)),
+    el(0x00280010, "US", rows),
+    el(0x00280011, "US", cols),
+    el(0x00280100, "US", 8),
+    el(0x00280101, "US", 8),
+    el(0x00280102, "US", 7),
+    el(0x00280103, "US", 0),
+    ...plane,
+    el(0x7fe00010, "OB", px),
+  ]);
+  const native = wasm.datasetWrite(document, {});
+  const bytes = ts === "1.2.840.10008.1.2.1" ? native : wasm.transcode(native, ts);
+  return { path: "CLIP/I1", bytes, kind: "dicom", sop, study: STUDY_CLIP, series, patient: "A" };
+}
+
+/**
+ * A grey 8-bit multi-frame whose frames each have a window and a rescale of their own (patient SYN-A, study STUDY_CLIP): all
+ * frames hold the same ramp of 0 to 255 from left to right; frame n has the window 60 + 3n / 80 and RescaleIntercept -n. So a
+ * frame drawn with another frame's numbers has another brightness. Extra elements: `extra`. Written native, then
+ * transcoded to `ts` (a video's too). {path, bytes, kind, sop, study, series, patient}.
+ */
+export function perFrameWindows(wasm, { frames = 40, rows = 64, cols = 128, ts = "1.2.840.10008.1.2.1", extra = [] } = {}) {
+  const series = `${STUDY_CLIP}.2`;
+  const sop = `${series}.1`;
+  const px = new Uint8Array(frames * rows * cols).map((_, i) => Math.round(((i % cols) * 255) / (cols - 1)));
+  const perFrame = Array.from({ length: frames }, (_, n) => [
+    el(0x00289132, "SQ", [[el(0x00281050, "DS", String(60 + 3 * n)), el(0x00281051, "DS", "80")]]),
+    el(0x00289145, "SQ", [[el(0x00281052, "DS", String(-n)), el(0x00281053, "DS", "1"), el(0x00281054, "LO", "US")]]),
+  ]);
+  const document = doc([
+    ...common({ ...ALPHA, study: STUDY_CLIP, series, sop, sopClass: "1.2.840.10008.5.1.4.1.1.7.2", modality: "OT", number: 1, seriesNumber: 2, date: "20261206", description: "CLIP SYNTHETIC" }),
+    el(0x00280002, "US", 1),
+    el(0x00280004, "CS", "MONOCHROME2"),
+    el(0x00280008, "IS", String(frames)),
+    el(0x00280010, "US", rows),
+    el(0x00280011, "US", cols),
+    el(0x00280100, "US", 8),
+    el(0x00280101, "US", 8),
+    el(0x00280102, "US", 7),
+    el(0x00280103, "US", 0),
+    el(0x52009230, "SQ", perFrame),
+    ...extra,
+    el(0x7fe00010, "OB", px),
+  ]);
+  const native = wasm.datasetWrite(document, {});
+  const bytes = ts === "1.2.840.10008.1.2.1" ? native : wasm.transcode(native, ts);
+  return { path: "CLIP/I2", bytes, kind: "dicom", sop, study: STUDY_CLIP, series, patient: "A" };
+}
+
 export const STUDY_ENHANCED = "1.2.826.0.1.3680043.10.1512.5";
 
 /**
@@ -899,4 +984,46 @@ export function overlayCtStack(wasm, { count = 2 } = {}) {
     out.push({ name: `OVL/I${i}`, bytes: wasm.datasetWrite(document, {}), sop, kind: "dicom" });
   }
   return out;
+}
+
+/** `file`, an H.264 DICOM file with a bare stream, with another stream of `frames` square frames. */
+export function h264File(file, stream, size, frames) {
+  const bytes = Buffer.from(file);
+  const at = bytes.lastIndexOf(Buffer.from([0xe0, 0x7f, 0x10, 0x00, 0x4f, 0x42, 0, 0, 0xff, 0xff, 0xff, 0xff]));
+  if (at < 0) throw new Error("no encapsulated pixel data");
+  const header = Buffer.from(bytes.subarray(0, at + 12));
+  const set = (element, vr, value) => {
+    const tag = header.indexOf(Buffer.concat([Buffer.from([0x28, 0, element, 0]), Buffer.from(vr)]));
+    if (tag < 0) throw new Error(`no (0028,00${element.toString(16)})`);
+    const length = header.readUInt16LE(tag + 6);
+    if (vr === "US") header.writeUInt16LE(value, tag + 8);
+    else header.write(String(value).padEnd(length), tag + 8, length, "latin1");
+  };
+  set(0x08, "IS", frames);
+  set(0x10, "US", size);
+  set(0x11, "US", size);
+  const item = (data) => {
+    const head = Buffer.from([0xfe, 0xff, 0x00, 0xe0, 0, 0, 0, 0]);
+    head.writeUInt32LE(data.length, 4);
+    return Buffer.concat([head, data]);
+  };
+  const even = stream.length % 2 ? Buffer.concat([stream, Buffer.alloc(1)]) : Buffer.from(stream);
+  return new Uint8Array(Buffer.concat([header, item(Buffer.alloc(0)), item(even), Buffer.from([0xfe, 0xff, 0xdd, 0xe0, 0, 0, 0, 0])]));
+}
+
+/**
+ * Four H.264 frames of 16x16 and one colour each: 10 and 20; a keyframe of 30, whose recovery point promises that nothing
+ * behind it depends on those two; and a copy of the 20 all the same. As in src/dicom_io/video_segments_tests.rs.
+ */
+export function brokenPromise() {
+  const coded = (header, luma) => Buffer.concat([Buffer.from([0, 0, 0, 1, ...header]), Buffer.alloc(384, luma), Buffer.from([0x80])]);
+  return Buffer.concat([
+    Buffer.from([0, 0, 0, 1, 0x67, 0x4d, 0x00, 0x28, 0xec, 0xaf, 0x20]),
+    Buffer.from([0, 0, 0, 1, 0x68, 0xce, 0x38, 0x80]),
+    coded([0x45, 0x88, 0x84, 0x02, 0x1a], 10),
+    coded([0x41, 0x88, 0x88, 0x48, 0x68], 20),
+    Buffer.from([0, 0, 0, 1, 0x06, 0x06, 0x01, 0xc4, 0x80]),
+    coded([0x41, 0x88, 0x91, 0x08, 0x68], 30),
+    Buffer.from([0, 0, 0, 1, 0x01, 0x9e, 0x66, 0x74, 0x6f, 0xe0]),
+  ]);
 }

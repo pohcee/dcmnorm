@@ -1205,8 +1205,8 @@ export interface RenderFrameOptions {
 }
 
 /**
- * Renders every frame of a multi-frame DICOM file to an MP4 (via a piped `ffmpeg` subprocess -
- * requires `ffmpeg` on `PATH`). Mirrors `dcmnorm --render-fps ... --output-width ... file.dcm out.mp4`.
+ * Renders every frame of a multi-frame DICOM file to an H.264 MP4. Mirrors
+ * `dcmnorm --render-fps ... --output-width ... file.dcm out.mp4`.
  */
 export declare function renderMovie(filePath: string, options?: RenderMovieOptions | undefined | null): Promise<unknown>
 
@@ -1362,9 +1362,9 @@ export declare function startStoreScu(destination: string, files: Array<string>,
  * data in the result (the peer rejected that instance), not a rejected Promise; this rejects if
  * the association itself fails, or none of `files` could be read as DICOM at all. A file whose
  * beginning does not read as DICOM is left out and gets no result, so fewer results than files
- * means there were some. A file that turns out to be unreadable only later (cut off, say) rejects
- * the Promise, and the files after it are not sent; only a video then gets a result with an
- * `error`, and the others still go out. `onLog`, if given, is called (synchronously,
+ * means there were some. A file that turns out to be unreadable only later (cut off, say)
+ * rejects the Promise, and the files after it are not sent; only a video then gets a result with
+ * an `error`, and the others still go out. `onLog`, if given, is called (synchronously,
  * no return value expected) with a debug line for each notable DIMSE event - association
  * open/close, and each C-STORE-RQ/RSP.
  */
@@ -1500,14 +1500,27 @@ export interface TranslationEstimate {
 }
 
 /**
+ * What converting a file to `transferSyntaxUid` changes for good: H.264 (`.102`, `.104`) makes
+ * colour of grey video, with the file's window fixed in or, if it shows next to nothing, ignored,
+ * and an odd Rows or Columns grows by one. Also says if the SOP Class allows grey only, so that
+ * strict readers may refuse the result.
+ * Resolves to the text, or `null` if there is nothing of the kind to say; whether the conversion
+ * works is told by doing it. An unreadable file rejects.
+ *
+ * Only grey video with a window has to be decoded for this.
+ */
+export declare function videoConversionNote(filePath: string, transferSyntaxUid: string): Promise<string | null>
+
+/**
  * What to know before relying on the frames of a video file: that NumberOfFrames is not the
  * number of frames the video stream holds (the number that counts when the video is converted or
- * rendered), that per-frame attributes describe another number, or that the video is incomplete.
- * Resolves to the text, or `null` if there is nothing to say, the file is no video, or its video
- * stream can't be read. An unreadable file rejects.
+ * rendered), that per-frame attributes describe another number, that only one view of a stereo
+ * video is read or each frame holds both, or that the video is incomplete. Resolves to the text,
+ * or `null` if there is nothing to say, the file is no video, or its video stream can't be read.
+ * An unreadable file rejects.
  *
- * H.264 and HEVC are decoded in full to count their frames with FFmpeg, so this can
- * take time for them; MPEG-2 is counted without decoding.
+ * HEVC is decoded in full to count its frames with FFmpeg, so this can take time for it; MPEG-2
+ * and H.264 are counted without decoding.
  */
 export declare function videoFrameCountNote(filePath: string): Promise<string | null>
 

@@ -72,6 +72,21 @@ function parseDicomNumeric(value) {
   return Number.isFinite(numeric) ? numeric : null;
 }
 
+// The frames per second that an instance's header gives, or null: what it recommends, else what it records, as dcmnorm's
+// src/dicom_io/timing.rs reads them. The first increment of a FrameTimeVector is 0 and says nothing about the rate. (A vector
+// stored as UN, which is how one over 64 KB is written, is not in the metadata.)
+function headerFrameRate({ recommendedDisplayFrameRateInFloat, recommendedDisplayFrameRate, cineRate, frameTime, frameTimeVector } = {}) {
+  for (const value of [recommendedDisplayFrameRateInFloat, recommendedDisplayFrameRate, cineRate]) {
+    const rate = parseDicomNumeric(value);
+    if (rate > 0) return rate;
+  }
+  const ms = parseDicomNumeric(frameTime);
+  if (ms > 0) return 1000 / ms;
+  const listed = frameTimeVector && Array.isArray(frameTimeVector.Value) ? frameTimeVector.Value : frameTimeVector;
+  const times = (Array.isArray(listed) ? listed : String(listed ?? "").split("\\")).map(Number).filter((t) => Number.isFinite(t) && t > 0);
+  return times.length ? 1000 / (times.reduce((sum, t) => sum + t, 0) / times.length) : null;
+}
+
 function getFrameCountForInstance(instanceInfo) {
   const count = Math.floor(parseDicomNumeric(instanceInfo && instanceInfo.numberOfFrames));
   if (!Number.isFinite(count) || count <= 1) return 1;
@@ -855,6 +870,8 @@ function buildSeriesList(metadata) {
           recommendedDisplayFrameRate: inst.RecommendedDisplayFrameRate,
           cineRate: inst.CineRate,
           frameTime: inst.FrameTime,
+          frameTimeVector: inst.FrameTimeVector,
+          recommendedDisplayFrameRateInFloat: inst.RecommendedDisplayFrameRateInFloat,
           imageType: inst.ImageType,
           totalPixelMatrixColumns: inst.TotalPixelMatrixColumns,
           totalPixelMatrixRows: inst.TotalPixelMatrixRows,
@@ -2140,9 +2157,9 @@ class StudyStore {
           // cached at all, since the two queues are entirely separate (see
           // enqueueSeriesForLosslessPrefetch).
           losslessCached: false,
-          losslessExempt,
-          // FOR PROCESSING images are never prefetched: left out of the cache ring, or it never fills.
-          notRead: forProcessing,
+          losslessExempt: losslessExempt || this._isLocalVideo(entry.studyInstanceUID, instanceInfo.sopInstanceUID),
+          // FOR PROCESSING images and local videos are never prefetched: left out of the cache ring, or it never fills.
+          notRead: forProcessing || this._isLocalVideo(entry.studyInstanceUID, instanceInfo.sopInstanceUID),
         };
         this.cacheStateByInstanceKey.set(instanceKey, state);
         seriesEntry.instances.push(state);
@@ -2154,6 +2171,23 @@ class StudyStore {
 
     this.studyCacheGroups.set(entry.studyInstanceUID, { entry, seriesOrder });
     this.renderCacheProgressUi();
+  }
+
+  _isLocalVideo(studyUid, sopUid) {
+    return typeof DVPaneVideo !== "undefined" && DVPaneVideo.isVideo(this.source, studyUid, sopUid);
+  }
+
+  // A local video is read when a pane first shows it: its stream says how many frames it has and how fast they go, which
+  // is taken over here before anything counts them. Resolves at once for everything else.
+  async openVideo(entry, instanceInfo) {
+    if (typeof DVPaneVideo === "undefined" || !entry) return;
+    const { studyInstanceUID } = entry;
+    const { sopInstanceUID, seriesInstanceUID } = instanceInfo;
+    if (!DVPaneVideo.needsOpen(this.source, studyInstanceUID, instanceInfo)) return;
+    const info = await this.source.wsRequest("studies.videoInfo", { studyInstanceUID, sopInstanceUID });
+    DVPaneVideo.applyInfo(instanceInfo, findInstanceMetadataInStudy(entry.metadata, seriesInstanceUID, sopInstanceUID), info);
+    const state = this.cacheStateByInstanceKey.get(getInstanceCacheLookupKey(instanceInfo.studyInstanceUID, seriesInstanceUID, sopInstanceUID));
+    if (state) state.totalFrames = info.frames;
   }
 
   getCacheStateForSeriesThumbnail(seriesInfo) {
@@ -2828,6 +2862,9 @@ class StudyStore {
     const images = getSeriesImageInstances(seriesInfo);
     if (images.length === 0) return;
 
+    // A local video is decoded for the pane that shows it, never ahead of that: it may be minutes long.
+    if (images.some((image) => this._isLocalVideo(entry.studyInstanceUID, image.sopInstanceUID))) return;
+
     const pushTask = (type, imageIndex, extra) => this._pushLosslessTask(entry, seriesInfo, seriesIndex, type, imageIndex, extra);
 
     if (typeof MprController !== "undefined" && MprController.isSeriesEligible(seriesInfo)) {
@@ -3077,7 +3114,8 @@ class StudyStore {
     const response = await this.dedupedGpuFetch(
       cacheKey,
       () => this.source.wsRequest("studies.imageStackTexture", payload).then(decodeGpuStackTextureResponse),
-      (r) => this._writeGpuTextureToOpfs(cacheKey, r),
+      // A video's are decoded again from the file, or come from the source's own cache: a copy here would only cost memory.
+      (r) => (instanceInfo && this._isLocalVideo(entry.studyInstanceUID, instanceInfo.sopInstanceUID) ? Promise.resolve() : this._writeGpuTextureToOpfs(cacheKey, r)),
     );
     // A server that ignored frameStart/frameCount sent the whole stack: not a slab.
     if (!response || !response.texture || response.texture.depth !== range.count) {
@@ -3949,6 +3987,6 @@ if (typeof module !== "undefined" && module.exports) {
     classifyGpuRenderer, gpuMaxStackBytes, lowerGpuMaxStackBytes, resetGpuMaxStackBytes, getSeriesPdfInstances, getFrameCountForInstance, StudyStore,
     getPresentationStateGroupKey, getDisplayablePresentationStateInstances, resolvePresentationStateForSeries,
     resolveThumbnailReferenceForSeries, mergePresentationStatePlans, collectKeyImageReferences, prEllipsePolygon, buildPresentationStatePlan,
-    splitDicomMultiValue, studySourceDrawsStoredImage,
+    splitDicomMultiValue, studySourceDrawsStoredImage, headerFrameRate,
   };
 }

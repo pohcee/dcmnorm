@@ -9,10 +9,10 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use common::{
-    all_frames, assert_damaged, assert_good_means_good, assert_index_holds, clip, code, cut,
-    find_codes, first_slice, index_of, insert, intra_matrix_ext, is_damaged, manifest, one,
-    one_sequence_header, pack, run, unit_bytes, with_sequence_matrix,
-    without_repeated_sequence_headers,
+    all_frames, assert_damaged, assert_good_means_good, assert_index_holds, assert_units_hold,
+    clip, code, cut, find_codes, first_slice, index_of, insert, intra_matrix_ext, is_damaged,
+    manifest, one, one_sequence_header, pack, run, unit_bytes, with_sequence_matrix,
+    without_repeated_sequence_headers, Random,
 };
 use dcmnorm_video::container::elementary_stream;
 use dcmnorm_video::{index, Frame, FrameStatus, Limits, VideoCodec};
@@ -594,26 +594,6 @@ const MUTATIONS: u32 = 5000;
 const LIMIT: Duration = Duration::from_secs(2);
 const TOTAL: Duration = Duration::from_secs(60);
 
-/// A small generator whose state depends on the seed and the mutation's number alone, so that one
-/// mutation can be repeated without those before it.
-struct Random(u64);
-
-impl Random {
-    fn new(seed: u64, number: u32) -> Self {
-        // Not the constant below, or each mutation would repeat the numbers of the one before.
-        Random(seed ^ u64::from(number).wrapping_mul(0xD6E8_FEB8_6659_FD93))
-    }
-
-    /// The next number below `limit` (SplitMix64).
-    fn below(&mut self, limit: usize) -> usize {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        ((z ^ (z >> 31)) % limit as u64) as usize
-    }
-}
-
 /// One to four changes: up to 8 bytes overwritten, a run removed or a run sent twice.
 fn mutate(data: &mut Vec<u8>, random: &mut Random) {
     for _ in 0..1 + random.below(4) {
@@ -651,8 +631,12 @@ fn try_mutation(clips: &[(VideoCodec, Vec<u8>)], number: u32) -> (u32, u32) {
     let Ok(ix) = index(&track.stream, *codec, &Limits::default()) else {
         return (0, 0);
     };
-    assert_index_holds(&ix, track.stream.len());
     let (frames, result) = run(&track.stream, &ix, 0..ix.frame_count());
+    match codec {
+        // Its references are not just the last two.
+        VideoCodec::H264 => assert_units_hold(&ix, track.stream.len()),
+        _ => assert_index_holds(&ix, track.stream.len()),
+    }
     result.unwrap();
     assert_eq!(frames.len(), ix.units.len());
     for _ in 0..2 {

@@ -48,6 +48,12 @@ impl<'a> BitReader<'a> {
         self.pos.div_ceil(8)
     }
 
+    /// Whether only zeros fill the byte that was begun.
+    pub(crate) fn fills_with_zeros(&self) -> bool {
+        let begun = self.pos as u32 % 8;
+        begun == 0 || self.peek(8 - begun) == 0
+    }
+
     pub(crate) fn skip(&mut self, n: usize) -> Option<()> {
         let end = self.pos.checked_add(n)?;
         // Without `len * 8`, which overflows a 32-bit usize for a 512 MB body.

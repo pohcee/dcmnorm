@@ -217,7 +217,7 @@ impl From<FactsJs> for PixelFacts {
 }
 
 /// An `Error` with the library's message and a `code`.
-fn coded(code: &str, message: &str) -> JsValue {
+pub(crate) fn coded(code: &str, message: &str) -> JsValue {
     let error = js_sys::Error::new(message);
     let _ = Reflect::set(&error, &"code".into(), &code.into());
     error.into()
@@ -239,11 +239,11 @@ fn decode_error(error: &FrameDecodeError) -> JsValue {
     coded(&code, &error.to_string())
 }
 
-fn set(object: &Object, key: &str, value: impl Into<JsValue>) {
+pub(crate) fn set(object: &Object, key: &str, value: impl Into<JsValue>) {
     let _ = Reflect::set(object, &key.into(), &value.into());
 }
 
-fn float_array(values: &[f64]) -> Float64Array {
+pub(crate) fn float_array(values: &[f64]) -> Float64Array {
     Float64Array::from(values)
 }
 
@@ -376,7 +376,7 @@ pub fn index_frames_js(
     Ok(index_to_js(index)?.unchecked_into())
 }
 
-fn message_of(error: &JsValue) -> String {
+pub(crate) fn message_of(error: &JsValue) -> String {
     error
         .dyn_ref::<js_sys::Error>()
         .map(|e| String::from(e.message()))

@@ -145,6 +145,7 @@ Volume Rendering (3D):
 - `--vr-crop-mm <X0:X1,Y0:Y1,Z0:Z1>`
 - `--vr-background <R,G,B|#RRGGBB>`
 - `--vr-turntable <N>`
+- `--vr-turntable-axis <vertical|horizontal>`
 
 Texture Export:
 
@@ -311,13 +312,13 @@ labeled JPEG 2000 whose fragment doesn't start with a JPEG 2000 marker), malform
 mismatched UIDs, and (checked but non-fatal by default) suspect geometry/window/CT-rescale
 metadata. No pixel codec ever runs, so it stays cheap enough for a full-archive batch scan.
 
-For MPEG-2 video it also compares `NumberOfFrames` with the pictures in the stream (an error), and
+For MPEG-2 and H.264 video it also compares `NumberOfFrames` with the pictures in the stream (an error), and
 the length of `FrameTimeVector` and `PerFrameFunctionalGroupsSequence` (a warning). It doesn't do
-this for H.264 and HEVC, whose frames can only be counted by decoding them with FFmpeg, and it
-doesn't look for damaged frames. An MPEG-2 stream that can't be read at all (not MPEG-2, or
-damaged beyond indexing) is reported as `pixel/video-stream-unreadable` (an error, also for MPEG-1 or another codec's
-stream); valid MPEG-2 that uses something dcmnorm does not read, such as 4:2:2 chroma, is a
-warning. A video in more than one fragment is an error (`pixel/video-fragmented`) unless its
+this for HEVC, whose frames can only be counted by decoding them with FFmpeg, and it
+doesn't look for damaged frames. A stream that can't be read at all (not the codec its transfer
+syntax names, or damaged beyond indexing) is reported as `pixel/video-stream-unreadable` (an error);
+a valid one that uses something dcmnorm does not read, such as MPEG-2 with 4:2:2 chroma or H.264
+with 4:4:4, is a warning. A video in more than one fragment is an error (`pixel/video-fragmented`) unless its
 transfer syntax allows that: the HEVC ones (`.107` and `.108`) and the fragmentable ones, such as
 `1.2.840.10008.1.2.4.100.1`.
 
@@ -604,8 +605,15 @@ dcmnorm test/files/ct.dcm out.mp4 --render-fps 24
 
 If `--render-fps` is omitted for `.mp4` output, `dcmnorm` uses frame-rate metadata from the
 DICOM instance when available (`RecommendedDisplayFrameRate`, `CineRate`, `FrameTime`, or
-`FrameTimeVector`) and falls back to 24 FPS otherwise. `.mp4` output requires `ffmpeg`
-installed and available on `PATH`.
+`FrameTimeVector`) and falls back to 24 FPS otherwise.
+
+Movies are H.264 (High profile, 4:2:0, BT.601 limited range, constant quality, a keyframe at least
+every second) in an MP4 or, for `.mov`, a QuickTime file, written by `dcmnorm` itself: nothing has
+to be installed. The same frames give the same file on every platform. H.264 needs even sizes, so an
+odd width or height gets one more column or row, which repeats the last. Frames can have up to 8192
+columns and rows, and up to 35,651,584 pixels in all, such as 8192x4352; make larger ones smaller
+with `--output-width`. The file appears under its name once it is complete, so a full disk neither
+leaves half a movie nor costs an earlier one.
 
 Rendering supports 1-bit, 8-bit, and 16-bit monochrome pixel data, as well as RGB data. The
 render pipeline includes decompression when needed and applies modality LUT and VOI
@@ -1036,15 +1044,22 @@ dcmnorm --vr composite --vr-tf '0%:0,0,0,0;30%:0,0,0,0;60%:255,200,150,0.4;100%:
 
 #### Turntables
 
-`--vr-turntable N` renders N frames orbiting a full turn about the screen-vertical axis, starting
-from the chosen view: numbered `.png`/`.jpg` files (`out_000001.png`, ...), concatenated `.raw`
-frames, or one `.mp4`/`.mov` movie (piped through the `ffmpeg` command; `--render-fps` sets the
-rate, default 24). Unless `--output-width`/`--output-height`/`--vr-spacing` are given, every frame
-shares one default framing that fits the volume at every angle of the orbit, so a long or wide
-volume is not clipped as it turns:
+`--vr-turntable N` renders N frames of a full turn, starting from the chosen view: numbered
+`.png`/`.jpg` files (`out_000001.png`, ...), concatenated `.raw` frames, or one `.mp4`/`.mov` movie
+(`--render-fps` sets the rate, default 24). The last frame is one step before the first, so a movie
+that repeats turns without a stop.
+
+`--vr-turntable-axis` chooses the axis of the screen that the volume turns about: `vertical` (the
+default) turns its front to the image right, so a quarter turn from `anterior` shows the patient's
+right side; `horizontal` turns its front up, so a quarter turn shows the patient from below.
+
+Unless `--output-width`/`--output-height`/`--vr-spacing` are given, every frame shares one default
+framing that fits the volume at every angle about that axis, so a long or wide volume is not clipped
+as it turns:
 
 ```bash
 dcmnorm --vr composite --vr-turntable 72 --render-fps 24 series_dir/*.dcm spin.mp4
+dcmnorm --vr mip --vr-turntable 72 --vr-turntable-axis horizontal series_dir/*.dcm tumble.mp4
 ```
 
 `--vr` cannot be combined with `--mpr`; every other `--vr-*` flag requires `--vr`, and `--vr-preset`
@@ -1125,7 +1140,8 @@ is available without extra native imaging libraries:
 - encapsulated uncompressed pixel data
 - MPEG-2 (`.100`/`.101`) decode/encode, built in (no FFmpeg; see
   [Video transfer syntaxes](#video-transfer-syntaxes))
-- MPEG-4 AVC/H.264 and HEVC decode/encode through the `ffmpeg` command on `PATH` (same section)
+- MPEG-4 AVC/H.264 decode (`.102`-`.106`) and encode (`.102`, `.104`), built in (same section)
+- HEVC decode/encode through the `ffmpeg` command on `PATH` (same section)
 - JPEG baseline decode/encode
 - JPEG extended and JPEG lossless decode-only
 - JPEG-LS lossless and near-lossless decode/encode (`dcmnorm-jpegls`, pure Rust)
@@ -1168,11 +1184,12 @@ output is identical on every platform and for any number of threads.
   signals: `CineRate` 30 with `FrameTime` 33.37 is 29.97, but `CineRate` 30 with `FrameTime` 100 is
   refused, naming both. Attributes that contradict each other are to be corrected first: an H.264
   stream would contradict one of them as well, so the message offers only that or `.201`. `.101` also
-  has square pixels only, and is not offered for a `PixelAspectRatio` such as `4\3`. `.100` still writes the nearest rate it can into the stream, from the
-  first recorded one only, and keeps the recorded values in the attributes.
+  has square pixels only, and is not offered for a `PixelAspectRatio` such as `4\3`. `.100` still writes the
+  nearest rate it can into the stream, from the first recorded one only, and keeps the recorded values
+  in the attributes.
   Video outside these limits is refused with a message that names a transfer syntax that does
-  allow it (the other MPEG-2 syntax, else an H.264 one, which needs FFmpeg), or `.201` (lossless
-  HTJ2K) when no video syntax does. Only 8-bit MONOCHROME2, RGB, YBR_FULL and YBR_FULL_422 (even
+  allow it (the other MPEG-2 syntax, else an H.264 one), or `.201` (lossless
+  HTJ2K) when no video syntax does. Only 8-bit MONOCHROME2 (for H.264 MONOCHROME1 too), RGB, YBR_FULL and YBR_FULL_422 (even
   columns) data is encoded. PixelData must hold as many frames as NumberOfFrames says; bytes after
   the last one that make no whole frame are ignored, because real files have them. The fragmentable
   variants (`.100.1`, `.101.1`) are read but not written.
@@ -1183,33 +1200,114 @@ output is identical on every platform and for any number of threads.
   the ratio and method (`ISO_13818_2`, `ISO_14496_10` or `ISO_23008_2`) are added after those of
   earlier steps. Decoding leaves the three attributes alone, so a video that came without them
   decodes to a file without them.
-- A damaged frame is never hidden. Converting a file stops at the first damaged frame and names it;
+- A frame that is known to be damaged is never passed off as good. Damage that still reads as valid
+  video can't be noticed. Converting a file stops at the first damaged frame and names it;
   rendering a frame that is intact still works, also when a later frame is damaged (a truncated
   upload still renders frame 0).
 - The files are larger and better than those of earlier releases, which used FFmpeg's quantiser
   defaults: `us2.dcm` converted to MPEG-2 was 266 KB and is 2.8 MB, and its worst frame was 28.3 dB
   (PSNR) and is 37.9 dB.
 
-**MPEG-4 AVC/H.264** (`.102`-`.106`) and **HEVC/H.265** (`.107`/`.108`) still need FFmpeg, and are
-not available in WebAssembly yet. They are decoded and encoded by the `ffmpeg` command on `PATH`:
-the elementary stream is piped through it, so nothing FFmpeg-related is compiled into `dcmnorm` or
-`dcmtalk`. Install FFmpeg to use them (`apt install ffmpeg`, `brew install ffmpeg`,
-`winget install ffmpeg`). `--list-transfer-syntaxes` shows `ffmpeg` as their engine when it is
-found and `no` when it is not, and a transcode that needs it fails with an error saying how to
-install it. Every other transfer syntax works without FFmpeg. When an H.264 stream is taken out of an
-MP4 file, the container's rotation and edit lists are ignored.
+**Writing MPEG-4 AVC/H.264** is done by `dcmnorm` itself, on every platform, WebAssembly included, with
+identical output for any number of threads:
 
-H.264 and HEVC encoding uses libx264 / libx265, which most packaged FFmpeg builds include.
-`.mp4`/`.mov` movie output also uses the `ffmpeg` command (with libx264), see
-[Render frames](#render-frames).
+| Target | What it allows | Pixel data |
+|---|---|---|
+| `.102` | H.264 High Profile up to level 4.1: about 1920x1080 at 30 frames a second, and more for smaller images | Colour, in an MP4 file |
+| `.104` | Up to level 4.2: about 1920x1080 at 60 | Colour, in an MP4 file |
+| `.103`, `.105`, `.106`, and the fragmentable variants (`.102.1`, ...) | Read only: Blu-ray and 3D ask for more of a stream than a level | |
+
+- Any image size and frame rate within the level is accepted, with the same rules for the rate as
+  above. The stream has the true rate, and a second of video that would exceed the level's bit rate is
+  encoded more coarsely.
+- **Grey images become colour.** The standard allows only three-sample colour in H.264, so
+  MONOCHROME1 and MONOCHROME2 images are stored the way they are to be shown, with the file's
+  rescaling, window or VOI LUT and inversion applied. The result can't be windowed any more.
+- **A window that hides the picture is ignored**, and the whole range of grey is shown instead. The
+  rule goes by what stands out from the ground of a frame, which is its most common value:
+  - A frame has a picture if at least 16 pixels, and at least 0.02% of them, are more than 8 of 255
+    brighter or darker than the ground. So a small spot on black is a picture, and noise is not.
+  - A window *blanks* a frame that has a picture if, with the window, fewer than 1% of those pixels
+    (or fewer than the numbers above) still stand out.
+  - It also blanks the frame if the picture had shades and only its outline is left, such as tissue
+    that is all white on black: next to none of the shades can be told apart any more, or fewer than
+    1% of the picture is inside the window.
+  - One window (or VOI LUT) for the whole video is used for all frames or for none, so that the video
+    keeps its look. It is ignored if it blanks more than half of the frames that have a picture.
+  - If frames have different windows of their own, only the frames that are blanked show the whole
+    range.
+  - If no frame has a picture, windows are ignored if fewer than 1% of all pixels are inside them, as
+    there may be something very faint.
+  - Faint content beside a very bright spot, as in 8-bit nuclear medicine, can lose its window: what is
+    within 8 of 255 of the ground does not count as picture, so a window that shows it, and turns the
+    spot all white, may be ignored. A lossless syntax (`.201`) or a rendered image keeps it.
+  - Redaction (`--redact-box`) does not change this: the pixels before it decide.
+- What speaks of the stored grey values is removed with them, as it would be applied twice or give
+  wrong measurements: rescaling, windows, LUTs and palettes, real world value mapping, mask
+  subtraction, pixel padding, smallest and largest values, histograms, pixel intensity relationship,
+  ICC profile and the pixel components of ultrasound regions, in the functional groups and the optical
+  paths of whole slide images too. Where the image is and how large its pixels are stays.
+- **Some SOP Classes allow grey images only**, such as Multi-frame Grayscale Byte Secondary Capture,
+  X-Ray Angiographic and CT. They are converted too, but strict readers may refuse the file. To keep
+  the grey, use MPEG-2 (`.100`, `.101`) or lossless HTJ2K (`.201`).
+- All of this is for good, so `dcmnorm` says on standard error what it has done, as `warning: ...`:
+  that grey became colour, whether the window is fixed in or was ignored, for how many frames it
+  shows next to nothing, which syntaxes keep the grey, whether the SOP Class is for grey only, and
+  whether `Rows` or `Columns` grew. The libraries have the same text in `video_conversion_note`
+  (`videoConversionNote`).
+- An odd number of rows or columns can't be expressed in H.264 with 4:2:0 colour. The last one is
+  repeated, and Rows and Columns are one higher.
+- PhotometricInterpretation is `YBR_PARTIAL_420`, as in encoded MPEG-2; decoding to a native syntax
+  gives RGB.
+
+**Reading MPEG-4 AVC/H.264** (`.102`-`.106` and their fragmentable `.1` forms) is built in as well,
+on every platform and in WebAssembly, and what is said above of frames, counts and damage holds for
+it too. One frame is rendered by decoding only the part of the video it depends on.
+
+- It reads 8 and 10-bit video, grey, 4:2:0 and 4:2:2, progressive and interlaced, in frames of up to
+  8192x8192. Every frame comes out as 8 bits a sample.
+- Refused with a message naming it: 4:4:4 chroma, other bit depths (also one for luma and another
+  for chroma), lossless transform bypass, SP and SI slices, slice groups, arbitrary slice order,
+  data partitioning, and a change of frame size, bit depth or chroma format within a stream.
+  Earlier releases read some of these with FFmpeg. That is no longer tried, so that a file reads the
+  same on every machine; convert such a video to 8-bit 4:2:0 H.264 with another tool first.
+- Of stereo video (`.106`) it reads the base view, which is one eye's picture, and a note says so.
+  Converted, it is no longer stereo: StereoPairsPresent becomes `NO` and NumberOfFrames the number
+  of frames of that view. The logic check takes a `.106` file's NumberOfFrames as right if it is the
+  number of frames of one view or of both. If the stream has no second view, twice its frames is a
+  warning, because half of the video may be missing.
+- 3D video (`.105`) has both views in each frame, such as side by side, and is read as it is, with a
+  note. Converted, its StereoPairsPresent becomes `NO`, because `YES` would mean that left and right
+  frames take turns. It stays `YES` if the stream says that they do. If the stream says that its
+  pictures are 2D, the note says that there is only one view.
+
+A colour video, MPEG-2 or H.264, is converted with the matrix its stream names: BT.601 (also when it
+names none, or has a reserved value there), BT.709, FCC, SMPTE 240M or BT.2020. Others, such as
+YCgCo, are refused by name and not shown in wrong colours.
+
+Uncompressed, a video is limited to 4 GiB by DICOM, about 690 frames of 1920x1080 in colour. A longer
+one can be converted to a compressed transfer syntax such as `.201`, if the machine has the memory
+for all frames at once (6.2 MB for each of those), or split first with another tool. Rendering single
+frames has no such limit.
+
+**HEVC/H.265** (`.107`/`.108`) still needs FFmpeg, and is not available in WebAssembly yet. The
+`ffmpeg` command on `PATH` reads and writes it: the stream is piped through it, so nothing
+FFmpeg-related is compiled into `dcmnorm` or `dcmtalk`. Install FFmpeg for it (`apt install ffmpeg`,
+`brew install ffmpeg`, `winget install ffmpeg`). `--list-transfer-syntaxes` names the engine that decodes: `builtin` for
+MPEG-2 and H.264, and for HEVC `ffmpeg` when it is found and `n/a` when it is not. A transcode that
+needs it fails with an error saying how to install it. Every other transfer syntax works without
+FFmpeg. When a video stream is taken out of an MP4 file, the container's rotation and edit lists are
+ignored.
+
+HEVC encoding uses libx265, which most packaged FFmpeg builds include. `.mp4`/`.mov` movie output
+needs no FFmpeg, see [Render frames](#render-frames).
 
 To link FFmpeg in instead (in-process, no `ffmpeg` command needed at run time), build with
 `--features dcmnorm/ffmpeg-codec`, which compiles FFmpeg from source, or
 `--features dcmnorm/ffmpeg-codec-linked` against an FFmpeg the build machine provides. The
 bindings do this (the WebAssembly build does not); `--list-transfer-syntaxes` then shows
-`builtin` for H.264 and HEVC decoding too. The linked FFmpeg has only FFmpeg's own codecs, so it
-decodes H.264 and HEVC but cannot encode them (that needs libx264 / libx265, which the `ffmpeg`
-command usually has).
+`builtin` for HEVC decoding too. The linked FFmpeg has only FFmpeg's own codecs, so it
+decodes HEVC but cannot encode it (that needs libx265, which the `ffmpeg` command usually has).
 
 ### JPEG 2000 codec selection
 

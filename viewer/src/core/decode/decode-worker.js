@@ -30,6 +30,7 @@
 //                 wholeReadMaxBytes?}                                  -> {mimeType, width, height, dataBytes, wholeRead?}
 //                 (with a span: the frame as its own 1-frame object, frame 0 of it; without: the file read whole,
 //                 bounded by wholeReadMaxBytes)
+//   capabilities, videoIndex, videoFrames, videoRender                   -> see video-ops.js
 // Every op's result may carry wholeRead: true (a file was read whole; volumePlan also says how many, wholeReads); the
 // page sums them into stats.wholeReads.
 //   dispose       {}  (no answer) frees what the handler holds in wasm memory (its FrameDecoders). Nothing sends it today:
@@ -43,6 +44,7 @@ import { toSyncSource, readAll, openReadable, closeReadable } from "../providers
 import { BROWSER_JPEG_TS, chooseRoute, codestreamOf } from "./frame-route.js";
 import { browserJpegAvailable, decodeJpegRgba } from "./browser-jpeg.js";
 import { image2dMeta, withStoredRange } from "./frame-texture.js";
+import { createVideoOps } from "./video-ops.js";
 
 // The one place the worker's dcmnorm-wasm is named: a bump is this line (or `wasmModuleUrl` in the init message).
 export const DCMNORM_WASM_MODULE = "../../../app/vendor/dcmnorm-wasm/dcmnorm_wasm.js";
@@ -297,7 +299,10 @@ export function createDecodeHandler(env) {
     return { headers, wholeReads };
   }
 
+  const video = createVideoOps({ wasm, syncSource: env.syncSource, exportFrame });
+
   const ops = {
+    ...video.ops,
     frame: frameOp,
     header(msg) {
       const opts = { wholeReadMaxBytes: wholeReadLimit(msg), window: msg.window, useOffsetTables: msg.useOffsetTables !== false };
@@ -388,6 +393,7 @@ export function createDecodeHandler(env) {
     dispose() {
       for (const decoder of decoders.values()) freeDecoder(decoder);
       decoders.clear();
+      video.dispose();
     },
     async handle(op, msg) {
       const fn = ops[op];
@@ -428,9 +434,9 @@ export function createInProcessWorker(handler) {
 
 // ---- the module worker ----------------------------------------------------------------------------------------------
 
-// Every WorkerReadable a job names: header items, a file, a volume plan's files.
+// Every WorkerReadable a job names: header items, a file, a video's stream, a volume plan's files.
 function readablesOf(msg) {
-  const files = [...(msg.items || []), ...(msg.file ? [msg.file] : []), ...(msg.files || [])];
+  const files = [...(msg.items || []), ...(msg.file ? [msg.file] : []), ...(msg.stream ? [msg.stream] : []), ...(msg.files || [])];
   return files.filter((f) => f && f.readable);
 }
 

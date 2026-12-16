@@ -3,6 +3,8 @@
 
 use std::ops::Range;
 
+use serde::{Deserialize, Serialize};
+
 /// One coded picture (or the two fields of one frame) and where its bytes are.
 ///
 /// Units are in decode (stream) order. `offset` and `len` cover the picture's own data plus the
@@ -13,13 +15,15 @@ use std::ops::Range;
 /// A segment's bytes may hold no sequence header at all (it is only repeated when the encoder
 /// chose to). The one in force is the latest before the segment, not the first of the stream:
 /// a repeat can change the quantiser matrices.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccessUnit {
     pub offset: usize,
     pub len: usize,
     /// Position in display order over the whole stream: 0-based, unique and contiguous.
     pub display_index: u32,
-    /// Starts a new independently decodable run (an I picture).
+    /// What is shown from here on decodes without the units before it. For MPEG-2 that is any I
+    /// picture. For H.264 it is an IDR picture, or one of I slices that a recovery point message
+    /// calls an exact one: behind any other, pictures may still use references from before it.
     pub keyframe: bool,
     /// Later pictures may predict from it.
     pub reference: bool,
@@ -31,13 +35,27 @@ pub struct AccessUnit {
     pub(crate) lost_references: [bool; 2],
 }
 
+impl AccessUnit {
+    /// Only for the tests of the index, which cannot see the field.
+    #[doc(hidden)]
+    pub fn is_headless(&self) -> bool {
+        self.headless
+    }
+
+    /// As [`is_headless`](Self::is_headless): whether either reference may be another one.
+    #[doc(hidden)]
+    pub fn lost_references(&self) -> bool {
+        self.lost_references != [false; 2]
+    }
+}
+
 /// A run of units that decodes without the units before it.
 ///
 /// `units` is in decode order and may overlap the next segment's: pictures shown before an open
 /// GOP's keyframe are decoded after it, so they are the previous segment's frames, and its units
 /// run on through that keyframe and them. The next segment decodes the keyframe again and skips
 /// them. `frames` (display order) never overlap and together cover every frame.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Segment {
     pub units: Range<u32>,
     pub frames: Range<u32>,

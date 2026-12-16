@@ -14,7 +14,7 @@ import java.nio.file.Path;
  * </pre>
  *
  * Parses a DICOM fixture, round-trips it through MPEG-2 (built in, no FFmpeg needed) and back to
- * Explicit VR Little Endian, then decodes a small H.264 file. H.264 is decoded by the linked
+ * Explicit VR Little Endian, then decodes a small HEVC file. HEVC is decoded by the linked
  * FFmpeg, or else by an {@code ffmpeg} command on PATH, so check-natives.sh starts this class
  * with that command out of reach; only then does the decode prove FFmpeg is linked in.
  */
@@ -39,16 +39,16 @@ public final class LoadCheck {
         if (!Dcmnorm.readJson(back).contains("\"" + EXPLICIT_VR_LE + "\"")) {
             throw new AssertionError("MPEG-2 round trip did not come back as Explicit VR Little Endian");
         }
-        String h264 = Path.of(args[0]).resolve("video").resolve("h264").resolve("h264_small.dcm").toString();
-        String h264Back = dir.resolve("h264-back.dcm").toString();
-        Dcmnorm.transcode(h264, h264Back, EXPLICIT_VR_LE);
-        String json = Dcmnorm.readJson(h264Back);
+        String hevc = Path.of(args[0]).resolve("video").resolve("hevc").resolve("hevc_small.dcm").toString();
+        String hevcBack = dir.resolve("hevc-back.dcm").toString();
+        Dcmnorm.transcode(hevc, hevcBack, EXPLICIT_VR_LE);
+        String json = Dcmnorm.readJson(hevcBack);
         if (!json.contains("\"" + EXPLICIT_VR_LE + "\"")) {
-            throw new AssertionError("H.264 did not decode to Explicit VR Little Endian");
+            throw new AssertionError("HEVC did not decode to Explicit VR Little Endian");
         }
         if (!json.matches("(?s).*\"NumberOfFrames\"\\s*:\\s*\"?5\"?\\s*[,}].*")) {
-            throw new AssertionError("h264_small should decode to its 5 frames: " + json);
+            throw new AssertionError("hevc_small should decode to its 5 frames: " + json);
         }
-        System.out.println("ok: parse + MPEG-2 round trip (built in) + H.264 decode (linked FFmpeg)");
+        System.out.println("ok: parse + MPEG-2 round trip (built in) + HEVC decode (linked FFmpeg)");
     }
 }

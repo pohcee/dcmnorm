@@ -4,8 +4,11 @@
     python3 test/files/video/check_clips.py   (if pydicom 2.4+ is installed)
 
 Fails unless every manifest file exists, every DICOM opens with matching Rows, Columns,
-NumberOfFrames and TransferSyntaxUID, PixelData is one fragment holding the stream, every `real`
-clip is credited in SOURCES.md, the clips take at most 4 MB and the directory at most 15 MB.
+NumberOfFrames and TransferSyntaxUID, PhotometricInterpretation (MONOCHROME2 if grey, else
+YBR_PARTIAL_420) and PlanarConfiguration (0, only with three samples) are right, PixelData is one
+fragment holding the stream, every `real` clip is credited in SOURCES.md, a clip's damaged frames are
+sorted, in range and fewer than its frames, a list of hashes is as long as the clip has frames, and
+the directory takes at most 8 MB (the plan's bound after the H.264 stage; 15 MB is the final one).
 """
 
 import json
@@ -14,11 +17,10 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-LIMIT = 15 * 1024 * 1024
-CLIPS_LIMIT = 4 * 1024 * 1024
+LIMIT = 8 * 1024 * 1024
 FIELDS = [
     "file", "codec", "container", "transfer_syntax", "dicom", "width", "height", "frames", "fps",
-    "interlaced", "grey", "markers", "damaged_frames", "kind", "decoded_sha256",
+    "interlaced", "grey", "bit_depth", "chroma", "markers", "damaged_frames", "kind", "decoded_sha256",
 ]
 
 
@@ -70,6 +72,19 @@ def main():
             fail(f"{name}: real clip is not recorded in SOURCES.md")
         if entry["kind"] not in ("synthetic", "real"):
             fail(f"{name}: kind {entry['kind']}")
+        if entry["chroma"] not in ("400", "420", "422") or entry["bit_depth"] not in (8, 10):
+            fail(f"{name}: chroma {entry['chroma']}, bit depth {entry['bit_depth']}")
+        damaged = entry["damaged_frames"]
+        if damaged != sorted(set(damaged)) or any(not 0 <= i < entry["frames"] for i in damaged):
+            fail(f"{name}: damaged_frames {damaged} are not sorted, distinct and in range")
+        if len(damaged) >= entry["frames"]:
+            fail(f"{name}: {len(damaged)} damaged of {entry['frames']} frames")
+        hashes = entry["decoded_sha256"]
+        if hashes is not None and len(hashes) != entry["frames"]:
+            fail(f"{name}: {len(hashes)} hashes for {entry['frames']} frames")
+        if hashes is not None and [i for i, h in enumerate(hashes) if h is None] not in (
+                [], damaged):
+            fail(f"{name}: hashes are null at other frames than the damaged ones")
         path = HERE / entry["dicom"]
         if not path.is_file():
             fail(f"{entry['dicom']}: missing")
@@ -85,6 +100,12 @@ def main():
                 fail(f"{label}: {attr} {got} != {want}")
         if ds.SamplesPerPixel != (1 if entry["grey"] else 3):
             fail(f"{label}: SamplesPerPixel {ds.SamplesPerPixel}")
+        photometric = "MONOCHROME2" if entry["grey"] else "YBR_PARTIAL_420"
+        if ds.PhotometricInterpretation != photometric:
+            fail(f"{label}: PhotometricInterpretation {ds.PhotometricInterpretation}, expected {photometric}")
+        planar = ds.get("PlanarConfiguration")
+        if planar != (None if entry["grey"] else 0):
+            fail(f"{label}: PlanarConfiguration {planar}")
         offsets, frags = fragments(ds.PixelData)
         if len(frags) != 1:
             fail(f"{label}: {len(frags)} fragments, expected 1")
@@ -97,10 +118,8 @@ def main():
 
     total = sum(p.stat().st_size for p in HERE.rglob("*") if p.is_file())
     if total > LIMIT:
-        fail(f"directory is {total} bytes, over 15 MB")
+        fail(f"directory is {total} bytes, over 8 MB")
     clips = sum(p.stat().st_size for p in HERE.rglob("*") if p.is_file() and p.parent != HERE)
-    if clips > CLIPS_LIMIT:
-        fail(f"the clips are {clips} bytes, over 4 MB")
 
     for message in errors:
         print("FAIL:", message)

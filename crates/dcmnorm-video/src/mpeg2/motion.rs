@@ -315,6 +315,12 @@ pub(crate) fn write_component(w: &mut BitWriter, f_code: u32, prediction: i32, v
     w.put((magnitude & ((1 << r_size) - 1)) as u32, r_size);
 }
 
+/// `value // 2`, the division of 4.1: to the nearest integer, and halves away from zero.
+fn divided_by_2(value: i32) -> i32 {
+    let nearest = value.abs().div_euclid(2) + value.abs().rem_euclid(2);
+    value.signum() * nearest
+}
+
 /// 7.6.3.6: the dual prime vector from `sent`, which is for the field of the same parity, to the
 /// field of the other parity. `distance` is how many fields away that is, and `parity` is that of
 /// the predicted field.
@@ -324,8 +330,7 @@ pub(crate) fn opposite_parity(
     distance: i32,
     parity: usize,
 ) -> Vector {
-    // "//": to the nearest, halves away from zero.
-    let scaled = sent.map(|v| (v * distance + i32::from(v > 0)) >> 1);
+    let scaled = sent.map(|component| divided_by_2(component * distance));
     let shift = if parity == 0 { -1 } else { 1 };
     [scaled[0] + correction[0], scaled[1] + shift + correction[1]]
 }
@@ -554,5 +559,10 @@ mod tests {
         assert_eq!(opposite_parity([5, -5], [0, 0], 3, 0), [8, -9]);
         assert_eq!(opposite_parity([4, 6], [-1, 1], 3, 1), [5, 11]);
         assert_eq!(opposite_parity([0, 0], [0, 0], 1, 0), [0, -1]);
+        // The examples of 4.1 are 3//2 = 2 and -3//2 = -2.
+        for (value, half) in [(3, 2), (-3, -2), (1, 1), (-1, -1), (2, 1), (-2, -1), (0, 0)] {
+            assert_eq!(divided_by_2(value), half);
+            assert_eq!(opposite_parity([value, 0], [0, 0], 1, 1), [half, 1]);
+        }
     }
 }

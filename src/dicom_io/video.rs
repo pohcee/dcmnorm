@@ -4,10 +4,14 @@
 //! `mpeg.rs` decides what comes here and what goes to FFmpeg.
 
 use std::borrow::Cow;
+use std::ops::Range;
 
+use dcmnorm_core::dictionary::UidDictionary;
 use dcmnorm_core::{DataElement, PrimitiveValue, VR};
-use dcmnorm_dictionary::tags;
+use dcmnorm_dictionary::{tags, uids, StandardSopClassDictionary};
 use dcmnorm_object::DefaultDicomObject;
+use dcmnorm_video::h264::encode::{self as h264, H264Config, Level};
+use dcmnorm_video::movie::MovieFormat;
 use dcmnorm_video::mpeg2::{self, nearest_frame_rate, Mpeg2Config, DEFAULT_QUANTISER};
 use dcmnorm_video::{
     container, decode_frames, decode_segment, from_grey8, from_rgb8, index, to_grey8, to_rgb8,
@@ -15,7 +19,12 @@ use dcmnorm_video::{
     VideoCodec, VideoError, VideoIndex,
 };
 
-use super::io::{interleave_planar_frame, is_planar, normalize_transfer_syntax_uid};
+use super::grey_look::{
+    allows_grey_only, become_colour, forget_stored_values, has_window, GreyLook, Window,
+};
+use super::io::{
+    interleave_planar_frame, is_planar, normalize_transfer_syntax_uid, transcode_in_memory,
+};
 use super::mpeg::{self, Shape};
 use super::timing;
 
@@ -38,6 +47,15 @@ pub(crate) fn video_codec_of(uid: &str) -> Option<VideoCodec> {
         | "1.2.840.10008.1.2.4.106" => Some(VideoCodec::H264),
         "1.2.840.10008.1.2.4.107" | "1.2.840.10008.1.2.4.108" => Some(VideoCodec::Hevc),
         _ => None,
+    }
+}
+
+/// What people call the codec of a video transfer syntax.
+pub(crate) fn name_of(uid: &str) -> &'static str {
+    match video_codec_of(uid) {
+        Some(VideoCodec::H264) => "H.264",
+        Some(VideoCodec::Hevc) => "HEVC",
+        _ => "MPEG-2",
     }
 }
 
@@ -74,9 +92,22 @@ impl From<VideoError> for OpenError {
 impl From<OpenError> for String {
     fn from(error: OpenError) -> Self {
         match error {
-            OpenError::Video(error) => error.to_string(),
+            OpenError::Video(error) => explained(&error),
             OpenError::Other(text) => text,
         }
+    }
+}
+
+/// The text of an error, with what helps where the file is valid but uses something that isn't read.
+/// FFmpeg may read it. It isn't asked, because its answer would depend on the machine.
+pub(crate) fn explained(error: &VideoError) -> String {
+    match error {
+        VideoError::Unsupported(_) => format!(
+            "{error}. dcmnorm can't read this video, with or without FFmpeg. What helps is to \
+             convert it first, with another tool, to 8-bit H.264 with 4:2:0 chroma, one frame size \
+             and BT.709 colours"
+        ),
+        _ => error.to_string(),
     }
 }
 
@@ -160,6 +191,15 @@ impl DicomVideo<'_> {
         Ok(buffer)
     }
 
+    /// An error if the colours that the video begins with can't be converted. They may change later,
+    /// so decoding asks each frame for its own.
+    pub(crate) fn check_colour(&self) -> Result<(), VideoError> {
+        if self.samples_per_pixel == 1 || self.index.chroma == ChromaFormat::Grey {
+            return Ok(());
+        }
+        self.index.color.matrix.supported(self.index.chroma)
+    }
+
     /// The samples of a frame at Rows x Columns, unless it is damaged.
     fn pixels(&self, number: u32, frame: &Frame) -> Result<Vec<u8>, VideoError> {
         if let FrameStatus::Damaged(reason) = &frame.status {
@@ -179,12 +219,20 @@ impl DicomVideo<'_> {
 
 /// Whether all frames together are short enough for the 32-bit length of native pixel data.
 pub(crate) fn check_fits_native(video: &DicomVideo) -> Result<(), String> {
-    match too_long_for_native(video) {
-        Some(reason) => Err(format!(
-            "{reason}; use a compressed transfer syntax, such as {LOSSLESS}"
-        )),
-        None => Ok(()),
-    }
+    let Some(reason) = too_long_for_native(video) else {
+        return Ok(());
+    };
+    // Any conversion holds all of the frames, so a long video needs other advice than a compressed
+    // transfer syntax.
+    let bytes = u128::from(video.index.frame_count()) * u128::from(video.frame_len());
+    let tenths = bytes.div_ceil(100_000_000);
+    Err(format!(
+        "{reason}. A compressed transfer syntax such as {LOSSLESS} has no such limit, but \
+         converting to it takes at least {}.{} GB of memory here. Without that, render single \
+         frames, or split the video into shorter ones with another tool first",
+        tenths / 10,
+        tenths % 10
+    ))
 }
 
 pub(crate) fn too_long_for_native(video: &DicomVideo) -> Option<String> {
@@ -217,7 +265,7 @@ pub(crate) fn decode_all(video: &DicomVideo) -> Result<(Vec<u8>, u32), String> {
             Ok(())
         },
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| explained(&e))?;
     if pixels.len() as u64 != u64::from(frames) * video.frame_len() {
         return Err(format!("the video did not decode to {frames} frames"));
     }
@@ -234,14 +282,91 @@ pub(crate) fn decode_one(video: &DicomVideo, frame: u32) -> Result<Vec<u8>, Stri
         )
     })?;
     video.room_for(1)?;
-    #[cfg(test)]
-    counters::add_segments(1);
-    let wanted = frame..frame + 1;
-    let decoded = decode_segment(&video.stream, &video.index, segment, wanted)
-        .map_err(|e| e.to_string())?
+    let decoded = frames_of_segment(video, segment, frame..frame + 1)
+        .map_err(|e| explained(&e))?
         .pop()
         .ok_or_else(|| format!("frame {frame} did not decode"))?;
-    video.pixels(frame, &decoded).map_err(|e| e.to_string())
+    video.pixels(frame, &decoded).map_err(|e| explained(&e))
+}
+
+/// `decode_segment`, which the tests can ask how many pictures it took.
+fn frames_of_segment(
+    video: &DicomVideo,
+    segment: usize,
+    wanted: Range<u32>,
+) -> Result<Vec<Frame>, VideoError> {
+    #[cfg(test)]
+    counters::add_pictures(dcmnorm_video::decoded_pictures(
+        &video.stream,
+        &video.index,
+        segment,
+        wanted.clone(),
+    )?);
+    decode_segment(&video.stream, &video.index, segment, wanted)
+}
+
+/// Whether the object's H.264 stream holds slices of a second view (nal_unit_type 20), which our
+/// decoder passes over.
+pub(crate) fn has_second_view(object: &DefaultDicomObject) -> bool {
+    let Ok((stream, _)) = stream_of(object, VideoCodec::H264) else {
+        return false;
+    };
+    stream
+        .windows(4)
+        .any(|w| w[..3] == [0, 0, 1] && w[3] & 0x1F == 20)
+}
+
+/// How the object's H.264 stream packs two views into its frames: the frame_packing_arrangement_type
+/// of the first SEI message that tells. 5 is left and right frames in turn. 6 is a picture that is 2D,
+/// which there may be among others, so that is only said of a stream that has no other type.
+pub(crate) fn frame_packing(object: &DefaultDicomObject) -> Option<u8> {
+    const SEI: u8 = 6;
+    const FRAME_PACKING: u32 = 45;
+    const TWO_D: u8 = 6;
+    let (stream, _) = stream_of(object, VideoCodec::H264).ok()?;
+    let units = (0..stream.len().saturating_sub(4))
+        .filter(|&at| stream[at..at + 3] == [0, 0, 1] && stream[at + 3] & 0x1F == SEI);
+    let mut flat = None;
+    for at in units {
+        let rest = &stream[at + 4..];
+        let end = rest.windows(3).position(|w| w[..2] == [0, 0] && w[2] <= 1);
+        let unit = dcmnorm_video::h264::unescaped(&rest[..end.unwrap_or(rest.len())]);
+        let mut unit = &unit[..];
+        // A type and a length, each in bytes of 255 and a last one, and that many bytes.
+        let number = |unit: &mut &[u8]| {
+            let mut sum = 0u32;
+            loop {
+                let (&byte, behind) = unit.split_first()?;
+                *unit = behind;
+                sum = sum.checked_add(byte.into())?;
+                if byte != 255 {
+                    return Some(sum);
+                }
+            }
+        };
+        while let (Some(kind), Some(length)) = (number(&mut unit), number(&mut unit)) {
+            if kind == FRAME_PACKING {
+                // An id in Exp-Golomb code, a flag that ends an arrangement, and the type.
+                let mut first = [0; 8];
+                first
+                    .iter_mut()
+                    .zip(unit)
+                    .for_each(|(to, from)| *to = *from);
+                let bits = u64::from_be_bytes(first);
+                let zeros = bits.leading_zeros();
+                let flag = 2 * zeros + 1;
+                if flag + 8 <= 64 && bits << flag >> 63 == 0 {
+                    match (bits << (flag + 1) >> 57) as u8 {
+                        kind @ ..TWO_D => return Some(kind),
+                        TWO_D => flat = Some(TWO_D),
+                        _ => {}
+                    }
+                }
+            }
+            unit = unit.get(length as usize..).unwrap_or(&[]);
+        }
+    }
+    flat
 }
 
 /// The rate to signal in a stream with this label, or why the video must not have the label and
@@ -258,23 +383,10 @@ pub(crate) fn check_label(
     samples: u16,
     fps: f64,
 ) -> Result<Rational, String> {
-    label(uid, width, height, samples, fps, true)
+    label_written(uid, width, height, samples, fps, &[])
 }
 
-/// `check_label` for a caller that knows whether H.264 can be written here.
-#[cfg(test)]
-pub(crate) fn label(
-    uid: &str,
-    width: u32,
-    height: u32,
-    samples: u16,
-    fps: f64,
-    h264: bool,
-) -> Result<Rational, String> {
-    label_written(uid, width, height, samples, fps, &[], h264)
-}
-
-/// `label` for a file whose rates are known as written.
+/// `check_label` for a file whose rates are known as written.
 #[cfg(test)]
 pub(crate) fn label_written(
     uid: &str,
@@ -283,7 +395,6 @@ pub(crate) fn label_written(
     samples: u16,
     fps: f64,
     written: &[Written],
-    h264: bool,
 ) -> Result<Rational, String> {
     let video = Candidate {
         width,
@@ -293,7 +404,7 @@ pub(crate) fn label_written(
         written,
         oblong: None,
     };
-    label_video(uid, &video, h264)
+    label_video(uid, &video)
 }
 
 /// What decides which label a video may have.
@@ -336,9 +447,9 @@ impl Broken {
     }
 }
 
-fn label_video(uid: &str, video: &Candidate<'_>, h264: bool) -> Result<Rational, String> {
+fn label_video(uid: &str, video: &Candidate<'_>) -> Result<Rational, String> {
     rate_for(uid, video).map_err(|broken| {
-        if let Some(reason) = mpeg::refuse_fragmentable(uid) {
+        if let Some(reason) = mpeg::refuse_read_only(uid) {
             return reason;
         }
         let Broken {
@@ -352,30 +463,35 @@ fn label_video(uid: &str, video: &Candidate<'_>, h264: bool) -> Result<Rational,
         if contradictory.is_empty() {
             contradictory = names_in_conflict(video.written);
         }
-        let other = [MAIN_LEVEL, HIGH_LEVEL]
+        let other = [MAIN_LEVEL, HIGH_LEVEL, H264_LEVEL_41, H264_LEVEL_42]
             .into_iter()
             .find(|other| rate_for(other, video).is_ok());
-        let advice = match (other, h264_for(video.width, video.height, video.fps)) {
+        let advice = match other {
             // Every video syntax would signal one of them and contradict the other. (Where the
             // image fits none of them, correcting does not help.)
-            (other, target)
-                if !contradictory.is_empty() && (rate || other.is_some() || target.is_some()) =>
-            {
+            other if !contradictory.is_empty() && (rate || other.is_some()) => {
                 format!(
                     "Correct {} first, which contradict each other, or use {LOSSLESS}, which has \
                      no frame rate of its own.",
                     contradictory.join(" and ")
                 )
             }
-            (Some(other), _) => format!("Use {other} instead."),
-            // H.264 takes the rate and the shape of the pixels, and lossless HTJ2K keeps the
-            // pixels too.
-            (None, Some(target)) if h264 && (rate || video.oblong.is_some()) => {
-                format!("Use {target} (H.264) or {LOSSLESS} instead.")
+            Some(other @ (MAIN_LEVEL | HIGH_LEVEL)) => format!("Use {other} instead."),
+            Some(other) => {
+                let codec = if video.samples == 1 {
+                    "H.264, which turns grey into colour"
+                } else {
+                    "H.264"
+                };
+                // H.264 takes the rate and the shape of the pixels, and lossless HTJ2K keeps the
+                // pixels too.
+                if rate || video.oblong.is_some() {
+                    format!("Use {other} ({codec}) or {LOSSLESS} instead.")
+                } else {
+                    format!("Use {other} ({codec}) instead.")
+                }
             }
-            (None, Some(target)) if h264 => format!("Use {target} (H.264) instead."),
-            (None, Some(target)) => format!("{target} (H.264) allows it. {}", no_h264_here()),
-            (None, None) => {
+            None => {
                 format!("No video transfer syntax that dcmnorm writes allows it; use {LOSSLESS}.")
             }
         };
@@ -383,23 +499,17 @@ fn label_video(uid: &str, video: &Candidate<'_>, h264: bool) -> Result<Rational,
     })
 }
 
-/// Why a stream may not name a rate other than the one recorded.
-const RATE_RULE: &str = "Cine Rate and Frame Time are to agree with the stream";
-
-/// What to do when H.264 would be the answer but cannot be written.
-fn no_h264_here() -> String {
-    if cfg!(any(feature = "ffmpeg-codec-linked", target_arch = "wasm32")) {
-        format!(
-            "This build cannot write it (the `dcmnorm` command can where FFmpeg is installed); \
-             use {LOSSLESS} here."
-        )
-    } else {
-        format!(
-            "Writing it needs the `ffmpeg` command, which was not found on PATH: install FFmpeg, or \
-             use {LOSSLESS}, which needs nothing else."
-        )
+/// The level of H.264 that a transfer syntax allows, of those that we write.
+fn h264_level(uid: &str) -> Option<Level> {
+    match uid {
+        H264_LEVEL_41 => Some(Level::L4_1),
+        H264_LEVEL_42 => Some(Level::L4_2),
+        _ => None,
     }
 }
+
+/// Why a stream may not name a rate other than the one recorded.
+const RATE_RULE: &str = "Cine Rate and Frame Time are to agree with the stream";
 
 /// A rate that is refused, to three decimals, or more where it would look like one of `allowed`.
 fn shown(fps: f64, allowed: &[Rational]) -> String {
@@ -417,7 +527,7 @@ fn shown(fps: f64, allowed: &[Rational]) -> String {
         .to_string()
 }
 
-/// The rate to signal, or the rule of PS3.5 8.2.5 and 8.2.6 that the video breaks.
+/// The rate to signal, or the rule of PS3.5 8.2.5 to 8.2.8 that the video breaks.
 fn rate_for(uid: &str, video: &Candidate<'_>) -> Result<Rational, Broken> {
     let &Candidate {
         width,
@@ -545,9 +655,35 @@ fn rate_for(uid: &str, video: &Candidate<'_>) -> Result<Rational, Broken> {
             });
             Ok(*nearest.expect("a rate fits"))
         }
-        _ => Err(Broken::image(format!(
-            "{uid} is not an MPEG-2 transfer syntax"
-        ))),
+        _ => {
+            let Some(level) = h264_level(uid) else {
+                return Err(Broken::image(format!(
+                    "{uid} is no video transfer syntax that dcmnorm writes"
+                )));
+            };
+            let fits = |rate: &Rational| {
+                h264::level_needed(width, height, *rate, &[]).is_some_and(|needed| needed <= level)
+            };
+            // Any rate can be signalled, but 1080 lines at 30 frames a second are just what level
+            // 4.1 allows, so a FrameTime of 33 has to be taken for what it means.
+            let rate = [fps, fps.round()]
+                .into_iter()
+                .filter_map(Rational::frame_rate)
+                .find(fits);
+            rate.ok_or_else(|| {
+                let most = if level == Level::L4_1 { 30 } else { 60 };
+                let message = format!(
+                    "{uid} (H.264 level {level}) allows about 1920x1080 at {most} frames a second, \
+                     and more for smaller images, not {width}x{height} at {}",
+                    shown(fps, &[])
+                );
+                if fits(&whole(1)) {
+                    Broken::rate(message)
+                } else {
+                    Broken::image(message)
+                }
+            })
+        }
     }
 }
 
@@ -816,30 +952,6 @@ fn written_rates(object: &DefaultDicomObject) -> Vec<Written> {
     rates
 }
 
-/// The H.264 transfer syntax whose level allows this video (ITU-T H.264 table A-1), if we can write
-/// it: FFmpeg's encoder takes no odd sizes.
-fn h264_for(width: u32, height: u32, fps: f64) -> Option<&'static str> {
-    if width % 2 == 1 || height % 2 == 1 {
-        return None;
-    }
-    let (across, down) = (
-        u64::from(width.div_ceil(16)),
-        u64::from(height.div_ceil(16)),
-    );
-    let macroblocks = across * down;
-    let found = [
-        (H264_LEVEL_41, 8192, 245_760.0),
-        (H264_LEVEL_42, 8704, 522_240.0),
-    ]
-    .into_iter()
-    .find(|&(_, most, a_second)| {
-        macroblocks <= most
-            && across.max(down).pow(2) <= 8 * most
-            && macroblocks as f64 * fps.round() <= a_second
-    });
-    found.map(|(uid, ..)| uid)
-}
-
 /// How the colour of native frames is stored.
 #[derive(Clone, Copy, Debug)]
 enum Layout {
@@ -847,6 +959,13 @@ enum Layout {
     Rgb { planar: bool },
     YbrFull { planar: bool },
     YbrFull422 { planar: bool },
+}
+
+/// The bits of a sample of 8 that are its value, if not all are. Those above BitsStored belong to
+/// something else, such as an overlay.
+fn stored_bits(object: &DefaultDicomObject) -> Option<u8> {
+    let stored = object.get(tags::BITS_STORED)?.uint16().ok()?;
+    (1..8).contains(&stored).then(|| (1 << stored) - 1)
 }
 
 /// The native frames of an object.
@@ -857,10 +976,12 @@ struct Source<'a> {
     height: usize,
     frames: u32,
     frame_len: usize,
+    /// For grey that becomes colour: what its values look like.
+    look: Option<GreyLook>,
 }
 
 impl<'a> Source<'a> {
-    fn of(object: &'a DefaultDicomObject, shape: &Shape) -> Result<Self, String> {
+    fn of(object: &'a DefaultDicomObject, shape: &Shape, colour: bool) -> Result<Self, String> {
         let number = |tag| object.get(tag).and_then(|e| e.uint16().ok());
         let bits_allocated =
             number(tags::BITS_ALLOCATED).ok_or("missing BitsAllocated attribute")?;
@@ -882,6 +1003,7 @@ impl<'a> Source<'a> {
         let planar = is_planar(object, shape.samples_per_pixel);
         let layout = match (shape.samples_per_pixel, photometric.as_str()) {
             (1, "MONOCHROME2" | "") => Layout::Grey,
+            (1, "MONOCHROME1") if colour => Layout::Grey,
             (3, "RGB" | "") => Layout::Rgb { planar },
             (3, "YBR_FULL" | "YBR_ICT") => Layout::YbrFull { planar },
             // Its chroma is shared by two columns.
@@ -910,13 +1032,15 @@ impl<'a> Source<'a> {
         // No longer than PixelData, so it fits.
         let frame_len = frame_len as usize;
 
-        // Bits above BitsStored belong to something else, such as an overlay.
-        if let Some(stored @ 1..=7) = number(tags::BITS_STORED) {
-            let mask = (1u8 << stored) - 1;
+        if let Some(mask) = stored_bits(object) {
             pixels.to_mut().iter_mut().for_each(|v| *v &= mask);
         }
+        let frame = |n: u32| &pixels[n as usize * frame_len..][..frame_len];
+        let look = (colour && matches!(layout, Layout::Grey))
+            .then(|| GreyLook::of(object, frames, &frame));
         Ok(Source {
             pixels,
+            look,
             layout,
             width: usize::from(shape.columns),
             height: usize::from(shape.rows),
@@ -934,7 +1058,17 @@ impl<'a> Source<'a> {
             stored.iter().copied().skip(first).step_by(step).collect()
         };
         let (chroma, planes) = match self.layout {
-            Layout::Grey => return from_grey8(stored, width, height),
+            Layout::Grey => {
+                return match &self.look {
+                    Some(look) => {
+                        let table = look.table(number);
+                        let shown: Vec<u8> =
+                            stored.iter().map(|&v| table[usize::from(v)]).collect();
+                        from_grey8(&shown, width, height)
+                    }
+                    None => from_grey8(stored, width, height),
+                }
+            }
             Layout::Rgb { planar: false } => return from_rgb8(stored, width, height),
             Layout::Rgb { planar: true } => {
                 let rgb = interleave_planar_frame(stored, count, 3, 1);
@@ -986,22 +1120,13 @@ impl<'a> Source<'a> {
     }
 }
 
-/// The native frames of `object` as one MPEG-2 stream that may be labelled `uid`.
+/// The native frames of `object` as one video that may be labelled `uid`: a bare MPEG-2 stream, or
+/// H.264 in an MP4 file (PS3.5 8.2.7 wants a container).
 pub(crate) fn encode(object: &DefaultDicomObject, uid: &str) -> Result<Vec<u8>, String> {
     let shape = Shape::of(object)?;
-    let source = Source::of(object, &shape)?;
-    // A file without timing is taken to be at 25 frames a second, the one rate that every size may
-    // have: the attributes say nothing, so the stream disagrees with none. A recorded rate that the
-    // label cannot signal is refused (PS3.5 8.2.5 and 8.2.6); for Main Level the stream still
-    // names the nearest rate.
-    let recorded = timing::recorded_frame_rate(object).filter(|_| source.frames > 1);
-    let fps = recorded.unwrap_or(25.0);
-    // Main Level still signals the nearest rate, but a refusal is advised by what High Level takes.
-    let written = if recorded.is_some() {
-        written_rates(object)
-    } else {
-        Vec::new()
-    };
+    let level = h264_level(uid);
+    let source = Source::of(object, &shape, level.is_some())?;
+    let (fps, written) = rates_of(object, source.frames);
     let video = Candidate {
         width: u32::from(shape.columns),
         height: u32::from(shape.rows),
@@ -1010,9 +1135,20 @@ pub(crate) fn encode(object: &DefaultDicomObject, uid: &str) -> Result<Vec<u8>, 
         written: &written,
         oblong: oblong_pixels(object),
     };
-    let frame_rate = label_video(uid, &video, true)
-        // Only a refusal needs to know about FFmpeg.
-        .or_else(|_| label_video(uid, &video, mpeg::can_write_h264()))?;
+    let frame_rate = label_video(uid, &video)?;
+    if let Some(highest_level) = level {
+        let config = H264Config {
+            width: video.width,
+            height: video.height,
+            frame_rate,
+            quantiser: h264::DEFAULT_QUANTISER,
+            highest_level,
+        };
+        let video = h264::encode(&config, source.frames, &mut |n| source.frame(n));
+        return video
+            .map(|video| video.to_movie(MovieFormat::Mp4))
+            .map_err(|e| format!("{e}; use {LOSSLESS}"));
+    }
     let config = Mpeg2Config {
         width: video.width,
         height: video.height,
@@ -1021,6 +1157,173 @@ pub(crate) fn encode(object: &DefaultDicomObject, uid: &str) -> Result<Vec<u8>, 
     };
     mpeg2::encode(&config, source.frames, &|n| source.frame(n))
         .map_err(|e| format!("{e}; use {LOSSLESS}"))
+}
+
+/// Frames a second, and what that is from. A file without timing is taken to be at 25 frames a
+/// second, the one rate that every size may have: the attributes say nothing, so the stream disagrees
+/// with none. A recorded rate that the label cannot signal is refused (PS3.5 8.2.5 to 8.2.8); for
+/// MPEG-2 at Main Level the stream still names the nearest rate.
+fn rates_of(object: &DefaultDicomObject, frames: u32) -> (f64, Vec<Written>) {
+    match timing::recorded_frame_rate(object).filter(|_| frames > 1) {
+        // Main Level still signals the nearest rate, but a refusal is advised by what High Level
+        // takes.
+        Some(recorded) => (recorded, written_rates(object)),
+        None => (25.0, Vec::new()),
+    }
+}
+
+/// What the grey of a native video will look like in H.264. Where its pixels are to be changed before
+/// the conversion, this is taken before that, as [`conversion_note`] does: the changes might make
+/// the window look useless, or useful. `None` if the window plays no part, or the conversion will be
+/// refused.
+pub(crate) fn look_in_h264(object: &DefaultDicomObject, uid: &str) -> Option<GreyLook> {
+    h264_level(normalize_transfer_syntax_uid(uid))?;
+    let shape = Shape::of(object).ok()?;
+    if shape.samples_per_pixel != 1 || !has_window(object) {
+        return None;
+    }
+    Source::of(object, &shape, true).ok()?.look
+}
+
+/// Stores the native grey frames `pixels` of `object` as `look` shows them, so that there is nothing
+/// left to decide.
+pub(crate) fn fix_look(
+    object: &mut DefaultDicomObject,
+    look: &GreyLook,
+    pixels: &mut [u8],
+    frame_len: usize,
+) {
+    let mask = stored_bits(object).unwrap_or(u8::MAX);
+    for (number, frame) in pixels.chunks_exact_mut(frame_len).enumerate() {
+        let table = look.table(number as u32);
+        for value in frame {
+            *value = table[usize::from(*value & mask)];
+        }
+    }
+    forget_stored_values(object);
+    mpeg::set_eight_bits(object);
+    object.put(DataElement::new(
+        tags::PHOTOMETRIC_INTERPRETATION,
+        VR::CS,
+        PrimitiveValue::from("MONOCHROME2"),
+    ));
+}
+
+/// What the conversion of `object` to `uid` changes for good (`mpeg::video_conversion_note`).
+pub(crate) fn conversion_note(object: &DefaultDicomObject, uid: &str) -> Option<String> {
+    let source_uid = normalize_transfer_syntax_uid(object.meta().transfer_syntax());
+    (source_uid != normalize_transfer_syntax_uid(uid))
+        .then(|| encoding_note(object, uid))
+        .flatten()
+}
+
+/// The same for encoding it in any case, as redaction does (`mpeg::video_redaction_note`).
+pub(crate) fn encoding_note(object: &DefaultDicomObject, uid: &str) -> Option<String> {
+    let uid = normalize_transfer_syntax_uid(uid);
+    if h264_level(uid).is_none() || object.get(tags::PIXEL_DATA).is_none() {
+        return None;
+    }
+    let shape = Shape::of(object).ok()?;
+    let mut note = Vec::new();
+    if shape.samples_per_pixel == 1 {
+        note.push(grey_note(object, &shape)?);
+    }
+    for (name, odd) in [("Rows", shape.rows), ("Columns", shape.columns)] {
+        if odd % 2 == 1 {
+            note.push(format!(
+                "{name} is now {}, not {odd}, as H.264 has even sizes only: the last line is there \
+                 twice",
+                u32::from(odd) + 1
+            ));
+        }
+    }
+    (!note.is_empty()).then(|| note.join(". "))
+}
+
+/// What becomes of a grey video in H.264.
+fn grey_note(object: &DefaultDicomObject, shape: &Shape) -> Option<String> {
+    // Only with a window do the pixels decide anything.
+    let (window, frames) = if has_window(object) {
+        let native = match object.element(tags::PIXEL_DATA).ok()?.fragments() {
+            None => Cow::Borrowed(object),
+            Some(_) => Cow::Owned(
+                transcode_in_memory(object.clone(), uids::EXPLICIT_VR_LITTLE_ENDIAN).ok()?,
+            ),
+        };
+        let source = Source::of(&native, shape, true).ok()?;
+        (source.look?.window, source.frames)
+    } else {
+        (Window::Absent, 0)
+    };
+    let fixed = match window {
+        Window::Applied { .. } => ", with the window of the file fixed in",
+        Window::PerFrame { .. } => ", with the window of each frame fixed in",
+        _ => "",
+    };
+    let mut note = format!(
+        "the grey video is now in colour for good, as H.264 in DICOM has no grey{fixed}: it can't be \
+         windowed any more"
+    );
+    let of_pictures = |blanked: u32, pictures: u32| {
+        let s = if pictures == 1 { "" } else { "s" };
+        format!("{blanked} of the {pictures} frame{s} with a picture")
+    };
+    match window {
+        Window::Applied { blanked, pictures } if blanked > 0 => {
+            let count = of_pictures(blanked, pictures);
+            note += &format!(". The window shows next to nothing of {count}");
+        }
+        Window::PerFrame { blanked } if blanked > 0 => {
+            note += &format!(
+                ". But {blanked} of {frames} frames show the whole range of grey, as their windows \
+                 show next to nothing of them"
+            );
+        }
+        Window::Ignored { blanked, pictures } => {
+            let count = if pictures == 0 {
+                "the video".to_owned()
+            } else {
+                of_pictures(blanked, pictures)
+            };
+            note += &format!(
+                ". The window of the file was ignored, as it shows next to nothing of {count}: the \
+                 whole range of grey is shown instead"
+            );
+        }
+        Window::Unusable => {
+            note +=
+                ". The window of the file was ignored, as it can't be used: the whole range of \
+                     grey is shown instead";
+        }
+        _ => {}
+    }
+    let text = |tag| object.get(tag).and_then(|e| e.to_str().ok());
+    let class = text(tags::SOP_CLASS_UID).unwrap_or_default();
+    let class = class.trim_end_matches(['\0', ' ']);
+    if allows_grey_only(class) {
+        let name = StandardSopClassDictionary
+            .by_uid(class)
+            .map_or(class, |entry| entry.name);
+        note += &format!(". {name} allows grey images only, so strict readers may refuse the file");
+    }
+    let count = text(tags::NUMBER_OF_FRAMES).and_then(|n| n.trim().parse().ok());
+    let (fps, written) = rates_of(object, count.unwrap_or(1));
+    let video = Candidate {
+        width: u32::from(shape.columns),
+        height: u32::from(shape.rows),
+        samples: 1,
+        fps,
+        written: &written,
+        oblong: oblong_pixels(object),
+    };
+    let inverted =
+        text(tags::PHOTOMETRIC_INTERPRETATION).is_some_and(|p| p.trim() == "MONOCHROME1");
+    let mpeg2 = [MAIN_LEVEL, HIGH_LEVEL]
+        .into_iter()
+        .find(|uid| !inverted && label_video(uid, &video).is_ok());
+    let mpeg2 = mpeg2.map_or(String::new(), |uid| format!(", and so does {uid} (MPEG-2)"));
+    note += &format!(". {LOSSLESS} keeps it grey{mpeg2}");
+    Some(note)
 }
 
 /// PixelAspectRatio where it says that the pixels are not square, which High Level does not allow
@@ -1036,15 +1339,27 @@ fn oblong_pixels(object: &DefaultDicomObject) -> Option<(u32, u32)> {
     }
 }
 
-/// What an encoded object says about its pixels (PS3.5 8.2.5 and 8.2.6).
+/// What an encoded object says about its pixels (PS3.5 8.2.5 to 8.2.8).
 pub(crate) fn set_encoded_attributes(object: &mut DefaultDicomObject, uid: &str) {
-    if normalize_transfer_syntax_uid(uid) == HIGH_LEVEL {
+    let uid = normalize_transfer_syntax_uid(uid);
+    if uid == HIGH_LEVEL {
         object.remove_element(tags::PIXEL_ASPECT_RATIO);
     }
-    let colour = object
-        .get(tags::SAMPLES_PER_PIXEL)
-        .and_then(|e| e.uint16().ok())
-        .is_some_and(|samples| samples == 3);
+    let number = |object: &DefaultDicomObject, tag| object.get(tag).and_then(|e| e.uint16().ok());
+    let mut colour = number(object, tags::SAMPLES_PER_PIXEL) == Some(3);
+    if h264_level(uid).is_some() {
+        if !colour {
+            become_colour(object);
+            colour = true;
+        }
+        // The video has one more column or row than an odd size. Rows and Columns say the same, or
+        // every reader would scale the frames.
+        for tag in [tags::ROWS, tags::COLUMNS] {
+            if let Some(odd) = number(object, tag).filter(|n| n % 2 == 1) {
+                object.put(DataElement::new(tag, VR::US, PrimitiveValue::from(odd + 1)));
+            }
+        }
+    }
     let photometric = if colour {
         "YBR_PARTIAL_420"
     } else {
@@ -1075,11 +1390,13 @@ pub(crate) mod counters {
     thread_local! {
         static SEGMENTS: Cell<usize> = const { Cell::new(0) };
         static FRAMES: Cell<usize> = const { Cell::new(0) };
+        static PICTURES: Cell<usize> = const { Cell::new(0) };
     }
 
     pub(crate) fn reset() {
         SEGMENTS.set(0);
         FRAMES.set(0);
+        PICTURES.set(0);
     }
 
     pub(super) fn add_segments(count: usize) {
@@ -1090,7 +1407,16 @@ pub(crate) mod counters {
         FRAMES.set(FRAMES.get() + 1);
     }
 
-    /// Segments given to the decoder.
+    pub(super) fn add_pictures(count: usize) {
+        PICTURES.set(PICTURES.get() + count);
+    }
+
+    /// Pictures that were decoded to get at single frames.
+    pub(crate) fn pictures_decoded() -> usize {
+        PICTURES.get()
+    }
+
+    /// Segments given to the decoder for a whole video.
     pub(crate) fn segments_decoded() -> usize {
         SEGMENTS.get()
     }

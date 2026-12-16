@@ -20,6 +20,8 @@ import init, {
   renderWsi,
   transcode,
   version,
+  indexVideo,
+  VideoSegmentDecoder,
   videoFrameCountNote,
   writeJson,
   writeSpatialRegistration,
@@ -77,18 +79,18 @@ async function main() {
     assert.strictEqual(byUid.get(uid)?.canDecodePixelData, true, `${uid} decode`);
     assert.strictEqual(byUid.get(uid)?.canEncodePixelData, true, `${uid} encode`);
   }
-  // H.264 and HEVC still need FFmpeg, which is not in WASM
-  for (const uid of [
-    "1.2.840.10008.1.2.4.102",
-    "1.2.840.10008.1.2.4.103",
-    "1.2.840.10008.1.2.4.104",
-    "1.2.840.10008.1.2.4.105",
-    "1.2.840.10008.1.2.4.106",
-    "1.2.840.10008.1.2.4.107",
-    "1.2.840.10008.1.2.4.108",
+  // H.264 is built in too, but .103, .105 and .106 are only read. HEVC needs FFmpeg, which is not in WASM
+  for (const [uid, decodes, encodes] of [
+    ["1.2.840.10008.1.2.4.102", true, true],
+    ["1.2.840.10008.1.2.4.103", true, false],
+    ["1.2.840.10008.1.2.4.104", true, true],
+    ["1.2.840.10008.1.2.4.105", true, false],
+    ["1.2.840.10008.1.2.4.106", true, false],
+    ["1.2.840.10008.1.2.4.107", false, false],
+    ["1.2.840.10008.1.2.4.108", false, false],
   ]) {
-    assert.strictEqual(byUid.get(uid)?.canDecodePixelData, false, `${uid} decode`);
-    assert.strictEqual(byUid.get(uid)?.canEncodePixelData, false, `${uid} encode`);
+    assert.strictEqual(byUid.get(uid)?.canDecodePixelData, decodes, `${uid} decode`);
+    assert.strictEqual(byUid.get(uid)?.canEncodePixelData, encodes, `${uid} encode`);
   }
 
   // 2. checkDicom
@@ -546,25 +548,114 @@ async function main() {
     assert.strictEqual(fromUs["0020000D"].Value[0], usJson["0020000D"].Value[0]);
   }
 
-  // videoFrameCountNote (MPEG-2; H.264 and HEVC can't be counted in wasm): nothing for a healthy
-  // video or a file that is no video, the numbers for a wrong NumberOfFrames (made by editing it).
-  {
-    const clip = readFixture("video/mpeg2/ipb_closed.dcm");
+  // videoFrameCountNote (HEVC can't be counted in wasm): nothing for a healthy video or a file that
+  // is no video, the numbers for a wrong NumberOfFrames (made by editing it).
+  assert.strictEqual(videoFrameCountNote(usBytes), undefined, "a file that is no video has no note");
+  assert.strictEqual(videoFrameCountNote(ctBytes), undefined);
+  for (const file of ["video/mpeg2/ipb_closed.dcm", "video/h264/h264_small.dcm"]) {
+    const clip = readFixture(file);
     assert.strictEqual(videoFrameCountNote(clip), undefined, "a healthy video has no note");
     assert.strictEqual(new DicomInstance(clip).videoFrameCountNote(), undefined);
-    assert.strictEqual(videoFrameCountNote(usBytes), undefined, "a file that is no video has no note");
-    assert.strictEqual(videoFrameCountNote(ctBytes), undefined);
     const held = JSON.parse(readTags(clip, ["NumberOfFrames"]))["00280008"];
     const wrong = editTags(clip, { set: { NumberOfFrames: "999" } });
     const note = videoFrameCountNote(wrong);
     assert.strictEqual(typeof note, "string", "a wrong NumberOfFrames should give a note");
     assert.ok(note.includes("999") && note.includes(String(held)), `the note should name both counts: ${note}`);
     assert.strictEqual(new DicomInstance(wrong).videoFrameCountNote(), note);
-    // H.264 can't be counted here: nothing, and no throw.
-    const h264 = readFixture("video/h264/h264_small.dcm");
-    assert.strictEqual(videoFrameCountNote(h264), undefined, "H.264 gives undefined in wasm, not an error");
-    assert.strictEqual(new DicomInstance(h264).videoFrameCountNote(), undefined);
+  }
+  {
+    // HEVC can't be counted here: nothing for a wrong count, and no throw.
+    const wrong = editTags(readFixture("video/hevc/hevc_small.dcm"), { set: { NumberOfFrames: "999" } });
+    assert.strictEqual(videoFrameCountNote(wrong), undefined, "HEVC gives undefined in wasm, not an error");
+    assert.strictEqual(new DicomInstance(wrong).videoFrameCountNote(), undefined);
     assert.throws(() => videoFrameCountNote(notDicom), /preamble/, "bytes that can't be read as DICOM throw");
+  }
+
+  // indexVideo and VideoSegmentDecoder: one read of the file, then segments from their bytes alone.
+  {
+    const segmentBytes = (from, spans) => {
+      const parts = [];
+      for (let i = 0; i < spans.length; i += 2) parts.push(from.subarray(spans[i], spans[i] + spans[i + 1]));
+      return new Uint8Array(Buffer.concat(parts));
+    };
+    for (const name of ["ipb_open", "grey", "ipb_closed_ts", "flipped", "h264_open_gop", "h264_grey", "h264_open_gop_mp4", "h264_flipped"]) {
+      const h264 = name.startsWith("h264");
+      const clip = readFixture(`video/${h264 ? "h264" : "mpeg2"}/${name}.dcm`);
+      const reads = [];
+      const source = { size: clip.length, read: (at, length) => (reads.push(length), clip.slice(at, at + length)) };
+      // As it would reach another worker.
+      const index = structuredClone(indexVideo(source));
+      assert.deepStrictEqual(
+        [index.codec, index.frames, index.declaredFrames, index.frameRate, index.incomplete],
+        [h264 ? "H.264" : "MPEG-2", 36, 36, 25, null],
+      );
+      assert.strictEqual(index.stream !== null, /_(ts|mp4)$/.test(name));
+      assert.ok(reads.reduce((sum, n) => sum + n) < 2.5 * clip.length, "the file is read about once");
+      let next = 0;
+      for (const segment of index.segments) {
+        assert.strictEqual(segment.firstFrame, next);
+        const bytes = segmentBytes(index.stream ?? clip, segment.spans);
+        const decoder = new VideoSegmentDecoder(bytes, segment.index, index, segment.firstFrame, segment.frameCount);
+        for (let frame = decoder.next(); frame; frame = decoder.next()) {
+          assert.strictEqual(frame.frame, next++);
+          const channels = index.samplesPerPixel === 1 ? 1 : 4;
+          assert.strictEqual(frame.data.length, index.rows * index.columns * channels);
+          if (frame.frame === { flipped: 11, h264_flipped: 13 }[name]) {
+            assert.ok(frame.damage, "a damaged frame says why");
+            assert.throws(() => renderFrame(clip, { frameIndex: frame.frame, format: "png" }));
+          } else {
+            assert.strictEqual(frame.damage, null);
+          }
+        }
+        assert.strictEqual(decoder.next(), undefined);
+        decoder.free();
+      }
+      assert.strictEqual(next, 36);
+      // One frame from the middle of a segment.
+      const last = index.segments.at(-1);
+      const bytes = segmentBytes(index.stream ?? clip, last.spans);
+      const one = new VideoSegmentDecoder(bytes, last.index, index, 35, 1);
+      assert.strictEqual(one.next().frame, 35);
+      assert.strictEqual(one.next(), undefined);
+      one.free();
+      const code = (run) => {
+        try {
+          run();
+        } catch (error) {
+          return error.code;
+        }
+      };
+      assert.strictEqual(code(() => new VideoSegmentDecoder(bytes, "{}", index, 35, 1)), "DV_VIDEO_ARGUMENT");
+      assert.strictEqual(code(() => new VideoSegmentDecoder(bytes, last.index, index, 35, 2)), "DV_VIDEO_ARGUMENT");
+      assert.strictEqual(code(() => new VideoSegmentDecoder(bytes, 5, index, 35, 1)), "DV_VIDEO_ARGUMENT");
+      // With the segments before it, as after DV_VIDEO_NEEDS_EARLIER.
+      assert.ok(index.segments.every((segment, n) => segment.earlier <= n));
+      if (h264) {
+        const all = new Uint8Array(Buffer.concat(index.segments.map((segment) => segmentBytes(index.stream ?? clip, segment.spans))));
+        const joined = new VideoSegmentDecoder(all, index.segments.map((segment) => segment.index), index, 35, 1);
+        const alone = new VideoSegmentDecoder(bytes, last.index, index, 35, 1);
+        assert.deepStrictEqual(joined.next(), alone.next());
+        joined.free();
+        alone.free();
+      }
+    }
+    const unsupported = (bytes) => {
+      try {
+        indexVideo(bytes);
+      } catch (error) {
+        return error.code;
+      }
+    };
+    assert.strictEqual(unsupported(ctBytes), "DV_VIDEO_UNSUPPORTED");
+    assert.strictEqual(unsupported(notDicom), "DV_VIDEO_INVALID");
+    // indexVideo takes exactly the video syntaxes that the module says it decodes.
+    const decodes = (uid) => syntaxes.find((syntax) => syntax.uid === uid)?.canDecodePixelData ?? false;
+    for (const [name, uid] of [["h264/h264_small", "1.2.840.10008.1.2.4.102"], ["hevc/hevc_small", "1.2.840.10008.1.2.4.107"]]) {
+      const refused = unsupported(readFixture(`video/${name}.dcm`));
+      assert.strictEqual(refused, decodes(uid) ? undefined : "DV_VIDEO_UNSUPPORTED", name);
+    }
+    const failing = { size: 1000, read: () => { throw new Error("gone"); } };
+    assert.strictEqual(unsupported(failing), "DV_VIDEO_IO");
   }
 
   console.log(

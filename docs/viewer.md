@@ -9,7 +9,7 @@ offsets, pixel layout and per-frame rescale/window numbers. A frame index holds 
 text or bytes, and it is keyed by a SHA-256 hash (see [Frame indexes and large files](#frame-indexes-and-large-files)).
 
 It shows:
-- 2D stacks and multi-frame images, MPR and 3D;
+- 2D stacks, multi-frame images and videos, MPR and 3D;
 - fusion, hanging protocols and measurements;
 - key images, SR, KOS and PDF documents;
 - the patient's prior studies from the same files.
@@ -422,7 +422,7 @@ stack, tile mode, a slide, MPR, 3D and a document.
 | Info: Metadata | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Info: Histogram | ✓ | – | – | – | – | – |
 | Save Image, Save as DICOM | ✓ | – | – | ✓ | ✓ | – |
-| Save Movie | ✓ (multi-frame, a source that can) | – | – | – | – | – |
+| Save Movie | ✓ (multi-frame) | – | – | – | ✓ | – |
 | Key image (K) | ✓ | ✓ | ✓ | – | – | – |
 | Layout, Protocol | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 
@@ -558,6 +558,68 @@ pane's menu and in its image line's menu offers 1×1 (off), 1×2, 2×2, 3×3 and
 - Linking: a tile viewport's position is its first image; scroll linking moves that image, position linking syncs it,
   and W/L and zoom linking apply to the whole grid. Turning tile mode on keeps the link group.
 
+## Video
+
+A video is a DICOM file whose pixel data is one MPEG-2, H.264 or HEVC stream. The local source decodes it in the page's
+workers, without the browser's own video player.
+
+- **Which videos open** is what the page's dcmnorm-wasm says it can decode (`listTransferSyntaxes`); the viewer has no
+  list of its own. That is MPEG-2 and H.264 today, not HEVC. For any other video the pane says that the viewer can't play
+  it, with the reason, such as 4:4:4 chroma, and for a stream that can't be read that the file is damaged; the rest of the
+  study is shown. What is refused is listed in [cli.md](cli.md#video-transfer-syntaxes).
+- **Opening.** The stream is indexed once, when the video is first shown: its frames, its segments (runs of frames that
+  decode without any other, mostly a group of pictures), its frame rate and what is missing. The stream's own frame count is used, whatever
+  NumberOfFrames says.
+- **Decoding.** A segment is a job of the decode workers. The shown frame's segment is first, then the ones next to it.
+  A keyframe of H.264 can promise that its segment needs nothing before it when that is not so. Then it is decoded again,
+  together with the segments before it, back to a keyframe that can be relied on.
+- **Memory.** A video is held as a [frame stack](../viewer/src/viewer/gpu-volume-renderer.js) like any multi-frame image:
+  a short one whole, a longer one as a window of frames around the shown one that moves with it. So the textures don't
+  grow with the length of the video. Decoded frames are not kept besides, and the file's bytes are read as they are needed.
+- **Playing** starts at the file's own rate and goes by the clock. A frame that isn't decoded in time is dropped, and
+  the page stays responsive. While a video plays, most of the window is decoded ahead of the picture, at the end of the
+  video from the start again, since playing loops. Scrolling, the frame steppers and the keys go to any frame, both ways.
+- **Damage.** A damaged frame is black, and a note over the picture names it and the reason. On the good frames, which
+  play as usual, the note lists the damaged ones found so far, and says when the stream is cut short or NumberOfFrames is
+  wrong. Damage inside a frame is only found when that frame is decoded.
+
+`viewer/bench/video.mjs` measures playing (see [`viewer/bench/README.md`](../viewer/bench/README.md#video)).
+
+**Interfaces** (local source, additive): `isVideo(studyUid, sopUid)`; `studies.videoInfo {studyInstanceUID,
+sopInstanceUID}` gives `{frames, declaredFrames, frameRate, codec, incomplete, damagedFrames: [{frameIndex, reason}]}`;
+`videoStatus(studyUid, sopUid)` is the same at once, with the damage found since, or null before the video was opened.
+Error codes: `LOCAL_UNSUPPORTED_VIDEO` (with `reason` where there is one to give), `LOCAL_VIDEO_UNREADABLE`, `LOCAL_VIDEO_FRAME_DAMAGED` (a render of that frame).
+
+## Save Movie
+
+Save Movie writes an MP4 file (H.264), which is downloaded. The viewer's own renderer draws the frames, and dcmnorm-wasm's
+`MovieWriter` encodes them in a worker of its own, which is started when a movie is saved.
+
+- **A multi-frame image**: the dialog asks for the frame rate, starting at the file's own (as the `dcmnorm` command reads it,
+  FrameTimeVector included), or at the pane's cine rate if the file has none. One difference: a FrameTimeVector stored as UN,
+  which is how one over 64 KB is written, is not read here, so the rate is then the video stream's or the cine rate. A movie has 0.1 to 120 frames per second; the
+  dialog says so if the file's own rate is outside that. The movie has every frame, in order, whole and at the image's own
+  size, in the pane's colours, inverted if the pane is. A window that was set in the pane, or that a presentation state
+  gives, is for all frames; otherwise each frame has its own, as with the `dcmnorm` command. The pane's zoom, pan, rotation and flips are not applied, and measurements and
+  annotations are not drawn. Text that is part of the image, such as names and dates, is in the movie.
+- **A 3D pane**: the dialog asks for the axis (vertical or horizontal on the screen), the seconds for one turn and the
+  frame rate. The movie is one full turn from the current view, as large as the pane and with its preset, window, crop
+  and zoom. Its last frame is one step before the first, so that it loops.
+- The dialog says this, and shows the first frame as it will be saved. The movie is of the pane as it was when the dialog
+  opened. An odd width or height gets one more column or row, because H.264 wants even ones.
+- While the dialog is open the viewer's shortcuts do nothing. It shows the progress; Cancel, the cross and Escape stop it.
+  The pane is then as it was, and a clip that was playing plays on.
+- A video that is cut short or has a damaged frame is not saved: the dialog names the first damaged frame. For a video
+  that can't be played, or has not been read yet, the button is hidden.
+
+A host source with the `movie` capability makes a multi-frame image's movie itself, at the chosen rate (`studies.movie`),
+unless the pane is inverted. From a source without it, and in 3D, the browser encodes.
+
+A host page with its own markup needs the two scripts of `viewer/app/index.html`, `src/viewer/movie-save.js` and
+`src/core/movie/movie-encoder.js`: without the first there is no Save Movie, also not for a source with `movie`.
+
+The encoder is behind `viewer/src/core/movie/movie-writer.js`, the only file that knows `MovieWriter`.
+
 ## What the viewer reads
 
 Measurements and key-image objects the viewer saved: measurements are GSPS objects with private creator
@@ -569,7 +631,7 @@ ignored.
 `DcmnormViewer.start({ source: { kind: "remote", options } })`. The viewer keeps the capability-gated remote paths:
 - lossy render first;
 - `mprReformat`;
-- movie.
+- `movie` (see [Save Movie](#save-movie)).
 
 ## Current limits
 
@@ -590,6 +652,11 @@ ignored.
   - Hanging protocols can't ask for tile mode or slide settings.
   - A multi-tile smallest level's series thumbnail is its first tile.
   - The legacy wasm `metadata().wsiLayout` is superseded by `describeWsiLayout`.
+- **Video.**
+  - No sound.
+  - Playing goes forward only; to go back, scroll or step.
+  - A video is not cached between sessions: it is indexed and decoded again on each open.
+  - MPR and 3D are not offered on a video.
 - **One study per page.** "Open..." and `close()` do not make the page reusable for another study: "Open..." reloads the
   page, even under a host's provider.
 - **Archives.** A compressed `.zip` or `.tgz` entry is held in memory, with no size cap yet. A multi-GB deflated

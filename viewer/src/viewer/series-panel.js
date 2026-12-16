@@ -178,7 +178,7 @@ class SeriesPanel {
       const descLabel = getSeriesDisplayLabel(seriesInfo);
       // Agfa's "meta" PRs (bookkeeping, never shown - see isDisplayablePresentationState) don't count.
       const instanceCount = (seriesInfo.instances || []).filter((inst) => !(inst.prGroup && inst.prGroup.displayable === false)).length;
-      const hasMultiframe = getSeriesImageInstances(seriesInfo).some((inst) => getFrameCountForInstance(inst) > 1);
+      const hasMultiframe = getSeriesImageInstances(seriesInfo).some((inst) => getFrameCountForInstance(inst) > 1 || this.studyStore?._isLocalVideo(entry.studyInstanceUID, inst.sopInstanceUID));
       const hasPdf = (seriesInfo.pdfCount || 0) > 0;
       const representativeKind = seriesInfo.representative ? seriesInfo.representative.kind : null;
       const isKos = representativeKind === "kos";

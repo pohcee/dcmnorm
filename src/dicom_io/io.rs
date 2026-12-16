@@ -102,14 +102,16 @@ pub fn jpeg2000_engine_name_for(uid: &str) -> &'static str {
     }
 }
 
-/// The engine for `uid`'s pixel data when it's a video transfer syntax (MPEG-2, MPEG-4 AVC/H.264,
-/// HEVC): `builtin` for our own codec (MPEG-2) and when FFmpeg is linked in, `ffmpeg` when the
-/// `ffmpeg` command does the work. `None` for any other transfer syntax.
+/// The engine that decodes `uid`'s pixel data if it is a video transfer syntax, `None` for any
+/// other.
+///
+/// `builtin` is our own codec (MPEG-2, H.264) or an FFmpeg that is linked in, `ffmpeg` the command of
+/// that name (HEVC). Encoding MPEG-2 and H.264 takes our own codec whatever this says.
 pub fn video_engine_name_for(uid: &str) -> Option<&'static str> {
     if !is_mpeg_transfer_syntax(uid) {
         return None;
     }
-    let builtin = cfg!(feature = "ffmpeg-codec-linked") || mpeg::is_native_video(uid);
+    let builtin = cfg!(feature = "ffmpeg-codec-linked") || mpeg::decodes_natively(uid);
     Some(if builtin { "builtin" } else { "ffmpeg" })
 }
 
@@ -556,8 +558,8 @@ pub(super) fn is_jpeg_xl_transfer_syntax(uid: &str) -> bool {
     )
 }
 
-/// Whether the `ffmpeg` command runs. Without FFmpeg linked in, the video transfer syntaxes that our
-/// own codec doesn't handle go through it (see `mpeg.rs`); checked once per process.
+/// Whether the `ffmpeg` command runs. Without FFmpeg linked in, the video that our own codecs don't
+/// handle goes through it (see `mpeg.rs`); checked once per process.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn ffmpeg_available() -> bool {
     static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -1238,7 +1240,7 @@ pub fn can_encode_transfer_syntax(uid: &str) -> bool {
 
 /// A copy of `object` in the given transfer syntax, its pixel data converted to match.
 ///
-/// MPEG-2 video that takes 4 GiB or more uncompressed, such as a minute of HD, is refused for an
+/// MPEG-2 or H.264 video that takes 4 GiB or more uncompressed, such as a minute of HD, is refused for an
 /// uncompressed target, since no DICOM file can hold it: native PixelData has a 32-bit length. No
 /// public function returns such a video as one object. For pixels that only stay in memory, take
 /// them frame by frame: [`render_dicom_frame`](super::render_dicom_frame) with
@@ -1255,7 +1257,7 @@ pub fn transcode_dcmnorm_object(
 /// full copy of PixelData (e.g. ~29MB for a 227-frame ultrasound cine), and when the source
 /// already has the target transfer syntax it's the only work there is to do.
 ///
-/// Refuses the same MPEG-2 video of 4 GiB or more as [`transcode_dcmnorm_object`], which says what
+/// Refuses the same video of 4 GiB or more as [`transcode_dcmnorm_object`], which says what
 /// to use instead.
 pub fn transcode_dcmnorm_object_owned(
     object: DefaultDicomObject,
@@ -1325,7 +1327,7 @@ pub(super) fn transcode_in_memory(
 
     let pixel_representation = pixel_data_representation(&object);
     // A long video need not be decoded first for this.
-    if let Some(message) = mpeg::refuse_fragmentable(target_uid)
+    if let Some(message) = mpeg::refuse_read_only(target_uid)
         .filter(|_| !matches!(pixel_representation, PixelDataRepresentation::Absent))
     {
         return Err(TranscodeError::EncodePixelData {
@@ -1424,10 +1426,9 @@ fn can_write_dataset<D, R, W>(ts: &dcmnorm_encoding::TransferSyntax<D, R, W>) ->
     !matches!(ts.codec(), Codec::Dataset(None))
 }
 
-/// Whether what handles the video transfer syntax `uid` is there. Looks for the `ffmpeg` command only
-/// when that is what it needs.
-fn video_engine_works(uid: &str) -> bool {
-    mpeg::is_native_video(uid) || cfg!(feature = "ffmpeg-codec-linked") || ffmpeg_available()
+/// Whether the FFmpeg that this build uses is there.
+fn ffmpeg_works() -> bool {
+    cfg!(feature = "ffmpeg-codec-linked") || ffmpeg_available()
 }
 
 fn can_decode_pixel_data<D, R, W>(
@@ -1437,7 +1438,7 @@ fn can_decode_pixel_data<D, R, W>(
     let uid = ts.uid();
     matches!(ts.codec(), Codec::EncapsulatedPixelData(Some(_), _))
         || (kakadu_enabled && is_jpeg2000_transfer_syntax(uid))
-        || (is_mpeg_transfer_syntax(uid) && video_engine_works(uid))
+        || (is_mpeg_transfer_syntax(uid) && (mpeg::decodes_natively(uid) || ffmpeg_works()))
         || (cfg!(feature = "jpeg-ls-codec") && is_jpeg_ls_transfer_syntax(uid))
         || (cfg!(feature = "jpeg-xl-codec") && is_jpeg_xl_transfer_syntax(uid))
 }
@@ -1458,7 +1459,9 @@ fn can_encode_pixel_data<D, R, W>(
     }
 
     matches!(ts.codec(), Codec::EncapsulatedPixelData(_, Some(_)))
-        || (is_mpeg_transfer_syntax(uid) && mpeg::can_encode_video(uid) && video_engine_works(uid))
+        || (is_mpeg_transfer_syntax(uid)
+            && mpeg::can_encode_video(uid)
+            && (mpeg::encodes_natively(uid) || ffmpeg_works()))
         || (cfg!(feature = "jpeg-ls-codec") && is_jpeg_ls_transfer_syntax(uid))
         || (cfg!(feature = "jpeg-xl-codec") && is_jpeg_xl_lossless_transfer_syntax(uid))
 }
