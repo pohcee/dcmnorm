@@ -538,7 +538,7 @@ release that replaces a server-rendered viewer:
 | HEVC | In PR #119, open | Merged and released; otherwise `DV_CODEC_UNSUPPORTED` |
 | Deflated transfer syntax | Works, read whole | Keep; it can't be shown while partial |
 | Encapsulated PDF, structured reports | Works | Keep |
-| **Registering a prior to the current study** | Only writing the result (`writeSpatialRegistration`); the estimate and the rigid registration aren't in the wasm build | `estimateTranslation` and `registerVolumes` in wasm, run in a worker, with the same results as the native build |
+| **Registering a prior to the current study** | In the wasm build: `estimateTranslation` and `registerVolumes`, with the same results as the native build, and `writeSpatialRegistration` for the result | Keep; run it in a worker of its own |
 
 `DV_CODEC_UNSUPPORTED` must be knowable from the header, so the host can act before anyone opens the study:
 `canDecode(header): true | { code, detail }` in the headless library.
