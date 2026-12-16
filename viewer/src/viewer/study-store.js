@@ -1,5 +1,5 @@
 /**
- * StudyStore - owns all per-study data for portal/viewer.html: related-study
+ * StudyStore - owns all per-study data for the viewer's page: related-study
  * search, full per-study metadata (lazy-loaded per study), and a cross-study
  * image/thumbnail prefetch + cache-progress system.
  *
@@ -588,7 +588,7 @@ function describeRemainderPart(instances) {
   return { kind: "mixed", label };
 }
 
-// ---- Superseded viewer results (docs/diagnostic-reporting.md section 22, docs/dicomweb.md)
+// ---- Superseded viewer results ----
 // A key image note or measurement GSPS written from a user's working set carries JSON in the creator's element (0099,xx11) {v: 1, user, set,
 // supersedes: [SOP UIDs], empty?}. The newest of a set is what counts: objects it supersedes stay in the archive but are not
 // shown, and neither is an empty one (a tombstone: everything was removed). Only that user's own objects can be superseded:
@@ -1375,7 +1375,7 @@ function resolveThumbnailReferenceForSeries(seriesInfo, entry) {
   return null;
 }
 
-// A global in the browser (series-panel.js and viewport-controller.js use it); delegates to the portal's one
+// A global in the browser (series-panel.js and viewport-controller.js use it); delegates to the page's one
 // helper (src/viewer/lib/html-escape.js) when the page loaded it, else (node tests) the same escaping inline.
 function escapeHtml(value) {
   if (typeof DVHtml !== "undefined" && DVHtml && typeof DVHtml.escapeHtml === "function") return DVHtml.escapeHtml(value);

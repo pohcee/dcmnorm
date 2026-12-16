@@ -1,6 +1,6 @@
 /**
- * HangingController (docs/hanging-protocols.md section 4): what the viewer hangs and when. One per ViewportGrid, owned
- * by portal/viewer.html: its open flow, the toolbar's Protocol menu, the reading station's secondary panes (`hanging` on
+ * HangingController: what the viewer hangs and when. One per ViewportGrid, owned
+ * by the viewer's page: its open flow, the toolbar's Protocol menu, the reading station's secondary panes (`hanging` on
  * SurfaceManager.start). The rules are src/viewer/hanging-protocol.js; this holds the state they run on.
  *
  *  - open: selectProtocol + planHanging with the prior pending. Current panes load at once, pane 0 first; a prior pane is
@@ -10,7 +10,7 @@
  *  - Generation: every open and menu action bumps it. A fill checks it before it activates and after each await, so a fill
  *    a newer action replaced does nothing and two activations on one pane cannot land out of order. Learning the prior is
  *    not such a step: it survives a menu action, and then fills what the newest plan still reserves.
- *  - Screens (docs/hanging-screens.md section 4): the protocol decides every window's layout. _plan fits it to the
+ *  - Screens: the protocol decides every window's layout. _plan fits it to the
  *    viewer sections (fitToStation: 1 without a station, else primary + secondaries), plans once over the fitted panes and
  *    splits the assignments by section (sectionAssignments): section 0 is the main grid, section n secondary screen n
  *    (SurfaceManager reads surfaceInput.screen(n): its layout and assignments). A matched assignment carries its pane's
@@ -119,7 +119,7 @@ class HangingController {
     return { sections: sections.length, calibration: sections.map((section) => (section && Number(section.mmPerPx) > 0 ? Number(section.mmPerPx) : null)) };
   }
 
-  // True size on this window (docs/hanging-screens.md 7.4): the primary section's calibration, none without a station.
+  // True size on this window: the primary section's calibration, none without a station.
   _calibrateMain() {
     if (typeof this.grid.setSurfaceCalibration === "function") {
       this.grid.setSurfaceCalibration(ViewportGrid.MAIN_SURFACE, this.station ? this.station.calibration[0] : null);
@@ -441,7 +441,7 @@ class HangingController {
 
   _onMenuItem(action, protocolId) {
     if (action === "protocol") {
-      const found = this.store.list().concat(BUILTIN_PROTOCOLS).find((p) => p.id === protocolId);
+      const found = this.store.list().concat(BUILTIN_PROTOCOLS).find((p) => p && p.id === protocolId);
       if (found) this.pick(found);
     } else if (action === "compare") this.compareToPrior();
     else if (action === "mpr") this.mprQuad();

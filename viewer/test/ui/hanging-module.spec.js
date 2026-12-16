@@ -1,4 +1,5 @@
 const { test, expect } = require("./fixtures");
+const { repoFile, openFiles } = require("./write-helpers");
 
 // The headless hanging module (docs/viewer.md "Preparing a study without a viewer") in a module worker, where there is
 // no DOM and the viewer's plain scripts run as strict ES modules. Node runs the same vectors (test/plan-open.test.js,
@@ -53,4 +54,49 @@ test("the viewer's own page gets no global of the headless module", async ({ pag
   const found = await page.evaluate((list) => list.filter((n) => (0, eval)(`typeof ${n}`) !== "undefined"), names);
   expect(found).toEqual([]);
   expect(await page.evaluate(() => (0, eval)("typeof planSections"))).toBe("function");
+});
+
+test("a damaged protocol isn't in the Protocol menu, and Manage my protocols shows it to be deleted", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    if (window.localStorage.getItem("dv-hanging-protocols:local")) return;
+    const protocol = (id, name, match) => ({
+      id,
+      name,
+      match,
+      scope: "personal",
+      enabled: true,
+      auto: true,
+      layout: "1x1",
+      panes: [{ study: "current" }],
+      version: 1,
+    });
+    window.localStorage.setItem(
+      "dv-hanging-protocols:local",
+      JSON.stringify([
+        protocol("p1", "Text for a list", { modalities: "CT" }),
+        protocol("p2", "Number for a list", { bodyParts: 7, descriptions: { a: 1 } }),
+        protocol("p3", "Sound", { modalities: ["CT"] }),
+      ]),
+    );
+  });
+  await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
+  await openFiles(page, repoFile("ct.dcm"));
+  await page.locator("#btn-protocol-select button").first().click();
+  const menu = page.locator("#protocol-select-menu");
+  await expect(menu.getByText("Sound")).toBeVisible();
+  await expect(menu.getByText("for a list")).toHaveCount(0);
+  await menu.getByText("Manage my protocols...").click();
+  const rows = page.locator(".hp-manage-row");
+  await expect(rows).toHaveCount(3);
+  await expect(rows.nth(0)).toContainText("Damaged, never used");
+  await expect(rows.nth(1)).toContainText("Damaged, never used");
+  await expect(rows.nth(2)).toContainText("CT, layout 1x1");
+  for (const left of [2, 1]) {
+    await rows.nth(0).locator(".hp-manage-delete").click();
+    await rows.nth(0).locator(".hp-manage-delete-ok").click();
+    await expect(rows).toHaveCount(left);
+  }
+  await expect(rows).toContainText("Sound");
 });

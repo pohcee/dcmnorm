@@ -93,7 +93,8 @@ await session.close();  // closes the open screen and the viewer (decode workers
 - `DcmnormViewer.can(name)` is true for each plugin the host gave. A feature whose plugin is missing hides its UI.
 - `protocolStore` replaces the localStorage hanging-protocol store. It implements the methods of
   `DVHangingProtocols.createStore()`. A protocol without panes, or with a pane that isn't an object, is
-  neither listed nor chosen; nor is one whose `modalities`, `bodyParts` or `descriptions` isn't a list.
+  damaged; so is one whose `modalities`, `bodyParts` or `descriptions` isn't a list. A damaged protocol is never chosen
+  and isn't in the Protocol menu. "Manage my protocols" shows those the store lists, so that they can be deleted.
 - `reporting` is the host's own reporting. It replaces the built-in Report tab: with it, the Report tab is not shown and
   the viewer saves no report SR or PDF.
 - `registrationStore` replaces the in-memory registration store. It also turns on "Save registration to study".
@@ -246,14 +247,17 @@ On a coded failure the page also shows the message, and the pickers stay hidden.
 
 ## Prior studies
 
-The prior a hanging protocol shows is the most recent earlier study of the same kind of modality and body region. Spine
-studies also have levels: cervical, thoracic, lumbar (with the sacrum and coccyx), or all of them for a whole spine or
-scoliosis study. They are read from the study description and Body Part Examined, in the usual spellings
-(CERVICO-THORACIC, CERV/THOR, C/T SPINE). When two studies share only the spine and both name a level, the levels must
-overlap: a lumbar spine is never hung beside a cervical one. An earlier spine study that names no level is used only
-when there is none of the same level. "Spine complete" is the whole spine only where the description names no level; on
-radiographs, a level in Body Part Examined wins over it. A level joined to a word that isn't known ("CERVICAL/THRC
-SPINE") may be two levels, so that study counts as naming none.
+The prior a hanging protocol shows is the most recent earlier study of the same kind of modality and body region.
+
+Spine studies also have levels: cervical, thoracic, lumbar (with the sacrum and coccyx), or all of them for a whole
+spine or scoliosis study. The level comes from the study description and Body Part Examined, and counts only when every
+word of the description is known: levels, their short forms (CERV, THOR, C/T SPINE) and the usual words of study names,
+such as contrast, views and sides. Two spine studies whose levels are both known have to share one, so a lumbar spine is
+never hung beside a cervical one; a study whose level isn't certain is never refused for it, but comes after an earlier
+study of the same level.
+
+"Spine complete" is the whole spine where the description names no level; on radiographs, a level in Body Part Examined
+wins over it.
 
 ## Preparing a study without a viewer
 
