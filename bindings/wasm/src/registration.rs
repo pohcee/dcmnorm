@@ -136,7 +136,7 @@ export interface RegistrationResult {
   initialization: string; converged: boolean; stopReason: 'converged' | 'max-iterations' | 'time-limit';
   timingMs: number; workingBytes: number; bodyMetric: number; bodyOverlapFraction: number;
   rotationAngleDeg: number; plausible: boolean;
-  /** Several starts only. */
+  /** Several starts only: reached from clearly elsewhere, not only by starts that began close together. */
   consistent?: boolean;
   starts: RegistrationStart[];
 }

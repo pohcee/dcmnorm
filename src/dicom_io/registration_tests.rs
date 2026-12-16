@@ -1513,3 +1513,75 @@ fn translation_estimate_is_right_sideways_and_unsure_when_wrong() {
     assert_eq!(tally.confident_and_wrong, 0);
     assert!(tally.confident >= 6, "{} confident", tally.confident);
 }
+
+fn register_from_several(pair: &DrawnPair) -> RegistrationResult {
+    let options = RegistrationOptions {
+        initialization: Initialization::Multi,
+        ..untimed()
+    };
+    register_rigid(&pair.fixed, &pair.moving, &options).unwrap()
+}
+
+#[test]
+fn starts_near_each_other_do_not_make_a_result_consistent() {
+    // Pelvis against chest in PET: the estimate and the centroids begin 30 mm apart and slide into
+    // the same wrong minimum.
+    for seed in [4020, 4024] {
+        let result = register_from_several(&drawn_pair(seed, PAIRINGS[2], None, false));
+        assert!(result.starts.iter().filter(|s| s.agrees).count() > 1);
+        assert_eq!(result.consistent, Some(false), "seed {seed}");
+    }
+    // Two scans already aligned: every start is near the others, and the result is still confirmed.
+    let scan = |seed| {
+        synthetic_volume(
+            Modality::Ct,
+            &axial(128, 128, 60, 3.2, 4.0, [0.0; 3]),
+            &translation_matrix([0.0; 3]),
+            seed,
+        )
+    };
+    let options = RegistrationOptions {
+        initialization: Initialization::Multi,
+        starts: vec![translation_matrix([3.0, 0.0, 0.0])],
+        ..untimed()
+    };
+    let result = register_rigid(&scan(41), &scan(42), &options).unwrap();
+    assert!(result.starts.len() > 1);
+    assert_eq!(result.consistent, Some(true));
+}
+
+/// Multi-start results over drawn pairs: how many are confirmed (`consistent`, not "poor"), right
+/// and wrong. `cargo test --release -p dcmnorm --lib multi_start_table -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn multi_start_table() {
+    for shared in [true, false] {
+        for pairing in PAIRINGS {
+            let (mut right, mut confirmed, mut wrong, mut ms) = (0, 0, 0, 0.0);
+            for seed in 6000..6030 {
+                let pair = drawn_pair(seed, pairing, None, shared);
+                let result = register_from_several(&pair);
+                let error = pair.error(&result.matrix);
+                let off = error.iter().map(|e| e * e).sum::<f64>().sqrt();
+                let accepted = result.consistent == Some(true) && result.quality_label != "poor";
+                right += usize::from(off <= 5.0);
+                confirmed += usize::from(off <= 5.0 && accepted);
+                ms += result.timing_ms;
+                if off > 15.0 && accepted {
+                    wrong += 1;
+                    eprintln!(
+                        "  wrong by {off:.0} mm, {} {:.2}, rotation {:.0}: {}",
+                        result.quality_label, result.quality, result.rotation_angle_deg, pair.name
+                    );
+                }
+            }
+            eprintln!(
+                "{}-{} {}: {confirmed} of {right} right ones confirmed, {wrong} wrong ones confirmed, {:.0} ms each",
+                pairing[0].code(),
+                pairing[1].code(),
+                if shared { "in common" } else { "nothing in common" },
+                ms / 30.0
+            );
+        }
+    }
+}

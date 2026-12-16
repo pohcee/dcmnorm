@@ -344,7 +344,9 @@ in [the CLI docs](../../docs/cli.md#register-two-volumes).
       metric where both bodies are, so FOV truncation and cropping don't count against it) and
       `bodyOverlapFraction`, lowered when the result isn't a local optimum
     - `rotationAngleDeg`, `plausible`
-    - multi-start: `consistent` (another start converged within 3 mm; absent for one start) and
+    - multi-start: `consistent` (a start that began 40 mm or more from the best one converged
+      within 3 mm of it or, when none did, the result was found again from 25 mm off in x and in y
+      and 45 mm in z; absent for one start) and
       `starts[]`: `start` (`'matrix'` | `'translation'` | `'centroid'` | `'none'` | `'start-<n>'`),
       `matrix`, `normalizedMetric`, `quality`, `qualityLabel`, `rotationAngleDeg`, `plausible`,
       `agrees`, `refined`

@@ -271,8 +271,10 @@ pub struct RegistrationResult {
     pub rotation_angle_deg: f64,
     /// False when `rotation_angle_deg` is above `max_rotation_deg`.
     pub plausible: bool,
-    /// Multi-start only: whether another start converged to the same transform (within
-    /// `AGREE_MM` over the fixed body). `None` for a single start.
+    /// Multi-start only: whether the same transform (within `AGREE_MM` over the fixed body) was
+    /// reached from clearly elsewhere: by a start at least 40 mm from the best one, or from 25 mm
+    /// off in x and in y and 45 mm in z. Starts near each other that agree don't count. `None` for
+    /// a single start.
     pub consistent: Option<bool>,
     /// Multi-start only: every start's result, in the order they were tried.
     pub starts: Vec<StartResult>,
@@ -290,7 +292,7 @@ pub struct StartResult {
     pub quality_label: &'static str,
     pub rotation_angle_deg: f64,
     pub plausible: bool,
-    /// Within `AGREE_MM` of the returned result.
+    /// Within `AGREE_MM` of the returned result, wherever it began.
     pub agrees: bool,
     /// Whether this start ran the finest level (only the best start does).
     pub refined: bool,
@@ -1810,6 +1812,12 @@ fn fit_spacing(fixed: &Volume, moving: &Volume, spacing: f64, budget: u64) -> Op
 pub const AGREE_MM: f64 = 3.0;
 /// A start closer than this (mm, same measure) to an earlier one is not run again.
 const DUPLICATE_START_MM: f64 = 2.0;
+/// Two starts that meet say something about where they meet only if they began this far apart (mm,
+/// same measure): closer ones slide into the same minimum, right or wrong.
+const APART_START_MM: f64 = 40.0;
+/// With no such start, the result is started again this far off (patient mm), one after the other,
+/// and has to be found again from each.
+const RETURN_FROM_MM: [Vec3; 3] = [[25.0, 0.0, 0.0], [0.0, 25.0, 0.0], [0.0, 0.0, 45.0]];
 
 /// The metric's correlation restricted to where BOTH bodies are: fixed samples whose mapped point
 /// falls inside the moving body mask. `(normalized, share of the fixed samples in the moving
@@ -1886,9 +1894,10 @@ fn quality_label(quality: f64) -> &'static str {
 /// `initial_matrix` and `starts` given, the translation estimate (whatever its confidence), the
 /// body-mask centroids and identity, less any within 2 mm of an earlier one. Each runs the
 /// coarse levels; the plausible one (rotation within `max_rotation_deg`) with the best metric is
-/// refined at the finest level and returned, `consistent` saying whether another start converged
-/// to within `AGREE_MM` of it and `starts` listing them all. The working images are built once
-/// and shared, so extra starts cost only optimizer time.
+/// refined at the finest level and returned, `starts` listing them all. `consistent` says whether
+/// a start that began at least 40 mm from the best one converged to within `AGREE_MM` of it or,
+/// when none did, whether the result is found again from 25 mm off in x and in y and 45 mm in z.
+/// The working images are built once and shared, so extra starts cost only optimizer time.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn register_rigid(
     fixed: &Volume,
@@ -2357,6 +2366,8 @@ impl RigidContext<'_> {
                 / box_points.len() as f64
         };
         let mut runs: Vec<(String, LevelRun)> = Vec::new();
+        // Where each run began (fixed -> moving).
+        let mut began: Vec<Mat4> = Vec::new();
         let mut tried: Vec<Mat4> = Vec::new();
         let mut last_error = None;
         for (name, start) in starts {
@@ -2381,6 +2392,7 @@ impl RigidContext<'_> {
                 Ok(run) => {
                     let time_limited = run.stop_reason == StopReason::TimeLimit;
                     runs.push((name, run));
+                    began.push(start_inverse);
                     if time_limited {
                         break;
                     }
@@ -2410,11 +2422,16 @@ impl RigidContext<'_> {
             .iter()
             .map(|(_, r)| distance(&r.fixed_to_moving, &best_coarse) <= agree_mm)
             .collect();
-        let consistent = agrees.iter().filter(|&&a| a).count() > 1;
+        let apart: Vec<bool> = began
+            .iter()
+            .map(|b| distance(b, &began[best]) >= APART_START_MM)
+            .collect();
+        let mut consistent = agrees.iter().zip(&apart).any(|(&a, &b)| a && b);
         // Refine the best at the finest level (from where its coarse run ended).
         let (best_name, best_run) = runs.swap_remove(best);
-        let mut agrees = agrees;
+        let (mut agrees, mut apart) = (agrees, apart);
         agrees.swap_remove(best);
+        apart.swap_remove(best);
         let final_run = if coarse_end <= finest && best_run.stop_reason != StopReason::TimeLimit {
             let start = mat_inverse(&best_run.fixed_to_moving).expect("rigid");
             let mut refined = self.optimize(kind, &start, coarse_end..finest + 1)?;
@@ -2430,9 +2447,9 @@ impl RigidContext<'_> {
         };
         // No other start agreed at the coarse levels: refine the best of those that came close
         // (within three times the tolerance), in case they meet at the finest level.
-        let mut consistent = consistent;
         let mut refined_other = None;
-        if !consistent && coarse_end <= finest && final_run.stop_reason != StopReason::TimeLimit {
+        let alone = !agrees.contains(&true);
+        if alone && coarse_end <= finest && final_run.stop_reason != StopReason::TimeLimit {
             let candidate = (0..runs.len())
                 .filter(|&i| distance(&runs[i].1.fixed_to_moving, &best_coarse) <= 3.0 * agree_mm)
                 .max_by(|&a, &b| {
@@ -2448,13 +2465,40 @@ impl RigidContext<'_> {
                 match self.optimize(kind, &start, coarse_end..finest + 1) {
                     Ok(run) => {
                         if distance(&run.fixed_to_moving, &final_run.fixed_to_moving) <= AGREE_MM {
-                            consistent = true;
+                            consistent = apart[i];
                             agrees[i] = true;
                         }
                         refined_other = Some((i, run));
                     }
                     Err(RegistrationError::Cancelled) => return Err(RegistrationError::Cancelled),
                     Err(_) => {}
+                }
+            }
+        }
+        // Nothing from far off confirms it: see whether it is found again from a little way off.
+        if !consistent && final_run.stop_reason != StopReason::TimeLimit {
+            consistent = true;
+            for offset in RETURN_FROM_MM {
+                match self.budget.check() {
+                    Ok(()) => {}
+                    Err(Stop::Cancelled) => return Err(RegistrationError::Cancelled),
+                    Err(Stop::TimeLimit) => {
+                        consistent = false;
+                        break;
+                    }
+                }
+                let start = mat_mul(
+                    &translation_matrix(offset),
+                    &mat_inverse(&best_coarse).expect("rigid"),
+                );
+                let returned = match self.optimize(kind, &start, 0..coarse_end) {
+                    Ok(run) => distance(&run.fixed_to_moving, &best_coarse) <= agree_mm,
+                    Err(RegistrationError::Cancelled) => return Err(RegistrationError::Cancelled),
+                    Err(_) => false,
+                };
+                if !returned {
+                    consistent = false;
+                    break;
                 }
             }
         }

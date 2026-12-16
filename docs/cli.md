@@ -1555,8 +1555,10 @@ Before 0.18 this was `dcmnorm register FIXED MOVING [--reg PATH]` with the optio
   much.
 - `--register-multi` tries several starts, the translation estimate, the body-mask centroids and the
   scanner coordinates (plus the initial matrix and extra `starts` in the bindings), each through
-  the coarse levels, refines the best plausible one, and reports `consistent` (another start
-  converged to within 3 mm of it) and every start under `starts`. The working images are built
+  the coarse levels, refines the best plausible one, and reports `consistent` (it was reached
+  from clearly elsewhere: a start that began 40 mm or more away converged to within 3 mm of it or,
+  when none did, it was found again from 25 mm off in x and in y and 45 mm in z) and every start
+  under `starts`. The working images are built
   once for all of them, so it costs about 1.5 times one start. It recovers from seeds 120-180 mm
   off in S-I, 60 mm off in-plane or upside down, where a single start ends in a wrong minimum.
 - The result is deterministic: the same inputs give the same matrix bit for bit, whatever the
