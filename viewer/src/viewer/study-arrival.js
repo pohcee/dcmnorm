@@ -2,12 +2,13 @@
  * StudyArrival: what the viewer does while a study is still coming in, for a source that says so (studyState, "studychanged":
  * src/core/storage/storage-source.js). Without one it isn't made.
  *
- *  - A change is applied in two steps. What is wrong on the screen now (an object replaced or withdrawn) goes at once, in
- *    the event itself. Then, one run at a time per study, the metadata is read again where it has something new, and panes,
- *    series panel and prefetch take what came. What the reader is doing stays: pane contents, position, window, zoom,
- *    measurements.
+ *  - A change is applied in two steps. What is wrong on the screen now (an object replaced, withdrawn or removed) goes at
+ *    once, in the event itself, from everything that shows a study (src/viewer/study-views.js). Then, one run at a time per
+ *    study, the metadata is read again where it has something new, and panes, series panel and prefetch take what came. What
+ *    the reader is doing stays: pane contents, position, window, zoom, measurements.
  *  - Every pane says when its study or its series isn't all there, or has an image that failed (.hud-arrival), and so do the
- *    status bar (#arrival-status) and the series panel. The wording comes from here only (arrivalText).
+ *    status bar (#arrival-status) and the series panel. The wording comes from here only (arrivalText,
+ *    missingText).
  *  - The source is told what the panes are waiting for (demand), at most every DEMAND_MS.
  */
 (function (DV, $) {
@@ -34,15 +35,25 @@ function arrivalText(what, state) {
   if (state.done) return null;
   const failed = state.failed ? `, ${state.failed} failed` : "";
   const counted = state.complete < state.total || state.failed ? `${state.complete} of ${images(state.total)}${failed}` : `${images(state.complete)} so far`;
-  const title = [state.failed ? failureLines(state.failures) : "", "Do not take what is shown for all of it."].filter(Boolean).join("\n");
+  const title = [state.failed ? failureLines(state.failures) : "", "Not all images are here."].filter(Boolean).join("\n");
   return { text: `${what} incomplete: ${counted}`, title, failed: state.failed };
 }
 
+// Why an object isn't shown, for where it would be. which: "Image 3 of 8"; state: StudySource.instanceState's. The reason is
+// in plain words; what a decoder said about it is in `state.error.detail`.
+function missingText(which, state) {
+  const kind = state ? state.state : "arriving";
+  if (kind === "removed") return `${which} was removed from the study`;
+  if (kind !== "failed") return `${which} has not arrived yet`;
+  const error = state.error || {};
+  const verb = error.code === "DV_DATA_DAMAGED" ? "shown" : "loaded";
+  return `${which} could not be ${verb}: ${error.message || "it failed"}${error.retrying ? ". Trying again." : ""}`;
+}
+
 class StudyArrival {
-  // studyUid: the opened study. onStudyChanged(entry): its metadata may have changed. onFirstSeries(entry): the opened study
-  // had nothing to lay out until now.
-  constructor({ source, studyStore, grid, seriesPanel, hanging, studyUid, onStudyChanged, onFirstSeries }) {
-    Object.assign(this, { source, studyStore, grid, seriesPanel, hanging, studyUid, onStudyChanged, onFirstSeries });
+  // studyUid: the opened study. onFirstSeries(entry): it had nothing to lay out until now.
+  constructor({ source, studyStore, grid, seriesPanel, hanging, studyUid, onFirstSeries }) {
+    Object.assign(this, { source, studyStore, grid, seriesPanel, hanging, studyUid, onFirstSeries });
     this.closed = false;
     this._states = new Map(); // study uid -> its state, until the next change
     this._waiting = new Map(); // study uid -> {reload, sops} to apply
@@ -66,20 +77,12 @@ class StudyArrival {
     return state;
   }
 
-  _panesOf(studyUid) {
-    return this.grid.controllers.filter((c) => !c.destroyed && c.studyEntry && c.studyEntry.studyInstanceUID === studyUid);
-  }
-
   // ---- changes ----
 
   _changed({ studyUid, layout, summary, replaced, reread, arrived, failed }) {
     if (this.closed) return;
     this._states.delete(studyUid);
-    if (replaced.size) {
-      for (const pane of this._panesOf(studyUid)) pane.contentReplaced(replaced);
-      this.seriesPanel.contentReplaced(studyUid, replaced);
-    }
-    for (const pane of this.grid.controllers) if (pane._fusion) pane._fusion.onContentChanged(studyUid);
+    if (replaced.size) this._tell("replaced", { studyUid, sops: replaced });
     this.refresh();
     const waiting = this._waiting.get(studyUid) || { reload: false, sops: new Set() };
     waiting.reload = waiting.reload || layout || summary || replaced.size > 0 || reread.size > 0;
@@ -115,14 +118,16 @@ class StudyArrival {
 
   _reloaded(entry, reload, sops) {
     const studyUid = entry.studyInstanceUID;
-    if (reload && studyUid === this.studyUid) this.onStudyChanged(entry);
     if (reload && this.hanging.protocol) this.hanging.seriesArrived(entry);
     else if (reload && studyUid === this.studyUid && entry.seriesList.length) this.onFirstSeries(entry);
     this.studyStore.enqueueArrived(studyUid, sops);
-    for (const pane of this._panesOf(studyUid)) pane.arrivalChanged(reload ? null : sops);
-    this.seriesPanel.refreshArrived(studyUid, sops);
-    if (reload) this.grid._updatePriorLabels();
+    this._tell("reread", { studyUid, sops, entry, metadata: reload });
     this.refresh();
+  }
+
+  _tell(what, change) {
+    const { grid, seriesPanel, studyStore, source } = this;
+    DV.studyViews.tell(what, { ...change, grid, seriesPanel, studyStore, source });
   }
 
   // ---- what is said ----
@@ -237,6 +242,6 @@ class StudyArrival {
 }
 
 // What other files use.
-Object.assign(DV, { StudyArrival, arrivalText });
-if (typeof module !== "undefined" && module.exports) module.exports = { StudyArrival, arrivalText };
+Object.assign(DV, { StudyArrival, arrivalText, missingText });
+if (typeof module !== "undefined" && module.exports) module.exports = { StudyArrival, arrivalText, missingText };
 })((globalThis.DV = globalThis.DV || {}), globalThis.DV.$);

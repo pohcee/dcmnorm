@@ -1,0 +1,385 @@
+const fs = require("node:fs");
+const path = require("node:path");
+const { test, expect } = require("./fixtures");
+const { storagePage } = require("./storage-page");
+
+// What the reader of a study from a host's storage sees when the study changes, fails or isn't all there, beside the plain
+// pane (test/ui/storage.spec.js): overlays, dialogs, the documents window, tiles, priors. Every image is one flat level.
+
+const pane = (page, n = 0) => page.locator("#viewer .viewport-pane").nth(n);
+const label = (page, n = 0) => pane(page, n).locator(".hud-arrival");
+const note = (page, n = 0) => pane(page, n).locator(".viewer-not-here");
+const level = (page, n = 0) => page.evaluate((k) => window.__s.level(k), n);
+const near = (page, want, n = 0) => expect.poll(async () => Math.abs(((await level(page, n)) ?? -99) - want) <= 2, { timeout: 15000 }).toBe(true);
+const frames = (page, n = 3) => page.evaluate(async (k) => { for (let i = 0; i < k; i += 1) await new Promise((r) => requestAnimationFrame(r)); }, n);
+
+// The study whole, with `more(s)` -> further objects, and open.
+async function openWhole(page, more = "() => []") {
+  await storagePage(page);
+  await page.evaluate(`(async () => {
+    const s = window.__s;
+    const extra = (${String(more)})(s);
+    if (extra.length) s.study.list(extra, {});
+    s.all = [...s.made.objects, ...extra];
+    s.extra = extra;
+    await s.arrive(s.all.map((o) => o.sop));
+    await s.open();
+  })()`);
+  await near(page, 40);
+}
+
+// ---- everything that shows a study is told of its changes -------------------------------------------------------------------
+
+// What shows nothing of a study that can change under it.
+const NOTHING_OF_A_STUDY = {
+  "#dv-identity-modal": "asks who saves",
+  ".dv-brand-icon": "the brand's picture",
+};
+// Canvases, pictures, dialogs and windows that a script makes: how many places of that file, and who is told for them.
+const MADE_BY_SCRIPTS = {
+  "documents-window.js": [1, "the documents window"],
+  "gpu-volume-renderer.js": [1, "the panes"], // drawn in the pane's canvas
+  "hanging-dialogs.js": [1, null], // protocols: no study
+  "lib/utils.js": [1, null], // asks what the browser can
+  "movie-save.js": [3, "Save Movie"],
+  "pdf-document.js": [1, "the panes"], // and the documents window, which draws itself again
+  "series-panel.js": [1, "the series panel"],
+  "slide-hud.js": [1, "the panes"],
+  "surface-manager.js": [1, null], // a page of the host's
+  "tile-mode.js": [1, "the panes"],
+  "viewport-controller.js": [5, "the panes"],
+};
+
+test("whatever shows pixels or patient details is registered for a study's changes", async ({ page }) => {
+  await openWhole(page);
+  const got = await page.evaluate((exempt) => {
+    const root = document.getElementById("viewer");
+    const views = window.DV.studyViews.list().map(({ name, shows }) => ({ name, shows }));
+    const known = [...views.flatMap((v) => v.shows), ...Object.keys(exempt)].filter((s) => /^[.#]/.test(s));
+    const covered = (el) => known.some((selector) => el.closest(selector));
+    const name = (el) => `${el.tagName}#${el.id}.${el.className}`;
+    const pixels = [...root.querySelectorAll("canvas, img, video, .modal, [role=dialog]")].filter((el) => !covered(el)).map(name);
+    const words = ["SYNTHETIC ALPHA", "SYNTHETIC^ALPHA", "SYN-90"];
+    const texts = [...root.querySelectorAll("*")].filter((el) => !el.children.length && words.some((w) => el.textContent.includes(w)) && !covered(el)).map(name);
+    const gone = views.flatMap((v) => v.shows).filter((s) => /^[.#]/.test(s) && !root.querySelector(s));
+    return { views, pixels, texts, gone, words: words.some((w) => root.textContent.includes(w)) };
+  }, NOTHING_OF_A_STUDY);
+  expect(got.words).toBe(true);
+  expect({ pixels: got.pixels, texts: got.texts }).toEqual({ pixels: [], texts: [] });
+  // Made when opened; everything else that is registered is there.
+  expect(got.gone).toEqual([".fusion-colorbar", "#movie-save-modal"]);
+  // The same for what scripts make.
+  const folder = path.join(__dirname, "../../src/viewer");
+  const made = {};
+  for (const file of fs.readdirSync(folder, { recursive: true })) {
+    if (!file.endsWith(".js") || file.startsWith("vendor")) continue;
+    const code = fs.readFileSync(path.join(folder, file), "utf8").replace(/^\s*(\/\/|\*|\/\*).*$/gm, "");
+    const places = code.match(/createElement\("(canvas|img|video|dialog)"\)|<canvas |<img |role="dialog"|new OffscreenCanvas\(|\bwin(dow)?\.open\(/g);
+    if (places) made[file] = places.length;
+  }
+  expect(made).toEqual(Object.fromEntries(Object.entries(MADE_BY_SCRIPTS).map(([file, [count]]) => [file, count])));
+  const names = got.views.map((v) => v.name);
+  for (const [, who] of Object.values(MADE_BY_SCRIPTS)) if (who) expect(names).toContain(who);
+});
+
+// ---- fusion ------------------------------------------------------------------------------------------------------------------
+
+// Series 4: a PET of the stack's own frame of reference, levels 200 and up.
+const PET = `(s) => Array.from({ length: 5 }, (_, i) => s.variant(
+  s.synthetic.syntheticImage({ study: s.made.studyUid, series: s.synthetic.uid(1, 4), sop: s.synthetic.uid(1, 4, i + 1), number: i + 1, seriesNumber: 4, levels: [200], seriesDescription: "PET" }),
+  { "00080060": { vr: "CS", Value: ["PT"] }, "00200052": s.made.stack[0].header["00200052"] }))`;
+const coloured = (rgb) => !!rgb && Math.max(...rgb) - Math.min(...rgb) > 15;
+const rgb = (page) => page.evaluate(() => window.__s.rgb(0));
+const fuse = (page) =>
+  page.evaluate(() => {
+    const c = window.DV.viewportGrid.controllers[0];
+    return window.DV.PaneFusion.for(c).startOverlay(c.studyEntry, c.studyEntry.seriesList.find((series) => series.modality === "PT"));
+  });
+const mpr = (page) => page.evaluate(() => window.DV.viewportGrid.controllers[0].mprController.activate("axial"));
+
+for (const view of ["2D", "MPR"]) {
+  test(`a fused series that is replaced is off the screen at once, its labels too (${view})`, async ({ page }) => {
+    await openWhole(page, PET);
+    if (view === "MPR") await mpr(page);
+    expect(await fuse(page)).toBe(true);
+    await expect.poll(async () => coloured(await rgb(page))).toBe(true);
+    await expect(pane(page).locator(".hud-fusion")).toContainText("PT");
+    await expect(pane(page).locator(".fusion-colorbar")).toBeVisible();
+    // Within the event: the labels; by the next frame the colours.
+    const shown = await page.evaluate(async () => {
+      const s = window.__s;
+      const seen = new Promise((resolve) => {
+        const off = setInterval(() => {
+          if (window.DV.viewportGrid.controllers[0]._fusion.overlay) return;
+          clearInterval(off);
+          const hud = s.pane(0).querySelector(".hud-fusion");
+          resolve(hud.hidden || hud.classList.contains("hidden") || !hud.getClientRects().length ? "" : hud.textContent);
+        }, 1);
+      });
+      s.study.withdraw(s.extra[2].sop);
+      return seen;
+    });
+    expect(shown).not.toContain("PT");
+    await frames(page);
+    expect(coloured(await rgb(page))).toBe(false);
+    await expect(pane(page).locator(".fusion-colorbar")).toBeHidden();
+    await expect(pane(page).locator(".hud-fusion")).toBeHidden();
+  });
+}
+
+test("over an incomplete series nothing is fused, and the pane says what fusion waits for", async ({ page }) => {
+  await openWhole(page, PET);
+  expect(await fuse(page)).toBe(true);
+  await expect.poll(async () => coloured(await rgb(page))).toBe(true);
+  await page.evaluate(() => window.__s.study.withdraw(window.__s.made.stack[4].sop));
+  const hud = pane(page).locator(".hud-fusion");
+  await expect(hud).toHaveText("Fusion waits for the series: 4 of 5 images");
+  await expect(pane(page).locator(".fusion-colorbar")).toBeHidden();
+  await near(page, 40);
+  expect(coloured(await rgb(page))).toBe(false);
+  await page.evaluate(() => window.__s.arrive(window.__s.made.stack[4].sop));
+  await expect(hud).toContainText("Fused");
+  await expect(pane(page).locator(".fusion-colorbar")).toBeVisible();
+  await expect.poll(async () => coloured(await rgb(page))).toBe(true);
+});
+
+// ---- dialogs -----------------------------------------------------------------------------------------------------------------
+
+test("an open metadata dialog takes a corrected name over, and says when its instance was removed", async ({ page }) => {
+  await openWhole(page);
+  await page.evaluate(() => document.querySelector("#viewer #btn-show-metadata").click());
+  const dialog = page.locator("#viewer #instance-metadata-modal");
+  await expect(dialog).toContainText("SYNTHETIC^ALPHA");
+  await page.evaluate(() => {
+    const s = window.__s;
+    const name = { "00100010": "SYNTHETIC^CORRECTED" };
+    s.study.describe({ patientName: "SYNTHETIC^CORRECTED" });
+    for (const o of s.made.objects) s.study.header(o.sop, s.synthetic.corrected(o.header, name));
+  });
+  await expect(dialog).toContainText("SYNTHETIC^CORRECTED");
+  await expect(dialog).not.toContainText("ALPHA");
+  await page.evaluate(() => window.__s.study.remove(window.__s.made.stack[0].sop));
+  await expect(dialog).toContainText("The instance was removed from the study.");
+  await expect(dialog).not.toContainText("SYNTHETIC");
+});
+
+test("an open histogram goes with the image it is of, and is made again from the new one", async ({ page }) => {
+  await openWhole(page);
+  await page.evaluate(() => document.querySelector("#viewer #btn-tool-histogram").click());
+  const dialog = page.locator("#viewer #histogram-modal");
+  const stats = dialog.locator("#histogram-stats");
+  await expect(stats).toContainText(/40/);
+  const was = await stats.textContent();
+  await page.evaluate(() => {
+    const s = window.__s;
+    const old = s.made.stack[0];
+    s.other = s.synthetic.syntheticImage({ study: old.study, series: old.series, sop: old.sop, number: 1, levels: [200] });
+    s.study.replace(s.other);
+  });
+  await expect(dialog).toContainText("The image was replaced or withdrawn");
+  await expect(stats).not.toHaveText(was);
+  await page.evaluate(() => window.__s.arrive(window.__s.other.sop));
+  await expect(stats).toContainText(/200/);
+});
+
+test("the first frame in Save Movie goes with the image it is of", async ({ page }) => {
+  await openWhole(page);
+  await page.evaluate(() => window.__s.series()[1].querySelector(".series-thumb-media").click());
+  await near(page, 120);
+  await page.evaluate(() => DVMovieSave.open(window.DV.viewportGrid.controllers[0]));
+  const dialog = page.locator("#movie-save-modal");
+  await expect(dialog.locator(".movie-save-preview")).toBeVisible();
+  await page.evaluate(() => window.__s.study.withdraw(window.__s.made.multiframe.sop));
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator("#viewer")).toContainText("Save Movie was closed");
+});
+
+test("a measurement's values go with the image they were sampled from", async ({ page }) => {
+  await openWhole(page);
+  const findings = page.locator("#viewer #findings-measurements");
+  await page.evaluate(() => {
+    const s = window.__s;
+    const c = window.DV.viewportGrid.controllers[0];
+    const image = c.getSelectedImageInstance();
+    window.DV.studyStore.getMeasurementStore().add({
+      type: "rect", space: "image", studyUid: s.made.studyUid, seriesUid: image.seriesInstanceUID, sopUid: image.sopInstanceUID, frame: 0, points: [[20, 20], [43, 43]], cal: null,
+    });
+    document.querySelector("#viewer #sidebar-tab-findings").click();
+  });
+  const values = () => page.evaluate(() => window.DV.studyStore.getMeasurementStore().list({})[0].stats);
+  await expect.poll(async () => ((await values()) || {}).mean).toBe(40);
+  await expect(findings).toContainText("40");
+  await page.evaluate(() => {
+    const s = window.__s;
+    const old = s.made.stack[0];
+    s.study.replace((s.other = s.synthetic.syntheticImage({ study: old.study, series: old.series, sop: old.sop, number: 1, levels: [200] })));
+  });
+  await expect.poll(values).toBe(null);
+  await expect(findings).not.toContainText("40");
+  await page.evaluate(() => window.__s.arrive(window.__s.other.sop));
+  await expect.poll(async () => ((await values()) || {}).mean).toBe(200);
+});
+
+// ---- the documents window ------------------------------------------------------------------------------------------------------
+
+// Series 5: two scanned pages.
+const SCANS = `(s) => [1, 2].map((i) => s.variant(
+  s.synthetic.syntheticImage({ study: s.made.studyUid, series: s.synthetic.uid(1, 5), sop: s.synthetic.uid(1, 5, i), number: i, seriesNumber: 5, levels: [100 * i], seriesDescription: "SCAN " + i }),
+  { "00080060": { vr: "CS", Value: ["OT"] }, "00080016": { vr: "UI", Value: ["1.2.840.10008.5.1.4.1.1.7"] } }))`;
+
+test("the documents window says what isn't there, and a removed document leaves it", async ({ page }) => {
+  await openWhole(page, SCANS);
+  const button = page.locator("#viewer #btn-documents");
+  await expect(button).toHaveText("Documents (3)");
+  const [popup] = await Promise.all([page.waitForEvent("popup"), button.click()]);
+  // The first is the kit's multi-frame object, whose frames are read as they come near.
+  const scans = popup.locator("section:not(#doc-0)");
+  await expect(scans.locator("img")).toHaveCount(2);
+  await expect(popup.locator("header")).toContainText("SYNTHETIC ALPHA, SYN-90, born");
+  await expect(popup.locator(".doc-incomplete")).toHaveCount(0);
+  await page.evaluate(() => window.__s.study.withdraw(window.__s.extra[1].sop));
+  await expect(scans.nth(1)).toContainText("This image has not arrived yet");
+  await expect(scans.locator("img")).toHaveCount(1);
+  await expect(popup.locator(".doc-incomplete")).toContainText("Study incomplete: 8 of 9 images");
+  await page.evaluate(() => window.__s.study.fail(window.__s.extra[1].sop, { message: "the archive refused it" }));
+  await expect(scans.nth(1)).toContainText("This image could not be loaded: the archive refused it");
+  await page.evaluate(() => window.__s.arrive(window.__s.extra[1].sop));
+  await expect(scans.locator("img")).toHaveCount(2);
+  await expect(popup.locator(".doc-incomplete")).toHaveCount(0);
+  await page.evaluate(() => window.__s.study.remove(window.__s.extra[1].sop));
+  await expect(scans).toHaveCount(1);
+  await expect(button).toHaveText("Documents (2)");
+  await popup.close();
+});
+
+// ---- images that don't decode, and images that were removed ----------------------------------------------------------------------
+
+const step = (page, by) => page.evaluate((d) => window.DV.viewportGrid.controllers[0].stepImageSelection(d), by);
+const measure = (page, index) =>
+  page.evaluate((i) => {
+    const s = window.__s;
+    const { sop, series } = s.made.stack[i];
+    window.DV.studyStore.getMeasurementStore().add({ type: "length", space: "image", studyUid: s.made.studyUid, seriesUid: series, sopUid: sop, frame: 0, points: [[10, 10], [50, 50]], cal: null });
+  }, index);
+
+test("an image that doesn't decode: the pane is blank, says which and why, and the study isn't whole", async ({ page }) => {
+  await storagePage(page);
+  await page.evaluate(async () => {
+    const s = window.__s;
+    s.study.replace(s.undecodable(s.made.stack[1]));
+    await s.arrive(s.made.objects.map((o) => o.sop));
+    await s.open();
+  });
+  await near(page, 40);
+  await measure(page, 1);
+  await step(page, 1);
+  await expect(note(page)).toHaveText("Image 2 of 5 could not be shown: its pixel data can't be decoded");
+  await expect(note(page)).toHaveAttribute("title", /\w/);
+  expect(await level(page)).toBe(null);
+  await expect(pane(page).locator(".hud-series-subtitle, .viewport-hud-top-left")).toContainText(["Image 2/5"]);
+  await expect(pane(page).locator(".viewer-measurements")).toBeHidden();
+  await expect(label(page)).toHaveText("Series incomplete: 4 of 5 images, 1 failed");
+  await expect(page.locator("#viewer #arrival-status")).toHaveText("Study incomplete: 6 of 7 images, 1 failed");
+  // The decoder's own words aren't for the reader.
+  const detail = await note(page).getAttribute("title");
+  await expect(page.locator("#viewer")).not.toContainText(detail);
+  await step(page, 1);
+  await near(page, 56);
+  await step(page, -1);
+  await expect(note(page)).toContainText("Image 2 of 5 could not be shown");
+  expect(await level(page)).toBe(null);
+  // Other content: it is an image like any other.
+  await page.evaluate(() => {
+    const s = window.__s;
+    s.study.replace(s.made.stack[1]);
+    return s.arrive(s.made.stack[1].sop);
+  });
+  await near(page, 48);
+  await expect(note(page)).toBeHidden();
+  await expect(pane(page).locator(".viewer-measurements")).toBeVisible();
+  await expect(label(page)).toBeHidden();
+});
+
+test("a series whose first image doesn't decode opens with the sentence, not a black pane", async ({ page }) => {
+  await storagePage(page);
+  await page.evaluate(async () => {
+    const s = window.__s;
+    s.study.replace(s.undecodable(s.made.stack[0]));
+    await s.arrive(s.made.objects.map((o) => o.sop));
+    await s.open();
+  });
+  await expect(note(page)).toHaveText("Image 1 of 5 could not be shown: its pixel data can't be decoded");
+});
+
+test("between two images the pane never shows the one under the other's name", async ({ page }) => {
+  // One image is missing, so that each is decoded by itself.
+  await storagePage(page);
+  const wrong = await page.evaluate(async () => {
+    const s = window.__s;
+    await s.arrive(s.made.objects.filter((o) => o !== s.made.stack[4]).map((o) => o.sop));
+    await s.open();
+    const c = window.DV.viewportGrid.controllers[0];
+    while (s.level(0) === null) await new Promise((r) => setTimeout(r, 20));
+    const found = [];
+    const real = c.source.wsRequest.bind(c.source);
+    c.source.wsRequest = async (...args) => {
+      await new Promise((r) => setTimeout(r, 120));
+      return real(...args);
+    };
+    for (const d of [1, 1, 1, -1, -1, 1]) {
+      c.stepImageSelection(d);
+      for (let i = 0; i < 4; i += 1) {
+        await new Promise((r) => requestAnimationFrame(r));
+        const got = s.level(0);
+        const want = 40 + 8 * c.selectedSeriesImageIndex;
+        if (got !== null && Math.abs(got - want) > 2) found.push([got, want]);
+      }
+    }
+    return found;
+  });
+  expect(wrong).toEqual([]);
+});
+
+test("a removed image is out of its series: the pane says so, counts follow", async ({ page }) => {
+  await openWhole(page);
+  await step(page, 1);
+  await step(page, 1);
+  await near(page, 56);
+  await page.evaluate(() => window.__s.study.remove(window.__s.made.stack[2].sop));
+  await expect(note(page)).toHaveText("The image that was shown here was removed from the study");
+  expect(await level(page)).toBe(null);
+  await expect(page.locator("#viewer .thumb-item").first().locator(".thumb-instance-count")).toHaveText("4");
+  await expect(label(page)).toBeHidden();
+  await step(page, 1);
+  await near(page, 64);
+  await step(page, -1);
+  await near(page, 48);
+});
+
+test("the last image of a series, removed while it is shown: one step back, and MPR is made of the others", async ({ page }) => {
+  await openWhole(page);
+  for (let i = 0; i < 4; i += 1) await step(page, 1);
+  await near(page, 72);
+  await page.evaluate(() => window.__s.study.remove(window.__s.made.stack[4].sop));
+  await expect(note(page)).toHaveText("The image that was shown here was removed from the study");
+  expect(await step(page, 1)).toBe(false);
+  await step(page, -1);
+  await near(page, 64);
+  await mpr(page);
+  await expect.poll(() => page.evaluate(() => window.DV.viewportGrid.controllers[0].mprController._holdsSelectedVolume())).toBe(true);
+  expect(await level(page)).not.toBe(null);
+});
+
+test("MPR comes back after an image of its series was removed", async ({ page }) => {
+  await openWhole(page);
+  await mpr(page);
+  await expect.poll(() => page.evaluate(() => window.DV.viewportGrid.controllers[0].mprController._holdsSelectedVolume())).toBe(true);
+  await page.evaluate(() => window.__s.study.withdraw(window.__s.made.stack[4].sop));
+  await expect(note(page)).toHaveText("An image of this series was replaced. The view comes back when the series is complete.");
+  await page.evaluate(() => window.__s.study.fail(window.__s.made.stack[4].sop, { message: "the archive refused it" }));
+  await expect(note(page)).toHaveText("Image 5 could not be loaded: the archive refused it. The view comes back when the series is complete.");
+  expect(await level(page)).toBe(null);
+  await page.evaluate(() => window.__s.study.remove(window.__s.made.stack[4].sop));
+  await expect(note(page)).toBeHidden();
+  await expect.poll(() => level(page)).not.toBe(null);
+});

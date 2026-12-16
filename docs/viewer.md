@@ -291,12 +291,19 @@ nothing of it: no frame indexes, and drafts only if the host's `sink` does.
 What a reader sees while a study is arriving:
 - Until the host has listed everything and everything is there, every pane says "Study incomplete" or "Series incomplete"
   with the numbers, and so do the status bar and the series panel. Only a study that is whole says nothing.
-- An image that isn't there is named in its pane ("Image 3 of 40 has not arrived yet"); no other image is shown instead.
-  The frames of a multi-frame object are shown as soon as they are there. MPR, 3D and fusion wait for the whole series.
-- An image that failed is counted on its pane, series and study, with the host's message in the tooltip, until it comes.
+- An image that isn't there is named in its pane ("Image 3 of 40 has not arrived yet"); no other image is shown instead,
+  nor the measurements of the one that is missing. The frames of a multi-frame object are shown as soon as they are there.
+  MPR, 3D and fusion wait for the whole series; a pane that was fused says what fusion waits for.
+- An image that failed is counted on its pane, series and study, with the host's message, until it comes. One whose bytes
+  are all here and that doesn't decode is failed as well, until the host replaces it: "Image 2 of 40 could not be shown:
+  its pixel data can't be decoded". What the decoder said is in the tooltip and in the console.
 - An image that the host withdraws or replaces goes from the screen at once, with all that was made of it (volumes,
-  thumbnails, measured values), and is drawn again from its new bytes. A fused series has to be fused again.
-- A corrected header changes the patient's details wherever they are shown.
+  thumbnails, measured values, an open histogram, the dialog of Save Movie), and is drawn again from its new bytes. A fused
+  series has to be fused again.
+- An image that the host removes leaves its series: counts, MPR and fusion are of the others. A pane that shows it says
+  that it was removed, and goes on from between its neighbours.
+- A corrected header changes the patient's details wherever they are shown, also in an open metadata dialog.
+- The documents window says the same of the study and of a document that isn't there.
 - Images and series that are added take their places; the image on screen, its window, its zoom and the measurements stay.
   Panes that the hanging protocol left empty are filled when their series comes.
 

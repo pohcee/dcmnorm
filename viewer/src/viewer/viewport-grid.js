@@ -1348,6 +1348,14 @@ class ViewportGrid {
 // Node (test/add-objects.test.js); a no-op in the browser, where ViewportGrid is a plain global.
 if (typeof module !== "undefined" && module.exports) module.exports = { ViewportGrid };
 
+if (DV.studyViews) {
+  DV.studyViews.register({
+    name: "which study a pane shows",
+    shows: [".hud-prior"],
+    reread: ({ grid, metadata }) => metadata && grid._updatePriorLabels(),
+  });
+}
+
 // What other files use.
 Object.assign(DV, { ViewportGrid });
 })((globalThis.DV = globalThis.DV || {}), globalThis.DV.$);

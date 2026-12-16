@@ -1981,7 +1981,7 @@ class StudyStore {
         return response;
       })
       .then((response) => {
-        entry.metadata = response.metadata;
+        entry.metadata = this._withoutRemoved(studyInstanceUID, response.metadata);
         entry.seriesList = buildSeriesList(entry.metadata);
         entry.loaded = true;
         // Round-trip time for the whole studies.metadata request, as observed by the viewer -
@@ -2020,6 +2020,16 @@ class StudyStore {
     return entry.loadPromise;
   }
 
+  // The source keeps an instance that was removed from its study in the list, as removed. Nothing is made of it: the series,
+  // their counts, stacks and volumes, what is hung, saved and exported are of the others.
+  _withoutRemoved(studyInstanceUID, metadata) {
+    const { source } = this;
+    if (typeof source.instanceState !== "function" || !metadata) return metadata;
+    const here = (instance) => (source.instanceState(studyInstanceUID, instance.SOPInstanceUID) || {}).state !== "removed";
+    const series = (metadata.series || []).map((of) => ({ ...of, instances: (of.instances || []).filter(here) })).filter((of) => of.instances.length);
+    return { ...metadata, series };
+  }
+
   // Re-reads studies.metadata for a study already loaded (a saved object joined it: source.addObjects) and updates its
   // entry in place. The series list is rebuilt and re-sorted, so a new series can sort ahead of the one on screen:
   // an unchanged series keeps its seriesInfo object (a changed one is updated in place), and everything that names a
@@ -2031,6 +2041,7 @@ class StudyStore {
     if (!entry) return this.getOrLoadStudy(studyInstanceUID);
     await entry.loadPromise;
     const response = await this.source.wsRequest("studies.metadata", { studyInstanceUID, ...(this.priorityClass ? { priority: this.priorityClass } : {}) });
+    const metadata = this._withoutRemoved(studyInstanceUID, response.metadata);
     const oldList = entry.seriesList;
     const oldById = new Map(oldList.map((series) => [series.id, series]));
     // A slide entry lists only its base level in `instances`: its other levels (same-size ones too), LABEL and OVERVIEW count too.
@@ -2042,7 +2053,7 @@ class StudyStore {
     const arriving = typeof this.source.studyState === "function";
     const unchanged = new Set();
     const fresh = [];
-    const newList = buildSeriesList(response.metadata).map((series) => {
+    const newList = buildSeriesList(metadata).map((series) => {
       const old = oldById.get(series.id);
       if (!old) {
         fresh.push(series);
@@ -2061,7 +2072,7 @@ class StudyStore {
     });
     const remap = oldList.map((series) => newList.indexOf(series));
     const to = (index) => (Number.isInteger(index) && index >= 0 && index < remap.length ? remap[index] : -1);
-    entry.metadata = response.metadata;
+    entry.metadata = metadata;
     entry.seriesList = newList;
     if (entry.selection && entry.selection.seriesIndex >= 0) entry.selection = { ...entry.selection, seriesIndex: to(entry.selection.seriesIndex) };
     if (Array.isArray(entry.visibleSeries)) entry.visibleSeries = entry.visibleSeries.map(to).filter((index) => index >= 0);

@@ -947,7 +947,7 @@ export class StorageStudySource extends WasmStudySource {
     } else {
       if (undecoded || entry.read !== "complete" || NOT_THE_IMAGE.has(error.code)) return;
       const [code, message] = UNDECODED[error.code] || [DATA_DAMAGED, "its pixel data can't be decoded"];
-      entry.undecoded = { frameIndex, error: { code, message, retrying: false, detail: error.message } };
+      entry.undecoded = { frameIndex, error: { code, message, retrying: false, detail: error.message, frameIndex } };
       link._news.failed.add(entry.sop);
     }
     link._news.any = link._news.urgent = true;

@@ -3037,6 +3037,7 @@
 .dv-viewer:not(#_) .viewer-not-here { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 48px 24px; color: #c9d1d9; font-size: 14px; line-height: 1.5; text-align: center; pointer-events: none; z-index: 4; }
 .dv-viewer:not(#_) .viewer-not-here[data-state="failed"] { color: #ff8f85; }
 .dv-viewer:not(#_) .viewer-not-here[hidden] { display: none; }
+.dv-viewer:not(#_) .nothing-shown .viewer-measurements, .dv-viewer:not(#_) .nothing-shown .viewport-crosshair-overlay, .dv-viewer:not(#_) .nothing-shown .viewport-hud-orientation { visibility: hidden; }
 @container dv-viewer (min-width: 768px) {
   .dv-viewer:not(#_) .movie-save-dialog { width: 440px; }
 }

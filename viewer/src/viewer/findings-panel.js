@@ -392,6 +392,7 @@
     showTab,
     currentTab: () => tab,
     showMeasurements,
+    refresh: render, // at once: the values shown are no longer the records'
     isActive: () => !!ctx,
   });
 });

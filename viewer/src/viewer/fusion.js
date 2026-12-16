@@ -141,10 +141,13 @@ function fsnWindowText(low, high, scale) {
 // "" (drawn), "warn" (the overlay is not drawn because of the registration or an error), "muted" (hidden on purpose /
 // not in 3D), "info" (loading). The title (tooltip) holds every message the old panel showed.
 // state: { overlay: { modality, label, colormapLabel, opacity, hidden, state, transform, windowText, adjustOverlay,
-//          baseModality, message, notice } | null, base: { colormapLabel, windowText } | null, threeD }
-function fsnHudLine({ overlay = null, base = null, threeD = false } = {}) {
+//          baseModality, message, notice } | null, base: { colormapLabel, windowText } | null, threeD, waits: what it
+//          waits for (PaneFusion.waitsFor), or "" }
+function fsnHudLine({ overlay = null, base = null, threeD = false, waits = "" } = {}) {
   const join = (parts) => parts.filter(Boolean).join(" · ");
   const keys = "Click: colour map, opacity, window, hide, remove · H hide/show · [ ] or the wheel here: opacity";
+  // Not a word of a fused image over one that isn't: without its overlay it would read as no uptake.
+  if (overlay && waits) return { key: waits, rest: "", title: `${overlay.modality} · ${overlay.label} is not drawn until the series is complete.\n${keys}`, tone: "warn" };
   if (overlay) {
     const ov = overlay;
     const pct = `${Math.round((Number(ov.opacity) || 0) * 100)}%`;
@@ -513,13 +516,37 @@ class PaneFusion {
     this._bar = null;
   }
 
-  // A study changed while it is open (study-arrival.js): an overlay made of what its series was is taken away.
+  // A study changed while it is open (study-views.js): an overlay made of what its series was is taken away, with its labels,
+  // and the pane is drawn without it.
   onContentChanged(studyUid) {
     const ov = this.overlay;
     if (!ov || !ov.volumeKey || ov.studyEntry.studyInstanceUID !== studyUid) return;
     if (DV.getGpuVolumeCacheKey(studyUid, ov.seriesInfo.seriesInstanceUID) === ov.volumeKey) return;
-    this.removeOverlay({ quiet: true });
+    this.removeOverlay();
     this._toast("The fused series has changed: fuse it again");
+  }
+
+  // The pane's own series may be whole now, or not any more: the line says it, and a whole one is drawn with the overlay.
+  onBaseArrived() {
+    if (!this.active) return;
+    this._sync();
+    if (!this.overlay || this.overlay.state !== "ready" || this.waitsFor()) return;
+    this._ensureBaseVolume().then(() => this.overlay && this.redraw());
+  }
+
+  // Of a series that is still arriving, or has an image that failed: what the overlay waits for, since nothing is fused
+  // over single images. "" when it doesn't.
+  waitsFor() {
+    const { source, studyEntry, selectedSeries } = this.controller;
+    if (!this.overlay || !source || typeof source.studyState !== "function" || !studyEntry || !selectedSeries) return "";
+    const missing = (entry, series, which) => {
+      const study = source.studyState(entry.studyInstanceUID);
+      const state = study && study.series.get(series.seriesInstanceUID);
+      if (!state || state.done) return "";
+      return `Fusion waits for ${which}: ${DV.arrivalText("Series", state).text.replace(/^Series incomplete: /, "")}`;
+    };
+    return missing(studyEntry, selectedSeries, "the series")
+      || (this.overlay.state === "loading" ? missing(this.overlay.studyEntry, this.overlay.seriesInfo, `the ${this.overlay.modality} series`) : "");
   }
 
   // The pane's series changed (thumbnail, drop, Shift+arrow, a reserved pane): the layers were for the old one.
@@ -635,18 +662,27 @@ class PaneFusion {
   redraw() {
     const c = this.controller;
     const mpr = c.mprController;
-    if (!mpr || !mpr.gpuRenderer || c.destroyed) return;
+    if (!mpr || !mpr.gpuRenderer || c.destroyed || c.waitsForImage) return;
     if (mpr.active) {
-      if (mpr.gpuMode && !mpr.isVolumeRendering()) mpr._drawGpuPlane();
+      if (mpr.gpuMode && !mpr.isVolumeRendering() && this._baseIsCurrent()) mpr._drawGpuPlane();
       return;
     }
     const last = mpr.gpuRenderer._lastDraw;
-    if (last && last.method === "drawPlane" && mpr.gpuRenderer.volumeTexture) {
+    if (last && last.method === "drawPlane" && mpr.gpuRenderer.volumeTexture && this._baseIsCurrent()) {
       mpr.gpuRenderer.drawPlane({ ...last.params, fusion: this.drawParams() });
       c.showGpuCanvas();
     } else if (this.active && mpr.isResidentVolumeFor(c.selectedSeries)) {
       c.renderCurrentSeriesImage().catch(() => {});
     }
+  }
+
+  // Whether the volume on the GPU is of what the series is now (a source whose studies change).
+  _baseIsCurrent() {
+    const c = this.controller;
+    if (!c.source || typeof c.source.studyState !== "function") return true;
+    if (c.mprController.active) return c.mprController._holdsSelectedVolume();
+    const selected = c.getSelectedImageInstance();
+    return !!selected && c.mprController.isResidentVolumeFor(c._resolveGpuTierSeriesInfo(selected) || c.selectedSeries);
   }
 
   // The base series as a volume on this pane's GPU (a 2D pane still on per-image textures or the server): its plain-2D
@@ -808,7 +844,7 @@ class PaneFusion {
   // The overlay's value under the cursor (" · PT SUVbw 3.21"), or "".
   probeSuffix(clientX, clientY) {
     const ov = this.overlay;
-    if (!ov || ov.hidden || ov.state !== "ready" || !ov.renderer || !ov.renderer.volumeMeta || !ov.transform || ov.transform.unconfirmed) return "";
+    if (!ov || ov.hidden || ov.state !== "ready" || !ov.renderer || !ov.renderer.volumeMeta || !ov.transform || ov.transform.unconfirmed || this.waitsFor()) return "";
     const point = DV.plgScreenPointToPatient(this.controller, clientX, clientY);
     if (!point) return "";
     const meta = ov.renderer.volumeMeta;
@@ -1085,7 +1121,7 @@ class PaneFusion {
     if (ov) {
       const s = this._overlayScale();
       return fsnHudLine({
-        threeD,
+        threeD, waits: this.waitsFor(),
         overlay: {
           modality: ov.modality, label: ov.label, colormapLabel: (DV.cmFindColormap(ov.colormap) || {}).label || ov.colormap,
           opacity: ov.opacity, hidden: ov.hidden, state: ov.state, transform: ov.transform,
@@ -1166,7 +1202,7 @@ class PaneFusion {
     if (!bar || !this.active) return;
     const ov = this.overlay;
     const s = ov ? this._overlayScale() : this._baseScale();
-    if (!s) { bar.hidden = true; return; }
+    if (!s || this.waitsFor()) { bar.hidden = true; return; }
     const colormap = ov ? ov.colormap : this.baseColormap;
     const dim = !!(ov && (ov.hidden || ov.state !== "ready" || !ov.transform || ov.transform.unconfirmed));
     const key = [colormap, s.low, s.high, s.scale.unit, s.reason, dim].join("|");
@@ -1182,6 +1218,23 @@ class PaneFusion {
     bar.title = [s.reason || range, "Click: colour map, opacity, window, hide, remove"].join("\n");
     bar.setAttribute("aria-label", `Colour scale ${s.reason || range}. Fusion menu`);
   }
+}
+
+if (DV.studyViews) {
+  const each = (grid, fn) => grid.controllers.forEach((c) => !c.destroyed && c._fusion && fn(c._fusion, c));
+  DV.studyViews.register({
+    name: "fusion",
+    shows: [".hud-fusion", ".fusion-colorbar"],
+    replaced: ({ grid, studyUid }) => each(grid, (fusion) => {
+      fusion.onContentChanged(studyUid);
+      fusion._sync();
+    }),
+    reread: ({ grid, studyUid }) => each(grid, (fusion, c) => {
+      fusion.onContentChanged(studyUid); // an image joined it
+      if (c.studyEntry && c.studyEntry.studyInstanceUID === studyUid) fusion.onBaseArrived();
+      else fusion._sync();
+    }),
+  });
 }
 
 // viewport-context-menu.js (a UMD module) looks it up on the window: a class declaration is not a window property.

@@ -220,6 +220,8 @@ test("a corrected header: the patient's details change everywhere, the image sta
   await page.evaluate(() => {
     const s = window.__s;
     for (const o of s.made.objects) s.study.header(o.sop, s.synthetic.corrected(o.header, { "00100010": "SYNTHETIC^BRAVO", "00100020": "SYN-91", "00081030": "CORRECTED STUDY", "0008103E": "CORRECTED SERIES" }));
+    // The summary's patient follows; until then the two contradict each other.
+    s.study.describe({ patientName: "SYNTHETIC^BRAVO", patientId: "SYN-91", studyDescription: "CORRECTED STUDY" });
   });
   await expect(page.locator("#viewer #patient-info-meta")).toContainText("SYNTHETIC^BRAVO");
   await expect(page.locator("#viewer #patient-info-meta")).toContainText("SYN-91");
@@ -362,7 +364,7 @@ test("MPR waits for the whole series, and a slice that is replaced is out of the
   const before = await level(page);
   expect(before).toBeGreaterThan(40);
   await page.evaluate(() => window.__s.study.withdraw(window.__s.made.stack[2].sop));
-  await expect(note(page)).toContainText("has changed");
+  await expect(note(page)).toContainText("was replaced");
   expect(await level(page)).toBe(null);
   await page.evaluate(async () => {
     const s = window.__s;

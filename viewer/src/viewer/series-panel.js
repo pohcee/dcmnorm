@@ -460,6 +460,15 @@ function cssEscapeAttr(value) {
   return String(value).replace(/(["\\])/g, "\\$1");
 }
 
+if (DV.studyViews) {
+  DV.studyViews.register({
+    name: "the series panel",
+    shows: ["#studies-accordion"],
+    replaced: ({ seriesPanel, studyUid, sops }) => seriesPanel.contentReplaced(studyUid, sops),
+    reread: ({ seriesPanel, studyUid, sops }) => seriesPanel.refreshArrived(studyUid, sops),
+  });
+}
+
 // What other files use.
 Object.assign(DV, { currentThumbnailDrag, SeriesPanel });
 })((globalThis.DV = globalThis.DV || {}), globalThis.DV.$);

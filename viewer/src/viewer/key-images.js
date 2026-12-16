@@ -713,6 +713,12 @@
       return () => ctx.listeners.delete(cb);
     },
     isActive: () => !!ctx,
+    // Objects have other content or were withdrawn (study-views.js): their pictures go, and come anew from the series panel.
+    contentReplaced(sops) {
+      if (!ctx) return;
+      for (const key of [...ctx.thumbs.keys()]) if (sops.has(key.slice(0, key.lastIndexOf(":")))) ctx.thumbs.delete(key);
+      renderStrip();
+    },
     _resetForTests() {
       if (ctx && ctx.timer) window.clearInterval(ctx.timer);
       ctx = null;

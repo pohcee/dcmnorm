@@ -2398,6 +2398,13 @@ body.embedded-viewer nav.navbar {
   display: none;
 }
 
+/* No image in the pane: nothing that belongs to one either. */
+.nothing-shown .viewer-measurements,
+.nothing-shown .viewport-crosshair-overlay,
+.nothing-shown .viewport-hud-orientation {
+  visibility: hidden;
+}
+
 /* Save Movie (movie-save.js): the dialog, its first frame and its progress. */
 @media (min-width: 768px) {
   .movie-save-dialog {
