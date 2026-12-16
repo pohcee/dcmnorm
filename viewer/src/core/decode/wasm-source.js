@@ -749,10 +749,10 @@ export class WasmStudySource {
       const item = { id: record.id, path: record.path, readable: record.readable, size: record.size, lastModified: record.lastModified };
       pending = this._readHeaders([item], { useOffsetTables: false, ignoreCache: true }).then(([r]) => {
         // The file is still arriving or its storage fails: the index stays, and the next failure asks again.
-        const pending = r && r.kind === "pending";
-        if (pending || (r && r.reason === "storage")) {
+        const arriving = r && r.kind === "pending";
+        if (arriving || (r && r.reason === "storage")) {
           this._reindexing.delete(record.id);
-          if (pending) throw Object.assign(coded("DV_DATA_PENDING", `${r.needBytes} bytes of the file are needed to find its frames`), { needBytes: r.needBytes });
+          if (arriving) throw Object.assign(coded("DV_DATA_PENDING", `${r.needBytes} bytes of the file are needed to find its frames`), { needBytes: r.needBytes });
           throw coded("DV_STORAGE_FAILED", "the stored file can't be read to find its frames");
         }
         record.frameIndex = r && r.kind === "dicom" ? r.frameIndex || null : null;

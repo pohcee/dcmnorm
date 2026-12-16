@@ -462,6 +462,32 @@ test("an instance whose storage fails is listed for that; the one beside it open
   assert.equal(disk.live, 0);
 });
 
+test("a handle that can't give an access handle is that instance's storage failure where the browser has them", async () => {
+  const disk = memoryDisk();
+  const list = files.filter((f) => f.kind === "dicom").slice(0, 3);
+  const readables = list.map((f, i) => overFiles(disk, `h${i}`, f.bytes, 2));
+  // What a directory's handle, or one that went through a copy by hand, looks like.
+  readables[1].parts[1].handle = { kind: "directory", name: "h1-1" };
+  const worker = workerOf(wasm);
+  const pool = Pool.createDecodePool({ workers: 1, createWorker: () => worker });
+  const items = list.map((f, i) => ({ id: String(i), path: f.path, readable: readables[i] }));
+  const had = globalThis.FileSystemFileHandle;
+  try {
+    globalThis.FileSystemFileHandle = class {
+      createSyncAccessHandle() {}
+    };
+    const results = await pool.run("header", { items });
+    assert.deepEqual(results.map((r) => [r.kind, r.reason]), [["dicom", undefined], ["unreadable", "storage"], ["dicom", undefined]]);
+    globalThis.FileSystemFileHandle = class {};
+    await assert.rejects(pool.run("header", { items }), { code: "LOCAL_OPFS_UNSUPPORTED" });
+  } finally {
+    if (had === undefined) delete globalThis.FileSystemFileHandle;
+    else globalThis.FileSystemFileHandle = had;
+    pool.terminate();
+  }
+  assert.equal(disk.live, 0);
+});
+
 test("a frame, a render, a volume and the page's read of an instance whose storage fails say so by code", async () => {
   const bytes = files.find((f) => f.sop === `${F.STUDY_A1}.2.1`).bytes;
   const index = wasm.indexFrames(bytes, {});

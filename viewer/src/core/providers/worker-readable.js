@@ -192,9 +192,14 @@ export function readAll(r) {
   return source.read(0, source.size);
 }
 
+// Whether this browser's file handles have createSyncAccessHandle (they do in workers only).
+const hasAccessHandles = () => typeof FileSystemFileHandle === "function" && "createSyncAccessHandle" in FileSystemFileHandle.prototype; // eslint-disable-line no-undef
+
 async function openAccess(handle) {
   let access = null;
   try {
+    // A handle without the method in a browser that has it is no file's: what is wrong is this one readable.
+    if (typeof handle.createSyncAccessHandle !== "function" && hasAccessHandles()) throw new Error("its handle is not a file's");
     access = await handle.createSyncAccessHandle({ mode: "read-only" });
     // Chromium opens a handle of a removed file all the same: its size is then a negative error code, read as unsigned.
     if (!isCount(access.getSize())) throw new Error("it is not there");
