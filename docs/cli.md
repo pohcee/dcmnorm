@@ -564,6 +564,27 @@ can be a DICOM keyword (for example, `SOPClassUID`) or a tag expression (for exa
 dcmnorm test/files/dx.dcm out.dcm --transfer-syntax 1.2.840.10008.1.2.1 --set SOPClassUID=1.2.840.10008.5.1.4.1.1.2 --set StudyDescription=Normalized
 ```
 
+`KEY` can also be a path into a sequence, with items counted from 0:
+`RequestAttributesSequence[0].ScheduledProcedureStepID` (or `RequestAttributesSequence.0.ScheduledProcedureStepID`).
+Without an index (`RequestAttributesSequence.ScheduledProcedureStepID`) the value is set in every
+item that has the rest of the path. A sequence or item that does not exist is an error that names
+it: `--set` adds attributes, not sequences or items.
+
+`VALUE` is read according to the element's VR:
+
+- US, SS, UL, SL, UV, SV, FL, FD: numbers, several separated by backslashes (`--set 'RedPaletteColorLookupTableDescriptor=256\0\16'`).
+- AT: tags or keywords (`--set "FrameIncrementPointer=(0018,1063)"` or `FrameIncrementPointer=FrameTime`).
+- Text VRs (PN, LO, DS, IS, ...): the text as given.
+- An empty `VALUE` (`--set Manufacturer=`) makes an empty element. Use `--remove` to delete one.
+- OB, OW, OF, OD, OL, OV, UN and SQ have no text form and are refused; edit them through
+  [DICOM JSON](#convert-dicom--json).
+
+A value that does not fit (`Rows=abc`, `Rows=70000`) is an error that names the element, its VR and
+the value, and no output is written. An element that can be US or SS (`PixelPaddingValue`,
+`SmallestImagePixelValue`, ...) keeps the VR it has in the file; a new one is SS when
+`PixelRepresentation` is 1 and US otherwise. A `PixelRepresentation` in the same command counts,
+wherever it stands.
+
 Use `--overwrite` to write DICOM output back to the input path — useful for in-place edits:
 
 ```bash

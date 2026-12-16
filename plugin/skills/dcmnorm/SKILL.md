@@ -106,6 +106,8 @@ Edit in place with `--overwrite` (no OUTPUT argument):
 dcmnorm --overwrite --set PatientName=ANON file.dcm
 ```
 
+Values are read by VR: numbers for numeric elements (`--set Rows=512`), several separated by backslashes, and an empty value (`--set "Manufacturer="`) makes an empty element. `--set "RequestAttributesSequence[0].ScheduledProcedureStepID=A1"` reaches into a sequence that exists. A value that does not fit its VR, or a sequence or item that is not there, is an error and nothing is written; in a batch the other files still are.
+
 Editing flags combine freely with each other and with conversion/transcoding in one pass. A typical de-identification:
 
 ```bash
