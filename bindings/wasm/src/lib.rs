@@ -10,12 +10,13 @@ pub use registration::{write_spatial_registration_impl, WrittenRegistration};
 
 use dcmnorm::dicom_io::{
     apply_filter_to_object, build_volume_from_bytes, build_volume_from_objects,
-    can_build_volume_from_object, canonical_view_basis, check_dicom_bytes,
-    list_transfer_syntax_support, parse_attribute_override, parse_filter_requests, parse_tag_key,
-    read_dcmnorm_bytes_for_filter, read_dicom_bytes, read_dicom_json_with_options,
-    reformat_plane as dcm_reformat_plane, reformat_plane_pixels, remove_attribute,
-    remove_private_tags_inplace, render_dicom_frame as dcm_render_dicom_frame,
-    render_dicom_frame_pixels, set_attribute, transcode_dicom_bytes, write_dicom_bytes,
+    can_build_volume_from_object, canonical_view_basis, check_dicom_bytes, display_frame_rate,
+    frame_time_vector, list_transfer_syntax_support, parse_attribute_override,
+    parse_filter_requests, parse_tag_key, read_dcmnorm_bytes_for_filter, read_dicom_bytes,
+    read_dicom_json_with_options, reformat_plane as dcm_reformat_plane, reformat_plane_pixels,
+    remove_attribute, remove_private_tags_inplace, render_dicom_frame as dcm_render_dicom_frame,
+    render_dicom_frame_pixels, set_attribute, transcode_dicom_bytes,
+    video_frame_count_note as dcm_video_frame_count_note, write_dicom_bytes,
     write_dicom_json_with_options, BoundingBox, BoxLength, DicomJsonBulkDataMode, DicomJsonFormat,
     DicomJsonKeyStyle, DicomJsonReadOptions, DicomJsonWriteOptions, Interpolation, PlaneParams,
     RenderOutputFormat, RenderPipelineOptions, SlabProjection, Volume,
@@ -1173,67 +1174,16 @@ fn read_u32_tag(object: &DefaultDicomObject, tag: Tag) -> Option<u32> {
         .or_else(|| el.to_str().ok().and_then(|s| s.trim().parse::<u32>().ok()))
 }
 
-fn read_f64_tag(object: &DefaultDicomObject, tag: Tag) -> Option<f64> {
-    let el = object.get(tag)?;
-    el.to_float64().ok().or_else(|| {
-        el.to_str().ok().and_then(|s| {
-            s.split('\\')
-                .next()
-                .and_then(|p| p.trim().parse::<f64>().ok())
-        })
-    })
-}
-
-fn read_f64_vec_tag(object: &DefaultDicomObject, tag: Tag) -> Option<Vec<f64>> {
-    let text = object.get(tag)?.to_str().ok()?;
-    let values: Vec<f64> = text
-        .split('\\')
-        .filter_map(|p| p.trim().parse::<f64>().ok())
-        .filter(|v| v.is_finite() && *v > 0.0)
-        .collect();
-    (!values.is_empty()).then_some(values)
-}
-
 fn detect_frame_rate(
     object: &DefaultDicomObject,
 ) -> (Option<f64>, Option<String>, Option<Vec<f64>>) {
-    let frame_times = read_f64_vec_tag(object, tags::FRAME_TIME_VECTOR);
-
-    if let Some(fps) = read_f64_tag(object, tags::RECOMMENDED_DISPLAY_FRAME_RATE_IN_FLOAT)
-        .filter(|v| v.is_finite() && *v > 0.0)
-    {
-        return (
-            Some(fps),
-            Some("RecommendedDisplayFrameRateInFloat".to_owned()),
-            frame_times,
-        );
-    }
-    if let Some(fps) = read_f64_tag(object, tags::RECOMMENDED_DISPLAY_FRAME_RATE)
-        .filter(|v| v.is_finite() && *v > 0.0)
-    {
-        return (
-            Some(fps),
-            Some("RecommendedDisplayFrameRate".to_owned()),
-            frame_times,
-        );
-    }
-    if let Some(fps) = read_f64_tag(object, tags::CINE_RATE).filter(|v| v.is_finite() && *v > 0.0) {
-        return (Some(fps), Some("CineRate".to_owned()), frame_times);
-    }
-    if let Some(ms) = read_f64_tag(object, tags::FRAME_TIME).filter(|v| v.is_finite() && *v > 0.0) {
-        return (Some(1000.0 / ms), Some("FrameTime".to_owned()), frame_times);
-    }
-    if let Some(ref times) = frame_times {
-        let mean_ms = times.iter().sum::<f64>() / times.len() as f64;
-        if mean_ms > 0.0 {
-            return (
-                Some(1000.0 / mean_ms),
-                Some("FrameTimeVector".to_owned()),
-                frame_times,
-            );
+    match display_frame_rate(object) {
+        Some((rate, source)) => {
+            let times = Some(frame_time_vector(object)).filter(|times| !times.is_empty());
+            (Some(rate), Some(source.to_owned()), times)
         }
+        None => (None, None, None),
     }
-    (None, None, None)
 }
 
 /// Superseded by `describeWsiLayout`, which also handles focal planes, optical paths and the
@@ -1622,6 +1572,20 @@ impl DicomInstance {
         build_rendered_frame_js(rendered, mime_type)
     }
 
+    /// What to know before relying on the frames of a video: that NumberOfFrames is not the number
+    /// of frames the video stream holds (the number that counts when the video is converted or
+    /// rendered), that per-frame attributes describe another number, or that the video is
+    /// incomplete. `undefined` if there is nothing to say, the instance is no video, or its video
+    /// stream can't be read.
+    ///
+    /// MPEG-2 only in WebAssembly: H.264 and HEVC frames can't be counted here yet (counting them
+    /// takes FFmpeg, which this build does not have), so `undefined` for them does not mean that
+    /// the video is healthy. The native bindings decode them in full to count, which takes time.
+    #[wasm_bindgen(js_name = videoFrameCountNote)]
+    pub fn video_frame_count_note(&self) -> Option<String> {
+        dcm_video_frame_count_note(&self.object)
+    }
+
     /// Stitches this VL Whole Slide Microscopy instance (one pyramid level) into one image: the
     /// requested region of the total pixel matrix (default: the whole slide), optionally
     /// downsampled. Only the tiles that intersect the region are decoded. See `renderWsi`.
@@ -1990,6 +1954,21 @@ pub fn render_frame(
     let object = read_dicom_bytes(bytes).map_err(to_js_err)?;
     let rendered = dcm_render_dicom_frame(&object, format, &pipeline_options).map_err(to_js_err)?;
     build_rendered_frame_js(rendered, mime_type)
+}
+
+/// What to know before relying on the frames of a video in DICOM `bytes`: that NumberOfFrames is
+/// not the number of frames the video stream holds (the number that counts when the video is
+/// converted or rendered), that per-frame attributes describe another number, or that the video is
+/// incomplete. `undefined` if there is nothing to say, the data is no video, or its video stream
+/// can't be read. Throws if `bytes` can't be read as DICOM.
+///
+/// MPEG-2 only in WebAssembly: H.264 and HEVC frames can't be counted here yet (counting them
+/// takes FFmpeg, which this build does not have), so `undefined` for them does not mean that the
+/// video is healthy. The native bindings decode them in full to count, which takes time.
+#[wasm_bindgen(js_name = videoFrameCountNote)]
+pub fn video_frame_count_note(bytes: &[u8]) -> Result<Option<String>, JsError> {
+    let object = read_dicom_bytes(bytes).map_err(to_js_err)?;
+    Ok(dcm_video_frame_count_note(&object))
 }
 
 /// Lists all DICOM transfer syntaxes registered in this WASM build along with

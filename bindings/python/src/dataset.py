@@ -396,7 +396,13 @@ class DicomDataset:
 
     @property
     def frame_time_vector(self):
-        return self.get_floats(Tag.FrameTimeVector) if Tag.FrameTimeVector in self else None
+        """FrameTimeVector (0018,1065), or None."""
+        e = self._elements.get(Tag.FrameTimeVector)
+        if e is not None and e.type == "bytes":
+            # In Explicit VR a value of more than 65,534 bytes is UN: the bytes of the same text.
+            text = e.value.decode("ascii", "replace").strip(" \0")
+            return [float(v) for v in text.split("\\")] if text else []
+        return self.get_floats(Tag.FrameTimeVector)
 
     @property
     def pixel_aspect_ratio(self):

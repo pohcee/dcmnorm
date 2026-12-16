@@ -1,6 +1,10 @@
 use dcmnorm_object::DefaultDicomObject;
 
-use super::render::{decode_frame_grayscale_values, decode_frame_rgb_values, read_render_metadata};
+use super::io::is_mpeg_transfer_syntax;
+use super::render::{
+    decode_frame_grayscale_values, decode_frame_rgb_values, ensure_native_render_object,
+    read_render_metadata,
+};
 use super::types::RenderError;
 
 /// Options controlling how a frame's values are binned. The bin range defaults to the frame's own
@@ -93,6 +97,15 @@ pub fn compute_instance_histograms(
     object: &DefaultDicomObject,
     options: &HistogramOptions,
 ) -> Result<Vec<FrameHistogram>, RenderError> {
+    // The number of frames of a video is only certain once it is decoded, and decoding it once for
+    // all frames is cheaper too.
+    let decoded;
+    let object = if is_mpeg_transfer_syntax(object.meta().transfer_syntax()) {
+        decoded = ensure_native_render_object(object)?;
+        decoded.as_ref()
+    } else {
+        object
+    };
     let peek = read_render_metadata(object)?;
     let number_of_frames = peek.number_of_frames.max(1);
 

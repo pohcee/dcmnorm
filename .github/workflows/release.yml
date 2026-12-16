@@ -64,7 +64,8 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Install native dependencies
-        # ffmpeg: the video transfer syntax round-trip tests run through the ffmpeg command.
+        # ffmpeg: MPEG-2 is built in, but H.264 and HEVC still go through the ffmpeg command, and
+        # their round-trip tests need it.
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config ffmpeg
@@ -421,7 +422,8 @@ jobs:
       - name: Node - load check
         if: env.BUILD_BINDINGS == 'true'
         working-directory: bindings/node
-        # Parses a DICOM fixture and round-trips us.dcm through MPEG-2 (FFmpeg) and back.
+        # Parses a DICOM fixture, round-trips us.dcm through MPEG-2 (built in) and decodes the
+        # H.264 fixture (FFmpeg, so this fails if FFmpeg is not linked in).
         run: node load-check.js
 
       - name: Node - upload artifact
@@ -452,7 +454,8 @@ jobs:
 
       - name: Python - smoke test the wheel
         # Installs it into a fresh venv: both CLIs on PATH, `import dcmnorm` with an in-process
-        # MPEG-2 round trip, and the CLI binaries identical to the CLI-only wheel's.
+        # MPEG-2 round trip and an H.264 decode (FFmpeg), and the CLI binaries identical to the
+        # CLI-only wheel's.
         if: env.BUILD_BINDINGS == 'true'
         run: python packaging/smoke_test.py bindings/python/dist/*.whl --same-cli-as dist/*.whl
 
@@ -508,7 +511,7 @@ jobs:
   # --- Bindings -----------------------------------------------------------------------------
   # Built only on release tags and by hand (FFmpeg compiled from source is slow), for the platforms of the CLI matrix, with
   # FFmpeg linked in statically and the same codec set everywhere (the crates' default features:
-  # ffmpeg-codec, jpeg-ls-codec, jpeg-xl-codec, jpeg2000-openjpeg-encode; on Windows
+  # ffmpeg-codec, jpeg-ls-codec, jpeg-xl-codec, jpeg2000-openjpeg-encode, video-codec; on Windows
   # ffmpeg-codec-linked with vcpkg's static FFmpeg in place of the FFmpeg source build). A codec
   # that fails to build fails the job; there is deliberately no fallback to a smaller feature set.
   #
@@ -518,7 +521,7 @@ jobs:
   # flags there) and every Linux/macOS build compiles FFmpeg through packaging/portable-cc (drops
   # the -march=native ffmpeg-sys-next configures, so the result runs on any CPU of its
   # architecture). Each build checks that no FFmpeg shared library is linked and loads the result
-  # (a parse and an MPEG-2 round trip, which fails without FFmpeg).
+  # (a parse, an MPEG-2 round trip and an H.264 decode; the decode fails without FFmpeg).
 
   build-node:
     name: Node (${{ matrix.platform }})
@@ -602,10 +605,11 @@ jobs:
         working-directory: bindings/node
         shell: pwsh
         # The default codec set with ffmpeg-codec-linked in place of ffmpeg-codec: jpeg-xl-codec
-        # (jxl-oxide/zune-jpegxl), jpeg2000-openjpeg-encode (pure-Rust j2k), and jpeg-ls-codec
-        # (pure-Rust dcmnorm-jpegls) need no C/C++ codec libs; FFmpeg comes from vcpkg above.
+        # (jxl-oxide/zune-jpegxl), jpeg2000-openjpeg-encode (pure-Rust j2k), jpeg-ls-codec
+        # (pure-Rust dcmnorm-jpegls) and video-codec (MPEG-2, pure Rust) need no C/C++ codec libs;
+        # FFmpeg comes from vcpkg above. Keep this list the same as the crate's default features.
         run: |
-          npx napi build --platform --release --target x86_64-pc-windows-msvc --no-default-features --features "ffmpeg-codec-linked,jpeg-ls-codec,jpeg-xl-codec,jpeg2000-openjpeg-encode"
+          npx napi build --platform --release --target x86_64-pc-windows-msvc --no-default-features --features "ffmpeg-codec-linked,jpeg-ls-codec,jpeg-xl-codec,jpeg2000-openjpeg-encode,video-codec"
           node prepare-npm.js --fix-loader
           pwsh ../../packaging/check-windows-deps.ps1 dcmnorm-node.win32-x64-msvc.node
 
@@ -614,7 +618,8 @@ jobs:
         working-directory: bindings/node
         # Not test/smoke.js - that one is written for the Linux container (glibc check). Proves
         # the .node loads under the runner's Node, parses a DICOM fixture, and that FFmpeg works:
-        # us.dcm round-trips through MPEG-2 (FFmpeg's native encoder and decoder) and back.
+        # the H.264 fixture (test/files/video/h264/h264_small.dcm) decodes, which only FFmpeg does.
+        # us.dcm also round-trips through MPEG-2, which is built in.
         run: node load-check.js
 
       - name: Upload artifact
@@ -709,7 +714,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           pip install "maturin>=1.8,<2.0"
-          maturin build --release --locked -m bindings/python/Cargo.toml --out bindings/python/dist --no-default-features --features "pyo3/extension-module,ffmpeg-codec-linked,jpeg-ls-codec,jpeg-xl-codec,jpeg2000-openjpeg-encode"
+          maturin build --release --locked -m bindings/python/Cargo.toml --out bindings/python/dist --no-default-features --features "pyo3/extension-module,ffmpeg-codec-linked,jpeg-ls-codec,jpeg-xl-codec,jpeg2000-openjpeg-encode,video-codec"
           if ($LASTEXITCODE -ne 0) { throw 'maturin build failed' }
           $wheel = Get-ChildItem bindings/python/dist/*.whl | Select-Object -First 1
           python -m zipfile -e $wheel.FullName "$env:RUNNER_TEMP\wheel"
@@ -718,7 +723,8 @@ jobs:
 
       - name: Smoke test the wheel
         # Installs it into a fresh venv: both CLIs on PATH, `import dcmnorm` with an in-process
-        # MPEG-2 round trip, and the CLI binaries identical to the CLI-only wheel's.
+        # MPEG-2 round trip and an H.264 decode (FFmpeg), and the CLI binaries identical to the
+        # CLI-only wheel's.
         shell: bash
         run: python packaging/smoke_test.py bindings/python/dist/*.whl --same-cli-as cli-dist/*.whl
 
@@ -823,7 +829,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          cargo build --release --locked -p dcmnorm-java --no-default-features --features "ffmpeg-codec-linked,jpeg-ls-codec,jpeg-xl-codec,jpeg2000-openjpeg-encode"
+          cargo build --release --locked -p dcmnorm-java --no-default-features --features "ffmpeg-codec-linked,jpeg-ls-codec,jpeg-xl-codec,jpeg2000-openjpeg-encode,video-codec"
           if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
           pwsh packaging/check-windows-deps.ps1 target/release/${{ matrix.library }}
           python bindings/java/stage-native.py ${{ matrix.classifier }} target/release/${{ matrix.library }}
@@ -868,9 +874,10 @@ jobs:
 
   wasm-parity:
     name: WebAssembly texture parity with the Node binding
-    # On every pull request too: the wasm texture exports and DICOMDIR writer must return the Node
-    # binding's bytes. Both are built without FFmpeg (the wasm build's codec set), so this stays
-    # cheap. The DICOMDIR is also read back with readers that aren't dcmnorm's (pydicom, dcmtk).
+    # On every pull request too: the wasm texture exports, DICOMDIR writer and MPEG-2 decoder must
+    # return the Node binding's bytes. Both are built without FFmpeg (the wasm build's codec set,
+    # which has the built-in MPEG-2 codec), so this stays cheap. The DICOMDIR is also read back with
+    # readers that aren't dcmnorm's (pydicom, dcmtk).
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
@@ -915,12 +922,13 @@ jobs:
       - name: Build the Node addon without FFmpeg
         run: >-
           cargo build --release --locked -p dcmnorm-node --no-default-features
-          --features jpeg-ls-codec,jpeg-xl-codec,jpeg2000-openjpeg-encode
+          --features jpeg-ls-codec,jpeg-xl-codec,jpeg2000-openjpeg-encode,video-codec
 
-      - name: Smoke, texture and C-FIND matching parity tests
+      - name: Smoke, texture, MPEG-2 video and C-FIND matching parity tests
         run: |
           node bindings/wasm/test/smoke.mjs
           node bindings/wasm/test/texture-parity.mjs
+          node bindings/wasm/test/video-parity.mjs
           node bindings/wasm/test/find-matches-parity.mjs
 
       - name: Install the independent DICOMDIR readers (pydicom, dcmtk)
@@ -943,6 +951,77 @@ jobs:
           node bindings/wasm/test/frames-parity.mjs
           node bindings/wasm/test/wsi-layout-parity.mjs
           node bindings/node/test/frames.js
+
+  video-reference:
+    name: Video decoder against FFmpeg
+    # FFmpeg runs only in the Docker image that makes the test clips; the ordinary tests compare
+    # with the hashes this job checks. It runs when the video crate, the clips or the script change
+    # (and on branch runs by hand). It is not in any `needs:` list and does not run on tags: its
+    # image is an unpinned Debian with whatever FFmpeg ships that day, which must not be able to
+    # stop a release. The paths are looked at in a step, not in `on:`, because `on: paths` would
+    # apply to the whole workflow.
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Find out whether the video files changed
+        id: changed
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          base=""
+          if [ "$EVENT" = "pull_request" ]; then
+            base="$BASE_SHA"
+          elif [ "$EVENT" = "push" ] && [ "$GITHUB_REF_TYPE" = "branch" ]; then
+            base="$BEFORE_SHA"
+          fi
+          # Tags never run it (see the comment on the job).
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Runs by hand, a new branch and a base that is gone: run.
+          if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # A file moved away counts as changed at its old path too.
+          if git diff --no-renames --name-only "$base" HEAD \
+            | grep -E '^(crates/dcmnorm-video/|test/files/video/|scripts/video-reference\.py$)'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No video files changed; nothing to compare."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install Rust toolchain
+        if: steps.changed.outputs.run == 'true'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo build
+        if: steps.changed.outputs.run == 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: video-reference
+
+      - name: Compare with FFmpeg
+        # Builds the crate's examples, then decodes every clip and encodes the clips again in the
+        # Docker image (FFmpeg and pydicom are only there; Docker comes with the runner).
+        if: steps.changed.outputs.run == 'true'
+        run: python3 scripts/video-reference.py
 
   build-wasm:
     name: WebAssembly (dcmnorm-wasm & demo site)

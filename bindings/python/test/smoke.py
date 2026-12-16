@@ -176,6 +176,32 @@ def check_dicomdir(tmp_dir):
             check(needle in str(error), f"unexpected error message: {error}")
 
 
+def check_video_frame_count_note(tmp_dir):
+    clip = os.path.join(FIXTURES, "video", "mpeg2", "ipb_closed.dcm")
+    check(dcmnorm.video_frame_count_note(clip) is None, "a healthy video has no note")
+    check(dcmnorm.video_frame_count_note(FIXTURE) is None, "a DICOM file that is no video has no note")
+    check(dcmnorm.video_frame_count_note(CT_FIXTURE) is None, "a CT image has no note")
+    held = json.loads(dcmnorm.read_tags(clip, ["NumberOfFrames"]))["00280008"]
+    wrong = os.path.join(tmp_dir, "wrong_count.dcm")
+    dcmnorm.edit_tags(clip, output_path=wrong, set={"NumberOfFrames": "999"})
+    note = dcmnorm.video_frame_count_note(wrong)
+    check(isinstance(note, str), "a wrong NumberOfFrames should give a note")
+    check("999" in note and str(held) in note, f"the note should name both counts: {note}")
+    # H.264 is counted by decoding it with FFmpeg, which this extension links.
+    h264 = os.path.join(FIXTURES, "video", "h264", "h264_small.dcm")
+    check(dcmnorm.video_frame_count_note(h264) is None, "a healthy H.264 video has no note")
+    h264_held = json.loads(dcmnorm.read_tags(h264, ["NumberOfFrames"]))["00280008"]
+    h264_wrong = os.path.join(tmp_dir, "h264_wrong_count.dcm")
+    dcmnorm.edit_tags(h264, output_path=h264_wrong, set={"NumberOfFrames": "999"})
+    h264_note = dcmnorm.video_frame_count_note(h264_wrong)
+    check(h264_note is not None and "999" in h264_note and str(h264_held) in h264_note, f"H.264 note: {h264_note}")
+    try:
+        dcmnorm.video_frame_count_note(os.path.join(tmp_dir, "missing.dcm"))
+        raise AssertionError("video_frame_count_note should raise for an unreadable file")
+    except dcmnorm.DcmnormError:
+        pass
+
+
 def main():
     check_glibc_compatibility()
 
@@ -217,6 +243,7 @@ def main():
         check(edited_tags["00100010"] == "SMOKE^TEST", "edit_tags should have set PatientName")
 
         check_dicomdir(tmp_dir)
+        check_video_frame_count_note(tmp_dir)
 
         transcoded = os.path.join(tmp_dir, "transcoded.dcm")
         dcmnorm.transcode(FIXTURE, transcoded, "1.2.840.10008.1.2.1")

@@ -384,6 +384,28 @@ const tagsJson = await binding.readTags(fixture, ["StudyInstanceUID", "SOPInstan
   }
   assert.ok(histogramRangeRejected, "an out-of-range frameIndex should reject");
 
+  // --- videoFrameCountNote: nothing for a healthy video or a still image, the numbers for a video
+  // whose NumberOfFrames is wrong (made here by editing it)
+  const clip = path.join(__dirname, "..", "..", "..", "test", "files", "video", "mpeg2", "ipb_closed.dcm");
+  assert.strictEqual(await binding.videoFrameCountNote(clip), null, "a healthy video has no note");
+  assert.strictEqual(await binding.videoFrameCountNote(fixture), null, "a DICOM file that is no video has no note");
+  assert.strictEqual(await binding.videoFrameCountNote(ctFixture), null, "a CT image has no note");
+  const held = JSON.parse(await binding.readTags(clip, ["NumberOfFrames"]))["00280008"];
+  const wrongCount = path.join(tmpDir, "wrong_count.dcm");
+  await binding.editTags(clip, { outputPath: wrongCount, set: { NumberOfFrames: "999" } });
+  const note = await binding.videoFrameCountNote(wrongCount);
+  assert.strictEqual(typeof note, "string", "a wrong NumberOfFrames should give a note");
+  assert.ok(note.includes("999") && note.includes(String(held)), `the note should name both counts: ${note}`);
+  // H.264 is counted by decoding it with FFmpeg, which this addon links.
+  const h264 = path.join(__dirname, "..", "..", "..", "test", "files", "video", "h264", "h264_small.dcm");
+  assert.strictEqual(await binding.videoFrameCountNote(h264), null, "a healthy H.264 video has no note");
+  const h264Held = JSON.parse(await binding.readTags(h264, ["NumberOfFrames"]))["00280008"];
+  const h264Wrong = path.join(tmpDir, "h264_wrong_count.dcm");
+  await binding.editTags(h264, { outputPath: h264Wrong, set: { NumberOfFrames: "999" } });
+  const h264Note = await binding.videoFrameCountNote(h264Wrong);
+  assert.ok(typeof h264Note === "string" && h264Note.includes("999") && h264Note.includes(String(h264Held)), `H.264 note: ${h264Note}`);
+  await assert.rejects(binding.videoFrameCountNote(path.join(tmpDir, "missing.dcm")), "an unreadable file rejects");
+
   fs.rmSync(tmpDir, { recursive: true, force: true });
   console.log("smoke test passed");
 }

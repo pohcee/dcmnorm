@@ -366,6 +366,23 @@ public final class Dcmnorm {
         return nativeCheckDicom(filePath);
     }
 
+    /**
+     * What to know before relying on the frames of a video file: that NumberOfFrames is not the
+     * number of frames the video stream holds (the number that counts when the video is converted
+     * or rendered), that per-frame attributes describe another number, or that the video is
+     * incomplete.
+     *
+     * <p>H.264 and HEVC are decoded in full to count their frames with FFmpeg, so this can take
+     * time for them; MPEG-2 is counted without decoding.
+     *
+     * @return the text, or {@code null} if there is nothing to say, the file is no video, or its
+     *     video stream can't be read
+     * @throws DcmnormException if the file can't be read
+     */
+    public static String videoFrameCountNote(String filePath) throws DcmnormException {
+        return nativeVideoFrameCountNote(filePath);
+    }
+
     // -----------------------------------------------------------------------------------------
     // DICOMDIR: writeDicomdir
     // -----------------------------------------------------------------------------------------
@@ -441,9 +458,12 @@ public final class Dcmnorm {
     /**
      * Sends each of {@code files} via C-STORE to {@code destination} ("host:port"). Returns one
      * {@link StoreScuResult} per file that could be read and sent - a non-zero status is just
-     * data in the result (the peer rejected that instance), not a raised error; this only raises
-     * if the association itself could not be established, or none of {@code files} could be
-     * read as DICOM at all.
+     * data in the result (the peer rejected that instance), not a raised error; this raises if
+     * the association itself fails, or none of {@code files} could be read as DICOM at all. A
+     * file whose beginning does not read as DICOM is left out and gets no result, so fewer
+     * results than files means there were some. A file that turns out to be unreadable only later
+     * (cut off, say) raises an error, and the files after it are not sent; only a video then gets
+     * a result with an {@code error}, and the others still go out.
      */
     public static List<StoreScuResult> storeScu(String destination, List<String> files, StoreScuOptions options)
         throws DcmnormException {
@@ -452,7 +472,10 @@ public final class Dcmnorm {
         List<StoreScuResult> results = new ArrayList<>(entries.size());
         for (Object entry : entries) {
             Map<String, Object> map = Json.asMap(entry);
-            results.add(new StoreScuResult(Json.asString(map.get("sopInstanceUid")), Json.asInt(map.get("status"))));
+            results.add(new StoreScuResult(
+                Json.asString(map.get("sopInstanceUid")),
+                Json.asInt(map.get("status")),
+                Json.asString(map.get("error"))));
         }
         return results;
     }
@@ -903,6 +926,8 @@ public final class Dcmnorm {
         throws DcmnormException;
 
     private static native boolean nativeCheckDicom(String filePath);
+
+    private static native String nativeVideoFrameCountNote(String filePath) throws DcmnormException;
 
     private static native String nativeTransferSyntaxSupport() throws DcmnormException;
 

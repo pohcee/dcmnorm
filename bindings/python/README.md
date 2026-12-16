@@ -21,8 +21,8 @@ print(dcmnorm.read_json("image.dcm"))
 The `dcmnorm` package on PyPI is both this binding and the `dcmnorm`/`dcmtalk` command-line tools:
 one wheel per platform (Linux x86_64 and aarch64 with glibc 2.28+, macOS arm64 11+ and x86_64
 10.15+, Windows x64) holds the `import dcmnorm` extension module for CPython 3.9+ (stable ABI) and
-both CLIs, which installers put on `PATH`. FFmpeg is linked into the module, so the video transfer
-syntaxes need no `ffmpeg` command in process. See Packaging below.
+both CLIs, which installers put on `PATH`. MPEG-2 video is built into the module and FFmpeg is linked in for
+H.264 and HEVC, so no video transfer syntax needs an `ffmpeg` command in process. See Packaging below.
 
 ## Build
 
@@ -114,6 +114,14 @@ unless it's caught at the FFI boundary.
 - `edit_tags(file_path, output_path=None, set: dict[str,str]=None, remove: list[str]=None, remove_private_tags: bool=None) -> None`
   - set/remove attributes; writes back in place unless `output_path` is given.
 - `transcode(file_path, output_path, transfer_syntax_uid) -> None`.
+  Converting a video corrects NumberOfFrames to the frames that are there, without a warning;
+  ask `video_frame_count_note` about the file first if you need to know about missing frames.
+- `video_frame_count_note(file_path) -> str | None` - what to know before relying on the frames of
+  a video: that NumberOfFrames is not the number the video stream holds (the one that counts when
+  converting or rendering), that per-frame attributes are for another number, or that the video is
+  incomplete. `None` if there is nothing to say, the file is no video, or its stream can't be
+  read; an unreadable file raises `DcmnormError`. H.264 and HEVC are decoded in full to count
+  their frames, so it can take time for them; MPEG-2 is counted without decoding.
 - `check_dicom(file_path) -> bool`.
 - `write_dicomdir(entries: list[DicomdirEntry | dict], output_path, file_set_id=None, sop_instance_uid=None) -> WriteDicomdirResult`
   - writes a DICOMDIR (Media Storage Directory, Explicit VR Little Endian) for a File-set, the
@@ -382,9 +390,16 @@ event - association open/close, each request/response, release/abort). `destinat
   genuinely closed (real acknowledgement, not fire-and-forget) - both idempotent.
 - `store_scu(destination, files: list[str], calling_ae_title=None, called_ae_title=None, max_pdu_length=None, never_transcode: bool=None, timeout_ms=None, on_log=None) -> list[StoreScuResult]`
   - sends each of `files` via C-STORE, blocking until every file has been sent. Returns one
-  `StoreScuResult` (`{sop_instance_uid, status}`) per file that could be read and sent - a
+  `StoreScuResult` (`{sop_instance_uid, status, error}`) per file that could be read and sent - a
   non-zero status is just data in the result (the peer rejected that instance), not a raised
-  error. `never_transcode=True` means only each file's own transfer syntax is proposed.
+  error. `error` says why a file was not sent at all (status 0x0110), and is `None` otherwise: a
+  video is never compressed again with loss, so one that the receiver takes in no suitable form
+  fails, and the other files still go out. A file whose beginning does not read as DICOM is left
+  out and gets no result, so fewer results than files means there were some. A file that turns out
+  to be unreadable only later (cut off, say) raises `DcmnormError`, and the files after it are not
+  sent; only a video then gets a result with an `error`, and the others still go out.
+  `never_transcode=True` means only each file's own
+  transfer syntax is proposed.
 - `start_store_scu(...) -> StoreScuHandle` - same shape as `start_echo_scu`, for `store_scu`.
 - `find_scu(destination, query: dict[str,str], calling_ae_title=None, called_ae_title=None, max_pdu_length=None, timeout_ms=None, on_log=None, information_model=None, identifier_json=None) -> list[str]`
   - performs a C-FIND (Study Root Query/Retrieve), blocking until it completes. `query` values: an
@@ -509,12 +524,12 @@ fallback to a smaller one):
   with `packaging/macos-link.py` as the linker and `packaging/portable-cc` on `PATH`; fails if the
   module links an FFmpeg dylib.
 - **Windows**: `maturin build` with `--no-default-features --features
-  pyo3/extension-module,ffmpeg-codec-linked,jpeg-ls-codec,jpeg-xl-codec,jpeg2000-openjpeg-encode`
+  pyo3/extension-module,ffmpeg-codec-linked,jpeg-ls-codec,jpeg-xl-codec,jpeg2000-openjpeg-encode,video-codec`
   against vcpkg's static FFmpeg (`.github/actions/ffmpeg-vcpkg`); fails if the `.pyd` imports an
   FFmpeg DLL.
 
 Every wheel then goes through `packaging/smoke_test.py` in a fresh venv: both CLIs on `PATH` and
-working, `import dcmnorm`, a parse and an in-process MPEG-2 round trip. The local equivalent, for
+working, `import dcmnorm`, a parse, an in-process MPEG-2 round trip and an H.264 decode with no `ffmpeg` command on `PATH` (which proves FFmpeg is linked in). The local equivalent, for
 Linux x86_64:
 
 ```sh

@@ -357,6 +357,7 @@ dependencies = [
  "dcmnorm-jpegls",
  "dcmnorm-object",
  "dcmnorm-transcode",
+ "dcmnorm-video",
  "ffmpeg-next",
  "flate2",
  "image",
@@ -526,6 +527,16 @@ dependencies = [
  "jpeg-encoder",
  "lazy_static",
  "tracing",
+]
+
+[[package]]
+name = "dcmnorm-video"
+version = "0.30.2"
+dependencies = [
+ "rayon",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

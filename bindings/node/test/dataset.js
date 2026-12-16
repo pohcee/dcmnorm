@@ -99,6 +99,13 @@ async function main() {
   const inline = JSON.parse(await d.toDicomJson(fs.readFileSync(fixture("mr_small.dcm")), { bulkData: "inline" }));
   assert.ok(inline["7FE00010"].InlineBinary);
 
+  // FrameTimeVector: more than 65,534 bytes of it are UN in Explicit VR
+  assert.strictEqual(ds.frameTimeVector, null);
+  const timed = ds.toBuilder().set(Tag.FrameTimeVector, VR.DS, "0", "33.3").build();
+  const long = ds.toBuilder().setBytes(Tag.FrameTimeVector, VR.UN, Buffer.from("0\\33.3 ")).build();
+  assert.deepStrictEqual(timed.frameTimeVector, [0, 33.3]);
+  assert.deepStrictEqual(long.frameTimeVector, [0, 33.3]);
+
   // mutation and write
   const full = await d.read(fixture("mr_small.dcm"));
   const changed = full

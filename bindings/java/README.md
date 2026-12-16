@@ -150,6 +150,14 @@ than crashing the JVM - every entry point runs the actual dcmnorm call through R
 - `Dcmnorm.editTags(filePath[, EditTagsOptions])` - set/remove attributes; writes back in place
   unless `EditTagsOptions.outputPath` is given.
 - `Dcmnorm.transcode(filePath, outputPath, transferSyntaxUid)`.
+  Converting a video corrects NumberOfFrames to the frames that are there, without a warning;
+  ask `videoFrameCountNote` about the file first if you need to know about missing frames.
+- `Dcmnorm.videoFrameCountNote(filePath) -> String` - what to know before relying on the frames of
+  a video: that NumberOfFrames is not the number the video stream holds (the one that counts when
+  converting or rendering), that per-frame attributes are for another number, or that the video is
+  incomplete. `null` if there is nothing to say, the file is no video, or its stream can't be
+  read; an unreadable file throws `DcmnormException`. H.264 and HEVC are decoded in full to count
+  their frames, so it can take time for them; MPEG-2 is counted without decoding.
 - `Dcmnorm.checkDicom(filePath) -> boolean`.
 - `Dcmnorm.writeDicomdir(List<DicomdirEntry> entries, outputPath[, WriteDicomdirOptions]) -> WriteDicomdirResult`
   - writes a DICOMDIR (Media Storage Directory, Explicit VR Little Endian) for a File-set, the
@@ -405,8 +413,14 @@ association open/close, each request/response, release/abort). `destination` is 
   the association itself couldn't be established.
 - `Dcmnorm.storeScu(destination, List<String> files[, StoreScuOptions]) -> List<StoreScuResult>`
   - sends each file via C-STORE, blocking until every file has been sent. Returns one
-  `StoreScuResult` (`sopInstanceUid`, `status`) per file that could be read and sent - a non-zero
+  `StoreScuResult` (`sopInstanceUid`, `status`, `error`) per file that could be read and sent - a non-zero
   status is just data in the result (the peer rejected that instance), not a raised error.
+  `error` says why a file was not sent at all (status 0x0110), and is null otherwise: a video is
+  never compressed again with loss, so one that the receiver takes in no suitable form fails, and
+  the other files still go out. A file whose beginning does not read as DICOM is left out and gets
+  no result, so fewer results than files means there were some. A file that turns out to be
+  unreadable only later (cut off, say) raises `DcmnormException`, and the files after it are not
+  sent; only a video then gets a result with an `error`, and the others still go out.
   `neverTranscode(true)` means only each file's own transfer syntax is proposed.
 - `Dcmnorm.findScu(destination, Map<String,String> query[, FindScuOptions]) -> List<String>` -
   performs a C-FIND (Study Root Query/Retrieve), blocking until it completes. `query` values: an
@@ -539,12 +553,14 @@ fallback to a smaller one; nothing native is committed):
   `packaging/macos-link.py` as the linker and `packaging/portable-cc` on `PATH`, staged by
   `stage-native.py`.
 - **Windows**: `cargo build -p dcmnorm-java --no-default-features --features
-  ffmpeg-codec-linked,jpeg-ls-codec,jpeg-xl-codec,jpeg2000-openjpeg-encode` against vcpkg's static
+  ffmpeg-codec-linked,jpeg-ls-codec,jpeg-xl-codec,jpeg2000-openjpeg-encode,video-codec` against vcpkg's static
   FFmpeg (`.github/actions/ffmpeg-vcpkg`); fails if the DLL imports an FFmpeg DLL.
 
 `check-natives.sh <classifier> [<dcmtalk>]` then packages the API jar and that classifier's natives
-jar and runs, with nothing on `java.library.path`, `NativeLoaderTest`, `LoadCheck` (a parse and an
-MPEG-2 round trip from the jar's library) and, on Linux, the full `Smoke` test against `dcmtalk`.
+jar and runs, with nothing on `java.library.path`, `NativeLoaderTest`, `LoadCheck` (a parse, an
+MPEG-2 round trip and an H.264 decode from the jar's library, run with the directories that hold
+an `ffmpeg` command taken off `PATH`, so the decode proves FFmpeg is linked in) and, on Linux, the
+full `Smoke` test against `dcmtalk`.
 Locally, for Linux x86_64 (Docker, a JDK 11+ and Maven; `Smoke` also needs the `ffmpeg` command):
 
 ```sh

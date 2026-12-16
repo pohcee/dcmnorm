@@ -31,9 +31,10 @@ dataset = dcmnorm.read_json("study/image.dcm")      # DICOM JSON, as a string
 dcmnorm.transcode("in.dcm", "out.dcm", "1.2.840.10008.1.2.4.80")   # to JPEG-LS lossless
 ```
 
-The CLIs handle the video transfer syntaxes (MPEG-2, MPEG-4 AVC/H.264, HEVC) and `.mp4`/`.mov`
-output with the `ffmpeg` command when it is installed (`apt install ffmpeg`, `brew install ffmpeg`,
-`winget install ffmpeg`); the Python module has FFmpeg linked in for the transfer syntaxes.
+MPEG-2 video is built into both the CLIs and the Python module. The CLIs handle H.264 and HEVC
+and `.mp4`/`.mov` output with the `ffmpeg` command when it is installed
+(`apt install ffmpeg`, `brew install ffmpeg`, `winget install ffmpeg`); the Python module has
+FFmpeg linked in for H.264 and HEVC.
 Everything else needs nothing besides this package.
 
 The binding's API: <https://github.com/pohcee/dcmnorm/tree/main/bindings/python>. Documentation,

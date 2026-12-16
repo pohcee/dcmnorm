@@ -136,6 +136,14 @@ public final class DatasetTest {
         checkEquals(1.0, us2.pixelAspectRatio(), "us2 PixelAspectRatio 356\\356");
         check(us2.frameTimeMillis().isPresent() || us2.frameTimeVector() != null || us2.framesPerSecond().isPresent()
             || !us2.contains(Tag.FrameTime), "frame timing accessors");
+        // More than 65,534 bytes of it are UN in Explicit VR.
+        double[] times = {0, 33.3};
+        DicomDataset timed = DicomDataset.empty().toBuilder().set(Tag.FrameTimeVector, VR.DS, "0", "33.3").build();
+        check(Arrays.equals(times, timed.frameTimeVector()), "FrameTimeVector");
+        DicomDataset longer = DicomDataset.empty().toBuilder()
+            .setBytes(Tag.FrameTimeVector, VR.UN, "0\\33.3 ".getBytes()).build();
+        check(Arrays.equals(times, longer.frameTimeVector()), "FrameTimeVector as UN");
+        check(DicomDataset.empty().frameTimeVector() == null, "no FrameTimeVector");
     }
 
     private static void testSequencesAndPersonNames() throws Exception {

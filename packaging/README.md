@@ -32,8 +32,8 @@ transfer syntaxes"). Release builds are stripped (`CARGO_PROFILE_RELEASE_STRIP=s
 ## Binding builds
 
 Each binding is built for the same five platforms, with FFmpeg linked in statically and the same
-codec set everywhere (the crates' default features; on Windows `ffmpeg-codec-linked` with vcpkg's
-static FFmpeg in place of the FFmpeg source build). A codec that fails to build fails the release.
+codec set everywhere (the crates' default features, MPEG-2 (`video-codec`) among them; on Windows
+`ffmpeg-codec-linked` with vcpkg's static FFmpeg in place of the FFmpeg source build). A codec that fails to build fails the release.
 
 | Platform | Node (`build-node`) | Python (`build-python`) | Java (`build-java`) |
 |---|---|---|---|
@@ -44,7 +44,8 @@ static FFmpeg in place of the FFmpeg source build). A codec that fails to build 
 Each build checks that no FFmpeg shared library is linked (`objdump`/manylinux policy, `otool -L`,
 `check-windows-deps.ps1`) and loads the result: Node `load-check.js` (and `test/smoke.js` on
 Linux), Python `smoke_test.py`, Java `check-natives.sh` (`LoadCheck`, plus `Smoke` on Linux). Each
-does a parse and an MPEG-2 round trip, which fails without FFmpeg. Nothing native is committed to
+does a parse, an MPEG-2 round trip (built in) and an H.264 decode, run with the directories that
+hold an `ffmpeg` command taken off `PATH`: the decode fails unless FFmpeg is linked in. Nothing native is committed to
 the repository; the builds' outputs are `.gitignore`d.
 
 ## macOS runners
@@ -84,7 +85,8 @@ same commit; don't cut a new tag for it.
   (and the LICENSE next to `pyproject.toml`) for the abi3 wheel.
 - `smoke_test.py <wheel> [--same-cli-as <CLI wheel>]` installs a wheel into a fresh virtual
   environment and runs both CLIs from it (version, DICOM to JSON, DICOM to PNG); for the abi3
-  wheel also `import dcmnorm` with an in-process MPEG-2 round trip, and, with `--same-cli-as`,
+  wheel also `import dcmnorm` with an in-process MPEG-2 round trip and an H.264 decode (which proves FFmpeg is linked in; the
+  `ffmpeg` command is taken off `PATH` for it), and, with `--same-cli-as`,
   checks its CLI binaries are byte-identical to the CLI wheel's.
 - `macos-link.py` is the linker for the macOS binding builds: it drops the GNU-only
   `-Wl,--no-as-needed` and the `-framework` arguments for frameworks the SDK no longer has that
@@ -118,12 +120,12 @@ x86_64 build.
 
 | Crate | What it is |
 |---|---|
-| `dcmnorm` | the library (default features: pure-Rust JPEG-LS, JPEG XL, JPEG 2000/HTJ2K via `j2k`, ICC via `moxcms`; `ffmpeg-codec` / `ffmpeg-codec-linked` link FFmpeg in) |
+| `dcmnorm` | the library (default features: pure-Rust JPEG-LS, JPEG XL, JPEG 2000/HTJ2K via `j2k`, MPEG-2 via `dcmnorm-video`, ICC via `moxcms`; `ffmpeg-codec` / `ffmpeg-codec-linked` link FFmpeg in) |
 | `dcmnorm-cli` | the `dcmnorm` binary: `cargo install dcmnorm-cli` |
 | `dcmtalk` | the `dcmtalk` binary: `cargo install dcmtalk` |
-| `dcmnorm-core`, `-dictionary`, `-encoding`, `-parser`, `-object`, `-transcode`, `-jpeg`, `-jpeg2000`, `-jpegls`, `-dimse` | the crates `dcmnorm` is built from (the dicom-rs, jpeg-decoder and pure_jpegls forks keep their MIT OR Apache-2.0 licence and authors) |
+| `dcmnorm-core`, `-dictionary`, `-encoding`, `-parser`, `-object`, `-transcode`, `-jpeg`, `-jpeg2000`, `-jpegls`, `-video`, `-dimse` | the crates `dcmnorm` is built from (the dicom-rs, jpeg-decoder and pure_jpegls forks keep their MIT OR Apache-2.0 licence and authors) |
 
-All thirteen have the workspace version (`[workspace.package]` in the root `Cargo.toml`) and pin
+All fourteen have the workspace version (`[workspace.package]` in the root `Cargo.toml`) and pin
 each other exactly (`version = "=<v>"` next to each path dependency, which crates.io requires), so
 a release publishes all of them and a `dcmnorm` version only ever builds against the internal
 crates it was released with; their APIs are dcmnorm's internals, not stable interfaces of their
@@ -249,8 +251,8 @@ publishes with an API token:
 2. On GitHub, create the `crates-io` environment (Settings > Environments). Optionally limit it
    to `v*` tags.
 3. Set `CRATES_PUBLISH` to `true` and release (or re-run the workflow for the current tag). The
-   job publishes all twelve crates.
-4. For each of the twelve crates, add a trusted publisher on crates.io (crate Settings > Trusted
+   job publishes all fourteen crates.
+4. For each of the fourteen crates, add a trusted publisher on crates.io (crate Settings > Trusted
    Publishing): owner `pohcee`, repository `dcmnorm`, workflow `release.yml`, environment
    `crates-io`.
 5. Delete the `CARGO_REGISTRY_TOKEN` secret and revoke the token. From then on the job

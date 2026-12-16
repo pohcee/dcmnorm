@@ -345,10 +345,14 @@ fn run_storescu(args: StorescuArgs) -> Result<(), Box<dyn std::error::Error>> {
             "{} status=0x{:04X} ({})",
             result.sop_instance_uid,
             result.status,
-            status_description(result.status)
+            result
+                .error
+                .as_deref()
+                .unwrap_or(status_description(result.status))
         );
     }
-    println!("{} instance(s) sent, {} failed", results.len(), failures);
+    let sent = results.iter().filter(|r| r.error.is_none()).count();
+    println!("{sent} instance(s) sent, {failures} failed");
 
     if failures > 0 {
         return Err(other_error(format!(

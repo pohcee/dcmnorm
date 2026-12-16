@@ -16,11 +16,12 @@ use moxcms::{ColorProfile, Layout, ParsingOptions, RenderingIntent, TransformOpt
 use rayon::prelude::*;
 
 use super::io::{
-    apply_jpeg2000_component_correction, apply_jpeg2000_precision_correction,
+    apply_jpeg2000_component_correction, apply_jpeg2000_precision_correction, check_fits_native,
     encapsulated_frame_fragment_range, is_htj2k_transfer_syntax, is_jpeg2000_transfer_syntax,
-    is_jpeg_ls_transfer_syntax, jpeg2000_component_mismatch, jpeg2000_frame_uses_mct,
-    jpeg2000_precision_mismatch, kakadu_ffi_enabled, normalize_transfer_syntax_uid,
-    transcode_dcmnorm_object, JPEG2000_DEBUG_ENV_FLAG,
+    is_jpeg_ls_transfer_syntax, is_mpeg_transfer_syntax, jpeg2000_component_mismatch,
+    jpeg2000_frame_uses_mct, jpeg2000_precision_mismatch, kakadu_ffi_enabled,
+    normalize_transfer_syntax_uid, transcode_dcmnorm_object, transcode_in_memory,
+    JPEG2000_DEBUG_ENV_FLAG,
 };
 use super::region::{crop_raw_output, crop_rendered_frame};
 use super::types::RenderError;
@@ -240,8 +241,6 @@ fn render_dicom_frames_impl(
 
     if let Some(frame_object) = try_decode_single_frame_object(object, options.frame_index)? {
         let metadata = read_render_metadata(&frame_object)?;
-        let mut frame_options = options.clone();
-        frame_options.frame_index = 0;
         let overlays = discover_overlays(&frame_object);
         validate_overlay_index(options, &overlays)?;
 
@@ -266,12 +265,8 @@ fn render_dicom_frames_impl(
 
         let selected_overlay = resolve_selected_overlay(options, &overlays);
         let slide_icc = slide_icc_profile(object, options);
-        let mut frame = render_single_frame(
-            &frame_object,
-            &metadata,
-            &frame_options,
-            slide_icc.as_deref(),
-        )?;
+        let mut frame =
+            render_single_frame(&frame_object, &metadata, 0, options, slide_icc.as_deref())?;
         if let Some(index) = selected_overlay {
             composite_overlay(
                 &mut frame,
@@ -284,10 +279,10 @@ fn render_dicom_frames_impl(
             )?;
         }
         let frame = crop_rendered_frame(frame, options.region.as_ref())?;
-        let mut frame = maybe_resize_frame(frame, &frame_options);
-        draw_bounding_boxes(&mut frame, &frame_options);
-        let frame = maybe_pad_frame(frame, &frame_options);
-        let mut encoded = encode_rendered_frame(&frame, output_format, frame_options.jpeg_quality)?;
+        let mut frame = maybe_resize_frame(frame, options);
+        draw_bounding_boxes(&mut frame, options);
+        let frame = maybe_pad_frame(frame, options);
+        let mut encoded = encode_rendered_frame(&frame, output_format, options.jpeg_quality)?;
         encoded.overlays = overlays;
         encoded.selected_overlay_index = selected_overlay;
         return Ok(vec![encoded]);
@@ -319,8 +314,13 @@ fn render_dicom_frames_impl(
 
     let selected_overlay = resolve_selected_overlay(options, &overlays);
     let slide_icc = slide_icc_profile(object, options);
-    let mut frame =
-        render_single_frame(working.as_ref(), &metadata, options, slide_icc.as_deref())?;
+    let mut frame = render_single_frame(
+        working.as_ref(),
+        &metadata,
+        options.frame_index,
+        options,
+        slide_icc.as_deref(),
+    )?;
     if let Some(index) = selected_overlay {
         composite_overlay(
             &mut frame,
@@ -611,7 +611,8 @@ pub fn render_dicom_to_recompressed_object(
     target_transfer_syntax_uid: &str,
     options: &RenderPipelineOptions,
 ) -> Result<DefaultDicomObject, RenderError> {
-    let mut working = transcode_dcmnorm_object(object, uids::EXPLICIT_VR_LITTLE_ENDIAN)?;
+    check_fits_native(object, target_transfer_syntax_uid)?;
+    let mut working = transcode_in_memory(object.clone(), uids::EXPLICIT_VR_LITTLE_ENDIAN)?;
     let metadata = read_render_metadata(&working)?;
     let rendered_frames = render_all_frames(&working, &metadata, options)?;
 
@@ -687,7 +688,8 @@ pub fn redact_dicom_pixels_to_transfer_syntax(
     boxes: &[BoundingBox],
     color: [u8; 3],
 ) -> Result<DefaultDicomObject, RenderError> {
-    let mut working = transcode_dcmnorm_object(object, uids::EXPLICIT_VR_LITTLE_ENDIAN)?;
+    check_fits_native(object, target_transfer_syntax_uid)?;
+    let mut working = transcode_in_memory(object.clone(), uids::EXPLICIT_VR_LITTLE_ENDIAN)?;
     let metadata = read_render_metadata(&working)?;
 
     if metadata.bits_allocated != 1 && metadata.bits_allocated != 8 && metadata.bits_allocated != 16
@@ -742,7 +744,13 @@ fn render_all_frames(
         let mut frame_options = options.clone();
         frame_options.frame_index = frame_index;
         let slide_icc = slide_icc_profile(object, &frame_options);
-        render_single_frame(object, metadata, &frame_options, slide_icc.as_deref())
+        render_single_frame(
+            object,
+            metadata,
+            frame_index,
+            &frame_options,
+            slide_icc.as_deref(),
+        )
     };
     #[cfg(not(target_arch = "wasm32"))]
     let results = (0..metadata.number_of_frames)
@@ -951,16 +959,20 @@ fn slide_icc_profile(
     super::wsi::wsi_frame_icc_profile(object, options.frame_index)
 }
 
+/// `pixel_frame` is where the frame is in `object`'s pixel data: 0 if that holds nothing else.
+/// `options.frame_index` is its number in the file, which the per-frame functional groups go by.
+///
 /// `slide_icc`: the optical-path profile of a slide frame (the caller reads it from the whole object, since
 /// `object` may be a lone frame whose index is 0); used when `object` has no ICC profile of its own.
 fn render_single_frame(
     object: &DefaultDicomObject,
     metadata: &RenderMetadata,
+    pixel_frame: usize,
     options: &RenderPipelineOptions,
     slide_icc: Option<&[u8]>,
 ) -> Result<RenderedFramePixels, RenderError> {
     let _scope = perf::scope("render.render_single_frame");
-    if options.frame_index >= metadata.number_of_frames {
+    if pixel_frame >= metadata.number_of_frames {
         return Err(RenderError::InvalidFrameIndex {
             requested: options.frame_index,
             number_of_frames: metadata.number_of_frames,
@@ -968,8 +980,8 @@ fn render_single_frame(
     }
 
     let mut rendered = match metadata.samples_per_pixel {
-        1 => render_grayscale_frame(object, metadata, options),
-        3 => render_rgb_frame(object, metadata, options),
+        1 => render_grayscale_frame(object, metadata, pixel_frame, options),
+        3 => render_rgb_frame(object, metadata, pixel_frame),
         other => Err(RenderError::UnsupportedSamplesPerPixel(other)),
     }?;
 
@@ -1060,10 +1072,11 @@ fn read_icc_profile_bytes(object: &DefaultDicomObject) -> Option<Vec<u8>> {
 fn render_grayscale_frame(
     object: &DefaultDicomObject,
     metadata: &RenderMetadata,
+    pixel_frame: usize,
     options: &RenderPipelineOptions,
 ) -> Result<RenderedFramePixels, RenderError> {
     if metadata.photometric_interpretation == "PALETTE COLOR" {
-        return render_palette_color_frame(object, metadata, options);
+        return render_palette_color_frame(object, metadata, pixel_frame, options);
     }
 
     if !matches!(
@@ -1075,7 +1088,7 @@ fn render_grayscale_frame(
         ));
     }
 
-    let frame_bytes = get_frame_bytes(object, metadata, options.frame_index)?;
+    let frame_bytes = get_frame_bytes(object, metadata, pixel_frame)?;
     let pixel_count = usize::from(metadata.rows) * usize::from(metadata.cols);
 
     let mut values = decode_grayscale_values(&frame_bytes, metadata)?;
@@ -1126,9 +1139,10 @@ fn render_grayscale_frame(
 fn render_palette_color_frame(
     object: &DefaultDicomObject,
     metadata: &RenderMetadata,
+    pixel_frame: usize,
     options: &RenderPipelineOptions,
 ) -> Result<RenderedFramePixels, RenderError> {
-    let frame_bytes = get_frame_bytes(object, metadata, options.frame_index)?;
+    let frame_bytes = get_frame_bytes(object, metadata, pixel_frame)?;
     let mut values = decode_grayscale_values(&frame_bytes, metadata)?;
 
     if options.apply_modality_lut {
@@ -1170,7 +1184,7 @@ fn render_palette_color_frame(
 fn render_rgb_frame(
     object: &DefaultDicomObject,
     metadata: &RenderMetadata,
-    options: &RenderPipelineOptions,
+    pixel_frame: usize,
 ) -> Result<RenderedFramePixels, RenderError> {
     let is_ybr_full = matches!(
         metadata.photometric_interpretation.as_str(),
@@ -1186,7 +1200,7 @@ fn render_rgb_frame(
         ));
     }
 
-    let frame_bytes = get_frame_bytes(object, metadata, options.frame_index)?;
+    let frame_bytes = get_frame_bytes(object, metadata, pixel_frame)?;
     let pixel_count = usize::from(metadata.rows) * usize::from(metadata.cols);
 
     let rendered = if metadata.bits_allocated == 8 {
@@ -2005,21 +2019,13 @@ pub(crate) fn decode_frame_rgb_values(
 ) -> Result<(RenderMetadata, Vec<u8>), RenderError> {
     if let Some(frame_object) = try_decode_single_frame_object(object, frame_index)? {
         let metadata = read_render_metadata(&frame_object)?;
-        let options = RenderPipelineOptions {
-            frame_index: 0,
-            ..Default::default()
-        };
-        let rendered = render_rgb_frame(&frame_object, &metadata, &options)?;
+        let rendered = render_rgb_frame(&frame_object, &metadata, 0)?;
         return Ok((metadata, rendered.bytes));
     }
 
     let working = ensure_native_render_object(object)?;
     let metadata = read_render_metadata(working.as_ref())?;
-    let options = RenderPipelineOptions {
-        frame_index,
-        ..Default::default()
-    };
-    let rendered = render_rgb_frame(working.as_ref(), &metadata, &options)?;
+    let rendered = render_rgb_frame(working.as_ref(), &metadata, frame_index)?;
     Ok((metadata, rendered.bytes))
 }
 
@@ -2049,15 +2055,9 @@ pub(crate) fn decode_frame_texture_rgb_values(
     if let Some(frame_object) = try_decode_single_frame_object(object, frame_index)? {
         let metadata = read_render_metadata(&frame_object)?;
         assert_is_color(&metadata)?;
-        let mut frame_options = options.clone();
-        frame_options.frame_index = 0;
         let slide_icc = slide_icc_profile(object, &options);
-        let rendered = render_single_frame(
-            &frame_object,
-            &metadata,
-            &frame_options,
-            slide_icc.as_deref(),
-        )?;
+        let rendered =
+            render_single_frame(&frame_object, &metadata, 0, &options, slide_icc.as_deref())?;
         return Ok((metadata, rendered.bytes));
     }
 
@@ -2065,8 +2065,13 @@ pub(crate) fn decode_frame_texture_rgb_values(
     let metadata = read_render_metadata(working.as_ref())?;
     assert_is_color(&metadata)?;
     let slide_icc = slide_icc_profile(object, &options);
-    let rendered =
-        render_single_frame(working.as_ref(), &metadata, &options, slide_icc.as_deref())?;
+    let rendered = render_single_frame(
+        working.as_ref(),
+        &metadata,
+        frame_index,
+        &options,
+        slide_icc.as_deref(),
+    )?;
     Ok((metadata, rendered.bytes))
 }
 
@@ -3898,7 +3903,7 @@ pub(crate) fn ensure_native_render_object<'a>(
 
     // Once parsed, native pixel data is already decoded into host-order values whatever the
     // source transfer syntax was (Implicit VR LE, Explicit VR BE, deflated, ...), and
-    // `transcode_dcmnorm_object` to Explicit VR LE would only deep-clone it and relabel the meta
+    // `transcode_in_memory` to Explicit VR LE would only deep-clone it and relabel the meta
     // - nothing downstream reads the label. Borrow instead of copying all of PixelData (and, for
     // a `read_dicom_file_for_frame` object, faulting in every lazily-zeroed frame).
     if has_native_pixel_data {
@@ -3906,7 +3911,7 @@ pub(crate) fn ensure_native_render_object<'a>(
     }
 
     let _scope = perf::scope("render.transcode_to_explicit_vr_le");
-    let transcoded = transcode_dcmnorm_object(object, uids::EXPLICIT_VR_LITTLE_ENDIAN)?;
+    let transcoded = transcode_in_memory(object.clone(), uids::EXPLICIT_VR_LITTLE_ENDIAN)?;
     Ok(Cow::Owned(transcoded))
 }
 
@@ -3930,6 +3935,10 @@ fn try_decode_single_frame_object(
 
     if is_jpeg_ls_transfer_syntax(source_uid) {
         return try_decode_single_jpeg_ls_frame_object(object, frame_index, source_uid);
+    }
+
+    if is_mpeg_transfer_syntax(source_uid) {
+        return try_decode_single_video_frame_object(object, frame_index, source_uid);
     }
 
     let source_ts = TransferSyntaxRegistry.get(source_uid).ok_or_else(|| {
@@ -4068,6 +4077,44 @@ fn try_decode_single_jpeg_ls_frame_object(
     };
 
     build_decoded_frame_object(object, decoded, source_uid, None).map(Some)
+}
+
+/// `try_decode_single_frame_object` for video. The frame numbers are the stream's, whatever
+/// NumberOfFrames says.
+fn try_decode_single_video_frame_object(
+    object: &DefaultDicomObject,
+    frame_index: usize,
+    source_uid: &str,
+) -> Result<Option<DefaultDicomObject>, RenderError> {
+    use super::mpeg;
+
+    let encapsulated = object
+        .get(tags::PIXEL_DATA)
+        .is_some_and(|element| matches!(element.value(), Value::PixelSequence(_)));
+    if !encapsulated {
+        return Ok(None);
+    }
+
+    let _scope = perf::scope("render.decode_single_frame_only");
+    let (frame, number_of_frames) =
+        mpeg::decode_video_frame(object, frame_index).map_err(|message| {
+            let name = TransferSyntaxRegistry
+                .get(source_uid)
+                .map_or("video", |ts| ts.name());
+            RenderError::Transcode(super::types::TranscodeError::DecodePixelData {
+                uid: source_uid.to_owned(),
+                name: name.to_owned(),
+                message,
+            })
+        })?;
+    let decoded = frame.ok_or(RenderError::InvalidFrameIndex {
+        requested: frame_index,
+        number_of_frames,
+    })?;
+
+    let mut attributes = clone_without_pixel_data(object);
+    mpeg::set_eight_bits(&mut attributes);
+    build_decoded_frame_object(&attributes, decoded, source_uid, None).map(Some)
 }
 
 /// Every element of `object` except PixelData and its offset tables, cloned - the metadata a

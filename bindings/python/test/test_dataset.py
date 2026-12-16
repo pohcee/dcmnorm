@@ -72,6 +72,11 @@ def test_accessors():
     assert ds.get_string(Tag.ImageType, index=1) == "SECONDARY"
     assert ds.get_floats(Tag.PixelSpacing) == [0.3125, 0.3125]
     assert ds.number_of_frames == 1 and ds.pixel_aspect_ratio == 1.0
+    # More than 65,534 bytes of it are UN in Explicit VR.
+    assert ds.frame_time_vector is None
+    timed = ds.to_builder().set(Tag.FrameTimeVector, VR.DS, "0", "33.3").build()
+    long = ds.to_builder().set_bytes(Tag.FrameTimeVector, VR.UN, b"0\\33.3 ").build()
+    assert timed.frame_time_vector == long.frame_time_vector == [0, 33.3]
     ref = ds.get_bulk_data_ref(Tag.PixelData)
     assert (ref.offset, ref.length, ref.vr) == (1500, 8192, "OW")
     assert ds.tags()[-1] == Tag.PixelData

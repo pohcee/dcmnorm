@@ -37,7 +37,8 @@ use dcmnorm::dicom_io::{
     read_dcmnorm_object_for_filter, read_dicom_file, read_dicom_json_with_options,
     reformat_plane as dcm_reformat_plane, remove_attribute, remove_private_tags_inplace,
     render_dicom_frame as dcm_render_dicom_frame, set_attribute, store_scu as dcm_store_scu,
-    write_dicom_file, write_dicom_json_with_options, write_dicom_video as dcm_write_dicom_video,
+    video_frame_count_note as dcm_video_frame_count_note, write_dicom_file,
+    write_dicom_json_with_options, write_dicom_video as dcm_write_dicom_video,
     write_dicomdir as dcm_write_dicomdir, CancelMode as DcmCancelMode, DicomJsonBulkDataMode,
     DicomJsonFormat, DicomJsonKeyStyle, DicomJsonReadOptions, DicomJsonWriteOptions,
     DicomdirEntry as DcmDicomdirEntry, DicomdirOptions as DcmDicomdirOptions, DimseLogger,
@@ -771,6 +772,32 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeCheckDicom<'local>(
     jboolean::from(is_dicom)
 }
 
+/// The note on a video's frame count (`video_frame_count_note`), or null if there is none.
+#[no_mangle]
+pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeVideoFrameCountNote<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    file_path: JString<'local>,
+) -> jstring {
+    let file_path = match get_string(&mut env, &file_path) {
+        Ok(value) => value,
+        Err(message) => return throw(&mut env, message),
+    };
+    let result = guarded(|| {
+        let object =
+            read_dicom_file(PathBuf::from(file_path)).map_err(|error| error.to_string())?;
+        Ok(dcm_video_frame_count_note(&object))
+    });
+    match result {
+        Ok(None) => std::ptr::null_mut(),
+        Ok(Some(note)) => match env.new_string(note) {
+            Ok(value) => value.into_raw(),
+            Err(error) => throw(&mut env, error.to_string()),
+        },
+        Err(message) => throw(&mut env, message),
+    }
+}
+
 // -------------------------------------------------------------------------------------------
 // DICOMDIR: writeDicomdir
 // -------------------------------------------------------------------------------------------
@@ -972,11 +999,14 @@ struct StoreScuOptionsIn {
     timeout_ms: Option<u32>,
 }
 
-/// Sends each of `files_json` (a JSON array of paths) via C-STORE to `destination`
-/// ("host:port"). Returns a JSON array of `{"sopInstanceUid", "status"}` objects, one per file
-/// that could be read and sent - a non-zero status is just data in the result (the peer rejected
-/// that instance), not a raised error; this only raises if the association itself could not be
-/// established, or none of the files could be read as DICOM at all.
+/// Sends each of `files_json` (a JSON array of paths) via C-STORE to `destination` ("host:port").
+/// Returns a JSON array of `{"sopInstanceUid", "status", "error"}` objects, one per file that
+/// could be read and sent - a non-zero status is just data in the result (the peer rejected that
+/// instance), not a raised error; this raises if the association itself fails, or none of the
+/// files could be read as DICOM at all. A file whose beginning does not read as DICOM is left out
+/// and gets no result, so fewer results than files means there were some. A file that turns out
+/// to be unreadable only later (cut off, say) raises an error, and the files after it are not
+/// sent; only a video then gets a result with an `error`, and the others still go out.
 #[no_mangle]
 pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeStoreScu<'local>(
     mut env: JNIEnv<'local>,
@@ -1031,7 +1061,7 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeStoreScu<'local>(
 
         let values: Vec<serde_json::Value> = results
             .into_iter()
-            .map(|result| serde_json::json!({"sopInstanceUid": result.sop_instance_uid, "status": result.status}))
+            .map(|result| serde_json::json!({"sopInstanceUid": result.sop_instance_uid, "status": result.status, "error": result.error}))
             .collect();
         serde_json::to_string(&values)
             .map_err(|error| ApiError::invalid_argument(error.to_string()))

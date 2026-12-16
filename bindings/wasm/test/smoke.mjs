@@ -20,6 +20,7 @@ import init, {
   renderWsi,
   transcode,
   version,
+  videoFrameCountNote,
   writeJson,
   writeSpatialRegistration,
 } from "../pkg/dcmnorm_wasm.js";
@@ -43,7 +44,7 @@ async function main() {
 
   assert.ok(typeof version() === "string" && version().length > 0, "version() should return non-empty string");
 
-  // 1. Transfer syntax support check: verify pure-Rust codecs are active and FFmpeg is off.
+  // 1. Transfer syntax support check: verify pure-Rust codecs (MPEG-2 video included) are active and FFmpeg is off.
   const syntaxes = listTransferSyntaxes();
   assert.ok(Array.isArray(syntaxes) && syntaxes.length > 0, "listTransferSyntaxes should return a non-empty array");
   const byUid = new Map(syntaxes.map((ts) => [ts.uid, ts]));
@@ -71,8 +72,24 @@ async function main() {
   // Pure-Rust JPEG-XL (decode + lossless encode)
   assert.strictEqual(byUid.get("1.2.840.10008.1.2.4.110")?.canDecodePixelData, true);
   assert.strictEqual(byUid.get("1.2.840.10008.1.2.4.110")?.canEncodePixelData, true);
-  // Bulky native FFmpeg video codecs must NOT be enabled in WASM
-  assert.strictEqual(byUid.get("1.2.840.10008.1.2.4.102")?.canDecodePixelData, false);
+  // MPEG-2 video is built in (the dcmnorm-video crate), so it decodes and encodes here too
+  for (const uid of ["1.2.840.10008.1.2.4.100", "1.2.840.10008.1.2.4.101"]) {
+    assert.strictEqual(byUid.get(uid)?.canDecodePixelData, true, `${uid} decode`);
+    assert.strictEqual(byUid.get(uid)?.canEncodePixelData, true, `${uid} encode`);
+  }
+  // H.264 and HEVC still need FFmpeg, which is not in WASM
+  for (const uid of [
+    "1.2.840.10008.1.2.4.102",
+    "1.2.840.10008.1.2.4.103",
+    "1.2.840.10008.1.2.4.104",
+    "1.2.840.10008.1.2.4.105",
+    "1.2.840.10008.1.2.4.106",
+    "1.2.840.10008.1.2.4.107",
+    "1.2.840.10008.1.2.4.108",
+  ]) {
+    assert.strictEqual(byUid.get(uid)?.canDecodePixelData, false, `${uid} decode`);
+    assert.strictEqual(byUid.get(uid)?.canEncodePixelData, false, `${uid} encode`);
+  }
 
   // 2. checkDicom
   const usBytes = readFixture("us.dcm");
@@ -527,6 +544,27 @@ async function main() {
     assert.deepStrictEqual(fromUs["00080020"].Value, ["19000101"]);
     assert.deepStrictEqual(fromUs["00100040"].Value, ["M"]);
     assert.strictEqual(fromUs["0020000D"].Value[0], usJson["0020000D"].Value[0]);
+  }
+
+  // videoFrameCountNote (MPEG-2; H.264 and HEVC can't be counted in wasm): nothing for a healthy
+  // video or a file that is no video, the numbers for a wrong NumberOfFrames (made by editing it).
+  {
+    const clip = readFixture("video/mpeg2/ipb_closed.dcm");
+    assert.strictEqual(videoFrameCountNote(clip), undefined, "a healthy video has no note");
+    assert.strictEqual(new DicomInstance(clip).videoFrameCountNote(), undefined);
+    assert.strictEqual(videoFrameCountNote(usBytes), undefined, "a file that is no video has no note");
+    assert.strictEqual(videoFrameCountNote(ctBytes), undefined);
+    const held = JSON.parse(readTags(clip, ["NumberOfFrames"]))["00280008"];
+    const wrong = editTags(clip, { set: { NumberOfFrames: "999" } });
+    const note = videoFrameCountNote(wrong);
+    assert.strictEqual(typeof note, "string", "a wrong NumberOfFrames should give a note");
+    assert.ok(note.includes("999") && note.includes(String(held)), `the note should name both counts: ${note}`);
+    assert.strictEqual(new DicomInstance(wrong).videoFrameCountNote(), note);
+    // H.264 can't be counted here: nothing, and no throw.
+    const h264 = readFixture("video/h264/h264_small.dcm");
+    assert.strictEqual(videoFrameCountNote(h264), undefined, "H.264 gives undefined in wasm, not an error");
+    assert.strictEqual(new DicomInstance(h264).videoFrameCountNote(), undefined);
+    assert.throws(() => videoFrameCountNote(notDicom), /preamble/, "bytes that can't be read as DICOM throw");
   }
 
   console.log(

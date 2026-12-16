@@ -38,8 +38,12 @@ use dcmnorm_encoding::{TransferSyntax, TransferSyntaxIndex};
 use dcmnorm_object::{FileMetaTable, InMemDicomObject, OpenFileOptions, ReadPreamble};
 use dcmnorm_transcode::TransferSyntaxRegistry;
 
-use super::io::{can_encode_transfer_syntax, read_dicom_file, transcode_dcmnorm_object_owned};
+use super::io::{
+    can_encode_transfer_syntax, encodes_without_loss, is_mpeg_transfer_syntax, read_dicom_file,
+    transcode_dcmnorm_object_owned,
+};
 use super::json::write_dataset_as_dicom_json_with_options;
+use super::mpeg::{too_long_before_decoding, VideoFrameClaim};
 use super::streaming_transcode::prepare_streaming_dataset_for_dimse;
 use super::types::{
     DicomJsonError, DicomJsonFormat, DicomJsonKeyStyle, DicomJsonWriteOptions, ReadError,
@@ -733,7 +737,10 @@ pub struct StoreScuOptions {
 #[derive(Clone, Debug)]
 pub struct StoreScuResult {
     pub sop_instance_uid: String,
+    /// The peer's C-STORE-RSP Status, or 0x0110 (processing failure) if `error` is set.
     pub status: u16,
+    /// Why the file was not sent at all, although the association went on with the others.
+    pub error: Option<String>,
 }
 
 struct StoreFile {
@@ -824,10 +831,17 @@ fn probe_store_file(path: &Path) -> Result<StoreFile, DimseError> {
 /// openjpeg/kakadu/jpeg-ls/ffmpeg) can transcode a strictly wider set of source transfer syntaxes
 /// than the storescu CLI's uncompressed-only fallback did.
 ///
-/// Returns one [`StoreScuResult`] per file that could be probed and sent; only association-level
-/// failure (can't connect, no acceptable presentation context at all) is a hard `Err` - a
+/// Returns one [`StoreScuResult`] per file that could be probed (a file whose beginning does not read
+/// as DICOM gets none, so fewer results than files means that there were some). Failure of the
+/// association (can't connect, no acceptable presentation context at all) is a hard `Err`; a
 /// per-file non-success Status is just data in the result, not a thrown error, since the caller
 /// is in a better position to decide which statuses are retryable/fatal.
+///
+/// A file that could be probed and turns out to be unreadable only when it is its turn, say because
+/// it was cut off, ends the call with an `Err`, and the files after it are not sent. Not so a video:
+/// one that cannot be read or converted, or that fits no accepted context without losing pixels (also
+/// when the receiver accepted nothing for its class), gets a result with an `error`, and the other
+/// files are still sent.
 pub fn store_scu(
     destination: &str,
     files: &[PathBuf],
@@ -896,14 +910,24 @@ pub fn store_scu(
             file,
             &negotiated,
             message_id,
+            options.never_transcode,
             deadline,
             cancel,
             logger,
         ) {
-            Ok(status) => results.push(StoreScuResult {
+            Ok(Outcome::Status(status)) => results.push(StoreScuResult {
                 sop_instance_uid: file.sop_instance_uid.clone(),
                 status,
+                error: None,
             }),
+            Ok(Outcome::NotSent(error)) => {
+                log_event(logger, || format!("{}: {error}", file.sop_instance_uid));
+                results.push(StoreScuResult {
+                    sop_instance_uid: file.sop_instance_uid.clone(),
+                    status: NOT_SENT,
+                    error: Some(error),
+                });
+            }
             Err(error) => {
                 log_event(logger, || {
                     format!(
@@ -917,8 +941,12 @@ pub fn store_scu(
         }
     }
 
-    release_and_log(assoc, logger, || {
-        format!("association released ({} instance(s) sent)", results.len())
+    // Every file has its result by now. A release that is late or fails does not take them away, as
+    // in `echo_scu` and `move_scu` (see `release_and_log`): the caller would send everything again.
+    // It only may not hold up the call beyond its deadline.
+    let _ = release_within_deadline(assoc, deadline, logger, || {
+        let sent = results.iter().filter(|r| r.error.is_none()).count();
+        format!("association released ({sent} instance(s) sent)")
     });
     Ok(results)
 }
@@ -929,6 +957,8 @@ pub fn store_scu(
 /// build can actually encode into is eligible - this is what keeps a peer's acceptance of another
 /// file's decode-only native context (e.g. JPEG 2000) from being reused here as a transcode
 /// target it can't reach; see [`store_scu`]'s doc comment for the failure this avoids.
+/// Uncompressed contexts go first, then lossless ones. Another file's video context is never
+/// eligible: video is lossy and takes few images. A lossy context is none for a video either.
 fn select_store_presentation_context<'a>(
     file: &StoreFile,
     negotiated: &'a [PresentationContextNegotiated],
@@ -940,10 +970,15 @@ fn select_store_presentation_context<'a>(
         return Ok((pc, transfer_syntax(&pc.transfer_syntax)?));
     }
 
-    let fallback = negotiated
-        .iter()
-        .filter(|pc| pc.abstract_syntax == file.sop_class_uid)
-        .find(|pc| can_encode_transfer_syntax(&pc.transfer_syntax));
+    let eligible = || {
+        negotiated
+            .iter()
+            .filter(|pc| is_transcode_context(file, pc))
+    };
+    let fallback = eligible()
+        .find(|pc| is_uncompressed(pc))
+        .or_else(|| eligible().find(|pc| keeps_pixels(pc)))
+        .or_else(|| eligible().next());
     match fallback {
         Some(pc) => Ok((pc, transfer_syntax(&pc.transfer_syntax)?)),
         None => Err(DimseError::NoAcceptablePresentationContext {
@@ -953,12 +988,125 @@ fn select_store_presentation_context<'a>(
     }
 }
 
+/// Whether `file` may be transcoded for this context. A video has lost enough: what it is
+/// transcoded to has the pixels that it decodes to, because the copy keeps its SOP Instance UID.
+fn is_transcode_context(file: &StoreFile, pc: &PresentationContextNegotiated) -> bool {
+    can_encode_image(file, pc)
+        && (!is_mpeg_transfer_syntax(&file.transfer_syntax_uid) || keeps_pixels(pc))
+}
+
+fn can_encode_image(file: &StoreFile, pc: &PresentationContextNegotiated) -> bool {
+    pc.abstract_syntax == file.sop_class_uid
+        && !is_mpeg_transfer_syntax(&pc.transfer_syntax)
+        && can_encode_transfer_syntax(&pc.transfer_syntax)
+}
+
+fn keeps_pixels(pc: &PresentationContextNegotiated) -> bool {
+    is_uncompressed(pc) || encodes_without_loss(&pc.transfer_syntax)
+}
+
+fn is_uncompressed(pc: &PresentationContextNegotiated) -> bool {
+    transfer_syntax(&pc.transfer_syntax).is_ok_and(|ts| !ts.is_encapsulated_pixel_data())
+}
+
+/// What a file that could not be sent is reported with, next to its `error`.
+const NOT_SENT: u16 = 0x0110;
+
+/// What became of one file.
+enum Outcome {
+    /// The peer's answer.
+    Status(u16),
+    /// Nothing went out, for this reason; the association is as it was.
+    NotSent(String),
+}
+
+/// Why a video stays behind.
+enum Stays<'a> {
+    /// None of the contexts that the receiver accepted is one that this build can send it in
+    /// without loss.
+    NoContext,
+    /// Too long for DICOM uncompressed, and there is no compressed one either.
+    TooLong(&'a str),
+    /// What was made of it cannot be sent.
+    Unsendable(&'a str),
+}
+
+/// The outcome of a video that stays behind. Says only what is true whatever else the receiver
+/// accepted for other files: a syntax that dcmnorm cannot write is as good as none.
+fn no_context_for_video(file: &StoreFile, why: Stays<'_>, never_transcode: bool) -> Outcome {
+    // With it, no transfer syntax is offered for a file but its own (others' may be, for theirs).
+    let proposed = if never_transcode {
+        " (with never-transcode, no fallback transfer syntax was proposed)"
+    } else {
+        ""
+    };
+    let (why, advice) = match why {
+        Stays::NoContext => (
+            format!(
+                "the receiver accepted none of the transfer syntaxes that dcmnorm can send this \
+                 video in without loss{proposed}"
+            ),
+            true,
+        ),
+        Stays::TooLong(reason) => (
+            format!(
+                "{reason}, and the receiver accepted no compressed transfer syntax that dcmnorm \
+                 can send it in without loss{proposed}"
+            ),
+            true,
+        ),
+        // What went wrong is the file or the conversion, not the receiver: nothing to advise.
+        Stays::Unsendable(reason) => (reason.to_owned(), false),
+    };
+    let advice = if advice {
+        format!(
+            ". The receiver would have to accept the video as it is ({}), or the file could be \
+             converted to a lossless transfer syntax that it accepts, such as \
+             1.2.840.10008.1.2.4.201 (lossless HTJ2K)",
+            file.transfer_syntax_uid
+        )
+    } else {
+        String::new()
+    };
+    Outcome::NotSent(format!("the video was not sent: {why}{advice}"))
+}
+
+/// The lossless compressed context for a video that is too long to go out uncompressed (DICOM's
+/// length has 32 bits). `None` if it need not change, or if it only may be too long and there is
+/// no such context; the outcome for the file if it cannot be sent.
+fn context_for_long_video<'a>(
+    object: &dcmnorm_object::DefaultDicomObject,
+    file: &StoreFile,
+    negotiated: &'a [PresentationContextNegotiated],
+    never_transcode: bool,
+) -> Result<Option<(&'a PresentationContextNegotiated, &'static TransferSyntax)>, Outcome> {
+    let Some(too_long) = too_long_before_decoding(object) else {
+        return Ok(None);
+    };
+    let lossless = negotiated
+        .iter()
+        .filter(|pc| is_transcode_context(file, pc) && !is_uncompressed(pc))
+        .find_map(|pc| Some((pc, transfer_syntax(&pc.transfer_syntax).ok()?)));
+    if lossless.is_none() && too_long.certain {
+        return Err(no_context_for_video(
+            file,
+            Stays::TooLong(&too_long.reason),
+            never_transcode,
+        ));
+    }
+    Ok(lossless)
+}
+
 fn check_send_limits(
     deadline: Option<Instant>,
     cancel: Option<&CancelSignal>,
 ) -> Result<(), DimseError> {
     if let Some(deadline) = deadline {
-        if Instant::now() >= deadline {
+        #[cfg(not(test))]
+        let passed = false;
+        #[cfg(test)]
+        let passed = DEADLINE_PASSED.get();
+        if passed || Instant::now() >= deadline {
             return Err(DimseError::AbsoluteTimeout);
         }
     }
@@ -968,6 +1116,12 @@ fn check_send_limits(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Lets a test say when the deadline of a send passes, however slow the machine is.
+    pub(super) static DEADLINE_PASSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Wraps a `Write` sink (such as `PDataWriter`) to check `deadline` and `cancel` between chunks
@@ -1038,19 +1192,236 @@ fn verify_store_object_matches_probed(
     Ok(())
 }
 
+/// What goes out as the data set of one C-STORE-RQ, found out before the request is sent.
+enum Dataset {
+    /// The bytes of a strict Part 10 file behind its meta information, from where `file` is.
+    Raw { file: std::fs::File, length: u64 },
+    /// Written in the transfer syntax of the context.
+    Object(dcmnorm_object::DefaultDicomObject),
+    /// Decoded frame by frame while it goes out.
+    Streamed(Box<super::streaming_transcode::PreparedNativeDatasetStream>),
+}
+
+/// A file ready to be sent: everything that can go wrong with the file has gone wrong already.
+struct Prepared<'a> {
+    pc: &'a PresentationContextNegotiated,
+    ts: &'static TransferSyntax,
+    dataset: Dataset,
+}
+
+/// Why a file is not ready.
+enum Unready {
+    /// The file stays behind, for this outcome.
+    Behind(Outcome),
+    Error(DimseError),
+}
+
+impl<E: Into<DimseError>> From<E> for Unready {
+    fn from(error: E) -> Self {
+        Unready::Error(error.into())
+    }
+}
+
+/// Sends `file` and returns the answer, or why the file stays behind. Nothing of a video that
+/// cannot be sent (damage, a bad icon, a cut file, no FFmpeg) stops the files after it; only the
+/// limits of the call do.
 fn send_and_receive_store(
     assoc: &mut ClientAssociation<TcpStream>,
     file: &StoreFile,
     negotiated: &[PresentationContextNegotiated],
     message_id: u16,
+    never_transcode: bool,
     deadline: Option<Instant>,
     cancel: Option<&CancelSignal>,
     logger: Option<&dyn DimseLogger>,
-) -> Result<u16, DimseError> {
-    use std::io::{Read, Seek, SeekFrom};
+) -> Result<Outcome, DimseError> {
+    let is_video = is_mpeg_transfer_syntax(&file.transfer_syntax_uid);
+    let prepared = prepare_store(file, negotiated, never_transcode, deadline, cancel, logger);
+    let outcome = match prepared {
+        Ok(prepared) => {
+            return send_prepared(assoc, file, prepared, message_id, deadline, cancel, logger)
+        }
+        Err(Unready::Behind(outcome)) => outcome,
+        Err(Unready::Error(error))
+            if is_video
+                && !matches!(
+                    error,
+                    DimseError::AbsoluteTimeout | DimseError::Cancelled(_)
+                ) =>
+        {
+            let reason = format!("the file cannot be got ready to send: {error}");
+            no_context_for_video(file, Stays::Unsendable(&reason), never_transcode)
+        }
+        Err(Unready::Error(error)) => return Err(error),
+    };
+    // A limit that was reached while the file was being got ready is not a file that stays behind.
+    check_send_limits(deadline, cancel)?;
+    Ok(outcome)
+}
 
-    let (pc, target_ts) = select_store_presentation_context(file, negotiated)?;
+/// The context and the data set of `file`.
+fn prepare_store<'a>(
+    file: &StoreFile,
+    negotiated: &'a [PresentationContextNegotiated],
+    never_transcode: bool,
+    deadline: Option<Instant>,
+    cancel: Option<&CancelSignal>,
+    logger: Option<&dyn DimseLogger>,
+) -> Result<Prepared<'a>, Unready> {
+    use std::io::{Seek, SeekFrom};
 
+    // Nothing more is read once the call is over.
+    check_send_limits(deadline, cancel)?;
+    let behind = |why| Unready::Behind(no_context_for_video(file, why, never_transcode));
+    let (pc, ts) = match select_store_presentation_context(file, negotiated) {
+        Err(DimseError::NoAcceptablePresentationContext { .. })
+            if is_mpeg_transfer_syntax(&file.transfer_syntax_uid) =>
+        {
+            // Only this file stays behind: the others may have contexts.
+            return Err(behind(Stays::NoContext));
+        }
+        selected => selected?,
+    };
+    let ready = |dataset| Prepared { pc, ts, dataset };
+
+    if ts.uid() == file.transfer_syntax_uid && file.raw_part10_passthrough_ok {
+        // Exact transfer syntax match on a strict Part 10 file: open once, structurally validate
+        // the full dataset (skipping PixelData in O(1) RAM) and re-verify SOP UIDs + transfer
+        // syntax on this open descriptor before sending C-STORE-RQ, then stream the raw dataset
+        // bytes straight from this same handle to PDataWriter.
+        let mut raw_file = std::fs::File::open(&file.path)?;
+        let file_len = raw_file.metadata()?.len();
+        let invalid = |e: &dyn std::fmt::Display| {
+            DimseError::Io(std::io::Error::other(format!(
+                "validating {} before C-STORE send: {e}",
+                file.path.display()
+            )))
+        };
+        let validated = OpenFileOptions::new()
+            .read_preamble(ReadPreamble::Always)
+            .from_reader_deferring(
+                std::io::BufReader::new(&mut raw_file),
+                Some(file_len),
+                &|h| {
+                    h.tag != tags::SOP_CLASS_UID
+                        && h.tag != tags::SOP_INSTANCE_UID
+                        && h.tag != tags::SPECIFIC_CHARACTER_SET
+                },
+                true,
+                false,
+            )
+            .map_err(|e| invalid(&e))?;
+        let Some((validated_obj, _)) = validated else {
+            // Either a dataset-compressed (deflated) file or a deferred element extending past
+            // EOF: re-parse from this same open descriptor so truncated files error out before
+            // C-STORE-RQ and deflated replacements still respect the negotiated transfer syntax.
+            raw_file.seek(SeekFrom::Start(0))?;
+            let object = OpenFileOptions::new()
+                .read_preamble(ReadPreamble::Always)
+                .from_reader(std::io::BufReader::new(&mut raw_file))
+                .map_err(|e| invalid(&e))?;
+            verify_store_object_matches_probed(&object, file)?;
+            return Ok(ready(Dataset::Object(object)));
+        };
+        verify_store_object_matches_probed(&validated_obj, file)?;
+
+        raw_file.seek(SeekFrom::Start(0))?;
+        let mut buf_reader = std::io::BufReader::new(raw_file);
+        let Some(_meta) = FileMetaTable::read_from(&mut buf_reader)? else {
+            return Err(DimseError::Io(std::io::Error::other(format!(
+                "file {} lost Part 10 File Meta Information before C-STORE send",
+                file.path.display()
+            )))
+            .into());
+        };
+        let dataset_offset = buf_reader.stream_position()?;
+        let length = file_len.saturating_sub(dataset_offset);
+        let mut raw_file = buf_reader.into_inner();
+        raw_file.seek(SeekFrom::Start(dataset_offset))?;
+        return Ok(ready(Dataset::Raw {
+            file: raw_file,
+            length,
+        }));
+    }
+    if ts.uid() == file.transfer_syntax_uid {
+        // File required flexible recovery (e.g. Implicit-VR dataset mislabeled Explicit VR in
+        // Group 0002, or meta-less dump): serialize it cleanly in the negotiated transfer syntax.
+        let object = read_dicom_file(&file.path)?;
+        verify_store_object_matches_probed(&object, file)?;
+        return Ok(ready(Dataset::Object(object)));
+    }
+    if let Some(prepared) = prepare_streaming_dataset_for_dimse(&file.path, ts.uid())? {
+        // Streaming fallback transcode (e.g. compressed file -> Explicit/Implicit VR LE):
+        // validates identity on the open handle before sending C-STORE-RQ, then streams decoded
+        // frames directly into PDataWriter with bounded memory and no temp file.
+        verify_store_object_matches_probed(prepared.object(), file)?;
+        return Ok(ready(Dataset::Streamed(Box::new(prepared))));
+    }
+
+    // Non-streamable fallback (e.g. deflated/MPEG/meta-less): transcode owned (no extra
+    // deep clone) and stream the serialized dataset directly into PDataWriter instead of
+    // allocating a full-dataset Vec<u8> copy.
+    let object = read_dicom_file(&file.path)?;
+    verify_store_object_matches_probed(&object, file)?;
+    let other = if ts.is_encapsulated_pixel_data() {
+        None
+    } else {
+        context_for_long_video(&object, file, negotiated, never_transcode)
+            .map_err(Unready::Behind)?
+    };
+    if let Some((_, ts)) = other {
+        log_event(logger, || {
+            format!(
+                "{}: too long to send uncompressed, so the transfer syntax is {}",
+                file.sop_instance_uid,
+                ts.uid()
+            )
+        });
+    }
+    let (pc, ts) = other.unwrap_or((pc, ts));
+    let claim = VideoFrameClaim::of(&object);
+    let is_video = is_mpeg_transfer_syntax(&file.transfer_syntax_uid);
+    let object = match transcode_dcmnorm_object_owned(object, ts.uid()) {
+        Ok(object) => object,
+        // Damage, or no FFmpeg for H.264: this video stays behind, the others still go.
+        Err(error) if is_video => {
+            let reason = format!("converting it to {} failed: {error}", ts.uid());
+            return Err(behind(Stays::Unsendable(&reason)));
+        }
+        Err(error) => return Err(DimseError::from(error).into()),
+    };
+    if let Some(note) = claim.and_then(|claim| claim.note_after(&object)) {
+        log_event(logger, || {
+            format!("warning: {}: {note}", file.sop_instance_uid)
+        });
+    }
+    // Before the request goes out, rather than in the middle of the data set.
+    if let Err(error) = object.check_value_lengths() {
+        // H.264 and HEVC may turn out to be longer than they say.
+        return Err(Unready::Error(error.into()));
+    }
+    check_send_limits(deadline, cancel)?;
+    Ok(Prepared {
+        pc,
+        ts,
+        dataset: Dataset::Object(object),
+    })
+}
+
+/// Sends a file that is ready, and returns the answer. From the request on, every error ends the
+/// association.
+fn send_prepared(
+    assoc: &mut ClientAssociation<TcpStream>,
+    file: &StoreFile,
+    prepared: Prepared<'_>,
+    message_id: u16,
+    deadline: Option<Instant>,
+    cancel: Option<&CancelSignal>,
+    logger: Option<&dyn DimseLogger>,
+) -> Result<Outcome, DimseError> {
+    use std::io::Read;
+
+    let Prepared { pc, ts, dataset } = prepared;
     let command = InMemDicomObject::command_from_element_iter([
         DataElement::new(
             tags::AFFECTED_SOP_CLASS_UID,
@@ -1077,183 +1448,87 @@ fn send_and_receive_store(
             "sending C-STORE-RQ #{message_id}: SOP instance {} (class {}, transfer syntax {})",
             file.sop_instance_uid,
             file.sop_class_uid,
-            target_ts.uid()
+            ts.uid()
         )
     });
 
     check_send_limits(deadline, cancel)?;
 
-    if target_ts.uid() == file.transfer_syntax_uid && file.raw_part10_passthrough_ok {
-        // Exact transfer syntax match on a strict Part 10 file: open once, structurally validate
-        // the full dataset (skipping PixelData in O(1) RAM) and re-verify SOP UIDs + transfer
-        // syntax on this open descriptor before sending C-STORE-RQ, then stream the raw dataset
-        // bytes straight from this same handle to PDataWriter.
-        let mut raw_file = std::fs::File::open(&file.path)?;
-        let file_len = raw_file.metadata()?.len();
-        let validated = OpenFileOptions::new()
-            .read_preamble(ReadPreamble::Always)
-            .from_reader_deferring(
-                std::io::BufReader::new(&mut raw_file),
-                Some(file_len),
-                &|h| {
-                    h.tag != tags::SOP_CLASS_UID
-                        && h.tag != tags::SOP_INSTANCE_UID
-                        && h.tag != tags::SPECIFIC_CHARACTER_SET
-                },
-                true,
-                false,
-            )
-            .map_err(|e| {
-                DimseError::Io(std::io::Error::other(format!(
-                    "validating {} before C-STORE send: {e}",
-                    file.path.display()
-                )))
-            })?;
-        let Some((validated_obj, _)) = validated else {
-            // Either a dataset-compressed (deflated) file or a deferred element extending past
-            // EOF: re-parse from this same open descriptor so truncated files error out before
-            // C-STORE-RQ and deflated replacements still respect the negotiated transfer syntax.
-            raw_file.seek(SeekFrom::Start(0))?;
-            let object = OpenFileOptions::new()
-                .read_preamble(ReadPreamble::Always)
-                .from_reader(std::io::BufReader::new(&mut raw_file))
-                .map_err(|e| {
-                    DimseError::Io(std::io::Error::other(format!(
-                        "validating {} before C-STORE send: {e}",
-                        file.path.display()
-                    )))
-                })?;
-            verify_store_object_matches_probed(&object, file)?;
-            check_send_limits(deadline, cancel)?;
+    match dataset {
+        Dataset::Raw {
+            file: mut raw_file,
+            length: dataset_len,
+        } => {
+            // Cap the combined single-PDU fast path at 64 KiB so a peer advertising unlimited
+            // max PDU (0 -> u32::MAX) or a file growing concurrently never buffers a huge dataset.
+            let single_pdu_limit = assoc
+                .acceptor_max_pdu_length()
+                .min(65_536)
+                .saturating_sub(256) as u64;
+            if dataset_len < single_pdu_limit {
+                let mut data = Vec::with_capacity(dataset_len as usize);
+                raw_file.by_ref().take(dataset_len).read_to_end(&mut data)?;
+                if data.len() as u64 != dataset_len {
+                    return Err(DimseError::Io(std::io::Error::new(
+                        std::io::ErrorKind::UnexpectedEof,
+                        format!(
+                            "file {} shrank before C-STORE send (expected {dataset_len} dataset bytes, read {})",
+                            file.path.display(),
+                            data.len()
+                        ),
+                    )));
+                }
+                send_command_with_data(assoc, pc.id, &command, data)?;
+            } else {
+                send_command(assoc, pc.id, &command)?;
+                let mut writer = assoc.send_pdata(pc.id);
+                let mut bounded = BoundedSendWriter::new(&mut writer, deadline, cancel);
+                let copied =
+                    match std::io::copy(&mut raw_file.by_ref().take(dataset_len), &mut bounded) {
+                        Ok(n) => n,
+                        Err(err) => {
+                            if let Some(interrupted) = bounded.take_interrupted() {
+                                return Err(interrupted);
+                            }
+                            return Err(err.into());
+                        }
+                    };
+                if copied != dataset_len {
+                    return Err(DimseError::Io(std::io::Error::new(
+                        std::io::ErrorKind::UnexpectedEof,
+                        format!(
+                            "file {} shrank during C-STORE send (expected {dataset_len} dataset bytes, sent {copied})",
+                            file.path.display()
+                        ),
+                    )));
+                }
+                writer.finish()?;
+            }
+        }
+        Dataset::Object(object) => {
             send_command(assoc, pc.id, &command)?;
             let mut writer = assoc.send_pdata(pc.id);
             let mut bounded = BoundedSendWriter::new(&mut writer, deadline, cancel);
-            if let Err(err) = object.write_dataset_with_ts(&mut bounded, target_ts) {
+            if let Err(err) = object.write_dataset_with_ts(&mut bounded, ts) {
                 if let Some(interrupted) = bounded.take_interrupted() {
                     return Err(interrupted);
                 }
                 return Err(err.into());
             }
             writer.finish()?;
-            let response = poll_bounded(assoc, deadline, None, cancel, receive_command)?;
-            let status = command_status(&response)?;
-            log_event(logger, || {
-                format!("received C-STORE-RSP #{message_id}: status=0x{status:04X}")
-            });
-            return Ok(status);
-        };
-        verify_store_object_matches_probed(&validated_obj, file)?;
-
-        raw_file.seek(SeekFrom::Start(0))?;
-        let mut buf_reader = std::io::BufReader::new(raw_file);
-        let Some(_meta) = FileMetaTable::read_from(&mut buf_reader)? else {
-            return Err(DimseError::Io(std::io::Error::other(format!(
-                "file {} lost Part 10 File Meta Information before C-STORE send",
-                file.path.display()
-            ))));
-        };
-        let dataset_offset = buf_reader.stream_position()?;
-        let dataset_len = file_len.saturating_sub(dataset_offset);
-        let mut raw_file = buf_reader.into_inner();
-        raw_file.seek(SeekFrom::Start(dataset_offset))?;
-
-        check_send_limits(deadline, cancel)?;
-        // Cap the combined single-PDU fast path at 64 KiB so a peer advertising unlimited
-        // max PDU (0 -> u32::MAX) or a file growing concurrently never buffers a huge dataset.
-        let single_pdu_limit = assoc
-            .acceptor_max_pdu_length()
-            .min(65_536)
-            .saturating_sub(256) as u64;
-        if dataset_len < single_pdu_limit {
-            let mut data = Vec::with_capacity(dataset_len as usize);
-            raw_file.by_ref().take(dataset_len).read_to_end(&mut data)?;
-            if data.len() as u64 != dataset_len {
-                return Err(DimseError::Io(std::io::Error::new(
-                    std::io::ErrorKind::UnexpectedEof,
-                    format!(
-                        "file {} shrank before C-STORE send (expected {dataset_len} dataset bytes, read {})",
-                        file.path.display(),
-                        data.len()
-                    ),
-                )));
-            }
-            send_command_with_data(assoc, pc.id, &command, data)?;
-        } else {
+        }
+        Dataset::Streamed(streamed) => {
             send_command(assoc, pc.id, &command)?;
             let mut writer = assoc.send_pdata(pc.id);
             let mut bounded = BoundedSendWriter::new(&mut writer, deadline, cancel);
-            let copied = match std::io::copy(&mut raw_file.by_ref().take(dataset_len), &mut bounded)
-            {
-                Ok(n) => n,
-                Err(err) => {
-                    if let Some(interrupted) = bounded.take_interrupted() {
-                        return Err(interrupted);
-                    }
-                    return Err(err.into());
+            if let Err(err) = streamed.write_to(&mut bounded) {
+                if let Some(interrupted) = bounded.take_interrupted() {
+                    return Err(interrupted);
                 }
-            };
-            if copied != dataset_len {
-                return Err(DimseError::Io(std::io::Error::new(
-                    std::io::ErrorKind::UnexpectedEof,
-                    format!(
-                        "file {} shrank during C-STORE send (expected {dataset_len} dataset bytes, sent {copied})",
-                        file.path.display()
-                    ),
-                )));
+                return Err(err.into());
             }
             writer.finish()?;
         }
-    } else if target_ts.uid() == file.transfer_syntax_uid {
-        // File required flexible recovery (e.g. Implicit-VR dataset mislabeled Explicit VR in
-        // Group 0002, or meta-less dump): serialize it cleanly in the negotiated transfer syntax.
-        let object = read_dicom_file(&file.path)?;
-        verify_store_object_matches_probed(&object, file)?;
-        check_send_limits(deadline, cancel)?;
-        send_command(assoc, pc.id, &command)?;
-        let mut writer = assoc.send_pdata(pc.id);
-        let mut bounded = BoundedSendWriter::new(&mut writer, deadline, cancel);
-        if let Err(err) = object.write_dataset_with_ts(&mut bounded, target_ts) {
-            if let Some(interrupted) = bounded.take_interrupted() {
-                return Err(interrupted);
-            }
-            return Err(err.into());
-        }
-        writer.finish()?;
-    } else if let Some(prepared) = prepare_streaming_dataset_for_dimse(&file.path, target_ts.uid())?
-    {
-        // Streaming fallback transcode (e.g. compressed file -> Explicit/Implicit VR LE):
-        // validates identity on the open handle before sending C-STORE-RQ, then streams decoded
-        // frames directly into PDataWriter with bounded memory and no temp file.
-        verify_store_object_matches_probed(prepared.object(), file)?;
-        check_send_limits(deadline, cancel)?;
-        send_command(assoc, pc.id, &command)?;
-        let mut writer = assoc.send_pdata(pc.id);
-        let mut bounded = BoundedSendWriter::new(&mut writer, deadline, cancel);
-        if let Err(err) = prepared.write_to(&mut bounded) {
-            if let Some(interrupted) = bounded.take_interrupted() {
-                return Err(interrupted);
-            }
-            return Err(err.into());
-        }
-        writer.finish()?;
-    } else {
-        // Non-streamable fallback (e.g. deflated/MPEG/meta-less): transcode owned (no extra
-        // deep clone) and stream the serialized dataset directly into PDataWriter instead of
-        // allocating a full-dataset Vec<u8> copy.
-        let object = read_dicom_file(&file.path)?;
-        verify_store_object_matches_probed(&object, file)?;
-        let object = transcode_dcmnorm_object_owned(object, target_ts.uid())?;
-        check_send_limits(deadline, cancel)?;
-        send_command(assoc, pc.id, &command)?;
-        let mut writer = assoc.send_pdata(pc.id);
-        let mut bounded = BoundedSendWriter::new(&mut writer, deadline, cancel);
-        if let Err(err) = object.write_dataset_with_ts(&mut bounded, target_ts) {
-            if let Some(interrupted) = bounded.take_interrupted() {
-                return Err(interrupted);
-            }
-            return Err(err.into());
-        }
-        writer.finish()?;
     }
 
     let response = poll_bounded(assoc, deadline, None, cancel, receive_command)?;
@@ -1261,7 +1536,7 @@ fn send_and_receive_store(
     log_event(logger, || {
         format!("received C-STORE-RSP #{message_id}: status=0x{status:04X}")
     });
-    Ok(status)
+    Ok(Outcome::Status(status))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1576,14 +1851,15 @@ fn run_find(
     Ok(matches)
 }
 
-/// Releases a C-FIND association within what is left of the query's absolute `deadline`: the
-/// A-RELEASE-RQ write and the A-RELEASE-RP read each get the remaining time as their socket
+/// Releases the association of a C-FIND or C-STORE within what is left of the call's absolute
+/// `deadline`: the A-RELEASE-RQ write and the A-RELEASE-RP read each get the remaining time as their socket
 /// timeout, so a peer that never answers the release can't hold the call past its deadline. With
 /// no deadline this is `release_and_log`. A peer that acknowledges in time, or that closes or
-/// misbehaves before the deadline, leaves the query's result as it was (logged, as
+/// misbehaves before the deadline, leaves the operation's result as it was (logged, as
 /// `release_and_log` does). A release still unacknowledged when the deadline passes is
-/// `AbsoluteTimeout`, the same result as a query that ran out of time before its final response,
-/// since the caller asked for the whole exchange to finish by then.
+/// `AbsoluteTimeout`, which a query returns, as one that ran out of time before its final response,
+/// since the caller asked for the whole exchange to finish by then. `store_scu` keeps its results:
+/// they say what the peer has stored.
 fn release_within_deadline(
     assoc: ClientAssociation<TcpStream>,
     deadline: Option<Instant>,
@@ -2051,5 +2327,118 @@ pub fn move_scu(
 
         release_and_log(assoc, logger, || "association released".to_owned());
         return Ok(result);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dcmnorm_dimse::pdu::PresentationContextResultReason;
+
+    const US_MULTI_FRAME: &str = "1.2.840.10008.5.1.4.1.1.3.1";
+    const JPEG_2000: &str = "1.2.840.10008.1.2.4.90";
+    const MPEG_2: &str = "1.2.840.10008.1.2.4.100";
+    const H264: &str = "1.2.840.10008.1.2.4.102";
+    const HTJ2K: &str = "1.2.840.10008.1.2.4.201";
+
+    fn store_file(uid: &str) -> StoreFile {
+        StoreFile {
+            path: PathBuf::new(),
+            sop_class_uid: US_MULTI_FRAME.to_owned(),
+            sop_instance_uid: "1.2.3".to_owned(),
+            transfer_syntax_uid: uid.to_owned(),
+            raw_part10_passthrough_ok: true,
+        }
+    }
+
+    fn contexts(accepted: &[&str]) -> Vec<PresentationContextNegotiated> {
+        accepted
+            .iter()
+            .enumerate()
+            .map(|(n, uid)| PresentationContextNegotiated {
+                id: 2 * n as u8 + 1,
+                reason: PresentationContextResultReason::Acceptance,
+                transfer_syntax: (*uid).to_owned(),
+                abstract_syntax: US_MULTI_FRAME.to_owned(),
+            })
+            .collect()
+    }
+
+    fn chosen(file: &str, accepted: &[&str]) -> Option<String> {
+        let negotiated = contexts(accepted);
+        let (pc, _) = select_store_presentation_context(&store_file(file), &negotiated).ok()?;
+        Some(pc.transfer_syntax.clone())
+    }
+
+    /// Another file's video context is no place for an image: it would become lossy, or be refused
+    /// and take the association with it.
+    #[test]
+    fn a_file_is_never_turned_into_video() {
+        let (explicit, implicit) = (
+            uids::EXPLICIT_VR_LITTLE_ENDIAN,
+            uids::IMPLICIT_VR_LITTLE_ENDIAN,
+        );
+        for file in [JPEG_2000, H264] {
+            for video in [MPEG_2, "1.2.840.10008.1.2.4.101"] {
+                assert_eq!(chosen(file, &[video, implicit]).unwrap(), implicit);
+                assert_eq!(chosen(file, &[video]), None);
+            }
+        }
+        // Uncompressed goes before what is only encodable, and what keeps the pixels before JPEG.
+        let jpeg = "1.2.840.10008.1.2.4.50";
+        assert_eq!(chosen(JPEG_2000, &[jpeg, HTJ2K]).unwrap(), HTJ2K);
+        assert_eq!(
+            chosen(JPEG_2000, &[jpeg, HTJ2K, explicit]).unwrap(),
+            explicit
+        );
+        // A video never loses any more on its way.
+        for video in [MPEG_2, H264, "1.2.840.10008.1.2.4.107"] {
+            assert_eq!(chosen(video, &[jpeg, HTJ2K]).unwrap(), HTJ2K);
+            assert_eq!(chosen(video, &[jpeg]), None);
+        }
+        assert_eq!(chosen(MPEG_2, &[jpeg, explicit]).unwrap(), explicit);
+        assert_eq!(chosen(JPEG_2000, &[MPEG_2, jpeg]).unwrap(), jpeg);
+        // A video goes as it is where it can.
+        assert_eq!(chosen(MPEG_2, &[explicit, MPEG_2]).unwrap(), MPEG_2);
+        assert_eq!(chosen(H264, &[explicit, H264]).unwrap(), H264);
+    }
+
+    /// The number of H.264 and HEVC frames is only what the file claims, so that can choose a better
+    /// context but not refuse. What cannot be read is no long video.
+    #[cfg(feature = "video-codec")]
+    #[test]
+    fn a_claimed_length_never_refuses_a_video() {
+        let read = |name: &str| {
+            let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("test/files/video");
+            read_dicom_file(files.join(name)).unwrap()
+        };
+        let explicit = uids::EXPLICIT_VR_LITTLE_ENDIAN;
+        let instead = |object: &_, file: &str, accepted: &[&str]| {
+            let negotiated = contexts(accepted);
+            match context_for_long_video(object, &store_file(file), &negotiated, false) {
+                Ok(context) => context.map(|(_, ts)| ts.uid()),
+                Err(_) => panic!("refused"),
+            }
+        };
+        let both = [explicit, HTJ2K];
+        let mut h264 = read("h264/h264_small.dcm");
+        assert_eq!(instead(&h264, H264, &both), None);
+        h264.put_str(tags::NUMBER_OF_FRAMES, VR::IS, "99999999");
+        assert_eq!(instead(&h264, H264, &both), Some(HTJ2K));
+        assert_eq!(instead(&h264, H264, &both[..1]), None);
+
+        let mut broken = read("mpeg2/ipb_closed.dcm");
+        broken.put_str(tags::NUMBER_OF_FRAMES, VR::IS, "99999999");
+        assert_eq!(
+            instead(&broken, MPEG_2, &both),
+            None,
+            "the stream knows better"
+        );
+        broken.put(DataElement::new(
+            tags::PIXEL_DATA,
+            VR::OB,
+            dcmnorm_core::value::PixelFragmentSequence::new(Vec::<u32>::new(), vec![vec![7u8; 64]]),
+        ));
+        assert_eq!(instead(&broken, MPEG_2, &both), None);
     }
 }

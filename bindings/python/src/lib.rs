@@ -23,7 +23,8 @@ use ::dcmnorm::dicom_io::{
     read_dcmnorm_object_for_filter, read_dicom_file, read_dicom_json_with_options,
     reformat_plane as dcm_reformat_plane, remove_attribute, remove_private_tags_inplace,
     render_dicom_frame as dcm_render_dicom_frame, set_attribute, start_scp as dcm_start_scp,
-    store_scu as dcm_store_scu, transcode_dicom_file, write_dicom_file,
+    store_scu as dcm_store_scu, transcode_dicom_file,
+    video_frame_count_note as dcm_video_frame_count_note, write_dicom_file,
     write_dicom_json_with_options, write_dicom_video as dcm_write_dicom_video,
     write_dicomdir as dcm_write_dicomdir, CancelMode as DcmCancelMode, CancelSignal,
     DicomJsonBulkDataMode, DicomJsonFormat, DicomJsonKeyStyle, DicomJsonReadOptions,
@@ -434,6 +435,24 @@ fn check_dicom(py: Python<'_>, file_path: String) -> bool {
         .ok()
         .and_then(|result| result.ok())
         .unwrap_or(false)
+    })
+}
+
+/// What to know before relying on the frames of a video file: that NumberOfFrames is not the number
+/// of frames the video stream holds (the number that counts when the video is converted or
+/// rendered), that per-frame attributes describe another number, or that the video is incomplete.
+/// Returns the text, or `None` if there is nothing to say, the file is no video, or its video
+/// stream can't be read. An unreadable file raises `DcmnormError`.
+///
+/// H.264 and HEVC are decoded in full to count their frames with FFmpeg, so this can take time
+/// for them; MPEG-2 is counted without decoding.
+#[pyfunction]
+fn video_frame_count_note(py: Python<'_>, file_path: String) -> PyResult<Option<String>> {
+    py.allow_threads(|| {
+        guarded(|| {
+            let object = read_dicom_file(&PathBuf::from(file_path)).map_err(to_py_err)?;
+            Ok(dcm_video_frame_count_note(&object))
+        })
     })
 }
 
@@ -898,6 +917,8 @@ fn start_echo_scu(
 struct StoreScuResult {
     sop_instance_uid: String,
     status: u16,
+    /// Why the file was not sent at all (`status` is 0x0110 then), although the others were.
+    error: Option<String>,
 }
 
 #[pyclass]
@@ -936,16 +957,20 @@ fn map_store_results(results: Vec<::dcmnorm::dicom_io::StoreScuResult>) -> Vec<S
         .map(|result| StoreScuResult {
             sop_instance_uid: result.sop_instance_uid,
             status: result.status,
+            error: result.error,
         })
         .collect()
 }
 
-/// Sends each of `files` via C-STORE to `destination` ("host:port"). Returns one
-/// `StoreScuResult` per file that could be read and sent - a non-zero status is just data in the
-/// result (the peer rejected that instance), not a raised error; this only raises if the
-/// association itself could not be established, or none of `files` could be read as DICOM at
-/// all. `on_log`, if given, is called (synchronously) with a debug line for each notable DIMSE
-/// event.
+/// Sends each of `files` via C-STORE to `destination` ("host:port"). Returns one `StoreScuResult`
+/// per file that could be read and sent - a non-zero status is just data in the result (the peer
+/// rejected that instance), not a raised error; this raises if the association itself fails, or
+/// none of `files` could be read as DICOM at all. A file whose beginning does not read as DICOM
+/// is left out and gets no result, so fewer results than files means there were some. A file that
+/// turns out to be unreadable only later (cut off, say) raises an error, and the files after it
+/// are not sent; only a video then gets a result with an `error`, and the others still go out.
+/// `on_log`, if given, is called (synchronously) with a debug
+/// line for each notable DIMSE event.
 #[pyfunction]
 #[pyo3(signature = (destination, files, calling_ae_title=None, called_ae_title=None, max_pdu_length=None, never_transcode=None, timeout_ms=None, on_log=None))]
 #[allow(clippy::too_many_arguments)]
@@ -2569,6 +2594,7 @@ fn dcmnorm(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(edit_tags, module)?)?;
     module.add_function(wrap_pyfunction!(transcode, module)?)?;
     module.add_function(wrap_pyfunction!(check_dicom, module)?)?;
+    module.add_function(wrap_pyfunction!(video_frame_count_note, module)?)?;
 
     module.add_function(wrap_pyfunction!(write_dicomdir, module)?)?;
     module.add_class::<DicomdirEntry>()?;

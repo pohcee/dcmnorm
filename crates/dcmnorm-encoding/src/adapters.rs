@@ -12,7 +12,11 @@
 //! [`PixelDataReader`] and [`PixelDataWriter`]
 //! to be able to decode and encode imaging data, respectively.
 
-use dcmnorm_core::{ops::AttributeOp, value::C};
+use dcmnorm_core::{
+    ops::{AttributeAction, AttributeOp},
+    value::{PrimitiveValue, C},
+    Tag,
+};
 use snafu::Snafu;
 use std::borrow::Cow;
 
@@ -294,6 +298,8 @@ pub trait PixelDataWriter {
     /// writing a byte stream of pixel data fragment values
     /// to the given vector `dst`
     /// and the offsets to each decoded frame into `offset_table`.
+    /// Every fragment has an even length, as it has to when it is written (PS3.5 A.4):
+    /// one that the adapter made odd gets a trailing NULL byte here.
     ///
     /// New data is appended to `dst` and `offset_table`,
     /// which are not cleared before writing.
@@ -321,9 +327,31 @@ pub trait PixelDataWriter {
         let mut frame_offset = 0;
         let mut basic_offset = true;
         let prev_offset_table_len = offset_table.len();
+        // (7FE0,0003) is the length of the whole stream: the fragments as they are written, except
+        // the padding of the last. An adapter that pads its frame itself leaves the padding out of
+        // what it reports for the frame.
+        let total_length = Tag(0x7FE0, 0x0003);
+        let mut total = 0u64;
+        let mut reported = false;
         for frame in 0..frames {
             let mut frame_data = Vec::new();
             out = self.encode_frame(src, frame, options.clone(), &mut frame_data)?;
+            let own = out.iter().find_map(|op| match &op.action {
+                AttributeAction::Set(value) if op.selector == total_length.into() => {
+                    value.to_int::<u64>().ok()
+                }
+                _ => None,
+            });
+            reported |= own.is_some();
+            let without_padding = own.unwrap_or(frame_data.len() as u64);
+            if frame_data.len() % 2 == 1 {
+                frame_data.push(0);
+            }
+            total += if frame + 1 == frames {
+                without_padding
+            } else {
+                frame_data.len() as u64
+            };
             if basic_offset {
                 // push frame offset to basic offset table
                 offset_table.push(frame_offset);
@@ -332,11 +360,9 @@ pub trait PixelDataWriter {
                     // and calculate the next one (ensuring that offset fits in a u32).
                     // Each offset is measured from the first byte of the first fragment's item
                     // header, so it advances by the fragment's item header (8 bytes) plus its
-                    // value length *as written*: an odd-length fragment is padded to even length
-                    // when serialized (PS3.5 §7.1), so count that padding byte too.
-                    let written_len = frame_data.len() + (frame_data.len() & 1);
+                    // value length, the padding byte included.
                     let new_frame_offset =
-                        <u32 as std::convert::TryFrom<usize>>::try_from(written_len)
+                        <u32 as std::convert::TryFrom<usize>>::try_from(frame_data.len())
                             .ok()
                             .and_then(|delta| delta.checked_add(8))
                             .and_then(|delta| frame_offset.checked_add(delta));
@@ -352,6 +378,13 @@ pub trait PixelDataWriter {
                 }
             }
             dst.push(frame_data);
+        }
+        if reported {
+            out.retain(|op| op.selector != total_length.into());
+            out.push(AttributeOp::new(
+                total_length,
+                AttributeAction::Set(PrimitiveValue::from(total)),
+            ));
         }
         Ok(out)
     }
@@ -479,7 +512,11 @@ impl PixelDataWriter for crate::transfer_syntax::NeverAdapter {
 #[cfg(test)]
 mod tests {
     use super::{EncodeOptions, EncodeResult, PixelDataObject, PixelDataWriter, RawPixelData};
-    use dcmnorm_core::ops::AttributeOp;
+    use dcmnorm_core::{
+        ops::{AttributeAction, AttributeOp},
+        value::PrimitiveValue,
+        Tag,
+    };
     use std::borrow::Cow;
 
     /// Only `number_of_frames` matters to the default `PixelDataWriter::encode` implementation.
@@ -524,8 +561,36 @@ mod tests {
         }
     }
 
+    const TOTAL_LENGTH: Tag = Tag(0x7FE0, 0x0003);
+
     /// Writes frame `i` as a fragment of `lengths[i]` bytes.
     struct FixedLengths(Vec<usize>);
+
+    /// The same, and it reports the length; with `pads` it pads the fragment itself.
+    struct Reporting {
+        lengths: Vec<usize>,
+        pads: bool,
+    }
+
+    impl PixelDataWriter for Reporting {
+        fn encode_frame(
+            &self,
+            _src: &dyn PixelDataObject,
+            frame: u32,
+            _options: EncodeOptions,
+            dst: &mut Vec<u8>,
+        ) -> EncodeResult<Vec<AttributeOp>> {
+            let length = self.lengths[frame as usize];
+            dst.resize(length, 0xAB);
+            if self.pads && length % 2 == 1 {
+                dst.push(0);
+            }
+            Ok(vec![AttributeOp::new(
+                TOTAL_LENGTH,
+                AttributeAction::Set(PrimitiveValue::from(length as u64)),
+            )])
+        }
+    }
 
     impl PixelDataWriter for FixedLengths {
         fn encode_frame(
@@ -561,8 +626,9 @@ mod tests {
 
         assert_eq!(
             fragments.iter().map(Vec::len).collect::<Vec<_>>(),
-            vec![6865, 314, 1000, 7]
+            vec![6866, 314, 1000, 8]
         );
+        assert_eq!(fragments[0][6864..], [0xAB, 0]);
         assert_eq!(
             offset_table,
             vec![
@@ -588,5 +654,43 @@ mod tests {
             .unwrap();
         assert_eq!(offset_table, vec![0]);
         assert_eq!(fragments.len(), 1);
+    }
+
+    /// The fragments, the Basic Offset Table and (7FE0,0003) are about the same bytes, whoever
+    /// pads. Only the padding of the last fragment is not counted.
+    #[test]
+    fn default_encode_agrees_on_lengths_offsets_and_total() {
+        for (lengths, total) in [
+            (vec![3, 3, 3], 11),
+            (vec![3, 3, 4], 12),
+            (vec![4, 4, 4], 12),
+            (vec![4, 4, 3], 11),
+            (vec![3], 3),
+            (vec![4], 4),
+        ] {
+            for pads in [false, true] {
+                let frames = lengths.len();
+                let (mut fragments, mut offsets) = (Vec::new(), Vec::new());
+                let lengths = lengths.clone();
+                let ops = Reporting { lengths, pads }
+                    .encode(
+                        &Frames(frames as u32),
+                        EncodeOptions::default(),
+                        &mut fragments,
+                        &mut offsets,
+                    )
+                    .unwrap();
+                assert!(fragments.iter().all(|f| f.len() == 4), "{:?}", fragments);
+                assert_eq!(offsets, [0, 12, 24][..frames]);
+                assert_eq!(
+                    ops,
+                    [AttributeOp::new(
+                        TOTAL_LENGTH,
+                        AttributeAction::Set(PrimitiveValue::from(total as u64)),
+                    )],
+                    "{frames} frames, pads: {pads}"
+                );
+            }
+        }
     }
 }

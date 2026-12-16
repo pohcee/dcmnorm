@@ -51,7 +51,12 @@ mod test_support;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 mod texture_export;
+mod timing;
 mod types;
+#[cfg(feature = "video-codec")]
+mod video;
+#[cfg(all(test, feature = "video-codec", not(target_arch = "wasm32")))]
+mod video_tests;
 mod volume;
 #[cfg(not(target_arch = "wasm32"))]
 mod volume_export;
@@ -128,6 +133,7 @@ pub use json::{
     write_dicom_json_full, write_dicom_json_full_with_source, write_dicom_json_with_options,
     write_dicom_json_with_source,
 };
+pub use mpeg::{prepare_video_for_rendering, video_frame_count_note, VideoFrameClaim};
 pub use region::{plane_params_for_region, Region};
 #[cfg(not(target_arch = "wasm32"))]
 pub use registration::{
@@ -167,6 +173,7 @@ pub use texture_export::{
     resample_frame_2d, resample_rgb_frame_2d, ContentKind, DecodedFrame, DecodedRgbFrame,
     PackedTexture, SampleFormat, TextureCompression, TextureExportError, TextureMeta,
 };
+pub use timing::{display_frame_rate, frame_time_vector};
 pub use types::{
     BulkDataUriBuilder, BulkDataUriRequest, DicomIoError, DicomJsonBulkDataMode, DicomJsonError,
     DicomJsonFormat, DicomJsonKeyStyle, DicomJsonReadOptions, DicomJsonWriteOptions, ReadError,

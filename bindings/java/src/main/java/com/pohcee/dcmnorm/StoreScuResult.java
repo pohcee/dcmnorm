@@ -4,10 +4,12 @@ package com.pohcee.dcmnorm;
 public final class StoreScuResult {
     private final String sopInstanceUid;
     private final int status;
+    private final String error;
 
-    StoreScuResult(String sopInstanceUid, int status) {
+    StoreScuResult(String sopInstanceUid, int status, String error) {
         this.sopInstanceUid = sopInstanceUid;
         this.status = status;
+        this.error = error;
     }
 
     public String getSopInstanceUid() {
@@ -22,8 +24,15 @@ public final class StoreScuResult {
         return status;
     }
 
+    /** Why the file was not sent at all (the status is 0x0110 then), although the others were;
+     * {@code null} if it was sent. */
+    public String getError() {
+        return error;
+    }
+
     @Override
     public String toString() {
-        return "StoreScuResult{sopInstanceUid=" + sopInstanceUid + ", status=" + status + "}";
+        return "StoreScuResult{sopInstanceUid=" + sopInstanceUid + ", status=" + status
+            + (error == null ? "" : ", error=" + error) + "}";
     }
 }

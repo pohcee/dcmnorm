@@ -20,7 +20,7 @@ RUN cargo build -p dcmnorm-cli -p dcmtalk --release \
 
 FROM debian:bookworm-slim
 
-# ffmpeg: the video transfer syntaxes (MPEG-2, MPEG-4 AVC/H.264, HEVC) and .mp4/.mov output.
+# ffmpeg: the H.264 and HEVC video transfer syntaxes and .mp4/.mov output (MPEG-2 is built in).
 ENV DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update \
