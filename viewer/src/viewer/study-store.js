@@ -59,7 +59,8 @@ function seriesParts() {
   if (_seriesParts) return _seriesParts;
   // eslint-disable-next-line no-undef
   if (typeof DVSeriesParts !== "undefined") _seriesParts = DVSeriesParts;
-  else _seriesParts = require("../core/viewer-core/series-parts.js");
+  else if (typeof require === "function") _seriesParts = require("../core/viewer-core/series-parts.js");
+  else throw new Error("the viewer needs src/core/viewer-core/register.js (a module script) loaded first");
   return _seriesParts;
 }
 

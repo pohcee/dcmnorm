@@ -144,7 +144,11 @@ export function createPreparer(opts = {}) {
     if (!shared) {
       shared = { task: runner.share(task.rank), users: 0, promise: null };
       reading.set(key, shared);
-      shared.promise = readHeader(shared.task.job, sop, readable).finally(() => reading.delete(key));
+      const entry = shared;
+      shared.promise = readHeader(shared.task.job, sop, readable).finally(() => {
+        // An abandoned read ends late: another one may have its place by then.
+        if (reading.get(key) === entry) reading.delete(key);
+      });
       shared.promise.then((result) => keep(key, result), () => {});
     }
     shared.task.rank = Math.min(shared.task.rank, task.rank);

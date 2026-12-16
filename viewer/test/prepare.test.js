@@ -587,6 +587,38 @@ test("a file's header is read once for all the items that need it", async (t) =>
   assert.equal(log.flatMap((w) => w.ops).filter((op) => op === "header").length, 1);
 });
 
+test("a header read that is abandoned doesn't take the next one's place from it", async (t) => {
+  // Between the abort and the end of the first read there are some microtasks: the next one may begin in any of them.
+  for (let wait = 0; wait < 30; wait += 1) {
+    const log = [];
+    const preparer = preparerOf(t, { workers: 4, createWorker: scripted(() => undefined, log) });
+    const study = longInstance(16);
+    const [item] = byKind(planOf(preparer, study), "frames");
+    const readable = study.handle.readable.bind(study.handle);
+    const run = (opts) => preparer.run(item, { handle: study.handle, ...opts }).catch((error) => error.message);
+    const headers = () => log.flatMap((w) => w.ops).length;
+    const controller = new AbortController();
+    const first = run({ signal: controller.signal });
+    await turns();
+    let release;
+    study.handle.readable = (sop) => new Promise((resolve) => (release = () => resolve(readable(sop))));
+    const second = run();
+    await turns();
+    controller.abort(new Error("stopped"));
+    for (let i = 0; i < wait; i += 1) await null;
+    release();
+    await turns();
+    assert.equal(await first, "stopped");
+    const asked = headers();
+    study.handle.readable = readable;
+    const third = run();
+    await turns();
+    assert.equal(headers(), asked, `the third waits for the second's, begun ${wait} microtasks after the abort`);
+    preparer.close();
+    await Promise.all([second, third]);
+  }
+});
+
 test("pending, failed storage and a damaged file each keep their code", async (t) => {
   const preparer = preparerOf(t);
   const file = F.enhancedVolume(wasm, { frames: 6, rows: 24, cols: 20, tilt: 20, ts: HTJ2K });
