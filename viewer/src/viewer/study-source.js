@@ -32,6 +32,9 @@
  *                                    reason: "present" | "other_study" | "duplicate"}] (a SOP already there, or an object of another patient or
  *                                    study); failed [{sopInstanceUid, reason}] (could not be indexed: broken or not DICOM). The caller then asks the
  *                                    StudyStore to reloadStudyMetadata(studyUid).
+ *   isVideo(studyUid, sopUid), videoStatus(studyUid, sopUid)
+ *                                    optional (the WasmSource has them, with studies.videoInfo): a video that the source decodes itself, and
+ *                                    what its stream says (docs/viewer.md "Video")
  *   capabilities / can(capability)   the frozen list of what the source can do; can of an unknown one is false
  *
  * Capabilities (DV_SOURCE_CAPABILITIES): metadata, render, imageTexture, imageStackTexture, mprVolumeTexture,
@@ -39,6 +42,9 @@
  * the remote ones; the viewer keeps their capability-gated paths (lossy render first, studies.mprReformat, Save Movie),
  * so a host's remote source plugs straight in. `warm`: no viewer consumer — a host that sets it brings its own warmer. Callers check a capability at a feature's entry point (hide the UI
  * or skip the call), never scattered through its code.
+ * `movie`: a remote source with it answers studies.movie { studyInstanceUID, seriesInstanceUID, sopInstanceUID, viewportWidth,
+ * viewportHeight, fps, windowCenter?, windowWidth? } -> { dataBytes } (an MP4). Without it the viewer draws
+ * the frames and encodes them with dcmnorm-wasm (movie-save.js), as for local files.
  * `wsi`: the slide viewport's two actions (the slide viewport and tile layer read them only when can("wsi")):
  *   studies.wsiLayout { studyInstanceUID, seriesInstanceUID }
  *       -> { layout, sopByInputIndex }: layout is dcmnorm-wasm's describeWsiLayout (levels with their tile layouts, LABEL/OVERVIEW

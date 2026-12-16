@@ -193,7 +193,7 @@
               <span id="btn-multiframe-play-label">Play</span>
             </button>
             <span class="mono multiframe-fps-label">FPS</span>
-            <input type="number" id="multiframe-fps" class="multiframe-fps-input mono" min="1" max="120" step="1"
+            <input type="number" id="multiframe-fps" class="multiframe-fps-input mono" min="0.1" max="120" step="any"
               value="15" title="Frames per second" />
             <span id="multiframe-frame-label" class="multiframe-frame-label mono">Frame 1/1</span>
           </div>
@@ -275,12 +275,9 @@
               <span class="glyphicon glyphicon-floppy-disk"></span>
               <span class="btn-label">Save as DICOM</span>
             </button>
-            <!-- Not wrapped in .btn-label like its neighbors: this text also carries live
-                 "Generating..." progress while a movie export is running (downloadCurrentMovie),
-                 so it stays visible rather than being hidden for icon-only consistency. -->
             <button class="btn btn-default btn-sm" id="btn-save-movie" title="Save Movie" style="display:none;">
               <span class="glyphicon glyphicon-film"></span>
-              <span id="btn-save-movie-label">Save Movie</span>
+              <span class="btn-label">Save Movie</span>
             </button>
           </div>
         </div>
@@ -640,6 +637,7 @@
         <div class="viewer-sr"></div>
         <div class="viewer-placeholder">Select an instance to render.</div>
         <div class="viewer-kos-caption" style="display:none;"></div>
+        <div class="viewer-video-note" role="status" hidden></div>
         <canvas class="viewport-orientation-cube" width="84" height="84"
           title="Patient orientation - drag to rotate the MPR plane" style="display:none;"></canvas>
         <div class="viewer-mpr-building" style="display:none;">
@@ -668,6 +666,7 @@
   <script src="../src/viewer/tile-grid.js"></script>
   <script src="../src/viewer/tile-mode.js"></script>
   <script src="../src/viewer/gpu-fusion.js"></script>
+  <script src="../src/viewer/pane-video.js"></script>
   <script src="../src/viewer/study-store.js"></script>
   <script src="../src/viewer/series-panel.js"></script>
   <script src="../src/viewer/orientation-cube.js"></script>
@@ -692,6 +691,7 @@
   <script src="../src/viewer/measurement-save.js"></script>
   <script src="../src/viewer/pdf-document.js"></script>
   <script src="../src/viewer/viewport-controller.js"></script>
+  <script src="../src/viewer/movie-save.js"></script>
   <script src="../src/viewer/viewport-grid.js"></script>
   <script src="../src/viewer/viewport-context-menu.js"></script>
   <script src="../src/viewer/viewport-kinds.js"></script>
@@ -715,6 +715,7 @@
   <script type="module" src="../src/core/decode/wasm-source.js"></script>
   <script type="module" src="../src/core/objects/index.js"></script>
   <script type="module" src="../src/core/sinks/index.js"></script>
+  <script type="module" src="../src/core/movie/movie-encoder.js"></script>
   <script src="../src/viewer/open-shell.js"></script>
   <script src="../src/viewer/viewer-main.js"></script>
   <script src="../src/start.js"></script>

@@ -19,10 +19,11 @@ use super::test_support::{
 use super::volume::{build_volume, Volume};
 use super::volume_export::generate_uid;
 use super::volume_render::{
-    orbit_basis, render_volume, render_volume_pixels, render_volume_values,
-    resolve_turntable_volume_render_params, resolve_volume_render_params,
-    volume_render_preset_names, volume_render_view_basis, TransferFunction, VolumeRenderError,
-    VolumeRenderMode, VolumeRenderOptions, VolumeRenderParams, VOLUME_RENDER_PRESETS,
+    orbit_basis, orbit_basis_about, render_volume, render_volume_pixels, render_volume_values,
+    resolve_turntable_volume_render_params, resolve_turntable_volume_render_params_about,
+    resolve_volume_render_params, volume_render_preset_names, volume_render_view_basis, OrbitAxis,
+    TransferFunction, VolumeRenderError, VolumeRenderMode, VolumeRenderOptions, VolumeRenderParams,
+    VOLUME_RENDER_PRESETS,
 };
 
 fn dot(a: Vec3, b: Vec3) -> f64 {
@@ -283,6 +284,29 @@ fn orbiting_half_a_turn_from_anterior_is_the_posterior_view() {
         assert!((orbit_row[axis] - posterior_row[axis]).abs() < 1e-9);
         assert!((orbit_col[axis] - posterior_col[axis]).abs() < 1e-9);
     }
+}
+
+#[test]
+fn a_quarter_turn_about_either_axis_is_the_view_from_there() {
+    let volume = Grid::axial(8, 8, 8, [1.0, 1.0, 1.0]).build("CT", |_| 0.0);
+    let (row, col) = volume_render_view_basis("anterior", &volume).unwrap();
+    for (axis, degrees, view) in [
+        (OrbitAxis::Vertical, 90.0, "right"),
+        (OrbitAxis::Vertical, -90.0, "left"),
+        (OrbitAxis::Horizontal, 90.0, "inferior"),
+        (OrbitAxis::Horizontal, 360.0, "anterior"),
+    ] {
+        let found = orbit_basis_about(axis, row, col, degrees);
+        let (row, col) = volume_render_view_basis(view, &volume).unwrap();
+        for n in 0..3 {
+            assert!((found.0[n] - row[n]).abs() < 1e-9, "{view}: {found:?}");
+            assert!((found.1[n] - col[n]).abs() < 1e-9, "{view}: {found:?}");
+        }
+    }
+    assert_eq!(
+        orbit_basis_about(OrbitAxis::Vertical, row, col, 33.0),
+        orbit_basis(row, col, 33.0)
+    );
 }
 
 #[test]
@@ -1206,6 +1230,29 @@ fn turntable_framing_fits_every_orbit_angle() {
                 ..params.clone()
             };
             assert_fully_framed(&volume, &frame, &format!("{fov:?} at {degrees} degrees"));
+        }
+    }
+    // About the horizontal axis it is the height that must fit the long side, and the width fits
+    // as the narrow volume tips towards the camera.
+    for fov in [None, Some(30.0), Some(90.0)] {
+        let opts = VolumeRenderOptions {
+            perspective_fov_deg: fov,
+            ..options("mip")
+        };
+        let single = resolve_volume_render_params(&volume, &opts).unwrap();
+        let axis = OrbitAxis::Horizontal;
+        let params = resolve_turntable_volume_render_params_about(axis, &volume, &opts).unwrap();
+        assert!(params.output_height > single.output_height);
+        for degrees in (0..360).step_by(15).map(f64::from) {
+            let (row_dir, col_dir) =
+                orbit_basis_about(axis, params.row_dir, params.col_dir, degrees);
+            let frame = VolumeRenderParams {
+                row_dir,
+                col_dir,
+                ..params.clone()
+            };
+            let label = format!("{fov:?} at {degrees} degrees, horizontal");
+            assert_fully_framed(&volume, &frame, &label);
         }
     }
     // Explicit size, spacing and zoom are kept as given.

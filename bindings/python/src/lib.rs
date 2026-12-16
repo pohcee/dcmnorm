@@ -9,7 +9,6 @@ use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 
-// Volume rendering (render_volume / render_volume_pixels), kept in its own import list.
 use ::dcmnorm::dicom_io::{
     apply_filter_to_object, build_volume as dcm_build_volume, dataset_from_standard_json,
     dicom_file_to_json, echo_scu as dcm_echo_scu, find_matches_json as dcm_find_matches_json,
@@ -24,23 +23,25 @@ use ::dcmnorm::dicom_io::{
     reformat_plane as dcm_reformat_plane, remove_attribute, remove_private_tags_inplace,
     render_dicom_frame as dcm_render_dicom_frame, set_attribute, start_scp as dcm_start_scp,
     store_scu as dcm_store_scu, transcode_dicom_file,
+    video_conversion_note as dcm_video_conversion_note,
     video_frame_count_note as dcm_video_frame_count_note, write_dicom_file,
-    write_dicom_json_with_options, write_dicom_video as dcm_write_dicom_video,
-    write_dicomdir as dcm_write_dicomdir, CancelMode as DcmCancelMode, CancelSignal,
-    DicomJsonBulkDataMode, DicomJsonFormat, DicomJsonKeyStyle, DicomJsonReadOptions,
-    DicomJsonWriteOptions, DicomScp, DicomdirEntry as DcmDicomdirEntry,
-    DicomdirOptions as DcmDicomdirOptions, DimseLogger, EchoScuOptions as DcmEchoScuOptions,
-    FindInformationModel as DcmFindInformationModel, FindJsonNaming as DcmFindJsonNaming,
-    FindMatchOptions as DcmFindMatchOptions, FindOutcome as DcmFindOutcome,
-    FindRequest as DcmFindRequest, FindScuOptions as DcmFindScuOptions,
-    Interpolation as DcmInterpolation, MoveScuOptions as DcmMoveScuOptions,
-    OverlaySummary as DcmOverlaySummary, PlaneParams as DcmPlaneParams,
-    QueryRetrieveLevel as DcmQueryRetrieveLevel, RenderOutputFormat as DcmRenderOutputFormat,
-    RenderPipelineOptions as DcmRenderPipelineOptions, ScpHandlers as DcmScpHandlers,
-    ScpOptions as DcmScpOptions, SlabProjection as DcmSlabProjection,
-    StoreScuOptions as DcmStoreScuOptions, TextureCompression as DcmTextureCompression,
-    TextureMeta as DcmTextureMeta, Volume as DcmVolume,
+    write_dicom_json_with_options, write_dicomdir as dcm_write_dicomdir,
+    CancelMode as DcmCancelMode, CancelSignal, DicomJsonBulkDataMode, DicomJsonFormat,
+    DicomJsonKeyStyle, DicomJsonReadOptions, DicomJsonWriteOptions, DicomScp,
+    DicomdirEntry as DcmDicomdirEntry, DicomdirOptions as DcmDicomdirOptions, DimseLogger,
+    EchoScuOptions as DcmEchoScuOptions, FindInformationModel as DcmFindInformationModel,
+    FindJsonNaming as DcmFindJsonNaming, FindMatchOptions as DcmFindMatchOptions,
+    FindOutcome as DcmFindOutcome, FindRequest as DcmFindRequest,
+    FindScuOptions as DcmFindScuOptions, Interpolation as DcmInterpolation,
+    MoveScuOptions as DcmMoveScuOptions, OverlaySummary as DcmOverlaySummary,
+    PlaneParams as DcmPlaneParams, QueryRetrieveLevel as DcmQueryRetrieveLevel,
+    RenderOutputFormat as DcmRenderOutputFormat, RenderPipelineOptions as DcmRenderPipelineOptions,
+    ScpHandlers as DcmScpHandlers, ScpOptions as DcmScpOptions,
+    SlabProjection as DcmSlabProjection, StoreScuOptions as DcmStoreScuOptions,
+    TextureCompression as DcmTextureCompression, TextureMeta as DcmTextureMeta,
+    Volume as DcmVolume,
 };
+// Volume rendering (render_volume / render_volume_pixels), kept in its own import list.
 use ::dcmnorm::dicom_io::{
     describe_wsi_files as dcm_describe_wsi_files,
     describe_wsi_layout_files as dcm_describe_wsi_layout_files,
@@ -50,6 +51,10 @@ use ::dcmnorm::dicom_io::{
     wsi_layout_json as dcm_wsi_layout_json, Region as DcmRegion,
     VolumeRenderOptions as DcmVolumeRenderOptions, WsiLevelInfo as DcmWsiLevelInfo,
     WsiRenderOptions as DcmWsiRenderOptions, DEFAULT_WSI_MAX_OUTPUT_PIXELS,
+};
+#[cfg(feature = "video-codec")]
+use ::dcmnorm::dicom_io::{
+    render_dicom_movie as dcm_render_dicom_movie, MovieFormat as DcmMovieFormat,
 };
 
 create_exception!(dcmnorm, DcmnormError, PyException);
@@ -440,18 +445,41 @@ fn check_dicom(py: Python<'_>, file_path: String) -> bool {
 
 /// What to know before relying on the frames of a video file: that NumberOfFrames is not the number
 /// of frames the video stream holds (the number that counts when the video is converted or
-/// rendered), that per-frame attributes describe another number, or that the video is incomplete.
-/// Returns the text, or `None` if there is nothing to say, the file is no video, or its video
-/// stream can't be read. An unreadable file raises `DcmnormError`.
+/// rendered), that per-frame attributes describe another number, that only one view of a stereo
+/// video is read or each frame holds both, or that the video is incomplete. Returns the text, or
+/// `None` if there is nothing to say, the file is no video, or its video stream can't be read. An
+/// unreadable file raises `DcmnormError`.
 ///
-/// H.264 and HEVC are decoded in full to count their frames with FFmpeg, so this can take time
-/// for them; MPEG-2 is counted without decoding.
+/// HEVC is decoded in full to count its frames with FFmpeg, so this can take time for it; MPEG-2
+/// and H.264 are counted without decoding.
 #[pyfunction]
 fn video_frame_count_note(py: Python<'_>, file_path: String) -> PyResult<Option<String>> {
     py.allow_threads(|| {
         guarded(|| {
             let object = read_dicom_file(&PathBuf::from(file_path)).map_err(to_py_err)?;
             Ok(dcm_video_frame_count_note(&object))
+        })
+    })
+}
+
+/// What converting a file to `transfer_syntax_uid` changes for good: H.264 (`.102`, `.104`) makes
+/// colour of grey video, with the file's window fixed in or, if it shows next to nothing, ignored,
+/// and an odd Rows or Columns grows by one. Also says if the SOP Class allows grey only, so that
+/// strict readers may refuse the result.
+/// Returns the text, or `None` if there is nothing of the kind to say; whether the conversion works
+/// is told by doing it. An unreadable file raises `DcmnormError`.
+///
+/// Only grey video with a window has to be decoded for this.
+#[pyfunction]
+fn video_conversion_note(
+    py: Python<'_>,
+    file_path: String,
+    transfer_syntax_uid: String,
+) -> PyResult<Option<String>> {
+    py.allow_threads(|| {
+        guarded(|| {
+            let object = read_dicom_file(&PathBuf::from(file_path)).map_err(to_py_err)?;
+            Ok(dcm_video_conversion_note(&object, &transfer_syntax_uid))
         })
     })
 }
@@ -1385,21 +1413,6 @@ fn move_scu(
 // Rendering: render_frame / render_movie
 // ---------------------------------------------------------------------------------------------
 
-fn unique_temp_path(extension: &str) -> PathBuf {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
-        "dcmnorm-python-{}-{nanos}-{sequence}.{extension}",
-        std::process::id()
-    ))
-}
-
 #[pyclass(get_all)]
 #[derive(Clone)]
 struct OverlaySummary {
@@ -1510,16 +1523,19 @@ fn render_frame(
     })
 }
 
+#[cfg(feature = "video-codec")]
 #[pyclass(get_all)]
 struct RenderedMovie {
     mime_type: String,
     data: Py<PyBytes>,
 }
 
-/// Renders every frame of a multi-frame DICOM file to an MP4 (via a piped `ffmpeg` subprocess -
-/// requires `ffmpeg` on `PATH`). Mirrors `dcmnorm --render-fps ... --output-width ... file.dcm
-/// out.mp4`. Does not currently support the overlay options `render_frame` does. `region` crops
-/// every frame (see `render_frame`).
+/// Renders every frame of a multi-frame DICOM file to an H.264 MP4. Mirrors
+/// `dcmnorm --render-fps ... --output-width ... file.dcm out.mp4`.
+///
+/// `region` crops every frame, as in `render_frame`. The overlay options of `render_frame` are not
+/// supported here.
+#[cfg(feature = "video-codec")]
 #[pyfunction]
 #[pyo3(signature = (file_path, output_width=None, output_height=None, window_center=None, window_width=None, fps=None, region=None))]
 #[allow(clippy::too_many_arguments)]
@@ -1547,20 +1563,13 @@ fn render_movie(
             };
             let fps = fps.unwrap_or(24.0);
 
-            // write_dicom_video needs a real (seekable) output file for ffmpeg's muxer - render
-            // to a private temp file, then read it back, same trade-off the Node bindings and
-            // the CLI itself make.
-            let temp_path = unique_temp_path("mp4");
-            let result = dcm_write_dicom_video(&object, &temp_path, &pipeline_options, fps)
-                .map_err(to_py_err);
-            let bytes = result.and_then(|_| std::fs::read(&temp_path).map_err(to_py_err));
-            let _ = std::fs::remove_file(&temp_path);
-            bytes
+            dcm_render_dicom_movie(&object, DcmMovieFormat::Mp4, &pipeline_options, fps)
+                .map_err(to_py_err)
         })
     })?;
 
     Ok(RenderedMovie {
-        mime_type: "video/mp4".to_owned(),
+        mime_type: DcmMovieFormat::Mp4.mime_type().to_owned(),
         data: PyBytes::new(py, &bytes).unbind(),
     })
 }
@@ -2602,6 +2611,7 @@ fn dcmnorm(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(transcode, module)?)?;
     module.add_function(wrap_pyfunction!(check_dicom, module)?)?;
     module.add_function(wrap_pyfunction!(video_frame_count_note, module)?)?;
+    module.add_function(wrap_pyfunction!(video_conversion_note, module)?)?;
 
     module.add_function(wrap_pyfunction!(write_dicomdir, module)?)?;
     module.add_class::<DicomdirEntry>()?;
@@ -2625,8 +2635,10 @@ fn dcmnorm(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<MoveScuResult>()?;
 
     module.add_function(wrap_pyfunction!(render_frame, module)?)?;
+    #[cfg(feature = "video-codec")]
     module.add_function(wrap_pyfunction!(render_movie, module)?)?;
     module.add_class::<RenderedFrame>()?;
+    #[cfg(feature = "video-codec")]
     module.add_class::<RenderedMovie>()?;
     module.add_class::<OverlaySummary>()?;
 

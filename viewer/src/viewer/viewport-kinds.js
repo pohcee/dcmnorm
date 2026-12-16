@@ -76,7 +76,7 @@
     tiles: new Set(),
     slide: new Set(),
     mpr: new Set(["btn-overlay-select"]),
-    "3d": new Set(),
+    "3d": new Set(["btn-save-movie"]),
     document: new Set(),
   });
 
@@ -114,7 +114,7 @@
     ]),
     "3d": new Set([
       ...GLOBAL, "btn-tool-mpr-rotate", "btn-tool-window-group", "btn-tool-zoom-group", "btn-tool-pan", "btn-mpr-select",
-      "btn-link-select", "btn-save-image", "btn-save-image-dicom", IMAGE_NAV,
+      "btn-link-select", "btn-save-image", "btn-save-image-dicom", "btn-save-movie", IMAGE_NAV,
     ]),
     document: new Set([...GLOBAL, "btn-tool-scroll", "btn-link-select", IMAGE_NAV]),
   });

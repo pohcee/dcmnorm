@@ -59,6 +59,14 @@ export function scanStoredRange(bytes, signed) {
 
 const isStoredGrey = (sampleFormat) => sampleFormat === "uint16" || sampleFormat === "int16";
 
+// One frame's values out of a frame index's FrameValues (arrays indexed by frame; NaN = absent).
+export function frameValuesAt(values, k) {
+  if (!values) return null;
+  // A video may hold more frames than the header says, which is as many as there are values.
+  const at = (v) => (v != null && typeof v === "object" && "length" in v ? v[Math.min(k, v.length - 1)] : v);
+  return { slope: at(values.slope), intercept: at(values.intercept), windowCenter: at(values.windowCenter), windowWidth: at(values.windowWidth), invert: !!values.invert };
+}
+
 /** `result` (a grey frame result) with storedMin/storedMax added from its samples; colour results unchanged. */
 export function withStoredRange(result) {
   if (!isStoredGrey(result.sampleFormat) || !result.dataBytes) return result;

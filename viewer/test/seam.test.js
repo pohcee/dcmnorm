@@ -165,21 +165,6 @@ async function settle(asked, until) {
   for (let i = 0; i < 200 && !until(asked()); i += 1) await tick();
 }
 
-test("Save Movie asks the host for a window only if one was set: the shown frame's own is not the others'", async () => {
-  const source = createFakeRemoteSource({ inner: await openWasm() });
-  const { pane } = await loadPane(source, { seriesNumber: 2 });
-  const asked = [];
-  source.wsRequest = async (action, payload) => {
-    asked.push([action, payload.windowCenter, payload.windowWidth]);
-    throw new Error("enough");
-  };
-  await pane.downloadCurrentMovie();
-  pane.seriesWindowLevelOverride = { center: 10, width: 20 };
-  pane.seriesWindowLevelOverrideSeriesUid = pane.selectedSeries.seriesInstanceUID;
-  await pane.downloadCurrentMovie();
-  assert.deepEqual(asked, [["studies.movie", undefined, undefined], ["studies.movie", 10, 20]]);
-});
-
 // The pane's series without a window in its files, the shown frame drawn in its own range (500/1000).
 function withoutWindow(entry, pane) {
   for (const series of entry.metadata.series) for (const instance of series.instances) for (const tag of ["WindowCenter", "WindowWidth"]) delete instance[tag];

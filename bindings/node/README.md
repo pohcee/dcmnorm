@@ -24,8 +24,9 @@ const json = await dcmnorm.readJson("image.dcm");
 ```
 
 Prebuilt for Linux x64 and arm64 (glibc 2.31+: Ubuntu 20.04+, Debian 11+), macOS arm64 (11+) and
-x64 (10.15+), and Windows x64, with every codec linked in (MPEG-2 video is built in; FFmpeg is linked
-in for H.264 and HEVC, so no video transfer syntax needs an `ffmpeg` command). npm installs only your platform's addon; see Packaging below.
+x64 (10.15+), and Windows x64, with every codec linked in (MPEG-2 and H.264 video and
+MP4 movies are built in; FFmpeg is linked in to read HEVC, so nothing needs an `ffmpeg` command; the
+addon can't write HEVC). npm installs only your platform's addon; see Packaging below.
 Node.js 18 or newer.
 
 ## Build
@@ -130,10 +131,16 @@ const newHeader = await writeHeader(header.toBuilder().set(Tag.PatientID, VR.LO,
   ask `videoFrameCountNote` about the file first if you need to know about missing frames.
 - `videoFrameCountNote(filePath): Promise<string | null>` — what to know before relying on the
   frames of a video: that NumberOfFrames is not the number the video stream holds (the one that
-  counts when converting or rendering), that per-frame attributes are for another number, or that
-  the video is incomplete. `null` if there is nothing to say, the file is no video, or its stream
-  can't be read; an unreadable file rejects. H.264 and HEVC are decoded in full to count their
-  frames, so it can take time for them; MPEG-2 is counted without decoding.
+  counts when converting or rendering), that per-frame attributes are for another number, that only
+  one view of a stereo video is read or each frame holds both, or that the video is incomplete.
+  `null` if there is nothing to say, the file is no video, or its stream can't be read; an
+  unreadable file rejects. HEVC is decoded in full to count its frames, so it can take time for it;
+  MPEG-2 and H.264 are counted without decoding.
+- `videoConversionNote(filePath, transferSyntaxUid): Promise<string | null>` — what converting to that transfer syntax changes
+  for good: H.264 (`.102`, `.104`) makes colour of grey video, with the file's window fixed in or, if
+  it shows next to nothing, ignored, and an odd Rows or Columns grows by one. Also says if the SOP
+  Class allows grey only, so that strict readers may refuse the result. `null` if there is nothing
+  of the kind to say; an unreadable file rejects.
 - `checkDicom(filePath): Promise<boolean>`.
 - `writeDicomdir(entries: { fileId: string[], json?: string, format?: 'flat'|'standard', path?: string, transferSyntaxUid?: string }[], outputPath, options?: { fileSetId?, sopInstanceUid?, creationDate? }): Promise<{ records, recordTypes: { recordType, count }[], synthesized: { recordType, entity, attribute, value, source? }[], warnings: string[] }>`
   — writes a DICOMDIR (Media Storage Directory, Explicit VR Little Endian) for a File-set, the
@@ -180,7 +187,7 @@ const newHeader = await writeHeader(header.toBuilder().set(Tag.PatientID, VR.LO,
   `{ region, outputWidth: 512 }` is "this ROI, 512 px wide". A region partly outside the frame is
   clamped to it; an empty or fully outside one rejects. Same as the CLI's `--region`.
 - `renderMovie(filePath, options?: { outputWidth?, outputHeight?, windowCenter?, windowWidth?, fps?, region? }): Promise<{ mimeType, data: Buffer }>`
-  — renders every frame of a multiframe instance to an MP4 (requires `ffmpeg` on `PATH`), each
+  — renders every frame of a multiframe instance to an H.264 MP4, each
   cropped to `region` when given. Does not currently support the overlay options `renderFrame` does.
 - `renderWsi(filePaths: string[], options?: RenderWsiOptions): Promise<RenderedWsi>` — stitches a
   VL Whole Slide Microscopy image (`TILED_FULL` or `TILED_SPARSE`) into one JPEG/PNG: the whole
@@ -532,7 +539,7 @@ fails to build fails the release, there is no fallback to a smaller feature set)
   package, set `VCPKG_ROOT` and `VCPKGRS_TRIPLET=x64-windows-static-md`, then
 
   ```sh
-  npx napi build --platform --release --target x86_64-pc-windows-msvc --no-default-features --features "ffmpeg-codec-linked,jpeg-ls-codec,jpeg-xl-codec,jpeg2000-openjpeg-encode,video-codec"
+  npx napi build --platform --release --target x86_64-pc-windows-msvc --no-default-features --features "ffmpeg-codec-linked,jpeg-ls-codec,jpeg-xl-codec,jpeg2000-openjpeg-encode,video-codec,video-h264"
   ```
 
 Every Linux and macOS build compiles FFmpeg through `packaging/portable-cc`, which drops the

@@ -31,14 +31,15 @@ The default build (the library and both CLIs) uses pure-Rust codecs (including J
 color management via `moxcms`), so only Rust and a standard linker toolchain are needed (`build-essential`
 on Debian/Ubuntu).
 
-MPEG-2 video is built in (the `dcmnorm-video` crate, default feature `video-codec`, pure Rust).
-FFmpeg is not built or linked by default; only H.264 and HEVC need it, see
+MPEG-2 and H.264 video and MP4 movies are built in (the `dcmnorm-video` crate, pure Rust, default
+features `video-codec` and `video-h264`; without `video-h264` FFmpeg reads H.264).
+FFmpeg is not built or linked by default; only HEVC needs it, see
 [Video transfer syntaxes](cli.md#video-transfer-syntaxes).
 The native bindings (`bindings/node`, `bindings/python`, `bindings/java`) and any build with
 `--features ffmpeg-codec` compile FFmpeg from source and link it in, which also needs `clang`,
 `libclang-dev`, `nasm`, `pkg-config`, and `git`, and takes much longer. The WebAssembly binding
 (`bindings/wasm`) excludes FFmpeg and builds cleanly to `wasm32-unknown-unknown` with pure Rust;
-it includes the MPEG-2 codec, so MPEG-2 video works there too (H.264 and HEVC do not yet).
+it includes `dcmnorm-video`, so MPEG-2 and H.264 video and movies work there too (HEVC does not yet).
 
 Example install command:
 
@@ -58,8 +59,10 @@ cargo build --workspace
 # whole workspace, release
 cargo build --workspace --release
 
-# the library without its default JPEG-LS / JPEG XL / JPEG 2000 encode / MPEG-2 (video-codec)
-# codecs; the CLIs always turn them on, so this does not work for the whole workspace
+# the library without its default JPEG-LS / JPEG XL / JPEG 2000 encode codecs and without
+# video-codec and video-h264 (MPEG-2, H.264, .mp4/.mov movies); the CLIs always turn them on, so this
+# does not work for the whole workspace. It does for the native bindings (dcmnorm-node,
+# dcmnorm-python and dcmnorm-java), which then have no renderMovie
 cargo build -p dcmnorm --no-default-features
 
 # with FFmpeg linked in (built from source) instead of the `ffmpeg` command

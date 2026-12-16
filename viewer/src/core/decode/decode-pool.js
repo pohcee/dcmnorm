@@ -2,7 +2,8 @@
 // min(hardwareConcurrency - 2, 8) workers (at least 1), each with its own dcmnorm-wasm (decode-worker.js). Jobs run in the
 // viewer's priority order (interactive first, then thumbnail, texture, prefetch, background: render-server's work-scheduler
 // ranks, RenderSocket's PRIORITY_RANK), oldest first within one. The viewer's jobs have no affinity (each reads only its
-// own span or header); a job with an `affinity` key always runs on the same worker (kept for a host's own jobs).
+// own span or header); a job with an `affinity` key always runs on the same worker. Keys that are whole numbers (>= 0) go
+// around the workers in turn (a video's segments, video-source.js), any other key to the worker that its hash names.
 //
 // A queued job's priority can be raised (raise): a request of higher priority that joins a job already queued (a shared
 // frame job) moves it up.
@@ -141,7 +142,7 @@ export function createDecodePool({ workers, createWorker } = {}) {
       const rank = Object.hasOwn(PRIORITY_RANK, priority) ? PRIORITY_RANK[priority] : PRIORITY_RANK.texture;
       const job = { id, op, msg, transfer, rank, seq: id, resolve, reject, cancelled: false, priority: priority || "texture" };
       jobs.set(id, job);
-      if (affinity != null) slots[hash(affinity) % count].queue.push(job);
+      if (affinity != null) slots[(Number.isSafeInteger(affinity) ? affinity : hash(affinity)) % count].queue.push(job);
       else shared.push(job);
       dispatch();
       return promise;

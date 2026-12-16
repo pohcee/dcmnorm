@@ -21,8 +21,9 @@ print(dcmnorm.read_json("image.dcm"))
 The `dcmnorm` package on PyPI is both this binding and the `dcmnorm`/`dcmtalk` command-line tools:
 one wheel per platform (Linux x86_64 and aarch64 with glibc 2.28+, macOS arm64 11+ and x86_64
 10.15+, Windows x64) holds the `import dcmnorm` extension module for CPython 3.9+ (stable ABI) and
-both CLIs, which installers put on `PATH`. MPEG-2 video is built into the module and FFmpeg is linked in for
-H.264 and HEVC, so no video transfer syntax needs an `ffmpeg` command in process. See Packaging below.
+both CLIs, which installers put on `PATH`. MPEG-2 and H.264 video and MP4 movies are
+built into the module and FFmpeg is linked in to read HEVC, so nothing needs an `ffmpeg` command. The
+module can't write HEVC. See Packaging below.
 
 ## Build
 
@@ -118,10 +119,16 @@ unless it's caught at the FFI boundary.
   ask `video_frame_count_note` about the file first if you need to know about missing frames.
 - `video_frame_count_note(file_path) -> str | None` - what to know before relying on the frames of
   a video: that NumberOfFrames is not the number the video stream holds (the one that counts when
-  converting or rendering), that per-frame attributes are for another number, or that the video is
-  incomplete. `None` if there is nothing to say, the file is no video, or its stream can't be
-  read; an unreadable file raises `DcmnormError`. H.264 and HEVC are decoded in full to count
-  their frames, so it can take time for them; MPEG-2 is counted without decoding.
+  converting or rendering), that per-frame attributes are for another number, that only one view of
+  a stereo video is read or each frame holds both, or that the video is incomplete. `None` if there
+  is nothing to say, the file is no video, or its stream can't be read; an unreadable file raises
+  `DcmnormError`. HEVC is decoded in full to count its frames, so it can take time for it; MPEG-2
+  and H.264 are counted without decoding.
+- `video_conversion_note(file_path, transfer_syntax_uid) -> str | None` - what converting to that transfer syntax changes
+  for good: H.264 (`.102`, `.104`) makes colour of grey video, with the file's window fixed in or, if
+  it shows next to nothing, ignored, and an odd Rows or Columns grows by one. Also says if the SOP
+  Class allows grey only, so that strict readers may refuse the result. `None` if there is nothing
+  of the kind to say; an unreadable file raises `DcmnormError`.
 - `check_dicom(file_path) -> bool`.
 - `write_dicomdir(entries: list[DicomdirEntry | dict], output_path, file_set_id=None, sop_instance_uid=None) -> WriteDicomdirResult`
   - writes a DICOMDIR (Media Storage Directory, Explicit VR Little Endian) for a File-set, the
@@ -181,7 +188,7 @@ project, rather than inventing a third Python-specific dataset representation.
   A region partly outside the frame is clamped to it; an empty one or one entirely outside raises
   `DcmnormError`. Same as the CLI's `--region X,Y,W,H`.
 - `render_movie(file_path, output_width=None, output_height=None, window_center=None, window_width=None, fps=None, region=None) -> RenderedMovie`
-  - renders every frame of a multiframe instance to an MP4 (requires `ffmpeg` on `PATH`). Returns
+  - renders every frame of a multiframe instance to an H.264 MP4. Returns
   `{mime_type, data: bytes}`. Does not currently support the overlay options `render_frame` does.
   `region` crops every frame, as for `render_frame`.
 
@@ -528,12 +535,12 @@ fallback to a smaller one):
   with `packaging/macos-link.py` as the linker and `packaging/portable-cc` on `PATH`; fails if the
   module links an FFmpeg dylib.
 - **Windows**: `maturin build` with `--no-default-features --features
-  pyo3/extension-module,ffmpeg-codec-linked,jpeg-ls-codec,jpeg-xl-codec,jpeg2000-openjpeg-encode,video-codec`
+  pyo3/extension-module,ffmpeg-codec-linked,jpeg-ls-codec,jpeg-xl-codec,jpeg2000-openjpeg-encode,video-codec,video-h264`
   against vcpkg's static FFmpeg (`.github/actions/ffmpeg-vcpkg`); fails if the `.pyd` imports an
   FFmpeg DLL.
 
 Every wheel then goes through `packaging/smoke_test.py` in a fresh venv: both CLIs on `PATH` and
-working, `import dcmnorm`, a parse, an in-process MPEG-2 round trip and an H.264 decode with no `ffmpeg` command on `PATH` (which proves FFmpeg is linked in). The local equivalent, for
+working, `import dcmnorm`, a parse, an in-process MPEG-2 round trip and an HEVC decode with no `ffmpeg` command on `PATH` (which proves FFmpeg is linked in). The local equivalent, for
 Linux x86_64:
 
 ```sh

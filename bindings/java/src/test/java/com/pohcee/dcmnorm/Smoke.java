@@ -41,6 +41,22 @@ public final class Smoke {
         }
     }
 
+    /** What the boxes of an MP4 file say about its one track. */
+    private static void checkMovie(RenderedMovie movie, int frames, int width, int height, double rate) {
+        byte[] file = movie.getData();
+        check(at(file, "stsz", 12) == frames, "movie frames: " + at(file, "stsz", 12));
+        check(at(file, "tkhd", 80) == width << 16, "movie width: " + at(file, "tkhd", 80) / 65536.0);
+        check(at(file, "tkhd", 84) == height << 16, "movie height: " + at(file, "tkhd", 84) / 65536.0);
+        double held = (double) at(file, "mdhd", 16) / at(file, "stts", 16);
+        check(held == rate, "movie rate: " + held);
+    }
+
+    private static int at(byte[] file, String box, int offset) {
+        int start = new String(file, StandardCharsets.ISO_8859_1).indexOf(box);
+        check(start >= 0, "the movie has no " + box);
+        return java.nio.ByteBuffer.wrap(file).getInt(start + offset);
+    }
+
     public static void main(String[] args) throws Exception {
         if (args.length < 2) {
             System.err.println("usage: Smoke <fixtures-dir> <dcmtalk-binary>");
@@ -125,20 +141,35 @@ public final class Smoke {
         String note = Dcmnorm.videoFrameCountNote(wrongCount.toString());
         check(note != null, "a wrong NumberOfFrames should give a note");
         check(note.contains("999") && note.contains(String.valueOf(held)), "the note should name both counts: " + note);
-        // H.264 is counted by decoding it with FFmpeg, which this library links.
-        String h264 = fixtures.resolve("video/h264/h264_small.dcm").toString();
-        check(Dcmnorm.videoFrameCountNote(h264) == null, "a healthy H.264 video has no note");
-        Object h264Held = Json.asMap(Json.parse(Dcmnorm.readTags(h264, List.of("NumberOfFrames")))).get("00280008");
-        Path h264Wrong = tempDir.resolve("h264_wrong_count.dcm");
-        Dcmnorm.editTags(h264, new EditTagsOptions().outputPath(h264Wrong.toString()).set(Map.of("NumberOfFrames", "999")));
-        String h264Note = Dcmnorm.videoFrameCountNote(h264Wrong.toString());
-        check(h264Note != null && h264Note.contains("999") && h264Note.contains(String.valueOf(h264Held)), "H.264 note: " + h264Note);
+        // H.264 is counted without decoding; HEVC by decoding it with FFmpeg, which this library links.
+        for (String codec : List.of("h264", "hevc")) {
+            String small = fixtures.resolve("video/" + codec + "/" + codec + "_small.dcm").toString();
+            check(Dcmnorm.videoFrameCountNote(small) == null, "a healthy " + codec + " video has no note");
+            Object smallHeld = Json.asMap(Json.parse(Dcmnorm.readTags(small, List.of("NumberOfFrames")))).get("00280008");
+            Path smallWrong = tempDir.resolve(codec + "_wrong_count.dcm");
+            Dcmnorm.editTags(small, new EditTagsOptions().outputPath(smallWrong.toString()).set(Map.of("NumberOfFrames", "999")));
+            String smallNote = Dcmnorm.videoFrameCountNote(smallWrong.toString());
+            check(smallNote != null && smallNote.contains("999") && smallNote.contains(String.valueOf(smallHeld)), codec + " note: " + smallNote);
+        }
         try {
             Dcmnorm.videoFrameCountNote(tempDir.resolve("missing.dcm").toString());
             throw new AssertionError("videoFrameCountNote should raise for an unreadable file");
         } catch (DcmnormException expected) {
             // an unreadable file is an error, as for the other functions
         }
+
+        // videoConversionNote: what H.264 makes of grey video
+        String h264Uid = "1.2.840.10008.1.2.4.102";
+        String grey = fixtures.resolve("us2.dcm").toString();
+        String lost = Dcmnorm.videoConversionNote(grey, h264Uid);
+        check(lost.contains("in colour for good") && lost.contains("window of the file fixed in"), "note: " + lost);
+        Path badWindow = tempDir.resolve("bad_window.dcm");
+        Dcmnorm.editTags(grey, new EditTagsOptions().outputPath(badWindow.toString())
+            .set(Map.of("WindowCenter", "240", "WindowWidth", "20")));
+        lost = Dcmnorm.videoConversionNote(badWindow.toString(), h264Uid);
+        check(lost.contains("window of the file was ignored"), "note: " + lost);
+        check(Dcmnorm.videoConversionNote(grey, "1.2.840.10008.1.2.4.100") == null, "MPEG-2 keeps grey");
+        check(Dcmnorm.videoConversionNote(fixture, h264Uid) == null, "colour of even size stays as it is");
 
         System.out.println("core: OK");
     }
@@ -304,7 +335,11 @@ public final class Smoke {
 
         RenderedMovie movie = Dcmnorm.renderMovie(fixtures.resolve("us.dcm").toString(), new RenderMovieOptions().outputWidth(32));
         check("video/mp4".equals(movie.getMimeType()), "renderMovie should report video/mp4");
-        check(movie.getData().length > 0, "renderMovie should produce non-empty bytes");
+        check(new String(movie.getData(), 4, 4, StandardCharsets.US_ASCII).equals("ftyp"), "renderMovie should make an MP4 file");
+        // 430 rows of 600 columns become 23, and H.264 has even sizes only.
+        checkMovie(movie, 1, 32, 24, 24);
+        checkMovie(Dcmnorm.renderMovie(fixtures.resolve("video/mpeg2/ipb_closed.dcm").toString(),
+            new RenderMovieOptions().fps(29.97).outputWidth(176)), 36, 176, 144, 30000.0 / 1001);
 
         System.out.println("rendering: OK");
     }

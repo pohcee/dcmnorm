@@ -148,8 +148,8 @@ pub(crate) fn parse_sequence_ext(payload: &[u8]) -> Option<SequenceExt> {
     })
 }
 
-/// The matrix named by a sequence display extension, as colour information. Everything that is
-/// unspecified or not handled stays at the default (BT.601 limited).
+/// The matrix named by a sequence display extension, as colour information. What is unspecified stays
+/// at the default (BT.601 limited).
 pub(crate) fn parse_display_ext(payload: &[u8]) -> Option<ColorInfo> {
     let mut r = BitReader::new(payload);
     if r.read(4)? != 2 {
@@ -159,11 +159,7 @@ pub(crate) fn parse_display_ext(payload: &[u8]) -> Option<ColorInfo> {
     let mut color = ColorInfo::default();
     if r.flag()? {
         r.skip(16)?;
-        color.matrix = match r.read(8)? {
-            1 => Matrix::Bt709,
-            9 => Matrix::Bt2020,
-            _ => Matrix::Bt601,
-        };
+        color.matrix = Matrix::from_code(r.read(8)? as u8);
     }
     // The display size, with a marker bit in the middle: a shorter extension is a damaged one.
     r.skip(14)?;

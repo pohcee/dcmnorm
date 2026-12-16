@@ -23,7 +23,12 @@ The WASM build enables every pure-Rust codec in `dcmnorm`:
 | JPEG-XL (`1.2.840.10008.1.2.4.110` encode/decode; `.111`, `.112` decode) | Yes | Lossless | `jxl-oxide` / `zune-jpegxl` |
 | ICC Color Profiles (`(0028,2000)`) | Yes | — | pure-Rust `moxcms` |
 | MPEG-2 video (`1.2.840.10008.1.2.4.100`, `.101`) | Yes | Yes | `dcmnorm-video` (pure Rust, built in) |
-| H.264 / HEVC (FFmpeg) | No | No | Excluded from WASM for now (they still need FFmpeg) |
+| MPEG-4 AVC/H.264 video (`1.2.840.10008.1.2.4.102`-`.106`) | Yes | `.102` and `.104` | `dcmnorm-video` (pure Rust, built in) |
+| HEVC/H.265 video (`1.2.840.10008.1.2.4.107`, `.108`) | No | No | Excluded from WASM for now (needs FFmpeg) |
+
+One frame of a video is decoded from the keyframe in front of it. A video with a single keyframe, at
+its start, therefore gets slower to render towards its end: the last frame takes as long as decoding
+all of them.
 
 Call `listTransferSyntaxes()` at runtime to inspect the exact capability matrix of the loaded module.
 
@@ -108,12 +113,18 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
   ask `videoFrameCountNote` about the file first if you need to know about missing frames.
 - `videoFrameCountNote(bytes: Uint8Array): string | undefined` — what to know before relying on the
   frames of a video: that NumberOfFrames is not the number the video stream holds (the one that
-  counts when converting or rendering), that per-frame attributes are for another number, or that
-  the video is incomplete. `undefined` if there is nothing to say, the data is no video, or its
-  stream can't be read; bytes that can't be read as DICOM throw. **MPEG-2 only in WebAssembly:**
-  H.264 and HEVC can't be counted here yet (the native bindings decode them in full to count), so
-  `undefined` for them does not mean that the video is healthy. Also a method of `DicomInstance`
-  (below).
+  counts when converting or rendering), that per-frame attributes are for another number, that only
+  one view of a stereo video is read or each frame holds both, or that the video is incomplete.
+  `undefined` if there is nothing to say, the data is no video, or its stream can't be read; bytes
+  that can't be read as DICOM throw. **Not for HEVC in WebAssembly:** it can't be counted here yet
+  (the native bindings decode it in full to count), so `undefined` for HEVC does not mean that the
+  video is healthy. Also a method of `DicomInstance` (below).
+- `videoConversionNote(bytes: Uint8Array, transferSyntaxUid: string): string | undefined` — what converting to that transfer syntax changes
+  for good: H.264 (`.102`, `.104`) makes colour of grey video, with the file's window fixed in or, if
+  it shows next to nothing, ignored, and an odd Rows or Columns grows by one. Also says if the SOP
+  Class allows grey only, so that strict readers may refuse the result. `undefined` if there is nothing
+  of the kind to say; bytes that can't be read as DICOM throw. Also a method of
+  `DicomInstance`, with the transfer syntax alone.
 - `renderFrame(bytes: Uint8Array, options?: RenderFrameOptions): RenderedFrame` — `options.region: {x, y, width, height}` renders only that rectangle of the frame (source pixels), applied before `outputWidth`/`outputHeight`/`scaleMaxSize`, bounding boxes and padding (so `{ region, scaleMaxSize: 512 }` scales the ROI to fit 512px). A region partly outside the image is clamped to it; an empty or fully outside one throws.
 - `describeWsi(files: Uint8Array[]): WsiLevel[]` — the pyramid formed by one or more VL Whole Slide Microscopy instances of the same series (one buffer per level), base level first: total pixel matrix and tile size, `TILED_FULL`/`TILED_SPARSE`, focal planes, optical paths, downsample, ...
 - `renderWsi(files: Uint8Array[], options?: RenderWsiOptions): RenderedWsi` — stitches the slide's tiles into one JPEG/PNG/raw image. `region` is in base level pixels (default: the whole slide); the level is chosen as the coarsest one that still has the requested `outputWidth`/`outputHeight`/`scaleMaxSize` resolution (or forced with `level`), and only tiles intersecting the region are decoded. Missing `TILED_SPARSE` tiles are filled with `backgroundColor` (default white); `focalPlane`/`opticalPath` select the plane; outputs over `maxOutputPixels` (default 100 megapixels) throw. The result adds `level`, `region`, `levelRegion` and `tilesDecoded` to the usual `RenderedFrame` fields.
@@ -127,7 +138,12 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
   - `metadata(): InstanceMetadata` (detects Cine FPS / `FrameTimeVector`, WSI tile layout, and volumetric MPR eligibility)
   - `renderFrameRgba(options?: RenderFrameOptions): RenderedRgba` (8-bit RGBA pixels directly for `<canvas>` Cine playback and WSI tiling)
   - `renderFrame(options?: RenderFrameOptions): RenderedFrame`
-  - `videoFrameCountNote(): string | undefined` (as the function above; MPEG-2 only)
+  - `videoFrameCountNote(): string | undefined` (as the function above; not for HEVC)
+  - `videoConversionNote(transferSyntaxUid: string): string | undefined` (as the function above)
+  - `renderMovie(options?: RenderMovieOptions): RenderedMovie` — every frame as an H.264 MP4,
+    `{ mimeType: 'video/mp4', data: Uint8Array }`, as the Node binding's and byte for byte the same.
+    Options: `fps` (default 24), `region`, `outputWidth`, `outputHeight`, `windowCenter`,
+    `windowWidth`. It blocks until the movie is done, so call it in a worker.
   - `renderWsi(options?: RenderWsiOptions): RenderedWsi` (stitch this one WSI instance, as `renderWsi` above)
   - `buildVolume(): MprVolume`
 - `buildVolumeFromFiles(files: Uint8Array[]): MprVolume` — builds a 3D MPR volume from a volumetric multi-frame file or a multi-file slice series:
@@ -147,6 +163,21 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
     straight-alpha, transparent where rays miss; projections are opaque gray.
   - `renderVolume(options?: VolumeRenderOptions): RenderedFrame` — the same, encoded
     (`format: 'jpeg' | 'png' | 'raw'`; composite over `background`).
+- `new MovieWriter(width, height, fps, format?: 'mp4' | 'mov')` — an H.264 movie of frames that the
+  page draws itself. Call `addRgba(data: Uint8ClampedArray)` (what `ctx.getImageData(...).data` is) or
+  `addRgb(data: Uint8Array)` once for each frame, then `finish(): RenderedMovie`; `free()` gives up a
+  movie before that. Each frame is encoded in its call, and only the encoded video is kept. An odd
+  width or height gets one more column or row, because H.264 wants even ones.
+
+  ```js
+  const movie = new MovieWriter(canvas.width, canvas.height, 30);
+  for (let n = 0; n < 90; n += 1) {
+    draw(n);
+    movie.addRgba(ctx.getImageData(0, 0, canvas.width, canvas.height).data);
+  }
+  const { mimeType, data } = movie.finish();
+  const url = URL.createObjectURL(new Blob([data], { type: mimeType }));
+  ```
 - `listTransferSyntaxes(): TransferSyntaxSupport[]`
 - `version(): string`
 - The typed dataset API (as the Node binding's, with plain objects): `datasetRead`,
@@ -173,11 +204,44 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
   Node binding returns the same index and decoded bytes, and `test/frames/expected.json` (kept by
   it) is what the Python and Java tests and the CLI's `--index-frames` are checked against. Errors carry a `code` (the
   table in `src/frames.rs`).
+- Video, for a page that decodes in pieces: `indexVideo(source)` reads a file once and returns
+  its frames, rate, segments, what is lost around the stream and which frames are unreadable.
+  `new VideoSegmentDecoder(bytes, segment.index, index, firstFrame, frameCount)` then gives the
+  frames of one segment with `next()`, as RGBA or grey, each with its `damage` (a reason, or
+  null). It needs only that segment's bytes (its `spans`), so any worker can decode any segment.
+  Rarely an H.264 segment needs the ones before it as well, see below.
+  Errors carry a `code` (the table in `src/video.rs`). See below.
 - C-FIND matching (as the Node binding's): `findMatches(identifierJson: string, candidatesJson:
   string[], options?: { caseInsensitivePersonNames?: boolean; caseInsensitiveText?: boolean }):
   string[]` returns each candidate that matches a C-FIND Identifier (PS3.4 C.2.2.2), pruned to
   the keys it asked for. Both are standard DICOM JSON. Useful to filter a worklist or study list
   kept in the browser the way a DICOM archive would.
+
+## Video in segments
+
+```ts
+const index = indexVideo(fileBytes); // or { size, read(offset, length) } in a worker
+const segment = index.segments[0];
+const from = index.stream ?? fileBytes; // a container (MPEG-TS, MP4...) is taken apart
+const parts = [];
+for (let i = 0; i < segment.spans.length; i += 2) {
+  parts.push(from.subarray(segment.spans[i], segment.spans[i] + segment.spans[i + 1]));
+}
+const bytes = new Uint8Array(await new Blob(parts).arrayBuffer());
+const decoder = new VideoSegmentDecoder(bytes, segment.index, index, segment.firstFrame, segment.frameCount);
+for (let frame = decoder.next(); frame; frame = decoder.next()) {
+  if (frame.damage) console.warn(`frame ${frame.frame} is damaged: ${frame.damage}`);
+  else draw(frame.data, index.columns, index.rows);
+}
+decoder.free();
+```
+
+`index.frames` is the number of frames that the stream holds, whatever NumberOfFrames says.
+
+A keyframe of H.264 can promise that nothing behind it depends on what came before, when that is not
+so. `next()` then throws an error with the code `DV_VIDEO_NEEDS_EARLIER`. Start over with the
+`segment.earlier` segments before it: the bytes of all of them and of this one, joined in order, and
+an array of their `index` values in place of the one, with the same `firstFrame` and `frameCount`.
 
 ## GPU texture export
 

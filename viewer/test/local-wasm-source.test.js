@@ -164,15 +164,20 @@ test("studies.pdf: the Encapsulated Document's bytes", async () => {
   source.close();
 });
 
-test("a video instance: LOCAL_UNSUPPORTED_VIDEO, and the rest of the study still opens", async () => {
-  const source = await openAlpha();
-  const payload = { studyInstanceUID: F.STUDY_A1, sopInstanceUID: A1("4.1") };
-  for (const action of ["studies.render", "studies.imageTexture", "studies.imageStackTexture", "studies.histogram"]) {
-    await assert.rejects(source.wsRequest(action, payload), { code: "LOCAL_UNSUPPORTED_VIDEO" }, action);
+test("a video that the module can't decode: LOCAL_UNSUPPORTED_VIDEO, and the rest of the study still opens", async () => {
+  // Whatever this build decodes: a module that says it decodes no video.
+  const without = { ...wasm, listTransferSyntaxes: () => wasm.listTransferSyntaxes().map((ts) => ({ ...ts, canDecodePixelData: false })) };
+  // This one has the syntax, but the fixture's stream is no video.
+  for (const [module, code] of [[without, "LOCAL_UNSUPPORTED_VIDEO"], [wasm, "LOCAL_VIDEO_UNREADABLE"]]) {
+    const source = await openAlpha({ createWorker: () => Worker.createInProcessWorker(Worker.createDecodeHandler(F.memEnv(module))) });
+    const payload = { studyInstanceUID: F.STUDY_A1, sopInstanceUID: A1("4.1") };
+    for (const action of ["studies.render", "studies.imageTexture", "studies.imageStackTexture", "studies.histogram", "studies.videoInfo"]) {
+      await assert.rejects(source.wsRequest(action, payload), (error) => error.code === code && /video \(1\.2\.840\.10008\.1\.2\.4\.100\)/.test(error.message), action);
+    }
+    const ok = await source.wsRequest("studies.render", { studyInstanceUID: F.STUDY_A1, sopInstanceUID: A1("1.2") });
+    assert.ok(ok.dataBytes.length > 0);
+    source.close();
   }
-  const ok = await source.wsRequest("studies.render", { studyInstanceUID: F.STUDY_A1, sopInstanceUID: A1("1.2") });
-  assert.ok(ok.dataBytes.length > 0);
-  source.close();
 });
 
 test("a file over wholeReadMaxBytes: render and the stack decode frame by frame; a mixed-rescale stack too", async () => {

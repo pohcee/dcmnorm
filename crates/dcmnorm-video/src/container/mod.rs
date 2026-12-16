@@ -8,6 +8,8 @@
 mod mp4;
 mod ps;
 mod ts;
+#[cfg(feature = "video-h264")]
+pub(crate) mod write;
 
 use std::borrow::Cow;
 

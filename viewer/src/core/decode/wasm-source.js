@@ -8,6 +8,7 @@
 //   studies.imageStackTexture  {texture, dataBytes, frameCount, frameStart?, totalFrames?, seriesInstanceUID?}  (slabs as today)
 //   studies.mprVolumeTexture   {texture, dataBytes, seriesInstanceUID, volumeBuilt, volumeBuildMs}
 //   studies.histogram          {histograms: [dcmnorm FrameHistogram]}
+//   studies.videoInfo          {frames, declaredFrames, frameRate, codec, incomplete, damagedFrames}  (this source's own)
 //   studies.cancel, ping       no-ops (cancel drops the named requests)
 // Which instance goes to which tier (colour passthrough, overlays, frame-stack limits, slabs, default window, texture size)
 // is viewer-core's rule (src/core/viewer-core, the same module render-server requires).
@@ -21,6 +22,9 @@
 // (no File Meta, deflated, frames indexFrames can't locate) takes the no-span path, which reads its file whole (bounded by
 // wholeReadMaxBytes). A frame span the file no longer matches (FRAME_SPAN_INVALID: the file changed since its index was
 // cached) re-indexes that file once, by a scan, and the job is retried.
+// A video's frames have no place of their own in the file: video-source.js indexes it once and decodes it in segments, and
+// they come out as frame results like the others. Its own frame count replaces NumberOfFrames in the metadata, which the
+// viewer holds too. Which videos open is what the workers' dcmnorm-wasm says it decodes.
 // The MPR volume and frame stacks are assembled frame by frame too: one `frame` job per slice or layer (a layer the frame
 // op gives no stored values for - Modality LUT Sequence, ICC profile, no frame index - comes back from its legacy or
 // no-span route as its export's samples and rescale, a layer like the others). The volume's slice order and geometry
@@ -34,7 +38,8 @@
 // wholeReads); whole reads of the open-time header pass are not in it (that pass is counted in `frameIndex`:
 // {cached, scanned}).
 //
-// Local errors (error.code): LOCAL_UNSUPPORTED_VIDEO (an MPEG-2/4 or HEVC instance: no decode in the browser),
+// Local errors (error.code): LOCAL_UNSUPPORTED_VIDEO (a video that this dcmnorm-wasm does not decode),
+// LOCAL_VIDEO_UNREADABLE (its stream is no video of that kind), LOCAL_VIDEO_FRAME_DAMAGED (a render of a damaged frame),
 // LOCAL_FILE_TOO_LARGE (a file over wholeReadMaxBytes, default 1 GiB, that has to be read whole: no frame index),
 // FRAME_SPAN_INVALID (a frame span still wrong after the re-index),
 // LOCAL_PATIENT_NOT_SELECTED / LOCAL_STUDY_NOT_FOUND / LOCAL_PATIENT_NOT_FOUND, LOCAL_UNSUPPORTED_ACTION; and
@@ -57,8 +62,11 @@ import { createFrameIndexCache, frameIndexKey, isCacheable, availableIndexedDB }
 import { createDecodePool } from "./decode-pool.js";
 import { createTextureLru } from "./texture-lru.js";
 import { chooseRoute } from "./frame-route.js";
-import { assembleStack, stackMeta, volumeMeta, withAskedWindow, withPlanGeometry } from "./frame-texture.js";
+import { assembleStack, frameValuesAt, stackMeta, volumeMeta, withAskedWindow, withPlanGeometry } from "./frame-texture.js";
 import { readRange } from "../providers/worker-readable.js";
+import { LocalVideos, VIDEO_TRANSFER_SYNTAXES, isVideo } from "./video-source.js";
+
+export { VIDEO_TRANSFER_SYNTAXES };
 
 const VC = viewerCore;
 
@@ -82,23 +90,14 @@ const DEFAULT_PRIORITY = Object.freeze({
   "studies.wsiTile": "texture",
 });
 
-// Video that this source does not offer. MPEG-4 AVC/H.264 and HEVC/H.265 need ffmpeg, which the browser has not. The
-// wasm module decodes MPEG-2 (.100, .101) by itself, but the viewer does not offer that yet.
-export const VIDEO_TRANSFER_SYNTAXES = Object.freeze(
-  new Set([
-    "1.2.840.10008.1.2.4.100", "1.2.840.10008.1.2.4.100.1", "1.2.840.10008.1.2.4.101", "1.2.840.10008.1.2.4.101.1",
-    "1.2.840.10008.1.2.4.102", "1.2.840.10008.1.2.4.102.1", "1.2.840.10008.1.2.4.103", "1.2.840.10008.1.2.4.103.1",
-    "1.2.840.10008.1.2.4.104", "1.2.840.10008.1.2.4.104.1", "1.2.840.10008.1.2.4.105", "1.2.840.10008.1.2.4.105.1",
-    "1.2.840.10008.1.2.4.106", "1.2.840.10008.1.2.4.106.1", "1.2.840.10008.1.2.4.107", "1.2.840.10008.1.2.4.108",
-  ])
-);
-
 // What the ready frame says about slabs (render-server's defaults, DV_STACK_SLAB_MB / DV_STACK_SLAB_MIN_MB).
 const STACK_SLAB_MIN_STACK_BYTES = 256 * 1024 * 1024;
 const DEFAULT_MAX_VOLUME_BYTES = 1024 ** 3;
 // Bytes a pixel of a colour frame-stack layer: the frame op's RGBA8 (the slab planner, study-store.js, reads it from
 // the source as colorTextureBytesPerPixel; render-server's RGB8 is 3).
 const COLOR_TEXTURE_BYTES_PER_PIXEL = 4;
+
+const HISTOGRAM_VIDEO_FRAMES = 48;
 
 function coded(code, message) {
   const error = new Error(message);
@@ -120,6 +119,16 @@ function clampFrameIndex(value, frameCount) {
   if (rounded < 0) return 0;
   if (rounded >= frameCount) return Math.max(0, frameCount - 1);
   return rounded;
+}
+
+// The frame that a request asks for. An image's is clamped, as render-server does; a frame that a video does not have is
+// refused: its NumberOfFrames is often wrong, and one frame given for another would hide that.
+function askedFrame(instance, value) {
+  const count = frameCountOf(instance.metadata);
+  if (!isVideo(instance.metadata) || value == null) return clampFrameIndex(value, count);
+  const k = Number(value);
+  if (Number.isInteger(k) && k >= 0 && k < count) return k;
+  throw coded("LOCAL_FRAME_OUT_OF_RANGE", `there is no frame ${k + 1}, the video has ${count}`);
 }
 
 function fitDimensionsToViewport(sourceWidth, sourceHeight, viewportWidth, viewportHeight) {
@@ -161,13 +170,6 @@ const FRAME_ROUTES = Object.freeze(["imagedecoder", "bitmap", "wasm", "legacy"])
 
 // A file as a worker job carries it.
 const wireFile = (i) => ({ id: i.id, readable: i.readable, size: i.size, frames: i.frames });
-
-// One frame's values out of a frame index's FrameValues (arrays indexed by frame; NaN = absent).
-function frameValuesAt(values, k) {
-  if (!values) return null;
-  const at = (v) => (v != null && typeof v === "object" && "length" in v ? v[k] : v);
-  return { slope: at(values.slope), intercept: at(values.intercept), windowCenter: at(values.windowCenter), windowWidth: at(values.windowWidth), invert: !!values.invert };
-}
 
 // A frame result's stored-layer description: {signed, slope, intercept}. A legacy result's samples are its export's, with
 // the export's rescale; else the frame's own values (NaN: 1 / 0).
@@ -369,7 +371,9 @@ export class WasmStudySource {
       if (opts.signal.aborted) this._abort.abort();
       else opts.signal.addEventListener("abort", () => this._abort.abort(), { once: true });
     }
-    this._pool = createDecodePool({ workers: opts.workers, createWorker: opts.createWorker || moduleWorkerFactory(opts) });
+    const createWorker = opts.createWorker || moduleWorkerFactory(opts);
+    this._pool = createDecodePool({ workers: opts.workers, createWorker });
+    this._videos = new LocalVideos({ pool: this._pool, createWorker, blobOf: opts.blobOf, wireFile, stats: this.stats, limit: () => this.wholeReadMaxBytes });
     this.ready = this._build(opts);
     this.ready.then(
       () => {
@@ -559,6 +563,7 @@ export class WasmStudySource {
   /** Stops the workers and drops every decoded texture (the page leaves local mode). */
   close() {
     this._abort.abort();
+    this._videos.close();
     this._pool.terminate();
     this._lru.clear();
     this._loaded.clear();
@@ -640,9 +645,14 @@ export class WasmStudySource {
     return { studyUid, sopUid, loaded, instance, file: this._file(loaded, instance.filePath) };
   }
 
-  _checkDecodable(instance, sopUid) {
-    const ts = String((instance.metadata && instance.metadata.TransferSyntaxUID) || "").trim();
-    if (VIDEO_TRANSFER_SYNTAXES.has(ts)) throw coded("LOCAL_UNSUPPORTED_VIDEO", `SOP instance ${sopUid} is video (${ts}), which the local viewer can't decode`);
+  // Before any frame of an instance is decoded: a video is opened, and what its stream holds is how many frames there are.
+  async _openVideo(instance, file) {
+    if (!isVideo(instance.metadata)) return null;
+    const record = this._recordOf(file.id);
+    const video = await this._videos.open(record);
+    instance.metadata.NumberOfFrames = video.frames;
+    record.metadata.NumberOfFrames = video.frames;
+    return video;
   }
 
   // The instance record of a file id (its frameIndex is replaced in place by a re-index).
@@ -719,6 +729,7 @@ export class WasmStudySource {
 
   // A request lets go of a job: a shared frame job still wanted by another request keeps running.
   _dropJob(entry, jobId) {
+    if (this._videos.drop(entry, jobId)) return;
     const job = this._frameJobs.get(jobId);
     if (job) {
       job.holders.delete(entry);
@@ -770,6 +781,8 @@ export class WasmStudySource {
    */
   _frame(entry, file, frameIndex, { output = "texture", targetMaxDim, icc = "apply" } = {}) {
     const record = this._recordOf(file.id);
+    // A video comes at its own size: the renderer takes what dcmnorm decodes (up to 8192 x 8192).
+    if (isVideo(record.metadata)) return record.video ? this._videos.frame(entry, record, frameIndex) : this._videos.open(record).then(() => this._videos.frame(entry, record, frameIndex));
     // A targetMaxDim the frame already fits changes nothing: left out, so the job is the one other requests share.
     const meta = record.metadata || {};
     const fits = targetMaxDim != null && targetMaxDim >= Math.max(Number(meta.Rows) || Infinity, Number(meta.Columns) || Infinity);
@@ -881,6 +894,7 @@ export class WasmStudySource {
       "studies.imageStackTexture": this._imageStackTexture,
       "studies.mprVolumeTexture": this._volumeTexture,
       "studies.histogram": this._histogram,
+      "studies.videoInfo": this._videoInfo,
       "studies.wsiLayout": this._wsiLayout,
       "studies.wsiTile": this._wsiTile,
     }[action];
@@ -893,10 +907,12 @@ export class WasmStudySource {
   // uncompressed payload in place. `produce` answers {texture, dataBytes} (one buffer: an uncompressed one is handed out
   // as a copy) or {texture, dataParts} (a stack's or volume's layers, in order): the LRU keeps the layers and each answer
   // is their assembly, a fresh buffer, so a miss costs no copy beyond the assembly itself and only a hit copies.
+  // A null key is not kept: a video's. The pane has a window of its frames on the GPU, and a long one played from end to
+  // end would only fill the LRU with frames that are gone again before they are shown a second time.
   async _texture(entry, key, produce) {
-    const cached = this._lru.get(key);
+    const cached = key === null ? undefined : this._lru.get(key);
     const out = cached || (await produce());
-    if (!cached) this._lru.set(key, out, out.dataParts ? out.dataParts.reduce((n, part) => n + part.length, 0) : (out.dataBytes && out.dataBytes.length) || 0);
+    if (!cached && key !== null) this._lru.set(key, out, out.dataParts ? out.dataParts.reduce((n, part) => n + part.length, 0) : (out.dataBytes && out.dataBytes.length) || 0);
     const { dataParts, ...rest } = out;
     let dataBytes;
     if (dataParts) dataBytes = assembleStack(dataParts.map((part) => ({ dataBytes: part })));
@@ -917,16 +933,19 @@ export class WasmStudySource {
       if (VC.isPdfInstance(instance)) throw new Error("Selected SOP instance is a DICOM PDF and cannot be rendered as an image");
       throw new Error("Selected SOP instance is not image-renderable (missing pixel data)");
     }
-    this._checkDecodable(instance, sopUid);
+    const video = await this._openVideo(instance, file);
     const format = String(payload.format || "jpeg").toLowerCase() === "png" ? "png" : "jpeg";
     const numberOfFrames = frameCountOf(instance.metadata);
-    const frameIndex = clampFrameIndex(payload.frameIndex, numberOfFrames);
-    const { width, height } = fitDimensionsToViewport(
-      instance.metadata.Columns,
-      instance.metadata.Rows,
-      clampDimension(payload.viewportWidth ?? payload.width, 1024),
-      clampDimension(payload.viewportHeight ?? payload.height, 1024)
-    );
+    const frameIndex = askedFrame(instance, payload.frameIndex);
+    // `ownSize` (this source's own): not fitted to a viewport, which is 64 to 4096 wide and high.
+    const { width, height } = payload.ownSize === true
+      ? { width: Number(instance.metadata.Columns), height: Number(instance.metadata.Rows) }
+      : fitDimensionsToViewport(
+          instance.metadata.Columns,
+          instance.metadata.Rows,
+          clampDimension(payload.viewportWidth ?? payload.width, 1024),
+          clampDimension(payload.viewportHeight ?? payload.height, 1024)
+        );
     let windowCenter = VC.parseOptionalFiniteNumber(payload.windowCenter);
     let windowWidth = VC.parseOptionalFiniteNumber(payload.windowWidth);
     if (payload.autoLevel !== false && windowCenter == null && windowWidth == null) {
@@ -936,7 +955,7 @@ export class WasmStudySource {
     const options = { format, outputWidth: width, outputHeight: height, ...(windowCenter != null && windowWidth != null ? { windowCenter, windowWidth } : {}) };
     // The one frame as its own object (only the header and its span read); no frame index: the file read whole.
     const record = this._recordOf(file.id);
-    const rendered = await this._withReindex(record, () => {
+    const rendered = video ? await this._renderVideoFrame(entry, record, frameIndex, options) : await this._withReindex(record, () => {
       const index = record.frameIndex;
       const span = spanOf(index, frameIndex);
       const msg = { file, frameIndex, span, pixel: span ? index.pixel : null, pixelDataOffset: index && Number.isFinite(index.pixelDataOffset) ? index.pixelDataOffset : -1, options, wholeReadMaxBytes: this.wholeReadMaxBytes };
@@ -962,6 +981,40 @@ export class WasmStudySource {
     };
   }
 
+  async _renderVideoFrame(entry, record, k, options) {
+    for (;;) {
+      const segment = this._videos.segmentOf(record, k);
+      try {
+        return await this._job(entry, "videoRender", { ...this._videos.message(record, segment), first: k, options });
+      } catch (error) {
+        if (!this._videos.takesEarlier(record, segment, error)) throw error;
+      }
+    }
+  }
+
+  // What is known about a video: how many frames its stream holds (NumberOfFrames in the metadata is set to that), its rate,
+  // and what is damaged or missing. videoStatus(sop) is the same without asking, with the damage found since.
+  async _videoInfo(entry, payload) {
+    const { studyUid, sopUid, instance, file } = this._instance(payload);
+    if (!(await this._openVideo(instance, file))) throw new Error(`SOP instance ${sopUid} is not a video`);
+    return { studyInstanceUID: studyUid, sopInstanceUID: sopUid, ...this.videoStatus(studyUid, sopUid) };
+  }
+
+  isVideo(studyUid, sopUid) {
+    const loaded = this._loaded.get(studyUid);
+    const instance = loaded && loaded.bySop.get(sopUid);
+    return !!instance && isVideo(instance.metadata);
+  }
+
+  videoStatus(studyUid, sopUid) {
+    const loaded = this._loaded.get(studyUid);
+    const instance = loaded && loaded.bySop.get(sopUid);
+    const video = instance && this._recordOf(this._file(loaded, instance.filePath).id).video;
+    if (!video) return null;
+    const { codec, frames, declaredFrames, frameRate, incomplete, damaged } = video;
+    return { codec, frames, declaredFrames, frameRate, incomplete, damagedFrames: [...damaged].map(([frameIndex, reason]) => ({ frameIndex, reason })).sort((a, b) => a.frameIndex - b.frameIndex) };
+  }
+
   async _pdf(entry, payload) {
     const { studyUid, sopUid, instance, file } = this._instance(payload);
     if (!VC.isPdfInstance(instance)) throw new Error("Selected SOP instance is not a DICOM PDF document");
@@ -981,17 +1034,16 @@ export class WasmStudySource {
   // render-server exportImageTexture.
   async _imageTexture(entry, payload) {
     const { studyUid, sopUid, instance, file } = this._instance(payload);
-    this._checkDecodable(instance, sopUid);
+    await this._openVideo(instance, file);
     if (!VC.isRenderableImageInstance(instance)) throw new Error("Selected SOP instance is not image-renderable (missing pixel data)");
-    const numberOfFrames = frameCountOf(instance.metadata);
-    const frameIndex = clampFrameIndex(payload.frameIndex, numberOfFrames);
+    const frameIndex = askedFrame(instance, payload.frameIndex);
     const targetMaxDim = VC.resolveTextureMaxDim(payload);
     const color = VC.isColorInstance(instance.metadata);
     if (color && VC.isColorPassthroughEligible(instance.metadata)) {
       throw coded("COLOR_PASSTHROUGH_ELIGIBLE", `SOP instance ${sopUid} is JPEG-Baseline color with no overlay - it belongs to the renderInstance passthrough path, not the GPU texture pipeline`);
     }
     const window = color ? {} : VC.resolveDefaultWindowOptions(payload, instance.metadata);
-    const key = JSON.stringify(["image", studyUid, sopUid, frameIndex, targetMaxDim ?? null, window]);
+    const key = isVideo(instance.metadata) ? null : JSON.stringify(["image", studyUid, sopUid, frameIndex, targetMaxDim ?? null, window]);
     const out = await this._texture(entry, key, async () => {
       const result = await this._frame(entry, file, frameIndex, { output: "texture", targetMaxDim, icc: "apply" });
       return { texture: withAskedWindow(result.texture, window), dataBytes: result.dataBytes };
@@ -1005,6 +1057,8 @@ export class WasmStudySource {
     if (!studyUid) throw new Error("Missing studyInstanceUID");
     const loaded = this._load(studyUid);
     const { bySop } = loaded;
+    const asked = Array.isArray(payload.sopInstanceUIDs) && payload.sopInstanceUIDs.length > 0 ? payload.sopInstanceUIDs : [payload.sopInstanceUID];
+    for (const instance of asked.map((sop) => bySop.get(String(sop || "").trim()))) if (instance) await this._openVideo(instance, this._file(loaded, instance.filePath));
     const slabOpts = { slabTargetBytes: this.stackSlabBytes };
     const slab = VC.resolveSlabRange(payload);
     const limit = VC.resolveMaxStackBytes(payload);
@@ -1029,7 +1083,6 @@ export class WasmStudySource {
         const instance = bySop.get(sopUid);
         if (!instance) throw new Error(`Requested SOP instance ${sopUid} is not present in study metadata`);
         if (!VC.isRenderableImageInstance(instance)) throw new Error(`SOP instance ${sopUid} is not image-renderable (missing pixel data)`);
-        this._checkDecodable(instance, sopUid);
         const rows = Number(instance.metadata.Rows) || 0;
         const cols = Number(instance.metadata.Columns) || 0;
         const isColor = VC.isColorInstance(instance.metadata);
@@ -1045,14 +1098,13 @@ export class WasmStudySource {
       representative = bySop.get(sopInstanceUIDs[0]).metadata;
       shown = Math.max(0, sopInstanceUIDs.indexOf(String(payload.sopInstanceUID || "")));
     } else {
-      const { sopUid, instance, file } = this._instance(payload);
-      this._checkDecodable(instance, sopUid);
+      const { instance, file } = this._instance(payload);
       if (!VC.isRenderableImageInstance(instance)) throw new Error("Selected SOP instance is not image-renderable (missing pixel data)");
       const n = frameCountOf(instance.metadata);
       sources = [{ file, frameIndices: Array.from({ length: n }, (_, i) => i) }];
       seriesInstanceUID = instance.seriesUid;
       representative = instance.metadata;
-      shown = payload.frameIndex != null ? clampFrameIndex(payload.frameIndex, n) : 0;
+      shown = askedFrame(instance, payload.frameIndex);
     }
 
     const color = VC.isColorInstance(representative);
@@ -1073,7 +1125,7 @@ export class WasmStudySource {
     // The layers, in stack order: each source's frames (a source without frameIndices: its frame 0).
     const layers = sources.flatMap((s) => (s.frameIndices || [0]).map((frameIndex) => ({ file: s.file, record: this._recordOf(s.file.id), frameIndex })));
     const first = slab ? shown - slab.start : shown;
-    const key = JSON.stringify(["stack", studyUid, sopInstanceUIDs || String(payload.sopInstanceUID || ""), slab, window]);
+    const key = isVideo(representative) ? null : JSON.stringify(["stack", studyUid, sopInstanceUIDs || String(payload.sopInstanceUID || ""), slab, window]);
     const out = await this._texture(entry, key, () => this._stackFromFrames(entry, layers, { window, first: first >= 0 && first < layers.length ? first : 0 }));
     return {
       studyInstanceUID: studyUid,
@@ -1155,7 +1207,7 @@ export class WasmStudySource {
     const images = (series.instances || []).filter((instance) => VC.isRenderableImageInstance({ metadata: instance }));
     const sliceCount = images.reduce((sum, instance) => sum + frameCountOf(instance), 0);
     if (images.length < 1 || sliceCount < 2) throw coded("VOLUME_UNSUPPORTED", "not enough slices to build a volume: the series has fewer than 2 image instances or frames");
-    for (const instance of images) this._checkDecodable({ metadata: instance }, instance.SOPInstanceUID);
+    if (images.some((instance) => isVideo(instance))) throw coded("VOLUME_UNSUPPORTED", "unsupported for volume building: a video");
     if (images.some((instance) => VC.isColorInstance(instance))) throw coded("VOLUME_UNSUPPORTED", "unsupported PhotometricInterpretation for volume building: a colour series (only MONOCHROME1/MONOCHROME2 are supported)");
     const tooLarge = (voxels, bytesPerVoxel) => {
       if (voxels * bytesPerVoxel > this.maxVolumeBytes) throw coded("VOLUME_UNSUPPORTED", `volume too large to open here: ${Math.round((voxels * bytesPerVoxel) / 1048576)} MB of voxels (limit ${Math.round(this.maxVolumeBytes / 1048576)} MB)`);
@@ -1262,7 +1314,7 @@ export class WasmStudySource {
   // request for the same tile, so an uncompressed payload is handed out as the caller's own copy (the viewer may rebias it in place).
   async _wsiTile(entry, payload) {
     const { studyUid, sopUid, instance, file } = this._instance(payload);
-    this._checkDecodable(instance, sopUid);
+    await this._openVideo(instance, file);
     if (!VC.isRenderableImageInstance(instance)) throw new Error("Selected SOP instance is not image-renderable (missing pixel data)");
     const frameIndex = Number(payload.frameIndex);
     const numberOfFrames = frameCountOf(instance.metadata);
@@ -1276,19 +1328,25 @@ export class WasmStudySource {
   // render-server computeHistogram: one entry per frame (three for colour), over the modality values.
   async _histogram(entry, payload) {
     const { studyUid, sopUid, instance, file } = this._instance(payload);
-    this._checkDecodable(instance, sopUid);
+    await this._openVideo(instance, file);
     if (!VC.isRenderableImageInstance(instance)) throw new Error("Selected SOP instance is not image-renderable (missing pixel data)");
     const numberOfFrames = frameCountOf(instance.metadata);
-    const frameIndices = payload.frameIndex != null ? [clampFrameIndex(payload.frameIndex, numberOfFrames)] : Array.from({ length: numberOfFrames }, (_, i) => i);
+    const frameIndices = payload.frameIndex != null ? [askedFrame(instance, payload.frameIndex)] : Array.from({ length: numberOfFrames }, (_, i) => i);
     const opts = {
       binCount: Number(payload.binCount) || 256,
       minValue: VC.parseOptionalFiniteNumber(payload.minValue) ?? undefined,
       maxValue: VC.parseOptionalFiniteNumber(payload.maxValue) ?? undefined,
     };
     // The frames' raw values (the legacy route: its export's, over the frame as its own 1-frame object), binned here.
-    const results = await Promise.all(frameIndices.map((k) => this._frame(entry, file, k, { output: "pixels" })));
-    const index = this._recordOf(file.id).frameIndex;
-    const histograms = results.flatMap((result, i) => frameHistograms(result, frameIndices[i], index && index.values, opts));
+    const histogramOf = async (k) => {
+      const result = await this._frame(entry, file, k, { output: "pixels" });
+      const index = this._recordOf(file.id).frameIndex;
+      return frameHistograms(result, k, index && index.values, opts);
+    };
+    const histograms = [];
+    // A video can be too long to hold all its frames at once.
+    const atOnce = isVideo(instance.metadata) ? HISTOGRAM_VIDEO_FRAMES : frameIndices.length;
+    for (let i = 0; i < frameIndices.length; i += atOnce) histograms.push(...(await Promise.all(frameIndices.slice(i, i + atOnce).map(histogramOf))).flat());
     return { studyInstanceUID: studyUid, sopInstanceUID: sopUid, seriesInstanceUID: instance.seriesUid, histograms };
   }
 }
