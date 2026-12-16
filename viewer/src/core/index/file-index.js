@@ -139,6 +139,7 @@ function indexedHeader(item, env, source, size, base, opts) {
   let index = null;
   let from = null;
   let headerMetadata = null;
+  const partial = source.available !== undefined && source.available < size;
   if (item.cachedIndex && cachedStructureHolds(item.cachedIndex, source)) {
     try {
       const metadata = JSON.parse(env.wasm.readJson(toBytes(source.read(0, item.cachedIndex.pixelDataOffset))));
@@ -155,6 +156,9 @@ function indexedHeader(item, env, source, size, base, opts) {
     try {
       const options = { useOffsetTables: opts.useOffsetTables !== false };
       if (opts.window != null) options.window = opts.window;
+      // Over an object that is still arriving: the frames that are whole in what is here.
+      if (partial) options.availableBytes = source.available;
+      if (partial && item.resume) options.resume = item.resume;
       index = env.wasm.indexFrames(source, options);
     } catch (error) {
       throwReadFailure(error);
@@ -164,11 +168,15 @@ function indexedHeader(item, env, source, size, base, opts) {
     }
     from = "scan";
   }
+  const arriving = partial && !index.complete;
+  const more = arriving ? { needBytes: index.needBytes || size, ...(index.resume ? { resume: index.resume } : {}) } : {};
+  // The header isn't all here, or its frames can't be told before the object is whole.
+  if (arriving && (index.unsupported || !index.pixel || !(index.pixelDataOffset >= 0))) return { ...base, kind: "pending", ...more, ...(index.unsupported ? { needBytes: size } : {}) };
   if (!(index.pixelDataOffset >= 0)) return null;
   const encapsulated = index.pixel ? index.pixel.encapsulated : index.method !== "native";
   // A video cut short still plays up to there (and the pane says so); an image cut short could never decode.
   const cutVideo = !index.complete && index.fragments > 0 && !!index.pixel && VIDEO_TRANSFER_SYNTAXES.has(index.pixel.transferSyntaxUid);
-  if (!index.complete && !cutVideo) {
+  if (!index.complete && !cutVideo && !arriving) {
     // An encapsulated value that doesn't start with an item is malformed, not cut short.
     return unreadable(encapsulated && index.unsupported && !index.fragments ? "unparseable" : "truncated");
   }
@@ -177,7 +185,7 @@ function indexedHeader(item, env, source, size, base, opts) {
   const pixelRef = { offset: index.valueOffset, length: encapsulated && index.complete ? Math.max(0, index.valueLength - 8) : index.valueLength };
   let metadata;
   try {
-    if (pixelRef.length <= SMALL_PIXEL_DATA_BYTES && size <= opts.wholeReadMaxBytes) {
+    if (pixelRef.length <= SMALL_PIXEL_DATA_BYTES && size <= opts.wholeReadMaxBytes && !arriving) {
       // Tiny Pixel Data comes inline in readJson: the (small) file is read whole, as readJson reads it.
       metadata = JSON.parse(env.wasm.readJson(toBytes(env.readWhole(item.readable))));
     } else {
@@ -200,6 +208,7 @@ function indexedHeader(item, env, source, size, base, opts) {
     metadata,
     frameIndex: from === "cache" ? index : toCachedFrameIndex(index, env.wasm.version()),
     frameIndexFrom: from,
+    ...more,
   };
 }
 
@@ -223,6 +232,9 @@ export function wholeReadLimit(opts = {}) {
  * env: {wasm (loaded dcmnorm-wasm), syncSource(readable) -> {size, read(offset, length)}, readWhole(readable) -> Uint8Array}.
  * opts: {wholeReadMaxBytes (maxInMemoryBytes: its alias; default WHOLE_READ_MAX_BYTES), window?, useOffsetTables? (true)}.
  * Only a file with no File Meta, a deflated one or one without Pixel Data is read whole (bounded by wholeReadMaxBytes).
+ * A Part 10 file that is still arriving (source.available < size) is "dicom" as soon as its header is here: its frameIndex is
+ * then incomplete (`complete: false`, the spans of the first whole frames), with {needBytes, resume?}: the prefix that says
+ * more, and what item.resume takes to go on from here. One whose frames can't be told yet is {kind: "pending", needBytes}.
  * Throws DV_DATA_PENDING (worker-readable.js) when it needs bytes of a file that is still arriving, DV_STORAGE_FAILED when the
  * storage fails to give them.
  */

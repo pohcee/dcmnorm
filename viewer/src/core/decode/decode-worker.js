@@ -10,7 +10,8 @@
 // arriving fails with DV_DATA_PENDING and needBytes, one whose storage fails with DV_STORAGE_FAILED. In the header op that is
 // the item's result, not the job's: {id, path, kind: "pending", needBytes} or {id, path, kind: "unreadable", reason: "storage"}.
 //   header        {items: [{id, path, readable, size, lastModified, cachedIndex?, dicom? (the host's header, DICOM JSON,
-//                 merged into the file's)}], window?, useOffsetTables? (true),
+//                 merged into the file's), resume? (of a file that is still arriving: the last result's)}
+//                 | {id, path, dicom, transferSyntax?, size?} (no file: the host's header alone)], window?, useOffsetTables? (true),
 //                 ignoreCache?, wholeReadMaxBytes? (maxInMemoryBytes: its alias; wholeReadMaxBytes wins)}
 //                                                                      -> file-index.js readFileHeader results (with frameIndex)
 //   version       {}                                                   -> {wasmVersion} (the frame-index cache's key)
@@ -43,6 +44,8 @@
 // createDecodeHandler is also what the Node tests run in-process (createInProcessWorker), over the same code.
 
 import { readFileHeader, wholeReadLimit, withHostHeader } from "../index/file-index.js";
+import { flatFromDicomJson } from "../index/dicom-json.js";
+import { headerResult } from "../index/header-result.js";
 import { toSyncSource, readAll, openReadable, closeReadable, openFiles, readFailure } from "../providers/worker-readable.js";
 import { BROWSER_JPEG_TS, chooseRoute, codestreamOf } from "./frame-route.js";
 import { browserJpegAvailable, decodeJpegRgba } from "./browser-jpeg.js";
@@ -321,6 +324,10 @@ export function createDecodeHandler(env) {
       const result = [];
       for (const item of msg.items || []) {
         const { id, path, dicom, ...file } = item;
+        if (dicom && !item.readable) {
+          result.push(headerResult(item, flatFromDicomJson(wasm, dicom).flat, item.transferSyntax));
+          continue;
+        }
         const read = (readable) => {
           const header = readFileHeader({ ...file, id, path, readable, ...(msg.ignoreCache ? { cachedIndex: undefined } : {}) }, env, opts);
           return dicom ? withHostHeader(header, dicom, wasm) : header;

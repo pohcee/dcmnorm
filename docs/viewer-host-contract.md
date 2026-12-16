@@ -169,6 +169,8 @@ interface StudyChanges {
   existing `reloadStudyMetadata` path, with its series remap.
 - An instance whose `content` changed has new bytes: drop what was decoded from the old ones. One whose `headerContent` changed has
   corrected attributes: read its header again, and update the patient details in every window.
+- What was decoded from a `partial` instance is decoded again, or dropped, once the instance is `complete`: a damaged part may have
+  been withdrawn and replaced in between, with the two events merged into one.
 - A `removed` instance stays in the list, in that state, while the handle is open.
 - On `revoked` the viewer MUST clear every window at once (pixels, patient details, textures), end its workers so that every file
   handle is released within 2 s, and emit `closed`. The host may delete everything from then on.
@@ -205,6 +207,7 @@ time of writing a thousand files, and a large multi-frame object has to be reada
 - Parts are opened read-only, in workers, with `createSyncAccessHandle({mode: "read-only"})`. A published part never changes.
 - Parts cover `[0, available)` with no holes. A read beyond that MUST surface as "pending", not as a damaged file. To see more,
   call `readable(sop)` again after a change.
+- A `WorkerReadable` of another kind than `parts` is always the whole file.
 - Workers SHOULD keep few handles open and MUST release them all on `close()`: a file with an open handle can't be deleted.
 - The bytes are always a plain Part 10 file in its archived transfer syntax. Any container, outer compression and checksum has
   been dealt with by the host.

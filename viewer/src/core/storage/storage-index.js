@@ -1,0 +1,207 @@
+// What a host's storage says of one study (docs/viewer-host-contract.md 3.1, 3.2), as the viewer has applied it: the
+// snapshot, then changes. Pure: no I/O, no clock. storage-source.js fills it and asks it; nothing else writes to it.
+//
+// An entry per instance: {sop, state (the host's InstanceState), version, read ("none" | "partial" | "complete": how much of the
+// file the source has read its header and frame index from), damage, trouble, ...what the source keeps of it}. `version` goes up
+// when what may have been decoded from the instance is no longer its content: every cache key made from one has the version
+// in it, so nothing decoded before can be taken for what is there now.
+//
+// The states a reader sees (stateOf, studyState) come from here alone, and err to one side: an instance is "complete" only when
+// the host says that all its bytes are there and the viewer has read its header out of them, and a study only when its
+// listing is complete and every instance is complete (or was removed).
+
+import { DATA_DAMAGED, STORAGE_FAILED } from "../../errors.js";
+
+const BYTES = new Set(["none", "partial", "complete", "failed", "removed"]);
+const HELD = new Set(["partial", "complete"]);
+
+const text = (value) => (value === undefined || value === null ? "" : String(value));
+const count = (value) => (Number.isFinite(Number(value)) && Number(value) >= 0 ? Number(value) : undefined);
+
+// An InstanceState as it is kept: what the host left out or got wrong never reads as "complete".
+function normalized(given) {
+  const state = { ...given, sop: text(given.sop), series: text(given.series), sopClass: text(given.sopClass) };
+  state.bytes = BYTES.has(given.bytes) ? given.bytes : "none";
+  state.header = given.header === "ready" ? "ready" : "none";
+  state.size = count(given.size);
+  state.available = state.bytes === "partial" ? count(given.available) || 0 : undefined;
+  if (state.bytes === "failed") {
+    const error = given.error || {};
+    state.error = { code: text(error.code) || STORAGE_FAILED, message: text(error.message) || "the object could not be fetched", retrying: error.retrying === true };
+  } else state.error = undefined;
+  return state;
+}
+
+// Whether the bytes behind `next` may be others than the ones behind `prev`, as far as two states can tell.
+function bytesDiffer(prev, next) {
+  if (!HELD.has(prev.bytes)) return false;
+  if (!HELD.has(next.bytes)) return true;
+  if (text(prev.content) !== text(next.content) && (prev.content !== undefined || prev.bytes === "complete")) return true;
+  if (prev.size !== undefined && next.size !== undefined && prev.size !== next.size) return true;
+  if (prev.transferSyntax && next.transferSyntax && prev.transferSyntax !== next.transferSyntax) return true;
+  if (prev.bytes === "complete") return next.bytes !== "complete";
+  return next.bytes === "partial" && next.available < prev.available;
+}
+
+export class StudyCatalog {
+  constructor(studyUid) {
+    this.studyUid = studyUid;
+    this.revision = -1;
+    this.listing = "partial";
+    this.expected = {};
+    this.summary = { studyInstanceUID: studyUid, modalities: [] };
+    this.entries = new Map(); // sop -> entry
+    this.members = new Map(); // series -> how often its list of instances, or one of them, changed
+  }
+
+  /** Whether a snapshot has been applied. */
+  get known() {
+    return this.revision >= 0;
+  }
+
+  _touchSeries(series) {
+    this.members.set(series, (this.members.get(series) || 0) + 1);
+  }
+
+  /**
+   * What was decoded from the entry no longer counts. `reason`: "replaced" (or withdrawn: what is on the screen is wrong) or
+   * "read again" (the same content as far as is known, from bytes that are all there now).
+   */
+  bump(entry, reason) {
+    entry.version += 1;
+    entry.dropped = reason;
+    if (reason === "replaced") Object.assign(entry, { read: "none", damage: null, trouble: null });
+    this._touchSeries(entry.state.series);
+  }
+
+  /**
+   * Applies a StudySnapshot -> the difference (see _diff), or null for one older than what is applied. An instance that it
+   * doesn't have any more was removed: a snapshot is all there is.
+   */
+  applySnapshot(snapshot) {
+    const revision = Number(snapshot && snapshot.revision);
+    if (!Number.isFinite(revision) || revision < this.revision) return null;
+    const instances = Array.isArray(snapshot.instances) ? snapshot.instances : [];
+    const there = new Set(instances.map((i) => text(i && i.sop)));
+    const gone = [...this.entries.values()].filter((e) => !there.has(e.sop) && e.state.bytes !== "removed").map((e) => ({ ...e.state, bytes: "removed" }));
+    this.expected = { instances: count(snapshot.expected && snapshot.expected.instances), bytes: count(snapshot.expected && snapshot.expected.bytes) };
+    return this._apply(revision, { instances: [...instances, ...gone], listing: snapshot.listing, summary: snapshot.summary });
+  }
+
+  /** Applies a StudyChanges -> the difference, or null for one older than what is applied. */
+  applyChanges(changes) {
+    if (!changes) return null;
+    if (changes.full) return this.applySnapshot(changes.full);
+    const revision = Number(changes.revision);
+    if (!Number.isFinite(revision) || revision < this.revision) return null;
+    return this._apply(revision, changes);
+  }
+
+  // {added, header, replaced, more, completed, failed, removed, moved: [entry], listing, summary: boolean, any: boolean}
+  _apply(revision, { instances, listing, summary }) {
+    const diff = { added: [], header: [], replaced: [], more: [], failed: [], removed: [], moved: [], listing: false, summary: false };
+    this.revision = revision;
+    for (const given of Array.isArray(instances) ? instances : []) if (given && given.sop) this._instance(normalized(given), diff);
+    if ((listing === "complete" || listing === "partial") && listing !== this.listing) {
+      this.listing = listing;
+      diff.listing = true;
+    }
+    if (summary && JSON.stringify(summary) !== JSON.stringify(this.summary)) {
+      this.summary = { ...summary, studyInstanceUID: this.studyUid };
+      diff.summary = true;
+    }
+    diff.any = diff.listing || diff.summary || Object.values(diff).some((v) => Array.isArray(v) && v.length > 0);
+    return diff;
+  }
+
+  _instance(state, diff) {
+    let entry = this.entries.get(state.sop);
+    if (!entry) {
+      entry = { sop: state.sop, state, version: 0, dropped: null, record: null, read: "none", damage: null, trouble: null };
+      this.entries.set(state.sop, entry);
+      this._touchSeries(state.series);
+      diff.added.push(entry);
+      if (state.bytes === "failed") diff.failed.push(entry);
+      return;
+    }
+    const prev = entry.state;
+    const differ = bytesDiffer(prev, state);
+    entry.state = state;
+    if (prev.series !== state.series) {
+      this._touchSeries(prev.series);
+      this._touchSeries(state.series);
+      diff.moved.push(entry);
+    }
+    if (prev.header !== state.header || text(prev.headerContent) !== text(state.headerContent)) diff.header.push(entry);
+    if (differ) {
+      this.bump(entry, "replaced");
+      diff.replaced.push(entry);
+    }
+    if (differ || prev.bytes !== state.bytes || prev.available !== state.available) entry.trouble = null;
+    if (state.bytes !== prev.bytes || JSON.stringify(state.error) !== JSON.stringify(prev.error)) {
+      if (state.bytes === "failed") diff.failed.push(entry);
+      if (state.bytes === "removed") diff.removed.push(entry);
+    }
+    if (HELD.has(state.bytes) && (prev.bytes !== state.bytes || prev.available !== state.available || differ)) diff.more.push(entry);
+  }
+
+  // ---- what a reader is told --------------------------------------------------------------------------------------------
+
+  /**
+   * {state: "arriving" | "complete" | "failed" | "removed", error?: {code, message, retrying}}: of an instance, as the viewer
+   * shows it. A complete object that can't be read is as failed as one that never came.
+   */
+  stateOf(entry) {
+    const { state, damage, trouble } = entry;
+    if (state.bytes === "removed") return { state: "removed" };
+    if (state.bytes === "failed") return { state: "failed", error: state.error };
+    if (state.bytes === "complete" && damage) return { state: "failed", error: damage };
+    if (trouble) return { state: "failed", error: trouble };
+    // A corrected header that has yet to be taken over: what is shown of the patient may be the old one's.
+    const current = entry.read === "complete" && !entry.headerStale && !entry.reading;
+    return { state: state.bytes === "complete" && current ? "complete" : "arriving" };
+  }
+
+  _tally(entries) {
+    const out = { total: 0, complete: 0, arriving: 0, failed: 0, removed: 0, failures: [] };
+    for (const entry of entries) {
+      const { state, error } = this.stateOf(entry);
+      out[state] += 1;
+      if (state !== "removed") out.total += 1;
+      if (state === "failed") out.failures.push({ sop: entry.sop, series: entry.state.series, number: entry.record ? entry.record.metadata.InstanceNumber : undefined, ...error });
+    }
+    return out;
+  }
+
+  /**
+   * {complete: boolean, listing, total, complete count..., failures, series: Map(series -> the same)}. `done` is true only for
+   * a study that the reader has all of. `total` is at least what the host expects.
+   */
+  studyState() {
+    const bySeries = new Map();
+    for (const entry of this.entries.values()) {
+      if (!bySeries.has(entry.state.series)) bySeries.set(entry.state.series, []);
+      bySeries.get(entry.state.series).push(entry);
+    }
+    const all = this._tally(this.entries.values());
+    const listed = this.listing === "complete";
+    const done = (tally) => this.known && listed && !tally.arriving && !tally.failed;
+    const series = new Map([...bySeries].map(([uid, entries]) => {
+      const tally = this._tally(entries);
+      return [uid, { ...tally, done: done(tally) }];
+    }));
+    return { ...all, total: Math.max(all.total, listed ? 0 : this.expected.instances || 0), listing: this.listing, done: done(all), series };
+  }
+
+  /** A key for "the same instances with the same content": of a series, or of some entries. */
+  seriesStamp(series) {
+    return `${this.members.get(series) || 0}`;
+  }
+
+  seriesEntries(series) {
+    return [...this.entries.values()].filter((e) => e.state.series === series);
+  }
+}
+
+/** The failure of a complete object that can't be read as DICOM, or is another one. */
+export const damaged = (message) => ({ code: DATA_DAMAGED, message, retrying: false });

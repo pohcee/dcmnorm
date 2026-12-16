@@ -1,0 +1,304 @@
+// A StudyStorage (docs/viewer-host-contract.md section 3) that a test plays the host with: objects arrive in any order and
+// in pieces, are replaced, withdrawn, removed or fail, and the events about it are lost, repeated, late or merged. It keeps to
+// the contract all the while: the stored state (snapshot, changes) is always the truth. It knows nothing of the viewer.
+//
+//   const storage = createFakeStorage({ disk });        a StudyStorage, and:
+//   const study = storage.study(uid, { summary });      the study's controls, below (made when first asked for)
+//   storage.opened                                      the handles open now
+//   storage.disk                                        disks.js
+//   storage.relate(uid, summaries)                      what related(uid) answers
+
+import { memoryDisk } from "./disks.js";
+
+const CONTRACT = "1.0";
+
+const coded = (code, message) => Object.assign(new Error(message), { code });
+const clone = (value) => JSON.parse(JSON.stringify(value));
+
+/**
+ * One study of the fake storage. Objects are TestObjects (synthetic.js), or anything with {series, sop, sopClass,
+ * transferSyntax, frames, size, header, bytes}. Each change makes a new revision and an event.
+ */
+class FakeStudy {
+  constructor(storage, studyUid) {
+    this.storage = storage;
+    this.studyUid = studyUid;
+    this.revision = 1;
+    this.listing = "partial";
+    this.expected = undefined;
+    this.summary = { studyInstanceUID: studyUid, modalities: [] };
+    this.items = new Map(); // sop -> {object, state, parts, changed (its revision), content, corrections}
+    this.forgotten = 0; // changes(since) below this answers with a full snapshot
+    this.levelChanged = 0; // the revision of the last change of listing, summary
+    /** deliver(event, send): how an event reaches the viewer. Default: at once. */
+    this.deliver = (event, send) => send(event);
+    /** before(call): awaited before each answer ("open", "snapshot", "changes", "headers", "readable"); may throw. */
+    this.before = async () => {};
+    this.calls = { open: 0, snapshot: 0, changes: 0, headers: 0, readable: 0 };
+    this.demands = [];
+  }
+
+  _change(items, level = false) {
+    this.revision += 1;
+    for (const item of items) item.changed = this.revision;
+    if (level) this.levelChanged = this.revision;
+    this._send({ type: "changed", revision: this.revision });
+  }
+
+  _send(event) {
+    for (const handle of this.storage.opened) if (handle.studyUid === this.studyUid) this.deliver(event, (e) => handle.tell(e));
+  }
+
+  _item(sop) {
+    const item = this.items.get(sop);
+    if (!item) throw new Error(`the fake storage has no object ${sop}`);
+    return item;
+  }
+
+  /** The instances become known: their headers given or not, no bytes yet. */
+  list(objects, { header = true, listing, summary, expected } = {}) {
+    const items = objects.map((object) => {
+      const { sop, series, sopClass, transferSyntax, frames, size } = object;
+      const item = { object, parts: [], content: 0, corrections: 0, given: object.header };
+      item.state = { sop, series, sopClass, transferSyntax, frames, size, header: header ? "ready" : "none", bytes: "none" };
+      if (header) item.state.headerContent = "h0";
+      this.items.set(sop, item);
+      return item;
+    });
+    if (listing) this.listing = listing;
+    if (summary) this.summary = summary;
+    if (expected) this.expected = expected;
+    this._change(items, !!(listing || summary || expected));
+    return this;
+  }
+
+  /** Every instance that the study has is listed now (or not any more). */
+  listed(listing = "complete") {
+    this.listing = listing;
+    this._change([], true);
+  }
+
+  describe(summary) {
+    this.summary = { ...this.summary, ...summary };
+    this._change([], true);
+  }
+
+  /** A header is given, or corrected: `header` is its DICOM JSON. */
+  header(sop, header = this._item(sop).object.header) {
+    const item = this._item(sop);
+    if (item.state.header === "ready") item.corrections += 1;
+    item.given = header;
+    item.state = { ...item.state, header: "ready", headerContent: `h${item.corrections}` };
+    const series = header["0020000E"];
+    if (series && series.Value) item.state.series = series.Value[0];
+    this._change([item]);
+  }
+
+  /** The object's first `available` bytes are there (default: all), as one more part. `damaged`: they are not its bytes. */
+  async arrive(sop, available, { damaged = false } = {}) {
+    const item = this._item(sop);
+    const { bytes } = item.object;
+    const end = Math.min(available === undefined ? bytes.length : available, bytes.length);
+    const at = item.parts.reduce((n, p) => n + p.length, 0);
+    if (end > at) {
+      const before = item.parts.length % 3; // parts are not at the start of their files
+      const held = new Uint8Array(before + end - at).fill(0xee);
+      held.set(bytes.subarray(at, end), before);
+      if (damaged) for (let i = before; i < held.length; i += 1) held[i] ^= 0x55;
+      const name = `${sop}-${(this.storage.files += 1)}`;
+      const handle = await this.storage.disk.write(name, held);
+      if (this._item(sop) !== item) return; // replaced meanwhile
+      item.parts.push({ at, handle, offset: before, length: end - at, name });
+    }
+    this._bytes(item, end);
+  }
+
+  _bytes(item, available) {
+    const { error, available: was, content, ...state } = item.state;
+    const complete = available >= item.object.bytes.length;
+    item.state = { ...state, bytes: complete ? "complete" : available > 0 ? "partial" : "none", content: `c${item.content}` };
+    if (item.state.bytes === "partial") item.state.available = available;
+    this._change([item]);
+  }
+
+  /** Several objects whole, in one file. */
+  async arriveTogether(sops) {
+    const items = sops.map((sop) => this._item(sop));
+    const pack = new Uint8Array(items.reduce((n, i) => n + i.object.bytes.length, 0));
+    let at = 0;
+    const offsets = items.map(({ object }) => {
+      pack.set(object.bytes, at);
+      at += object.bytes.length;
+      return at - object.bytes.length;
+    });
+    const name = `pack-${(this.storage.files += 1)}`;
+    const handle = await this.storage.disk.write(name, pack);
+    items.forEach((item, i) => {
+      const { length } = item.object.bytes;
+      item.parts = [{ at: 0, handle, offset: offsets[i], length, name }];
+      const { error, available, ...state } = item.state;
+      item.state = { ...state, bytes: "complete", content: `c${item.content}` };
+    });
+    this._change(items);
+  }
+
+  /** The parts from `available` on were no good: they are taken back. */
+  withdraw(sop, available = 0) {
+    const item = this._item(sop);
+    item.parts = item.parts.filter((p) => p.at + p.length <= available);
+    this._bytes(item, item.parts.reduce((n, p) => n + p.length, 0));
+  }
+
+  /** Other bytes under the same SOP Instance UID: the old ones are gone, the new ones have yet to arrive. */
+  replace(object, { header = true } = {}) {
+    const item = this._item(object.sop);
+    item.object = object;
+    item.parts = [];
+    item.content += 1;
+    const { transferSyntax, frames, size } = object;
+    const { error, available, ...state } = item.state;
+    item.state = { ...state, transferSyntax, frames, size, bytes: "none", content: `c${item.content}` };
+    if (header && state.header === "ready") {
+      item.corrections += 1;
+      item.given = object.header;
+      item.state.headerContent = `h${item.corrections}`;
+    }
+    this._change([item]);
+  }
+
+  fail(sop, error = {}) {
+    const item = this._item(sop);
+    item.parts = [];
+    const { available, ...state } = item.state;
+    item.state = { ...state, bytes: "failed", error: { code: "DV_STORAGE_FAILED", message: "the object could not be fetched", retrying: false, ...error } };
+    this._change([item]);
+  }
+
+  remove(sop) {
+    const item = this._item(sop);
+    item.parts = [];
+    const { available, error, ...state } = item.state;
+    item.state = { ...state, bytes: "removed" };
+    this._change([item]);
+  }
+
+  /** The next changes() can't say what changed: it answers with a full snapshot. */
+  forget() {
+    this.forgotten = this.revision + 1;
+  }
+
+  /** The viewer may have nothing of the study any more. */
+  revoke(reason = "access") {
+    this.revoked = reason;
+    this._send({ type: "revoked", reason });
+  }
+
+  // ---- what the handle answers --------------------------------------------------------------------------------------
+
+  states() {
+    return [...this.items.values()].map((item) => clone(item.state));
+  }
+
+  snapshot() {
+    return { revision: this.revision, listing: this.listing, ...(this.expected ? { expected: { ...this.expected } } : {}), summary: clone(this.summary), instances: this.states() };
+  }
+
+  changes(since) {
+    if (since < this.forgotten) return { revision: this.revision, full: this.snapshot() };
+    const out = { revision: this.revision, instances: [...this.items.values()].filter((i) => i.changed > since).map((i) => clone(i.state)) };
+    if (this.levelChanged > since) Object.assign(out, { listing: this.listing, summary: clone(this.summary) });
+    return out;
+  }
+
+  readable(sop) {
+    const item = this._item(sop);
+    if (!item.parts.length) throw coded("DV_STORAGE_FAILED", "no byte of the object is here");
+    return { kind: "parts", size: item.object.bytes.length, parts: item.parts.map(({ at, handle, offset, length }) => ({ at, handle, offset, length })) };
+  }
+}
+
+class FakeHandle {
+  constructor(storage, study) {
+    this.storage = storage;
+    this.studyUid = study.studyUid;
+    this._study = study;
+    this._listeners = new Set();
+    this.closed = false;
+    this.prepared = { get: async () => null, put: async () => "declined" };
+  }
+
+  tell(event) {
+    if (!this.closed) for (const fn of [...this._listeners]) fn(event);
+  }
+
+  async _answer(call, make) {
+    this._study.calls[call] += 1;
+    await this._study.before(call);
+    if (this.closed) throw coded("DV_STORAGE_FAILED", "the handle is closed");
+    return make();
+  }
+
+  snapshot() {
+    return this._answer("snapshot", () => this._study.snapshot());
+  }
+
+  changes(since) {
+    return this._answer("changes", () => this._study.changes(since));
+  }
+
+  subscribe(listener) {
+    this._listeners.add(listener);
+    return () => this._listeners.delete(listener);
+  }
+
+  async *headers(sops) {
+    for (const sop of sops) yield await this._answer("headers", () => ({ sop, dicom: clone(this._study._item(sop).given) }));
+  }
+
+  readable(sop) {
+    return this._answer("readable", () => this._study.readable(sop));
+  }
+
+  demand(items) {
+    this._study.demands.push(clone(items));
+  }
+
+  close() {
+    this.closed = true;
+    this._listeners.clear();
+    this.storage.opened.delete(this);
+  }
+}
+
+export function createFakeStorage({ disk = memoryDisk(), contract = CONTRACT } = {}) {
+  const studies = new Map();
+  const related = new Map();
+  const storage = {
+    contract,
+    disk,
+    files: 0,
+    opened: new Set(),
+    study(studyUid) {
+      if (!studies.has(studyUid)) studies.set(studyUid, new FakeStudy(storage, studyUid));
+      return studies.get(studyUid);
+    },
+    relate(studyUid, summaries) {
+      related.set(studyUid, summaries);
+    },
+    async open(studyUid, { signal } = {}) {
+      const study = studies.get(studyUid);
+      if (!study) throw coded("DV_STUDY_NOT_FOUND", "there is no such study here");
+      study.calls.open += 1;
+      await study.before("open");
+      if (signal && signal.aborted) throw signal.reason;
+      if (study.revoked) throw coded("DV_ACCESS_DENIED", "the study may not be opened any more");
+      const handle = new FakeHandle(storage, study);
+      storage.opened.add(handle);
+      return handle;
+    },
+    async related(studyUid) {
+      return clone((await related.get(studyUid)) || []);
+    },
+  };
+  return storage;
+}
