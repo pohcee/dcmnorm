@@ -33,6 +33,10 @@
   else root.DVDocumentsWindow = api;
 })(typeof globalThis !== "undefined" ? globalThis : this, function (root) {
   "use strict";
+  const DV = (globalThis.DV = globalThis.DV || {});
+  // The element of this viewer's own markup (a host page may hold others of the same id); the popup's elements are made with
+  // the popup's own document, never found by id.
+  const byId = (id, doc) => (DV.byId ? DV.byId(id, doc) : doc.getElementById(id));
 
   const SC_CLASS_PREFIX = "1.2.840.10008.5.1.4.1.1.7";
   const BLOCKED = "The documents window was blocked by the browser. Allow pop-ups for this page and try again.";
@@ -118,8 +122,9 @@
     let cleanups = [];
     let last = [];
     let popupOff = null; // removes the open window's own listener
+    let destroyed = false; // after destroy() nothing here acts any more: no window, no read, no status
 
-    const say = (m) => (typeof setStatus === "function" ? setStatus(m) : undefined);
+    const say = (m) => (!destroyed && typeof setStatus === "function" ? setStatus(m) : undefined);
 
     function effectiveEntry() {
       const c = grid.activeController;
@@ -308,6 +313,7 @@
     }
 
     function open() {
+      if (destroyed) return false;
       if (isOpen()) {
         try {
           popup.focus();
@@ -349,6 +355,7 @@
 
     // Called whenever the study of a pane or the opened study may have changed.
     function update() {
+      if (destroyed) return;
       const { entry, list } = compute();
       last = list;
       paintButton(list);
@@ -369,6 +376,7 @@
     grid.onStudyContext = update;
 
     function destroy() {
+      destroyed = true;
       close();
       if (button && typeof button.removeEventListener === "function") button.removeEventListener("click", onClick);
       if (events && typeof events.removeEventListener === "function") events.removeEventListener("dv:study-metadata-changed", onMetadata);
@@ -390,8 +398,8 @@
   function init({ grid, studyStore, source, setStatus }) {
     destroyPage();
     const doc = root.document;
-    const bar = doc.getElementById("patient-info-bar");
-    let button = doc.getElementById("btn-documents");
+    const bar = byId("patient-info-bar", doc);
+    let button = byId("btn-documents", doc);
     let built = false;
     if (!button) {
       built = true;

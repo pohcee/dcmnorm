@@ -57,10 +57,10 @@
     archive: ["archive inside an archive", "archives inside archives"],
     other: ["other file", "other files"],
   };
-  var REASONS = { truncated: "cut short", unparseable: "not readable as DICOM", too_big: "too large", missing_uids: "missing its UIDs" };
+  var REASONS = { truncated: "cut short", unparseable: "not readable as DICOM", too_big: "too large", missing_uids: "missing its UIDs", pending: "still arriving", storage: "storage failed" };
 
   function $id(id) {
-    return document.getElementById(id);
+    return DV.byId(id);
   }
 
   function plural(n, word) {
@@ -405,10 +405,14 @@
     var opts = options || {};
     // The host gave what to open (a provider or a source): no pick screen, and a failure rejects `opened`.
     var hosted = !!(opts.provider || opts.source);
-    var setStatus = typeof opts.setStatus === "function" ? opts.setStatus : function () {};
     var busy = false;
     var current = null;
+    // After close() nothing here writes to the page any more: what still answers then (a picker, the files) finds
+    // another session's screen, or none.
     var closed = false;
+    function setStatus(text) {
+      if (!closed && typeof opts.setStatus === "function") opts.setStatus(text);
+    }
     var settled = false;
     var rejectOpened = null;
     // Every listener added here, for close(): [target, type, fn].
@@ -439,7 +443,7 @@
           hostFailed("DV_NO_STUDIES", null, none);
           return;
         }
-        document.body.classList.add("local-opened");
+        DV.root.classList.add("local-opened");
         show("local-start", false);
         show("local-btn-open", true);
         var summary = summaryText(ready);
@@ -500,6 +504,7 @@
 
       function notThisDisc(source) {
         closeSource(source);
+        if (closed) return;
         current = null;
         busy = false;
         show("local-start-progress", false);
@@ -564,6 +569,7 @@
             return;
           }
           var go = function () {
+            if (closed) return;
             if (ready.patients.length === 1) opened(source, ready, ready.patients[0]);
             else choosePatient(source, ready);
           };
@@ -575,7 +581,7 @@
         }, function (error) {
           closeSource(source);
           current = null;
-          if (!closed) fail(error);
+          fail(error);
         });
       }
 
@@ -592,6 +598,7 @@
       // The pickers' path: the message and the pickers again (`opened` waits for a successful pick). The provider
       // path: the message, and `opened` rejects (hostFailed).
       function fail(error, text, code) {
+        if (closed) return;
         busy = false;
         var message = text || (opts.source ? "The study could not be opened: " : "The files could not be read: ") + errorText(error);
         show("local-start-progress", false);
@@ -622,7 +629,7 @@
           root.showDirectoryPicker({ id: disc ? "dv-disc" : "dv-local-viewer", mode: "read" }).then(function (handle) {
             begin({ files: handle });
           }, function (err) {
-            if (err && err.name === "AbortError") return; // closed the picker
+            if (closed || (err && err.name === "AbortError")) return; // closed the picker
             // Chromium refuses some folders (a drive root it takes for system files): the classic picker may take it.
             // The click that opened the picker may be too long ago for the browser to open another one now, so the
             // next click of the button opens the classic picker, and the page says so.
@@ -647,7 +654,7 @@
           }).then(function (files) {
             if (files.length) begin({ files: files });
           }, function (err) {
-            if (err && err.name === "AbortError") return;
+            if (closed || (err && err.name === "AbortError")) return;
             filesInput.click();
           });
         } else {
@@ -691,9 +698,15 @@
         var files = Array.prototype.slice.call((dt && dt.files) || []);
         if (files.length) begin({ files: files });
       });
-      // A file dropped anywhere else on the page must not navigate away from it.
-      listen(document, "dragover", function (event) { event.preventDefault(); });
-      listen(document, "drop", function (event) { event.preventDefault(); });
+      // What is dropped elsewhere on the viewer, and a file dropped where the page has nothing, must not navigate away.
+      // The page's own elements keep their drops.
+      var keep = function (event) {
+        var el = DV.eventElement(event);
+        var types = (event.dataTransfer && event.dataTransfer.types) || [];
+        if (el && (DV.root.contains(el) || Array.prototype.indexOf.call(types, "Files") >= 0)) event.preventDefault();
+      };
+      listen(document, "dragover", keep);
+      listen(document, "drop", keep);
 
       // ---- the top bar ----------------------------------------------------------------------------------------------
 
@@ -755,6 +768,7 @@
         listeners.length = 0;
         closeSource(current);
         current = null;
+        api.source = api.patient = debugSource = null;
         if (!settled && rejectOpened) rejectOpened(abortError());
       },
     };

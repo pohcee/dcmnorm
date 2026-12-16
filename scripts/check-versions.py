@@ -59,7 +59,7 @@ WASM_PACKAGE_JSON = REPO_ROOT / "bindings" / "wasm" / "package.json"
 VIEWER_PACKAGE_JSON = REPO_ROOT / "viewer" / "package.json"
 VIEWER_PACKAGE_LOCK = REPO_ROOT / "viewer" / "package-lock.json"
 # The version the viewer shows in its top bar.
-VIEWER_PAGE = REPO_ROOT / "viewer" / "app" / "index.html"
+VIEWER_MARKUP = REPO_ROOT / "viewer" / "src" / "shell" / "markup.js"
 PYPROJECT = REPO_ROOT / "bindings" / "python" / "pyproject.toml"
 JAVA_DIR = REPO_ROOT / "bindings" / "java"
 # Each POM with the number of versions it pins: its own project version, and for a relocation POM
@@ -76,7 +76,7 @@ INDEX_JS_PATTERNS = [
     re.compile(rf"(bindingPackageVersion !== ')({VERSION})(')"),
     re.compile(rf"(expected )({VERSION})( but got)"),
 ]
-VIEWER_PAGE_VERSION = re.compile(rf'(<span class="dv-brand-version"[^>]*>v)({VERSION})(</span>)')
+VIEWER_MARKUP_VERSION = re.compile(rf'(<span class="dv-brand-version"[^>]*>v)({VERSION})(</span>)')
 PYPROJECT_VERSION = re.compile(rf'(?m)^(version = ")({PYPI_VERSION})(")')
 # A <version> right after one of our <artifactId>s: the project's own version and a relocation's
 # target version (the POMs have no dependencies or parents on these artifacts).
@@ -173,10 +173,10 @@ def binding_pins() -> list:
     lock = json.loads(VIEWER_PACKAGE_LOCK.read_text(encoding="utf-8"))
     pins.append((VIEWER_PACKAGE_LOCK, lock["version"], "semver"))
     pins.append((VIEWER_PACKAGE_LOCK, f'{lock["packages"][""]["version"]} (packages[""])', "semver"))
-    match = VIEWER_PAGE_VERSION.search(VIEWER_PAGE.read_text(encoding="utf-8"))
+    match = VIEWER_MARKUP_VERSION.search(VIEWER_MARKUP.read_text(encoding="utf-8"))
     if not match:
-        sys.exit(f"no version shown in {VIEWER_PAGE}")
-    pins.append((VIEWER_PAGE, match.group(2), "semver"))
+        sys.exit(f"no version shown in {VIEWER_MARKUP}")
+    pins.append((VIEWER_MARKUP, match.group(2), "semver"))
     match = PYPROJECT_VERSION.search(PYPROJECT.read_text(encoding="utf-8"))
     if not match:
         sys.exit(f"no [project] version in {PYPROJECT}")
@@ -209,8 +209,8 @@ def set_binding_versions(version: str) -> None:
     lock["version"] = version
     lock["packages"][""]["version"] = version
     VIEWER_PACKAGE_LOCK.write_text(json.dumps(lock, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    text = VIEWER_PAGE.read_text(encoding="utf-8")
-    VIEWER_PAGE.write_text(VIEWER_PAGE_VERSION.sub(rf"\g<1>{version}\g<3>", text, count=1), encoding="utf-8")
+    text = VIEWER_MARKUP.read_text(encoding="utf-8")
+    VIEWER_MARKUP.write_text(VIEWER_MARKUP_VERSION.sub(rf"\g<1>{version}\g<3>", text, count=1), encoding="utf-8")
     text = PYPROJECT.read_text(encoding="utf-8")
     PYPROJECT.write_text(PYPROJECT_VERSION.sub(rf"\g<1>{pypi_version(version)}\g<3>", text, count=1), encoding="utf-8")
     for pom, count in POMS:

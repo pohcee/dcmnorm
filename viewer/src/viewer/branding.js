@@ -1,6 +1,6 @@
-// The viewer's name, logo, help link and notice. A classic script (the page loads it before viewer-chrome.js); Node tests
-// load it through the module.exports guard below. applyBranding(doc, overrides) fills every [data-dv-brand=name|logo|help|
-// home|notice] element, so an embedding page can rebrand the viewer without editing its markup.
+// The viewer's name, logo, help link and notice. A classic script; Node tests load it through the module.exports guard
+// below. applyBranding(root, overrides) fills every [data-dv-brand=name|logo|help|home|notice] element under `root`:
+// DcmnormViewer.start (src/start.js) does, with the host's `branding`. The page's title is the page's own.
 (function (root) {
   "use strict";
 
@@ -17,8 +17,8 @@
     notice: "Not for diagnostic use",
   };
 
-  function each(doc, kind, fn) {
-    var list = doc.querySelectorAll("[data-dv-brand=" + kind + "]");
+  function each(root, kind, fn) {
+    var list = root.querySelectorAll("[data-dv-brand=" + kind + "]");
     for (var i = 0; i < list.length; i++) fn(list[i]);
   }
 
@@ -26,17 +26,16 @@
   var applied = null;
 
   // branding: a Partial<Branding>; a missing or empty field keeps the default.
-  function applyBranding(doc, branding) {
+  function applyBranding(root, branding) {
     var b = {};
     var given = branding || {};
     Object.keys(Branding).forEach(function (k) { b[k] = given[k] || Branding[k]; });
     applied = b;
-    each(doc, "name", function (el) { el.textContent = b.name; });
-    each(doc, "notice", function (el) { el.textContent = b.notice; });
-    each(doc, "logo", function (el) { el.setAttribute("src", b.logoUrl); el.setAttribute("alt", b.name); });
-    each(doc, "help", function (el) { el.setAttribute("href", b.helpUrl); });
-    each(doc, "home", function (el) { el.setAttribute("href", b.homeUrl); });
-    if (typeof doc.title === "string") doc.title = b.name;
+    each(root, "name", function (el) { el.textContent = b.name; });
+    each(root, "notice", function (el) { el.textContent = b.notice; });
+    each(root, "logo", function (el) { el.setAttribute("src", b.logoUrl); el.setAttribute("alt", b.name); });
+    each(root, "help", function (el) { el.setAttribute("href", b.helpUrl); });
+    each(root, "home", function (el) { el.setAttribute("href", b.homeUrl); });
   }
 
   function current() {
@@ -46,10 +45,6 @@
   }
 
   var api = { applyBranding: applyBranding, current: current, Branding: Branding };
-  if (root) {
-    root.DVBranding = api;
-    // The page's markup carries the defaults already; this lets a host's overrides (window.DV_BRANDING) win.
-    if (root.document) root.document.addEventListener("DOMContentLoaded", function () { applyBranding(root.document, root.DV_BRANDING); });
-  }
+  if (root) root.DVBranding = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof window !== "undefined" ? window : null);

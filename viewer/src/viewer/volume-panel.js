@@ -5,6 +5,7 @@
  * wires the controls (once, from ViewportGrid) and paints them from that state (from
  * ViewportController._updateMprToolControls, like the preset picker next to them).
  */
+(function (DV, $) {
 
 // dispatch(fn): ViewportGrid's "run fn on the active pane".
 function wireVolumePanel(dispatch) {
@@ -52,7 +53,7 @@ function paintVolumePanel(mpr) {
   if (!mpr || !mpr.isVolumeRendering()) return;
   const $panel = $("#vr-pane-controls");
   if (!$panel.length) return;
-  const side = vrStandardViewOf(mpr.rowDir, mpr.colDir);
+  const side = DV.vrStandardViewOf(mpr.rowDir, mpr.colDir);
   $panel.find("[data-vr-camera]").each((_, button) => {
     const on = button.getAttribute("data-vr-camera") === side;
     button.classList.toggle("active", on);
@@ -62,10 +63,10 @@ function paintVolumePanel(mpr) {
   $panel.find("input[type=range][data-vr-axis]").each((_, input) => {
     const axis = axes.find((a) => a && a.id === input.getAttribute("data-vr-axis"));
     if (!axis) return;
-    const value = Math.round(vrCropCut(mpr.vrCrop, axis, input.getAttribute("data-vr-side")) * 100);
+    const value = Math.round(DV.vrCropCut(mpr.vrCrop, axis, input.getAttribute("data-vr-side")) * 100);
     if (Number(input.value) !== value) input.value = String(value);
   });
-  $("#vr-crop-reset").prop("disabled", vrIsFullCrop(mpr.vrCrop));
+  $("#vr-crop-reset").prop("disabled", DV.vrIsFullCrop(mpr.vrCrop));
   const follow = !!mpr.vrClip.follow;
   $("#vr-clip-toggle").prop("checked", follow);
   $("#vr-clip-flip").prop("checked", follow && !!mpr.vrClip.flip).prop("disabled", !follow);
@@ -78,3 +79,7 @@ function paintVolumePanel(mpr) {
   }
   $("#vr-clip-hint").text(hint);
 }
+
+// What other files use.
+Object.assign(DV, { wireVolumePanel, paintVolumePanel });
+})((globalThis.DV = globalThis.DV || {}), globalThis.DV.$);

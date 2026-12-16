@@ -1061,7 +1061,7 @@ impl Dpb {
             // then long-term frames by LongTermFrameIdx, each split into
             // fields of alternating parity
             let mut frames = Self::field_groups(refs);
-            frames.sort_by_key(|f| core::cmp::Reverse(frame_num_wrap(&f[0])));
+            sort_few(&mut frames, |f| core::cmp::Reverse(frame_num_wrap(&f[0])));
             if let Some((at, unseen)) = self.unseen_in_p_list(frames.len(), is_field_pic) {
                 frames.insert(at, vec![unseen]);
             }
@@ -1069,7 +1069,7 @@ impl Dpb {
             list.extend(self.long_term_fields(bottom_field_flag));
             return list;
         }
-        refs.sort_by_key(|p| core::cmp::Reverse(frame_num_wrap(p)));
+        sort_few(&mut refs, |p| core::cmp::Reverse(frame_num_wrap(p)));
         if let Some((at, unseen)) = self.unseen_in_p_list(refs.len(), is_field_pic) {
             refs.insert(at, unseen);
         }
@@ -1158,7 +1158,7 @@ impl Dpb {
     /// ascending LongTermFrameIdx, split into alternating-parity fields.
     fn long_term_fields(&self, bottom_field_flag: bool) -> Vec<Listed> {
         let mut lt = self.long_term_refs(true);
-        lt.sort_by_key(|p| p.long_term_frame_idx);
+        sort_few(&mut lt, |p| p.long_term_frame_idx);
         let mut frames: Vec<Vec<Listed>> = Vec::new();
         for p in lt {
             let same = |f: &&mut Vec<Listed>| f[0].long_term_frame_idx == p.long_term_frame_idx;
@@ -1189,13 +1189,13 @@ impl Dpb {
             .filter(|f| poc(f) <= current_poc)
             .cloned()
             .collect();
-        before.sort_by_key(|f| core::cmp::Reverse(poc(f)));
+        sort_few(&mut before, |f| core::cmp::Reverse(poc(f)));
         let mut after: Vec<_> = frames
             .iter()
             .filter(|f| poc(f) > current_poc)
             .cloned()
             .collect();
-        after.sort_by_key(|f| poc(f));
+        sort_few(&mut after, |f| poc(f));
         let ordered: Vec<_> = if after_first {
             after.into_iter().chain(before).collect()
         } else {
@@ -1313,14 +1313,14 @@ impl Dpb {
             .filter(|p| p.order() <= current_poc)
             .cloned()
             .collect();
-        before.sort_by_key(|a| core::cmp::Reverse(a.order())); // descending
+        sort_few(&mut before, |a| core::cmp::Reverse(a.order())); // descending
 
         let mut after: Vec<_> = short_term
             .iter()
             .filter(|p| p.order() > current_poc)
             .cloned()
             .collect();
-        after.sort_by_key(|a| a.order()); // ascending
+        sort_few(&mut after, |a| a.order()); // ascending
 
         before.extend(after);
 
@@ -1369,14 +1369,14 @@ impl Dpb {
             .filter(|p| p.order() > current_poc)
             .cloned()
             .collect();
-        after.sort_by_key(|a| a.order()); // ascending
+        sort_few(&mut after, |a| a.order()); // ascending
 
         let mut before: Vec<_> = short_term
             .iter()
             .filter(|p| p.order() <= current_poc)
             .cloned()
             .collect();
-        before.sort_by_key(|a| core::cmp::Reverse(a.order())); // descending
+        sort_few(&mut before, |a| core::cmp::Reverse(a.order())); // descending
 
         after.extend(before);
 
@@ -2016,7 +2016,7 @@ impl Dpb {
     /// Used to append to reference lists after short-term refs (spec 8.2.4.2.1, 8.2.4.2.3).
     fn long_term_ref_list(&self) -> Vec<Listed> {
         let mut refs = self.long_term_refs(false);
-        refs.sort_by_key(|p| p.long_term_frame_idx);
+        sort_few(&mut refs, |p| p.long_term_frame_idx);
         refs
     }
 
@@ -2027,9 +2027,42 @@ impl Dpb {
     }
 }
 
+/// `sort_by_key` for lists of pictures, which hold no more than 32 frames or 64 fields. Equal keys
+/// keep their order, as there.
+///
+/// Written by hand for the size of the WebAssembly module: the standard library's sort is made for
+/// long lists, and its code comes again with each use. These ten took 20 KB of the compressed module.
+fn sort_few<T, K: Ord>(list: &mut [T], key: impl Fn(&T) -> K) {
+    for end in 1..list.len() {
+        let mut at = end;
+        while at > 0 && key(&list[at]) < key(&list[at - 1]) {
+            list.swap(at, at - 1);
+            at -= 1;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sort_for_short_lists_is_that_of_the_standard_library() {
+        for seed in 0..500u32 {
+            let next = |n: &mut u32| {
+                *n = n.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                *n >> 16
+            };
+            let mut n = seed;
+            // Few different keys, so that many are equal.
+            let mut list: Vec<(u32, u32)> =
+                (0..seed % 33).map(|at| (next(&mut n) % 9, at)).collect();
+            let mut expected = list.clone();
+            expected.sort_by_key(|item| core::cmp::Reverse(item.0));
+            sort_few(&mut list, |item| core::cmp::Reverse(item.0));
+            assert_eq!(list, expected);
+        }
+    }
 
     /// Damaged or hostile streams mark pictures in ways that the standard forbids. Whatever they
     /// do, no more than 16 frames are kept.

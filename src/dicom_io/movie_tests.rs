@@ -1,4 +1,4 @@
-//! Movies of rendered frames. Nothing here needs FFmpeg.
+//! Movies of rendered frames.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};

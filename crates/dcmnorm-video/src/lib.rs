@@ -1,5 +1,5 @@
 //! Native video support for dcmnorm: frames, colour conversion and the codecs
-//! (MPEG-2 and H.264, each to decode and to encode). DICOM-free, no C, no unsafe.
+//! (MPEG-2 and H.264, each to decode and to encode, and HEVC to decode). DICOM-free, no C, no unsafe.
 
 #![forbid(unsafe_code)]
 
@@ -10,9 +10,13 @@ mod cut;
 mod frame;
 #[cfg(feature = "video-h264")]
 pub mod h264;
+#[cfg(feature = "video-hevc")]
+pub mod hevc;
 #[cfg(feature = "video-h264")]
 pub mod movie;
 pub mod mpeg2;
+#[cfg(any(feature = "video-h264", feature = "video-hevc"))]
+mod nal;
 mod segment;
 
 pub use color::{from_grey8, from_rgb8, to_grey8, to_rgb8};
@@ -141,12 +145,39 @@ enum Headers {
     Mpeg2(mpeg2::StreamHeaders),
     #[cfg(feature = "video-h264")]
     H264(h264::StreamState),
+    #[cfg(feature = "video-hevc")]
+    Hevc(hevc::StreamState),
 }
 
 impl VideoIndex {
     /// How many frames the stream holds (two fields of one frame count once).
     pub fn frame_count(&self) -> u32 {
         self.units.len() as u32
+    }
+
+    /// How many pictures at the start of the stream are no frames, because they are predicted from
+    /// what came before it: the leading (RASL) pictures of an HEVC stream that starts at a CRA or
+    /// BLA picture. Whoever counted the pictures of the file may have counted them.
+    pub fn leading_pictures_left_out(&self) -> u32 {
+        match &self.headers {
+            #[cfg(feature = "video-hevc")]
+            Headers::Hevc(state) => state.left_out,
+            _ => 0,
+        }
+    }
+
+    /// Whether something behind the last slice of an HEVC stream, which looks like a damaged NAL
+    /// unit, was taken for stray bytes. It may have been a last picture.
+    ///
+    /// `false` doesn't mean that nothing is lost. A last picture whose start code, type or layer is
+    /// damaged is gone without a sign. Only the number of frames shows it, so compare that with what
+    /// the file says in any case.
+    pub fn has_trailer(&self) -> bool {
+        match &self.headers {
+            #[cfg(feature = "video-hevc")]
+            Headers::Hevc(state) => state.trailer,
+            _ => false,
+        }
     }
 
     /// The segment whose `frames` contain display frame `frame`.
@@ -160,7 +191,7 @@ impl VideoIndex {
 }
 
 /// Lists every picture of a bare stream and splits it into segments that decode independently.
-/// HEVC is `Unsupported`, and so is H.264 without the Cargo feature `video-h264`.
+/// H.264 and HEVC are `Unsupported` without the Cargo features `video-h264` and `video-hevc`.
 pub fn index(stream: &[u8], codec: VideoCodec, limits: &Limits) -> Result<VideoIndex, VideoError> {
     match codec {
         VideoCodec::Mpeg2 => mpeg2::index(stream, limits),
@@ -168,7 +199,10 @@ pub fn index(stream: &[u8], codec: VideoCodec, limits: &Limits) -> Result<VideoI
         VideoCodec::H264 => h264::index(stream, limits),
         #[cfg(not(feature = "video-h264"))]
         VideoCodec::H264 => Err(VideoError::Unsupported("H.264, in this build".into())),
-        VideoCodec::Hevc => Err(VideoError::Unsupported("HEVC indexing".into())),
+        #[cfg(feature = "video-hevc")]
+        VideoCodec::Hevc => hevc::index(stream, limits),
+        #[cfg(not(feature = "video-hevc"))]
+        VideoCodec::Hevc => Err(VideoError::Unsupported("HEVC, in this build".into())),
     }
 }
 
@@ -212,6 +246,8 @@ pub fn decoded_pictures(
         SegmentFrames::Mpeg2(decoder) => decoder.count_pictures(),
         #[cfg(feature = "video-h264")]
         SegmentFrames::H264(_) => h264::decoded_pictures(stream, index, segment, wanted),
+        #[cfg(feature = "video-hevc")]
+        SegmentFrames::Hevc(_) => hevc::decoded_pictures(stream, index, segment, wanted),
     }
 }
 
@@ -292,6 +328,8 @@ fn joined(index: &VideoIndex, from: usize) -> Option<(Segment, usize)> {
         (Headers::Mpeg2(_), _) => None,
         #[cfg(feature = "video-h264")]
         (Headers::H264(_), from) => h264::joined(index, from),
+        #[cfg(feature = "video-hevc")]
+        (Headers::Hevc(_), _) => None,
     }
 }
 
@@ -313,6 +351,8 @@ enum SegmentFrames<'a> {
     Mpeg2(Box<mpeg2::SegmentDecoder<'a>>),
     #[cfg(feature = "video-h264")]
     H264(Box<h264::SegmentDecoder<'a>>),
+    #[cfg(feature = "video-hevc")]
+    Hevc(Box<hevc::SegmentDecoder<'a>>),
 }
 
 impl SegmentFrames<'_> {
@@ -322,6 +362,8 @@ impl SegmentFrames<'_> {
             SegmentFrames::Mpeg2(_) => false,
             #[cfg(feature = "video-h264")]
             SegmentFrames::H264(decoder) => decoder.went_back(),
+            #[cfg(feature = "video-hevc")]
+            SegmentFrames::Hevc(_) => false,
         }
     }
 }
@@ -334,6 +376,8 @@ impl Iterator for SegmentFrames<'_> {
             SegmentFrames::Mpeg2(decoder) => decoder.next(),
             #[cfg(feature = "video-h264")]
             SegmentFrames::H264(decoder) => decoder.next(),
+            #[cfg(feature = "video-hevc")]
+            SegmentFrames::Hevc(decoder) => decoder.next(),
         }
     }
 }
@@ -380,7 +424,13 @@ fn frames_of<'a>(
         }
         #[cfg(not(feature = "video-h264"))]
         VideoCodec::H264 => Err(VideoError::Unsupported("H.264, in this build".into())),
-        VideoCodec::Hevc => Err(VideoError::Unsupported("HEVC decoding".into())),
+        #[cfg(feature = "video-hevc")]
+        VideoCodec::Hevc => {
+            let decoder = hevc::SegmentDecoder::new(stream, index, segment, wanted)?;
+            Ok(SegmentFrames::Hevc(Box::new(decoder)))
+        }
+        #[cfg(not(feature = "video-hevc"))]
+        VideoCodec::Hevc => Err(VideoError::Unsupported("HEVC, in this build".into())),
     }
 }
 

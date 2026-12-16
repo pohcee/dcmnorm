@@ -87,7 +87,7 @@ test.describe("write path: Save", () => {
     const { id } = await addLength(page);
     await saveButton(page).click();
     await expect(page.locator("#status-text")).toContainText("Saved 1 object");
-    await page.evaluate((rid) => studyStore.getMeasurementStore().update(rid, { points: [[6, 6], [30, 30]] }), id); // eslint-disable-line no-undef
+    await page.evaluate((rid) => DV.studyStore.getMeasurementStore().update(rid, { points: [[6, 6], [30, 30]] }), id); // eslint-disable-line no-undef
     await expect(badge(page)).toHaveText("1");
     await saveButton(page).click();
     await expect.poll(() => opfsFiles(page, FOLDER).then((f) => f.length)).toBe(2);
@@ -97,7 +97,7 @@ test.describe("write path: Save", () => {
     await startOnOpfs(page, FOLDER);
     await openFindings(page);
     await expect(page.locator("#findings-measurements .fm-row")).toHaveCount(1);
-    const points = await page.evaluate(() => studyStore.getMeasurementStore().list({}).map((r) => r.points)); // eslint-disable-line no-undef
+    const points = await page.evaluate(() => DV.studyStore.getMeasurementStore().list({}).map((r) => r.points)); // eslint-disable-line no-undef
     expect(points).toEqual([[[6, 6], [30, 30]]]);
     await expect(prThumbs(page)).toHaveCount(1);
   });
@@ -143,7 +143,8 @@ test.describe("write path: Save", () => {
   test("the name prompt asked again while the last one is still fading out stays open", async ({ page, consoleErrors }) => {
     await open(page, consoleErrors, { name: null });
     const asked = await page.evaluate(async () => {
-      // A host page's modal may fade (Bootstrap's .fade): its hidden.bs.modal comes ~300 ms after the hide.
+      await DcmnormViewer.start(); // the dialog is there with the viewer
+      // A modal may fade (Bootstrap's .fade): its hidden.bs.modal comes ~300 ms after the hide.
       document.getElementById("dv-identity-modal").classList.add("fade");
       const none = { current: () => null, set() {} };
       const first = DVIdentity.ensure(none).catch((e) => e.name);
@@ -166,6 +167,7 @@ test.describe("write path: Save", () => {
   test("the name prompt asked again after the modal hid but while its backdrop fades stays open", async ({ page, consoleErrors }) => {
     await open(page, consoleErrors, { name: null });
     const asked = await page.evaluate(async () => {
+      await DcmnormViewer.start(); // the dialog is there with the viewer
       const modal = document.getElementById("dv-identity-modal");
       modal.classList.add("fade");
       const none = { current: () => null, set() {} };
@@ -174,8 +176,8 @@ test.describe("write path: Save", () => {
       document.getElementById("dv-identity-cancel").click();
       const firstResult = await first;
       // The modal element is hidden first; the backdrop is still there, and hidden.bs.modal still to come.
-      for (let i = 0; i < 200 && $(modal).is(":visible"); i += 1) await new Promise((r) => setTimeout(r, 5));
-      const inBackdropPhase = !$(modal).is(":visible") && !!$(modal).data("bs.modal").$backdrop;
+      for (let i = 0; i < 200 && DV.$(modal).is(":visible"); i += 1) await new Promise((r) => setTimeout(r, 5));
+      const inBackdropPhase = !DV.$(modal).is(":visible") && !!DV.$(modal).data("bs.modal").$backdrop;
       window.__second = DVIdentity.ensure(none).then((who) => who.name, (e) => e.name);
       const early = await Promise.race([window.__second, new Promise((r) => setTimeout(() => r("pending"), 800))]);
       return { firstResult, inBackdropPhase, early };
@@ -238,8 +240,8 @@ test.describe("write path: Save", () => {
     }
     expect(last).toBeGreaterThanOrEqual(0);
     await items.nth(last).dblclick();
-    const selected = () => page.evaluate(() => { const e = studyStore.getEntry(getStudyUid()); return e.seriesList[e.selection.seriesIndex].id; }); // eslint-disable-line no-undef
-    const highlighted = () => page.evaluate(() => { const e = studyStore.getEntry(getStudyUid()); return Array.from(document.querySelectorAll(`.thumb-item[data-study-uid="${getStudyUid()}"].selected, .thumb-item[data-study-uid="${getStudyUid()}"].active`)).map((el) => e.seriesList[Number(el.dataset.index)].id); }); // eslint-disable-line no-undef
+    const selected = () => page.evaluate(() => { const e = DV.studyStore.getEntry(DV.getStudyUid()); return e.seriesList[e.selection.seriesIndex].id; }); // eslint-disable-line no-undef
+    const highlighted = () => page.evaluate(() => { const e = DV.studyStore.getEntry(DV.getStudyUid()); return Array.from(document.querySelectorAll(`.thumb-item[data-study-uid="${DV.getStudyUid()}"].selected, .thumb-item[data-study-uid="${DV.getStudyUid()}"].active`)).map((el) => e.seriesList[Number(el.dataset.index)].id); }); // eslint-disable-line no-undef
     const before = await selected();
     const markedBefore = await highlighted();
     await addLength(page, { seriesUid: before, index: 3 });
@@ -297,7 +299,7 @@ test.describe("write path: Save", () => {
     await expect(page.locator("#key-images-strip .kis-tile .kis-mark")).toHaveText("\u2713");
     await expect(page.locator("#key-images-strip .kis-tile.is-stored")).toHaveCount(1);
     await expect(badge(page)).toHaveText("");
-    expect(await page.evaluate(() => KeyImages.title().value)).toBe("113000");
+    expect(await page.evaluate(() => DV.KeyImages.title().value)).toBe("113000");
   });
 
   test("removing the last key image saves a tombstone: nothing comes back", async ({ page, consoleErrors }) => {
@@ -326,7 +328,7 @@ test.describe("write path: Save", () => {
   test("a sink without kos keeps key images hidden", async ({ page, consoleErrors }) => {
     await open(page, consoleErrors);
     await startOnOpfs(page, FOLDER, { sink: "fails" });
-    expect(await page.evaluate(() => KeyImages.isActive())).toBe(false);
+    expect(await page.evaluate(() => DV.KeyImages.isActive())).toBe(false);
     await page.locator("#viewport-grid").click({ position: { x: 20, y: 20 } });
     await page.keyboard.press("k");
     await expect(page.locator(".hud-key")).toHaveCount(0);
@@ -416,7 +418,7 @@ test.describe("write path: save image as DICOM", () => {
     await expect(dicomButton(page)).toBeHidden();
     // The toolbar does not paint again: the session's own refresh has to show the button.
     await page.evaluate(() => {
-      for (const c of viewportGrid.controllers) c._showSaveImageDicom = () => {}; // eslint-disable-line no-undef
+      for (const c of DV.viewportGrid.controllers) c._showSaveImageDicom = () => {}; // eslint-disable-line no-undef
     });
     expect(await page.evaluate(() => window.__activateSave())).toBe(true);
     await expect(dicomButton(page)).toBeVisible();
@@ -514,14 +516,14 @@ test.describe("write path: report", () => {
     await page.keyboard.press("k");
     await expect(page.locator("#key-images-strip .kis-tile")).toHaveCount(1);
     const count = await page.evaluate(() => {
-      const [one] = KeyImages.items();
-      KeyImages.setItems(Array.from({ length: 201 }, (_, i) => ({ ...one, id: `r${i}`, frame: i + 1 })));
-      return KeyImages.items().length;
+      const [one] = DV.KeyImages.items();
+      DV.KeyImages.setItems(Array.from({ length: 201 }, (_, i) => ({ ...one, id: `r${i}`, frame: i + 1 })));
+      return DV.KeyImages.items().length;
     });
     expect(count).toBe(201);
     await expect(page.locator("#key-images-strip .kis-over")).toContainText("201 key images, more than 200");
     await expect(page.locator("#key-images-strip .kis-count")).toHaveText("201");
-    await page.evaluate(() => KeyImages.setItems(KeyImages.items().slice(1)));
+    await page.evaluate(() => DV.KeyImages.setItems(DV.KeyImages.items().slice(1)));
     await expect(page.locator("#key-images-strip .kis-over")).toBeHidden();
   });
 

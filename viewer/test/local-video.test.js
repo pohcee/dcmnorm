@@ -17,7 +17,7 @@ test.before(async () => {
   wasm = await F.loadWasm();
 });
 
-const clip = (name) => new Uint8Array(fs.readFileSync(path.join(CLIPS, name.startsWith("h264") ? "h264" : "mpeg2", `${name}.dcm`)));
+const clip = (name) => new Uint8Array(fs.readFileSync(path.join(CLIPS, /^(h264|hevc)_/.exec(name)?.[1] || "mpeg2", `${name}.dcm`)));
 
 // A source over one clip. `jobs` has every job its workers got, in order.
 async function open(bytes, opts = {}) {
@@ -51,7 +51,7 @@ function expected(bytes, k, grey) {
 }
 
 test("a video is a frame stack like any other: every frame, in order, decoded by segments, indexed once", async () => {
-  const clips = [["ipb_open", false], ["grey", true], ["ipb_closed_ts", false], ["h264_open_gop", false], ["h264_grey", true], ["h264_open_gop_mp4", false], ["h264_422_10bit", false]];
+  const clips = [["ipb_open", false], ["grey", true], ["ipb_closed_ts", false], ["h264_open_gop", false], ["h264_grey", true], ["h264_open_gop_mp4", false], ["h264_422_10bit", false], ["hevc_open_gop", false], ["hevc_main10", false]];
   for (const [name, grey] of clips) {
     const bytes = clip(name);
     const { source, jobs, ask, videoJobs } = await open(bytes);
@@ -175,6 +175,28 @@ test("a damaged frame is black and named with its reason; the others are good", 
   }
 });
 
+test("the frame that a reason names is a damaged one, in the pane's numbers too, for every codec", async () => {
+  const { damageOf } = require("../src/viewer/pane-video.js");
+  const flipped = (name, at) => {
+    const bytes = clip(name);
+    bytes[at] ^= 0xff;
+    return bytes;
+  };
+  for (const [codec, bytes] of [["MPEG-2", flipped("ipb_closed", 8000)], ["H.264", flipped("h264_open_gop", 8000)], ["HEVC", clip("hevc_lost_reference")]]) {
+    const { source, ids, ask } = await open(bytes);
+    await ask("studies.imageStackTexture");
+    const status = source.videoStatus(ids.studyInstanceUID, ids.sopInstanceUID);
+    const numbers = status.damagedFrames.map((f) => f.frameIndex + 1);
+    const named = numbers.map((n) => /from frame (\d+)/.exec(damageOf(status, n - 1))).filter(Boolean).map((m) => Number(m[1]));
+    assert.ok(named.length > 0, codec);
+    for (const n of named) assert.ok(numbers.includes(n), `${codec}: ${n} of ${numbers}`);
+    // And the one that the damage comes from. Counted from 0 it would be another.
+    const own = status.damagedFrames.filter((f) => !/from frame/.test(f.reason)).map((f) => f.frameIndex + 1);
+    assert.ok(named.some((n) => own.includes(n)), `${codec}: ${named}, from ${own}`);
+    source.close();
+  }
+});
+
 test("a keyframe that promised too much: its segment is decoded with the ones before it, and stays so", async () => {
   const bytes = F.h264File(clip("h264_open_gop"), F.brokenPromise(), 16, 4);
   for (const first of ["studies.imageStackTexture", "studies.render"]) {
@@ -192,9 +214,13 @@ test("a keyframe that promised too much: its segment is decoded with the ones be
 });
 
 test("a video that is refused says why", async () => {
-  for (const [name, why] of [["444", /4:4:4/], ["lossless", /lossless/], ["420_9bit", /bit depth/]]) {
-    const stream = fs.readFileSync(path.join(CLIPS, `h264/upstream/unsupported_${name}.h264`));
-    const { source, ask } = await open(F.h264File(clip("h264_open_gop"), stream, 64, 1));
+  for (const [from, name, why] of [
+    ["h264_open_gop", "h264/upstream/unsupported_444.h264", /4:4:4/],
+    ["h264_open_gop", "h264/upstream/unsupported_lossless.h264", /lossless/],
+    ["h264_open_gop", "h264/upstream/unsupported_420_9bit.h264", /bit depth/],
+    ["hevc_main", "hevc/upstream/unsupported_422_x265_64x64.h265", /4:2:2/],
+  ]) {
+    const { source, ask } = await open(F.h264File(clip(from), fs.readFileSync(path.join(CLIPS, name)), 64, 1));
     for (const action of ["studies.imageStackTexture", "studies.render", "studies.videoInfo"]) {
       await assert.rejects(ask(action), (error) => error.code === "LOCAL_UNSUPPORTED_VIDEO" && why.test(error.reason) && why.test(error.message), name);
     }

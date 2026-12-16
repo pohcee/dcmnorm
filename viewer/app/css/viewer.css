@@ -1,7 +1,13 @@
+/* The viewer's element (src/index.js), as large as the page's element it is in, and nothing of the viewer is outside
+   it: `contain` makes it what `position: fixed` refers to, and clips. Its size is what vh, vw and the width conditions
+   of these sheets are about (scripts/build-css.mjs). The padding is the top bar's and the status bar's. */
 body {
+  position: relative;
+  contain: strict;
+  container: dv-viewer / size;
+  height: 100%;
   background: var(--bg-darker);
   color: var(--text-light);
-  min-height: 100vh;
   padding-top: 70px;
   padding-bottom: 30px;
 }
@@ -9,8 +15,8 @@ body {
 /* Chrome-less viewer: a reading station's primary viewer window (DVReadingStation.isChromeless)
    gets .embedded-viewer plus .station-viewer: its worklist, logout and org live in the main window,
    so the portal navbar is hidden and the patient-info/tools bar is its top row (no banner;
-   the secondary screens mirror that row). Toggled by src/viewer/viewer-chrome.js at the top of <body>,
-   before first paint. Only layout changes with these classes; the reading bar, report panel and
+   the secondary screens mirror that row). Set by mount() (src/index.js) before first paint.
+   Only layout changes with these classes; the reading bar, report panel and
    status bar stay. */
 body.embedded-viewer {
   padding-top: 0;
@@ -22,21 +28,11 @@ body.embedded-viewer nav.navbar {
 
 .viewer-shell {
   display: grid;
-  grid-template-columns: 180px 1fr;
+  grid-template-columns: 180px minmax(0, 1fr);
   grid-template-rows: auto 1fr;
   gap: 0;
-  height: calc(100vh - 100px);
+  height: 100%;
   padding: 0;
-}
-
-/* Only the 70px navbar goes away in chrome-less mode - `.viewer-statusbar` (the "connected"/WS
-   status bar) is still shown, still `position: fixed; bottom: 0; height: 30px` (see its own
-   rule below), and `body`'s own 30px padding-bottom above still exists to reserve room for
-   it. Without this override the shell kept reserving the full 100px anyway (a dead strip at
-   the bottom); overriding it to 0 outright (an earlier attempt at this fix) instead ran the
-   viewport a full 30px too far, right under the fixed statusbar. */
-body.embedded-viewer .viewer-shell {
-  height: calc(100vh - 30px);
 }
 
 .viewer-card {
@@ -1097,6 +1093,10 @@ body.embedded-viewer .viewer-shell {
   border: 1px solid rgba(255, 255, 255, 0.2);
 }
 
+.thumb-badge > .fas {
+  font-size: 12px;
+}
+
 .thumb-modality {
   background: rgba(44, 91, 149, 0.8);
   border-color: rgba(95, 168, 255, 0.4);
@@ -1351,6 +1351,8 @@ body.embedded-viewer .viewer-shell {
   position: fixed;
   z-index: 2050;
   min-width: 210px;
+  max-height: calc(100% - 8px);
+  overflow-y: auto;
   padding: 4px 0;
   background: var(--card-bg, #21262d);
   border: 1px solid var(--border-color, #30363d);
@@ -1749,10 +1751,9 @@ body.embedded-viewer .viewer-shell {
 
 /* Pixel/voxel value probe - follows the cursor rather than living in one of the
    four corner HUD slots (all already occupied - see the per-pane HUD comment in
-   viewport-controller.js). `position: fixed` since ViewportController._updatePixelProbe sets
-   left/top directly from the mousemove event's clientX/clientY (viewport-relative already,
-   and unaffected by this pane's own pan/zoom/rotate CSS transform since that transform is
-   applied to .viewer-image/.viewer-gpu-canvas, not to any ancestor of this element). Offset up
+   viewport-controller.js). `position: fixed`: its left/top are the pointer's, in the viewer's
+   element (ViewportController._updatePixelProbe), unaffected by this pane's own pan/zoom/rotate CSS transform: that is
+   applied to .viewer-image/.viewer-gpu-canvas, not to any ancestor of this element. Offset up
    and to the right of the actual cursor tip so the readout isn't hidden under the pointer. */
 .viewport-probe-value {
   position: fixed;
@@ -2948,7 +2949,7 @@ body.station-viewer .surface-bar {
 
 @media (max-width: 900px) {
   .viewer-shell {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto 35vh 1fr;
   }
 

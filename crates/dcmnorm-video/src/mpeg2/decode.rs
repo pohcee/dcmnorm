@@ -191,6 +191,8 @@ impl<'a> SegmentDecoder<'a> {
             Headers::Mpeg2(headers) => Ok(headers),
             #[cfg(feature = "video-h264")]
             Headers::H264(_) => Err(wrong_index()),
+            #[cfg(feature = "video-hevc")]
+            Headers::Hevc(_) => Err(wrong_index()),
         }
     }
 

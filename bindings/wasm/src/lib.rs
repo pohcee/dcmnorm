@@ -31,6 +31,7 @@ use dcmnorm::dicom_io::{
     WsiLevelInfo, WsiRenderOptions, WsiRenderOutput, DEFAULT_WSI_MAX_OUTPUT_PIXELS,
 };
 use dcmnorm_core::Tag;
+use dcmnorm_core::{DataElement, PrimitiveValue, VR};
 use dcmnorm_dictionary::tags;
 use dcmnorm_object::DefaultDicomObject;
 use js_sys::{Array, Object, Reflect, Uint8Array};
@@ -1594,10 +1595,6 @@ impl DicomInstance {
     /// rendered), that per-frame attributes describe another number, that only one view of a stereo
     /// video is read or each frame holds both, or that the video is incomplete. `undefined` if
     /// there is nothing to say, the instance is no video, or its video stream can't be read.
-    ///
-    /// Not for HEVC in WebAssembly: its frames can't be counted here yet (counting them takes
-    /// FFmpeg, which this build does not have), so `undefined` for HEVC does not mean that the
-    /// video is healthy. The native bindings decode it in full to count, which takes time.
     #[wasm_bindgen(js_name = videoFrameCountNote)]
     pub fn video_frame_count_note(&self) -> Option<String> {
         dcm_video_frame_count_note(&self.object)
@@ -1773,9 +1770,23 @@ pub fn describe_wsi_files(files: Array) -> Result<JsWsiLevelList, JsError> {
 /// and its optical paths. Each entry of `headers` is a `Uint8Array` holding a whole file or just
 /// its bytes before Pixel Data (`FrameIndex.header`). The result is plain objects and arrays
 /// (maps are not `Map`s), so `JSON.stringify` of it is the shared `test/wsi_layout` shape.
+/// `series_instance_uid` is the series the headers are all of, where a correction isn't in the
+/// files yet; without it each header's own counts, and they have to agree.
 #[wasm_bindgen(js_name = describeWsiLayout)]
-pub fn describe_wsi_layout_js(headers: Array) -> Result<JsWsiSlideLayout, JsError> {
-    let objects = parse_wsi_files(&headers)?;
+pub fn describe_wsi_layout_js(
+    headers: Array,
+    #[wasm_bindgen(js_name = seriesInstanceUid)] series_instance_uid: Option<String>,
+) -> Result<JsWsiSlideLayout, JsError> {
+    let mut objects = parse_wsi_files(&headers)?;
+    if let Some(uid) = series_instance_uid {
+        for object in &mut objects {
+            object.put(DataElement::new(
+                dcmnorm_dictionary::tags::SERIES_INSTANCE_UID,
+                VR::UI,
+                PrimitiveValue::from(uid.as_str()),
+            ));
+        }
+    }
     let refs: Vec<&DefaultDicomObject> = objects.iter().collect();
     let layout = describe_wsi_layout(&refs).map_err(to_js_err)?;
     let value = wsi_layout_json(&layout)
@@ -1982,10 +1993,6 @@ pub fn render_frame(
 /// a stereo video is read or each frame holds both, or that the video is incomplete. `undefined` if
 /// there is nothing to say, the data is no video, or its video stream can't be read. Throws if
 /// `bytes` can't be read as DICOM.
-///
-/// Not for HEVC in WebAssembly: its frames can't be counted here yet (counting them takes FFmpeg,
-/// which this build does not have), so `undefined` for HEVC does not mean that the video is
-/// healthy. The native bindings decode it in full to count, which takes time.
 #[wasm_bindgen(js_name = videoFrameCountNote)]
 pub fn video_frame_count_note(bytes: &[u8]) -> Result<Option<String>, JsError> {
     let object = read_dicom_bytes(bytes).map_err(to_js_err)?;

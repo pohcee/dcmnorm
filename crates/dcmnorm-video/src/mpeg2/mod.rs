@@ -570,6 +570,8 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
             Headers::Mpeg2(headers) => forget_matrices(&mut headers.in_force, &gaps),
             #[cfg(feature = "video-h264")]
             Headers::H264(_) => {}
+            #[cfg(feature = "video-hevc")]
+            Headers::Hevc(_) => {}
         }
     }
     Ok(index)

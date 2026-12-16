@@ -28,11 +28,11 @@ for (const file of args) {
     await page.goto(`http://127.0.0.1:${port}/app/index.html`);
     const startedAt = Date.now();
     await page.locator("#local-input-files").setInputFiles(resolve(file));
-    await page.waitForFunction(() => typeof viewportGrid !== "undefined" && viewportGrid && viewportGrid.controllers[0] && viewportGrid.controllers[0]._currentDisplayMode, null, { polling: 20, timeout: 60000 });
+    await page.waitForFunction(() => typeof DV.viewportGrid !== "undefined" && DV.viewportGrid && DV.viewportGrid.controllers[0] && DV.viewportGrid.controllers[0]._currentDisplayMode, null, { polling: 20, timeout: 60000 });
     const openMs = Date.now() - startedAt;
     out[name] = await page.evaluate(
       async ({ fps, seconds }) => {
-        const c = viewportGrid.controllers[0];
+        const c = DV.viewportGrid.controllers[0];
         if (fps) c.playbackFps = fps;
         const before = { ...c.source.stats.video };
         let longest = 0;

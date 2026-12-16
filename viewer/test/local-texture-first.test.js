@@ -51,22 +51,25 @@ async function loadPane({ kind = "textureFirst", mprEligible = true, overlay = f
   const timers = [];
   const context = vm.createContext({
     DVPrivateTags: require("../src/viewer/private-tags.js"),
+    DVSeriesParts: require("../src/core/viewer-core/series-parts.js"),
     console, setTimeout, clearTimeout, setImmediate, performance, Blob, Uint8Array,
     URL: { createObjectURL: () => "blob:frame", revokeObjectURL() {} },
-    MprController: { isSeriesEligible: () => mprEligible },
-    resolveGpuRenderMode: () => true,
-    getGpuRenderModeOverride: () => null,
-    vcColorPassthroughEligible: () => false,
-    vcGetWindowLevelPresets: () => [],
-    VC_WINDOW_LEVEL_AUTO_INDEX: -2,
-    classifyDisplayQuality: (q) => q,
-    isLossyTransferSyntax: () => false,
-    opfsCache: { get: async () => null, set: async () => {} },
+    DV: {
+      MprController: { isSeriesEligible: () => mprEligible },
+      resolveGpuRenderMode: () => true,
+      getGpuRenderModeOverride: () => null,
+      vcColorPassthroughEligible: () => false,
+      vcGetWindowLevelPresets: () => [],
+      VC_WINDOW_LEVEL_AUTO_INDEX: -2,
+      classifyDisplayQuality: (q) => q,
+      isLossyTransferSyntax: () => false,
+      opfsCache: { get: async () => null, set: async () => {} },
+    },
   });
   for (const file of ["../src/viewer/study-store.js", "../src/viewer/viewport-controller.js"]) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, file), "utf8"), context, { filename: file });
   }
-  const VC = vm.runInContext("ViewportController", context);
+  const VC = context.DV.ViewportController;
   const pane = Object.create(VC.prototype);
   const upgrades = []; // _performGpuUpgrade calls: {sop, cacheOnly}
   const textures = []; // images drawn from their own texture (_renderCurrentSeriesImageViaGpu)
@@ -209,16 +212,16 @@ test("lossy prefetch: none for images drawn from textures on a textureFirst sour
       const store = new ss.StudyStore({ wsReady: true, wsRequest: async () => ({ metadata }) }, { headless: true });
       const entry = await store.getOrLoadStudy("1.2");
       store.source = makeSource(kind).source;
-      global.resolveGpuRenderMode = () => true;
-      global.vcHasOverlayPlane = () => overlay;
+      globalThis.DV.resolveGpuRenderMode = () => true;
+      globalThis.DV.vcHasOverlayPlane = () => overlay;
       try {
         store.queue = [];
         store.queuedKeys.clear();
         store.enqueueSeriesForPrefetch(entry, entry.seriesList[0], 0);
         counts[`${kind}${overlay ? "+overlay" : ""}`] = store.queue.filter((t) => t.type === "image").length;
       } finally {
-        delete global.resolveGpuRenderMode;
-        delete global.vcHasOverlayPlane;
+        delete globalThis.DV.resolveGpuRenderMode;
+        delete globalThis.DV.vcHasOverlayPlane;
       }
     }
   }

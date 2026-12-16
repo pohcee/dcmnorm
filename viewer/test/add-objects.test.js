@@ -2,6 +2,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
+(globalThis.DV = globalThis.DV || {}).$ = () => ({ length: 0 }); // the cache ring is not on this page
 const path = require("node:path");
 
 const LOCAL = path.join(__dirname, "../src/core/decode");
@@ -160,7 +161,6 @@ test("reloadStudyMetadata keeps series identity and remaps positions when a new 
   const events = [];
   const prev = globalThis.document;
   globalThis.document = { dispatchEvent: (e) => events.push(e) };
-  globalThis.$ = () => ({ length: 0 }); // the cache ring is not on this page
   try {
     const store = new StudyStore(source, {});
     const entry = await store.getOrLoadStudy("1.2.3");
@@ -197,7 +197,6 @@ test("reloadStudyMetadata keeps series identity and remaps positions when a new 
     assert.deepEqual(events[0].detail.seriesRemap, [1, 2]);
   } finally {
     globalThis.document = prev;
-    delete globalThis.$;
   }
 });
 
@@ -241,7 +240,6 @@ test("a new PR series sorting first: panes' active presentation state and fused 
   const events = [];
   const prev = globalThis.document;
   globalThis.document = { dispatchEvent: (e) => events.push(e) };
-  globalThis.$ = () => ({ length: 0 });
   try {
     const store = new StudyStore(source, { headless: true });
     const entry = await store.getOrLoadStudy("1.2.3");
@@ -270,7 +268,6 @@ test("a new PR series sorting first: panes' active presentation state and fused 
     assert.equal(entry.seriesList[2].seriesInstanceUID, "1.2.3.7");
   } finally {
     globalThis.document = prev;
-    delete globalThis.$;
   }
 });
 
@@ -300,7 +297,6 @@ test("positional holders follow their series after a reload: hanging plans, surf
   const events = [];
   const prev = globalThis.document;
   globalThis.document = { dispatchEvent: (e) => events.push(e) };
-  globalThis.$ = () => ({ length: 0 });
   try {
     const store = new StudyStore(source, { headless: true });
     const entry = await store.getOrLoadStudy("1.2.3");
@@ -362,7 +358,6 @@ test("positional holders follow their series after a reload: hanging plans, surf
     assert.deepEqual(hc.mainPlan[1], { studyUid: "1.2.3", seriesIndex: 0 });
   } finally {
     globalThis.document = prev;
-    delete globalThis.$;
   }
 });
 

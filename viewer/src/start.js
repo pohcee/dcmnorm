@@ -1,5 +1,6 @@
-// DcmnormViewer: the one call that starts the viewer on a page (app/index.html, or a host's page with the same markup and
-// scripts). A classic script, loaded after viewer-main.js; Node tests load it through the module.exports guard.
+// DcmnormViewer: starts the viewer over the markup and scripts mount() (src/index.js) put on the page; a host calls
+// mount(), which passes its options on. DV.DcmnormViewer is the viewer's own name for it. A classic script, loaded
+// after viewer-main.js; Node tests load it through the module.exports guard.
 //
 //   DcmnormViewer.start({ provider? | source?, studyUid?, sink?, plugins?, branding?, frameIndexCache?, wholeReadMaxBytes? })
 //       -> Promise<{ close(): Promise<void>, opened, supported }>
@@ -23,7 +24,7 @@
 //               (hanging-protocol-client.js): load, refresh, list, save, update, remove, reorder, on.
 //               registrationStore replaces the page's memory registration store and offers "Save registration to
 //               study": list, save, remove, store, each resolving { status, body } (registration-controller.js).
-//     branding  a Partial<Branding> (src/viewer/branding.js) applied to the page.
+//     branding  a Partial<Branding> (src/viewer/branding.js) applied to the viewer's markup.
 //     frameIndexCache  passed to DVStudySource.wasm: a FrameIndexCache (src/core/index/frame-index-cache.js), or false
 //               (no frame-index cache); default: the IndexedDB one.
 //     wholeReadMaxBytes  passed to DVStudySource.wasm: the largest file read whole (no frame index: no File Meta,
@@ -43,13 +44,10 @@
 //   DcmnormViewer.session: the running session, or null. DcmnormViewer.can(name) / plugins() / sink(): the running
 //   session's plugins and sink.
 //
-// Autostart: the page starts DcmnormViewer.start() on its own once the DOM is ready, unless it is told not to:
-// data-dv-autostart="false" on <html> or <body>, or window.DV_AUTOSTART = false set before then. A host that embeds the
-// viewer sets one of those and calls start({ provider }) or start({ source }) itself.
-//
 // "Open..." in the top bar, once a study is open, closes the session and reloads the page (the open screen again).
 (function (root) {
   "use strict";
+  var DV = (globalThis.DV = globalThis.DV || {});
 
   var PLUGINS = ["protocolStore", "registrationStore", "reporting", "identity"];
   var current = null; // { session, plugins, sink }
@@ -102,22 +100,22 @@
     return "This browser can't run the viewer: it needs " + missing.join(", ") + ". Try a current version of Chrome, Edge, Firefox or Safari.";
   }
 
-  function showUnsupported(doc, missing) {
-    var el = doc.getElementById("local-start-unsupported");
+  function showUnsupported(missing) {
+    var el = DV.byId("local-start-unsupported");
     if (el) {
       el.textContent = unsupportedText(missing);
       el.hidden = false;
     }
     ["local-start-choose", "local-start-progress", "local-patient-chooser"].forEach(function (id) {
-      var node = doc.getElementById(id);
+      var node = DV.byId(id);
       if (node) node.hidden = true;
     });
-    var start = doc.getElementById("local-start");
+    var start = DV.byId("local-start");
     if (start) start.hidden = false;
   }
 
   function setStatus(text) {
-    if (typeof root.setStatusText === "function") root.setStatusText(text);
+    if (typeof DV.setStatusText === "function") DV.setStatusText(text);
   }
 
   function abortError() {
@@ -134,11 +132,11 @@
       var bad = sourceProblem(opts.source);
       if (bad) return Promise.reject(new TypeError("DcmnormViewer.start: " + bad));
     }
-    var doc = root.document;
-    if (opts.branding && root.DVBranding) root.DVBranding.applyBranding(doc, opts.branding);
+    if (root.DVBranding && DV.root) root.DVBranding.applyBranding(DV.root, opts.branding);
 
     var shell = null;
     var teardown = null;
+    var unwire = null;
     var closed = false;
     var session = {
       supported: true,
@@ -148,6 +146,8 @@
           closed = true;
           if (shell) shell.close();
           if (teardown) teardown();
+          if (unwire) unwire();
+          shell = teardown = unwire = null;
           if (current && current.session === session) current = null;
         }
         return Promise.resolve();
@@ -167,15 +167,16 @@
       session.supported = false;
       session.opened = Promise.reject(new Error(unsupportedText(missing)));
       session.opened.catch(function () {});
-      showUnsupported(doc, missing);
+      showUnsupported(missing);
       setStatus("This browser can't run the viewer");
       return Promise.resolve(session);
     }
 
-    if (!root.DVLocalShell || typeof root.startViewer !== "function") {
+    if (!root.DVLocalShell || typeof DV.startViewer !== "function") {
       current = null;
       return Promise.reject(new Error("DcmnormViewer.start needs src/viewer/open-shell.js and src/viewer/viewer-main.js loaded first"));
     }
+    unwire = DV.wirePage();
     shell = root.DVLocalShell.open({
       setStatus: setStatus,
       provider: opts.provider,
@@ -195,7 +196,7 @@
       if (opts.sink === undefined && got.provider && root.DVSinks && current && current.session === session) {
         current.sink = root.DVSinks.defaultSinkFor(got.provider, root);
       }
-      teardown = root.startViewer(got.source, got.studyUid);
+      teardown = DV.startViewer(got.source, got.studyUid);
       return { studyUid: got.studyUid };
     });
     session.opened.catch(function (error) {
@@ -217,13 +218,6 @@
     var fic = root && root.DVFrameIndexCache;
     if (fic) jobs.push(fic.clearDefaultFrameIndexCache());
     return Promise.all(jobs).then(function () {}, function () {});
-  }
-
-  function autostartDisabled(win) {
-    if (win.DV_AUTOSTART === false) return true;
-    var doc = win.document;
-    var off = function (el) { return !!el && String(el.getAttribute("data-dv-autostart") || "").toLowerCase() === "false"; };
-    return off(doc.documentElement) || off(doc.body);
   }
 
   var api = {
@@ -248,16 +242,6 @@
     clearFrameIndexCache: clearFrameIndexCache,
   };
 
-  if (root && root.document) {
-    root.DcmnormViewer = api;
-    var go = function () {
-      if (autostartDisabled(root) || current) return;
-      start();
-    };
-    // After viewer-main.js's own ready handler (jQuery runs ready handlers in order).
-    if (root.jQuery) root.jQuery(go);
-    else if (root.document.readyState === "loading") root.document.addEventListener("DOMContentLoaded", go);
-    else go();
-  }
+  if (root) DV.DcmnormViewer = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof window !== "undefined" ? window : null);

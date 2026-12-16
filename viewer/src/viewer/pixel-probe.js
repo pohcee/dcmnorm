@@ -18,6 +18,7 @@
  * plgScreenPointToPixel/plgPatientPointFromPixel - plain globals, safe to reference for the same
  * "runs after every classic <script> tag has executed" reason those files already document.
  */
+(function (DV) {
 
 // A 2d pane basis's pixel space (DICOM Columns/Rows) isn't always the resident GPU texture's OWN
 // resolution - a progressively-loaded texture can still be at its coarse pass (see gpu-volume-
@@ -35,11 +36,11 @@ function pxpScaleToTexture(px, py, basis, textureWidth, textureHeight) {
 // dot-product projection (no matrix inverse needed) since IOP-derived row/col directions are unit
 // and mutually perpendicular by DICOM convention, and normalDir is their cross product.
 function pxpVoxelFromPatientPoint(volumeMeta, patientPoint) {
-  const offset = mprSub(patientPoint, volumeMeta.origin);
+  const offset = DV.mprSub(patientPoint, volumeMeta.origin);
   return {
-    x: mprDot(offset, volumeMeta.rowDir) / volumeMeta.colSpacingMm,
-    y: mprDot(offset, volumeMeta.colDir) / volumeMeta.rowSpacingMm,
-    z: mprDot(offset, volumeMeta.normalDir) / volumeMeta.sliceSpacingMm,
+    x: DV.mprDot(offset, volumeMeta.rowDir) / volumeMeta.colSpacingMm,
+    y: DV.mprDot(offset, volumeMeta.colDir) / volumeMeta.rowSpacingMm,
+    z: DV.mprDot(offset, volumeMeta.normalDir) / volumeMeta.sliceSpacingMm,
   };
 }
 
@@ -49,13 +50,13 @@ function pxpVoxelFromPatientPoint(volumeMeta, patientPoint) {
 function pxpReadRawSampleAtScreenPoint(controller, clientX, clientY) {
   const source = controller._resolveGpuProbeSource();
   if (!source) return null;
-  const resolved = plgScreenPointToPixel(controller, clientX, clientY);
+  const resolved = DV.plgScreenPointToPixel(controller, clientX, clientY);
   if (!resolved) return null;
   const { basis, px, py } = resolved;
 
   if (source.kind === "volume") {
     // An MPR plane, or a 2D slice drawn from the resident volume: either way a patient point.
-    const patientPoint = plgPatientPointFromPixel(basis, px, py);
+    const patientPoint = DV.plgPatientPointFromPixel(basis, px, py);
     const voxel = pxpVoxelFromPatientPoint(source.meta, patientPoint);
     const raw = source.renderer.readVolumeValue(Math.round(voxel.x), Math.round(voxel.y), Math.round(voxel.z));
     return raw == null ? null : { raw, meta: source.meta };
@@ -80,8 +81,8 @@ function pxpFormatProbeValue(rawSample, meta, modality, metadata = null) {
   const physicalValue = rawSample * meta.rescaleSlope + meta.effectiveIntercept;
   const rounded = Math.round(physicalValue);
   const m = String(modality || "").trim().toUpperCase();
-  if (m === "PT" && metadata && typeof suvBodyWeightFactor === "function") {
-    const suv = suvBodyWeightFactor(metadata);
+  if (m === "PT" && metadata && typeof DV.suvBodyWeightFactor === "function") {
+    const suv = DV.suvBodyWeightFactor(metadata);
     if (suv.factor > 0) return `SUVbw ${(physicalValue * suv.factor).toFixed(2)}`;
     if (String(metadata.Units || "").toUpperCase() === "BQML") return `${rounded} Bq/ml`;
   }
@@ -94,3 +95,7 @@ function pxpProbeAtScreenPoint(controller, clientX, clientY, modality, metadata 
   const sample = pxpReadRawSampleAtScreenPoint(controller, clientX, clientY);
   return sample ? pxpFormatProbeValue(sample.raw, sample.meta, modality, metadata) : null;
 }
+
+// What other files use.
+Object.assign(DV, { pxpVoxelFromPatientPoint, pxpProbeAtScreenPoint });
+})((globalThis.DV = globalThis.DV || {}));

@@ -11,6 +11,7 @@
  * the last quarter). Hot metal blue and PET follow the shape of DICOM's HOT_METAL_BLUE and PET palettes (PS3.6 Annex B)
  * with a few control points; they are the conventional PET scales, not those palettes' exact 256 entries.
  */
+(function (DV) {
 const CM_LUT_SIZE = 256;
 
 const CM_COLORMAPS = Object.freeze([
@@ -103,3 +104,8 @@ if (typeof module !== "undefined" && module.exports) {
     CM_LUT_SIZE, CM_COLORMAPS, CM_IDS, cmFindColormap, cmDefaultColormap, cmTransparentBelowDefault, cmEvaluate, cmBuildLookupTable, cmCssGradient,
   };
 }
+
+// What other files use.
+Object.assign(DV, { CM_COLORMAPS, cmFindColormap, cmDefaultColormap, cmTransparentBelowDefault, cmBuildLookupTable,
+  cmCssGradient });
+})((globalThis.DV = globalThis.DV || {}));

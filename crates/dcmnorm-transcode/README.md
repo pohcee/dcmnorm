@@ -12,8 +12,7 @@ ownership (see below) once nothing else in the dependency graph needed its
 original full surface.
 
 Enabled features mirror what `dcmnorm`'s `Cargo.toml` actually requests:
-`native` (JPEG + RLE), `deflate`, `openjpeg-sys`. Not enabled: `openjp2`
-(alternate JPEG2000 backend, `openjpeg-sys` is used instead), `simd`
+`native` (JPEG + RLE), `deflate`, `jpeg2000`. Not enabled: `simd`
 (available for `jpeg-encoder` but not currently requested).
 
 ## Codec ownership
@@ -33,11 +32,8 @@ Enabled features mirror what `dcmnorm`'s `Cargo.toml` actually requests:
   `volume_export.rs`/`texture_export.rs` for GPU-cache compression) stays on
   `flate2` — generic, standard DEFLATE compression with zero DICOM-specific
   value in re-implementing it.
-- **JPEG 2000/HTJ2K** (`adapters/jpeg2k.rs`, via the `jpeg2k` crate wrapping
-  `openjpeg-sys`) stays external and is the real, live default JPEG2000
-  decode path (`src/dicom_io/io.rs`'s Kakadu-then-OpenJPEG fallback) —
-  correctly out of scope per the original dicom-rs-removal plan: hand-writing
-  a compliant JPEG2000 codec is far riskier than the value it'd add.
+- **JPEG 2000/HTJ2K** (`adapters/jpeg2k.rs`) is decoded by
+  `crates/dcmnorm-jpeg2000`.
 - **JPEG-LS** and **JPEG XL** have no adapters in this crate at all anymore
   (see "Trimmed to dcmnorm's actual surface" below) — dcmnorm's own JPEG-LS
   support calls `dcmnorm-jpegls` directly, bypassing this registry entirely, and
@@ -62,10 +58,8 @@ trimmed:
   the real, working implementation of its transfer syntax
   (Encapsulated Uncompressed Explicit VR LE) lives in `adapters/uncompressed.rs`
   + `entries.rs` and was untouched by this deletion.
-- Removed the `native_windows` (deprecated alias for `native`),
-  `openjpeg-sys-threads`, `charls`, `charls-vcpkg`, `jxl-oxide`,
-  `zune-jpegxl`, `zune-jpegxl-threads`, `rayon`, and `inventory-registry`
-  Cargo features, and their corresponding optional dependencies — none were
+- Removed the upstream Cargo features that nothing here uses, and their
+  corresponding optional dependencies — none were
   ever requested by any build target in this workspace.
 - `default = []` (was `default = ["rayon", "simd"]`) so a direct
   `cargo build --workspace`/`cargo test --workspace` doesn't silently pull in

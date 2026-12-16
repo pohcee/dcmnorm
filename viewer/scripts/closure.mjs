@@ -1,13 +1,14 @@
 // The closure of the viewer page: every file the page loads, found by reading the page, its manifest, and (recursively)
-// the JS and CSS it names. A missing file the page or a module names throws.
+// the JS and CSS it names. The viewer itself is src/index.js and what that names (its scripts: src/shell/load.js). A
+// missing file the page or a module names throws.
 //
 //   collectAppFiles(root = "viewer", page = "app/index.html") -> sorted root-relative paths
 //
 // What is an app file:
 //   - every local <script src> / <link href> of the page (resolved from the page), the manifest's icons;
 //   - in a JS file: the relative specifiers of import / export ... from / import("..."), new URL("...", import.meta.url),
-//     and any other "./..." or "../..." string literal naming an existing file (decode-worker.js's DCMNORM_WASM_MODULE);
-//   - in a CSS file: url(...) and @import;
+//     and any other "./..." or "../..." string literal naming an existing file (wasm-module.js's DCMNORM_WASM_MODULE);
+//   - in a CSS file: url(...) and @import (a vendored package's own sheets name font formats it ships without);
 //   - a vendored package (app/vendor/<pkg>/) is copied whole once any file of it is reached;
 //     pdf-document.js reaches app/vendor/pdfjs-<ver>/ (its PDFJS_VERSION, a computed URL).
 import { readFileSync, statSync, readdirSync } from "node:fs";
@@ -129,7 +130,10 @@ export function collectAppFiles(root = DEFAULT_ROOT, page = PAGE) {
       const pdf = /var PDFJS_VERSION = "([^"]+)"/.exec(code);
       if (pdf) want(`app/vendor/pdfjs-${pdf[1]}/pdf.min.js`, file, true);
     } else if (/\.css$/.test(file)) {
-      for (const u of cssRefs(code)) want(resolveRef(file, u), file, true);
+      for (const u of cssRefs(code)) {
+        const r = resolveRef(file, u);
+        want(r, file, !VENDOR.test(r || ""));
+      }
     }
   }
   return [...files].sort();

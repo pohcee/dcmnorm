@@ -495,3 +495,41 @@ test("init/destroy repeated leaves no listener, hook or button behind", () => {
     for (const k of Object.keys(saved)) { if (saved[k]) Object.defineProperty(globalThis, k, saved[k]); else delete globalThis[k]; }
   }
 });
+
+test("after destroy() the controller acts on nothing: no window, no read, no status, a late event changes nothing", () => withGlobals(async () => {
+  const h = heldHarness([twoDocsStudy("1.1")], { observer: false });
+  h.api.update();
+  h.api.open();
+  const reads = h.held.length;
+  h.api.destroy();
+  h.button.textContent = "Documents (2)";
+  assert.equal(h.api.open(), false);
+  h.api.update();
+  assert.equal(h.popups.length, 1);
+  assert.equal(h.held.length, reads);
+  answer(h.held[0]);
+  await tick();
+  assert.equal(h.button.textContent, "Documents (2)");
+}));
+
+test("init finds the patient bar and its own button through DV.byId, not the document at large", () => {
+  const saved = {};
+  const set = (k, v) => { saved[k] = Object.getOwnPropertyDescriptor(globalThis, k); Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true }); };
+  const asked = [];
+  const bar = { querySelector: () => null, insertBefore() {}, removeChild() {} };
+  const prev = globalThis.DV;
+  globalThis.DV = Object.assign(globalThis.DV || {}, { byId: (id) => { asked.push(id); return id === "patient-info-bar" ? bar : null; } });
+  set("document", { getElementById: () => { throw new Error("the page at large was searched"); }, createElement: () => ({ addEventListener() {}, removeEventListener() {} }), addEventListener() {}, removeEventListener() {} });
+  set("addEventListener", () => {});
+  set("removeEventListener", () => {});
+  try {
+    const h = harness({ studies: [twoDocsStudy()], active: "1.1", current: "1.1" });
+    DVDocumentsWindow.init({ grid: h.grid, studyStore: { getEntry: (u) => h.entries.get(u) }, source: {}, setStatus() {} });
+    DVDocumentsWindow.destroy();
+    assert.deepEqual(asked, ["patient-info-bar", "btn-documents"]);
+  } finally {
+    delete globalThis.DV.byId;
+    globalThis.DV = prev;
+    for (const k of Object.keys(saved)) { if (saved[k]) Object.defineProperty(globalThis, k, saved[k]); else delete globalThis[k]; }
+  }
+});
