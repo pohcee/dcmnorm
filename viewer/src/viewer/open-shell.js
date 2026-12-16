@@ -698,9 +698,15 @@
         var files = Array.prototype.slice.call((dt && dt.files) || []);
         if (files.length) begin({ files: files });
       });
-      // A file dropped anywhere else on the page must not navigate away from it.
-      listen(document, "dragover", function (event) { event.preventDefault(); });
-      listen(document, "drop", function (event) { event.preventDefault(); });
+      // What is dropped elsewhere on the viewer, and a file dropped where the page has nothing, must not navigate away. The
+      // page's own elements keep their drops.
+      var keep = function (event) {
+        var el = DV.eventElement(event);
+        var types = (event.dataTransfer && event.dataTransfer.types) || [];
+        if (el && (DV.root.contains(el) || Array.prototype.indexOf.call(types, "Files") >= 0)) event.preventDefault();
+      };
+      listen(document, "dragover", keep);
+      listen(document, "drop", keep);
 
       // ---- the top bar ----------------------------------------------------------------------------------------------
 

@@ -17,6 +17,23 @@ function layerOf(doc = document) {
   return doc === document ? DV.root || doc.createElement("div") : doc.body;
 }
 
+// The element a key or a drop on the document is meant for, or null when it is the page's own: one outside DV.root. Where
+// nothing has the focus a key goes to the page's body, and is the viewer's. composedPath(): at the document, an event from
+// inside a web component of the page has that component as its target, not the field in it.
+function eventElement(event) {
+  const path = event.originalEvent || event;
+  const list = typeof path.composedPath === "function" ? path.composedPath() : [];
+  const el = list.length ? list[0] : path.target || null;
+  const doc = el && (el.ownerDocument || el);
+  if (!el || doc !== document || el === doc || el === doc.body || el === doc.documentElement) return el;
+  return DV.root && (list.length ? list.includes(DV.root) : DV.root.contains(el)) ? el : null;
+}
+
+// Whether `el` takes typed text.
+function isField(el) {
+  return !!el && (/^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName) || !!el.isContentEditable);
+}
+
 // What other files use.
-Object.assign(DV, { byId, layerOf });
+Object.assign(DV, { byId, layerOf, eventElement, isField });
 })((globalThis.DV = globalThis.DV || {}));

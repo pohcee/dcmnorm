@@ -629,7 +629,7 @@
     });
     $("#studies-accordion").on("contextmenu.dvKeyImages", ".thumb-item", onThumbContextMenu);
     $(document).on("click.dvKeyImages keydown.dvKeyImages", (event) => {
-      if (event.type === "keydown" && event.key !== "Escape") return;
+      if (event.type === "keydown" && (event.key !== "Escape" || !DV.eventElement(event))) return;
       if (!$(event.target).closest(".kis-menu").length) closeMenu();
     });
     // Pane changes (layout, series, active pane) re-draw the stars at once; image/frame steps are caught by a light

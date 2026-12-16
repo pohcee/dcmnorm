@@ -84,7 +84,7 @@ class ToolbarOverflow {
     this._onMoreClick = () => this.setOpen(!this.isOpen());
     this._onDocumentClick = (event) => this._closeAfterClick(event);
     this._onKey = (event) => {
-      if (event.key === "Escape" && this.isOpen()) this.setOpen(false);
+      if (event.key === "Escape" && this.isOpen() && DV.eventElement(event)) this.setOpen(false);
     };
     this.moreButton.addEventListener("click", this._onMoreClick);
     this.doc.addEventListener("click", this._onDocumentClick, true);

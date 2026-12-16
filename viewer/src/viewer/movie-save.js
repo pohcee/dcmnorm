@@ -405,11 +405,11 @@
       summarize();
       say($summary.text());
     });
-    // Keys stay in the dialog, wherever the focus is: the viewer's shortcuts are on the document. Bootstrap closes the
+    // Keys stay in the dialog, wherever in the viewer the focus is: the viewer's shortcuts are on the document. Bootstrap closes the
     // dialog on Escape from its own handler, when the focus is in it.
     $m.on("keydown", (event) => event.stopPropagation());
     const onKey = (event) => {
-      if ($m[0].contains(event.target)) return;
+      if ($m[0].contains(event.target) || !DV.eventElement(event)) return;
       event.stopImmediatePropagation();
       if (event.key === "Escape") $m.modal("hide");
     };

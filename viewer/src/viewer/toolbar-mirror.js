@@ -132,7 +132,7 @@ class ToolbarMirror {
     this._onChange = (event) => this._handleValue(event, "change");
     this._onDocumentClick = (event) => this._closeMenusOutside(event);
     this._onDocumentKey = (event) => {
-      if (event.key === "Escape") this._closeMenus();
+      if (event.key === "Escape" && DV.eventElement(event)) this._closeMenus();
     };
 
     ToolbarMirror.ROOTS.forEach(({ id, slot }) => {

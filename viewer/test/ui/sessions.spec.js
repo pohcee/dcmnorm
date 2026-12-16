@@ -101,7 +101,7 @@ test("the open screen of a closed session says nothing in the next one", async (
 });
 
 test("closed with the Save Movie dialog open: the page gets its keys again", async ({ page }) => {
-  await hostPage(page, { body: '<div id="viewer"></div><input id="own">' });
+  await hostPage(page);
   await page.evaluate(() => window.__host.open());
   await expectImage(page);
   await page.locator("#viewer .thumb-item", { has: page.locator(".thumb-title", { hasText: /^Series 2$/ }) }).first().click();
@@ -113,8 +113,8 @@ test("closed with the Save Movie dialog open: the page gets its keys again", asy
     globalThis.DVMovieSave.open(globalThis.DV.viewportGrid.controllers[0]);
     await window.__host.session.close();
     window.__keys = [];
-    document.getElementById("own").addEventListener("keydown", (event) => window.__keys.push(event.key));
+    window.addEventListener("keydown", (event) => window.__keys.push(event.key));
   });
-  await page.locator("#own").press("a");
+  await page.keyboard.press("a");
   expect(await page.evaluate(() => window.__keys)).toEqual(["a"]);
 });

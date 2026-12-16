@@ -50,6 +50,13 @@ Modal.prototype.show = function (related) {
   this.$body = $(DV.root);
   return showModal.call(this, related);
 };
+// An open dialog takes the focus back from the rest of the viewer, not from the page's own fields.
+Modal.prototype.enforceFocus = function () {
+  $(document).off("focusin.bs.modal").on("focusin.bs.modal", (event) => {
+    const target = DV.eventElement(event);
+    if (target && target !== document && !this.$element[0].contains(target)) this.$element.trigger("focus");
+  });
+};
 Modal.prototype.checkScrollbar = function () {
   this.bodyIsOverflowing = false;
   this.scrollbarWidth = this.measureScrollbar();

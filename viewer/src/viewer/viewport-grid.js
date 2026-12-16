@@ -540,18 +540,15 @@ class ViewportGrid {
 
     // A host's report editor hotkeys (its global ViewerReporting): not while typing in a field.
     this._onReadingHotkeyKeyDown = (event) => {
-      const target = event.target;
-      const tag = target && target.tagName;
-      const field = tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || !!(target && target.isContentEditable);
-      if (field || event.defaultPrevented || movieDialogOpen()) return;
+      const target = DV.eventElement(event);
+      if (!target || DV.isField(target) || event.defaultPrevented || movieDialogOpen()) return;
       if (typeof ViewerReporting !== "undefined" && ViewerReporting.handleHotkey) ViewerReporting.handleHotkey(event);
     };
 
     this._onShortcutKeyDown = (event) => {
       if (event.ctrlKey || event.metaKey || event.altKey || movieDialogOpen()) return;
-      const target = event.target;
-      const tag = target && target.tagName;
-      if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || (target && target.isContentEditable)) return;
+      const target = DV.eventElement(event);
+      if (!target || DV.isField(target)) return;
       // Adjusting or previewing a registration: Enter/Esc and the arrow keys are its own first, whatever kind the active
       // pane is (the adjustment acts on its own pane, not the active one).
       if (this.paneLink.registration && this.paneLink.registration.handleKey(event)) {
