@@ -793,6 +793,23 @@ test.describe("config, put back", () => {
     await expect.poll(() => lines.join("\n")).toContain("theme.text");
   });
 
+  for (const token of ["text", "textMuted"]) {
+    test(`theme: a refused ${token} doesn't leave the viewer's own on a bar of its colour`, async ({ page }) => {
+      await open(page);
+      const colours = () =>
+        $(page, ".dv-viewer").first().evaluate((el, name) => {
+          const probe = el.appendChild(document.createElement("i"));
+          const of = (variable) => ((probe.style.color = `var(${variable})`), getComputedStyle(probe).color);
+          const found = { text: of(name), bar: of("--navbar-bg"), background: of("--bg-dark") };
+          probe.remove();
+          return found;
+        }, token === "text" ? "--text-light" : "--text-muted");
+      const own = await colours();
+      await configure(page, { theme: { [token]: own.background, bar: own.text } });
+      expect(await colours()).toEqual(own);
+    });
+  }
+
   test("a right drag that ends outside the pane doesn't take the next menu", async ({ page }) => {
     await open(page, { config: { tools: { mouse: { right: "zoom" } } } });
     // A system that asks for the menu at the release, which is not over the pane.

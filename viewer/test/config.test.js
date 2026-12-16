@@ -544,18 +544,6 @@ test("null puts the viewer's own back, also inside a section", async () => {
   ]);
 });
 
-test("theme: a text nobody can see is refused", async () => {
-  const { readConfig } = await schema();
-  const visible = (value) => value !== "transparent";
-  const { config, problems } = readConfig(
-    { theme: { text: "transparent", textMuted: "transparent", border: "transparent" } },
-    { visible },
-  );
-  assert.deepEqual(config.theme, { border: "transparent" });
-  assert.equal(problems.length, 2);
-  assert.match(problems[0], /theme\.text: "transparent" can't be seen/);
-});
-
 test("a store without its methods is named and not used", async () => {
   const { plugins, problems } = await adapt({ protocols: { list() {} }, sweets: {}, identity: 5 });
   assert.deepEqual(plugins, {});
