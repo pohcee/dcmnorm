@@ -281,13 +281,20 @@ replace the whole-file `frameTexture`, `stackTexture` and `volumeTexture`), and 
 | `mount()` while a viewer is on the page | `mount()` rejects with an `Error` ("already started"). |
 | A `storage` made for another major version of the [host contract](viewer-host-contract.md) | `mount()` rejects with `code: "DV_CONTRACT_MISMATCH"`, before anything is drawn. |
 | Any other `storage`: this version can't open a study from one yet | `mount()` rejects with `code: "DV_UNSUPPORTED"`. |
+| A script or the styles of the viewer can't be loaded, or don't arrive within a minute | `mount()` rejects with `code: "DV_LOAD_FAILED"`, and the element says so until the next `mount`. |
+| No decode worker can be started: its script, its modules or the wasm file can't be loaded, or it doesn't answer within a minute | `opened` rejects with `code: "DV_WORKERS_UNAVAILABLE"`. |
 | No study in the provider or source could be opened | `opened` rejects with `code: "DV_NO_STUDIES"`. |
 | The provider's `list()`/`readable()` threw, reading failed, the source's factory threw, or its `ready` rejected | `opened` rejects with `code: "DV_PROVIDER_FAILED"`; `cause` is the original error. |
 | `close()` before a study opened | `opened` rejects with an `AbortError`. |
 | The browser lacks a required feature | `session.supported` is `false`, and `opened` rejects. |
 
-On a coded failure the page also shows the message, and the pickers stay hidden. The session stays current until
-`close()`.
+On a coded failure of `opened` the page also shows the message, and the pickers stay hidden. The session stays current
+until `close()`.
+
+`DV_LOAD_FAILED` and `DV_WORKERS_UNAVAILABLE` are the connection's fault, not the study's. What was refused has been asked
+for twice by then, half a second apart. Call `mount` again (after `close()`, if there is a session): nothing remembers the
+failure, and the page needs no reload. While some of the decode workers start, the study opens with those. An `import()` of
+`src/index.js` itself that fails is the page's to catch and repeat.
 
 ## Preparing without a viewer
 

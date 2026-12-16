@@ -543,7 +543,8 @@ dcmnorm-viewer/testing    conformance kit
 | `DV_DATA_PENDING` | A read beyond `available`: wait, don't fail |
 | `DV_DATA_DAMAGED` | Complete, but can't be read as DICOM |
 | `DV_CODEC_UNSUPPORTED` | Readable, but no decoder for it; `detail` is the transfer syntax |
-| `DV_WORKERS_UNAVAILABLE` | No decode worker could be started (preparing, 5.1): not the item's fault, may be retried |
+| `DV_LOAD_FAILED` | A script or the styles of the viewer could not be loaded: `mount` rejects, may be retried |
+| `DV_WORKERS_UNAVAILABLE` | No decode worker could be started (opening; preparing, 5.1): not the study's or item's fault, may be retried |
 | `DV_PLAN_MISMATCH` | The files are not what their headers said when the item was planned (5.1): plan again |
 | `DV_ASSET_INVALID` | A prepared asset is cut short or damaged (5.1): drop it |
 
