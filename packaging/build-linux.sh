@@ -32,8 +32,7 @@ docker run --rm \
   -e CARGO_PROFILE_RELEASE_STRIP=symbols \
   -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
   "$IMAGE" bash -euo pipefail -c '
-    # The image has a C/C++ toolchain (gcc-toolset) and binutils, which is everything the
-    # default build needs (FFmpeg is not built, see Cargo.toml).
+    # The linker (gcc-toolset) and objdump come with the image.
     curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y -q --profile minimal
     . "$HOME/.cargo/env"
     cargo build --release --locked -p dcmnorm-cli -p dcmtalk

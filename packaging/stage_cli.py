@@ -7,8 +7,8 @@ The `dcmnorm` PyPI release has two wheels per platform: the CLI-only one packagi
 writes (py3-none) and the one maturin builds from bindings/python (cp39-abi3), which holds the
 `import dcmnorm` extension module and the same CLIs. This puts the CLI wheel's
 `dcmnorm-<v>.data/scripts/*` into bindings/python/data/scripts/ (cleared first) with their
-executable bit, so maturin packs the very same binaries, and copies the repository LICENSE to
-bindings/python/LICENSE (pyproject.toml's license-files). Standard library only.
+executable bit, so maturin packs the very same binaries, and copies the repository LICENSE and NOTICE
+to bindings/python/ (pyproject.toml's license-files). Standard library only.
 """
 
 import shutil
@@ -40,7 +40,8 @@ def main() -> None:
     names = {name.removesuffix(".exe") for name in staged}
     if names != {"dcmnorm", "dcmtalk"}:
         sys.exit(f"{wheel.name}: expected dcmnorm and dcmtalk in .data/scripts, found {sorted(staged)}")
-    shutil.copyfile(REPO_ROOT / "LICENSE", REPO_ROOT / "bindings" / "python" / "LICENSE")
+    for name in ("LICENSE", "NOTICE"):
+        shutil.copyfile(REPO_ROOT / name, REPO_ROOT / "bindings" / "python" / name)
     for name in sorted(staged):
         print(DEST / name)
 

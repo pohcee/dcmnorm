@@ -9,8 +9,8 @@ Gives Claude the dcmnorm skill, for working with DICOM medical images through tw
 The plugin itself is just the skill. It needs the dcmnorm tools on the machine: the first time a task needs them,
 Claude checks for them and, if they're missing or older than the version the skill was written for, tells you so.
 The dcmnorm project's README describes the ways to get them: a Python package holding prebuilt binaries for Linux,
-macOS and Windows (nothing runs in Python), release archives, a Debian package and a container image. MPEG-2 and H.264 video and
-MP4 output are built in; HEVC video uses the `ffmpeg` command when it's installed.
+macOS and Windows (nothing runs in Python), release archives, a Debian package and a container image. MPEG-2, H.264 and
+HEVC video (HEVC is only read) and MP4 output are built in.
 
 De-identification (`--set` edits) is only as complete as the edits applied, so verify the output before sharing images.
 

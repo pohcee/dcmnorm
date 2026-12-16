@@ -2,23 +2,25 @@
 name = "dcmnorm-video"
 version.workspace = true
 authors = ["The dcmnorm Developers"]
-description = "Pure-Rust video for dcmnorm: MPEG-2 and H.264 decoding and encoding, MP4 and QuickTime movies, container readers and colour conversion (no FFmpeg, no unsafe, no DICOM types)."
+description = "Pure-Rust video for dcmnorm: MPEG-2 and H.264 decoding and encoding, HEVC decoding, MP4 and QuickTime movies, container readers and colour conversion (no unsafe, no DICOM types)."
 edition = "2021"
 license = "MIT OR Apache-2.0"
-keywords = ["video", "mpeg2", "h264", "decoder", "dicom"]
+keywords = ["video", "mpeg2", "h264", "hevc", "dicom"]
 categories = ["multimedia::video", "encoding"]
 readme = "README.md"
 repository.workspace = true
-include = ["/src/**", "/README.md", "/LICENSE-APACHE", "/LICENSE-MIT", "/LICENSE-rust_h264-APACHE", "/LICENSE-rust_h264-MIT"]
+include = ["/src/**", "/README.md", "/LICENSE-APACHE", "/LICENSE-MIT", "/LICENSE-rust_h264-APACHE", "/LICENSE-rust_h264-MIT", "/LICENSE-rust_h265-APACHE", "/LICENSE-rust_h265-MIT"]
 
 [lib]
 name = "dcmnorm_video"
 path = "src/lib.rs"
 
 [features]
-default = ["video-h264"]
+default = ["video-h264", "video-hevc"]
 # The H.264 decoder, encoder and movie writer. Without it H.264 streams are refused as unsupported.
 video-h264 = []
+# The HEVC decoder. Without it HEVC streams are refused as unsupported.
+video-hevc = []
 
 [dependencies]
 # For `SegmentCut`, which goes to another worker as text.
@@ -35,6 +37,10 @@ sha2 = "0.10"
 [[example]]
 name = "h264_planes"
 required-features = ["video-h264"]
+
+[[example]]
+name = "hevc_planes"
+required-features = ["video-hevc"]
 
 [[example]]
 name = "h264_encode"

@@ -573,11 +573,11 @@ release that replaces a server-rendered viewer:
 | --- | --- | --- |
 | Native, RLE, JPEG (8/12-bit, lossless), JPEG-LS, JPEG 2000, HTJ2K, JPEG XL | Works | Keep |
 | JPEG 2000 speed | 576 ms per 8 MP 16-bit frame, 8 times HTJ2K | The SIMD build shipped; a target agreed after measuring |
-| MPEG-2, H.264 | Merged (PR #116), not released | Released, and tried on real GPUs and real device files |
-| HEVC | In PR #119, open | Merged and released; otherwise `DV_CODEC_UNSUPPORTED` |
+| MPEG-2, H.264 | Works, released | Tried on real GPUs and real device files |
+| HEVC | Works, released; what is refused is found when the stream is read ([cli.md](cli.md#video-transfer-syntaxes)) | Keep |
 | Deflated transfer syntax | Works, read whole | Keep; it can't be shown while partial |
 | Encapsulated PDF, structured reports | Works | Keep |
-| **Registering a prior to the current study** | Only writing the result (`writeSpatialRegistration`); the estimate and the rigid registration aren't in the wasm build | `estimateTranslation` and `registerVolumes` in wasm, run in a worker, with the same results as the native build |
+| **Registering a prior to the current study** | In the wasm build: `estimateTranslation` and `registerVolumes`, with the same results as the native build, and `writeSpatialRegistration` for the result | Keep; run it in a worker of its own |
 
 `DV_CODEC_UNSUPPORTED` must be knowable from the header, so the host can act before anyone opens the study:
 `canDecode(header, transferSyntax?): true | { code, detail }` in the headless library. The transfer syntax is the

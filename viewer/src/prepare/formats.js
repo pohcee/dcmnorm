@@ -1,7 +1,10 @@
 // What the preparer makes (docs/viewer-host-contract.md 5): the kinds and their formats, the keys of the assets, and
 // the sizes that the preparer and the viewer have to agree on. assets.js has the layouts.
 
-/** The formats made and read. One changes whenever its layout or meaning does: another one's asset is never used. */
+/**
+ * The formats made and read. One changes whenever its layout or meaning does: another one's asset is never used. The
+ * index's meaning is also indexFrames' output: what bumps frame-index-cache.js's KEY_VERSION bumps it.
+ */
 export const FORMATS = Object.freeze({ index: "index/1", thumb: "thumb/1", frames: "frames/1", volume: "volume/1" });
 
 /** The viewport the viewer's series list asks a thumbnail for. */

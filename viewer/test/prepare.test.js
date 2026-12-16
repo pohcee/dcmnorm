@@ -13,6 +13,7 @@ const HTJ2K = "1.2.840.10008.1.2.4.201";
 const J2K = "1.2.840.10008.1.2.4.90";
 const JPEG_LS = "1.2.840.10008.1.2.4.80";
 const HEVC = "1.2.840.10008.1.2.4.107";
+const JPIP = "1.2.840.10008.1.2.4.94"; // its pixels are behind a URL: no decoder
 const DEFLATED = "1.2.840.10008.1.2.1.99";
 
 let F, P, W, WR, Worker, X, J, wasm, local;
@@ -160,7 +161,8 @@ test("uncompressed frames are not planned, nor what decodes as fast as it reads"
   assert.equal(planned(overlaid), 0, "an overlay plane");
   const slide = F.syntheticSlide(wasm, { columns: 64, rows: 48, tile: 16, levels: [1, 2] });
   assert.equal(planned(...slide.map((f) => transcoded(f, HTJ2K))), 0, "a slide's tiles");
-  assert.equal(planned({ ...multi, state: { transferSyntax: HEVC } }), 0, "no decoder");
+  assert.equal(planned({ ...multi, state: { transferSyntax: JPIP } }), 0, "no decoder");
+  assert.equal(planned({ ...multi, state: { transferSyntax: HEVC } }), 0, "a video");
 });
 
 test("plan: what is left out and what is said of the rest", (t) => {
@@ -1134,6 +1136,29 @@ test("a series of 150,000 images is planned", (t) => {
   assert.equal(byKind(preparer.plan(instances, headers, "partial"), "frames").length, 150000);
 });
 
+test("a volume whose geometry is refused is not planned, and one with empty values after the last is", (t) => {
+  const preparer = preparerOf(t);
+  const planned = (tag, value) => {
+    const study = studyOf(tiltedSlices(6));
+    study.headers[3].dicom[tag] = { vr: "DS", Value: value };
+    const items = planOf(preparer, study);
+    assert.equal(byKind(items, "index").length, 1);
+    assert.equal(byKind(items, "thumb").length, 1);
+    return byKind(items, "volume").length;
+  };
+  const position = tiltedSlices(6).map((f) => headerOf(f.bytes)["00200032"].Value)[3];
+  const spacing = headerOf(tiltedSlices(1)[0].bytes)["00280030"].Value;
+  assert.equal(planned("00200032", position), 1);
+  assert.equal(planned("00200032", [...position, null, null]), 1);
+  assert.equal(planned("00280030", [...spacing, null]), 1);
+  for (const bad of [[0, 1], [1, 0], [-1, 1], ["NaN", 1], [1], [null, 1], ["x", 1]]) {
+    assert.equal(planned("00280030", bad), 0, JSON.stringify(bad));
+  }
+  for (const bad of [["x", 1, 2], [1, null, 2], [1, 2], ["inf", 1, 2]]) {
+    assert.equal(planned("00200032", bad), 0, JSON.stringify(bad));
+  }
+});
+
 // ---- what is listed -------------------------------------------------------------------------------------------------
 
 test("an index and a volume are planned from a complete listing only; what arrives later is another `from`", (t) => {
@@ -1391,11 +1416,12 @@ test("canDecode: an unknown syntax, one named in the header, none at all, an obj
   const image = { "00280010": { vr: "US", Value: [4] }, "00280011": { vr: "US", Value: [4] } };
   assert.deepEqual(P.canDecode(image, "1.2.3.4"), { code: "DV_CODEC_UNSUPPORTED", detail: "1.2.3.4" });
   for (const tag of ["00020010", "00083002"]) {
-    const named = { ...image, [tag]: { vr: "UI", Value: [HEVC] } };
-    assert.deepEqual(P.canDecode(named), { code: "DV_CODEC_UNSUPPORTED", detail: HEVC });
+    const named = { ...image, [tag]: { vr: "UI", Value: [JPIP] } };
+    assert.deepEqual(P.canDecode(named), { code: "DV_CODEC_UNSUPPORTED", detail: JPIP });
   }
   assert.equal(P.canDecode(image), true);
-  assert.equal(P.canDecode({}, HEVC), true);
+  assert.equal(P.canDecode({}, JPIP), true);
+  assert.equal(P.canDecode(image, HEVC), true);
   assert.equal(P.canDecode(image, HTJ2K), true);
 });
 

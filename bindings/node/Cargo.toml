@@ -8,17 +8,18 @@ publish = false
 crate-type = ["cdylib"]
 
 # dcmnorm's codec features, forwarded explicitly (as in bindings/python and bindings/java) rather
-# than inherited through a plain path dependency, so the Windows build can swap ffmpeg-codec (an
-# FFmpeg source build, Linux and macOS) for ffmpeg-codec-linked (vcpkg's static FFmpeg).
+# than inherited through a plain path dependency, so that a build can leave one out. The last two are
+# old names, kept so that builds that ask for them keep video.
 [features]
-default = ["ffmpeg-codec", "jpeg-ls-codec", "jpeg-xl-codec", "jpeg2000-openjpeg-encode", "video-codec", "video-h264"]
-ffmpeg-codec = ["dcmnorm/ffmpeg-codec"]
-ffmpeg-codec-linked = ["dcmnorm/ffmpeg-codec-linked"]
+default = ["jpeg-ls-codec", "jpeg-xl-codec", "jpeg2000-openjpeg-encode", "video-codec", "video-h264", "video-hevc"]
 jpeg-ls-codec = ["dcmnorm/jpeg-ls-codec"]
 jpeg-xl-codec = ["dcmnorm/jpeg-xl-codec"]
 jpeg2000-openjpeg-encode = ["dcmnorm/jpeg2000-openjpeg-encode"]
 video-codec = ["dcmnorm/video-codec"]
 video-h264 = ["dcmnorm/video-h264"]
+video-hevc = ["dcmnorm/video-hevc"]
+ffmpeg-codec = ["dcmnorm/ffmpeg-codec"]
+ffmpeg-codec-linked = ["dcmnorm/ffmpeg-codec-linked"]
 
 [dependencies]
 dcmnorm = { path = "../..", default-features = false }

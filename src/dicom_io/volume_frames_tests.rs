@@ -6,6 +6,8 @@
 use std::io::Cursor;
 use std::path::PathBuf;
 
+use dcmnorm_dictionary::tags;
+
 use super::frame_decoder::{FrameDecoder, FrameSampleFormat};
 use super::frame_index::{index_frames, FrameIndex, IndexFramesOptions};
 use super::io::read_dicom_bytes;
@@ -17,10 +19,10 @@ use super::texture_export::{
     pack_frame_stack_texture, pack_volume_texture, ContentKind, DecodedFrame, PackedTexture,
     TextureCompression,
 };
-use super::volume::build_volume_from_bytes;
+use super::volume::{build_volume, build_volume_from_bytes, extract_file_header};
 use super::volume_frames::{
-    finish_volume, finished_volume_size, pack_stored_layers, plan_volume_from_headers_bytes,
-    StoredLayers, VolumeFramePlan,
+    finish_volume, finished_volume_size, pack_stored_layers, plan_volume_from_geometry,
+    plan_volume_from_headers_bytes, SliceStackGeometry, StoredLayers, VolumeFramePlan,
 };
 
 /// The message `PERMANENT_VOLUME_ERROR_RE` (decode-worker.js) maps to VOLUME_UNSUPPORTED.
@@ -419,6 +421,60 @@ fn finish_volume_names_a_slice_count_mismatch() {
     );
 }
 
+/// Slices whose geometry and values a caller already holds, in file order, make the volume that
+/// `build_volume_from_bytes` makes of the files: sorted, and desheared when tilted.
+#[test]
+fn a_volume_from_held_slices_is_the_files_volume() {
+    for tilt in [0.0, 15.0] {
+        let mut files = read_all(&write_synthetic_stack(&stack(24, 20, 5, tilt), phantom));
+        files.swap(0, 3);
+        let whole: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+        let expected = build_volume_from_bytes(&whole).unwrap();
+        let from_headers = plan_volume_from_headers_bytes(&whole).unwrap();
+
+        let mut positions = vec![[0.0; 3]; files.len()];
+        for (&(file, _), &position) in from_headers.slices.iter().zip(&from_headers.positions) {
+            positions[file] = position;
+        }
+        let plan = plan_volume_from_geometry(&SliceStackGeometry {
+            rows: from_headers.height as u16,
+            cols: from_headers.width as u16,
+            // Any length: the directions are normalized.
+            row_vector: from_headers.row_dir.map(|v| v * 2.0),
+            col_vector: from_headers.col_dir,
+            positions,
+            row_spacing_mm: from_headers.row_spacing_mm,
+            col_spacing_mm: from_headers.col_spacing_mm,
+        })
+        .unwrap();
+        let order = |plan: &VolumeFramePlan| plan.slices.iter().map(|s| s.0).collect::<Vec<_>>();
+        let held: Vec<usize> = plan.slices.iter().map(|s| s.1).collect();
+        assert_eq!(held, order(&from_headers));
+        assert_eq!(plan.needs_deshear, tilt > 0.0);
+
+        let built = plan.built_geometry().unwrap();
+        assert!(built.samples.is_empty());
+        assert_eq!((built.rows, built.cols), (expected.rows, expected.cols));
+        assert_eq!(built.origin, expected.origin);
+        assert_eq!(built.desheared, expected.desheared);
+
+        let mut samples = Vec::new();
+        for &slice in &held {
+            let object = read_dicom_bytes(&files[slice]).unwrap();
+            let (_, frame) = decode_frame_grayscale_values(&object, 0).unwrap();
+            samples.extend(frame.iter().map(|&v| v as f32));
+        }
+        let volume = plan.build_volume(samples, Some("CT".to_owned())).unwrap();
+        assert_eq!(volume.samples, expected.samples);
+        assert_eq!(volume.slice_zs, expected.slice_zs);
+        assert_eq!(volume.origin, expected.origin);
+        assert_eq!((volume.rows, volume.cols), (expected.rows, expected.cols));
+        assert_eq!(volume.desheared, expected.desheared);
+        assert_eq!(volume.modality.as_deref(), Some("CT"));
+        assert!(plan.build_volume(vec![0.0; 3], None).is_err());
+    }
+}
+
 #[test]
 fn plan_errors_keep_their_messages() {
     let a = read_all(&write_synthetic_stack(&stack(24, 20, 3, 0.0), phantom));
@@ -455,4 +511,213 @@ fn plan_errors_keep_their_messages() {
         none.starts_with("no files given to build a volume"),
         "{none}"
     );
+}
+
+/// A DS can spell NaN or infinity, and a spacing can be 0: refused by every way to a volume,
+/// from classic slices and from an Enhanced object's functional groups.
+#[test]
+fn geometry_that_is_no_number_or_no_spacing_is_refused() {
+    let with = |change: fn(&mut SyntheticStack)| {
+        let mut damaged = stack(24, 20, 4, 0.0);
+        change(&mut damaged);
+        damaged
+    };
+    for (attribute, damaged) in [
+        (
+            "ImagePositionPatient",
+            with(|s| s.positions[1][2] = f64::NAN),
+        ),
+        (
+            "ImagePositionPatient",
+            with(|s| s.positions[3][0] = f64::INFINITY),
+        ),
+        (
+            "ImageOrientationPatient",
+            with(|s| s.row_vector = [f64::NAN, 0.0, 0.0]),
+        ),
+        ("PixelSpacing", with(|s| s.pixel_spacing = [f64::NAN, 1.0])),
+        (
+            "PixelSpacing",
+            with(|s| s.pixel_spacing = [1.0, f64::INFINITY]),
+        ),
+        ("PixelSpacing", with(|s| s.pixel_spacing = [0.0, 1.0])),
+        ("PixelSpacing", with(|s| s.pixel_spacing = [1.0, -1.0])),
+    ] {
+        let expected = format!("missing or unparseable {attribute} ");
+        let paths = write_synthetic_stack(&damaged, phantom);
+        let from_files = build_volume(&paths).unwrap_err().to_string();
+        assert!(from_files.starts_with(&expected), "files: {from_files}");
+        for files in [
+            read_all(&paths),
+            read_all(&[write_synthetic_enhanced(&damaged, &[0, 1, 2, 3], phantom)]),
+        ] {
+            let refs: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+            let built = build_volume_from_bytes(&refs).unwrap_err().to_string();
+            assert!(built.starts_with(&expected), "bytes: {built}");
+            let planned = plan_volume_from_headers_bytes(&refs)
+                .unwrap_err()
+                .to_string();
+            assert_eq!(planned, built);
+        }
+    }
+}
+
+/// Slice 0 of `stack` as the header of a classic four-frame object, its attributes changed.
+fn classic_multi_frame(changes: &[(dcmnorm_core::Tag, &str)]) -> Result<Vec<Vec3>, String> {
+    use dcmnorm_core::{DataElement, VR};
+    let paths = write_synthetic_stack(&stack(4, 4, 2, 0.0), phantom);
+    let mut object = read_dicom_bytes(std::fs::read(&paths[0]).unwrap()).unwrap();
+    remove_stack(&paths);
+    object.put(DataElement::new(tags::NUMBER_OF_FRAMES, VR::IS, "4"));
+    for &(tag, value) in changes {
+        object.put(DataElement::new(tag, VR::DS, value));
+    }
+    extract_file_header(&object, 0)
+        .map(|header| header.frames.iter().map(|frame| frame.position).collect())
+        .map_err(|error| error.to_string())
+}
+
+#[test]
+fn frame_offsets_that_cannot_be_used_are_refused() {
+    let offsets = tags::GRID_FRAME_OFFSET_VECTOR;
+    let between = tags::SPACING_BETWEEN_SLICES;
+    let heights = |changes: &[_]| -> Result<Vec<f64>, String> {
+        let positions = classic_multi_frame(changes)?;
+        Ok(positions.iter().map(|p| p[2] - positions[0][2]).collect())
+    };
+    assert_eq!(
+        heights(&[(offsets, "0\\5\\11\\25"), (between, "3")]),
+        Ok(vec![0.0, 5.0, 11.0, 25.0])
+    );
+    for absent in [&[(between, "3")][..], &[(offsets, ""), (between, "3")]] {
+        assert_eq!(heights(absent), Ok(vec![0.0, 3.0, 6.0, 9.0]));
+    }
+    assert_eq!(heights(&[]), Ok(vec![0.0; 4]));
+    let refused = |attribute: &str| {
+        Err(format!(
+            "missing or unparseable {attribute} - MPR requires full slice geometry"
+        ))
+    };
+    for damaged in [
+        "0\\5\\NaN\\25",
+        "0\\5\\inf\\25",
+        "0\\5\\x\\25",
+        "0\\5\\\\25",
+        "x",
+        "0\\5\\11",
+        "0\\5\\11\\25\\30",
+    ] {
+        for changes in [
+            &[(offsets, damaged)][..],
+            &[(offsets, damaged), (between, "3")],
+        ] {
+            assert_eq!(
+                heights(changes),
+                refused("GridFrameOffsetVector"),
+                "{damaged}"
+            );
+        }
+    }
+    for damaged in ["NaN", "x"] {
+        assert_eq!(
+            heights(&[(between, damaged)]),
+            refused("SpacingBetweenSlices"),
+            "{damaged}"
+        );
+    }
+}
+
+/// `x\1\2\3` is not 1, 2, 3: a value that can't be read must not shift the others into its place.
+#[test]
+fn a_value_that_cannot_be_read_is_not_skipped() {
+    let mut whole = stack(8, 8, 4, 15.0);
+    whole.pixel_spacing = [1.25, 1.5];
+    let text = |values: &[f64]| {
+        let values: Vec<String> = values.iter().map(|v| format!("{v:.6}")).collect();
+        values.join("\\")
+    };
+    let orientation = [whole.row_vector, whole.col_vector].concat();
+    for (attribute, value) in [
+        ("ImagePositionPatient", text(&whole.positions[1])),
+        ("ImageOrientationPatient", text(&orientation)),
+        ("PixelSpacing", text(&whole.pixel_spacing)),
+    ] {
+        let expected = format!("missing or unparseable {attribute} ");
+        // As long as it was, so that the files stay well-formed; only one slice or frame.
+        for damaged in [
+            format!("x\\{}", &value[..value.len() - 2]),
+            format!("\\{}", &value[..value.len() - 1]),
+        ] {
+            let paths = write_synthetic_stack(&whole, phantom);
+            let enhanced = write_synthetic_enhanced(&whole, &[0, 1, 2, 3], phantom);
+            let mut damage = |path: &PathBuf| {
+                let mut bytes = std::fs::read(path).unwrap();
+                let at = bytes
+                    .windows(value.len())
+                    .position(|window| window == value.as_bytes())?;
+                bytes[at..at + value.len()].copy_from_slice(damaged.as_bytes());
+                std::fs::write(path, bytes).unwrap();
+                Some(())
+            };
+            paths.iter().find_map(&mut damage).unwrap();
+            damage(&enhanced).unwrap();
+            for files in [paths, vec![enhanced]] {
+                let from_files = build_volume(&files).err().map(|error| error.to_string());
+                let bytes = read_all(&files);
+                let refs: Vec<&[u8]> = bytes.iter().map(Vec::as_slice).collect();
+                let planned = plan_volume_from_headers_bytes(&refs)
+                    .err()
+                    .map(|error| error.to_string());
+                for error in [from_files, planned] {
+                    assert!(
+                        error.as_ref().is_some_and(|e| e.starts_with(&expected)),
+                        "{damaged}: {error:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A backslash too many at the end is no value: nothing is shifted and nothing is missing.
+#[test]
+fn empty_values_after_the_last_are_dropped() {
+    let position = tags::IMAGE_POSITION_PATIENT;
+    let orientation = tags::IMAGE_ORIENTATION_PATIENT;
+    let spacing = tags::PIXEL_SPACING;
+    let offsets = tags::GRID_FRAME_OFFSET_VECTOR;
+    let between = tags::SPACING_BETWEEN_SLICES;
+    let whole = classic_multi_frame(&[(position, "1\\2\\3"), (between, "3")]);
+    let expected: Vec<Vec3> = (0..4)
+        .map(|k| [1.0, 2.0, 3.0 + 3.0 * f64::from(k)])
+        .collect();
+    assert_eq!(whole, Ok(expected));
+    for same in [
+        &[(position, "1\\2\\3\\"), (between, "3")][..],
+        &[(position, "1\\2\\3\\ \\"), (between, "3\\")],
+        &[(position, "1\\2\\3"), (offsets, "0\\3\\6\\9\\")],
+        &[(position, "1\\2\\3"), (offsets, "\\\\\\"), (between, "3")],
+        &[(position, "1\\2\\3"), (spacing, "1\\1\\"), (between, "3")],
+        &[
+            (position, "1\\2\\3"),
+            (orientation, "1\\0\\0\\0\\1\\0\\"),
+            (between, "3"),
+        ],
+    ] {
+        assert_eq!(classic_multi_frame(same), whole, "{same:?}");
+    }
+    for (attribute, damaged) in [
+        ("ImagePositionPatient", (position, "\\1\\2\\3")),
+        ("ImagePositionPatient", (position, "1\\\\2\\3")),
+        ("ImagePositionPatient", (position, "1\\2\\")),
+        ("ImagePositionPatient", (position, "\\\\")),
+        ("PixelSpacing", (spacing, "\\1\\1")),
+        ("PixelSpacing", (spacing, "1\\")),
+        ("GridFrameOffsetVector", (offsets, "0\\3\\6\\")),
+        ("GridFrameOffsetVector", (offsets, "\\3\\6\\9")),
+    ] {
+        let error = classic_multi_frame(&[damaged, (between, "3")]).unwrap_err();
+        let expected = format!("missing or unparseable {attribute} ");
+        assert!(error.starts_with(&expected), "{damaged:?}: {error}");
+    }
 }

@@ -832,7 +832,7 @@ fn probe_store_file(path: &Path) -> Result<StoreFile, DimseError> {
 /// context is avoided as a transcode fallback for a *different* file's send.
 ///
 /// The fallback path still reuses dcmnorm's own [`transcode_dcmnorm_object`], which (via
-/// openjpeg/kakadu/jpeg-ls/ffmpeg) can transcode a strictly wider set of source transfer syntaxes
+/// openjpeg/kakadu/jpeg-ls/video) can transcode a strictly wider set of source transfer syntaxes
 /// than the storescu CLI's uncompressed-only fallback did.
 ///
 /// Returns one [`StoreScuResult`] per file that could be probed (a file whose beginning does not read
@@ -1076,8 +1076,7 @@ fn no_context_for_video(file: &StoreFile, why: Stays<'_>, never_transcode: bool)
 }
 
 /// The lossless compressed context for a video that is too long to go out uncompressed (DICOM's
-/// length has 32 bits). `None` if it need not change, or if it only may be too long and there is
-/// no such context; the outcome for the file if it cannot be sent.
+/// length has 32 bits). `None` if it need not change; the outcome for the file if it cannot be sent.
 fn context_for_long_video<'a>(
     object: &dcmnorm_object::DefaultDicomObject,
     file: &StoreFile,
@@ -1091,14 +1090,14 @@ fn context_for_long_video<'a>(
         .iter()
         .filter(|pc| is_transcode_context(file, pc) && !is_uncompressed(pc))
         .find_map(|pc| Some((pc, transfer_syntax(&pc.transfer_syntax).ok()?)));
-    if lossless.is_none() && too_long.certain {
-        return Err(no_context_for_video(
+    match lossless {
+        Some(_) => Ok(lossless),
+        None => Err(no_context_for_video(
             file,
-            Stays::TooLong(&too_long.reason),
+            Stays::TooLong(&too_long),
             never_transcode,
-        ));
+        )),
     }
-    Ok(lossless)
 }
 
 fn check_send_limits(
@@ -1227,7 +1226,7 @@ impl<E: Into<DimseError>> From<E> for Unready {
 }
 
 /// Sends `file` and returns the answer, or why the file stays behind. Nothing of a video that
-/// cannot be sent (damage, a bad icon, a cut file, no FFmpeg) stops the files after it; only the
+/// cannot be sent (damage, a bad icon, a cut file) stops the files after it; only the
 /// limits of the call do.
 fn send_and_receive_store(
     assoc: &mut ClientAssociation<TcpStream>,
@@ -1387,7 +1386,7 @@ fn prepare_store<'a>(
     let is_video = is_mpeg_transfer_syntax(&file.transfer_syntax_uid);
     let object = match transcode_dcmnorm_object_owned(object, ts.uid()) {
         Ok(object) => object,
-        // Damage, or no FFmpeg for HEVC: this video stays behind, the others still go.
+        // Damage, or a kind of video that isn't read: this video stays behind, the others still go.
         Err(error) if is_video => {
             let reason = format!("converting it to {} failed: {error}", ts.uid());
             return Err(behind(Stays::Unsendable(&reason)));
@@ -1401,7 +1400,6 @@ fn prepare_store<'a>(
     }
     // Before the request goes out, rather than in the middle of the data set.
     if let Err(error) = object.check_value_lengths() {
-        // HEVC may turn out to be longer than it says.
         return Err(Unready::Error(error.into()));
     }
     check_send_limits(deadline, cancel)?;
@@ -2439,8 +2437,8 @@ mod tests {
         assert_eq!(chosen(H264, &[explicit, H264]).unwrap(), H264);
     }
 
-    /// The number of HEVC frames is only what the file claims, so that can choose a better context but
-    /// not refuse. What cannot be read is no long video.
+    /// NumberOfFrames is only what the file claims, and the index of the stream knows it. What cannot
+    /// be read is no long video.
     #[cfg(feature = "video-codec")]
     #[test]
     fn a_claimed_length_never_refuses_a_video() {
@@ -2457,15 +2455,12 @@ mod tests {
             }
         };
         let both = [explicit, HTJ2K];
-        let mut hevc = read("hevc/hevc_small.dcm");
-        assert_eq!(instead(&hevc, HEVC, &both), None);
-        hevc.put_str(tags::NUMBER_OF_FRAMES, VR::IS, "99999999");
-        assert_eq!(instead(&hevc, HEVC, &both), Some(HTJ2K));
-        assert_eq!(instead(&hevc, HEVC, &both[..1]), None);
-
         let mut videos = vec![("mpeg2/ipb_closed.dcm", MPEG_2)];
         if cfg!(feature = "video-h264") {
             videos.push(("h264/h264_small.dcm", H264));
+        }
+        if cfg!(feature = "video-hevc") {
+            videos.push(("hevc/hevc_small.dcm", HEVC));
         }
         for (name, uid) in videos {
             let mut video = read(name);

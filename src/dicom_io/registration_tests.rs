@@ -19,9 +19,10 @@ use std::time::Duration;
 use rayon::prelude::*;
 
 use super::registration::{
-    estimate_translation, mat_inverse, mat_mul, register_rigid, rigid_about, rotation_angle_deg,
-    transform_point, translation_matrix, Initialization, Mat4, MetricChoice, MetricKind,
-    RegistrationError, RegistrationOptions, RegistrationResult, StopReason, TranslationOptions,
+    estimate_translation, mat_inverse, mat_mul, register_rigid, register_rigid_monitored,
+    rigid_about, rotation_angle_deg, transform_point, translation_matrix, Initialization, Mat4,
+    MetricChoice, MetricKind, RegistrationError, RegistrationMonitor, RegistrationOptions,
+    RegistrationProgress, RegistrationResult, StopReason, TranslationOptions,
 };
 use super::volume::Volume;
 
@@ -620,6 +621,69 @@ fn cancel_and_time_limit_stop_the_registration() {
     );
 }
 
+/// Says stop the `stop_at`-th time a first pyramid level starts (0: never), and records the levels.
+struct StopAtFirstLevel {
+    stop_at: usize,
+    levels: std::cell::RefCell<Vec<usize>>,
+}
+
+impl RegistrationMonitor for StopAtFirstLevel {
+    fn elapsed(&self) -> Duration {
+        Duration::ZERO
+    }
+
+    fn proceed(&self, progress: &RegistrationProgress) -> bool {
+        let mut levels = self.levels.borrow_mut();
+        if levels.last() != Some(&progress.level) {
+            levels.push(progress.level);
+        }
+        self.stop_at == 0 || levels.iter().filter(|&&l| l == 1).count() < self.stop_at
+    }
+}
+
+/// An MR pair that NCC can't match is tried again with mutual information, and several starts run
+/// one after another: a stop during any of them is a cancelled registration, not a result.
+#[test]
+fn a_monitor_stops_a_retry_and_a_later_start() {
+    let grid = axial(96, 96, 45, 4.0, 6.0, [0.0, 10.0, 0.0]);
+    let f = synthetic_volume(Modality::Mr, &grid, &translation_matrix([0.0; 3]), 21);
+    let mut m = synthetic_volume(Modality::Mr, &grid, &known_transform(), 22);
+    m.samples.iter_mut().for_each(|v| *v = -*v);
+    let retried = RegistrationOptions {
+        mask: super::registration::MaskMode::None,
+        levels_mm: vec![16.0, 12.0, 8.0],
+        ..untimed()
+    };
+    let several = RegistrationOptions {
+        metric: MetricChoice::MattesMi,
+        initialization: Initialization::Multi,
+        starts: vec![translation_matrix([40.0, 0.0, 0.0])],
+        ..retried.clone()
+    };
+    for options in [retried, several] {
+        let run = |stop_at| {
+            let monitor = StopAtFirstLevel {
+                stop_at,
+                levels: Default::default(),
+            };
+            let result = register_rigid_monitored(&f, &m, &options, &monitor);
+            (result, monitor.levels.into_inner())
+        };
+        let (result, levels) = run(0);
+        result.unwrap();
+        assert_eq!(levels[..3], [0, 1, 2]);
+        let begun = levels.iter().filter(|&&l| l == 1).count();
+        assert!(begun >= 2, "{levels:?}");
+        for stop_at in 1..=begun {
+            let (result, _) = run(stop_at);
+            assert!(
+                matches!(result, Err(RegistrationError::Cancelled)),
+                "{stop_at}"
+            );
+        }
+    }
+}
+
 #[test]
 fn an_initial_matrix_is_used_and_invalid_options_are_rejected() {
     let f = synthetic_volume(
@@ -667,6 +731,52 @@ fn an_initial_matrix_is_used_and_invalid_options_are_rejected() {
             Err(RegistrationError::InvalidOption(_))
         ));
     }
+    // A cap may coarsen a level, but not until anything looks like a match.
+    // What was asked for as coarse and fits is not the cap's doing.
+    for (max_memory_bytes, level, refused) in [
+        (0, 8.0, true),
+        (100_000, 8.0, true),
+        (1, 1e-320, true),
+        (400_000, 30.0, false),
+    ] {
+        let capped = RegistrationOptions {
+            levels_mm: vec![level],
+            max_memory_bytes,
+            ..untimed()
+        };
+        let result = register_rigid(&f, &m, &capped);
+        assert_eq!(
+            matches!(result, Err(RegistrationError::MemoryCap)),
+            refused,
+            "{max_memory_bytes} bytes, {level} mm"
+        );
+    }
+    // The last cap that works is the one 16 mm fits in, though 13 mm grows past it in one step.
+    let mut max_memory_bytes = 4_000_000;
+    let last = loop {
+        let result = register_rigid(
+            &f,
+            &m,
+            &RegistrationOptions {
+                levels_mm: vec![13.0],
+                max_iterations: 1,
+                initial_matrix: Some(initial),
+                max_memory_bytes,
+                ..untimed()
+            },
+        );
+        match result {
+            Err(RegistrationError::MemoryCap) => break None,
+            result => {
+                let spacing = result.unwrap().levels[0].spacing_mm;
+                if spacing > 13.0 {
+                    break Some(spacing);
+                }
+            }
+        }
+        max_memory_bytes = max_memory_bytes * 19 / 20;
+    };
+    assert_eq!(last, Some(16.0));
     assert!(register_rigid(
         &f,
         &m,

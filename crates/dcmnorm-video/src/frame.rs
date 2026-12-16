@@ -243,6 +243,30 @@ pub struct Plane {
 ///   are right.
 /// - where the pictures in front of the first reference picture belong. They may be out of place.
 ///
+/// HEVC names the pictures that each one needs, so a lost one marks every frame that uses it. Blocks
+/// that are missing or there twice, slices that contradict each other, a slice or a part of one that
+/// doesn't end where its data does, and values that the standard forbids mark their frame. Stray
+/// bytes behind a parameter set don't, nor do those behind the last slice of the stream, if that ends
+/// with its picture. Frames behind the end of a sequence, whose order count comes again or doesn't
+/// fit the keyframe before them, or which bring another sequence parameter set without a keyframe,
+/// are not predicted from what was there before. One changed bit can look like that, and then every
+/// frame up to the next keyframe that needs older ones is `Damaged`: in a recording with a single
+/// keyframe, the rest of it.
+///
+/// What it can't notice, besides changed bits that read as valid data (as any do in blocks of raw
+/// samples, and most in a parameter set):
+///
+/// - the loss of a picture that no other one is predicted from. It does no harm to the others.
+/// - the loss of a keyframe right behind another one, as the pictures behind it fit the first as
+///   well. A type that has changed to a reserved one is such a loss, as decoders have to ignore those.
+/// - the loss of a keyframe so far from the next picture that the order counts, which start over after
+///   16 to 65536, fit again. Those behind it may then be predicted from the wrong picture. After a jump
+///   of the order counts as long as that, the loss of one picture can also change the order of the rest.
+/// - the loss of the end of a sequence, if the order counts go on behind it. A CRA picture then looks
+///   like one in the middle, and its leading pictures are decoded instead of left out.
+/// - a parameter set that was lost together with every trace of it, when an older one with the same
+///   number is still there.
+///
 /// Missing and joined pictures change the number of frames, so callers that know how many there
 /// should be must compare. What the container knows to be lost is in `Track::incomplete`.
 #[derive(Debug, Clone, PartialEq, Eq)]

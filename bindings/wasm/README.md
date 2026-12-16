@@ -1,6 +1,6 @@
 # dcmnorm-wasm
 
-WebAssembly bindings for `dcmnorm`, built with [wasm-bindgen](https://rustwasm.github.io/wasm-bindgen/) for browsers, bundlers (Vite/Webpack/esbuild), and Node.js. Runs 100% in-memory on `Uint8Array` buffers using pure-Rust DICOM transfer syntax codecs and ICC color management (`moxcms`) — with **no** bulky native libraries (no FFmpeg, Kakadu, OpenJPEG C, or LittleCMS C).
+WebAssembly bindings for `dcmnorm`, built with [wasm-bindgen](https://rustwasm.github.io/wasm-bindgen/) for browsers, bundlers (Vite/Webpack/esbuild), and Node.js. Runs 100% in-memory on `Uint8Array` buffers using pure-Rust DICOM transfer syntax codecs and ICC color management (`moxcms`) — with **no** bulky native libraries (no Kakadu, OpenJPEG C, or LittleCMS C).
 
 - **Live interactive demo:** [https://pohcee.com/dcmnorm/](https://pohcee.com/dcmnorm/)
 - **Built on it:** the [dcmnorm Viewer](https://pohcee.com/dcmnorm/viewer/) for whole studies ([docs](../../docs/viewer.md))
@@ -24,7 +24,7 @@ The WASM build enables every pure-Rust codec in `dcmnorm`:
 | ICC Color Profiles (`(0028,2000)`) | Yes | — | pure-Rust `moxcms` |
 | MPEG-2 video (`1.2.840.10008.1.2.4.100`, `.101`) | Yes | Yes | `dcmnorm-video` (pure Rust, built in) |
 | MPEG-4 AVC/H.264 video (`1.2.840.10008.1.2.4.102`-`.106`) | Yes | `.102` and `.104` | `dcmnorm-video` (pure Rust, built in) |
-| HEVC/H.265 video (`1.2.840.10008.1.2.4.107`, `.108`) | No | No | Excluded from WASM for now (needs FFmpeg) |
+| HEVC/H.265 video (`1.2.840.10008.1.2.4.107`, `.108`) | Yes | No | `dcmnorm-video` (pure Rust, built in) |
 
 One frame of a video is decoded from the keyframe in front of it. A video with a single keyframe, at
 its start, therefore gets slower to render towards its end: the last frame takes as long as decoding
@@ -120,9 +120,7 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
   counts when converting or rendering), that per-frame attributes are for another number, that only
   one view of a stereo video is read or each frame holds both, or that the video is incomplete.
   `undefined` if there is nothing to say, the data is no video, or its stream can't be read; bytes
-  that can't be read as DICOM throw. **Not for HEVC in WebAssembly:** it can't be counted here yet
-  (the native bindings decode it in full to count), so `undefined` for HEVC does not mean that the
-  video is healthy. Also a method of `DicomInstance` (below).
+  that can't be read as DICOM throw. Also a method of `DicomInstance` (below).
 - `videoConversionNote(bytes: Uint8Array, transferSyntaxUid: string): string | undefined` — what converting to that transfer syntax changes
   for good: H.264 (`.102`, `.104`) makes colour of grey video, with the file's window fixed in or, if
   it shows next to nothing, ignored, and an odd Rows or Columns grows by one. Also says if the SOP
@@ -143,7 +141,7 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
   - `metadata(): InstanceMetadata` (detects Cine FPS / `FrameTimeVector`, WSI tile layout, and volumetric MPR eligibility)
   - `renderFrameRgba(options?: RenderFrameOptions): RenderedRgba` (8-bit RGBA pixels directly for `<canvas>` Cine playback and WSI tiling)
   - `renderFrame(options?: RenderFrameOptions): RenderedFrame`
-  - `videoFrameCountNote(): string | undefined` (as the function above; not for HEVC)
+  - `videoFrameCountNote(): string | undefined` (as the function above)
   - `videoConversionNote(transferSyntaxUid: string): string | undefined` (as the function above)
   - `renderMovie(options?: RenderMovieOptions): RenderedMovie` — every frame as an H.264 MP4,
     `{ mimeType: 'video/mp4', data: Uint8Array }`, as the Node binding's and byte for byte the same.
@@ -190,6 +188,10 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
 - GPU texture export (as the Node binding's): `exportFrameTexture`, `exportFrameTextureRgb`,
   `exportFrameStackTexture`, `exportFrameStackTextureRgb`, `exportVolumeTexture`. See below.
 - DICOMDIR (as the Node binding's): `buildDicomdir`, `assignFileIds`. See below.
+- `estimateTranslation(fixed, moving, options?): TranslationEstimate` and
+  `registerVolumes(fixed, moving, options?, onProgress?): RegistrationResult`: the Node binding's
+  registration over samples the page already holds, with the same results. See
+  [Registration](#registration).
 - `writeSpatialRegistration(specJson: string, copyFrom?: Uint8Array, date?: string, time?: string): WrittenSpatialRegistration` —
   builds a Spatial Registration instance (PS3.3 A.39) from the Node binding's
   `writeSpatialRegistration` spec, dated `date` (`YYYYMMDD`) and `time` (`HHMMSS`) when given (the
@@ -211,6 +213,33 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
   `test/frames/expected.json` (kept by it) is what the Python and Java tests and the CLI's
   `--index-frames` are checked against. Errors carry a `code` (the
   table in `src/frames.rs`).
+  For a file that is still arriving, `indexFrames(source, { availableBytes })` indexes its first
+  `availableBytes` bytes and reads nothing past them; `source.size` is still the whole file's, so
+  pass `{ size, read }`. Until all of Pixel Data is there the result has `complete: false`, the
+  `spans` of the first frames found whole in the prefix, and `needBytes` (no smaller prefix gives
+  more). In a prefix that ends inside the header `pixel` and `spans` are null. A cut at the prefix
+  is never an error; damage inside it is the one the whole file gives.
+  **Spans are provisional until `complete` is true.** A later call may change or withdraw them: compare
+  its `spans` with the ones you have, and drop what you drew from a span that changed or went.
+  `unsupported` is final, in a prefix too: it wins, `needBytes` is never set with it, and no more
+  bytes give spans. A frame is listed only when nothing in the prefix speaks against it. An encapsulated
+  one needs the next frame's start (its item header and first 8 bytes) as well; from the first
+  fragment on that doesn't start a frame as the offset table says, or (without a table) doesn't start
+  one at all, nothing is listed before the end. So a file with several fragments per frame needs an
+  offset table to be shown while it arrives, and one whose codec has no start to check (Deflated
+  Image Frame Compression, video) waits for its end.
+  Following a growing file: hand the last result's `resume` back, `indexFrames(source, {
+  availableBytes, resume: last.resume })`, so that the fragments it covers aren't read again. It is
+  opaque, a `Uint32Array` that can be posted or stored. **It is valid only while the bytes that were
+  there stay the same**: drop it when the download starts again or the object is replaced, or the
+  spans can be wrong, also in a complete result. Only a sample of the fragments is checked; a misfit that
+  is noticed (another header or size, junk) is ignored.
+  A call reads the header, the Basic Offset Table and 16 bytes per encapsulated fragment (64 KiB
+  blocks where fragments are up to 16 KiB); with `resume` only the new fragments' and up to 32 old
+  ones'. The header and the table are read and parsed every time, so don't call for every chunk that
+  arrives: call once `needBytes` is there, at most a few times a second or every few tens of
+  megabytes. These reads are many and small: for a growing file let `read` use a sync access handle
+  (`createSyncAccessHandle`), not a `Blob` (18,004 of them took 43 ms against 7.9 s in Chromium).
 - Video, for a page that decodes in pieces: `indexVideo(source)` reads a file once and returns
   its frames, rate, segments, what is lost around the stream and which frames are unreadable.
   `new VideoSegmentDecoder(bytes, segment.index, index, firstFrame, frameCount)` then gives the
@@ -223,6 +252,73 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
   string[]` returns each candidate that matches a C-FIND Identifier (PS3.4 C.2.2.2), pruned to
   the keys it asked for. Both are standard DICOM JSON. Useful to filter a worklist or study list
   kept in the browser the way a DICOM archive would.
+
+## Registration
+
+```ts
+// In a worker of its own: both calls are synchronous.
+const plan = planVolume(headers);
+const samples = new Int16Array(plan.width * plan.height * plan.depth);
+// In the order of plan.slices, not of the files: plan.positions are in that order.
+// stored(file, frame): that frame's decoded samples.
+plan.slices.forEach(([file, frame], k) => samples.set(stored(file, frame), k * plan.width * plan.height));
+const fixed = { ...plan, samples, rescaleSlope, rescaleIntercept, modality: "CT" };
+const result = registerVolumes(fixed, moving, { levelsMm: [8, 4, 2] }, ({ level, levels }) => {
+  postMessage({ level, levels });
+  return Atomics.load(stop, 0) === 0; // false cancels
+});
+if (result.qualityLabel !== "poor") show(result.matrix); // moving -> fixed, row-major, LPS mm
+```
+
+A volume is `samples` (an `Int16Array` or `Uint16Array`, slice after slice), `width`, `height`,
+`depth`, `rowSpacingMm`, `colSpacingMm`, `rowDir`, `colDir`, the slices' places (`positions`, or
+`origin` and `sliceSpacingMm`), `rescaleSlope` and `rescaleIntercept` (one, or one per slice) and
+`modality`. These are the names `planVolume` and the texture exports use, so their results can be
+spread into it. A sheared stack (gantry tilt, from `positions`) is straightened as `buildVolume` does.
+
+- The samples, `positions` and per-slice rescale values must be in the same order. It can be any
+  order, but with a plan's `positions` it is the order of `plan.slices`: samples in the files' order
+  would give a wrong volume and no error.
+- `rowDir`, `colDir` and `normalDir` must be unit vectors, each at right angles to the other two:
+  lengths within 0.002 of 1, and the dot product of any two within 0.002 of 0. Values rounded to
+  three decimals pass, and are made exact before use. Anything further off is refused, as it would
+  scale or shear the volume. (`buildVolume` accepts a larger skew, for display.)
+- `normalDir` must point from the first slice to the last. Leave it out when the slices come in
+  another order.
+
+Options and results are the Node binding's (see its README, "Registration");
+`test/registration-parity.mjs` checks that both give the same transform. Differences:
+
+- `onProgress` takes the place of the cancel token. It is called before the first level, at each
+  level and every 10 metric evaluations with `{ level, levels, spacingMm, evaluations, elapsedMs }`.
+  A worker receives no messages while it runs, so to cancel let it return `false` from a flag in a
+  `SharedArrayBuffer`, or terminate the worker.
+- `timeLimitMs` (30 seconds unless given) counts from after the samples are copied. A slow machine
+  can reach it: check `stopReason`.
+- It runs on one thread. 512x512x300 against the same size took 2.5 seconds on a desktop.
+- Between two calls of `onProgress` nothing can stop it but ending the worker. The longest stretch is
+  the starting estimate after the first call: 1 second for that pair, and longer with more slices.
+  `estimateTranslation` as a whole, and the copy before the first call (0.1 seconds), can't be
+  stopped either, and `timeLimitMs` is only checked in between.
+
+wasm has 4 GiB of memory. Both volumes are held as 32-bit floats (4 bytes a voxel; a sheared stack
+also needs its straightened copy, which is larger than the stack) next to the working images. That
+is added up before anything is copied, and a pair that might not fit is refused with
+`DV_REGISTRATION_MEMORY`: about 1,600 slices of 512x512 each still fit, 800 when both are sheared.
+`maxMemoryBytes` (256 MiB unless given) is a cap on a level's working images, which get coarser to
+stay under it, up to 16 mm: a cap that would need more than that is refused with the same code. It is
+not a reservation, so a large value is no reason for a refusal. What else the
+instance holds isn't known to the check, so give registration a worker of its own, and end it when
+done: wasm memory never shrinks (707 MiB for the pair above).
+
+An error without a `code` (a `RuntimeError`) means the instance itself failed and can't be used
+again: end the worker and start a new one.
+
+Errors have the native library's message and a `code`: `DV_REGISTRATION_ARGUMENT` (options, or
+samples that don't fit their dimensions), `DV_REGISTRATION_GEOMETRY` (one slice, sheared beyond a
+gantry tilt, directions that aren't unit vectors at right angles, NaN, ...), `DV_REGISTRATION_MEMORY`,
+`DV_REGISTRATION_EMPTY` (no body in a volume), `DV_REGISTRATION_NO_OVERLAP` and
+`DV_REGISTRATION_CANCELLED`.
 
 ## Video in segments
 
@@ -420,7 +516,7 @@ Uint8Array(n); handle.read(b, { at: o }); return b; }`) or, in Node, a file desc
 cd bindings/wasm
 npm run build        # host release build -> pkg/ (requires wasm32 target + matching wasm-bindgen-cli)
 npm run build:debug  # faster debug build -> pkg/
-npm run build:docker # reproducible release build inside node:22-slim + binaryen wasm-opt -Os
+npm run build:docker # reproducible release build inside node:22-slim + binaryen wasm-opt -O3 --converge
 npm test             # runs test/smoke.mjs against ../../test/files
 npm run test:parity  # texture export and DICOMDIR == the Node binding's (needs the Node addon, see the tests' headers)
 npm run demo         # serves repo root on http://localhost:8080

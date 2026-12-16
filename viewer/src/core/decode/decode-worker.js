@@ -52,9 +52,9 @@ import { DCMNORM_WASM_MODULE } from "./wasm-module.js";
 
 export { DCMNORM_WASM_MODULE };
 
-// dcmnorm's RGB decode refusing a frame that isn't colour (render-server study-service.js GRAYSCALE_IN_COLOR_PATH_RE).
+// dcmnorm's RGB decode refusing a frame that isn't colour: it is then decoded as grayscale.
 export const GRAYSCALE_IN_COLOR_PATH_RE = /unsupported SamplesPerPixel value for rendering: 1\b/;
-// dcmnorm's volume errors that are for good (render-server study-service.js PERMANENT_VOLUME_ERROR_RE): VOLUME_UNSUPPORTED.
+// dcmnorm's volume errors that are for good, trying again won't help: VOLUME_UNSUPPORTED.
 export const PERMANENT_VOLUME_ERROR_RE = /^(no files given to build a volume|not enough slices to build a volume|missing or unparseable .* MPR requires full slice geometry|inconsistent slice geometry|slices in this series do not all share the same Rows\/Columns|unsupported PhotometricInterpretation for volume building)/i;
 
 // FrameDecoders kept per worker, keyed by their pixel facts; the oldest is freed past this many.

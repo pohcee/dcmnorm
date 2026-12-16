@@ -27,7 +27,7 @@ use dcmnorm::dicom_io::{
     FrameDecoder, FrameIndex, FrameIndexMethod, FrameSampleFormat, IndexFramesOptions, PixelFacts,
     ReadError, StoredLayers, VolumeFramePlan,
 };
-use js_sys::{Array, Float64Array, Object, Reflect, Uint8Array};
+use js_sys::{Array, Float64Array, Object, Reflect, Uint32Array, Uint8Array};
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
@@ -65,14 +65,28 @@ export interface FrameIndex {
   valueOffset: number;
   /** Native: declared length; encapsulated: through the end of the delimiter item. */
   valueLength: number;
-  /** false: the source ends inside Pixel Data. */
+  /** false: the source (or the prefix that is there, see needBytes) ends inside Pixel Data or before it. */
   complete: boolean;
+  /**
+   * Only with the availableBytes option, when the prefix ends before the index does: no smaller prefix gives more.
+   * spans then lists the first frames found whole in the prefix (none: empty), fewer when anything is in doubt. They
+   * are provisional until complete is true: a later call may change or withdraw them, so compare its spans with the
+   * ones you have and drop what was drawn from a span that changed or went. pixel and spans are null, with unsupported
+   * null, while the header isn't all there. valueLength and fragments aren't final, and method is null until it's known.
+   * Never set together with unsupported, which is final: waiting for more bytes doesn't give spans.
+   */
+  needBytes?: number;
+  /**
+   * With needBytes, once encapsulated fragments were seen: what was learnt about them (about 4 bytes each). Opaque, and
+   * structured-cloneable. Hand it back as options.resume of the next call on the same, unchanged file.
+   */
+  resume?: Uint32Array;
   method: 'native' | 'eot' | 'bot' | 'scan' | null;
   /** [offset0, length0, offset1, length1, ...], absolute file offsets. */
   spans: Float64Array | null;
   /** Encapsulated fragment count (excluding the BOT item); 0 native. */
   fragments: number;
-  /** Why spans is null. */
+  /** Why spans is null. Final, also in a prefix (needBytes is then absent). */
   unsupported: 'bitpacked' | 'byteswapped' | 'fragments_ambiguous' | 'no_pixel_data' | null;
   /** null for colour. */
   values: FrameValues | null;
@@ -114,10 +128,27 @@ export interface FinishVolumeOptions {
 }
 
 export interface IndexFramesOptions {
-  /** Bytes per windowed read of the fragment scan (default 4 MiB). */
+  /** Bytes per windowed read of the fragment scan (default 4 MiB). Not used with availableBytes. */
   window?: number;
   /** Trust the Extended / Basic Offset Table when they validate (default true); false always scans. */
   useOffsetTables?: boolean;
+  /**
+   * Only bytes [0, availableBytes) are there yet: nothing beyond is read, and frames that aren't whole in them are left
+   * out (see FrameIndex.needBytes). The source's size is the whole file's. Its size or more: as without the option.
+   *
+   * One call reads and parses the header, and reads the Basic Offset Table and 16 bytes per encapsulated fragment there
+   * (64 KiB blocks where fragments are up to 16 KiB); with resume only the new fragments' and up to 32 old ones'. So
+   * don't call for every chunk that arrives: once needBytes is there, at most a few times a second or every few tens of
+   * megabytes. The reads are many and small: read from a sync access handle, not a Blob.
+   */
+  availableBytes?: number;
+  /**
+   * The resume field of an earlier result for the same file, at any shorter or longer prefix: the fragments it covers
+   * aren't read again. Valid only while the bytes that were there then stay the same. Drop it when the download starts
+   * again or the object is replaced: the spans can be wrong otherwise, also in a complete result. Only a sample of the
+   * fragments is checked; a misfit that is noticed (another header or size, junk) is ignored.
+   */
+  resume?: Uint32Array;
 }
 "#;
 
@@ -288,6 +319,12 @@ fn index_to_js(index: FrameIndex) -> Result<JsValue, JsValue> {
     set(&object, "valueOffset", index.value_offset as f64);
     set(&object, "valueLength", index.value_length as f64);
     set(&object, "complete", index.complete);
+    if let Some(need) = index.need_bytes {
+        set(&object, "needBytes", need as f64);
+    }
+    if let Some(resume) = &index.resume {
+        set(&object, "resume", Uint32Array::from(resume.as_slice()));
+    }
     set(
         &object,
         "method",
@@ -333,9 +370,16 @@ fn index_to_js(index: FrameIndex) -> Result<JsValue, JsValue> {
     Ok(object.into())
 }
 
+/// More than any `resume` holds (one word per fragment, at most 2^22 of them, plus a bit each).
+const MAX_RESUME_WORDS: u32 = 1 << 23;
+
 /// Where every frame of a Part 10 `source` is, reading only the header and bounded windows of
 /// the fragment item headers, never the pixel data. `source` is a `Uint8Array`, an `ArrayBuffer`
 /// or a random-access `{ size, read(offset, length) }`.
+///
+/// `options.availableBytes` indexes a prefix of a source that is still arriving: the result has
+/// the frames found whole in it, provisional until `complete`, and `needBytes`; a cut at its end
+/// is never an error.
 ///
 /// Throws an `Error` with `code` `DV_FRAMES_IMPOSSIBLE` (NumberOfFrames the Pixel Data can't
 /// hold), `DV_FRAMES_IO` (the source's `read` failed) or `DV_FRAMES_INVALID` (not readable).
@@ -366,9 +410,29 @@ pub fn index_frames_js(
             )
         })?;
     }
+    if let Some(available) = get(&options, "availableBytes")? {
+        let value = available
+            .as_f64()
+            .filter(|n| n.fract() == 0.0 && (0.0..=9_007_199_254_740_991.0).contains(n))
+            .ok_or_else(|| {
+                coded(
+                    "DV_FRAME_ARGUMENT",
+                    "options.availableBytes must be a whole number of bytes",
+                )
+            })?;
+        parsed.available = Some(value as u64);
+    }
+    // Opaque to the caller, so anything that isn't one is ignored, not an argument error.
+    parsed.resume = get(&options, "resume")?
+        .and_then(|resume| resume.dyn_into::<Uint32Array>().ok())
+        .filter(|resume| resume.length() <= MAX_RESUME_WORDS)
+        .map(|resume| resume.to_vec());
     let failure = Failure::default();
     let mut input = SourceInput::parse(&source.into(), &failure, "source")
         .map_err(|error| coded("DV_FRAME_ARGUMENT", &message_of(&error)))?;
+    if let Some(available) = parsed.available {
+        input.limit_reads(available);
+    }
     let index = index_frames(&mut *input.reader(), &parsed)
         .map_err(|error| index_error(&error, &failure))?;
     if let Some(error) = failure.take_error(|message| coded("DV_FRAMES_IO", message)) {

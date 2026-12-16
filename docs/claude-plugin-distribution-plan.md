@@ -2,6 +2,7 @@
 
 Status: written 2026-11-11, research from Anthropic's docs as of that date (recheck the submission checklist before
 submitting, it changes). Built on 2026-11-12, see "As built" below; the sections after it are the original plan.
+Since then FFmpeg has been removed altogether: what this says of it is history.
 
 ## As built (2026-11-12)
 
