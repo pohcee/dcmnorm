@@ -1,5 +1,6 @@
 const { test, expect } = require("./fixtures");
 const { storagePage } = require("./storage-page");
+const { addStation, surfacePage, shownIn } = require("./station");
 
 // A study whose prepared assets the host has (docs/viewer-host-contract.md 5): what is on the screen is what the files give, no
 // decode worker is asked for anything, and assets that come while the study is open change nothing that is shown.
@@ -216,3 +217,122 @@ for (const times of [1, 8]) {
     expect(errors.filter((text) => /WorkerReadable/.test(text))).toEqual([]);
   });
 }
+
+// ---- on another screen (docs/viewer-host-contract.md section 7) ----
+
+// A study of `first` and a colour clip, prepared, one in the page and one in the window of screen 2.
+async function onTwoScreens(page, first = "a grey stack") {
+  const { [first]: grey, "a colour clip": colour } = await studies();
+  const study = grey.objects[0].study;
+  const moved = colour.objects.map((o) => ({ ...o, study, header: { ...o.header, "0020000D": { vr: "UI", Value: [study] } } }));
+  await page.addInitScript(countJobs);
+  await store(page, [...grey.objects, ...moved]);
+  await addStation(page, { screens: ["2"] });
+  await page.evaluate(
+    async (root) => {
+      const s = window.__s;
+      const { viewerPage } = await import(`${root}/src/testing/page.js`);
+      Object.defineProperty(s, "other", { get: () => viewerPage(window.__station.windows["2"].document.body) });
+      s.there = () => window.DV.viewportGrid.controllers.find((c) => c.surfaceId !== "main");
+      s.study.prepared.add(...(await s.prepare()));
+      window.__ops = {};
+      s.study.calls.readable = 0;
+      await s.open({ station: window.__station.host });
+    },
+    process.env.DV_UITEST_BASE,
+  );
+  const other = await surfacePage(page.context(), "2");
+  await showsThere(page);
+  return other;
+}
+const showsThere = (page) => expect.poll(() => page.evaluate(() => !!window.__s.there() && window.__s.there().showsItsContent), { timeout: 30000 }).toBe(true);
+
+test("on another screen: a series comes from what was prepared, without a file or a decode call", async ({ page }) => {
+  const other = await onTwoScreens(page);
+  await expect(page.locator("#viewer .hud-quality").first()).toHaveText(/lossless/i, { timeout: 30000 });
+  const clip = await page.evaluate(() => window.__s.all.at(-1).sop);
+  expect(await page.evaluate(() => window.__s.there().getSelectedImageInstance().sopInstanceUID)).toBe(clip);
+  expect(await page.evaluate(() => window.__s.other.level(0))).not.toBeNull();
+  // The next frame there, by its own wheel.
+  const pane = await other.locator(".viewport-area").first().boundingBox();
+  await other.mouse.move(pane.x + pane.width / 2, pane.y + pane.height / 2);
+  await other.mouse.wheel(0, 100);
+  await expect.poll(() => page.evaluate(() => window.__s.there().selectedFrameIndex)).toBe(1);
+  await showsThere(page);
+  expect(await decodeJobs(page)).toEqual({});
+  expect(await page.evaluate(() => window.__s.study.calls.readable)).toBe(0);
+  const read = await page.evaluate(() => window.__s.study.prepared.asked.map((key) => `${key.kind} ${key.uid}`));
+  expect(read).toContain(`frames ${clip}`);
+});
+
+test("on another screen: a plane of a prepared volume goes with the study when it is taken back, and when an image of it is", async ({ page }) => {
+  const other = await onTwoScreens(page, "a tilted volume"); // of which the volume is prepared too
+  await page.evaluate(() => {
+    const [{ study, series }] = window.__s.all;
+    return window.__s.session.layout.set({ screens: [{ screenId: "2", rows: 1, cols: 1, panes: [{ study, series, view: "coronal" }] }] });
+  });
+  const isPlane = () => page.evaluate(() => {
+    const { mprController: mpr } = window.__s.there();
+    return mpr.active && !mpr.buildingVolume && !!mpr.gpuRenderer && !!mpr.gpuRenderer._lastDraw;
+  });
+  await expect.poll(isPlane, { timeout: 30000 }).toBe(true);
+  expect(await decodeJobs(page)).toEqual({});
+  const read = await page.evaluate(() => window.__s.study.prepared.asked.map((key) => key.kind));
+  expect(read).toContain("volume");
+  // Other bytes, other content: the stored volume isn't of this series any more.
+  const inTheEvent = await page.evaluate(() => {
+    const s = window.__s;
+    const shown = new Promise((resolve) => {
+      window.DV.studyViews.register({ name: "this test", shows: ["nothing"], replaced: () => resolve([s.level(0), s.other.level(0)]) });
+    });
+    s.study.withdraw(s.all[0].sop);
+    return shown;
+  });
+  expect(inTheEvent).toEqual([expect.any(Number), null]); // the page shows the clip, which is as it was
+  await page.evaluate(async () => {
+    const s = window.__s;
+    s.study.prepared.asked = [];
+    await s.study.arrive(s.all[0].sop);
+    s.study.revoke("access");
+    s.left = [document.getElementById("viewer").innerHTML, s.other.level(0)];
+  });
+  expect(await page.evaluate(() => window.__s.left)).toEqual(["", null]);
+  expect(await shownIn(other)).toMatchObject({ covered: true, image: false });
+  await expect.poll(() => page.evaluate(() => window.__s.disk.clear().then(() => "", String)), { timeout: 2000 }).toBe("");
+});
+
+test("on another screen: a corrected name is there at once, over the prepared image; the old one never comes back from an index", async ({ page }) => {
+  const other = await onTwoScreens(page);
+  const before = await page.evaluate(() => window.__s.other.level(0));
+  const name = await page.evaluate(() => window.__s.all[0].header["00100010"].Value[0].Alphabetic);
+  const family = name.split("^").at(-1);
+  await expect(other.locator("body")).toContainText(family);
+  await page.evaluate(() => {
+    const s = window.__s;
+    const pn = { vr: "PN", Value: [{ Alphabetic: "CORRECTED^NAME" }] };
+    for (const o of s.all) s.study.header(o.sop, { ...o.header, "00100010": pn });
+    s.study.describe({ patientName: "CORRECTED^NAME" });
+  });
+  await expect(other.locator("body")).toContainText("CORRECTED");
+  await expect(page.locator("#viewer #patient-info-meta")).toContainText("CORRECTED");
+  expect(await page.evaluate(() => window.__s.other.level(0))).toBe(before);
+  // The image's assets are as good as before: the next frames still come from them.
+  await page.evaluate(() => (window.__ops = {}));
+  const pane = await other.locator(".viewport-area").first().boundingBox();
+  await other.mouse.move(pane.x + pane.width / 2, pane.y + pane.height / 2);
+  await other.mouse.wheel(0, 100);
+  await expect.poll(() => page.evaluate(() => window.__s.there().selectedFrameIndex)).toBe(1);
+  await showsThere(page);
+  expect((await decodeJobs(page)).frame).toBeUndefined();
+  // Opened again: the index in the store names the old headers.
+  await page.evaluate(async () => {
+    await window.__s.session.close({ ask: false });
+    await window.__s.open({ station: window.__station.host });
+  });
+  await showsThere(page);
+  for (const where of [page, other]) {
+    const text = await where.evaluate(() => document.body.innerText + [...document.querySelectorAll("[title]")].map((el) => el.title));
+    expect(text).toContain("CORRECTED");
+    expect(text).not.toContain(family);
+  }
+});

@@ -550,7 +550,7 @@ offers with `put`, when it has nothing else to do. A store that has nothing (`ge
 
 `first-image` and `layout-ready` come once, after the frame with the image was presented. The image is the stored one; a
 source of the host's own that gives a rendered picture first (`render`) is told for that picture. A pane without a
-series doesn't count; with one that waits for a prior or can't show its image the layout isn't ready. `study-complete`
+series doesn't count, nor does one in a window that can't be seen (minimized, or a tab in the background); with one that waits for a prior or can't show its image the layout isn't ready. `study-complete`
 and `study-incomplete` are also told of priors, and again when a study changed.
 
 With a storage each event also has `prepared`, `source` and `waited`: how many frames came from prepared assets and from

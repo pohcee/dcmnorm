@@ -18,12 +18,12 @@ const near = (page, want, where = "other", n = 0) =>
     .toBe(want);
 const otherPane = (other, n = 0) => other.locator(".viewport-pane").nth(n);
 
-// The study whole in the storage, not open yet. __s.main and __s.other read the viewer and the other window as a reader does
+// The study in the storage, whole unless `arrive` is false, not open yet. __s.main and __s.other read the viewer and the other window as a reader does
 // (src/testing/page.js); __s.begin(options) opens it with the panel "notes"; __s.calls is what the host's code was told.
-async function ready(page) {
+async function ready(page, { arrive = true } = {}) {
   await storagePage(page);
   await addStation(page, { screens: ["2"] });
-  await page.evaluate(async (root) => {
+  await page.evaluate(async ([root, all]) => {
     const s = window.__s;
     const { viewerPage } = await import(`${root}/src/testing/page.js`);
     s.calls = [];
@@ -46,8 +46,8 @@ async function ready(page) {
       },
     };
     s.begin = (options = {}) => s.open({ station: window.__station.host, extensions: [s.notes], ...options });
-    await s.arrive(s.made.objects.map((o) => o.sop));
-  }, process.env.DV_UITEST_BASE);
+    if (all) await s.arrive(s.made.objects.map((o) => o.sop));
+  }, [process.env.DV_UITEST_BASE, arrive]);
 }
 
 // The first series of the open study in the other window too.
@@ -272,4 +272,104 @@ test("series that come later fill the panes that are left empty on the other scr
   });
   await expect.poll(() => page.evaluate(() => window.__s.other.level(0)), { timeout: 15000 }).not.toBe(null);
   await near(page, 40, "main");
+});
+
+// What the host is asked for first: "main" and "other" are what those panes show.
+const wanted = (page) =>
+  page.evaluate(() => {
+    const s = window.__s;
+    const { controllers } = window.DV.viewportGrid;
+    const of = (isMain) => controllers.filter((c) => (c.surfaceId === "main") === isMain && c.selectedSeries).map((c) => c.getSelectedImageInstance().sopInstanceUID);
+    const now = (s.study.demands.at(-1) || []).filter((i) => i.priority === "interactive").map((i) => i.sop);
+    const isIn = (list) => list.length > 0 && list.every((sop) => now.includes(sop));
+    return { main: isIn(of(true)), other: isIn(of(false)), more: now.filter((sop) => ![...of(true), ...of(false)].includes(sop)) };
+  });
+// The other window, or the page itself, is minimized or a tab in the background, or comes back.
+const hide = (page, isHidden, which = "other") =>
+  page.evaluate(
+    ([hidden, w]) => {
+      const doc = w === "main" ? document : window.__station.windows["2"].document;
+      Object.defineProperty(doc, "hidden", { configurable: true, get: () => hidden });
+      doc.dispatchEvent(new Event("visibilitychange"));
+    },
+    [isHidden, which],
+  );
+
+test("what every screen shows is asked for first, with a host's panel open too, and a window that can't be seen asks for nothing", async ({ page }) => {
+  await ready(page, { arrive: false });
+  await page.evaluate(() => window.__s.begin());
+  await surfacePage(page.context(), "2");
+  await expect(page.locator("#viewer .dv-panel")).toBeVisible();
+  const both = { main: true, other: true, more: [] };
+  await expect.poll(() => wanted(page)).toEqual(both);
+  await hide(page, true);
+  await expect.poll(() => wanted(page)).toEqual({ ...both, other: false });
+  await hide(page, false);
+  await expect.poll(() => wanted(page)).toEqual(both);
+  await hide(page, true, "main");
+  await expect.poll(() => wanted(page)).toEqual({ ...both, main: false });
+  // Nothing of it can be seen: what it shows is what comes first when it can be again.
+  await hide(page, true);
+  await expect.poll(() => wanted(page)).toEqual(both);
+  await hide(page, false, "main");
+  await hide(page, false);
+  await page.evaluate(() => window.__station.windows["2"].close());
+  await expect.poll(() => page.evaluate(() => window.DV.viewportGrid.controllers.length)).toBe(1);
+  await expect.poll(() => wanted(page)).toEqual({ ...both, other: false });
+});
+
+test("the layout is ready once every window that can be seen shows its images", async ({ page }) => {
+  await ready(page, { arrive: false });
+  const listen = () =>
+    page.evaluate(async () => {
+      const s = window.__s;
+      await s.begin();
+      s.told = [];
+      for (const name of ["first-image", "layout-ready"]) s.session.on(name, (detail) => s.told.push([name, detail.prepared, s.main.level(0), s.other.level(0)]));
+    });
+  const told = () => page.evaluate(() => window.__s.told);
+  await listen();
+  await surfacePage(page.context(), "2");
+  await expect.poll(() => wanted(page)).toMatchObject({ main: true, other: true });
+  await page.evaluate(() => window.__s.arrive(window.__s.made.stack[0].sop));
+  await near(page, 40, "main");
+  await expect.poll(told).toEqual([["first-image", 0, expect.any(Number), null]]);
+  await page.waitForTimeout(400);
+  expect(await told()).toHaveLength(1);
+  // Behind another window it would be waited for without an end: no frame is drawn there.
+  await hide(page, true);
+  await expect.poll(told).toEqual([expect.anything(), ["layout-ready", 0, expect.any(Number), null]]);
+  await hide(page, false);
+  // Opened again with both in sight.
+  await page.evaluate(() => window.__s.session.close({ ask: false }));
+  await listen();
+  await near(page, 40, "main");
+  await page.waitForTimeout(400);
+  expect((await told()).map(([name]) => name)).toEqual(["first-image"]);
+  await page.evaluate(() => window.__s.arrive(window.__s.made.multiframe.sop));
+  await expect.poll(told).toEqual([expect.anything(), ["layout-ready", 0, expect.any(Number), expect.any(Number)]]);
+});
+
+test("a host that refuses a prior: what the older one shows in its place is asked for, and nothing of the refused one", async ({ page }) => {
+  await ready(page);
+  await addPrior(page, { n: 2, date: "20240305" });
+  await addPrior(page, { n: 3, date: "20230207" });
+  await page.evaluate(async () => {
+    const s = window.__s;
+    s.priors[0].study.before = async (call) => {
+      if (call === "open") throw Object.assign(new Error("It is locked"), { code: "DV_ACCESS_DENIED" });
+    };
+    await s.begin();
+  });
+  await surfacePage(page.context(), "2");
+  await compare(page);
+  const older = () =>
+    page.evaluate(() => {
+      const [refused, shown] = window.__s.priors;
+      const first = (shown.study.demands.at(-1) || []).filter((i) => i.priority === "interactive");
+      const panes = window.DV.viewportGrid.controllers.filter((c) => c.studyEntry && c.studyEntry.studyInstanceUID === shown.made.studyUid);
+      const sops = panes.map((c) => c.getSelectedImageInstance().sopInstanceUID);
+      return { isShown: sops.length > 0, isAsked: sops.every((sop) => first.some((i) => i.sop === sop)), refused: refused.study.demands.length };
+    });
+  await expect.poll(older, { timeout: 15000 }).toEqual({ isShown: true, isAsked: true, refused: 0 });
 });

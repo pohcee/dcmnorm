@@ -237,7 +237,8 @@ interface DemandItem {
 ```
 
 - Each call **replaces** the handle's previous demand. There is no cancel: what isn't in the latest list is no longer wanted.
-- Order within a priority is order of need. `interactive` is what a person is looking at an empty pane for.
+- Order within a priority is order of need. `interactive` is what a person is looking at an empty pane for. Panes in
+  every window count, but for those of a window that can't be seen (minimized, or a tab in the background).
 - Call it when the first snapshot is laid out, when panes or layout change, and during scrolling at most every 100 ms.
 - It's a request, not a promise. The host answers by things arriving, or by `failed`.
 - It names only what the host has yet to bring: no object whose bytes are `complete`, none that was removed or is damaged, and none
@@ -477,7 +478,7 @@ interface PaneState { study?: string; series?: string; sop?: string; frame?: num
   `content`: `prepared` from a prepared asset, `source` decoded from the file, and `waited` those of either that were to be shown
   or were asked for before their bytes were there.
 - `first-image` and `layout-ready` are told once for each opening; `layout-ready` not while a visible pane waits or can't show its
-  image. `study-complete` and `study-incomplete` are told again when that changes, and for priors too; a failure that is
+  image. A pane in a window that is minimized, or in a tab in the background, isn't visible. `study-complete` and `study-incomplete` are told again when that changes, and for priors too; a failure that is
   `retrying` hasn't ended.
 - A listener runs by itself: one that throws or takes long changes nothing for the viewer or for other listeners. One that is
   added late first hears the latest of each event that still holds, but for `study-changed` and `layout-changed`; listeners that
