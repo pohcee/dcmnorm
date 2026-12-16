@@ -19,8 +19,11 @@
  *  - Patient safety. A surface is given the study it shows and an object of this page that names the study that is open
  *    (the lease); it blanks itself when the two differ, or the page goes (src/surface/index.js). Here: studyGuard,
  *    which the grid and every pane ask before a study goes on any window, and _audit, which asks again for what is on
- *    screen, four times a second. Both compare with the open study's own metadata (isSamePatient), and what can't be
- *    proven to be the same patient is not shown.
+ *    screen, four times a second. Both compare with the open study's own metadata (patientProblem), and what can't be
+ *    proven to be the same patient is not shown: the pane says why, and the list of studies too.
+ *  - A window has one owner. Another viewer that takes it (a second tab of the host's) gets new elements there, and
+ *    calls lease.lost() of this one, which then has nothing in it any more (_lost).
+ *  - Whatever was waited for may come too late: _wants asks, for each opening of a window, whether it still counts.
  *  - close() leaves the windows open and blank, for the host's next viewer to take over; closeAll() closes them.
  *  - The bar at the top of the viewer names the screens that don't show, with "Open screens" (blocked windows open in a
  *    click, at least one per click).
@@ -29,8 +32,7 @@
  */
 (function (DV) {
 // hanging-protocol.js's in the page; under node its module.
-const smIsSamePatient =
-  typeof DV.isSamePatient === "function" ? DV.isSamePatient : require("./hanging-protocol.js").isSamePatient;
+const smRules = typeof DV.patientProblem === "function" ? DV : require("./hanging-protocol.js");
 
 // Keeps a promise from being waited for longer than `ms`; -> its value, or `late`.
 function within(promise, ms, late) {
@@ -43,6 +45,43 @@ function within(promise, ms, late) {
 
 const reason = (error) => (error && error.message ? error.message : error);
 
+// window -> the token of the session of this page that has it, or is opening it.
+const holders = new WeakMap();
+
+// Closes `w` unless another session has it, of this page or of another one.
+function closeIfFree(w, token) {
+  try {
+    if (!w || w.closed) return;
+    const holder = holders.get(w);
+    if (holder && holder !== token) return;
+    if (w.DVSurface && w.DVSurface.owned) return;
+    w.close();
+  } catch {
+    // gone already, or of another origin
+  }
+}
+
+// The windows that a closed session leaves open. It holds nothing else of it: a host may keep its closed sessions.
+class LeftWindows {
+  constructor(token) {
+    this.token = token;
+    this.windows = new Set();
+    this.closing = false;
+  }
+
+  add(w) {
+    if (this.closing) closeIfFree(w, this.token);
+    else if (w) this.windows.add(w);
+  }
+
+  // Those that no later session has; also what is still to come.
+  close() {
+    this.closing = true;
+    this.windows.forEach((w) => closeIfFree(w, this.token));
+    this.windows.clear();
+  }
+}
+
 class SurfaceManager {
   static SURFACE_PREFIX = "surface-";
   static PAGE_MS = 10000; // for a window's page to load
@@ -52,10 +91,35 @@ class SurfaceManager {
 
   // ---- pure ----
 
-  // Same patient by PatientID and PatientBirthDate, both present and equal. Anything less is "not provably the same
-  // patient" and is refused.
+  // Same patient by PatientID and PatientBirthDate (hanging-protocol.js patientProblem). Anything less is "not provably
+  // the same patient" and is refused.
   static isSamePatient(a, b) {
-    return smIsSamePatient(a, b);
+    return smRules.isSamePatient(a, b);
+  }
+
+  // Which of the details that say who it is the study has.
+  static patientDetails(metadata) {
+    const m = metadata || {};
+    const has = (value) => String(Array.isArray(value) ? value[0] : value == null ? "" : value).trim() !== "";
+    const keys = { name: m.PatientName, id: m.PatientID, dob: m.PatientBirthDate };
+    return Object.keys(keys).filter((key) => has(keys[key]));
+  }
+
+  // For support: how many screens there are and what became of them. Nothing of the host's names, or of the study.
+  static supportLine(states, hasStation) {
+    if (!states.length) return `no other screens: the host ${hasStation ? "has none" : "gives no station"}`;
+    const words = {
+      ready: "in use",
+      blocked: "blocked by the browser",
+      failed: "not loaded",
+      closed: "closed",
+      taken: "used by another viewer",
+    };
+    const parts = Object.keys(words)
+      .map((state) => [states.filter((s) => s === state).length, words[state]])
+      .filter(([count]) => count)
+      .map(([count, word]) => `${count} ${word}`);
+    return `${states.length} other screen${states.length > 1 ? "s" : ""}: ${parts.join(", ")}`;
   }
 
   // Who the study is of, in one line, with the date of birth as the viewer writes dates. Never empty.
@@ -70,8 +134,9 @@ class SurfaceManager {
     return parts.join("   ");
   }
 
-  // What the bar at the top of the viewer says. screens: [{ name, state }], state "blocked" | "failed" | "closed" for
-  // one that doesn't show. -> { text, help } (help: how to allow blocked windows) or null.
+  // What the bar at the top of the viewer says. screens: [{ name, state }], state "blocked" | "failed" | "closed" |
+  // "taken" (another viewer has it) for one that doesn't show. -> { text, help } (help: how to allow blocked windows)
+  // or null.
   static barModel(screens) {
     const parts = [];
     const say = (state, one, many) => {
@@ -84,6 +149,7 @@ class SurfaceManager {
     say("blocked", `${blocked}.`, `${blocked}s.`);
     say("failed", "did not load.", "did not load.");
     say("closed", "was closed.", "were closed.");
+    say("taken", "is used by another viewer.", "are used by another viewer.");
     return parts.length ? { text: parts.join(" "), help: screens.some((s) => s.state === "blocked") } : null;
   }
 
@@ -91,8 +157,8 @@ class SurfaceManager {
 
   // station: a DVHostStation.HostStation, or null. onSections(sections()): the usable screens changed after the study
   // was hung. onChanged(): a window opened, closed, blanked or was filled. onWindowClosed(): one that showed the study
-  // is gone; what the others show is as it was.
-  constructor({ grid, studyStore, source, station, onSections, onChanged, onWindowClosed }) {
+  // is gone; what the others show is as it was. onChecked(): the studies were asked about again, whether they may show.
+  constructor({ grid, studyStore, source, station, onSections, onChanged, onWindowClosed, onChecked }) {
     this.grid = grid;
     this.studyStore = studyStore;
     this.source = source;
@@ -100,14 +166,24 @@ class SurfaceManager {
     this.onSections = onSections || (() => {});
     this.onChanged = onChanged || (() => {});
     this.onWindowClosed = onWindowClosed || (() => {});
+    this.onChecked = onChecked || (() => {});
     this.primary = DVHostStation.MAIN;
-    // { screen, id (the grid's), section, state, window, handle, doc, lease, mirror, filled, hungLayout }
-    // state: "opening" | "ready" | "blocked" | "failed" | "closed"
+    // { screen, id (the grid's), section, state, window, handle, doc, lease, mirror, filled, hungLayout, attempt, flight,
+    //   loading }
+    // state: "opening" | "ready" | "blocked" | "failed" | "closed" | "taken"
+    // attempt: counts its openings; what comes back for an earlier one isn't wanted any more (_wants). flight: the
+    // promise of the one under way, until the window is there and blank; loading: its page is waited for.
     this.surfaces = [];
     this.entry = null;
     this.hanging = null;
     this._next = 1;
-    this._opening = 0; // counts the rounds of opening, so that an answer of an earlier one is not used
+    this._asked = 0; // counts the questions for the screens: only the latest one's answer is used
+    this._answer = null; // the promise of that
+    this._known = false; // there was an answer
+    this._token = {}; // this session, in `holders`
+    this._left = null; // LeftWindows, after close()
+    this._out = false; // the viewer's element isn't on the page
+    this._said = "";
     this._stopped = false;
     this._off = [];
     this._poll = null;
@@ -118,7 +194,11 @@ class SurfaceManager {
 
   // Resolves once the study may be drawn, here and in the windows. Never rejects.
   async prepare() {
-    if (!this.station || this._stopped) return;
+    if (this._stopped) return;
+    if (!this.station) {
+      this._say();
+      return;
+    }
     const onPageHide = () => this._letGo();
     const onPageShow = (event) => {
       if (event.persisted && !this._stopped) this._openAll().then(() => this._relay());
@@ -132,21 +212,68 @@ class SurfaceManager {
     );
     this._poll = setInterval(() => this._check(), SurfaceManager.POLL_MS);
     try {
-      this._off.push(this.station.onChanged(() => this._screensChanged()));
+      this._off.push(this.station.onChanged(() => this._ask()));
     } catch (error) {
       console.warn("[screens] changes of the screens are not heard of:", reason(error));
     }
-    const screens = await this.station.screens();
-    if (this._stopped) return;
-    if (screens.late) screens.late.then((late) => late && this._screensChanged(late));
-    this._setScreens(screens);
-    await within(this._openAll(), SurfaceManager.OPEN_MS + SurfaceManager.BLANK_MS);
-    if (!this._stopped && this.surfaces.length) this.station.focus();
+    this._ask();
+    // The answer to the latest question, with its windows: the host may tell of a change meanwhile.
+    for (let answer = null; answer !== this._answer && !this._stopped; ) {
+      answer = this._answer;
+      await answer;
+    }
+    this._say();
   }
 
-  _setScreens({ primary, viewers }) {
+  // ---- which screens there are ----
+
+  // The host is asked, at the start and for every change it tells of. Never rejects.
+  _ask() {
+    if (!this._stopped) this._answer = this._read(++this._asked);
+    return this._answer;
+  }
+
+  async _read(round) {
+    const latest = () => !this._stopped && round === this._asked;
+    const now = await this.station.screens();
+    if (!latest()) return;
+    if (now.late) now.late.then((late) => late && latest() && this._take(late));
+    // A host that takes long: the study is hung without the screens, or on the ones there were.
+    if (now.late && this._known) return;
+    this._known = true;
+    await this._take(now);
+  }
+
+  // These are the screens now. A window of a screen that stays keeps what it shows; one whose screen is gone goes.
+  async _take({ primary, viewers }) {
+    const before = this.surfaces;
     this.primary = primary;
-    this.surfaces = viewers.map((screen) => ({
+    this.surfaces = viewers.map((screen) => {
+      const kept = before.find((s) => s.screen.id === screen.id);
+      return kept ? Object.assign(kept, { screen }) : this._surface(screen);
+    });
+    for (const s of this.surfaces) if (s.filled) this.grid.setSurfaceCalibration(s.id, s.screen.mmPerPx);
+    if (this.hanging) this.grid.setSurfaceCalibration(DV.ViewportGrid.MAIN_SURFACE, primary.mmPerPx);
+    if (before.length === this.surfaces.length && before.every((s, i) => s === this.surfaces[i])) {
+      // The same ones again, maybe with other sizes: those that are being opened go on.
+      await this._bounded(Promise.all(before.map((s) => s.flight)));
+      return;
+    }
+    for (const surface of before) if (!this.surfaces.includes(surface)) this._drop(surface);
+    if (this.entry && this.surfaces.length) this._guard();
+    this._changed();
+    await this._bounded(this._openAll());
+    if (this._stopped) return;
+    if (this.surfaces.length || before.length) this.station.focus();
+    this._relay();
+  }
+
+  _bounded(promise) {
+    return within(promise, SurfaceManager.OPEN_MS + SurfaceManager.BLANK_MS);
+  }
+
+  _surface(screen) {
+    return {
       screen,
       id: `${SurfaceManager.SURFACE_PREFIX}${this._next++}`,
       section: 0,
@@ -158,42 +285,76 @@ class SurfaceManager {
       mirror: null,
       filled: false,
       hungLayout: null,
-    }));
+      attempt: 0,
+      flight: null,
+      loading: false,
+    };
   }
+
+  // ---- the windows ----
 
   // Opens a window for every screen without one. Resolves when all have been tried and none shows an earlier study.
   _openAll() {
-    const round = ++this._opening;
-    return Promise.all(
-      this.surfaces.filter((s) => s.state !== "ready").map((surface) => this._open(surface, round)),
-    );
+    return Promise.all(this.surfaces.filter((s) => s.state !== "ready").map((surface) => this._open(surface)));
   }
 
-  async _open(surface, round = this._opening) {
+  _open(surface) {
+    if (surface.flight) return surface.flight;
+    if (surface.loading) return Promise.resolve();
+    const attempt = ++surface.attempt;
+    const flight = this._openOnce(surface, () => this._wants(surface, attempt)).finally(() => {
+      if (surface.flight === flight) surface.flight = null;
+    });
+    surface.flight = flight;
+    return flight;
+  }
+
+  // Whether this opening of it is still wanted: asked after everything that was waited for.
+  _wants(surface, attempt) {
+    return !this._stopped && surface.attempt === attempt && this.surfaces.includes(surface);
+  }
+
+  async _openOnce(surface, wanted) {
     surface.state = "opening";
     const { window: w, state } = await this.station.open(surface.screen.id);
-    if (surface.dropped) this._closeWindow(w);
-    // After close() it stays, as the others do: it is nobody's, and blank.
-    if (this._stopped || surface.dropped || (round !== this._opening && surface.state !== "opening")) return;
+    if (!wanted()) {
+      this._unwanted(surface, w);
+      return;
+    }
     if (!w) {
       surface.state = state;
       this._sectionsLate();
       return;
     }
     surface.window = w;
+    holders.set(w, this._token);
     // What is in the window now goes first. Its page may be another one a moment later (the host loads it again):
     // _adopt waits for a page in any case, and _check takes a new one over.
     const blank = this._takeOver(surface);
-    if (blank && !(await within(blank.then(() => true), SurfaceManager.BLANK_MS, false))) {
-      console.warn("[screens] a window did not show that it is blank, and was closed: screen", surface.screen.id);
-      this._release(surface);
-      this._closeWindow(w);
-      surface.state = "closed";
-      this._sectionsLate();
+    if (!blank) {
+      surface.loading = true;
+      this._adopt(surface, wanted);
       return;
     }
-    if (blank) this._ready(surface);
-    else this._adopt(surface);
+    const isBlank = await within(blank.then(() => true), SurfaceManager.BLANK_MS, false);
+    if (!wanted()) return;
+    if (isBlank) {
+      this._ready(surface);
+      return;
+    }
+    console.warn("[screens] a window did not show that it is blank, and was closed: screen", surface.screen.id);
+    this._release(surface);
+    this._closeWindow(surface);
+    surface.state = "closed";
+    this._sectionsLate();
+  }
+
+  // A window that comes when nobody here waits for it. After close() it stays, as the others do: it is nobody's, and
+  // blank. Of a screen that is gone it goes, unless the screen is there again and has the same window.
+  _unwanted(surface, w) {
+    if (!w) return;
+    if (this._stopped) this._left.add(w);
+    else if (!this.surfaces.some((s) => s.screen.id === surface.screen.id)) closeIfFree(w, this._token);
   }
 
   // The surface page in the window, if it is there: -> a promise that it is seen to be blank, or null.
@@ -202,42 +363,53 @@ class SurfaceManager {
       const w = surface.window;
       const page = w.DVSurface;
       if (!page || page.version !== 1 || w.document.readyState === "loading") return null;
-      surface.lease = { studyUid: null };
-      surface.handle = page.adopt(window, surface.lease);
+      const lease = { studyUid: null, lost: () => this._lost(surface, lease) };
+      surface.lease = lease;
+      surface.handle = page.adopt(window, lease);
       surface.doc = w.document;
+      DV.setLayer(surface.doc, surface.handle.root);
       return surface.handle.blank("Loading...");
-    } catch (error) {
+    } catch {
       surface.handle = surface.doc = surface.lease = null; // on its way to another page, or of another origin
       return null;
     }
   }
 
   // Waits for the window's page, PAGE_MS at most.
-  async _adopt(surface) {
-    const w = surface.window;
+  async _adopt(surface, wanted) {
     const until = Date.now() + SurfaceManager.PAGE_MS;
-    for (;;) {
-      if (this._stopped || surface.window !== w || surface.state !== "opening") return;
-      if (this._gone(w)) {
-        surface.state = "closed";
-        break;
-      }
-      if (this._takeOver(surface)) {
+    while (wanted()) {
+      if (this._gone(surface.window)) surface.state = "closed";
+      else if (this._takeOver(surface)) {
+        surface.loading = false;
         this._ready(surface);
         return;
-      }
-      if (Date.now() > until) {
+      } else if (Date.now() > until) {
         surface.state = "failed";
         console.warn("[screens] the window of screen", surface.screen.id, "has not loaded the surface page");
-        break;
+      }
+      if (surface.state !== "opening") {
+        surface.loading = false;
+        this._sectionsLate();
+        return;
       }
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
-    this._sectionsLate();
+  }
+
+  // Another viewer has the window now, and calls this as it takes it, before it shows anything: whatever this page has
+  // in it goes at once, and nothing more is drawn there.
+  _lost(surface, lease) {
+    if (surface.lease !== lease) return;
+    const { filled } = surface;
+    this._release(surface);
+    this._forgetWindow(surface);
+    surface.state = "taken";
+    if (filled) this._windowGone();
+    else this._sectionsLate();
   }
 
   _ready(surface) {
-    if (this._stopped || surface.state !== "opening") return;
     surface.state = "ready";
     this.grid.attachDocument(surface.doc);
     this.source.watchActivity(surface.window);
@@ -253,12 +425,25 @@ class SurfaceManager {
     }
   }
 
-  _closeWindow(w) {
-    try {
-      if (w && !w.closed) w.close();
-    } catch {
-      // gone already
-    }
+  _forgetWindow(surface) {
+    if (surface.window && holders.get(surface.window) === this._token) holders.delete(surface.window);
+    surface.window = null;
+  }
+
+  // Unless it is another viewer's by now.
+  _closeWindow(surface) {
+    closeIfFree(surface.window, this._token);
+    this._forgetWindow(surface);
+  }
+
+  // Whether this viewer may draw in its window now.
+  _live(surface) {
+    return surface.state === "ready" && !!surface.handle && surface.handle.live && !this._gone(surface.window);
+  }
+
+  // Those that show the study.
+  filled() {
+    return this.surfaces.filter((s) => s.filled && this._live(s));
   }
 
   // ---- the study ----
@@ -271,13 +456,16 @@ class SurfaceManager {
 
   // With other windows, every one of them, this page's included, is checked; without, the page opens what it is given.
   _guard() {
-    this.grid.studyGuard = (candidate) => this._mayShow(candidate);
+    this.grid.studyGuard = (candidate) => this._refusal(candidate);
+    this.onChecked();
   }
 
-  _mayShow(candidate) {
-    if (!candidate || !this.entry) return false;
-    if (candidate.studyInstanceUID === this.entry.studyInstanceUID) return true;
-    return SurfaceManager.isSamePatient(this.entry.metadata, candidate.metadata);
+  // Why that study may not be shown, "" when it may.
+  _refusal(candidate) {
+    if (!candidate || !this.entry) return smRules.refusedText("no study is open");
+    if (candidate.studyInstanceUID === this.entry.studyInstanceUID) return "";
+    const problem = smRules.patientProblem(this.entry.metadata, candidate.metadata);
+    return problem && smRules.refusedText(problem);
   }
 
   // The study is hung in this page's window: the others get theirs. hanging: { screen(n) -> { layout, assignments } |
@@ -319,7 +507,7 @@ class SurfaceManager {
   }
 
   async _fill(surface) {
-    if (surface.state !== "ready" || surface.filled || this._gone(surface.window) || !this.entry) return;
+    if (surface.filled || !this._live(surface) || !this.entry) return;
     const planned = this._planFor(surface) || { layout: "1x1", assignments: [] };
     surface.filled = true;
     try {
@@ -346,22 +534,30 @@ class SurfaceManager {
     surface.handle.show({
       studyUid,
       patient: SurfaceManager.patientLine(this.entry.metadata, (date) => DVDateFormat.format(date)),
+      details: SurfaceManager.patientDetails(this.entry.metadata),
     });
   }
 
   _showAll() {
-    for (const surface of this.surfaces) {
-      if (surface.filled && surface.handle && surface.handle.live) this._show(surface);
-    }
+    for (const surface of this.filled()) this._show(surface);
   }
 
-  // Never rejects. reservedOnly: only the panes that still wait for a prior. What the reader put in a pane stays.
-  _applyPanes(surface, assignments, { reservedOnly = false } = {}) {
-    if (this._gone(surface.window)) return Promise.resolve();
+  // The metadata of a study changed: who it is, in every window, and what may be shown beside it.
+  metadataChanged() {
+    if (this._stopped || !this.entry) return;
+    this._showAll();
+    this._audit();
+  }
+
+  // Never rejects. reservedOnly: only the panes that still wait for a prior; only(assignment): only those. What the
+  // reader put in a pane stays.
+  _applyPanes(surface, assignments, { reservedOnly = false, only = null } = {}) {
+    if (!this._live(surface)) return Promise.resolve();
     return Promise.all(
       this.grid.surfaceControllers(surface.id).map((controller, i) => {
-        if (controller.userAssigned || (reservedOnly && !controller.isReserved)) return null;
-        return this.hanging.apply(controller, assignments[i] || { empty: true }).catch((error) => {
+        const assignment = assignments[i] || { empty: true };
+        if (controller.userAssigned || (reservedOnly && !controller.isReserved) || (only && !only(assignment))) return null;
+        return this.hanging.apply(controller, assignment).catch((error) => {
           console.warn("[screens] a series was not shown on screen", surface.screen.id, reason(error));
         });
       }),
@@ -370,11 +566,11 @@ class SurfaceManager {
 
   // The hanging plan changed: the prior is known (reservedOnly), the reader picked a protocol, or there are other
   // screens. A screen whose layout is another one now is laid out again. A window not filled yet takes the plan then.
-  hangingChanged({ reservedOnly = false } = {}) {
+  hangingChanged({ reservedOnly = false, only = null } = {}) {
     if (this._stopped || !this.hanging) return Promise.resolve();
     return Promise.all(
       this.surfaces.map((surface) => {
-        if (surface.state !== "ready" || !surface.filled || this._gone(surface.window)) return null;
+        if (!surface.filled || !this._live(surface)) return null;
         const planned = this._planFor(surface);
         if (!planned) return null;
         const other = planned.layout !== surface.hungLayout;
@@ -382,7 +578,7 @@ class SurfaceManager {
           this.grid.setSurfaceLayout(surface.id, planned.layout, { autoFill: false });
           surface.hungLayout = planned.layout;
         }
-        return this._applyPanes(surface, planned.assignments, { reservedOnly: reservedOnly && !other });
+        return this._applyPanes(surface, planned.assignments, other ? {} : { reservedOnly, only });
       }),
     );
   }
@@ -392,22 +588,39 @@ class SurfaceManager {
   // Four times a second.
   _check() {
     if (this._stopped) return;
+    // The host took the viewer's element out of its page without close(): as if the page were gone.
+    const out = !!DV.root && !DV.root.isConnected;
+    if (out !== this._out) {
+      this._out = out;
+      if (out) {
+        this._letGo();
+        this._changed();
+      } else this._openAll().then(() => this._relay());
+    }
+    if (out) return;
     for (const surface of this.surfaces) {
       if (surface.state !== "ready") continue;
       if (this._gone(surface.window) || !surface.handle.live) {
-        // Closed, or another viewer's now.
+        const state = this._gone(surface.window) ? "closed" : "taken";
         this._release(surface);
-        surface.state = "closed";
-        this._changed();
-        this.onWindowClosed();
+        this._forgetWindow(surface);
+        surface.state = state;
+        this._windowGone();
       } else if (!this._sameDocument(surface)) {
         this._release(surface);
         surface.state = "opening";
+        surface.loading = true;
+        const { attempt } = surface;
         this._changed();
-        this._adopt(surface);
+        this._adopt(surface, () => this._wants(surface, attempt));
       }
     }
     this._audit();
+  }
+
+  _windowGone() {
+    this._changed();
+    this.onWindowClosed();
   }
 
   _sameDocument(surface) {
@@ -422,47 +635,16 @@ class SurfaceManager {
   _audit() {
     if (!this.grid.studyGuard || !this.entry) return;
     for (const controller of this.grid.controllers) {
-      if (controller.studyEntry && !this._mayShow(controller.studyEntry)) {
-        console.warn("[screens] a pane was emptied: its study is not provably of the same patient");
-        controller.showReserved("");
-        controller.clearReserved();
+      const refusal = controller.studyEntry && this._refusal(controller.studyEntry);
+      if (refusal) controller.showInstead(refusal);
+      const overlay = controller._fusion && controller._fusion.overlay;
+      const why = overlay && this._refusal(overlay.studyEntry);
+      if (why) {
+        controller._fusion.removeOverlay();
+        controller.setStatusText(why);
       }
-      const fusion = controller._fusion;
-      if (fusion && fusion.overlay && !this._mayShow(fusion.overlay.studyEntry)) fusion.removeOverlay();
     }
-  }
-
-  // The host's screens are others now (`screens`: they are known already). The same ones again: only their sizes.
-  async _screensChanged(screens = null) {
-    const now = screens || (await this.station.screens());
-    if (this._stopped || now.late) return;
-    const same = (a, b) => a.length === b.length && a.every((s, i) => s.id === b[i].id);
-    const before = this.surfaces;
-    if (same(now.viewers, before.map((s) => s.screen))) {
-      this.primary = now.primary;
-      before.forEach((surface, i) => {
-        surface.screen = now.viewers[i];
-        if (surface.filled) this.grid.setSurfaceCalibration(surface.id, surface.screen.mmPerPx);
-      });
-      if (this.hanging) this.grid.setSurfaceCalibration(DV.ViewportGrid.MAIN_SURFACE, this.primary.mmPerPx);
-      return;
-    }
-    this._setScreens(now);
-    // A window of a screen that stays keeps what it shows; one whose screen is gone goes.
-    this.surfaces = this.surfaces.map((fresh) => {
-      const kept = before.find((s) => s.screen.id === fresh.screen.id);
-      return kept ? Object.assign(kept, { screen: fresh.screen }) : fresh;
-    });
-    for (const surface of before) {
-      if (this.surfaces.includes(surface)) continue;
-      this._drop(surface);
-    }
-    if (this.entry && this.surfaces.length) this._guard();
-    this._changed();
-    await within(this._openAll(), SurfaceManager.OPEN_MS + SurfaceManager.BLANK_MS);
-    if (this._stopped) return;
-    this.station.focus();
-    this._relay();
+    this.onChecked();
   }
 
   // The study over the screens there are now, once it is hung at all.
@@ -499,7 +681,7 @@ class SurfaceManager {
   // The Layout menu of a surface's toolbar: that screen's panes only. Panes it adds follow what its first pane shows,
   // by the main grid's rule (ViewportGrid.nextSeriesForNewPane).
   setScreenLayout(surface, layout) {
-    if (surface.state !== "ready" || !DV.ViewportGrid.PANE_COUNT_BY_LAYOUT[layout]) return;
+    if (!this._live(surface) || !DV.ViewportGrid.PANE_COUNT_BY_LAYOUT[layout]) return;
     const before = this.grid.surfaceControllers(surface.id);
     this.grid.setSurfaceLayout(surface.id, layout);
     const panes = this.grid.surfaceControllers(surface.id);
@@ -524,7 +706,8 @@ class SurfaceManager {
 
   // ---- the end ----
 
-  // Blanks the surface and takes this page's parts out of it. Its window stays, and so does surface.window.
+  // Blanks the surface, takes this page's parts out of it and gives it back. Its window stays, and so does
+  // surface.window. What is under way for it isn't wanted any more.
   _release(surface) {
     const quietly = (fn) => {
       try {
@@ -533,6 +716,9 @@ class SurfaceManager {
         console.warn("[screens] a part of screen", surface.screen.id, "did not close cleanly:", reason(error));
       }
     };
+    surface.attempt++;
+    surface.flight = null;
+    surface.loading = false;
     if (surface.lease) surface.lease.studyUid = null;
     if (surface.handle) quietly(() => surface.handle.blank("Waiting for the viewer..."));
     if (surface.mirror) quietly(() => surface.mirror.destroy());
@@ -543,6 +729,7 @@ class SurfaceManager {
       quietly(() => DV.GpuSharedContext.release(surface.doc));
     }
     if (surface.window) quietly(() => this.source.unwatchActivity(surface.window));
+    if (surface.handle) quietly(() => surface.handle.release());
     surface.mirror = surface.handle = surface.doc = surface.lease = null;
     surface.filled = false;
     surface.hungLayout = null;
@@ -552,8 +739,7 @@ class SurfaceManager {
   _drop(surface) {
     this._release(surface);
     surface.state = "closed";
-    surface.dropped = true;
-    this._closeWindow(surface.window);
+    this._closeWindow(surface);
   }
 
   // The page goes, or may: every window is blank, and waits for this page (back from the browser's cache) or the next.
@@ -564,21 +750,31 @@ class SurfaceManager {
     }
   }
 
-  // The viewer closes; -> the windows it leaves open, blank.
+  // The viewer closes; -> its LeftWindows: they stay open, blank, until somebody calls close() of it. The windows go
+  // blank first: what is called after that is the host's, and may throw.
   close() {
-    if (this._stopped) return [];
+    if (this._stopped) return this._left;
     this._stopped = true;
+    this._left = new LeftWindows(this._token);
     clearInterval(this._poll);
-    this._off.forEach((off) => off());
-    this._off = [];
     this._letGo();
-    const windows = this.surfaces.map((s) => s.window).filter((w) => !this._gone(w));
+    for (const surface of this.surfaces) {
+      if (!this._gone(surface.window)) this._left.add(surface.window);
+      this._forgetWindow(surface);
+    }
     this.surfaces = [];
     this.grid.studyGuard = null;
     this.entry = this.hanging = null;
     if (this._bar) this._bar.remove();
     this._bar = null;
-    return windows;
+    for (const off of this._off.splice(0)) {
+      try {
+        off();
+      } catch (error) {
+        console.warn("[screens] the host did not take a listener off:", reason(error));
+      }
+    }
+    return this._left;
   }
 
   // Closes every window; the viewer goes on in its own.
@@ -600,14 +796,24 @@ class SurfaceManager {
   }
 
   _changed() {
+    this._say();
     this._renderBar();
     this.onChanged();
+  }
+
+  // Once it is known what became of every screen, and when that changes.
+  _say() {
+    const states = this.surfaces.map((s) => s.state);
+    if (this._stopped || this._out || states.includes("opening")) return;
+    const line = SurfaceManager.supportLine(states, !!this.station);
+    if (line !== this._said) console.log(`[screens] ${line}`);
+    this._said = line;
   }
 
   // "Open screens" (a click): every screen without a window. Where windows are blocked a click may open only one, and
   // the bar stays for the rest.
   openScreens() {
-    const missing = this.surfaces.filter((s) => ["blocked", "failed", "closed"].includes(s.state));
+    const missing = this.surfaces.filter((s) => ["blocked", "failed", "closed", "taken"].includes(s.state));
     const outside = missing.some((s) => !s.section);
     const opened = Promise.all(missing.map((s) => this._open(s)));
     // A screen that the study was not hung on is part of it now.

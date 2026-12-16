@@ -44,8 +44,11 @@ class SeriesPanel {
     // on screen is expanded once, so the reader may collapse it again while it stays there.
     this._shownStudyUids = new Set();
 
-    // Set by viewer.html glue.
+    // Set by viewer-main.js.
     this.onThumbnailClick = null; // ({studyUid, seriesIndex}) => void
+    // (studyEntry) => why no pane may show that study, or "". Such a study has no pictures here either: the list gives the
+    // reason in their place (recheck).
+    this.refusalOf = () => "";
   }
 
   render(currentStudyUid, relatedStudies) {
@@ -70,6 +73,35 @@ class SeriesPanel {
     if (!record || !record.built || !entry || !entry.loaded) return;
     this._buildThumbGrid(entry, record.$body.find(".thumb-grid"));
     this.setActiveThumbnails(this._lastActiveThumbnailList);
+  }
+
+  // Asks again about every study that is loaded: what may be shown changes with the metadata and the windows.
+  recheck() {
+    for (const [uid, record] of this.panels) {
+      const entry = this.studyStore.getEntry(uid);
+      if (!entry || !entry.loaded || this._refused(entry) === record.refused) continue;
+      this._showRefusal(record, this._refused(entry));
+      if (!record.refused && record.$body.hasClass("in")) this._onExpand(record.summary, record);
+    }
+  }
+
+  _refused(entry) {
+    return this.refusalOf(entry) || "";
+  }
+
+  // `refused`: the reason, "" for none. The study's pictures go; without a reason they are built again when expanded.
+  _showRefusal(record, refused) {
+    record.refused = refused;
+    record.built = false;
+    record.$panel.find(".study-panel-refused").remove();
+    record.$body.find(".thumb-grid").empty();
+    if (!refused) return;
+    $("<div class='study-panel-refused'></div>").text(refused).insertBefore(record.$body);
+    const entry = this.studyStore.getEntry(record.summary.studyInstanceUID);
+    if (entry && entry.visibility === "expanded") {
+      this.studyStore.setStudyVisibility(record.summary.studyInstanceUID, "background");
+      this.studyStore.recomputeAllPriorities();
+    }
   }
 
   _buildPanel(summary, isCurrent) {
@@ -105,7 +137,7 @@ class SeriesPanel {
 
     const $body = $panel.find(".panel-collapse");
     const $triggers = $panel.find(".study-panel-header-link, .study-panel-toggle-row");
-    const record = { $panel, $body, built: false, summary };
+    const record = { $panel, $body, built: false, refused: "", summary };
     this.panels.set(summary.studyInstanceUID, record);
 
     // Two separate trigger elements now point at the same collapse target (the header block and
@@ -150,6 +182,11 @@ class SeriesPanel {
       return;
     }
 
+    const refused = this._refused(loadedEntry);
+    if (refused) {
+      this._showRefusal(record, refused);
+      return;
+    }
     if (loadedEntry.visibility !== "active") {
       this.studyStore.setStudyVisibility(summary.studyInstanceUID, "expanded");
     }

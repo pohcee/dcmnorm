@@ -51,9 +51,9 @@ class ViewportGrid {
     // StudyInstanceUID of the study this viewer was opened for; a pane showing any other study
     // (a prior) says so in its HUD (_updatePriorLabels). Set by viewer.html via setCurrentStudy.
     this.currentStudyUid = null;
-    // (studyEntry) => boolean: whether that study may go on screen. The patient-safety check SurfaceManager installs when
-    // there is more than one window (every window shows the same patient). Without it the main grid takes any study, and
-    // another window's panes none.
+    // (studyEntry) => why that study may not go on screen, as the reader is told, or "". The patient-safety check that
+    // SurfaceManager installs when there is more than one window (every window shows the same patient). Without it the
+    // main grid takes any study, and another window's panes none.
     this.studyGuard = null;
     // Optional hook called after any pane/selection change (layout, active pane, series switch).
     this.onPanesChanged = null;
@@ -1226,17 +1226,20 @@ class ViewportGrid {
     } catch (error) {
       if (claim && claim.attempt === controller._readerAttempt && !controller.destroyed) {
         if (claim.reservedMessage != null && !controller.studyEntry) controller.showReserved(claim.reservedMessage);
+        else if (error.refused && !controller.studyEntry) controller.showInstead(error.message);
         controller.userAssigned = claim.userAssigned;
       }
       throw error;
     }
   }
 
-  // Patient safety: throws when `entry` may not go in this pane (studyGuard). Every load of a pane asks
-  // (ViewportController.loadStudySeries), and so does an overlay (PaneFusion).
+  // Patient safety: throws when `entry` may not go in this pane (studyGuard), an error that is `refused`. Every load of
+  // a pane asks (ViewportController.loadStudySeries), and so does an overlay (PaneFusion).
   checkStudy(controller, entry) {
     const main = (controller.surfaceId || ViewportGrid.MAIN_SURFACE) === ViewportGrid.MAIN_SURFACE;
-    if (this.studyGuard ? !this.studyGuard(entry) : !main) throw new Error("Not shown: this may be a different patient");
+    const lost = !main && (!this.studyGuard || !this.surfaces.has(controller.surfaceId));
+    const refusal = lost ? "Not shown: this window is not the viewer's any more" : this.studyGuard ? this.studyGuard(entry) : "";
+    if (refusal) throw Object.assign(new Error(refusal), { refused: true });
   }
 
   // ---- Display rules across panes (docs/hanging-screens.md section 7) ----

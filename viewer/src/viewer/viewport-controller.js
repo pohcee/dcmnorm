@@ -914,6 +914,13 @@ class ViewportController {
     if (this._loadFailureStatus != null) this.setStatusText(this._loadFailureStatus, this._loadFailureToken);
   }
 
+  // Empties the pane, whatever it shows, and says why.
+  showInstead(message) {
+    this.showReserved("");
+    this.clearReserved();
+    this.showLoadFailure(message);
+  }
+
   // Whether the pane shows its series: a picture, a plane or a document, and not the message that one is to come.
   get pictureShown() {
     const $placeholder = this.$root.find(".viewer-placeholder");

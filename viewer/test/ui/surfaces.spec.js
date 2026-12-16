@@ -1,6 +1,8 @@
 const { test, expect } = require("./fixtures");
 const { expectImage } = require("./host-page");
-const { stationPage, openOn, mountOn, surfacePage, record, shownIn, SURFACE } = require("./station");
+const {
+  stationPage, openOn, mountOn, surfacePage, record, shownIn, showsImage, showsPatient, blank, threeScreens, SURFACE,
+} = require("./station");
 
 // More than one screen (docs/viewer-host-contract.md section 7): real windows, opened by a host. The five patient safety
 // rules each have a test with a slow owner, the viewer's page that answers late, and one with a dead owner, which is
@@ -24,25 +26,6 @@ const studiesIn = (page) =>
       (out[c.surfaceId] = out[c.surfaceId] || []).push(c.studyEntry ? c.studyEntry.studyInstanceUID : null);
     return out;
   });
-
-const showsImage = (page, patient = "A", timeout = 30000) =>
-  expect.poll(() => shownIn(page), { timeout }).toMatchObject({ patient, image: true, covered: false });
-// Patient B has one series: the other screens say who it is over empty panes.
-const showsPatient = (page, patient) =>
-  expect.poll(() => shownIn(page)).toMatchObject({ patient, covered: false });
-const blank = (page, timeout) =>
-  expect.poll(() => shownIn(page), { timeout, intervals: [50] }).toMatchObject({ patient: "", image: false, covered: true });
-
-// The owner, and the two surfaces once they show patient A.
-async function threeScreens(page, context) {
-  await stationPage(page);
-  await openOn(page, "A");
-  const two = await surfacePage(context, "2");
-  const three = await surfacePage(context, "3");
-  await showsImage(two);
-  await showsImage(three);
-  return { two, three };
-}
 
 test("the study is laid out over every screen, in the viewer's styles", async ({ page, context }) => {
   const { two, three } = await threeScreens(page, context);

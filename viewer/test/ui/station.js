@@ -134,4 +134,25 @@ async function surfacePage(context, id) {
 
 const shownIn = (page) => page.evaluate(look);
 
-module.exports = { stationPage, openOn, mountOn, surfacePage, record, shownIn, SURFACE };
+const showsImage = (page, patient = "A", timeout = 30000) =>
+  expect.poll(() => shownIn(page), { timeout }).toMatchObject({ patient, image: true, covered: false });
+// Patient B has one series: the other screens say who it is over empty panes.
+const showsPatient = (page, patient) =>
+  expect.poll(() => shownIn(page)).toMatchObject({ patient, covered: false });
+const blank = (page, timeout) =>
+  expect.poll(() => shownIn(page), { timeout, intervals: [50] }).toMatchObject({ patient: "", image: false, covered: true });
+
+// The owner, and the two surfaces once they show patient A.
+async function threeScreens(page, context) {
+  await stationPage(page);
+  await openOn(page, "A");
+  const two = await surfacePage(context, "2");
+  const three = await surfacePage(context, "3");
+  await showsImage(two);
+  await showsImage(three);
+  return { two, three };
+}
+
+module.exports = {
+  stationPage, openOn, mountOn, surfacePage, record, shownIn, showsImage, showsPatient, blank, threeScreens, SURFACE,
+};

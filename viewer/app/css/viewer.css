@@ -2433,6 +2433,14 @@ a.sr-image-link {
   font-size: 11px;
 }
 
+/* Why a study of the list has no pictures (SeriesPanel.recheck). */
+.study-panel-refused {
+  padding: 6px 8px;
+  border-left: 3px solid #f0ad4e;
+  color: var(--text-light);
+  font-size: 12px;
+}
+
 /* Other screens (src/viewer/surface-manager.js): those that don't show (a blocked window, one that did not load or was
    closed), with "Open screens". Prominent: the first row of .viewer-shell, above the patient details and the tools, so
    that it covers neither of them. */

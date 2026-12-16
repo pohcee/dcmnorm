@@ -47,7 +47,7 @@
 //   that is being opened, and reject with an AbortError once the session is closed.
 //   windows: { list() -> [{ screenId, state: "open" | "blank" | "closed" }], closeAll() }, for the screens of `station`
 //   other than this page's. close() leaves the windows open and blank for the next session; closeAll() closes them, also
-//   after close().
+//   after close(): then those that no later session has.
 //   One session at a time: start() while one runs rejects; close() it first.
 //   DcmnormViewer.clearFrameIndexCache() -> Promise<void>: forgets every stored frame index (the IndexedDB cache, and
 //   the running session's own frameIndexCache).
@@ -153,7 +153,7 @@
     var unwire = null;
     var closed = false;
     var events = new DV.SessionEvents();
-    var left = []; // the windows on other screens, after close()
+    var left = null; // the windows on other screens, after close()
     var begun = null; // settles with `teardown` once the viewer runs; rejected when it doesn't come to that
     var ofViewer = function (use) {
       if (closed || !begun) return Promise.reject(abortError());
@@ -185,17 +185,26 @@
         },
         closeAll: function () {
           if (teardown) teardown.surfaces.closeAll();
-          left.forEach(function (win) { win.close(); });
-          left = [];
+          if (left) left.close();
         },
       }),
       close: function () {
         if (!closed) {
           closed = true;
-          if (shell) shell.close();
-          if (teardown) left = teardown();
-          if (unwire) unwire();
-          events.close();
+          // The viewer first, whose windows are blank before anything else is done. Whatever throws (a host's source,
+          // say), the rest is closed too, and the next start() works.
+          [
+            function () { if (teardown) left = teardown(); },
+            function () { if (shell) shell.close(); },
+            function () { if (unwire) unwire(); },
+            function () { events.close(); },
+          ].forEach(function (close) {
+            try {
+              close();
+            } catch (error) {
+              if (root.console) root.console.warn("[viewer] a part did not close cleanly:", error && error.message);
+            }
+          });
           shell = teardown = unwire = null;
           if (current && current.session === session) current = null;
         }

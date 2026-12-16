@@ -586,7 +586,7 @@
   }
 
   // The viewer's toolbar is looked up in its own part of the page.
-  const toolbarOf = (doc) => (DV.root && DV.root.ownerDocument === doc ? DV.root : doc);
+  const toolbarOf = (doc) => (DV.scopeOf ? DV.scopeOf(doc) : doc);
 
   function readControl(doc, spec) {
     const el = toolbarOf(doc).querySelector(spec.selector);

@@ -1,6 +1,6 @@
 /**
- * ToolbarMirror (docs/multi-monitor-viewer.md "Toolbar on every screen") - owned by the primary viewer
- * window (portal/viewer.html), one per secondary-screen surface. One viewer drives everything: the owner's
+ * ToolbarMirror (docs/viewer.md "More than one screen") - owned by the viewer's page, one per window of another
+ * screen (SurfaceManager, the page src/surface/index.js). One viewer drives everything: the owner's
  * toolbar row (#patient-info-bar: the patient details, the tools, the Layout menu, the Link panel) and its
  * floating tool panels (#viewer-tool-settings: zoom, window/level, MPR) are cloned into the surface page,
  * and the clone is a live mirror of them:

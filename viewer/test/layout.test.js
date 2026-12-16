@@ -46,7 +46,8 @@ class Pane {
   clearReserved() {
     this.reservedMessage = null;
   }
-  showLoadFailure() {
+  showInstead() {
+    this.empty();
     this.loadFailed = true;
   }
   getSelectedImageInstance() {
@@ -125,7 +126,7 @@ function made({ refuse = [] } = {}) {
   const layoutState = new LayoutState({
     grid,
     hanging,
-    surfaces: { primary: { id: "p" }, surfaces: [{ screen: { id: "2" }, id: "surface-1", filled: true }, { screen: { id: "3" }, id: "surface-2", filled: false }] },
+    surfaces: { primary: { id: "p" }, filled: () => [{ screen: { id: "2" }, id: "surface-1" }] },
     studyStore: { getOrLoadStudy: async (uid) => studies[uid] || Promise.reject(new Error("no such study")) },
     onChange: (state) => heard.push(state),
   });

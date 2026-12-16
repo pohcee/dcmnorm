@@ -116,7 +116,7 @@ class LayoutState {
   // The windows that show the study: [{ screenId, id (the grid's) }].
   _windows() {
     const main = { screenId: this.surfaces.primary.id, id: DV.ViewportGrid.MAIN_SURFACE };
-    return [main, ...this.surfaces.surfaces.filter((s) => s.filled).map((s) => ({ screenId: s.screen.id, id: s.id }))];
+    return [main, ...this.surfaces.filled().map((s) => ({ screenId: s.screen.id, id: s.id }))];
   }
 
   get() {
@@ -241,7 +241,11 @@ class LayoutState {
     } catch (error) {
       if (this._closed || controller.destroyed || error.name === "AbortError") return;
       console.warn("[layout] a pane could not show what was asked:", error.message);
-      if (!controller.studyEntry) controller.showLoadFailure(error.message);
+      // What the pane showed before isn't what was asked for, and may be another patient's.
+      const { studyEntry: entry, selectedSeries: series } = controller;
+      const uid = String(wanted.study || this.hanging.entry.studyInstanceUID);
+      const shown = entry && series && entry.studyInstanceUID === uid && series.seriesInstanceUID === String(wanted.series);
+      if (!shown) controller.showInstead(error.message);
     }
   }
 

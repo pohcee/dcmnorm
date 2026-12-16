@@ -149,10 +149,11 @@ const station = {
 };
 await mount(element, { provider, station });
 session.windows.list();      // [{ screenId, state: "open" | "blank" | "closed" }], the "viewer" screens
-session.windows.closeAll();  // closes them, also after session.close()
+session.windows.closeAll();  // closes them; after session.close(), those that no later viewer has
 ```
 
-- **The page in the windows** is `viewer/src/surface/index.html`, from the same origin as the viewer's page. It needs
+- **The page in the windows** is `viewer/src/surface/index.html` (in the package `dcmnorm-viewer/surface/index.html`, the
+  file `src/surface/index.html`), from the same origin as the viewer's page. It needs
   `script-src 'self'`, `style-src 'self'`, `font-src 'self'` and `img-src 'self' blob: data:`, loads
   `../shell/viewer.css` beside it, and asks for nothing else. A page of the host's own will do too, if all it has is
   `<script type="module" src=".../src/surface/index.js">`: everything in its body is replaced. Open it without
@@ -160,25 +161,38 @@ session.windows.closeAll();  // closes them, also after session.close()
 - **The next study.** `session.close()` leaves the windows open and blank. The next `mount`, on the same page or on the
   page loaded again, takes them over when `openSurface` returns them, which is what opening by name does (above); so no
   window is opened anew, and nothing can be blocked.
+- **Two viewers and one window.** A viewer on another page of the host (a second tab) finds the same windows by their
+  names, and takes them: they go blank, the first viewer stops drawing there at once and says in its bar that another
+  viewer uses the screen. Its "Open screen" takes the window back. A viewer only ever closes windows that are its own.
 - **Screens that don't show.** Without a window (blocked, failed, closed by the reader) the study is on the others, and
   a bar in the viewer says which screen is missing, with a button that opens it. A window that the reader closes doesn't
-  lay the others out again until the next hanging. `screens()` and `openSurface()` are waited for 2 s each; what comes
-  later is used when it comes.
-- **The open study stays on the page's own window.** When the screens change, a window closes or the Layout menu is
-  used, at least one pane of that window shows the study that was opened. A pane that the reader filled stays: if there
-  is no other, the window gets one pane more than was asked for.
+  lay the others out again until the next hanging. A screen that the hanging has nothing for stays empty, with the
+  patient's details. `screens()` and `openSurface()` are waited for 2 s each; what comes later is used when it comes, and
+  of several answers the one to the latest question. For support the console has one line of it, with counts and no
+  names: `[screens] 2 other screens: 1 in use, 1 blocked by the browser`.
+- **The host's own code may throw.** When a viewer closes, the windows are blank before any function of the host is
+  called (what `onScreensChanged` gave, `close()` of a source), and one that throws keeps nothing else from closing. An
+  element that is taken out of the page without `session.close()` blanks the windows too; still, call it.
+- **The open study stays on the page's own window.** When the viewer picks the hanging protocol by itself, the screens
+  change, a window closes or the Layout menu is used, at least one pane of that window shows the study that was opened. A
+  pane that the reader filled stays: if there is no other, the window gets one pane more than was asked for. Only what
+  somebody asks for takes it away: a protocol that the reader picks or `applyProtocol` names, and `layout.set`.
 
 **Patient safety.** The viewer keeps to these, whatever the host does:
 
 1. Every window shows one patient: the open study, and studies with the same Patient ID and birth date. Both must be
-   there in both studies, or the other study is refused; with surfaces, also in the page's own window. This is checked
-   whenever a study goes in a pane or over one, and four times a second for what is on screen.
+   there in both studies, and no two different issuers of the ID (Issuer of Patient ID), or the other study is refused;
+   with surfaces, also in the page's own window. This is checked whenever a study goes in a pane or over one, and four
+   times a second for what is on screen, so a header that is corrected counts. A pane that such a study was for says
+   so: "Not shown: this may be a different patient (no birth date to compare)". The list of studies says it too, and
+   has no pictures of that study.
 2. A surface blanks itself within a second when its owner is gone, or has another study open than the surface shows. It
    looks five times a second, by itself; it doesn't depend on the owner telling it.
 3. All surfaces are blank before anything of the next study is drawn in any window. A window that can't show within a
    second that it is blank is closed.
-4. Every window says who the patient is: name, ID and date of birth, in the toolbar, or in a line of their own where the
-   toolbar has no room for the whole name. No image is there before that is.
+4. Every window says who the patient is: name, ID and date of birth, as far as the study has them, in the toolbar, or in
+   a line of their own where the toolbar doesn't show all of them in full. No image is there before that is. No setting
+   takes it away. A study without a name and an ID says that.
 5. When the owner is closed, the surfaces close.
 
 **What these can't promise.** The surfaces and the owner are one program: windows of one origin that opened each other run
@@ -191,6 +205,9 @@ in one process, on one thread.
   again: it covers itself before it is frozen, if the browser says so first (the `freeze` event), and looks at its owner
   before it uncovers. A browser that freezes a window without saying so, and shows it again, shows its last picture
   until the first check has run. No page can prevent that.
+- The values are compared as they are. Two patients whose files have the same stand-ins (an ID of "0" or "UNKNOWN", a
+  birth date of 19000101) are one patient to the viewer: a source that has such files must not offer one as the other's
+  prior.
 - A picture that the operating system keeps of a window (a preview in the task bar, a remote session that stands still)
   is out of the page's reach.
 - When the host takes longer than 3 s to give back windows that are open already, the next study is drawn without
@@ -354,6 +371,7 @@ name may change in any release.
 | `dcmnorm-viewer` | `index.js` | `mount`, `load`, `CONTRACT` (this section) |
 | `dcmnorm-viewer/prepare` | `prepare.js` | [Preparing without a viewer](#preparing-without-a-viewer) |
 | `dcmnorm-viewer/hanging` | `hanging.js` | [What to fetch first, without a viewer](#what-to-fetch-first-without-a-viewer); `dcmnorm-viewer/hanging/vectors.json` are its test vectors |
+| `dcmnorm-viewer/surface` | `surface.js` | the page for a second screen ([More than one screen](#more-than-one-screen)), as a module; `dcmnorm-viewer/surface/index.html` is the page |
 | none | `classic/dcmnorm-viewer.js` | the viewer for a page opened from disk, below |
 
 The types (`*.d.ts`) are those of the entry points, and of what a host writes by the
@@ -380,7 +398,7 @@ first PDF, `pdf.js` from beside it, with elements, and starts its workers from `
 - A policy needs `blob:` in `worker-src` and `data:` in `font-src` and `img-src`, as above.
 - pdf.js has none of its own files there: a PDF that doesn't embed its fonts is drawn with the computer's, and a JPEG
   2000 or JBIG2 picture in a PDF may be missing.
-- `prepare` and `hanging` are not in it.
+- `prepare`, `hanging` and `surface` are not in it: such a page has one window.
 
 On a web server use the modules: a browser loads only what it needs of them, and can stream the WebAssembly.
 

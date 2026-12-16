@@ -110,38 +110,50 @@ const entry = (studyInstanceUID, metadata) => ({ studyInstanceUID, metadata, ser
 
 test("which studies may be on screen: the open one, and those provably of its patient", () => {
   const manager = new SurfaceManager({ grid: {} });
-  assert.equal(manager._mayShow(entry("1", PATIENT)), false, "none is open");
+  assert.match(manager._refusal(entry("1", PATIENT)), /no study is open/);
   manager.entry = entry("1", PATIENT);
-  assert.equal(manager._mayShow(null), false);
-  assert.equal(manager._mayShow(entry("1", {})), true);
-  assert.equal(manager._mayShow(entry("2", PATIENT)), true);
-  for (const other of [
-    { ...PATIENT, PatientID: "SYN-B" },
-    { ...PATIENT, PatientBirthDate: "19700102" },
-    { PatientID: "SYN-A" },
-    { PatientBirthDate: "19700101" },
-    {},
-    null,
+  assert.match(manager._refusal(null), /^Not shown/);
+  assert.equal(manager._refusal(entry("1", {})), "");
+  assert.equal(manager._refusal(entry("2", PATIENT)), "");
+  for (const [why, other] of [
+    ["another Patient ID", { ...PATIENT, PatientID: "SYN-B" }],
+    ["another birth date", { ...PATIENT, PatientBirthDate: "19700102" }],
+    ["no birth date to compare", { PatientID: "SYN-A" }],
+    ["no Patient ID to compare", { PatientBirthDate: "19700101" }],
+    ["no Patient ID to compare", {}],
+    ["no Patient ID to compare", null],
   ])
-    assert.equal(manager._mayShow(entry("2", other)), false, JSON.stringify(other));
+    assert.equal(manager._refusal(entry("2", other)), `Not shown: this may be a different patient (${why})`);
   manager.entry = entry("1", { PatientID: "SYN-A" });
-  assert.equal(manager._mayShow(entry("2", { PatientID: "SYN-A" })), false, "the open study doesn't say enough itself");
+  assert.match(manager._refusal(entry("2", { PatientID: "SYN-A" })), /no birth date/, "the open study doesn't say it");
+});
+
+test("support reads what became of the screens, and no name of them", () => {
+  const line = (states, station = true) => SurfaceManager.supportLine(states, station);
+  assert.equal(line([], false), "no other screens: the host gives no station");
+  assert.equal(line([]), "no other screens: the host has none");
+  assert.equal(line(["ready"]), "1 other screen: 1 in use");
+  assert.equal(line(["taken", "ready", "blocked", "ready"]), "4 other screens: 2 in use, 1 blocked by the browser, 1 used by another viewer");
 });
 
 test("a pane takes no study that the guard refuses, and without one only the page's own panes take any", () => {
   const { ViewportGrid } = require("../src/viewer/viewport-grid.js");
-  const ask = (studyGuard, surfaceId) => () => ViewportGrid.prototype.checkStudy.call({ studyGuard }, { surfaceId }, entry("2", PATIENT));
+  const surfaces = new Map([["main", {}], ["surface-1", {}]]);
+  const ask = (studyGuard, surfaceId) => () =>
+    ViewportGrid.prototype.checkStudy.call({ studyGuard, surfaces }, { surfaceId }, entry("2", PATIENT));
   assert.doesNotThrow(ask(null, "main"));
-  assert.throws(ask(null, "surface-1"), /different patient/);
+  assert.throws(ask(null, "surface-1"), /^Error: Not shown/);
+  assert.throws(ask(() => "", "surface-2"), /^Error: Not shown/, "a pane of a window that was given up");
   for (const id of ["main", "surface-1"]) {
-    assert.throws(ask(() => false, id), /different patient/);
-    assert.doesNotThrow(ask(() => true, id));
+    assert.throws(ask(() => "the reason", id), { message: "the reason", refused: true });
+    assert.doesNotThrow(ask(() => "", id));
   }
 });
 
 test("the sections are the screens that can be used, and stay until asked for again", () => {
   const manager = new SurfaceManager({ grid: {}, station: {} });
-  manager._setScreens(readScreens(["p", "2", "3", "4"].map((id) => ({ id, role: id === "p" ? "primary" : "viewer" }))));
+  const { viewers } = readScreens(["p", "2", "3", "4"].map((id) => ({ id, role: id === "p" ? "primary" : "viewer" })));
+  manager.surfaces = viewers.map((screen) => manager._surface(screen));
   const [two, three, four] = manager.surfaces;
   two.state = "blocked";
   three.state = "ready";

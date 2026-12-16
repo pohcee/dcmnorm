@@ -61,11 +61,19 @@ function clearStatusTextOf(owner) {
 // a study opens without the instances the source couldn't read (a truncated or corrupt file); this says how many
 // are left out, so a missing image is never mistaken for a complete study.
 const unreadableByStudy = new Map();
-// A saved object joined a study (StudyStore.reloadStudyMetadata): that study's thumbnails only.
+// A study's metadata was read again (StudyStore.reloadStudyMetadata): an object was saved to it, or its header was
+// corrected. Its patient first, in every window, then that study's thumbnails.
 function onStudyMetadataChanged(event) {
   if (!event.detail) return;
+  const uid = event.detail.studyInstanceUID;
+  const entry = studyStore && studyStore.getEntry(uid);
+  if (entry && entry.metadata && uid === openStudyUid) renderStudyMeta(entry.metadata);
   if (viewportGrid) viewportGrid.reindexStudySeries(event.detail.studyInstanceUID, event.detail.seriesRemap);
-  if (hangingController) hangingController.remapStudySeries(event.detail.studyInstanceUID, event.detail.seriesRemap);
+  if (hangingController) {
+    hangingController.remapStudySeries(uid, event.detail.seriesRemap);
+    hangingController.metadataChanged(uid);
+  }
+  if (surfaceManager) surfaceManager.metadataChanged();
   if (seriesPanel) seriesPanel.refreshStudy(event.detail.studyInstanceUID);
 }
 
@@ -415,7 +423,9 @@ function startViewer(source, studyUid, { station = null, events = null } = {}) {
     onSections: (sections) => { if (mine.live()) hangingController.stationResolved(sections); },
     onChanged: () => { if (mine.live()) layoutState.changed(); },
     onWindowClosed: () => { if (mine.live()) hangingController.keepCurrent(); },
+    onChecked: () => { if (mine.live()) seriesPanel.recheck(); },
   });
+  seriesPanel.refusalOf = (entry) => (viewportGrid && viewportGrid.studyGuard ? viewportGrid.studyGuard(entry) : "");
   layoutState = new DV.LayoutState({
     grid: viewportGrid,
     hanging: hangingController,
@@ -471,21 +481,23 @@ function startViewer(source, studyUid, { station = null, events = null } = {}) {
 
   let tornDown = false;
   return Object.assign(teardown, { layout: layoutState, surfaces: surfaceManager });
-  // -> the windows on other screens, which are blank and stay for the next viewer.
+  // -> { close() } of the windows on other screens, which are blank and stay for the next viewer. Never throws: what is
+  // called here is the host's too (its source, its protocol store, its plugins).
   function teardown() {
-    if (tornDown) return [];
+    if (tornDown) return null;
     tornDown = true;
-    // First: every window is blank before anything else is done.
-    const windows = surfaceManager.close();
-    layoutState.close();
-    offDates();
+    let windows = null;
     // A load still running is leaving, not failing.
     pageLeaving = true;
     session = null;
-    ofSession.release();
-    window.removeEventListener("beforeunload", onLeaving, { capture: true });
-    window.removeEventListener("pagehide", onLeaving);
     const closing = [
+      // First: every window is blank before anything else is done.
+      () => { windows = surfaceManager.close(); },
+      () => layoutState.close(),
+      offDates,
+      () => ofSession.release(),
+      () => window.removeEventListener("beforeunload", onLeaving, { capture: true }),
+      () => window.removeEventListener("pagehide", onLeaving),
       () => window.DVMovieSave && DVMovieSave.close(),
       () => window.DVReportTab && DVReportTab.close(),
       () => window.DVDocumentsWindow && DVDocumentsWindow.destroy(),

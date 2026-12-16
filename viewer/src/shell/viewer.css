@@ -3049,6 +3049,7 @@
 .dv-viewer:not(#_) .sr-empty { color: var(--text-muted); font-style: italic; }
 .dv-viewer:not(#_) .mono { font-family: Menlo, Consolas, monospace; }
 .dv-viewer:not(#_) .wheel-hint { color: var(--text-muted); font-size: 11px; }
+.dv-viewer:not(#_) .study-panel-refused { padding: 6px 8px; border-left: 3px solid #f0ad4e; color: var(--text-light); font-size: 12px; }
 .dv-viewer:not(#_) .surface-bar { grid-row: 1; grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 12px; border-radius: 4px; border: 1px solid #f0ad4e; background: #6b4510; color: #fff; font-size: 14px; }
 .dv-viewer:not(#_) .surface-bar .glyphicon-warning-sign { color: #f0ad4e; }
 .dv-viewer:not(#_) .surface-bar-text { flex: 1 1 280px; }

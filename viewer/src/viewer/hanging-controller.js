@@ -15,8 +15,11 @@
  *    splits the assignments by section (sectionAssignments): section 0 is the main grid, section n secondary screen n
  *    (SurfaceManager reads surfaceInput.screen(n): its layout and assignments). A matched assignment carries its pane's
  *    display rule, passed to the load (or applied to a pane already showing the series).
- *  - A prior from the related search goes on screen only as the same patient (SurfaceManager.isSamePatient), on the main
- *    grid too; the search matched on those keys, so this only refuses what should never be there.
+ *  - A prior from the related search goes on screen only as the same patient (patientProblem), on the main grid too. One
+ *    that is refused says so in the panes that were for it, with the reason; a corrected header is asked about again
+ *    (metadataChanged).
+ *  - A protocol that the viewer picks by itself has the open study on the main window (planSections' currentOnMain); one
+ *    that the reader or the host asks for hangs what it says.
  *
  * Global (classic script, after hanging-protocol.js, surface-manager.js and viewport-grid.js).
  */
@@ -59,6 +62,8 @@ class HangingController {
     this.priorRow = null; // the related-search row chosen, null when there is none (or it could not be used)
     this.priorStudy = null; // { studyUid, seriesList } once loaded
     this.priorEntry = null;
+    this.priorRefused = ""; // why the prior of priorRow isn't shown, as the reader is told
+    this.automatic = true; // whether nobody asked for this.protocol
     this._priorLoading = false;
     this._linkFromProtocol = false;
     this.fit = null; // fitToStation's answer for this.protocol
@@ -123,6 +128,7 @@ class HangingController {
     }
     const list = await protocols;
     if (generation !== this.generation) return { initial: Promise.resolve() };
+    this.automatic = true;
     return { initial: this._hang(DV.selectProtocol(this.summary, list), generation) };
   }
 
@@ -153,7 +159,7 @@ class HangingController {
     if (this.priorStudy) return this.priorStudy;
     if (this.relatedState !== "settled") return "pending";
     if (!this.priorRow) return null;
-    this._loadPrior();
+    if (!this.priorRefused) this._loadPrior();
     return "pending";
   }
 
@@ -170,8 +176,14 @@ class HangingController {
       // Only a protocol that hangs a prior, as fitted, has its study loaded.
       prior: (fitted) => this._priorForPlan(fitted),
       activeSeriesIndex: this.activeSeriesIndex,
+      currentOnMain: this.automatic,
     });
     this.fit = fit;
+    // The panes of a prior that is refused say so; nothing is coming for them.
+    if (this.priorRefused) {
+      const refused = { empty: true, refused: this.priorRefused };
+      for (const cells of sections) cells.forEach((cell, i) => { if (cell.pending) cells[i] = refused; });
+    }
     this.mainPlan = sections[0] || [];
     this.secondaryPlans = this.station ? fit.sections.slice(1).map((section, i) => ({ layout: section.layout, assignments: sections[i + 1] })) : [];
   }
@@ -271,6 +283,10 @@ class HangingController {
       if (!controller.isReserved) controller.showReserved(HangingController.RESERVED_MESSAGE);
       return;
     }
+    if (assignment.refused) {
+      controller.showInstead(assignment.refused);
+      return;
+    }
     if (assignment.empty) {
       // showReserved empties a pane whatever it holds, clearReserved leaves it in its default empty state.
       if (controller.studyEntry || controller.isReserved) {
@@ -356,9 +372,9 @@ class HangingController {
     let prior = null;
     try {
       const entry = await this.studyStore.getOrLoadStudy(this.priorRow.studyInstanceUID);
-      const samePatient = DV.SurfaceManager.isSamePatient(this.entry.metadata, entry.metadata);
-      if (!samePatient) console.warn("[hanging] prior left out: not provably the same patient");
-      if (samePatient && entry.seriesList.length > 0) {
+      const problem = DV.patientProblem(this.entry.metadata, entry.metadata);
+      if (problem) this.priorRefused = DV.refusedText(problem);
+      else if (entry.seriesList.length > 0) {
         this.priorEntry = entry;
         prior = { studyUid: entry.studyInstanceUID, seriesList: entry.seriesList };
       }
@@ -368,8 +384,44 @@ class HangingController {
     if (this._closed) return;
     this._priorLoading = false;
     this.priorStudy = prior;
-    if (!prior) this.priorRow = null;
+    if (!prior && !this.priorRefused) this.priorRow = null;
     this._fillReserved();
+  }
+
+  // The metadata of a study that is loaded was read again: the prior may be provably the same patient's now, or not any
+  // more. The panes that are for it follow, but for those that the reader filled.
+  metadataChanged(studyUid) {
+    if (this._closed || !this.entry || !this.priorRow || this._priorLoading) return;
+    const priorUid = this.priorRow.studyInstanceUID;
+    if (studyUid !== this.entry.studyInstanceUID && studyUid !== priorUid) return;
+    const prior = this.studyStore.getEntry(priorUid);
+    if (!prior || !prior.loaded) return; // asked when it is
+    const problem = DV.patientProblem(this.entry.metadata, prior.metadata);
+    const refused = problem && DV.refusedText(problem);
+    if (refused === this.priorRefused) return;
+    this.priorRefused = refused;
+    const usable = !refused && prior.seriesList.length > 0;
+    this.priorEntry = usable ? prior : null;
+    this.priorStudy = usable ? { studyUid: priorUid, seriesList: prior.seriesList } : null;
+    if (!this.protocol) return;
+    this._plan();
+    const only = (assignment) => assignment.study === "prior" || !!assignment.refused;
+    this._mainPanes().forEach((controller, i) => {
+      if (controller.userAssigned || !this.mainPlan[i] || !only(this.mainPlan[i])) return;
+      this._apply(controller, this.mainPlan[i], this.generation).catch((error) => {
+        console.warn("[hanging] series failed to load in pane", i, error && error.message ? error.message : error);
+      });
+    });
+    const surfaces = this.getSurfaceManager();
+    if (surfaces) surfaces.hangingChanged({ only });
+    this._sayNoPrior();
+  }
+
+  // Compare to prior, without one that can be compared.
+  _sayNoPrior() {
+    if (!this.protocol || this.protocol.id !== HangingController.COMPARE_ID || this.relatedState !== "settled") return;
+    if (this.priorRefused) this.setStatus(this.priorRefused);
+    else if (!this.priorRow) this.setStatus("No prior study to compare");
   }
 
   // Plans again with what is known of the prior: only a pane still reserved, and not the reader's, takes the answer.
@@ -385,15 +437,17 @@ class HangingController {
     });
     const surfaces = this.getSurfaceManager();
     if (surfaces) surfaces.hangingChanged({ reservedOnly: true });
-    if (this.protocol.id === HangingController.COMPARE_ID && this.relatedState === "settled" && !this.priorRow) this.setStatus("No prior study to compare");
+    this._sayNoPrior();
   }
 
   // ---- reader actions ----
 
   // The Protocol menu asked for this: it replaces whatever the panes show, the reader's own choices included.
-  pick(protocol, { activeSeriesIndex = null } = {}) {
+  // automatic: nobody chose this protocol, only that the viewer picks one.
+  pick(protocol, { activeSeriesIndex = null, automatic = false } = {}) {
     if (!this.entry || this.entry.seriesList.length === 0) return;
     const generation = ++this.generation;
+    this.automatic = automatic;
     this.activeSeriesIndex = activeSeriesIndex;
     this.grid.controllers.forEach((controller) => { controller.userAssigned = false; });
     this._hang(protocol, generation).catch((error) => {
@@ -409,6 +463,7 @@ class HangingController {
     const active = this.grid.activeController;
     const showsCurrent = !!active && active.studyEntry === this.entry && active.seriesIndex >= 0;
     this.pick(DV.BUILTIN_PROTOCOLS.find((p) => p.id === HangingController.COMPARE_ID), { activeSeriesIndex: showsCurrent ? active.seriesIndex : null });
+    this._sayNoPrior();
   }
 
   mprQuad() {
@@ -435,7 +490,7 @@ class HangingController {
   }
 
   resetToDefault() {
-    if (this.summary) this.pick(DV.selectProtocol(this.summary, this.store.list()));
+    if (this.summary) this.pick(DV.selectProtocol(this.summary, this.store.list()), { automatic: true });
   }
 
   // Whoever laid the panes out themselves (session.layout.set): no protocol is in force, and nothing that is still on its
