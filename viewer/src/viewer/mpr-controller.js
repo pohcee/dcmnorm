@@ -14,6 +14,7 @@
  * reference here since all three files are loaded as classic <script> tags and every actual call
  * happens well after all scripts have executed, not at file-load time).
  */
+(function (DV) {
 
 // ---- Pure vec3 helpers (patient/LPS millimeters throughout) ----
 
@@ -82,14 +83,14 @@ function mprCanonicalBasis(view, nativeRowDir, nativeColDir) {
   return { rowDir: [1, 0, 0], colDir: [0, 1, 0] };
 }
 
-// World-space (mm) offset from a slice's ImagePositionPatient (the CORNER at pixel row=0,col=0)
-// to the physical center of its row/col extent - PixelSpacing is DICOM's own [row spacing,
+// World-space (mm) offset from a slice's ImagePositionPatient (the centre of its first pixel,
+// row=0,col=0) to the physical center of its row/col extent - PixelSpacing is DICOM's own [row spacing,
 // column spacing] order (row spacing = step along colDir, column spacing = step along rowDir).
-// Returns null if Rows/Columns/PixelSpacing aren't present/parseable, in which case the caller
-// falls back to the (less accurate, corner-anchored) midpoint alone.
+// Returns null if Rows/Columns/PixelSpacing aren't present/parseable: checkGeometry then takes the
+// first pixel's centre for the slice's, drawInstanceAsPlaneFromVolume draws nothing.
 function computeInPlaneCenterOffset(metadata, rowDir, colDir) {
   if (!metadata) return null;
-  const spacing = splitDicomMultiValue(metadata.PixelSpacing);
+  const spacing = DV.splitDicomMultiValue(metadata.PixelSpacing);
   const rows = Number(metadata.Rows);
   const cols = Number(metadata.Columns);
   if (spacing.length < 2 || !(spacing[0] > 0) || !(spacing[1] > 0) || !(rows > 0) || !(cols > 0)) return null;
@@ -225,9 +226,9 @@ class MprController {
   // Whether this client can show 3D at all: the GPU tier (one decision per session, resolveGpuRenderMode) and a
   // renderer that can ray-cast. There is no server-rendered 3D.
   static isVolumeRenderingAvailable() {
-    return typeof resolveGpuRenderMode === "function" && !!resolveGpuRenderMode() &&
-      typeof GpuVolumeRenderer === "function" && typeof GpuVolumeRenderer.prototype.drawVolume === "function" &&
-      typeof vrDefaultPreset === "function";
+    return typeof DV.resolveGpuRenderMode === "function" && !!DV.resolveGpuRenderMode() &&
+      typeof DV.GpuVolumeRenderer === "function" && typeof DV.GpuVolumeRenderer.prototype.drawVolume === "function" &&
+      typeof DV.vrDefaultPreset === "function";
   }
 
   isVolumeRendering() {
@@ -237,7 +238,7 @@ class MprController {
   // The presets this pane's series can use (its modality's transfer functions, then MIP/MinIP/AvgIP).
   getVolumePresets() {
     const series = this.controller.selectedSeries;
-    return vrPresetsForModality(series && series.modality);
+    return DV.vrPresetsForModality(series && series.modality);
   }
 
   // Camera + preset for a fresh 3D view: seen from the front (anterior), centred on the volume, zoomed so the volume's
@@ -265,17 +266,17 @@ class MprController {
     const controller = this.controller;
     const seriesInfo = controller.selectedSeries;
     if (!MprController.isVolumeRenderingAvailable()) {
-      setStatusText("3D needs GPU rendering (WebGL2), which this browser or device does not offer");
+      this.controller.setStatusText("3D needs GPU rendering (WebGL2), which this browser or device does not offer");
       return false;
     }
     if (!this.isVolumeRendering()) this._windowBeforeVolume = { center: this.windowCenter, width: this.windowWidth, given: this.windowGiven };
     this.currentView = MPR_VOLUME_VIEW;
     this._clearSettleTimer();
     this._resetVolumeCamera();
-    const preset = vrDefaultPreset(seriesInfo && seriesInfo.modality, seriesInfo && seriesInfo.seriesDescription);
+    const preset = DV.vrDefaultPreset(seriesInfo && seriesInfo.modality, seriesInfo && seriesInfo.seriesDescription);
     this._applyVolumePreset(preset);
     this._refreshOrientation();
-    this.gpuCaps = probeGpuTextureCapabilities();
+    this.gpuCaps = DV.probeGpuTextureCapabilities();
     this._vrTiming = { requestedAt: mprNow(), first: false, full: false };
     if (this.gpuMode && this.isResidentVolumeFor(seriesInfo)) {
       this._drawGpuVolume("full");
@@ -318,9 +319,9 @@ class MprController {
       console.warn("[mpr] 3D: the GPU volume did not load", error);
       if (error && error.code === "VOLUME_UNSUPPORTED") {
         this._markVolumeUnsupported(seriesInfo);
-        setStatusText(`3D is not available for this series: ${error.message || "its volume cannot be built"}`);
+        this.controller.setStatusText(`3D is not available for this series: ${error.message || "its volume cannot be built"}`);
       } else {
-        setStatusText("3D could not load this series' volume");
+        this.controller.setStatusText("3D could not load this series' volume");
       }
       this._leaveVolumeRendering();
       return false;
@@ -353,11 +354,11 @@ class MprController {
 
   // The series' volume size before it is built (first image's Columns/Rows, the slice count), or null.
   _volumeDims(seriesInfo) {
-    const images = getSeriesImageInstances(seriesInfo);
+    const images = DV.getSeriesImageInstances(seriesInfo);
     if (images.length === 0) return null;
     const metadata = this.controller.findInstanceMetadataBySop(images[0].seriesInstanceUID, images[0].sopInstanceUID);
     if (!metadata) return null;
-    const slices = images.length === 1 && typeof plgFrameCount === "function" ? plgFrameCount(metadata) : images.length;
+    const slices = images.length === 1 && typeof DV.plgFrameCount === "function" ? DV.plgFrameCount(metadata) : images.length;
     return { columns: Number(metadata.Columns) || 0, rows: Number(metadata.Rows) || 0, slices };
   }
 
@@ -366,7 +367,7 @@ class MprController {
   // cached in OPFS) and redraws with it, camera untouched. -> true once the downsampled frame shows; false when it is
   // not worth it (a small series) or it failed (the caller then loads the full volume as before).
   async _showDownsampledFirstFrame(seriesInfo, activationToken) {
-    const targetMaxDim = vrFirstFrameTargetDim(this._volumeDims(seriesInfo));
+    const targetMaxDim = DV.vrFirstFrameTargetDim(this._volumeDims(seriesInfo));
     if (!targetMaxDim) return false;
     const stillHere = () => activationToken === this._activationToken && this.active;
     let response;
@@ -401,7 +402,7 @@ class MprController {
     this._coarseSeriesUid = seriesInfo.seriesInstanceUID;
     this._residentVolumeSeriesUid = null;
     this._drawGpuVolume("full");
-    this.controller.updateQualityHud(classifyDisplayQuality({
+    this.controller.updateQualityHud(DV.classifyDisplayQuality({
       mode: "client", lossless: !!renderer.volumeMeta.lossless, downsampled: true,
       sourceIsLossy: this._findLossySourceTransferSyntax(seriesInfo) != null,
       sourceTransferSyntaxUid: this._findLossySourceTransferSyntax(seriesInfo),
@@ -415,7 +416,7 @@ class MprController {
     }, (error) => {
       if (stillHere()) {
         console.warn("[mpr] 3D: the full volume did not load, staying on the downsampled one", error);
-        setStatusText("3D shows a downsampled volume: the full one could not load");
+        this.controller.setStatusText("3D shows a downsampled volume: the full one could not load");
       }
     }).finally(() => {
       if (this._fullVolumeLoad === load) this._fullVolumeLoad = null;
@@ -449,7 +450,7 @@ class MprController {
   // Camera from one side (volume-view.js VR_CAMERA_SIDES), centred and fitted like Reset view.
   setVolumeCameraSide(side) {
     if (!this.isVolumeRendering() || this.buildingVolume) return false;
-    const basis = vrStandardViewBasis(side);
+    const basis = DV.vrStandardViewBasis(side);
     if (!basis) return false;
     this.rowDir = basis.rowDir;
     this.colDir = basis.colDir;
@@ -466,9 +467,9 @@ class MprController {
   // orientation before it lands).
   getVolumeCropAxes() {
     const meta = this.gpuRenderer && this.gpuRenderer.volumeMeta;
-    if (meta) return vrCropAxes(meta);
+    if (meta) return DV.vrCropAxes(meta);
     const normal = this.nativeRowDir && this.nativeColDir ? mprNormalize(mprCross(this.nativeRowDir, this.nativeColDir)) : null;
-    return vrCropAxes(normal ? { rowDir: this.nativeRowDir, colDir: this.nativeColDir, normalDir: normal } : null);
+    return DV.vrCropAxes(normal ? { rowDir: this.nativeRowDir, colDir: this.nativeColDir, normalDir: normal } : null);
   }
 
   // Cuts `cut` (0..1) of the volume from one patient side; `patientAxis` is "rl" | "ap" | "is", side "low" | "high".
@@ -477,7 +478,7 @@ class MprController {
     if (!this.isVolumeRendering() || this.buildingVolume) return false;
     const axis = this.getVolumeCropAxes().find((a) => a && a.id === patientAxis);
     if (!axis || (side !== "low" && side !== "high")) return false;
-    this.vrCrop = vrSetCropCut(this.vrCrop, axis, side, cut);
+    this.vrCrop = DV.vrSetCropCut(this.vrCrop, axis, side, cut);
     this.controller._updateMprDepthHud();
     this._redrawOrRequest({ interpolation: settled ? "trilinear" : "nearest", settled });
     if (!settled) this._scheduleSettle();
@@ -522,7 +523,7 @@ class MprController {
   _volumeClipPlane() {
     if (!this.vrClip.follow) return null;
     const source = this.getVolumeClipSource();
-    return source ? vrClipPlaneFromMpr(source, this.vrClip.flip) : null;
+    return source ? DV.vrClipPlaneFromMpr(source, this.vrClip.flip) : null;
   }
 
   // An MPR plane moved (its _redrawOrRequest): every 3D pane following a plane of that series redraws (interactive
@@ -548,7 +549,7 @@ class MprController {
     return {
       preset: this.vrPreset ? this.vrPreset.id : null,
       shading: !!this.vrShading,
-      crop: vrIsFullCrop(this.vrCrop) ? null : { min: this.vrCrop.min.slice(), max: this.vrCrop.max.slice() },
+      crop: DV.vrIsFullCrop(this.vrCrop) ? null : { min: this.vrCrop.min.slice(), max: this.vrCrop.max.slice() },
       clip: this.vrClip.follow ? { flip: !!this.vrClip.flip } : null,
       spacingMm: this.spacingMm,
     };
@@ -563,10 +564,10 @@ class MprController {
       if (match) this._applyVolumePreset(match);
     }
     if (typeof shading === "boolean" && this.vrPreset && this.vrPreset.mode === "composite") this.vrShading = shading;
-    if (crop) this.vrCrop = vrClampCrop(crop);
+    if (crop) this.vrCrop = DV.vrClampCrop(crop);
     if (clip !== undefined) this.vrClip = { follow: !!clip, flip: !!(clip && clip.flip) };
     if (camera) {
-      const basis = vrStandardViewBasis(camera);
+      const basis = DV.vrStandardViewBasis(camera);
       if (basis) {
         this.rowDir = basis.rowDir;
         this.colDir = basis.colDir;
@@ -591,9 +592,9 @@ class MprController {
     if (!preset) return;
     const series = this.controller.selectedSeries;
     this.vrPreset = preset;
-    this._vrLookupTable = preset.mode === "composite" ? vrBuildLookupTable(preset) : null;
+    this._vrLookupTable = preset.mode === "composite" ? DV.vrBuildLookupTable(preset) : null;
     this.vrShading = !!preset.shading;
-    const window = vrPresetWindow(preset, series && series.modality);
+    const window = DV.vrPresetWindow(preset, series && series.modality);
     if (window) this._useWindow(window.center, window.width, true);
     this.controller._updateHudReadouts(null);
     this.controller._updateMprDepthHud();
@@ -625,10 +626,11 @@ class MprController {
     this._scheduleSettle();
   }
 
-  // Camera pan: the volume follows the pointer by (deltaX, deltaY) pane pixels.
+  // Camera pan: the volume follows the pointer by (deltaX, deltaY) CSS px of the pane.
   panVolume(deltaX, deltaY) {
     if (!this.isVolumeRendering() || this.buildingVolume) return;
-    const shift = mprAdd(mprScale(this.rowDir, -deltaX * this.spacingMm), mprScale(this.colDir, -deltaY * this.spacingMm));
+    const mmPerPx = this.spacingMm / this.controller.getViewScale();
+    const shift = mprAdd(mprScale(this.rowDir, -deltaX * mmPerPx), mprScale(this.colDir, -deltaY * mmPerPx));
     this.origin = mprAdd(this.origin, shift);
     this._redrawOrRequest({ interpolation: "nearest" });
     this._scheduleSettle();
@@ -672,11 +674,14 @@ class MprController {
     const preset = this.vrPreset;
     const windowCenter = this.windowCenter != null ? this.windowCenter : renderer.volumeMeta.defaultWindowCenter;
     const windowWidth = this.windowWidth != null ? this.windowWidth : renderer.volumeMeta.defaultWindowWidth;
+    const view = this.controller.getViewportSize();
     return {
       origin: this.origin,
       rowDir: this.rowDir,
       colDir: this.colDir,
       spacingMm: this.spacingMm,
+      viewWidth: view.width,
+      viewHeight: view.height,
       mode: preset.mode,
       lookupTable: this._vrLookupTable,
       lookupKey: preset.id,
@@ -685,10 +690,10 @@ class MprController {
       windowCenter,
       windowWidth,
       shading: this.vrShading,
-      stepMm: vrStepMm(renderer.volumeMeta, interactive ? "interactive" : "full"),
-      referenceStepMm: VR_REFERENCE_STEP_MM,
+      stepMm: DV.vrStepMm(renderer.volumeMeta, interactive ? "interactive" : "full"),
+      referenceStepMm: DV.VR_REFERENCE_STEP_MM,
       renderScale: interactive ? VR_INTERACTIVE_RENDER_SCALE : 1,
-      minipFloor: vrPresetMinipFloor(preset, this.controller.selectedSeries && this.controller.selectedSeries.modality),
+      minipFloor: DV.vrPresetMinipFloor(preset, this.controller.selectedSeries && this.controller.selectedSeries.modality),
       cropMin: this.vrCrop.min,
       cropMax: this.vrCrop.max,
       clipPlane: this._volumeClipPlane(),
@@ -753,14 +758,14 @@ class MprController {
     if (!seriesInfo || seriesInfo.enhancedVolume === false) return false;
     const modality = String(seriesInfo.modality || "").trim().toUpperCase();
     if (!MPR_ELIGIBLE_MODALITIES.has(modality)) return false;
-    const images = getSeriesImageInstances(seriesInfo);
+    const images = DV.getSeriesImageInstances(seriesInfo);
     if (images.length !== 1 || seriesInfo.enhancedVolume === false) return false;
-    if (typeof findMetadata !== "function" || typeof plgFrameGeometry !== "function") return getFrameCountForInstance(images[0]) >= MPR_MIN_IMAGE_COUNT;
+    if (typeof findMetadata !== "function" || typeof DV.plgFrameGeometry !== "function") return DV.getFrameCountForInstance(images[0]) >= MPR_MIN_IMAGE_COUNT;
     const metadata = findMetadata(images[0].seriesInstanceUID, images[0].sopInstanceUID);
-    if (!metadata || plgFrameCount(metadata) < MPR_MIN_IMAGE_COUNT) return false;
+    if (!metadata || DV.plgFrameCount(metadata) < MPR_MIN_IMAGE_COUNT) return false;
     let reference = null;
-    for (let f = 0; f < plgFrameCount(metadata); f++) {
-      const g = plgFrameGeometry(metadata, f);
+    for (let f = 0; f < DV.plgFrameCount(metadata); f++) {
+      const g = DV.plgFrameGeometry(metadata, f);
       if (g.iop.length < 6 || g.ipp.length < 3) return false;
       if (!reference) reference = g.iop;
       else if (g.iop.slice(0, 6).some((v, k) => Math.abs(v - reference[k]) > 0.01)) return false;
@@ -782,12 +787,12 @@ class MprController {
   // why every view (axial/coronal/sagittal/oblique) needs all three, not just the in-plane two.
   checkGeometry(seriesInfo) {
     const controller = this.controller;
-    const images = getSeriesImageInstances(seriesInfo);
+    const images = DV.getSeriesImageInstances(seriesInfo);
     let referenceIop = null;
     let ippFirst = null;
     let ippLast = null;
-    // Offset from a slice's ImagePositionPatient (the world position of pixel row=0,col=0 - a
-    // CORNER, not the slice's center) to the actual physical middle of its row/col extent.
+    // Offset from a slice's ImagePositionPatient (the centre of pixel row=0,col=0,
+    // not of the slice) to the actual physical middle of its row/col extent.
     // Computed once, from the first image's own Rows/Columns/PixelSpacing.
     let inPlaneCenterOffset = null;
     let halfColExtent = null;
@@ -799,13 +804,13 @@ class MprController {
     for (const image of images) {
       const metadata = controller.findInstanceMetadataBySop(image.seriesInstanceUID, image.sopInstanceUID);
       if (!metadata) return null;
-      const frames = images.length === 1 && typeof plgFrameCount === "function" ? plgFrameCount(metadata) : 1;
+      const frames = images.length === 1 && typeof DV.plgFrameCount === "function" ? DV.plgFrameCount(metadata) : 1;
       for (let f = 0; f < frames; f++) slices.push({ metadata, frame: frames > 1 ? f : null });
     }
     for (const { metadata, frame } of slices) {
-      const fg = frame != null ? plgFrameGeometry(metadata, frame) : null;
-      const iop = fg ? fg.iop : splitDicomMultiValue(metadata.ImageOrientationPatient);
-      const ipp = fg ? fg.ipp : splitDicomMultiValue(metadata.ImagePositionPatient);
+      const fg = frame != null ? DV.plgFrameGeometry(metadata, frame) : null;
+      const iop = fg ? fg.iop : DV.splitDicomMultiValue(metadata.ImageOrientationPatient);
+      const ipp = fg ? fg.ipp : DV.splitDicomMultiValue(metadata.ImagePositionPatient);
       if (iop.length < 6 || ipp.length < 3) return null;
 
       const rowDir = iop.slice(0, 3);
@@ -815,7 +820,7 @@ class MprController {
         ippFirst = ipp;
         const spacingSource = fg ? { ...metadata, PixelSpacing: fg.spacing.join("\\") } : metadata;
         inPlaneCenterOffset = computeInPlaneCenterOffset(spacingSource, rowDir, colDir);
-        const spacing = splitDicomMultiValue(spacingSource.PixelSpacing);
+        const spacing = DV.splitDicomMultiValue(spacingSource.PixelSpacing);
         const rows = Number(metadata.Rows);
         const cols = Number(metadata.Columns);
         if (spacing.length >= 2 && spacing[0] > 0 && spacing[1] > 0 && rows > 0 && cols > 0) {
@@ -829,7 +834,7 @@ class MprController {
     }
 
     if (!referenceIop) return null;
-    // Two different default origins, both shifted from a slice's own CORNER to the true in-plane
+    // Two different default origins, both shifted from a slice's first pixel to the true in-plane
     // center (without that shift, this point - and therefore every rotation, which pivots around
     // it, see rotate() - sits near one edge of the volume instead of its middle, causing the
     // visible anatomy to swing off to one side as the plane tilts instead of rotating in place
@@ -842,10 +847,10 @@ class MprController {
     //    directions run along the native slice axis) - using the first slice there, instead of
     //    the true middle, would center their vertical framing on one end of the scan range
     //    rather than the patient, leaving roughly half the frame outside the scanned volume.
-    const firstSliceCorner = ippFirst || [0, 0, 0];
-    const centerCorner = ippFirst && ippLast ? mprScale(mprAdd(ippFirst, ippLast), 0.5) : firstSliceCorner;
-    const axialOriginHint = inPlaneCenterOffset ? mprAdd(firstSliceCorner, inPlaneCenterOffset) : firstSliceCorner;
-    const centerOriginHint = inPlaneCenterOffset ? mprAdd(centerCorner, inPlaneCenterOffset) : centerCorner;
+    const firstSlicePixel = ippFirst || [0, 0, 0]; // first pixels' centres: the first slice's, and midway to the last's
+    const centerPixel = ippFirst && ippLast ? mprScale(mprAdd(ippFirst, ippLast), 0.5) : firstSlicePixel;
+    const axialOriginHint = inPlaneCenterOffset ? mprAdd(firstSlicePixel, inPlaneCenterOffset) : firstSlicePixel;
+    const centerOriginHint = inPlaneCenterOffset ? mprAdd(centerPixel, inPlaneCenterOffset) : centerPixel;
 
     let extentHalfVectors = null;
     if (halfColExtent && halfRowExtent && ippFirst && ippLast) {
@@ -913,10 +918,10 @@ class MprController {
 
   _estimateSpacingMm(seriesInfo) {
     const controller = this.controller;
-    const images = getSeriesImageInstances(seriesInfo);
+    const images = DV.getSeriesImageInstances(seriesInfo);
     for (const image of images) {
       const metadata = controller.findInstanceMetadataBySop(image.seriesInstanceUID, image.sopInstanceUID);
-      const spacing = metadata ? splitDicomMultiValue(metadata.PixelSpacing) : [];
+      const spacing = metadata ? DV.splitDicomMultiValue(metadata.PixelSpacing) : [];
       if (spacing.length >= 2 && spacing[0] > 0 && spacing[1] > 0) {
         return Math.min(spacing[0], spacing[1]);
       }
@@ -931,7 +936,7 @@ class MprController {
     const seriesInfo = controller.selectedSeries;
     if (!seriesInfo || !MprController.isMprAvailable(seriesInfo, (series, sop) => controller.findInstanceMetadataBySop(series, sop))) return false;
     if (view === MPR_VOLUME_VIEW && !MprController.isVolumeRenderingAvailable()) {
-      setStatusText("3D needs GPU rendering (WebGL2), which this browser or device does not offer");
+      this.controller.setStatusText("3D needs GPU rendering (WebGL2), which this browser or device does not offer");
       return false;
     }
 
@@ -945,7 +950,7 @@ class MprController {
 
     const geometry = this.checkGeometry(seriesInfo);
     if (!geometry) {
-      setStatusText("This series doesn't have consistent slice geometry for MPR");
+      this.controller.setStatusText("This series doesn't have consistent slice geometry for MPR");
       return false;
     }
 
@@ -979,7 +984,7 @@ class MprController {
     // A plane needs the GPU volume or the server reformat: a source with neither (the local viewer without WebGL2)
     // never enters MPR, so the pane never shows a plane's labels over the stack's frame.
     if (view !== MPR_VOLUME_VIEW && !this._canDrawPlanes()) {
-      setStatusText("MPR needs GPU rendering (WebGL2), which this browser or device does not offer");
+      this.controller.setStatusText("MPR needs GPU rendering (WebGL2), which this browser or device does not offer");
       return false;
     }
 
@@ -1033,11 +1038,11 @@ class MprController {
       return shown;
     }
 
-    this.gpuCaps = probeGpuTextureCapabilities();
-    const renderModeOverride = getGpuRenderModeOverride();
+    this.gpuCaps = DV.probeGpuTextureCapabilities();
+    const renderModeOverride = DV.getGpuRenderModeOverride();
     // The GPU volume (studies.mprVolumeTexture) only where the study source has it: without it, the server-tier
     // reformat (studies.mprReformat) is the only MPR, as with ?render=server.
-    const gpuEligible = resolveGpuRenderMode() && (typeof controller.sourceCan !== "function" || controller.sourceCan("mprVolumeTexture"));
+    const gpuEligible = DV.resolveGpuRenderMode() && (typeof controller.sourceCan !== "function" || controller.sourceCan("mprVolumeTexture"));
 
     // If this pane's GPU renderer already has THIS series' volume resident (an earlier
     // activation this session, or a plain-2D background upgrade that landed before the user
@@ -1051,7 +1056,7 @@ class MprController {
       this._drawGpuPlane(); // draws with the plane basis just computed above, then reveals
       const volumeMeta = this.gpuRenderer.volumeMeta;
       const lossySourceTransferSyntaxUid = this._findLossySourceTransferSyntax(seriesInfo);
-      controller.updateQualityHud(classifyDisplayQuality({
+      controller.updateQualityHud(DV.classifyDisplayQuality({
         mode: "client",
         lossless: volumeMeta.lossless,
         downsampled: volumeMeta.downsampled,
@@ -1209,7 +1214,7 @@ class MprController {
     this._planeKey = null;
     const controller = this.controller;
     if (controller.orientationCube) controller.orientationCube.hide();
-    controller.setViewerToolMode("scroll");
+    controller.setViewerToolMode(controller.getDefaultToolMode());
     // Restore exactly the 2D pan/zoom/rotation/flip the user had before activate() saved it -
     // falling back to a plain reset only if, somehow, activate() never ran (shouldn't happen,
     // since deactivate() itself is a no-op unless this.active was already true).
@@ -1228,7 +1233,7 @@ class MprController {
     }
     controller.renderCurrentSeriesImage().catch((error) => {
       console.error(error);
-      setStatusText(error.message || "Failed to restore image");
+      this.controller.setStatusText(error.message || "Failed to restore image");
     });
   }
 
@@ -1290,7 +1295,7 @@ class MprController {
     // one won't for the other.
     this.spacingMm = this._computeFitSpacingMm(this.rowDir, this.colDir) || this.spacingMm;
     this._renderCube();
-    this.controller._updateOrientationHud();
+    this.controller.updateViewerToolControls();
     this.controller._updateMprDepthHud();
     this._redrawOrRequest({ interpolation: "trilinear", settled: true });
     if (wasVolume) this.controller.paintToolbar();
@@ -1321,9 +1326,11 @@ class MprController {
         this.gpuRenderer.resize();
         this._drawGpuVolume("full");
       }
+      this.controller.updateViewerToolControls();
       return;
     }
     this.spacingMm = this._computeFitSpacingMm(this.rowDir, this.colDir) || this.spacingMm;
+    this.controller.updateViewerToolControls();
     if (this.gpuMode && this.gpuRenderer) this.gpuRenderer.resize();
     this._redrawOrRequest({ interpolation: "trilinear", settled: true });
   }
@@ -1487,7 +1494,7 @@ class MprController {
     this.currentView = "oblique";
     this.spacingMm = this._computeFitSpacingMm(this.rowDir, this.colDir) || this.spacingMm;
     this._renderCube();
-    this.controller._updateOrientationHud();
+    this.controller.updateViewerToolControls();
     this.controller._updateMprDepthHud();
     this._redrawOrRequest({ interpolation: "trilinear", settled: true });
     return true;
@@ -1549,10 +1556,10 @@ class MprController {
     if (!rowDir || !colDir) return null;
     const negate = (v) => v.map((n) => -n);
     return {
-      top: vcOrientationLabelForVector(negate(colDir)),
-      right: vcOrientationLabelForVector(rowDir),
-      bottom: vcOrientationLabelForVector(colDir),
-      left: vcOrientationLabelForVector(negate(rowDir)),
+      top: DV.vcOrientationLabelForVector(negate(colDir)),
+      right: DV.vcOrientationLabelForVector(rowDir),
+      bottom: DV.vcOrientationLabelForVector(colDir),
+      left: DV.vcOrientationLabelForVector(negate(rowDir)),
     };
   }
 
@@ -1645,7 +1652,7 @@ class MprController {
   ensureGpuRenderer() {
     const canvas = this.controller.getGpuCanvasElement();
     if (!this.gpuRenderer) {
-      this.gpuRenderer = new GpuVolumeRenderer(canvas);
+      this.gpuRenderer = new DV.GpuVolumeRenderer(canvas);
       this.gpuRenderer.onContextLost = () => this._handleGpuContextLost();
       this.gpuRenderer.onContextRestored = () => this._handleGpuContextRestored();
     }
@@ -1668,7 +1675,7 @@ class MprController {
   _handleGpuContextRestored() {
     const controller = this.controller;
     if (controller.destroyed) return;
-    if (this.active && !this.buildingVolume && controller.selectedSeries && resolveGpuRenderMode()) {
+    if (this.active && !this.buildingVolume && controller.selectedSeries && DV.resolveGpuRenderMode()) {
       this._loadGpuVolume(controller.selectedSeries).catch((error) => {
         if (!(error && error.rendererDisposed)) console.warn("[mpr] volume upload after a context restore failed", error);
       });
@@ -1681,7 +1688,7 @@ class MprController {
   // waited for) taken into this pane's renderer -> its meta, or null. Never creates a renderer or a context unless the
   // window's shared context already holds the key, so a pane that has drawn nothing on the GPU still has no renderer.
   async adoptSharedGpuTexture(kind, key, isWanted) {
-    const shared = typeof GpuSharedContext !== "undefined" ? GpuSharedContext.existingFor(this.controller.getGpuCanvasElement()) : null;
+    const shared = typeof DV.GpuSharedContext !== "undefined" ? DV.GpuSharedContext.existingFor(this.controller.getGpuCanvasElement()) : null;
     if (!shared || !shared.registry.get(key)) return null;
     return this.ensureGpuRenderer().adoptSharedTexture(kind, key, { isWanted });
   }
@@ -1699,11 +1706,14 @@ class MprController {
       this._drawGpuVolume("full");
       return;
     }
+    const view = this.controller.getViewportSize();
     this.gpuRenderer.drawPlane({
       origin: this.origin,
       rowDir: this.rowDir,
       colDir: this.colDir,
       spacingMm: this.spacingMm,
+      viewWidth: view.width,
+      viewHeight: view.height,
       windowCenter: this.windowCenter,
       windowWidth: this.windowWidth,
       slabThicknessMm: this.slabThicknessMm,
@@ -1800,7 +1810,7 @@ class MprController {
     controller.studyStore.setSeriesVolumeBuilt(seriesInfo, response.volumeBuilt ? response.volumeBuildMs : null);
     // The lossless volume now covers every instance in the series - the lossy JPEG cache for
     // them is redundant, reclaim it (see study-store.js's purgeLossyFramesForSeries own doc).
-    purgeLossyFramesForSeries(seriesInfo);
+    DV.purgeLossyFramesForSeries(seriesInfo);
 
     const renderer = this.ensureGpuRenderer();
     const cacheKey = this._gpuVolumeCacheKey(seriesInfo);
@@ -1831,7 +1841,9 @@ class MprController {
     // Only in MPR and 3D: a plain 2D draw below resolves its own window.
     if (this.active) this._takeVolumeWindow();
 
-    (draw || (() => this._drawGpuPlane()))();
+    // The pane is in MPR or 3D: that view is drawn again here, whoever asked for the volume (the plain 2D upgrade's
+    // own draw does nothing then, and the resize above cleared the canvas).
+    (this.active || !draw ? () => this._drawGpuPlane() : draw)();
     if (this.active) {
       this._setAwaitingPlane(false);
       // The GPU plane is now the one shown: the labels, cube and depth follow it, not a server plane still pending.
@@ -1845,7 +1857,7 @@ class MprController {
       if (typeof win.requestIdleCallback === "function") win.requestIdleCallback(warm, { timeout: 2000 });
     }
     const lossySourceTransferSyntaxUid = this._findLossySourceTransferSyntax(seriesInfo);
-    controller.updateQualityHud(classifyDisplayQuality({
+    controller.updateQualityHud(DV.classifyDisplayQuality({
       mode: "client",
       lossless: volumeMeta.lossless,
       downsampled: volumeMeta.downsampled,
@@ -1875,37 +1887,25 @@ class MprController {
     const renderer = this.gpuRenderer;
     if (!renderer || !renderer.volumeMeta) return null;
     // One instance of many frames (an enhanced volume): its plane is per frame, the 2D frame path draws it.
-    if (getSeriesImageInstances(seriesInfo).length < 2) return null;
+    if (DV.getSeriesImageInstances(seriesInfo).length < 2) return null;
     const geometry = this.checkGeometry(seriesInfo);
     if (!geometry) return null;
     const metadata = this.controller.findInstanceMetadataBySop(seriesInfo.seriesInstanceUID, sopInstanceUID);
-    const ipp = metadata ? splitDicomMultiValue(metadata.ImagePositionPatient) : [];
-    if (ipp.length < 3) return null;
+    const ipp = metadata ? DV.splitDicomMultiValue(metadata.ImagePositionPatient) : [];
     const inPlaneCenterOffset = computeInPlaneCenterOffset(metadata, geometry.rowDir, geometry.colDir);
-    const origin = inPlaneCenterOffset ? mprAdd(ipp, inPlaneCenterOffset) : ipp;
-
-    // Same "fit the volume's own physical extent to the viewport" math as _computeFitSpacingMm,
-    // but stateless (geometry.extentHalfVectors comes from a fresh checkGeometry() call here, not
-    // this.extentHalfVectors, which is only ever populated by activate()).
-    const viewport = this.controller.getViewportSize();
-    let spacingMm = null;
-    if (geometry.extentHalfVectors && viewport.width > 0 && viewport.height > 0) {
-      const projectedExtentMm = (direction) =>
-        geometry.extentHalfVectors.reduce((sum, half) => sum + Math.abs(mprDot(half, direction)), 0) * 2;
-      const widthMm = projectedExtentMm(geometry.rowDir);
-      const heightMm = projectedExtentMm(geometry.colDir);
-      if (widthMm > 0 && heightMm > 0) {
-        spacingMm = Math.max(widthMm / viewport.width, heightMm / viewport.height);
-      }
-    }
-    if (!spacingMm) spacingMm = this._estimateSpacingMm(seriesInfo);
+    if (ipp.length < 3 || !inPlaneCenterOffset) return null;
+    const origin = mprAdd(ipp, inPlaneCenterOffset);
+    // The image's own pixels, fitted into the pane as its other pictures are (its texture, its rendered image): the
+    // overlays, the measurements and the probe all take the pane for those Columns x Rows square pixels.
+    const [rowSpacingMm, spacingMm] = DV.splitDicomMultiValue(metadata.PixelSpacing).map(Number);
 
     const resolvedWindowCenter = windowCenter != null ? windowCenter : renderer.volumeMeta.defaultWindowCenter;
     const resolvedWindowWidth = windowWidth != null ? windowWidth : renderer.volumeMeta.defaultWindowWidth;
 
     renderer.resize();
     renderer.drawPlane({
-      origin, rowDir: geometry.rowDir, colDir: geometry.colDir, spacingMm,
+      origin, rowDir: geometry.rowDir, colDir: geometry.colDir, spacingMm, rowSpacingMm,
+      viewWidth: Number(metadata.Columns), viewHeight: Number(metadata.Rows),
       windowCenter: resolvedWindowCenter, windowWidth: resolvedWindowWidth,
       slabThicknessMm: 0, slabProjection: "mip",
       fusion: this._fusionParams(),
@@ -1927,10 +1927,10 @@ class MprController {
   // never per-interaction).
   _findLossySourceTransferSyntax(seriesInfo) {
     const controller = this.controller;
-    for (const image of getSeriesImageInstances(seriesInfo)) {
+    for (const image of DV.getSeriesImageInstances(seriesInfo)) {
       const metadata = controller.findInstanceMetadataBySop(image.seriesInstanceUID, image.sopInstanceUID);
       const transferSyntaxUid = metadata && metadata.TransferSyntaxUID;
-      if (isLossyTransferSyntax(transferSyntaxUid)) return transferSyntaxUid;
+      if (DV.isLossyTransferSyntax(transferSyntaxUid)) return transferSyntaxUid;
     }
     return null;
   }
@@ -1942,17 +1942,17 @@ class MprController {
   // skips the progressive two-stage fetch entirely (see _loadGpuVolume), which is strictly
   // better than showing coarse-then-full again for a series already fully fetched once.
   _gpuVolumeCacheKey(seriesInfo) {
-    return getGpuVolumeCacheKey(this.controller.studyEntry.studyInstanceUID, seriesInfo.seriesInstanceUID);
+    return DV.getGpuVolumeCacheKey(this.controller.studyEntry.studyInstanceUID, seriesInfo.seriesInstanceUID);
   }
 
   async _getCachedGpuVolumeTexture(cacheKey, seriesInfo) {
-    if (typeof opfsVolumeCache !== "undefined" && opfsVolumeCache.getEntry) {
+    if (typeof DV.opfsVolumeCache !== "undefined" && DV.opfsVolumeCache.getEntry) {
       // Diagnostic timing (console only) - the OPFS/IndexedDB read itself, ahead of decompression
       // and GPU upload (see gpu-volume-renderer.js's own timing on uploadVolumeTexture) - together
       // these three numbers cover the whole "switch to an already-cached volume series" cost.
       const readStartedAt = performance.now();
       try {
-        const result = await opfsVolumeCache.getEntry(cacheKey);
+        const result = await DV.opfsVolumeCache.getEntry(cacheKey);
         console.log(`[mpr] OPFS volume cache read: ${(performance.now() - readStartedAt).toFixed(0)}ms (${result ? "hit" : "miss"}) for ${cacheKey}`);
         return result;
       } catch (error) {
@@ -1967,8 +1967,8 @@ class MprController {
   // (_loadGpuVolume below) never awaits this itself, so the draw is never blocked on it; only
   // the shared dedup window is.
   _cacheGpuVolumeTexture(cacheKey, response) {
-    if (typeof opfsVolumeCache === "undefined" || !opfsVolumeCache.setEntry) return Promise.resolve();
-    return opfsVolumeCache.setEntry(cacheKey, response.dataBytes, response.texture);
+    if (typeof DV.opfsVolumeCache === "undefined" || !DV.opfsVolumeCache.setEntry) return Promise.resolve();
+    return DV.opfsVolumeCache.setEntry(cacheKey, response.dataBytes, response.texture);
   }
 
   // Overwrites the cached entry's COMPRESSED bytes with its DECODED (decompressed + int16->uint16
@@ -1981,14 +1981,14 @@ class MprController {
   // a failure here just means the next revisit falls back to decoding from the (untouched,
   // originally-cached) compressed bytes again, same as before this existed.
   _cacheDecodedGpuVolumeTexture(cacheKey, originalMeta, samples, effectiveIntercept) {
-    if (typeof opfsVolumeCache === "undefined" || !opfsVolumeCache.setEntry) return;
+    if (this.controller.destroyed || typeof DV.opfsVolumeCache === "undefined" || !DV.opfsVolumeCache.setEntry) return;
     const decodedMeta = { ...originalMeta, compression: "none", sampleFormat: "uint16", rescaleIntercept: effectiveIntercept };
     // A per-layer rescale is against the original sampleFormat too: rebase it with the samples.
-    const layerRescale = typeof gpuRebiasedLayerRescale === "function" ? gpuRebiasedLayerRescale(originalMeta) : null;
+    const layerRescale = typeof DV.gpuRebiasedLayerRescale === "function" ? DV.gpuRebiasedLayerRescale(originalMeta) : null;
     if (layerRescale) decodedMeta.layerRescale = layerRescale;
     else delete decodedMeta.layerRescale;
     const bytes = new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength);
-    opfsVolumeCache.setEntry(cacheKey, bytes, decodedMeta, { overwrite: true }).catch((error) => {
+    DV.opfsVolumeCache.setEntry(cacheKey, bytes, decodedMeta, { overwrite: true }).catch((error) => {
       console.warn("[mpr] failed to cache decoded volume texture", error);
     });
   }
@@ -2156,7 +2156,7 @@ class MprController {
   }
 
   _sourceCanLoadVolume() {
-    return resolveGpuRenderMode() && (typeof this.controller.sourceCan !== "function" || this.controller.sourceCan("mprVolumeTexture"));
+    return DV.resolveGpuRenderMode() && (typeof this.controller.sourceCan !== "function" || this.controller.sourceCan("mprVolumeTexture"));
   }
 
   // Whether this pane can draw an MPR plane at all: the GPU volume tier or the server reformat.
@@ -2188,10 +2188,14 @@ class MprController {
     this.deactivate();
     if (typeof this.controller.paintToolbar === "function") this.controller.paintToolbar();
     const reason = (error && error.message) || "";
-    setStatusText(unsupported
+    this.controller.setStatusText(unsupported
       ? `MPR is not available for this series: ${reason || "its volume cannot be built"}`
       : reformat
         ? `The MPR plane could not be drawn, back to the stack${reason ? `: ${reason}` : ""}`
         : `MPR could not load this series' volume${reason ? `: ${reason}` : ""}`);
   }
 }
+
+// What other files use.
+Object.assign(DV, { mprDot, mprCross, mprSub, mprAdd, mprScale, mprNormalize, mprRotateAboutAxis, MprController });
+})((globalThis.DV = globalThis.DV || {}));

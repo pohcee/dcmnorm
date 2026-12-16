@@ -6,7 +6,7 @@ const assert = require("node:assert/strict");
 const { expectStudyClock, withTz } = require("./study-clock.js");
 
 globalThis.DVPrivateTags = require("../src/viewer/private-tags.js");
-globalThis.supersededSopUids = require("../src/viewer/study-store.js").supersededSopUids;
+(globalThis.DV = globalThis.DV || {}).supersededSopUids = require("../src/viewer/study-store.js").supersededSopUids;
 const { frParseSpatialRegistration } = require("../src/viewer/frame-registry.js");
 
 let F, E, C, R, wasm;
@@ -105,7 +105,7 @@ test("a second save of the pair supersedes the first, in the same series; supers
   // Valid UIDs, once each, whether or not the study lists them (this session's last REG under a host source without addObjects).
   assert.deepEqual(C.markerOf(j).supersedes, [first.sopInstanceUid, "2.25.999"]);
   withReg(metadata, second, j);
-  const hidden = globalThis.supersededSopUids(metadata);
+  const hidden = globalThis.DV.supersededSopUids(metadata);
   assert.ok(hidden.has(first.sopInstanceUid));
   assert.ok(!hidden.has(second.sopInstanceUid));
   assert.deepEqual(C.latestOwn(metadata, "ana", "reg:").map((o) => o.sop), [second.sopInstanceUid]);

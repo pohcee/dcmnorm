@@ -11,10 +11,10 @@
  * sources (dragstart payload: JSON {studyUid, seriesIndex} under the
  * "application/json" MIME type) for a ViewportGrid to consume.
  */
+(function (DV, $) {
 
 function seriesPanelFormatStudyDate(yyyymmdd) {
-  if (!yyyymmdd || yyyymmdd.length !== 8) return yyyymmdd || "";
-  return `${yyyymmdd.slice(0, 4)}-${yyyymmdd.slice(4, 6)}-${yyyymmdd.slice(6, 8)}`;
+  return DVDateFormat.format(yyyymmdd);
 }
 
 function seriesPanelSanitizeId(studyInstanceUID) {
@@ -44,8 +44,11 @@ class SeriesPanel {
     // on screen is expanded once, so the reader may collapse it again while it stays there.
     this._shownStudyUids = new Set();
 
-    // Set by viewer.html glue.
+    // Set by viewer-main.js.
     this.onThumbnailClick = null; // ({studyUid, seriesIndex}) => void
+    // (studyEntry) => why no pane may show that study, or "". Such a study has no pictures here either: the list gives
+    // the reason in their place (recheck).
+    this.refusalOf = () => "";
   }
 
   render(currentStudyUid, relatedStudies) {
@@ -61,6 +64,14 @@ class SeriesPanel {
     this._shownStudyUids.forEach((uid) => this._expandPanel(uid));
 
     $("#study-count").text(String(relatedStudies.length));
+    if (DV.viewerExtensions) DV.viewerExtensions.paint();
+  }
+
+  // The date format changed: the studies stay as they are, open or not.
+  refreshDates() {
+    this.panels.forEach(({ $panel, summary }) => {
+      $panel.find(".study-panel-date").text(seriesPanelFormatStudyDate(summary.studyDate) || "Unknown date");
+    });
   }
 
   // A study's series list changed (StudyStore.reloadStudyMetadata): rebuilds that study's thumbnails only.
@@ -70,6 +81,35 @@ class SeriesPanel {
     if (!record || !record.built || !entry || !entry.loaded) return;
     this._buildThumbGrid(entry, record.$body.find(".thumb-grid"));
     this.setActiveThumbnails(this._lastActiveThumbnailList);
+  }
+
+  // Asks again about every study that is loaded: what may be shown changes with the metadata and the windows.
+  recheck() {
+    for (const [uid, record] of this.panels) {
+      const entry = this.studyStore.getEntry(uid);
+      if (!entry || !entry.loaded || this._refused(entry) === record.refused) continue;
+      this._showRefusal(record, this._refused(entry));
+      if (!record.refused && record.$body.hasClass("in")) this._onExpand(record.summary, record);
+    }
+  }
+
+  _refused(entry) {
+    return this.refusalOf(entry) || "";
+  }
+
+  // `refused`: the reason, "" for none. The study's pictures go; without a reason they are built again when expanded.
+  _showRefusal(record, refused) {
+    record.refused = refused;
+    record.built = false;
+    record.$panel.find(".study-panel-refused").remove();
+    record.$body.find(".thumb-grid").empty();
+    if (!refused) return;
+    $("<div class='study-panel-refused'></div>").text(refused).insertBefore(record.$body);
+    const entry = this.studyStore.getEntry(record.summary.studyInstanceUID);
+    if (entry && entry.visibility === "expanded") {
+      this.studyStore.setStudyVisibility(record.summary.studyInstanceUID, "background");
+      this.studyStore.recomputeAllPriorities();
+    }
   }
 
   _buildPanel(summary, isCurrent) {
@@ -83,11 +123,11 @@ class SeriesPanel {
     const $panel = $(`
       <div class="panel panel-default study-panel">
         <div class="panel-heading" role="tab">
-          <a role="button" data-toggle="collapse" href="#${bodyId}" class="study-panel-header-link ${collapsedClass}">
-            <span class="study-panel-desc" title="${escapeHtml(descLabel)}">${escapeHtml(descLabel)}</span>
+          <a role="button" data-dv-toggle="collapse" href="#${bodyId}" class="study-panel-header-link ${collapsedClass}">
+            <span class="study-panel-desc" dir="auto" title="${DV.escapeHtml(descLabel)}">${DV.escapeHtml(descLabel)}</span>
             <div class="study-panel-meta-row">
-              <span class="study-panel-date">${escapeHtml(dateLabel)}</span>
-              <span class="study-panel-modality label label-default">${escapeHtml(modalityLabel)}</span>
+              <span class="study-panel-date">${DV.escapeHtml(dateLabel)}</span>
+              <span class="study-panel-modality label label-default">${DV.escapeHtml(modalityLabel)}</span>
             </div>
           </a>
         </div>
@@ -96,7 +136,7 @@ class SeriesPanel {
             <div class="thumb-grid"></div>
           </div>
         </div>
-        <a role="button" data-toggle="collapse" href="#${bodyId}" class="study-panel-toggle-row ${collapsedClass}"
+        <a role="button" data-dv-toggle="collapse" href="#${bodyId}" class="study-panel-toggle-row ${collapsedClass}"
           title="Expand/collapse this study">
           <span class="glyphicon glyphicon-chevron-down"></span>
         </a>
@@ -105,7 +145,7 @@ class SeriesPanel {
 
     const $body = $panel.find(".panel-collapse");
     const $triggers = $panel.find(".study-panel-header-link, .study-panel-toggle-row");
-    const record = { $panel, $body, built: false, summary };
+    const record = { $panel, $body, built: false, refused: "", summary };
     this.panels.set(summary.studyInstanceUID, record);
 
     // Two separate trigger elements now point at the same collapse target (the header block and
@@ -146,10 +186,15 @@ class SeriesPanel {
     try {
       loadedEntry = await this.studyStore.getOrLoadStudy(summary.studyInstanceUID, loadTriggeredAt);
     } catch (error) {
-      record.$body.find(".panel-body").html(`<div class="text-muted">Failed to load study: ${escapeHtml(error.message || String(error))}</div>`);
+      record.$body.find(".panel-body").html(`<div class="text-muted">Failed to load study: ${DV.escapeHtml(error.message || String(error))}</div>`);
       return;
     }
 
+    const refused = this._refused(loadedEntry);
+    if (refused) {
+      this._showRefusal(record, refused);
+      return;
+    }
     if (loadedEntry.visibility !== "active") {
       this.studyStore.setStudyVisibility(summary.studyInstanceUID, "expanded");
     }
@@ -175,10 +220,10 @@ class SeriesPanel {
     $grid.empty();
 
     entry.seriesList.forEach((seriesInfo, index) => {
-      const descLabel = getSeriesDisplayLabel(seriesInfo);
+      const descLabel = DV.getSeriesDisplayLabel(seriesInfo);
       // Agfa's "meta" PRs (bookkeeping, never shown - see isDisplayablePresentationState) don't count.
       const instanceCount = (seriesInfo.instances || []).filter((inst) => !(inst.prGroup && inst.prGroup.displayable === false)).length;
-      const hasMultiframe = getSeriesImageInstances(seriesInfo).some((inst) => getFrameCountForInstance(inst) > 1 || this.studyStore?._isLocalVideo(entry.studyInstanceUID, inst.sopInstanceUID));
+      const hasMultiframe = DV.getSeriesImageInstances(seriesInfo).some((inst) => DV.getFrameCountForInstance(inst) > 1 || this.studyStore?._isLocalVideo(entry.studyInstanceUID, inst.sopInstanceUID));
       const hasPdf = (seriesInfo.pdfCount || 0) > 0;
       const representativeKind = seriesInfo.representative ? seriesInfo.representative.kind : null;
       const isKos = representativeKind === "kos";
@@ -186,38 +231,38 @@ class SeriesPanel {
       const modality = seriesInfo.modality || "N/A";
 
       const multiframeIconHtml = hasMultiframe
-        ? `<div class='thumb-badge thumb-multiframe-icon' title='Multiframe series'><i class='fas fa-film' style='font-size: 12px;'></i></div>`
+        ? `<div class='thumb-badge thumb-multiframe-icon' title='Multiframe series'><i class='fas fa-film'></i></div>`
         : "";
       const pdfIconHtml = hasPdf
-        ? `<div class='thumb-badge thumb-pdf-icon' title='Contains PDFs'><i class='fas fa-file-pdf' style='font-size: 12px;'></i></div>`
+        ? `<div class='thumb-badge thumb-pdf-icon' title='Contains PDFs'><i class='fas fa-file-pdf'></i></div>`
         : "";
       // KOS/PR previews show a real referenced image (see loadThumbnail), so this badge is what
       // actually tells the radiologist "this is a Key Object Selection / Presentation State, not
       // the underlying series itself" - same spot multiframe/PDF already use for "what kind of
       // thing is this" markers.
       const kosIconHtml = isKos
-        ? `<div class='thumb-badge thumb-kos-icon' title='Key Object Selection'><i class='fas fa-star' style='font-size: 12px;'></i></div>`
+        ? `<div class='thumb-badge thumb-kos-icon' title='Key Object Selection'><i class='fas fa-star'></i></div>`
         : "";
       // One part of a DICOM series the viewer split up (several clips, or PDFs alongside other
       // content - see splitIntoVirtualSeries).
       const virtual = seriesInfo.virtual;
       const virtualIconHtml = virtual
-        ? `<div class='thumb-badge thumb-virtual-icon' title='${escapeHtml(`Part ${virtual.part} of ${virtual.partCount} of series ${seriesInfo.seriesNumber}`)}'><i class='fas fa-object-ungroup' style='font-size: 12px;'></i></div>`
+        ? `<div class='thumb-badge thumb-virtual-icon' title='${DV.escapeHtml(`Part ${virtual.part} of ${virtual.partCount} of series ${seriesInfo.seriesNumber}`)}'><i class='fas fa-object-ungroup'></i></div>`
         : "";
       // A DICOM Spatial Registration: read into the frame graph when Link is on, not an image to view.
       const isReg = (seriesInfo.instances || []).some((inst) => /^1\.2\.840\.10008\.5\.1\.4\.1\.1\.66\.[13]$/.test(String(inst.sopClassUID || inst.SOPClassUID || "")));
       const regIconHtml = isReg
-        ? `<div class='thumb-badge thumb-reg-icon' title='Spatial registration: used to line up this study with another when Link is on'><i class='fas fa-link' style='font-size: 12px;'></i></div>`
+        ? `<div class='thumb-badge thumb-reg-icon' title='Spatial registration: used to line up this study with another when Link is on'><i class='fas fa-link'></i></div>`
         : "";
       const prIconHtml = isPr
-        ? `<div class='thumb-badge thumb-pr-icon' title='Presentation State'><i class='fas fa-adjust' style='font-size: 12px;'></i></div>`
+        ? `<div class='thumb-badge thumb-pr-icon' title='Presentation State'><i class='fas fa-adjust'></i></div>`
         : "";
 
       const $item = $(
-        `<div class='thumb-item' draggable='true' data-study-uid='${escapeHtml(entry.studyInstanceUID)}' data-index='${index}'>
+        `<div class='thumb-item' draggable='true' data-study-uid='${DV.escapeHtml(entry.studyInstanceUID)}' data-index='${index}'>
           <div class='series-thumb-media'>
             <div class='thumb-overlay'>
-              <div class='thumb-badge thumb-modality'>${escapeHtml(modality)}</div>
+              <div class='thumb-badge thumb-modality'>${DV.escapeHtml(modality)}</div>
               <div class='thumb-icons-group'>
                 ${multiframeIconHtml}
                 ${pdfIconHtml}
@@ -231,7 +276,7 @@ class SeriesPanel {
               <div class='thumb-instance-count'>${instanceCount}</div>
             </div>
           </div>
-          <strong class='thumb-title'>${escapeHtml(descLabel)}</strong>
+          <strong class='thumb-title' dir='auto'>${DV.escapeHtml(descLabel)}</strong>
         </div>`
       );
 
@@ -273,6 +318,7 @@ class SeriesPanel {
         this._setThumbIcon(mediaElem, representativeKind);
       }
     });
+    if (DV.viewerExtensions) DV.viewerExtensions.paint();
   }
 
   _setThumbIcon(mediaElem, kind) {
@@ -336,7 +382,7 @@ class SeriesPanel {
     if (record.$body.hasClass("in")) {
       this._tryRevealPending(record);
     } else {
-      // scrollIntoView while the collapse animation is still running would measure a mid-
+      // Scrolling while the collapse animation is still running would measure a mid-
       // transition (wrong) position - wait for it to finish. Bootstrap fires this even for a
       // panel that's collapsing FROM already-open, but that's not a state .collapse("show")
       // (called right after) can produce, so this only ever fires for the expand we're causing.
@@ -355,10 +401,14 @@ class SeriesPanel {
     const $item = record.$body.find(`.thumb-item[data-index='${seriesIndex}']`);
     if (!$item.length) return;
     record._pendingRevealSeriesIndex = null;
-    $item[0].scrollIntoView({ block: "nearest", behavior: "smooth" });
+    DV.reveal($item[0], { behavior: "smooth" });
   }
 }
 
 function cssEscapeAttr(value) {
   return String(value).replace(/(["\\])/g, "\\$1");
 }
+
+// What other files use.
+Object.assign(DV, { currentThumbnailDrag, SeriesPanel });
+})((globalThis.DV = globalThis.DV || {}), globalThis.DV.$);

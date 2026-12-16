@@ -219,7 +219,6 @@ function fakeDoc() {
   const clicks = [];
   return {
     clicks,
-    body: { appendChild() {} },
     createElement: () => ({ style: {}, click() { clicks.push({ name: this.download, href: this.href }); }, remove() {} }),
   };
 }

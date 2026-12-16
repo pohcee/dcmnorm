@@ -20,6 +20,7 @@
  *
  * Plain globals (classic script, like pane-link-geometry.js), module.exports under node for tests.
  */
+(function (DV) {
 
 const FR_SOURCE_RANK = Object.freeze({ "dicom-reg": 60, manual: 50, rigid: 40, captured: 30, auto: 20 });
 const FR_MAX_HOPS = 4;
@@ -318,3 +319,9 @@ if (typeof module === "object" && module.exports) {
     frPairKey, frRegistrable, frParseSpatialRegistration,
   };
 }
+
+// What other files use.
+Object.assign(DV, { FR_REGISTRABLE_MODALITIES, frIdentity, frTranslation, frIsMatrix, frMultiply, frInvert,
+  frApplyPoint, frApplyDirection, frIsIdentity, frTranslationOf, frRotationAngleDeg, frFrameKey, frPairKey,
+  frRegistrable, FrameRegistry, frParseSpatialRegistration });
+})((globalThis.DV = globalThis.DV || {}));

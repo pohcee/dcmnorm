@@ -7,7 +7,7 @@
  * Shown only when saving is on (DVStudySave), the sink can store an SR (capability "sr") and the host gave no `reporting`
  * plugin (DcmnormViewer.can("reporting"): the host's own reporting replaces it).
  *
- * The page's elements (app/index.html): #sidebar-tab-report (hidden until init shows it), #sidebar-pane-report with
+ * The elements (src/shell/markup.js): #sidebar-tab-report (hidden until init shows it), #sidebar-pane-report with
  * #dv-report-findings, #dv-report-impression (textareas), #dv-report-measurements (a checkbox per measurement of the study
  * drawn on an image; the user's own are ticked until a report or the user chooses), #dv-report-pdf ("Also save a PDF": the same save adds
  * the report as an Encapsulated PDF; its label is hidden when the sink can't store one), #dv-report-save
@@ -25,6 +25,7 @@
   else root.DVReportTab = api;
 })(typeof globalThis !== "undefined" ? globalThis : this, function (root) {
   "use strict";
+  const DV = (globalThis.DV = globalThis.DV || {});
 
   const pad = (n) => String(n).padStart(2, "0");
 
@@ -51,7 +52,7 @@
   const doc = root.document;
   let ctx = null; // {studyUid, studyStore, part, checked: Set | null, offs: [], els}
 
-  const get = (id) => doc.getElementById(id);
+  const get = (id) => (DV.byId ? DV.byId(id, doc) : doc.getElementById(id));
   const esc = (s) =>
     String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const Ms = () => root.DVMeasurements || null;
@@ -236,9 +237,9 @@
   function init({ studyUid, studyStore } = {}) {
     if (ctx) return true;
     const SS = saveApi();
-    const DV = root.DcmnormViewer;
+    const viewer = DV.DcmnormViewer;
     if (!studyUid || !studyStore || !SS || typeof SS.isActive !== "function" || !SS.isActive() || !SS.can("sr")) return false;
-    if (DV && typeof DV.can === "function" && DV.can("reporting")) return false;
+    if (viewer && typeof viewer.can === "function" && viewer.can("reporting")) return false;
     const tab = get("sidebar-tab-report");
     const pane = get("sidebar-pane-report");
     if (!tab || !pane) return false;

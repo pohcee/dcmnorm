@@ -12,6 +12,7 @@
  *   MPR pane looks at it; flip keeps the other half).
  * - First frame: the downsampled volume's size (studies.mprVolumeTexture targetMaxDim) when a cold 3D switch is worth one.
  */
+(function (DV) {
 
 // Camera sides. The bases are the radiological conventions: anterior = a coronal seen from the front (patient's right on
 // the screen's left), left/right = sagittals, inferior = an axial seen from the feet, superior from above the head.
@@ -175,3 +176,8 @@ if (typeof module !== "undefined" && module.exports) {
     vrClipPlaneFromMpr, vrFirstFrameTargetDim,
   };
 }
+
+// What other files use.
+Object.assign(DV, { vrStandardViewBasis, vrStandardViewOf, vrIsFullCrop, vrClampCrop, vrCropAxes, vrCropCut,
+  vrSetCropCut, vrClipPlaneFromMpr, vrFirstFrameTargetDim });
+})((globalThis.DV = globalThis.DV || {}));

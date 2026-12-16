@@ -67,6 +67,7 @@
  *
  * Plain global (classic script) like pane-link-controller.js; module.exports under node for tests.
  */
+(function (DV, $) {
 
 const FR_AUTO_MIN_CONFIDENCE = 0.3;
 const FR_SOURCE_LABELS = Object.freeze({ "dicom-reg": "DICOM REG", manual: "manual", rigid: "rigid", captured: "captured", auto: "auto" });
@@ -112,7 +113,8 @@ function frProvesPatient(metadata) {
 // { registrationStore } })), or new PaneRegistration(link, { api }).
 function frCreateMemoryRegistrationStore({ storeReg } = {}) {
   const records = new Map(); // "moving|fixed" -> record
-  let nextId = 1;
+  // Another page's, or a host's, is never the same.
+  const newId = () => `reg-${Array.from(crypto.getRandomValues(new Uint32Array(3)), (n) => n.toString(16).padStart(8, "0")).join("")}`; // eslint-disable-line no-undef
   const keyOf = (record) => `${record.moving && record.moving.forUid}|${record.fixed && record.fixed.forUid}`;
   return {
     list: (studyUids) => {
@@ -126,7 +128,7 @@ function frCreateMemoryRegistrationStore({ storeReg } = {}) {
       if (previous && Number.isInteger(record.version) && record.version !== previous.version) {
         return Promise.resolve({ status: 409, body: { registration: previous } });
       }
-      const saved = { ...record, id: previous ? previous.id : `local-reg-${nextId++}`, version: previous ? previous.version + 1 : 1 };
+      const saved = { ...record, id: previous ? previous.id : newId(), version: previous ? previous.version + 1 : 1 };
       records.set(key, saved);
       return Promise.resolve({ status: 200, body: saved });
     },
@@ -168,7 +170,7 @@ function frStudySaveStatusSeq() {
 
 // The session's sink when it can store a REG object (DcmnormViewer.sink()), or null.
 function frRegSink() {
-  const viewer = typeof window !== "undefined" ? window.DcmnormViewer : undefined; // eslint-disable-line no-undef
+  const viewer = typeof window !== "undefined" ? DV.DcmnormViewer : undefined; // eslint-disable-line no-undef
   const sink = viewer && typeof viewer.sink === "function" ? viewer.sink() : null;
   return sink && sink.capabilities && typeof sink.capabilities.has === "function" && sink.capabilities.has("reg") ? sink : null;
 }
@@ -193,7 +195,7 @@ function frMarkerUser(instance) {
 
 // The SOPs a later object of their owner replaced (study-store.js), or none.
 function frSupersededSops(metadata) {
-  const fn = typeof globalThis !== "undefined" ? globalThis.supersededSopUids : null;
+  const fn = typeof globalThis !== "undefined" ? DV.supersededSopUids : null;
   try {
     return typeof fn === "function" ? fn(metadata) : new Set();
   } catch (error) {
@@ -209,15 +211,15 @@ function frFormatMm(v) {
 // point - M^-1 point. For a translation that is its translation; for a rigid transform it is the shift at that level,
 // not the matrix's translation column (which, with a rotation about a distant centre, means nothing to a reader).
 function frShiftAt(matrix, point) {
-  const inverse = frInvert(matrix);
-  if (!inverse || !point) return frTranslationOf(matrix);
-  const q = frApplyPoint(inverse, point);
+  const inverse = DV.frInvert(matrix);
+  if (!inverse || !point) return DV.frTranslationOf(matrix);
+  const q = DV.frApplyPoint(inverse, point);
   return [point[0] - q[0], point[1] - q[1], point[2] - q[2]];
 }
 
 // "Δ +1.0, -2.0, +22.4 mm" plus " · 3.3°" when there is a rotation.
 function frDescribeTransform(matrix, point) {
-  const angle = frRotationAngleDeg(matrix);
+  const angle = DV.frRotationAngleDeg(matrix);
   return `Δ ${frShiftAt(matrix, point).map(frFormatMm).join(", ")} mm${angle > 0.05 ? ` · ${angle.toFixed(1)}°` : ""}`;
 }
 
@@ -232,22 +234,22 @@ function frCheckedOn(result, series) {
 }
 
 function frSeriesNames(...panes) {
-  return panes.map((p) => getSeriesDisplayLabel(p.controller.selectedSeries)); // eslint-disable-line no-undef
+  return panes.map((p) => DV.getSeriesDisplayLabel(p.controller.selectedSeries)); // eslint-disable-line no-undef
 }
 
 // Whether a pane's image, as deep as its slice, has nothing in a box {from, to}: each a centre with three half axes, apart along
 // one of their axes or of the axes' cross products. matrix: the pane's frame -> the box's.
 function frImageMissesBox(basis, matrix, { from, to }) {
   const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-  const centre = basis.mode === "mpr" ? basis.origin : plgPatientPointFromPixel(basis, (basis.width - 1) / 2, (basis.height - 1) / 2);
+  const centre = basis.mode === "mpr" ? basis.origin : DV.plgPatientPointFromPixel(basis, (basis.width - 1) / 2, (basis.height - 1) / 2);
   const image = [[basis.rowDir, basis.width * basis.mmPerPxCol], [basis.colDir, basis.height * basis.mmPerPxRow], [basis.normal, basis.thicknessMm || 0]]
-    .map(([direction, mm]) => mprScale(frApplyDirection(matrix, direction), mm / 2));
+    .map(([direction, mm]) => DV.mprScale(DV.frApplyDirection(matrix, direction), mm / 2));
   const box = [0, 1, 2].map((i) => [0, 1, 2].map((j) => (i === j ? (to[i] - from[i]) / 2 : 0)));
-  const between = mprSub(frApplyPoint(matrix, centre), from.map((v, i) => (v + to[i]) / 2));
+  const between = DV.mprSub(DV.frApplyPoint(matrix, centre), from.map((v, i) => (v + to[i]) / 2));
   const units = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
-  const directions = [basis.rowDir, basis.colDir, basis.normal].map((direction) => frApplyDirection(matrix, direction));
+  const directions = [basis.rowDir, basis.colDir, basis.normal].map((direction) => DV.frApplyDirection(matrix, direction));
   const axes = [...units, ...directions, ...units.flatMap((unit) => directions.map((direction) => cross(unit, direction)))];
-  return axes.some((axis) => Math.abs(mprDot(between, axis)) > [...image, ...box].reduce((sum, half) => sum + Math.abs(mprDot(half, axis)), 1e-6));
+  return axes.some((axis) => Math.abs(DV.mprDot(between, axis)) > [...image, ...box].reduce((sum, half) => sum + Math.abs(DV.mprDot(half, axis)), 1e-6));
 }
 
 // A captured fallback nobody confirmed.
@@ -262,7 +264,7 @@ function frRigidLabel(result) {
 
 // The host's registrationStore plugin (src/start.js), or null.
 function frHostRegistrationStore() {
-  const viewer = typeof window !== "undefined" ? window.DcmnormViewer : undefined; // eslint-disable-line no-undef
+  const viewer = typeof window !== "undefined" ? DV.DcmnormViewer : undefined; // eslint-disable-line no-undef
   if (!viewer || typeof viewer.can !== "function" || !viewer.can("registrationStore")) return null;
   return viewer.plugins().registrationStore || null;
 }
@@ -280,11 +282,13 @@ class PaneRegistration {
       } })
       : null;
     this.api = api || plugin || sinkStore || frCreateMemoryRegistrationStore();
-    // Whether the store can write a REG object into the study (a host's, or the sink's): "Save registration to study" is offered.
-    this.canStoreToStudy = !!(api || plugin || sinkStore);
-    this._sinkStore = !!sinkStore;
+    // What can write a REG object into the study (a host's, or the sink's). A store made of the host's
+    // `stores.registrations` (src/config/stores.js) may write through the sink.
+    this._studyStore = api || plugin || sinkStore;
+    this._sinkStore = !!sinkStore || !!(plugin && plugin.throughSink);
+    this._hostStore = !!(plugin && plugin.ofHost);
     this._request = request || null;
-    this.setStatus = setStatus || ((text) => { if (typeof setStatusText === "function") setStatusText(text); }); // eslint-disable-line no-undef
+    this.setStatus = setStatus || ((text) => { if (typeof DV.setStatusText === "function") DV.setStatusText(text); }); // eslint-disable-line no-undef
     this.status = new Map(); // pairKey -> { state: "pending" | "done" | "failed" | "resetting", kind, note, told }
     this.records = new Map(); // pairKey -> the stored record (its id and version, for the next PUT)
     this.frames = new Map(); // frame key -> { studyUid, seriesUid, forUid, patientId, modality }
@@ -309,14 +313,38 @@ class PaneRegistration {
     };
     if (this._doc) this._doc.addEventListener("dv:study-metadata-changed", this._onMetadataChanged);
     this._storedRequests = new Map(); // sorted study set -> "pending" | "loaded" | "failed"
+    this._listens = this._storeListens();
+  }
+
+  // Whether the host's own store is asked, by its config as it is now (src/config/stores.js).
+  _storeListens() {
+    return !this._hostStore || this.api.listens !== false;
+  }
+
+  // The host's config changed: its store is asked again when it is used from now on, or didn't answer before.
+  configChanged() {
+    if (!this._hostStore || this._closed) return;
+    const was = this._listens;
+    this._listens = this._storeListens();
+    if (!this._listens) return;
+    let again = false;
+    for (const [key, state] of [...this._storedRequests]) {
+      if (was && state !== "failed") continue;
+      this._storedRequests.delete(key);
+      again = true;
+    }
+    if (again) this.link.refreshOverlays();
   }
 
   get grid() {
     return this.link.grid;
   }
 
-  // The grid is going away (PaneLinkController.destroy): the document listener goes with it.
+  // The grid is going away (PaneLinkController.destroy): the document listener goes with it, and what is still asked
+  // for says nothing more.
   close() {
+    this._closed = true;
+    this.setStatus = () => {};
     if (this._doc) this._doc.removeEventListener("dv:study-metadata-changed", this._onMetadataChanged);
     this._doc = null;
     this._dropRuns();
@@ -350,7 +378,7 @@ class PaneRegistration {
   // Every run that is no longer wanted: all of them, or with `panes` those of a pair that is no longer on screen, and a
   // preview nobody sees. While a pane's images are still loading, what it will show isn't known; a document never says.
   _dropRuns(panes = null) {
-    const loading = ({ key, controller }) => !key && controller.selectedSeries && getSeriesImageInstances(controller.selectedSeries).length > 0;
+    const loading = ({ key, controller }) => !key && controller.selectedSeries && DV.getSeriesImageInstances(controller.selectedSeries).length > 0;
     if (panes && panes.some(loading)) return;
     const gone = (pair) => !panes || ![pair.movingKey, pair.fixedKey].every((key) => panes.some((p) => p.key === key));
     [...this._autoRuns.values()].filter(gone).forEach((run) => this._dropAuto(run.pairKey));
@@ -375,26 +403,30 @@ class PaneRegistration {
   }
 
   _sidesOf(...shown) {
-    return plgSideRelation(...shown.map(({ study: metadata, seriesUid }) => {
+    return DV.plgSideRelation(...shown.map(({ study: metadata, seriesUid }) => {
       const study = metadata || {};
-      const series = (study.series || []).find((s) => plgText(s.SeriesInstanceUID) === seriesUid) || {};
+      const series = (study.series || []).find((s) => DV.plgText(s.SeriesInstanceUID) === seriesUid) || {};
       const instances = series.instances || [];
       const known = this._seriesSides.get(series);
       if (known && known.count === instances.length) return known.sides;
-      const sides = plgSidesOf({ images: instances.filter((instance) => instance.Rows), texts: [series.SeriesDescription, study.StudyDescription] });
+      const sides = DV.plgSidesOf({ images: instances.filter((instance) => instance.Rows), texts: [series.SeriesDescription, study.StudyDescription] });
       this._seriesSides.set(series, { count: instances.length, sides });
       return sides;
     }));
   }
 
-  // Whether two panes show one study, or two that are provably of one patient: the same Patient ID and birth date, and neither
-  // only stands for "unknown" (a prior may be shown beside the current study with such a one, where the reader sees whose it is).
+  // Whether two panes show one study, or two that are provably of one patient (studyRefusal): the source says so, or their Patient
+  // ID and birth date are the same and neither only stands for "unknown". A prior may be shown beside the current study with such
+  // a one, where the reader sees whose it is; a registration says that two images are of one body.
   _samePatient(a, b) {
     return this._onePatient(...[a, b].map(({ controller, descriptor }) => ({ studyUid: descriptor.studyInstanceUID, study: controller.studyEntry && controller.studyEntry.metadata })));
   }
 
   _onePatient(a, b) {
-    return a.studyUid === b.studyUid || (SurfaceManager.isSamePatient(a.study, b.study) && frProvesPatient(a.study)); // eslint-disable-line no-undef
+    if (a.studyUid === b.studyUid) return true;
+    const source = this.grid && this.grid.source;
+    if (DV.studyRefusal(source, ...[a, b].map(({ studyUid, study }) => ({ studyInstanceUID: studyUid, metadata: study })))) return false;
+    return typeof (source && source.samePatient) === "function" || frProvesPatient(a.study);
   }
 
   // What is known of a pair of panes before anything is asked: when it changes, a pair that wasn't registered is asked again.
@@ -405,7 +437,7 @@ class PaneRegistration {
   // The automatic runs and registrations of two series whose files now say less than when they were asked for (another patient,
   // the other side, no longer one side) go: these two series, not others of the same frames that the panes show by now.
   _dropUnproven(panes) {
-    const has = (study, seriesUid) => (study.series || []).some((series) => plgText(series.SeriesInstanceUID) === seriesUid);
+    const has = (study, seriesUid) => (study.series || []).some((series) => DV.plgText(series.SeriesInstanceUID) === seriesUid);
     const metadataOf = ({ studyUid, seriesUid }) => {
       const store = this.grid.studyStore;
       const entries = panes.filter(({ descriptor }) => descriptor && descriptor.studyInstanceUID === studyUid).map(({ controller }) => controller.studyEntry);
@@ -444,8 +476,8 @@ class PaneRegistration {
 
   _panes() {
     return this.grid.controllers.map((controller) => {
-      const descriptor = plgPaneLinkDescriptor(controller);
-      const key = frFrameKey(descriptor);
+      const descriptor = DV.plgPaneLinkDescriptor(controller);
+      const key = DV.frFrameKey(descriptor);
       if (descriptor && key) {
         this.frames.set(key, {
           studyUid: descriptor.studyInstanceUID,
@@ -455,7 +487,7 @@ class PaneRegistration {
           modality: descriptor.modality,
         });
       }
-      return { controller, descriptor, key, basis: descriptor ? plgResolvePaneBasis(controller) : null };
+      return { controller, descriptor, key, basis: descriptor ? DV.plgResolvePaneBasis(controller) : null };
     });
   }
 
@@ -464,7 +496,7 @@ class PaneRegistration {
   }
 
   _volumetric(p) {
-    return !!(p && p.descriptor && p.basis && FR_REGISTRABLE_MODALITIES.has(p.descriptor.modality) && !p.descriptor.isScout && !p.descriptor.isBreast);
+    return !!(p && p.descriptor && p.basis && DV.FR_REGISTRABLE_MODALITIES.has(p.descriptor.modality) && !p.descriptor.isScout && !p.descriptor.isBreast);
   }
 
   // The current study's pane every other frame registers to. Its frame of reference (the reference frame) is that of
@@ -485,7 +517,7 @@ class PaneRegistration {
     const list = panes.filter((p) => p.key === key && this._volumetric(p));
     if (!list.length) return null;
     if (!other || !other.basis) return list[0];
-    return list.reduce((best, p) => (Math.abs(mprDot(p.basis.normal, other.basis.normal)) > Math.abs(mprDot(best.basis.normal, other.basis.normal)) ? p : best));
+    return list.reduce((best, p) => (Math.abs(DV.mprDot(p.basis.normal, other.basis.normal)) > Math.abs(DV.mprDot(best.basis.normal, other.basis.normal)) ? p : best));
   }
 
   // The panes that stand for the frames `key` and `reading.key` in an automatic run: where several show them, not two that
@@ -501,9 +533,16 @@ class PaneRegistration {
     const p = this._pane(controller, panes);
     const reading = this._readingPane(panes);
     if (!p || !reading || !this._volumetric(p) || p.key === reading.key) return null;
-    if (!frRegistrable(reading.descriptor, p.descriptor)) return null;
+    if (!DV.frRegistrable(reading.descriptor, p.descriptor)) return null;
     const fixed = this._bestPaneOfFrame(panes, reading.key, p) || reading;
-    return { moving: p, fixed, pairKey: frPairKey(p.key, reading.key) };
+    return { moving: p, fixed, pairKey: DV.frPairKey(p.key, reading.key) };
+  }
+
+  // The pair a pane's menu is about, with what its two panes show: the menu's entries are for these positions.
+  shownPair(controller) {
+    const pair = this._pairFor(controller);
+    if (!pair) return "";
+    return JSON.stringify([pair.pairKey, ...[pair.moving, pair.fixed].map((p) => p.controller.shownContent())]);
   }
 
   // ---- Keeping the graph filled (PaneLinkController.refreshOverlays -> update) ----
@@ -517,7 +556,10 @@ class PaneRegistration {
   update() {
     const panes = this._panes();
     // A pane that left its plane (3D: no basis, no linking) or its series ends an adjustment there.
-    if (this.adjusting && !this._volumetric(this._pane(this.adjusting.controller, panes))) this.cancelAdjust({ quiet: true });
+    if (this.adjusting) {
+      const p = this._pane(this.adjusting.controller, panes);
+      if (!this._volumetric(p) || p.key !== this.adjusting.movingKey) this.cancelAdjust({ quiet: true });
+    }
     this._dropRuns(panes);
     this._dropUnproven(panes);
     if (this.link.enabled) {
@@ -525,10 +567,10 @@ class PaneRegistration {
       const storedReady = this._loadStored(panes);
       const reading = this._readingPane(panes);
       if (reading && storedReady && !this.registry.useScannerCoordinates && this._sourceCan("register")) {
-        const others = panes.filter((p) => this._volumetric(p) && p.key !== reading.key && frRegistrable(reading.descriptor, p.descriptor));
+        const others = panes.filter((p) => this._volumetric(p) && p.key !== reading.key && DV.frRegistrable(reading.descriptor, p.descriptor));
         new Set(others.map((p) => p.key)).forEach((key) => {
           const { fixed, moving } = this._panesOfFrames(panes, key, reading);
-          const pairKey = frPairKey(key, reading.key);
+          const pairKey = DV.frPairKey(key, reading.key);
           const last = this.status.get(pairKey);
           const direct = this.registry.getEdge(key, reading.key);
           const open = !this.adjusting && (!direct || frIsUnconfirmed(direct.edge));
@@ -560,12 +602,12 @@ class PaneRegistration {
       const hidden = frSupersededSops(entry.metadata);
       const me = frCurrentUser();
       (entry.metadata.series || []).forEach((series) => (series.instances || []).forEach((instance) => {
-        const reg = frParseSpatialRegistration(instance);
+        const reg = DV.frParseSpatialRegistration(instance);
         if (!reg || (reg.sopInstanceUid && (hidden.has(reg.sopInstanceUid) || this._regSeen.has(reg.sopInstanceUid)))) return;
         const user = frMarkerUser(instance);
         const own = !!(me && user === me);
         // Held back while the reader's edit of its pair is unsaved: read again once that is saved or gone.
-        if (own && reg.edges.some((edge) => this._edited.has(frPairKey(edge.moving, edge.fixed)))) return;
+        if (own && reg.edges.some((edge) => this._edited.has(DV.frPairKey(edge.moving, edge.fixed)))) return;
         if (reg.sopInstanceUid) this._regSeen.add(reg.sopInstanceUid);
         reg.edges.forEach((edge) => {
           this.registry.setEdge({
@@ -573,7 +615,7 @@ class PaneRegistration {
             fixed: edge.fixed,
             matrix: edge.matrix,
             source: "dicom-reg",
-            type: edge.matrixType === "RIGID" ? (frRotationAngleDeg(edge.matrix) > 1e-6 ? "rigid" : "translation") : edge.matrixType.toLowerCase(),
+            type: edge.matrixType === "RIGID" ? (DV.frRotationAngleDeg(edge.matrix) > 1e-6 ? "rigid" : "translation") : edge.matrixType.toLowerCase(),
             stored: true,
             meta: { studyUid, sopInstanceUid: reg.sopInstanceUid, seriesUid: reg.seriesInstanceUid, label: reg.contentLabel, deformable: reg.deformable, user },
           });
@@ -587,29 +629,38 @@ class PaneRegistration {
     const studies = [...new Set(panes.map((p) => p.descriptor && p.descriptor.studyInstanceUID).filter(Boolean))].sort();
     // Nothing to register with one frame on screen.
     if (new Set(panes.map((p) => p.key).filter(Boolean)).size < 2 || !studies.length) return true;
-    // Stored registrations are an API feature: a source without the server has none.
-    if (!this._sourceCan("server")) return true;
+    // Stored registrations are an API feature: a source without the server has none, but for those of the host's own store.
+    if (!this._hostStore && !this._sourceCan("server")) return true;
     const key = studies.join(",");
     const state = this._storedRequests.get(key);
     if (state === "loaded" || state === "failed") return true;
     if (state === "pending") return false;
     this._storedRequests.set(key, "pending");
     this.api.list(studies.slice(0, 8)).then((res) => {
+      if (this._closed) return;
       if (res.status !== 200 || !res.body || !Array.isArray(res.body.registrations)) {
         this._storedRequests.set(key, "failed");
       } else {
         this._storedRequests.set(key, "loaded");
-        res.body.registrations.forEach((record) => this._adoptRecord(record));
+        // What the reader made here meanwhile is the newer one.
+        res.body.registrations.filter((record) => !this._madeHere(record)).forEach((record) => this._adoptRecord(record));
       }
       this.link.refreshOverlays();
     });
     return false;
   }
 
+  _madeHere(record) {
+    const { moving, fixed } = record || {};
+    if (!moving || !fixed) return false;
+    const key = DV.frPairKey(moving.forUid, fixed.forUid);
+    return this._edited.has(key) && this.records.has(key);
+  }
+
   // `checked`: what its transform was checked on (frCheckedOn), which isn't part of a record.
   _adoptRecord(record, { force = false, checked = null } = {}) {
-    if (!record || !record.fixed || !record.moving || !frIsMatrix(record.matrix)) return false;
-    this.records.set(frPairKey(record.moving.forUid, record.fixed.forUid), record);
+    if (!record || !record.fixed || !record.moving || !DV.frIsMatrix(record.matrix)) return false;
+    this.records.set(DV.frPairKey(record.moving.forUid, record.fixed.forUid), record);
     return this.registry.setEdge({
       moving: record.moving.forUid,
       fixed: record.fixed.forUid,
@@ -623,7 +674,7 @@ class PaneRegistration {
   }
 
   _autoRegister(fixed, moving, { force = false } = {}) {
-    const pairKey = frPairKey(moving.key, fixed.key);
+    const pairKey = DV.frPairKey(moving.key, fixed.key);
     this._dropAuto(pairKey);
     const run = { pairKey, movingKey: moving.key, fixedKey: fixed.key, requestId: null };
     this._autoRuns.set(pairKey, run);
@@ -631,8 +682,8 @@ class PaneRegistration {
     this.status.set(pairKey, { state: "pending", kind: "auto" });
     this._renderAll();
     // Slices: image instances, or the frames of an enhanced multi-frame object.
-    const images = (p) => getSeriesImageInstances(p.controller.selectedSeries || { instances: [] })
-      .reduce((sum, instance) => sum + (typeof getFrameCountForInstance === "function" ? getFrameCountForInstance(instance) : 1), 0);
+    const images = (p) => DV.getSeriesImageInstances(p.controller.selectedSeries || { instances: [] })
+      .reduce((sum, instance) => sum + (typeof DV.getFrameCountForInstance === "function" ? DV.getFrameCountForInstance(instance) : 1), 0);
     const sides = this._sides(fixed, moving);
     const told = this._told(fixed, moving);
     const series = frSeriesNames(fixed, moving);
@@ -661,7 +712,7 @@ class PaneRegistration {
       this._dropUnproven(this._panes());
       if (this._autoRuns.get(pairKey) !== run) return void this.link.refreshOverlays(); // corrected, and nobody said so
       const confidence = Number(result && result.confidence);
-      if (!result || !frIsMatrix(result.matrix) || !(confidence >= FR_AUTO_MIN_CONFIDENCE)) {
+      if (!result || !DV.frIsMatrix(result.matrix) || !(confidence >= FR_AUTO_MIN_CONFIDENCE)) {
         const code = result && result.stopReason === "time-limit" ? "REGISTRATION_TIMEOUT" : "LOW_CONFIDENCE";
         throw Object.assign(new Error("not confident"), { code, confidence, why: code === "LOW_CONFIDENCE" && result && result.qualityNote });
       }
@@ -708,9 +759,9 @@ class PaneRegistration {
 
   // Slice centres (MPR: the plane's origin, already its centre) of two panes taken as the same anatomy.
   _capture(moving, fixed, { note = null, why = null, force = false, persist = false, unconfirmed = false } = {}) {
-    const t = mprSub(this._centre(fixed.basis), this._centre(moving.basis));
+    const t = DV.mprSub(this._centre(fixed.basis), this._centre(moving.basis));
     const quality = note || unconfirmed ? { ...(note ? { note } : {}), ...(why ? { why } : {}), ...(unconfirmed ? { unconfirmed: true } : {}) } : null;
-    const edge = { moving: moving.key, fixed: fixed.key, matrix: frTranslation(t), source: "captured", type: "translation", quality };
+    const edge = { moving: moving.key, fixed: fixed.key, matrix: DV.frTranslation(t), source: "captured", type: "translation", quality };
     const set = this.registry.setEdge(edge, { force });
     if (set && persist) this._persist(moving.key, fixed.key);
     return set;
@@ -718,7 +769,7 @@ class PaneRegistration {
 
   // A pane's slice centre (MPR: the plane's origin, already its centre), patient mm.
   _centre(basis) {
-    return basis.mode === "mpr" ? basis.origin : plgPatientPointFromPixel(basis, basis.width / 2, basis.height / 2);
+    return basis.mode === "mpr" ? basis.origin : DV.plgPatientPointFromPixel(basis, basis.width / 2, basis.height / 2);
   }
 
   // PUT the pair's current edge (moving -> fixed as it is in the registry); the stored record replaces it.
@@ -728,30 +779,35 @@ class PaneRegistration {
     const f = this.frames.get(fixedKey);
     if (!found || !m || !f) return Promise.resolve(null);
     const { edge, matrix } = found;
-    const previous = this.records.get(frPairKey(movingKey, fixedKey)) || null;
+    const previous = this.records.get(DV.frPairKey(movingKey, fixedKey)) || null;
     const body = {
       fixed: { studyUid: f.studyUid, seriesUid: f.seriesUid || null, forUid: fixedKey },
       moving: { studyUid: m.studyUid, seriesUid: m.seriesUid || null, forUid: movingKey },
       matrix: matrix.map((v) => Math.round(v * 1e6) / 1e6),
-      type: frRotationAngleDeg(matrix) > 1e-3 ? "rigid" : "translation",
+      type: DV.frRotationAngleDeg(matrix) > 1e-3 ? "rigid" : "translation",
       source: edge.source === "dicom-reg" ? "manual" : edge.source,
       ...(edge.quality ? { quality: frCleanQuality(edge.quality) } : {}),
       ...(previous && previous.version ? { version: previous.version } : {}),
     };
-    if (body.type === "translation") body.matrix = frTranslation(frTranslationOf(body.matrix));
+    if (body.type === "translation") body.matrix = DV.frTranslation(DV.frTranslationOf(body.matrix));
     return this.api.save(body).then((res) => {
       if (res.status === 200 && res.body) {
         this._adoptRecord(res.body, { force: true, checked: edge.quality && edge.quality.checked });
         return res.body;
       }
-      if (res.status === 409 && res.body && res.body.registration) {
-        this._adoptRecord(res.body.registration, { force: true });
-        this.setStatus("This registration was changed by another reader: theirs is shown.");
-        return null;
-      }
+      if (this._showTheirs(res)) return null;
       this.setStatus(res.status === 0 ? "Could not reach the server: the registration was not saved." : "The registration could not be saved.");
       return null;
     });
+  }
+
+  // Another record of the pair is stored than the one the reader had: it is shown, with a line saying so.
+  _showTheirs(res) {
+    const theirs = res.status === 409 && res.body && res.body.registration;
+    if (!theirs) return false;
+    this._adoptRecord(theirs, { force: true });
+    this.setStatus(res.reason || "This registration was changed by another reader: theirs is shown.");
+    return true;
   }
 
   // The current user's own saved REG: its marker's user is the current user, asked each time (the name can change).
@@ -763,10 +819,15 @@ class PaneRegistration {
 
   // The reader changed the pair: its own saved REG no longer stands for it (Save is on again; a re-read keeps the edit).
   _markEdited(movingKey, fixedKey) {
-    if (movingKey && fixedKey) this._edited.add(frPairKey(movingKey, fixedKey));
+    if (movingKey && fixedKey) this._edited.add(DV.frPairKey(movingKey, fixedKey));
   }
 
   // ---- Reader actions ----
+
+  // "Save registration to study" is offered. The host's stores.registrations say it themselves, as its config is now.
+  get canStoreToStudy() {
+    return !!this._studyStore && this._studyStore.canStore !== false;
+  }
 
   menuState(controller) {
     if (!this.link.enabled) return null;
@@ -793,7 +854,7 @@ class PaneRegistration {
       items.push({ id: "accept", label: poor ? "Accept anyway (not recommended)" : "Accept rigid result (Enter)", disabled: false });
       items.push({ id: "reject", label: "Reject rigid result (Esc)", disabled: false });
     }
-    items.push({ id: "match-plane", label: "Match plane (MPR)", disabled: !pair || !found || !(typeof MprController === "undefined" || MprController.isMprAvailable(controller.selectedSeries, (series, sop) => controller.findInstanceMetadataBySop(series, sop))) });
+    items.push({ id: "match-plane", label: "Match plane (MPR)", disabled: !pair || !found || !(typeof DV.MprController === "undefined" || DV.MprController.isMprAvailable(controller.selectedSeries, (series, sop) => controller.findInstanceMetadataBySop(series, sop))) });
     const own = this._isOwn(edge);
     const storing = !!(pair && this._storing.has(pair.pairKey));
     items.push({ id: "reset", label: "Reset registration", disabled: !edge || (edge.source === "dicom-reg" && !own) });
@@ -897,12 +958,12 @@ class PaneRegistration {
     const panes = this._panes();
     const p = this._pane(controller, panes);
     const ref = this._bestPaneOfFrame(panes, this.adjusting.fixedKey, p);
-    if (!p || !p.basis || !ref || !ref.basis) return true;
+    if (!p || !p.basis || p.key !== this.adjusting.movingKey || !ref || !ref.basis) return true;
     this._adjustMatrix((matrix) => {
-      const centre = p.basis.mode === "mpr" ? p.basis.origin : plgPatientPointFromPixel(p.basis, p.basis.width / 2, p.basis.height / 2);
-      const mapped = frApplyPoint(matrix, centre);
-      const delta = mprDot(mprSub(ref.basis.origin, mapped), ref.basis.normal);
-      return frMultiply(frTranslation(mprScale(ref.basis.normal, delta)), matrix);
+      const centre = p.basis.mode === "mpr" ? p.basis.origin : DV.plgPatientPointFromPixel(p.basis, p.basis.width / 2, p.basis.height / 2);
+      const mapped = DV.frApplyPoint(matrix, centre);
+      const delta = DV.mprDot(DV.mprSub(ref.basis.origin, mapped), ref.basis.normal);
+      return DV.frMultiply(DV.frTranslation(DV.mprScale(ref.basis.normal, delta)), matrix);
     });
     return true;
   }
@@ -912,7 +973,7 @@ class PaneRegistration {
     const p = this._pane(this.adjusting.controller);
     if (!p || !p.basis) return;
     const axis = direction === "row" ? p.basis.rowDir : p.basis.colDir;
-    this._adjustMatrix((matrix) => frMultiply(frTranslation(mprScale(frApplyDirection(matrix, axis), mm)), matrix));
+    this._adjustMatrix((matrix) => DV.frMultiply(DV.frTranslation(DV.mprScale(DV.frApplyDirection(matrix, axis), mm)), matrix));
   }
 
   commitAdjust() {
@@ -1006,7 +1067,7 @@ class PaneRegistration {
       this._dropRuns(this._panes());
       if (this._rigidRun !== run) return; // superseded: the reader started something else meanwhile
       this._rigidRun = null;
-      if (!result || !frIsMatrix(result.matrix)) throw new Error("no result");
+      if (!result || !DV.frIsMatrix(result.matrix)) throw new Error("no result");
       const now = this.registry.getEdge(pair.moving.key, readingKey);
       const before = now ? { ...now.edge } : null;
       const label = frRigidLabel(result);
@@ -1068,18 +1129,20 @@ class PaneRegistration {
     const panes = this._panes();
     const pair = this._pairFor(controller, panes);
     if (!pair) return false;
-    const relation = plgPanesComparable(pair.fixed.descriptor, pair.moving.descriptor, this.registry);
+    const relation = DV.plgPanesComparable(pair.fixed.descriptor, pair.moving.descriptor, this.registry);
     if (relation.mode !== "position" || !pair.fixed.basis) return false;
     const b = pair.fixed.basis;
-    const centre = b.mode === "mpr" ? b.origin : plgPatientPointFromPixel(b, b.width / 2, b.height / 2);
+    const centre = b.mode === "mpr" ? b.origin : DV.plgPatientPointFromPixel(b, b.width / 2, b.height / 2);
     const plane = {
-      origin: frApplyPoint(relation.matrix, centre),
-      rowDir: frApplyDirection(relation.matrix, b.rowDir),
-      colDir: frApplyDirection(relation.matrix, b.colDir),
+      origin: DV.frApplyPoint(relation.matrix, centre),
+      rowDir: DV.frApplyDirection(relation.matrix, b.rowDir),
+      colDir: DV.frApplyDirection(relation.matrix, b.colDir),
     };
     if (!(controller.mprController && controller.mprController.active)) {
       if (typeof controller.activateMpr !== "function") return false;
       await controller.activateMpr("axial");
+      const p = this._pane(controller);
+      if (!p || p.key !== pair.moving.key) return false; // another series meanwhile
     }
     if (!controller.mprController || !controller.mprController.active) return false;
     const done = controller.mprController.setPlane(plane);
@@ -1096,7 +1159,8 @@ class PaneRegistration {
     this._markEdited(pair.moving.key, reading.key);
     const done = record && record.id ? this.api.remove(record.id) : Promise.resolve({ status: 204 });
     return done.then((res) => {
-      if (res.status !== 204 && res.status !== 404) this.setStatus("The stored registration could not be removed.");
+      if (this._closed) return;
+      if (!this._showTheirs(res) && res.status !== 204 && res.status !== 404) this.setStatus("The stored registration could not be removed.");
       this.status.delete(pair.pairKey);
       this.link.refreshOverlays();
     });
@@ -1121,16 +1185,22 @@ class PaneRegistration {
   }
 
   async _storeToStudy(pair, panes, readingKey, found) {
-    const known = this.records.get(frPairKey(pair.moving.key, readingKey));
-    const record = found.edge.stored && known ? known : await this._persist(pair.moving.key, readingKey);
-    if (!record || !record.id) return null;
-    const instances = (p) => getSeriesImageInstances(p.controller.selectedSeries || { instances: [] }).map((image) => {
+    const instances = (p) => DV.getSeriesImageInstances(p.controller.selectedSeries || { instances: [] }).map((image) => {
       const md = p.controller.findInstanceMetadataBySop(image.seriesInstanceUID, image.sopInstanceUID) || {};
-      return { sopClassUid: plgText(md.SOPClassUID), sopInstanceUid: image.sopInstanceUID };
+      return { sopClassUid: DV.plgText(md.SOPClassUID), sopInstanceUid: image.sopInstanceUID };
     }).filter((i) => i.sopClassUid && i.sopInstanceUid);
     const fixedPane = this._bestPaneOfFrame(panes, readingKey, pair.moving) || pair.fixed;
+    // Before the wait: the panes may show other series after it.
+    const [fixedInstances, movingInstances] = [instances(fixedPane), instances(pair.moving)];
+    const known = this.records.get(DV.frPairKey(pair.moving.key, readingKey));
+    const record = found.edge.stored && known ? known : await this._persist(pair.moving.key, readingKey);
+    if (!record || !record.id || this._closed) return null;
     const seq = frStudySaveStatusSeq();
-    const res = await this.api.store(record.id, { version: record.version, fixedInstances: instances(fixedPane), movingInstances: instances(pair.moving) });
+    const res = await this.api.store(record.id, { version: record.version, fixedInstances, movingInstances });
+    if (this._closed) return res;
+    if (this._showTheirs(res)) return res;
+    // The host has the pair's record since, whatever came of the study: from now on that is the one.
+    if (res.record) this._adoptRecord(res.record, { force: true });
     if (res.status === 200 && res.body) {
       this._adoptRecord(res.body, { force: true });
       if (this._sinkStore) {
@@ -1140,6 +1210,8 @@ class PaneRegistration {
         this._readDicomRegistrations(this._panes());
       }
       this.setStatus(this._storedText());
+    } else if (res.reason) {
+      this.setStatus(res.reason);
     } else if (res.status === 422) {
       this.setStatus("This registration cannot be saved to the study: a series without a frame of reference.");
     } else if (res.status === 403) {
@@ -1171,16 +1243,16 @@ class PaneRegistration {
   // aligned", `unconfirmedKind: "capture"`) or a rigid result still in preview (`"preview"`). Fusion draws nothing over
   // it. A reader's adjustment in progress (manual, provisional) is not: the overlay follows it while they align.
   fusionTransform(baseController, overlayController) {
-    const base = plgPaneLinkDescriptor(baseController);
-    const overlay = plgPaneLinkDescriptor(overlayController);
-    const relation = plgPanesComparable(overlay, base, this.registry);
+    const base = DV.plgPaneLinkDescriptor(baseController);
+    const overlay = DV.plgPaneLinkDescriptor(overlayController);
+    const relation = DV.plgPanesComparable(overlay, base, this.registry);
     if (relation.mode !== "position" || !relation.matrix) return null;
     const edges = relation.edges || [];
     const capture = edges.some(frIsUnconfirmed);
     const preview = edges.some((edge) => edge.provisional && edge.source === "rigid");
     return {
       matrix: relation.matrix,
-      inverse: frInvert(relation.matrix),
+      inverse: DV.frInvert(relation.matrix),
       reason: relation.reason,
       sources: edges.map((edge) => edge.source),
       provisional: edges.some((edge) => edge.provisional),
@@ -1237,7 +1309,7 @@ class PaneRegistration {
       return { text: `Adjust · Enter keep · Esc cancel · scroll to the same anatomy · ${described}`, title: "Scroll this pane (only this one moves) until it shows the same anatomy as the current study; the arrow keys move it sideways, Shift+Up/Down up and down (Shift+Left/Right: 5 mm). Enter keeps it (saved), Esc puts back what was there.", tone: "edit" };
     }
     const found = this.registry.transform(p.key, reading.key);
-    const status = this.status.get(frPairKey(p.key, reading.key));
+    const status = this.status.get(DV.frPairKey(p.key, reading.key));
     if (status && status.state === "pending") return { text: status.kind === "rigid" ? "Registering (rigid)…" : "Registering…", title: "Registering this series to the current study", tone: "info" };
     if (found) {
       const edge = found.edges[0];
@@ -1289,7 +1361,7 @@ class PaneRegistration {
       if (edge.provisional) title.push("Enter accepts, Esc rejects");
       return { text: parts.join(" · ") + outside, title: title.join(". "), tone: unchecked ? "warn" : edge.provisional ? "edit" : edge.source === "auto" || edge.source === "captured" ? "info" : "ok" };
     }
-    if (frRegistrable(reading.descriptor, p.descriptor)) return { text: `Not registered${outside}`, title: "This series is in another frame of reference and is not registered: linked by stack position", tone: "warn" };
+    if (DV.frRegistrable(reading.descriptor, p.descriptor)) return { text: `Not registered${outside}`, title: "This series is in another frame of reference and is not registered: linked by stack position", tone: "warn" };
     return outside ? { text: outside.slice(3), title: "", tone: "warn" } : null;
   }
 
@@ -1323,3 +1395,7 @@ function frCleanQuality(quality) {
 if (typeof module === "object" && module.exports) {
   module.exports = { PaneRegistration, frCreateMemoryRegistrationStore, frCleanQuality, frShiftAt, frDescribeTransform, FR_AUTO_MIN_CONFIDENCE };
 }
+
+// What other files use.
+Object.assign(DV, { PaneRegistration, frCreateMemoryRegistrationStore });
+})((globalThis.DV = globalThis.DV || {}), globalThis.DV.$);

@@ -1,42 +1,54 @@
+/* The viewer's element (src/index.js), as large as the page's element it is in, and nothing of the viewer is outside
+   it: `contain` makes it what `position: fixed` refers to, and clips. Its size is what vh, vw and the width conditions
+   of these sheets are about (scripts/build-css.mjs): without a padding, which those would leave out. The room of the
+   top bar and the status bar is .viewer-shell's. It takes the focus of a press (src/index.js), and shows no ring. */
 body {
+  position: relative;
+  contain: strict;
+  container: dv-viewer / size;
+  height: 100%;
   background: var(--bg-darker);
   color: var(--text-light);
-  min-height: 100vh;
-  padding-top: 70px;
-  padding-bottom: 30px;
+  font-family: var(--dv-font, "Helvetica Neue", Helvetica, Arial, sans-serif);
+  outline: none;
 }
 
-/* Chrome-less viewer: a reading station's primary viewer window (DVReadingStation.isChromeless)
-   gets .embedded-viewer plus .station-viewer: its worklist, logout and org live in the main window,
-   so the portal navbar is hidden and the patient-info/tools bar is its top row (no banner;
-   the secondary screens mirror that row). Toggled by src/viewer/viewer-chrome.js at the top of <body>,
-   before first paint. Only layout changes with these classes; the reading bar, report panel and
-   status bar stay. */
-body.embedded-viewer {
-  padding-top: 0;
-}
-
-body.embedded-viewer nav.navbar {
-  display: none;
+/* What the host's config hides (src/config/apply.js), whatever else says it shows. */
+[data-dv-off],
+.hud-quality-lossless[data-dv-unasked] {
+  display: none !important;
 }
 
 .viewer-shell {
   display: grid;
-  grid-template-columns: 180px 1fr;
-  grid-template-rows: auto 1fr;
+  grid-template-columns: 180px minmax(0, 1fr);
+  /* The bar about other screens (.surface-bar, usually absent: no height), the patient details and tools, the cards. */
+  grid-template-rows: auto auto 1fr;
   gap: 0;
-  height: calc(100vh - 100px);
+  height: calc(100% - 100px);
+  margin-top: 70px; /* the top bar's; 30 px below are the status bar's */
   padding: 0;
 }
 
-/* Only the 70px navbar goes away in chrome-less mode - `.viewer-statusbar` (the "connected"/WS
-   status bar) is still shown, still `position: fixed; bottom: 0; height: 30px` (see its own
-   rule below), and `body`'s own 30px padding-bottom above still exists to reserve room for
-   it. Without this override the shell kept reserving the full 100px anyway (a dead strip at
-   the bottom); overriding it to 0 outright (an earlier attempt at this fix) instead ran the
-   viewport a full 30px too far, right under the fixed statusbar. */
-body.embedded-viewer .viewer-shell {
-  height: calc(100vh - 30px);
+/* The page turned the viewer (src/index.js): a press on an image does nothing. */
+.viewer-turned {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 1036;
+  max-width: 420px;
+  padding: 10px 14px;
+  border: 1px solid #f0ad4e;
+  border-radius: 4px;
+  background: #6b4510;
+  color: #fff;
+  font-size: 14px;
+}
+
+/* No panel left in the sidebar: its place is the images'. */
+.viewer-shell.no-sidebar {
+  grid-template-columns: 0 minmax(0, 1fr);
 }
 
 .viewer-card {
@@ -49,7 +61,7 @@ body.embedded-viewer .viewer-shell {
 }
 
 .viewer-card-series {
-  grid-row: 2;
+  grid-row: 3;
   grid-column: 1;
 }
 
@@ -70,7 +82,7 @@ body.embedded-viewer .viewer-shell {
 }
 
 .sidebar-tabs .btn.active {
-  background: rgba(0, 123, 255, 0.25);
+  background: color-mix(in srgb, var(--primary-color) 25%, transparent);
   color: #fff;
   box-shadow: none;
 }
@@ -223,12 +235,89 @@ body.embedded-viewer .viewer-shell {
 }
 
 .viewer-card-viewport {
-  grid-row: 2;
+  grid-row: 3;
   grid-column: 2;
-  /* Anchor for #viewer-tool-settings, which floats over the grid instead of sitting in
-     flow above it (see that rule) - opening it must never resize this card. */
+  /* The panels of a host's extensions (src/extensions/page.js) around the images. */
+  display: grid;
+  grid-template: auto minmax(0, 1fr) / auto minmax(0, 1fr) auto;
   position: relative;
 }
+
+/* Anchor for #viewer-tool-settings, which floats over the grid instead of sitting in
+   flow above it (see that rule) - opening it must never resize the panes. */
+.viewport-stage {
+  grid-area: 2 / 2;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.dv-panels {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 280px;
+  max-width: 40cqw;
+  min-height: 0;
+  background: var(--card-bg);
+  border: 0 solid var(--border-color);
+}
+.dv-panels[hidden] { display: none; }
+.dv-panels[data-side="left"] { grid-area: 2 / 1; border-right-width: 1px; }
+.dv-panels[data-side="right"] { grid-area: 2 / 3; border-left-width: 1px; }
+.dv-panels[data-side="top"] {
+  grid-area: 1 / 1 / 2 / 4;
+  flex-direction: row;
+  width: auto;
+  max-width: none;
+  max-height: 40cqh;
+  border-bottom-width: 1px;
+}
+
+.dv-panel {
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.dv-panels[data-side="top"] .dv-panel { flex-basis: auto; }
+
+.dv-panel-title {
+  flex: none;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-color);
+  color: var(--text-muted);
+  font-size: 12px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.dv-panel-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  contain: layout paint; /* nothing of it over the images, however it is placed */
+}
+
+.dv-panel-grip {
+  position: absolute;
+  z-index: 1;
+  touch-action: none;
+}
+.dv-panel-grip[hidden] { display: none; }
+.dv-panel-grip:hover,
+.dv-panel-grip:focus-visible {
+  background: var(--primary-color);
+  outline: none;
+}
+[data-side="left"] > .dv-panel-grip { top: 0; bottom: 0; right: 0; width: 5px; cursor: col-resize; }
+[data-side="right"] > .dv-panel-grip { top: 0; bottom: 0; left: 0; width: 5px; cursor: col-resize; }
+[data-side="top"] > .dv-panel-grip { left: 0; right: 0; bottom: 0; height: 5px; cursor: row-resize; }
 
 .viewer-card .card-header {
   padding: 8px 10px;
@@ -260,7 +349,7 @@ body.embedded-viewer .viewer-shell {
 }
 
 .viewer-toolbar-actions .btn.active {
-  background: rgba(0, 123, 255, 0.25);
+  background: color-mix(in srgb, var(--primary-color) 25%, transparent);
   border-color: var(--primary-color);
   color: #fff;
 }
@@ -592,6 +681,7 @@ body.embedded-viewer .viewer-shell {
 /* One row: src/viewer/toolbar-overflow.js moves what does not fit into More tools. data-tb-wrap is its answer
    to a bar too narrow for that: the patient details take their own row. */
 .patient-info-bar {
+  grid-row: 2;
   grid-column: 1 / -1;
   display: flex;
   flex-wrap: nowrap;
@@ -618,8 +708,9 @@ body.embedded-viewer .viewer-shell {
   flex: 0 0 auto;
 }
 
-.patient-info-bar[data-tb-measure] > .patient-info-meta > [data-meta="name"] {
+.patient-info-bar[data-tb-measure] > .patient-info-meta > .meta-item[data-meta="name"] {
   flex: 0 0 auto;
+  min-width: 0;
 }
 
 /* Patient identity (left) - see renderStudyMeta for why per-study fields aren't shown here anymore. */
@@ -632,14 +723,27 @@ body.embedded-viewer .viewer-shell {
   min-width: 0;
 }
 
-/* Only the name gives way, before the core tools leave (ToolbarOverflow.NAME_MIN); ID and DOB never do. */
+/* Only the name gives way, down to its first characters (ToolbarOverflow.NAME_CHARS); below that in a viewer that is
+   narrower than those. */
 .patient-info-meta > .meta-item {
   flex: 0 0 auto;
 }
 
-.patient-info-meta > [data-meta="name"] {
+.patient-info-bar .patient-info-meta > .meta-item[data-meta="name"] {
   flex: 0 1 auto;
-  min-width: 120px;
+  min-width: min(var(--tb-name-min, 0px), 100%);
+}
+
+/* An ID that is too long beside the name has a line of its own, under the other fields, and is cut only there. */
+.patient-info-bar[data-tb-id-line] > .patient-info-meta {
+  position: relative;
+  padding-bottom: 24px;
+}
+
+.patient-info-bar[data-tb-id-line] > .patient-info-meta > [data-meta="id"] {
+  position: absolute;
+  bottom: 0;
+  left: 0;
 }
 
 .patient-info-bar [data-meta="name"] .meta-value {
@@ -663,6 +767,12 @@ body.embedded-viewer .viewer-shell {
   justify-content: flex-end;
 }
 
+#extension-tools {
+  display: flex;
+  gap: 6px;
+}
+#extension-tools:empty { display: none; }
+
 /* More tools (src/viewer/toolbar-overflow.js): a moved control stays where it is in the DOM, hidden while the
    menu is closed and positioned over the panel by its data-tb-slot while open; its position's containing block is
    #patient-info-bar. Hiding only what ToolbarOverflow marked, which never includes a control hidden anyway. */
@@ -676,13 +786,20 @@ body.embedded-viewer .viewer-shell {
   top: 100%;
   right: var(--tb-more-right, 0px);
   width: 290px;
-  height: calc(var(--tb-more-rows, 1) * 44px + 10px);
+  height: var(--tb-more-height, 46px);
+  overflow: hidden auto;
+  overscroll-behavior: contain;
   z-index: 22;
   background: var(--navbar-bg);
   border: 1px solid var(--border-color);
   border-top: none;
   border-radius: 0 0 6px 6px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+/* What gives the panel its scrollbar: as high as all the entries, which are drawn over the panel and not in it. */
+#toolbar-more-panel > div {
+  height: var(--tb-more-full, 0px);
 }
 
 .patient-info-bar:not([data-tb-more-open]) [data-tb-over],
@@ -693,17 +810,30 @@ body.embedded-viewer .viewer-shell {
 .patient-info-bar[data-tb-more-open] [data-tb-over] {
   position: absolute;
   z-index: 23;
-  right: calc(var(--tb-more-right, 0px) + 8px);
-  width: 274px;
+  top: calc(100% + var(--tb-at, 0px) - var(--tb-more-scroll, 0px));
+  right: calc(var(--tb-more-right, 0px) + var(--tb-more-bar, 0px) + 8px);
+  width: calc(274px - var(--tb-more-bar, 0px));
   margin: 0;
   display: flex !important;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+  /* What is scrolled out of the panel isn't seen and can't be pressed (4px: room for the focus ring). */
+  clip-path: inset(
+    max(-4px, var(--tb-more-scroll, 0px) - var(--tb-at, 0px)) -4px
+    max(-4px, var(--tb-at, 0px) + 100% - var(--tb-more-scroll, 0px) - var(--tb-more-height, 0px)) -4px
+  );
+}
+
+/* A finger scrolls it with ToolbarOverflow's own handler. */
+.patient-info-bar[data-tb-more-scrolls] [data-tb-over] {
+  touch-action: none;
 }
 
 /* A dropdown opened in the menu lies over the rows below it. */
 .patient-info-bar[data-tb-more-open] [data-tb-over].open {
   z-index: 24;
+  clip-path: none;
 }
 
 /* In the menu a control says what it is. */
@@ -725,6 +855,15 @@ body.embedded-viewer .viewer-shell {
 
 .patient-info-bar [data-tb-over] > .dropdown-menu {
   top: 100%;
+  max-height: var(--tb-sub-height, none);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: auto;
+}
+
+.patient-info-bar [data-tb-over][data-tb-up] > .dropdown-menu {
+  top: auto;
+  bottom: 100%;
 }
 
 #btn-nav-group[data-tb-over] > .btn {
@@ -735,6 +874,29 @@ body.embedded-viewer .viewer-shell {
 .patient-info-bar [data-tb-over].tool-segmented {
   overflow: visible;
   border: none;
+}
+
+/* A host's buttons, each on a row of its own: one entry of the menu, as high as it needs (ToolbarOverflow measures it). */
+.patient-info-bar[data-tb-more-open] #extension-tools[data-tb-over] {
+  flex-flow: column nowrap;
+  align-items: stretch;
+  gap: 8px;
+}
+
+#extension-tools[data-tb-over] .btn-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+#extension-tools[data-tb-over] .btn {
+  width: 100%;
+  margin: 0;
+  text-align: left;
+}
+
+#extension-tools[data-tb-over] .dv-ext-label {
+  max-width: 100%;
 }
 
 /* The whole tool group does not fit a menu row with its words. */
@@ -796,6 +958,11 @@ body.embedded-viewer .viewer-shell {
 #protocol-select-menu .hp-menu-check {
   margin-right: 6px;
   font-size: 11px;
+}
+
+/* The one a host asked for (session.hanging.edit). */
+.hp-manage-row.hp-manage-current {
+  border-left: 3px solid var(--primary-color);
 }
 
 .hp-manage-row .hp-manage-actions {
@@ -1028,7 +1195,7 @@ body.embedded-viewer .viewer-shell {
 
 .thumb-item.active {
   border-color: var(--primary-color);
-  box-shadow: 0 0 0 2px rgba(0, 123, 255, 0.25);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary-color) 25%, transparent);
 }
 
 .thumb-item .line-small {
@@ -1095,6 +1262,10 @@ body.embedded-viewer .viewer-shell {
   font-weight: 600;
   color: #e5ebf6;
   border: 1px solid rgba(255, 255, 255, 0.2);
+}
+
+.thumb-badge > .fas {
+  font-size: 12px;
 }
 
 .thumb-modality {
@@ -1351,6 +1522,8 @@ body.embedded-viewer .viewer-shell {
   position: fixed;
   z-index: 2050;
   min-width: 210px;
+  max-height: calc(100% - 8px);
+  overflow-y: auto;
   padding: 4px 0;
   background: var(--card-bg, #21262d);
   border: 1px solid var(--border-color, #30363d);
@@ -1410,15 +1583,6 @@ body.embedded-viewer .viewer-shell {
   background: var(--border-color, #30363d);
 }
 
-/* A narrow pane wraps its placeholder message rather than running it into the next pane. */
-.viewport-grid-1x3 .viewer-placeholder,
-.viewport-grid-1x4 .viewer-placeholder,
-.viewport-grid-2x4 .viewer-placeholder,
-.viewport-grid-3x3 .viewer-placeholder {
-  width: 100%;
-  white-space: normal;
-}
-
 .viewport-pane {
   position: relative;
   display: flex;
@@ -1451,7 +1615,7 @@ body.embedded-viewer .viewer-shell {
 }
 
 .thumb-item.selected {
-  box-shadow: 0 0 0 2px rgba(0, 123, 255, 0.6), 0 0 0 4px rgba(0, 123, 255, 0.15);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary-color) 60%, transparent), 0 0 0 4px color-mix(in srgb, var(--primary-color) 15%, transparent);
 }
 
 .viewport-area {
@@ -1509,6 +1673,153 @@ body.embedded-viewer .viewer-shell {
   border-radius: 4px;
 }
 
+/* A host's own choice of the corners' text (config.overlay, src/config/apply.js): a corner with text has the scrim. */
+[data-dv-overlay] .viewport-hud-top-left.has-content,
+[data-dv-overlay] .viewport-hud-bottom-left.has-content,
+[data-dv-overlay] .viewport-hud-bottom-right.has-content {
+  background: none;
+}
+
+[data-dv-overlay] .viewport-hud[data-dv-text] {
+  background: rgba(0, 0, 0, 0.55);
+  padding: 3px 6px;
+  border-radius: 4px;
+  max-width: 42%;
+}
+
+[data-dv-overlay] .viewport-hud-top-right,
+[data-dv-overlay] .viewport-hud-bottom-right {
+  text-align: right;
+}
+
+[data-dv-overlay] .viewport-hud-top-right > *,
+[data-dv-overlay] .viewport-hud-bottom-right > * {
+  margin-left: auto;
+}
+
+/* dir="auto" text (a description, a name): at the side of the box that its neighbours are at, whichever way it is
+   written; its "..." is at its own end. */
+.viewport-hud .hud-field,
+.viewport-hud .hud-title,
+.study-panel-desc,
+.thumb-item .thumb-title,
+.fm-series,
+.kis-label {
+  text-align: match-parent;
+}
+
+.viewport-hud .hud-field {
+  color: #cfd8e6;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.viewport-hud .hud-field:empty {
+  display: none;
+}
+
+/* What a host's extensions say (src/extensions/texts.js). Its colours are no theme's and its shape is none of the viewer's
+   own texts': it can't be taken for a value of the viewer. */
+.dv-ext-corner,
+.dv-ext-badge {
+  border-left: 3px solid #b18cff;
+  background: rgba(44, 30, 76, 0.88);
+  color: #e6dcff;
+  font-style: italic;
+  font-weight: 400;
+  text-shadow: none;
+}
+
+/* In a corner of a pane: past the viewer's own lines, which keep their place. The width is texts.js's. */
+.dv-ext-corner {
+  position: absolute;
+  width: max-content;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-size: 11px;
+  line-height: 15px;
+  text-align: left;
+}
+.viewport-hud-top-left > .dv-ext-corner { top: calc(100% + 2px); left: 0; }
+.viewport-hud-top-right > .dv-ext-corner { top: calc(100% + 2px); right: 0; }
+.viewport-hud-bottom-left > .dv-ext-corner { bottom: calc(100% + 2px); left: 0; }
+.viewport-hud-bottom-right > .dv-ext-corner { bottom: calc(100% + 2px); right: 0; }
+.dv-ext-corner > * {
+  height: 15px;
+  overflow: hidden;
+  white-space: pre;
+  text-overflow: ellipsis;
+}
+.dv-ext-corner .dv-ext-badge {
+  border: 0;
+  background: none;
+  font-weight: 700;
+}
+.dv-ext-corner .dv-ext-badge + .dv-ext-badge::before { content: " \00b7  "; }
+.dv-ext-cut { pointer-events: auto; }
+
+/* Of a study or a series in the list: one line. */
+.dv-ext-badges {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.dv-ext-badge {
+  padding: 1px 4px;
+  border-radius: 3px;
+  font-size: 10px;
+  line-height: 1.3;
+}
+.dv-ext-badge + .dv-ext-badge { margin-left: 3px; }
+.dv-ext-corner .dv-ext-badge {
+  margin: 0;
+  padding: 0;
+  font-size: inherit;
+  line-height: inherit;
+}
+.thumb-bottom-info .dv-ext-badges { margin-left: 4px; }
+
+.dv-ext-label {
+  display: inline-block;
+  max-width: 160px;
+  overflow: hidden;
+  vertical-align: bottom;
+  text-overflow: ellipsis;
+}
+
+#extensions-status {
+  display: inline-block;
+  max-width: 40cqw;
+  overflow: hidden;
+  vertical-align: bottom;
+  text-overflow: ellipsis;
+}
+#extensions-status[hidden] { display: none; }
+
+/* Their question before the viewer closes: over the viewer, whose place page.js gives it. */
+#extension-ask {
+  position: fixed;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  max-width: none;
+  max-height: none;
+  background: rgba(0, 0, 0, 0.5);
+  color: inherit;
+  overflow: auto;
+  outline: none;
+}
+#extension-ask::backdrop { background: none; }
+#extension-ask .modal-content {
+  width: 420px;
+  max-width: calc(100% - 20px);
+  margin: 30px auto;
+}
+#extension-ask-list { overflow-wrap: anywhere; }
+
 .viewport-hud .hud-title {
   font-weight: 600;
   overflow: hidden;
@@ -1557,6 +1868,13 @@ body.embedded-viewer .viewer-shell {
 .viewport-hud .hud-link:hover .hud-link-text,
 .viewport-hud .hud-link:focus-visible .hud-link-text {
   text-decoration: underline;
+}
+
+/* The line of a tool the host has hidden: what it says stays, as text. */
+.viewport-area [data-dv-plain],
+.viewport-area [data-dv-plain] * {
+  cursor: default;
+  text-decoration: none !important;
 }
 
 .viewport-hud .hud-nav-row {
@@ -1608,6 +1926,15 @@ body.embedded-viewer .viewer-shell {
   color: #ffb547;
   font-weight: 600;
   letter-spacing: 0.02em;
+}
+
+/* Whose study the pane shows, where the source counts it as the open patient's and its header says another ID, birth
+   date or name. Always whole: it wraps. */
+.viewport-hud .hud-patient {
+  color: #ffb547;
+  font-weight: 600;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 /* Registration state of the pane: how this frame is registered to the current study. A button inside the
@@ -1749,10 +2076,9 @@ body.embedded-viewer .viewer-shell {
 
 /* Pixel/voxel value probe - follows the cursor rather than living in one of the
    four corner HUD slots (all already occupied - see the per-pane HUD comment in
-   viewport-controller.js). `position: fixed` since ViewportController._updatePixelProbe sets
-   left/top directly from the mousemove event's clientX/clientY (viewport-relative already,
-   and unaffected by this pane's own pan/zoom/rotate CSS transform since that transform is
-   applied to .viewer-image/.viewer-gpu-canvas, not to any ancestor of this element). Offset up
+   viewport-controller.js). `position: fixed`: its left/top are the pointer's, in the viewer's
+   element (ViewportController._updatePixelProbe), unaffected by this pane's own pan/zoom/rotate CSS transform: that is
+   applied to .viewer-image/.viewer-gpu-canvas, not to any ancestor of this element. Offset up
    and to the right of the actual cursor tip so the readout isn't hidden under the pointer. */
 .viewport-probe-value {
   position: fixed;
@@ -2011,7 +2337,7 @@ body.embedded-viewer .viewer-shell {
 }
 
 .measure-tool-grid .btn.active {
-  background: rgba(0, 123, 255, 0.25);
+  background: color-mix(in srgb, var(--primary-color) 25%, transparent);
   border-color: var(--primary-color);
   color: #fff;
 }
@@ -2155,16 +2481,20 @@ body.embedded-viewer .viewer-shell {
   vector-effect: non-scaling-stroke;
 }
 
+/* It wraps: what it says may be why a study isn't shown. In a pane that is too low for it, its end is cut. */
 .viewer-placeholder {
   position: absolute;
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%);
+  width: 100%;
+  max-height: 100%;
+  overflow: hidden;
   color: var(--text-muted);
   font-size: 16px;
   text-align: center;
   padding: 20px;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 /* Shown only for the span of MprController.activate()'s own initial reformat request - the
@@ -2427,18 +2757,20 @@ a.sr-image-link {
   font-size: 11px;
 }
 
-/* Reading station bar (src/viewer/surface-manager.js): secondary screens that are not
-   showing (blocked pop-up, failed to load; a closed one closes the set) with "Open screens",
-   or a station that does not resolve in this window. Prominent, just below the navbar, over the
-   top of the viewer. */
+/* Why a study of the list has no pictures (SeriesPanel.recheck). */
+.study-panel-refused {
+  padding: 6px 8px;
+  border-left: 3px solid #f0ad4e;
+  color: var(--text-light);
+  font-size: 12px;
+}
+
+/* Other screens (src/viewer/surface-manager.js): those that don't show (a blocked window, one that did not load or was
+   closed), with "Open screens". Prominent: the first row of .viewer-shell, above the patient details and the tools, so
+   that it covers neither of them. */
 .surface-bar {
-  position: fixed;
-  top: 56px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 1036;
-  width: max-content;
-  max-width: calc(100vw - 32px);
+  grid-row: 1;
+  grid-column: 1 / -1;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -2449,7 +2781,6 @@ a.sr-image-link {
   background: #6b4510;
   color: #fff;
   font-size: 14px;
-  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.5);
 }
 
 .surface-bar .glyphicon-warning-sign {
@@ -2467,15 +2798,62 @@ a.sr-image-link {
   margin-left: 4px;
 }
 
-/* No navbar in a station window: just below the patient-info/tools row. */
-body.station-viewer .surface-bar {
-  top: 42px;
-}
-
 .surface-bar-help {
   flex: 1 1 100%;
   font-size: 12px;
   opacity: 0.9;
+}
+
+/* The page of another screen (src/surface/index.js), all of it: the toolbar's copy, the patient where that doesn't say
+   it, the panes with the tool panels over them; or the cover alone. */
+body.surface-page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: 0;
+  overflow: hidden;
+}
+
+.surface-content {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* On the bar's colour: text that can't be seen on that is refused (config.theme, src/config/apply.js). Always whole: it
+   wraps. */
+.surface-patient {
+  background: var(--navbar-bg);
+  padding: 4px 10px;
+  font-weight: 600;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.surface-patient[hidden] {
+  display: none;
+}
+
+.surface-area {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.surface-area > .viewport-grid {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.surface-cover {
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  font-size: 16px;
 }
 
 .viewer-statusbar {
@@ -2948,17 +3326,22 @@ body.station-viewer .surface-bar {
 
 @media (max-width: 900px) {
   .viewer-shell {
-    grid-template-columns: 1fr;
-    grid-template-rows: auto 35vh 1fr;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto 35vh 1fr;
+  }
+
+  .viewer-shell.no-sidebar {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto 0 1fr;
   }
 
   .viewer-card-series {
-    grid-row: 2;
+    grid-row: 3;
     grid-column: 1;
   }
 
   .viewer-card-viewport {
-    grid-row: 3;
+    grid-row: 4;
     grid-column: 1;
   }
 

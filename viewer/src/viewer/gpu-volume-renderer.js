@@ -39,6 +39,7 @@
  * bound to the pane's canvas (the code paths below with no `_shared`), as does a shared context that
  * fails to start.
  */
+(function (DV) {
 class GpuVolumeRenderer {
   static MAX_SLAB_SAMPLES = 128;
   // Main-thread time a chunked stack upload may take per animation frame; at least one
@@ -503,7 +504,7 @@ class GpuVolumeRenderer {
    * Uploads a single-frame ("1-slice volume") texture (see studies.imageTexture) into a WebGL2 2D
    * texture. Same upload discipline as uploadVolumeTexture; call drawFrame afterward.
    */
-  async uploadFrameTexture(meta, rawBytes, { onDecoded, keyed } = {}) {
+  async uploadFrameTexture(meta, rawBytes, { onDecoded, keyed, isWanted, textureKey } = {}) {
     this._assertLive();
     const epoch = this._contextEpoch();
     const gl = this.gl;
@@ -514,19 +515,8 @@ class GpuVolumeRenderer {
       throw new Error(`Frame texture sample count (${samples.length}) does not match declared dims (${expected} expected)`);
     }
     if (onDecoded && !decodeWasFree) onDecoded(samples, effectiveIntercept);
-
-    const texture = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, texture);
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 2);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16UI, meta.width, meta.height, 0, gl.RED_INTEGER, gl.UNSIGNED_SHORT, samples);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.bindTexture(gl.TEXTURE_2D, null);
-
-    this._forgetLastDraw("drawFrame");
-    this._holdFrame(texture, {
+    if (this._frameUnwanted(isWanted, keyed)) return null;
+    const frameMeta = {
       width: meta.width,
       height: meta.height,
       rescaleSlope: meta.rescaleSlope,
@@ -539,8 +529,36 @@ class GpuVolumeRenderer {
       defaultWindowWidth: meta.defaultWindowWidth != null ? meta.defaultWindowWidth : null,
       defaultWindowFromRange: meta.defaultWindowFromRange === true, // absent from a host on an older dcmnorm
       invert: !!meta.invert,
-    }, meta.width * meta.height * 2, keyed);
+    };
+    frameMeta.frameId = keyed ? null : gpuFrameId(textureKey, frameMeta, samples);
+    if (!keyed && this._slotHoldsFrame(frameMeta.frameId)) return this.frameMeta;
+
+    const texture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 2);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16UI, meta.width, meta.height, 0, gl.RED_INTEGER, gl.UNSIGNED_SHORT, samples);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+
+    this._forgetLastDraw("drawFrame");
+    this._holdFrame(texture, frameMeta, meta.width * meta.height * 2, keyed);
     return this.frameMeta;
+  }
+
+  // Asked once a frame is decoded; from here to _holdFrame nothing waits, so the answer still holds when the texture
+  // takes the slot. Another pane waiting on the key uploads its own.
+  _frameUnwanted(isWanted, keyed) {
+    if (!isWanted || isWanted()) return false;
+    if (keyed) keyed.fail();
+    return true;
+  }
+
+  // Whether the frame slot already has this very picture (gpuFrameId), put there by another load of it: nothing to upload.
+  _slotHoldsFrame(frameId) {
+    return frameId != null && !!this.frameTexture && !!this.frameMeta && this.frameMeta.frameId === frameId;
   }
 
   // The frame slot's new texture: registered under the keyed upload's pending entry, or this renderer's own.
@@ -558,7 +576,7 @@ class GpuVolumeRenderer {
    * isColor` is what drawFrame branches on to pick the right shader program. No window/level or
    * invert concept for color (see this class's own doc on the passthrough-vs-GPU-texture split).
    */
-  async uploadFrameTextureRgb(meta, rawBytes, { keyed } = {}) {
+  async uploadFrameTextureRgb(meta, rawBytes, { keyed, isWanted, textureKey } = {}) {
     this._assertLive();
     const epoch = this._contextEpoch();
     const gl = this.gl;
@@ -569,6 +587,18 @@ class GpuVolumeRenderer {
     if (rgb.length !== expected) {
       throw new Error(`Frame texture RGB byte count (${rgb.length}) does not match declared dims (${expected} expected)`);
     }
+    if (this._frameUnwanted(isWanted, keyed)) return null;
+    const frameMeta = {
+      width: meta.width,
+      height: meta.height,
+      isColor: true,
+      lossless: meta.lossless,
+      downsampled: meta.downsampled,
+      nativeWidth: meta.nativeWidth,
+      nativeHeight: meta.nativeHeight,
+    };
+    frameMeta.frameId = keyed ? null : gpuFrameId(textureKey, frameMeta, rgb);
+    if (!keyed && this._slotHoldsFrame(frameMeta.frameId)) return this.frameMeta;
 
     const texture = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, texture);
@@ -584,15 +614,7 @@ class GpuVolumeRenderer {
     gl.bindTexture(gl.TEXTURE_2D, null);
 
     this._forgetLastDraw("drawFrame");
-    this._holdFrame(texture, {
-      width: meta.width,
-      height: meta.height,
-      isColor: true,
-      lossless: meta.lossless,
-      downsampled: meta.downsampled,
-      nativeWidth: meta.nativeWidth,
-      nativeHeight: meta.nativeHeight,
-    }, meta.width * meta.height * color.bytes, keyed);
+    this._holdFrame(texture, frameMeta, meta.width * meta.height * color.bytes, keyed);
     return this.frameMeta;
   }
 
@@ -605,13 +627,18 @@ class GpuVolumeRenderer {
    * gunzip itself, which OPFS already caches as the compressed payload; there's no separate
    * rebias step worth persisting a second copy for, so `onDecoded` is silently ignored for color.
    */
-  // `options.textureKey` (getGpuFrameCacheKey) shares the frame like uploadVolumeTexture's.
+  // `options.textureKey` (getGpuFrameCacheKey) shares the frame and `options.isWanted` (asked after the wait and again
+  // after the decode, right before the texture takes the frame slot) guards it, both like uploadVolumeTexture's: not
+  // wanted any more -> null, and the slot keeps the frame it had. With a textureKey but no shared registry, the returned meta
+  // carries `frameId` (gpuFrameId, which reads every pixel): several loads of one picture, each with a meta of its own,
+  // are told from another picture's by it. With the registry they get one entry and so one meta, and frameId is null.
   async uploadFrameTextureAuto(meta, rawBytes, options = {}) {
     this._assertLive();
-    const keyed = await this._beginKeyedUpload("frame", options.textureKey);
+    const keyed = await this._beginKeyedUpload("frame", options.textureKey, options.isWanted);
+    if (keyed && keyed.unwanted) return null;
     if (keyed && keyed.meta) return keyed.meta;
     try {
-      if (gpuIsColorSampleFormat(meta.sampleFormat)) return await this.uploadFrameTextureRgb(meta, rawBytes, { keyed });
+      if (gpuIsColorSampleFormat(meta.sampleFormat)) return await this.uploadFrameTextureRgb(meta, rawBytes, { keyed, isWanted: options.isWanted, textureKey: options.textureKey });
       return await this.uploadFrameTexture(meta, rawBytes, { ...options, keyed });
     } catch (error) {
       if (keyed) keyed.fail();
@@ -1099,8 +1126,12 @@ class GpuVolumeRenderer {
    * convention exactly (row/colDir need not be pre-normalized - the shader normalizes them).
    *
    * params: { origin: [x,y,z], rowDir: [x,y,z], colDir: [x,y,z], spacingMm,
+   *           rowSpacingMm = spacingMm, viewWidth, viewHeight,
    *           windowCenter, windowWidth, slabThicknessMm = 0, slabProjection = "mip",
    *           interpolation = "trilinear" }
+   * The plane is a picture of viewWidth x viewHeight pixels, each spacingMm wide and rowSpacingMm high, its middle at
+   * `origin`, fitted into the canvas (gpuPlaneSpacing): what the pane's overlays take it for, whatever the canvas's
+   * size in device pixels.
    * interpolation "nearest" samples the nearest voxel (texelFetch); anything else is the R16F
    * texture's hardware trilinear filter. mpr-controller.js's GPU mode draws trilinear
    * always: it has no settle pass that would replace a nearest-sampled drag frame.
@@ -1139,7 +1170,7 @@ class GpuVolumeRenderer {
     gl.uniform3fv(u.uPlaneOrigin, params.origin);
     gl.uniform3fv(u.uPlaneRowDir, normalize3(params.rowDir));
     gl.uniform3fv(u.uPlaneColDir, normalize3(params.colDir));
-    gl.uniform1f(u.uPlaneSpacingMm, params.spacingMm);
+    gl.uniform2fv(u.uPlaneSpacingMm, gpuPlaneSpacing(this.canvas, params));
 
     const windowCenter = params.windowCenter != null ? params.windowCenter : meta.defaultWindowCenter;
     const windowWidth = params.windowWidth != null ? params.windowWidth : meta.defaultWindowWidth;
@@ -1173,7 +1204,7 @@ class GpuVolumeRenderer {
    * through the whole volume (both sides of the plane), so MPR's trackball, orientation cube and labels serve as
    * the 3D camera as they are.
    *
-   * params: { origin, rowDir, colDir, spacingMm,
+   * params: { origin, rowDir, colDir, spacingMm, viewWidth, viewHeight (as drawPlane's),
    *           mode: "composite" | "mip" | "minip" | "average",
    *           lookupTable (composite: RGBA8 Uint8Array, transfer-functions.js vrBuildLookupTable), lookupKey,
    *           tfLow, tfWidth (composite: the physical range the table spans now, i.e. the pane's window),
@@ -1224,7 +1255,7 @@ class GpuVolumeRenderer {
     gl.uniform3fv(u.uPlaneOrigin, params.origin);
     gl.uniform3fv(u.uPlaneRowDir, rowDir);
     gl.uniform3fv(u.uPlaneColDir, colDir);
-    gl.uniform1f(u.uPlaneSpacingMm, params.spacingMm / renderScale);
+    gl.uniform1f(u.uPlaneSpacingMm, gpuPlaneSpacing(this.canvas, params)[0] / renderScale);
 
     const stepMm = params.stepMm > 0 ? params.stepMm : Math.max(0.05, Math.min(meta.rowSpacingMm, meta.colSpacingMm, meta.sliceSpacingMm || Infinity) * 0.75);
     gl.uniform1f(u.uStepMm, stepMm);
@@ -1299,7 +1330,11 @@ class GpuVolumeRenderer {
    * pixels (screen space, centered), `zoom` is a plain scale factor (1.0 = one texel per output
    * pixel at devicePixelRatio 1).
    *
-   * params: { panX = 0, panY = 0, zoom = 1, windowCenter, windowWidth }
+   * params: { panX = 0, panY = 0, zoom = 1, windowCenter, windowWidth, centred = false }
+   * `centred` puts each grey sample at the middle of its pixel's area, where the rest of the viewer (overlays,
+   * measurements, probe, the rendered image, a colour frame) has it. Without it a sample is at its pixel's top-left
+   * corner, so the picture is half a pixel up and to the left: movie-save.js, which draws one output pixel per texel,
+   * allows for that itself.
    */
   drawFrame(params) {
     const gl = this.gl;
@@ -1327,6 +1362,7 @@ class GpuVolumeRenderer {
     gl.uniform2f(u.uCanvasSize, this.canvas.width, this.canvas.height);
     gl.uniform2f(u.uPan, params.panX || 0, params.panY || 0);
     gl.uniform1f(u.uZoom, params.zoom || 1);
+    gl.uniform1f(u.uSampleAt, params.centred ? 0.5 : 0);
 
     const windowCenter = params.windowCenter != null ? params.windowCenter : meta.defaultWindowCenter;
     const windowWidth = params.windowWidth != null ? params.windowWidth : meta.defaultWindowWidth;
@@ -1374,7 +1410,7 @@ class GpuVolumeRenderer {
    * uploadStackTexture received it in - e.g. the caller's own selectedFrameIndex/
    * selectedSeriesImageIndex, so this must never be re-derived or assumed here).
    *
-   * params: { layer, panX = 0, panY = 0, zoom = 1, windowCenter, windowWidth }
+   * params: { layer, panX = 0, panY = 0, zoom = 1, windowCenter, windowWidth, centred = false }
    */
   drawStackFrame(params) {
     const gl = this.gl;
@@ -1404,6 +1440,7 @@ class GpuVolumeRenderer {
     gl.uniform2f(u.uCanvasSize, this.canvas.width, this.canvas.height);
     gl.uniform2f(u.uPan, params.panX || 0, params.panY || 0);
     gl.uniform1f(u.uZoom, params.zoom || 1);
+    gl.uniform1f(u.uSampleAt, params.centred ? 0.5 : 0);
 
     const layerDefaults = this.stackLayerDefaults(layer);
     const windowCenter = params.windowCenter != null ? params.windowCenter : layerDefaults.windowCenter;
@@ -2016,6 +2053,31 @@ async function gpuGunzipBytes(bytes) {
   return new Uint8Array(arrayBuffer);
 }
 
+// What a frame texture shows, as one string: its cache key (study, series, instance, frame - which says nothing about the
+// version), everything its picture depends on besides the pixels (size and native size, so a reduced one differs; rescale;
+// default window; invert; colour) and a checksum of the decoded pixels, so an image edited in place differs too. The raw
+// and the decoded cached form of one texture give the same string. null without a key.
+function gpuFrameId(textureKey, frameMeta, pixels) {
+  return textureKey ? `${textureKey}|${gpuPixelChecksum(pixels)}|${JSON.stringify(frameMeta)}` : null;
+}
+
+// 32-bit checksum of a typed array's bytes (MurmurHash3's body, word by word): any single changed word changes it.
+function gpuPixelChecksum(pixels) {
+  let bytes = new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength);
+  if (bytes.byteOffset % 4 !== 0) bytes = bytes.slice();
+  const words = new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength >> 2);
+  let h = bytes.byteLength | 0;
+  const mix = (word) => {
+    let k = Math.imul(word, 0xcc9e2d51);
+    k = Math.imul((k << 15) | (k >>> 17), 0x1b873593);
+    h ^= k;
+    h = (Math.imul((h << 13) | (h >>> 19), 5) + 0xe6546b64) | 0;
+  };
+  for (let i = 0; i < words.length; i++) mix(words[i]);
+  for (let i = words.length * 4; i < bytes.length; i++) mix(bytes[i]);
+  return h >>> 0;
+}
+
 // The grayscale sample conversion of a texture payload already out of gzip (GpuVolumeRenderer._decodeSamples, and
 // tile-layer.js's tile upload): `bytes` -> a Uint16Array ready for an R16UI texture, uint16 as a view, int16 rebiased by
 // +32768 into a new array (the caller's bytes untouched), or with `deferRebias` handed back with `rebias(start, end)`,
@@ -2069,10 +2131,10 @@ function gpuGraySamplesFromBytes(meta, bytes, { deferRebias = false, ownsBytes =
 // What each kind of texture slot is drawn with (a replaced texture forgets that draw, see redrawLast).
 const GPU_DRAW_METHOD_BY_KIND = Object.freeze({ volume: "drawPlane", frame: "drawFrame", stack: "drawStackFrame" });
 
-// Debug counters, `window.dvGpuContextStats`: contexts this module created (shared = one per window, perPane = the
+// Debug counters, `DV.dvGpuContextStats`: contexts this module created (shared = one per window, perPane = the
 // kill switch's), per-pane contexts released, shared-context losses/restores, copies into pane canvases.
 const GPU_CONTEXT_STATS = { created: 0, shared: 0, perPane: 0, released: 0, lost: 0, restored: 0, presents: 0 };
-if (typeof window !== "undefined") window.dvGpuContextStats = GPU_CONTEXT_STATS;
+if (typeof window !== "undefined") DV.dvGpuContextStats = GPU_CONTEXT_STATS;
 
 function gpuCountContext(kind) {
   GPU_CONTEXT_STATS.created++;
@@ -2343,6 +2405,17 @@ class GpuSharedContext {
     return (GPU_SHARED_CONTEXTS && doc && GPU_SHARED_CONTEXTS.get(doc)) || null;
   }
 
+  // The viewer closes: the document's context goes now rather than when it is collected (browsers cap how many live).
+  static release(doc) {
+    const shared = GPU_SHARED_CONTEXTS && GPU_SHARED_CONTEXTS.get(doc);
+    if (!shared) return;
+    GPU_SHARED_CONTEXTS.delete(doc);
+    shared.lost = true; // expected: nothing to announce or restore
+    const lose = shared.gl.getExtension("WEBGL_lose_context");
+    if (lose) lose.loseContext();
+    GPU_CONTEXT_STATS.released++;
+  }
+
   constructor(doc) {
     this.document = doc;
     this.canvas = doc.createElement("canvas");
@@ -2414,8 +2487,8 @@ class GpuSharedContext {
 
   // Handled once for every pane of the window: preventDefault lets the browser restore the context.
   _handleLost(event) {
-    if (event && typeof event.preventDefault === "function") event.preventDefault();
     if (this.lost) return;
+    if (event && typeof event.preventDefault === "function") event.preventDefault();
     this.lost = true;
     this.epoch++;
     GPU_CONTEXT_STATS.lost++;
@@ -3036,6 +3109,18 @@ function gpuWindowWidth(width, fromRange) {
   return fromRange && width > 0 && width < 1 ? -width : Math.max(width, 0);
 }
 
+// The mm a canvas pixel covers, [along rowDir, along colDir], for a picture of viewWidth x viewHeight pixels of
+// spacingMm x rowSpacingMm fitted into the canvas as `object-fit: contain` fits an image (drawPlane, drawVolume).
+function gpuPlaneSpacing(canvas, { spacingMm, rowSpacingMm, viewWidth, viewHeight }) {
+  if (!(viewWidth > 0 && viewHeight > 0)) throw new Error("a plane or a volume is drawn for a view: viewWidth and viewHeight are missing");
+  const fit = Math.min(canvas.width / viewWidth, canvas.height / viewHeight);
+  return [spacingMm / fit, (rowSpacingMm > 0 ? rowSpacingMm : spacingMm) / fit];
+}
+
+// How far a volume reaches from its outermost voxels' centres, in voxels: half of one, as an image's pixels do, and a
+// little more for rounding, so that a plane on that very edge is drawn whole.
+const GPU_VOLUME_EDGE = 0.501;
+
 const VOLUME_UNIFORM_NAMES = [
   "uVolume", "uVolumeDims", "uValueScale", "uNearest", "uCanvasSize",
   "uOrigin", "uRowVector", "uColVector", "uSliceNormal",
@@ -3069,7 +3154,7 @@ uniform float uSliceSpacingMm;
 uniform vec3 uPlaneOrigin;
 uniform vec3 uPlaneRowDir;
 uniform vec3 uPlaneColDir;
-uniform float uPlaneSpacingMm;
+uniform vec2 uPlaneSpacingMm; // per canvas pixel: along the row, along the column
 
 uniform float uWindowCenter;
 uniform float uWindowWidth;
@@ -3104,7 +3189,7 @@ vec3 worldToTexel(vec3 world) {
   return vec3(colF, rowF, sliceF);
 }
 
-// Same 1-voxel margin as sample_volume_at_world_point's own in_plane_bounds check. Without this,
+// The volume ends where its outermost voxels do (GPU_VOLUME_EDGE; the probe's pxpVoxelAt). Without this,
 // a reformatted plane that extends beyond the volume's physical extent (routine for an
 // oblique/coronal/sagittal cut through anatomy that doesn't fill the whole scan FOV) fell through
 // to the texture's clamp-to-edge, which repeats the boundary slice's own values outward instead of
@@ -3114,7 +3199,7 @@ vec3 worldToTexel(vec3 world) {
 // reduction, impractical per-fragment - plain black is a reasonable approximation for a
 // real-time shader (CT/MR background is already near-black under almost any real window).
 bool inTexelBounds(vec3 texelPos) {
-  float margin = 1.0;
+  const float margin = ${GPU_VOLUME_EDGE};
   return texelPos.x >= -margin && texelPos.x <= float(uVolumeDims.x - 1) + margin
       && texelPos.y >= -margin && texelPos.y <= float(uVolumeDims.y - 1) + margin
       && texelPos.z >= -margin && texelPos.z <= float(uVolumeDims.z - 1) + margin;
@@ -3122,7 +3207,7 @@ bool inTexelBounds(vec3 texelPos) {
 
 void main() {
   // Reproduces dicom_io::volume::reformat_plane_values' own per-pixel world-point math:
-  // world = origin + rowDir*(col-halfWidth)*spacing + colDir*(row-halfHeight)*spacing.
+  // world = origin + rowDir*(col-halfWidth)*spacing.x + colDir*(row-halfHeight)*spacing.y.
   // gl_FragCoord's origin is bottom-left; row 0 (top of the reformatted image, matching the
   // CPU path's row-major raster order) is the LARGEST fragment y.
   vec2 fragXY = gl_FragCoord.xy;
@@ -3135,8 +3220,8 @@ void main() {
   vec3 colDir = normalize(uPlaneColDir);
   vec3 planeNormal = normalize(cross(rowDir, colDir));
   vec3 world = uPlaneOrigin
-    + rowDir * (col - halfWidth) * uPlaneSpacingMm
-    + colDir * (row - halfHeight) * uPlaneSpacingMm;
+    + rowDir * (col - halfWidth) * uPlaneSpacingMm.x
+    + colDir * (row - halfHeight) * uPlaneSpacingMm.y;
 
   float value;
   if (uSlabSamples <= 1) {
@@ -3429,7 +3514,7 @@ void main() {
 
 const FRAME_UNIFORM_NAMES = [
   "uFrame", "uFrameDims", "uRescaleSlope", "uRescaleIntercept", "uCanvasSize",
-  "uPan", "uZoom", "uWindowCenter", "uWindowWidth", "uInvert",
+  "uPan", "uZoom", "uSampleAt", "uWindowCenter", "uWindowWidth", "uInvert",
 ];
 
 const FRAME_FS = `#version 300 es
@@ -3444,6 +3529,7 @@ uniform float uRescaleIntercept;
 uniform vec2 uCanvasSize;
 uniform vec2 uPan;
 uniform float uZoom;
+uniform float uSampleAt; // where in its pixel a sample is: 0.5 = the middle
 uniform float uWindowCenter;
 uniform float uWindowWidth;
 uniform bool uInvert;
@@ -3487,7 +3573,7 @@ void main() {
     return;
   }
 
-  float value = sampleBilinear(texelXY);
+  float value = sampleBilinear(texelXY - uSampleAt);
   float physicalValue = value * uRescaleSlope + uRescaleIntercept;
   float intensity = applyVoiWindow(physicalValue, uWindowCenter, uWindowWidth, uInvert);
   fragColor = vec4(intensity, intensity, intensity, 1.0);
@@ -3496,7 +3582,7 @@ void main() {
 
 const STACK_UNIFORM_NAMES = [
   "uStack", "uStackDims", "uLayer", "uRescaleSlope", "uRescaleIntercept", "uCanvasSize",
-  "uPan", "uZoom", "uWindowCenter", "uWindowWidth", "uInvert",
+  "uPan", "uZoom", "uSampleAt", "uWindowCenter", "uWindowWidth", "uInvert",
 ];
 
 // Same pan/zoom/window-level shader as FRAME_FS, generalized to pick one layer out of a
@@ -3518,6 +3604,7 @@ uniform float uRescaleIntercept;
 uniform vec2 uCanvasSize;
 uniform vec2 uPan;
 uniform float uZoom;
+uniform float uSampleAt; // where in its pixel a sample is: 0.5 = the middle
 uniform float uWindowCenter;
 uniform float uWindowWidth;
 uniform bool uInvert;
@@ -3557,7 +3644,7 @@ void main() {
     return;
   }
 
-  float value = sampleBilinear(texelXY);
+  float value = sampleBilinear(texelXY - uSampleAt);
   float physicalValue = value * uRescaleSlope + uRescaleIntercept;
   float intensity = applyVoiWindow(physicalValue, uWindowCenter, uWindowWidth, uInvert);
   fragColor = vec4(intensity, intensity, intensity, 1.0);
@@ -3641,9 +3728,17 @@ if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     GpuVolumeRenderer, GpuStackLayerSchedule, gpuRunChunkedLayerUpload, GpuBlobLayerReader, gpuStackTextureRangeReadable,
     gpuFloatToHalfBits, gpuHalfBitsToFloat, gpuHalfSortKey, gpuHalfSortKeyToBits, gpuConvertSamplesToHalf,
-    gpuRebiasedLayerRescale, gpuVolumeConversionPlan, gpuAutoWindowFromHistogram, gpuGraySamplesFromBytes, gpuGunzipBytes,
+    gpuRebiasedLayerRescale, gpuVolumeConversionPlan, gpuAutoWindowFromHistogram, gpuGraySamplesFromBytes, gpuGunzipBytes, gpuFrameId, gpuPixelChecksum,
     GpuSlabLayerReader, gpuIsSlabSource, gpuConvertGraySlab, gpuConvertRgbSlab, gpuColorFormat, gpuIsColorSampleFormat,
-    GpuTextureRegistry, GpuSharedContext, gpuParseSharedSwitch, gpuScaledSize, gpuWindowWidth, VOLUME_RENDER_FS, VOLUME_RENDER_MODE_CODES, gpuSharedContextEnabled, gpuPaneContextsShared, GPU_CONTEXT_STATS,
+    GpuTextureRegistry, GpuSharedContext, gpuParseSharedSwitch, gpuScaledSize, gpuWindowWidth, gpuPlaneSpacing, GPU_VOLUME_EDGE, VOLUME_RENDER_FS, VOLUME_RENDER_MODE_CODES, gpuSharedContextEnabled, gpuPaneContextsShared, GPU_CONTEXT_STATS,
     _resetGpuSharedSwitchForTests: () => { gpuSharedSwitchMemo = null; },
   };
 }
+
+// What other files use.
+Object.assign(DV, { GpuVolumeRenderer, gpuRebiasedLayerRescale, gpuGunzipBytes, gpuGraySamplesFromBytes,
+  GPU_CONTEXT_STATS, gpuCountContext, gpuCreateContext, gpuCompileProgram, gpuCollectUniformLocations,
+  gpuSharedContextEnabled, gpuPaneContextsShared, GpuSharedContext, gpuIsColorSampleFormat, gpuColorFormat,
+  gpuStackTextureRangeReadable, normalize3, SLAB_PROJECTION_CODES, FULLSCREEN_TRIANGLE_VS, VOI_WINDOW_GLSL,
+  gpuWindowWidth, gpuPlaneSpacing, GPU_VOLUME_EDGE });
+})((globalThis.DV = globalThis.DV || {}));

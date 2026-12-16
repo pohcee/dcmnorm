@@ -1,6 +1,6 @@
 /**
- * ToolbarMirror (docs/multi-monitor-viewer.md "Toolbar on every screen") - owned by the primary viewer
- * window (portal/viewer.html), one per secondary-screen surface. One viewer drives everything: the owner's
+ * ToolbarMirror (docs/viewer.md "More than one screen") - owned by the viewer's page, one per window of another
+ * screen (SurfaceManager, the page src/surface/index.js). One viewer drives everything: the owner's
  * toolbar row (#patient-info-bar: the patient details, the tools, the Layout menu, the Link panel) and its
  * floating tool panels (#viewer-tool-settings: zoom, window/level, MPR) are cloned into the surface page,
  * and the clone is a live mirror of them:
@@ -24,7 +24,8 @@
  *  - Layout acts on the surface's own panes (onLayout -> ViewportGrid.setSurfaceLayout via SurfaceManager),
  *    never on the main grid.
  *  - Before a control acts, onBeforeAction (SurfaceManager) makes a pane of this surface the active pane when
- *    the active pane is on another window: a toolbar on screen 2 acts on what screen 2 shows.
+ *    the active pane is on another window: a toolbar on screen 2 acts on what screen 2 shows. Not before Documents
+ *    (OF_ACTIVE_PANE): its button names the active pane's study's number of them, and opens those.
  *  - Not mirrored: an element whose id is in EXCLUDE_IDS (the primary's alone; none today): an empty, hidden placeholder
  *    keeps the element paths aligned.
  *  - More tools (src/viewer/toolbar-overflow.js) is per window: this creates a ToolbarOverflow for the clone, in
@@ -34,6 +35,7 @@
  * Pure helpers are static (pathOf, atPath, actionTarget, mergeClass, isExcluded, isLocal, isLocalAttribute) for node tests
  * (test/toolbar-mirror.test.js); they only use children/parentElement/tagName/getAttribute.
  */
+(function (DV) {
 class ToolbarMirror {
   // Owner element id -> the surface slot it is cloned into (dvSurface.toolbar / dvSurface.tools).
   static ROOTS = [
@@ -41,6 +43,7 @@ class ToolbarMirror {
     { id: "viewer-tool-settings", slot: "tools" },
   ];
   static EXCLUDE_IDS = [];
+  static OF_ACTIVE_PANE = ["btn-documents"];
   static VALUE_SYNC_MS = 400;
 
   // ---- pure ----
@@ -131,11 +134,11 @@ class ToolbarMirror {
     this._onChange = (event) => this._handleValue(event, "change");
     this._onDocumentClick = (event) => this._closeMenusOutside(event);
     this._onDocumentKey = (event) => {
-      if (event.key === "Escape") this._closeMenus();
+      if (event.key === "Escape" && DV.eventElement(event)) this._closeMenus();
     };
 
     ToolbarMirror.ROOTS.forEach(({ id, slot }) => {
-      const owner = ownerDoc.getElementById(id);
+      const owner = DV.byId(id, ownerDoc);
       const host = slots && slots[slot];
       if (!owner || !host) return;
       host.innerHTML = "";
@@ -154,7 +157,7 @@ class ToolbarMirror {
     this.sync();
     this.overflow = null;
     const bar = this.pairs.find(({ owner }) => owner.id === "patient-info-bar");
-    if (bar && typeof ToolbarOverflow !== "undefined") this.overflow = new ToolbarOverflow({ root: bar.clone, win: surfaceWin });
+    if (bar && typeof DV.ToolbarOverflow !== "undefined") this.overflow = new DV.ToolbarOverflow({ root: bar.clone, win: surfaceWin });
     this._observer = new this.ownerWin.MutationObserver(() => this.schedule());
     this.pairs.forEach(({ owner }) => this._observer.observe(owner, { subtree: true, childList: true, attributes: true, characterData: true }));
     this._timer = this.ownerWin.setInterval(() => this.schedule(), ToolbarMirror.VALUE_SYNC_MS);
@@ -264,7 +267,9 @@ class ToolbarMirror {
       seen.add(attr.name);
       let value = attr.value;
       if (attr.name === "class") value = ToolbarMirror.mergeClass(value, clone.classList.contains("open"));
-      if (clone.getAttribute(attr.name) !== value) clone.setAttribute(attr.name, value);
+      // Through the style object: a policy without 'unsafe-inline' refuses a style attribute set as text.
+      if (attr.name === "style") clone.style.cssText = value;
+      else if (clone.getAttribute(attr.name) !== value) clone.setAttribute(attr.name, value);
     }
     for (const attr of Array.from(clone.attributes)) {
       if (seen.has(attr.name) || ToolbarMirror.isLocalAttribute(attr.name)) continue;
@@ -311,7 +316,7 @@ class ToolbarMirror {
     if (el.closest("[data-tb-local]")) return;
     if (el.tagName === "A") event.preventDefault();
     // Dropdowns open here, on this screen; the owner's stays closed.
-    if (el.getAttribute("data-toggle") === "dropdown") {
+    if (el.getAttribute("data-dv-toggle") === "dropdown") {
       const group = el.parentElement;
       const open = !group.classList.contains("open");
       this._closeMenus();
@@ -331,11 +336,17 @@ class ToolbarMirror {
     const target = this._ownerFor(el);
     if (!target) return;
     try {
-      this.onBeforeAction();
+      if (!ToolbarMirror.OF_ACTIVE_PANE.includes(target.id)) this.onBeforeAction();
     } catch (error) {
       console.warn("[mirror] activating a pane on this screen failed", error);
     }
-    target.click();
+    // A browser lets only the window that was clicked open another one (documents-window.js).
+    DV.clickedWindow = this.win;
+    try {
+      target.click();
+    } finally {
+      DV.clickedWindow = null;
+    }
     if (inMenu) this._closeMenus();
     this.schedule();
   }
@@ -362,7 +373,7 @@ class ToolbarMirror {
     this.pairs.forEach(({ clone }) => {
       clone.querySelectorAll(".open").forEach((group) => {
         group.classList.remove("open");
-        const toggle = group.querySelector('[data-toggle="dropdown"]');
+        const toggle = group.querySelector('[data-dv-toggle="dropdown"]');
         if (toggle) toggle.setAttribute("aria-expanded", "false");
       });
     });
@@ -371,10 +382,14 @@ class ToolbarMirror {
   // Any click outside a dropdown toggle closes the open menus (Bootstrap's own rule, which is not loaded here).
   _closeMenusOutside(event) {
     const t = event.target;
-    if (t && t.closest && t.closest('[data-dv-mirror] [data-toggle="dropdown"]')) return;
+    if (t && t.closest && t.closest('[data-dv-mirror] [data-dv-toggle="dropdown"]')) return;
     if (t && t.closest && t.closest("[data-dv-mirror] .dropdown-menu")) return; // the item's own click closes it
     this._closeMenus();
   }
 }
 
 if (typeof module !== "undefined" && module.exports) module.exports = { ToolbarMirror };
+
+// What other files use.
+Object.assign(DV, { ToolbarMirror, clickedWindow: null });
+})((globalThis.DV = globalThis.DV || {}));

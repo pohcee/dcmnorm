@@ -24,10 +24,13 @@ function link() {
 
 function withViewer(plugins, fn) {
   const before = global.window;
-  global.window = { DcmnormViewer: { can: (name) => !!plugins[name], plugins: () => ({ ...plugins }) } };
+  const viewerBefore = globalThis.DV.DcmnormViewer;
+  global.window = {};
+  globalThis.DV.DcmnormViewer = { can: (name) => !!plugins[name], plugins: () => ({ ...plugins }) };
   try {
     return fn();
   } finally {
+    globalThis.DV.DcmnormViewer = viewerBefore;
     if (before === undefined) delete global.window;
     else global.window = before;
   }
@@ -60,7 +63,7 @@ test("an api passed to PaneRegistration offers it", () => {
 
 const FR = require("../src/viewer/frame-registry.js");
 globalThis.DVPrivateTags = require("../src/viewer/private-tags.js");
-globalThis.supersededSopUids = require("../src/viewer/study-store.js").supersededSopUids;
+(globalThis.DV = globalThis.DV || {}).supersededSopUids = require("../src/viewer/study-store.js").supersededSopUids;
 
 const CT = "1.2.840.10008.5.1.4.1.1.2";
 const STUDY = "2.25.3001";
@@ -72,12 +75,17 @@ const PAIR = FR.frPairKey(MOVING_FOR, FIXED_FOR);
 // `who.user` is the save controller's current user (change it to switch names).
 async function withPage({ sink, user = "ana", storeRegistration, state, who = { user } } = {}, fn) {
   const saved = {};
-  const globals = {
+  const shared = {
     ...FR,
     getSeriesImageInstances: (series) => series.instances,
     plgText: (v) => (Array.isArray(v) ? String(v[0]) : v == null ? "" : String(v)),
+    DcmnormViewer: { can: () => false, plugins: () => ({}), sink: () => sink },
+  };
+  const sharedBefore = { ...globalThis.DV };
+  Object.assign(globalThis.DV, shared);
+  const globals = {
     DVStudySave: { storeRegistration, user: () => who.user, state: state || (() => ({ status: "", statusSeq: 0 })) },
-    window: { DcmnormViewer: { can: () => false, plugins: () => ({}), sink: () => sink } },
+    window: {},
   };
   for (const [k, v] of Object.entries(globals)) {
     saved[k] = Object.prototype.hasOwnProperty.call(globalThis, k) ? globalThis[k] : undefined;
@@ -86,6 +94,8 @@ async function withPage({ sink, user = "ana", storeRegistration, state, who = { 
   try {
     return await fn();
   } finally {
+    for (const k of Object.keys(shared)) delete globalThis.DV[k];
+    Object.assign(globalThis.DV, sharedBefore);
     for (const [k, v] of Object.entries(saved)) {
       if (v === undefined) delete globalThis[k];
       else globalThis[k] = v;
@@ -333,4 +343,99 @@ test("close() removes the study-metadata listener", async () => {
     if (before === undefined) delete globalThis.document;
     else globalThis.document = before;
   }
+});
+
+// ---- a record that another reader changed, or that the host has already ----------------------------------------------
+
+test("another stored registration of the pair: theirs is shown with its version, and the status line says why", async () => {
+  const side = (forUid) => ({ studyUid: STUDY, forUid });
+  const theirs = { id: "H1", version: 4, moving: side(MOVING_FOR), fixed: side(FIXED_FOR), matrix: FR.frTranslation([9, 0, 0]), source: "manual", type: "translation" };
+  for (const [reason, said] of [
+    [undefined, /changed by another reader: theirs is shown/],
+    ["Another one is stored.", /^Another one is stored\.$/],
+  ]) {
+    await withPage({}, async () => {
+      const refused = { status: 409, body: { registration: theirs }, ...(reason ? { reason } : {}) };
+      for (const action of ["store", "save", "remove"]) {
+        const { registration, registry, moving, fixed, status } = rig();
+        const own = { ...theirs, id: "own", version: 1, matrix: FR.frTranslation([3, 0, 0]) };
+        registration.api = { save: async () => refused, store: async () => refused, remove: async () => refused };
+        registration._studyStore = registration.api;
+        registration._adoptRecord(own, { force: true });
+        if (action === "store") await registration.saveToStudy(moving.controller);
+        else if (action === "save") await registration._persist(MOVING_FOR, FIXED_FOR);
+        else await registration.reset({ moving, fixed, pairKey: PAIR }, fixed);
+        assert.equal(registration.records.get(PAIR).version, 4, action);
+        assert.equal(FR.frTranslationOf(registry.getEdge(MOVING_FOR, FIXED_FOR).matrix)[0], 9, action);
+        assert.match(status.at(-1), said, action);
+      }
+    });
+  }
+});
+
+// ---- other series in the panes meanwhile ----------------------------------------------------------------------------
+
+const manual = { moving: MOVING_FOR, fixed: FIXED_FOR, matrix: FR.frTranslation([3, 0, 0]), source: "manual", type: "translation" };
+
+test("a registration is stored with the images its panes had when it was asked for, not those that came since", async () => {
+  await withPage({}, async () => {
+    const { registration, registry, moving } = rig();
+    registry.setEdge(manual, { force: true });
+    const stored = [];
+    registration.api = {
+      save: async () => {
+        moving.controller.selectedSeries = { instances: [{ seriesInstanceUID: "2.25.7001", sopInstanceUID: "2.25.7001001" }] };
+        const side = (forUid) => ({ studyUid: STUDY, forUid });
+        return { status: 200, body: { ...manual, id: "R1", version: 1, moving: side(MOVING_FOR), fixed: side(FIXED_FOR) } };
+      },
+      store: async (id, body) => {
+        stored.push(body);
+        return { status: 500 };
+      },
+    };
+    registration._studyStore = registration.api;
+    await registration.saveToStudy(moving.controller);
+    assert.deepEqual(stored[0].movingInstances.map((i) => i.sopInstanceUid), ["2.25.6001001"]);
+  });
+});
+
+test("an adjustment ends when its pane shows a series of another frame, and moves nothing by it", async () => {
+  await withPage({}, async () => {
+    const { registration, registry, moving } = rig();
+    registration.link.enabled = false; // only the end of the adjustment is looked at
+    registry.setEdge(manual, { force: true });
+    registration.startAdjust(moving.controller);
+    const at = () => FR.frTranslationOf(registry.getEdge(MOVING_FOR, FIXED_FOR).matrix);
+    const before = at();
+    moving.key = "2.25.333";
+    moving.basis = { ...moving.basis, origin: [0, 0, 40] };
+    registration.interceptInteraction(moving.controller, "scroll");
+    assert.deepEqual(at(), before);
+    registration.update();
+    assert.equal(registration.adjusting, null);
+  });
+});
+
+test("the pane's menu registers the pair it was opened for, or nothing", async () => {
+  const { perform } = require("../src/viewer/viewport-context-menu.js");
+  await withPage({}, async () => {
+    const { registration, moving, fixed } = rig();
+    const said = [];
+    globalThis.DV.setStatusText = (text) => said.push(text);
+    const content = { series: "S", image: "1" };
+    moving.controller.shownContent = () => content;
+    let other = "1";
+    fixed.controller.shownContent = () => ({ series: "F", image: other });
+    const done = [];
+    registration.perform = (id) => done.push(id);
+    const grid = { activeController: moving.controller, paneLink: { registration } };
+    const held = { content, presets: [], tileSop: null, pair: registration.shownPair(moving.controller) };
+    const target = { grid, controller: moving.controller, held };
+    perform({ registration: "capture" }, target);
+    assert.deepEqual(done, ["capture"]);
+    other = "2"; // the other pane of the pair was scrolled
+    perform({ registration: "capture" }, target);
+    assert.deepEqual(done, ["capture"]);
+    assert.match(said.at(-1), /panes of this registration changed/);
+  });
 });

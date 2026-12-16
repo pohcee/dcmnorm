@@ -1,0 +1,5 @@
+{
+  "type": "module",
+  "private": true,
+  "description": "The host's extensions (docs/viewer.md, \"Extensions\"). ES modules; viewer/package.json stays commonjs for the viewer's classic scripts."
+}

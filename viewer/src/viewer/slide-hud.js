@@ -1,7 +1,7 @@
 /**
  * DVSlideHud - the overlay of a whole slide pane (docs/viewer.md): magnification and scanned objective, the level in use
  * (auto or pinned), the focal plane and optical path pickers, a scale bar, an overview inset and the LABEL / OVERVIEW
- * buttons. It lives in the pane's `.slide-hud` markup (app/index.html) and follows the slide viewport's draws.
+ * buttons. It lives in the pane's `.slide-hud` markup (src/shell/markup.js) and follows the slide viewport's draws.
  *
  *   new SlideHud({ root, slideViewport, source, studyUid, seriesUid })
  *       root            the pane element (its own document and window are used: the pane may be on another screen)

@@ -21,8 +21,8 @@
 // zeros anywhere), and were then checked on 3,000 others: dcmnorm's own label let through 159 results over 15 mm wrong.
 // These rules took 525 of the 3,000, all of them within 6 mm in the anatomy that both series show. Far outside it a small
 // rotation adds up: 3 were over 5 mm wrong at the middle of the fixed series, the worst 13 mm. The price: of the results that
-// were right and had 40 mm in common, about half are refused, and since then more by the question of left and right
-// (registration-side.js; docs/viewer.md "Registering a prior" has the numbers).
+// are right and have 40 mm in common, more than half are refused, and more again where the files don't say which side it is
+// (registration-side.js; docs/viewer.md "Registering a prior" has the numbers of the last measurement).
 
 import { coded } from "./frame-jobs.js";
 import { along, bodiesAgree, bodyMap, boxOf, comesFrom, dot, legsApart } from "./registration-body.js";

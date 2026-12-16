@@ -27,6 +27,7 @@
  *    true-size calibration (setSurfaceCalibration), and back-to-back panes drawn without the gutter between them
  *    (paneJoins).
  */
+(function (DV, $) {
 class ViewportGrid {
   static PANE_COUNT_BY_LAYOUT = { "1x1": 1, "1x2": 2, "1x3": 3, "1x4": 4, "2x2": 4, "2x4": 8, "3x3": 9 };
   static MAIN_SURFACE = "main";
@@ -50,11 +51,16 @@ class ViewportGrid {
     // StudyInstanceUID of the study this viewer was opened for; a pane showing any other study
     // (a prior) says so in its HUD (_updatePriorLabels). Set by viewer.html via setCurrentStudy.
     this.currentStudyUid = null;
-    // Optional (studyEntry) => boolean veto for what may go on a NON-main surface pane - the
-    // patient-safety check SurfaceManager installs (a surface only ever shows the current patient).
-    this.surfaceStudyGuard = null;
+    // (studyEntry) => why that study may not go on screen, as the reader is told, or "". The patient-safety check that
+    // SurfaceManager installs when there is more than one window (every window shows the same patient). Without it the
+    // main grid takes any study, and another window's panes none.
+    this.studyGuard = null;
     // Optional hook called after any pane/selection change (layout, active pane, series switch).
     this.onPanesChanged = null;
+    // The same for session.layout (layout-state.js), which also hears of every picture and message of a pane.
+    this.onLayoutChanged = null;
+    // The reader chose a layout for the main grid in the Layout menu; it is laid out by now.
+    this.onLayoutChosen = null;
     // "studyUid|seriesIndex" of the active pane's series the last time _updateThumbnailHighlights
     // ran - lets it tell "the active pane's SERIES actually changed" (worth scrolling the series
     // panel to reveal) apart from "the active pane just stepped to a different frame/instance
@@ -63,7 +69,7 @@ class ViewportGrid {
     this._lastRevealedSeriesKey = null;
     // Cross-pane linking - one grid-wide instance, not per-pane (see its own header
     // comment for why).
-    this.paneLink = new PaneLinkController(this);
+    this.paneLink = new DV.PaneLinkController(this);
     // Display rules: mm per CSS px by surface id (setSurfaceCalibration), the tissue boxes of group members
     // (`sop:frame` -> box | null, shared so the same image in two panes is measured once), and whether a
     // _refreshDisplay is already scheduled.
@@ -93,10 +99,10 @@ class ViewportGrid {
   // this hide and a ToolbarOverflow relayout per image; have such a paint ask ViewportKinds.controlAllowed instead.
   _watchToolbarKind() {
     if (typeof MutationObserver === "undefined" || typeof document === "undefined") return;
-    const roots = ["patient-info-bar", "viewer-tool-settings"].map((id) => document.getElementById(id)).filter(Boolean);
+    const roots = ["patient-info-bar", "viewer-tool-settings"].map((id) => DV.byId(id)).filter(Boolean);
     if (!roots.length) return;
     this._kindObserver = new MutationObserver((records) => {
-      if (typeof ViewportKinds === "undefined" || !records.some((record) => ViewportKinds.isKindControl(record.target))) return;
+      if (typeof DV.ViewportKinds === "undefined" || !records.some((record) => DV.ViewportKinds.isKindControl(record.target))) return;
       const controller = this.activeController;
       if (controller && !this._destroyed && typeof controller._applyToolbarKind === "function") controller._applyToolbarKind();
     });
@@ -142,9 +148,9 @@ class ViewportGrid {
     });
     $("#btn-tool-histogram").on("click", (event) => {
       event.preventDefault();
-      dispatch((c) => hgpShowHistogram(c));
+      dispatch((c) => DV.hgpShowHistogram(c));
     });
-    $("#btn-copy-instance-metadata").on("click", () => copyInstanceMetadataJson());
+    $("#btn-copy-instance-metadata").on("click", () => DV.copyInstanceMetadataJson());
 
     // Explicit per-level Series/Instance/Frame stepping - see viewer.html's #btn-nav-group doc
     // and ViewportController.navigateSeries/navigateInstance/navigateSelectedImageFrames for how
@@ -289,7 +295,7 @@ class ViewportGrid {
       dispatch((c) => c._isVolumeRendering() && c.resetView());
     });
     // Standard views, crop box, MPR clip plane: src/viewer/volume-panel.js.
-    if (typeof wireVolumePanel === "function") wireVolumePanel(dispatch);
+    if (typeof DV.wireVolumePanel === "function") DV.wireVolumePanel(dispatch);
 
     $("#mpr-thickness-range").on("input", (event) => dispatch((c) => c.setMprSlabThickness(Number(event.currentTarget.value))));
     $("#mpr-projection-select").on("change", (event) => dispatch((c) => c.setMprSlabProjection(event.currentTarget.value)));
@@ -338,6 +344,9 @@ class ViewportGrid {
     });
     $("#link-zoompan-checkbox").on("change", (event) => {
       this.paneLink.setAspect("linkZoomPan", event.currentTarget.checked);
+    });
+    $("#link-lines-checkbox").on("change", (event) => {
+      this.paneLink.setLinesFromEveryPane(event.currentTarget.checked);
     });
     // Raw scanner coordinates across studies instead of the registration: an explicit, grid-wide choice.
     $("#link-scanner-checkbox").on("change", (event) => {
@@ -414,6 +423,7 @@ class ViewportGrid {
     $("#layout-select-menu a").on("click", (event) => {
       event.preventDefault();
       this.setLayout($(event.currentTarget).attr("data-layout"));
+      if (this.onLayoutChosen) this.onLayoutChosen();
     });
 
     // #viewer-tool-settings and #link-tool-panel float over the viewport/card row now (toolbar
@@ -485,7 +495,7 @@ class ViewportGrid {
     if (!controller) return null;
     // L with one pane: nothing to link with.
     if (group === "next" && this.controllers.length < 2) {
-      if (typeof setStatusText === "function") setStatusText("Link groups need more than one pane");
+      if (typeof DV.setStatusText === "function") DV.setStatusText("Link groups need more than one pane");
       return this.paneLink.groupOf(controller);
     }
     const next = group === "next" ? (this.paneLink.enabled ? this.paneLink.cyclePaneGroup(controller) : this.paneLink.groupOf(controller))
@@ -493,7 +503,7 @@ class ViewportGrid {
     if (next != null && !this.paneLink.enabled) this.setLinkEnabled(true);
     else this._afterLinkMembershipChanged();
     const where = this.controllers.length > 1 ? `Pane ${this.controllers.indexOf(controller) + 1}` : "This pane";
-    if (typeof setStatusText === "function") setStatusText(next ? `${where}: link group ${next}` : `${where}: not linked`);
+    if (typeof DV.setStatusText === "function") DV.setStatusText(next ? `${where}: link group ${next}` : `${where}: not linked`);
     return next;
   }
 
@@ -502,10 +512,10 @@ class ViewportGrid {
     if (how === "plane") {
       const planes = this.paneLink.groupByPlane();
       const names = Object.keys(planes).map((plane) => `${plane} ${planes[plane]}`);
-      if (typeof setStatusText === "function") setStatusText(names.length ? `Linked by plane: ${names.join(", ")}` : "Linked by plane: no pane shows a plane, all in A");
+      if (typeof DV.setStatusText === "function") DV.setStatusText(names.length ? `Linked by plane: ${names.join(", ")}` : "Linked by plane: no pane shows a plane, all in A");
     } else {
       this.paneLink.linkAllPanes();
-      if (typeof setStatusText === "function") setStatusText("Every pane linked (group A)");
+      if (typeof DV.setStatusText === "function") DV.setStatusText("Every pane linked (group A)");
     }
     if (!this.paneLink.enabled) this.setLinkEnabled(true);
     else this._afterLinkMembershipChanged();
@@ -539,31 +549,34 @@ class ViewportGrid {
 
     // A host's report editor hotkeys (its global ViewerReporting): not while typing in a field.
     this._onReadingHotkeyKeyDown = (event) => {
-      const target = event.target;
-      const tag = target && target.tagName;
-      const field = tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || !!(target && target.isContentEditable);
-      if (field || event.defaultPrevented || movieDialogOpen()) return;
+      const target = DV.eventElement(event);
+      if (!target || DV.isField(target) || event.defaultPrevented || movieDialogOpen()) return;
       if (typeof ViewerReporting !== "undefined" && ViewerReporting.handleHotkey) ViewerReporting.handleHotkey(event);
     };
 
-    this._onShortcutKeyDown = (event) => {
-      if (event.ctrlKey || event.metaKey || event.altKey || movieDialogOpen()) return;
-      const target = event.target;
-      const tag = target && target.tagName;
-      if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || (target && target.isContentEditable)) return;
+    this._onShortcutKeyDown = (pressed) => {
+      const modified = pressed.ctrlKey || pressed.metaKey || pressed.altKey;
+      if ((modified && !DV.viewerConfig) || movieDialogOpen()) return;
+      const target = DV.eventElement(pressed);
+      if (!target || DV.isField(target)) return;
       // Adjusting or previewing a registration: Enter/Esc and the arrow keys are its own first, whatever kind the active
       // pane is (the adjustment acts on its own pane, not the active one).
-      if (this.paneLink.registration && this.paneLink.registration.handleKey(event)) {
-        event.preventDefault();
+      if (!modified && this.paneLink.registration && this.paneLink.registration.handleKey(pressed)) {
+        pressed.preventDefault();
         return;
       }
+      // An extension's: none of the viewer's, which its registration was refused (src/extensions/registry.js).
+      if (DV.viewerExtensions && DV.viewerExtensions.key(pressed)) return;
+      // From here on the keys are the commands' own: what the host's config gave a command stands for it.
+      const event = DV.viewerConfig ? DV.viewerConfig.command(pressed) : pressed;
+      if (!event) return;
       // Tools by viewport kind (viewport-kinds.js): a key that stands for a control the active pane's kind can't use
       // does nothing there, before any tool, measuring, key image or navigation dispatch below.
-      if (typeof ViewportKinds !== "undefined") {
+      if (typeof DV.ViewportKinds !== "undefined") {
         const active = this.activeController;
         // Shift+Up/Down (series navigation) is named apart from the plain arrows (frame / instance navigation).
         const key = event.shiftKey && (event.key === "ArrowUp" || event.key === "ArrowDown") ? `shift+${event.key}` : event.key;
-        if (!ViewportKinds.shortcutAllowed(ViewportKinds.viewportKindOf(active), key, ViewportKinds.kindOptionsOf(active))) return;
+        if (!DV.ViewportKinds.shortcutAllowed(DV.ViewportKinds.viewportKindOf(active), key, DV.ViewportKinds.kindOptionsOf(active))) return;
       }
 
       // Shift+Up/Down changes SERIES (checked before the plain Up/Down handling below, since
@@ -627,14 +640,14 @@ class ViewportGrid {
       }
 
       if (event.key.toLowerCase() === "a") {
-        dispatch((c) => c.selectWindowLevelPreset(VC_WINDOW_LEVEL_AUTO_INDEX));
+        dispatch((c) => c.selectWindowLevelPreset(DV.VC_WINDOW_LEVEL_AUTO_INDEX));
         event.preventDefault();
         return;
       }
       if (event.key >= "0" && event.key <= "9") {
         // "0" is the "Default" entry (index -1), "1"-"9" are windowLevelPresets[0..8] - see the
         // matching (n) hint added to each dropdown item in updateWindowLevelPresetToolbar().
-        const presetIndex = event.key === "0" ? VC_WINDOW_LEVEL_DEFAULT_INDEX : Number(event.key) - 1;
+        const presetIndex = event.key === "0" ? DV.VC_WINDOW_LEVEL_DEFAULT_INDEX : Number(event.key) - 1;
         dispatch((c) => c.selectWindowLevelPreset(presetIndex));
         event.preventDefault();
         return;
@@ -642,8 +655,8 @@ class ViewportGrid {
 
       // K: mark/unmark the active pane's image as a key image (src/viewer/key-images.js; only with study.key_images).
       // In tile mode K marks the tile under the pointer, else the first tile.
-      if (event.key.toLowerCase() === "k" && typeof KeyImages !== "undefined" && KeyImages.isActive()) {
-        return void (KeyImages.toggleActive({ cell: ViewportGrid.tileUnderPointer(this.activeController) }), event.preventDefault());
+      if (event.key.toLowerCase() === "k" && typeof DV.KeyImages !== "undefined" && DV.KeyImages.isActive()) {
+        return void (DV.KeyImages.toggleActive({ cell: ViewportGrid.tileUnderPointer(this.activeController) }), event.preventDefault());
       }
       // Measurements: Delete/Backspace removes the selected one, Esc cancels drawing or deselects, and
       // M G O E X F Q T pick a measuring tool (again: back to the default tool). Not A (auto W/L), R (report),
@@ -664,7 +677,7 @@ class ViewportGrid {
 
       // H: hide / show the active pane's fused overlay; [ ]: its opacity -/+ 10% (fusion.js). Only with an
       // overlay on the pane; otherwise the keys do nothing.
-      if (typeof PaneFusion !== "undefined" && this.activeController && PaneFusion.handleKey(this.activeController, event)) {
+      if (typeof DV.PaneFusion !== "undefined" && this.activeController && DV.PaneFusion.handleKey(this.activeController, event)) {
         event.preventDefault();
         return;
       }
@@ -862,7 +875,7 @@ class ViewportGrid {
   // KOS/PR/SR/PDF); when those run out, the first unused diagnostic series before it; -1 leaves the pane empty.
   static nextSeriesForNewPane(seriesList, fromIndex, occupied) {
     const list = seriesList || [];
-    const diagnostic = (series) => (typeof classifySeries === "function" ? classifySeries(series).diagnostic : true);
+    const diagnostic = (series) => (typeof DV.classifySeries === "function" ? DV.classifySeries(series).diagnostic : true);
     const usable = (index) => index !== fromIndex && !(occupied && occupied.has(index)) && diagnostic(list[index]);
     for (let index = fromIndex + 1; index < list.length; index++) if (usable(index)) return index;
     for (let index = 0; index < fromIndex && index < list.length; index++) if (usable(index)) return index;
@@ -871,7 +884,7 @@ class ViewportGrid {
 
   // position = the pane's place within its own surface (0 = that surface's first pane).
   _createController(surface, position, { autoFill = true } = {}) {
-    const controller = new ViewportController({
+    const controller = new DV.ViewportController({
       index: this.controllers.length,
       studyStore: this.studyStore,
       source: this.source,
@@ -884,6 +897,9 @@ class ViewportGrid {
       paneLink: this.paneLink,
     });
     controller.surfaceId = surface.id;
+    controller.onOverlayChanged = () => this._updatePatientLines();
+    controller.onPainted = () => this.onLayoutChanged && this.onLayoutChanged();
+    controller.checkStudy = (entry) => this.checkStudy(controller, entry);
     controller.displayTissueBoxes = this._tissueBoxes;
     controller.getScreenCalibration = () => this.surfaceCalibration(controller.surfaceId);
     controller.onDisplayChanged = () => this._scheduleDisplayRefresh();
@@ -910,12 +926,12 @@ class ViewportGrid {
       this.setActiveIndex(paneIndex);
       this.activateSeriesInPane(paneIndex, payload.studyUid, payload.seriesIndex, viewRequestedAt).catch((error) => {
         console.error(error);
-        setStatusText(error.message || "Failed to load series");
+        controller.setStatusText(error.message || "Failed to load series");
       });
     });
 
     // The lower part of a pane is a fusion drop target while a thumbnail is dragged over it (fusion.js).
-    if (typeof PaneFusion !== "undefined") PaneFusion.attachDropZone(this, controller);
+    if (typeof DV.PaneFusion !== "undefined") DV.PaneFusion.attachDropZone(this, controller);
 
     // Where the pointer is over the pane, for K on a tile (tileUnderPointer).
     viewportArea.on("mousemove", (event) => {
@@ -948,7 +964,8 @@ class ViewportGrid {
     const HUD_MENUS = ".hud-registration, [data-hud-menu]";
     viewportArea.on("click", HUD_MENUS, (event) => {
       event.stopPropagation();
-      if (typeof ViewportContextMenu === "undefined") return;
+      // A line of a tool that the host's config hides is text (src/config/apply.js).
+      if (typeof DV.ViewportContextMenu === "undefined" || event.currentTarget.hasAttribute("data-dv-plain")) return;
       const paneIndex = this.controllers.indexOf(controller);
       if (paneIndex < 0) return;
       this.setActiveIndex(paneIndex);
@@ -958,7 +975,7 @@ class ViewportGrid {
       const below = !opener.closest(".viewport-hud-bottom-left, .viewport-hud-bottom-right");
       // The fusion colour bar sits at the right edge: its menu opens to the left of it.
       const right = !!opener.closest(".viewport-hud-bottom-right") || opener.classList.contains("fusion-colorbar");
-      ViewportContextMenu.open({
+      DV.ViewportContextMenu.open({
         grid: this, controller, clientX: rect.left, clientY: below ? rect.bottom + 2 : rect.top - 2, only, opener,
         anchor: below ? "below" : "above", alignRight: right, anchorRight: right && opener.classList.contains("fusion-colorbar") ? rect.left - 2 : rect.right,
       });
@@ -968,7 +985,7 @@ class ViewportGrid {
     // Right-click: the pane's tool menu (src/viewer/viewport-context-menu.js). Shift+right-click,
     // a form field (a text annotation being typed) and selected report text keep the browser's own menu.
     viewportArea.on("contextmenu", (event) => {
-      if (typeof ViewportContextMenu === "undefined" || event.shiftKey) return;
+      if (typeof DV.ViewportContextMenu === "undefined" || event.shiftKey) return;
       const target = event.target;
       if (target && target.closest && target.closest("input, textarea, select, [contenteditable]")) return;
       if (target && target.closest && target.closest(".viewer-sr")) {
@@ -979,7 +996,11 @@ class ViewportGrid {
       const paneIndex = this.controllers.indexOf(controller);
       if (paneIndex < 0) return;
       this.setActiveIndex(paneIndex);
-      ViewportContextMenu.open({ grid: this, controller, clientX: event.clientX, clientY: event.clientY });
+      const { clientX, clientY } = event;
+      // Of a press that may turn into a drag, the menu comes when it is over: it is for what was pressed on.
+      const content = controller.shownContent();
+      const open = () => DV.ViewportContextMenu.open({ grid: this, controller, clientX, clientY, content });
+      if (!controller.deferMenu(open)) open();
     });
 
     // Auto-populate a newly-created pane from the CURRENT study's (pane 0's) own series, continuing on from
@@ -1012,7 +1033,7 @@ class ViewportGrid {
 
   _afterPanesChanged() {
     // An open pane menu describes the panes as they were.
-    if (typeof ViewportContextMenu !== "undefined") ViewportContextMenu.close();
+    if (typeof DV.ViewportContextMenu !== "undefined") DV.ViewportContextMenu.close();
     this.controllers.forEach((controller, i) => controller.setActive(i === this.activeIndex));
     this._recomputeStudyVisibility();
     this._updateThumbnailHighlights();
@@ -1023,12 +1044,18 @@ class ViewportGrid {
     this._scheduleDisplayRefresh();
     this.onActiveControllerChanged(this.activeController);
     if (this.onPanesChanged) this.onPanesChanged();
+    if (this.onLayoutChanged) this.onLayoutChanged();
   }
 
   setCurrentStudy(studyUid) {
     // Another study: its crosshair point does not carry over.
     if ((studyUid || null) !== this.currentStudyUid) this.paneLink.clearCrosshair();
     this.currentStudyUid = studyUid || null;
+    this._updatePriorLabels();
+  }
+
+  // What the panes say of their studies, again: a study's metadata, the date format or the host's config changed.
+  refreshStudyText() {
     this._updatePriorLabels();
   }
 
@@ -1045,6 +1072,29 @@ class ViewportGrid {
       const $label = controller.$root.find(".hud-prior");
       if ($label.text() !== label) $label.text(label);
       $label.toggleClass("hidden", !label);
+      if (DV.viewerConfig) DV.viewerConfig.paintPane(controller.$root[0], entry && entry.metadata);
+    });
+    this._updatePatientLines();
+    // The documents window and its button follow the study of the active pane (src/viewer/documents-window.js).
+    if (this.onStudyContext) this.onStudyContext();
+  }
+
+  // Whose study a pane or its overlay shows, in its HUD, when the source says it is the open patient's and its header
+  // has other details (hanging-protocol.js hasOtherDetails): the window names the open study's patient only.
+  _updatePatientLines() {
+    const current = this.currentStudyUid ? this.studyStore.getEntry(this.currentStudyUid) : null;
+    this.controllers.forEach((controller) => {
+      const overlay = controller._fusion && controller._fusion.overlay;
+      const lineOf = (entry) => {
+        if (!entry || !DV.hasOtherDetails(this.source, current, entry)) return "";
+        return DV.SurfaceManager.patientLine(entry.metadata, (date) => DVDateFormat.format(date));
+      };
+      const shown = lineOf(controller.studyEntry);
+      const over = overlay && overlay.studyEntry !== controller.studyEntry ? lineOf(overlay.studyEntry) : "";
+      const line = [shown, over && `Overlay: ${over}`].filter(Boolean).join("\n");
+      const $line = controller.$root.find(".hud-patient");
+      if ($line.text() !== line) $line.text(line);
+      $line.toggleClass("hidden", !line);
     });
   }
 
@@ -1054,7 +1104,7 @@ class ViewportGrid {
   static priorLabel(yyyymmdd, currentYyyymmdd) {
     const d = String(yyyymmdd || "");
     if (!/^\d{8}$/.test(d)) return "OTHER STUDY";
-    const date = `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}`;
+    const date = DVDateFormat.format(d);
     const cur = String(currentYyyymmdd || "");
     return /^\d{8}$/.test(cur) && d < cur ? `PRIOR ${date}` : date;
   }
@@ -1078,6 +1128,7 @@ class ViewportGrid {
     });
     this.onActiveControllerChanged(this.activeController);
     if (this.onPanesChanged) this.onPanesChanged();
+    if (this.onLayoutChanged) this.onLayoutChanged();
   }
 
   // A study in several panes: the active pane's selection leads its queue, else the first pane's; the others'
@@ -1193,25 +1244,18 @@ class ViewportGrid {
     if (!controller) return;
     const byProtocol = !!options && options.source === "protocol";
     const claim = byProtocol ? null : {
-      attempt: (controller._readerAttempt = (controller._readerAttempt || 0) + 1),
       userAssigned: controller.userAssigned,
       reservedMessage: controller.reservedMessage,
+      attempt: controller.claimForReader(),
     };
-    if (claim) {
-      controller.userAssigned = true;
-      controller.clearReserved();
-    }
+    if (claim) controller.clearReserved();
     try {
       let entry = this.studyStore.getEntry(studyUid);
       if (!entry || !entry.loaded) {
         entry = await this.studyStore.getOrLoadStudy(studyUid, loadTriggeredAt);
       }
       if (controller.destroyed || (byProtocol && (controller.userAssigned || (options.isStale && options.isStale())))) return;
-      // Patient safety: a secondary-screen pane only ever shows the current patient. Fails
-      // closed: without a guard installed nothing goes on a secondary screen.
-      if (controller.surfaceId && controller.surfaceId !== ViewportGrid.MAIN_SURFACE && !(this.surfaceStudyGuard && this.surfaceStudyGuard(entry))) {
-        throw new Error("Not shown on the secondary screen: a different patient");
-      }
+      this.checkStudy(controller, entry);
       if (options && options.prefetch === "series") this.studyStore.enqueueSingleSeriesPrefetch(entry, seriesIndex);
       else this.studyStore.initializeStudyPrefetchQueue(entry);
       // The pane's display rule is for this series only; without one (the reader's choice) none.
@@ -1220,16 +1264,27 @@ class ViewportGrid {
     } catch (error) {
       if (claim && claim.attempt === controller._readerAttempt && !controller.destroyed) {
         if (claim.reservedMessage != null && !controller.studyEntry) controller.showReserved(claim.reservedMessage);
+        else if (error.refused && !controller.studyEntry) controller.showInstead(error.message, error.studyEntry);
         controller.userAssigned = claim.userAssigned;
       }
       throw error;
     }
   }
 
+  // Patient safety: throws when `entry` may not go in this pane (studyGuard), an error that is `refused` and has the
+  // `studyEntry`. Every load of a pane asks (ViewportController.loadStudySeries), and so does an overlay (PaneFusion).
+  checkStudy(controller, entry) {
+    const main = (controller.surfaceId || ViewportGrid.MAIN_SURFACE) === ViewportGrid.MAIN_SURFACE;
+    const lost = !main && (!this.studyGuard || !this.surfaces.has(controller.surfaceId));
+    let refusal = this.studyGuard ? this.studyGuard(entry) : "";
+    if (lost) refusal = "Not shown: this window is not the viewer's any more";
+    if (refusal) throw Object.assign(new Error(refusal), { refused: true, studyEntry: entry });
+  }
+
   // ---- Display rules across panes (docs/hanging-screens.md section 7) ----
 
   // A screen's true-size calibration: millimetres per CSS pixel of surface `surfaceId` (ViewportGrid.MAIN_SURFACE for
-  // this window), from the reading station's "Calibrate size"; null forgets it (96 dpi is assumed, "uncalibrated").
+  // this window), from the host's station (mmPerPx); null forgets it (96 dpi is assumed, "uncalibrated").
   setSurfaceCalibration(surfaceId, mmPerPx) {
     const id = surfaceId || ViewportGrid.MAIN_SURFACE;
     const value = Number(mmPerPx) > 0 ? Number(mmPerPx) : null;
@@ -1345,3 +1400,7 @@ class ViewportGrid {
 
 // Node (test/add-objects.test.js); a no-op in the browser, where ViewportGrid is a plain global.
 if (typeof module !== "undefined" && module.exports) module.exports = { ViewportGrid };
+
+// What other files use.
+Object.assign(DV, { ViewportGrid });
+})((globalThis.DV = globalThis.DV || {}), globalThis.DV.$);

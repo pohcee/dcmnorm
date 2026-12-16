@@ -159,6 +159,6 @@ test("the default help URL is a docs file of this repository on GitHub", () => {
   assert.ok(Branding.helpUrl.startsWith(prefix), Branding.helpUrl);
   const file = Branding.helpUrl.slice(prefix.length);
   assert.ok(fs.statSync(path.join(root, "..", file)).isFile(), `${file} exists`);
-  const html = fs.readFileSync(path.join(root, "app/index.html"), "utf8");
+  const html = fs.readFileSync(path.join(root, "src/shell/markup.js"), "utf8");
   assert.ok(html.includes(`href="${Branding.helpUrl}" data-dv-brand="help"`), "the page's markup has the same link");
 });

@@ -3,12 +3,13 @@
 // nothing on the panes.
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const DV = (globalThis.DV = globalThis.DV || {});
 const FR = require("../src/viewer/frame-registry.js");
 const { PaneRegistration } = require("../src/viewer/registration-controller.js");
 const { plgSideRelation, plgSidesOf, plgStatedSide, plgText } = require("../src/viewer/pane-link-geometry.js");
-const { SurfaceManager } = require("../src/viewer/surface-manager.js");
+const { studyRefusal } = require("../src/viewer/hanging-protocol.js");
 
-Object.assign(globalThis, FR, {
+Object.assign(DV, FR, {
   FR_REGISTRABLE_MODALITIES: new Set(["CT", "MR", "PT"]),
   getSeriesImageInstances: (series) => series.instances.filter((i) => !i.kind || i.kind === "image"),
   mprSub: (a, b) => a.map((v, i) => v - b[i]),
@@ -20,7 +21,7 @@ Object.assign(globalThis, FR, {
   plgSidesOf,
   plgText,
   plgPatientPointFromPixel: (basis, px, py) => basis.origin.map((v, i) => v + px * basis.mmPerPxCol * basis.rowDir[i] + py * basis.mmPerPxRow * basis.colDir[i]),
-  SurfaceManager,
+  studyRefusal,
   getSeriesDisplayLabel: (series) => series.seriesDescription,
 });
 
@@ -787,4 +788,16 @@ test("no sentence of a line's title ends with two full stops", async () => {
   const { title } = r.registration.hudFor(r.prior);
   assert.match(title, /Re-sync here\. The two studies/);
   assert.doesNotMatch(title, /\.\./);
+});
+
+test("a source that says whose studies these are is believed, whatever their headers say", async () => {
+  for (const same of [true, false]) {
+    const r = rig();
+    r.grid.source.samePatient = (open, other) => same && open === CURRENT && other === "2.25.2";
+    r.prior.studyEntry.metadata = { series: [], ...(same ? { PatientID: "UNKNOWN" } : PATIENT) };
+    r.registration.update();
+    await tick();
+    assert.equal(r.asked.length, same ? 1 : 0);
+    if (!same) assert.match(r.hud(), /patient not confirmed/);
+  }
 });

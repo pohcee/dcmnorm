@@ -1271,6 +1271,7 @@ test("pool: a queued job's priority can be raised", async () => {
         },
       }),
   });
+  await pool.started;
   const block = pool.run("x", { tag: "block" }, { priority: "texture" });
   const background = pool.run("x", { tag: "background" }, { priority: "background" });
   const texture = pool.run("x", { tag: "texture" }, { priority: "texture" });

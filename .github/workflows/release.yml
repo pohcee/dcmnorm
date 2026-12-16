@@ -8,7 +8,8 @@ name: Build and release
 #   push of a v*.*.* tag         the same plus the binding builds, then publish: GitHub release,
 #                                crates.io (`dcmnorm`, `dcmnorm-cli`, `dcmtalk` and the
 #                                `dcmnorm-*` library crates), PyPI (`dcmnorm` wheels), npm
-#                                (`dcmnorm` + `@dcmnorm/<platform>`) and Maven Central (`com.pohcee:dcmnorm` + `dcmnorm-natives`,
+#                                (`dcmnorm` + `@dcmnorm/<platform>`, `dcmnorm-wasm`, `dcmnorm-viewer`)
+#                                and Maven Central (`com.pohcee:dcmnorm` + `dcmnorm-natives`,
 #                                plus relocation POMs for the old `dcmnorm-java` names)
 #   workflow_dispatch            run on a ref by hand: builds the bindings too; on a tag ref it
 #                                publishes like a tag push
@@ -21,8 +22,9 @@ name: Build and release
 #
 # Every publishing job needs the tests, the package checks, every CLI build and every binding
 # build to pass. Each registry is switched on by its own repository variable (CRATES_PUBLISH,
-# PYPI_PUBLISH, NPM_PUBLISH, MAVEN_PUBLISH = "true") once its one-time setup is done:
-# packaging/README.md. crates.io, PyPI and npm use Trusted Publishing (OIDC, no token stored);
+# PYPI_PUBLISH, NPM_PUBLISH, MAVEN_PUBLISH = "true") once its one-time setup is done, and
+# dcmnorm-viewer on npm by VIEWER_PUBLISH as well: packaging/README.md. crates.io, PyPI and npm use
+# Trusted Publishing (OIDC, no token stored);
 # Maven Central uses a Central Portal token and a GPG key from secrets.
 
 on:
@@ -1062,6 +1064,42 @@ jobs:
         with:
           path: _site
 
+  build-viewer:
+    name: Viewer (npm package)
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
+    needs: [build-wasm]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Download the WASM package
+        uses: actions/download-artifact@v8
+        with:
+          name: wasm-pkg
+          path: bindings/wasm/pkg
+
+      - name: Build and check the package
+        working-directory: viewer
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run sync-wasm
+          node --test test/package-build.test.js
+          npm run build:package
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v7
+        with:
+          name: viewer-pkg
+          path: viewer/dist/package/**
+          if-no-files-found: error
+
   # --- Publish ----------------------------------------------------------------------------------
 
   github-release:
@@ -1247,6 +1285,52 @@ jobs:
         run: |
           set -euo pipefail
           cp ../../LICENSE ../../NOTICE .
+          name=$(node -p "require('./package.json').name")
+          version=$(node -p "require('./package.json').version")
+          if npm view "$name@$version" version > /dev/null 2>&1; then
+            echo "$name@$version is already published"
+            exit 0
+          fi
+          tag=latest
+          case "$version" in *-*) tag=next ;; esac
+          npm publish --provenance --access public --tag "$tag"
+
+  # Not in any other job's `needs:`, and neither is build-viewer: whatever is wrong with the viewer's package, the
+  # others and the site are published.
+  npm-viewer:
+    name: Publish the viewer to npm
+    if: startsWith(github.ref, 'refs/tags/') && vars.NPM_PUBLISH == 'true' && vars.VIEWER_PUBLISH == 'true'
+    needs: [npm, build-viewer]
+    runs-on: ubuntu-24.04
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/dcmnorm-viewer
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      - name: Update npm
+        # Trusted Publishing (OIDC) needs npm 11.5.1 or newer.
+        run: npm install -g npm@^11.5.1 && npm --version
+
+      - name: Download the viewer package
+        uses: actions/download-artifact@v8
+        with:
+          name: viewer-pkg
+          path: viewer-package
+
+      - name: Publish dcmnorm-viewer
+        working-directory: viewer-package
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
           name=$(node -p "require('./package.json').name")
           version=$(node -p "require('./package.json').version")
           if npm view "$name@$version" version > /dev/null 2>&1; then

@@ -13,7 +13,8 @@ import { coded, frameCountOf, wireFile } from "./frame-jobs.js";
 import { checkVolumeImages } from "./volume-texture.js";
 
 const IDLE_MS = 30000;
-// A read that never comes back (a file on a share that went away).
+// The limit of a whole run: a read that never comes back (a file on a share that went away). A worker says nothing while it
+// computes, so the pool waits for it as long. A run whose worker breaks isn't given to another one: it would break that too.
 const MAX_MS = 5 * 60000;
 
 const uid = (value) => String(value || "").trim();
@@ -104,7 +105,7 @@ export function createRegistrar({ createWorker, idleMs = IDLE_MS, maxMs = MAX_MS
       finish(job, { worker: false });
     }, maxMs);
     try {
-      if (!lane) lane = createDecodePool({ workers: 1, createWorker });
+      if (!lane) lane = createDecodePool({ workers: 1, createWorker, limitOf: () => maxMs, onBroken: () => {} });
     } catch (error) {
       job.reject(coded("LOCAL_WORKER_FAILED", `the registration worker could not start: ${error.message}`));
       finish(job);

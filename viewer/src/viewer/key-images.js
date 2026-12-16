@@ -37,9 +37,11 @@
  */
 (function (root, factory) {
   if (typeof module === "object" && module.exports) module.exports = factory();
-  else root.KeyImages = factory();
+  else root.DV.KeyImages = factory();
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
+  const DV = (globalThis.DV = globalThis.DV || {});
+  const $ = DV.$;
 
   const MAX_ITEMS = 200;
 
@@ -209,65 +211,12 @@
   let ctx = null; // { studyUid, grid, studyStore, store, thumbs: Map<key, dataUrl>, stored: {key: kosSop}, title, listeners }
 
   const status = (text) => {
-    if (typeof setStatusText === "function") setStatusText(text); // eslint-disable-line no-undef
+    if (typeof DV.setStatusText === "function") DV.setStatusText(text); // eslint-disable-line no-undef
   };
   const esc = (s) =>
     String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
   // The Key images section of the sidebar's Findings tab (src/viewer/findings-panel.js), the HUD star and the menus.
-  const STYLE = `
-    .key-images-strip { flex: 0 0 auto; padding: 6px 8px 8px; font-size: 12px; }
-    .key-images-strip[hidden] { display: none; }
-    .kis-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
-    .kis-head .kis-title { font-weight: 600; flex: 1 1 auto; white-space: nowrap; }
-    .kis-head .kis-title .glyphicon { color: #ffb547; }
-    .kis-more-btn { border: 0; background: none; color: var(--text-muted, #999); padding: 0 4px; font-size: 14px; line-height: 1; border-radius: 3px; }
-    .kis-more-btn:hover, .kis-more-btn:focus { color: #fff; background: rgba(255,255,255,.08); outline: none; }
-    .kis-more-btn[hidden] { display: none; }
-    .kis-note { flex: 1 0 100%; display: flex; min-width: 0; }
-    .kis-note[hidden] { display: none; }
-    .kis-note select { max-width: 100%; height: 20px; padding: 0 2px 0 6px; font-size: 11px; color: #ddd; background: rgba(255,255,255,.06);
-      border: 1px solid var(--border-color, #444); border-radius: 10px; cursor: pointer; }
-    .kis-note select:hover, .kis-note select:focus { border-color: #ffb547; outline: none; }
-    .kis-note select option { background: #222; color: #eee; }
-    .kis-hint { color: var(--text-muted, #999); margin-top: 6px; line-height: 1.4; }
-    .kis-held { margin-top: 6px; padding: 4px 6px; border: 1px solid #ffb547; border-radius: 3px; color: #ffd28a; line-height: 1.4; }
-    .kis-held[hidden] { display: none; }
-    .kis-over { margin-top: 6px; padding: 4px 6px; border: 1px solid #ff7a6b; border-radius: 3px; color: #ffb3aa; line-height: 1.4; }
-    .kis-over[hidden] { display: none; }
-    .kis-held button { margin-left: 6px; border: 1px solid #ffb547; background: none; color: #ffd28a; border-radius: 3px; font-size: 11px; padding: 0 6px; }
-    .kis-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; padding: 6px 0 0; }
-    .kis-tile { position: relative; min-width: 0; cursor: pointer; color: #ddd; border-radius: 3px; outline: none; }
-    .kis-pic { position: relative; aspect-ratio: 1 / 1; border: 1px solid var(--border-color, #444); border-radius: 3px;
-      background: #000 center / contain no-repeat; display: flex; align-items: center; justify-content: center; }
-    .kis-pic .kis-placeholder { color: #666; font-size: 20px; }
-    .kis-tile:hover .kis-pic, .kis-tile:focus .kis-pic { border-color: #ffb547; }
-    .kis-label { display: block; font-size: 11px; line-height: 1.3; margin-top: 2px; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-      color: var(--text-muted, #aaa); font-variant-numeric: tabular-nums; }
-    .kis-mark { position: absolute; top: 2px; left: 3px; font-size: 11px; line-height: 1; text-shadow: 0 0 2px #000; }
-    .kis-tile.is-stored .kis-mark { color: #7ad27a; }
-    .kis-tile.is-held .kis-pic { border-style: dashed; border-color: #ffb547; }
-    .kis-tile:not(.is-stored):not(.is-held) .kis-mark { top: 5px; left: 5px; width: 7px; height: 7px; border-radius: 50%; background: #ffb547; box-shadow: 0 0 0 1px rgba(0,0,0,.6); }
-    .kis-remove { position: absolute; top: 2px; right: 2px; border: 0; border-radius: 3px; background: rgba(0,0,0,.75); color: #fff; font-size: 12px; line-height: 1;
-      padding: 1px 4px; cursor: pointer; opacity: 0; }
-    .kis-tile:hover .kis-remove, .kis-tile:focus-within .kis-remove { opacity: 1; }
-    .kis-remove:hover, .kis-remove:focus { color: #ff6b6b; opacity: 1; }
-    .hud-key { pointer-events: auto; cursor: pointer; display: block; margin: 0 0 4px auto; width: 24px; height: 24px; border-radius: 50%;
-      border: 1px solid rgba(255,255,255,.35); background: rgba(0,0,0,.55); color: #fff; padding: 0; font-size: 12px; }
-    .hud-key:hover { background: rgba(0,0,0,.8); border-color: rgba(255,255,255,.65); }
-    .hud-key.is-key { color: #ffb547; border-color: #ffb547; }
-    .kis-menu { position: fixed; z-index: 2000; background: #222; border: 1px solid #555; border-radius: 3px; padding: 2px 0; min-width: 170px; }
-    .kis-menu button { display: block; width: 100%; text-align: left; background: none; border: 0; color: #eee; padding: 5px 12px; font-size: 12px; }
-    .kis-menu button:hover, .kis-menu button:focus { background: #3a3a3a; outline: none; }
-  `;
-  function ensureStyle(doc) {
-    if (!doc || doc.getElementById("key-images-style")) return;
-    const el = doc.createElement("style");
-    el.id = "key-images-style";
-    el.textContent = STYLE;
-    (doc.head || doc.documentElement).appendChild(el);
-  }
-
   // The key-image reference for what pane `c` shows, or null (nothing, a document, an MPR plane, another study).
   // In tile mode, tile `cell`'s image (the first tile's when none is given, which is what the pane's star shows).
   function paneRef(c, cell = 0) {
@@ -299,12 +248,13 @@
 
   function thumbFromPane(c, key) {
     if (typeof c.captureSnapshot !== "function") return;
+    const mine = ctx;
     Promise.resolve(c.captureSnapshot({ maxDim: 112 }))
       .then((shot) => {
         if (!shot || !shot.blob) return;
         const reader = new FileReader();
         reader.onload = () => {
-          if (!ctx) return;
+          if (ctx !== mine) return; // closed meanwhile
           ctx.thumbs.set(key, reader.result);
           renderStrip();
         };
@@ -400,6 +350,9 @@
     return toggleController(ctx.grid.activeController, options);
   }
 
+  // Whether the host's config has key images (config.allow.keyImages); without it, what is marked already is kept.
+  const offered = () => !DV.viewerConfig || DV.viewerConfig.allowed("keyImages");
+
   // The star on every pane's HUD (top right, above the reset button); filled when what the pane shows is marked.
   function refreshStars() {
     if (!ctx) return;
@@ -408,7 +361,6 @@
       let $star = c.$root.find(".hud-key");
       if (!$star.length) {
         const doc = c.$root[0].ownerDocument;
-        ensureStyle(doc);
         $star = $('<button type="button" class="hud-key" aria-pressed="false"><span class="glyphicon glyphicon-star-empty"></span></button>');
         $star.on("click", (event) => {
           event.preventDefault();
@@ -421,11 +373,13 @@
       }
       const ref = paneKeyRef(c);
       const marked = !!ref && ctx.store.has(ref);
-      const shown = !!ref;
-      if ($star[0].dataset.state !== `${shown}:${marked}`) {
-        $star[0].dataset.state = `${shown}:${marked}`;
+      const shown = !!ref && offered();
+      const key = DV.viewerConfig ? DV.viewerConfig.keyFor("K") : "K";
+      const hint = key ? ` (${key})` : "";
+      if ($star[0].dataset.state !== `${shown}:${marked}${hint}`) {
+        $star[0].dataset.state = `${shown}:${marked}${hint}`;
         $star.toggle(shown).toggleClass("is-key", marked).attr("aria-pressed", String(marked));
-        $star.attr("title", marked ? "Remove from key images (K)" : "Add to key images (K)");
+        $star.attr("title", `${marked ? "Remove from key images" : "Add to key images"}${hint}`);
         $star.find(".glyphicon").toggleClass("glyphicon-star", marked).toggleClass("glyphicon-star-empty", !marked);
       }
     }
@@ -438,24 +392,26 @@
     const list = (entry && entry.seriesList) || [];
     let index = list.findIndex((s) => (s.instances || []).some((i) => i.sopInstanceUID === ref.sop));
     // Any instance of a slide (another level, OVERVIEW, LABEL) shows the slide's own thumbnail, never that instance.
-    if (index < 0 && typeof slideOwnsSop === "function") index = list.findIndex((s) => slideOwnsSop(s, ref.sop)); // eslint-disable-line no-undef
+    if (index < 0 && typeof DV.slideOwnsSop === "function") index = list.findIndex((s) => DV.slideOwnsSop(s, ref.sop)); // eslint-disable-line no-undef
     if (index < 0) index = list.findIndex((s) => s.seriesInstanceUID === ref.series);
     if (index < 0) return null;
     const sel = `#studies-accordion .thumb-item[data-study-uid="${ctx.studyUid.replace(/["\\]/g, "")}"][data-index="${index}"] .series-thumb-media img`;
-    const img = document.querySelector(sel);
+    const img = DV.root.querySelector(sel);
     const src = img && img.getAttribute("src");
     return src || null;
   }
   function thumbFor(ref) {
     return ctx.thumbs.get(refKey(ref)) || seriesThumbUrl(ref);
   }
-  const picStyle = (url) => `background-image:url('${String(url).replace(/['\\]/g, (c) => `\\${c}`)}')`;
+  function showPicture(pic, url) {
+    pic.style.backgroundImage = `url('${String(url).replace(/['\\]/g, (c) => `\\${c}`)}')`;
+  }
 
   // Tiles drawn before their series' thumbnail had loaded: filled in by the star poll once it has.
   function fillMissingThumbs() {
     if (!ctx || !ctx.missingThumbs) return;
     let missing = 0;
-    for (const tile of document.querySelectorAll("#key-images-strip .kis-tile.no-pic")) {
+    for (const tile of DV.root.querySelectorAll("#key-images-strip .kis-tile.no-pic")) {
       const ref = ctx.store.items().find((r) => refKey(r) === tile.getAttribute("data-key"));
       const url = ref && thumbFor(ref);
       if (!url) {
@@ -463,7 +419,7 @@
         continue;
       }
       const pic = tile.querySelector(".kis-pic");
-      pic.setAttribute("style", picStyle(url));
+      showPicture(pic, url);
       const ph = pic.querySelector(".kis-placeholder");
       if (ph) ph.remove();
       tile.classList.remove("no-pic");
@@ -520,11 +476,11 @@
         const state = held ? ` (${held.name}'s held unsaved work)` : stored ? " (in the study)" : " (not in the study yet)";
         return `<div class="kis-tile${stored ? " is-stored" : ""}${held ? " is-held" : ""}${thumb ? "" : " no-pic"}" role="button" tabindex="0" data-key="${esc(k)}" data-index="${i}"
           title="${esc(`Show ${r.label || label}${state}`)}">
-          <div class="kis-pic" ${thumb ? `style="${esc(picStyle(thumb))}"` : ""}>
+          <div class="kis-pic">
             ${thumb ? "" : '<span class="glyphicon glyphicon-picture kis-placeholder" aria-hidden="true"></span>'}
             <span class="kis-mark" aria-hidden="true">${stored ? "&#10003;" : ""}</span>
           </div>
-          <span class="kis-label">${esc(label)}</span>
+          <span class="kis-label" dir="auto">${esc(label)}</span>
           ${held ? "" : `<button type="button" class="kis-remove" data-key="${esc(k)}" aria-label="Remove ${esc(label)}" title="Remove">&times;</button>`}
         </div>`;
       })
@@ -533,6 +489,10 @@
     $strip.children(".kis-body").html(items.length
       ? `<div class="kis-tiles">${tiles}</div>`
       : `<div class="kis-hint">Press K or <span class="glyphicon glyphicon-star-empty" aria-label="the star"></span> on an image to mark a key image.</div>`);
+    $strip.find(".kis-tile:not(.no-pic)").each((i, tile) => {
+      const ref = items.find((r) => refKey(r) === tile.getAttribute("data-key"));
+      if (ref) showPicture(tile.querySelector(".kis-pic"), thumbFor(ref));
+    });
     // The Findings tab's count (findings-panel.js).
     try {
       document.dispatchEvent(new CustomEvent("sb:findings-changed"));
@@ -541,41 +501,51 @@
     }
   }
 
+  function showMenu($menu, x, y) {
+    $(DV.layerOf()).append($menu);
+    DV.placeAt($menu[0], x, y);
+    $menu.find("button").trigger("focus");
+  }
+
   // The header's ... menu: Clear.
   function openMoreMenu(button) {
     closeMenu();
     const r = button.getBoundingClientRect();
     const $menu = $('<div class="kis-menu" role="menu"><button type="button" role="menuitem" class="kis-clear">Clear key images</button></div>');
-    $menu.css({ left: `${Math.max(4, r.right - 170)}px`, top: `${r.bottom + 2}px` });
     $menu.find(".kis-clear").on("click", () => {
       closeMenu();
       if (ctx) removeItems(ctx.store.items().map(refKey));
     });
-    $("body").append($menu);
-    $menu.find("button").trigger("focus");
+    showMenu($menu, r.right - 170, r.bottom + 2);
   }
 
   function openItem(key) {
     const ref = ctx.store.items().find((r) => refKey(r) === key);
     const c = ctx.grid.activeController;
     if (!ref || !c) return;
+    const mine = ctx;
     const show = async () => {
       if (!c.studyEntry || c.studyEntry.studyInstanceUID !== ctx.studyUid) {
         const entry = await ctx.studyStore.getOrLoadStudy(ctx.studyUid);
-        const index = (entry.seriesList || []).findIndex((s) => (s.instances || []).some((i) => i.sopInstanceUID === ref.sop) || (typeof slideOwnsSop === "function" && slideOwnsSop(s, ref.sop))); // eslint-disable-line no-undef
+        if (ctx !== mine) return false;
+        const index = (entry.seriesList || []).findIndex((s) => (s.instances || []).some((i) => i.sopInstanceUID === ref.sop) || (typeof DV.slideOwnsSop === "function" && DV.slideOwnsSop(s, ref.sop))); // eslint-disable-line no-undef
         await ctx.grid.activateSeriesInPane(ctx.grid.activeIndex, ctx.studyUid, Math.max(0, index));
+        if (ctx !== mine) return false;
       }
       // A key image always opens in 1x1 (a tile grid's zoom and pan are not the image's view). Tile mode goes off without
       // drawing the grid's first image in 1x1: applyViewState draws the key image. Only if it shows nothing is the pane
       // redrawn as tile mode's own way off does.
       const untiled = c._closeTileMode();
-      const shown = await c.applyViewState(ref);
+      const shown = await c.applyViewState(ref, { byReader: true });
+      if (ctx !== mine) return false;
       if (untiled && !shown) c._afterTileModeChange();
       // Restored without its own picture (a reload, another workstation): take it now from the pane.
-      if (shown && ctx && !ctx.thumbs.has(key)) thumbFromPane(c, key);
+      if (shown && !ctx.thumbs.has(key)) thumbFromPane(c, key);
       return shown;
     };
-    show().catch((err) => status((err && err.message) || "Could not show the key image"));
+    show().catch((err) => {
+      if (ctx === mine) status((err && err.message) || "Could not show the key image");
+    });
   }
 
   // ---- thumbnail right-click: a two-item menu for that series' first image (frame 1 of a multi-frame image).
@@ -591,7 +561,7 @@
     });
   }
   function onThumbContextMenu(event) {
-    if (!ctx) return;
+    if (!ctx || !offered()) return;
     const item = event.currentTarget;
     const studyUid = item.getAttribute("data-study-uid");
     if (studyUid !== ctx.studyUid) return; // key images belong to the opened study; priors keep the browser menu
@@ -601,14 +571,12 @@
     closeMenu();
     const marked = ctx.store.has(ref);
     const $menu = $(`<div class="kis-menu" role="menu"><button type="button" role="menuitem">${marked ? "Remove from key images" : "Add to key images"}</button></div>`);
-    $menu.css({ left: `${event.clientX}px`, top: `${event.clientY}px` });
     $menu.find("button").on("click", () => {
       closeMenu();
       const img = item.querySelector(".series-thumb-media img");
       toggleRef(ref, { thumbUrl: img ? img.src : null });
     });
-    $("body").append($menu);
-    $menu.find("button").trigger("focus");
+    showMenu($menu, event.clientX, event.clientY);
   }
 
   function list(studyUid) {
@@ -618,10 +586,9 @@
 
   function init({ config, studyUid, grid, studyStore } = {}) {
     if (ctx || !studyUid || !grid || !studyStore) return !!ctx;
-    const allowed = typeof hasPerm === "function" && hasPerm("study.key_images", config); // eslint-disable-line no-undef
+    const allowed = typeof DV.hasPerm === "function" && DV.hasPerm("study.key_images", config); // eslint-disable-line no-undef
     if (!allowed) return false;
     ctx = { studyUid, grid, studyStore, store: createItemStore(), thumbs: new Map(), stored: {}, title: null, held: null, listeners: new Set(), missingThumbs: 0 };
-    ensureStyle(document);
     const $strip = $("#key-images-strip");
     $strip.addClass("key-images-strip");
     $strip.on("click", ".kis-discard-held", () => {
@@ -667,9 +634,9 @@
         openItem(event.currentTarget.getAttribute("data-key"));
       }
     });
-    $(document).on("contextmenu", "#studies-accordion .thumb-item", onThumbContextMenu);
-    $(document).on("click keydown", (event) => {
-      if (event.type === "keydown" && event.key !== "Escape") return;
+    $("#studies-accordion").on("contextmenu.dvKeyImages", ".thumb-item", onThumbContextMenu);
+    $(document).on("click.dvKeyImages keydown.dvKeyImages", (event) => {
+      if (event.type === "keydown" && (event.key !== "Escape" || !DV.eventElement(event))) return;
       if (!$(event.target).closest(".kis-menu").length) closeMenu();
     });
     // Pane changes (layout, series, active pane) re-draw the stars at once; image/frame steps are caught by a light
@@ -688,8 +655,17 @@
     return true;
   }
 
+  // The viewer closes: its elements go with it.
+  function close() {
+    if (!ctx) return;
+    window.clearInterval(ctx.timer);
+    $(document).off(".dvKeyImages");
+    ctx = null;
+  }
+
   return Object.assign(api, {
     init,
+    close,
     toggleActive,
     markState,
     list,
@@ -741,7 +717,12 @@
       ctx.listeners.add(cb);
       return () => ctx.listeners.delete(cb);
     },
-    isActive: () => !!ctx,
+    refresh() {
+      renderStrip();
+      refreshStars();
+    },
+    isActive: () => !!ctx && offered(),
+    isOpen: () => !!ctx, // also when the host's config doesn't offer them
     _resetForTests() {
       if (ctx && ctx.timer) window.clearInterval(ctx.timer);
       ctx = null;

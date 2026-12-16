@@ -140,7 +140,7 @@ pub enum MaskMode {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Initialization {
-    /// `estimate_translation`, falling back to the mask centroids when its confidence is low.
+    /// `estimate_translation`, falling back to the mask centroids when its peak is a poor one.
     Translation,
     /// Align the body-mask centroids.
     Centroid,
@@ -271,8 +271,19 @@ pub struct RegistrationResult {
     pub rotation_angle_deg: f64,
     /// False when `rotation_angle_deg` is above `max_rotation_deg`.
     pub plausible: bool,
-    /// Multi-start only: whether another start converged to the same transform (within
-    /// `AGREE_MM` over the fixed body). `None` for a single start.
+    /// Multi-start only (`None` for a single start): whether the same transform (within `AGREE_MM`
+    /// over the fixed body) was reached by a start at least 40 mm from the best one, or else from a
+    /// little way off. Starts near each other that agree aren't enough. False when other starts ran
+    /// and none of them agrees. When only near ones do, or no other start gave a result, and unless
+    /// one ended elsewhere with a metric within a fifth of the best or the quality is "poor", the
+    /// result is started again from a little way off along x, y and z, and has to be found again,
+    /// within 2 mm, each time: off by a fifth of the least the bodies have in common along an axis,
+    /// 12 to 25 mm along x and y and 12 to 45 mm along z.
+    ///
+    /// False is not "wrong": scans with less than about 60 mm in common along any axis are too
+    /// short for that test, and thin slabs and small parts often fail it when right. It is also
+    /// false when the time limit stopped the test, though `stop_reason` is that of the result. And
+    /// true is no proof: two scans with no anatomy in common can pass, above all two PET scans.
     pub consistent: Option<bool>,
     /// Multi-start only: every start's result, in the order they were tried.
     pub starts: Vec<StartResult>,
@@ -290,7 +301,7 @@ pub struct StartResult {
     pub quality_label: &'static str,
     pub rotation_angle_deg: f64,
     pub plausible: bool,
-    /// Within `AGREE_MM` of the returned result.
+    /// Within `AGREE_MM` of the returned result, wherever it began.
     pub agrees: bool,
     /// Whether this start ran the finest level (only the best start does).
     pub refined: bool,
@@ -329,11 +340,20 @@ pub struct TranslationEstimate {
     /// Moving patient -> fixed patient (a pure translation), row-major.
     pub matrix: Mat4,
     pub translation_mm: Vec3,
-    /// 0..1, calibrated so a wrong answer stays below 0.3: the z peak's height (overlap factor
-    /// included), its margin over the best other peak at least 20 mm away, the profile channels'
-    /// agreement and the in-plane correlation.
+    /// 0..1: the z peak's height (overlap factor included), its margin over every answer more than
+    /// 20 mm away, the profile channels' agreement and the in-plane correlation. Below 0.3 for most
+    /// wrong answers, but not for short scans taken at different heights (about 50 to 110 mm long,
+    /// sharing little or nothing): there more than half of the answers with 0.3 or more can be
+    /// wrong, some with 1.0, so don't use the estimate alone. A wrong answer can also have more
+    /// when `max_shift_mm` left out the right one. Always under 0.3 when the search was too narrow
+    /// to tell: no shift tried more than 20 mm from the answer, or the answer within 10 mm of the
+    /// last one tried (`max_shift_mm`, or the smallest overlap). Two scans whose profiles change
+    /// little with height (often all there is to compare across modalities) have a low one even
+    /// when the answer is right: nothing in them says so.
     pub confidence: f64,
     pub peak_correlation: f64,
+    /// The best score more than 20 mm from the answer, on another peak or on the same one (0 when
+    /// no shift that far was tried, or none scored above 0).
     pub second_peak_correlation: f64,
     pub overlap_mm: f64,
     /// The profiles that were correlated ("body", "lung", "bone", "intensity").
@@ -1807,6 +1827,27 @@ fn fit_spacing(fixed: &Volume, moving: &Volume, spacing: f64, budget: u64) -> Op
 pub const AGREE_MM: f64 = 3.0;
 /// A start closer than this (mm, same measure) to an earlier one is not run again.
 const DUPLICATE_START_MM: f64 = 2.0;
+/// Two starts that meet say something about where they meet only if they began this far apart (mm,
+/// same measure): closer ones slide into the same minimum, right or wrong.
+const APART_START_MM: f64 = 40.0;
+/// When other starts ran and none of them agrees, the result isn't consistent, however much worse
+/// they score: even a wrong match can beat other wrong ones by far. When only near ones agree, a
+/// start that ended elsewhere still contradicts them unless it scores clearly worse, its normalized
+/// metric lower by more than this share of the best one's.
+const CLEARLY_WORSE: f64 = 0.2;
+/// With no start to confirm or contradict it, the result is started again a little way off
+/// along x, y and z, one after the other, and has to be found again from each: off by this share of
+/// what the two bodies have in common along the axis where that is least (a thin slab doesn't come
+/// back from farther along any axis)...
+const RETURN_SHARE: f64 = 0.2;
+/// ...and by this much at most, mm.
+const RETURN_AT_MOST_MM: Vec3 = [25.0, 25.0, 45.0];
+/// It has to be at least this many times the distance at which two results count as the same (so 12
+/// mm by default), or coming back says nothing.
+const RETURN_AT_LEAST: f64 = 3.0;
+/// And it has to come back to within this share of that distance (2 mm by default): right results
+/// that come back nearly always do to within 1.5 mm, wrong ones often end a few mm off.
+const RETURN_WITHIN: f64 = 0.5;
 
 /// The metric's correlation restricted to where BOTH bodies are: fixed samples whose mapped point
 /// falls inside the moving body mask. `(normalized, share of the fixed samples in the moving
@@ -1883,9 +1924,11 @@ fn quality_label(quality: f64) -> &'static str {
 /// `initial_matrix` and `starts` given, the translation estimate (whatever its confidence), the
 /// body-mask centroids and identity, less any within 2 mm of an earlier one. Each runs the
 /// coarse levels; the plausible one (rotation within `max_rotation_deg`) with the best metric is
-/// refined at the finest level and returned, `consistent` saying whether another start converged
-/// to within `AGREE_MM` of it and `starts` listing them all. The working images are built once
-/// and shared, so extra starts cost only optimizer time.
+/// refined at the finest level and returned, `starts` listing them all. `consistent` is true when a
+/// start that began at least 40 mm from the best one converged to within `AGREE_MM` of it, and
+/// false when other starts ran and none of them agrees. Otherwise it says whether the result is
+/// found again from a little way off along x, y and z (`RegistrationResult::consistent`). The
+/// working images are built once and shared, so extra starts cost only optimizer time.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn register_rigid(
     fixed: &Volume,
@@ -2262,7 +2305,7 @@ impl RigidContext<'_> {
                 options.initialization,
                 Initialization::Translation | Initialization::Multi
             ) {
-            estimate_translation(
+            estimate_start(
                 self.fixed,
                 self.moving,
                 &TranslationOptions {
@@ -2297,7 +2340,7 @@ impl RigidContext<'_> {
             }
         };
         if multi {
-            if let Some(e) = &estimate {
+            if let Some((e, _)) = &estimate {
                 starts.push(("translation".into(), e.matrix));
             }
             if let Some(c) = centroid(self) {
@@ -2310,7 +2353,7 @@ impl RigidContext<'_> {
             Initialization::None => starts.push(("none".into(), IDENTITY)),
             Initialization::Translation | Initialization::Centroid | Initialization::Multi => {
                 match estimate {
-                    Some(e) if e.confidence >= 0.3 => starts.push(("translation".into(), e.matrix)),
+                    Some((e, true)) => starts.push(("translation".into(), e.matrix)),
                     _ => match centroid(self) {
                         Some(c) => starts.push(("centroid".into(), c)),
                         None => starts.push(("none".into(), IDENTITY)),
@@ -2354,6 +2397,8 @@ impl RigidContext<'_> {
                 / box_points.len() as f64
         };
         let mut runs: Vec<(String, LevelRun)> = Vec::new();
+        // Where each run began (fixed -> moving).
+        let mut began: Vec<Mat4> = Vec::new();
         let mut tried: Vec<Mat4> = Vec::new();
         let mut last_error = None;
         for (name, start) in starts {
@@ -2378,6 +2423,7 @@ impl RigidContext<'_> {
                 Ok(run) => {
                     let time_limited = run.stop_reason == StopReason::TimeLimit;
                     runs.push((name, run));
+                    began.push(start_inverse);
                     if time_limited {
                         break;
                     }
@@ -2407,11 +2453,17 @@ impl RigidContext<'_> {
             .iter()
             .map(|(_, r)| distance(&r.fixed_to_moving, &best_coarse) <= agree_mm)
             .collect();
-        let consistent = agrees.iter().filter(|&&a| a).count() > 1;
+        let apart: Vec<bool> = began
+            .iter()
+            .map(|b| distance(b, &began[best]) >= APART_START_MM)
+            .collect();
+        let mut consistent = agrees.iter().zip(&apart).any(|(&a, &b)| a && b);
+        let best_normalized = runs[best].1.metric.normalized;
         // Refine the best at the finest level (from where its coarse run ended).
         let (best_name, best_run) = runs.swap_remove(best);
-        let mut agrees = agrees;
+        let (mut agrees, mut apart) = (agrees, apart);
         agrees.swap_remove(best);
+        apart.swap_remove(best);
         let final_run = if coarse_end <= finest && best_run.stop_reason != StopReason::TimeLimit {
             let start = mat_inverse(&best_run.fixed_to_moving).expect("rigid");
             let mut refined = self.optimize(kind, &start, coarse_end..finest + 1)?;
@@ -2427,9 +2479,9 @@ impl RigidContext<'_> {
         };
         // No other start agreed at the coarse levels: refine the best of those that came close
         // (within three times the tolerance), in case they meet at the finest level.
-        let mut consistent = consistent;
         let mut refined_other = None;
-        if !consistent && coarse_end <= finest && final_run.stop_reason != StopReason::TimeLimit {
+        let alone = !agrees.contains(&true);
+        if alone && coarse_end <= finest && final_run.stop_reason != StopReason::TimeLimit {
             let candidate = (0..runs.len())
                 .filter(|&i| distance(&runs[i].1.fixed_to_moving, &best_coarse) <= 3.0 * agree_mm)
                 .max_by(|&a, &b| {
@@ -2445,7 +2497,7 @@ impl RigidContext<'_> {
                 match self.optimize(kind, &start, coarse_end..finest + 1) {
                     Ok(run) => {
                         if distance(&run.fixed_to_moving, &final_run.fixed_to_moving) <= AGREE_MM {
-                            consistent = true;
+                            consistent = apart[i];
                             agrees[i] = true;
                         }
                         refined_other = Some((i, run));
@@ -2453,6 +2505,19 @@ impl RigidContext<'_> {
                     Err(RegistrationError::Cancelled) => return Err(RegistrationError::Cancelled),
                     Err(_) => {}
                 }
+            }
+        }
+        // No start from far off confirms it. If none contradicts it either and the two match there,
+        // see whether it is found again from a little way off.
+        let best_metric = best_normalized * (1.0 - CLEARLY_WORSE);
+        let contradicted = (!runs.is_empty() && !agrees.contains(&true))
+            || (0..runs.len()).any(|i| !agrees[i] && runs[i].1.metric.normalized >= best_metric);
+        if !consistent && !contradicted && final_run.stop_reason != StopReason::TimeLimit {
+            let (_, _, quality) = self.assess(kind, &final_run.fixed_to_moving, true)?;
+            let rotation = rotation_angle_deg(&final_run.fixed_to_moving);
+            if rotation <= max_rotation && quality_label(quality) != "poor" {
+                consistent =
+                    self.found_again(kind, &best_coarse, coarse_end, agree_mm, &distance)?;
             }
         }
         let refined_index = refined_other.as_ref().map(|(i, _)| *i);
@@ -2488,6 +2553,75 @@ impl RigidContext<'_> {
             Some((best_name, consistent)),
             start_results,
         )
+    }
+
+    /// Whether the coarse levels end at `result` (fixed -> moving) again when started a little way
+    /// off it along each axis. False when the bodies have too little in common for a distance that
+    /// is both a departure and leaves them an overlap, and when the time runs out.
+    fn found_again(
+        &mut self,
+        kind: MetricKind,
+        result: &Mat4,
+        coarse_end: usize,
+        agree_mm: f64,
+        distance: &dyn Fn(&Mat4, &Mat4) -> f64,
+    ) -> Result<bool, RegistrationError> {
+        let moving_to_fixed = mat_inverse(result).expect("rigid");
+        let common = self.common_extent(&moving_to_fixed)?;
+        let least = common.iter().copied().fold(f64::INFINITY, f64::min);
+        for axis in 0..3 {
+            let off = (RETURN_SHARE * least).min(RETURN_AT_MOST_MM[axis]);
+            if off < RETURN_AT_LEAST * agree_mm {
+                return Ok(false);
+            }
+            match self.budget.check() {
+                Ok(()) => {}
+                Err(Stop::Cancelled) => return Err(RegistrationError::Cancelled),
+                Err(Stop::TimeLimit) => return Ok(false),
+            }
+            let mut shift = [0.0; 3];
+            shift[axis] = off;
+            let start = mat_mul(&translation_matrix(shift), &moving_to_fixed);
+            match self.optimize(kind, &start, 0..coarse_end) {
+                Ok(run) if distance(&run.fixed_to_moving, result) <= RETURN_WITHIN * agree_mm => {}
+                Err(RegistrationError::Cancelled) => return Err(RegistrationError::Cancelled),
+                _ => return Ok(false),
+            }
+        }
+        Ok(true)
+    }
+
+    /// How much the boxes around the two bodies have in common along the patient's x, y and z, mm
+    /// (negative: the gap between them).
+    fn common_extent(&mut self, moving_to_fixed: &Mat4) -> Result<Vec3, RegistrationError> {
+        fn around(points: impl Iterator<Item = Vec3>) -> [Vec3; 2] {
+            points.fold(
+                [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]],
+                |[lo, hi], p| {
+                    [
+                        [0, 1, 2].map(|a| lo[a].min(p[a])),
+                        [0, 1, 2].map(|a| hi[a].max(p[a])),
+                    ]
+                },
+            )
+        }
+        let level = self.level(0)?;
+        let fixed = around(level.samples.points.iter().map(|p| p.map(f64::from)));
+        let image = &level.moving.image;
+        let [nx, ny, _] = image.dims;
+        let body = level
+            .moving
+            .body
+            .iter()
+            .enumerate()
+            .filter(|(_, &b)| b != 0);
+        let moving = around(body.map(|(i, _)| {
+            transform_point(
+                moving_to_fixed,
+                image.world(i % nx, i / nx % ny, i / nx / ny),
+            )
+        }));
+        Ok([0, 1, 2].map(|a| fixed[1][a].min(moving[1][a]) - fixed[0][a].max(moving[0][a])))
     }
 
     fn finish(
@@ -2584,10 +2718,16 @@ fn name_to_initialization(name: &str) -> &'static str {
 //   intensity for the same modality, the body otherwise) over the matched z overlap, correlated
 //   over a grid of shifts within the intersection of the supports. Unlike the body-mask centroids
 //   this is not pulled by truncation: a cut-off flank is simply outside the comparison.
-// - Confidence combines the peak (after the overlap factor), its margin over the best other
-//   peak, and whether each profile channel on its own agrees with the combined answer; it was
-//   calibrated on public CT, PT and MR pairs with cropped, shifted, rotated and FOV-truncated
-//   versions (benchmarks/registration): no wrong answer scores 0.3 or more.
+//   Each voxel is spread over the cells its footprint covers. Counted into the cell of its centre
+//   instead, voxels not exactly a cell wide leave a pattern of empty or double cells (at 3.2 mm
+//   every 16th row and column is empty), and two scans alike in voxel size match best where those
+//   patterns meet: multiples of 48 mm apart, whatever the anatomy.
+// - Confidence combines the peak (after the overlap factor), its margin over the best score more
+//   than 20 mm away (on another peak, or on the same one when it is that broad), and whether each
+//   profile channel on its own agrees with the combined answer; its scale was set on public CT, PT
+//   and MR pairs with cropped, shifted, rotated and FOV-truncated versions
+//   (benchmarks/registration), before the margin counted the peak's own slope. An answer whose
+//   surroundings weren't searched stays under 0.3.
 
 /// Working-grid spacing of the translation estimate, mm.
 const PROFILE_GRID_MM: f64 = 3.0;
@@ -2599,12 +2739,19 @@ const XY_CELL_MM: f64 = 3.0;
 const XY_SEARCH_MM: f64 = 150.0;
 /// The refining x/y searches look this far around the previous answer, mm.
 const XY_LOCAL_MM: f64 = 30.0;
+/// The z peak's exact position is looked for this far around the best score, mm.
+const PEAK_WINDOW_MM: f64 = 10.0;
+/// The most confidence (under the 0.3 callers ask for) in an answer whose surroundings the search
+/// didn't cover.
+const UNSEEN_CONFIDENCE: f64 = 0.29;
 
 /// One body voxel of an estimate volume.
 #[derive(Clone, Copy)]
 struct EstimateVoxel {
-    /// Absolute patient-xy cell (`floor(x / XY_CELL_MM)`, `floor(y / XY_CELL_MM)`).
-    cell: [i32; 2],
+    /// The centre's x and y in cells, from the corner of the volume's support map: an f32 of the
+    /// patient position itself loses the fraction of a cell far from the patient origin.
+    at: [f32; 2],
+    /// The centre's height above the volume's `z0`, mm.
     z: f32,
     /// bit 0 lung, bit 1 bone (CT).
     flags: u8,
@@ -2640,6 +2787,8 @@ struct EstimateVolume {
     valid: Vec<bool>,
     /// Patient-z footprint of one working voxel, mm.
     extent: f64,
+    /// Patient-x and -y footprint of one working voxel, in cells.
+    footprint: [f32; 2],
     voxel_volume: f64,
     voxels: Vec<EstimateVoxel>,
     support: CellMap,
@@ -2668,6 +2817,12 @@ fn estimate_volume(
         .map(|a| image.axes[a][2].abs() * image.spacing[a])
         .sum::<f64>()
         .max(PROFILE_BIN_MM);
+    let footprint = [0, 1].map(|b| {
+        let mm: f64 = (0..3)
+            .map(|a| image.axes[a][b].abs() * image.spacing[a])
+            .sum();
+        (mm / XY_CELL_MM) as f32
+    });
     let voxel_volume = image.spacing[0] * image.spacing[1] * image.spacing[2];
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     for &k in &[0, nz - 1] {
@@ -2687,11 +2842,14 @@ fn estimate_volume(
     let mut coverage = vec![0.0f64; bins];
     // Sized once: growing by doubling would hold up to three times as much.
     let mut voxels = Vec::with_capacity(body.iter().filter(|&&m| m != 0).count());
-    let (cx0, cy0) = (cell_of(lo[0]) - 1, cell_of(lo[1]) - 1);
+    // The cells of every footprint, and one more around them.
+    let reach = footprint.map(|f| f64::from(f) * XY_CELL_MM / 2.0);
+    let (cx0, cy0) = (cell_of(lo[0] - reach[0]) - 1, cell_of(lo[1] - reach[1]) - 1);
     let (cnx, cny) = (
-        (cell_of(hi[0]) - cx0 + 2) as usize,
-        (cell_of(hi[1]) - cy0 + 2) as usize,
+        (cell_of(hi[0] + reach[0]) - cx0 + 2) as usize,
+        (cell_of(hi[1] + reach[1]) - cy0 + 2) as usize,
     );
+    let corner = [f64::from(cx0), f64::from(cy0)];
     let mut union = vec![false; cnx * cny];
     for k in 0..nz {
         for j in 0..ny {
@@ -2712,14 +2870,14 @@ fn estimate_volume(
                         flags |= 2;
                     }
                 }
-                let cell = [cell_of(p[0]), cell_of(p[1])];
-                union[(cell[1] - cy0) as usize * cnx + (cell[0] - cx0) as usize] = true;
-                voxels.push(EstimateVoxel {
-                    cell,
-                    z: p[2] as f32,
+                let voxel = EstimateVoxel {
+                    at: [0, 1].map(|a| (p[a] / XY_CELL_MM - corner[a]) as f32),
+                    z: (p[2] - z0) as f32,
                     flags,
                     intensity: normalized.as_ref().map_or(0.0, |n| n[index]),
-                });
+                };
+                over_cells(voxel.at, footprint, |x, y, _| union[y * cnx + x] = true);
+                voxels.push(voxel);
             }
         }
     }
@@ -2747,6 +2905,7 @@ fn estimate_volume(
         bins,
         valid,
         extent,
+        footprint,
         voxel_volume,
         voxels,
         support: CellMap {
@@ -2771,6 +2930,30 @@ fn spread(z: f64, extent: f64, z0: f64, bins: usize, mut f: impl FnMut(usize, f6
         let overlap = (hi.min(b_lo + PROFILE_BIN_MM) - lo.max(b_lo)).max(0.0) / extent;
         if overlap > 0.0 {
             f(bin, overlap);
+        }
+    }
+}
+
+/// The cells a footprint of `size` cells around `at` covers: `f(x, y, share)`, the shares summing
+/// to 1.
+#[inline]
+fn over_cells(at: [f32; 2], size: [f32; 2], mut f: impl FnMut(usize, usize, f32)) {
+    let lo = [at[0] - size[0] / 2.0, at[1] - size[1] / 2.0];
+    let hi = [at[0] + size[0] / 2.0, at[1] + size[1] / 2.0];
+    let per_cell = [1.0 / size[0], 1.0 / size[1]];
+    let share = |axis: usize, cell: i32| {
+        (hi[axis].min((cell + 1) as f32) - lo[axis].max(cell as f32)) * per_cell[axis]
+    };
+    for y in lo[1].floor() as i32..=hi[1].floor() as i32 {
+        let wy = share(1, y);
+        if wy <= 0.0 {
+            continue;
+        }
+        for x in lo[0].floor() as i32..=hi[0].floor() as i32 {
+            let wx = share(0, x);
+            if wx > 0.0 {
+                f(x as usize, y as usize, wx * wy);
+            }
         }
     }
 }
@@ -2822,15 +3005,18 @@ fn channel_profiles(
     let count = channels.names().len();
     let mut out = vec![vec![0.0; volume.bins]; count];
     let scale = volume.voxel_volume / PROFILE_BIN_MM;
+    let own = &volume.support;
     for v in &volume.voxels {
-        if !other.get(v.cell[0] + shift[0], v.cell[1] + shift[1]) {
+        let x = own.x0 + v.at[0] as i32 + shift[0];
+        let y = own.y0 + v.at[1] as i32 + shift[1];
+        if !other.get(x, y) {
             continue;
         }
         let w = channels.weights(v);
         spread(
             f64::from(v.z),
             volume.extent,
-            volume.z0,
+            0.0,
             volume.bins,
             |bin, share| {
                 for c in 0..count {
@@ -2978,15 +3164,17 @@ fn projections(volume: &EstimateVolume, channels: Channels, z_lo: f64, z_hi: f64
     let s = &volume.support;
     let mut maps = vec![vec![0.0; s.nx * s.ny]; count];
     for v in &volume.voxels {
-        let z = f64::from(v.z);
+        let z = volume.z0 + f64::from(v.z);
         if z < z_lo || z > z_hi {
             continue;
         }
-        let index = (v.cell[1] - s.y0) as usize * s.nx + (v.cell[0] - s.x0) as usize;
         let w = channels.weights(v);
-        for c in 0..count {
-            maps[c][index] += w[c];
-        }
+        over_cells(v.at, volume.footprint, |x, y, share| {
+            let index = y * s.nx + x;
+            for c in 0..count {
+                maps[c][index] += w[c] * f64::from(share);
+            }
+        });
     }
     // The intensity channel as a mean over the body (so it is not just the body count again).
     if channels.intensity {
@@ -3167,6 +3355,17 @@ pub fn estimate_translation(
     moving: &Volume,
     options: &TranslationOptions,
 ) -> Result<TranslationEstimate, RegistrationError> {
+    estimate_start(fixed, moving, options).map(|(estimate, _)| estimate)
+}
+
+/// [`estimate_translation`], and whether a rigid registration should start from it rather than
+/// from the body centroids: an answer on a broad peak has little confidence, but the registration
+/// climbs the rest of the way.
+fn estimate_start(
+    fixed: &Volume,
+    moving: &Volume,
+    options: &TranslationOptions,
+) -> Result<(TranslationEstimate, bool), RegistrationError> {
     if !(options.min_overlap_mm.is_finite() && options.min_overlap_mm > 0.0) {
         return Err(RegistrationError::InvalidOption(
             "minOverlapMm must be a positive number".into(),
@@ -3255,7 +3454,7 @@ pub fn estimate_translation(
         };
         // The overlap factor picks the peak; its exact position is the raw correlation's local
         // maximum near it.
-        let window = (10.0 / PROFILE_BIN_MM) as i64;
+        let window = (PEAK_WINDOW_MM / PROFILE_BIN_MM) as i64;
         let best = (0..scores.len())
             .filter(|&i| (scores[i].offset - scores[chosen].offset).abs() <= window)
             .max_by(|&a, &b| scores[a].raw.total_cmp(&scores[b].raw).then(b.cmp(&a)))
@@ -3311,17 +3510,18 @@ pub fn estimate_translation(
     }
     let (scores, best, dz, xy_score) = result.expect("at least one pass");
     let peak = scores[best].score;
-    // The runner-up: the best score outside the peak's lobe and at least 20 mm away.
+    // The runner-up: the best score more than 20 mm away. On a broad top (a body about as wide at
+    // every height) that is the same peak's slope, and the answer is hardly better than one there.
     let (left, right) = lobe(&scores, best, |s| s.score);
-    let second = scores
-        .iter()
-        .enumerate()
-        .filter(|(i, s)| {
-            (*i < left || *i > right)
-                && ((s.offset - scores[best].offset).abs() as f64 * PROFILE_BIN_MM) > 20.0
-        })
-        .map(|(_, s)| s.score)
-        .fold(0.0, f64::max);
+    let (mut second, mut second_peak) = (0.0f64, 0.0f64);
+    for (i, s) in scores.iter().enumerate() {
+        if (s.offset - scores[best].offset).abs() as f64 * PROFILE_BIN_MM > 20.0 {
+            second = second.max(s.score);
+            if i < left || i > right {
+                second_peak = second_peak.max(s.score);
+            }
+        }
+    }
     // Each channel on its own: does its best shift agree with the combined one (within 10 mm)?
     let agreement = if names.len() > 1 {
         let mut agree = 0.0;
@@ -3337,9 +3537,19 @@ pub fn estimate_translation(
     } else {
         1.0
     };
-    let confidence = calibrated_confidence(peak, second, agreement, xy_score);
+    let mut confidence = calibrated_confidence(peak, second, agreement, xy_score);
+    // What was never looked at can't be ruled out: the answer is at the end of the shifts searched
+    // (nearer than the peak is told apart), or they all lie within 20 mm of it.
+    let reach_mm =
+        |i: usize| (scores[i].offset - scores[best].offset).abs() as f64 * PROFILE_BIN_MM;
+    let (below, above) = (reach_mm(0), reach_mm(scores.len() - 1));
+    if below.min(above) <= PEAK_WINDOW_MM || below.max(above) <= 20.0 {
+        confidence = confidence.min(UNSEEN_CONFIDENCE);
+    }
+    // A start only has to be on the right peak, not at its top.
+    let worth_starting_from = calibrated_confidence(peak, second_peak, agreement, xy_score) >= 0.3;
     let translation = [xy[0], xy[1], dz];
-    Ok(TranslationEstimate {
+    let estimate = TranslationEstimate {
         matrix: translation_matrix(translation),
         translation_mm: translation,
         confidence,
@@ -3354,7 +3564,8 @@ pub fn estimate_translation(
         channel_agreement: agreement,
         xy_correlation: xy_score,
         min_overlap_mm,
-    })
+    };
+    Ok((estimate, worth_starting_from))
 }
 
 /// Confidence in 0..1 from the z peak (overlap factor included), its margin over the runner-up,

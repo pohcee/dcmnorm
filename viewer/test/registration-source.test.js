@@ -40,7 +40,7 @@ async function open(t, list, opts = {}) {
     started[kind].push(one);
     return {
       postMessage: (msg, transfer) => {
-        one.messages.push(msg);
+        if (msg.op !== "hello") one.messages.push(msg);
         worker.postMessage(msg, transfer);
       },
       addEventListener: (type, fn) => worker.addEventListener(type, fn),
@@ -81,8 +81,11 @@ function scripted(log) {
     const worker = {
       jobs: [],
       terminated: false,
-      postMessage: (msg) => worker.jobs.push(msg),
-      addEventListener: (type, fn) => listeners[type].push(fn),
+      postMessage: (msg) => {
+        if (msg.op === "hello") queueMicrotask(() => listeners.message.forEach((fn) => fn({ data: { id: msg.id, ok: true } })));
+        else worker.jobs.push(msg);
+      },
+      addEventListener: (type, fn) => (listeners[type] = listeners[type] || []).push(fn),
       terminate: () => {
         worker.terminated = true;
       },

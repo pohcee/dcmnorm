@@ -14,8 +14,8 @@
 import { coded } from "./frame-jobs.js";
 import { eachBlock, valuesUnder } from "./registration-body.js";
 
-// How much worse the mirror image has to fit. Of 233 results that were of the other side, of limbs mixed 30 to 45 % with their
-// mirror image and in uneven coils, it was 0.023 worse at most, and 0.006 in all but two.
+// How much worse the mirror image has to fit. With this none of 260 pairs of two sides (CT and PT, knees and other limbs, also
+// half alike) was believed.
 const CLEARLY = 0.03;
 // The least of the body that the mirror image has to cover, of what the series itself covers, and the least of that which both
 // are compared in.
