@@ -20,7 +20,7 @@
 //     count(), deleteOldest(n), salt(), which the cache falls back from when absent.
 //
 // A backend that fails (no IndexedDB, quota, private mode) makes the cache a miss: it logs one console.warn per cache and
-// never rejects. Hits refresh their record's last-used time (at most once a minute) and puts are written in the background
+// never rejects. So does one that doesn't answer in ANSWER_MS: the open waits for the salt and the stored indexes. Hits refresh their record's last-used time (at most once a minute) and puts are written in the background
 // (the open never waits for them); above maxEntries the least recently used 10% (of maxEntries) are deleted, after the
 // write, through the usedAt index.
 
@@ -32,6 +32,7 @@ export const FRAME_INDEX_META_STORE = "meta";
 // that (a VersionError would turn the cache off for good in that profile). Bounded, so a racing tab can't loop us.
 const MAX_OPEN_ATTEMPTS = 4;
 const DEFAULT_MAX_ENTRIES = 5000;
+const ANSWER_MS = 5000;
 // Part of every key. Bump it whenever indexFrames' output changes meaning (a field added or read differently, spans
 // located differently, a file newly refused or newly indexed) without a dcmnorm-wasm version bump, as in dev builds:
 // the old records then miss instead of being trusted. 2: PixelFacts.byteSwapped (big-endian 8-bit OW), the scan's
@@ -287,6 +288,19 @@ export function createFrameIndexCache({ backend, maxEntries = DEFAULT_MAX_ENTRIE
       return fallback;
     }
   };
+  // What the open waits for: a browser's storage can be stuck, and the cache only saves time. It is waited for once.
+  let isStuck = false;
+  const inTime = (fn, fallback) => {
+    if (isStuck) return Promise.resolve(fallback);
+    let timer;
+    const late = new Promise((resolve, reject) => {
+      timer = setTimeout(() => {
+        isStuck = true;
+        reject(new Error(`no answer for ${ANSWER_MS / 1000} s`));
+      }, ANSWER_MS);
+    });
+    return safe(() => Promise.race([fn(), late]), fallback).finally(() => clearTimeout(timer));
+  };
   // Writes run one after another, in the background; each call's promise settles when its own write is done.
   const write = (fn) => {
     const done = writes.then(() => safe(fn));
@@ -322,7 +336,7 @@ export function createFrameIndexCache({ backend, maxEntries = DEFAULT_MAX_ENTRIE
     /** This profile's key salt, or null (storage refused: run without the cache). */
     salt() {
       if (!saltPromise) {
-        saltPromise = safe(storedSalt, null).then((salt) => {
+        saltPromise = inTime(storedSalt, null).then((salt) => {
           if (!salt) saltPromise = null;
           return salt;
         });
@@ -333,7 +347,7 @@ export function createFrameIndexCache({ backend, maxEntries = DEFAULT_MAX_ENTRIE
       const wanted = keys.map((key) => (key ? key : null));
       const asked = wanted.filter(Boolean);
       if (!asked.length) return wanted.map(() => null);
-      const records = await safe(() => getMany(asked), []);
+      const records = await inTime(() => getMany(asked), []);
       const byKey = new Map();
       asked.forEach((key, i) => byKey.set(key, records[i]));
       const stale = Date.now() - TOUCH_MS;
