@@ -31,8 +31,8 @@
 //
 // Loaded as a module script; registers globalThis.DVStorageStudySource, which DVStudySource.create("storage", opts) uses.
 
-import { DATA_PENDING, STORAGE_FAILED, STUDY_NOT_FOUND, UNSUPPORTED } from "../../errors.js";
-import { coded, frameCountOf } from "../decode/frame-jobs.js";
+import { CODEC_UNSUPPORTED, DATA_DAMAGED, DATA_PENDING, STORAGE_FAILED, STUDY_NOT_FOUND, UNSUPPORTED } from "../../errors.js";
+import { bySopFile, coded, frameCountOf } from "../decode/frame-jobs.js";
 import { isVideo } from "../decode/video-source.js";
 import { WasmStudySource } from "../decode/wasm-source.js";
 import { studySummary } from "../index/file-index.js";
@@ -55,6 +55,12 @@ const READ_BATCH = 16; // files read by one job
 const HEADER_JOB = 64; // host headers turned into metadata by one job
 const PATIENT = "storage"; // the one patient: who is the same patient is the host's to say
 
+const GATHER_FILES = 10; // ms: files that the host gives within it are read by one job
+const LATE_FILES = 250; // ms: a file that the host gives later than that no longer keeps others from being asked for
+const SILENT_FILES = 64; // asked for, late and not given yet: with more of them only what a pane waits for is asked for
+const HEADER_MISSES = 2; // how often a header may not come, or not fit, before it is told
+const KEPT_KEYS = 64; // texture keys of one instance, before those that the cache let go are forgotten
+
 const closedError = () => coded("LOCAL_SOURCE_CLOSED", "the study is closed");
 const cancelledError = () => coded("CANCELLED", "Request cancelled by the client before it finished");
 const sopOf = (payload) => String((payload && payload.sopInstanceUID) || "").trim();
@@ -63,6 +69,34 @@ const seriesOf = (payload) => String((payload && payload.seriesInstanceUID) || "
 
 // The metadata without what only says where in the file something is.
 const shownMetadata = (metadata) => JSON.stringify(metadata, (key, value) => (key === "PixelData" || key === "BulkDataURI" ? undefined : value));
+
+// The first value of an element of a DICOM JSON header, as text.
+function valueOf(dicom, tag) {
+  const element = dicom[tag] || dicom[tag.toLowerCase()];
+  const value = element && Array.isArray(element.Value) ? element.Value[0] : undefined;
+  return value === undefined || value === null ? "" : String(value).replace(/\0+$/, "").trim();
+}
+
+// Whether the readable has all the bytes of its object. One of another kind than "parts" always does.
+const allHere = ({ kind, size, parts }) => kind !== "parts" || !Array.isArray(parts) || parts.reduce((n, part) => n + part.length, 0) >= size;
+
+// Whether the host refuses the study with `error`, rather than failing to answer.
+const refuses = (error) => !!error && typeof error.code === "string" && error.code.startsWith("DV_") && error.code !== STORAGE_FAILED;
+
+// What a removed instance, or one that never came, says of itself; who and what study it is of is said by others (_stand).
+const OWN_KEYS = ["SOPInstanceUID", "SOPClassUID", "TransferSyntaxUID", "InstanceNumber", "AcquisitionNumber", "NumberOfFrames", "Rows", "Columns", "SamplesPerPixel", "PhotometricInterpretation", "BitsAllocated", "BitsStored", "HighBit", "PixelRepresentation", "ImageType", "ImagePositionPatient", "ImageOrientationPatient", "SliceLocation", "PixelSpacing", "FrameOfReferenceUID"];
+const STUDY_KEYS = ["StudyDate", "StudyTime", "StudyDescription", "AccessionNumber", "PatientName", "PatientID", "PatientBirthDate", "PatientSex"];
+const SERIES_KEYS = ["Modality", "SeriesNumber", "SeriesDescription", "SeriesDate", "SeriesTime", "BodyPartExamined", "Laterality", "ProtocolName"];
+const pick = (from, keys) => Object.fromEntries(keys.filter((key) => from[key] !== undefined).map((key) => [key, from[key]]));
+
+// What a failure to decode says of the request or of this page, not of the image.
+const NOT_THE_IMAGE = new Set([DATA_PENDING, STORAGE_FAILED, "CANCELLED", "LOCAL_SOURCE_CLOSED", "LOCAL_WORKER_FAILED", "LOCAL_FRAME_OUT_OF_RANGE"]);
+
+// What is told of an image that can't be drawn though all of it is here; every other failure is its pixel data's.
+const UNDECODED = {
+  LOCAL_UNSUPPORTED_VIDEO: [CODEC_UNSUPPORTED, "this viewer can't play its kind of video"],
+  LOCAL_FILE_TOO_LARGE: [UNSUPPORTED, "its file is too large to be read whole here"],
+};
 
 const sameSpans = (a, b) => {
   if (!a || !b || !a.spans || !b.spans || b.spans.length < a.spans.length) return false;
@@ -103,7 +137,9 @@ class StudyLink {
     this._timers = new Map(); // name -> timeout
     this._asking = false; // a headers() call is running
     this._askLater = false; // the last one failed: the next poll asks again
-    this._reading = 0;
+    this._reading = 0; // files being asked for or read, in batches
+    this._silent = 0; // files that the host was asked for and is late with
+    this._pollAt = 0;
     this.wanted = new Set(); // what the viewer's last demand() named first: read first
     this.wantedSeries = new Set();
     this._news = this._noNews();
@@ -133,24 +169,39 @@ class StudyLink {
 
   async open() {
     const { storage, signal } = this.source;
+    const until = Date.now() + this.source.timing.answer;
     const opening = Promise.resolve(storage.open(this.studyUid, { signal }));
-    // A handle that comes after the source was closed is given back.
+    // A handle that comes after the source was closed, or too late, is given back.
     opening.then((handle) => this.closed && handle && handle !== this.handle && handle.close(), () => {});
-    this.handle = await new Promise((resolve, reject) => {
-      const stop = () => reject(closedError());
-      signal.addEventListener("abort", stop, { once: true });
-      opening.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
-      if (signal.aborted) stop();
-    });
+    this.handle = await within(opening, this.source.timing.answer, signal);
     if (!this.handle) throw coded(STORAGE_FAILED, "the storage gave no study");
     // Listened to before the snapshot is asked for: nothing can change between the two unheard.
     this._unsubscribe = this.handle.subscribe((event) => this._heard(event));
-    const snapshot = await this._ask(() => this.handle.snapshot());
-    if (this.closed) throw closedError();
-    this._applied(this.catalog.applySnapshot(snapshot));
-    if (!this.catalog.known) throw coded(STORAGE_FAILED, "the storage gave no snapshot of the study");
+    this._applied(await this._snapshot(until));
+    // What an event told of meanwhile may not be in it.
+    if (this.hinted > this.catalog.revision) this.sync();
     this._plan();
     await this._laidOut();
+  }
+
+  // The first snapshot, applied -> its difference. A call that fails is made again until `until`, unless the host refuses.
+  async _snapshot(until) {
+    const { signal, timing } = this.source;
+    for (;;) {
+      let failure = null;
+      try {
+        const snapshot = await within(this.handle.snapshot(), Math.max(1, until - Date.now()), signal);
+        if (this.closed) throw closedError();
+        const diff = this.catalog.applySnapshot(snapshot);
+        if (this.catalog.known) return diff;
+      } catch (error) {
+        failure = error;
+      }
+      if (this.closed) throw closedError();
+      if (refuses(failure)) throw failure;
+      if (Date.now() + timing.poll >= until) throw coded(STORAGE_FAILED, (failure && failure.message) || "the storage gave no snapshot of the study");
+      await within(new Promise((resolve) => setTimeout(resolve, timing.poll)), null, signal);
+    }
   }
 
   // Until every header that is there has been laid out; no longer than timing.layout, and not for what has yet to arrive.
@@ -180,8 +231,9 @@ class StudyLink {
     if (event.type !== "changed") return;
     const revision = Number(event.revision);
     if (revision > this.hinted) this.hinted = revision;
-    // An event of something that is applied already is an old one.
-    if (this.hinted > this.catalog.revision || !Number.isFinite(revision)) this.sync();
+    // An event of something that is applied already is an old one. During a call it is only noted: however many come, the
+    // next call is one.
+    if (!Number.isFinite(revision) || (this.hinted > this.catalog.revision && !this._syncing)) this.sync();
   }
 
   // Calls changes() once, or once more if one is running: what it answers may be from before the caller's reason to ask.
@@ -192,12 +244,14 @@ class StudyLink {
       return this._syncing;
     }
     const run = async () => {
+      let since;
       do {
         this._again = false;
-        const changes = await this._ask(() => this.handle.changes(this.catalog.revision));
+        since = this.catalog.revision;
+        const changes = await this._ask(() => this.handle.changes(since));
         if (this.closed) return;
         this._applied(this.catalog.applyChanges(changes));
-      } while (this._again && !this.closed);
+      } while (!this.closed && (this._again || (this.hinted > this.catalog.revision && this.catalog.revision > since)));
     };
     this._syncing = run()
       .catch(() => {}) // asked again by the next poll
@@ -217,7 +271,7 @@ class StudyLink {
       news.replaced.add(entry.sop);
       news.layout = true;
     }
-    for (const entry of diff.header) Object.assign(entry, { dicom: null, dicomAsked: false, headerStale: true });
+    for (const entry of diff.header) Object.assign(entry, { dicom: null, heldDicom: null, heldFor: 0, dicomAsked: false, headerIn: false, headerStale: true, headerTrouble: null });
     for (const entry of diff.moved) if (entry.record) source._placeRecord(this, entry, entry.record.metadata);
     for (const entry of [...diff.failed, ...diff.removed]) {
       news.failed.add(entry.sop);
@@ -226,8 +280,11 @@ class StudyLink {
     // One that failed before its header came gets a place in its series that says so (_stand).
     if (diff.added.length || diff.moved.length || diff.removed.length || diff.listing || diff.failed.some((e) => !e.record)) news.layout = true;
     if (diff.replaced.length) news.urgent = true;
-    if (diff.summary) news.summary = true;
-    if (diff.failed.length || diff.removed.length) source._forget(this);
+    if (diff.summary) {
+      news.summary = true;
+      for (const entry of this.catalog.entries.values()) if (entry.heldDicom) this._fits(entry, entry.heldDicom);
+    }
+    if (diff.failed.length || diff.removed.length || diff.summary) source._forget(this);
     news.any = true;
     this._tell();
     this.wake();
@@ -280,17 +337,26 @@ class StudyLink {
     this._askHeaders();
     this._layHeaders();
     this._readFiles();
-    this._stopTimer("poll");
     const { poll, idle } = this.source.timing;
-    const open = this.hinted > this.catalog.revision || this.catalog.listing !== "complete" || [...this.catalog.entries.values()].some((e) => e.state.bytes !== "removed" && (e.read !== "complete" || e.trouble || e.state.bytes !== "complete"));
-    this._timer("poll", open ? poll : idle, () => {
-      for (const entry of this.catalog.entries.values()) {
-        entry.retry = true;
-        if (entry.dicomAsked && !entry.dicom && !this._asking) entry.dicomAsked = false;
-      }
-      this._askLater = false;
-      this.sync();
-    });
+    const open = this.hinted > this.catalog.revision || this.catalog.listing !== "complete" || [...this.catalog.entries.values()].some((e) => e.state.bytes !== "removed" && (e.read !== "complete" || e.trouble || e.headerTrouble || e.headerStale || e.state.bytes !== "complete"));
+    // Only ever brought forward: what the poll tries again must not wait for the events to stop.
+    const at = Date.now() + (open ? poll : idle);
+    if (this._timers.has("poll") && this._pollAt <= at) return;
+    this._stopTimer("poll");
+    this._pollAt = at;
+    this._timer("poll", at - Date.now(), () => this._poll());
+  }
+
+  // Everything that failed is tried again.
+  _poll() {
+    for (const entry of this.catalog.entries.values()) {
+      entry.retry = entry.headerRetry = true;
+      if (entry.heldDicom) this._fits(entry, entry.heldDicom);
+      else if (entry.dicomAsked && !entry.dicom && !entry.headerIn && !this._asking) entry.dicomAsked = false;
+    }
+    this._askLater = false;
+    this._after();
+    this.sync();
   }
 
   // The host's headers that are ready and not here.
@@ -316,7 +382,7 @@ class StudyLink {
         asked.delete(value.sop);
         // Corrected while it was on its way: asked for again (dicomAsked is false then).
         if (ask.entry.state.headerContent !== ask.of) continue;
-        Object.assign(ask.entry, { dicom: value.dicom, headerStale: true, headerMisses: 0, trouble: null });
+        this._fits(ask.entry, value.dicom);
         this._layHeaders(false);
       }
     } catch (error) {
@@ -326,33 +392,64 @@ class StudyLink {
     // One that is ready and doesn't come: told after a few times, and asked for with every poll.
     for (const { entry } of asked.values()) {
       entry.headerMisses = (entry.headerMisses || 0) + 1;
-      if (entry.headerMisses > 2) this.source._troubled(this, entry, { code: STORAGE_FAILED, message: (failed && failed.message) || "its header could not be read", retrying: true });
+      if (entry.headerMisses > HEADER_MISSES) this._headerTroubled(entry, (failed && failed.message) || "its header could not be read");
     }
     this._asking = false;
     this._askLater = failed !== null;
-    this._plan();
+    this._after();
   }
 
-  // The host's headers of instances of which no file was read yet: turned into metadata by a worker, so that the study is laid
-  // out before its files are read.
+  _headerTroubled(entry, message) {
+    this.source._troubled(this, entry, { code: STORAGE_FAILED, message, retrying: true }, "headerTrouble");
+  }
+
+  // Takes `dicom` as the entry's header if it is this instance's of this study, of the summary's patient. Nothing is made from
+  // one that isn't: not a row, not a name.
+  _fits(entry, dicom) {
+    if (valueOf(dicom, "00080018") !== entry.sop || valueOf(dicom, "0020000D") !== this.studyUid) {
+      this._headerTroubled(entry, "the header given for it is another object's");
+      return;
+    }
+    const patient = valueOf(dicom, "00100020");
+    const { patientId } = this.catalog.summary;
+    if (patient && patientId && String(patientId).trim() && patient !== String(patientId).trim()) {
+      // While the patient is being corrected one of the two comes first: the other is waited for.
+      entry.heldDicom = dicom;
+      entry.heldFor = (entry.heldFor || 0) + 1;
+      const correcting = entry.correctedAt > this.catalog.patientAt || this.catalog.patientAt > 0;
+      if (!correcting || entry.heldFor > HEADER_MISSES) this._headerTroubled(entry, "its header has another patient ID than the study");
+      return;
+    }
+    Object.assign(entry, { dicom, heldDicom: null, heldFor: 0, headerStale: true, headerMisses: 0, headerTrouble: null });
+  }
+
+  // Whether the header is taken over without the file: no file was read yet, or it can't be.
+  _aheadOfFile(entry) {
+    return !!entry.dicom && entry.headerStale && (entry.read === "none" || !!entry.damage || !!entry.trouble);
+  }
+
+  // The host's headers of instances whose file wasn't read yet, or can't be: turned into metadata by a worker, so that the
+  // study is laid out before its files are read, and a correction shows on one that never will be.
   _layHeaders(all = true) {
-    const ready = [...this.catalog.entries.values()].filter((e) => e.headerStale && e.dicom && e.read === "none" && !e.laying && !e.reading && !(e.trouble && !e.retry));
+    const ready = [...this.catalog.entries.values()].filter((e) => this._aheadOfFile(e) && e.state.bytes !== "removed" && !e.laying && !e.reading && !(e.headerTrouble && !e.headerRetry));
     while (ready.length >= (all ? 1 : HEADER_JOB)) this._layBatch(ready.splice(0, HEADER_JOB));
   }
 
   async _layBatch(entries) {
     const looks = entries.map((entry) => ({ entry, version: entry.version, dicom: entry.dicom }));
-    for (const entry of entries) Object.assign(entry, { laying: true, headerStale: false, retry: false });
+    for (const entry of entries) Object.assign(entry, { laying: true, headerStale: false, headerRetry: false });
     const results = await this._headersOf(entries.map((e) => ({ id: e.sop, path: e.sop, dicom: e.dicom, transferSyntax: e.state.transferSyntax, size: e.state.size })), "interactive");
     if (this.closed) return;
     looks.forEach(({ entry, version, dicom }, i) => {
       entry.laying = false;
       const result = results[i];
       if (entry.dicom !== dicom || entry.version !== version) entry.headerStale = true;
-      else if (result.kind === "dicom") this.source._laid(this, entry, result.metadata);
-      else {
+      else if (result.kind === "dicom") {
+        entry.headerTrouble = null;
+        this.source._laid(this, entry, result.metadata);
+      } else {
         entry.headerStale = true;
-        this.source._troubled(this, entry, { code: STORAGE_FAILED, message: (result.error && result.error.message) || "its header names no study, series or instance", retrying: true });
+        this._headerTroubled(entry, (result.error && result.error.message) || "its header names no study, series or instance");
       }
     });
     this._after();
@@ -363,9 +460,9 @@ class StudyLink {
     const { state } = entry;
     if (entry.reading || entry.laying || entry.damage || (entry.trouble && !entry.retry)) return false;
     // A host's header that is on its way is waited for: the file's own could show what was corrected.
-    if (state.header === "ready" && !entry.dicom) return false;
-    if (entry.dicom && entry.headerStale && entry.read === "none") return false; // laid out first
-    if (state.bytes === "complete") return entry.read !== "complete" || entry.headerStale;
+    if (state.header === "ready" && !entry.dicom && !entry.headerIn) return false;
+    if (this._aheadOfFile(entry)) return false; // laid out first
+    if (state.bytes === "complete") return entry.read !== "complete" || entry.headerStale || !!entry.trouble;
     if (state.bytes !== "partial") return false;
     return (this._more(entry) || (entry.headerStale && entry.read === "partial")) && Date.now() >= (entry.lookAgain || 0);
   }
@@ -383,6 +480,7 @@ class StudyLink {
       const ready = [...this.catalog.entries.values()].filter((e) => this._readable(e));
       if (!ready.length) break;
       const wanted = ready.filter((e) => asked.has(e.sop));
+      if (!wanted.length && this._silent >= SILENT_FILES) break;
       const unseen = ready.filter((e) => !e.record);
       const shown = ready.filter((e) => this.wantedSeries.has(e.state.series));
       const [batch, priority] = wanted.length ? [wanted, "interactive"] : shown.length ? [shown, "visible"] : unseen.length ? [unseen, "thumbnail"] : [ready, "prefetch"];
@@ -394,19 +492,68 @@ class StudyLink {
     if (later.length) this._timer("reindex", Math.max(1, Math.min(...later.map((e) => e.lookAgain)) - now), () => this._readFiles());
   }
 
-  async _readBatch(entries, priority) {
+  // Asks the host for the entries' files and reads what it gives, what came together in one job: one that the host is slow
+  // with holds up no other.
+  _readBatch(entries, priority) {
+    const looks = entries.map((entry) => ({ entry, version: entry.version, dicom: entry.dicom, stale: !!entry.headerStale, whole: entry.state.bytes === "complete" }));
+    for (const { entry } of looks) Object.assign(entry, { reading: true, headerStale: false, retry: false, looked: entry.state.available, lookAgain: Date.now() + this.source.timing.reindex });
     this._reading += 1;
-    for (const entry of entries) entry.reading = true;
-    const looks = entries.map((entry) => ({ entry, version: entry.version, dicom: entry.dicom, whole: entry.state.bytes === "complete" }));
-    for (const { entry } of looks) Object.assign(entry, { headerStale: false, retry: false, looked: entry.state.available, lookAgain: Date.now() + this.source.timing.reindex });
-    await Promise.all(looks.map(async (look) => {
-      try {
-        look.readable = await this._ask(() => this.handle.readable(look.entry.sop));
-        if (!look.readable || typeof look.readable !== "object") throw coded(STORAGE_FAILED, "the storage gave nothing to read");
-      } catch (error) {
-        look.error = error;
+    let asked = looks.length;
+    let jobs = 0;
+    let late = false;
+    let held = true; // the place among `_reading`
+    let given = [];
+    let gathering = null;
+    const free = () => {
+      if (!held || jobs || (asked && !late)) return;
+      held = false;
+      this._reading -= 1;
+    };
+    const lateTimer = setTimeout(() => {
+      late = true;
+      this._silent += asked;
+      free();
+      if (!this.closed) this._plan();
+    }, LATE_FILES);
+    const read = async () => {
+      clearTimeout(gathering);
+      gathering = null;
+      const part = given;
+      given = [];
+      jobs += 1;
+      await this._readGiven(part, priority);
+      jobs -= 1;
+      free();
+      if (this.closed) return;
+      for (const look of part) {
+        look.entry.reading = false;
+        this._took(look);
       }
-    }));
+      this._after();
+    };
+    for (const look of looks) {
+      const answered = () => {
+        asked -= 1;
+        if (late) this._silent -= 1;
+        given.push(look);
+        if (!asked) clearTimeout(lateTimer);
+        if (!asked) read();
+        else if (!gathering) gathering = setTimeout(read, GATHER_FILES);
+      };
+      (async () => {
+        try {
+          look.readable = await this._ask(() => this.handle.readable(look.entry.sop));
+          if (!look.readable || typeof look.readable !== "object") throw coded(STORAGE_FAILED, "the storage gave nothing to read");
+        } catch (error) {
+          look.error = error;
+        }
+        answered();
+      })();
+    }
+  }
+
+  // The looks that have a readable get their result, or an error.
+  async _readGiven(looks, priority) {
     const good = looks.filter((look) => !look.error);
     const items = good.map(({ entry, readable, whole, dicom }) => ({
       id: entry.sop, path: entry.sop, readable, size: readable.size === undefined ? entry.state.size : readable.size,
@@ -414,14 +561,8 @@ class StudyLink {
       ...(!whole && entry.resume ? { resume: entry.resume } : {}),
     }));
     const results = this.closed ? [] : await this._headersOf(items, priority);
-    this._reading -= 1;
     if (this.closed) return;
     good.forEach((look, i) => Object.assign(look, results[i].error ? { error: results[i].error } : { result: results[i] }));
-    for (const look of looks) {
-      look.entry.reading = false;
-      this._took(look);
-    }
-    this._after();
   }
 
   // The header op over `items`; one that takes the job down with it is told from the others by asking for each alone.
@@ -435,41 +576,53 @@ class StudyLink {
     }
   }
 
-  _took({ entry, version, dicom, whole, readable, result, error }) {
+  _took({ entry, version, dicom, stale, whole, readable, result, error }) {
     // Another content now, or another header: looked at again.
     if (entry.version !== version) return;
     if (entry.dicom !== dicom) {
       entry.headerStale = true;
       return;
     }
+    const troubled = (message, { code = STORAGE_FAILED, retrying = true } = {}) => {
+      entry.headerStale = entry.headerStale || stale; // the header wasn't taken over
+      this.source._troubled(this, entry, { code, message, retrying });
+    };
     if (error || (result.kind === "unreadable" && result.reason === "storage")) {
-      const unsupported = error && error.code === "LOCAL_OPFS_UNSUPPORTED";
-      this.source._troubled(this, entry, unsupported
-        ? { code: UNSUPPORTED, message: error.message, retrying: false }
-        : { code: (error && error.code) || STORAGE_FAILED, message: (error && error.message) || "its file could not be read", retrying: true });
+      if (error && error.code === "LOCAL_OPFS_UNSUPPORTED") troubled(error.message, { code: UNSUPPORTED, retrying: false });
+      else troubled((error && error.message) || "its file could not be read", { code: (error && error.code) || STORAGE_FAILED });
       return;
     }
-    entry.trouble = null;
+    // The host says whole and its parts are not, whatever could be read of them: a part was withdrawn since, or never came.
+    // What it says now is asked for.
+    const short = whole && (result.kind === "pending" || !allHere(readable));
+    const all = whole && !short;
+    const missing = "the object is said to be complete, and a part of it is missing";
     if (result.kind === "pending") {
       entry.needBytes = result.needBytes;
       entry.resume = result.resume || entry.resume;
-      // The host says whole, its parts are not: what it says now is asked for.
-      if (whole) this.source._troubled(this, entry, { code: STORAGE_FAILED, message: "the object is said to be complete, and a part of it is missing", retrying: true });
+      if (short) troubled(missing);
+      else {
+        entry.headerStale = entry.headerStale || stale;
+        entry.trouble = null;
+      }
       return;
     }
-    if (result.kind !== "dicom") {
-      if (whole) this.source._isDamaged(this, entry, result.reason === "missing_uids" ? "it has no study, series or instance UID" : `it can't be read as DICOM (${result.reason || result.skip || result.kind})`);
-      else entry.needBytes = Infinity; // what can be said of a part of it is said when it is whole
+    const another = result.kind === "dicom" && (result.facts.sop !== entry.sop || result.facts.study !== this.studyUid);
+    if (result.kind !== "dicom" || another) {
+      entry.headerStale = entry.headerStale || stale;
+      entry.needBytes = Infinity; // what can be said of a part of it is said when it is whole
+      if (short) troubled(missing);
+      else entry.trouble = null;
+      if (!all) return;
+      if (another) this.source._isDamaged(this, entry, "the stored file is another object's");
+      else this.source._isDamaged(this, entry, result.reason === "missing_uids" ? "it has no study, series or instance UID" : `it can't be read as DICOM (${result.reason || result.skip || result.kind})`);
       return;
     }
-    if (result.facts.sop !== entry.sop || result.facts.study !== this.studyUid) {
-      if (whole) this.source._isDamaged(this, entry, "the stored file is another object's");
-      else entry.needBytes = Infinity;
-      return;
-    }
-    entry.needBytes = result.needBytes || (whole ? 0 : Infinity);
-    entry.resume = whole ? null : result.resume || null;
-    this.source._read(this, entry, readable, result, whole);
+    entry.needBytes = result.needBytes || (all ? 0 : Infinity);
+    entry.resume = all ? null : result.resume || null;
+    if (!short) entry.trouble = null;
+    this.source._read(this, entry, readable, result, all);
+    if (short) troubled(missing);
   }
 
   _after() {
@@ -588,12 +741,15 @@ export class StorageStudySource extends WasmStudySource {
     if (known) return known;
     const { catalog } = link;
     const entries = [...catalog.entries.values()];
-    for (const entry of entries) if (!entry.record && catalog.stateOf(entry).state === "failed") this._stand(link, entry);
+    const named = this._named(link);
+    for (const entry of entries) {
+      const { state } = catalog.stateOf(entry);
+      if (entry.record ? entry.record.standIn || state === "removed" : state === "failed") this._stand(link, entry, named);
+    }
     const instances = entries.filter((e) => e.record).map((e) => e.record);
-    const { summary } = catalog;
     const study = {
-      studyUid, patientKey: PATIENT, instances, modalities: new Set(summary.modalities || []),
-      facts: { studyDescription: summary.studyDescription || "", studyDate: summary.studyDate || "", patientName: summary.patientName, patientId: summary.patientId },
+      studyUid, patientKey: PATIENT, instances, modalities: new Set(catalog.summary.modalities || []),
+      facts: { studyDescription: named.StudyDescription || "", studyDate: named.StudyDate || "", patientName: named.PatientName, patientId: named.PatientID },
     };
     this._index.studies.set(studyUid, study);
     return study;
@@ -608,36 +764,72 @@ export class StorageStudySource extends WasmStudySource {
     return Object.fromEntries(Object.entries(named).filter(([, value]) => value !== undefined && value !== null));
   }
 
+  // The instance whose header speaks for `entries` (a study's, a series'), or null: never a removed one, and the one that was
+  // corrected last before the others. One whose correction has yet to be taken over comes last.
+  _speaker(entries) {
+    const rank = (e) => (e.headerStale || e.laying || e.reading ? -1 : e.correctedAt);
+    let best = null;
+    for (const e of entries) {
+      if (!e.record || e.record.standIn || e.state.bytes === "removed") continue;
+      if (!best || rank(e) > rank(best) || (rank(e) === rank(best) && bySopFile(e.sop, best.sop) < 0)) best = e;
+    }
+    return best;
+  }
+
+  // Who and what the study is, as metadata: what the host's summary has, unless a header was corrected after it; else what the
+  // header of an instance that isn't removed has.
+  _named(link) {
+    const { summary, summaryAt, entries } = link.catalog;
+    const told = this._summaryMetadata(summary);
+    const speaker = this._speaker(entries.values());
+    if (!speaker) return told;
+    const own = pick(speaker.record.metadata, STUDY_KEYS);
+    return speaker.correctedAt > summaryAt && !speaker.headerStale ? own : { ...own, ...told };
+  }
+
   _load(studyUid) {
     const loaded = super._load(studyUid);
-    // Nothing laid out yet: who and what the study is, is known all the same.
-    if (!loaded.metadata.series.length) Object.assign(loaded.metadata, this._summaryMetadata(this._openLink(studyUid).catalog.summary));
+    if (loaded.fromCache) return loaded;
+    const link = this._openLink(studyUid);
+    const named = this._named(link);
+    // Study and series have the attributes of the instance that speaks for them, and the study's own names.
+    const speak = (object, speaker, { StudyInstanceUID, SeriesInstanceUID, series, instances }) => {
+      const own = speaker ? speaker.record.metadata : { ...object };
+      for (const key of Object.keys(object)) delete object[key];
+      Object.assign(object, own);
+      for (const key of STUDY_KEYS) delete object[key];
+      Object.assign(object, named, { StudyInstanceUID: StudyInstanceUID || studyUid }, series ? { series } : { SeriesInstanceUID, instances });
+    };
+    for (const series of loaded.metadata.series) speak(series, this._speaker(link.catalog.seriesEntries(series.SeriesInstanceUID)), series);
+    speak(loaded.metadata, this._speaker(link.catalog.entries.values()), loaded.metadata);
     return loaded;
   }
 
-  // A row for an instance that failed before its header was known: it has a place in its series that says so.
-  _stand(link, entry) {
+  // A row for an instance that failed before its header was known, or was removed: it has a place in its series that says so,
+  // and nothing that only its own header says of the patient, the study or the series.
+  _stand(link, entry, named) {
     const { catalog } = link;
-    const sibling = catalog.seriesEntries(entry.state.series).find((e) => e.record && !e.record.standIn);
-    const of = sibling ? sibling.record.metadata : {};
+    const speaker = this._speaker(catalog.seriesEntries(entry.state.series));
+    const of = speaker ? speaker.record.metadata : {};
+    const own = entry.record && !entry.record.madeUp ? pick(entry.record.metadata, OWN_KEYS) : {};
     const modalities = catalog.summary.modalities || [];
     this._newRecord(link, entry, {
-      ...this._summaryMetadata(catalog.summary),
-      StudyInstanceUID: link.studyUid,
-      SOPInstanceUID: entry.sop,
-      SOPClassUID: entry.state.sopClass,
+      ...named,
+      ...pick(of, SERIES_KEYS),
       Modality: of.Modality || (modalities.length === 1 ? modalities[0] : undefined),
-      SeriesNumber: of.SeriesNumber,
-      SeriesDescription: of.SeriesDescription,
       NumberOfFrames: entry.state.frames,
       Rows: of.Rows || 1,
       Columns: of.Columns || 1,
-    }, { standIn: true });
+      ...own,
+      StudyInstanceUID: link.studyUid,
+      SOPInstanceUID: entry.sop,
+      SOPClassUID: entry.state.sopClass,
+    }, { standIn: true, madeUp: !Object.keys(own).length });
   }
 
   // A record in the shape that frame-jobs.js and the index use. It is of one version of its instance.
   _newRecord(link, entry, metadata, more = {}) {
-    if (entry.record) this._records.delete(entry.record.id);
+    if (entry.record) for (const map of [this._records, this._reindexing]) map.delete(entry.record.id);
     entry.record = { id: `${link.studyUid}/${entry.sop}#${entry.version}`, path: entry.sop, readable: null, size: entry.state.size, sop: entry.sop, lastModified: undefined, frameIndex: null, ...more };
     this._placeRecord(link, entry, metadata);
     this._records.set(entry.record.id, entry.record);
@@ -655,9 +847,15 @@ export class StorageStudySource extends WasmStudySource {
 
   // What was decoded from the entry is not its content (any more): its record starts anew, without bytes.
   _dropRecord(link, entry) {
-    Object.assign(entry, { needBytes: 0, looked: undefined, resume: null, lookAgain: 0, drawn: false, headerStale: !!entry.dicom });
+    Object.assign(entry, { needBytes: 0, looked: undefined, resume: null, lookAgain: 0, drawn: false, headerStale: !!entry.dicom || !!entry.headerIn });
+    this._askHeaderAgain(entry);
     this._dropTextures(link, entry.sop);
-    if (entry.record) this._newRecord(link, entry, entry.record.metadata, { standIn: entry.record.standIn });
+    if (entry.record) this._newRecord(link, entry, entry.record.metadata, { standIn: entry.record.standIn, madeUp: entry.record.madeUp });
+  }
+
+  // The host's header isn't kept once the file was read with it: whoever reads the file again needs it again.
+  _askHeaderAgain(entry) {
+    if (entry.headerIn && !entry.dicom) Object.assign(entry, { headerIn: false, dicomAsked: false });
   }
 
   _dropTextures(link, sop) {
@@ -668,24 +866,24 @@ export class StorageStudySource extends WasmStudySource {
 
   // The host's header alone has been read.
   _laid(link, entry, metadata) {
+    link._news.any = true;
     this._setMetadata(link, entry, metadata, () => this._newRecord(link, entry, metadata));
   }
 
   // The entry's record gets `metadata`; `make` makes one where there is none (or only a stand-in).
   _setMetadata(link, entry, metadata, make) {
     const news = link._news;
-    news.any = true;
     if (!entry.record || entry.record.standIn) {
       make();
-      news.layout = true;
+      news.any = news.layout = true;
       return;
     }
     const before = shownMetadata(entry.record.metadata);
     this._placeRecord(link, entry, metadata);
-    if (shownMetadata(entry.record.metadata) !== before) news.layout = true;
+    if (shownMetadata(entry.record.metadata) !== before) news.any = news.layout = true;
   }
 
-  // The file's header and frame index (of what is there of it) have been read.
+  // The file's header and frame index (of what is there of it) have been read; `whole`: and that is all of it.
   _read(link, entry, readable, result, whole) {
     const { catalog } = link;
     const news = link._news;
@@ -706,7 +904,11 @@ export class StorageStudySource extends WasmStudySource {
     }
     this._setMetadata(link, entry, result.metadata, () => this._newRecord(link, entry, result.metadata));
     Object.assign(entry.record, { readable, size: result.size, frameIndex: index || null });
+    const more = whole || entry.read === "none" || !old || !sameSpans(index, old.frameIndex);
     entry.read = whole ? "complete" : "partial";
+    if (whole && entry.dicom) Object.assign(entry, { dicom: null, headerIn: true });
+    if (!more) return;
+    news.any = true;
     news.arrived.add(entry.sop);
   }
 
@@ -717,15 +919,74 @@ export class StorageStudySource extends WasmStudySource {
     this._forget(link);
   }
 
-  // Something of the entry could not be had: said, and tried again with the next poll (or when the host says something new).
-  _troubled(link, entry, trouble) {
-    const before = JSON.stringify(entry.trouble);
-    entry.trouble = trouble;
+  // Something of the entry could not be had (its file, or with `as` "headerTrouble" its header): said once, and tried again with
+  // the next poll (or when the host says something new).
+  _troubled(link, entry, trouble, as = "trouble") {
+    const before = JSON.stringify(entry[as]);
+    entry[as] = trouble;
     if (JSON.stringify(trouble) === before) return;
     link._news.any = link._news.urgent = link._news.layout = true;
     link._news.failed.add(entry.sop);
     this._forget(link);
     link.sync();
+  }
+
+  // ---- what doesn't decode ---------------------------------------------------------------------------------------------------
+
+  // An image that is all here and doesn't decode is as failed as one that never came, until its content changes. A request for
+  // it is not refused: other frames of it may be good.
+  _decoded(recordId, frameIndex, error) {
+    const at = recordId.indexOf("/");
+    const link = this._openLink(recordId.slice(0, at));
+    const entry = link && link.catalog.entries.get(recordId.slice(at + 1, recordId.lastIndexOf("#")));
+    if (!entry || !entry.record || entry.record.id !== recordId) return;
+    const { undecoded } = entry;
+    if (!error) {
+      if (!undecoded || undecoded.frameIndex !== frameIndex) return;
+      entry.undecoded = null;
+    } else {
+      if (undecoded || entry.read !== "complete" || NOT_THE_IMAGE.has(error.code)) return;
+      const [code, message] = UNDECODED[error.code] || [DATA_DAMAGED, "its pixel data can't be decoded"];
+      entry.undecoded = { frameIndex, error: { code, message, retrying: false, detail: error.message } };
+      link._news.failed.add(entry.sop);
+    }
+    link._news.any = link._news.urgent = true;
+    link._tell();
+  }
+
+  async _frame(entry, file, frameIndex, opts) {
+    try {
+      const result = await super._frame(entry, file, frameIndex, opts);
+      this._decoded(file.id, frameIndex, null);
+      return result;
+    } catch (error) {
+      this._decoded(file.id, frameIndex, error);
+      throw error;
+    }
+  }
+
+  async _openVideo(instance, file) {
+    try {
+      return await super._openVideo(instance, file);
+    } catch (error) {
+      this._decoded(file.id, 0, error);
+      throw error;
+    }
+  }
+
+  // A picture that the worker renders has no _frame: its one job says it. A frame that isn't where the index has it is looked
+  // for again by the caller.
+  _job(entry, op, msg, opts) {
+    const job = super._job(entry, op, msg, opts);
+    const id = op === "render" && msg.file && msg.file.id;
+    if (id) job.then(() => this._decoded(id, msg.frameIndex || 0, null), (error) => error.code !== "FRAME_SPAN_INVALID" && this._decoded(id, msg.frameIndex || 0, error));
+    return job;
+  }
+
+  // The removed ones have a place in the list, not in a volume or a slide.
+  _seriesInstances(loaded, series) {
+    const { entries } = this._openLink(loaded.metadata.StudyInstanceUID).catalog;
+    return super._seriesInstances(loaded, series).filter((i) => (entries.get(String(i.SOPInstanceUID)) || { state: {} }).state.bytes !== "removed");
   }
 
   // ---- requests ------------------------------------------------------------------------------------------------------------
@@ -761,7 +1022,10 @@ export class StorageStudySource extends WasmStudySource {
       }
     } else if (action === "studies.mprVolumeTexture" || action === "studies.wsiLayout") {
       series = seriesOf(payload);
-      entries = catalog.seriesEntries(series).map((entry) => ({ entry, frames: null }));
+      // What was removed is not part of the series any more; only one of which nothing else is left is refused for it.
+      const all = catalog.seriesEntries(series);
+      const left = all.filter((entry) => entry.state.bytes !== "removed");
+      entries = (left.length ? left : all).map((entry) => ({ entry, frames: null }));
     } else return null;
     const stamp = () => [...(series === null ? [] : [catalog.seriesStamp(series)]), ...entries.map(({ entry }) => entry.version)].join(".");
     return { entries, series, stamp };
@@ -772,7 +1036,7 @@ export class StorageStudySource extends WasmStudySource {
     const { catalog } = link;
     let here = need.series === null || catalog.listing === "complete";
     for (const { entry, frames } of need.entries) {
-      const { state, error } = catalog.stateOf(entry);
+      const { state, error } = catalog.reachable(entry);
       if (state === "removed") throw coded(STORAGE_FAILED, "the image was removed from the study");
       if (state === "failed") throw coded(error.code, error.message, { retrying: error.retrying });
       if (!this._frames(entry, frames)) here = false;
@@ -829,7 +1093,11 @@ export class StorageStudySource extends WasmStudySource {
       // The parts are not what they were: the stored state says what is there now, and the files are looked at again.
       failures += 1;
       if (failures > 3) throw failure;
-      for (const { entry: e } of need.entries) if (e.read !== "none" && !e.reading) Object.assign(e, { read: "partial", drawn: true, needBytes: 0, lookAgain: 0, retry: true });
+      for (const { entry: e } of need.entries) {
+        if (e.read === "none" || e.reading) continue;
+        Object.assign(e, { read: "partial", drawn: true, needBytes: 0, lookAgain: 0, retry: true });
+        this._askHeaderAgain(e);
+      }
       await link.sync();
       if (code === DATA_PENDING || need.stamp() === stamp) await this._wait(link, entry, need, true);
     }
@@ -871,7 +1139,10 @@ export class StorageStudySource extends WasmStudySource {
     for (const sop of entry.sops) {
       const name = `${studyUid}/${sop}`;
       if (!this._kept.has(name)) this._kept.set(name, new Set());
-      this._kept.get(name).add(own);
+      const keys = this._kept.get(name);
+      // Without the ones that the cache has let go of, now and then.
+      if (keys.size >= KEPT_KEYS && keys.size % KEPT_KEYS === 0) for (const held of keys) if (!this._lru.has(held)) keys.delete(held);
+      keys.add(own);
     }
     return super._texture(entry, own, produce);
   }
@@ -913,7 +1184,7 @@ export class StorageStudySource extends WasmStudySource {
   arrived(studyUid, sop, frameIndex) {
     const link = this._openLink(studyUid);
     const entry = link && link.catalog.entries.get(String(sop || ""));
-    if (!entry || link.catalog.stateOf(entry).error) return false;
+    if (!entry || link.catalog.reachable(entry).error) return false;
     const video = entry.record && isVideo(entry.record.metadata);
     return this._frames(entry, frameIndex == null || video ? null : [Math.max(0, Number(frameIndex) || 0)]);
   }
