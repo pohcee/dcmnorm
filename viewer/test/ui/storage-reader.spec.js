@@ -455,3 +455,65 @@ test("a prior whose name is only written otherwise says nothing, one whose ID is
   await expect(whose(page, 1)).toContainText("Issuer: SITE B");
   await expect(whose(page, 1)).toContainText("Not as in the open study: issuer of the Patient ID");
 });
+
+test("a lookup of priors that fails says so, also to Compare to prior, and the prior is hung when it is found", async ({ page }) => {
+  test.setTimeout(60000);
+  await storagePage(page);
+  await whole(page);
+  await withPrior(page, undefined, { relate: false });
+  await page.evaluate(() => {
+    const s = window.__s;
+    const { related } = s.storage;
+    s.failing = true;
+    s.storage.related = async (...args) => {
+      if (s.failing) throw new Error("the archive doesn't answer");
+      return related.call(s.storage, ...args);
+    };
+    s.storage.relate(s.made.studyUid, [s.prior.summary]);
+  });
+  await open(page);
+  await near(page, 40);
+  const text = "The prior studies could not be looked up. Trying again.";
+  await expect(pane(page, 1)).toContainText(text);
+  await expect(page.locator("#viewer #status-text, #viewer .status-text").first()).toContainText(text);
+  await page.evaluate(() => document.querySelector('#viewer #protocol-select-menu a[data-action="compare"]').click());
+  await expect(pane(page, 1)).toContainText(text);
+  await expect(page.locator("#viewer")).not.toContainText("No prior study to compare");
+  await page.evaluate(() => (window.__s.failing = false));
+  await near(page, 40, 1);
+  await expect(pane(page, 1).locator(".hud-prior")).toContainText("PRIOR");
+  await expect(page.locator("#viewer")).not.toContainText(text);
+});
+
+test("a prior that can't be opened keeps its pane, with the reason, until it can", async ({ page }) => {
+  test.setTimeout(60000);
+  await storagePage(page);
+  await whole(page);
+  await withPrior(page, undefined);
+  await page.evaluate(() => {
+    const { prior } = window.__s;
+    prior.study.before = async (call) => {
+      if (call === "open") throw Object.assign(new Error("the archive refused it"), { code: "DV_STORAGE_FAILED" });
+    };
+  });
+  await open(page);
+  await near(page, 40);
+  await expect(pane(page, 1)).toContainText("The prior study could not be opened: the archive refused it. Trying again.");
+  await page.evaluate(() => (window.__s.prior.study.before = async () => {}));
+  await near(page, 40, 1);
+});
+
+test("a prior without images says so, and takes its pane when one comes", async ({ page }) => {
+  await storagePage(page);
+  await whole(page);
+  await withPrior(page, undefined, { empty: true });
+  await open(page);
+  await near(page, 40);
+  await expect(pane(page, 1)).toContainText("The prior study has no images");
+  await page.evaluate(async () => {
+    const { prior } = window.__s;
+    prior.study.list(prior.made.objects);
+    for (const o of prior.made.objects) await prior.study.arrive(o.sop);
+  });
+  await near(page, 40, 1);
+});

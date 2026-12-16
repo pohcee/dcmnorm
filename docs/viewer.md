@@ -307,8 +307,9 @@ What a reader sees while a study is arriving:
 - Images and series that are added take their places; the image on screen, its window, its zoom and the measurements stay.
   Panes that the hanging protocol left empty are filled when their series comes.
 
-The prior studies are those that `related()` names, whenever it answers; a failed call is made again. One that has nothing
-stored yet keeps its pane until its first series comes. The host decides who is the same patient: only the open study and
+The prior studies are those that `related()` names, whenever it answers. A call that failed is made again, and so is
+opening a prior that failed: until then the pane that waits for the prior says what failed, never that there is none. A
+prior that has nothing stored yet, or no images, keeps its pane and says so until its first series comes. The host decides who is the same patient: only the open study and
 what `related()` named for it are shown. Where a prior's Patient ID, its issuer, the birth date or the name isn't the open
 study's, the prior's own stand in its pane (also where it is overlaid), in the list of studies and in the documents window,
 with what differs. A name that differs only in case, spaces or carets at its end is the same.

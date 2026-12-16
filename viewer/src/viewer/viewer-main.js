@@ -269,14 +269,15 @@ async function loadCurrentStudyAndRelated({ live, say, laidOut }) {
   await initialMainPromise;
 }
 
-// The studies that a source has to look for (related(), a Promise): however late they come, and again when it failed. Panes
-// aren't kept waiting for a second answer.
+// The studies that a source has to look for (related(), a Promise): however late they come, and again when it failed, which
+// the panes for a prior say.
 async function lookForRelated({ live, entry, take }) {
   const source = studySource;
   for (let wait = RELATED_RETRY_MS; live(); wait = Math.min(wait * 2, 60000)) {
     try {
       const found = await source.related(entry.studyInstanceUID);
       if (!live()) return;
+      clearStatusTextOf(lookForRelated);
       const own = { ...DV.studySummary(entry), accessionNumber: entry.metadata.AccessionNumber || "" };
       const key = (s) => `${s.studyDate || ""}${s.studyTime || ""}`;
       take([own, ...found].sort((a, b) => key(b).localeCompare(key(a))));
@@ -284,7 +285,8 @@ async function lookForRelated({ live, entry, take }) {
     } catch (error) {
       if (!live()) return;
       console.warn("[viewer] the related studies could not be looked up, trying again", error && error.message ? error.message : error);
-      if (wait === RELATED_RETRY_MS) take([]);
+      hangingController.relatedFailed();
+      setStatusText(DV.HangingController.LOOKUP_FAILED, lookForRelated);
     }
     await new Promise((resolve) => setTimeout(resolve, wait));
   }
