@@ -192,10 +192,11 @@ function hgpHandleCanvasHover(event) {
 }
 
 function hgpPositionTooltip($tooltip, canvas, event) {
-  const wrapRect = canvas.parentElement.getBoundingClientRect();
+  const wrapRect = DV.ownRect(canvas.parentElement);
+  const at = DV.ownPoint(event);
   $tooltip.css({
-    left: `${event.clientX - wrapRect.left}px`,
-    top: `${event.clientY - wrapRect.top}px`,
+    left: `${at.x - wrapRect.left}px`,
+    top: `${at.y - wrapRect.top}px`,
   });
 }
 

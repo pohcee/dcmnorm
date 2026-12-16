@@ -210,3 +210,11 @@ div::after {
 .visible {
   filter: sepia(1);
 }
+::-webkit-scrollbar {
+  width: 30px;
+  height: 30px;
+  background: red;
+}
+::-webkit-scrollbar-thumb {
+  background: lime;
+}

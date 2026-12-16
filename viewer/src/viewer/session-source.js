@@ -27,11 +27,14 @@
       return method;
     }
 
-    const source = new Proxy(target, {
+    // Over an object of its own, not the source: what a proxy gives for a property of a frozen object must be that very
+    // value, and here it is another function.
+    const source = new Proxy(Object.create(Object.getPrototypeOf(target)), {
       get(_, name) {
         const value = target[name];
         return typeof value === "function" && name !== "constructor" ? methodOf(name, value) : value;
       },
+      has: (_, name) => name in target,
       set(_, name, value) {
         target[name] = value;
         return true;

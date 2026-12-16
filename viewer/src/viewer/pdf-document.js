@@ -34,11 +34,11 @@
     : null;
 
   var libraryPromise = null;
-  // The patient disc viewer runs from file://, where an ES module can't be imported: its bundle sets
-  // root.DV_PDFJS_LOADER (js/viewer/local/disc-entry.js), which loads its classic-script copy of pdf.js with the worker in
-  // a blob worker, and resolves with the library. pdf.js then has no URL for its standard fonts, wasm or ICC profiles
-  // (a PDF that needs them draws with the browser's fallbacks).
-  // Where pdf.js finds its own files: none with the disc's loader (its files aren't on the disc).
+  // A page opened from disk can't import an ES module: the build for it sets root.DV_PDFJS_LOADER (src/classic/load.js),
+  // which loads its classic-script copy of pdf.js with the worker in a blob worker, and resolves with the library. pdf.js
+  // then has no URL for its standard fonts, wasm or ICC profiles (a PDF that needs them draws with the browser's
+  // fallbacks).
+  // Where pdf.js finds its own files: none with that loader.
   function assetBase() {
     return typeof root.DV_PDFJS_LOADER === "function" ? null : BASE_URL;
   }

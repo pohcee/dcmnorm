@@ -166,8 +166,9 @@
 
     cellAtClient(clientX, clientY) {
       if (!this.active || !this.area) return -1;
-      const box = this.area.getBoundingClientRect();
-      return this.cellAt([clientX - box.left, clientY - box.top]);
+      const box = DV.ownRect(this.area);
+      const at = DV.ownPoint({ clientX, clientY }, this.area.ownerDocument);
+      return this.cellAt([at.x - box.left, at.y - box.top]);
     }
 
     cellThumbnail(cellIndex, maxDim = 112) {

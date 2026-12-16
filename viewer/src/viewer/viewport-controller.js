@@ -827,7 +827,7 @@ class ViewportController {
 
   getViewportSize() {
     const node = this.$root.find(".viewport-area")[0];
-    const rect = node.getBoundingClientRect();
+    const rect = DV.ownRect(node);
     return {
       width: Math.max(Math.floor(rect.width), 256),
       height: Math.max(Math.floor(rect.height), 256),
@@ -1162,8 +1162,8 @@ class ViewportController {
       el.hide();
       return;
     }
-    const origin = DV.layerOf(this.doc).getBoundingClientRect();
-    el.text(text).css({ left: `${clientX - origin.left}px`, top: `${clientY - origin.top}px` }).show();
+    const at = DV.ownPoint({ clientX, clientY }, this.doc);
+    el.text(text).css({ left: `${at.x}px`, top: `${at.y}px` }).show();
   }
 
   _hidePixelProbe() {
@@ -2269,14 +2269,15 @@ class ViewportController {
   // The pane's real CSS size (getViewportSize clamps to 256 for render requests; the CSS transform works on this).
   _paneCssSize() {
     const node = this.$root && this.$root.find(".viewport-area")[0];
-    const rect = node && node.getBoundingClientRect ? node.getBoundingClientRect() : null;
+    const rect = node && node.getBoundingClientRect ? DV.ownRect(node) : null;
     if (!rect || !(rect.width > 0) || !(rect.height > 0)) return null;
     return { width: rect.width, height: rect.height };
   }
 
+  // The station's calibration, of one of the viewer's own px: where the page scales the viewer, it is another length.
   _screenMmPerCssPx() {
     const value = typeof this.getScreenCalibration === "function" ? Number(this.getScreenCalibration()) : NaN;
-    return value > 0 ? value : null;
+    return value > 0 ? value * DV.ownSpace(this.doc).x : null;
   }
 
   // The shown image: {selected, metadata, frameIndex, imageKey}, or null (no image, MPR, metadata not loaded).
@@ -2489,8 +2490,8 @@ class ViewportController {
   }
 
   _trueSizePxPerMm() {
-    const mmPerCssPx = this._screenMmPerCssPx() || (typeof DVDisplayGeometry !== "undefined" ? DVDisplayGeometry.NOMINAL_MM_PER_CSS_PX : 25.4 / 96);
-    return 1 / mmPerCssPx;
+    const nominal = typeof DVDisplayGeometry !== "undefined" ? DVDisplayGeometry.NOMINAL_MM_PER_CSS_PX : 25.4 / 96;
+    return 1 / (this._screenMmPerCssPx() || nominal * DV.ownSpace(this.doc).x);
   }
 
   // Zoom panel "True size": the reader's zoom (the rule's view is theirs from here), keeping orientation and alignment.
@@ -2961,7 +2962,7 @@ class ViewportController {
     }
 
     const container = this.$root.find(".viewport-area")[0];
-    const rect = container.getBoundingClientRect();
+    const rect = DV.ownRect(container);
     const canvasWidth = Math.max(1, Math.round(rect.width));
     const canvasHeight = Math.max(1, Math.round(rect.height));
     const pixelScale = scale > 0 && Number.isFinite(scale) ? scale : 1;
@@ -3125,7 +3126,7 @@ class ViewportController {
   async captureRgb() {
     if (!this._getActiveViewportImageSource()) return null;
     // Like captureSnapshot: at the device pixels, but neither side over 65535 (the Rows/Columns VR).
-    const rect = this.$root.find(".viewport-area")[0].getBoundingClientRect();
+    const rect = DV.ownRect(this.$root.find(".viewport-area")[0]);
     const scale = DVViewState.snapshotScale(Math.round(rect.width), Math.round(rect.height), this.win.devicePixelRatio, SC_MAX_SIDE);
     const composed = await this._composeViewportCanvas({ scale });
     if (!composed) return null;
@@ -3154,7 +3155,7 @@ class ViewportController {
     // the LABEL, and never composed from the 2D image path.
     if (this.slideViewport && this.slideViewport.active) return this._captureSlideSnapshot(maxDim);
     if (!this._getActiveViewportImageSource()) return null;
-    const rect = this.$root.find(".viewport-area")[0].getBoundingClientRect();
+    const rect = DV.ownRect(this.$root.find(".viewport-area")[0]);
     const scale = DVViewState.snapshotScale(Math.round(rect.width), Math.round(rect.height), this.win.devicePixelRatio, maxDim);
     const composed = await this._composeViewportCanvas({ scale });
     if (!composed) return null;
@@ -4207,7 +4208,7 @@ class ViewportController {
     }
 
     // Persist without holding up the paint - the frame is already in the memory cache above.
-    if (canUseOpfsCache) {
+    if (canUseOpfsCache && !this.studyStore.closed) {
       DV.opfsCache.set(
         selected.studyInstanceUID,
         selected.seriesInstanceUID,
@@ -5246,7 +5247,7 @@ class ViewportController {
         this.studyStore.markInstanceFrameFailed(selected, DV.StudyStore.PDF_CACHE_FRAME_INDEX);
         throw error;
       }
-      if (typeof DV.opfsCache !== 'undefined' && DV.opfsCache.set) {
+      if (!this.studyStore.closed && typeof DV.opfsCache !== 'undefined' && DV.opfsCache.set) {
         await DV.opfsCache.set(
           selected.studyInstanceUID,
           selected.seriesInstanceUID,
@@ -6446,6 +6447,7 @@ class ViewportController {
       if (event.target && event.target.closest && event.target.closest(".viewer-pdf")) return;
       // A measuring tool takes the press: draw, select, move or edit (src/viewer/measurements.js).
       if (this.measureOverlay && this.measureOverlay.onMouseDown(event.originalEvent || event)) return;
+      const at = DV.ownPoint(event, this.doc); // a drag's moves are in the viewer's own px
       // Crosshair (movable): the press places the shared crosshair point
       // and renavigates every comparable linked pane to it; dragging moves it (mousemove below,
       // one update per animation frame).
@@ -6453,19 +6455,19 @@ class ViewportController {
         if (!this.isCrosshairToolAvailable()) return;
         const point = DV.plgScreenPointToPatient(this, event.clientX, event.clientY);
         if (point) this._notifyLinkInteraction("crosshair-click", { point });
-        this.dragState = { mode: "crosshair", startX: event.clientX, startY: event.clientY, pending: null };
+        this.dragState = { mode: "crosshair", startX: at.x, startY: at.y, pending: null };
         event.preventDefault();
         return;
       }
       if (this.mprController.active) {
         if (this.viewerToolMode === "mpr-rotate") {
-          this.dragState = { mode: "mpr", startX: event.clientX, startY: event.clientY };
+          this.dragState = { mode: "mpr", startX: at.x, startY: at.y };
           event.preventDefault();
           return;
         }
         // 3D: Pan and Zoom move the camera (the CSS pan/zoom of a plane would stretch the rendered pixels).
         if (this._isVolumeRendering() && (this.viewerToolMode === "pan" || this.viewerToolMode === "zoom")) {
-          this.dragState = { mode: this.viewerToolMode === "pan" ? "vr-pan" : "vr-zoom", startX: event.clientX, startY: event.clientY };
+          this.dragState = { mode: this.viewerToolMode === "pan" ? "vr-pan" : "vr-zoom", startX: at.x, startY: at.y };
           event.preventDefault();
           return;
         }
@@ -6474,7 +6476,7 @@ class ViewportController {
         if (!["zoom", "pan", "window"].includes(this.viewerToolMode)) return;
       } else if (this.viewerToolMode === "scroll") {
         if (!this.isScrollToolAvailable()) return;
-        this.dragState = { mode: "scroll", startX: event.clientX, startY: event.clientY, accumulatedY: 0 };
+        this.dragState = { mode: "scroll", startX: at.x, startY: at.y, accumulatedY: 0 };
         event.preventDefault();
         return;
       } else if (!this.isImageSelectionActive() || this.viewerToolMode === "browse") {
@@ -6482,14 +6484,14 @@ class ViewportController {
       }
       // A fused overlay's window: its W/L layer selected, or Shift with the base selected.
       if (this.viewerToolMode === "window" && this._fusion && this._fusion.beginWindowDrag(event)) {
-        this.dragState = { mode: "fusion-window", startX: event.clientX, startY: event.clientY };
+        this.dragState = { mode: "fusion-window", startX: at.x, startY: at.y };
         event.preventDefault();
         return;
       }
       this.dragState = {
         mode: this.viewerToolMode,
-        startX: event.clientX,
-        startY: event.clientY,
+        startX: at.x,
+        startY: at.y,
         zoom: this.viewerImageState.zoom,
         panX: this.viewerImageState.panX,
         panY: this.viewerImageState.panY,
@@ -6513,8 +6515,9 @@ class ViewportController {
         this.dragState = null;
         return;
       }
-      const deltaX = event.clientX - this.dragState.startX;
-      const deltaY = event.clientY - this.dragState.startY;
+      const at = DV.ownPoint(event, this.doc);
+      const deltaX = at.x - this.dragState.startX;
+      const deltaY = at.y - this.dragState.startY;
 
       if (this.dragState.mode === "crosshair") {
         // rAF-throttled: each move renavigates and redraws every linked pane.
@@ -6534,21 +6537,21 @@ class ViewportController {
         // MPR rotation is applied incrementally - handleDragMove() rotates the CURRENT plane
         // basis by this move's own delta, so startX/startY must track the last move, not the
         // drag's origin.
-        this.dragState.startX = event.clientX;
-        this.dragState.startY = event.clientY;
+        this.dragState.startX = at.x;
+        this.dragState.startY = at.y;
         this.mprController.handleDragMove(deltaX, deltaY);
       } else if (this.dragState.mode === "vr-pan" || this.dragState.mode === "vr-zoom") {
         // Incremental, like MPR rotation.
-        this.dragState.startX = event.clientX;
-        this.dragState.startY = event.clientY;
+        this.dragState.startX = at.x;
+        this.dragState.startY = at.y;
         if (this.dragState.mode === "vr-pan") this.mprController.panVolume(deltaX, deltaY);
         else this.mprController.zoomVolumeBy(Math.exp(-deltaY / 200));
       } else if (this.dragState.mode === "scroll") {
         // Same incremental-since-last-move tracking as MPR rotation above (not a fixed-origin
         // recompute like pan/zoom/window), so a drag that overshoots a step boundary carries its
         // leftover pixels into the next move rather than losing them.
-        this.dragState.startX = event.clientX;
-        this.dragState.startY = event.clientY;
+        this.dragState.startX = at.x;
+        this.dragState.startY = at.y;
         this.dragState.accumulatedY += deltaY;
         while (Math.abs(this.dragState.accumulatedY) >= SCROLL_DRAG_PIXELS_PER_STEP) {
           const direction = this.dragState.accumulatedY > 0 ? 1 : -1;

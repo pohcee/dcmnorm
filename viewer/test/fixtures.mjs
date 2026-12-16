@@ -276,6 +276,15 @@ export function makeViewerFixtures(wasm, { patient } = {}) {
   return patient ? out.filter((f) => !f.patient || f.patient === patient || (f.kind !== "dicom" && f.kind !== "truncated")) : out;
 }
 
+/** Another one-page PDF of study STUDY_A1: its series 7, which says `text`. */
+export function secondPdf(wasm, text = "SECOND REPORT") {
+  const series = `${STUDY_A1}.7`;
+  const sop = `${series}.1`;
+  const A1 = { ...ALPHA, study: STUDY_A1, date: "20261101", description: "CT CHEST SYNTHETIC" };
+  const dataset = pdf({ ...A1, series, sop, number: 1, seriesNumber: 7, pdfBytes: onePagePdf(text) });
+  return { path: "DISC/DICOM/A1S7/I1", bytes: wasm.datasetWrite(dataset, {}), kind: "dicom", sop, study: STUDY_A1, series, patient: "A", pdf: true };
+}
+
 export const STUDY_TILTED = "1.2.826.0.1.3680043.10.1512.32";
 
 /**
