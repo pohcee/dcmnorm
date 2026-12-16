@@ -278,12 +278,18 @@ interface PreparedAsset {
 - **Patient, study and series attributes MUST NOT be stored in any asset but `index`**, and `index` MUST name `headerContent`. A
   corrected name must never be undone by an old asset.
 - `run` MAY be called for part of `produces`, to finish what an earlier run left.
-- `run` MUST be abandonable at any time, and a worker stuck for 60 s on one item is ended and the item failed.
+- `run` MUST be abandonable at any time, and a worker stuck for 60 s on one item is ended and the item failed
+  (`LOCAL_WORKER_FAILED`, also for a worker that died on it). An abandoned run rejects at once; a job of it that is still running
+  2 s later is ended with its worker, so no file stays open longer than that.
+- When no worker can be started (its script or the decoder doesn't load), `run` rejects with `DV_WORKERS_UNAVAILABLE`. That says
+  nothing of the item: keep it, and try later. Each `run` tries to start workers again.
 - Workers here and in the viewer page compete for the same cores. The host uses `setLimits` to make way while someone is reading.
 - `setLimits` ends nothing that has begun. With fewer `workers`, each one too many finishes the job it is at (a frame, a header, a
   volume's last step) and then ends; the items that run go on with the rest, so they may still finish first, and wait at
   `workers: 0` until there are some again. With less `maxMemoryBytes`, the items that run stay and no other starts until there is
   room. To stop an item at once, abandon it by its `signal`.
+- Workers stay when there is nothing to do, so that the next item finds them warm. `setLimits({ workers: 0 })` ends the idle ones
+  at once and the others after their job, and `close()` ends all; with more `workers` again, new ones start when there is work.
 
 ### 5.2 Kinds
 
@@ -536,6 +542,9 @@ dcmnorm-viewer/testing    conformance kit
 | `DV_DATA_PENDING` | A read beyond `available`: wait, don't fail |
 | `DV_DATA_DAMAGED` | Complete, but can't be read as DICOM |
 | `DV_CODEC_UNSUPPORTED` | Readable, but no decoder for it; `detail` is the transfer syntax |
+| `DV_WORKERS_UNAVAILABLE` | No decode worker could be started (preparing, 5.1): not the item's fault, may be retried |
+| `DV_PLAN_MISMATCH` | The files are not what their headers said when the item was planned (5.1): plan again |
+| `DV_ASSET_INVALID` | A prepared asset is cut short or damaged (5.1): drop it |
 
 ### Conformance kit
 

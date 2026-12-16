@@ -317,16 +317,18 @@ function longInstance(frames) {
 
 const blank = (rows, cols, value) => new Uint8Array(new Uint16Array(rows * cols).fill(value).buffer);
 
-// A worker over `answer(op, msg)`: a result, an Error to fail with, or nothing: it hangs.
-function scripted(answer, log = []) {
+// A worker over `answer(op, msg)`: a result, an Error to fail with, or nothing: it hangs. `start()` is the same for
+// what it is asked first, whether it is there.
+function scripted(answer, log = [], start = () => ({ videoSyntaxes: [] })) {
   return () => {
     const listeners = { message: [], error: [] };
     const worker = {
       ended: false,
       ops: [],
       postMessage(msg) {
-        worker.ops.push(msg.op);
-        Promise.resolve(answer(msg.op, msg, worker)).then((result) => {
+        const isStart = msg.op === "capabilities";
+        if (!isStart) worker.ops.push(msg.op);
+        Promise.resolve(isStart ? start(worker) : answer(msg.op, msg, worker)).then((result) => {
           if (worker.ended || result === undefined) return;
           const failed = result instanceof Error && { code: result.code || null, message: result.message };
           const data = failed ? { id: msg.id, ok: false, error: failed } : { id: msg.id, ok: true, result };
@@ -1107,7 +1109,9 @@ test("an index and a volume are planned from a complete listing only; what arriv
   const study = studyOf(tiltedSlices(6));
   const planWith = (listed) => preparer.plan(study.instances, study.headers, listed);
   const kinds = (items) => items.map((i) => i.produces[0].key.kind);
-  for (const listed of [undefined, "partial", null, { listing: "complete" }]) assert.deepEqual(kinds(planWith(listed)), ["thumb"]);
+  for (const listed of [undefined, "partial", null, { listing: "complete" }]) {
+    assert.deepEqual(kinds(planWith(listed)), ["thumb"]);
+  }
   assert.deepEqual(kinds(planWith(LISTED)), ["index", "thumb", "volume"]);
   // One that failed is left out, of `from` too; when it arrives, the same keys are planned again of all of them.
   study.instances[5].bytes = "failed";
@@ -1125,45 +1129,126 @@ test("an index and a volume are planned from a complete listing only; what arriv
 
 // ---- a worker that can't start, and the rest ------------------------------------------------------------------------
 
-test("a worker whose module fails to load is replaced by the next item's; none is blamed on the file", async (t) => {
-  const failures = {
-    "it says so": () => Object.assign(new Error("Failed to fetch a module"), { code: "LOCAL_WORKER_FAILED" }),
-    "a header job fails without a code": () => new Error("Failed to fetch a module"),
+// A clock that only moves when it is told to.
+function manualClock() {
+  const timers = new Map();
+  let now = 0;
+  let id = 0;
+  return {
+    setTimeout: (fn, ms) => (timers.set((id += 1), { fn, at: now + ms }), id),
+    clearTimeout: (key) => timers.delete(key),
+    advance(ms) {
+      now += ms;
+      for (const [key, { fn, at }] of [...timers]) if (at <= now && timers.delete(key)) fn();
+    },
   };
-  for (const [name, failure] of Object.entries(failures)) {
+}
+
+test("no worker starts: each item says that and not that it failed; a later run tries again", async (t) => {
+  const failed = new Error("Failed to fetch a module");
+  const coded = () => Object.assign(new Error("not initialised"), { code: "LOCAL_WORKER_FAILED" });
+  const states = { module: () => failed, "with a code": coded, silent: () => undefined, constructor: null };
+  for (const [name, start] of Object.entries(states)) {
     const log = [];
-    let broken = true;
-    const answer = framesAnswer();
-    const createWorker = scripted((op, msg) => (broken ? failure() : answer(op, msg)), log);
-    const preparer = preparerOf(t, { workers: 2, createWorker });
+    const clock = manualClock();
+    let isBroken = true;
+    const make = scripted(framesAnswer(), log, () => (isBroken ? start() : { videoSyntaxes: [] }));
+    let tries = 0;
+    const createWorker = () => {
+      tries += 1;
+      if (isBroken && !start) throw new Error("blocked");
+      return make();
+    };
+    const preparer = preparerOf(t, { workers: 2, clock, createWorker });
     const study = longInstance(44);
     const items = planOf(preparer, study);
+    const unavailable = { code: "DV_WORKERS_UNAVAILABLE" };
     for (const item of items) {
-      const before = log.length;
-      await assert.rejects(preparer.run(item, { handle: study.handle }), { code: "LOCAL_WORKER_FAILED" }, name);
+      const before = tries;
+      const run = assert.rejects(preparer.run(item, { handle: study.handle }), unavailable, name);
       await turns();
-      assert.ok(log.length - before <= 2, `${name}: ${log.length - before} workers for one item`);
+      clock.advance(60 * 1000);
+      await run;
+      await turns();
+      assert.ok(tries > before && tries - before <= 2, `${name}: ${tries - before} workers for one item`);
       assert.ok(log.every((w) => w.ended), name);
     }
-    broken = false;
+    isBroken = false;
     await runs(preparer, byKind(items, "frames")[0], study);
+    assert.equal(P.WORKERS_UNAVAILABLE, unavailable.code);
   }
 });
 
-test("a worker that can't be made fails its item, and the next one tries again", async (t) => {
-  let broken = true;
-  const make = scripted(framesAnswer());
-  const createWorker = () => {
-    if (broken) throw new Error("blocked");
-    return make();
-  };
-  const preparer = preparerOf(t, { workers: 1, createWorker });
+test("one worker that doesn't start is no matter while another works; a death on an item is the item's", async (t) => {
+  const log = [];
+  const failed = new Error("out of memory");
+  const start = (worker) => (log.indexOf(worker) === 1 ? failed : { videoSyntaxes: [] });
+  const preparer = preparerOf(t, { workers: 2, createWorker: scripted(framesAnswer(), log, start) });
   const study = longInstance(44);
-  const items = byKind(planOf(preparer, study), "frames");
-  const failed = { code: "LOCAL_WORKER_FAILED" };
-  await Promise.all(items.map((item) => assert.rejects(preparer.run(item, { handle: study.handle }), failed)));
-  broken = false;
-  for (const item of items) await runs(preparer, item, study);
+  const [item] = byKind(planOf(preparer, study), "frames");
+  await runs(preparer, item, study);
+  assert.ok(log[1].ended && log[1].ops.length === 0);
+  assert.equal(log.length, 2, "the other one is not tried again and again");
+  await runs(preparer, item, study);
+  assert.equal(log.length, 3, "the next run tries");
+
+  const answer = framesAnswer();
+  const dies = (op, msg) => (op === "frame" && msg.frameIndex === 3 ? new Error("unreachable") : answer(op, msg));
+  const other = preparerOf(t, { workers: 1, createWorker: scripted(dies) });
+  await assert.rejects(other.run(item, { handle: study.handle }), { code: "LOCAL_WORKER_FAILED" });
+});
+
+test("an abandoned job that goes on for 2 s ends with its worker; one that ends by itself keeps it", async (t) => {
+  for (const stuckOp of ["frame", "header"]) {
+    const log = [];
+    const clock = manualClock();
+    const answer = framesAnswer();
+    let finish = null;
+    let hang = true;
+    const reply = (op, msg) => {
+      if (!hang || op !== stuckOp) return answer(op, msg);
+      return new Promise((resolve) => (finish = () => resolve(answer(op, msg))));
+    };
+    const preparer = preparerOf(t, { workers: 1, clock, createWorker: scripted(reply, log) });
+    const study = longInstance(16);
+    const [item] = byKind(planOf(preparer, study), "frames");
+    const abandon = async () => {
+      const controller = new AbortController();
+      const run = preparer.run(item, { handle: study.handle, signal: controller.signal });
+      await turns();
+      controller.abort(new Error("stopped"));
+      await assert.rejects(run, /stopped/);
+    };
+    await abandon();
+    clock.advance(1900);
+    finish();
+    await turns();
+    clock.advance(60 * 1000);
+    assert.deepEqual(log.map((w) => w.ended), [false], `${stuckOp}: it ended by itself in time`);
+    await abandon();
+    clock.advance(1999);
+    assert.deepEqual(log.map((w) => w.ended), [false]);
+    clock.advance(1);
+    assert.deepEqual(log.map((w) => w.ended), [true], `${stuckOp}: it never returns`);
+    hang = false;
+    await runs(preparer, item, study);
+    assert.equal(log.length, 2);
+  }
+});
+
+test("setLimits: 0 workers ends the idle ones at once, and there are new ones when there are more", async (t) => {
+  const log = [];
+  const preparer = preparerOf(t, { workers: 2, createWorker: scripted(framesAnswer(), log) });
+  const study = longInstance(16);
+  const [item] = byKind(planOf(preparer, study), "frames");
+  await runs(preparer, item, study);
+  assert.deepEqual(log.map((w) => w.ended), [false, false]);
+  preparer.setLimits({ workers: 0 });
+  assert.deepEqual(log.map((w) => w.ended), [true, true]);
+  preparer.setLimits({ workers: 1 });
+  assert.equal(log.length, 2, "none without work");
+  await runs(preparer, item, study);
+  assert.equal(log.length, 3);
 });
 
 test("thumb: what is planned has room for a picture of noise", async (t) => {

@@ -1,7 +1,7 @@
 // The headless preparer (src/prepare/) in a page that shows nothing, with its own module workers over the browser's
 // private file system (OPFS): every asset is, byte for byte, what the viewer's own source makes of the plain file in
-// this browser; no global is left behind; no file stays locked after the jobs, after an abandoned run or after close; and a
-// worker whose module doesn't load is replaced.
+// this browser; no global is left behind; no file stays locked after the jobs, after an abandoned run or after close;
+// and a worker whose script or module doesn't load is no item's fault.
 const { test, expect } = require("@playwright/test");
 
 const HTJ2K = "1.2.840.10008.1.2.4.201";
@@ -212,14 +212,15 @@ test("an abandoned run rejects at once, and it and close leave no file locked", 
   expect(result.ended.terminated).toBe(result.ended.workers);
 });
 
-test("a worker whose dcmnorm-wasm doesn't load fails its item as that; the next item has another", async ({ page }) => {
+test("a worker whose dcmnorm-wasm doesn't load is no item's fault; the next run has another", async ({ page }) => {
   const result = await page.evaluate(async () => {
     const { kit } = window;
     const { moduleWorkerFactory } = await import(`${kit.origin}/src/core/decode/module-worker.js`);
-    const broken = moduleWorkerFactory({ wasmModuleUrl: `${kit.origin}/not-there.js` });
+    const noWasm = moduleWorkerFactory({ wasmModuleUrl: `${kit.origin}/not-there.js` });
+    const noScript = () => new Worker(`${kit.origin}/not-there.js`, { type: "module" });
     const working = moduleWorkerFactory();
-    let isBroken = true;
-    const createWorker = () => (isBroken ? broken : working)();
+    let factory = noWasm;
+    const createWorker = () => factory();
     const preparer = kit.prepare.createPreparer({ workers: 2, createWorker });
     const study = kit.studies.find((s) => s.name === "tilted");
     const handle = await kit.handleOf(study);
@@ -227,14 +228,16 @@ test("a worker whose dcmnorm-wasm doesn't load fails its item as that; the next 
     const run = (item) => preparer.run(item, { handle }).then(() => "made", (e) => e.code);
     const codes = [];
     for (const item of items) codes.push(await run(item));
+    factory = noScript;
+    for (const item of items) codes.push(await run(item));
     const workers = kit.ended.workers;
-    isBroken = false;
+    factory = working;
     const made = [];
     for (const item of items) made.push(await run(item));
     preparer.close();
     return { codes: [...new Set(codes)], made: [...new Set(made)], workers, items: items.length };
   });
-  expect(result.codes).toEqual(["LOCAL_WORKER_FAILED"]);
+  expect(result.codes).toEqual(["DV_WORKERS_UNAVAILABLE"]);
   expect(result.made).toEqual(["made"]);
-  expect(result.workers).toBeLessThanOrEqual(2 * result.items);
+  expect(result.workers).toBeLessThanOrEqual(2 * 2 * result.items);
 });

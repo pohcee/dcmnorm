@@ -277,7 +277,7 @@ default). Plan again when more headers are there: an instance without one is lef
 the `headerContent` of every instance of its series. An `index` and a `volume` are planned only when `listing` is
 `"complete"`, the study's own word for it; without that argument they are not.
 
-An instance that failed is left out of `from`. When it arrives later, the same keys are planned with another `from`: a
+An instance that is `failed` or `removed` is left out of the plan and of every `from`. When it arrives later, the same keys are planned with another `from`: a
 stored asset stands for an item only when the two are the same as a whole. The series of an instance is its
 `InstanceState`'s, also when the files name another one. An instance whose header can't be true (more frames than its file
 can hold, no possible size) has no frames planned, and the rest of the study is planned as ever. A file too large to be
@@ -301,8 +301,13 @@ slide image, and videos. `formats()` has no `video`.
 
 `run` rejects with `DV_DATA_PENDING` (bytes or a header that aren't there yet; `needBytes` where it is known),
 `DV_STORAGE_FAILED`, `DV_DATA_DAMAGED`, `DV_PLAN_MISMATCH` (the files are not what their headers said: plan again),
-`LOCAL_FILE_TOO_LARGE`, `LOCAL_WORKER_FAILED` (the worker didn't start, crashed, or was at one job for 60 s; the next item
-gets another), `LOCAL_SOURCE_CLOSED` (after `close()`), or the signal's reason.
+`LOCAL_FILE_TOO_LARGE`, `LOCAL_WORKER_FAILED` (the worker crashed on the item, or was at one job for 60 s; the next item
+gets another), `DV_WORKERS_UNAVAILABLE` (no worker could be started, which says nothing of the item; the next `run` tries
+again; exported as `WORKERS_UNAVAILABLE`), `LOCAL_SOURCE_CLOSED` (after `close()`), or the signal's reason.
+
+Idle workers stay for the next item. `setLimits({ workers: 0 })` ends them at once, and a busy one after its job; `close()`
+ends all. An abandoned run rejects at once, and a job of it that goes on for 2 s more is ended with its worker, so the
+study's files are let go by then.
 
 `canDecode(header, transferSyntax?)` says from the header alone whether an object can be shown: `true`, or
 `{code: "DV_CODEC_UNSUPPORTED", detail: <transfer syntax>}`. A DICOM JSON header has no File Meta as a rule, so pass the
