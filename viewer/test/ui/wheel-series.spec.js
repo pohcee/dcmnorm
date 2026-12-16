@@ -1,7 +1,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { test, expect } = require("./fixtures");
-const { openA1Series, openFolder } = require("./write-helpers");
+const { openA1Series, openFindings, openFolder } = require("./write-helpers");
 // The wheel across series (src/viewer/wheel-series.js) on the synthetic study A1: Series 3 is one RGB image.
 const where = (page) => page.evaluate(() => {
   const c = DV.viewportGrid.activeController;
@@ -83,9 +83,10 @@ test("a horizontal swipe does not zoom in the Zoom tool either", async ({ page }
   await expect.poll(zoom).toBeGreaterThan(before);
 });
 
-// A host with a reading station of one screen, which may not see the screens until the reader allows it.
-async function stationHost(page) {
-  await page.addInitScript(() => {
+// A host with a reading station, which may not see the screens until the reader allows it. With `secondaries`, its other
+// screens, whose windows are blocked.
+async function stationHost(page, { secondaries = [] } = {}) {
+  await page.addInitScript((others) => {
     window.name = "reading-primary";
     let allowed = false;
     window.DVReadingStation = {
@@ -95,55 +96,100 @@ async function stationHost(page) {
       permissionState: async () => (allowed ? "granted" : "prompt"),
       getScreens: async ({ prompt }) => {
         allowed = allowed || prompt;
-        return allowed ? { screens: [{}] } : null;
+        return allowed ? { screens: [{}, ...others] } : null;
       },
-      resolve: () => ({ primary: { name: "Main", mmPerPx: 0.25 }, secondaries: [] }),
+      resolve: () => ({ primary: { name: "Main", mmPerPx: 0.25 }, secondaries: others }),
+      openSurface: () => null,
       load: () => ({ stations: {} }),
       summary: () => "Main",
     };
-  });
+  }, secondaries);
 }
 
-// Opens study A1 with two series of one image, as the protocol hangs it: nothing is clicked.
-async function openTwoImages(page, dir) {
+// The station resolves now. The protocol is fitted again in the same task, the panes it changes follow.
+async function allowScreens(page) {
+  expect(await page.evaluate(() => DV.viewportGrid.surfaceCalibration())).toBe(null);
+  await page.locator(".surface-bar-grant").click();
+  await expect.poll(() => page.evaluate(() => DV.viewportGrid.surfaceCalibration())).toBe(0.25);
+  await page.waitForTimeout(500);
+}
+
+// Opens files of patient A ({name: the end of its path}) as the protocol hangs them: nothing is clicked.
+const TWO_IMAGES = { CT: "A1S1/I1", US: "A1S3/I1" };
+async function openHung(page, dir, names) {
   const F = await import(path.join(__dirname, "../fixtures.mjs"));
   const files = F.makeViewerFixtures(await F.loadWasm(), { patient: "A" });
   fs.mkdirSync(dir, { recursive: true });
-  for (const [name, file] of [["CT", "A1S1/I1"], ["US", "A1S3/I1"]]) {
-    fs.writeFileSync(path.join(dir, name), files.find((f) => f.path.endsWith(file)).bytes);
+  for (const [name, end] of Object.entries(names)) {
+    fs.writeFileSync(path.join(dir, name), files.find((f) => f.path.endsWith(end)).bytes);
   }
   await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
   await openFolder(page, dir);
   await expect(page.locator(".viewport-pane.active .hud-quality")).toHaveText(/lossless|lossy/i, { timeout: 30000 });
 }
 
-for (const how of ["the wheel", "the next and previous series buttons"]) {
+// What the reader does to see the open study's series `index` in the active pane, which shows the other one of two.
+const READER = {
+  "the wheel": async (page, index) => {
+    await aim(page);
+    await page.mouse.wheel(0, index ? 120 : -120);
+  },
+  // dispatchEvent: the bar that offers "Allow window management" lies over the toolbar.
+  "the next and previous series buttons": (page, index) =>
+    page.locator(index ? "#btn-nav-series-next" : "#btn-nav-series-prev").dispatchEvent("click"),
+  "a key image": async (page, index) => {
+    await page.locator(`.thumb-item[data-index="${index}"]`).click({ button: "right" });
+    await page.locator(".kis-menu button").click();
+    await openFindings(page);
+    await page.locator("#key-images-strip .kis-tile").click();
+  },
+  "a measurement of the findings panel": async (page, index) => {
+    await page.evaluate((at) => {
+      const { studyEntry } = DV.viewportGrid.activeController;
+      const image = studyEntry.seriesList[at].instances[0];
+      DV.studyStore.getMeasurementStore().add({
+        type: "length", studyUid: studyEntry.studyInstanceUID, seriesUid: image.seriesInstanceUID,
+        sopUid: image.sopInstanceUID, sopClass: image.sopClassUID, space: "image", points: [[4, 4], [12, 12]],
+        frameIndex: 0, frameCount: 1, text: "", cal: null, gsps: null,
+      });
+    }, index);
+    await openFindings(page);
+    await page.locator("[data-fm-open]").click();
+  },
+};
+
+for (const [how, choose] of Object.entries(READER)) {
   test(`a series reached by ${how} stays when the reading station resolves later`, async ({ page }, testInfo) => {
     await stationHost(page);
-    await openTwoImages(page, testInfo.outputPath("study"));
-    const hung = (await where(page)).index;
-    const step = hung === 0 ? 1 : -1;
-    if (how === "the wheel") {
-      await aim(page);
-      await page.mouse.wheel(0, 120 * step);
-    } else {
-      // dispatchEvent: the bar that offers "Allow window management" lies over the toolbar.
-      await page.locator(step > 0 ? "#btn-nav-series-next" : "#btn-nav-series-prev").dispatchEvent("click");
-    }
-    await expect.poll(() => where(page).then((w) => w.index)).toBe(hung + step);
-    await page.locator(".surface-bar-grant").click();
-    await expect(page.locator(".surface-bar")).toHaveCount(0);
-    expect(await page.evaluate(() => DV.viewportGrid.surfaceCalibration())).toBe(0.25); // it did resolve
-    await page.waitForTimeout(500);
-    expect((await where(page)).index).toBe(hung + step);
+    await openHung(page, testInfo.outputPath("study"), TWO_IMAGES);
+    const other = 1 - (await where(page)).index;
+    await choose(page, other);
+    await expect.poll(() => where(page).then((w) => w.index)).toBe(other);
+    await allowScreens(page);
+    expect((await where(page)).index).toBe(other);
   });
 }
 
-test("an untouched pane takes the protocol's series when the station resolves", async ({ page }, testInfo) => {
-  await stationHost(page);
-  await openTwoImages(page, testInfo.outputPath("study"));
-  const hung = (await where(page)).index;
-  await page.evaluate((index) => DV.viewportGrid.activeController._selectSeriesIndex(index), 1 - hung);
-  await page.locator(".surface-bar-grant").click();
-  await expect.poll(() => where(page).then((w) => w.index)).toBe(hung);
+// A protocol of the reader's that hangs the prior above the current study on one window, and the current study alone on
+// the main one of two screens: the first pane changes when the station resolves.
+async function openPriorAbove(page, dir) {
+  await stationHost(page, { secondaries: [{ name: "Right" }] });
+  await page.addInitScript(() => {
+    const panes = [{ study: "current" }, { study: "prior", screen: 1 }];
+    const screens = [{ layout: "1x1" }, { layout: "1x1" }];
+    const own = { id: "local-1", scope: "personal", name: "Prior above", enabled: true, auto: true, match: {} };
+    const protocol = { ...own, layout: "1x1", screens, fold: "rows", link: false, panes, version: 1, order: null };
+    localStorage.setItem("dv-hanging-protocols:local", JSON.stringify([protocol]));
+  });
+  await openHung(page, dir, { CT: "A1S1/I1", PRIOR: "A2S1/I1" });
+  await expect.poll(() => studies(page)).toEqual([PRIOR, CURRENT]);
+}
+const [CURRENT, PRIOR] = ["1.2.826.0.1.3680043.10.1512.1", "1.2.826.0.1.3680043.10.1512.2"];
+const studies = (page) =>
+  page.evaluate(() => DV.viewportGrid.controllers.map((c) => c.studyEntry && c.studyEntry.studyInstanceUID));
+
+test("a pane that shows what a protocol hung there gives way when the station resolves", async ({ page }, testInfo) => {
+  await openPriorAbove(page, testInfo.outputPath("study"));
+  await allowScreens(page);
+  expect(await studies(page)).toEqual([CURRENT]);
 });

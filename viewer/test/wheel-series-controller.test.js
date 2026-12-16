@@ -70,9 +70,8 @@ test("a series selected atEnd opens on its last image and that image's last fram
   assert.deepEqual(renders[1], [0, 0]);
 });
 
-test("a series the reader steps to makes the pane theirs, also when a thumbnail still loading then fails", async () => {
-  const VC = load();
-  const { ViewportGrid } = require("../src/viewer/viewport-grid.js");
+// A pane of VC showing the first of three series of one image each.
+function seriesPane(VC) {
   const series = (uid) => ({ seriesInstanceUID: uid, modality: "CR", instances: [image(uid)] });
   const pane = Object.create(VC.prototype);
   Object.assign(pane, {
@@ -91,6 +90,13 @@ test("a series the reader steps to makes the pane theirs, also when a thumbnail 
     onSelectionChanged() {},
     paintToolbar() {},
   });
+  return pane;
+}
+
+test("a series the reader steps to makes the pane theirs, also when a thumbnail still loading then fails", async () => {
+  const VC = load();
+  const { ViewportGrid } = require("../src/viewer/viewport-grid.js");
+  const pane = seriesPane(VC);
   await pane._selectSeriesIndex(1);
   assert.equal(pane.userAssigned, false, "a selection of the viewer's own claims nothing");
   pane.navigateSeries(5); // past the last series: no step
@@ -105,6 +111,49 @@ test("a series the reader steps to makes the pane theirs, also when a thumbnail 
   assert.equal(pane.seriesIndex, 2);
   fail(new Error("the study did not load"));
   await assert.rejects(dropped);
+  assert.equal(pane.userAssigned, true);
+});
+
+test("an image opened from a report's reference makes the pane the reader's, one that isn't in the study doesn't", () => {
+  const pane = seriesPane(load());
+  pane.setStatusText = () => {};
+  pane.navigateToSopInstance("elsewhere");
+  assert.equal(pane.userAssigned, false);
+  pane.navigateToSopInstance("3");
+  assert.equal(pane.seriesIndex, 2);
+  assert.equal(pane.userAssigned, true);
+});
+
+test("a view the reader opens makes the pane theirs, one the viewer restores doesn't", async () => {
+  const pane = seriesPane(load());
+  const ref = (sop) => ({ kind: "image", study: "1", series: sop, sop });
+  Object.assign(pane, {
+    setStatusText() {},
+    getNativeZoomInfo: () => null,
+    noteReaderView() {},
+    applyViewerImageState() {},
+  });
+  pane.studyEntry.studyInstanceUID = "1";
+  assert.equal(await pane.applyViewState(ref("2")), true);
+  assert.equal(pane.seriesIndex, 1);
+  assert.equal(pane.userAssigned, false);
+  assert.equal(await pane.applyViewState(ref("elsewhere"), { byReader: true }), false);
+  assert.equal(pane.userAssigned, false);
+  assert.equal(await pane.applyViewState(ref("3"), { byReader: true }), true);
+  assert.equal(pane.seriesIndex, 2);
+  assert.equal(pane.userAssigned, true);
+});
+
+test("a key image on the slide a pane shows already isn't opened again, and makes the pane the reader's", async () => {
+  const pane = seriesPane(load());
+  const slide = { levels: [{ sopInstanceUID: "1" }], base: { sop: "1" } };
+  pane.studyEntry.seriesList[0].slide = slide;
+  Object.assign(pane, {
+    selectedSeries: pane.studyEntry.seriesList[0],
+    slideViewport: { active: true, slide, applySlideView() {} },
+    _selectSeriesIndex: () => assert.fail("the slide is opened again"),
+  });
+  assert.equal(await pane.applyViewState({ series: "1", sop: "1", slideView: {} }, { byReader: true }), true);
   assert.equal(pane.userAssigned, true);
 });
 

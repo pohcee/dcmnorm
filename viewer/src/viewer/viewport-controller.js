@@ -848,6 +848,15 @@ class ViewportController {
     await this._selectSeriesIndex(seriesIndex);
   }
 
+  // The reader chose what this pane shows: it is theirs from now on, and no hanging protocol fills it again by itself
+  // (ViewportGrid.activateSeriesInPane, HangingController). Every choice of theirs comes here; what the viewer does by
+  // itself doesn't: a protocol's fill, a linked pane's step, a restored view. -> the number of this choice, for a load
+  // that fails: it gives the pane back only if no later choice was made.
+  claimForReader() {
+    this.userAssigned = true;
+    return (this._readerAttempt = (this._readerAttempt || 0) + 1);
+  }
+
   // Holds this pane for a series still to come (a hanging protocol's prior, "Looking for prior..."): no series,
   // the message in the pane's placeholder. Whatever the pane showed is gone, and it no longer counts as the reader's.
   // Any loadStudySeries ends it. Work still in flight for a previous series sees it is no longer selected and stops.
@@ -3201,7 +3210,8 @@ class ViewportController {
   // into the pane first): series (or the PR group of view.presentationState), instance, frame,
   // then the MPR plane, window and zoom/pan/rotation/flip/invert. Resolves true once rendered,
   // false when the reference is not in this study. Never broadcasts to linked panes.
-  async applyViewState(ref) {
+  // `byReader`: the reader opened it, so the pane is theirs (claimForReader) once the reference is found.
+  async applyViewState(ref, { byReader = false } = {}) {
     if (!ref || !this.studyEntry) return false;
     if (ref.study && ref.study !== this.studyEntry.studyInstanceUID) return false;
     const target = DVViewState.deserializeView(ref.view, {});
@@ -3233,6 +3243,7 @@ class ViewportController {
         this.setStatusText("Referenced image was not found in this study.");
         return false;
       }
+      if (byReader) this.claimForReader();
       // The slide this pane already shows is not reopened: that would close it, and its measurements (never saved)
       // would go with it when no other pane shows it. Only its view is restored, below.
       const targetSlide = seriesList[seriesIndex] && seriesList[seriesIndex].slide;
@@ -5296,7 +5307,7 @@ class ViewportController {
       this.setStatusText("Referenced image was not found in this study.");
       return;
     }
-    this._selectSeriesIndex(location.seriesIndex)
+    this._selectSeriesIndex(location.seriesIndex, { byReader: true })
       .then(() => {
         this.selectedSeriesImageIndex = location.imageIndex;
         this.selectedFrameIndex = 0;
@@ -5891,17 +5902,13 @@ class ViewportController {
   // the public loadStudySeries() and by internal navigation (Presentation State activation,
   // SR/KOS image-reference jumps).
   // `atEnd`: the series opens on its last image and that image's last frame (the wheel going back across a series).
-  // `byReader`: the reader stepped here, so the pane is theirs (userAssigned): the hanging protocol doesn't fill it
-  // again by itself, also when a thumbnail still loading fails (ViewportGrid.activateSeriesInPane).
+  // `byReader`: the reader chose it (claimForReader).
   async _selectSeriesIndex(index, { atEnd = false, byReader = false } = {}) {
     const seriesList = this.studyEntry ? this.studyEntry.seriesList : [];
     if (index < 0 || index >= seriesList.length) return Promise.resolve();
     // A pane of a window that just closed (its surface is removed on the next poll): nothing can show there.
     if (this._paneWindowGone()) return Promise.resolve();
-    if (byReader) {
-      this.userAssigned = true;
-      this._readerAttempt = (this._readerAttempt || 0) + 1;
-    }
+    if (byReader) this.claimForReader();
 
     if (this.selectedPresentationStateSopUid && this.activePresentationStateSeriesIndex !== index) {
       this._clearActivePresentationStateInternal();

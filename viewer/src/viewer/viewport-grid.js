@@ -1196,14 +1196,11 @@ class ViewportGrid {
     if (!controller) return;
     const byProtocol = !!options && options.source === "protocol";
     const claim = byProtocol ? null : {
-      attempt: (controller._readerAttempt = (controller._readerAttempt || 0) + 1),
       userAssigned: controller.userAssigned,
       reservedMessage: controller.reservedMessage,
+      attempt: controller.claimForReader(),
     };
-    if (claim) {
-      controller.userAssigned = true;
-      controller.clearReserved();
-    }
+    if (claim) controller.clearReserved();
     try {
       let entry = this.studyStore.getEntry(studyUid);
       if (!entry || !entry.loaded) {
