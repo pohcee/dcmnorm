@@ -171,7 +171,7 @@ test("an MR whose files don't say which side: nothing is read, the line says it,
   await expect(line(page)).not.toHaveAttribute("title", /\.\./);
   expect(await registrationWorkers(page)).toBe(0);
   await page.evaluate(() => DV.viewportGrid.paneLink.registration.perform("rigid", DV.viewportGrid.controllers[1]));
-  await expect(line(page)).toHaveText(/^Rigid preview · poor, not recommended/, { timeout: 60000 });
+  await expect(line(page)).toHaveText(/^Rigid preview · poor, not recommended · the files don't say which side · Esc reject/, { timeout: 60000 });
   await expect(line(page)).toHaveAttribute("title", /the files don't say which side/);
 });
 
@@ -189,17 +189,22 @@ test("linking off, or the study closed, ends a run at once with its worker", asy
   await expect.poll(() => registrationWorkers(page)).toBe(0);
 });
 
-test("a worker whose script doesn't come: not aligned, and the next run has one that does", async ({ page, context, consoleErrors }, testInfo) => {
-  test.setTimeout(120000);
-  consoleErrors.allow(/registration-worker\.js|Failed to load resource|ERR_FAILED/);
-  let refused = 0;
-  await context.route("**/registration-worker.js", (route) => ((refused += 1) <= 2 ? route.abort() : route.continue()));
-  await openPair(page, testInfo);
-  await link(page);
-  await expect(line(page)).toHaveText("Not aligned · click to align", { timeout: 60000 });
-  await expect(line(page)).toHaveAttribute("title", /automatic registration unavailable/);
-  expect(await registrationWorkers(page)).toBe(0);
-  await page.evaluate(() => DV.viewportGrid.paneLink.registration.perform("auto", DV.viewportGrid.controllers[1]));
-  await expect(line(page)).toHaveText(/^Registered: auto/, { timeout: 60000 });
-  expect(refused).toBe(3);
+test.describe("without a service worker", () => {
+  // The built site's answers from its cache, so that the refusal below would never be met.
+  test.use({ serviceWorkers: "block" });
+
+  test("a worker whose script doesn't come: not aligned, and the next run has one that does", async ({ page, context, consoleErrors }, testInfo) => {
+    test.setTimeout(120000);
+    consoleErrors.allow(/registration-worker\.js|Failed to load resource|ERR_FAILED/);
+    let refused = 0;
+    await context.route("**/registration-worker.js", (route) => ((refused += 1) <= 2 ? route.abort() : route.continue()));
+    await openPair(page, testInfo);
+    await link(page);
+    await expect(line(page)).toHaveText("Not aligned · click to align", { timeout: 60000 });
+    await expect(line(page)).toHaveAttribute("title", /automatic registration unavailable/);
+    expect(await registrationWorkers(page)).toBe(0);
+    await page.evaluate(() => DV.viewportGrid.paneLink.registration.perform("auto", DV.viewportGrid.controllers[1]));
+    await expect(line(page)).toHaveText(/^Registered: auto/, { timeout: 60000 });
+    expect(refused).toBe(3);
+  });
 });

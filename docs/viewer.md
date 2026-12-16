@@ -1320,7 +1320,8 @@ equal, and neither only stands for "unknown" (UNKNOWN, NONE, N/A, ANONYMOUS, zer
 itself and the line says **patient not confirmed**. The reader can still start the rigid registration, or align by hand; the
 line keeps saying it. Studies with two different Patient IDs are never registered. When the patient or the side is corrected
 while a run is on, or after it, so that it wouldn't have been started, the run ends and the automatic registration goes. One
-that the reader accepted stays.
+that the reader accepted, or saved to the study, stays. The preview of a rigid registration stays open and says what was
+corrected; Enter no longer accepts it then, and where the two state different sides by now nothing does.
 
 - **Registered: auto**: dcmnorm found one rigid transform (shift and rotation), and runs that began 40 mm above and below
   it came back to it. Its tooltip names the two series it was found on and how many mm both of them cover.
@@ -1330,9 +1331,10 @@ that the reader accepted stays.
 - **Not aligned · other side**: both series state a side of the body, and not the same one (Laterality, Image Laterality,
   Frame Laterality, a side with the anatomic region or the body part, or with a limb or breast in the series' or the study's
   description). They are never registered, not by the menu either.
-- **Not aligned · the files don't say which side**: one of the two is an MR, or a PET without attenuation correction, and their
-  headers neither state one side nor a part in the midline (below). Rigid registration in the line's menu runs all the same;
-  its result is called poor, so check the side and take **Accept anyway**, or align by scrolling.
+- **Not aligned · the files don't say which side**: one of the two is an MR, a PET without attenuation correction or a CT
+  that isn't in HU, and their headers neither state one side nor a part in the midline (below). Rigid registration in the line's
+  menu runs all the same; its result is called poor, so check the side and take **Accept anyway**, or align by scrolling. The preview, **Accept
+  anyway** and the accepted registration say that nothing says the side, also when the result is poor for another reason.
 - **Not aligned**: it didn't, or it isn't sure. The panes are then linked at the positions they showed, which may be
   other anatomy. Click the line to align by scrolling.
 - **Rigid registration (6-DOF)** in the line's menu runs it again from the present transform and shows a preview: Enter
@@ -1360,19 +1362,21 @@ One knee looks much like the other, and the scanner's coordinates don't say whic
 
 - **The files**: the headers of both series state the same side, or name a part in the midline and nothing else (head, brain,
   neck, spine). A body part that is missing, unknown or not the same kind says nothing, and a side in a description never allows
-  a registration: it can only refuse one.
-- **The images**, but only of a CT and of a PET whose attenuation is corrected for (Corrected Image has ATTN): there the
+  a registration: it can only refuse one. Any word or code for left or right (LT, RT) takes "midline" away.
+- **The images**, but only of a CT in HU and of a PET whose attenuation is corrected for: there the
   brightness says what is in the place, and not where in the scanner the place is. An MR is brighter near the coil, in the left
   knee and in the right one alike, and that can look like a side. So an MR is never registered by itself without a word of the
-  files.
+  files. Every image of the series has to say it. A CT has to be a CT Image (also Enhanced), without a Rescale Type other than HU
+  and without "cone beam" or "CBCT" in its Image Type, Acquisition Type, Scan Options, description, protocol or
+  model name. A PET has ATTN in Corrected Image or Attenuation Corrected = YES, and not NO. A series whose images state two modalities isn't believed.
 
 Where the images are asked, the viewer registers the prior's mirror image too, from five starts. The result is used only when the
 mirror image fits clearly worse, at a best place that two of these runs found, both over all that each of them covers and in the
 part that both cover. So what looks much the same on both sides stays "Not aligned" without a word of the files: most heads,
 necks and spines, and knees, hips and shoulders whose halves are alike. Whatever the files say, a mirror image that fits clearly
 better refuses the result. A side or a body part that is stated wrongly, an orientation that is wrong in the header (a patient
-who lay the other way round than it says), and a cone-beam scan stored as a CT, which can be darker towards one side, aren't
-recognised. Where both series show two legs, both legs have to fit.
+who lay the other way round than it says), and a cone-beam scan stored as a CT in HU that doesn't say what it is, which
+can be darker towards one side, aren't recognised. Where both series show two legs, both legs have to fit.
 
 Measured on 2,000 synthetic pairs (CT, MR and PET; knees and other limbs, trunks, heads, spines; partial overlaps, nothing in
 common, both sides; not on patients):

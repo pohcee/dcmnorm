@@ -26,7 +26,7 @@
 
 import { coded } from "./frame-jobs.js";
 import { along, bodiesAgree, bodyMap, boxOf, comesFrom, dot, legsApart } from "./registration-body.js";
-import { checkSide, compared, imagesSettle, mirrored, otherSide } from "./registration-side.js";
+import { DISAGREE, UNSAID, checkSide, compared, imagesSettle, mirrored, otherSide } from "./registration-side.js";
 
 const ENGINE = "dcmnorm";
 const TIME_LIMIT_MS = 20000;
@@ -113,9 +113,9 @@ function contradiction(result, run) {
   const returned = (probe) => probe !== null && apart(probe) <= RETURNED_MM;
   for (const mm of RETURN_MM) {
     const probe = run(above(mm));
-    if (!returned(probe)) return rival(probe) ? "another place fits as well" : "other starts disagree";
+    if (!returned(probe)) return rival(probe) ? "another place fits as well" : DISAGREE;
   }
-  if (!SWAPPED_MM.every((mm) => returned(run(above(mm), { swapped: true })))) return "other starts disagree";
+  if (!SWAPPED_MM.every((mm) => returned(run(above(mm), { swapped: true })))) return DISAGREE;
   return FURTHER_MM.some((mm) => rival(run(above(mm)))) ? "another place fits as well" : null;
 }
 
@@ -215,6 +215,8 @@ function rigid(wasm, fixed, moving, { initialMatrix, timeLimitMs = TIME_LIMIT_MS
   };
   const sameModality = modalities.fixedModality === modalities.movingModality;
   const shared = sharedPart(fixed, moving, result.matrix);
+  // Why nothing says that the two are of one side, or null. It stays when something else is found wrong first.
+  let sideNote = sameSide || midline ? null : UNSAID;
   const wrongLimb = () => {
     // From x to x in the one's mm and in the other's.
     const across = [shared, sharedPart(moving, fixed, inverse(result.matrix))].map((part) => part && [part.from[0], part.to[0]]);
@@ -223,12 +225,14 @@ function rigid(wasm, fixed, moving, { initialMatrix, timeLimitMs = TIME_LIMIT_MS
     if (legs && bodiesAgree(f, m, result.matrix) < MIN_LEGS) return "one part fits, the one beside it doesn't";
     const [itself, mirrors] = sides(moving, result, run);
     const reflected = mirrored(m, comesFrom(result.matrix, result.centerMm)[0]);
-    return otherSide(itself, mirrors, {
+    const why = otherSide(itself, mirrors, {
       settled: sameSide || midline,
       images: imagesSettle(fixed, moving),
       apartMm: (a, b) => apartMm(a, b, result.centerMm),
       compare: (a, b) => compared(f, m, reflected, a, b),
     });
+    if (why !== DISAGREE) sideNote = why;
+    return why;
   };
   let verdict = judgeRigid(result, { sameModality, shared: shared ? shared.mm : 0 });
   if (verdict.qualityLabel !== "poor") {
@@ -251,6 +255,7 @@ function rigid(wasm, fixed, moving, { initialMatrix, timeLimitMs = TIME_LIMIT_MS
     bodyOverlapFraction: result.bodyOverlapFraction,
     quality: result.quality,
     ...verdict,
+    sideNote,
     sharedMm: shared ? shared.mm : 0,
     checkedPart: shared && { from: shared.from, to: shared.to },
     nativeQualityLabel: result.qualityLabel,

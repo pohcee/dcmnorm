@@ -10,6 +10,7 @@
 
 import { createDecodePool, PRIORITY_RANK } from "./decode-pool.js";
 import { coded, frameCountOf, wireFile } from "./frame-jobs.js";
+import { modalityOfSeries, showsSide } from "./registration-side.js";
 import { checkVolumeImages } from "./volume-texture.js";
 
 const IDLE_MS = 30000;
@@ -50,8 +51,9 @@ export function registrationRequest(payload) {
 
 /**
  * A series as the worker takes it, from its image instances' records: where its frames are and how they are stored, its
- * modality, whether its attenuation is corrected for, and nothing else of its headers. `key` is the same for the same series. Throws SINGLE_IMAGE, and
- * VOLUME_UNSUPPORTED for a series that can make no volume (colour, a video).
+ * modality ("" when its images don't agree), whether its images may say which side they show (registration-side.js), and
+ * nothing else of its headers. `key` is the same for the same series. Throws SINGLE_IMAGE, and VOLUME_UNSUPPORTED for a series
+ * that can make no volume (colour, a video).
  */
 export function registrationSeries(records, key, { isVideo = () => false } = {}) {
   const images = records.map((r) => r.metadata || {});
@@ -62,9 +64,7 @@ export function registrationSeries(records, key, { isVideo = () => false } = {})
     const { PhotometricInterpretation, SamplesPerPixel } = images[i];
     return { ...wireFile(r), frameIndex: r.frameIndex, metadata: { PhotometricInterpretation, SamplesPerPixel } };
   });
-  const attenuationCorrected = images.every(({ CorrectedImage, AttenuationCorrected }) => (
-    [].concat(CorrectedImage || []).join("\\").split("\\").includes("ATTN") || AttenuationCorrected === "YES"));
-  return { key, modality: uid(images[0].Modality).toUpperCase(), attenuationCorrected, files };
+  return { key, modality: modalityOfSeries(images), showsSide: showsSide(images), files };
 }
 
 export function createRegistrar({ createWorker, idleMs = IDLE_MS, maxMs = MAX_MS }) {

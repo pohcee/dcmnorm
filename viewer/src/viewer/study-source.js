@@ -58,12 +58,13 @@
  *       -> { matrix, ... }: 16 numbers, row-major, moving -> fixed patient mm. "estimate" adds { type: "rigid" |
  *          "translation", confidence (from 0.3 up it is used as it is, so a source confirms an estimate by a rigid
  *          registration and keeps a bare one below: the panes then say "Not aligned"), qualityNote (why), engine, profiles,
- *          qualityLabel, consistent }, "rigid" { quality, qualityLabel: "good" | "fair" | "poor", qualityNote, metric,
- *          normalizedMetric, engine, consistent }. Both may add { sharedMm, checkedPart: { from, to } }: how many mm of the
+ *          qualityLabel, consistent }, "rigid" { quality, qualityLabel: "good" | "fair" | "poor", qualityNote, sideNote
+ *          (why nothing says that both are of one side, also when qualityNote says something else: the preview's line shows it;
+ *          null when that is settled), metric, normalizedMetric, engine, consistent }. Both may add { sharedMm, checkedPart: { from, to } }: how many mm of the
  *          same anatomy the two series show, and where, a box in the fixed series' patient mm; the line in the pane says when
  *          it shows another part. sameSide: the headers of both state the same side of the body. midline: they name a part in
  *          the midline (a head, a spine). Without either, a source refuses a result that it can't tell from one to the other
- *          side, as a left knee to a right one: an MR always (code REGISTRATION_SIDE_UNKNOWN). Two that state different sides
+ *          side, as a left knee to a right one: an MR always, and a CT that isn't in HU (code REGISTRATION_SIDE_UNKNOWN). Two that state different sides
  *          aren't asked about, nor are, by themselves, two studies that aren't provably of one patient.
  *          Rejects with code REGISTRATION_NO_OVERLAP, REGISTRATION_TOO_FEW_SLICES, REGISTRATION_SIDE_UNKNOWN, SINGLE_IMAGE or another.
  *          The controller cancels one that it no longer wants (cancel([promise.requestId])), and calls the optional

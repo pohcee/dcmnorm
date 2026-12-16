@@ -165,13 +165,15 @@ test("what can't be registered is answered with a code, before a worker is start
   assert.equal(started.registration.length, 1);
 });
 
-test("two series of which nothing says the side aren't read: an MR's, and a PET's unless every image's attenuation is corrected for", async (t) => {
+test("two series of which nothing says the side aren't read: an MR's, a PET's unless its attenuation is corrected for, a CT's that isn't in HU, one of two modalities", async (t) => {
   const small = (modality) => R.bodyVolume(modality, { ...CT, slices: 6 });
   const corrected = (value) => ({ more: [{ tag: 0x00280051, vr: "CS", value }] });
-  const list = [files(1, small("CT")), files(2, small("MR")), files(3, small("PT")), files(4, small("PT"), corrected(["DECY", "ATTN", "SCAT"])), files(5, small("PT"), corrected(["DECY", "SCAT"]))];
+  const list = [files(1, small("CT")), files(2, small("MR")), files(3, small("PT")), files(4, small("PT"), corrected(["DECY", "ATTN", "SCAT"])), files(5, small("PT"), corrected(["DECY", "SCAT"])),
+    files(6, small("CT"), { more: [{ tag: 0x00281054, vr: "LO", value: "US" }] }), files(7, small("PT"), { more: [{ tag: 0x00280051, vr: "CS", value: ["ATTN"] }, { tag: 0x00189759, vr: "CS", value: "NO" }] }),
+    [...files(8, small("CT")).slice(0, 5), ...files(8, small("MR")).slice(5)]];
   const workers = [];
   const { source, started } = await open(t, list, { registrationWorker: scripted(workers) });
-  for (const moving of [2, 3, 5]) await rejects(source.wsRequest("studies.register", ask("estimate", 1, moving)), "REGISTRATION_SIDE_UNKNOWN");
+  for (const moving of [2, 3, 5, 6, 7, 8]) await rejects(source.wsRequest("studies.register", ask("estimate", 1, moving)), "REGISTRATION_SIDE_UNKNOWN");
   assert.equal(started.registration.length, 0);
   for (const [i, job] of [["estimate", 1, 4], ["estimate", 1, 2, { sameSide: true }], ["estimate", 1, 2, { midline: true }], ["rigid", 1, 2]].entries()) {
     const asked = source.wsRequest("studies.register", ask(...job));
@@ -179,7 +181,7 @@ test("two series of which nothing says the side aren't read: an MR's, and a PET'
     workers[0].answer(undefined, i);
     await asked;
   }
-  assert.equal(workers[0].jobs[0].moving.attenuationCorrected, true);
+  assert.deepEqual(workers[0].jobs.map(({ moving }) => [moving.modality, moving.showsSide]), [["PT", true], ["MR", false], ["MR", false], ["MR", false]]);
 });
 
 test("a multi-frame object is a series like another: its frames are the slices", async (t) => {

@@ -483,19 +483,24 @@ function plgAnatomyOf(image) {
   return { frames, regions, named };
 }
 
+// Every side that the headers of one image state, as they write it: in the laterality, or in what names the body part.
+function plgStatedOf(image) {
+  const { frames, regions, named } = plgAnatomyOf(image);
+  return [
+    image.ImageLaterality,
+    image.Laterality,
+    ...frames.map((frame) => frame.FrameLaterality),
+    ...regions.flatMap((region) => region.AnatomicRegionModifierSequence || []).map((code) => PLG_SIDE_CODES[plgText(code.CodeValue)]),
+    ...named.map(plgSideInText),
+  ].map((value) => plgText(value).toUpperCase()).filter(Boolean);
+}
+
 // The side of the body that the headers of a series' images state: "L" or "R", or null when one of them states none, both
-// or an unpaired part, or when they differ. It is in the laterality, or in what names the body part.
+// or an unpaired part, or when they differ.
 function plgStatedSide(images) {
   const sides = new Set();
   for (const image of images) {
-    const { frames, regions, named } = plgAnatomyOf(image);
-    const stated = [
-      image.ImageLaterality,
-      image.Laterality,
-      ...frames.map((frame) => frame.FrameLaterality),
-      ...regions.flatMap((region) => region.AnatomicRegionModifierSequence || []).map((code) => PLG_SIDE_CODES[plgText(code.CodeValue)]),
-      ...named.map(plgSideInText),
-    ].map((value) => plgText(value).toUpperCase()).filter(Boolean);
+    const stated = plgStatedOf(image);
     if (!stated.length) return null;
     stated.forEach((side) => sides.add(side));
   }
@@ -516,11 +521,13 @@ function plgSidesOf({ images, texts }) {
   // The series' own description before the study's, which may name both.
   const sides = paired ? [...described, headers].map(says).find((found) => found.length) || [] : [];
   const stated = plgStatedSide(images);
+  // One image that names a side, in whatever way, isn't of the midline.
+  const oneSided = /\b(left|right|lt|rt)\b/i.test(all) || images.some((image) => plgStatedOf(image).some((side) => /^(L|R|LT|RT|LEFT|RIGHT|LR|RL)$/.test(side)));
   const inMidline = (names) => names.length > 0 && names.every((name) => PLG_MIDLINE.test(name.replace(/[\s_-]+/g, " ")));
   return {
     stated,
     claims: [...new Set([...(stated ? [stated] : []), ...(sides.length === 1 ? sides : [])])],
-    midline: !paired && !/\b(left|right)\b/i.test(all) && anatomy.length > 0 && anatomy.every(inMidline),
+    midline: !paired && !oneSided && anatomy.length > 0 && anatomy.every(inMidline),
   };
 }
 
@@ -530,7 +537,7 @@ function plgSidesOf({ images, texts }) {
 //   "midline"  the headers of every image of both name a part in the midline (head, neck, spine), and nothing else,
 //   null       none of these.
 // Somebody typed a description: a side word in it can make "other" of a pair, and takes "same" away where it says something
-// else. "midline" goes with any "left" or "right", and with a part that comes in twos. It never makes "same" or "midline".
+// else. "midline" goes with any word or code for left or right, and with a part that comes in twos. It never makes "same" or "midline".
 function plgSideRelation(a, b) {
   if (a.claims.length && b.claims.length && !a.claims.some((side) => b.claims.includes(side))) return "other";
   if (a.stated && a.stated === b.stated && a.claims.length === 1 && b.claims.length === 1) return "same";

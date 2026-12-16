@@ -572,6 +572,14 @@ test("what two series' files say of the side they show", () => {
     [null, series({ BodyPartExamined: "HEAD" }), series({ BodyPartExamined: "HEAD", ...region("Knee") })],
     [null, series({ BodyPartExamined: "HEAD" }), series({ BodyPartExamined: "HEAD" }, "SAG PD KNEE")],
     [null, series({ BodyPartExamined: "HEAD" }, "left hemisphere"), series({ BodyPartExamined: "HEAD" })],
+    // Any word or code for left or right takes it away.
+    ...[["BRAIN LT", "BRAIN RT"], ["BRAIN_LT", "BRAIN"], ["LEFT BRAIN", "BRAIN"]].map(([one, other]) => [null, series({ BodyPartExamined: "BRAIN" }, one), series({ BodyPartExamined: "BRAIN" }, other)]),
+    ...["COCHLEA RT", "CAROTID LT"].map((study) => [null, series({ BodyPartExamined: "NECK" }, "AX", study), series({ BodyPartExamined: "NECK" })]),
+    [null, series({ BodyPartExamined: "HEAD LT" }), series({ BodyPartExamined: "HEAD RT" })],
+    ...["L", "R", "LT", "RT", "Left"].map((Laterality) => [null, series([{ BodyPartExamined: "HEAD" }, { BodyPartExamined: "HEAD", Laterality }]), series({ BodyPartExamined: "HEAD" })]),
+    [null, series({ BodyPartExamined: "HEAD", ImageLaterality: "R" }), series({ BodyPartExamined: "HEAD" })],
+    [null, series({ AnatomicRegionSequence: [{ CodeMeaning: "Brain", AnatomicRegionModifierSequence: [{ CodeValue: "7771000" }] }] }), series({ BodyPartExamined: "HEAD" })],
+    ...["B", "U"].map((Laterality) => ["midline", series({ BodyPartExamined: "HEAD", Laterality }), series({ BodyPartExamined: "HEAD" })]),
     ["midline", series({ BodyPartExamined: "L-SPINE" }, "AX T2 EARLY"), series({ BodyPartExamined: "LSPINE" }, "hearing loss")],
     [null, series({ BodyPartExamined: "L-SPINE" }, "hip pain"), series({}, "R HIP")],
     [null, series([]), series([])],
@@ -778,6 +786,118 @@ test("the patient or the side is corrected while the automatic run is on, or aft
   m.asked[0].resolve(good);
   await tick();
   assert.deepEqual([m.asked.length, m.edge().source], [1, "auto"]);
+});
+
+test("a preview says visibly that nothing says the side, also when it is poor for another reason, and so does what was accepted", async () => {
+  const unsaid = "the files don't say which side";
+  for (const [qualityLabel, qualityNote, sideNote] of [["poor", "other starts disagree", unsaid], ["poor", unsaid, unsaid], ["poor", "other starts disagree", null], ["good", null, null]]) {
+    const r = rig();
+    r.registration.update();
+    r.registration.perform("rigid", r.prior);
+    r.asked[1].resolve({ ...good, qualityLabel, qualityNote, sideNote });
+    await tick();
+    const said = JSON.stringify([qualityNote, sideNote]);
+    const times = (text) => text.split(unsaid).length - 1;
+    const accept = () => r.registration.menuState(r.prior).items.find(({ id }) => id === "accept").label;
+    for (const text of [r.hud(), r.registration.hudFor(r.prior).title, r.status.at(-1)]) assert.equal(times(text), sideNote ? 1 : 0, `${said}: ${text}`);
+    assert.equal(accept(), qualityLabel === "good" ? "Accept rigid result (Enter)" : `Accept anyway (not recommended${sideNote ? `, ${unsaid}` : ""})`);
+    if (qualityLabel === "poor") {
+      r.registration.handleKey({ key: "Enter" });
+      assert.match(r.hud(), /^Rigid preview/);
+      assert.equal(times(r.status.at(-1)), sideNote ? 1 : 0, said);
+    }
+    r.registration.perform("accept", r.prior);
+    for (let i = 0; i < 3; i += 1) {
+      assert.match(r.hud(), /^Registered: rigid/);
+      assert.equal(times(r.hud()), sideNote ? 1 : 0, `${said}: ${r.hud()}`);
+      await tick();
+    }
+  }
+});
+
+test("the patient or the side is corrected while a rigid preview is open, or runs: the line says it, and Enter doesn't accept", async () => {
+  const L = { Laterality: "L" };
+  const corrections = {
+    "other side": [(r) => states(r.prior, { Laterality: "R" }), (r) => states(r.prior, L)],
+    "patient not confirmed": [(r) => { r.prior.studyEntry.metadata.PatientBirthDate = "19800202"; }, (r) => { r.prior.studyEntry.metadata.PatientBirthDate = PATIENT.PatientBirthDate; }],
+    "the files don't say which side": [(r) => states(r.prior, {}), (r) => states(r.prior, L)],
+  };
+  for (const [note, [correct, back]] of Object.entries(corrections)) {
+    for (const when of ["open", "running"]) {
+      const r = rig();
+      const said = `${note}, ${when}`;
+      states(r.current, L);
+      states(r.prior, L);
+      r.registration.update();
+      r.registration.perform("rigid", r.prior);
+      if (when === "running") correct(r);
+      r.asked[1].resolve(good);
+      await tick();
+      if (when === "open") {
+        assert.match(r.hud(), /^Rigid preview · good · Enter accept/, said);
+        correct(r);
+        r.registration.update();
+      }
+      assert.ok(r.hud().includes(`· ${note} ·`), `${said}: ${r.hud()}`);
+      assert.doesNotMatch(r.hud(), /Enter accept/, said);
+      assert.equal(r.registration.hudFor(r.prior).tone, "warn");
+      r.registration.handleKey({ key: "Enter" });
+      await tick();
+      assert.match(r.hud(), /^Rigid preview/, said);
+      assert.match(r.status.at(-1), note === "other side" ? /different sides/ : new RegExp(note), said);
+      const item = r.registration.menuState(r.prior).items.find(({ id }) => id === "accept");
+      assert.deepEqual([item.label, item.disabled], [`Accept anyway (${note})`, note === "other side"], said);
+      // Corrected back, it is as it was.
+      back(r);
+      r.registration.update();
+      assert.match(r.hud(), /^Rigid preview · good · Enter accept/, said);
+      correct(r);
+      r.registration.perform("accept", r.prior);
+      await tick();
+      assert.match(r.hud(), note === "other side" ? /^Rigid preview/ : /^Registered: rigid/, said);
+    }
+  }
+});
+
+test("an automatic registration that the reader saved to the study stays when the patient or the side is corrected", async () => {
+  for (const [correct, words] of [
+    [(r) => { r.prior.studyEntry.metadata.PatientBirthDate = "19800202"; }, /^Registered: auto.* · patient not confirmed$/],
+    [(r) => states(r.prior, { Laterality: "R" }), /^Registered: auto.* · outside the part that was checked$/],
+  ]) {
+    const r = rig();
+    states(r.current, { Laterality: "L" });
+    states(r.prior, { Laterality: "L" });
+    const stored = [];
+    const memory = r.registration.api;
+    r.registration.api = r.registration._studyStore = { ...memory, canStore: true, store: async (id) => ({ status: 200, body: (stored.push(id), null) }) };
+    r.prior.findInstanceMetadataBySop = r.current.findInstanceMetadataBySop = () => null;
+    r.registration.update();
+    r.asked[0].resolve({ ...checked });
+    await tick();
+    await r.registration.perform("save", r.prior);
+    assert.equal(stored.length, 1);
+    correct(r);
+    r.registration.update();
+    await tick();
+    assert.equal(r.edge().source, "auto");
+    assert.match(r.hud(), words);
+    assert.equal(r.asked.length, 1);
+  }
+});
+
+test("what is said of a pair that isn't proven is true of placeholders and of a PET too", async () => {
+  const r = rig();
+  for (const p of [r.current, r.prior]) p.studyEntry.metadata.PatientID = "UNKNOWN";
+  r.registration.update();
+  await tick();
+  assert.match(r.registration.hudFor(r.prior).title, /the same in both and don't only stand for "unknown"/);
+  assert.doesNotMatch(r.registration.hudFor(r.prior).title, /have to be there/);
+  const q = rig();
+  q.registration.update();
+  q.asked[0].reject(Object.assign(new Error("refused"), { code: "REGISTRATION_SIDE_UNKNOWN" }));
+  await tick();
+  assert.match(q.status.at(-1), /the images can't tell/);
+  assert.doesNotMatch(q.status.at(-1), /MR/);
 });
 
 test("no sentence of a line's title ends with two full stops", async () => {

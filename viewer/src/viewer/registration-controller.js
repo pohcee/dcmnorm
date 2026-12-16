@@ -15,7 +15,8 @@
  *      It runs only when the two studies are provably of one patient (_samePatient). Otherwise nothing runs
  *      by itself, and every line of the pair says "patient not confirmed", also after the reader's own Rigid or Adjust.
  *      When the patient or the side is corrected while it runs or afterwards, so that it wouldn't have been asked for, the run
- *      is cancelled and its edge dropped (_dropUnproven). What the reader accepted stays.
+ *      is cancelled and its edge dropped (_dropUnproven). What the reader accepted or saved stays. A rigid preview stays
+ *      too, but says it, and Enter no longer accepts it (_previewConcern).
  *      Two series whose files state different sides of the body (plgSideRelation) are never sent: "Not aligned · other
  *      side". The edge is one for all the series of two frames, so it keeps which two series it was found on and the part
  *      that both show (quality.checked): the HUD says when a pane's image is outside that.
@@ -31,7 +32,8 @@
  * other action ends it first (an adjustment is cancelled, a preview rejected, a pending run's result ignored), except
  * Match plane, which keeps a preview (it is how a reader checks one) but ends an adjustment. The HUD shows the one that
  * is active, and Enter/Esc act on exactly that. A "poor" rigid result is a preview Enter does not accept: it says it is
- * not recommended, Esc rejects it, and only the menu's "Accept anyway" keeps it.
+ * not recommended, Esc rejects it, and only the menu's "Accept anyway" keeps it. Where nothing says that the two series are of
+ * one side, the line, the menu and the accepted registration say so (the result's sideNote).
  *
  * Reader actions (the pane's Registration menu: right-click > Registration, or a click on the HUD line):
  *   capture     Re-sync here: the panes' current positions correspond (stored).
@@ -257,6 +259,11 @@ function frIsUnconfirmed(edge) {
   return !!(edge && edge.source === "captured" && edge.quality && edge.quality.unconfirmed);
 }
 
+// What speaks against an edge, by itself and by the side: once each.
+function frNotes({ note, side }) {
+  return [...new Set([note, side].filter(Boolean))];
+}
+
 // A rigid result's label, "poor" when the server said so (or gave none).
 function frRigidLabel(result) {
   return (result && result.qualityLabel) || "poor";
@@ -293,7 +300,7 @@ class PaneRegistration {
     this.records = new Map(); // pairKey -> the stored record (its id and version, for the next PUT)
     this.frames = new Map(); // frame key -> { studyUid, seriesUid, forUid, patientId, modality }
     this.adjusting = null; // { controller, movingKey, fixedKey, before }
-    this.preview = null; // { movingKey, fixedKey, before, result, label }
+    this.preview = null; // { movingKey, fixedKey, before, result, label, asked: what its files said when it was asked for }
     // The runs whose result is still wanted: { pairKey, movingKey, fixedKey, requestId }. One that isn't any more is
     // cancelled at the source (_drop), and an answer that comes all the same is ignored.
     this._rigidRun = null;
@@ -434,25 +441,49 @@ class PaneRegistration {
     return `${this._sides(fixed, moving)} ${this._samePatient(fixed, moving)}`;
   }
 
-  // The automatic runs and registrations of two series whose files now say less than when they were asked for (another patient,
-  // the other side, no longer one side) go: these two series, not others of the same frames that the panes show by now.
-  _dropUnproven(panes) {
+  // What the files of two series (pair: { studyUid, seriesUid } each) say now: { sides, onePatient }, or null while a study isn't loaded.
+  _filesSay(pair, panes) {
     const has = (study, seriesUid) => (study.series || []).some((series) => DV.plgText(series.SeriesInstanceUID) === seriesUid);
-    const metadataOf = ({ studyUid, seriesUid }) => {
-      const store = this.grid.studyStore;
+    const store = this.grid.studyStore;
+    const shown = pair.map(({ studyUid, seriesUid }) => {
       const entries = panes.filter(({ descriptor }) => descriptor && descriptor.studyInstanceUID === studyUid).map(({ controller }) => controller.studyEntry);
       if (store && typeof store.getEntry === "function") entries.push(store.getEntry(studyUid));
       const known = entries.map((entry) => entry && entry.metadata).filter(Boolean);
-      return known.find((study) => has(study, seriesUid)) || known[0];
-    };
+      return { studyUid, seriesUid, study: known.find((study) => has(study, seriesUid)) || known[0] };
+    });
+    if (shown.some(({ study }) => !study)) return null;
+    return { sides: this._sidesOf(...shown), onePatient: this._onePatient(...shown) };
+  }
+
+  _seriesPair(...panes) {
+    return panes.map(({ descriptor }) => ({ studyUid: descriptor.studyInstanceUID, seriesUid: descriptor.seriesInstanceUID }));
+  }
+
+  // What a correction of the files says against the rigid preview since it was asked for, as a note, or null.
+  _previewConcern() {
+    const { pair, sides, onePatient } = this.preview.asked;
+    const now = this._filesSay(pair, this._panes());
+    if (!now) return null;
+    if (now.sides === "other") return FR_FAILURE_NOTES.OTHER_SIDE;
+    if (onePatient && !now.onePatient) return FR_FAILURE_NOTES.PATIENT;
+    return sides && !now.sides ? FR_FAILURE_NOTES.REGISTRATION_SIDE_UNKNOWN : null;
+  }
+
+  // What the preview's line and menu say besides its label: that nothing says the side, and what was corrected since.
+  _previewNotes(concern = this._previewConcern()) {
+    return [...new Set([this.preview.result.sideNote, concern].filter(Boolean))];
+  }
+
+  // The automatic runs and registrations of two series whose files now say less than when they were asked for (another patient,
+  // the other side, no longer one side) go: these two series, not others of the same frames that the panes show by now. One that
+  // the reader saved is the reader's, and stays.
+  _dropUnproven(panes) {
     [...this._autoAsked].forEach(([pairKey, { movingKey, fixedKey, sides, pair }]) => {
-      const shown = pair.map((one) => ({ ...one, study: metadataOf(one) }));
-      if (shown.some(({ study }) => !study)) return; // not loaded: nothing new is known
-      const now = this._sidesOf(...shown);
-      if (this._onePatient(...shown) && now !== "other" && (!sides || now === sides)) return;
+      const now = this._filesSay(pair, panes);
+      if (!now || (now.onePatient && now.sides !== "other" && (!sides || now.sides === sides))) return;
       this._dropAuto(pairKey);
       const found = this.registry.getEdge(movingKey, fixedKey);
-      if (!found || found.edge.source !== "auto") return;
+      if (!found || found.edge.source !== "auto" || found.edge.stored) return;
       const status = this.status.get(pairKey);
       if (status && status.state === "done") this.status.delete(pairKey);
       this.registry.removeEdge(movingKey, fixedKey);
@@ -657,17 +688,19 @@ class PaneRegistration {
     return this._edited.has(key) && this.records.has(key);
   }
 
-  // `checked`: what its transform was checked on (frCheckedOn), which isn't part of a record.
-  _adoptRecord(record, { force = false, checked = null } = {}) {
+  // `known`: the quality of the edge that the record was made of. What it was checked on (frCheckedOn) and what is said of its side
+  // aren't part of a record.
+  _adoptRecord(record, { force = false, known = null } = {}) {
     if (!record || !record.fixed || !record.moving || !DV.frIsMatrix(record.matrix)) return false;
     this.records.set(DV.frPairKey(record.moving.forUid, record.fixed.forUid), record);
+    const { checked, side } = known || {};
     return this.registry.setEdge({
       moving: record.moving.forUid,
       fixed: record.fixed.forUid,
       matrix: record.matrix,
       source: record.source === "scanner" ? "manual" : record.source,
       type: record.type,
-      quality: checked ? { ...record.quality, checked } : record.quality || null,
+      quality: checked || side ? { ...record.quality, ...(checked ? { checked } : {}), ...(side ? { side } : {}) } : record.quality || null,
       stored: true,
       meta: record,
     }, { force });
@@ -704,8 +737,7 @@ class PaneRegistration {
     run.requestId = (asked && asked.requestId) || null;
     this._autoAsked.delete(pairKey);
     if (!refused) {
-      const pair = [fixed, moving].map(({ descriptor }) => ({ studyUid: descriptor.studyInstanceUID, seriesUid: descriptor.seriesInstanceUID }));
-      this._autoAsked.set(pairKey, { movingKey: moving.key, fixedKey: fixed.key, sides, pair });
+      this._autoAsked.set(pairKey, { movingKey: moving.key, fixedKey: fixed.key, sides, pair: this._seriesPair(fixed, moving) });
     }
     return Promise.resolve(asked).then((result) => {
       if (this._autoRuns.get(pairKey) !== run) return; // dropped
@@ -745,7 +777,7 @@ class PaneRegistration {
           : error && error.code === "PATIENT"
             ? "The prior and the current study aren't provably of the same patient (Patient ID and birth date), so they are not registered automatically"
             : error && error.code === "REGISTRATION_SIDE_UNKNOWN"
-              ? "The files of the prior and the current series don't say which side of the body they show, and an MR can't tell by itself, so they are not registered automatically (Registration > Rigid registration does it on request: check the side)"
+              ? "The files of the prior and the current series don't say which side of the body they show, and the images can't tell, so they are not registered automatically (Registration > Rigid registration does it on request: check the side)"
               : "The prior could not be registered automatically";
         this.setStatus(`${said}: it is linked at the positions the panes showed, which may not be the same anatomy. Click its "Not aligned" line > Align by scrolling: scroll the prior to the current's anatomy, then Enter.`);
       }
@@ -792,7 +824,7 @@ class PaneRegistration {
     if (body.type === "translation") body.matrix = DV.frTranslation(DV.frTranslationOf(body.matrix));
     return this.api.save(body).then((res) => {
       if (res.status === 200 && res.body) {
-        this._adoptRecord(res.body, { force: true, checked: edge.quality && edge.quality.checked });
+        this._adoptRecord(res.body, { force: true, known: edge.quality });
         return res.body;
       }
       if (this._showTheirs(res)) return null;
@@ -850,8 +882,11 @@ class PaneRegistration {
     items.push({ id: "auto", label: "Register automatically", disabled: !pair || busy || !this._samePatient(pair.fixed, pair.moving) });
     items.push({ id: "rigid", label: "Rigid registration (6-DOF)", disabled: !pair || busy });
     if (isPreview) {
-      const poor = this.preview.label === "poor";
-      items.push({ id: "accept", label: poor ? "Accept anyway (not recommended)" : "Accept rigid result (Enter)", disabled: false });
+      const concern = this._previewConcern();
+      const against = [...(this.preview.label === "poor" ? ["not recommended"] : []), ...this._previewNotes(concern)];
+      const refused = concern === FR_FAILURE_NOTES.OTHER_SIDE;
+      const anyway = this.preview.label === "poor" || concern;
+      items.push({ id: "accept", label: anyway ? `Accept anyway (${against.join(", ")})` : "Accept rigid result (Enter)", disabled: refused });
       items.push({ id: "reject", label: "Reject rigid result (Esc)", disabled: false });
     }
     items.push({ id: "match-plane", label: "Match plane (MPR)", disabled: !pair || !found || !(typeof DV.MprController === "undefined" || DV.MprController.isMprAvailable(controller.selectedSeries, (series, sop) => controller.findInstanceMetadataBySop(series, sop))) });
@@ -1047,6 +1082,7 @@ class PaneRegistration {
     const current = this.registry.getEdge(pair.moving.key, readingKey);
     const seed = current && !frIsUnconfirmed(current.edge) && !current.edge.provisional ? current.matrix : null;
     const run = { pairKey: pair.pairKey, movingKey: pair.moving.key, fixedKey: readingKey, requestId: null };
+    const askedOf = { pair: this._seriesPair(pair.fixed, pair.moving), sides, onePatient: this._samePatient(pair.fixed, pair.moving) };
     this._rigidRun = run;
     this._remember(run);
     this.status.set(pair.pairKey, { state: "pending", kind: "rigid" });
@@ -1071,7 +1107,7 @@ class PaneRegistration {
       const now = this.registry.getEdge(pair.moving.key, readingKey);
       const before = now ? { ...now.edge } : null;
       const label = frRigidLabel(result);
-      this.preview = { movingKey: pair.moving.key, fixedKey: readingKey, before, result, label };
+      this.preview = { movingKey: pair.moving.key, fixedKey: readingKey, before, result, label, asked: askedOf };
       this.registry.setEdge({
         moving: pair.moving.key,
         fixed: readingKey,
@@ -1079,14 +1115,15 @@ class PaneRegistration {
         source: "rigid",
         type: "rigid",
         provisional: true,
-        quality: { quality: result.quality, label, metric: result.metric, normalizedMetric: result.normalizedMetric, engine: result.engine || "dcmnorm", consistent: !!result.consistent, ...(result.qualityNote ? { note: result.qualityNote } : {}), ...frCheckedOn(result, series) },
+        quality: { quality: result.quality, label, metric: result.metric, normalizedMetric: result.normalizedMetric, engine: result.engine || "dcmnorm", consistent: !!result.consistent, ...(result.qualityNote ? { note: result.qualityNote } : {}), ...(result.sideNote ? { side: result.sideNote } : {}), ...frCheckedOn(result, series) },
       }, { force: true });
       this.status.set(pair.pairKey, { state: "done", kind: "rigid" });
       const fixedPane = this._bestPaneOfFrame(this._panes(), readingKey, pair.moving) || pair.fixed;
       const described = frDescribeTransform(result.matrix, fixedPane.basis ? this._centre(fixedPane.basis) : null);
+      const notes = frNotes({ note: result.qualityNote, side: result.sideNote });
       this.setStatus(label === "poor"
-        ? `Rigid registration: poor, not recommended${result.qualityNote ? ` (${result.qualityNote})` : ""}: ${described}. Esc rejects it; Registration > Accept anyway keeps it. To align by hand: Registration > Adjust registration.`
-        : `Rigid registration: ${label} (${described}). Check it (Match plane shows the same oblique plane), then Enter accepts, Esc rejects.`);
+        ? `Rigid registration: poor, not recommended${notes.length ? ` (${notes.join("; ")})` : ""}: ${described}. Esc rejects it; Registration > Accept anyway keeps it. To align by hand: Registration > Adjust registration.`
+        : `Rigid registration: ${[label, ...notes].join(", ")} (${described}). Check it (Match plane shows the same oblique plane), then Enter accepts, Esc rejects.`);
     }).catch((error) => {
       if (this._rigidRun !== run) return; // superseded
       this._rigidRun = null;
@@ -1097,13 +1134,20 @@ class PaneRegistration {
     }).finally(() => this._renderAll());
   }
 
-  // Enter, or the menu's Accept. Enter does not accept a poor result: it says why; the menu's "Accept anyway"
-  // (anyway) does.
+  // Enter, or the menu's Accept. Enter does not accept a poor result, nor one whose patient or side was corrected since: it says
+  // why; the menu's "Accept anyway" (anyway) does. Two series that state different sides by now aren't accepted at all, as none
+  // is asked for (runRigid).
   acceptRigid({ anyway = false } = {}) {
     const preview = this.preview;
     if (!preview) return null;
-    if (preview.label === "poor" && !anyway) {
-      this.setStatus("This rigid result is poor and not recommended. Esc rejects it; Registration > Accept anyway keeps it.");
+    const concern = this._previewConcern();
+    const refused = concern === FR_FAILURE_NOTES.OTHER_SIDE;
+    if (refused || ((preview.label === "poor" || concern) && !anyway)) {
+      const notes = this._previewNotes(concern);
+      this.setStatus(refused
+        ? "The two series state different sides of the body now, so this rigid result can't be accepted. Esc rejects it. To align them all the same: Registration > Adjust registration."
+        : `This rigid result is ${preview.label === "poor" ? "poor and not recommended" : "not accepted with Enter"}${notes.length ? ` (${notes.join("; ")})` : ""}. Esc rejects it; Registration > Accept anyway keeps it.`);
+      this._renderAll();
       return null;
     }
     this.preview = null;
@@ -1200,9 +1244,9 @@ class PaneRegistration {
     if (this._closed) return res;
     if (this._showTheirs(res)) return res;
     // The host has the pair's record since, whatever came of the study: from now on that is the one.
-    if (res.record) this._adoptRecord(res.record, { force: true });
+    if (res.record) this._adoptRecord(res.record, { force: true, known: found.edge.quality });
     if (res.status === 200 && res.body) {
-      this._adoptRecord(res.body, { force: true });
+      this._adoptRecord(res.body, { force: true, known: found.edge.quality });
       if (this._sinkStore) {
         // Saved: the pair's own REG stands for it again; the study's REG objects are read again to show it.
         this._edited.delete(pair.pairKey);
@@ -1286,7 +1330,7 @@ class PaneRegistration {
     const { text, title, tone } = hud;
     return {
       text: text.includes(FR_FAILURE_NOTES.PATIENT) ? text : `${text} · ${FR_FAILURE_NOTES.PATIENT}`,
-      title: [title, "The two studies aren't provably of the same patient: Patient ID and birth date have to be there and equal in both"].filter(Boolean).map((part) => part.replace(/\.$/, "")).join(". "),
+      title: [title, "The two studies aren't provably of the same patient: that takes a Patient ID and a birth date that are the same in both and don't only stand for \"unknown\""].filter(Boolean).map((part) => part.replace(/\.$/, "")).join(". "),
       tone: tone === "edit" ? tone : "warn",
     };
   }
@@ -1319,15 +1363,18 @@ class PaneRegistration {
       if (unchecked) outside = " · outside the part that was checked";
       if (this.preview && this.preview.movingKey === p.key && edge.provisional && edge.source === "rigid") {
         const poor = this.preview.label === "poor";
+        const concern = this._previewConcern();
+        const refused = concern === FR_FAILURE_NOTES.OTHER_SIDE;
+        const notes = frNotes(q);
         return {
-          text: poor
-            ? `Rigid preview · poor, not recommended · Esc reject · ${described}${outside}`
-            : `Rigid preview · ${this.preview.label} · Enter accept · Esc reject · ${described}${outside}`,
+          text: ["Rigid preview", poor ? "poor, not recommended" : this.preview.label, ...this._previewNotes(concern), ...(poor || concern ? [] : ["Enter accept"]), "Esc reject", described].join(" · ") + outside,
           title: [
-            `Rigid registration result, not kept yet: ${this.preview.label}${q.note ? ` (${q.note})` : ""}${q.consistent ? ", confirmed from other starts" : ""}`,
-            poor ? "Not recommended: Esc rejects it; Registration > Accept anyway keeps it; or align it by hand with Adjust registration" : "Match plane shows the same oblique plane to check it. Enter accepts (saved), Esc rejects",
+            `Rigid registration result, not kept yet: ${this.preview.label}${notes.length ? ` (${notes.join("; ")})` : ""}${q.consistent ? ", confirmed from other starts" : ""}`,
+            ...(concern ? [`The files were corrected since it was asked for: ${refused ? "the two series state different sides of the body, so it can't be accepted" : concern}`] : []),
+            refused ? "Esc rejects it; or align it by hand with Adjust registration"
+              : poor || concern ? "Not recommended: Esc rejects it; Registration > Accept anyway keeps it; or align it by hand with Adjust registration" : "Match plane shows the same oblique plane to check it. Enter accepts (saved), Esc rejects",
           ].join(". "),
-          tone: poor ? "warn" : "edit",
+          tone: poor || concern || q.side ? "warn" : "edit",
         };
       }
       if (frIsUnconfirmed(edge)) {
@@ -1345,7 +1392,7 @@ class PaneRegistration {
       const parts = [`Registered: ${own ? FR_OWN_REG_LABEL : FR_SOURCE_LABELS[edge.source] || edge.source}${edge.provisional ? " (preview)" : ""}`];
       parts.push(described);
       if (q.label) parts.push(q.label);
-      if (q.note) parts.push(q.note);
+      parts.push(...frNotes(q));
       const title = [];
       if (own) title.push("The registration you saved to the study (a DICOM REG object). Adjusting it, Re-sync or an accepted rigid result lets you save a new one in its place");
       else if (edge.source === "dicom-reg") title.push(`From the DICOM registration object ${edge.meta && edge.meta.label ? `"${edge.meta.label}" ` : ""}in the study${edge.meta && edge.meta.deformable ? " (deformable: only its rigid part is applied)" : ""}`);

@@ -85,7 +85,7 @@ test("a fine CT pair registers as well from the 2 mm volumes as from all of it",
     const plan = planOf({ ...v, sliceSpacingMm: 1 });
     const builder = V.createVolumeBuilder(plan, V.reductionOf(plan), "CT");
     for (let k = 0; k < v.depth; k += 1) builder.add(v.samples.subarray(k * v.width * v.height, (k + 1) * v.width * v.height), { signed: true, slope: 1, intercept: 0 });
-    return builder.finish();
+    return { ...builder.finish(), showsSide: true };
   });
   assert.ok(small[0].samples.length * 7 < full[0].samples.length, `${small[0].samples.length} of ${full[0].samples.length}`);
   const result = M.matchVolumes(wasm, ...small, { mode: "estimate" });
@@ -169,7 +169,7 @@ test("anatomy that isn't in both, in the same place of the scanner, thin slabs t
 test("the estimate alone is never believed: one that is sure of itself and wrong is not aligned", () => {
   // The chest against the abdomen, as PET: dcmnorm's estimate alone answers with a confidence over the viewer's limit.
   const answers = { estimateTranslation: () => ({ matrix: R.transform([0, 0, 0], [48, 48, 288]), translationMm: [48, 48, 288], confidence: 0.9, profiles: ["body"], overlapMm: 60 }) };
-  const slab = boxed({ more: { modality: "PT", attenuationCorrected: true } });
+  const slab = boxed({ more: { modality: "PT" } });
   const rigidFails = { ...answers, registerVolumes: () => { throw Object.assign(new Error("registration: no body"), { code: "DV_REGISTRATION_MEMORY" }); } };
   assert.ok(M.matchVolumes(rigidFails, slab, slab, { mode: "estimate" }).confidence < 0.3);
   const poor = { ...answers, registerVolumes: () => ({ matrix: R.IDENTITY, centerMm: [0, 0, 0], quality: 0.1, qualityLabel: "poor", starts: [], plausible: true }) };
@@ -204,7 +204,7 @@ test("what makes a good-looking rigid result poor", () => {
 // What both volumes show under a transform, along the stacks. Dark in the third to the right, which a mirror image isn't.
 const boxed = (over = {}) => {
   const { depth = 26, step = 4, colDir = [0, 1, 0], rowDir = [1, 0, 0], origin = [-100, -100, 0], normal = [0, 0, 1] } = over;
-  return { width: 51, height: 41, depth, rowSpacingMm: 5, colSpacingMm: 4, rowDir, colDir, modality: "CT", rescaleSlope: 1, rescaleIntercept: 0, samples: Int16Array.from({ length: 51 * 41 * depth }, (_, i) => (i % 51 < 17 ? 0 : 500)), ...over.more, positions: Array.from({ length: depth }, (_, k) => origin.map((v, i) => v + k * step * normal[i])).flat() };
+  return { width: 51, height: 41, depth, rowSpacingMm: 5, colSpacingMm: 4, rowDir, colDir, modality: "CT", showsSide: true, rescaleSlope: 1, rescaleIntercept: 0, samples: Int16Array.from({ length: 51 * 41 * depth }, (_, i) => (i % 51 < 17 ? 0 : 500)), ...over.more, positions: Array.from({ length: depth }, (_, k) => origin.map((v, i) => v + k * step * normal[i])).flat() };
 };
 
 test("the mm that two series have in common under a transform", () => {
@@ -291,7 +291,7 @@ test("a result that doesn't hold the other way round is poor", () => {
   const close = (a, b) => a.every((v, i) => Math.abs(v - b[i]) < 1e-9);
   const run = (over) => {
     const mock = answering({ multi: { matrix }, from: () => ({ matrix }), swapped: () => ({ matrix: back, ...over }) });
-    const answer = M.matchVolumes(mock, boxed(), boxed({ more: { modality: "PT", attenuationCorrected: true } }), { mode: "rigid" });
+    const answer = M.matchVolumes(mock, boxed(), boxed({ more: { modality: "PT" } }), { mode: "rigid" });
     return { answer, calls: mock.calls.filter((o) => o.volumes[0] === mock.calls[0].volumes[1]) };
   };
   const { answer, calls } = run({});
@@ -457,15 +457,15 @@ test("an MR's images never settle left and right: not aligned without a word of 
     assert.throws(() => M.matchVolumes(wasm, ...pair(side), { mode: "estimate" }), { code: "REGISTRATION_SIDE_UNKNOWN" });
     const asked = M.matchVolumes(wasm, ...pair(side), { mode: "rigid" });
     assert.equal(asked.nativeQualityLabel, "good");
-    assert.deepEqual([asked.qualityLabel, asked.qualityNote], ["poor", "the files don't say which side"]);
+    assert.deepEqual([asked.qualityLabel, asked.qualityNote, asked.sideNote], ["poor", "the files don't say which side", "the files don't say which side"]);
   }
   assert.equal(M.matchVolumes(wasm, ...pair(1), { mode: "estimate", sameSide: true }).type, "rigid");
-  // Which images may: a CT's, and a PET's whose attenuation is corrected for, when both are.
-  const [ct, pet] = [{ modality: "CT" }, { modality: "PT", attenuationCorrected: true }];
+  // Which images may: those whose headers say so (showsSide), when both are.
+  const [ct, pet] = [{ modality: "CT" }, { modality: "PT" }];
   const answers = { estimateTranslation: () => ({ matrix: R.IDENTITY, translationMm: [0, 0, 0], confidence: 0.9, overlapMm: 60 }) };
   const type = (a, b, more) => M.matchVolumes({ ...answering({}), ...answers }, boxed({ more: a }), boxed({ more: b }), { mode: "estimate", ...more }).type;
   for (const pairOf of [[ct, ct], [ct, pet], [pet, pet]]) assert.equal(type(...pairOf), "rigid");
-  for (const other of [{ modality: "MR" }, { modality: "PT" }, { modality: "PT", attenuationCorrected: false }, { modality: "NM", attenuationCorrected: true }, { modality: "XA" }, { modality: "US" }, { modality: "" }]) {
+  for (const other of [{ modality: "MR", showsSide: false }, { modality: "CT", showsSide: false }, { modality: "PT", showsSide: false }, { modality: "CT", showsSide: undefined }, { modality: "", showsSide: false }]) {
     for (const pairOf of [[ct, other], [other, pet], [other, other]]) {
       assert.throws(() => type(...pairOf), { code: "REGISTRATION_SIDE_UNKNOWN" }, JSON.stringify(pairOf));
       assert.equal(type(...pairOf, { sameSide: true }), "rigid");
@@ -475,6 +475,42 @@ test("an MR's images never settle left and right: not aligned without a word of 
 });
 
 // Both fits are measured on the same blocks: those that all three series show, under their own matrices.
+test("which series' images may say the side: every image a CT in HU, or a PET with its attenuation corrected for", () => {
+  const CT = { Modality: "CT", SOPClassUID: "1.2.840.10008.5.1.4.1.1.2", ImageType: ["ORIGINAL", "PRIMARY", "AXIAL"] };
+  const PT = { Modality: "PT", SOPClassUID: "1.2.840.10008.5.1.4.1.1.128", CorrectedImage: ["DECY", "ATTN"] };
+  const group = (RescaleType) => [{ PixelValueTransformationSequence: [{ RescaleType }] }];
+  for (const image of [CT, { ...CT, RescaleType: "HU" }, { ...CT, RescaleType: " hu " }, { ...CT, Modality: " ct " }, { ...CT, RescaleType: "" },
+    { ...CT, SOPClassUID: "1.2.840.10008.5.1.4.1.1.2.1", SharedFunctionalGroupsSequence: group("HU"), AcquisitionType: "SPIRAL" }, { ...CT, AcquisitionType: "STATIONARY", SeriesDescription: "CB COLLIMATED BEAM" },
+    PT, { ...PT, AttenuationCorrected: "YES" }, { ...PT, CorrectedImage: undefined, AttenuationCorrected: "YES" }]) {
+    assert.equal(S.showsSide([image, image]), true, JSON.stringify(image));
+  }
+  for (const image of [{ ...CT, RescaleType: "US" }, { ...CT, RescaleType: "HU_MOD" }, { ...CT, SharedFunctionalGroupsSequence: group("US") }, { ...CT, PerFrameFunctionalGroupsSequence: [...group("HU"), ...group("US")] },
+    // X-Ray 3D Craniofacial, Secondary Capture, and one that says it in words.
+    { ...CT, SOPClassUID: "1.2.840.10008.5.1.4.1.1.13.1.2" }, { ...CT, SOPClassUID: "1.2.840.10008.5.1.4.1.1.7.3" }, { ...CT, SOPClassUID: undefined },
+    { ...CT, AcquisitionType: "CONE_BEAM" }, { ...CT, ImageType: ["ORIGINAL", "PRIMARY", "AXIAL", "CBCT"] }, { ...CT, SeriesDescription: "Knee_CBCT_0.3" }, { ...CT, ScanOptions: "CONE-BEAM" }, { ...CT, ProtocolName: "Conebeam ankle" },
+    { ...PT, AttenuationCorrected: "NO" }, { ...PT, CorrectedImage: ["DECY"] }, { ...PT, CorrectedImage: undefined }, { ...PT, Modality: "NM" }, { ...CT, Modality: "MR" }, { ...CT, Modality: undefined }, { ...CT, Modality: ["CT", "MR"] }]) {
+    assert.equal(S.showsSide([image, image]), false, JSON.stringify(image));
+    // One image that doesn't say it is enough, wherever it is in the series.
+    const other = image.Modality === "PT" ? PT : CT;
+    for (const series of [[image, other, other], [other, other, image]]) assert.equal(S.showsSide(series), false, JSON.stringify(image));
+  }
+  assert.equal(S.modalityOfSeries([CT, { ...CT, Modality: "ct" }]), "CT");
+  assert.equal(S.modalityOfSeries([CT, { ...CT, Modality: "MR" }]), "");
+});
+
+test("a result says that its side isn't settled, also when something else is wrong first", () => {
+  const asked = (over, more = {}) => {
+    const { qualityLabel, qualityNote, sideNote } = M.matchVolumes(answering({ multi: { quality: 0.3 } }), boxed({ more: over }), boxed({ more: over }), { mode: "rigid", ...more });
+    return [qualityLabel, qualityNote, sideNote];
+  };
+  for (const over of [{ modality: "MR", showsSide: false }, {}]) {
+    assert.deepEqual(asked(over), ["poor", "the two series match too little", "the files don't say which side"]);
+    assert.deepEqual(asked(over, { sameSide: true }), ["poor", "the two series match too little", null]);
+    assert.deepEqual(asked(over, { midline: true }), ["poor", "the two series match too little", null]);
+  }
+  assert.equal(M.matchVolumes(answering({}), boxed(), boxed(), { mode: "rigid" }).sideNote, null);
+});
+
 test("the series and its mirror image are compared in the part that both show", () => {
   const grid = { cols: 40, rows: 40, slices: 30, spacing: 4, step: 4, centre: [0, 0, 0] };
   const truth = R.transform([5, 3, 8], [6, -4, 10]);

@@ -27,7 +27,8 @@ const SAME_FIT = 0.01;
 const SAME_MM = 5;
 const BINS = 24;
 const UNKNOWN = "left and right can't be told apart";
-const UNSAID = "the files don't say which side";
+export const UNSAID = "the files don't say which side";
+export const DISAGREE = "other starts disagree";
 
 /** The volume as a mirror shows it, left and right exchanged about x = `at` (patient mm). Its samples are the same. */
 export function mirrored(volume, at) {
@@ -36,17 +37,48 @@ export function mirrored(volume, at) {
   return { ...volume, positions, rowDir: flip(volume.rowDir), colDir: flip(volume.colDir) };
 }
 
+// CT Image, Enhanced CT Image and Legacy Converted Enhanced CT Image. Not the X-Ray 3D objects of cone beam units.
+const CT_SOP_CLASSES = ["1.2.840.10008.5.1.4.1.1.2", "1.2.840.10008.5.1.4.1.1.2.1", "1.2.840.10008.5.1.4.1.1.2.2"];
+const CONE_BEAM = /\bcone ?beam|\bcb ?ct\b/i;
+
+const list = (value) => (value == null ? [] : [].concat(value));
+const words = (value) => list(value).join("\\").toUpperCase().split("\\").map((word) => word.trim()).filter(Boolean);
+
+// A CT whose values are absorption on the fixed scale, as far as its headers say. A CT Image has to have a Rescale Type only where it
+// isn't HU. DICOM has no attribute for a cone beam in a CT Image: some say it in their own words.
+function onCtScale(image) {
+  const groups = [...list(image.SharedFunctionalGroupsSequence), ...list(image.PerFrameFunctionalGroupsSequence)];
+  const rescaled = [image, ...groups.flatMap((group) => list(group && group.PixelValueTransformationSequence))];
+  const said = [image.ImageType, image.AcquisitionType, image.ScanOptions, image.SeriesDescription, image.ProtocolName, image.ManufacturerModelName];
+  return CT_SOP_CLASSES.includes(words(image.SOPClassUID).join())
+    && rescaled.flatMap((item) => words(item.RescaleType)).every((unit) => unit === "HU")
+    && !said.some((text) => CONE_BEAM.test(words(text).join(" ").replace(/[_^-]+/g, " ")));
+}
+
+const attenuationCorrected = (image) => (words(image.CorrectedImage).includes("ATTN") || words(image.AttenuationCorrected).includes("YES"))
+  && !words(image.AttenuationCorrected).includes("NO");
+
+/** The modality that every one of a series' images (their headers) states, or "" when they differ: then nothing is believed of it. */
+export function modalityOfSeries(images) {
+  const stated = new Set(images.map((image) => words(image.Modality).join("\\")));
+  return stated.size === 1 ? [...stated][0] : "";
+}
+
 /**
  * Whether a series' brightness says what is there, and not where in the scanner it is, so that its images may settle left and
- * right. A CT's values are absorption on a fixed scale, and what absorbs more on one side is there on that side. A PET's are
- * activity once the attenuation is corrected for. An MR's depend on the coil: what is nearer to it is brighter, left and right
- * knee are scanned in the same one, and a knee's own left and right differ by as much as two knees do. Without the correction a PET
- * or NM series is darker the deeper it lies, so by where the patient lay. Nothing is known of any other modality.
+ * right. A CT's values are absorption on a fixed scale, and what absorbs more on one side is there on that side. A cone beam's
+ * are not: they can be darker towards one side. A PET's are activity once the attenuation is corrected for. An MR's depend on the
+ * coil: what is nearer to it is brighter, left and right knee are scanned in the same one, and a knee's own left and right differ by
+ * as much as two knees do. Without the correction a PET or NM series is darker the deeper it lies, so by where the patient lay.
+ * Nothing is known of any other modality. Every image has to say it.
  */
-const showsSide = ({ modality, attenuationCorrected }) => modality === "CT" || (modality === "PT" && attenuationCorrected === true);
+export function showsSide(images) {
+  const says = { CT: onCtScale, PT: attenuationCorrected }[modalityOfSeries(images)];
+  return !!says && images.every(says);
+}
 
-/** Whether the images of both series may settle left and right by themselves. */
-export const imagesSettle = (fixed, moving) => showsSide(fixed) && showsSide(moving);
+/** Whether the images of both series (volumes, or what registrationSeries gives) may settle left and right by themselves. */
+export const imagesSettle = (fixed, moving) => fixed.showsSide === true && moving.showsSide === true;
 
 /**
  * Throws REGISTRATION_SIDE_UNKNOWN for two series that aren't registered by themselves, as neither the files nor the images can
@@ -118,7 +150,7 @@ export function compared(fixed, moving, reflected, own, mirror) {
  * anatomy apart. compare(own, mirror): what compared() says of the two matrices.
  */
 export function otherSide(itself, mirrors, { settled, images, apartMm, compare }) {
-  if (!itself) return "other starts disagree";
+  if (!itself) return DISAGREE;
   const unknown = images ? UNKNOWN : UNSAID;
   const fits = mirrors.filter((run) => run && run.bodyOverlapFraction >= MIN_OVERLAP * itself.bodyOverlapFraction);
   fits.sort((a, b) => b.normalizedMetric - a.normalizedMetric);

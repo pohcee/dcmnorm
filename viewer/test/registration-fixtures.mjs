@@ -105,7 +105,7 @@ export function bodyVolume(modality, grid, seen = IDENTITY) {
       }
     }
   }
-  return { samples, width: cols, height: rows, depth: slices, rowSpacingMm: rowSpacing, colSpacingMm: spacing, rowDir, colDir, positions, rescaleSlope: 1, rescaleIntercept: 0, modality, attenuationCorrected: modality === "PT" };
+  return { samples, width: cols, height: rows, depth: slices, rowSpacingMm: rowSpacing, colSpacingMm: spacing, rowDir, colDir, positions, rescaleSlope: 1, rescaleIntercept: 0, modality, showsSide: modality === "CT" || modality === "PT" };
 }
 
 // One knee about its own middle, y to the back: the inner condyle and the inner half of the calf are the bigger ones, the fibula
