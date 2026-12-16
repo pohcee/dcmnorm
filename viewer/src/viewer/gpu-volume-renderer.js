@@ -530,7 +530,7 @@ class GpuVolumeRenderer {
       defaultWindowFromRange: meta.defaultWindowFromRange === true, // absent from a host on an older dcmnorm
       invert: !!meta.invert,
     };
-    frameMeta.frameId = gpuFrameId(textureKey, frameMeta, samples);
+    frameMeta.frameId = keyed ? null : gpuFrameId(textureKey, frameMeta, samples);
     if (!keyed && this._slotHoldsFrame(frameMeta.frameId)) return this.frameMeta;
 
     const texture = gl.createTexture();
@@ -597,7 +597,7 @@ class GpuVolumeRenderer {
       nativeWidth: meta.nativeWidth,
       nativeHeight: meta.nativeHeight,
     };
-    frameMeta.frameId = gpuFrameId(textureKey, frameMeta, rgb);
+    frameMeta.frameId = keyed ? null : gpuFrameId(textureKey, frameMeta, rgb);
     if (!keyed && this._slotHoldsFrame(frameMeta.frameId)) return this.frameMeta;
 
     const texture = gl.createTexture();
@@ -629,8 +629,9 @@ class GpuVolumeRenderer {
    */
   // `options.textureKey` (getGpuFrameCacheKey) shares the frame and `options.isWanted` (asked after the wait and again
   // after the decode, right before the texture takes the frame slot) guards it, both like uploadVolumeTexture's: not
-  // wanted any more -> null, and the slot keeps the frame it had. With a textureKey the returned meta carries `frameId`
-  // (gpuFrameId): several loads of one picture, each with a meta of its own, are told from another picture's by it.
+  // wanted any more -> null, and the slot keeps the frame it had. With a textureKey but no shared registry, the returned meta
+  // carries `frameId` (gpuFrameId, which reads every pixel): several loads of one picture, each with a meta of its own,
+  // are told from another picture's by it. With the registry they get one entry and so one meta, and frameId is null.
   async uploadFrameTextureAuto(meta, rawBytes, options = {}) {
     this._assertLive();
     const keyed = await this._beginKeyedUpload("frame", options.textureKey, options.isWanted);

@@ -116,6 +116,7 @@ for (const sampleFormat of ["uint16", "rgb8"]) {
     await upload();
     assert.equal(r._registry.get("k").state, "ready");
     assert.equal(r._registry.get("k").meta, r.frameMeta);
+    assert.equal(r.frameMeta.frameId, null, "no checksum: the registry's entry is the frame's identity");
     r._registry = null;
     r._slotEntries = null;
     // Without a key nothing says which image it is.
