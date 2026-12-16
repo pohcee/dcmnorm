@@ -11,8 +11,9 @@
 // the item's result, not the job's: {id, path, kind: "pending", needBytes} or {id, path, kind: "unreadable", reason: "storage"}.
 //   header        {items: [{id, path, readable, size, lastModified, cachedIndex?, dicom? (the host's header, DICOM JSON,
 //                 merged into the file's), resume? (of a file that is still arriving: the last result's)}
-//                 | {id, path, dicom, transferSyntax?, size?} (no file: the host's header alone)], window?, useOffsetTables? (true),
-//                 ignoreCache?, wholeReadMaxBytes? (maxInMemoryBytes: its alias; wholeReadMaxBytes wins)}
+//                 | {id, path, dicom, known?, transferSyntax?, size?} (no file: the host's header alone, or merged into `known`,
+//                 the metadata that the file gave before)], window?, useOffsetTables? (true), ignoreCache?,
+//                 wholeReadMaxBytes? (maxInMemoryBytes: its alias; wholeReadMaxBytes wins)}
 //                                                                      -> file-index.js readFileHeader results (with frameIndex)
 //   version       {}                                                   -> {wasmVersion} (the frame-index cache's key)
 //   frame         {file, frameIndex, span: [offset, length] | null, pixel | null, values, window?, output, icc,
@@ -45,7 +46,7 @@
 // createDecodeHandler is also what the Node tests run in-process (createInProcessWorker), over the same code.
 
 import { readFileHeader, wholeReadLimit, withHostHeader } from "../index/file-index.js";
-import { flatFromDicomJson } from "../index/dicom-json.js";
+import { flatFromDicomJson, mergeHeader } from "../index/dicom-json.js";
 import { headerResult } from "../index/header-result.js";
 import { toSyncSource, readAll, openReadable, closeReadable, openFiles, readFailure } from "../providers/worker-readable.js";
 import { BROWSER_JPEG_TS, chooseRoute, codestreamOf } from "./frame-route.js";
@@ -325,9 +326,10 @@ export function createDecodeHandler(env) {
       // ignoreCache: the page sent no cachedIndex (and replaces its cache entry with this scan).
       const result = [];
       for (const item of msg.items || []) {
-        const { id, path, dicom, ...file } = item;
+        const { id, path, dicom, known, ...file } = item;
         if (dicom && !item.readable) {
-          result.push(headerResult(item, flatFromDicomJson(wasm, dicom).flat, item.transferSyntax));
+          const { flat, omittedKeys } = flatFromDicomJson(wasm, dicom);
+          result.push(headerResult(item, mergeHeader(wasm, flat, known || null, omittedKeys), item.transferSyntax));
           continue;
         }
         const read = (readable) => {

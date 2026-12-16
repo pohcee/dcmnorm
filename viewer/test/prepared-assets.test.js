@@ -557,6 +557,53 @@ test("a correction that comes to an image opened from its index shows, also when
   assert.equal((await row()).PatientName, "SYNTHETIC^CORRECTED");
 });
 
+test("a corrected header doesn't take away what the file said: its spacing, its size and its syntax stay", async () => {
+  for (const isPrepared of [true, false]) {
+    const { storage, study, studyUid, objects } = await correctedStudy();
+    if (!isPrepared) study.prepared.assets.clear();
+    const source = openSource(storage, studyUid);
+    await source.ready;
+    await K.until(() => source.studyState(studyUid).done, "the study");
+    const row = async () => (await K.metadata(source, studyUid)).series.flatMap((series) => series.instances).find((i) => i.SOPInstanceUID === objects[2].sop);
+    const before = await row();
+    study.before = async (call) => {
+      if (call === "readable") throw new Error("not now");
+    };
+    // A header that says something else of the pixels, or nothing, and has lost an attribute that is the host's.
+    const { "00280030": spacing, "00280010": rows, "00100040": sex, ...header } = objects[2].header;
+    assert.ok(spacing && rows && before.PatientSex === sex.Value[0]);
+    study.header(objects[2].sop, { ...header, "00280030": { vr: "DS", Value: ["9", "9"] }, "00180050": { vr: "DS", Value: ["77"] }, "00081030": { vr: "LO", Value: ["SYNTHETIC OTHER"] } });
+    await K.until(async () => (await row()).StudyDescription === "SYNTHETIC OTHER", "the correction");
+    const { StudyDescription, PatientSex, ...others } = await row();
+    const { StudyDescription: _, PatientSex: __, ...same } = before;
+    assert.deepEqual(others, same);
+    assert.equal(PatientSex, undefined);
+    study.before = async () => {};
+    await K.until(() => source.studyState(studyUid).done, "the file");
+    assert.deepEqual(await row(), { ...others, StudyDescription });
+    source.close();
+  }
+});
+
+test("a volume that is given up while it is read is read from the store the next time", async () => {
+  const stored = await K.storedStudy(tilted());
+  const { storage, study, studyUid, objects } = stored;
+  study.prepared.add(...(await K.preparedOf(stored)));
+  const source = openSource(storage, studyUid);
+  await source.ready;
+  const ask = () => source.wsRequest("studies.mprVolumeTexture", { studyInstanceUID: studyUid, seriesInstanceUID: objects[0].series });
+  const take = source._inTurn;
+  source._inTurn = function (entry, read) {
+    if (entry.seen) this.cancel([entry.id]); // it was found, and is being read
+    entry.seen = true;
+    return take.call(this, entry, read);
+  };
+  await assert.rejects(ask(), { code: "CANCELLED" });
+  source._inTurn = take;
+  await ask();
+  assert.deepEqual([source.preparedStats.volume, source.preparedStats.refused], [1, 0]);
+});
+
 test("declined, refused or never answered: a put is nobody's matter", async () => {
   const stored = await K.storedStudy(compressedStack());
   const { storage, study, studyUid } = stored;
@@ -892,6 +939,8 @@ test("an asset whose meta says something else than the headers and the plan isn'
     "another window": texture((t) => ({ defaultWindowWidth: t.defaultWindowWidth + 100 })),
     "no window": texture(without("defaultWindowCenter")),
     inverted: texture(() => ({ invert: true })),
+    "said to be downsampled": texture(() => ({ downsampled: true })),
+    "not said whether it is downsampled": texture(without("downsampled")),
   };
   const own = (more) => (meta) => ({ ...meta, textures: [{ contentKind: "image2d", compression: "none", sampleFormat: meta.sampleFormat, width: meta.width, height: meta.height, depth: 1, rescaleSlope: 1, rescaleIntercept: 0, defaultWindowCenter: 128, defaultWindowWidth: 256, ...more }] });
   const FRAMES = {

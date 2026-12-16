@@ -50,13 +50,14 @@ const areNear = (a, b) => a.every((value, i) => isNear(value, b[i]));
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 
 /**
- * Whether a stored volume's TextureMeta is what `plan` gives at `stored` (storedVolume): its size, its place, its directions
- * and its spacing. `window` ({windowCenter, windowWidth}): the files' own, where they have one.
+ * Whether a stored volume's TextureMeta is what `plan` gives at `stored` (storedVolume): its size, whether that is less than
+ * the whole, its place, its directions and its spacing. Its rescale can't be told from the plan (contract 5.3). `window` ({windowCenter, windowWidth}): the files' own, where they have one.
  */
 export function isVolumeOfPlan(texture, plan, stored, window) {
   const { whole, size } = stored;
   const { width, height, depth, rowDir, colDir, normalDir, origin } = texture;
   if (!areNear([width, height, depth], size) || texture.invert) return false;
+  if (texture.downsampled !== size.some((n, i) => n < whole[i])) return false;
   if (![[rowDir, plan.rowDir], [colDir, plan.colDir], [normalDir, plan.normalDir]].every(([a, b]) => areNear(a, b))) return false;
   // The first and the last sample of each side stay where they are when there are fewer between them.
   const scale = (i) => (whole[i] > 1 && size[i] > 1 ? (whole[i] - 1) / (size[i] - 1) : whole[i] / size[i]);

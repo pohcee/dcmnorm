@@ -553,7 +553,7 @@ class StudyLink {
   async _layBatch(entries) {
     const looks = entries.map((entry) => ({ entry, version: entry.version, dicom: entry.dicom }));
     for (const entry of entries) Object.assign(entry, { laying: true, headerStale: false, headerRetry: false });
-    const results = await this._headersOf(entries.map((e) => ({ id: e.sop, path: e.sop, dicom: e.dicom, transferSyntax: e.state.transferSyntax, size: e.state.size })), "interactive");
+    const results = await this._headersOf(entries.map((e) => ({ id: e.sop, path: e.sop, dicom: e.dicom, known: e.known, transferSyntax: e.state.transferSyntax, size: e.state.size })), "interactive");
     if (this.closed) return;
     looks.forEach(({ entry, version, dicom }, i) => {
       entry.laying = false;
@@ -997,7 +997,7 @@ export class StorageStudySource extends WasmStudySource {
 
   // What was decoded from the entry is not its content (any more): its record starts anew, without bytes.
   _dropRecord(link, entry) {
-    Object.assign(entry, { needBytes: 0, looked: undefined, resume: null, lookAgain: 0, drawn: false, headerStale: !!entry.dicom || !!entry.headerIn, indexed: false, header: null });
+    Object.assign(entry, { needBytes: 0, looked: undefined, resume: null, lookAgain: 0, drawn: false, headerStale: !!entry.dicom || !!entry.headerIn, indexed: false, header: null, known: null });
     this._askHeaderAgain(entry);
     this._dropTextures(link, entry.sop);
     if (entry.record) this._newRecord(link, entry, entry.record.metadata, { standIn: entry.record.standIn, madeUp: entry.record.madeUp });
@@ -1014,7 +1014,7 @@ export class StorageStudySource extends WasmStudySource {
     this._kept.delete(name);
   }
 
-  // The host's header alone has been read.
+  // The host's header alone has been read: with what the file said of its pixels (entry.known), where it was read before.
   _laid(link, entry, metadata) {
     link._news.any = true;
     this._setMetadata(link, entry, metadata, () => this._newRecord(link, entry, metadata));
@@ -1058,6 +1058,7 @@ export class StorageStudySource extends WasmStudySource {
     const more = whole || entry.read === "none" || !old || !sameSpans(index, old.frameIndex);
     entry.read = whole ? "complete" : "partial";
     entry.indexed = readable === null;
+    entry.known = result.metadata;
     Object.assign(entry, whole ? { header: result.metadata, headerOf } : { header: null, headerOf: undefined });
     if (whole && entry.dicom) Object.assign(entry, { dicom: null, headerIn: true });
     if (!more) return;
@@ -1368,17 +1369,18 @@ export class StorageStudySource extends WasmStudySource {
     return owner && owner.entry.record === record && owner.entry.read === "complete" ? owner : null;
   }
 
-  // An image that a pane asked for and that has yet to be read from the store, or wasn't there.
+  // An image that a pane asked for and that has yet to be read from the store, or wasn't there. What the viewer fetches ahead
+  // holds nothing up.
   _isImageAhead() {
-    return [...this._pending.values()].some((e) => e.action === "studies.imageTexture" && e.priority !== "prefetch" && !e.wake && !e.isRead);
+    return [...this._pending.values()].some((e) => e.action === "studies.imageTexture" && e.priority !== "prefetch" && e.priority !== "background" && !e.wake && !e.isRead);
   }
 
   // Runs a read of the store for `entry`: at once, or for a stack or a volume when its turn comes (read-turns.js).
   _inTurn(entry, read) {
     if (entry.action !== "studies.imageStackTexture" && entry.action !== "studies.mprVolumeTexture") return read();
-    return this._turns.take(() => {
+    return this._turns.take(entry, read).then((found) => {
       if (entry.cancelled) throw cancelledError();
-      return read();
+      return found;
     });
   }
 

@@ -179,6 +179,7 @@ export class PreparedAssets {
     try {
       out = await read(asset, () => end - performance.now());
     } catch (error) {
+      if (error.code === "CANCELLED") throw error; // whoever asked has gone: nothing is wrong with the asset
       if (error.isSlow) {
         this._quiet();
         this._done.set(asset.name, JSON.stringify(asset.from)); // it has this one

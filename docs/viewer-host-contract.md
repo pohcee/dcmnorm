@@ -349,7 +349,9 @@ interface PreparedStore {
   what it shows at that moment, and `meta` against the headers and the volume it has planned itself; one that doesn't fit, or
   comes without `from`, is as if it weren't there.
 - That the bytes are whole and undamaged is the host's promise, for assets as for files: the viewer sees that some are missing,
-  not that others stand in their place.
+  not that others stand in their place. So is what `meta` says of the values: the rescale, the stored range, a window that no header
+  has, and the flags (`lossless`, `defaultWindowFromRange`). The viewer can't tell them from the headers, and a wrong one gives
+  wrong measurements. A preparer whose meaning changes writes another `format`.
 - The viewer doesn't wait for a slow store: what isn't found and read within a second (a volume: each 16 MB of it) is made from
   the file, and nothing is asked of the store for some seconds.
 - An asset may come while the study is open. It is used for what isn't decoded yet; what is on the screen stays.
