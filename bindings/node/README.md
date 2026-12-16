@@ -369,11 +369,13 @@ in [the CLI docs](../../docs/cli.md#register-two-volumes).
   - Result: `matrix`, `translationMm`, `confidence`, `peakCorrelation`, `secondPeakCorrelation`
     (the best score more than 20 mm from the answer, 0 when there is none), `overlapMm`,
     `profiles`, `channelAgreement`, `xyCorrelation`, `minOverlapMm`, `timingMs`.
-  - `confidence` is 0..1. Below 0.3, fall back to capture-on-link. A wrong answer rarely has more,
-    but it can, above all between short scans (about 100 mm or less) with less than about two thirds
-    of their height in common, and when a small `maxShiftMm` left out the right answer. It always
-    stays below 0.3 when the search was too narrow to tell: no shift more than 20 mm from the answer
-    was tried, or the answer is within 10 mm of the last one tried. Often low across modalities even
+  - `confidence` is 0..1. Below 0.3, fall back to capture-on-link. Most wrong answers stay below.
+    **Not so for short scans taken at different heights**, about 50 to 110 mm long and sharing
+    little or nothing: there more than half of the answers with 0.3 or more can be wrong, some with
+    1.0. Don't use the estimate alone there: check the result, or use capture-on-link. A wrong
+    answer can also have more when a small `maxShiftMm` left out the right one. It always stays
+    below 0.3 when the search was too narrow to tell: no shift more than 20 mm from the answer was
+    tried, or the answer is within 10 mm of the last one tried. Often low across modalities even
     when right, because the body's outline alone may not tell one height from another.
 - `readSpatialRegistration(filePath): Promise<string>`
   - What it does: a Spatial Registration object (`.66.1`, or the pre/post matrices of a

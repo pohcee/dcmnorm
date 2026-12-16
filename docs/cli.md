@@ -1571,22 +1571,24 @@ Before 0.18 this was `dcmnorm register FIXED MOVING [--reg PATH]` with the optio
   proof: two scans with no anatomy in common can pass, above all two PET scans.
 - The result is deterministic: the same inputs give the same matrix bit for bit, whatever the
   thread count. `--register-time-limit-ms` (default 30000) returns the best result so far when it runs out.
-- `--register-translation-only` runs just the fast estimate, which also seeds the rigid registration.
-  The S-I shift comes from cross-correlating per-height profiles (body area, plus lung and bone
-  area for CT and integrated intensity for MR/PT) over the in-plane region both scans cover, so a
-  smaller reconstruction field of view doesn't skew them. A shift with a short overlap is
-  down-weighted, so a chance fit at the ends can't beat a long overlap, and the smallest overlap
+- `--register-translation-only` runs just the fast estimate, which also seeds the rigid
+  registration. The S-I shift comes from cross-correlating per-height profiles (body area, plus lung
+  and bone area for CT and integrated intensity for MR/PT) over the in-plane region both scans
+  cover, so a smaller reconstruction field of view doesn't skew them. A shift with a short overlap
+  is down-weighted, so a chance fit at the ends can't beat a long overlap, and the smallest overlap
   allowed is 40% of the shorter scan (20 to 60 mm), so short MR slabs still match. The in-plane
   shift comes from a masked correlation of the two scans' axial projections over the matched
   overlap, which truncation doesn't bias the way body centroids are biased. `confidence` combines
   the peak, its margin over every shift more than 20 mm away, whether each profile on its own
-  agrees, and the in-plane fit. A wrong answer rarely scores 0.3 or more, but it can, above all
-  between short scans (about 100 mm or less) with less than about two thirds of their height in
-  common, and when the search left out the right answer (a small `maxShiftMm` in the bindings). It
-  always stays under 0.3 when the search was too narrow to tell: no shift more than 20 mm from the
-  answer was tried, or the answer is within 10 mm of the last one tried. Across modalities only the
-  body's outline can be compared, which may not tell one height from another: the confidence is then
-  low even when the answer is right.
+  agrees, and the in-plane fit. Most wrong answers score under 0.3. **Not so for short scans taken
+  at different heights**, about 50 to 110 mm long and sharing little or nothing: there more than
+  half of the answers with 0.3 or more can be wrong, some with 1.0. Don't use the estimate alone
+  there: check the result, or align by hand. A wrong answer can also score higher when the search
+  left out the right one (a small `maxShiftMm` in the bindings). It always stays under 0.3 when the
+  search was too narrow to tell: no shift more than 20 mm from the answer was tried, or the answer
+  is within 10 mm of the last one tried. Across modalities only the body's outline can be compared,
+  which may not tell one height from another: the confidence is then low even when the answer is
+  right.
 - A DICOM OUTPUT is written as a Spatial Registration object
   (`1.2.840.10008.5.1.4.1.1.66.1`) in the fixed study. The fixed and moving series and instances
   are referenced, and the patient and study modules are copied from the first fixed file.

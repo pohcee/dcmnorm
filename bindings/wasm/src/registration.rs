@@ -94,7 +94,9 @@ export interface TranslationEstimate {
   matrix: number[]; translationMm: number[];
   /**
    * 0..1; below 0.3 the answer may be wrong (and across modalities it is often right all the same).
-   * Above, it is rarely wrong, mostly between short scans that share little anatomy.
+   * Above, most are right, but not for short scans taken at different heights (about 50 to 110 mm
+   * long, sharing little or nothing): there more than half can be wrong, some with 1.0. Don't use
+   * the estimate alone there.
    */
   confidence: number;
   peakCorrelation: number; secondPeakCorrelation: number; overlapMm: number;

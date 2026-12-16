@@ -339,15 +339,16 @@ pub struct TranslationEstimate {
     /// Moving patient -> fixed patient (a pure translation), row-major.
     pub matrix: Mat4,
     pub translation_mm: Vec3,
-    /// 0..1, below 0.3 for most wrong answers: the z peak's height (overlap factor included), its
-    /// margin over every answer more than 20 mm away, the profile channels' agreement and the
-    /// in-plane correlation. A wrong answer rarely has 0.3 or more, but it happens, above all with
-    /// short scans (about 100 mm or less) that have less than about two thirds of their height in
-    /// common, and when `max_shift_mm` left out the right answer. Always under 0.3 when the search
-    /// was too narrow to tell: no shift tried more than 20 mm from the answer, or the answer within
-    /// 10 mm of the last one tried (`max_shift_mm`, or the smallest overlap). Two scans whose
-    /// profiles change little with height (often all there is to compare across modalities) have a
-    /// low one even when the answer is right: nothing in them says so.
+    /// 0..1: the z peak's height (overlap factor included), its margin over every answer more than
+    /// 20 mm away, the profile channels' agreement and the in-plane correlation. Below 0.3 for most
+    /// wrong answers, but not for short scans taken at different heights (about 50 to 110 mm long,
+    /// sharing little or nothing): there more than half of the answers with 0.3 or more can be
+    /// wrong, some with 1.0, so don't use the estimate alone. A wrong answer can also have more
+    /// when `max_shift_mm` left out the right one. Always under 0.3 when the search was too narrow
+    /// to tell: no shift tried more than 20 mm from the answer, or the answer within 10 mm of the
+    /// last one tried (`max_shift_mm`, or the smallest overlap). Two scans whose profiles change
+    /// little with height (often all there is to compare across modalities) have a low one even
+    /// when the answer is right: nothing in them says so.
     pub confidence: f64,
     pub peak_correlation: f64,
     /// The best score more than 20 mm from the answer, on another peak or on the same one (0 when
