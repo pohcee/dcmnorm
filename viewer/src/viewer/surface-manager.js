@@ -23,6 +23,9 @@
  *    proven to be the same patient is not shown: the pane says why, and the list of studies too.
  *  - A window has one owner. Another viewer that takes it (a second tab of the host's) gets new elements there, and
  *    calls lease.lost() of this one, which then has nothing in it any more (_lost).
+ *  - A window whose page doesn't come is "failed" after PAGE_MS. The page tries its stylesheet twice itself; its script is
+ *    asked for again by loading the page again: once by itself when it was refused, and when the window is opened again
+ *    (_loadAgain). Only the surface page that isn't running is loaded again: nobody can have anything in it.
  *  - Whatever was waited for may come too late: _wants asks, for each opening of a window, whether it still counts.
  *  - close() leaves the windows open and blank, for the host's next viewer to take over; closeAll() closes them.
  *  - The bar at the top of the viewer names the screens that don't show, with "Open screens" (blocked windows open in a
@@ -44,6 +47,14 @@ function within(promise, ms, late) {
 }
 
 const reason = (error) => (error && error.message ? error.message : error);
+
+// Whether this is the surface page (index.html beside src/surface/index.js, or a page of the host's own that loads that
+// module, "surface.js" in the package), which isn't there for an owner: its script or its styles have not come.
+const SURFACE_SCRIPT = /\/surface(\/index)?\.js$/;
+function isSurfaceNotRunning(w) {
+  const scripts = [...w.document.querySelectorAll('script[type="module"][src]')];
+  return !w.DVSurface && scripts.some((script) => SURFACE_SCRIPT.test(new URL(script.src).pathname));
+}
 
 // window -> the token of the session of this page that has it, or is opening it.
 const holders = new WeakMap();
@@ -85,6 +96,8 @@ class LeftWindows {
 class SurfaceManager {
   static SURFACE_PREFIX = "surface-";
   static PAGE_MS = 10000; // for a window's page to load
+  // From the load event of a window, by which its script has run or failed, until that is asked for again.
+  static SCRIPT_MS = 500;
   static BLANK_MS = 1000; // for a window to show that it is blank
   static OPEN_MS = 2000; // for the host to open the windows, before the study is drawn without them
   static POLL_MS = 250;
@@ -163,10 +176,11 @@ class SurfaceManager {
     this.onChecked = onChecked || (() => {});
     this.primary = DVHostStation.MAIN;
     // { screen, id (the grid's), section, state, window, handle, doc, lease, mirror, filled, hungLayout, attempt,
-    //   flight, loading }
+    //   flight, loading, failed }
     // state: "opening" | "ready" | "blocked" | "failed" | "closed" | "taken"
     // attempt: counts its openings; what comes back for an earlier one isn't wanted any more (_wants). flight: the
-    // promise of the one under way, until the window is there and blank; loading: its page is waited for.
+    // promise of the one under way, until the window is there and blank; loading: its page is waited for. failed: the document that
+    //   the page didn't come in.
     this.surfaces = [];
     this.entry = null;
     this.hanging = null;
@@ -285,6 +299,7 @@ class SurfaceManager {
       attempt: 0,
       flight: null,
       loading: false,
+      failed: null,
     };
   }
 
@@ -327,6 +342,9 @@ class SurfaceManager {
     }
     surface.window = w;
     holders.set(w, this._token);
+    // The same window, as it was: a new one, or one that the host has loaded again, is left to load.
+    if (surface.failed) this._loadAgain(w, surface.failed);
+    surface.failed = null;
     // What is in the window now goes first. Its page may be another one a moment later (the host loads it again):
     // _adopt waits for a page in any case, and _check takes a new one over.
     const blank = this._takeOver(surface);
@@ -375,9 +393,32 @@ class SurfaceManager {
     }
   }
 
+  // `doc`, the surface page in that window, is loaded again if it is still there and isn't running. That also ends a
+  // request that nothing comes for. Another page, and one that a viewer can have, stays.
+  _loadAgain(w, doc) {
+    try {
+      if (w.document === doc && isSurfaceNotRunning(w)) w.location.reload();
+    } catch {
+      // of another origin
+    }
+  }
+
+  // The surface page in that window, loaded but for its script, which was refused; null when it isn't that.
+  _withoutScript(w) {
+    try {
+      const { document: doc } = w;
+      const ran = doc.querySelector(".surface-page");
+      return doc.readyState === "complete" && !ran && isSurfaceNotRunning(w) ? doc : null;
+    } catch {
+      return null;
+    }
+  }
+
   // Waits for the window's page, PAGE_MS at most.
   async _adopt(surface, wanted) {
     const until = Date.now() + SurfaceManager.PAGE_MS;
+    let refused = null; // { doc, since }: its script has not run
+    let again = false;
     while (wanted()) {
       if (this._gone(surface.window)) surface.state = "closed";
       else if (this._takeOver(surface)) {
@@ -386,7 +427,16 @@ class SurfaceManager {
         return;
       } else if (Date.now() > until) {
         surface.state = "failed";
+        surface.failed = this._documentOf(surface.window);
         console.warn("[screens] the window of screen", surface.screen.id, "has not loaded the surface page");
+      } else if (!again) {
+        const doc = this._withoutScript(surface.window);
+        if (!doc) refused = null;
+        else if (!refused || refused.doc !== doc) refused = { doc, since: Date.now() };
+        else if (Date.now() - refused.since >= SurfaceManager.SCRIPT_MS) {
+          again = true;
+          this._loadAgain(surface.window, doc);
+        }
       }
       if (surface.state !== "opening") {
         surface.loading = false;
@@ -423,6 +473,14 @@ class SurfaceManager {
       return !w || w.closed;
     } catch {
       return true;
+    }
+  }
+
+  _documentOf(w) {
+    try {
+      return w.document;
+    } catch {
+      return null;
     }
   }
 

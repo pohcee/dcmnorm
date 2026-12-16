@@ -178,6 +178,12 @@ session.windows.closeAll();  // closes them; after session.close(), those that n
   patient's details. `screens()` and `openSurface()` are waited for 2 s each; what comes later is used when it comes, and
   of several answers the one to the latest question. For support the console has one line of it, with counts and no
   names: `[screens] 2 other screens: 1 in use, 1 blocked by the browser`.
+- **A window that could not be loaded.** When its script or its stylesheet is refused, it is asked for once more by itself.
+  What hasn't come after 10 s is given up: the bar says "did not load", and the window says what it is and what to do,
+  without the patient. "Open screen" then loads the page in that window again, when `openSurface` returns the same one.
+  Only the surface page is, and only while its script or its styles are missing: not a window with another page in it,
+  nor one that another viewer uses. A page of the host's own in the windows is empty until its script runs; it can have
+  such a text in its body.
 - **The host's own code may throw.** When a viewer closes, the windows are blank before any function of the host is
   called (what `onScreensChanged` gave, `close()` of a source), and one that throws keeps nothing else from closing. An
   element that is taken out of the page without `session.close()` blanks the windows too; still, call it.

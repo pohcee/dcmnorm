@@ -24,6 +24,9 @@
 // an earlier one had: what that still does, it does to elements that aren't on the page.
 const VERSION = 1;
 const CHECK_MS = 200;
+const PAUSE_MS = 500; // before the styles are asked for once more: a change of network breaks whatever is on its way
+const LATE_MS = 10 * 1000; // what the owner waits for this page (surface-manager.js PAGE_MS)
+const WHAT_TO_DO = 'Choose "Open screen" in the viewer, or reload this window.';
 const STYLES = new URL("../shell/viewer.css", import.meta.url).href;
 
 const { body, documentElement: html } = document;
@@ -244,10 +247,17 @@ window.addEventListener("pageshow", check);
 setInterval(check, CHECK_MS);
 
 renew("Waiting for the viewer...");
-const link = document.createElement("link");
-link.rel = "stylesheet";
+
+// Nobody has the window before the styles are there: it can say so.
+const late = setTimeout(() => {
+  view.cover.textContent = `The viewer's styles have not arrived. ${WHAT_TO_DO}`;
+}, LATE_MS);
+
 // Only with the styles: panes are laid out by them.
-link.onload = () => {
+function styled() {
+  clearTimeout(late);
+  view.cover.textContent = "Waiting for the viewer...";
+  for (const el of document.querySelectorAll("meta[data-until-styled]")) el.remove();
   window.DVSurface = Object.freeze({
     version: VERSION,
     adopt,
@@ -255,9 +265,23 @@ link.onload = () => {
       return !!owner;
     },
   });
-};
-link.onerror = () => {
-  view.cover.textContent = "The viewer's styles could not be loaded.";
-};
-link.href = STYLES;
-document.head.appendChild(link);
+}
+
+// One that is refused is tried once more; one that never comes ends only with the page, which the owner loads again.
+function loadStyles(triesLeft) {
+  const link = document.createElement("link");
+  link.rel = "stylesheet";
+  link.onload = styled;
+  link.onerror = () => {
+    link.remove();
+    if (triesLeft > 0) {
+      setTimeout(loadStyles, PAUSE_MS, triesLeft - 1);
+      return;
+    }
+    clearTimeout(late);
+    view.cover.textContent = `The viewer's styles could not be loaded. ${WHAT_TO_DO}`;
+  };
+  link.href = STYLES;
+  document.head.appendChild(link);
+}
+loadStyles(1);
