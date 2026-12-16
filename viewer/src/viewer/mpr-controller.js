@@ -1831,7 +1831,9 @@ class MprController {
     // Only in MPR and 3D: a plain 2D draw below resolves its own window.
     if (this.active) this._takeVolumeWindow();
 
-    (draw || (() => this._drawGpuPlane()))();
+    // The pane is in MPR or 3D: that view is drawn again here, whoever asked for the volume (the plain 2D upgrade's
+    // own draw does nothing then, and the resize above cleared the canvas).
+    (this.active || !draw ? () => this._drawGpuPlane() : draw)();
     if (this.active) {
       this._setAwaitingPlane(false);
       // The GPU plane is now the one shown: the labels, cube and depth follow it, not a server plane still pending.
