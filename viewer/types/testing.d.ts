@@ -1,0 +1,208 @@
+// dcmnorm-viewer/testing: the conformance kit (docs/viewer.md "Testing a host's storage"). For tests, in a page.
+import type { mount } from "./index.js";
+import type { DicomJson, InstanceState, StudySnapshot, StudyStorage, StudySummary } from "./contract.js";
+
+/** An object of a study, as a storage gets it. */
+export interface TestObject {
+  study: string;
+  series: string;
+  sop: string;
+  sopClass: string;
+  transferSyntax: string;
+  frames: number;
+  /** Of `bytes`. */
+  size: number;
+  /** As a host gives it: DICOM JSON without Pixel Data. */
+  header: DicomJson;
+  /** The Part 10 file. */
+  bytes: Uint8Array;
+}
+
+// ---- the suite ------------------------------------------------------------------------------------------------------
+
+/** How the suite gets objects into the storage under test. A method may return a promise, which is awaited. */
+export interface ConformanceHost {
+  storage: StudyStorage;
+  /** The objects are known, with their headers and no bytes. Called again for a study: these are added. */
+  list(
+    studyUid: string,
+    objects: TestObject[],
+    more: { summary: StudySummary; listing: "complete" | "partial" },
+  ): unknown;
+  /** The object's first `available` bytes are there; left out, all of it is. */
+  arrive(object: TestObject, available?: number): unknown;
+  /** The study is taken back. */
+  revoke(studyUid: string, reason: "access"): unknown;
+  /** Deletes the study's files. Rejects while one of them is open. */
+  clear(studyUid: string): unknown;
+}
+
+export interface ConformanceResult {
+  /** The case's number in the contract (section 11). */
+  id: number;
+  title: string;
+  ok: boolean;
+  /** What wasn't so. */
+  error?: string;
+}
+
+export const CASES: readonly { readonly id: number; readonly title: string }[];
+
+/** Runs the cases one after the other, in `element`, which is empty and has a height. A failed case doesn't reject. */
+export function runConformance(options: {
+  mount: typeof mount;
+  element: Element;
+  host: ConformanceHost;
+  /** The `id`s to run. Default: all. */
+  only?: number[] | null;
+  /** Milliseconds for what the contract sets no limit for. Default 20000. */
+  timeout?: number;
+}): Promise<ConformanceResult[]>;
+
+/** A host over the fake storage. */
+export function fakeHost(options?: { disk?: TestDisk }): ConformanceHost & { storage: FakeStorage };
+
+// ---- a storage to play the host with --------------------------------------------------------------------------------
+
+/** Where a fake storage has its files. */
+export interface TestDisk {
+  write(name: string, bytes: Uint8Array): Promise<FileSystemFileHandle>;
+  /** Rejects while the file is open. */
+  remove(name: string): Promise<void>;
+  clear(): Promise<void>;
+  /** `null`: can't be known. */
+  openHandles(): number | null;
+}
+
+/** In the page's private file system: what the viewer's workers can read. */
+export function opfsDisk(directory?: string): TestDisk;
+/** In memory, for tests without workers: its handles can't be sent to one. */
+export function memoryDisk(): TestDisk;
+
+/** A StudyStorage that keeps to the contract while a test makes its studies late, partial, wrong or gone. */
+export interface FakeStorage extends StudyStorage {
+  disk: TestDisk;
+  /** The handles that are open. */
+  opened: Set<unknown>;
+  /** The study's controls; made when first asked for. */
+  study(studyUid: string): FakeStudy;
+  /** What `related(studyUid)` answers. */
+  relate(studyUid: string, summaries: StudySummary[] | Promise<StudySummary[]>): void;
+}
+
+export interface FakeStudy {
+  list(
+    objects: TestObject[],
+    more?: {
+      /** Default true: their headers are there. */
+      header?: boolean;
+      listing?: "complete" | "partial";
+      summary?: StudySummary;
+      expected?: StudySnapshot["expected"];
+    },
+  ): FakeStudy;
+  listed(listing?: "complete" | "partial"): void;
+  describe(summary: Partial<StudySummary>): void;
+  /** Its header is given, or corrected. */
+  header(sop: string, header?: DicomJson): void;
+  /** `damaged`: the bytes that come are not its own. */
+  arrive(sop: string, available?: number, more?: { damaged?: boolean }): Promise<void>;
+  arriveTogether(sops: string[]): Promise<void>;
+  /** The parts from `available` on are taken back. */
+  withdraw(sop: string, available?: number): void;
+  /** Other bytes under the same SOP Instance UID, which have yet to arrive. */
+  replace(object: TestObject, more?: { header?: boolean }): void;
+  fail(sop: string, error?: Partial<NonNullable<InstanceState["error"]>>): void;
+  remove(sop: string): void;
+  /** The next `changes()` answers with a full snapshot. */
+  forget(): void;
+  revoke(reason?: "signed-out" | "access" | "storage-cleared"): void;
+  /** How an event gets to the viewer: not at all, twice, later. Default: at once. */
+  deliver: (event: object, send: (event: object) => void) => void;
+  /** Awaited before each answer; may throw. */
+  before: (call: "open" | "snapshot" | "changes" | "headers" | "readable") => unknown;
+  /** How often each was called. */
+  calls: Record<"open" | "snapshot" | "changes" | "headers" | "readable", number>;
+  /** What the viewer demanded, call by call. */
+  demands: object[][];
+}
+
+export function createFakeStorage(options?: { disk?: TestDisk; contract?: string }): FakeStorage;
+
+// ---- synthetic studies ----------------------------------------------------------------------------------------------
+
+/** An image of flat grey frames, each of its own level (0 to 255, as displayed). */
+export interface SyntheticObject extends TestObject {
+  levels: number[];
+}
+
+export function syntheticImage(options: {
+  study: string;
+  series: string;
+  sop: string;
+  levels: number[];
+  number?: number;
+  seriesNumber?: number;
+  rows?: number;
+  cols?: number;
+  description?: string;
+  seriesDescription?: string;
+  /** DICOM DA. */
+  date?: string;
+  patient?: { name: string; id: string; birthDate: string; sex: string };
+  /** Characters of filler in the header. */
+  padding?: number;
+}): SyntheticObject;
+
+/** Study number `n`: a series of single images, one of one multi-frame object, one of one image. */
+export function syntheticStudy(
+  n?: number,
+  options?: {
+    slices?: number;
+    frames?: number;
+    rows?: number;
+    cols?: number;
+    date?: string;
+    description?: string;
+    patient?: { name: string; id: string; birthDate: string; sex: string };
+  },
+): {
+  studyUid: string;
+  objects: SyntheticObject[];
+  stack: SyntheticObject[];
+  multiframe: SyntheticObject;
+  single: SyntheticObject;
+};
+
+export function summaryOf(studyUid: string, objects: TestObject[]): StudySummary;
+
+/** The header with some text elements (tag -> text) set, or removed (`null`). */
+export function corrected(header: DicomJson, values: Record<string, string | null>): DicomJson;
+
+/** Numbers that are the same for the same seed. */
+export function seeded(seed: number): {
+  next(): number;
+  int(n: number): number;
+  pick<T>(list: T[]): T;
+  chance(p: number): boolean;
+};
+
+/** What a reader sees of the viewer in `element`. Pane 0 is the first. */
+export function viewerPage(element: Element): {
+  pane(n?: number): Element | null;
+  panes(): number;
+  /** The grey level in the middle of the pane's image; `null`: it shows none. */
+  level(n?: number): number | null;
+  /** What the pane says is missing; "" when nothing is. */
+  missing(n?: number): string;
+  studyMissing(): string;
+  /** Why the pane shows no image. */
+  note(n?: number): string;
+  series(): Element[];
+  patient(): string;
+  measurements(n?: number): (string | null)[];
+  /** Opens the n-th series of the series panel in the active pane. */
+  open(n: number): void;
+  /** One notch of the wheel: 1 the next image, -1 the one before. */
+  scroll(n?: number, direction?: 1 | -1): void;
+};

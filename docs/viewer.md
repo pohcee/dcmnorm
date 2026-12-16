@@ -249,6 +249,7 @@ name may change in any release.
 | `dcmnorm-viewer` | `index.js` | `mount`, `load`, `CONTRACT` (this section) |
 | `dcmnorm-viewer/prepare` | `prepare.js` | [Preparing without a viewer](#preparing-without-a-viewer) |
 | `dcmnorm-viewer/hanging` | `hanging.js` | [What to fetch first, without a viewer](#what-to-fetch-first-without-a-viewer); `dcmnorm-viewer/hanging/vectors.json` are its test vectors |
+| `dcmnorm-viewer/testing` | `testing.js` | [Testing a host's storage](#testing-a-hosts-storage) |
 | none | `classic/dcmnorm-viewer.js` | the viewer for a page opened from disk, below |
 
 The types (`*.d.ts`) are those of the entry points, and of what a host writes by the
@@ -307,6 +308,29 @@ workers are ended (with them every open file) and the textures dropped; then `cl
 
 `demand()` gets what the panes are waiting for: the images in view, the series of the panes, the series panel's pictures
 and the next series. Prepared assets (`prepared`) are not asked for yet.
+
+### Testing a host's storage
+
+`dcmnorm-viewer/testing` is for a host's tests, in a page (a browser driven by Playwright, for example):
+
+```js
+import { mount } from "dcmnorm-viewer";
+import { runConformance } from "dcmnorm-viewer/testing";
+
+const results = await runConformance({ mount, element, host });   // [{ id, title, ok, error? }]
+```
+
+`host` is how the suite gets its synthetic studies into your storage: `storage`, `list`, `arrive`, `revoke` and `clear`
+(`ConformanceHost` in `testing.d.ts`). The suite mounts the viewer over it and looks at the page as a reader does: which
+image is shown, what is said to be missing, which files are still open. `id` is the case's number in the list of the
+[host contract](viewer-host-contract.md#conformance-kit): 1, 2, 3, 6, 7 and 9 are there. 4 and 5 need prepared assets, 8
+a second window, 10 and 11 parts of the contract that the viewer doesn't have yet. A case that waits for the viewer to
+ask without an event takes about 10 s.
+
+`createFakeStorage` is a `StudyStorage` that keeps to the contract while a test makes its studies late, partial, damaged,
+failed or revoked, with events lost, repeated or delayed: for a host that tests its own page around the viewer.
+`syntheticStudy` makes the objects; `fakeHost()` is a `host` over the fake storage. `viewerPage(element)` reads what the
+viewer shows.
 
 ### Frame indexes and large files
 

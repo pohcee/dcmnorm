@@ -33,23 +33,8 @@ async function setUp({ root, list }) {
   s.arrive = async (sops) => {
     for (const sop of [].concat(sops)) await study.arrive(sop);
   };
-  s.pane = (n = 0) => document.querySelectorAll("#viewer .viewport-pane")[n];
-  s.level = (n = 0) => {
-    const pane = s.pane(n);
-    if (!pane) return null;
-    const shown = [...pane.querySelectorAll(".viewer-gpu-canvas, .viewer-image")].find((el) => {
-      const style = getComputedStyle(el);
-      return style.display !== "none" && style.visibility !== "hidden" && Number(style.opacity) > 0 && el.getClientRects().length && (el.width || el.naturalWidth);
-    });
-    if (!shown || (shown.tagName === "IMG" && !shown.naturalWidth)) return null;
-    const copy = document.createElement("canvas");
-    copy.width = copy.height = 1;
-    const ctx = copy.getContext("2d");
-    const w = shown.naturalWidth || shown.width;
-    const h = shown.naturalHeight || shown.height;
-    ctx.drawImage(shown, (w >> 1) - 1, (h >> 1) - 1, 2, 2, 0, 0, 1, 1);
-    return ctx.getImageData(0, 0, 1, 1).data[0];
-  };
+  const { viewerPage } = await import(`${root}/src/testing/page.js`);
+  Object.assign(s, viewerPage(document.getElementById("viewer")), { open: s.open });
 }
 
 /** Opens the host's page with the storage set up. `list`: the study is listed, headers there and no bytes. */

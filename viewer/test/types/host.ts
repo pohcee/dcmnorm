@@ -8,6 +8,8 @@ import type {
 } from "dcmnorm-viewer";
 import { canDecode, createPreparer, WORKERS_UNAVAILABLE } from "dcmnorm-viewer/prepare";
 import { describe, planOpen, selectPrior, selectProtocol, validate } from "dcmnorm-viewer/hanging";
+import { createFakeStorage, runConformance, syntheticStudy } from "dcmnorm-viewer/testing";
+import type { ConformanceHost } from "dcmnorm-viewer/testing";
 
 const summary: StudySummary = { studyInstanceUID: "1.2.3", studyDate: "20260601", modalities: ["CT"] };
 const instance: InstanceState = {
@@ -90,6 +92,8 @@ const isCoded = (error: unknown): error is ViewerError => error instanceof Error
 export async function show(element: Element, storage: StudyStorage, files: File[]): Promise<string> {
   try {
     const session = await mount(element, { storage, studyUid: "1.2.3", sink, branding: { name: "A host" } });
+    const off = session.on("closed", ({ reason }) => reason === "signed-out" && element.remove());
+    await session.opened.finally(off);
     return session.contract;
   } catch (error) {
     if (!isCoded(error) || error.code !== "DV_UNSUPPORTED") throw error;
@@ -149,3 +153,19 @@ export const noCode = (error: ViewerError) => error.code === "DV_SOMETHING";
 export const noHandle: WorkerReadable = { kind: "parts", size: 1, parts: [{ at: 0, offset: 0, length: 1 }] };
 // @ts-expect-error: only what the types name can be reached
 export const inner = import("dcmnorm-viewer/src/index.js");
+
+/** The conformance suite over a host's own storage. */
+export async function conforms(element: Element, storage: StudyStorage, files: Map<string, Uint8Array>): Promise<string[]> {
+  const host: ConformanceHost = {
+    storage,
+    list: (studyUid, objects, { listing }) => void files.set(`${studyUid} ${listing} ${objects.length}`, new Uint8Array()),
+    arrive: async (object, available = object.size) => void files.set(object.sop, object.bytes.subarray(0, available)),
+    revoke: () => files.clear(),
+    clear: () => files.clear(),
+  };
+  const results = await runConformance({ mount, element, host, only: [1, 2] });
+  const { studyUid, stack } = syntheticStudy(1, { slices: 3 });
+  const fake = createFakeStorage();
+  fake.study(studyUid).list(stack).fail(stack[0]!.sop, { retrying: true });
+  return results.filter((r) => !r.ok).map((r) => `${r.id} ${r.error}`);
+}

@@ -28,6 +28,7 @@ The names are:
 | `dcmnorm-viewer` (`index.js`) | `mount`: the viewer in an element of your page |
 | `dcmnorm-viewer/prepare` (`prepare.js`) | makes what a study needs before anyone opens it, without a viewer |
 | `dcmnorm-viewer/hanging` (`hanging.js`) | hanging protocols and priors without a viewer, in Node too |
+| `dcmnorm-viewer/testing` (`testing.js`) | for your tests: a storage to play the host with, and a suite to run over your own |
 | `classic/` | the viewer as a plain script, for a page opened from disk (`file://`) |
 
 Anything that isn't in the types (`*.d.ts`) may change in any release. Pin one exact version.

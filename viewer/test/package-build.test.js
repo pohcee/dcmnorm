@@ -40,6 +40,7 @@ test("package.json: the repository's version, an address for every entry point, 
     "./prepare",
     "./hanging",
     "./hanging/vectors.json",
+    "./testing",
     "./package.json",
   ]);
   for (const [name, target] of Object.entries(pkg.exports))
@@ -142,7 +143,7 @@ test("the types: a host's code compiles, and they name exactly what each entry p
   let text = `import type { ErrorCode } from "dcmnorm-viewer";\n`;
   text += `type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;\n`;
   text += `const codes: Same<ErrorCode, ${ERROR_CODES.map((c) => `"${c}"`).join(" | ")}> = true;\nvoid codes;\n`;
-  const entries = [["", "src/index.js"], ["/prepare", "src/prepare/index.js"], ["/hanging", "src/hanging/index.js"]];
+  const entries = [["", "src/index.js"], ["/prepare", "src/prepare/index.js"], ["/hanging", "src/hanging/index.js"], ["/testing", "src/testing/index.js"]];
   for (const [i, [name, module]] of entries.entries()) {
     const names = await exportsOf(module);
     assert.ok(names.length > 2, module);

@@ -165,6 +165,14 @@ test("the folder under any path, with the contract's policy: opens a study from 
     }, root);
     expect(formats).toEqual(["index", "thumb", "frames", "volume"]);
 
+    // The conformance suite, as a host runs it.
+    const results = await page.evaluate(async (at) => {
+      const { fakeHost, runConformance } = await import(`${at}/testing.js`);
+      const { mount } = await import(`${at}/index.js`);
+      return runConformance({ mount, element: document.getElementById("viewer"), host: fakeHost(), only: [1, 7] });
+    }, root);
+    expect(results.map(({ id, ok, error }) => ({ id, ok, error }))).toEqual([1, 7].map((id) => ({ id, ok: true, error: undefined })));
+
     // Another contract major: refused, and the element as it was.
     const refused = await page.evaluate(async (at) => {
       window.viewerApi = await import(`${at}/index.js`);
