@@ -2765,10 +2765,11 @@
 .dv-viewer:not(#_) .patient-info-bar[data-tb-wrap] { flex-wrap: wrap; }
 .dv-viewer:not(#_) .patient-info-bar[data-tb-wrap] > .patient-info-meta { flex: 1 1 100%; }
 .dv-viewer:not(#_) .patient-info-bar[data-tb-measure] > .patient-info-meta { flex: 0 0 auto; }
-.dv-viewer:not(#_) .patient-info-bar[data-tb-measure] > .patient-info-meta > [data-meta="name"] { flex: 0 0 auto; }
+.dv-viewer:not(#_) .patient-info-bar[data-tb-measure] > .patient-info-meta > .meta-item[data-meta="name"] { flex: 0 0 auto; min-width: 0; }
 .dv-viewer:not(#_) .patient-info-meta { display: flex; flex-wrap: nowrap; align-items: center; gap: 4px 12px; flex: 0 1 auto; min-width: 0; }
 .dv-viewer:not(#_) .patient-info-meta > .meta-item { flex: 0 0 auto; }
-.dv-viewer:not(#_) .patient-info-meta > [data-meta="name"] { flex: 0 1 auto; min-width: 120px; }
+.dv-viewer:not(#_) .patient-info-bar .patient-info-meta > .meta-item[data-meta="name"] { flex: 0 1000 auto; min-width: var(--tb-name-min, 0); }
+.dv-viewer:not(#_) .patient-info-bar[data-tb-id-gives] > .patient-info-meta > [data-meta="id"] { flex: 0 1 auto; }
 .dv-viewer:not(#_) .patient-info-bar [data-meta="name"] .meta-value { font-weight: 600; }
 .dv-viewer:not(#_) .patient-info-bar [data-meta="name"] .meta-label { display: none; }
 .dv-viewer:not(#_) .patient-info-toolbar { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; flex: 0 0 auto; margin-left: auto; justify-content: flex-end; }
@@ -3286,4 +3287,3 @@
 .dv-viewer:not(#_) #patient-info-bar[data-tb-more-open] [data-tb-slot="17"] { top: calc(100% + 756px); }
 .dv-viewer:not(#_) #patient-info-bar[data-tb-more-open] [data-tb-slot="18"] { top: calc(100% + 800px); }
 .dv-viewer:not(#_) #patient-info-bar[data-tb-more-open] [data-tb-slot="19"] { top: calc(100% + 844px); }
-.dv-viewer:not(#_) #patient-info-bar[data-tb-more-open] [data-tb-slot="20"] { top: calc(100% + 888px); }
