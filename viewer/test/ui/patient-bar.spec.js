@@ -1,6 +1,6 @@
 const { test, expect } = require("./fixtures");
 const { hostPage, expectImage } = require("./host-page");
-const { openSecondaryScreen } = require("./write-helpers");
+const { stationPage, openOn, surfacePage, showsImage } = require("./station");
 
 // The patient's name and ID say whose images are on screen: they can be read at every width, beside any tools. The tools
 // give way first (More tools), then the patient's other fields.
@@ -34,6 +34,20 @@ const patient = (page, { name, id = "SYN-A", fields = null }) =>
     },
     [FIRST, name, id, fields],
   );
+
+// The series with a movie: the viewer itself shows the cine controls and Save Movie.
+async function openMovie(page) {
+  await page.evaluate((study) => {
+    const { studyStore, viewportGrid, getSeriesImageInstances, getFrameCountForInstance } = globalThis.DV;
+    const at = studyStore.getEntry(study).seriesList.findIndex((series) =>
+      getSeriesImageInstances(series).some((instance) => getFrameCountForInstance(instance) > 1),
+    );
+    return viewportGrid.activateSeriesInPane(0, study, at);
+  }, FIRST);
+  // In the bar or in More tools.
+  for (const id of ["multiframe-controls", "btn-save-movie"])
+    await expect.poll(() => page.locator(`#viewer #${id}`).evaluate((el) => el.style.display), id).not.toBe("none");
+}
 
 // What can be seen of the bar (in the page, or in another window's copy of it).
 const look = (page) =>
@@ -151,9 +165,7 @@ test("buttons of a host's beside the tools, and a tool that comes later, take no
     expectPatient(`${width} px`, await look(page), { name: SHORT });
   }
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.evaluate(() => {
-    document.querySelector("#viewer #multiframe-controls").style.display = "";
-  });
+  await openMovie(page);
   expectPatient("with cine controls", await look(page), { name: SHORT });
 });
 
@@ -268,10 +280,7 @@ test("every tool in More tools can be reached with the mouse, however low the vi
   test.setTimeout(90000);
   await open(page);
   await patient(page, { name: LONG });
-  await page.evaluate(() => {
-    for (const id of ["multiframe-controls", "btn-save-movie", "btn-overlay-select"])
-      document.querySelector(`#viewer #${id}`).style.display = "";
-  });
+  await openMovie(page);
   const more = page.locator("#viewer #btn-toolbar-more");
   for (const [width, height] of [[1280, 500], [1440, 600], [1024, 300], [700, 300], [320, 400]]) {
     await page.setViewportSize({ width, height });
@@ -291,9 +300,9 @@ test("every tool in More tools can be reached with the mouse, however low the vi
   await expectReached(page, "lower while open");
 });
 
-test("five buttons of a host's in More tools, each on its own row, can all be reached in a low viewer", async ({ page }) => {
-  await hostPage(page);
-  await page.evaluate((studyUid) => {
+// An extension with five buttons, which note that they ran in the host's page.
+const fiveButtons = (page) =>
+  page.evaluate(() => {
     window.__ran = [];
     const titles = ["Send to the report", "Mark", "Show to a colleague", "Open the last report", "The last one"];
     const activate = ({ session }) =>
@@ -301,39 +310,66 @@ test("five buttons of a host's in More tools, each on its own row, can all be re
         session.commands.register({ id: `c${i}`, title, run: () => void window.__ran.push(i) });
         session.toolbar.add({ command: `c${i}`, group: i < 2 ? "a" : "b" });
       });
-    return window.__host.open({ studyUid, extensions: [{ id: "host.tools", activate }] });
-  }, FIRST);
-  await expectImage(page);
-  const buttons = page.locator("#viewer #extension-tools .btn");
+    window.__extensions = [{ id: "host.tools", activate }];
+  });
+
+// All of More tools, the five among them, with the mouse and with the keyboard. shown: the window it is in, the host's
+// page or another screen's.
+async function expectFiveReached(page, shown, sizes) {
+  const bar = shown.locator(".dv-viewer #patient-info-bar");
+  const buttons = bar.locator("#extension-tools .btn");
+  const more = bar.locator("#btn-toolbar-more");
   await expect(buttons).toHaveCount(5);
-  const more = page.locator("#viewer #btn-toolbar-more");
   for (const name of [SHORT, LONG]) {
     await patient(page, { name });
-    for (const [width, height] of [[1280, 500], [1440, 600], [700, 300]]) {
+    await expect(bar.locator("[data-meta=name] .meta-value")).toHaveText(name);
+    for (const [width, height] of sizes) {
       const at = `${name.length} characters, ${width} x ${height}`;
-      await page.setViewportSize({ width, height });
-      await look(page);
+      await shown.setViewportSize({ width, height });
+      await look(shown);
       await page.evaluate(() => window.__ran.splice(0));
-      await expect(page.locator("#viewer #extension-tools"), at).toHaveAttribute("data-tb-over", "");
+      await expect(bar.locator("#extension-tools"), at).toHaveAttribute("data-tb-over", "");
       await more.click();
-      await expectReached(page, at);
-      await page.keyboard.press("Escape");
+      expect(await expectReached(shown, at), at).toBeGreaterThan(4);
+      await shown.keyboard.press("Escape");
       await more.click();
       // With the keyboard: the one with the focus is seen, also where the five don't fit in the menu together.
       for (const i of [4, 0, 2, 4]) {
         await buttons.nth(i).focus();
-        await look(page);
+        await look(shown);
         const seen = await buttons.nth(i).evaluate((el) => {
           const { left, top, bottom } = el.getBoundingClientRect();
           return [top + 2, bottom - 2].every((y) => el.contains(document.elementFromPoint(left + 20, y)));
         });
         expect({ at, i, seen }).toEqual({ at, i, seen: true });
       }
-      await page.keyboard.press("Enter");
-      expect(await page.evaluate(() => window.__ran)).toEqual([4]);
-      await expect(page.locator("#viewer #toolbar-more-panel")).toBeHidden();
+      await shown.keyboard.press("Enter");
+      await expect.poll(() => page.evaluate(() => window.__ran), at).toEqual([4]);
+      await expect(bar.locator("#toolbar-more-panel")).toBeHidden();
     }
   }
+}
+
+test("five buttons of a host's in More tools, each on its own row, can all be reached in a low viewer", async ({ page }) => {
+  await hostPage(page);
+  await fiveButtons(page);
+  await page.evaluate((studyUid) => window.__host.open({ studyUid, extensions: window.__extensions }), FIRST);
+  await expectImage(page);
+  await expectFiveReached(page, page, [[1280, 500], [1440, 600], [700, 300]]);
+});
+
+test("the same in a low window on another screen", async ({ page, context }) => {
+  test.setTimeout(90000);
+  await stationPage(page, { screens: ["2"] });
+  await fiveButtons(page);
+  await page.evaluate(
+    (studyUid) => window.__host.mount({ studyUid, station: window.__station.host, extensions: window.__extensions }),
+    FIRST,
+  );
+  await expectImage(page);
+  const popup = await surfacePage(context, "2");
+  await showsImage(popup);
+  await expectFiveReached(page, popup, [[1280, 500], [1440, 600], [700, 300]]);
 });
 
 test("a tool in More tools that gets the focus is scrolled to, and its own menu is seen whole", async ({ page }) => {
@@ -444,18 +480,16 @@ for (const { what, style } of [
 }
 
 test("another screen's bar shows the name and the ID at its own width", async ({ page, context }) => {
-  await open(page);
-  await page.unrouteAll(); // the host's page is there; with a route, the other window's stylesheet never comes
-  const popup = await openSecondaryScreen(page, context);
-  // The look of the viewer there, as a station's screens get it.
-  await page.evaluate(() => {
-    const { doc } = window.__dvTestMirror;
-    globalThis.DV.SurfaceManager.prototype._copyStyles.call({}, doc);
-    doc.body.style.height = "400px";
-  });
-  await expect(popup.locator("#patient-info-bar")).toHaveCSS("display", "flex");
+  await stationPage(page, { screens: ["2"] });
+  await openOn(page, "A");
+  const popup = await surfacePage(context, "2");
+  await showsImage(popup);
   for (const given of [{ name: SHORT }, { name: LONG }, { name: LONG, id: LONG_ID }, { name: RTL_LONG }]) {
     await patient(page, given);
+    // As when the study's header was read again: the window's own line says it too.
+    await page.evaluate((studyInstanceUID) => {
+      document.dispatchEvent(new CustomEvent("dv:study-metadata-changed", { detail: { studyInstanceUID } }));
+    }, FIRST);
     await expect(popup.locator("[data-meta=name] .meta-value")).toHaveText(given.name);
     for (const width of [400, 700, 1024, 1280, 1920]) {
       await popup.setViewportSize({ width, height: 500 });
@@ -463,6 +497,12 @@ test("another screen's bar shows the name and the ID at its own width", async ({
       expectPatient(`another screen, ${width} px`, bar, given);
       expectBeginning(`another screen, ${width} px`, bar.seen.name, given.name);
       expectBeginning(`another screen, ${width} px`, bar.seen.id, given.id || "SYN-A");
+      // What the toolbar doesn't show in full the window says in a line of its own.
+      const whole = ["name", "id", "dob"].every((field) => bar.seen[field] && bar.seen[field].all);
+      const line = popup.locator(".surface-patient");
+      await expect(line).toBeVisible({ visible: !whole });
+      if (whole) continue;
+      await expect(line).toContainText(given.name);
     }
   }
   await popup.setViewportSize({ width: 1024, height: 500 });

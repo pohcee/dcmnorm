@@ -19,7 +19,8 @@
 //   registry.start(extensions)      activates them, each with a ctx of its own
 //   registry.list(kind)             "command", "toolbar", "menu", "panel", "badge", "overlay", "before"; by `order`
 //   registry.call(item, what, fn)   runs a function of the item's extension -> { ok, value }
-//   registry.text(item, ref), enabled(command), run(command)
+//   registry.text(item, ref), enabled(command)
+//   registry.run(command, window)   `window`: where the reader asked for it
 //   registry.pass(which, fn)        the texts and `when`s that fn asks for are one pass, timed together; `which` is an
 //                                   object, the same one for the passes that ask for the same things
 //   registry.keys, registry.rebind()   key -> command; rebind when the viewer's own keys have changed
@@ -79,7 +80,8 @@ export function createRegistry({
   let refused = new Set(); // shortcuts that were named already
   let closed = false;
   const over = new WeakMap(); // which pass -> Map(owner -> how often running it took too long)
-  let passing = null; // Map(owner -> { took, worst, what, slow: Map(item -> answers over the time) }) while in a pass
+  // While in a pass: { which, of: Map(owner -> { took, worst, what, slow: Map(item -> answers over the time), lists }) }
+  let passing = null;
 
   const isOn = (owner) => owners.includes(owner);
 
@@ -133,19 +135,25 @@ export function createRegistry({
   // cold start.
   function pass(which, fn) {
     if (passing) return fn();
-    const mine = (passing = new Map());
+    const { of } = (passing = { which, of: new Map() });
     try {
       return fn();
     } finally {
       passing = null;
       const before = over.get(which) || new Map();
-      const times = new Map([...mine].filter(([, { took }]) => took > SLOW_MS).map(([o]) => [o, (before.get(o) || 0) + 1]));
+      const times = new Map([...of].map(([o, { took }]) => [o, took > SLOW_MS ? (before.get(o) || 0) + 1 : 0]));
       over.set(which, times);
       for (const [owner, n] of times) {
-        const { took, what } = mine.get(owner);
+        const { took, what } = of.get(owner);
         if (n >= SLOW_TIMES && isOn(owner)) tooSlow(owner, what, took, " in one pass");
       }
     }
+  }
+
+  function inPass(owner) {
+    const { of } = passing;
+    if (!of.has(owner)) of.set(owner, { took: 0, worst: -1, what: "", slow: new Map(), lists: new Map() });
+    return of.get(owner);
   }
 
   function quick(item, what, fn) {
@@ -158,15 +166,16 @@ export function createRegistry({
     const got = call(item, what, fn);
     const took = now() - from;
     if (!got.ok) return got;
-    const all = passing.get(owner) || { took: 0, worst: -1, what, slow: new Map() };
-    passing.set(owner, all);
+    const all = inPass(owner);
     all.took += took;
     if (took > all.worst) Object.assign(all, { worst: took, what });
     if (took <= SLOW_MS) return got;
-    // In a list of a hundred series the end of the pass is far.
+    // In a list of a hundred series the end of the pass is far. But the first time an extension is asked, the computer
+    // may be busy with everything else.
     const times = (all.slow.get(item) || 0) + 1;
     all.slow.set(item, times);
-    if (times < SLOW_TIMES) return got;
+    const asked = over.get(passing.which);
+    if (times < SLOW_TIMES || !asked || !asked.has(owner)) return got;
     tooSlow(owner, what, took, "");
     return { ok: false, value: undefined };
   }
@@ -214,6 +223,14 @@ export function createRegistry({
         return none;
       }
     };
+    // Copying a list takes its time, which a `text` for every series would pay again and again: once in a pass.
+    const listed = (name) => {
+      const lists = isOn(owner) && passing && inPass(owner).lists;
+      if (lists && lists.has(name)) return lists.get(name);
+      const list = told([], () => view[name]());
+      if (lists) lists.set(name, list);
+      return list;
+    };
     const asked = async (none, ask) => {
       if (!isOn(owner)) return none;
       let got = none;
@@ -243,7 +260,7 @@ export function createRegistry({
           need(!noKey, `command "${id}": shortcut must be text`);
           const there = items.some((item) => item.kind === "command" && item.owner === owner && item.id === id);
           need(!there, `command "${id}" is there already`);
-          const own = { when: when && (() => given.when()), run: () => given.run() };
+          const own = { when: when && (() => given.when()), run: (from) => given.run(from) };
           add(owner, "command", { id, key: `${owner.id}/${id}`, title, icon, shortcut, ...own });
         }),
       },
@@ -294,8 +311,8 @@ export function createRegistry({
         open: (reference) => asked(false, (signal) => view.open(copy(reference), signal)),
         capture: (pane) => asked(null, () => view.capture(copy(pane))),
       },
-      annotations: { list: () => told([], () => view.annotations()) },
-      keyImages: { list: () => told([], () => view.keyImages()) },
+      annotations: { list: () => listed("annotations") },
+      keyImages: { list: () => listed("keyImages") },
       before: (moment, answer) => {
         if (!isOn(owner)) return;
         needOne(moment, MOMENTS, "before");
@@ -368,9 +385,9 @@ export function createRegistry({
     pass,
     enabled,
     /** -> Promise, kept when the command is done or has failed. */
-    run(command) {
+    run(command, from) {
       if (!enabled(command)) return Promise.resolve();
-      const { value } = call(command, `command "${command.id}"`, () => command.run());
+      const { value } = call(command, `command "${command.id}"`, () => command.run(Object.freeze({ window: from })));
       return Promise.resolve(value).then(nothing, nothing);
     },
     /** The text of a badge or an overlay for `ref`; "" for none. */

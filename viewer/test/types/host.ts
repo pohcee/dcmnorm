@@ -128,7 +128,8 @@ export const extension: ViewerExtension = {
   activate({ session, signal }) {
     signal.throwIfAborted();
     const { commands, toolbar, paneMenu, panels, badges, overlay, view, annotations, keyImages, before } = session;
-    const run = async () => {
+    const run = async ({ window: from }: { window: Window }) => {
+      from.focus();
       const state = view.state();
       if (state && (await view.open(state))) await view.capture(state.pane);
       await view.open({ measurement: annotations.list()[0]?.id });
@@ -159,6 +160,7 @@ export async function show(element: Element, storage: StudyStorage, files: File[
     sink: null,
     plugins: { identity: { current: async () => ({ name: "A Reader", id: "reader-1" }) } },
     frameIndexCache: false,
+    station,
     config,
     stores,
     extensions: [extension],
@@ -166,6 +168,12 @@ export async function show(element: Element, storage: StudyStorage, files: File[
   session.configure({ dateFormat: "MM/DD/YYYY", overlay: null, tools: { mouse: null } });
   if (!session.hanging.edit("p1")) await session.hanging.saveCurrentAs({ name: "Mine", match: { modalities: ["CT"] } });
   const { studyUid } = await session.opened;
+  const off = session.on("layout-changed", ({ screens }) => console.log(screens.length));
+  const { screens, protocol } = await session.layout.applyProtocol("builtin:compare");
+  await session.layout.set({ screens: [{ screenId: screens[0].screenId, cols: 2, panes: [screens[0].panes[0], null] }] });
+  console.log(protocol?.name, session.layout.get().active.pane, session.windows.list().map((w) => w.state));
+  off();
+  session.windows.closeAll();
   if (!(await session.close())) await session.close({ ask: false });
   return `${studyUid} ${CONTRACT}`;
 }

@@ -448,6 +448,59 @@ test("one slow pass, or two and then one in time, is no reason; many slow answer
   assert.equal(clock, 900 + 180 + 60 + 2 + 120 + 900 + 50 + 450);
 });
 
+test("many slow answers in an extension's first pass of a kind are a starved computer's, in the next one its own", async () => {
+  let clock = 0;
+  const text = () => ((clock += 150), "x");
+  let late;
+  const { reg, log } = await started(
+    [
+      extension("host.a", ({ session }) => session.badges.add({ target: "series", text })),
+      extension("host.late", ({ session }) => (late = session)),
+    ],
+    { now: () => clock },
+  );
+  const pass = (which) =>
+    reg.pass(which, () => {
+      for (let i = 0; i < 10; i++) reg.list("badge").forEach((item) => reg.text(item, {}));
+    });
+  const [page, pane] = [{}, {}];
+  pass(page);
+  pass(pane);
+  assert.deepEqual(log.failed, []);
+  late.badges.add({ target: "series", text });
+  pass(page);
+  assert.deepEqual(log.failed.map((f) => f.id), ["host.a"]);
+  pass(page);
+  assert.deepEqual(log.failed.map((f) => f.id), ["host.a", "host.late"]);
+});
+
+test("the lists are copied once in a pass, for each extension its own", async () => {
+  const asked = { annotations: 0, keyImages: 0 };
+  const list = (name) => () => (asked[name]++, [{ id: `${name} ${asked[name]}` }]);
+  const got = { a: [], b: [] };
+  const reads = (name) => ({ session }) =>
+    session.badges.add({
+      target: "series",
+      text: () => {
+        const lists = [session.annotations.list(), session.keyImages.list()];
+        got[name].push(lists);
+        if (name === "a") lists.forEach((one) => one.push("a's own"));
+        return "x";
+      },
+    });
+  const { reg } = await started([extension("host.a", reads("a")), extension("host.b", reads("b"))], {
+    view: { annotations: list("annotations"), keyImages: list("keyImages") },
+  });
+  const ask = () => reg.list("badge").forEach((item) => reg.text(item, {}));
+  const page = {};
+  reg.pass(page, () => [1, 2, 3].forEach(ask));
+  assert.deepEqual(asked, { annotations: 2, keyImages: 2 });
+  for (const name of ["a", "b"]) for (const i of [0, 1]) assert.equal(got[name][2][i], got[name][0][i]);
+  assert.deepEqual(got.b[2], [[{ id: "annotations 2" }], [{ id: "keyImages 2" }]]);
+  reg.pass(page, ask);
+  assert.deepEqual(got.a[3], [[{ id: "annotations 3" }, "a's own"], [{ id: "keyImages 3" }, "a's own"]]);
+});
+
 test("what fails after its extension is off is named too, but not what the signal ended", async () => {
   const ends = [];
   const run = () => new Promise((resolve, reject) => ends.push(reject));

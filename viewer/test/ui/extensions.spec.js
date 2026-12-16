@@ -2,6 +2,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { test, expect } = require("./fixtures");
 const { hostPage } = require("./host-page");
+const { own, hosts, expectApart, LONG_LINES } = require("./host-text");
 
 // A host's extensions (docs/viewer.md "Extensions"): the one of examples/extension/, which uses every place there is,
 // by what the reader sees; then extensions that fail, each in a way of its own, over images that stay as they are.
@@ -498,27 +499,6 @@ test("what it had asked for isn't done once it is switched off", async ({ page, 
 });
 
 test.describe("a host's text", () => {
-  // The viewer's own texts and marks of all panes, by what they say, with their places.
-  const own = (page) =>
-    page.evaluate(() => {
-      const marks = [".hud-title", ".hud-subtitle", ".hud-prior", ".hud-quality", ".hud-windowlevel", ".hud-zoom"];
-      marks.push(".hud-field", ".hud-key", ".btn-reset-view", ".viewport-hud-orientation", ".tile-label");
-      return [...globalThis.DV.root.querySelectorAll(".viewport-pane")].flatMap((pane, i) =>
-        [...pane.querySelectorAll(marks.join(", "))].flatMap((el) => {
-          const { left, top, right, bottom, width, height } = el.getBoundingClientRect();
-          return width && height ? [{ what: `${i} ${el.className} ${el.textContent.trim()}`, left, top, right, bottom }] : [];
-        }),
-      );
-    });
-  const hosts = (page) =>
-    $(page, ".dv-ext-corner").evaluateAll((all) =>
-      all.map((el) => {
-        const { left, top, right, bottom } = el.getBoundingClientRect();
-        return { what: el.textContent, lines: el.children.length, title: el.title, left, top, right, bottom };
-      }),
-    );
-  const meet = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
-
   for (const [name, layout, size, config, tiles] of [
     ["two panes", "1x2", { width: 1100, height: 800 }, {}],
     ["nine panes", "3x3", { width: 1280, height: 800 }, {}],
@@ -541,21 +521,7 @@ test.describe("a host's text", () => {
       await page.setViewportSize(size);
       await open(
         page,
-        () => {
-          const line = "a text of the host that goes on and on ".repeat(3);
-          window.__list = [
-            {
-              id: "host.long",
-              activate: ({ session: s }) => {
-                for (const corner of ["tl", "tr", "bl", "br"]) {
-                  s.overlay.add({ corner, text: () => (window.__said ? `${corner} ${line}` : null) });
-                  s.overlay.add({ corner, text: () => (window.__said ? Array(12).fill("more").join("\n") : null) });
-                }
-                s.badges.add({ target: "pane", text: () => (window.__said ? "Badge ".repeat(60) : null) });
-              },
-            },
-          ];
-        },
+        LONG_LINES,
         { config },
       );
       await page.evaluate(async ([grid, study]) => {
@@ -575,15 +541,7 @@ test.describe("a host's text", () => {
       await page.evaluate(() => (window.__said = true));
       await expect($(page, ".dv-ext-corner").first()).toBeVisible();
       await expect.poll(async () => (await hosts(page)).length).toBeGreaterThanOrEqual(6);
-      const boxes = await hosts(page);
-      expect(await own(page)).toEqual(before);
-      for (const box of boxes) {
-        expect(box.lines).toBeLessThanOrEqual(4);
-        expect(box.what).toContain("…");
-        expect(box.title.length).toBeGreaterThan(box.what.length);
-        for (const mark of before) expect(meet(box, mark), `${box.what} / ${mark.what}`).toBe(false);
-        for (const other of boxes) expect(other !== box && meet(box, other), `${box.what} / ${other.what}`).toBe(false);
-      }
+      const boxes = await expectApart(page, before);
       if (layout === "1x2" && !tiles) expect(Math.max(...boxes.map((box) => box.lines))).toBe(4);
     });
   }

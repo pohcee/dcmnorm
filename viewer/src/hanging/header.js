@@ -7,6 +7,7 @@ const TAGS = [
   ["00080030", "StudyTime"],
   ["00081030", "StudyDescription"],
   ["00100020", "PatientID"],
+  ["00100021", "IssuerOfPatientID"],
   ["00100030", "PatientBirthDate"],
   ["0020000E", "SeriesInstanceUID"],
   ["00200011", "SeriesNumber"],

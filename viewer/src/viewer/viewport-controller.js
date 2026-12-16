@@ -851,6 +851,7 @@ class ViewportController {
   // StudyEntry itself is owned by StudyStore and shared with the series accordion / other
   // panes - nothing here re-fetches or rebuilds series data.
   async loadStudySeries(studyEntry, seriesIndex) {
+    if (this.checkStudy) this.checkStudy(studyEntry);
     this.clearReserved();
     this._clearLoadFailure();
     this.studyEntry = studyEntry;
@@ -908,6 +909,7 @@ class ViewportController {
   _clearLoadFailure() {
     if (!this._loadFailureShown) return;
     this._loadFailureShown = false;
+    this.refused = null;
     this.$root.find(".viewer-placeholder").text(this._defaultPlaceholderText);
     if (this._loadFailureStatus != null && typeof DV.clearStatusTextOf === "function") DV.clearStatusTextOf(this._loadFailureToken);
     else if ($("#status-text").text() === this._loadFailureMessage) this.setStatusText("");
@@ -918,12 +920,66 @@ class ViewportController {
   // placeholder, until the next series loads here. statusText: also written to the status bar, and cleared with the message.
   showLoadFailure(message, statusText = null) {
     if (this.destroyed) return;
+    this.refused = null;
     this._loadFailureShown = true;
     this._loadFailureMessage = String(message == null ? "" : message);
     this._loadFailureStatus = statusText == null ? null : String(statusText);
     this.$root.find(".viewer-placeholder").text(this._loadFailureMessage).show();
     this._loadFailureToken = {}; // this failure's own status (clearStatusTextOf), not any later one
     if (this._loadFailureStatus != null) this.setStatusText(this._loadFailureStatus, this._loadFailureToken);
+  }
+
+  // Empties the pane, whatever it shows, and says why. `entry`: the study that isn't shown for its patient's sake
+  // (ViewportGrid.checkStudy); `refused` says so for as long as the message is there.
+  showInstead(message, entry = null) {
+    this.showReserved("");
+    this.clearReserved();
+    this.showLoadFailure(message);
+    this.refused = entry && { entry, series: null };
+  }
+
+  // The study that the pane shows may not be shown any more. A pane that the reader filled stays theirs, and `refused`
+  // keeps the series, for when it may again (SurfaceManager).
+  refuseShown(message) {
+    const { studyEntry, selectedSeries, userAssigned } = this;
+    this.showInstead(message, studyEntry);
+    if (!userAssigned) return;
+    this.refused.series = selectedSeries;
+    this.userAssigned = true;
+  }
+
+  updateRefusal(message) {
+    if (message === this._loadFailureMessage) return;
+    const { refused } = this;
+    this.showLoadFailure(message);
+    this.refused = refused;
+  }
+
+  endRefusal() {
+    this._clearLoadFailure();
+  }
+
+  // Whether the pane shows its series: a picture, a plane or a document, and not the message that one is to come.
+  get pictureShown() {
+    const $placeholder = this.$root.find(".viewer-placeholder");
+    if (this.$root.hasClass("mpr-awaiting-plane")) return false;
+    if ($placeholder[0].style.display === "none") return true;
+    // Nothing of such a series can be drawn: the message is what there is to see.
+    const shown = $placeholder.text() !== this._defaultPlaceholderText && this._containerInstanceKindAndList();
+    return !!shown && shown.kind === "other";
+  }
+
+  // Whether it says that its series, or what that refers to, can't be shown.
+  get loadFailed() {
+    if (this._loadFailureShown) return true;
+    const $placeholder = this.$root.find(".viewer-placeholder");
+    return !this.isReserved && $placeholder[0].style.display !== "none" && $placeholder.text() !== this._defaultPlaceholderText && !this.pictureShown;
+  }
+
+  // The instance of the document shown (a PDF, an SR, a KOS), or null.
+  shownDocument() {
+    const info = this._containerInstanceKindAndList();
+    return (info && info.instances[this.activeContainerInstanceIndex]) || null;
   }
 
   get isReserved() {
@@ -985,6 +1041,7 @@ class ViewportController {
   // paintSource ("server" | "memory" | "opfs"; GPU paints leave it unset) is only for viewer
   // metrics - where the image just painted came from.
   updateQualityHud(status, { paintSource } = {}) {
+    if (this.onPainted) this.onPainted();
     this._reportPaintToMetrics(status, paintSource);
     const el = this.$root.find(".hud-quality");
     const nextMode = status ? status.mode : null;
@@ -2168,7 +2225,7 @@ class ViewportController {
         ? "True size needs an image with a pixel spacing"
         : this._screenMmPerCssPx()
           ? "Display at true size (1 mm of the image = 1 mm on this screen)"
-          : "Display at true size - this screen is not calibrated (96 dpi assumed; Reading station setup > Calibrate size)");
+          : "Display at true size - this screen is not calibrated (96 dpi assumed)");
 
     if (this.currentWindowCenter != null && this.currentWindowWidth != null) {
       const bounds = this.getWindowLevelBounds();

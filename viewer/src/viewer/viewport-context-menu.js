@@ -586,7 +586,7 @@
   }
 
   // The viewer's toolbar is looked up in its own part of the page.
-  const toolbarOf = (doc) => (DV.root && DV.root.ownerDocument === doc ? DV.root : doc);
+  const toolbarOf = (doc) => (DV.scopeOf ? DV.scopeOf(doc) : doc);
 
   function readControl(doc, spec) {
     const el = toolbarOf(doc).querySelector(spec.selector);
@@ -780,7 +780,7 @@
       // The toolbar lives on the owner page, also for a menu opened on another screen.
       DV.$(action.click).trigger("click");
     } else if (action.extension) {
-      DV.viewerExtensions.run(action.extension);
+      DV.viewerExtensions.run(action.extension, controller.win || undefined);
     } else if (action.measure) {
       // Like the measure panel's tool list: choose, never toggle off.
       if (controller.viewerToolMode !== `measure-${action.measure}`) controller.toggleMeasureTool(action.measure);

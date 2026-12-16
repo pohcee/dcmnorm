@@ -1,7 +1,7 @@
 /**
  * HangingController: what the viewer hangs and when. One per ViewportGrid, owned
- * by the viewer's page: its open flow, the toolbar's Protocol menu, the reading station's secondary panes (`hanging` on
- * SurfaceManager.start). The rules are src/viewer/hanging-protocol.js; this holds the state they run on.
+ * by the viewer's page: its open flow, the toolbar's Protocol menu, the panes of other screens (SurfaceManager.start's
+ * `hanging`). The rules are src/viewer/hanging-protocol.js; this holds the state they run on.
  *
  *  - open: selectProtocol + planHanging with the prior pending. Current panes load at once, pane 0 first; a prior pane is
  *    reserved ("Looking for prior...").
@@ -11,12 +11,15 @@
  *    a newer action replaced does nothing and two activations on one pane cannot land out of order. Learning the prior is
  *    not such a step: it survives a menu action, and then fills what the newest plan still reserves.
  *  - Screens: the protocol decides every window's layout. _plan fits it to the
- *    viewer sections (fitToStation: 1 without a station, else primary + secondaries), plans once over the fitted panes and
+ *    viewer sections (fitToStation: 1 without other screens, else SurfaceManager.sections()), plans once over the fitted panes and
  *    splits the assignments by section (sectionAssignments): section 0 is the main grid, section n secondary screen n
  *    (SurfaceManager reads surfaceInput.screen(n): its layout and assignments). A matched assignment carries its pane's
  *    display rule, passed to the load (or applied to a pane already showing the series).
- *  - A prior from the related search goes on screen only as the same patient (SurfaceManager.isSamePatient), on the main
- *    grid too; the search matched on those keys, so this only refuses what should never be there.
+ *  - A prior from the related search goes on screen only as the same patient (studyRefusal), on the main grid too. One
+ *    that is refused says so in the panes that were for it, with the reason; a corrected header is asked about again
+ *    (metadataChanged).
+ *  - A protocol that the viewer picks by itself has the open study on the main window (planSections' currentOnMain); one
+ *    that the reader or the host asks for hangs what it says.
  *
  * Global (classic script, after hanging-protocol.js, surface-manager.js and viewport-grid.js).
  */
@@ -59,12 +62,15 @@ class HangingController {
     this.priorRow = null; // the related-search row chosen, null when there is none (or it could not be used)
     this.priorStudy = null; // { studyUid, seriesList } once loaded
     this.priorEntry = null;
+    this.priorRefused = ""; // why the prior of priorRow isn't shown, as the reader is told
+    this.automatic = true; // whether nobody asked for this.protocol
     this._priorLoading = false;
     this._linkFromProtocol = false;
     this.fit = null; // fitToStation's answer for this.protocol
     this.mainPlan = []; // per main cell
     this.secondaryPlans = []; // per secondary screen (n - 1): { layout, assignments: per cell }
 
+    this.hung = Promise.resolve(); // settles once the loads of the last hanging have, in every window; never rejects
     // SurfaceManager.start's `hanging`: screen(n) -> { layout, assignments } for secondary n (1-based), or null.
     this.surfaceInput = {
       screen: (n) => {
@@ -104,15 +110,14 @@ class HangingController {
 
   // ---- open ----
 
-  // entry: the loaded current study; protocols: store.load()'s promise; decision: SurfaceManager.decide()'s or null.
+  // entry: the loaded current study; protocols: store.load()'s promise.
   // -> { initial }: pane 0's load (the first pane with a series), for the viewer's `initialMainPromise`. Wrapped: an awaited
   // promise would make the caller wait for the images.
-  async open({ entry, protocols, decision }) {
+  async open({ entry, protocols }) {
     const generation = ++this.generation;
     this.entry = entry;
     this.summary = DV.studySummary(entry);
-    this.station = this._stationFrom(decision && decision.resolved);
-    this._calibrateMain();
+    this._readStation();
     if (entry.seriesList.length === 0) {
       this.fit = null;
       this.mainPlan = [];
@@ -123,9 +128,18 @@ class HangingController {
     }
     const list = await protocols;
     if (generation !== this.generation) return { initial: Promise.resolve() };
+    this.automatic = true;
     return { initial: this._hang(DV.selectProtocol(this.summary, list), generation) };
   }
 
+  // The screens as they are now: those that closed since the last hanging are not part of the next.
+  _readStation() {
+    const surfaces = this.getSurfaceManager();
+    this.station = this._stationFrom(surfaces ? surfaces.sections() : null);
+    this._calibrateMain();
+  }
+
+  // resolved: SurfaceManager.sections(), or null.
   _stationFrom(resolved) {
     if (!resolved || !resolved.primary) return null;
     const sections = [resolved.primary, ...(resolved.secondaries || [])];
@@ -145,7 +159,7 @@ class HangingController {
     if (this.priorStudy) return this.priorStudy;
     if (this.relatedState !== "settled") return "pending";
     if (!this.priorRow) return null;
-    this._loadPrior();
+    if (!this.priorRefused) this._loadPrior();
     return "pending";
   }
 
@@ -162,8 +176,14 @@ class HangingController {
       // Only a protocol that hangs a prior, as fitted, has its study loaded.
       prior: (fitted) => this._priorForPlan(fitted),
       activeSeriesIndex: this.activeSeriesIndex,
+      currentOnMain: this.automatic,
     });
     this.fit = fit;
+    // The panes of a prior that is refused say so; nothing is coming for them.
+    if (this.priorRefused) {
+      const refused = { empty: true, refused: this.priorRefused };
+      for (const cells of sections) cells.forEach((cell, i) => { if (cell.pending) cells[i] = refused; });
+    }
     this.mainPlan = sections[0] || [];
     this.secondaryPlans = this.station ? fit.sections.slice(1).map((section, i) => ({ layout: section.layout, assignments: sections[i + 1] })) : [];
   }
@@ -204,11 +224,12 @@ class HangingController {
   }
 
   // The newest plan's assignment for a pane on any window, or null.
-  _latestAssignment(controller) {
+  assignmentOf(controller) {
     const surfaceId = controller.surfaceId || DV.ViewportGrid.MAIN_SURFACE;
     const index = this.grid.surfaceControllers(surfaceId).indexOf(controller);
     if (surfaceId === DV.ViewportGrid.MAIN_SURFACE) return this.mainPlan[index] || null;
-    const planned = this.secondaryPlans[Number(String(surfaceId).slice(DV.SurfaceManager.SURFACE_PREFIX.length)) - 1];
+    const surfaces = this.getSurfaceManager();
+    const planned = surfaces ? this.secondaryPlans[surfaces.sectionOf(surfaceId) - 1] : null;
     return (planned && planned.assignments[index]) || null;
   }
 
@@ -218,19 +239,23 @@ class HangingController {
     // The crosshair point and the panes' link groups belong to the panes as they were hung: a new
     // hanging starts with every pane in one group.
     this.grid.paneLink.resetPaneLinks();
+    this._readStation();
     this._plan();
     const layout = this._mainLayout();
     // A station's grid is laid out again only when it changes; any other grid every time, as before .
     if (!this.station || this.grid.layout !== layout) this.grid.setLayout(layout, { autoFill: false });
     let initial = null;
+    const loads = [];
     this._mainPanes().forEach((controller, i) => {
       const load = this._apply(controller, this.mainPlan[i] || { empty: true }, generation);
+      loads.push(load);
       if (!initial && this.mainPlan[i] && this.mainPlan[i].studyUid) initial = load;
       else load.catch((error) => console.warn("[hanging] series failed to load in pane", i, error && error.message ? error.message : error));
     });
     this._syncLink(protocol);
     const surfaces = this.getSurfaceManager();
-    if (surfaces) surfaces.hangingChanged();
+    if (surfaces) loads.push(surfaces.hangingChanged());
+    this.hung = Promise.allSettled(loads);
     this.renderMenu();
     return initial || Promise.resolve();
   }
@@ -256,6 +281,10 @@ class HangingController {
     if (generation !== this.generation || !controller || controller.destroyed) return;
     if (assignment.pending) {
       if (!controller.isReserved) controller.showReserved(HangingController.RESERVED_MESSAGE);
+      return;
+    }
+    if (assignment.refused) {
+      controller.showInstead(assignment.refused);
       return;
     }
     if (assignment.empty) {
@@ -296,7 +325,7 @@ class HangingController {
       if (controller.destroyed) return;
       if (generation !== this.generation) {
         // As below for MPR: a newer plan may not want this pane in 3D any more.
-        const latest = this._latestAssignment(controller);
+        const latest = this.assignmentOf(controller);
         if (mpr.active && !(latest && latest.view === "3d")) controller.exitMpr();
         return;
       }
@@ -312,7 +341,7 @@ class HangingController {
       // Building the volume takes a while: a newer plan may not want this pane in MPR any more, and that plan's own fill
       // could not tell, because MPR was not on yet when it ran.
       if (generation !== this.generation) {
-        const latest = this._latestAssignment(controller);
+        const latest = this.assignmentOf(controller);
         if (controller.mprController.active && !(latest && latest.view)) controller.exitMpr();
       }
     } else if (showing && controller.mprController.active) {
@@ -343,9 +372,8 @@ class HangingController {
     let prior = null;
     try {
       const entry = await this.studyStore.getOrLoadStudy(this.priorRow.studyInstanceUID);
-      const samePatient = DV.SurfaceManager.isSamePatient(this.entry.metadata, entry.metadata);
-      if (!samePatient) console.warn("[hanging] prior left out: not provably the same patient");
-      if (samePatient && entry.seriesList.length > 0) {
+      this.priorRefused = DV.studyRefusal(this.grid.source, this.entry, entry);
+      if (!this.priorRefused && entry.seriesList.length > 0) {
         this.priorEntry = entry;
         prior = { studyUid: entry.studyInstanceUID, seriesList: entry.seriesList };
       }
@@ -355,8 +383,43 @@ class HangingController {
     if (this._closed) return;
     this._priorLoading = false;
     this.priorStudy = prior;
-    if (!prior) this.priorRow = null;
+    if (!prior && !this.priorRefused) this.priorRow = null;
     this._fillReserved();
+  }
+
+  // The metadata of a study that is loaded was read again: the prior may be provably the same patient's now, or not any
+  // more. The panes that are for it follow, but for those that the reader filled.
+  metadataChanged(studyUid) {
+    if (this._closed || !this.entry || !this.priorRow || this._priorLoading) return;
+    const priorUid = this.priorRow.studyInstanceUID;
+    if (studyUid !== this.entry.studyInstanceUID && studyUid !== priorUid) return;
+    const prior = this.studyStore.getEntry(priorUid);
+    if (!prior || !prior.loaded) return; // asked when it is
+    const refused = DV.studyRefusal(this.grid.source, this.entry, prior);
+    if (refused === this.priorRefused) return;
+    this.priorRefused = refused;
+    const usable = !refused && prior.seriesList.length > 0;
+    this.priorEntry = usable ? prior : null;
+    this.priorStudy = usable ? { studyUid: priorUid, seriesList: prior.seriesList } : null;
+    if (!this.protocol) return;
+    this._plan();
+    const only = (assignment) => assignment.study === "prior" || !!assignment.refused;
+    this._mainPanes().forEach((controller, i) => {
+      if (controller.userAssigned || !this.mainPlan[i] || !only(this.mainPlan[i])) return;
+      this._apply(controller, this.mainPlan[i], this.generation).catch((error) => {
+        console.warn("[hanging] series failed to load in pane", i, error && error.message ? error.message : error);
+      });
+    });
+    const surfaces = this.getSurfaceManager();
+    if (surfaces) surfaces.hangingChanged({ only });
+    this._sayNoPrior();
+  }
+
+  // Compare to prior, without one that can be compared.
+  _sayNoPrior() {
+    if (!this.protocol || this.protocol.id !== HangingController.COMPARE_ID || this.relatedState !== "settled") return;
+    if (this.priorRefused) this.setStatus(this.priorRefused);
+    else if (!this.priorRow) this.setStatus("No prior study to compare");
   }
 
   // Plans again with what is known of the prior: only a pane still reserved, and not the reader's, takes the answer.
@@ -372,15 +435,17 @@ class HangingController {
     });
     const surfaces = this.getSurfaceManager();
     if (surfaces) surfaces.hangingChanged({ reservedOnly: true });
-    if (this.protocol.id === HangingController.COMPARE_ID && this.relatedState === "settled" && !this.priorRow) this.setStatus("No prior study to compare");
+    this._sayNoPrior();
   }
 
   // ---- reader actions ----
 
   // The Protocol menu asked for this: it replaces whatever the panes show, the reader's own choices included.
-  pick(protocol, { activeSeriesIndex = null } = {}) {
+  // automatic: nobody chose this protocol, only that the viewer picks one.
+  pick(protocol, { activeSeriesIndex = null, automatic = false } = {}) {
     if (!this.entry || this.entry.seriesList.length === 0) return;
     const generation = ++this.generation;
+    this.automatic = automatic;
     this.activeSeriesIndex = activeSeriesIndex;
     this.grid.controllers.forEach((controller) => { controller.userAssigned = false; });
     this._hang(protocol, generation).catch((error) => {
@@ -396,6 +461,7 @@ class HangingController {
     const active = this.grid.activeController;
     const showsCurrent = !!active && active.studyEntry === this.entry && active.seriesIndex >= 0;
     this.pick(DV.BUILTIN_PROTOCOLS.find((p) => p.id === HangingController.COMPARE_ID), { activeSeriesIndex: showsCurrent ? active.seriesIndex : null });
+    this._sayNoPrior();
   }
 
   mprQuad() {
@@ -422,33 +488,91 @@ class HangingController {
   }
 
   resetToDefault() {
-    if (this.summary) this.pick(DV.selectProtocol(this.summary, this.store.list()));
+    if (this.summary) this.pick(DV.selectProtocol(this.summary, this.store.list()), { automatic: true });
   }
 
-  // The station resolved only now ("Allow window management", or SurfaceManager decided it after the open): the protocol
-  // is fitted again over its sections, so the main grid may change layout. What the reader chose stays: the series, and
-  // MPR or 3D in a pane the plan so far gave no view. Claimed here, as protocols activate MPR through the same calls.
+  // Whoever laid the panes out themselves (session.layout.set): no protocol is in force, and nothing that is still on its
+  // way for one is shown.
+  release() {
+    this.generation++;
+    this.protocol = null;
+    this.mainPlan = [];
+    this.secondaryPlans = [];
+    this.renderMenu();
+  }
+
+  // The screens are others than the study was hung on (resolved: SurfaceManager.sections()): the protocol is fitted
+  // again over them, so the main grid may change layout. What the reader chose stays: the series, and MPR or 3D in a
+  // pane the plan so far gave no view. Claimed here, as protocols activate MPR through the same calls.
   stationResolved(resolved) {
     if (this._closed) return;
     this.station = this._stationFrom(resolved);
     this._calibrateMain();
-    if (!this.station || !this.entry || !this.protocol) return;
+    if (!this.station || !this.entry || !this.protocol) {
+      this.keepCurrent();
+      return;
+    }
     const generation = ++this.generation;
-    const before = this.mainPlan || [];
+    (this.mainPlan || []).forEach((before, i) => {
+      const controller = this._mainPanes()[i];
+      const mpr = controller && controller.mprController;
+      if (mpr && mpr.active && !(before && before.view)) controller.claimForReader();
+    });
     this._plan();
-    const layout = this._mainLayout();
+    const layout = this._layoutWithReaders();
     if (this.grid.layout !== layout) this.grid.setLayout(layout, { autoFill: false });
     this._mainPanes().forEach((controller, i) => {
-      const mpr = controller.mprController;
-      if (mpr && mpr.active && !(before[i] && before[i].view)) controller.claimForReader();
       if (controller.userAssigned || !this.mainPlan[i]) return;
       this._apply(controller, this.mainPlan[i], generation).catch((error) => {
         console.warn("[hanging] series failed to load in pane", i, error && error.message ? error.message : error);
       });
     });
+    this.keepCurrent();
     const surfaces = this.getSurfaceManager();
     if (surfaces) surfaces.hangingChanged();
     this.renderMenu();
+  }
+
+  // The open study is on a pane of the main window, at least one, after its panes became other ones without anybody
+  // choosing their contents: the screens changed, a window closed, another layout was chosen. An empty pane takes it,
+  // else the last one that the reader did not fill, else one pane more than the layout has (with nine: the last).
+  keepCurrent() {
+    const { grid, entry } = this;
+    if (this._closed || !entry || !entry.seriesList.length) return;
+    let panes = this._mainPanes();
+    if (!panes.length || panes.some((c) => c.studyEntry === entry)) return;
+    const own = panes.filter((c) => !c.userAssigned);
+    let pane = own.find((c) => !c.studyEntry && !c.isReserved) || own[own.length - 1];
+    if (!pane) {
+      const counts = DV.ViewportGrid.PANE_COUNT_BY_LAYOUT;
+      const larger = Object.keys(counts).find((layout) => counts[layout] > panes.length);
+      if (larger) grid.setLayout(larger, { autoFill: false });
+      const before = panes.length;
+      panes = this._mainPanes();
+      pane = larger ? panes[before] : panes[before - 1];
+    }
+    pane.userAssigned = false;
+    this._apply(pane, this._currentAssignment(), this.generation).catch((error) => {
+      console.warn("[hanging] the open study could not be kept on the main window", error && error.message ? error.message : error);
+    });
+  }
+
+  // What the plan has of the open study, on any screen; else its first series with images to read.
+  _currentAssignment() {
+    const { studyInstanceUID: studyUid, seriesList } = this.entry;
+    const planned = [...this.mainPlan, ...this.secondaryPlans.flatMap((p) => p.assignments)].find((a) => a && a.studyUid === studyUid && !a.view);
+    if (planned) return planned;
+    const first = seriesList.findIndex((series) => DV.classifySeries(series).diagnostic);
+    return { study: "current", studyUid, seriesIndex: Math.max(0, first) };
+  }
+
+  // The main grid's layout for the plan, with room for the panes that the reader filled.
+  _layoutWithReaders() {
+    const counts = DV.ViewportGrid.PANE_COUNT_BY_LAYOUT;
+    const layout = this._mainLayout();
+    const needed = this._mainPanes().reduce((n, c, i) => (c.userAssigned && c.studyEntry ? i + 1 : n), 0);
+    if (counts[layout] >= needed) return layout;
+    return counts[this.grid.layout] === needed ? this.grid.layout : Object.keys(counts).find((name) => counts[name] >= needed);
   }
 
   // A protocol the reader just saved describes what is on screen: it is the active one now, with nothing to re-hang.

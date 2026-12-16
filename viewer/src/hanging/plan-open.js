@@ -170,6 +170,7 @@ export function planOpen({ current, candidates, priorHeaders, protocols, station
   const { fit, sections } = hanging.planSections({
     protocol,
     sectionCount: Math.max(1, screens),
+    currentOnMain: true, // as when the viewer picks the protocol by itself
     current: entry ? studyOf(entry) : { studyUid: summary.studyInstanceUID, seriesList: [] },
     prior: awaited ? "pending" : prior && studyOf(prior),
   });

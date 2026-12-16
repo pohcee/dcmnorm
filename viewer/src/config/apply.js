@@ -152,7 +152,6 @@ function paintHidden() {
   root.querySelector(".viewer-shell").classList.toggle("no-sidebar", none);
   setOff("#dv-save-group", !allowed("save")); // what was downloaded and where it belongs (#dv-save-note) stays
   setOff("#key-images-strip", !allowed("keyImages"));
-  if (DV.toolbarOverflow) DV.toolbarOverflow.layout();
 }
 
 function paintKeys() {
@@ -184,11 +183,11 @@ function paintKeys() {
   }
 }
 
-function paintTheme({ theme } = config) {
+function paintTheme({ theme } = config, element = root) {
   for (const [token, [variable]] of Object.entries(THEME)) {
     const value = theme && theme[token];
-    if (value) root.style.setProperty(variable, value);
-    else root.style.removeProperty(variable);
+    if (value) element.style.setProperty(variable, value);
+    else element.style.removeProperty(variable);
   }
 }
 
@@ -239,6 +238,7 @@ function paint() {
   paintHidden();
   paintKeys();
   paintTheme();
+  if (DV.toolbarOverflow) DV.toolbarOverflow.layout(); // what is hidden gives room, and the font has its own widths
   if (globalThis.DVBranding) globalThis.DVBranding.refresh(root);
 }
 
@@ -504,6 +504,11 @@ const api = {
     }
     while (out.length && out[out.length - 1].type === "separator") out.pop();
     return out;
+  },
+
+  /** The root element of a window on another screen. Its toolbar copies the page's, its panes are painted as the page's. */
+  paintWindow(element) {
+    paintTheme(config, element);
   },
 
   /** One pane's own elements; `metadata` is that of the study it shows. */

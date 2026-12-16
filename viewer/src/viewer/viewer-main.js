@@ -38,10 +38,12 @@ let session = null; // { live(), say(text, owner) }
 let studyStore = null;
 let seriesPanel = null;
 let viewportGrid = null;
-// Panes on a reading station's secondary screens - see src/viewer/surface-manager.js. Only with a station host.
+// The viewer's windows on other screens, with a host's station - see src/viewer/surface-manager.js.
 let surfaceManager = null;
 // What goes in which pane - see src/viewer/hanging-controller.js.
 let hangingController = null;
+// What is on the screens, for the host - see src/viewer/layout-state.js.
+let layoutState = null;
 let cacheProgressPinnedOpen = false;
 
 // owner: whoever wrote this status (any object), so it can take back only its own (clearStatusTextOf); any other write,
@@ -59,12 +61,22 @@ function clearStatusTextOf(owner) {
 // a study opens without the instances the source couldn't read (a truncated or corrupt file); this says how many
 // are left out, so a missing image is never mistaken for a complete study.
 const unreadableByStudy = new Map();
-// A saved object joined a study (StudyStore.reloadStudyMetadata): that study's thumbnails only.
+// A study's metadata was read again (StudyStore.reloadStudyMetadata): an object was saved to it, or its header was
+// corrected. Its patient first, in every window, then that study's thumbnails.
 function onStudyMetadataChanged(event) {
   if (!event.detail) return;
-  if (viewportGrid) viewportGrid.reindexStudySeries(event.detail.studyInstanceUID, event.detail.seriesRemap);
-  if (hangingController) hangingController.remapStudySeries(event.detail.studyInstanceUID, event.detail.seriesRemap);
-  if (surfaceManager) surfaceManager.remapStudySeries(event.detail.studyInstanceUID, event.detail.seriesRemap);
+  const uid = event.detail.studyInstanceUID;
+  const entry = studyStore && studyStore.getEntry(uid);
+  if (entry && entry.metadata && uid === openStudyUid) renderStudyMeta(entry.metadata);
+  if (viewportGrid) {
+    viewportGrid.reindexStudySeries(event.detail.studyInstanceUID, event.detail.seriesRemap);
+    viewportGrid.refreshStudyText();
+  }
+  if (hangingController) {
+    hangingController.remapStudySeries(uid, event.detail.seriesRemap);
+    hangingController.metadataChanged(uid);
+  }
+  if (surfaceManager) surfaceManager.metadataChanged();
   if (seriesPanel) seriesPanel.refreshStudy(event.detail.studyInstanceUID);
 }
 
@@ -173,7 +185,9 @@ function getViewportSize() {
 // Loads the open study into the panes its hanging protocol says (src/viewer/hanging-controller.js), then lists the
 // related studies (the source's other studies of the patient) in the series accordion; the relevant one fills the panes
 // reserved for a prior.
-async function loadCurrentStudyAndRelated({ live, say }) {
+// windowsReady: the other windows are there and show nothing of an earlier study (SurfaceManager.prepare). Until then
+// nothing of this one is drawn, in any window.
+async function loadCurrentStudyAndRelated({ live, say }, windowsReady) {
   const studyUid = getStudyUid();
   if (!studyUid) {
     say("Ready");
@@ -183,26 +197,26 @@ async function loadCurrentStudyAndRelated({ live, say }) {
   // pageNavigationStart is 0: performance.now() is already relative to this page's navigation start, so the study's Init
   // timing covers the whole page load.
   const pageNavigationStart = 0;
-  // Reading station: whether this is the station's primary window, and its sections. Only with a station host.
-  const stationDecision = viewerStationDecision();
   // Built-in protocols plus the user's own (src/viewer/hanging-protocol-client.js, localStorage); never rejects.
   const protocolsPromise = hangingController.store.load();
   console.time("[viewer] metadata fetch");
   // `coldstart` (benchmark runs): measure this open cold.
   const entry = await studyStore.getOrLoadStudy(studyUid, pageNavigationStart, { coldStart: "coldstart" in DV.getUrlParameters() });
   console.timeEnd("[viewer] metadata fetch");
+  await windowsReady;
   if (!live()) return;
 
+  surfaceManager.setStudy(entry);
   renderStudyMeta(entry.metadata);
   viewportGrid.setCurrentStudy(entry.studyInstanceUID);
   studyStore.initializeStudyPrefetchQueue(entry);
 
-  // The hanging protocol's layout and panes, fitted to the reading station's sections when there is one.
-  const decision = await stationDecision;
-  if (!live()) return;
+  // The hanging protocol's layout and panes, fitted to the screens there are.
   console.log("[viewer] hanging the study");
-  const { initial: initialMainPromise } = await hangingController.open({ entry, protocols: protocolsPromise, decision });
+  const { initial: initialMainPromise } = await hangingController.open({ entry, protocols: protocolsPromise });
   if (!live()) return;
+  surfaceManager.start(hangingController.surfaceInput);
+  layoutState.open();
 
   studyStore.runQueue().catch((error) => {
     console.warn("[viewer] prefetch queue failed", error && error.message ? error.message : error);
@@ -233,17 +247,11 @@ async function loadCurrentStudyAndRelated({ live, say }) {
   // The current study's own thumbnails right away; the panel is rendered again with the priors below.
   seriesPanel.render(studyUid, relatedStudies);
 
-  // Secondary screens: a no-op unless a station host made this window a reading station's primary viewer.
-  // What waits for the related studies below (a surface shows the relevant prior when there is one) is reserved.
-  let settleRelated = () => {};
-  startSurfaces(entry, new Promise((resolve) => { settleRelated = resolve; }), decision);
-
   const related = sourceRelatedStudies(studySource);
   if (related.length > 0) {
     relatedStudies = related;
     seriesPanel.render(studyUid, relatedStudies);
   }
-  settleRelated(relatedStudies);
   // The panes reserved for a prior. Not awaited: a cold prior can take a while, and nothing below needs it.
   hangingController.relatedSettled(relatedStudies);
 
@@ -264,46 +272,6 @@ function sourceRelatedStudies(source) {
     seriesCount: 0,
     instanceCount: s.instanceCount || 0,
   }));
-}
-
-// A reading station host (window.DVReadingStation: not part of this viewer): SurfaceManager.decide for this
-// window, or null (no station, not the primary window, or it took longer than 2 s).
-function viewerStationDecision() {
-  const station = window.DVReadingStation;
-  if (typeof DV.SurfaceManager === "undefined" || !station || window.name !== station.PRIMARY_WINDOW) return Promise.resolve(null);
-  return Promise.race([
-    DV.SurfaceManager.decide(station, window).catch(() => null),
-    new Promise((resolve) => setTimeout(() => resolve(null), 2000)),
-  ]);
-}
-
-// Panes on the reading station's secondary screens (src/viewer/surface-manager.js): only with a station host.
-function startSurfaces(entry, related, decision) {
-  if (typeof DV.SurfaceManager === "undefined" || !window.DVReadingStation) return;
-  const hanging = hangingController;
-  const { reporting } = DV.DcmnormViewer ? DV.DcmnormViewer.plugins() : {};
-  try {
-    const manager = surfaceManager = new DV.SurfaceManager({
-      grid: viewportGrid,
-      studyStore,
-      source: studySource,
-      // The station resolved only after the open: the protocol is fitted to its sections now.
-      onResolved: (resolved) => hanging.stationResolved(resolved),
-      // A secondary window the user closed closes the set.
-      onStationClose: () => {
-        manager.closeAll();
-        window.close();
-      },
-      // Only with a host's own reporting (plugins.reporting): it has the window its editor goes in.
-      reporting: !!reporting,
-      onReportWindow: reporting && typeof reporting.onReportWindow === "function" ? (api) => reporting.onReportWindow(api) : null,
-    });
-    manager.start({ entry, related, decision, hanging: hanging.surfaceInput }).catch((error) => {
-      console.warn("[viewer] secondary screens failed", error && error.message ? error.message : error);
-    });
-  } catch (error) {
-    console.warn("[viewer] secondary screens failed", error && error.message ? error.message : error);
-  }
 }
 
 // Wires what is there from the start, before a study is open (DcmnormViewer.start, src/start.js). Returns what takes it
@@ -438,7 +406,9 @@ function showLocalSourceStatus() {
 // Builds the viewer over `source` (a StudySource: the WasmSource, or a host's) and opens `studyUid` (else the study
 // openStudyUid names). Returns teardown(): it closes the source (its decode pool) and removes the listeners this added.
 // Everything it made goes: the panes and their GPU textures, the caches, the parts' listeners and timers.
-function startViewer(source, studyUid) {
+// station: the host's HostStation (docs/viewer-host-contract.md section 7), if it has one. events: the session's
+// SessionEvents. teardown.layout is session.layout's LayoutState, teardown.surfaces session.windows' SurfaceManager.
+function startViewer(source, studyUid, { station = null, events = null } = {}) {
   if (studyUid) openStudyUid = studyUid;
   const mine = {
     live: () => session === mine,
@@ -494,6 +464,29 @@ function startViewer(source, studyUid) {
     }),
     onManage: (id) => DVHangingDialogs.openManage({ store: hangingStore, canOrg, id }),
   });
+  surfaceManager = new DV.SurfaceManager({
+    grid: viewportGrid,
+    studyStore,
+    source: studySource,
+    station: station ? new DVHostStation.HostStation(station) : null,
+    onSections: (sections) => { if (mine.live()) hangingController.stationResolved(sections); },
+    onChanged: () => { if (mine.live()) layoutState.changed(); },
+    onWindowClosed: () => { if (mine.live()) hangingController.keepCurrent(); },
+    onChecked: () => { if (mine.live()) seriesPanel.recheck(); },
+  });
+  seriesPanel.refusalOf = (entry) => (viewportGrid && viewportGrid.studyGuard ? viewportGrid.studyGuard(entry) : "");
+  layoutState = new DV.LayoutState({
+    grid: viewportGrid,
+    hanging: hangingController,
+    surfaces: surfaceManager,
+    studyStore,
+    onChange: (state) => { if (events) events.emit("layout-changed", state); },
+  });
+  viewportGrid.onLayoutChosen = () => { if (mine.live()) hangingController.keepCurrent(); };
+  viewportGrid.onLayoutChanged = () => { if (mine.live()) layoutState.changed(); };
+  const windowsReady = surfaceManager.prepare().catch((error) => {
+    console.warn("[screens] the other screens are not used:", error && error.message ? error.message : error);
+  });
   const unfollow = [
     DV.viewerConfig && DV.viewerConfig.onChange((changed) => followConfig(mine, changed)),
     DVDateFormat.onChange(() => followDateFormat(mine)),
@@ -524,28 +517,36 @@ function startViewer(source, studyUid) {
         studySource.connect({ attempts: 3 }),
       ]);
       if (!mine.live()) return;
-      await loadCurrentStudyAndRelated(mine);
+      await loadCurrentStudyAndRelated(mine, windowsReady);
       console.timeEnd("[viewer] total init");
     } catch (error) {
       // The window closing or navigating mid-load: leaving, not a failed load.
       if (pageLeaving || !mine.live()) return;
       console.error("Initialization error:", error);
       mine.say(error.message || "Failed to initialize viewer");
+      layoutState.fail(error);
     }
   })();
 
   let tornDown = false;
-  return function teardown() {
-    if (tornDown) return;
+  return Object.assign(teardown, { layout: layoutState, surfaces: surfaceManager });
+  // -> { close() } of the windows on other screens, which are blank and stay for the next viewer. Never throws: what is
+  // called here is the host's too (its source, its protocol store, its plugins).
+  function teardown() {
+    if (tornDown) return null;
     tornDown = true;
+    let windows = null;
     // A load still running is leaving, not failing.
     pageLeaving = true;
     session = null;
-    ofSession.release();
-    window.removeEventListener("beforeunload", onLeaving, { capture: true });
-    window.removeEventListener("pagehide", onLeaving);
     const closing = [
+      // First: every window is blank before anything else is done.
+      () => { windows = surfaceManager.close(); },
+      () => layoutState.close(),
       ...unfollow.filter(Boolean),
+      () => ofSession.release(),
+      () => window.removeEventListener("beforeunload", onLeaving, { capture: true }),
+      () => window.removeEventListener("pagehide", onLeaving),
       () => window.DVMovieSave && DVMovieSave.close(),
       () => window.DVReportTab && DVReportTab.close(),
       () => window.DVDocumentsWindow && DVDocumentsWindow.destroy(),
@@ -554,7 +555,6 @@ function startViewer(source, studyUid) {
       () => DV.KeyImages && DV.KeyImages.close(),
       () => window.DVMeasurementSave && DVMeasurementSave.close(),
       () => DV.ViewportContextMenu && DV.ViewportContextMenu.close(),
-      () => surfaceManager && surfaceManager.close(),
       () => hangingController && hangingController.close(),
       () => DV.toolbarOverflow && DV.toolbarOverflow.destroy(),
       () => source && typeof source.close === "function" && source.close(),
@@ -573,9 +573,10 @@ function startViewer(source, studyUid) {
     }
     if (!configOfHost) clientConfig = VIEWER_CLIENT_CONFIG;
     openStudyUid = "";
-    studySource = studyStore = seriesPanel = viewportGrid = surfaceManager = hangingController = null;
+    studySource = studyStore = seriesPanel = viewportGrid = surfaceManager = hangingController = layoutState = null;
     DV.toolbarOverflow = null;
-  };
+    return windows;
+  }
 }
 
 if (typeof module !== "undefined" && module.exports) module.exports = { VIEWER_CLIENT_CONFIG, viewerClientConfig };

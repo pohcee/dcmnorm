@@ -69,6 +69,7 @@ const session = await mount(document.querySelector("#viewer"), {
   // or
   source,        // a StudySource instance, or { kind, options } for a kind registered with DVStudySource.register
   studyUid,      // with a source: the study to open (default: the newest of source.studies())
+  station,       // a HostStation: the other screens, and a window for each (see "More than one screen")
   sink,          // the write seam's StudySink (DcmnormViewer.sink()): an object is yours, null is none; left out, an opened provider gets DVSinks.defaultSinkFor(provider) (folder writes, else downloads) and a host source gets none
   // identity: the viewer keeps the name the user gives (asked once, in #dv-identity-modal) in localStorage under
   // "dv-identity-name". plugins.identity ({ current(): {name, id?} | null | Promise }) replaces it: the host's identity is used
@@ -83,6 +84,8 @@ const session = await mount(document.querySelector("#viewer"), {
 });
 await session.opened;   // { studyUid } once a study is open
 session.contract        // "1.0": the host contract (major.minor) this viewer implements
+session.on("layout-changed", (state) => {});   // -> a function that takes the listener off (see "Layout")
+session.layout, session.windows                // see "Layout" and "More than one screen"
 session.configure({ dateFormat: "MM/DD/YYYY" });   // changes the config while the viewer runs
 await session.close();  // closes the viewer (decode workers ended, listeners removed) and leaves the element empty; -> true, or false when an extension objected and the reader stays (close({ ask: false }) asks nobody)
 ```
@@ -127,6 +130,140 @@ on the same element or another, works. From the call of `close()` on, nothing of
 page or in the next session, also when the source answers late: its requests are left without an answer, and the
 source's events are not heard any more.
 
+### More than one screen
+
+One page is the viewer's, the owner. It draws into windows that the host opens on other screens, the surfaces: the study
+is hung over all of them, each has the toolbar (whose Layout menu is for that screen), and shortcuts work in each. The
+host gives `mount` a `station`:
+
+```js
+const station = {
+  // Every screen that has a part in it. role "primary": the one this page is on; "viewer": gets a surface. Any other
+  // role is the host's own window. mmPerPx (millimetres per CSS pixel) is for true size; left out, 96 dpi is assumed.
+  screens: async () => [
+    { id: "left", role: "primary", bounds, mmPerPx: 0.23 },
+    { id: "right", role: "viewer", bounds, mmPerPx: 0.23 },
+  ],
+  // The window of that screen, or null when the browser blocked it.
+  openSurface: async (screenId) => {
+    const win = window.open("", `viewer-${screenId}`, "popup,left=1920,top=0,width=1920,height=1080");
+    if (win && win.location.href === "about:blank") win.location.replace("/viewer/src/surface/index.html");
+    return win;
+  },
+  focus() {},                          // brings the set to the front; called once after the windows were opened
+  onScreensChanged: (fn) => () => {},  // calls fn when screens came or went
+};
+await mount(element, { provider, station });
+session.windows.list();      // [{ screenId, state: "open" | "blank" | "closed" }], the "viewer" screens
+session.windows.closeAll();  // closes them; after session.close(), those that no later viewer has
+```
+
+- **The page in the windows** is `viewer/src/surface/index.html` (in the package `dcmnorm-viewer/surface/index.html`, the
+  file `src/surface/index.html`), from the same origin as the viewer's page. It needs
+  `script-src 'self'`, `style-src 'self'`, `font-src 'self'` and `img-src 'self' blob: data:`, loads
+  `../shell/viewer.css` beside it, and asks for nothing else. A page of the host's own will do too, if all it has is
+  `<script type="module" src=".../src/surface/index.js">`: everything in its body is replaced. Open it without
+  `noopener`, and give neither page a Cross-Origin-Opener-Policy that parts them: the viewer reaches into the window.
+- **The next study.** `session.close()` leaves the windows open and blank. The next `mount`, on the same page or on the
+  page loaded again, takes them over when `openSurface` returns them, which is what opening by name does (above); so no
+  window is opened anew, and nothing can be blocked.
+- **Two viewers and one window.** A viewer on another page of the host (a second tab) finds the same windows by their
+  names, and takes them: they go blank, the first viewer stops drawing there at once and says in its bar that another
+  viewer uses the screen. Only its "Open screen" takes the window back, never a change of the screens: until then a
+  viewer that another one took windows from doesn't open any either, also not on a screen that is new. A window that is
+  taken back gets what the hanging protocol has for it, not the layout that the reader had made there. A viewer only
+  ever closes windows that are its own.
+- **Screens that don't show.** Without a window (blocked, failed, closed by the reader) the study is on the others, and
+  a bar in the viewer says which screen is missing, with a button that opens it. A window that the reader closes doesn't
+  lay the others out again until the next hanging. A screen that the hanging has nothing for stays empty, with the
+  patient's details. `screens()` and `openSurface()` are waited for 2 s each; what comes later is used when it comes, and
+  of several answers the one to the latest question. For support the console has one line of it, with counts and no
+  names: `[screens] 2 other screens: 1 in use, 1 blocked by the browser`.
+- **The host's own code may throw.** When a viewer closes, the windows are blank before any function of the host is
+  called (what `onScreensChanged` gave, `close()` of a source), and one that throws keeps nothing else from closing. An
+  element that is taken out of the page without `session.close()` blanks the windows too; still, call it.
+- **The open study stays on the page's own window.** When the viewer picks the hanging protocol by itself, the screens
+  change, a window closes or the Layout menu is used, at least one pane of that window shows the study that was opened. A
+  pane that the reader filled stays: if there is no other, the window gets one pane more than was asked for. Only what
+  somebody asks for takes it away: a protocol that the reader picks or `applyProtocol` names, and `layout.set`.
+
+**Patient safety.** The viewer keeps to these, whatever the host does:
+
+1. Every window shows one patient: the open study, and studies with the same Patient ID and birth date. Both must be
+   there in both studies, and no two different issuers of the ID (Issuer of Patient ID), or the other study is refused;
+   with surfaces, also in the page's own window. This is checked whenever a study goes in a pane or over one, and four
+   times a second for what is on screen, so a header that is corrected counts. A pane that such a study was for says
+   so: "Not shown: this may be a different patient (no birth date to compare)". The list of studies says it too, and
+   has no pictures of that study. When the header is corrected, the message goes, and a series that the reader had put
+   in the pane is there again. A `source` with `samePatient(openStudyUid, studyUid)` decides this instead of the headers
+   (see "Host StudySource"): then only the open study and those it says `true` for are shown, and a pane that shows one
+   whose Patient ID, birth date or name is another than the open study's has that study's own in its top left corner, as
+   has a pane with an overlay of one.
+2. A surface blanks itself within a second when its owner is gone, or has another study open than the surface shows. It
+   looks five times a second, by itself; it doesn't depend on the owner telling it.
+3. All surfaces are blank before anything of the next study is drawn in any window. A window that can't show within a
+   second that it is blank is closed.
+4. Every window says who the patient is: name, ID and date of birth, as far as the study has them, in the toolbar, or in
+   a line of their own where the toolbar doesn't show all of them in full. No image is there before that is. No setting
+   takes it away. A study without a name and an ID says that.
+5. When the owner is closed, the surfaces close.
+
+**What these can't promise.** The surfaces and the owner are one program: windows of one origin that opened each other run
+in one process, on one thread.
+
+- While that thread is busy or hangs, nothing runs in any of them: a surface keeps its last picture for as long as it
+  lasts, longer than a second if need be, also when the owner's window is gone. Nothing new can be drawn meanwhile
+  either, so no second patient can come beside the first. If the process crashes, all of them go.
+- A browser may slow down or freeze a window that can't be seen (hidden, minimised). The rules then hold when it is seen
+  again: it covers itself before it is frozen, if the browser says so first (the `freeze` event), and looks at its owner
+  before it uncovers. A browser that freezes a window without saying so, and shows it again, shows its last picture
+  until the first check has run. No page can prevent that.
+- The values are compared as they are. Two patients whose files have the same stand-ins (an ID of "0" or "UNKNOWN", a
+  birth date of 19000101) are one patient to the viewer: a source that has such files must not offer one as the other's
+  prior.
+- A picture that the operating system keeps of a window (a preview in the task bar, a remote session that stands still)
+  is out of the page's reach.
+- When the host takes longer than 3 s to give back windows that are open already, the next study is drawn without
+  waiting for them: rule 2 has blanked them by then, unless the window was frozen.
+
+### Layout
+
+```js
+session.layout.get();               // a LayoutState
+await session.layout.set(state);    // lays out, and resolves with what was applied
+await session.layout.applyProtocol("builtin:mpr-quad");   // a hanging protocol by its id, as the Protocol menu does
+const off = session.on("layout-changed", (state) => {});
+
+// LayoutState
+{
+  screens: [{ screenId: "left", rows: 1, cols: 2, panes: [
+    { study, series, sop, frame, view: "stack", state: "ready" },
+    { view: "stack", state: "empty" },
+  ] }],
+  active: { screenId: "left", pane: 0 },
+  protocol: { id, name },           // the hanging protocol in force, if one is
+}
+```
+
+- `screens` has the page's own window first, whose `screenId` is the primary screen's ("main" without a `station`), then
+  each surface that shows the study. It is empty until the study is laid out, and after `close()`. Panes go row by row.
+- `view` is `"stack"`, `"tiles"`, `"slide"`, `"document"`, `"axial"`, `"coronal"`, `"sagittal"`, `"oblique"` or `"3d"`.
+  `frame` is there for a file with several frames, and counts from 0. A plane or a volume has no `sop`.
+- `state` is `"empty"`, `"waiting"` (nothing to see yet, or a pane kept for a prior), `"ready"` (a picture is shown, of
+  whatever quality) or `"failed"`. `"partial"` is not given yet.
+- `set(state)` lays out the screens it names and leaves the others. It ends the protocol, and the panes count as the
+  reader's choice. Layouts are 1x1, 1x2, 1x3, 1x4, 2x2, 2x4 and 3x3 (rows x columns): anything else gets the smallest
+  that holds it, or 3x3. `view` can ask for a stack, `"axial"`, `"coronal"`, `"sagittal"` and `"3d"`. Without a `study`
+  a series is of the open one. A pane that can't show what was asked (a series that isn't there, another patient's
+  study) is `"failed"`. `set` resolves when every pane has its series; the pictures come after it.
+- `set` for a screen without a window, as one that another viewer has, resolves without an error and the state that it
+  gives doesn't have that screen. No protocol is in force after it, so when the window comes (back) it is empty, with the
+  patient's details.
+- `set` and `applyProtocol` wait for a study that is being opened, and reject with an `AbortError` once the session is
+  closed. `applyProtocol` rejects for an id that there isn't.
+- `layout-changed` comes after the layout, what a pane shows (scrolling too) or the active pane has changed, at most ten
+  times a second, and never twice with the same state. It carries UIDs and the protocol's name, nothing of the patient.
+
 **Names before the first mount.** `DVStudySource.register`, `DVProviders`, `DVHooks` and the other `DV*` names below are
 there once the scripts are loaded. `mount` loads them; to use one earlier, `await load(element)` first (`load` is
 exported beside `mount`; it draws nothing).
@@ -154,8 +291,8 @@ or `window.DV_AUTOSTART = false` before `page.js` runs.
   damaged; so is one whose `modalities`, `bodyParts` or `descriptions` isn't a list. A damaged protocol is never chosen
   and isn't in the Protocol menu. "Manage my protocols" shows those the store lists, so that they can be deleted.
 - `reporting` is the host's own reporting. It replaces the built-in Report tab: with it, the Report tab is not shown and
-  the viewer saves no report SR or PDF. Where the viewer uses several screens, `reporting.onReportWindow(api)`, if it is
-  there, is given the window the host's editor can go in.
+  the viewer saves no report SR or PDF. A window of the host's own on another screen is the host's to open and fill: the
+  `station` names it with a role other than "viewer" ([More than one screen](#more-than-one-screen)).
 - `registrationStore` replaces the in-memory registration store. It also turns on "Save registration to study".
   Without it, a sink with `reg` turns that on too: the registration is written as a DICOM Spatial Registration (REG)
   through the sink. After the save the pane shows the saved REG; a later edit of the pair enables Save again, and the next
@@ -251,6 +388,7 @@ name may change in any release.
 | `dcmnorm-viewer` | `index.js` | `mount`, `load`, `CONTRACT` (this section) |
 | `dcmnorm-viewer/prepare` | `prepare.js` | [Preparing without a viewer](#preparing-without-a-viewer) |
 | `dcmnorm-viewer/hanging` | `hanging.js` | [What to fetch first, without a viewer](#what-to-fetch-first-without-a-viewer); `dcmnorm-viewer/hanging/vectors.json` are its test vectors |
+| `dcmnorm-viewer/surface` | `surface.js` | the page for a second screen ([More than one screen](#more-than-one-screen)), as a module; `dcmnorm-viewer/surface/index.html` is the page |
 | none | `classic/dcmnorm-viewer.js` | the viewer for a page opened from disk, below |
 
 The types (`*.d.ts`) are those of the entry points, and of what a host writes by the
@@ -277,7 +415,7 @@ first PDF, `pdf.js` from beside it, with elements, and starts its workers from `
 - A policy needs `blob:` in `worker-src` and `data:` in `font-src` and `img-src`, as above.
 - pdf.js has none of its own files there: a PDF that doesn't embed its fonts is drawn with the computer's, and a JPEG
   2000 or JBIG2 picture in a PDF may be missing.
-- `prepare` and `hanging` are not in it.
+- `prepare`, `hanging` and `surface` are not in it: such a page has one window.
 
 On a web server use the modules: a browser loads only what it needs of them, and can stream the WebAssembly.
 
@@ -426,6 +564,11 @@ config: {
   - `editOrgProtocols`: the organisation's hanging protocols can be used, not made or changed.
   - `exportImage`, `exportMovie`: no Save Image, no Save Movie.
 
+**On other screens** ([More than one screen](#more-than-one-screen)) all of it holds too: in the windows' toolbars, panes,
+menus, keys and mouse, also in one that opens later. Two things it doesn't change there. A window whose toolbar leaves the
+patient's ID or date of birth out (`patientBar`) says them in a line of its own. And `tools.hide` with `layout` or
+`protocol` takes the menu away, not `session.layout` or a layout that is there.
+
 **What a hidden tool leaves.** Hiding a tool never hides what a pane is, or a warning: the fusion line with its colour bar
 ("Fused: PT", "not aligned"), the link group, the window and the zoom stay as text, without their menus.
 
@@ -487,7 +630,7 @@ console, and a change the reader made is said to have failed. After `session.clo
 A store goes before the plugin of the same name.
 
 **From the host's own buttons.** `session.hanging.edit(id)` shows a protocol in "Manage my protocols" and returns whether
-there is one. `session.hanging.saveCurrentAs({ name, scope, auto, match })` stores what is on the screen and resolves with
+there is one. `session.hanging.saveCurrentAs({ name, scope, auto, match })` stores what is on the screens and resolves with
 the protocol; only `name` is needed. It rejects when there is nothing on the screen, when `scope` is neither `"personal"` nor
 `"org"`, when a member of `match` (`modalities`, `bodyParts`, `descriptions`) is no list of texts, and for `"org"` without
 `stores.protocols` or while `allow.editOrgProtocols` is false.
@@ -527,7 +670,7 @@ and open `examples/extension/`.
 
 | | |
 | --- | --- |
-| `commands.register({ id, title, icon?, shortcut?, when?, run })` | A command of the extension's. `icon` is the name of a Glyphicon of Bootstrap 3 (`"pencil"`). While `when()` isn't true it is shown disabled and its key does nothing. |
+| `commands.register({ id, title, icon?, shortcut?, when?, run })` | A command of the extension's. `icon` is the name of a Glyphicon of Bootstrap 3 (`"pencil"`). While `when()` isn't true it is shown disabled and its key does nothing. `run({ window })` gets the window it was asked in. |
 | `toolbar.add({ command, group, order? })` | A button for it, after the viewer's own; those of the same `group` are together. A title without an icon is cut at 160 px, the whole is in its tooltip. Where there is no room beside the patient's details, all of the extensions' buttons go into "More tools". |
 | `paneMenu.add({ command, order? })` | An entry at the end of a pane's menu. |
 | `panels.add({ id, title, side, mount(el), unmount(), resizable? })` | A place at the `"left"`, `"right"` or `"top"` of the images, which get smaller by it. |
@@ -547,7 +690,8 @@ corners have the viewer's own parts in them: the lines are in the top left there
 `text` and `when` are asked when something changes and once a second, so they have to answer at once, from what the
 extension knows already. All of an extension's together, for all panes and series, have 50 ms each time they are asked:
 over it three times running the extension is switched off. So it is after three answers of one `text` or `when` that took
-more than 50 ms each while they are asked once.
+more than 50 ms each while they are asked once, but not the first time the extension is asked. While they are asked once,
+`annotations.list()` and `keyImages.list()` give the same list again, the extension's own copy: sort or change a copy of it.
 
 **A text has the room that is there.** In a corner that is four lines of all extensions together, and no more than 42% of
 the pane's width; fewer in a small pane, down to none, because the viewer's own lines and marks are neither moved nor
@@ -563,6 +707,20 @@ A panel is clipped: nothing in it is drawn outside, however it is placed. A menu
 larger `ctx.session` has nothing. What the browser has works: a `<dialog>` in the panel, opened with `showModal()`, and an
 element with `popover` are drawn above the page. Open one only when the reader asked for it, as it lies over the images.
 
+**On other screens** ([More than one screen](#more-than-one-screen)) lines and badges are in the panes there too, by the
+same rules, and a pane's number counts on from window to window. Each window's toolbar has the extensions' buttons, with its
+own "More tools", and makes room for the patient's details first. One that is pressed there acts on a pane of that window:
+it makes one the active pane, if none of them is, as the viewer's own tools do. Whether it is shown disabled is, in every
+window, what `when()` says now. What it leads to:
+
+- A window that `run` opens: use `run({ window })` and `window.open(...)`, before anything is waited for. A browser lets
+  only the window that was clicked open another, and blocks it from any other.
+- Panels, the badges of studies and series, and "Switched off: ..." are on the viewer's own page only.
+- The question before closing is on the viewer's own page too, whichever window it was asked from. While it stands the
+  shortcuts do nothing in any window; the images on the other screens can be used with the mouse.
+
+A window that shows nothing any more (the viewer was closed, another one took the window) has none of their text left.
+
 **Shortcuts** are written as in `config.shortcuts`. One that the viewer has, by itself or by the config, or that another
 extension has, is left out with a line on the console that names both; the command stays, without a key. So are the
 browser's copy, cut, paste and select all. When
@@ -574,7 +732,7 @@ all, it answers false.
 
 **Closing.** `session.close()` asks the extensions first and resolves with false when the reader stays. "Open..." asks only
 what is there for `"change-study"`: an extension with something to lose needs both. The question is above every other
-dialog, the page's too, and while it stands only it can be used. `session.close({ ask: false })` asks nobody, and takes a
+dialog, the page's too, and while it stands only it can be used on that page. `session.close({ ask: false })` asks nobody, and takes a
 question that stands away: for signing out. Neither is anybody asked when the browser closes the page; for that the page
 has `beforeunload`. Before anything else of the viewer goes, `unmount()` is called for each panel and
 `ctx.signal` is aborted. What an extension has running of its own (timers, requests, listeners on the page) it ends then.
@@ -933,10 +1091,10 @@ document that is the only instance of its series.
   Choosing a series by any other means ends the wait at once, and a load that does not settle in 5 s no longer holds
   the wheel. An event with no vertical movement (a horizontal swipe, Shift+wheel) does nothing, in any tool (Zoom, MPR and 3D too). A Scroll drag is
   unchanged. A series the reader chose (the wheel, the next and previous series buttons, a thumbnail, a report's image
-  reference, a key image, a measurement of the Findings tab) stays in its pane when a host's reading station resolves
-  later and the protocol is fitted again, as long as that pane exists: a layout with fewer panes removes the others
-  with what they show. The same goes for MPR or 3D the reader opened in a pane the protocol hung without it, and for
-  an overlay the reader fused or removed. `src/viewer/wheel-series.js`.
+  reference, a key image, a measurement of the Findings tab) stays in its pane when a host's other screens
+  come later and the protocol is fitted again: the main window keeps as many panes as that takes. The same goes for MPR
+  or 3D the reader opened in a pane the protocol hung without it, and for an overlay the reader fused or removed.
+  `src/viewer/wheel-series.js`.
 - **Reference lines.** Linked panes draw only the reference line of the pane last scrolled, or last clicked with the
   crosshair, and that pane draws none. Until a pane is scrolled or clicked, and again when that pane leaves the link, the
   source is the active pane. "Lines from every pane" in the Link panel (off) draws every pane's line in every other.
@@ -1145,6 +1303,13 @@ ignored.
 - `mprReformat`;
 - `movie` (see [Save Movie](#save-movie)).
 
+A source that knows which studies are one patient's has `samePatient(openStudyUid, studyUid)`, which answers at once with
+`true` or `false`. It is the only question then: the studies' own Patient ID, birth date and name aren't compared. It is
+asked for every study but the open one that is to be shown (a pane, an overlay, a protocol's prior, documents), and again
+while it is on screen, so an answer that changes counts. Without it the viewer compares the headers ("More than one
+screen", patient safety, rule 1). Panes of two studies with different Patient IDs are still not registered to each other:
+they link by position only within one frame of reference.
+
 **Headers as DICOM JSON:** an instance's header may come as standard DICOM JSON (PS3.18 F.2, no Pixel Data) instead of
 being parsed from its file (`src/core/index/dicom-json.js`). `flatFromDicomJson(dcmnorm, dicom)` converts it with
 dcmnorm-wasm's own `writeJson` / `readJson`, so it gives the flat metadata the file header pass gives (text is read as
@@ -1175,8 +1340,8 @@ list's order, titled by the document's own title, else its series description.
 
 - Its title and name carry the patient and the study: `Documents - SYNTHETIC ALPHA - CT CHEST, 2026-11-01`.
 - It follows the active pane's study. Another study in the active pane, another opened study, or a patient other than the opened
-  study's closes it in the same turn, before the new study's first image is drawn. It shows nothing of another patient (same
-  PatientID and PatientBirthDate as the opened study).
+  study's closes it in the same turn, before the new study's first image is drawn. It shows nothing of another patient: the rule is
+  that of the panes ("More than one screen", patient safety, rule 1).
 - It closes with the viewer (`DVDocumentsWindow.destroy()` when the session closes, which also removes the button and every listener
   the viewer added, and the page's `pagehide`), and releases what it drew. A window the user closed is forgotten. A read that
   finishes after the window closed, the study changed or the session ended draws nothing and makes no blob URL.
@@ -1211,9 +1376,10 @@ Such a range is not a window that anybody set: a saved measurement or view of th
   doesn't apply the LUT, `dcmnorm` does.
 - **Windows below 1.** A window that the reader sets by dragging is the DICOM linear one, which has no widths below 1. An
   image of very small values (a rescale slope of 0.001) opens in its own range, but can't be adjusted finely by a drag.
-- **Multi-window.** The local viewer has no multi-window reading station. A host that adds secondary screens gets the
-  same viewport-kind toolbar and context menu there as in the main window (see
-  [Tools by viewport kind](#tools-by-viewport-kind)).
+- **Multi-window.** The viewer's own page has one window; more need a host
+  (see [More than one screen](#more-than-one-screen)). Dialogs (metadata, saving, the histogram) and the status line are
+  in the page's own window, also for a pane on another screen. `session.layout` doesn't set oblique planes, tiles or
+  zoom and window.
 - **Thumbnails.** When a series' thumbnail is replaced while the page is open (a reload adds a THUMBNAIL level, a
   key image's picture changes), the earlier picture's object URL is not revoked: an image on the page may still show
   it. Each is one small JPEG, held until the page closes.
