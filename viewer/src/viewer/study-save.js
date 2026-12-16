@@ -2354,6 +2354,22 @@
   }
 
   async function saveImageNow(c, controller) {
+    // The picture of now: the pane may be at another image once the name is given and the study is there. With another
+    // study or series in it by then (maybe since this one may not be shown any more) nothing is saved.
+    const series = () => (typeof controller.shownContent === "function" ? controller.shownContent().series : "");
+    const asked = series();
+    const shot = await controller.captureRgb();
+    if (ctx !== c) return emptyResult();
+    const moved = () => {
+      if (series() === asked) return false;
+      setStatus(c, "Not saved: the pane shows something else now");
+      return true;
+    };
+    if (moved()) return emptyResult();
+    if (!shot) {
+      setStatus(c, "Not saved: there is no image to save");
+      return emptyResult();
+    }
     let who;
     try {
       who = await identityApi().ensure(c.identity, { doc: root.document });
@@ -2375,12 +2391,7 @@
     const metadata = currentMetadata();
     if (ctx !== c) return emptyResult();
     if (!metadata) throw new Error("the study is not loaded yet");
-    const shot = await controller.captureRgb();
-    if (ctx !== c) return emptyResult();
-    if (!shot) {
-      setStatus(c, "Not saved: there is no image to save");
-      return emptyResult();
-    }
+    if (moved()) return emptyResult();
     const built = objectsApi().buildSecondaryCapture({
       facts: factsOf(metadata), metadata, rgb: shot.rgb, width: shot.width, height: shot.height, source: shot.ref || undefined,
       by: who.name, user: who.key, now: new Date(),

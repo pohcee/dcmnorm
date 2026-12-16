@@ -349,6 +349,13 @@ class PaneRegistration {
     return { moving: p, fixed, pairKey: DV.frPairKey(p.key, reading.key) };
   }
 
+  // The pair a pane's menu is about, with what its two panes show: the menu's entries are for these positions.
+  shownPair(controller) {
+    const pair = this._pairFor(controller);
+    if (!pair) return "";
+    return JSON.stringify([pair.pairKey, ...[pair.moving, pair.fixed].map((p) => p.controller.shownContent())]);
+  }
+
   // ---- Keeping the graph filled (PaneLinkController.refreshOverlays -> update) ----
 
   linkChanged(enabled) {
@@ -358,7 +365,10 @@ class PaneRegistration {
   update() {
     const panes = this._panes();
     // A pane that left its plane (3D: no basis, no linking) or its series ends an adjustment there.
-    if (this.adjusting && !this._volumetric(this._pane(this.adjusting.controller, panes))) this.cancelAdjust({ quiet: true });
+    if (this.adjusting) {
+      const p = this._pane(this.adjusting.controller, panes);
+      if (!this._volumetric(p) || p.key !== this.adjusting.movingKey) this.cancelAdjust({ quiet: true });
+    }
     if (this.link.enabled) {
       this._readDicomRegistrations(panes);
       const storedReady = this._loadStored(panes);
@@ -711,7 +721,7 @@ class PaneRegistration {
     const panes = this._panes();
     const p = this._pane(controller, panes);
     const ref = this._bestPaneOfFrame(panes, this.adjusting.fixedKey, p);
-    if (!p || !p.basis || !ref || !ref.basis) return true;
+    if (!p || !p.basis || p.key !== this.adjusting.movingKey || !ref || !ref.basis) return true;
     this._adjustMatrix((matrix) => {
       const centre = p.basis.mode === "mpr" ? p.basis.origin : DV.plgPatientPointFromPixel(p.basis, p.basis.width / 2, p.basis.height / 2);
       const mapped = DV.frApplyPoint(matrix, centre);
@@ -882,6 +892,8 @@ class PaneRegistration {
     if (!(controller.mprController && controller.mprController.active)) {
       if (typeof controller.activateMpr !== "function") return false;
       await controller.activateMpr("axial");
+      const p = this._pane(controller);
+      if (!p || p.key !== pair.moving.key) return false; // another series meanwhile
     }
     if (!controller.mprController || !controller.mprController.active) return false;
     const done = controller.mprController.setPlane(plane);
@@ -924,16 +936,18 @@ class PaneRegistration {
   }
 
   async _storeToStudy(pair, panes, readingKey, found) {
-    const known = this.records.get(DV.frPairKey(pair.moving.key, readingKey));
-    const record = found.edge.stored && known ? known : await this._persist(pair.moving.key, readingKey);
-    if (!record || !record.id || this._closed) return null;
     const instances = (p) => DV.getSeriesImageInstances(p.controller.selectedSeries || { instances: [] }).map((image) => {
       const md = p.controller.findInstanceMetadataBySop(image.seriesInstanceUID, image.sopInstanceUID) || {};
       return { sopClassUid: DV.plgText(md.SOPClassUID), sopInstanceUid: image.sopInstanceUID };
     }).filter((i) => i.sopClassUid && i.sopInstanceUid);
     const fixedPane = this._bestPaneOfFrame(panes, readingKey, pair.moving) || pair.fixed;
+    // Before the wait: the panes may show other series after it.
+    const [fixedInstances, movingInstances] = [instances(fixedPane), instances(pair.moving)];
+    const known = this.records.get(DV.frPairKey(pair.moving.key, readingKey));
+    const record = found.edge.stored && known ? known : await this._persist(pair.moving.key, readingKey);
+    if (!record || !record.id || this._closed) return null;
     const seq = frStudySaveStatusSeq();
-    const res = await this.api.store(record.id, { version: record.version, fixedInstances: instances(fixedPane), movingInstances: instances(pair.moving) });
+    const res = await this.api.store(record.id, { version: record.version, fixedInstances, movingInstances });
     if (this._closed) return res;
     if (this._showTheirs(res)) return res;
     // The host has the pair's record since, whatever came of the study: from now on that is the one.

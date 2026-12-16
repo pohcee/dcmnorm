@@ -13,7 +13,10 @@
  * buildItems(state) is pure (the item model from a plain state object; test/viewport-context-menu.test.js). open
  * reads that state from the toolbar and renders the menu in the pane's own document (a secondary screen's window
  * too): one menu at a time, closed by Escape, an outside press, a wheel, a scroll of what the pane is in, a resize, the
- * window losing focus or the grid's panes changing (ViewportGrid._afterPanesChanged).
+ * window losing focus or the grid's panes changing (ViewportGrid._afterPanesChanged). Also by something else in its pane,
+ * however it came there (a load that ends, a protocol, another window, a study that is withdrawn): it is compared in every
+ * frame (ViewportController.shownContent), and once more when an entry is chosen (perform). The same series at another image
+ * leaves the menu open; its entries for one image (ofImage) then do nothing, and the status line says so.
  *
  * The pane's HUD values open parts of it on their own (open({ only })): the registration line its Registration
  * menu, the image line its navigation menu (scroll tool, first/last, cine, Tiles, link group), the link chip the link menu,
@@ -773,9 +776,69 @@
     return -1;
   }
 
-  function perform(action, { grid, controller, tileCell = -1, tileImage = null }) {
+  const contentOf = (controller) => (call(controller, "shownContent") || null);
+
+  // The entries for how the pane shows its series, whatever image it is at. Any other is for the image that was clicked
+  // on, or for where the pane is (a registration).
+  const FOR_PANE = Object.freeze([
+    "measure", "tileGrid", "fusion", "wlPreset", "nativeZoom", "imageEdge", "linkGroup", "linkPanes", "paneAspect",
+    "mprView", "mprSlab", "mprProjection", "vrPreset", "vrCamera",
+  ]);
+  const RUNS_FOR_PANE = new Set([
+    "autoWindowLevel", "resetView", "maximize", "invert", "fit", "trueSize", "cine", "toggleVolumeRendering", "exitMpr",
+    "mprResetPlane", "openMprPanel", "vrShading", "vrCropReset", "vrClip", "vrClipFlip", "slidePinLevel", "slideFocalPlane",
+    "slideOpticalPath",
+  ]);
+  const CLICKS_FOR_IMAGE = new Set([CONTROLS.metadata, CONTROLS.saveImage, CONTROLS.saveImageDicom].map((c) => c.selector));
+
+  function ofImage(action) {
+    if (action.click) return CLICKS_FOR_IMAGE.has(action.click);
+    if (action.run) return !RUNS_FOR_PANE.has(action.run);
+    return !FOR_PANE.some((key) => Object.prototype.hasOwnProperty.call(action, key));
+  }
+
+  const imageSopAt = (controller, position) => {
+    const image = position && DV.getSeriesImageInstances(controller.selectedSeries)[position.imageIndex];
+    return image ? image.sopInstanceUID : null;
+  };
+  const presetAt = (controller, index) => JSON.stringify((controller.windowLevelPresets || [])[index] || null);
+  const registrationOf = (grid) => (grid.paneLink && grid.paneLink.registration) || null;
+
+  // What open() keeps of the pane for perform().
+  function holdTarget({ grid, controller, content, tileImage }) {
+    return {
+      content,
+      presets: (controller.windowLevelPresets || []).map((_, i) => presetAt(controller, i)),
+      tileSop: tileImage ? imageSopAt(controller, tileImage) : null,
+      pair: call(registrationOf(grid), "shownPair", controller),
+    };
+  }
+
+  // Why an entry of a menu that was opened on `held` may not act on what the pane has now, or "".
+  function staleReason(action, { grid, controller, tileImage, held }) {
+    if (!held || !held.content) return "";
+    const now = contentOf(controller);
+    if (now.series !== held.content.series) return "The pane shows something else than when its menu was opened: nothing was done";
+    const image = "The image changed while the menu was open: nothing was done";
+    // A tile's image is looked for in the grid (below), where it still is when the grid has scrolled.
+    if (action.run === "keyImage" && tileImage) return imageSopAt(controller, tileImage) === held.tileSop ? "" : image;
+    if (ofImage(action) && now.image !== held.content.image) return image;
+    if (action.wlPreset >= 0 && presetAt(controller, action.wlPreset) !== held.presets[action.wlPreset]) return image;
+    if (action.registration && call(registrationOf(grid), "shownPair", controller) !== held.pair) {
+      return "The panes of this registration changed while the menu was open: nothing was done";
+    }
+    return "";
+  }
+
+  // held: holdTarget's, from when the menu was opened.
+  function perform(action, { grid, controller, tileCell = -1, tileImage = null, held = null }) {
     // The menu closed first; if the panes changed meanwhile, the right-clicked pane is no longer the one to act on.
     if (!controller || controller.destroyed || grid.activeController !== controller) return;
+    const stale = staleReason(action, { grid, controller, tileImage, held });
+    if (stale) {
+      DV.setStatusText(stale);
+      return;
+    }
     if (action.click) {
       // The toolbar lives on the owner page, also for a menu opened on another screen.
       DV.$(action.click).trigger("click");
@@ -1070,10 +1133,12 @@
   // only: "registration" opens just the pane's Registration menu (a click on its HUD line); "windowLevel",
   // "zoom", "navigation" and "link" the menu of that HUD value. opener: the HUD button (Escape focuses it
   // again); anchor "above": the menu's bottom edge at clientY (a value at the pane's bottom edge); alignRight: its right
-  // edge at anchorRight.
-  function open({ grid, controller, clientX, clientY, only, opener = null, anchor = "below", alignRight = false, anchorRight = null }) {
+  // edge at anchorRight. content: the pane's shownContent() when it was asked for, if that was earlier.
+  function open({ grid, controller, clientX, clientY, only, opener = null, anchor = "below", alignRight = false, anchorRight = null, content = null }) {
     close();
     if (!grid || !controller) return false;
+    const now = contentOf(controller);
+    if (content && content.series !== now.series) return false;
     const doc = controller.doc || root.document;
     const win = controller.win || doc.defaultView || root;
     // The thumbnails' key-image menu (key-images.js) is the other custom menu: only one shows.
@@ -1093,7 +1158,8 @@
     const menu = renderMenu(doc, items);
     // The image of that tile, kept with the cell: the item acts on the image even if the grid scrolls under the menu.
     const tileImage = tileCell >= 0 ? tiles.cellPosition(tileCell) : null;
-    current = { doc, win, menu, subs: [], ctx: { grid, controller, tileCell, tileImage }, cleanup: [], opener };
+    const held = holdTarget({ grid, controller, content: content || now, tileImage });
+    current = { doc, win, menu, subs: [], ctx: { grid, controller, tileCell, tileImage, held }, cleanup: [], opener };
     wireMenu(menu);
     DV.layerOf(doc).appendChild(menu);
     const size = menu.getBoundingClientRect();
@@ -1125,6 +1191,13 @@
     listen(doc, "scroll", (event) => { if (!pane || (isIn(event.target) && place() !== opened)) close(); }, true);
     listen(win, "resize", () => close());
     listen(win, "blur", () => close());
+    let frame = null;
+    const watch = () => {
+      if (controller.destroyed || contentOf(controller).series !== held.content.series) return close();
+      frame = win.requestAnimationFrame(watch);
+    };
+    if (held.content) watch();
+    current.cleanup.push(() => win.cancelAnimationFrame(frame));
 
     const first = enabledItems(menu)[0];
     if (first) focusRow(first);

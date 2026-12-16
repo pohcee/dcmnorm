@@ -372,3 +372,70 @@ test("another stored registration of the pair: theirs is shown with its version,
     });
   }
 });
+
+// ---- other series in the panes meanwhile ----------------------------------------------------------------------------
+
+const manual = { moving: MOVING_FOR, fixed: FIXED_FOR, matrix: FR.frTranslation([3, 0, 0]), source: "manual", type: "translation" };
+
+test("a registration is stored with the images its panes had when it was asked for, not those that came since", async () => {
+  await withPage({}, async () => {
+    const { registration, registry, moving } = rig();
+    registry.setEdge(manual, { force: true });
+    const stored = [];
+    registration.api = {
+      save: async () => {
+        moving.controller.selectedSeries = { instances: [{ seriesInstanceUID: "2.25.7001", sopInstanceUID: "2.25.7001001" }] };
+        const side = (forUid) => ({ studyUid: STUDY, forUid });
+        return { status: 200, body: { ...manual, id: "R1", version: 1, moving: side(MOVING_FOR), fixed: side(FIXED_FOR) } };
+      },
+      store: async (id, body) => {
+        stored.push(body);
+        return { status: 500 };
+      },
+    };
+    registration._studyStore = registration.api;
+    await registration.saveToStudy(moving.controller);
+    assert.deepEqual(stored[0].movingInstances.map((i) => i.sopInstanceUid), ["2.25.6001001"]);
+  });
+});
+
+test("an adjustment ends when its pane shows a series of another frame, and moves nothing by it", async () => {
+  await withPage({}, async () => {
+    const { registration, registry, moving } = rig();
+    registration.link.enabled = false; // only the end of the adjustment is looked at
+    registry.setEdge(manual, { force: true });
+    registration.startAdjust(moving.controller);
+    const at = () => FR.frTranslationOf(registry.getEdge(MOVING_FOR, FIXED_FOR).matrix);
+    const before = at();
+    moving.key = "2.25.333";
+    moving.basis = { ...moving.basis, origin: [0, 0, 40] };
+    registration.interceptInteraction(moving.controller, "scroll");
+    assert.deepEqual(at(), before);
+    registration.update();
+    assert.equal(registration.adjusting, null);
+  });
+});
+
+test("the pane's menu registers the pair it was opened for, or nothing", async () => {
+  const { perform } = require("../src/viewer/viewport-context-menu.js");
+  await withPage({}, async () => {
+    const { registration, moving, fixed } = rig();
+    const said = [];
+    globalThis.DV.setStatusText = (text) => said.push(text);
+    const content = { series: "S", image: "1" };
+    moving.controller.shownContent = () => content;
+    let other = "1";
+    fixed.controller.shownContent = () => ({ series: "F", image: other });
+    const done = [];
+    registration.perform = (id) => done.push(id);
+    const grid = { activeController: moving.controller, paneLink: { registration } };
+    const held = { content, presets: [], tileSop: null, pair: registration.shownPair(moving.controller) };
+    const target = { grid, controller: moving.controller, held };
+    perform({ registration: "capture" }, target);
+    assert.deepEqual(done, ["capture"]);
+    other = "2"; // the other pane of the pair was scrolled
+    perform({ registration: "capture" }, target);
+    assert.deepEqual(done, ["capture"]);
+    assert.match(said.at(-1), /panes of this registration changed/);
+  });
+});
