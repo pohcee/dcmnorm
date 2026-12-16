@@ -31,6 +31,34 @@ test("two tabs: the bytes are whoever's has them, the state is the one said last
   assert.deepEqual(entries.ana.outbox.map((i) => [i.sop, i.state, !!i.bytes]), [["a", "failed", true], ["b", "failed", true]]);
 });
 
+test("which of two states is the newer one is told by the sending and by who said it, not by the time", () => {
+  const order = [
+    { state: "sending", n: 1 }, { state: "queued", n: 1 }, { state: "failed", n: 1 },
+    { state: "failed", n: 2, again: true }, { state: "queued", n: 2 }, { state: "failed", n: 2 }, { state: "stored", n: 1 },
+  ];
+  order.forEach((a, i) => order.forEach((b, j) => assert.equal(Outbox.beats(a, b), i > j, `${JSON.stringify(a)} over ${JSON.stringify(b)}`)));
+  assert.equal(Outbox.beats({ state: "failed", unsure: true }, { state: "sending", n: 1 }), false, "only that nobody knows");
+  assert.equal(Outbox.beats({ state: "failed" }, { state: "queued", n: 1 }), true, "a draft without the number: the first sending");
+  assert.equal(Outbox.beats({ state: "failed" }, { state: "queued", n: 2 }), false);
+  for (const [mine, theirs, left] of [[1, 1e15, "failed"], [1e15, 1, "failed"]]) {
+    const own = items(item("a", { state: "failed", error: "full", at: mine }), item("b", { at: mine }));
+    const entries = {};
+    Outbox.mergeOutboxes(entries, new Map([["ana", [Outbox.toDraft(item("a", { at: theirs })), Outbox.toDraft(item("b", { state: "failed", error: "full", at: theirs }))]]]), own, none);
+    assert.deepEqual([...own.values(), ...entries.ana.outbox].map((i) => i.state), [left, left, left, left]);
+  }
+  // What the host just said is of the newest sending, though this tab didn't know of that one.
+  const own = items(item("a", { state: "failed", error: "full", news: {} }));
+  const entries = {};
+  Outbox.mergeOutboxes(entries, new Map([["ana", [Outbox.toDraft(item("a", { n: 2 }))]]]), own, none);
+  assert.deepEqual([entries.ana.outbox[0].state, entries.ana.outbox[0].n], ["failed", 2]);
+  // An answer to an older sending takes nothing back; the host's word does.
+  const draftOf = (more) => draft([Outbox.toDraft(item("a", more))]);
+  const said = (w) => new Map([["a", w]]);
+  assert.equal(Outbox.applyToDraft(draftOf({ state: "failed", error: "full" }), said(word("queued", { n: 1, at: 1e15 }))), undefined);
+  assert.equal(Outbox.applyToDraft(draftOf({ state: "failed", error: "full" }), said(word("queued", { n: 2, at: 0 }))).users.ana.outbox[0].state, "queued");
+  assert.deepEqual(Outbox.applyToDraft(draftOf({ n: 3 }), said(word("failed", { at: 0 }))).users.ana.outbox.map((i) => [i.state, i.n]), [["failed", 3]]);
+});
+
 test("what is said goes into the stored draft; \"stored\" is the last word, and what its part has as unsaved keeps it known", () => {
   const a = Outbox.toDraft(item("a"));
   const said = (w) => new Map([["a", w]]);

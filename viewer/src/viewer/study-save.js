@@ -266,8 +266,9 @@
           let written = snap;
           unkept = "it kept changing while it was written";
           for (let i = 0; i < 5; i += 1) {
-            if (!(await queueDraft(c, written, { quiet: true }))) {
-              unkept = draftReason(c.lastDraftError);
+            const kept = await inTime(c, queueDraft(c, written, { quiet: true }), LATE);
+            if (kept === LATE || !kept) {
+              unkept = kept === LATE ? "the draft store doesn't answer" : draftReason(c.lastDraftError);
               break;
             }
             if (ctx !== c || c.me !== previous) return {};
@@ -393,8 +394,9 @@
     if (MS && typeof MS.claimOwn === "function") for (const sop of MS.claimOwn(key)) c.knownSops.add(sop);
     // The user's own entry (from an earlier session, or written here before a name change): merged into the session's work.
     if (!c.sink || typeof c.sink.loadDraft !== "function") return {};
-    await c.draftChain;
-    const entries = (await readDraftEntries(c)) || dict();
+    await inTime(c, c.draftChain);
+    const read = await readInTime(c);
+    const entries = read || dict();
     if (ctx !== c || c.me !== key) return {};
     c.untouched.delete(key);
     const sent = takeOutbox(c, entries[key], key);
@@ -402,7 +404,7 @@
     if (!entries[key]) {
       adoptSent(c);
       // The work made before the name moves now (the "" entry goes), not only at the next change.
-      if (c.draftKey === "" && canDraft(c)) await writeDraft(c);
+      if (c.draftKey === "" && canDraft(c)) await inTime(c, writeDraft(c));
       return {};
     }
     // Written back at once when there is something to merge or move ("" goes); else it stays as stored until a change.
@@ -413,7 +415,7 @@
       reviewSent(c);
       bringNewer(clean);
     }
-    if (write && canDraft(c)) await writeDraft(c);
+    if (write && canDraft(c)) await inTime(c, writeDraft(c));
     if (ctx !== c) return {};
     const said = broughtText(brought);
     const over = kiOverNow();
@@ -2002,8 +2004,10 @@
       c.lastDraftError = new Error(SWITCHED_OFF);
       return false;
     }
+    const news = [...c.out.values()].map((item) => [item, item.news]);
     try {
       await saveEntries(c, entries);
+      for (const [item, said] of news) if (item.news === said && c.inDraft.has(item.sop)) item.news = null;
       if (elsewhere.length && ctx === c) heardElsewhere(c, elsewhere);
       // Only once written: a failed write leaves the unnamed entry to be moved (and removed) by the next one.
       c.draftKey = snap.key;
@@ -2050,6 +2054,46 @@
       return false;
     });
     return c.draftChain;
+  }
+
+  const DRAFT_WAIT_MS = 5000;
+  const LATE = Symbol("late");
+  const UNREAD = "The study's draft can't be read yet, as the draft store doesn't answer: unsaved work of an earlier session is shown once it does";
+
+  // What `promise`, of the draft store, gives; `late` once it has taken DRAFT_WAIT_MS, or when the study is closed. A store that has
+  // left something unanswered isn't waited for again until it has answered: no save hangs on it, nor waits more than once.
+  async function inTime(c, promise, late) {
+    const wait = c.unanswered.size ? 0 : Number.isFinite(c.deps.draftWaitMs) ? c.deps.draftWaitMs : DRAFT_WAIT_MS;
+    let timer = null;
+    const over = new Promise((resolve) => { timer = setTimeout(() => resolve(LATE), wait); });
+    const closed = c.closed.then(() => LATE);
+    const got = await Promise.race([promise, over, closed]);
+    clearTimeout(timer);
+    if (got !== LATE) return got;
+    c.unanswered.add(promise);
+    const answered = () => c.unanswered.delete(promise);
+    promise.then(answered, answered);
+    return late;
+  }
+
+  // The stored entries, or null: unread (readDraftEntries), or not read yet. In that case they are brought in by a write, as soon as the
+  // store answers (persistDraftNow).
+  async function readInTime(c) {
+    const reading = readDraftEntries(c);
+    const entries = await inTime(c, reading, LATE);
+    if (entries !== LATE) return entries;
+    c.entriesUnread = true;
+    reading.then((read) => {
+      if (c.status === UNREAD) setStatus(c, "");
+      if (read && ctx === c && canDraft(c)) writeDraft(c);
+    });
+    return null;
+  }
+
+  // That no copy is kept on this computer, while the draft store doesn't answer, for the end of a status line; or "".
+  function noCopyNote(c) {
+    if (!canDraft(c) || !c.unanswered.size) return "";
+    return `; no copy is kept on this computer, as the draft store doesn't answer${unsettled(c).length || hasSavable(null) ? ": keep the viewer open until it is saved" : ""}`;
   }
 
   // Writes the current user's draft now: every part with dirt, or none (their entry removed) when no part has any.
@@ -2149,12 +2193,13 @@
   }
 
   async function start(c) {
-    const read = await readDraftEntries(c);
+    const read = await readInTime(c);
     // Unread at open: the first write that can read brings the user's own entry in (once) and merges into the others.
     c.entriesUnread = !read;
     const entries = read || dict();
     if (ctx !== c) return;
     if (c.newerDraft) draftProblem(c, c.lastDraftReadError, false);
+    else if (c.unanswered.size) setStatus(c, UNREAD);
     const me = await currentUserKey(c);
     if (ctx !== c) return;
     // The work made before any name was known ("", and a v1 draft without a user) is restored; then the current user's
@@ -2315,17 +2360,11 @@
 
   // The SOP Instance UIDs that a store() of this page has and hasn't answered for, of a closed study too.
   const storing = new Set();
-  const DRAFT_WAIT_MS = 5000;
 
   // The draft with what is about to be sent, before it is: a page that goes meanwhile loses nothing. A draft that can't be written,
-  // or takes too long, doesn't stop the save (see looseNote, draftProblem).
+  // or takes too long, doesn't stop the save (see looseNote, noCopyNote, draftProblem).
   async function draftFirst(c) {
-    if (!canDraft(c)) return;
-    const wait = Number.isFinite(c.deps.draftWaitMs) ? c.deps.draftWaitMs : DRAFT_WAIT_MS;
-    let timer = null;
-    const late = new Promise((resolve) => { timer = setTimeout(resolve, wait); });
-    await Promise.race([writeDraft(c, { quiet: true }), late, c.closed]);
-    clearTimeout(timer);
+    if (canDraft(c)) await inTime(c, writeDraft(c, { quiet: true }));
   }
 
   // After a store: the error, the download fallback and what "Download instead" re-runs.
@@ -2361,6 +2400,8 @@
   //     come, so its bytes stay, until "stored", a newer object, or LISTED_MS have passed.
   //   - "failed": no list settles it. Save sends it again, or the reader gives it up (discardFailed).
   //   - "sending": nobody knows whether it arrived. Listed, it did; else it is unsaved work.
+  // Two tabs, or two computers that share a draft, may know different things of it: which is the newer is told by the number of the
+  // sending and by who said it, never by a clock (Outbox.beats).
   // One that fails is unsaved work again: Save sends the same object, with the same SOP Instance UID, so that nothing is there twice
   // if it did arrive. Where a change made since has to be saved anyway, the new object stands for it: its marker also names what
   // the failed one was to replace (withHidden).
@@ -2389,16 +2430,24 @@
   const withHidden = (sops, each) => Outbox.withHidden(ctx && ctx.out, sops, each);
   // What of `user` isn't settled yet of a marker set.
   const sentSet = (user, set) => [...ctx.out.values()].filter((item) => item.user === user && item.marker.set === set);
-  const say = (item, word) => Object.assign(item, { state: word.state, error: word.error || "", at: Date.now(), listedAt: 0, unsure: !!word.unsure });
+  // host: it is the host's word (or the sink's refusal), which counts whatever a draft says of the same or a later sending.
+  const say = (item, word, host) =>
+    Object.assign(item, { state: word.state, error: word.error || "", at: Date.now(), listedAt: 0, unsure: !!word.unsure, again: false, news: host ? {} : null });
   // Of this session's items: what the reader is still told something of.
   const unsettled = (c) => [...c.out.values()].filter((item) => item.state === "failed" || Outbox.onItsWay(item));
 
-  // What is given to the sink, as items. One that was sent before stays as it is until the answer. -> the new ones' SOPs
+  // What is given to the sink, as items. One that was sent before stays as it is until the answer, but it is another sending of it.
+  // -> the new ones' SOPs
   function putSent(c, objects, handlers, supersedes) {
     const fresh = new Set();
     for (const object of objects) {
       const sop = object.sopInstanceUid;
-      if (c.out.has(sop)) continue;
+      const before = c.out.get(sop);
+      if (before) {
+        before.sent = before.n = before.n + 1;
+        Object.assign(before, { again: before.state === "failed", news: null });
+        continue;
+      }
       fresh.add(sop);
       c.dropped.delete(sop);
       const marker = markerJson(object) || {};
@@ -2407,7 +2456,7 @@
         sop, study: object.studyUid || c.studyUid, series: object.seriesUid, kind: object.kind, part: handler ? handler.name : null,
         user: marker.user ? String(marker.user).toLowerCase() : c.me, state: "sending", error: "", supersedes: (Array.isArray(marker.supersedes) ? marker.supersedes : supersedes || []).slice(),
         marker, records: recordsJson(object), ids: recordIds(object), kept: (handler && handler.kept && handler.kept[sop]) || null, object,
-        at: Date.now(), listedAt: 0, unsure: false, unseen: false, shown: false,
+        n: 1, sent: 1, again: false, news: null, at: Date.now(), listedAt: 0, unsure: false, unseen: false, shown: false,
       });
     }
     return fresh;
@@ -2424,7 +2473,7 @@
       const item = c.out.get(sop);
       if (errors.has(sop)) {
         if (fresh.has(sop)) drop(c, sop);
-        else if (item) say(item, { state: "failed", error: errors.get(sop) });
+        else if (item) say(item, { state: "failed", error: errors.get(sop) }, true);
         continue;
       }
       if (!queued.has(sop) && !stored.has(sop)) continue;
@@ -2434,12 +2483,18 @@
         doneWith(c, sop);
         continue;
       }
-      // What was said of it before store() had answered.
-      say(item, c.early.get(sop) || { state: "queued" });
-      c.early.delete(sop);
+      answered(c, item);
       Object.assign(item, { unseen: false, shown: false });
     }
     sentChanged(c);
+  }
+
+  // store() queued it; what was said of it before that counts more, here (early) or where the draft was told (beats).
+  function answered(c, item) {
+    const early = c.early.get(item.sop);
+    c.early.delete(item.sop);
+    if (early) say(item, early, true);
+    else if (!Outbox.beats(item, { state: "queued", n: item.sent })) say(item, { state: "queued" });
   }
 
   // The answer to what was sent before the study was closed, for its draft; and for the same study, when it is open again by now.
@@ -2452,7 +2507,7 @@
       if (!item) continue;
       if (errors.has(sop)) {
         // Its part is in the draft as unsaved.
-        const word = { state: fresh.has(sop) && item.part ? "gone" : "failed", error: errors.get(sop), at };
+        const word = { state: fresh.has(sop) && item.part ? "gone" : "failed", error: errors.get(sop), at, n: item.sent };
         if (word.state === "gone") drop(c, sop);
         else say(item, word);
         words.set(sop, word);
@@ -2462,10 +2517,10 @@
         if (c.out.has(old)) words.set(old, { state: "gone", at });
         doneWith(c, old);
       }
-      const word = { ...(res.stored.includes(sop) ? { state: "stored" } : c.early.get(sop) || { state: "queued" }), at };
-      c.early.delete(sop);
+      const early = c.early.get(sop);
+      const word = { ...(res.stored.includes(sop) ? { state: "stored" } : early || { state: "queued", n: item.sent }), at };
       if (word.state === "stored") doneWith(c, sop);
-      else say(item, word);
+      else answered(c, item);
       words.set(sop, word);
     }
     tellDraft(c, words);
@@ -2476,12 +2531,14 @@
       const item = now.out.get(sop);
       if (!item || now.sending.has(sop) || now.settled.has(sop)) continue;
       if (word.state === "stored") arrived(now, [item]);
-      else if (word.error) {
-        say(item, { state: "failed", error: word.error });
-        failedNow(now);
-      } else if (word.state === "gone") doneWith(now, sop);
-      else say(item, word);
+      else if (word.state === "gone") doneWith(now, sop);
+      else if (!word.n || Outbox.beats(word, item)) {
+        say(item, word, !word.n);
+        item.n = word.n || item.n;
+        if (word.state === "failed") failedNow(now);
+      }
     }
+    renewLine(now);
     sentChanged(now);
   }
 
@@ -2510,13 +2567,30 @@
   }
 
   // Failed, the host has no onStatus, and the storage lists it: somebody is wrong, and only the reader can say what to do.
-  function contradicted(c, item) {
-    const tells = !!c.source && typeof c.source.instanceState === "function";
-    return item.state === "failed" && !c.offStatus && !!item.object && (tells || !item.shown) && atStorage(c, item);
-  }
+  const contradicted = (c, item) => item.state === "failed" && !c.offStatus && !!item.object && listedThere(c, item);
+
+  // Whether the storage lists it, as far as can be told: one shown from the draft's copy is in the study's list by that, so only a
+  // source that says what is the storage's own can say it of that one.
+  const listedThere = (c, item) => (!item.shown || (!!c.source && typeof c.source.instanceState === "function")) && atStorage(c, item);
 
   // What the reader can give up: what has no other way to go than to be stored, and what the storage has anyway.
   const discardable = (c) => failedSent(c).filter((item) => !item.part || contradicted(c, item));
+
+  // The question before that: what is true of them.
+  function discardQuestion(c) {
+    const items = discardable(c);
+    if (!items.length) return "";
+    const n = items.length;
+    const listed = items.filter((item) => listedThere(c, item)).length;
+    const maybe = items.filter((item) => (item.unsure || item.again) && !listedThere(c, item)).length;
+    const rest = n - listed - maybe;
+    const of = (count, one, many) => (count === n ? (n === 1 ? `It ${one}` : `They ${many}`) : `${count} of them ${count === 1 ? one : many}`);
+    const said = [];
+    if (rest) said.push(`${of(rest, "is", "are")} not kept anywhere else and can't be brought back.`);
+    if (maybe) said.push(`${of(maybe, "may have arrived", "may have arrived")} at the server: the viewer was closed before that was known. If not, ${maybe === 1 ? "it" : "they"} can't be brought back.`);
+    if (listed) said.push(listed === n ? `The study's storage lists ${n === 1 ? "it" : "them"}; nothing is sent again.` : `The study's storage lists ${listed} of them.`);
+    return `Discard the viewer's copy of ${plural(n, "object")} that could not be stored? ${said.join(" ")}`;
+  }
 
   // Gives up the current user's failed objects that can be (the UI asks first). -> how many
   function discardFailed() {
@@ -2524,12 +2598,18 @@
     if (!c || c.saving || c.sending.size) return 0;
     const items = discardable(c);
     if (!items.length) return 0;
-    const shown = items.filter((item) => !atStorage(c, item)).map((item) => item.sop);
+    const shown = items.filter((item) => !listedThere(c, item)).map((item) => item.sop);
     for (const item of items) {
       for (const [set, sop] of [...c.regStored]) if (sop === item.sop) c.regStored.delete(set);
       doneWith(c, item.sop);
     }
-    if (shown.length && c.source && typeof c.source.dropObjects === "function") c.source.dropObjects(c.studyUid, shown);
+    if (shown.length && c.source && typeof c.source.dropObjects === "function") {
+      c.source.dropObjects(c.studyUid, shown);
+      // A source that says what changes in its studies says this too.
+      if (typeof c.source.studyState !== "function" && c.studyStore && typeof c.studyStore.reloadStudyMetadata === "function") {
+        Promise.resolve(c.studyStore.reloadStudyMetadata(c.studyUid)).catch(() => {});
+      }
+    }
     setStatus(c, `Discarded ${plural(items.length, "object")} that could not be stored`);
     sentChanged(c);
     writeDraft(c);
@@ -2559,7 +2639,7 @@
     const mine = failedSent(c);
     if (mine.length) {
       const there = mine.filter((item) => contradicted(c, item)).length;
-      const unkept = `${there ? `; the study's storage has ${there === mine.length ? (there === 1 ? "it" : "them") : `${there} of them`} all the same: what needn't be saved again can be discarded in the Save menu` : ""}${looseNote(c, mine)}`;
+      const unkept = `${there ? `; the study's storage has ${there === mine.length ? (there === 1 ? "it" : "them") : `${there} of them`} all the same: what needn't be saved again can be discarded in the Save menu` : ""}${looseNote(c, mine) || noCopyNote(c)}`;
       said.push(`Not saved${where ? ` (${where})` : ""}: ${plural(mine.length, "object")} could not be stored (${reasonsOf(mine)}); use Save to send ${mine.length === 1 ? "it" : "them"} again${unkept}`);
     }
     const others = new Map();
@@ -2567,7 +2647,18 @@
     for (const [user, items] of others) {
       said.push(`Not saved${where ? ` (${where})` : ""}: ${plural(items.length, "object")} of ${nameOf(c, user) || "another user"} could not be stored (${reasonsOf(items)}): kept for ${nameOf(c, user) || "them"}`);
     }
-    if (said.length) setStatus(c, said.join("; "));
+    if (!said.length) return;
+    setStatus(c, said.join("; "));
+    c.failedLine = c.status;
+  }
+
+  // The status line still says what failed: as it is now.
+  function renewLine(c) {
+    if (ctx !== c || !c.failedLine || c.status !== c.failedLine) return;
+    const open = unsettled(c);
+    const waiting = open.filter(Outbox.onItsWay).length;
+    if (open.length > waiting) sayFailed(c);
+    else setStatus(c, waiting ? `Saving ${plural(waiting, "object")}...` : "Your earlier work is saved");
   }
 
   // What has no part and the draft has no room for: with the page it is gone.
@@ -2602,6 +2693,10 @@
   function onStatus(c, given) {
     const said = Outbox.statusOf(given);
     if (!said || c.settled.has(said.sop)) return;
+    if (said.state === "failed" && c.past.has(said.sop) && !c.out.has(said.sop)) {
+      c.out.set(said.sop, c.past.get(said.sop));
+      c.dropped.delete(said.sop);
+    }
     const item = c.sending.has(said.sop) ? null : c.out.get(said.sop);
     if (!item) {
       sayEarly(c, said);
@@ -2611,11 +2706,15 @@
       if (c.started) lookAtEarly(c);
       return;
     }
-    if (said.state === "stored") arrived(c, [item]);
-    else if (item.state !== "failed" || item.error !== said.error) {
-      say(item, said);
-      failedNow(c);
+    if (said.state === "stored") {
+      arrived(c, [item]);
+      return;
     }
+    const known = item.state === "failed" && item.error === said.error;
+    say(item, said, true);
+    // Said again, it may be of another tab's sending, that the draft has.
+    if (known) writeDraft(c);
+    else failedNow(c);
   }
 
   function sayEarly(c, said) {
@@ -2647,7 +2746,24 @@
   function heardElsewhere(c, items) {
     for (const item of items) if (item.state === "stored") doneWith(c, item.sop);
     if (items.some((item) => item.state === "failed" && item.user === c.me)) sayFailed(c);
+    else renewLine(c);
     sentChanged(c);
+  }
+
+  // While it isn't known here whether something arrived, another tab may still be sending it: what that is told is looked for in the
+  // draft, less and less often, for two minutes.
+  function watchDraft(c, wait = 500) {
+    if (c.watching) cancel(c.watching);
+    c.watching = later(async () => {
+      c.watching = null;
+      const unsure = () => (ctx === c && canDraft(c) && !c.unanswered.size ? sentOf(c, c.me).filter((item) => item.unsure && !c.sending.has(item.sop)) : []);
+      if (!unsure().length) return;
+      const entry = ((await readDraftEntries(c)) || dict())[c.me];
+      const stored = new Map((entry && Array.isArray(entry.outbox) ? entry.outbox : []).filter(isObj).map((item) => [item.sop, item]));
+      const open = unsure();
+      if (open.some((item) => stored.has(item.sop) && Outbox.beats(stored.get(item.sop), item))) writeDraft(c, { quiet: true }); // it takes them in
+      else if (open.length && wait < 60000) watchDraft(c, wait * 2);
+    }, wait);
   }
 
   // Whether the storage has the object itself: not only the viewer's own copy of it.
@@ -2695,18 +2811,11 @@
 
   const CLOSED_BEFORE = "the viewer was closed before it was known whether it arrived";
 
-  // What is found out here is no word of anybody's: the time of the item's state stays, so that what another tab was told counts
-  // (Outbox.mergeOutboxes).
+  // What is found out here is no word of anybody's: what another tab was told counts more (Outbox.beats).
   async function checkSentNow(c) {
-    const found = (item, word) => {
-      const { at } = item;
-      Object.assign(say(item, word), { at });
-    };
     const unseen = [...c.out.values()].filter((item) => item.unseen && item.user === c.me && !c.sending.has(item.sop));
     if (!unseen.length || !currentMetadata()) return;
     const replaced = replacedIn(currentMetadata(), c.me);
-    // One shown from the draft's copy is in the study's list by that: only a source that says what is the storage's own settles it.
-    const tells = !!c.source && typeof c.source.instanceState === "function";
     const studyState = c.source && typeof c.source.studyState === "function" ? c.source.studyState(c.studyUid) : null;
     const complete = !studyState || studyState.listing === "complete";
     const now = Date.now();
@@ -2714,28 +2823,35 @@
     let lost = false;
     for (const item of unseen) {
       const known = item.state === "failed" && !item.unsure;
-      const listed = (tells || !item.shown) && atStorage(c, item);
-      if (replaced.has(item.sop) || (listed && !known && (item.state === "stored" || !c.offStatus || (item.listedAt && now - item.listedAt > Outbox.LISTED_MS)))) {
+      const listed = listedThere(c, item);
+      if (replaced.has(item.sop) || (listed && !known && (item.state === "stored" || !c.offStatus))) {
         doneWith(c, item.sop);
+        changed = true;
+      } else if (listed && !known && item.listedAt && now - item.listedAt > Outbox.LISTED_MS) {
+        // Out of the draft; a "failed" while the study is still open finds it here.
+        c.past.set(item.sop, item);
+        drop(c, item.sop);
         changed = true;
       } else if (known || item.state === "stored") continue;
       else if (listed && !item.listedAt) {
-        found(item, { state: "queued" });
+        say(item, { state: "queued" });
         item.listedAt = now;
         changed = true;
       } else if (!listed && complete && item.listedAt) {
         item.listedAt = 0;
         changed = true;
       } else if (!listed && complete && item.state === "sending" && !storing.has(item.sop)) {
-        found(item, { state: "failed", error: CLOSED_BEFORE, unsure: true });
+        say(item, { state: "failed", error: CLOSED_BEFORE, unsure: true });
         changed = true;
         lost = true;
       }
     }
     if (changed) {
       sentChanged(c);
+      if (lost) watchDraft(c);
       if (c.started && lost) sayFailed(c);
       else if (c.started && !unsettled(c).length) setStatus(c, "Your earlier work is saved");
+      else renewLine(c);
       if (canDraft(c)) writeDraft(c);
     }
     if (!complete) return;
@@ -2780,7 +2896,7 @@
         continue;
       }
       const supersedes = Array.isArray(marker.supersedes) ? marker.supersedes.slice() : [];
-      c.out.set(sop, { sop, study: c.studyUid, series: "", kind: set.split(":")[0], part, user, state: "failed", error: said.error, supersedes, marker, records: null, ids: [], kept: null, object: null, at: Date.now(), listedAt: 0, unsure: false, unseen: false, shown: false });
+      c.out.set(sop, { sop, study: c.studyUid, series: "", kind: set.split(":")[0], part, user, state: "failed", error: said.error, supersedes, marker, records: null, ids: [], kept: null, object: null, n: 1, sent: 1, again: false, news: {}, at: Date.now(), listedAt: 0, unsure: false, unseen: false, shown: false });
       changed = true;
     }
     if (!changed) return;
@@ -2808,7 +2924,7 @@
       c.out.set(sop, item);
       const said = c.early.get(sop);
       c.early.delete(sop);
-      if (said) say(item, said);
+      if (said && item.state !== "stored") say(item, said, true);
       if (item.state !== "stored") continue;
       // At the server: its part may have it as unsaved, so it is told of it, until the study lists it.
       c.settled.add(sop);
@@ -2915,7 +3031,7 @@
     if (said.state === "stored") {
       doneWith(c, said.sop);
       if (!c.out.size) c.offStatus();
-    } else say(c.out.get(said.sop), said);
+    } else say(c.out.get(said.sop), said, true);
     tellDraft(c, new Map([[said.sop, { ...said, at: Date.now() }]]));
   }
 
@@ -2930,7 +3046,7 @@
     if (!c || !c.everOffered) return "";
     const st = state();
     const n = totalOf(st.dirty);
-    const lost = !canDraft(c) || c.newerDraft || c.unavailableShown || !!(c.lastError && c.lastError.kind === "draft") || (!!st.dirty.objects && loose(c).length > 0);
+    const lost = !canDraft(c) || c.newerDraft || c.unavailableShown || !!(c.lastError && c.lastError.kind === "draft") || c.unanswered.size > 0 || (!!st.dirty.objects && loose(c).length > 0);
     const said = [];
     if (c.saving || c.sending.size) said.push("Your work is being saved.");
     else if (n && (lost || !onlyLost)) {
@@ -2945,7 +3061,9 @@
   async function finishDraft(c) {
     if (ctx !== c || !canDraft(c)) return; // closed meanwhile: the closed study's draft stays
     // What is left (downloaded objects are not in the study's folder: flagged until they are), or the user's entry cleared.
-    await writeDraft(c);
+    const said = noCopyNote(c);
+    await inTime(c, writeDraft(c));
+    if (ctx === c && !said && noCopyNote(c)) setStatus(c, c.status + noCopyNote(c));
   }
 
   async function runSave(c, only) {
@@ -3118,7 +3236,7 @@
     if (!failed.length && buildError) c.lastError = buildError;
     const result = { stored: res.stored, ...queued, failed, skipped };
     const { now: asItIs, late } = sinceAnswered(c, res.queued, result);
-    let text = describe(c, asItIs, verbOf(c.sink)) + note + looseNote(c);
+    let text = describe(c, asItIs, verbOf(c.sink)) + note + (looseNote(c) || noCopyNote(c));
     if (buildError) text += `; ${buildError.kind} could not be built (${msg(buildError.error)})`;
     setStatus(c, text);
     if (late) sayFailed(c);
@@ -3237,9 +3355,9 @@
     c.lastError = null;
     noteFailures(c, encoded, failed, sup, []);
     const { now, late } = sinceAnswered(c, res.queued, { stored: res.stored, failed, skipped: [] });
-    setStatus(c, describe(c, now, verbOf(c.sink)) + note + looseNote(c));
+    setStatus(c, describe(c, now, verbOf(c.sink)) + note + (looseNote(c) || noCopyNote(c)));
     if (late) sayFailed(c);
-    await writeDraft(c); // the objects themselves are kept until they are at the server
+    await finishDraft(c); // the objects themselves are kept until they are at the server
     return { stored: res.stored, ...queued, failed };
   }
 
@@ -3591,12 +3709,8 @@
       if (!c.saving) downloadInstead().then(notify, notify);
     });
     listen(discardItem, () => {
-      const n = c.saving ? 0 : discardable(c).length;
-      const there = n && discardable(c).every((item) => contradicted(c, item));
-      const ask = there
-        ? `Discard the viewer's copy of ${plural(n, "object")} that could not be stored? The study's storage lists ${n === 1 ? "it" : "them"}; nothing is sent again.`
-        : `Discard ${plural(n, "object")} that could not be stored? ${n === 1 ? "It is" : "They are"} not kept anywhere else and can't be brought back.`;
-      if (n && typeof root.confirm === "function" && root.confirm(ask)) discardFailed();
+      const ask = c.saving ? "" : discardQuestion(c);
+      if (ask && typeof root.confirm === "function" && root.confirm(ask)) discardFailed();
     });
     listen(get("dv-save-toggle"), () => refresh());
     return {
@@ -3639,9 +3753,11 @@
       ownRemoved: new Map(),
       draftChain: Promise.resolve(),
       draftTimer: null,
+      unanswered: new Set(), // what the draft store was asked and hasn't answered in time (inTime)
       out: new Map(), // what was sent and isn't at the server yet (see "on its way to the server")
       settled: new Set(), // the SOPs of it that are done with
-      dropped: new Set(), // the SOPs of it that the sink refused: their parts have them as unsaved
+      dropped: new Set(), // the SOPs of it that the sink refused (their parts have them as unsaved), and those of `past`
+      past: new Map(), // sop -> item: listed for LISTED_MS without a word of the host, so no draft has them any more
       taken: new Set(), // the SOPs that came from the current user's draft
       words: new Map(), // what was said of objects that only the stored draft has (tellDraft)
       telling: false,
@@ -3649,6 +3765,8 @@
       early: new Map(), // sop -> {state, error}: a status for an object this session doesn't know (yet)
       told: 0, // objects that came to the server since the status line last said so
       checking: null,
+      failedLine: "", // the status line as sayFailed set it
+      watching: null, // the timer of watchDraft
       inDraft: null, // the SOPs of it that the draft has, once one was written
       offStatus: null,
       newerDraft: false, // the stored draft is a newer viewer's
@@ -3761,6 +3879,7 @@
       c.draftTimer = null;
       if (canDraft(c) && !c.restoring) queueDraft(c, draftSnapshot(c));
     }
+    if (c.watching) cancel(c.watching);
     listenClosed(c);
     for (const off of c.offs) {
       try {

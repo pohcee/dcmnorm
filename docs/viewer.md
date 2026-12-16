@@ -347,7 +347,8 @@ interface StudySink {
     ones too.** The viewer can't know otherwise what happened while none was open.
   - When the study is opened again, a queued object that the storage lists is shown as stored, without "Saving...". With `onStatus`
     that isn't the last word: its bytes stay in the draft, and a later `"failed"` makes it unsaved again. They go on `"stored"`, when
-    a later save supersedes the object, or after 7 days. One that the storage doesn't list is still "Saving...".
+    a later save supersedes the object, or after 7 days (a `"failed"` in the session in which the 7 days ended still counts). One that
+    the storage doesn't list is still "Saving...".
   - An object that failed is never settled by a list. If the host has no `onStatus` and its storage lists the object all the
     same, the bar says so, and the reader saves it again or discards it.
   - `"failed"`: the bar says "Not saved:" and the `error`, which the reader reads, and the object is unsaved work again. Save
@@ -358,6 +359,8 @@ interface StudySink {
     last word on an object: a `"failed"` after it is ignored. One for an object of a study that
     isn't open changes nothing on the page; if it was closed in this session, its draft.
     A failure of another user's object goes into that user's draft, who sees it when they open the study.
+  - What the host says counts whatever the clock says: `"failed"` beats a draft's "queued", also one from a computer whose clock is
+    ahead. Only a later `store()` of the same object is newer than its failure.
   - Until it is settled the draft has the object (see [Saving](#saving)), so `saveDraft` should be there too: with it, what
     failed while the viewer was closed is offered again the next time.
 - `capabilities` is a set, tested with `sink.capabilities.has("kos")`. A kind the sink lacks hides its UI: no `kos`, no
@@ -388,7 +391,8 @@ show at once. `addObjects` resolves to `{added: [sop], skipped: [{sopInstanceUid
 reason}]}`; a stored object it skips as `other_study` is named on the status line. Over a host's `storage` the source asks for
 the study's changes first; an object that the storage doesn't list yet is shown from the viewer's own copy until the storage
 reports the same SOP Instance UID. The storage's file then takes the copy's place: the object is never there twice, and it
-isn't gone in between. Only the object's own study gets it, and it goes with the study when that is closed or taken back. A
+isn't gone in between. What the reader discards is given to the source's `dropObjects(studyUid, sops)`, which both built-in sources
+have. Only the object's own study gets it, and it goes with the study when that is closed or taken back. A
 host source without `addObjects` shows the
 objects the next time the study is opened. Saving still works meanwhile: the viewer remembers what it stored in the
 session, so the Save button settles after a save and the next save supersedes the previous one.
@@ -403,7 +407,8 @@ directly, though: the function you read is the assigned one alone, so a direct c
 **Save button.** With a sink, the top bar shows Save with a count of unsaved changes (see [Saving](#saving)). Its menu
 shows who is saving ("Saving as Ana · Change…", asked in the name dialog; no "Change…" for a host `identity` plugin
 without `set()`), after a refused save to a folder "Download instead", and "Discard 1 object that could not be stored…" (asked
-again first) for an image, a registration or a host's own object that failed on its way to the server. While a save runs, the button and the menu's
+again first, with what is known: that it is nowhere else, that it may have arrived, or that the storage lists it) for an image, a
+registration or a host's own object that failed on its way to the server; it leaves the study at once. While a save runs, the button and the menu's
 items are `aria-disabled`. Changing the name makes the previous user's saved records read-only, so they are never saved
 again under the new name. After a download the bar says to add the files to the study folder. With `sink: null`, or a host
 `source` without a `sink`, the button is not shown. Beside it the bar says "Saving..." while something is on its way to the
@@ -1270,14 +1275,16 @@ already has a per-user draft, the two are merged as above. An older
 viewer tab still open reads and writes only that old key, so it can't replace or remove the per-user drafts.
 
 A draft also has what is given to the sink: `outbox`, the objects themselves with what is known of them, from before `store()` is
-called, and `clean`, the parts that are in it only as they were sent. They go when the objects are settled. When the study is opened
+called (`n` says which sending of the object it is, so that two tabs or computers with one draft agree on what is newest), and `clean`,
+the parts that are in it only as they were sent. They go when the objects are settled. When the study is opened
 again:
 
 - A queued object that the study has is shown as stored; its bytes may stay a while (see [Sinks](#sinks)). One that it doesn't have
   is shown from the draft and is still "Saving..."; since the host may have lost it meanwhile, the next Save gives it to the sink
   again.
 - One whose `store()` had not answered when the page went is there if the study has it. Else it is unsaved, and Save sends the same
-  object: "Not saved: ... the viewer was closed before it was known whether it arrived".
+  object: "Not saved: ... the viewer was closed before it was known whether it arrived". Where another tab is still sending it, that
+  goes once the answer is in the draft.
 - One that failed is offered for saving again, also when the study has it.
 - A part that is there only as it was sent never hides newer work: if you changed or deleted it on another computer meanwhile,
   the study's newer version is shown. If that one didn't know of what is on its way here, both are shown, as unsaved, and the next
@@ -1285,7 +1292,9 @@ again:
 
 If the draft is too large with the objects, this page's images, registrations and a host's own objects are left out first, then the
 others, whose measurements, key images and text are in the draft anyway. If one that is in no draft is on its way, or no draft can be
-written at all, the save goes on and the status line says to keep the viewer open until it is saved. A draft of a newer version of the viewer (`v` above 2) is neither read, replaced nor
+written at all, the save goes on and the status line says to keep the viewer open until it is saved. A `saveDraft` or `loadDraft` that
+doesn't answer is waited for at most 5 seconds: the save goes on and ends, and the status line says that no copy is kept on this
+computer. What the store does when it answers later still counts. A draft of a newer version of the viewer (`v` above 2) is neither read, replaced nor
 removed: the status line says so, and unsaved work lasts only for the page.
 
 **Who saved it.** Each object carries the user's name (see Identity above) in the private block that DICOM keeps for the

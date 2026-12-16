@@ -951,6 +951,79 @@ test.describe("write path: what is on its way to the server", () => {
     await expect.poll(() => page.evaluate(() => window.__sink.drafts.size)).toBe(0);
   });
 
+  test("the computer's clock goes back between \"queued\" and \"failed\": it stays unsaved, and closing asks", async ({ page }) => {
+    await openQueued(page);
+    await addLength(page);
+    await saveButton(page).click();
+    await expect(note(page)).toHaveText("Saving...");
+    const [sop] = await given(page);
+    await expect.poll(() => page.evaluate(() => [...window.__sink.drafts.values()].join(""))).toContain('"state":"queued"');
+    await page.evaluate(() => {
+      const { now } = Date;
+      Date.now = () => now.call(Date) - 3000;
+    });
+    await say(page, sop, "failed", "the archive is full");
+    await expect(note(page)).toHaveText("Not saved: the archive is full");
+    await page.evaluate(async () => {
+      for (let i = 0; i < 3; i += 1) await DVStudySave.flushDraft();
+    });
+    await expect(note(page)).toHaveText("Not saved: the archive is full");
+    await expect(badge(page)).toHaveText("1");
+    expect(await page.evaluate(() => [...window.__sink.drafts.values()].join(""))).toContain('"state":"failed"');
+    const closing = page.evaluate(() => window.__s.session.close());
+    await expect(question(page)).toContainText("1 change isn't saved.");
+    await question(page).getByRole("button", { name: /close/i }).click();
+    expect(await closing).toBe(true);
+    await page.evaluate(() => window.__s.begin());
+    await expect(note(page)).toHaveText("Not saved: the archive is full");
+    await expect(badge(page)).toHaveText("1");
+  });
+
+  test("files opened from disk: a discarded image leaves the study and the pane that shows it, also after reopening", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await page.evaluate(() => {
+      const drafts = new Map();
+      window.__queueing = {
+        kind: "test", capabilities: new Set(["gsps", "sc"]), sent: [], say: null,
+        async store(objects) {
+          this.sent.push(...objects.map((o) => o.sopInstanceUid));
+          return { stored: [], queued: objects.map((o) => o.sopInstanceUid), failed: [] };
+        },
+        onStatus(fn) { this.say = fn; return () => {}; },
+        saveDraft: async (uid, draft) => void (draft ? drafts.set(uid, JSON.stringify(draft)) : drafts.delete(uid)),
+        loadDraft: async (uid) => JSON.parse(drafts.get(uid) || "null"),
+      };
+      window.__begin = async (name) => {
+        const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle(name);
+        window.__session = await window.DcmnormViewer.start({ provider: new window.DVProviders.DirectoryProvider(dir), sink: window.__queueing });
+      };
+    });
+    const saved = page.locator(".thumb-item", { hasText: "Saved Images" });
+    const picture = page.locator(".viewer-image:visible, .viewer-gpu-canvas:visible").first();
+    await page.evaluate((name) => window.__begin(name), FOLDER);
+    await expect(picture).toBeVisible({ timeout: 30000 });
+    await page.locator("#viewport-grid").click({ position: { x: 20, y: 20 } });
+    await page.locator("#btn-save-image-dicom").click();
+    await expect(saved).toHaveCount(1);
+    await page.evaluate(() => window.__queueing.say({ sopInstanceUid: window.__queueing.sent[0], state: "failed", error: "full" }));
+    await page.evaluate(() => DVStudySave.flushDraft());
+    await page.evaluate(() => window.__session.close({ ask: false }));
+    await page.evaluate((name) => window.__begin(name), FOLDER);
+    await expect(note(page)).toHaveText("Not saved: full");
+    await expect(saved).toHaveCount(1);
+    await saved.click();
+    await expect(picture).toBeVisible();
+    await page.locator("#dv-save-toggle").click();
+    page.once("dialog", (dialog) => dialog.accept());
+    await page.locator("#dv-save-discard").click();
+    await expect(status(page)).toContainText("Discarded 1 object");
+    await expect(saved).toHaveCount(0);
+    // The pane goes on: another series opens in it.
+    await page.locator(".thumb-item").first().click();
+    await expect(picture).toBeVisible();
+    await expect(badge(page)).toHaveText("");
+  });
+
   test("an image closed while store() has it is kept, comes back as failed, and can be discarded", async ({ page }) => {
     await openQueued(page);
     await page.evaluate(() => {

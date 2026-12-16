@@ -559,6 +559,8 @@ onStatus?(listener: (s: { sopInstanceUid: string; state: "stored" | "failed"; er
 - Opened again, a queued object that storage lists, with no status, is shown as stored, without "Saving...". With `onStatus` its
   bytes stay in the draft and a later `failed` makes it unsaved again. They go on `stored`, when a later save has superseded the
   object, or after 7 days.
+- What the host says doesn't depend on a clock: `failed` beats a draft's "queued", whatever the times, and only a later `store()` of the
+  object is newer than its failure. A `failed` still counts in the session in which the 7 days ended.
 - An object that has failed is never settled by a listing. Without `onStatus` the reader is told that storage has it, and decides.
 - The objects are in the draft before `store()` is called, and `store()` gets copies of the bytes. An answer or a status that comes
   after the study was closed goes into the draft that is there. A failure of another user's object goes into that user's draft.
@@ -570,8 +572,9 @@ onStatus?(listener: (s: { sopInstanceUid: string; state: "stored" | "failed"; er
 version, and a newer viewer can read an older one. An older viewer leaves a newer draft alone.
 
 Until a queued object is settled the draft has it too (as long as §10.1 says). If no draft can be written, the save goes on and the
-reader is told to keep the viewer open. After `revoked` the unsaved work is in the draft, whose last write can come
-just after the event; the host decides whether drafts outlive it.
+reader is told to keep the viewer open. `saveDraft` and `loadDraft` should settle: one that doesn't is waited for at most 5 seconds.
+After `revoked` the unsaved work is in the draft, whose last write can come just after the event; the host decides whether drafts
+outlive it.
 
 ### 10.3 Private data
 

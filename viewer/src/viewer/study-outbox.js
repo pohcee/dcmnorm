@@ -4,10 +4,14 @@
  *
  * item: {sop, study, series, kind, part (its save part; null: an image, a registration, a host's object), user (whose it is), state,
  * error, supersedes, marker, records, ids (the measurements in it), kept (what its part wants back), object (the StoredObject; null
- * when its bytes are gone), at (when its state was last said, ms), listedAt, unsure, unseen, shown}
+ * when its bytes are gone), n, again, news, at (when its state was last said, ms: for LISTED_MS only), listedAt, unsure, unseen, shown}
  *   state: "sending" (given to a store() that has not answered), "queued" (safe on this computer, says the sink), "failed", or
  *     "stored" (at the server, but the draft has its work as unsaved yet and the study may not list it: kept without its bytes,
  *     so that the next save replaces it)
+ *   n: which sending of the object this is (1, 2, ...; a draft without it: 1). With the state it says which of two copies of an item
+ *     is the newer one (beats), as clocks go back, and differ between computers
+ *   again: "failed", and given to store() again, which has not answered
+ *   news: what the host said of it that no draft has yet (an object; null: nothing). It is of the newest sending there is
  *   listedAt: since when the storage lists a queued one of an earlier session (ms; 0: it doesn't)
  *   unsure: "failed" only because the viewer was gone before store() had answered
  *   unseen: of an earlier session, not known to have arrived; shown: an unseen one that the study doesn't have, shown from the
@@ -16,7 +20,7 @@
  * the names of the parts that are in it only as they were sent.
  *
  * Global `DVStudyOutbox` (classic script, before study-save.js; module.exports in node):
- *   partOfSet(set) | statusOf(said) | withHidden(items, sops, each) | toDraft(item) | fromDraft(given, user, study)
+ *   partOfSet(set) | statusOf(said) | beats(a, b) | withHidden(items, sops, each) | toDraft(item) | fromDraft(given, user, study)
  *   pruned(entry) | mergeOutboxes(entries, stored, items, gone) | applyToDraft(raw, said) | cutOutboxes(entries, keeps) | onItsWay(item)
  *   | unexpired(entry, now)
  */
@@ -43,6 +47,19 @@
     const sop = said && typeof said.sopInstanceUid === "string" ? said.sopInstanceUid : "";
     if (!sop || (said.state !== "stored" && said.state !== "failed")) return null;
     return { sop, state: said.state, error: said.state === "failed" ? String(said.error || "it could not be stored").slice(0, ERROR_CHARS) : "" };
+  }
+
+  const sendingOf = (v) => (Number.isInteger(v.n) && v.n > 0 ? v.n : 1);
+  // What the host said of a sending counts more than what the sink answered, and that more than that it was sent.
+  const weight = (v) => (v.state === "failed" && (v.unsure || v.again) ? 0 : Math.max(0, STATES.indexOf(v.state)));
+
+  /**
+   * Whether `a` is newer than `b`, two {state, n, unsure, again} of one object, by no clock: "stored" is the last word; else the later
+   * sending is, and of one sending the weightier state.
+   */
+  function beats(a, b) {
+    if (a.state === "stored" || b.state === "stored") return b.state !== "stored";
+    return sendingOf(a) === sendingOf(b) ? weight(a) > weight(b) : sendingOf(a) > sendingOf(b);
   }
 
   /**
@@ -77,11 +94,11 @@
 
   /** An item as the draft has it. */
   function toDraft(item) {
-    const { sop, study, series, kind, part, state, error, supersedes, marker, records, ids, kept, object, at, listedAt, unsure } = item;
+    const { sop, study, series, kind, part, state, error, supersedes, marker, records, ids, kept, object, n, again, at, listedAt, unsure } = item;
     if (object && !item.text) item.text = base64(object.bytes);
     return {
-      sop, study, series, kind, part, state, error, supersedes, marker, records, ids, kept, at: at || 0,
-      ...(listedAt ? { listedAt } : {}), ...(unsure ? { unsure: true } : {}), ...(object ? { bytes: item.text, path: object.suggestedPath } : {}),
+      sop, study, series, kind, part, state, error, supersedes, marker, records, ids, kept, n: sendingOf({ n }), at: at || 0,
+      ...(listedAt ? { listedAt } : {}), ...(unsure ? { unsure: true } : {}), ...(again ? { again: true } : {}), ...(object ? { bytes: item.text, path: object.suggestedPath } : {}),
     };
   }
 
@@ -99,7 +116,8 @@
       sop, study: given.study || study, series: given.series, kind: given.kind, part: given.part || null, user,
       state: STATES.includes(given.state) ? given.state : "queued",
       error: String(given.error || ""), supersedes: list(given.supersedes), marker: isObj(given.marker) ? given.marker : {}, records: given.records || null, ids: list(given.ids),
-      kept: given.kept || null, object, text: object ? given.bytes : undefined, unseen: true, at: stamp(given.at), listedAt: stamp(given.listedAt), unsure: !!given.unsure,
+      kept: given.kept || null, object, text: object ? given.bytes : undefined, unseen: true, n: sendingOf(given), again: !!given.again, news: null,
+      at: stamp(given.at), listedAt: stamp(given.listedAt), unsure: !!given.unsure,
     };
   }
 
@@ -126,7 +144,7 @@
   /**
    * Every user's items into the entries about to be written: this session's (`items`: Map sop -> item), and what another tab's are in
    * `stored` (Map user -> stored items), but for those that are `gone` (gone(sop)). Of one that both have, the bytes are whoever's has
-   * them, and the state is the one said last: this session's item takes it too. -> the items that changed by that
+   * them, and the state is the newer one (beats): this session's item takes it too. -> the items that changed by that
    */
   function mergeOutboxes(entries, stored, items, gone) {
     const all = [...items.values()];
@@ -138,8 +156,10 @@
         const other = others.find((o) => o.sop === item.sop);
         if (!other) continue;
         if (!item.object && typeof other.bytes === "string" && item.state !== "stored") fill(item, other);
-        if (stamp(other.at) <= stamp(item.at) || !STATES.includes(other.state)) continue;
-        Object.assign(item, { state: other.state, error: String(other.error || ""), at: stamp(other.at), listedAt: stamp(other.listedAt), unsure: !!other.unsure });
+        if (!STATES.includes(other.state)) continue;
+        if (item.news && other.state !== "stored") item.n = Math.max(sendingOf(item), sendingOf(other));
+        if ((item.news && other.state !== "stored") || !beats(other, item)) continue;
+        take(item, other);
         if (other.state === "stored") Object.assign(item, { object: null, text: undefined });
         changed.push(item);
       }
@@ -151,6 +171,11 @@
       else delete entries[user];
     }
     return changed;
+  }
+
+  function take(item, other) {
+    const { state, error, at, listedAt, unsure, again } = other;
+    Object.assign(item, { state, error: String(error || ""), n: sendingOf(other), again: !!again, news: null, at: stamp(at), listedAt: stamp(listedAt), unsure: !!unsure });
   }
 
   /** What a stored item has and this session's lacks: its bytes, and what is read from them. */
@@ -186,8 +211,9 @@
   }
 
   /**
-   * A stored draft after what was said of its items. `said`: Map sop -> {state, error, at} with state "sending" | "queued" | "failed" |
-   * "stored" | "gone" (it is dropped, and what its part has of it is unsaved). -> the draft to write (null: nothing is left), or
+   * A stored draft after what was said of its items. `said`: Map sop -> {state, error, at, n} with state "sending" | "queued" | "failed" |
+   * "stored" | "gone" (it is dropped, and what its part has of it is unsaved); n: the answer to that sending, which counts if it is
+   * newer (beats); without it: the host's word, of the newest sending. -> the draft to write (null: nothing is left), or
    * undefined: unchanged
    */
   function applyToDraft(raw, said) {
@@ -200,7 +226,8 @@
       const next = [];
       for (const item of items) {
         const word = isObj(item) ? said.get(item.sop) : null;
-        if (!word || (word.state === item.state && String(word.error || "") === String(item.error || ""))) {
+        const same = !!word && word.state === item.state && String(word.error || "") === String(item.error || "") && !item.unsure && !item.again;
+        if (!word || (same && (!word.n || word.n === sendingOf(item))) || (word.n && word.state !== "gone" && !beats(word, item))) {
           next.push(item);
           continue;
         }
@@ -210,8 +237,8 @@
         }
         touched = true;
         if (word.state === "gone") continue;
-        const { bytes, path, listedAt, unsure, ...rest } = item; // eslint-disable-line no-unused-vars
-        const now = { ...rest, state: word.state, error: String(word.error || ""), at: stamp(word.at), ...(word.unsure ? { unsure: true } : {}) };
+        const { bytes, path, listedAt, unsure, again, ...rest } = item; // eslint-disable-line no-unused-vars
+        const now = { ...rest, state: word.state, error: String(word.error || ""), n: word.n || sendingOf(item), at: stamp(word.at), ...(word.unsure ? { unsure: true } : {}) };
         if (word.state !== "stored") next.push({ ...now, ...(bytes === undefined ? {} : { bytes, path }) });
         else if (item.part && !clean.includes(item.part)) next.push(now);
       }
@@ -223,5 +250,5 @@
     return Object.keys(users).length ? { ...raw, users } : null;
   }
 
-  return { LISTED_MS, partOfSet, statusOf, withHidden, onItsWay, toDraft, fromDraft, fill, pruned, unexpired, mergeOutboxes, cutOutboxes, applyToDraft };
+  return { LISTED_MS, partOfSet, statusOf, beats, withHidden, onItsWay, toDraft, fromDraft, fill, pruned, unexpired, mergeOutboxes, cutOutboxes, applyToDraft };
 });

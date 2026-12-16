@@ -162,6 +162,7 @@ async function viewer(opts = {}) {
       debounceMs: 5,
       ...(opts.locks !== undefined ? { locks: opts.locks } : {}),
       ...(opts.lockWaitMs !== undefined ? { lockWaitMs: opts.lockWaitMs } : {}),
+      ...(opts.draftWaitMs !== undefined ? { draftWaitMs: opts.draftWaitMs } : {}),
     },
   });
   await SS.ready();
@@ -4852,5 +4853,283 @@ test("a newer object from another computer that doesn't know this session's: bot
   assert.deepEqual(recordsOfObj(both).measurements.map((m) => m.id).sort(), ["a", "c"]);
   assert.deepEqual(markerOfObj(both).supersedes.slice().sort(), made.map((o) => o.sopInstanceUid).sort());
   assert.deepEqual(v.SS.state().dirty, CLEAN);
+  v.close();
+});
+
+// ---- the order of what was said doesn't rest on a clock ----
+
+// Runs fn with the computer's clock `ms` off.
+async function clockOff(ms, fn) {
+  const { now } = Date;
+  Date.now = () => now() + ms;
+  try {
+    return await fn();
+  } finally {
+    Date.now = now;
+  }
+}
+const itemOf = (draft, sop) => ((entryOf(draft) || {}).outbox || []).find((o) => o.sop === sop);
+
+for (const name of ["measurements", "a saved image"]) {
+  for (const back of [2000, 3600 * 1000]) {
+    test(`the clock goes back ${back / 1000} s between "queued" and "failed": ${name} - it stays failed, in the draft too`, async () => {
+      const v = await withParts();
+      await WAYS[name].make(v);
+      const [sop] = lastUids(v);
+      await v.SS.flushDraft();
+      await clockOff(-back, async () => {
+        v.sink.tell(sop, "failed", "the archive is full");
+        await v.SS.flushDraft();
+        await v.SS.flushDraft();
+        assert.deepEqual([v.SS.state().dirty, v.SS.state().queued], [WAYS[name].dirty, 0]);
+        assert.notEqual(v.SS.unsavedText(), "");
+        assert.deepEqual(outboxOf(v.sink.draft), [[sop, "failed"]]);
+        // Sent again, the new sending is newer than that failure, whatever the clock says.
+        await v.SS.save();
+        await v.SS.flushDraft();
+        assert.deepEqual([v.SS.state().dirty, outboxOf(v.sink.draft)], [CLEAN, [[sop, "queued"]]]);
+      });
+      v.close();
+    });
+  }
+
+  test(`a draft from a computer whose clock is ahead: ${name} - "failed" here counts, with and without the sending's number`, async () => {
+    const { draft, sops } = await clockOff(300e3, () => queuedAndClosed(WAYS[name]));
+    const old = kept(draft);
+    for (const item of entryOf(old).outbox) delete item.n;
+    for (const given of [draft, old]) {
+      const v = await reopened(given);
+      v.sink.tell(sops[0], "failed", "the archive is full");
+      await v.SS.flushDraft();
+      await v.SS.flushDraft();
+      assert.deepEqual([v.SS.state().dirty, outboxOf(v.sink.draft)], [WAYS[name].dirty, [[sops[0], "failed"]]]);
+      v.close();
+      await tick(10);
+      const w = await reopened(v.sink.draft);
+      assert.deepEqual(w.SS.state().dirty, WAYS[name].dirty);
+      w.close();
+    }
+  });
+}
+
+// Two viewers of one user on one draft, the second one's clock `ms` off: {shared, a, b, on(v, fn)}.
+async function twoComputers(ms) {
+  const { shared, sinkFor } = sharedDrafts();
+  const sink = () => {
+    const { loadDraft, saveDraft } = sinkFor();
+    return Object.assign(queueSink(), { loadDraft, saveDraft });
+  };
+  const a = await withParts({ sink: sink(), locks: null });
+  const on = (v, fn) => (v === a ? fn() : clockOff(ms, fn));
+  return { shared, a, on, open: () => clockOff(ms, () => withParts({ sink: sink(), locks: null })) };
+}
+
+for (const ms of [-300e3, 300e3]) {
+  test(`two computers, one's clock ${ms / 1000} s off: what the host said counts, and a new sending after it`, async () => {
+    const { shared, a, on, open } = await twoComputers(ms);
+    await WAYS["a saved image"].make(a);
+    const [sop] = lastUids(a);
+    await a.SS.flushDraft();
+    const b = await open();
+    const flush = async (...list) => { for (const v of list) await on(v, () => v.SS.flushDraft()); };
+    const states = () => [a.SS.state().dirty.objects || 0, b.SS.state().dirty.objects || 0, itemOf(shared.draft, sop).state];
+    // Only the second one is told.
+    await on(b, () => b.sink.tell(sop, "failed", "full"));
+    await flush(b, a, b, a);
+    assert.deepEqual(states(), [1, 1, "failed"]);
+    // The first one sends it again: newer than the failure the second one knows.
+    await a.SS.save();
+    await flush(b, a, b);
+    assert.deepEqual(states(), [0, 0, "queued"]);
+    // And that fails too, with the same words, said to the second one alone, the first one gone.
+    a.close();
+    await on(b, () => b.sink.tell(sop, "failed", "full"));
+    await flush(b, b);
+    assert.deepEqual([b.SS.state().dirty.objects, itemOf(shared.draft, sop).state], [1, "failed"]);
+    // Sent again from there, and stored: the last word.
+    await on(b, () => b.SS.save());
+    await on(b, () => b.sink.tell(sop, "stored"));
+    await flush(b);
+    assert.equal(shared.draft, null);
+    b.close();
+  });
+}
+
+test("a second sending that fails where its answer isn't known yet: the answer \"queued\" doesn't take it back", async () => {
+  const { shared, a, on, open } = await twoComputers(-60e3);
+  await WAYS["a saved image"].make(a);
+  const [sop] = lastUids(a);
+  a.sink.tell(sop, "failed", "full");
+  await a.SS.flushDraft();
+  let answer;
+  const gate = new Promise((r) => (answer = r));
+  a.sink.before = () => gate;
+  const saving = a.SS.save();
+  await until(() => a.sink.calls.length === 2, "store()");
+  const b = await open();
+  await on(b, () => b.sink.tell(sop, "failed", "still full"));
+  await on(b, () => b.SS.flushDraft());
+  answer();
+  await saving;
+  await a.SS.flushDraft();
+  assert.deepEqual([itemOf(shared.draft, sop).state, itemOf(shared.draft, sop).error, a.SS.state().dirty.objects], ["failed", "still full", 1]);
+  a.close();
+  b.close();
+});
+
+test("a \"failed\" after the bytes' seven days, in the same session, counts too", async () => {
+  for (const [name, way] of Object.entries(WAYS)) {
+    const { draft, objects, sops } = await queuedAndClosed(way);
+    for (const item of entryOf(draft).outbox) item.listedAt = Date.now() - 8 * 24 * 3600 * 1000;
+    const v = await reopened(draft, { preload: objects });
+    await v.SS.flushDraft();
+    assert.deepEqual([v.sink.draft, v.SS.state().dirty], [null, CLEAN], name);
+    for (const sop of sops) v.sink.tell(sop, "failed", "the archive is full");
+    await v.SS.flushDraft();
+    assert.deepEqual(v.SS.state().dirty, way.dirty, name);
+    assert.match(v.status.at(-1), /^Not saved: .*the archive is full/);
+    assert.deepEqual(outboxOf(v.sink.draft), sops.map((sop) => [sop, "failed"]), name);
+    await v.SS.save();
+    assert.deepEqual(lastUids(v), sops, name);
+    v.close();
+  }
+});
+
+// The page's Save menu: {doc, els, discard(answer) -> the question}.
+function saveMenu() {
+  const doc = new EventTarget();
+  const element = () => Object.assign(new EventTarget(), { hidden: true, textContent: "", title: "", classList: { toggle() {} }, setAttribute() {}, removeAttribute() {} });
+  const els = Object.fromEntries(["dv-save-group", "dv-btn-save", "dv-save-badge", "dv-save-name", "dv-save-download", "dv-save-discard", "dv-save-note"].map((id) => [id, element()]));
+  doc.getElementById = (id) => els[id] || null;
+  const discard = (answer) => {
+    const had = globalThis.confirm;
+    let asked = "";
+    globalThis.confirm = (text) => ((asked = text), answer);
+    try {
+      els["dv-save-discard"].dispatchEvent(new Event("click", { cancelable: true }));
+    } finally {
+      globalThis.confirm = had;
+    }
+    return asked;
+  };
+  return { doc, els, discard };
+}
+
+test("the question before discarding says what is true of the object", async () => {
+  const { draft, objects } = await queuedAndClosed(WAYS["a saved image"]);
+  const asked = async (change, opts) => {
+    const given = kept(draft);
+    Object.assign(entryOf(given).outbox[0], change);
+    const menu = saveMenu();
+    const v = await reopened(given, { ...opts, doc: menu.doc });
+    const text = menu.discard(false);
+    assert.equal(v.SS.state().discardable, 1, "nothing is discarded");
+    v.close();
+    return text;
+  };
+  const refused = { state: "failed", error: "full" };
+  assert.match(await asked(refused), /is not kept anywhere else and can't be brought back/);
+  for (const status of [true, false]) {
+    const text = await asked(refused, { preload: objects, sinkOpts: { status } });
+    assert.match(text, /storage lists it/, `onStatus: ${status}`);
+    assert.doesNotMatch(text, /anywhere else/);
+  }
+  for (const change of [{ state: "sending" }, { ...refused, n: 2, again: true }]) {
+    const maybe = await asked(change);
+    assert.match(maybe, /may have arrived/);
+    assert.doesNotMatch(maybe, /anywhere else/);
+  }
+});
+
+test("an image discarded after reopening leaves the study at once, with a source that doesn't say what its storage has", async () => {
+  const { draft, sops } = await queuedAndClosed(WAYS["a saved image"]);
+  Object.assign(entryOf(draft).outbox[0], { state: "failed", error: "full" });
+  const v = await reopened(draft);
+  const there = () => v.entry.metadata.series.some((s) => s.instances.some((i) => i.SOPInstanceUID === sops[0]));
+  assert.equal(typeof v.source.instanceState, "undefined");
+  assert.ok(there());
+  assert.equal(v.SS.discardFailed(), 1);
+  await tick(20);
+  assert.ok(!there());
+  v.close();
+});
+
+test("a second tab opened while the first one's store() runs: its line goes when the answer is in the draft", async () => {
+  const { sinkFor } = sharedDrafts();
+  const sink = () => {
+    const { loadDraft, saveDraft } = sinkFor();
+    return Object.assign(queueSink(), { loadDraft, saveDraft });
+  };
+  const a = await withParts({ sink: sink(), locks: null });
+  let answer;
+  const gate = new Promise((r) => (answer = r));
+  a.sink.before = () => gate;
+  const making = WAYS["a saved image"].make(a);
+  await until(() => a.sink.calls.length, "store()");
+  // The first session's module is its own: this one knows nothing of that store().
+  const b = await withParts({ sink: sink(), locks: null });
+  assert.match(b.status.at(-1), /^Not saved: .*closed before/);
+  answer();
+  await making;
+  // Nobody touches the second tab.
+  await until(() => !/Not saved/.test(b.SS.state().status), "the line to go");
+  assert.equal(b.status.at(-1), "Saving 1 object...");
+  assert.deepEqual([b.SS.state().dirty, b.SS.state().queued], [CLEAN, 1]);
+  a.close();
+  b.close();
+});
+
+// ---- a draft store that never answers ----
+
+const never = () => new Promise(() => {});
+for (const [what, silence] of Object.entries({
+  "saveDraft from the first write on": (sink) => { sink.saveDraft = never; },
+  "loadDraft after the study was opened": (sink, opened) => { if (opened) sink.loadDraft = never; },
+  "both from the start": (sink) => { sink.saveDraft = never; sink.loadDraft = never; },
+})) {
+  test(`a draft store that never answers (${what}): every save goes on and ends, and the reader is told`, async () => {
+    for (const [name, way] of Object.entries(WAYS)) {
+      for (const queues of [true, false]) {
+        const sink = queueSink();
+        sink.queues = () => queues;
+        silence(sink, false);
+        const v = await Promise.race([withParts({ sink, draftWaitMs: 30 }), tick(3000)]);
+        assert.ok(v, `${name}: the study opens`);
+        silence(sink, true);
+        const at = Date.now();
+        const done = await Promise.race([Promise.resolve(way.make(v)).then(() => true), tick(3000)]);
+        assert.ok(done, `${name}: the save ends`);
+        assert.ok(Date.now() - at < 1500);
+        assert.equal(sink.calls.length, 1, name);
+        assert.equal(v.SS.state().saving, false);
+        assert.match(v.status.at(-1), queues ? /^Saving .*no copy .* kept on this computer.*keep the viewer open/ : /^Saved .*no copy .* kept on this computer/, name);
+        if (queues) {
+          for (const sop of lastUids(v)) sink.tell(sop, "failed", "full");
+          assert.match(v.SS.unsavedText(), /Closing loses/, name);
+          assert.match(v.status.at(-1), /keep the viewer open/, name);
+          await Promise.race([v.SS.save(), tick(3000).then(() => assert.fail("the second save ends"))]);
+          assert.equal(sink.calls.length, 2, name);
+        }
+        v.close();
+      }
+    }
+  });
+}
+
+test("a draft store that answers late at opening: the draft comes in then", async () => {
+  const { draft, sops } = await queuedAndClosed(WAYS["a saved image"]);
+  Object.assign(entryOf(draft).outbox[0], { state: "failed", error: "full" });
+  const sink = queueSink({ draft: kept(draft) });
+  const { loadDraft } = sink;
+  let answer;
+  const gate = new Promise((r) => (answer = r));
+  sink.loadDraft = async () => (await gate, loadDraft());
+  const v = await withParts({ sink, draftWaitMs: 20 });
+  assert.deepEqual(v.SS.state().dirty, CLEAN);
+  answer();
+  await until(() => v.SS.state().dirty.objects === 1, "the draft");
+  assert.deepEqual(outboxOf(sink.draft), [[sops[0], "failed"]]);
+  await v.SS.save();
+  assert.deepEqual(lastUids(v), sops);
   v.close();
 });
