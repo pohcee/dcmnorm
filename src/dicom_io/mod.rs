@@ -159,11 +159,11 @@ pub use region::{plane_params_for_region, Region};
 #[cfg(not(target_arch = "wasm32"))]
 pub use registration::register_rigid;
 pub use registration::{
-    estimate_translation, euler_deg, mat_inverse, mat_mul, register_rigid_monitored, rigid_about,
-    rotation_angle_deg, rotation_matrix, transform_point, translation_matrix, Initialization,
-    LevelResult, MaskMode, Mat4, MetricChoice, MetricKind, RegistrationError, RegistrationMonitor,
-    RegistrationOptions, RegistrationProgress, RegistrationResult, StartResult, StopReason,
-    TranslationEstimate, TranslationOptions,
+    estimate_translation, euler_deg, mat_inverse, mat_mul, register_rigid_monitored,
+    registration_memory_bytes, rigid_about, rotation_angle_deg, rotation_matrix, transform_point,
+    translation_matrix, Initialization, LevelResult, MaskMode, Mat4, MetricChoice, MetricKind,
+    RegistrationError, RegistrationMonitor, RegistrationOptions, RegistrationProgress,
+    RegistrationResult, StartResult, StopReason, TranslationEstimate, TranslationOptions,
 };
 pub use render::{
     read_dicom_file_for_frame, read_dicom_reader_for_frame, redact_dicom_pixels_to_transfer_syntax,

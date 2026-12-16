@@ -151,6 +151,16 @@ impl VolumeFramePlan {
         }
     }
 
+    /// The volume `build_volume` makes, without its samples: for a sheared stack its Rows and
+    /// Columns are the straightened grid's, larger than the plan's.
+    pub fn built_geometry(&self) -> Result<Volume, VolumeError> {
+        let mut volume = self.volume(Vec::new());
+        if let Some(grid) = deshear_grid(&volume, &self.positions)? {
+            grid.apply(&mut volume);
+        }
+        Ok(volume)
+    }
+
     /// The `Volume` of the plan's slices: `samples` are their modality values, slice after slice
     /// in plan order. A sheared stack is desheared, as `build_volume` does.
     pub fn build_volume(

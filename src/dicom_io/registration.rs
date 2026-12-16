@@ -607,8 +607,87 @@ fn work_grid(volume: &Volume, spacing: f64) -> ([usize; 2], [usize; 3], f64) {
 
 fn work_image_bytes(volume: &Volume, spacing: f64) -> u64 {
     let (_, [nx, ny, nz], _) = work_grid(volume, spacing);
+    let plane = nx as u64 * ny as u64;
     // Final grid (f32 data, u8 masks x3, normalized copy) plus the in-plane-binned slices.
-    (nx * ny * nz) as u64 * 11 + (nx * ny * volume.num_slices as usize) as u64 * 4
+    plane * nz as u64 * 11 + plane * u64::from(volume.num_slices) * 4
+}
+
+/// An upper bound on the memory [`register_rigid_monitored`] with `options`, or
+/// [`estimate_translation`] when there are none, takes on top of the two volumes. From their
+/// geometry alone (`Volume::samples` is not read), for a caller whose allocations must not fail.
+/// `RegistrationOptions::max_memory_bytes` only coarsens levels here: what a pair needs is counted,
+/// not what it may use.
+pub fn registration_memory_bytes(
+    fixed: &Volume,
+    moving: &Volume,
+    options: Option<&RegistrationOptions>,
+) -> u64 {
+    let grid = |volume: &Volume, spacing: f64| {
+        let (_, [nx, ny, nz], _) = work_grid(volume, spacing);
+        let plane = nx as u64 * ny as u64;
+        (plane * nz as u64, plane * u64::from(volume.num_slices) * 4)
+    };
+    // While one working image is made: its data and normalized copy, up to five byte masks, the
+    // component labels, the flood fill's stack (at most every voxel once, grown by doubling).
+    let image = |volume: &Volume, spacing: f64| {
+        let (voxels, binned) = grid(volume, spacing);
+        voxels.saturating_mul(32).saturating_add(binned)
+    };
+    let pair = |spacing: f64| image(fixed, spacing).saturating_add(image(moving, spacing));
+    // The estimate keeps each volume's body voxels, its maps over the patient's x/y cells and its
+    // per-millimetre profiles.
+    let estimate = [fixed, moving]
+        .iter()
+        .map(|volume| {
+            let (voxels, _) = grid(volume, PROFILE_GRID_MM);
+            let [x, y, z] = extent_mm(volume);
+            let cells = (x / XY_CELL_MM + 5.0) * (y / XY_CELL_MM + 5.0);
+            voxels
+                .saturating_mul(std::mem::size_of::<EstimateVoxel>() as u64)
+                .saturating_add((cells * 80.0 + (z / PROFILE_BIN_MM + 100.0) * 256.0) as u64)
+        })
+        .fold(pair(PROFILE_GRID_MM), u64::saturating_add);
+    let Some(options) = options else {
+        return estimate;
+    };
+    let mut kept = 0u64;
+    let mut peak = estimate;
+    let mut most_samples = 0u64;
+    let mut centroid_spacing = 4.0f64;
+    // Spacings that aren't positive numbers are refused before anything is built.
+    let levels = options.levels_mm.iter();
+    for &level in levels.filter(|s| s.is_finite() && **s > 0.0) {
+        let spacing = fit_spacing(fixed, moving, level, options.max_memory_bytes);
+        // Drawn at random: there can be a few more than `max_samples`.
+        let samples = grid(fixed, spacing)
+            .0
+            .min((options.max_samples as u64).saturating_mul(2));
+        most_samples = most_samples.max(samples);
+        // A level keeps its moving image with two masks, and 16 bytes a sample grown by doubling.
+        kept = kept
+            .saturating_add(grid(moving, spacing).0.saturating_mul(6))
+            .saturating_add(samples.saturating_mul(48));
+        peak = peak.max(pair(spacing));
+        centroid_spacing = spacing.max(4.0);
+    }
+    // One evaluation: the samples inside both bodies, and a histogram per chunk.
+    let bins = options.histogram_bins.clamp(8, 256) as u64;
+    let evaluation = most_samples
+        .saturating_mul(48)
+        .saturating_add((most_samples / REDUCTION_CHUNK as u64 + 2) * (bins * bins * 8 + 64));
+    kept.saturating_add(evaluation)
+        .saturating_add(peak.max(pair(centroid_spacing)))
+}
+
+/// The size of the box along the patient's axes that holds `volume`, mm.
+fn extent_mm(volume: &Volume) -> Vec3 {
+    let sizes = [
+        f64::from(volume.cols) * volume.col_spacing_mm,
+        f64::from(volume.rows) * volume.row_spacing_mm,
+        volume.slice_zs[volume.slice_zs.len() - 1] - volume.slice_zs[0],
+    ];
+    let axes = [volume.row_vector, volume.col_vector, volume.slice_normal];
+    [0, 1, 2].map(|a| (0..3).map(|i| (axes[i][a] * sizes[i]).abs()).sum())
 }
 
 fn build_work_image(volume: &Volume, spacing: f64) -> WorkImage {
@@ -2589,7 +2668,8 @@ fn estimate_volume(
     let bins = ((hi[2] + extent - z0) / PROFILE_BIN_MM).ceil() as usize + 1;
     // Coverage of each bin by the grid, for `valid`.
     let mut coverage = vec![0.0f64; bins];
-    let mut voxels = Vec::new();
+    // Sized once: growing by doubling would hold up to three times as much.
+    let mut voxels = Vec::with_capacity(body.iter().filter(|&&m| m != 0).count());
     let (cx0, cy0) = (cell_of(lo[0]) - 1, cell_of(lo[1]) - 1);
     let (cnx, cny) = (
         (cell_of(hi[0]) - cx0 + 2) as usize,

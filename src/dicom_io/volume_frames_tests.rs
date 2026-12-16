@@ -396,6 +396,12 @@ fn a_volume_from_held_slices_is_the_files_volume() {
         assert_eq!(held, order(&from_headers));
         assert_eq!(plan.needs_deshear, tilt > 0.0);
 
+        let built = plan.built_geometry().unwrap();
+        assert!(built.samples.is_empty());
+        assert_eq!((built.rows, built.cols), (expected.rows, expected.cols));
+        assert_eq!(built.origin, expected.origin);
+        assert_eq!(built.desheared, expected.desheared);
+
         let mut samples = Vec::new();
         for &slice in &held {
             let object = read_dicom_bytes(&files[slice]).unwrap();

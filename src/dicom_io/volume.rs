@@ -1347,6 +1347,23 @@ pub(crate) struct DeshearGrid {
     new_rows: usize,
 }
 
+impl DeshearGrid {
+    /// Gives `volume` the grid's geometry; its samples are the caller's.
+    pub(crate) fn apply(&self, volume: &mut Volume) {
+        volume.origin = add3(
+            add3(
+                volume.origin,
+                scale3(volume.row_vector, self.start_u * volume.col_spacing_mm),
+            ),
+            scale3(volume.col_vector, self.start_v * volume.row_spacing_mm),
+        );
+        volume.gantry_tilt_deg = self.gantry_tilt_deg;
+        volume.cols = self.new_cols as u32;
+        volume.rows = self.new_rows as u32;
+        volume.desheared = true;
+    }
+}
+
 /// `deshear_if_needed`'s grid, from the geometry alone (`volume.samples` is not read): `None`
 /// when the stack isn't sheared. Fails when the slices drift too far within their plane for one
 /// tilted acquisition.
@@ -1426,14 +1443,13 @@ pub(crate) fn deshear_if_needed(
         return Ok(());
     };
     let DeshearGrid {
-        offsets,
-        gantry_tilt_deg,
+        ref offsets,
         start_u,
         start_v,
         new_cols,
         new_rows,
+        ..
     } = grid;
-    volume.gantry_tilt_deg = gantry_tilt_deg;
     let n = positions.len();
     let old_cols = volume.cols as usize;
     let old_rows = volume.rows as usize;
@@ -1487,17 +1503,8 @@ pub(crate) fn deshear_if_needed(
         .enumerate()
         .for_each(deshear_slice);
 
-    volume.origin = add3(
-        add3(
-            volume.origin,
-            scale3(volume.row_vector, start_u * volume.col_spacing_mm),
-        ),
-        scale3(volume.col_vector, start_v * volume.row_spacing_mm),
-    );
+    grid.apply(volume);
     volume.samples = desheared;
-    volume.cols = new_cols as u32;
-    volume.rows = new_rows as u32;
-    volume.desheared = true;
     Ok(())
 }
 
