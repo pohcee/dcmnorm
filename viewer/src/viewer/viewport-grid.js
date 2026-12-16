@@ -887,6 +887,7 @@ class ViewportGrid {
       paneLink: this.paneLink,
     });
     controller.surfaceId = surface.id;
+    controller.onOverlayChanged = () => this._updatePatientLines();
     controller.displayTissueBoxes = this._tissueBoxes;
     controller.getScreenCalibration = () => this.surfaceCalibration(controller.surfaceId);
     controller.onDisplayChanged = () => this._scheduleDisplayRefresh();
@@ -1050,8 +1051,43 @@ class ViewportGrid {
       if ($label.text() !== label) $label.text(label);
       $label.toggleClass("hidden", !label);
     });
+    this._updatePatientLines();
     // The documents window and its button follow the study of the active pane (src/viewer/documents-window.js).
     if (this.onStudyContext) this.onStudyContext();
+  }
+
+  // Whose study a pane or its overlay shows, in its HUD, when the source says it is the open patient's and its header
+  // has other details (hanging-protocol.js otherDetails): the window names the open study's patient only.
+  _updatePatientLines() {
+    if (!DV.otherDetails) return;
+    this.controllers.forEach((controller) => {
+      const overlay = controller._fusion && controller._fusion.overlay;
+      const lineOf = (entry) => this.patientLineOf(entry && entry.metadata ? entry : null);
+      const shown = lineOf(controller.studyEntry);
+      const over = overlay && overlay.studyEntry !== controller.studyEntry ? lineOf(overlay.studyEntry) : "";
+      const line = [shown, over && `Overlay: ${over}`].filter(Boolean).join("\n");
+      const $line = controller.$root.find(".hud-patient");
+      if ($line.text() !== line) $line.text(line);
+      $line.toggleClass("hidden", !line);
+    });
+  }
+
+  // study: a StudyEntry, or {studyInstanceUID, summary} for one that isn't loaded -> its own patient, and what differs from
+  // the open study's; "" where nothing does.
+  patientLineOf(study) {
+    const current = this.currentStudyUid ? this.studyStore.getEntry(this.currentStudyUid) : null;
+    if (!study || !current || !current.metadata) return "";
+    let { metadata } = study;
+    if (!metadata) {
+      // What the host's summary doesn't say isn't known to differ.
+      const { patientId, patientBirthDate, patientName } = study.summary;
+      const open = current.metadata;
+      metadata = { PatientID: patientId ?? open.PatientID, PatientBirthDate: patientBirthDate ?? open.PatientBirthDate, PatientName: patientName ?? open.PatientName };
+    }
+    const differs = DV.otherDetails(this.source, current, { studyInstanceUID: study.studyInstanceUID, metadata });
+    if (!differs) return "";
+    const issuer = /issuer/.test(differs) ? `   Issuer: ${metadata.IssuerOfPatientID}` : "";
+    return `${DV.SurfaceManager.patientLine(metadata, (date) => DVDateFormat.format(date))}${issuer}\nNot as in the open study: ${differs}`;
   }
 
   // "PRIOR 2024-03-05" for a study dated before the opened one's date; "2024-03-05" for one dated
@@ -1350,6 +1386,14 @@ class ViewportGrid {
 
 // Node (test/add-objects.test.js); a no-op in the browser, where ViewportGrid is a plain global.
 if (typeof module !== "undefined" && module.exports) module.exports = { ViewportGrid };
+
+if (DV.studyViews) {
+  DV.studyViews.register({
+    name: "which study a pane shows",
+    shows: [".hud-prior", ".hud-patient"],
+    reread: ({ grid, metadata }) => metadata && grid._updatePriorLabels(),
+  });
+}
 
 // What other files use.
 Object.assign(DV, { ViewportGrid });

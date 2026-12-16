@@ -94,13 +94,16 @@ class SeriesPanel {
       const study = state ? DV.arrivalText("Study", state) : null;
       record.$panel.find(".study-panel-arrival").text(study ? study.text.replace("Study incomplete", "Incomplete") : "")
         .attr("title", study ? study.title : "").attr("data-failed", study && study.failed ? "true" : null).prop("hidden", !study);
-      const entry = record.built ? this.studyStore.getEntry(studyUid) : null;
+      // Whose it is, where it isn't plainly the open study's patient.
+      const loaded = this.studyStore.getEntry(studyUid);
+      const patient = this.patientLineOf ? this.patientLineOf(loaded && loaded.metadata ? loaded : { studyInstanceUID: studyUid, summary: record.summary }) : "";
+      record.$panel.find(".study-panel-patient").text(patient).prop("hidden", !patient);
+      const entry = record.built ? loaded : null;
       if (!state || !entry) return;
       record.$body.find(".thumb-item").each((index, el) => {
         const info = entry.seriesList[index];
-        const of = info && state.series.get(info.seriesInstanceUID);
-        const text = of && (of.complete < of.total || of.failed) ? DV.arrivalText("Series", of) : null;
-        $(el).find(".thumb-arrival").text(text ? `${of.complete} of ${of.total}${of.failed ? `, ${of.failed} failed` : ""}` : "")
+        const text = info ? this.seriesTextOf(studyUid, info) : null;
+        $(el).find(".thumb-arrival").text(text ? text.text.replace("Series incomplete: ", "").replace(/ images?| frames?/, "") : "")
           .attr("title", text ? text.title : "").attr("data-failed", text && text.failed ? "true" : null).prop("hidden", !text);
       });
     });
@@ -168,6 +171,7 @@ class SeriesPanel {
               <span class="study-panel-modality label label-default">${DV.escapeHtml(modalityLabel)}</span>
             </div>
             <span class="study-panel-arrival" hidden></span>
+            <span class="study-panel-patient" hidden></span>
           </a>
         </div>
         <div id="${bodyId}" class="panel-collapse collapse ${isCurrent ? "in" : ""}" role="tabpanel">
@@ -458,6 +462,15 @@ class SeriesPanel {
 
 function cssEscapeAttr(value) {
   return String(value).replace(/(["\\])/g, "\\$1");
+}
+
+if (DV.studyViews) {
+  DV.studyViews.register({
+    name: "the series panel",
+    shows: ["#studies-accordion"],
+    replaced: ({ seriesPanel, studyUid, sops }) => seriesPanel.contentReplaced(studyUid, sops),
+    reread: ({ seriesPanel, studyUid, sops }) => seriesPanel.refreshArrived(studyUid, sops),
+  });
 }
 
 // What other files use.

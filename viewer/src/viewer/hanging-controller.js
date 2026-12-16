@@ -27,6 +27,9 @@
 class HangingController {
   static RESERVED_MESSAGE = "Looking for prior...";
   static PRIOR_TO_COME = "The prior study has not arrived yet";
+  static PRIOR_EMPTY = "The prior study has no images";
+  static LOOKUP_FAILED = "The prior studies could not be looked up. Trying again.";
+  static PRIOR_RETRY_MS = 5000;
   static COMPARE_ID = "builtin:compare";
   static MPR_QUAD_ID = "builtin:mpr-quad";
   static MPR_3D_ID = "builtin:mpr-3d";
@@ -45,10 +48,11 @@ class HangingController {
   // store: DVHangingProtocols.createStore(); getSurfaceManager() -> the page's SurfaceManager or null, which exists later
   // than this; setStatus(text): the status bar.
   // arriving(studyUid): whether more of the study is to come.
-  constructor({ grid, studyStore, store, setStatus, getSurfaceManager, $menu, onSave, onManage, relatedIsSamePatient = false, arriving = () => false }) {
-    this.relatedIsSamePatient = relatedIsSamePatient;
+  constructor({ grid, studyStore, store, setStatus, getSurfaceManager, $menu, onSave, onManage, arriving = () => false }) {
     this.arriving = arriving;
-    this._priorToCome = null; // the loaded prior that has no series yet
+    this._priorToCome = null; // the loaded prior that has no series (yet)
+    this._reservedMessage = HangingController.RESERVED_MESSAGE; // what the panes for a prior say meanwhile
+    this._priorRetry = null; // the timer for the next try at a prior that could not be opened
     this.grid = grid;
     this.studyStore = studyStore;
     this.store = store;
@@ -102,6 +106,7 @@ class HangingController {
   close() {
     this.generation++;
     this._closed = true;
+    clearTimeout(this._priorRetry);
     if (typeof this._offStore === "function") this._offStore();
     this._offStore = null;
   }
@@ -263,7 +268,7 @@ class HangingController {
   async _apply(controller, assignment, generation) {
     if (generation !== this.generation || !controller || controller.destroyed) return;
     if (assignment.pending) {
-      if (!controller.isReserved) controller.showReserved(HangingController.RESERVED_MESSAGE);
+      if (!controller.isReserved) controller.showReserved(this._reservedMessage);
       return;
     }
     if (assignment.empty) {
@@ -337,10 +342,23 @@ class HangingController {
 
   // ---- the prior ----
 
+  // The panes that wait for a prior say why. "No prior" is said only when that is known.
+  _sayReserved(message) {
+    this._reservedMessage = message;
+    this._mainPanes().forEach((controller) => controller.isReserved && controller.showReserved(message));
+  }
+
+  // The related studies could not be looked up, and are looked up again (relatedSettled).
+  relatedFailed() {
+    if (this._closed || this.relatedState === "settled") return;
+    this._sayReserved(HangingController.LOOKUP_FAILED);
+  }
+
   // related: the search's rows (only this study when it failed or found nothing). Never rejects.
   relatedSettled(related) {
     this.relatedState = "settled";
     this._related = related;
+    this._reservedMessage = HangingController.RESERVED_MESSAGE;
     if (!this.entry || this._closed) return;
     this.priorRow = DV.selectPrior(this.summary, related);
     this._fillReserved();
@@ -351,17 +369,19 @@ class HangingController {
     if (this._related) this.relatedSettled(this._related);
   }
 
-  async _loadPrior() {
+  async _loadPrior(wait = HangingController.PRIOR_RETRY_MS) {
     if (this._priorLoading || !this.priorRow) return;
     this._priorLoading = true;
+    // Of a source that looks for the related studies: what it named is there, and a failure isn't the last word.
+    const named = !!this.grid.source && typeof this.grid.source.related === "function";
     let prior = null;
     try {
       const entry = await this.studyStore.getOrLoadStudy(this.priorRow.studyInstanceUID);
       if (this._closed) return;
-      const samePatient = this.relatedIsSamePatient || DV.SurfaceManager.isSamePatient(this.entry.metadata, entry.metadata);
-      if (samePatient && entry.seriesList.length === 0 && this.arriving(entry.studyInstanceUID)) {
+      const samePatient = !DV.studyRefusal(this.grid.source, this.entry, entry);
+      if (samePatient && entry.seriesList.length === 0 && (named || this.arriving(entry.studyInstanceUID))) {
         this._priorToCome = entry; // _priorLoading stays set: it still is
-        this._mainPanes().forEach((controller) => controller.isReserved && controller.showReserved(HangingController.PRIOR_TO_COME));
+        this._sayReserved(this.arriving(entry.studyInstanceUID) ? HangingController.PRIOR_TO_COME : HangingController.PRIOR_EMPTY);
         return;
       }
       if (!samePatient) console.warn("[hanging] prior left out: not provably the same patient");
@@ -371,6 +391,14 @@ class HangingController {
       }
     } catch (error) {
       console.warn("[hanging] prior study failed to load", error && error.message ? error.message : error);
+      if (named && !this._closed) {
+        this._sayReserved(`The prior study could not be opened: ${(error && error.message) || "it failed"}. Trying again.`);
+        this._priorRetry = setTimeout(() => {
+          this._priorLoading = false;
+          this._loadPrior(Math.min(wait * 2, 60000));
+        }, wait);
+        return;
+      }
     }
     if (this._closed) return;
     this._priorKnown(prior);
@@ -404,7 +432,10 @@ class HangingController {
   seriesArrived(entry) {
     if (!this.protocol || this._closed) return;
     if (entry === this._priorToCome) {
-      if (entry.seriesList.length === 0 && this.arriving(entry.studyInstanceUID)) return;
+      if (entry.seriesList.length === 0) {
+        this._sayReserved(this.arriving(entry.studyInstanceUID) ? HangingController.PRIOR_TO_COME : HangingController.PRIOR_EMPTY);
+        return;
+      }
       this._priorToCome = null;
       this.priorEntry = entry;
       this._priorKnown(entry.seriesList.length ? { studyUid: entry.studyInstanceUID, seriesList: entry.seriesList } : null);

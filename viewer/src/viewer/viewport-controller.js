@@ -865,6 +865,7 @@ class ViewportController {
 
   // The pane shows nothing of the image: nothing of another one is on the screen under its name.
   _blankPicture() {
+    this._nothingShown(true);
     this.$root.find(".viewer-image, .viewer-gpu-canvas").hide();
     this.$root.find(".viewer-placeholder").hide();
     this.clearPresentationStateAnnotations();
@@ -872,25 +873,41 @@ class ViewportController {
     this._hidePixelProbe();
   }
 
-  _showNotHere(selected, frameIndex) {
+  // What is drawn over the image (measurements, orientation letters, reference lines) is hidden with it. `_drawnKey`: which
+  // image and frame the pane shows (_frameKey), "" for none and for a plane.
+  _nothingShown(nothing) {
+    const selected = nothing || (this.mprController && this.mprController.active) ? null : this.getSelectedImageInstance();
+    this._drawnKey = selected ? this._frameKey(selected, this.selectedFrameIndex) : "";
+    this.$root.toggleClass("nothing-shown", nothing);
+  }
+
+  // Which of the series' images is shown. Set, the pane is there; the image that was removed under the reader (below) has none.
+  get selectedSeriesImageIndex() {
+    return this._imageIndex;
+  }
+
+  set selectedSeriesImageIndex(index) {
+    this._imageIndex = index;
+    this._shownWasRemoved = false;
+  }
+
+  _showNotHere(selected, frameIndex, error = null) {
     this._blankPicture();
     const frames = DV.getFrameCountForInstance(selected);
     const images = DV.getSeriesImageInstances(this.selectedSeries);
     const which = frames > 1
       ? `Frame ${frameIndex + 1} of ${frames}`
       : images.length > 1 ? `Image ${this.selectedSeriesImageIndex + 1} of ${images.length}` : "This image";
-    const state = this.source.instanceState(selected.studyInstanceUID, selected.sopInstanceUID);
-    const kind = state ? state.state : "arriving";
-    const error = (state && state.error) || {};
-    const text = kind === "failed"
-      ? `${which} could not be loaded: ${error.message || "it failed"}${error.retrying ? ". Trying again." : ""}`
-      : kind === "removed" ? `${which} was removed from the study` : `${which} has not arrived yet`;
-    this._sayNotHere(text, kind);
+    let state = this.source.instanceState(selected.studyInstanceUID, selected.sopInstanceUID);
+    // All here as far as the source knows, and not drawn all the same.
+    if (error && !(state && state.error)) state = { state: "failed", error: { code: "DV_DATA_DAMAGED", message: "it can't be drawn", detail: error.message } };
+    this._sayNotHere(DV.missingText(which, state), state ? state.state : "arriving", state && state.error ? state.error.detail : "");
   }
 
-  _sayNotHere(text, state) {
+  // detail: what the decoder said about it, for who asks (the title).
+  _sayNotHere(text, state, detail = "") {
     this.waitsForImage = true;
-    this.$root.find(".viewer-not-here").text(text).attr("data-state", state).prop("hidden", false);
+    this.$root.find(".viewer-not-here").text(text).attr({ "data-state": state, title: detail || "" }).prop("hidden", false);
   }
 
   _hideNotHere() {
@@ -903,23 +920,51 @@ class ViewportController {
   // screen now. The study's metadata is read again after this, then arrivalChanged draws what there is.
   contentReplaced(replaced) {
     if (this.destroyed || !this.selectedSeries) return;
-    const shows = (this.selectedSeries.instances || []).some((inst) => replaced.has(inst.sopInstanceUID));
+    const slide = this.selectedSeries.slide;
+    const parts = slide ? [...slide.levels, ...(slide.members || []), slide.label, slide.overview].filter(Boolean) : [];
+    const shows = [...(this.selectedSeries.instances || []), ...parts].some((inst) => replaced.has(inst.sopInstanceUID));
     const selected = this.getSelectedImageInstance();
     const plain = !!selected && !this.mprController.active && !(this.tileMode && this.tileMode.active) && !this._slideOwnsPane();
     if (plain ? !replaced.has(selected.sopInstanceUID) : !shows) return;
+    if (this.tileMode && this.tileMode.active) {
+      this.tileMode.contentReplaced(replaced);
+      this._renderMeasurements();
+      return;
+    }
     if (plain) {
-      this._blankPicture();
+      if (this.studyStore.imageArrived(selected, this.selectedFrameIndex)) this._blankPicture();
+      else this._showNotHere(selected, this.selectedFrameIndex);
       return;
     }
     if (this.mprController.active) {
       this._contentGone = true;
       this.mprController._handleGpuContextLost();
       this._blankPicture();
-      this._sayNotHere("An image of this series has changed: the view is made again when all of it is here", "arriving");
+      this._sayPlaneWaits();
       return;
     }
     this.clearViewport({ resetImageCache: false });
     this._contentGone = true;
+  }
+
+  // tile-mode.js: why a tile's frame isn't here.
+  _tileMissing(what, instance, frameIndex) {
+    if (!this.source || typeof this.source.instanceState !== "function") return null;
+    const state = this.source.instanceState(instance.studyInstanceUID, instance.sopInstanceUID);
+    const undecoded = !!(state && state.error && state.error.frameIndex === frameIndex);
+    if (!undecoded && this.studyStore.imageArrived(instance, frameIndex)) return null;
+    return { text: DV.missingText(what, state), failed: !!state && state.state === "failed" };
+  }
+
+  // Over a plane that went with an image of its volume: what it waits for.
+  _sayPlaneWaits() {
+    const study = this.source.studyState(this.studyEntry.studyInstanceUID);
+    const series = study && study.series.get(this.selectedSeries.seriesInstanceUID);
+    const failure = series && series.failures[0];
+    const what = failure
+      ? DV.missingText(failure.number ? `Image ${failure.number}` : "An image of this series", { state: "failed", error: failure }).replace(/\.$/, "")
+      : "An image of this series was replaced";
+    this._sayNotHere(`${what}. The view comes back when the series is complete.`, failure ? "failed" : "arriving");
   }
 
   // The study changed: `changed` (SOP Instance UIDs) came, failed or have other content; null: anything may have.
@@ -930,6 +975,7 @@ class ViewportController {
     const all = this.studyStore.seriesArrived(this.studyEntry.studyInstanceUID, series);
     if (mpr.active || mpr.buildingVolume) {
       if (mpr.buildingVolume) mpr.sayWhatIsMissing();
+      if (this._contentGone && !all) this._sayPlaneWaits();
       if (!mpr._holdsSelectedVolume()) mpr.keepVolumeMeanwhile(series);
       if (all && !mpr.buildingVolume && (this._contentGone || mpr._volumeOutOfDate)) {
         this._contentGone = false;
@@ -944,8 +990,14 @@ class ViewportController {
       this._selectSeriesIndex(this.seriesIndex);
       return;
     }
+    if (this.tileMode && this.tileMode.active) {
+      this.tileMode.arrivalChanged(changed);
+      this._renderMeasurements();
+      return;
+    }
     const selected = this.getSelectedImageInstance();
-    if (!selected || (this.tileMode && this.tileMode.active) || this._slideOwnsPane()) return;
+    if (this._shownWasRemoved) this.renderCurrentSeriesImage();
+    if (!selected || this._slideOwnsPane()) return;
     const draw = !changed || changed.has(selected.sopInstanceUID) || this.waitsForImage || this.shownSopInstanceUID !== selected.sopInstanceUID;
     const drawn = draw ? this.renderCurrentSeriesImage() : Promise.resolve();
     drawn.catch((error) => {
@@ -988,8 +1040,11 @@ class ViewportController {
     if (index < 0) return;
     this.seriesIndex = index;
     this.selectedSeries = list[index];
-    const at = sop ? DV.getSeriesImageInstances(this.selectedSeries).findIndex((inst) => inst.sopInstanceUID === sop) : -1;
+    if (!sop) return;
+    const at = DV.getSeriesImageInstances(this.selectedSeries).findIndex((inst) => inst.sopInstanceUID === sop);
     if (at >= 0) this.selectedSeriesImageIndex = at;
+    // No other image takes its place by itself: the reader goes on from between its neighbours. (A grid closes up.)
+    else if (!(this.tileMode && this.tileMode.active) && DV.getSeriesImageInstances(this.selectedSeries).length) this._shownWasRemoved = true;
   }
 
   // Points this pane at a (possibly different) study and shows one of its series. The
@@ -1358,6 +1413,8 @@ class ViewportController {
     // Another series (or none): back to one image.
     this._closeTileMode();
     this._hideNotHere();
+    this._nothingShown(false);
+    this._drawnKey = "";
     this.shownSopInstanceUID = null;
     this._contentGone = false;
     this.currentRenderedImageSrc = "";
@@ -1407,7 +1464,7 @@ class ViewportController {
   }
 
   getSelectedImageInstance() {
-    if (!this.selectedSeries) return null;
+    if (!this.selectedSeries || this._shownWasRemoved) return null;
     const images = DV.getSeriesImageInstances(this.selectedSeries);
     if (this.selectedSeriesImageIndex < 0 || this.selectedSeriesImageIndex >= images.length) return null;
     return images[this.selectedSeriesImageIndex] || null;
@@ -2448,7 +2505,7 @@ class ViewportController {
     const metadata = selected && this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
     if (!metadata) return null;
     const frameIndex = this.selectedFrameIndex || 0;
-    return { selected, metadata, frameIndex, imageKey: `${selected.sopInstanceUID}:${frameIndex}` };
+    return { selected, metadata, frameIndex, imageKey: `${selected.sopInstanceUID}:${frameIndex}${this._contentMark(selected)}` };
   }
 
   _tissueBoxFor(imageKey) {
@@ -2565,7 +2622,7 @@ class ViewportController {
   // above the background), else this render's OPFS copy. Null when there is none yet (a GPU-only paint): the next
   // server paint of the image tries again.
   async _serverRenderForTissueBox(selected, frameIndex) {
-    const prefix = `${selected.sopInstanceUID}:f${frameIndex}`;
+    const prefix = DV.getFrameCacheKey(selected.sopInstanceUID, frameIndex, null, null);
     const cache = (this.studyStore && this.studyStore.seriesImageCache) || {};
     const key = cache[prefix] ? prefix : Object.keys(cache).find((k) => k === prefix || k.startsWith(`${prefix}:`));
     if (key && cache[key] && cache[key].imageSrc) return { url: cache[key].imageSrc };
@@ -2871,6 +2928,8 @@ class ViewportController {
   setViewerImageSource(imageSrc, mimeType, { sourceTransferSyntaxUid, passthrough, paintSource } = {}) {
     this.currentRenderedImageSrc = imageSrc;
     this.currentRenderedMimeType = mimeType || "image/jpeg";
+    this._nothingShown(false);
+    this._hideNotHere();
     this.$root.find(".viewer-image").attr("src", imageSrc).show();
     this.$root.find(".viewer-gpu-canvas").hide();
     this._hidePdfDocument();
@@ -2936,6 +2995,7 @@ class ViewportController {
     // A render that finished after its pane's window closed (a secondary screen closed or re-laid out mid-render):
     // jQuery's show/hide read computed styles through the document's window, which is gone.
     if (this._paneWindowGone()) return null;
+    this._nothingShown(false);
     this.$root.find(".viewer-image").hide();
     this._hidePdfDocument();
     this.$root.find(".viewer-sr").hide();
@@ -3031,19 +3091,8 @@ class ViewportController {
 
   showSelectedInstanceMetadata() {
     const instance = this.getSelectedInstanceMetadata();
-    if (!instance) {
-      $("#instance-metadata-title").text("Selected Instance Metadata");
-      $("#instance-metadata-json").text("No selected instance metadata available.");
-      $("#instance-metadata-modal").modal("show");
-      return;
-    }
-
-    const seriesLabel = this.selectedSeries ? DV.getSeriesDisplayLabel(this.selectedSeries) : "Series";
-    const sopUid = String(instance.SOPInstanceUID || "").trim();
-    const modalInstance = { ...instance };
-    delete modalInstance.filePath;
-    $("#instance-metadata-title").text(`${seriesLabel} · ${sopUid}`.trim());
-    $("#instance-metadata-json").text(JSON.stringify(modalInstance, null, 2));
+    vcMetadataShown = instance ? { entry: this.studyEntry, seriesInfo: this.selectedSeries, instance } : null;
+    vcWriteMetadataDialog(instance, this.selectedSeries);
     $("#instance-metadata-modal").modal("show");
   }
 
@@ -3864,6 +3913,8 @@ class ViewportController {
       this._renderTileMode(overrideWindowCenter, overrideWindowWidth);
       return;
     }
+    const asked = this.getSelectedImageInstance();
+    const askedFrame = this.selectedFrameIndex;
     try {
       return await this._renderCurrentSeriesImage(overrideWindowCenter, overrideWindowWidth);
     } catch (error) {
@@ -3879,6 +3930,13 @@ class ViewportController {
         replaced.localLoadFailure = true;
         replaced.cause = error;
         throw replaced;
+      }
+      // A study that changes while it is open: the pane says which image isn't shown and why, and shows no other.
+      if (asked && this.source && typeof this.source.instanceState === "function" && !this._loadAbandoned(error)) {
+        console.warn("[viewer] the image could not be drawn", error);
+        if (this.mprController.active || this.getSelectedImageInstance() !== asked || this.selectedFrameIndex !== askedFrame) return;
+        this._showNotHere(asked, askedFrame, error);
+        return;
       }
       throw error;
     }
@@ -3927,6 +3985,12 @@ class ViewportController {
     const imageRenderStartedAt = performance.now();
     const images = DV.getSeriesImageInstances(this.selectedSeries);
     if (images.length === 0) {
+      return;
+    }
+    if (this._shownWasRemoved) {
+      this._blankPicture();
+      this._sayNotHere("The image that was shown here was removed from the study", "removed");
+      this._setHud(DV.getSeriesDisplayLabel(this.selectedSeries), `Series ${this.selectedSeries.seriesNumber || this.seriesIndex + 1}`);
       return;
     }
     if (this.selectedSeriesImageIndex < 0 || this.selectedSeriesImageIndex >= images.length) {
@@ -4011,12 +4075,22 @@ class ViewportController {
 
     // Not here (yet), or failed: the pane says which image and why, and shows no other in its place. It is drawn when the
     // study tells that it came (arrivalChanged).
-    if (!this.studyStore.imageArrived(selected, requestFrameIndex)) {
+    const ofChangingStudy = !!this.source && typeof this.source.instanceState === "function";
+    const state = ofChangingStudy ? this.source.instanceState(selected.studyInstanceUID, selected.sopInstanceUID) : null;
+    const undecoded = !!(state && state.error && state.error.frameIndex === requestFrameIndex);
+    if (undecoded || !this.studyStore.imageArrived(selected, requestFrameIndex)) {
       this._showNotHere(selected, requestFrameIndex);
       finishRenderUi({ drawn: false });
       return;
     }
     this._hideNotHere();
+    // Called before anything is waited for: the image shown until now goes first, and the pane names the one it waits for.
+    // Not between the frames of a loop, where each stays until the next is drawn.
+    const blankFirst = () => {
+      if (!ofChangingStudy || this._drawnKey === shownKey || this.playbackTimer) return;
+      this._blankPicture();
+      finishRenderUi({ drawn: false });
+    };
 
     // Auto-progressive (see decision #9's redefinition): server-side render is always the fast,
     // immediate baseline below - the GPU texture path (studies.imageTexture, or a resident
@@ -4102,6 +4176,7 @@ class ViewportController {
         if (pendingLayer != null && typeof renderer.isStackLayerLocal === "function" && !renderer.isStackLayerLocal(pendingLayer)) {
           renderer.prioritizeStackLayer(pendingLayer);
         } else if (pendingLayer != null) {
+          blankFirst();
           const landed = await renderer.whenStackLayerUploaded(pendingLayer);
           if (!this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex)) return;
           if (landed) stackLayer = this._resolveStackLayerIfResident(selected, requestFrameIndex, stackSeriesInfo);
@@ -4202,6 +4277,7 @@ class ViewportController {
     // the per-tick-overhead concern above is about); a multi-image DX/CR-style series is small
     // enough that an extra local cache check per scroll tick doesn't reintroduce that cost, and
     // never flashing lossy over data already in hand is worth it.
+    if (!canUseMemoryCache || !this.studyStore.seriesImageCache[cacheKey] || gpuUpgradeEligible) blankFirst();
     if (gpuUpgradeEligible && this._freshSeriesSelection) {
       const handledFromCache = await this._performGpuUpgrade(
         selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid, { cacheOnly: true }
@@ -5864,8 +5940,9 @@ class ViewportController {
     // Tile mode: a row (cols images) per step.
     if (this.tileMode && this.tileMode.active) return this.tileMode.stepRows(Math.sign(delta));
     const images = DV.getSeriesImageInstances(this.selectedSeries);
-    if (images.length <= 1) return false;
-    const newIndex = this.selectedSeriesImageIndex + delta;
+    if (images.length <= 1 && !this._shownWasRemoved) return false;
+    // The image after a removed one has its index.
+    const newIndex = this.selectedSeriesImageIndex + delta - (this._shownWasRemoved && delta > 0 ? 1 : 0);
     if (newIndex < 0 || newIndex >= images.length) return false;
     this.stopMultiframePlayback();
     this.selectedSeriesImageIndex = newIndex;
@@ -6362,6 +6439,8 @@ class ViewportController {
     }
     const selected = this.getSelectedImageInstance();
     if (!selected) return;
+    this.shownSopInstanceUID = selected.sopInstanceUID;
+    if (DV.studyArrival) DV.studyArrival.imageSelected();
     this._refreshWindowLevelPresets(selected);
     if (this.studyEntry && this.isActivePane) {
       this.studyStore.slidePrefetchWindow(this.studyEntry.studyInstanceUID, this.seriesIndex, this.selectedSeriesImageIndex, this.selectedFrameIndex);
@@ -6802,7 +6881,53 @@ function copyInstanceMetadataJson() {
   textarea.remove();
 }
 
+// What the metadata dialog shows: {entry, seriesInfo, instance}, or null.
+let vcMetadataShown = null;
+
+function vcWriteMetadataDialog(instance, seriesInfo, none = "No selected instance metadata available.") {
+  if (!instance) {
+    $("#instance-metadata-title").text("Selected Instance Metadata");
+    $("#instance-metadata-json").text(none);
+    return;
+  }
+  const seriesLabel = seriesInfo ? DV.getSeriesDisplayLabel(seriesInfo) : "Series";
+  const shown = { ...instance };
+  delete shown.filePath;
+  $("#instance-metadata-title").text(`${seriesLabel} · ${String(instance.SOPInstanceUID || "").trim()}`.trim());
+  $("#instance-metadata-json").text(JSON.stringify(shown, null, 2));
+}
+
+// The viewer closes: the dialog's text was its study's.
+function closeMetadataDialog() {
+  vcMetadataShown = null;
+  vcWriteMetadataDialog(null);
+}
+
+if (DV.studyViews) {
+  const panesOf = (grid, studyUid) => grid.controllers.filter((c) => !c.destroyed && c.studyEntry && c.studyEntry.studyInstanceUID === studyUid);
+  DV.studyViews.register({
+    name: "the panes",
+    shows: [
+      ".viewer-image", ".viewer-gpu-canvas", ".viewer-tile-canvas", ".tile-labels", ".viewer-pdf", ".viewer-sr", ".viewer-kos-caption", ".slide-hud",
+      ".viewer-pr-annotations", ".viewport-crosshair-overlay", ".viewer-measurements", ".viewport-probe-value", ".viewport-orientation-cube", ".viewport-hud",
+    ],
+    replaced: ({ grid, studyUid, sops }) => panesOf(grid, studyUid).forEach((pane) => pane.contentReplaced(sops)),
+    reread: ({ grid, studyUid, sops, metadata }) => panesOf(grid, studyUid).forEach((pane) => pane.arrivalChanged(metadata ? null : sops)),
+  });
+  DV.studyViews.register({
+    name: "the metadata dialog",
+    shows: ["#instance-metadata-modal"],
+    reread: ({ studyUid, metadata }) => {
+      if (!vcMetadataShown || !metadata || vcMetadataShown.entry.studyInstanceUID !== studyUid) return;
+      const { entry, seriesInfo, instance } = vcMetadataShown;
+      const now = DV.findInstanceMetadataInStudy(entry.metadata, instance.SeriesInstanceUID, instance.SOPInstanceUID);
+      vcWriteMetadataDialog(now, seriesInfo, "The instance was removed from the study.");
+      if (!now) vcMetadataShown = null;
+    },
+  });
+}
+
 // What other files use.
-Object.assign(DV, { vcHasOverlayPlane, vcIsColorImage, vcColorPassthroughEligible, VC_WINDOW_LEVEL_DEFAULT_INDEX,
+Object.assign(DV, { closeMetadataDialog, vcHasOverlayPlane, vcIsColorImage, vcColorPassthroughEligible, VC_WINDOW_LEVEL_DEFAULT_INDEX,
   VC_WINDOW_LEVEL_AUTO_INDEX, vcOrientationLabelForVector, ViewportController, copyInstanceMetadataJson });
 })((globalThis.DV = globalThis.DV || {}), globalThis.DV.$);

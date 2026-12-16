@@ -2,53 +2,70 @@
  * StudyArrival: what the viewer does while a study is still coming in, for a source that says so (studyState, "studychanged":
  * src/core/storage/storage-source.js). Without one it isn't made.
  *
- *  - A change is applied in two steps. What is wrong on the screen now (an object replaced or withdrawn) goes at once, in
- *    the event itself. Then, one run at a time per study, the metadata is read again where it has something new, and panes,
- *    series panel and prefetch take what came. What the reader is doing stays: pane contents, position, window, zoom,
- *    measurements.
+ *  - A change is applied in two steps. What is wrong on the screen now (an object replaced, withdrawn or removed) goes at
+ *    once, in the event itself, from everything that shows a study (src/viewer/study-views.js). Then, one run at a time per
+ *    study, the metadata is read again where it has something new, and panes, series panel and prefetch take what came. What
+ *    the reader is doing stays: pane contents, position, window, zoom, measurements.
  *  - Every pane says when its study or its series isn't all there, or has an image that failed (.hud-arrival), and so do the
- *    status bar (#arrival-status) and the series panel. The wording comes from here only (arrivalText).
+ *    status bar (#arrival-status) and the series panel. The wording comes from here only (arrivalText,
+ *    missingText).
  *  - The source is told what the panes show (demand): what of it isn't here is asked of the host.
  */
 (function (DV, $) {
 
 const FAILURES_NAMED = 8;
 
-const images = (n) => `${n} image${n === 1 ? "" : "s"}`;
-
 // One line per failure, for a title.
-function failureLines(failures) {
-  const lines = failures.slice(0, FAILURES_NAMED).map((f) => {
+function failureLines(failures, named = FAILURES_NAMED) {
+  const lines = failures.slice(0, named).map((f) => {
     const which = f.number !== undefined && f.number !== null && f.number !== "" ? `Image ${f.number}` : `Object ${f.sop}`;
     return `${which}: ${f.message || "it failed"}${f.retrying ? " (trying again)" : ""}`;
   });
-  if (failures.length > FAILURES_NAMED) lines.push(`and ${failures.length - FAILURES_NAMED} more`);
+  if (failures.length > named) lines.push(`and ${failures.length - named} more`);
   return lines.join("\n");
 }
 
 // What a state (StudySource.studyState's, or one of its series) is called -> {text, title, failed}, or null when all of it is
-// here. what: "Study" | "Series". A study whose list isn't complete is incomplete whatever has come.
-function arrivalText(what, state) {
+// here. what: "Study" | "Series"; of: what is counted. A study whose list isn't complete is incomplete whatever has come.
+function arrivalText(what, state, of = "image") {
   if (!state) return { text: `${what} incomplete`, title: "", failed: 0 };
   if (state.done) return null;
   const failed = state.failed ? `, ${state.failed} failed` : "";
+  const images = (n) => `${n} ${of}${n === 1 ? "" : "s"}`;
   const counted = state.complete < state.total || state.failed ? `${state.complete} of ${images(state.total)}${failed}` : `${images(state.complete)} so far`;
-  const title = [state.failed ? failureLines(state.failures) : "", "Do not take what is shown for all of it."].filter(Boolean).join("\n");
+  const title = [state.failed ? failureLines(state.failures) : "", `Not all ${of}s are here.`].filter(Boolean).join("\n");
   return { text: `${what} incomplete: ${counted}`, title, failed: state.failed };
 }
 
+// Why an object isn't shown, for where it would be. which: "Image 3 of 8"; state: StudySource.instanceState's. The reason is
+// in plain words; what a decoder said about it is in `state.error.detail`.
+function missingText(which, state) {
+  const kind = state ? state.state : "arriving";
+  if (kind === "removed") return `${which} was removed from the study`;
+  if (kind !== "failed") return `${which} has not arrived yet`;
+  const error = state.error || {};
+  const verb = error.code === "DV_DATA_DAMAGED" ? "shown" : "loaded";
+  return `${which} could not be ${verb}: ${error.message || "it failed"}${error.retrying ? ". Trying again." : ""}`;
+}
+
 class StudyArrival {
-  // studyUid: the opened study. onStudyChanged(entry): its metadata may have changed. onFirstSeries(entry): the opened study
-  // had nothing to lay out until now.
-  constructor({ source, studyStore, grid, seriesPanel, hanging, studyUid, onStudyChanged, onFirstSeries }) {
-    Object.assign(this, { source, studyStore, grid, seriesPanel, hanging, studyUid, onStudyChanged, onFirstSeries });
+  // studyUid: the opened study. onFirstSeries(entry): it had nothing to lay out until now.
+  constructor({ source, studyStore, grid, seriesPanel, hanging, studyUid, onFirstSeries }) {
+    Object.assign(this, { source, studyStore, grid, seriesPanel, hanging, studyUid, onFirstSeries });
     this.closed = false;
     this._states = new Map(); // study uid -> its state, until the next change
     this._waiting = new Map(); // study uid -> {reload, sops} to apply
     this._running = new Set();
     this._positions = new Map(); // pane -> {series, at, direction} of the last look
     source.on("studychanged", (event) => this._changed(event));
+    this._onDetails = (event) => {
+      if (event.type === "keydown" && event.key !== "Escape") return;
+      this._showDetails(event.type === "click" && $("#arrival-details").prop("hidden"));
+    };
+    $("#arrival-status").on("click keydown", this._onDetails);
+    seriesPanel.seriesTextOf = (uid, series) => this.seriesText(uid, series);
     seriesPanel.arrivalOf = (uid) => this.stateOf(uid);
+    seriesPanel.patientLineOf = (study) => grid.patientLineOf(study);
     const previous = grid.onPanesChanged;
     grid.onPanesChanged = () => {
       if (previous) previous();
@@ -64,20 +81,15 @@ class StudyArrival {
     return state;
   }
 
-  _panesOf(studyUid) {
-    return this.grid.controllers.filter((c) => !c.destroyed && c.studyEntry && c.studyEntry.studyInstanceUID === studyUid);
-  }
-
   // ---- changes ----
 
   _changed({ studyUid, layout, summary, replaced, reread, arrived, failed }) {
     if (this.closed) return;
     this._states.delete(studyUid);
     if (replaced.size) {
-      for (const pane of this._panesOf(studyUid)) pane.contentReplaced(replaced);
-      this.seriesPanel.contentReplaced(studyUid, replaced);
+      this._tell("replaced", { studyUid, sops: replaced });
+      this.studyStore.dropReplacedPictures(replaced);
     }
-    for (const pane of this.grid.controllers) if (pane._fusion) pane._fusion.onContentChanged(studyUid);
     this.refresh();
     const waiting = this._waiting.get(studyUid) || { reload: false, sops: new Set() };
     waiting.reload = waiting.reload || layout || summary || replaced.size > 0 || reread.size > 0;
@@ -113,14 +125,16 @@ class StudyArrival {
 
   _reloaded(entry, reload, sops) {
     const studyUid = entry.studyInstanceUID;
-    if (reload && studyUid === this.studyUid) this.onStudyChanged(entry);
     if (reload && this.hanging.protocol) this.hanging.seriesArrived(entry);
     else if (reload && studyUid === this.studyUid && entry.seriesList.length) this.onFirstSeries(entry);
     this.studyStore.enqueueArrived(studyUid, sops);
-    for (const pane of this._panesOf(studyUid)) pane.arrivalChanged(reload ? null : sops);
-    this.seriesPanel.refreshArrived(studyUid, sops);
-    if (reload) this.grid._updatePriorLabels();
+    this._tell("reread", { studyUid, sops, entry, metadata: reload });
     this.refresh();
+  }
+
+  _tell(what, change) {
+    const { grid, seriesPanel, studyStore, source } = this;
+    DV.studyViews.tell(what, { ...change, grid, seriesPanel, studyStore, source });
   }
 
   // ---- what is said ----
@@ -142,9 +156,33 @@ class StudyArrival {
     const text = arrivalText("Study", this.stateOf(this.studyUid));
     this._say($("#arrival-status"), text);
     $("#arrival-status").toggleClass("label-danger", !!(text && text.failed)).toggleClass("label-warning", !(text && text.failed));
+    this._showDetails(!!text && !$("#arrival-details").prop("hidden"));
     this._labelPanes();
     this.seriesPanel.refreshArrival();
     this._demandSoon();
+  }
+
+  // Every failure of the opened study, under the status bar's button.
+  _showDetails(open) {
+    const state = open ? this.stateOf(this.studyUid) : null;
+    const text = state ? arrivalText("Study", state) : null;
+    const lines = text ? [state.failed ? failureLines(state.failures, Infinity) : "", "Not all images are here."].filter(Boolean).join("\n") : "";
+    $("#arrival-details").text(lines).prop("hidden", !lines);
+    $("#arrival-status").attr("aria-expanded", String(!!lines));
+  }
+
+  // Of one series: {text, title, failed}, or null when it is all here (the study may not be). One object of many frames is
+  // counted in frames: they can be seen before the object is whole.
+  seriesText(studyUid, series) {
+    const state = this.stateOf(studyUid);
+    const of = state && series ? state.series.get(series.seriesInstanceUID) : null;
+    if (!of || !(of.complete < of.total || of.failed)) return null;
+    const image = of.total === 1 && !of.failed ? DV.getSeriesImageInstances(series)[0] : null;
+    const frames = image ? DV.getFrameCountForInstance(image) : 1;
+    if (frames <= 1) return arrivalText("Series", of);
+    let here = 0;
+    for (let i = 0; i < frames; i += 1) if (this.studyStore.imageArrived(image, i)) here += 1;
+    return arrivalText("Series", { ...of, complete: Math.min(here, frames - 1), total: frames }, "frame");
   }
 
   _labelPanes() {
@@ -153,10 +191,8 @@ class StudyArrival {
 
   // Of a pane: its series where that isn't all here, else its study. An empty pane speaks for the opened study.
   paneText(pane) {
-    const state = this.stateOf(pane.studyEntry ? pane.studyEntry.studyInstanceUID : this.studyUid);
-    const series = state && pane.selectedSeries ? state.series.get(pane.selectedSeries.seriesInstanceUID) : null;
-    const ofSeries = series && (series.complete < series.total || series.failed) ? arrivalText("Series", series) : null;
-    return ofSeries || arrivalText("Study", state);
+    const uid = pane.studyEntry ? pane.studyEntry.studyInstanceUID : this.studyUid;
+    return this.seriesText(uid, pane.selectedSeries) || arrivalText("Study", this.stateOf(uid));
   }
 
   _say($label, text) {
@@ -220,12 +256,13 @@ class StudyArrival {
   close() {
     this.closed = true;
     this._positions.clear();
+    $("#arrival-status").off("click keydown", this._onDetails);
     this._states.clear();
     this._waiting.clear();
   }
 }
 
 // What other files use.
-Object.assign(DV, { StudyArrival, arrivalText });
-if (typeof module !== "undefined" && module.exports) module.exports = { StudyArrival, arrivalText };
+Object.assign(DV, { StudyArrival, arrivalText, missingText });
+if (typeof module !== "undefined" && module.exports) module.exports = { StudyArrival, arrivalText, missingText };
 })((globalThis.DV = globalThis.DV || {}), globalThis.DV.$);

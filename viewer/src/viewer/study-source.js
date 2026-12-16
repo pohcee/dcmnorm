@@ -40,6 +40,13 @@
  *   isVideo(studyUid, sopUid), videoStatus(studyUid, sopUid)
  *                                    optional (the WasmSource has them, with studies.videoInfo): a video that the source decodes itself, and
  *                                    what its stream says (docs/viewer.md "Video")
+ *   samePatient(openStudyUid, studyUid)
+ *                                    optional -> boolean, at once: the source knows which studies are one patient's
+ *                                    (the host named them). true: that study may be shown beside the open one, whatever
+ *                                    their headers say, and where it is shown its own ID, name and birth date are too if
+ *                                    they differ. Anything else: it is refused. Asked again whenever a study is to be
+ *                                    shown, and while it is. Without it the headers are compared (hanging-protocol.js
+ *                                    studyRefusal)
  *   capabilities / can(capability)   the frozen list of what the source can do; can of an unknown one is false
  *
  * Capabilities (DV_SOURCE_CAPABILITIES): metadata, render, imageTexture, imageStackTexture, mprVolumeTexture,

@@ -79,7 +79,6 @@ function watchArrival({ live, decision }) {
   const hanging = hangingController;
   return new DV.StudyArrival({
     source: studySource, studyStore, grid: viewportGrid, seriesPanel, hanging, studyUid: getStudyUid(),
-    onStudyChanged: (entry) => renderStudyMeta(entry.metadata),
     onFirstSeries: (entry) => {
       hanging.open({ entry, protocols: hanging.store.load(), decision }).then(({ initial }) => {
         if (live()) hanging.relatedKnown();
@@ -273,14 +272,15 @@ async function loadCurrentStudyAndRelated({ live, say, laidOut }) {
   await initialMainPromise;
 }
 
-// The studies that a source has to look for (related(), a Promise): however late they come, and again when it failed. Panes
-// aren't kept waiting for a second answer.
+// The studies that a source has to look for (related(), a Promise): however late they come, and again when it failed, which
+// the panes for a prior say.
 async function lookForRelated({ live, entry, take }) {
   const source = studySource;
   for (let wait = RELATED_RETRY_MS; live(); wait = Math.min(wait * 2, 60000)) {
     try {
       const found = await source.related(entry.studyInstanceUID);
       if (!live()) return;
+      clearStatusTextOf(lookForRelated);
       const own = { ...DV.studySummary(entry), accessionNumber: entry.metadata.AccessionNumber || "" };
       const key = (s) => `${s.studyDate || ""}${s.studyTime || ""}`;
       take([own, ...found].sort((a, b) => key(b).localeCompare(key(a))));
@@ -288,7 +288,8 @@ async function lookForRelated({ live, entry, take }) {
     } catch (error) {
       if (!live()) return;
       console.warn("[viewer] the related studies could not be looked up, trying again", error && error.message ? error.message : error);
-      if (wait === RELATED_RETRY_MS) take([]);
+      hangingController.relatedFailed();
+      setStatusText(DV.HangingController.LOOKUP_FAILED, lookForRelated);
     }
     await new Promise((resolve) => setTimeout(resolve, wait));
   }
@@ -496,7 +497,6 @@ function startViewer(source, studyUid, { events = null, askedAt = 0 } = {}) {
     setStatus: mine.say,
     getSurfaceManager: () => (mine.live() ? surfaceManager : null),
     $menu: $("#protocol-select-menu"),
-    relatedIsSamePatient: typeof studySource.related === "function",
     arriving: (uid) => {
       const state = typeof source.studyState === "function" ? source.studyState(uid) : null;
       return !!state && !state.done;
@@ -575,6 +575,7 @@ function startViewer(source, studyUid, { events = null, askedAt = 0 } = {}) {
       () => viewportGrid && viewportGrid.destroy(),
       () => studyStore && studyStore.close(),
       () => DV.closeHistogram(),
+      () => DV.closeMetadataDialog(),
       () => DV.GpuSharedContext.release(document),
       ...[DV.opfsCache, DV.opfsVolumeCache, DV.opfsThumbnailCache].map((cache) => () => cache.clear()),
     ];
@@ -590,6 +591,50 @@ function startViewer(source, studyUid, { events = null, askedAt = 0 } = {}) {
     studySource = studyStore = seriesPanel = viewportGrid = surfaceManager = hangingController = studyArrival = loadEvents = null;
     DV.toolbarOverflow = null;
   }
+}
+
+if (DV.studyViews) {
+  DV.studyViews.register({
+    name: "the patient line",
+    shows: ["#patient-info-meta"],
+    reread: ({ entry, metadata }) => metadata && entry.studyInstanceUID === getStudyUid() && renderStudyMeta(entry.metadata),
+  });
+  DV.studyViews.register({
+    name: "the key images",
+    shows: ["#key-images-strip"],
+    replaced: ({ sops }) => DV.KeyImages && DV.KeyImages.contentReplaced(sops),
+  });
+  // The values that were sampled from the pixels: made anew when the image is shown. Where the reader drew stays.
+  DV.studyViews.register({
+    name: "the measurements' values",
+    shows: ["#findings-measurements"],
+    replaced: ({ studyStore, studyUid, sops }) => {
+      const store = studyStore.getMeasurementStore();
+      const entry = studyStore.getEntry(studyUid);
+      const series = new Set(((entry && entry.seriesList) || []).filter((s) => (s.instances || []).some((i) => sops.has(i.sopInstanceUID))).map((s) => s.seriesInstanceUID));
+      for (const record of store ? store.list({ studyUid }) : []) {
+        if (record.space === "patient" ? series.has(record.seriesUid) : sops.has(record.sopUid)) store.update(record.id, { stats: null, statsSig: null, statsState: null }, { silent: true });
+      }
+      if (window.DVFindingsPanel) DVFindingsPanel.refresh();
+    },
+  });
+  // Registered here: the dialog's own file knows nothing of studies that change. What it shows and would save is not the
+  // image any more.
+  DV.studyViews.register({
+    name: "Save Movie",
+    shows: ["#movie-save-modal"],
+    replaced: ({ grid, sops }) => {
+      const dialog = DV.byId("movie-save-modal");
+      const pane = grid.activeController;
+      if (!dialog || !pane || !pane.selectedSeries) return;
+      const shown = pane.mprController.active ? pane.selectedSeries.instances || [] : [pane.getSelectedImageInstance()];
+      if (!shown.some((image) => image && sops.has(image.sopInstanceUID))) return;
+      dialog.querySelector(".movie-save-preview").hidden = true;
+      DVMovieSave.close();
+      $(dialog).modal("hide");
+      setStatusText("Save Movie was closed: the image it would save was replaced or withdrawn");
+    },
+  });
 }
 
 if (typeof module !== "undefined" && module.exports) module.exports = { VIEWER_CLIENT_CONFIG, viewerClientConfig };

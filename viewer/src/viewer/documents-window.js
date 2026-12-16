@@ -7,7 +7,9 @@
  *   - follows the active pane's study: another study in the active pane, another opened study, or a patient other than
  *     the opened study's closes it, in the same turn as the change, before the new study's first image is drawn;
  *   - lists nothing of another patient (same PatientID and PatientBirthDate as the opened study; names only when both
- *     have no ID);
+ *     have no ID; or what a source with samePatient says), and names the patient of the study whose documents it shows;
+ *   - says what isn't there of a study that is still coming in (a source with studyState): the study's state under the
+ *     patient, and in an object's place why it isn't shown. It draws again when that changes;
  *   - closes with the viewer (DVDocumentsWindow.close(), the page's pagehide) and releases what it drew;
  *   - when the browser blocks the popup, says so through setStatus and goes on.
  * The button is hidden while the study has no documents. N is the number of rows the window lists.
@@ -89,6 +91,9 @@
     if (id(a) !== id(b) || text(a.PatientBirthDate) !== text(b.PatientBirthDate)) return false;
     return id(a) !== "" || text(a.PatientName) === text(b.PatientName);
   }
+  // A source that knows which studies are one patient's decides it (hanging-protocol.js studyRefusal).
+  const mayShow = (source, current, entry) => (source && typeof source.samePatient === "function"
+    ? DV.studyRefusal(source, current, entry) === "" : samePatient(entry.metadata, current.metadata));
 
   function windowTitle(metadata) {
     const m = metadata || {};
@@ -116,6 +121,7 @@
     ".doc-pdf { max-height: 85vh; overflow: auto; background: #eee; }",
     ".doc-pdf-failed, .doc-failed { color: #a00; padding: 8px; }",
     "img { max-width: 100%; height: auto; display: block; }",
+    "header .doc-incomplete { color: #a00; font-weight: 600; white-space: pre-line; }",
     ".doc-frame { min-height: 160px; margin-bottom: 8px; }",
   ].join("\n");
 
@@ -141,8 +147,23 @@
     const mark = (sop) => (root && root.DV && typeof root.DV.contentMark === "function" ? root.DV.contentMark("", "", sop) : "");
     const keyOf = (entry, list) => {
       const m = entry.metadata || {};
-      return [...list.map((d) => `${d.key}${mark(d.key)}`), windowTitle(m), text(m.PatientID)].join("|");
+      const here = list.map((d) => `${d.key}${mark(d.key)}${missing(d)}`);
+      return [...here, incomplete(entry), windowTitle(m), text(m.PatientID), text(m.PatientBirthDate)].join("|");
     };
+
+    // Only a source whose studies change while they are open says these; "" from any other.
+    const stateOf = (item) => (typeof source.instanceState === "function"
+      ? source.instanceState(item.studyInstanceUID, item.sopInstanceUID) : null);
+    function missing(item) {
+      const state = stateOf(item);
+      if (!state || state.state === "complete") return "";
+      return DV.missingText(item.kind === "pdf" ? "This document" : "This image", state);
+    }
+    function incomplete(entry) {
+      const state = typeof source.studyState === "function" ? source.studyState(entry.studyInstanceUID) : undefined;
+      const said = state === undefined ? null : DV.arrivalText("Study", state);
+      return said ? [said.text, said.title].join(". ") : "";
+    }
 
     function currentEntry() {
       return grid.currentStudyUid ? studyStore.getEntry(grid.currentStudyUid) : null;
@@ -152,8 +173,8 @@
       const entry = effectiveEntry();
       const current = currentEntry();
       if (!entry || !entry.metadata || !current || !current.metadata) return { entry: null, list: [] };
-      if (!samePatient(entry.metadata, current.metadata)) return { entry: null, list: [] };
-      return { entry, list: listDocuments(entry) };
+      if (!mayShow(source, current, entry)) return { entry: null, list: [] };
+      return { entry, list: listDocuments(entry).filter((item) => (stateOf(item) || {}).state !== "removed") };
     }
 
     function release() {
@@ -308,12 +329,15 @@
       applyStyle(doc);
       const body = doc.body;
       body.textContent = "";
-      const patient = [text(md.PatientName).replace(/\^/g, " ").trim(), text(md.PatientID)].filter(Boolean).join(", ");
-      const date = root.DVDateFormat ? root.DVDateFormat.format(md.StudyDate) : text(md.StudyDate);
-      const study = [text(md.StudyDescription), date].filter(Boolean).join(", ");
+      const day = (value) => (root.DVDateFormat ? root.DVDateFormat.format(value) : text(value));
+      const born = text(md.PatientBirthDate) && `born ${day(md.PatientBirthDate)}`;
+      const patient = [text(md.PatientName).replace(/\^/g, " ").trim(), text(md.PatientID), born].filter(Boolean).join(", ");
+      const study = [text(md.StudyDescription), day(md.StudyDate)].filter(Boolean).join(", ");
+      const waits = incomplete(entry);
       body.appendChild(el(doc, "header", null, [
         el(doc, "h1", { text: patient || "Patient" }),
         el(doc, "p", { text: study || "Study" }),
+        ...(waits ? [el(doc, "p", { class: "doc-incomplete", role: "status", text: waits })] : []),
       ]));
       const nav = el(doc, "nav", { "aria-label": "Documents" });
       list.forEach((item, i) => nav.appendChild(el(doc, "a", { href: `#doc-${i}`, text: `${i + 1}. ${item.title}` })));
@@ -324,7 +348,9 @@
           el(doc, "h2", { text: `${i + 1}. ${item.title}` }),
           box,
         ]));
-        (item.kind === "pdf" ? fillPdf : fillImage)(doc, box, item, my);
+        const why = missing(item);
+        if (why) box.appendChild(el(doc, "p", { class: "doc-failed", text: why }));
+        else (item.kind === "pdf" ? fillPdf : fillImage)(doc, box, item, my);
       });
       shown = { studyUid: entry.studyInstanceUID, current: grid.currentStudyUid, key: keyOf(entry, list) };
     }
@@ -407,6 +433,12 @@
 
   let page = null;
   let pageUndo = null;
+  if (DV.studyViews) {
+    const follow = () => page && page.update();
+    DV.studyViews.register({
+      name: "the documents window", shows: ["#btn-documents", "popup of documents-window.js"], replaced: follow, reread: follow,
+    });
+  }
 
   function destroyPage() {
     if (pageUndo) pageUndo();

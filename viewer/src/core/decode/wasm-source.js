@@ -1089,6 +1089,11 @@ export class WasmStudySource {
     return { texture, dataBytes: packed.dataBytes };
   }
 
+  // The instances of a series that a request for all of it is about.
+  _seriesInstances(loaded, series) {
+    return series.instances || [];
+  }
+
   // render-server exportVolumeTexture over getOrBuildVolume's files (the series' image instances, in metadata order),
   // frame by frame: the plan from the files' compact headers (volumePlan), one `frame` job per slice, then the stored
   // layers assembled here (one shared rescale and sample format, nothing to resample), packed by the worker (stackPack:
@@ -1101,10 +1106,11 @@ export class WasmStudySource {
     const series = (loaded.metadata.series || []).find((s) => String(s.SeriesInstanceUID) === seriesUid);
     if (!series) throw new Error("Requested series is not present in study metadata");
     const targetMaxDim = VC.resolveTextureMaxDim(payload);
-    const images = (series.instances || []).filter((instance) => VC.isRenderableImageInstance({ metadata: instance }));
+    const instances = this._seriesInstances(loaded, series);
+    const images = instances.filter((instance) => VC.isRenderableImageInstance({ metadata: instance }));
     checkVolumeImages(images, { isVideo, maxBytes: this.maxVolumeBytes });
     const files = images.map((instance) => this._file(loaded, instance.filePath));
-    const window = VC.resolveDefaultWindowOptions(payload, series.instances[0] || null);
+    const window = VC.resolveDefaultWindowOptions(payload, instances[0] || null);
     const key = JSON.stringify(["volume", studyUid, seriesUid, targetMaxDim ?? null, window]);
     const out = await this._texture(entry, key, async () => {
       const startedAt = Date.now();
@@ -1169,7 +1175,7 @@ export class WasmStudySource {
     const loaded = this._load(studyUid);
     const series = (loaded.metadata.series || []).find((s) => String(s.SeriesInstanceUID) === seriesUid);
     if (!series) throw new Error("Requested series is not present in study metadata");
-    const instances = series.instances || [];
+    const instances = this._seriesInstances(loaded, series);
     const records = instances.map((instance) => this._recordOf(this._file(loaded, instance.filePath).id));
     const { wholeReadMaxBytes } = this;
     const message = { files: headerFiles(records), seriesInstanceUid: seriesUid, wholeReadMaxBytes };

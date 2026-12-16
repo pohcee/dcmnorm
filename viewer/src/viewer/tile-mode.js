@@ -7,7 +7,8 @@
  *       controller   the pane's ViewportController: selectedSeries, getSelectedImageInstance(), selectedSeriesImageIndex /
  *                    selectedFrameIndex (the FIRST tile's image), viewerImageState (zoom, pan, rotation, flips, invert:
  *                    one view for every cell), source, win, and the hooks _showTilePosition(position) (select it as the
- *                    first tile and redraw), _tileSource(instance) -> { render, windowed }, _onTileModeDrawn({ firstWindow })
+ *                    first tile and redraw), _tileMissing(what, instance, frameIndex) -> { text, failed } or null (why the
+ *                    frame isn't here), _tileSource(instance) -> { render, windowed }, _onTileModeDrawn({ firstWindow })
  *       area         the pane's .viewport-area (size; its .tile-labels layer holds the cells' number labels)
  *       canvas       the pane's .viewer-tile-canvas: shown by removing Bootstrap's .hidden, never CSS-filtered (the tile
  *                    layer windows and inverts in its shader)
@@ -251,6 +252,36 @@
       return `tiles${this._id}/${key}`;
     }
 
+    // A frame of one image, and of one version of its content where it has one (study-store.js contentMark): what was
+    // fetched for another version is never drawn for it.
+    _cellKey(instance, frameIndex) {
+      const sop = instance.sopInstanceUID;
+      return `${sop}:${frameIndex}${typeof DV.contentMark === "function" ? DV.contentMark("", "", sop) : ""}`;
+    }
+
+    // Why that frame isn't here (controller._tileMissing: a study that is still arriving) -> { text, failed } or null.
+    _missing(what, instance, frameIndex) {
+      const c = this.controller;
+      return typeof c._tileMissing === "function" ? c._tileMissing(what, instance, frameIndex) : null;
+    }
+
+    // Objects have other content, or were withdrawn or removed: their cells are empty when this returns, the others stay.
+    contentReplaced(sops) {
+      if (!this.active) return;
+      const of = (key) => sops.has(key.slice(0, key.indexOf(":")));
+      const prefix = this._cacheKey("");
+      for (const key of [...this._ownKeys]) if (of(key.slice(prefix.length))) this.cache.delete(key);
+      for (const map of [this._rendered, this._errors]) for (const key of [...map.keys()]) if (of(key)) map.delete(key);
+      this._draw();
+    }
+
+    // Images came or failed (sops; null: any may have): a cell that failed is tried again.
+    arrivalChanged(sops) {
+      if (!this.active) return;
+      for (const key of [...this._errors.keys()]) if (!sops || sops.has(key.slice(0, key.indexOf(":")))) this._errors.delete(key);
+      this.render();
+    }
+
     // The cache entry under `cacheKey` if it is held and was uploaded to this mode's layer, else null.
     _held(cacheKey) {
       if (!cacheKey || !this.cache.has(cacheKey)) return null;
@@ -319,7 +350,7 @@
       for (let i = 0; i < rows * cols; i += 1) {
         const position = positions.at(first + i);
         const instance = position && images[position.imageIndex];
-        if (instance) visible.add(`${instance.sopInstanceUID}:${position.frameIndex}`);
+        if (instance) visible.add(this._cellKey(instance, position.frameIndex));
       }
       for (const key of [...this._errors.keys()]) if (!visible.has(key)) this._errors.delete(key);
     }
@@ -361,16 +392,17 @@
         if (!position) return;
         const instance = images[position.imageIndex];
         if (!instance) return;
-        const key = `${instance.sopInstanceUID}:${position.frameIndex}`;
+        const key = this._cellKey(instance, position.frameIndex);
         const cellPx = [rect.x * dpr, rect.y * dpr, rect.w * dpr, rect.h * dpr];
         const fill = (colour) => ({ fill: colour, matrix: [cellPx[2], 0, 0, cellPx[3], cellPx[0], cellPx[1]], uv: [1, 1] });
         const number = frames ? position.frameIndex + 1 : position.imageIndex + 1;
         visible.add(key);
         const error = this._errors.get(key);
-        quads.push(fill(error ? ERROR_COLOUR : CELL_COLOUR));
         const what = `${frames ? "Frame" : "Image"} ${number}`;
-        labels.push({ rect, text: String(number), error: error || null, what });
-        if (error) return;
+        const missing = this._missing(what, instance, position.frameIndex);
+        quads.push(fill(error || (missing && missing.failed) ? ERROR_COLOUR : CELL_COLOUR));
+        labels.push({ rect, text: String(number), error: error || null, missing, what });
+        if (error || missing) return;
         // How this cell is fetched (controller._tileSource): a texture, or the source's render (an image the 1x1 view
         // keeps on studies.render: overlay planes, a colour image sent as it is, no GPU texture tier) - a gray one
         // rendered at the grid's window, so its request key carries that window.
@@ -439,12 +471,14 @@
           el.className = "tile-label";
           layer.appendChild(el);
         }
-        el.textContent = label.text;
+        el.textContent = label.missing ? label.missing.text : label.text;
+        el.classList.toggle("tile-label-missing", !!label.missing);
+        el.style.maxWidth = label.missing ? `${label.rect.w}px` : "";
         // The cell's top-right corner: the pane's own HUD sits in the top-left one.
         el.style.left = `${label.rect.x + label.rect.w}px`;
         el.style.top = `${label.rect.y}px`;
-        el.classList.toggle("tile-label-error", !!label.error);
-        el.title = label.error ? `${label.what} could not be shown: ${label.error}` : label.what;
+        el.classList.toggle("tile-label-error", !!(label.error || (label.missing && label.missing.failed)));
+        el.title = label.missing ? label.missing.text : label.error ? `${label.what} could not be shown: ${label.error}` : label.what;
       });
     }
 
@@ -567,6 +601,12 @@
     // A cell that can't be shown is marked (dark red, its label flagged) and the status bar says which image.
     _fail(item, error) {
       if (!this.active) return;
+      // A study that changes while it is open says itself what is wrong with the image; the cell shows that.
+      if (this._missing(item.what, item.instance, item.frameIndex)) {
+        console.warn(`[tile-mode] ${item.what} could not be shown`, error);
+        this.render();
+        return;
+      }
       const message = (error && error.message) || String(error || "failed");
       this._errors.set(item.cell, message);
       console.warn(`[tile-mode] ${item.what} could not be shown`, error);

@@ -556,3 +556,60 @@ test("the image that a pane asks for is read from the store before the rest of i
     assert.ok(kinds.length > 1);
   }
 });
+
+test("an index whose headers name another patient than the study isn't used: the images are refused as without it", async () => {
+  const stored = await K.storedStudy(F.gridStack(K.wasm, {}).map((f) => K.wasm.transcode(f.bytes, HTJ2K)));
+  const { storage, study, studyUid, objects } = stored;
+  study.prepared.add(...(await K.preparedOf(stored)));
+  study.describe({ patientId: "ANOTHER-1" });
+  const source = openSource(storage, studyUid);
+  await source.ready.catch(() => {});
+  await K.until(() => source.studyState(studyUid).failed === objects.length, "every image is refused");
+  assert.match(source.instanceState(studyUid, objects[0].sop).error.message, /another patient ID/);
+  const rows = (await K.metadata(source, studyUid)).series.flatMap((s) => s.instances);
+  assert.ok(rows.every((i) => i.PatientID !== objects[0].header["00100020"].Value[0]), "no row has the other patient's ID");
+});
+
+test("an asset that can't be used is made up for by the file, and only a file that doesn't decode makes the image a failed one", async () => {
+  for (const isGood of [true, false]) {
+    const [first, second] = F.gridStack(K.wasm, {}).map((f) => K.wasm.transcode(f.bytes, HTJ2K));
+    const stored = await K.storedStudy([first, second]);
+    const { storage, study, studyUid, objects } = stored;
+    const assets = await K.preparedOf(stored);
+    const [object] = objects;
+    const cut = assets.map((a) => (a.key.kind === "frames" ? { ...a, bytes: a.bytes.slice(0, 7) } : a));
+    study.prepared.add(...cut);
+    if (!isGood) {
+      // The codestream is another one, where the index says that it is.
+      const item = study._item(object.sop);
+      const bytes = item.object.bytes.slice();
+      bytes.fill(0x55, bytes.length - 200);
+      item.object = { ...item.object, bytes };
+      item.parts = [];
+      item.state = { ...item.state, bytes: "none" };
+      await study.arrive(object.sop);
+    }
+    const source = openSource(storage, studyUid);
+    await source.ready;
+    await K.until(() => source.studyState(studyUid).done, "the study");
+    const answer = await K.image(source, object).catch((error) => error);
+    assert.equal(answer instanceof Error, !isGood, String(answer.message));
+    assert.equal(source.instanceState(studyUid, object.sop).state, isGood ? "complete" : "failed");
+    assert.ok((await K.image(source, objects[1])).dataBytes);
+  }
+});
+
+test("an image that was removed: the volume of the others isn't the prepared one, and is shown", async () => {
+  const stored = await K.storedStudy(F.gridStack(K.wasm, {}).map((f) => K.wasm.transcode(f.bytes, HTJ2K)));
+  const { storage, study, studyUid, objects } = stored;
+  study.prepared.add(...(await K.preparedOf(stored)));
+  const source = openSource(storage, studyUid);
+  await source.ready;
+  await K.until(() => source.studyState(studyUid).done, "the study");
+  const of = { studyInstanceUID: studyUid, seriesInstanceUID: objects[0].series, targetMaxDim: 2048 };
+  const before = await source.wsRequest("studies.mprVolumeTexture", of);
+  study.remove(objects.at(-1).sop);
+  await K.until(() => source.studyState(studyUid).removed === 1, "the removal");
+  const after = await source.wsRequest("studies.mprVolumeTexture", of);
+  assert.equal(after.texture.depth, before.texture.depth - 1);
+});

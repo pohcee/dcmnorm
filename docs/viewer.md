@@ -291,18 +291,38 @@ nothing of it: no frame indexes, and drafts only if the host's `sink` does.
 
 What a reader sees while a study is arriving:
 - Until the host has listed everything and everything is there, every pane says "Study incomplete" or "Series incomplete"
-  with the numbers, and so do the status bar and the series panel. Only a study that is whole says nothing.
-- An image that isn't there is named in its pane ("Image 3 of 40 has not arrived yet"); no other image is shown instead.
-  The frames of a multi-frame object are shown as soon as they are there. MPR, 3D and fusion wait for the whole series.
-- An image that failed is counted on its pane, series and study, with the host's message in the tooltip, until it comes.
+  with the numbers, and so do the status bar and the series panel. Only a study that is whole says nothing. The status
+  bar's label is a button: it lists the images that failed, and why.
+- An image that isn't there is named in its pane ("Image 3 of 40 has not arrived yet"); no other image is shown instead,
+  nor the measurements of the one that is missing; a tile says it in its place, and the other tiles stay as they are. The
+  frames of a multi-frame object are shown as soon as they are there. MPR, 3D and fusion wait for the whole series; a pane
+  that was fused says what fusion waits for.
+- An image that failed is counted on its pane, series and study, with the host's message, until it comes. One whose bytes
+  are all here and that doesn't decode is failed as well, until the host replaces it: "Image 2 of 40 could not be shown:
+  its pixel data can't be decoded". What the decoder said is in the tooltip and in the console.
 - An image that the host withdraws or replaces goes from the screen at once, with all that was made of it (volumes,
-  thumbnails, measured values), and is drawn again from its new bytes. A fused series has to be fused again.
-- A corrected header changes the patient's details wherever they are shown.
+  thumbnails, measured values, an open histogram, the dialog of Save Movie), and is drawn again from its new bytes. A fused
+  series has to be fused again.
+- An image that the host removes leaves its series: counts, MPR and fusion are of the others. A pane that shows it says
+  that it was removed, and goes on from between its neighbours.
+- A corrected header changes the patient's details wherever they are shown, also in an open metadata dialog.
+- The documents window says the same of the study and of a document that isn't there.
 - Images and series that are added take their places; the image on screen, its window, its zoom and the measurements stay.
   Panes that the hanging protocol left empty are filled when their series comes.
 
-The prior studies are those that `related()` names, whenever it answers; a failed call is made again. One that has nothing
-stored yet keeps its pane until its first series comes. The host decides who is the same patient: the viewer doesn't check.
+The prior studies are those that `related()` names, whenever it answers. A call that failed is made again, and so is
+opening a prior that failed: until then the pane that waits for the prior says what failed, never that there is none. A
+prior that has nothing stored yet, or no images, keeps its pane and says so until its first series comes. The host decides
+who is the same patient: only the open study and what `related()` named for it are shown. Where a prior's Patient ID, its
+issuer, the birth date or the name isn't the open study's, the prior's own stand in its pane (also where it is overlaid),
+in the list of studies and in the documents window, with what differs. A name that differs only in case, spaces or carets
+at its end is the same.
+
+What the viewer doesn't take from a host:
+- `open()` that hasn't answered in 30 seconds: `opened` is rejected with a code; for a prior its pane says so and it is
+  asked for again. Other calls that fail are made again, and one that stays silent holds up no other image.
+- A header or a file of another object or study, or of another patient than the summary's: the image is failed and says
+  why. While a correction is under way the newer summary is waited for.
 
 When a study is `revoked`, the one opened or a prior, the session ends: in the event itself the element is emptied, the
 workers are ended (with them every open file) and the textures dropped; then `closed` is told, with the reason.

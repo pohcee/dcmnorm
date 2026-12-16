@@ -1172,7 +1172,7 @@
       const r = tiles.cellRects()[index];
       if (!position || !r) return null;
       const inst = DV.getSeriesImageInstances(c.selectedSeries)[position.imageIndex]; // eslint-disable-line no-undef
-      if (!inst) return null;
+      if (!inst || (typeof c._tileMissing === "function" && c._tileMissing("", inst, position.frameIndex || 0))) return null;
       const view = { areaWidth: r.w, areaHeight: r.h, zoom: st.zoom, panX: st.panX, panY: st.panY, rotation: st.rotation, flipH: st.flipH, flipV: st.flipV };
       const ctx = this._imageContext(inst, position.frameIndex || 0, view, rect);
       if (!ctx) return null;

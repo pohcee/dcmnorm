@@ -2,7 +2,9 @@
 // snapshot, then changes. Pure: no I/O, no clock. storage-source.js fills it and asks it; nothing else writes to it.
 //
 // An entry per instance: {sop, state (the host's InstanceState), version, read ("none" | "partial" | "complete": how much of the
-// file the source has read its header and frame index from), damage, trouble, ...what the source keeps of it}. `version` goes up
+// file the source has read its header and frame index from), damage, trouble and headerTrouble (its file, its header could not be
+// had), undecoded (its pixels don't decode), correctedAt (the revision of its header's last correction, 0: none), ...what the
+// source keeps of it}. `version` goes up
 // when what may have been decoded from the instance is no longer its content: every cache key made from one has the version
 // in it, so nothing decoded before can be taken for what is there now.
 //
@@ -17,6 +19,9 @@ const HELD = new Set(["partial", "complete"]);
 
 const text = (value) => (value === undefined || value === null ? "" : String(value));
 const count = (value) => (Number.isFinite(Number(value)) && Number(value) >= 0 ? Number(value) : undefined);
+
+// What a summary says of the patient and the study, and not of what the study holds, as one text.
+const namesOf = (s) => JSON.stringify([s.studyDate, s.studyTime, s.studyDescription, s.accessionNumber, s.patientName, s.patientId, s.patientBirthDate, s.patientSex].map(text));
 
 // An InstanceState as it is kept: what the host left out or got wrong never reads as "complete".
 function normalized(given) {
@@ -50,6 +55,8 @@ export class StudyCatalog {
     this.listing = "partial";
     this.expected = {};
     this.summary = { studyInstanceUID: studyUid, modalities: [] };
+    this.summaryAt = 0; // the revision at which the summary's patient or study attributes last changed
+    this.patientAt = 0; // the same of its patient ID; 0: it is still the first
     this.entries = new Map(); // sop -> entry
     this.members = new Map(); // series -> how often its list of instances, or one of them, changed
     this.wasListed = false; // the list has been complete: what is named after that joined the study
@@ -71,6 +78,7 @@ export class StudyCatalog {
   bump(entry, reason) {
     entry.version += 1;
     entry.dropped = reason;
+    entry.undecoded = null;
     if (reason === "replaced") Object.assign(entry, { read: "none", damage: null, trouble: null });
     this._touchSeries(entry.state.series);
   }
@@ -110,8 +118,13 @@ export class StudyCatalog {
     }
     if (this.wasListed) diff.joined = diff.added;
     this.wasListed = this.wasListed || this.listing === "complete";
-    if (summary && JSON.stringify(summary) !== JSON.stringify(this.summary)) {
-      this.summary = { ...summary, studyInstanceUID: this.studyUid };
+    const said = summary && { ...summary, studyInstanceUID: this.studyUid };
+    if (said && JSON.stringify(said) !== JSON.stringify(this.summary)) {
+      if (namesOf(said) !== namesOf(this.summary)) {
+        if (this.summaryAt && text(said.patientId).trim() !== text(this.summary.patientId).trim()) this.patientAt = revision;
+        this.summaryAt = revision;
+      }
+      this.summary = said;
       diff.summary = true;
     }
     diff.any = diff.listing || diff.summary || Object.values(diff).some((v) => Array.isArray(v) && v.length > 0);
@@ -121,7 +134,7 @@ export class StudyCatalog {
   _instance(state, diff) {
     let entry = this.entries.get(state.sop);
     if (!entry) {
-      entry = { sop: state.sop, state, content: state.content, version: 0, dropped: null, record: null, read: "none", damage: null, trouble: null };
+      entry = { sop: state.sop, state, content: state.content, version: 0, dropped: null, record: null, read: "none", damage: null, trouble: null, headerTrouble: null, undecoded: null, correctedAt: 0 };
       this.entries.set(state.sop, entry);
       this._touchSeries(state.series);
       diff.added.push(entry);
@@ -140,7 +153,12 @@ export class StudyCatalog {
       this._touchSeries(state.series);
       diff.moved.push(entry);
     }
-    if (prev.header !== state.header || text(prev.headerContent) !== text(state.headerContent)) diff.header.push(entry);
+    const left = prev.bytes === "removed";
+    const other = text(prev.headerContent) !== text(state.headerContent);
+    if (prev.header === "ready" && state.header === "ready" && other) entry.correctedAt = this.revision;
+    // One that is back had only its place kept.
+    if (prev.header !== state.header || other || (left && state.bytes !== "removed")) diff.header.push(entry);
+    if (left !== (state.bytes === "removed")) this._touchSeries(state.series);
     if (differ) {
       this.bump(entry, "replaced");
       diff.replaced.push(entry);
@@ -156,18 +174,27 @@ export class StudyCatalog {
   // ---- what a reader is told --------------------------------------------------------------------------------------------
 
   /**
-   * {state: "arriving" | "complete" | "failed" | "removed", error?: {code, message, retrying}}: of an instance, as the viewer
-   * shows it. A complete object that can't be read is as failed as one that never came.
+   * stateOf without what only a look at the pixels says: whether a request for the entry is refused. An image that doesn't
+   * decode can still be asked for.
    */
-  stateOf(entry) {
-    const { state, damage, trouble } = entry;
+  reachable(entry) {
+    const { state, damage, trouble, headerTrouble } = entry;
     if (state.bytes === "removed") return { state: "removed" };
     if (state.bytes === "failed") return { state: "failed", error: state.error };
     if (state.bytes === "complete" && damage) return { state: "failed", error: damage };
-    if (trouble) return { state: "failed", error: trouble };
+    if (trouble || headerTrouble) return { state: "failed", error: trouble || headerTrouble };
     // A corrected header that has yet to be taken over: what is shown of the patient may be the old one's.
     const current = entry.read === "complete" && !entry.headerStale && !entry.reading;
     return { state: state.bytes === "complete" && current ? "complete" : "arriving" };
+  }
+
+  /**
+   * {state: "arriving" | "complete" | "failed" | "removed", error?: {code, message, retrying}}: of an instance, as the viewer
+   * shows it. A complete object that can't be read, or doesn't decode, is as failed as one that never came.
+   */
+  stateOf(entry) {
+    const of = this.reachable(entry);
+    return entry.undecoded && !of.error && of.state !== "removed" ? { state: "failed", error: entry.undecoded.error } : of;
   }
 
   _tally(entries) {

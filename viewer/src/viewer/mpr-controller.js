@@ -1718,7 +1718,10 @@ class MprController {
     if (controller.destroyed) return;
     if (this.active && !this.buildingVolume && controller.selectedSeries && DV.resolveGpuRenderMode()) {
       this._loadGpuVolume(controller.selectedSeries).catch((error) => {
-        if (!(error && error.rendererDisposed)) console.warn("[mpr] volume upload after a context restore failed", error);
+        if (controller.destroyed || (error && error.rendererDisposed)) return;
+        console.warn("[mpr] volume upload after a context restore failed", error);
+        // The pane is blank since its series changed: it must not stay so without a word.
+        if (controller.waitsForImage) controller._sayNotHere(`The view could not be made again: ${(error && error.message) || "it failed"}`, "failed");
       });
       return;
     }

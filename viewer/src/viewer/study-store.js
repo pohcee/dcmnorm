@@ -1355,6 +1355,22 @@ function contentMark(studyInstanceUID, seriesInstanceUID, sopInstanceUID) {
   return version ? `@${version}` : "";
 }
 
+// What was learnt of a series by asking for it (no shared stack, no volume) holds for the content that was asked for. It
+// still does when the study is read again, not when the content is another one.
+function noteRefused(seriesInfo, what) {
+  seriesInfo[what] = false;
+  const first = (seriesInfo.instances || [])[0];
+  if (!contentHasVersions() || !first) return;
+  const mark = contentMark(first.studyInstanceUID, seriesInfo.seriesInstanceUID);
+  seriesInfo.refused = { ...seriesInfo.refused, [what]: mark };
+}
+
+function stillRefused(studyInstanceUID, seriesInfo) {
+  const mark = contentMark(studyInstanceUID, seriesInfo.seriesInstanceUID);
+  const held = Object.entries(seriesInfo.refused || {}).filter(([, of]) => of === mark);
+  return { refused: Object.fromEntries(held), ...Object.fromEntries(held.map(([what]) => [what, false])) };
+}
+
 // A series' frame stack is packed in the order of its list of images, so its key has that list in it too: an image that came
 // in between moves every later layer.
 function seriesListMark(seriesInfo) {
@@ -1870,6 +1886,26 @@ class StudyStore {
     return !!(series && series.done);
   }
 
+  // Objects have other content now, or are gone: no picture made of the old one is kept, nor its object URL. Called in the
+  // event itself, after every view has let go of them, so there is none of the new content yet.
+  dropReplacedPictures(sops) {
+    const ofOld = (name) => sops.has(name.split(":")[0].split("@")[0]);
+    const drop = (picture) => {
+      const src = picture && picture.imageSrc;
+      if (typeof src === "string" && src.startsWith("blob:")) URL.revokeObjectURL(src);
+    };
+    for (const [key, picture] of Object.entries(this.seriesImageCache)) {
+      if (!ofOld(key)) continue;
+      delete this.seriesImageCache[key];
+      drop(picture);
+    }
+    for (const [key, picture] of this.thumbnailCache) {
+      if (!ofOld(key.slice(key.lastIndexOf("|") + 1))) continue;
+      this.thumbnailCache.delete(key);
+      drop(picture);
+    }
+  }
+
   // Images arrived (or may be decoded again): what is fetched ahead of time for their series and wasn't there is asked for.
   enqueueArrived(studyInstanceUID, sops) {
     const entry = this.getEntry(studyInstanceUID);
@@ -1945,7 +1981,7 @@ class StudyStore {
         return response;
       })
       .then((response) => {
-        entry.metadata = response.metadata;
+        entry.metadata = this._withoutRemoved(studyInstanceUID, response.metadata);
         entry.seriesList = buildSeriesList(entry.metadata);
         entry.loaded = true;
         // Round-trip time for the whole studies.metadata request, as observed by the viewer -
@@ -1982,6 +2018,16 @@ class StudyStore {
     return entry.loadPromise;
   }
 
+  // The source keeps an instance that was removed from its study in the list, as removed. Nothing is made of it: the series,
+  // their counts, stacks and volumes, what is hung, saved and exported are of the others.
+  _withoutRemoved(studyInstanceUID, metadata) {
+    const { source } = this;
+    if (typeof source.instanceState !== "function" || !metadata) return metadata;
+    const here = (instance) => (source.instanceState(studyInstanceUID, instance.SOPInstanceUID) || {}).state !== "removed";
+    const series = (metadata.series || []).map((of) => ({ ...of, instances: (of.instances || []).filter(here) })).filter((of) => of.instances.length);
+    return { ...metadata, series };
+  }
+
   // Re-reads studies.metadata for a study already loaded (a saved object joined it: source.addObjects) and updates its
   // entry in place. The series list is rebuilt and re-sorted, so a new series can sort ahead of the one on screen:
   // an unchanged series keeps its seriesInfo object (a changed one is updated in place), and everything that names a
@@ -1993,6 +2039,7 @@ class StudyStore {
     if (!entry) return this.getOrLoadStudy(studyInstanceUID);
     await entry.loadPromise;
     const response = await this.source.wsRequest("studies.metadata", { studyInstanceUID, ...(this.priorityClass ? { priority: this.priorityClass } : {}) });
+    const metadata = this._withoutRemoved(studyInstanceUID, response.metadata);
     const oldList = entry.seriesList;
     const oldById = new Map(oldList.map((series) => [series.id, series]));
     // A slide entry lists only its base level in `instances`: its other levels (same-size ones too), LABEL and OVERVIEW count too.
@@ -2004,7 +2051,7 @@ class StudyStore {
     const arriving = typeof this.source.studyState === "function";
     const unchanged = new Set();
     const fresh = [];
-    const newList = buildSeriesList(response.metadata).map((series) => {
+    const newList = buildSeriesList(metadata).map((series) => {
       const old = oldById.get(series.id);
       if (!old) {
         fresh.push(series);
@@ -2013,7 +2060,7 @@ class StudyStore {
       if (sig(old) === sig(series)) {
         unchanged.add(old.id);
         // A header may have been corrected, or come from the file now: the labels and the geometry are the new ones.
-        if (arriving) Object.assign(old, series);
+        if (arriving) Object.assign(old, series, stillRefused(studyInstanceUID, old));
         return old;
       }
       delete old.slide; // a slide that stopped being one must not keep its group
@@ -2023,7 +2070,7 @@ class StudyStore {
     });
     const remap = oldList.map((series) => newList.indexOf(series));
     const to = (index) => (Number.isInteger(index) && index >= 0 && index < remap.length ? remap[index] : -1);
-    entry.metadata = response.metadata;
+    entry.metadata = metadata;
     entry.seriesList = newList;
     if (entry.selection && entry.selection.seriesIndex >= 0) entry.selection = { ...entry.selection, seriesIndex: to(entry.selection.seriesIndex) };
     if (Array.isArray(entry.visibleSeries)) entry.visibleSeries = entry.visibleSeries.map(to).filter((index) => index >= 0);
@@ -2899,7 +2946,7 @@ class StudyStore {
   // from now on, and its cache-progress entry stops tracking a stack that will never be built.
   markStackUnsupported(seriesInfo) {
     if (!seriesInfo) return;
-    seriesInfo.stackEligible = false;
+    noteRefused(seriesInfo, "stackEligible");
     const seriesEntry = this.cacheStateBySeriesId.get(seriesInfo.id);
     if (seriesEntry && seriesEntry.stackState && !seriesEntry.stackState.built) seriesEntry.stackState = null;
   }
@@ -2930,9 +2977,9 @@ class StudyStore {
   // (frame-stack, else per-image) in place of the volume task.
   markVolumeUnsupported(entry, seriesInfo, seriesIndex) {
     if (!seriesInfo) return;
-    seriesInfo.parallelStack = false;
+    noteRefused(seriesInfo, "parallelStack");
     // An enhanced multi-frame volume the server could not build: no MPR for it either (as parallelStack for a stack).
-    if (getSeriesImageInstances(seriesInfo).length === 1) seriesInfo.enhancedVolume = false;
+    if (getSeriesImageInstances(seriesInfo).length === 1) noteRefused(seriesInfo, "enhancedVolume");
     this.losslessUnavailableKeys.add(getGpuVolumeCacheKey(entry.studyInstanceUID, seriesInfo.seriesInstanceUID));
     const seriesEntry = this.cacheStateBySeriesId.get(seriesInfo.id);
     // The series now tracks a stack, not a volume (see _registerStudyForCacheProgress).

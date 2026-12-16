@@ -973,10 +973,21 @@ body.embedded-viewer nav.navbar {
 }
 
 /* What of a study is missing or failed (study-arrival.js): on its header, on a series, on a pane and in the status bar. */
-.study-panel-arrival {
+.study-panel-arrival,
+.study-panel-patient {
   color: #ffb547;
   font-size: 12px;
   font-weight: 600;
+}
+
+.study-panel-patient {
+  display: block;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.study-panel-patient[hidden] {
+  display: none;
 }
 
 .study-panel-arrival[data-failed="true"] {
@@ -986,6 +997,39 @@ body.embedded-viewer nav.navbar {
 .study-panel-arrival[hidden],
 .thumb-arrival[hidden],
 #arrival-status[hidden] {
+  display: none;
+}
+
+#arrival-status {
+  border: 0;
+  cursor: pointer;
+}
+
+/* Which images failed, and why: opened by the button, so that no pointer has to hover for it. */
+.viewer-statusbar .status-left {
+  position: relative;
+}
+
+#arrival-details {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 30;
+  width: max-content;
+  max-width: 90vw;
+  max-height: 50vh;
+  overflow: auto;
+  padding: 8px 12px;
+  border: 1px solid #3a4250;
+  border-radius: 4px;
+  background: #161b22;
+  color: #e6edf3;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-line;
+}
+
+#arrival-details[hidden] {
   display: none;
 }
 
@@ -1545,9 +1589,11 @@ body.embedded-viewer nav.navbar {
   max-width: 80%;
 }
 
+/* Over the other corners where a pane is too low for all of them: whose study it is and what is missing stay readable. */
 .viewport-hud-top-left {
   top: 4px;
   left: 6px;
+  z-index: 7;
 }
 
 /* Scrim background for the corner HUD text so it stays legible over bright content (PDF
@@ -1662,6 +1708,15 @@ body.embedded-viewer nav.navbar {
   color: #ffb547;
   font-weight: 600;
   letter-spacing: 0.02em;
+}
+
+/* Whose study the pane shows, where the source counts it as the open patient's and its header says another ID, birth
+   date or name. Always whole: it wraps. */
+.viewport-hud .hud-patient {
+  color: #ffb547;
+  font-weight: 600;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 /* The pane's study or series isn't all there. Readable in a corner that has no scrim too (an empty pane). */
@@ -1985,6 +2040,12 @@ body.embedded-viewer nav.navbar {
   background: rgba(0, 0, 0, 0.55);
   border-bottom-left-radius: 3px;
   transform: translateX(-100%);
+}
+
+/* The whole sentence of a frame that isn't here: over the cell's width, in the middle of nothing else. */
+.tile-label-missing {
+  box-sizing: border-box;
+  font-size: 12px;
 }
 
 .tile-label-error {
@@ -2398,6 +2459,13 @@ body.embedded-viewer nav.navbar {
 
 .viewer-not-here[hidden] {
   display: none;
+}
+
+/* No image in the pane: nothing that belongs to one either. */
+.nothing-shown .viewer-measurements,
+.nothing-shown .viewport-crosshair-overlay,
+.nothing-shown .viewport-hud-orientation {
+  visibility: hidden;
 }
 
 /* Save Movie (movie-save.js): the dialog, its first frame and its progress. */

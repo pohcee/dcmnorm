@@ -1,7 +1,8 @@
-// A host that loses, repeats, merges and delays events while it lists, delivers, replaces, withdraws, corrects and fails objects at
-// random, against a model of what is stored: what the source answers and says is compared with the model all the while and,
-// once the host has come to rest, as a whole. Its store of prepared assets takes what the viewer makes and gives whatever it
-// has, also what is out of date, sooner or later; a second viewer then opens the study from it. The seed is in every message; DV_SEEDS=from-to runs others.
+// A host that loses, repeats, merges and delays events and fails calls while it lists, delivers, replaces, withdraws, corrects,
+// removes and fails objects at random, also between the state that it told and the file that it then gives, against a model of
+// what is stored: what the source answers and says is compared with the model all the while and, once the host has come to
+// rest, as a whole. Its store of prepared assets takes what the viewer makes and gives whatever it has, also what is out of
+// date, sooner or later; a second viewer then opens the study from it. The seed is in every message; DV_SEEDS=from-to runs others.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
@@ -26,6 +27,7 @@ class Model {
     this.levels = new Map(); // `${sop} c<n>` -> levels
     this.patient = new Map(); // `${sop} h<n>` -> the patient's name in that header
     this.whole = new Map(); // revision -> whether the study was complete then
+    this.number = new Map(); // `${sop} c<n>` -> its place in its series
     this.hurt = new Set(); // sops that had a damaged part
   }
 
@@ -33,6 +35,7 @@ class Model {
     const { study } = this;
     for (const item of study.items.values()) {
       this.levels.set(`${item.state.sop} c${item.content}`, item.object.levels);
+      this.number.set(`${item.state.sop} c${item.content}`, Number(item.object.header["00200013"].Value[0]));
       this.patient.set(`${item.state.sop} ${item.state.headerContent}`, item.given["00100010"].Value[0].Alphabetic);
     }
     const states = study.states();
@@ -61,8 +64,18 @@ async function play(seed) {
     setTimeout(send, wait, event);
     if (random.chance(0.2)) setTimeout(send, wait + random.int(30), event);
   };
-  study.before = () => (random.chance(0.3) ? K.tick(random.int(6)) : undefined);
   Object.assign(study.prepared, { takes: true, careless: true, before: () => (random.chance(0.4) ? K.tick(random.int(12)) : undefined) });
+  let faults = true;
+  study.before = async (call) => {
+    if (random.chance(0.3)) await K.tick(random.int(6));
+    if (!faults) return;
+    if (call !== "open" && random.chance(0.06)) throw new Error("busy");
+    // A part is taken back after the state was told and before the file is given.
+    if (call !== "readable" || !random.chance(0.06)) return;
+    const held = [...study.items.values()].filter((i) => i.state.bytes === "complete");
+    if (held.length) withdraw(random.pick(held), random.next());
+  };
+  const withdraw = (item, part) => study.withdraw(item.object.sop, Math.floor(part * (item.state.bytes === "complete" ? item.object.size : item.state.available || 0)));
   model.note();
   study.list([fresh(1, 1), fresh(1, 1), fresh(2, 4)], { header: random.chance(0.7), summary: { studyInstanceUID: studyUid, modalities: ["CT"] } });
   model.note();
@@ -98,6 +111,34 @@ async function play(seed) {
     );
     asked.push(request);
   };
+  // What a whole series has now, by the storage: the level of each of its images that wasn't removed, in order.
+  const levelsOf = (entries) => entries.map((e) => ({ at: model.number.get(`${e.sop} ${e.state.content}`), levels: model.levels.get(`${e.sop} ${e.state.content}`) })).sort((a, b) => a.at - b.at).flatMap((e) => e.levels);
+  const askSeries = () => {
+    const series = T.uid(700 + seed, random.pick([1, 3]));
+    const volume = random.chance(0.6);
+    const left = () => catalog().seriesEntries(series).filter((e) => e.state.bytes !== "removed");
+    const sops = left().map((e) => e.sop);
+    if (!sops.length) return;
+    const payload = volume ? { seriesInstanceUID: series } : { sopInstanceUID: sops[0], sopInstanceUIDs: sops };
+    asked.push(source.wsRequest(volume ? "studies.mprVolumeTexture" : "studies.imageStackTexture", { studyInstanceUID: studyUid, ...payload }).then(
+      (answer) => {
+        const of = volume ? left() : sops.map((sop) => catalog().entries.get(sop));
+        // Several frames without a place of their own are no slices: what a volume makes of them is not this test's.
+        if (volume && of.some((e) => e.state.frames > 1)) return;
+        const expected = volume ? levelsOf(of) : of.map((e) => (model.levels.get(`${e.sop} ${e.state.content}`) || [])[0]);
+        const seen = Array.from({ length: volume ? answer.texture.depth : answer.frameCount }, (_, k) => K.middle(answer, k));
+        const same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+        const at = of.map((e) => model.number.get(`${e.sop} ${e.state.content}`)).sort((a, b) => a - b);
+        if (volume && at.some((v, i) => i > 1 && v - at[i - 1] !== at[1] - at[0])) {
+          // Slices that aren't evenly spaced are drawn between the images, in other samples: only the first is an image.
+          check(Math.round(seen[0]) === expected[0] && seen.every((v) => v > Math.min(...expected) - 1 && v < Math.max(...expected) + 1), () => `volume of ${series}: ${seen}, between ${expected}`);
+          return;
+        }
+        check(same(seen, expected) || (volume && same([...seen].reverse(), expected)), () => `${volume ? "volume" : "stack"} of ${series}: ${seen}, it has ${expected}`);
+      },
+      (error) => check(error.code || /not present|not image-renderable/.test(error.message), () => `series ${series}: ${error.stack}`)
+    ));
+  };
 
   for (let step = 0; step < STEPS; step += 1) {
     const items = [...study.items.values()].filter((i) => i.state.bytes !== "removed");
@@ -120,16 +161,26 @@ async function play(seed) {
     else if (what < 0.54) study.withdraw(sop, random.int(here + 1));
     else if (what < 0.6) study.fail(sop, { message: `broken ${step}` });
     else if (what < 0.63 && items.length > 2) study.remove(sop);
-    else if (what < 0.7) study.header(sop, T.corrected(item.given, { "00100010": `SYNTHETIC^N${step}` }));
+    else if (what < 0.67) study.header(sop, T.corrected(item.given, { "00100010": `SYNTHETIC^N${step}` }));
+    else if (what < 0.7) {
+      // The patient is corrected, in every header and in the summary, in either order; the removed ones keep the old name.
+      const name = `SYNTHETIC^P${step}`;
+      const first = random.chance(0.5);
+      if (first) study.describe({ patientName: name });
+      for (const i of items) study.header(i.object.sop, T.corrected(i.given, { "00100010": name }));
+      if (!first) study.describe({ patientName: name });
+    }
     else if (what < 0.78) study.list([fresh(1 + random.int(3), random.chance(0.5) ? 1 : 3)], { header: random.chance(0.6) });
     else if (what < 0.82) study.listed(random.chance(0.7) ? "complete" : "partial");
     else if (what < 0.86) study.forget();
+    else if (what < 0.91) askSeries();
     else ask();
     neverTooWhole();
     if (random.chance(0.6)) await K.tick(random.int(15));
   }
 
   // At rest: everything arrives but what failed for good; no event says so.
+  faults = false;
   for (const item of study.items.values()) if (["none", "partial"].includes(item.state.bytes)) await study.arrive(item.object.sop);
   study.listed();
   if (random.chance(0.5)) for (const item of study.items.values()) if (item.state.bytes === "failed") await study.arrive(item.object.sop);
@@ -143,6 +194,9 @@ async function play(seed) {
   await Promise.all(asked);
   assert.equal(source.studyState(studyUid).done, [...bytes.values()].every((b) => b !== "failed"), say("complete"));
   const metadata = await K.metadata(source, studyUid);
+  // Nothing says a name that only a removed image had, or a header that was corrected.
+  const names = new Set([study.summary.patientName, ...[...study.items.values()].filter((i) => i.state.bytes !== "removed").map((i) => i.given["00100010"].Value[0].Alphabetic)]);
+  for (const name of JSON.stringify(metadata).match(/SYNTHETIC\^\w+/g) || []) assert.ok(names.has(name), say(`${name} is shown, the study has ${[...names]}`));
   const shown = new Map(metadata.series.flatMap((s) => s.instances.map((i) => [i.SOPInstanceUID, { series: s.SeriesInstanceUID, patient: i.PatientName }])));
   for (const item of study.items.values()) {
     const { sop, frames, levels } = item.object;

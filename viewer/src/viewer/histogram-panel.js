@@ -28,6 +28,9 @@ let hgpLastChannels = null;
 // Which bin the cursor is currently over, or null - drawn as a highlight band and read by the
 // tooltip. Reset on mouseleave and whenever a new histogram is loaded.
 let hgpHoveredBinIndex = null;
+// Whose histogram the dialog shows: {controller, image, frameIndex}, or null. Each load has a number: only the last one counts.
+let hgpShown = null;
+let hgpLoads = 0;
 
 const HGP_CHANNEL_COLORS = {
   red: "rgba(230, 74, 74, 0.55)",
@@ -112,22 +115,30 @@ function hgpRedraw(useLogScale) {
   $("#histogram-stats").text(hgpFormatStats(hgpLastChannels));
 }
 
+function hgpClear(text) {
+  hgpLastChannels = null;
+  hgpHoveredBinIndex = null;
+  $("#histogram-tooltip").hide();
+  $("#histogram-stats").text(text);
+  const canvas = DV.byId("histogram-canvas");
+  if (canvas) canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height);
+}
+
 async function hgpLoadAndRender(controller, frameIndex) {
+  const load = (hgpLoads += 1);
+  hgpShown = { controller, image: controller.getSelectedImageInstance(), frameIndex };
   const binCount = Number($("#histogram-bin-select").val()) || 256;
   hgpHoveredBinIndex = null;
   $("#histogram-tooltip").hide();
   $("#histogram-stats").text("Loading…");
   try {
     const channels = await hgpFetchFrameChannels(controller, frameIndex, binCount);
-    if (controller.destroyed) return;
+    if (controller.destroyed || load !== hgpLoads) return;
     hgpLastChannels = channels;
     hgpRedraw($("#histogram-log-toggle").is(":checked"));
   } catch (error) {
-    if (controller.destroyed) return;
-    hgpLastChannels = null;
-    $("#histogram-stats").text(`Failed to load histogram: ${(error && error.message) || error}`);
-    const canvas = DV.byId("histogram-canvas");
-    canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height);
+    if (controller.destroyed || load !== hgpLoads) return;
+    hgpClear(`Failed to load histogram: ${(error && error.message) || error}`);
   }
 }
 
@@ -243,8 +254,30 @@ function hgpShowHistogram(controller) {
 
 // The viewer closes: the histogram last shown was its study's.
 function closeHistogram() {
+  hgpLoads += 1;
   hgpLastChannels = null;
   hgpHoveredBinIndex = null;
+  hgpShown = null;
+}
+
+if (DV.studyViews) {
+  DV.studyViews.register({
+    name: "the histogram",
+    shows: ["#histogram-modal"],
+    replaced: ({ sops }) => {
+      if (!hgpShown || !hgpShown.image || !sops.has(hgpShown.image.sopInstanceUID)) return;
+      hgpLoads += 1;
+      hgpClear("The image was replaced or withdrawn");
+      hgpShown.gone = true;
+    },
+    reread: ({ sops, source, studyUid }) => {
+      if (!hgpShown || !hgpShown.gone || !sops.has(hgpShown.image.sopInstanceUID)) return;
+      const { controller, image, frameIndex } = hgpShown;
+      const now = controller.destroyed ? null : controller.getSelectedImageInstance();
+      if (!now || now.sopInstanceUID !== image.sopInstanceUID || !source.arrived(studyUid, image.sopInstanceUID, frameIndex)) return;
+      hgpLoadAndRender(controller, frameIndex);
+    },
+  });
 }
 
 // What other files use.
