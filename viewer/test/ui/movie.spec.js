@@ -339,6 +339,21 @@ test.describe("Save Movie", () => {
     }
   });
 
+  test("Save pressed while the dialog is still coming in: Cancel has the focus, also once the dialog is all there", async ({ page, context }) => {
+    await withEncoder(context, { slowMs: 60 });
+    await openClip(page, "grey");
+    await page.evaluate(() => {
+      const $m = DVMovieSave.open(DV.viewportGrid.controllers[0]);
+      window.__shown = new Promise((resolve) => $m.on("shown.bs.modal", () => setTimeout(resolve)));
+      $m.find("form").trigger("submit");
+      return window.__shown;
+    });
+    await expect(dialog(page)).toContainText(/Frame [1-9]\d* of/);
+    expect(await page.evaluate(() => document.activeElement.textContent.trim())).toBe("Cancel");
+    await page.keyboard.press("Escape");
+    await expect(dialog(page)).toHaveCount(0);
+  });
+
   test("the dialog shows the first frame as it is saved, and says what is in the movie and what is not", async ({ page, context }) => {
     await withEncoder(context);
     await openClip(page, "real_us_phantom");

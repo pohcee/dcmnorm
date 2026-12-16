@@ -165,12 +165,14 @@
 
   function ensure(identity, options) {
     var doc = (options && options.doc) || (root && root.document);
+    var page = DV.root;
     return Promise.resolve()
       .then(function () {
         return identity && typeof identity.current === "function" ? identity.current() : null;
       })
       .then(function (who) {
         if (who && who.name) return withKey(who);
+        if (DV.root !== page) throw abortError(); // the viewer that asked is closed: the next one's prompt is not its
         return ask(doc, options && options.prefill).then(function (given) {
           if (identity && typeof identity.set === "function") identity.set(given.name);
           return withKey(given);

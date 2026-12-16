@@ -485,10 +485,11 @@
       if (tries < 30) ctx.hydrateTimer = window.setTimeout(() => hydrate(opts, tries + 1), 1000);
       return;
     }
+    const mine = ctx;
     Promise.resolve(entry.loadPromise)
       .then((loaded) => {
         const s = store();
-        if (!ctx || !s) return;
+        if (ctx !== mine || !s) return; // closed meanwhile
         const metadata = (loaded && loaded.metadata) || entry.metadata;
         const index = sopIndex(metadata);
         const records = recordsFromMetadata(metadata, ctx.studyUid, { metadataFor: (sop) => index.get(sop) || null });

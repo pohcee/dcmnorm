@@ -248,12 +248,13 @@
 
   function thumbFromPane(c, key) {
     if (typeof c.captureSnapshot !== "function") return;
+    const mine = ctx;
     Promise.resolve(c.captureSnapshot({ maxDim: 112 }))
       .then((shot) => {
         if (!shot || !shot.blob) return;
         const reader = new FileReader();
         reader.onload = () => {
-          if (!ctx) return;
+          if (ctx !== mine) return; // closed meanwhile
           ctx.thumbs.set(key, reader.result);
           renderStrip();
         };
@@ -513,23 +514,29 @@
     const ref = ctx.store.items().find((r) => refKey(r) === key);
     const c = ctx.grid.activeController;
     if (!ref || !c) return;
+    const mine = ctx;
     const show = async () => {
       if (!c.studyEntry || c.studyEntry.studyInstanceUID !== ctx.studyUid) {
         const entry = await ctx.studyStore.getOrLoadStudy(ctx.studyUid);
+        if (ctx !== mine) return false;
         const index = (entry.seriesList || []).findIndex((s) => (s.instances || []).some((i) => i.sopInstanceUID === ref.sop) || (typeof DV.slideOwnsSop === "function" && DV.slideOwnsSop(s, ref.sop))); // eslint-disable-line no-undef
         await ctx.grid.activateSeriesInPane(ctx.grid.activeIndex, ctx.studyUid, Math.max(0, index));
+        if (ctx !== mine) return false;
       }
       // A key image always opens in 1x1 (a tile grid's zoom and pan are not the image's view). Tile mode goes off without
       // drawing the grid's first image in 1x1: applyViewState draws the key image. Only if it shows nothing is the pane
       // redrawn as tile mode's own way off does.
       const untiled = c._closeTileMode();
       const shown = await c.applyViewState(ref);
+      if (ctx !== mine) return false;
       if (untiled && !shown) c._afterTileModeChange();
       // Restored without its own picture (a reload, another workstation): take it now from the pane.
-      if (shown && ctx && !ctx.thumbs.has(key)) thumbFromPane(c, key);
+      if (shown && !ctx.thumbs.has(key)) thumbFromPane(c, key);
       return shown;
     };
-    show().catch((err) => status((err && err.message) || "Could not show the key image"));
+    show().catch((err) => {
+      if (ctx === mine) status((err && err.message) || "Could not show the key image");
+    });
   }
 
   // ---- thumbnail right-click: a two-item menu for that series' first image (frame 1 of a multi-frame image).
@@ -620,7 +627,7 @@
         openItem(event.currentTarget.getAttribute("data-key"));
       }
     });
-    $(document).on("contextmenu.dvKeyImages", "#studies-accordion .thumb-item", onThumbContextMenu);
+    $("#studies-accordion").on("contextmenu.dvKeyImages", ".thumb-item", onThumbContextMenu);
     $(document).on("click.dvKeyImages keydown.dvKeyImages", (event) => {
       if (event.type === "keydown" && event.key !== "Escape") return;
       if (!$(event.target).closest(".kis-menu").length) closeMenu();

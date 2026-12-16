@@ -257,12 +257,15 @@
     const r = s && s.get(id);
     const c = ctx.grid.activeController;
     if (!r || !c) return;
+    const mine = ctx;
     if (!c.studyEntry || c.studyEntry.studyInstanceUID !== r.studyUid) {
       const entry = await ctx.studyStore.getOrLoadStudy(r.studyUid);
+      if (ctx !== mine) return; // closed meanwhile
       const list = (entry && entry.seriesList) || [];
       let index = r.sopUid ? list.findIndex((x) => (x.instances || []).some((i) => i.sopInstanceUID === r.sopUid)) : -1;
       if (index < 0) index = list.findIndex((x) => x.seriesInstanceUID === r.seriesUid);
       await ctx.grid.activateSeriesInPane(ctx.grid.activeIndex, r.studyUid, Math.max(0, index));
+      if (ctx !== mine) return;
     }
     const ref = DVViewState.buildReference({ // eslint-disable-line no-undef
       studyUid: r.studyUid,
@@ -276,6 +279,7 @@
       view: r.view || undefined,
     });
     const shown = await c.applyViewState(ref);
+    if (ctx !== mine) return;
     if (shown && c.measureOverlay) c.measureOverlay.select(id);
     scheduleRender();
   }
@@ -292,11 +296,13 @@
   function insertMeasurement(id) {
     const vr = VR();
     if (!vr || typeof vr.insertMeasurement !== "function") return;
+    const mine = ctx;
+    const say = (text) => { if (ctx === mine) status(text); };
     Promise.resolve(vr.insertMeasurement(id))
       .then((ok) => {
-        if (!ok) status("Not inserted: start the report first");
+        if (!ok) say("Not inserted: start the report first");
       })
-      .catch(() => status("Not inserted into the report"));
+      .catch(() => say("Not inserted into the report"));
   }
 
   function showMeasurements() {
@@ -335,7 +341,12 @@
         const ins = event.target.closest("[data-fm-insert]");
         if (ins) return insertMeasurement(ins.getAttribute("data-fm-insert"));
         const open = event.target.closest("[data-fm-open]");
-        if (open) openMeasurement(open.getAttribute("data-fm-open")).catch((err) => status((err && err.message) || "Could not show the measurement"));
+        if (open) {
+          const mine = ctx;
+          openMeasurement(open.getAttribute("data-fm-open")).catch((err) => {
+            if (ctx === mine) status((err && err.message) || "Could not show the measurement");
+          });
+        }
         return undefined;
       });
     }
@@ -372,6 +383,7 @@
     ctx.off();
     ctx = null;
     onEnable = null;
+    enabled.clear(); // the next session's sink says which optional tabs it has
   }
 
   return Object.assign(api, {

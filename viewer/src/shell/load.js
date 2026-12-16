@@ -15,6 +15,7 @@ const SCRIPTS = [
   "../viewer/lib/cache-manager.js",
   "../viewer/private-tags.js",
   "../viewer/study-source.js",
+  "../viewer/session-source.js",
   "../viewer/gpu-volume-renderer.js",
   "../viewer/tile-layer.js",
   "../viewer/slide-model.js",

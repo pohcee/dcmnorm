@@ -5,11 +5,12 @@ import { jQuery as $ } from "./jquery.js";
 
 const DV = (globalThis.DV = globalThis.DV || {});
 
-// $("#id") and $(".class"), the viewer's and Bootstrap's, look under DV.root; "body" is that element.
+// $("#id") and $(".class"), the viewer's and Bootstrap's, look under DV.root and find nothing without one; "body" is that
+// element.
 const Init = $.fn.init;
 $.fn.init = function (selector, context) {
-  if (typeof selector === "string" && !context && DV.root && !/^\s*</.test(selector)) {
-    return selector === "body" ? new Init(DV.root) : new Init(selector, DV.root);
+  if (typeof selector === "string" && !context && !/^\s*</.test(selector)) {
+    return selector === "body" || !DV.root ? new Init(DV.root) : new Init(selector, DV.root);
   }
   return new Init(selector, context);
 };
@@ -41,9 +42,11 @@ $.fn.show = function (...how) {
 };
 
 // A dialog's backdrop and the "modal-open" class go on DV.root. The page keeps its scrollbar, so nothing is made up for it.
+// A dialog of a viewer that is closed doesn't open.
 const Modal = $.fn.modal.Constructor;
 const showModal = Modal.prototype.show;
 Modal.prototype.show = function (related) {
+  if (!DV.root || !DV.root.contains(this.$element[0])) return undefined;
   this.$body = $(DV.root);
   return showModal.call(this, related);
 };

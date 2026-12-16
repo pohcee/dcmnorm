@@ -9,6 +9,7 @@
  *                           anything else is encoded by dcmnorm-wasm, which is only loaded to do it
  *   open(controller)        the dialog. What it will save (image, window, view, size, name) is what the pane has when it opens
  *   isOpen()                the viewer's shortcuts do nothing meanwhile (viewport-grid.js)
+ *   close()                 the viewer closes: a movie that is being made is given up
  *   turnPlan(seconds, fps), turnAngle(index, count), defaultRate(controller), checkRate(text), checkSeconds(text)
  *                           the pure parts (test/movie-save.test.js)
  */
@@ -326,7 +327,9 @@
     turn: "The movie shows one turn of the volume from the view, window and crop that are set now. Measurements, annotations and the text around the picture are not in it.",
   };
 
-  const isOpen = () => typeof document !== "undefined" && !!document.getElementById("movie-save-modal");
+  const isOpen = () => typeof document !== "undefined" && !!DV.byId("movie-save-modal");
+  let closeOpen = null; // ends the dialog that is open
+  const close = () => closeOpen && closeOpen();
 
   function open(controller) {
     const what = kind(controller);
@@ -411,19 +414,26 @@
       if (event.key === "Escape") $m.modal("hide");
     };
     document.addEventListener("keydown", onKey, true);
+    closeOpen = () => {
+      abort.abort();
+      document.removeEventListener("keydown", onKey, true);
+      closeOpen = null;
+    };
     // Cancel, the cross and Escape all end a movie that is being made.
     $m.on("hide.bs.modal", () => abort.abort());
     $m.on("hidden.bs.modal", () => {
-      document.removeEventListener("keydown", onKey, true);
+      close();
       $m.remove();
       if (controller.destroyed) return;
       // On a narrow toolbar the button is in the More menu, which has closed.
-      const back = [opener, ...["btn-save-movie", "btn-toolbar-more"].map((id) => document.getElementById(id))].find((el) => el && el !== document.body && el.isConnected && el.getClientRects().length);
+      const back = [opener, ...["btn-save-movie", "btn-toolbar-more"].map((id) => DV.byId(id))].find((el) => el && el !== document.body && el.isConnected && el.getClientRects().length);
       if (back) back.focus();
       if (played && held && controller.getSelectedImageInstance() === held.selected) controller.startMultiframePlayback();
     });
     $m.on("shown.bs.modal", () => {
-      if (!running) $m.find(turn ? "#movie-save-axis" : "#movie-save-rate").trigger("focus").trigger("select");
+      // Bootstrap has just given the dialog itself the focus, also when Save was pressed before it was all there.
+      if (running) $m.find(".movie-save-cancel").trigger("focus");
+      else $m.find(turn ? "#movie-save-axis" : "#movie-save-rate").trigger("focus").trigger("select");
     });
 
     $m.find("form").on("submit", async (event) => {
@@ -478,5 +488,5 @@
     return $m;
   }
 
-  return Object.freeze({ kind, canSave, open, isOpen, turnPlan, turnAngle, defaultRate, checkRate, checkSeconds, invertPixels, encode });
+  return Object.freeze({ kind, canSave, open, isOpen, close, turnPlan, turnAngle, defaultRate, checkRate, checkSeconds, invertPixels, encode });
 });

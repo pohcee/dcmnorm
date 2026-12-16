@@ -405,10 +405,14 @@
     var opts = options || {};
     // The host gave what to open (a provider or a source): no pick screen, and a failure rejects `opened`.
     var hosted = !!(opts.provider || opts.source);
-    var setStatus = typeof opts.setStatus === "function" ? opts.setStatus : function () {};
     var busy = false;
     var current = null;
+    // After close() nothing here writes to the page any more: what still answers then (a picker, the files) finds another
+    // session's screen, or none.
     var closed = false;
+    function setStatus(text) {
+      if (!closed && typeof opts.setStatus === "function") opts.setStatus(text);
+    }
     var settled = false;
     var rejectOpened = null;
     // Every listener added here, for close(): [target, type, fn].
@@ -500,6 +504,7 @@
 
       function notThisDisc(source) {
         closeSource(source);
+        if (closed) return;
         current = null;
         busy = false;
         show("local-start-progress", false);
@@ -564,6 +569,7 @@
             return;
           }
           var go = function () {
+            if (closed) return;
             if (ready.patients.length === 1) opened(source, ready, ready.patients[0]);
             else choosePatient(source, ready);
           };
@@ -575,7 +581,7 @@
         }, function (error) {
           closeSource(source);
           current = null;
-          if (!closed) fail(error);
+          fail(error);
         });
       }
 
@@ -592,6 +598,7 @@
       // The pickers' path: the message and the pickers again (`opened` waits for a successful pick). The provider
       // path: the message, and `opened` rejects (hostFailed).
       function fail(error, text, code) {
+        if (closed) return;
         busy = false;
         var message = text || (opts.source ? "The study could not be opened: " : "The files could not be read: ") + errorText(error);
         show("local-start-progress", false);
@@ -622,7 +629,7 @@
           root.showDirectoryPicker({ id: disc ? "dv-disc" : "dv-local-viewer", mode: "read" }).then(function (handle) {
             begin({ files: handle });
           }, function (err) {
-            if (err && err.name === "AbortError") return; // closed the picker
+            if (closed || (err && err.name === "AbortError")) return; // closed the picker
             // Chromium refuses some folders (a drive root it takes for system files): the classic picker may take it.
             // The click that opened the picker may be too long ago for the browser to open another one now, so the
             // next click of the button opens the classic picker, and the page says so.
@@ -647,7 +654,7 @@
           }).then(function (files) {
             if (files.length) begin({ files: files });
           }, function (err) {
-            if (err && err.name === "AbortError") return;
+            if (closed || (err && err.name === "AbortError")) return;
             filesInput.click();
           });
         } else {

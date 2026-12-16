@@ -99,7 +99,9 @@ listens to the page's keyboard. Two things a browser keeps per document, not per
 (all start with "DV "), and the fonts of a PDF that is shown.
 
 **One at a time.** A page has one viewer: `mount` rejects while one is there. After `session.close()` a second `mount`, on the
-same element or another, works.
+same element or another, works. From the call of `close()` on, nothing of the closed session is drawn, in the page or in
+the next session, also when the source answers late: its requests are left without an answer, and the source's events are
+not heard any more.
 
 **Names before the first mount.** `DVStudySource.register`, `DVProviders`, `DVHooks` and the other `DV*` names below are
 there once the scripts are loaded. `mount` loads them; to use one earlier, `await load(element)` first (`load` is exported beside

@@ -89,6 +89,7 @@ class HangingController {
   // The viewer closes: a host's protocol store outlives it.
   close() {
     this.generation++;
+    this._closed = true;
     if (typeof this._offStore === "function") this._offStore();
     this._offStore = null;
   }
@@ -326,7 +327,7 @@ class HangingController {
   // related: the search's rows (only this study when it failed or found nothing). Never rejects.
   relatedSettled(related) {
     this.relatedState = "settled";
-    if (!this.entry) return;
+    if (!this.entry || this._closed) return;
     this.priorRow = DV.selectPrior(this.summary, related);
     this._fillReserved();
   }
@@ -346,6 +347,7 @@ class HangingController {
     } catch (error) {
       console.warn("[hanging] prior study failed to load", error && error.message ? error.message : error);
     }
+    if (this._closed) return;
     this._priorLoading = false;
     this.priorStudy = prior;
     if (!prior) this.priorRow = null;
@@ -421,6 +423,7 @@ class HangingController {
   // The station resolved only now ("Allow window management", or SurfaceManager decided it after the open): the protocol
   // is fitted again over its sections, so the main grid may change layout. What the reader chose stays.
   stationResolved(resolved) {
+    if (this._closed) return;
     this.station = this._stationFrom(resolved);
     this._calibrateMain();
     if (!this.station || !this.entry || !this.protocol) return;

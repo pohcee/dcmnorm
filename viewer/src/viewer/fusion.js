@@ -788,7 +788,7 @@ class PaneFusion {
   }
 
   _refuse(message) {
-    if (typeof DV.setStatusText === "function") DV.setStatusText(message);
+    this.controller.setStatusText(message);
     this._toast(message);
     return false;
   }
@@ -971,11 +971,11 @@ class PaneFusion {
       if (index >= 0) grid.setActiveIndex(index);
       Promise.resolve(grid.studyStore.getOrLoadStudy(payload.studyUid)).then((entry) => {
         const seriesInfo = entry && entry.seriesList && entry.seriesList[payload.seriesIndex];
-        if (seriesInfo) return PaneFusion.for(controller).startOverlay(entry, seriesInfo);
+        if (seriesInfo && !controller.destroyed) return PaneFusion.for(controller).startOverlay(entry, seriesInfo);
         return null;
       }).catch((error) => {
         console.error(error);
-        if (typeof DV.setStatusText === "function") DV.setStatusText(error.message || "Failed to fuse");
+        controller.setStatusText(error.message || "Failed to fuse");
       });
     });
   }
@@ -1096,7 +1096,7 @@ class PaneFusion {
     if (text === this._announced) return;
     this._announced = text;
     if (!text) return;
-    if (typeof DV.setStatusText === "function") DV.setStatusText(text);
+    this.controller.setStatusText(text);
     if (ov.message === "Registration lost: overlay hidden") this._toast(text);
   }
 

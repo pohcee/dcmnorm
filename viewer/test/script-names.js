@@ -1,5 +1,5 @@
-// What a classic script of the viewer takes from outside itself, read from its source. test/ui/names.spec.js checks that
-// each name is there in a running viewer.
+// What a classic script of the viewer takes from outside itself, read from its source. test/ui/names.spec.js checks
+// that each name is there in a running viewer.
 const acorn = require("acorn");
 const eslintScope = require("eslint-scope");
 

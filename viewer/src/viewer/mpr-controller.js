@@ -266,7 +266,7 @@ class MprController {
     const controller = this.controller;
     const seriesInfo = controller.selectedSeries;
     if (!MprController.isVolumeRenderingAvailable()) {
-      DV.setStatusText("3D needs GPU rendering (WebGL2), which this browser or device does not offer");
+      this.controller.setStatusText("3D needs GPU rendering (WebGL2), which this browser or device does not offer");
       return false;
     }
     if (!this.isVolumeRendering()) this._windowBeforeVolume = { center: this.windowCenter, width: this.windowWidth, given: this.windowGiven };
@@ -319,9 +319,9 @@ class MprController {
       console.warn("[mpr] 3D: the GPU volume did not load", error);
       if (error && error.code === "VOLUME_UNSUPPORTED") {
         this._markVolumeUnsupported(seriesInfo);
-        DV.setStatusText(`3D is not available for this series: ${error.message || "its volume cannot be built"}`);
+        this.controller.setStatusText(`3D is not available for this series: ${error.message || "its volume cannot be built"}`);
       } else {
-        DV.setStatusText("3D could not load this series' volume");
+        this.controller.setStatusText("3D could not load this series' volume");
       }
       this._leaveVolumeRendering();
       return false;
@@ -416,7 +416,7 @@ class MprController {
     }, (error) => {
       if (stillHere()) {
         console.warn("[mpr] 3D: the full volume did not load, staying on the downsampled one", error);
-        DV.setStatusText("3D shows a downsampled volume: the full one could not load");
+        this.controller.setStatusText("3D shows a downsampled volume: the full one could not load");
       }
     }).finally(() => {
       if (this._fullVolumeLoad === load) this._fullVolumeLoad = null;
@@ -932,7 +932,7 @@ class MprController {
     const seriesInfo = controller.selectedSeries;
     if (!seriesInfo || !MprController.isMprAvailable(seriesInfo, (series, sop) => controller.findInstanceMetadataBySop(series, sop))) return false;
     if (view === MPR_VOLUME_VIEW && !MprController.isVolumeRenderingAvailable()) {
-      DV.setStatusText("3D needs GPU rendering (WebGL2), which this browser or device does not offer");
+      this.controller.setStatusText("3D needs GPU rendering (WebGL2), which this browser or device does not offer");
       return false;
     }
 
@@ -946,7 +946,7 @@ class MprController {
 
     const geometry = this.checkGeometry(seriesInfo);
     if (!geometry) {
-      DV.setStatusText("This series doesn't have consistent slice geometry for MPR");
+      this.controller.setStatusText("This series doesn't have consistent slice geometry for MPR");
       return false;
     }
 
@@ -980,7 +980,7 @@ class MprController {
     // A plane needs the GPU volume or the server reformat: a source with neither (the local viewer without WebGL2)
     // never enters MPR, so the pane never shows a plane's labels over the stack's frame.
     if (view !== MPR_VOLUME_VIEW && !this._canDrawPlanes()) {
-      DV.setStatusText("MPR needs GPU rendering (WebGL2), which this browser or device does not offer");
+      this.controller.setStatusText("MPR needs GPU rendering (WebGL2), which this browser or device does not offer");
       return false;
     }
 
@@ -1229,7 +1229,7 @@ class MprController {
     }
     controller.renderCurrentSeriesImage().catch((error) => {
       console.error(error);
-      DV.setStatusText(error.message || "Failed to restore image");
+      this.controller.setStatusText(error.message || "Failed to restore image");
     });
   }
 
@@ -1982,7 +1982,7 @@ class MprController {
   // a failure here just means the next revisit falls back to decoding from the (untouched,
   // originally-cached) compressed bytes again, same as before this existed.
   _cacheDecodedGpuVolumeTexture(cacheKey, originalMeta, samples, effectiveIntercept) {
-    if (typeof DV.opfsVolumeCache === "undefined" || !DV.opfsVolumeCache.setEntry) return;
+    if (this.controller.destroyed || typeof DV.opfsVolumeCache === "undefined" || !DV.opfsVolumeCache.setEntry) return;
     const decodedMeta = { ...originalMeta, compression: "none", sampleFormat: "uint16", rescaleIntercept: effectiveIntercept };
     // A per-layer rescale is against the original sampleFormat too: rebase it with the samples.
     const layerRescale = typeof DV.gpuRebiasedLayerRescale === "function" ? DV.gpuRebiasedLayerRescale(originalMeta) : null;
@@ -2189,7 +2189,7 @@ class MprController {
     this.deactivate();
     if (typeof this.controller.paintToolbar === "function") this.controller.paintToolbar();
     const reason = (error && error.message) || "";
-    DV.setStatusText(unsupported
+    this.controller.setStatusText(unsupported
       ? `MPR is not available for this series: ${reason || "its volume cannot be built"}`
       : reformat
         ? `The MPR plane could not be drawn, back to the stack${reason ? `: ${reason}` : ""}`

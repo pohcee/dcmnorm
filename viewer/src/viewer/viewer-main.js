@@ -32,6 +32,9 @@ function studySourceCan(capability) {
   if (DV.DcmnormViewer && DV.DcmnormViewer.PLUGINS.includes(capability)) return DV.DcmnormViewer.can(capability);
   return !studySource || studySource.can(capability);
 }
+// The session that runs: startViewer makes one, its teardown ends it. What waits for an answer asks live() afterwards
+// before it writes to the page or to the variables here: both may be the next session's by then, or nobody's.
+let session = null; // { live(), say(text, owner) }
 let studyStore = null;
 let seriesPanel = null;
 let viewportGrid = null;
@@ -167,10 +170,10 @@ function getViewportSize() {
 // Loads the open study into the panes its hanging protocol says (src/viewer/hanging-controller.js), then lists the
 // related studies (the source's other studies of the patient) in the series accordion; the relevant one fills the panes
 // reserved for a prior.
-async function loadCurrentStudyAndRelated() {
+async function loadCurrentStudyAndRelated({ live, say }) {
   const studyUid = getStudyUid();
   if (!studyUid) {
-    setStatusText("Ready");
+    say("Ready");
     return;
   }
 
@@ -185,6 +188,7 @@ async function loadCurrentStudyAndRelated() {
   // `coldstart` (benchmark runs): measure this open cold.
   const entry = await studyStore.getOrLoadStudy(studyUid, pageNavigationStart, { coldStart: "coldstart" in DV.getUrlParameters() });
   console.timeEnd("[viewer] metadata fetch");
+  if (!live()) return;
 
   renderStudyMeta(entry.metadata);
   viewportGrid.setCurrentStudy(entry.studyInstanceUID);
@@ -192,8 +196,10 @@ async function loadCurrentStudyAndRelated() {
 
   // The hanging protocol's layout and panes, fitted to the reading station's sections when there is one.
   const decision = await stationDecision;
+  if (!live()) return;
   console.log("[viewer] hanging the study");
   const { initial: initialMainPromise } = await hangingController.open({ entry, protocols: protocolsPromise, decision });
+  if (!live()) return;
 
   studyStore.runQueue().catch((error) => {
     console.warn("[viewer] prefetch queue failed", error && error.message ? error.message : error);
@@ -217,7 +223,7 @@ async function loadCurrentStudyAndRelated() {
   seriesPanel.onThumbnailClick = ({ studyUid: clickedStudyUid, seriesIndex, viewRequestedAt }) => {
     viewportGrid.activateSeriesInPane(viewportGrid.activeIndex, clickedStudyUid, seriesIndex, viewRequestedAt).catch((error) => {
       console.error(error);
-      setStatusText(error.message || "Failed to load series");
+      say(error.message || "Failed to load series");
     });
   };
 
@@ -271,22 +277,23 @@ function viewerStationDecision() {
 // Panes on the reading station's secondary screens (src/viewer/surface-manager.js): only with a station host.
 function startSurfaces(entry, related, decision) {
   if (typeof DV.SurfaceManager === "undefined" || !window.DVReadingStation) return;
+  const hanging = hangingController;
   try {
-    surfaceManager = new DV.SurfaceManager({
+    const manager = surfaceManager = new DV.SurfaceManager({
       grid: viewportGrid,
       studyStore,
       source: studySource,
       // The station resolved only after the open: the protocol is fitted to its sections now.
-      onResolved: (resolved) => hangingController.stationResolved(resolved),
+      onResolved: (resolved) => hanging.stationResolved(resolved),
       // A secondary window the user closed closes the set.
       onStationClose: () => {
-        surfaceManager.closeAll();
+        manager.closeAll();
         window.close();
       },
       reporting: false,
       onReportWindow: null,
     });
-    surfaceManager.start({ entry, related, decision, hanging: hangingController.surfaceInput }).catch((error) => {
+    manager.start({ entry, related, decision, hanging: hanging.surfaceInput }).catch((error) => {
       console.warn("[viewer] secondary screens failed", error && error.message ? error.message : error);
     });
   } catch (error) {
@@ -333,7 +340,7 @@ function wirePage() {
 }
 
 // What needs the open study and the client config: key images, findings and the measurement save hook.
-function initStudyTools() {
+function initStudyTools({ say }) {
   // Key images: star on the pane HUD, K, thumbnail right-click, filmstrip; only with study.key_images.
   try {
     if (DV.KeyImages && clientConfig) DV.KeyImages.init({ config: clientConfig, studyUid: getStudyUid(), grid: viewportGrid, studyStore });
@@ -364,7 +371,7 @@ function initStudyTools() {
         source: studySource,
         sink,
         identity: window.DVIdentity ? DVIdentity.forSession() : null,
-        setStatus: setStatusText,
+        setStatus: say,
       });
     }
   } catch (error) {
@@ -390,7 +397,13 @@ function showLocalSourceStatus() {
 // Everything it made goes: the panes and their GPU textures, the caches, the parts' listeners and timers.
 function startViewer(source, studyUid) {
   if (studyUid) openStudyUid = studyUid;
-  studySource = source;
+  const mine = {
+    live: () => session === mine,
+    say: (text, owner) => { if (mine.live()) setStatusText(text, owner); },
+  };
+  session = mine;
+  const ofSession = DV.sessionSource(source);
+  studySource = ofSession.source;
   // A host-set clientConfig stays as it is; the default gets what the sink can store.
   const configOfHost = clientConfig !== VIEWER_CLIENT_CONFIG;
   if (!configOfHost) {
@@ -425,13 +438,18 @@ function startViewer(source, studyUid) {
     grid: viewportGrid,
     studyStore,
     store: hangingStore,
-    setStatus: setStatusText,
-    getSurfaceManager: () => surfaceManager,
+    setStatus: mine.say,
+    getSurfaceManager: () => (mine.live() ? surfaceManager : null),
     $menu: $("#protocol-select-menu"),
-    onSave: () => DVHangingDialogs.openSave({ store: hangingStore, controller: hangingController, canOrg: DV.hasPerm("viewer.protocols_org", clientConfig), setStatus: setStatusText }),
+    onSave: () => DVHangingDialogs.openSave({
+      store: hangingStore,
+      controller: hangingController,
+      canOrg: DV.hasPerm("viewer.protocols_org", clientConfig),
+      setStatus: mine.say,
+    }),
     onManage: () => DVHangingDialogs.openManage({ store: hangingStore }),
   });
-  initStudyTools();
+  initStudyTools(mine);
 
   let pageLeaving = false;
   // Both: the beforeunload handler above tears the source down, before pagehide fires.
@@ -455,13 +473,14 @@ function startViewer(source, studyUid) {
         DV.opfsThumbnailCache.init(cacheOpts.purgeCache),
         studySource.connect({ attempts: 3 }),
       ]);
-      await loadCurrentStudyAndRelated();
+      if (!mine.live()) return;
+      await loadCurrentStudyAndRelated(mine);
       console.timeEnd("[viewer] total init");
     } catch (error) {
       // The window closing or navigating mid-load: leaving, not a failed load.
-      if (pageLeaving) return;
+      if (pageLeaving || !mine.live()) return;
       console.error("Initialization error:", error);
-      setStatusText(error.message || "Failed to initialize viewer");
+      mine.say(error.message || "Failed to initialize viewer");
     }
   })();
 
@@ -471,9 +490,12 @@ function startViewer(source, studyUid) {
     tornDown = true;
     // A load still running is leaving, not failing.
     pageLeaving = true;
+    session = null;
+    ofSession.release();
     window.removeEventListener("beforeunload", onLeaving, { capture: true });
     window.removeEventListener("pagehide", onLeaving);
     const closing = [
+      () => window.DVMovieSave && DVMovieSave.close(),
       () => window.DVReportTab && DVReportTab.close(),
       () => window.DVStudySave && DVStudySave.close(),
       () => window.DVFindingsPanel && DVFindingsPanel.close(),

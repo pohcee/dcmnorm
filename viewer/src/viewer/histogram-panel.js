@@ -118,9 +118,12 @@ async function hgpLoadAndRender(controller, frameIndex) {
   $("#histogram-tooltip").hide();
   $("#histogram-stats").text("Loading…");
   try {
-    hgpLastChannels = await hgpFetchFrameChannels(controller, frameIndex, binCount);
+    const channels = await hgpFetchFrameChannels(controller, frameIndex, binCount);
+    if (controller.destroyed) return;
+    hgpLastChannels = channels;
     hgpRedraw($("#histogram-log-toggle").is(":checked"));
   } catch (error) {
+    if (controller.destroyed) return;
     hgpLastChannels = null;
     $("#histogram-stats").text(`Failed to load histogram: ${(error && error.message) || error}`);
     const canvas = DV.byId("histogram-canvas");

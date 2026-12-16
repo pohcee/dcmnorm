@@ -911,7 +911,7 @@ class ViewportGrid {
       this.setActiveIndex(paneIndex);
       this.activateSeriesInPane(paneIndex, payload.studyUid, payload.seriesIndex, viewRequestedAt).catch((error) => {
         console.error(error);
-        DV.setStatusText(error.message || "Failed to load series");
+        controller.setStatusText(error.message || "Failed to load series");
       });
     });
 

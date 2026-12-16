@@ -879,7 +879,7 @@ class ViewportController {
     this._loadFailureShown = false;
     this.$root.find(".viewer-placeholder").text(this._defaultPlaceholderText);
     if (this._loadFailureStatus != null && typeof DV.clearStatusTextOf === "function") DV.clearStatusTextOf(this._loadFailureToken);
-    else if (typeof DV.setStatusText === "function" && $("#status-text").text() === this._loadFailureMessage) DV.setStatusText("");
+    else if ($("#status-text").text() === this._loadFailureMessage) this.setStatusText("");
     this._loadFailureStatus = null;
   }
 
@@ -892,7 +892,7 @@ class ViewportController {
     this._loadFailureStatus = statusText == null ? null : String(statusText);
     this.$root.find(".viewer-placeholder").text(this._loadFailureMessage).show();
     this._loadFailureToken = {}; // this failure's own status (clearStatusTextOf), not any later one
-    if (this._loadFailureStatus != null) DV.setStatusText(this._loadFailureStatus, this._loadFailureToken);
+    if (this._loadFailureStatus != null) this.setStatusText(this._loadFailureStatus, this._loadFailureToken);
   }
 
   get isReserved() {
@@ -927,6 +927,12 @@ class ViewportController {
     $(this.win).off(this._eventNamespace);
     if (this.orientationCube) this.orientationCube.destroy();
     this.$root.remove();
+    this.isActivePane = false; // the toolbar is another pane's now, or another session's
+  }
+
+  // The page's status line (viewer-main.js setStatusText). A pane that is gone says nothing more there.
+  setStatusText(text, owner) {
+    if (!this.destroyed) DV.setStatusText(text, owner);
   }
 
   // ---- Per-pane HUD (corner/edge overlay identifying what this pane is showing) ----
@@ -998,7 +1004,7 @@ class ViewportController {
       if (!this.autoWindowLevelActive) return;
       this.renderCurrentSeriesImage().catch((error) => {
         console.error(error);
-        DV.setStatusText(error.message || "Auto Window/Level failed");
+        this.setStatusText(error.message || "Auto Window/Level failed");
       });
     });
   }
@@ -1337,7 +1343,7 @@ class ViewportController {
         .catch((error) => {
           console.error(error);
           this.stopMultiframePlayback();
-          DV.setStatusText(error.message || "Multiframe playback failed");
+          this.setStatusText(error.message || "Multiframe playback failed");
         })
         .finally(() => {
           this.playbackRenderInFlight = false;
@@ -1519,7 +1525,7 @@ class ViewportController {
     this.selectedFrameIndex = nearest.frameIndex || 0;
     this.renderCurrentSeriesImage().catch((error) => {
       console.error(error);
-      DV.setStatusText(error.message || "Linked navigation failed");
+      this.setStatusText(error.message || "Linked navigation failed");
     });
   }
 
@@ -1643,7 +1649,7 @@ class ViewportController {
       this.selectedFrameIndex = frameIndex;
       this.renderCurrentSeriesImage().catch((error) => {
         console.error(error);
-        DV.setStatusText(error.message || "Linked navigation failed");
+        this.setStatusText(error.message || "Linked navigation failed");
       });
       this.paintToolbar();
       return;
@@ -1656,7 +1662,7 @@ class ViewportController {
     this.selectedFrameIndex = 0;
     this.renderCurrentSeriesImage().catch((error) => {
       console.error(error);
-      DV.setStatusText(error.message || "Linked navigation failed");
+      this.setStatusText(error.message || "Linked navigation failed");
     });
   }
 
@@ -3214,7 +3220,7 @@ class ViewportController {
         if (seriesIndex < 0) seriesIndex = DV.findSeriesIndexForInstance(seriesList, uid, null);
       }
       if (seriesIndex < 0) {
-        DV.setStatusText("Referenced image was not found in this study.");
+        this.setStatusText("Referenced image was not found in this study.");
         return false;
       }
       // The slide this pane already shows is not reopened: that would close it, and its measurements (never saved)
@@ -3331,7 +3337,7 @@ class ViewportController {
     button.prop("disabled", true);
     try {
       const blob = await this.composeViewportImageBlob();
-      if (!blob) return;
+      if (!blob || this.destroyed) return;
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement("a");
       anchor.href = url;
@@ -3340,7 +3346,7 @@ class ViewportController {
       URL.revokeObjectURL(url);
     } catch (error) {
       console.error(error);
-      DV.setStatusText(error.message || "Image export failed");
+      this.setStatusText(error.message || "Image export failed");
     } finally {
       button.prop("disabled", false);
     }
@@ -3415,7 +3421,7 @@ class ViewportController {
     // Returned (settles once the re-render has landed) for applyViewState; other callers ignore it.
     return this.renderCurrentSeriesImage(newWindowCenter, newWindowWidth).catch((error) => {
       console.error(error);
-      DV.setStatusText(error.message || "Window/Level adjustment failed");
+      this.setStatusText(error.message || "Window/Level adjustment failed");
     });
   }
 
@@ -3450,7 +3456,7 @@ class ViewportController {
         // Recompute from scratch - picking Auto again is how a user asks for a fresh window.
         this._autoWindowCache.clear();
         // (A slide's Auto is its first tile's window, below: it waits for no full-quality image.)
-        if (!this._openSlideViewport() && !this._resolveGpuProbeSource()) DV.setStatusText("Auto Window/Level applies once the full-quality image has loaded");
+        if (!this._openSlideViewport() && !this._resolveGpuProbeSource()) this.setStatusText("Auto Window/Level applies once the full-quality image has loaded");
       }
       this.windowLevelPresetActiveIndex = index;
       this.updateWindowLevelPresetToolbar();
@@ -3467,7 +3473,7 @@ class ViewportController {
       }
       this.renderCurrentSeriesImage().catch((error) => {
         console.error(error);
-        DV.setStatusText(error.message || "Window/Level selection failed");
+        this.setStatusText(error.message || "Window/Level selection failed");
       });
       return;
     }
@@ -3550,7 +3556,7 @@ class ViewportController {
           this.overlayIndexOverride = index;
           this.renderCurrentSeriesImage().catch((error) => {
             console.error(error);
-            DV.setStatusText(error.message || "Overlay selection failed");
+            this.setStatusText(error.message || "Overlay selection failed");
           });
         });
       item.append(link);
@@ -4622,6 +4628,7 @@ class ViewportController {
     const decodedMeta = { ...originalMeta, compression: "none", sampleFormat: "uint16", rescaleIntercept: effectiveIntercept };
     const bytes = new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength);
     this._whenMainThreadIdle(() => {
+      if (this.destroyed) return;
       DV.opfsVolumeCache.setEntry(cacheKey, bytes, decodedMeta, { overwrite: true }).catch((error) => {
         console.warn("[viewport] failed to cache decoded stack texture", error);
       });
@@ -4975,6 +4982,7 @@ class ViewportController {
     const bytes = new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength);
     // Idle too: a tomosynthesis series on the per-image tier decodes one ~9 MB slice per scroll step.
     this._whenMainThreadIdle(() => {
+      if (this.destroyed) return;
       DV.opfsVolumeCache.setEntry(cacheKey, bytes, decodedMeta, { overwrite: true }).catch((error) => {
         console.warn("[viewport] failed to cache decoded frame texture", error);
       });
@@ -5247,7 +5255,7 @@ class ViewportController {
   navigateToSopInstance(sopInstanceUID) {
     const location = this.findSeriesAndImageIndexForSop(sopInstanceUID);
     if (!location) {
-      DV.setStatusText("Referenced image was not found in this study.");
+      this.setStatusText("Referenced image was not found in this study.");
       return;
     }
     this._selectSeriesIndex(location.seriesIndex)
@@ -5259,7 +5267,7 @@ class ViewportController {
       })
       .catch((error) => {
         console.error(error);
-        DV.setStatusText(error.message || "Failed to open referenced image");
+        this.setStatusText(error.message || "Failed to open referenced image");
       });
   }
 
@@ -5487,7 +5495,7 @@ class ViewportController {
       this.selectedSeries = { ...slides[0], kosSlideOf: kosSeriesInfo.seriesInstanceUID };
       this.selectedSeriesImageIndex = 0;
       this.selectedFrameIndex = 0;
-      if (slides.length > 1) DV.setStatusText(`This key object selection references ${slides.length} slides: the first is shown, the others open from their own series.`);
+      if (slides.length > 1) this.setStatusText(`This key object selection references ${slides.length} slides: the first is shown, the others open from their own series.`);
       try {
         await this._openSlide();
       } catch (error) {
@@ -5497,7 +5505,7 @@ class ViewportController {
       }
       return;
     }
-    if (slides.length > 0) DV.setStatusText("This key object selection also references a slide: it opens from its own series.");
+    if (slides.length > 0) this.setStatusText("This key object selection also references a slide: it opens from its own series.");
 
     if (resolvedImages.length === 0) {
       this.$root.find(".viewer-image").hide();
@@ -5673,7 +5681,7 @@ class ViewportController {
     this.applyDefaultFrameRateForSelection();
     this.renderCurrentSeriesImage().catch((error) => {
       console.error(error);
-      DV.setStatusText(error.message || "Image navigation failed");
+      this.setStatusText(error.message || "Image navigation failed");
     });
     this.paintToolbar();
     return true;
@@ -5699,7 +5707,7 @@ class ViewportController {
     this.selectedFrameIndex = newIndex;
     this.renderCurrentSeriesImage().catch((error) => {
       console.error(error);
-      DV.setStatusText(error.message || "Frame navigation failed");
+      this.setStatusText(error.message || "Frame navigation failed");
     });
     this.paintToolbar();
     return true;
@@ -5728,7 +5736,7 @@ class ViewportController {
       this.stopMultiframePlayback();
       this.renderFirstSeriesPr().catch((error) => {
         console.error(error);
-        DV.setStatusText(error.message || "Presentation State load failed");
+        this.setStatusText(error.message || "Presentation State load failed");
       });
       this.paintToolbar();
       return true;
@@ -5742,7 +5750,7 @@ class ViewportController {
       || (() => this.renderFirstSeriesMetadataOnly());
     Promise.resolve(render()).catch((error) => {
       console.error(error);
-      DV.setStatusText(error.message || "Instance navigation failed");
+      this.setStatusText(error.message || "Instance navigation failed");
     });
     this.paintToolbar();
     return true;
@@ -5776,7 +5784,7 @@ class ViewportController {
     if (newIndex < 0 || newIndex >= this.studyEntry.seriesList.length) return;
     this._selectSeriesIndex(newIndex).catch((error) => {
       console.error(error);
-      DV.setStatusText(error.message || "Series navigation failed");
+      this.setStatusText(error.message || "Series navigation failed");
     });
   }
 
@@ -5801,7 +5809,7 @@ class ViewportController {
     this.applyDefaultFrameRateForSelection();
     this.renderCurrentSeriesImage().catch((error) => {
       console.error(error);
-      DV.setStatusText(error.message || "Image navigation failed");
+      this.setStatusText(error.message || "Image navigation failed");
     });
     this.paintToolbar();
     this._notifyLinkInteraction("scroll");
@@ -5892,25 +5900,25 @@ class ViewportController {
         // A local file the viewer can't show is said in the pane and the status bar: not a fault of the page.
         if (error && error.localLoadFailure) console.warn("[viewer]", error.message, error.cause && error.cause.message);
         else console.error(error);
-        DV.setStatusText(error.message || "Render failed");
+        this.setStatusText(error.message || "Render failed");
       });
     } else if (pdfCount > 0) {
       renderPromise = this.renderFirstSeriesPdf().catch((error) => {
         if (this._loadAbandoned(error)) return; // its window closed, or the page is being left: nothing to report there
         console.error(error);
-        DV.setStatusText(error.message || "PDF load failed");
+        this.setStatusText(error.message || "PDF load failed");
       });
     } else if (srCount > 0) {
       renderPromise = Promise.resolve().then(() => this.renderFirstSeriesSr()).catch((error) => {
         if (this._loadAbandoned(error)) return; // its window closed, or the page is being left: nothing to report there
         console.error(error);
-        DV.setStatusText(error.message || "Structured Report load failed");
+        this.setStatusText(error.message || "Structured Report load failed");
       });
     } else if (kosCount > 0) {
       renderPromise = this.renderFirstSeriesKos().catch((error) => {
         if (this._loadAbandoned(error)) return; // its window closed, or the page is being left: nothing to report there
         console.error(error);
-        DV.setStatusText(error.message || "Key Object Selection load failed");
+        this.setStatusText(error.message || "Key Object Selection load failed");
       });
     } else if (prCount > 0) {
       // A PR thumbnail is just another series thumbnail (see series-panel.js) - clicking/
@@ -5925,7 +5933,7 @@ class ViewportController {
       renderPromise = this.renderFirstSeriesPr().catch((error) => {
         if (this._loadAbandoned(error)) return; // its window closed, or the page is being left: nothing to report there
         console.error(error);
-        DV.setStatusText(error.message || "Presentation State load failed");
+        this.setStatusText(error.message || "Presentation State load failed");
       });
     } else if (this.selectedSeries.slide && !this.selectedSeries.slide.levels.length && DV.getSeriesOtherInstances(this.selectedSeries).length === 0) {
       // (A LABEL/OVERVIEW series with other, non-image instances shows the metadata-only message below instead.)
@@ -6039,7 +6047,7 @@ class ViewportController {
     } catch (error) {
       console.warn("[viewer] tile mode could not start", error);
       this.tileMode.close();
-      DV.setStatusText("Tile mode needs WebGL2, which is not available here");
+      this.setStatusText("Tile mode needs WebGL2, which is not available here");
       return false;
     }
     // The 1x1 view's canvas, image and overlays hide while the tiles show (viewer.css .tile-mode-on).
@@ -6086,7 +6094,7 @@ class ViewportController {
   _afterTileModeChange() {
     this.renderCurrentSeriesImage().catch((error) => {
       console.error(error);
-      DV.setStatusText(error.message || "Render failed");
+      this.setStatusText(error.message || "Render failed");
     });
     this.paintToolbar();
     this._renderMeasurements();
@@ -6108,7 +6116,7 @@ class ViewportController {
     this.selectedFrameIndex = position.frameIndex;
     this.renderCurrentSeriesImage().catch((error) => {
       console.error(error);
-      DV.setStatusText(error.message || "Image navigation failed");
+      this.setStatusText(error.message || "Image navigation failed");
     });
     this.updateNavToolbar();
   }
@@ -6300,7 +6308,7 @@ class ViewportController {
       }
       this.renderCurrentSeriesImage().catch((error) => {
         console.error(error);
-        DV.setStatusText(error.message || "Render failed");
+        this.setStatusText(error.message || "Render failed");
       });
     }, 150);
   }

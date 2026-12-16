@@ -1,59 +1,11 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { test, expect } = require("./fixtures");
+const { hostPage, expectImage } = require("./host-page");
 
 // mount() (src/index.js, docs/viewer.md "Embedding"): a host's page has one empty element and calls it. The pages here
 // are the host's: served from the static origin as /host.html (hostPage), never app/index.html. Their policy has no
 // 'unsafe-inline', for styles either; fixtures.js fails a test on a blocked inline style or script (a console error).
-
-const CSP =
-  "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; img-src 'self' blob: data:; media-src blob:; " +
-  "worker-src 'self' blob:; style-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'";
-const STUDY_A1 = "1.2.826.0.1.3680043.10.1512.1";
-const WEB = () => process.env.DV_UITEST_WEB;
-// The viewer's folder on the static server: "" for viewer/ itself, "/app-<hash>" in a built site.
-const base = () => process.env.DV_UITEST_BASE;
-
-let files; // the study's files: [{path, base64}]
-
-test.beforeAll(async () => {
-  const F = await import(path.join(__dirname, "../fixtures.mjs"));
-  const wasm = await F.loadWasm();
-  files = F.makeViewerFixtures(wasm, { patient: "A" }).map((f) => ({ path: f.path, base64: Buffer.from(f.bytes).toString("base64") }));
-});
-
-async function hostPage(page, { head = "", body = '<div id="viewer"></div>', assets = {} } = {}) {
-  await page.route(`${WEB()}/host/**`, (route) => {
-    const name = new URL(route.request().url()).pathname.slice("/host/".length);
-    const type = name.endsWith(".css") ? "text/css" : name.endsWith(".js") ? "text/javascript" : "text/html";
-    const text = name === "index.html" ? `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>A host</title>${head}</head><body>${body}</body></html>` : assets[name];
-    return route.fulfill(text === undefined ? { status: 404 } : { status: 200, headers: { "content-type": type, "content-security-policy": CSP }, body: text });
-  });
-  await page.goto(`${WEB()}/host/index.html`);
-  await page.evaluate(async ({ given, root }) => {
-    const bytes = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-    window.__host = {
-      files: given.map((f) => new File([bytes(f.base64)], f.path.split("/").pop())),
-      paths: given.map((f) => f.path),
-      module: `${root}/src/index.js`,
-      async provider() {
-        const { FileListProvider } = await import(`${root}/src/core/providers/index.js`);
-        return new FileListProvider(this.files, { paths: this.paths });
-      },
-      async open(options = {}) {
-        const { mount } = await import(this.module);
-        this.session = await mount(document.getElementById("viewer"), { provider: await this.provider(), ...options });
-        return this.session.opened;
-      },
-    };
-  }, { given: files, root: base() });
-}
-
-// An image of the open study is on screen.
-async function expectImage(page) {
-  await expect(page.locator("#viewer .thumb-item").first()).toBeVisible({ timeout: 30000 });
-  await expect(page.locator("#viewer .viewport-pane").first().locator(".hud-quality")).toHaveText(/lossless/i, { timeout: 30000 });
-}
 
 test.describe("mount", () => {
   test("an empty div under a policy without unsafe-inline: the viewer runs and opens a study", async ({ page }) => {
@@ -62,7 +14,7 @@ test.describe("mount", () => {
       const opened = await window.__host.open({ branding: { name: "Host View" } });
       return { ...opened, contract: window.__host.session.contract, supported: window.__host.session.supported };
     });
-    expect(got).toEqual({ studyUid: STUDY_A1, contract: "1.0", supported: true });
+    expect(got).toEqual({ studyUid: "1.2.826.0.1.3680043.10.1512.1", contract: "1.0", supported: true });
     await expectImage(page);
     await expect(page.locator("#viewer [data-dv-brand=name]")).toHaveText("Host View");
     await expect(page).toHaveTitle("A host"); // the page's title is the host's
@@ -187,7 +139,7 @@ test.describe("mount", () => {
     const styled = await drawn();
     await page.evaluate(() => {
       for (const el of [...document.body.children]) if (el.id !== "viewer") el.remove();
-      for (const link of document.head.querySelectorAll("link")) link.remove();
+      document.head.querySelector("link[href='host.css']").remove();
     });
     const plain = await drawn();
     for (const [selector, style] of Object.entries(plain)) expect(styled[selector], selector).toEqual(style);

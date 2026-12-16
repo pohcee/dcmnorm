@@ -45,13 +45,15 @@ test("two axial series 40 degrees apart fuse", async ({ page }, testInfo) => {
   await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
   await openFolder(page, dir);
   await expect(page.locator(".hud-quality").first()).toHaveText(/lossless/i, { timeout: 30000 });
-  await expect.poll(() => page.evaluate(() => DV.viewportGrid.activeController._currentDisplayMode), { timeout: 30000 }).toBe("client");
+  const mode = () => page.evaluate(() => DV.viewportGrid.activeController._currentDisplayMode);
+  await expect.poll(mode, { timeout: 30000 }).toBe("client");
   const fused = await page.evaluate(async () => {
     const c = DV.viewportGrid.activeController;
     const [candidate] = DV.PaneFusion.candidates(DV.viewportGrid, c);
-    const started = !candidate.refusal && (await DV.PaneFusion.for(c).startOverlay(candidate.studyEntry, candidate.seriesInfo));
-    return { refusal: candidate.refusal, started };
+    const { refusal, studyEntry, seriesInfo } = candidate;
+    return { refusal, started: !refusal && (await DV.PaneFusion.for(c).startOverlay(studyEntry, seriesInfo)) };
   });
   expect(fused).toEqual({ refusal: null, started: true });
-  await expect.poll(() => page.evaluate(() => DV.PaneFusion.for(DV.viewportGrid.activeController).overlay.state), { timeout: 30000 }).toBe("ready");
+  const state = () => page.evaluate(() => DV.PaneFusion.for(DV.viewportGrid.activeController).overlay.state);
+  await expect.poll(state, { timeout: 30000 }).toBe("ready");
 });

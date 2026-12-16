@@ -245,8 +245,11 @@ class PaneRegistration {
     return this.link.grid;
   }
 
-  // The grid is going away (PaneLinkController.destroy): the document listener goes with it.
+  // The grid is going away (PaneLinkController.destroy): the document listener goes with it, and what is still asked for
+  // says nothing more.
   close() {
+    this._closed = true;
+    this.setStatus = () => {};
     if (this._doc) this._doc.removeEventListener("dv:study-metadata-changed", this._onMetadataChanged);
     this._doc = null;
   }
@@ -399,6 +402,7 @@ class PaneRegistration {
     if (state === "pending") return false;
     this._storedRequests.set(key, "pending");
     this.api.list(studies.slice(0, 8)).then((res) => {
+      if (this._closed) return;
       if (res.status !== 200 || !res.body || !Array.isArray(res.body.registrations)) {
         this._storedRequests.set(key, "failed");
       } else {
@@ -852,6 +856,7 @@ class PaneRegistration {
     this._markEdited(pair.moving.key, reading.key);
     const done = record && record.id ? this.api.remove(record.id) : Promise.resolve({ status: 204 });
     return done.then((res) => {
+      if (this._closed) return;
       if (res.status !== 204 && res.status !== 404) this.setStatus("The stored registration could not be removed.");
       this.status.delete(pair.pairKey);
       this.link.refreshOverlays();
@@ -879,7 +884,7 @@ class PaneRegistration {
   async _storeToStudy(pair, panes, readingKey, found) {
     const known = this.records.get(DV.frPairKey(pair.moving.key, readingKey));
     const record = found.edge.stored && known ? known : await this._persist(pair.moving.key, readingKey);
-    if (!record || !record.id) return null;
+    if (!record || !record.id || this._closed) return null;
     const instances = (p) => DV.getSeriesImageInstances(p.controller.selectedSeries || { instances: [] }).map((image) => {
       const md = p.controller.findInstanceMetadataBySop(image.seriesInstanceUID, image.sopInstanceUID) || {};
       return { sopClassUid: DV.plgText(md.SOPClassUID), sopInstanceUid: image.sopInstanceUID };
@@ -887,6 +892,7 @@ class PaneRegistration {
     const fixedPane = this._bestPaneOfFrame(panes, readingKey, pair.moving) || pair.fixed;
     const seq = frStudySaveStatusSeq();
     const res = await this.api.store(record.id, { version: record.version, fixedInstances: instances(fixedPane), movingInstances: instances(pair.moving) });
+    if (this._closed) return res;
     if (res.status === 200 && res.body) {
       this._adoptRecord(res.body, { force: true });
       if (this._sinkStore) {
