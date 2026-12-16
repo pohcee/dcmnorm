@@ -534,6 +534,7 @@ name = "dcmnorm-video"
 version = "0.30.2"
 dependencies = [
  "rayon",
+ "serde",
  "serde_json",
  "sha2",
  "thiserror 2.0.21",

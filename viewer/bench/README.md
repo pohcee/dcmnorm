@@ -98,6 +98,37 @@ records in `smoke.json`'s `slide`:
 Under a memory cap (`systemd-run --user --scope -q -p MemoryMax=4G -p MemorySwapMax=0 npm run bench -- --smoke`) the
 run's cgroup peak was about 1.5 GB, counting the page cache of the 370 MB the browser read.
 
+## Video
+
+```sh
+node bench/video.mjs clip.dcm ... [--seconds 10] [--cores 4]
+taskset -c 0-3 node bench/video.mjs clip.dcm --cores 4    # as on a computer with 4 cores
+```
+
+Opens each file in the viewer itself and plays it from the first frame, with nothing decoded yet: at its own rate, then at
+120 fps. One JSON line per file: the frames shown per second and dropped, the longest time without a new picture, the decode
+workers alive (`workers`) and how many of them were busy on average (`workersBusy`), the decoding time per frame and the JS
+heap. Videos to play are made locally; none is in the repository beyond the small test clips.
+
+claude-dev (Ryzen 9 9950X, 12 cores, no GPU: WebGL in software; 2026-12-15, MPEG-2 at 30 fps, about 10 Mbit/s at 1024x768).
+The machine was shared, with a load of 12 to 35, hence the ranges:
+
+| | Shown, 8 workers | Workers busy | Decoding per frame | Shown, 4 cores (2 workers) |
+|---|---|---|---|---|
+| 1024x768, 300 frames | 27.6-29.9 fps | 0.2-0.7 | 8-25 ms | 23.6-27.7 fps |
+| 1024x768, 3000 frames | 28.3-29.9 fps | 0.4-0.8 | 10-20 ms | - |
+| 1920x1080, 600 frames | 11.1-29.8 fps | 0.7-1.2 | 22-51 ms | 6.7-12.4 fps |
+
+H.264 (High Profile by x264 with B-frames and open groups of 30 pictures, 300 frames at 30 fps, load 6 to 20): 1024x768 at 12 Mbit/s
+29.9 fps shown in each of three runs, 0.6-0.7 workers busy, 16-17 ms a frame, and 29.9 with two workers; 1920x1080 at
+27 Mbit/s 26.2 fps in one run, 36 ms a frame.
+
+With 4 cores the software WebGL shares those cores with the decoding.
+
+`node bench/movie.mjs clip.dcm ...` saves each file's movie through the Save Movie dialog. One JSON line per file: the time,
+the movie's size, and the memory of the page's process (its workers included) before and at its most. On the same machine,
+1,200 frames of 1024x768 took 100 s at a load of 26, made 33 MB, and the page went from 701 to 1,052 MB.
+
 ## Stages (per file, in `run.mjs`)
 
 | Stage | Measures |

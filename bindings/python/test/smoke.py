@@ -176,6 +176,34 @@ def check_dicomdir(tmp_dir):
             check(needle in str(error), f"unexpected error message: {error}")
 
 
+def movie_facts(file):
+    """Frames, width, height and rate, by the boxes of an MP4 file with one track."""
+    def at(box, offset):
+        start = file.index(box) + offset
+        return int.from_bytes(file[start:start + 4], "big")
+
+    size = at(b"tkhd", 80) / 65536, at(b"tkhd", 84) / 65536
+    return (at(b"stsz", 12), *size, at(b"mdhd", 16) / at(b"stts", 16))
+
+
+def check_video_conversion_note(tmp_dir):
+    h264 = "1.2.840.10008.1.2.4.102"
+    grey = os.path.join(FIXTURES, "us2.dcm")
+    note = dcmnorm.video_conversion_note(grey, h264)
+    check("in colour for good" in note and "window of the file fixed in" in note, f"note: {note}")
+    bad_window = os.path.join(tmp_dir, "bad_window.dcm")
+    dcmnorm.edit_tags(grey, output_path=bad_window, set={"WindowCenter": "240", "WindowWidth": "20"})
+    note = dcmnorm.video_conversion_note(bad_window, h264)
+    check("window of the file was ignored" in note, f"note: {note}")
+    check(dcmnorm.video_conversion_note(grey, "1.2.840.10008.1.2.4.100") is None, "MPEG-2 keeps grey")
+    check(dcmnorm.video_conversion_note(FIXTURE, h264) is None, "colour of even size stays as it is")
+    try:
+        dcmnorm.video_conversion_note(os.path.join(tmp_dir, "missing.dcm"), h264)
+        raise AssertionError("video_conversion_note should raise for an unreadable file")
+    except dcmnorm.DcmnormError:
+        pass
+
+
 def check_video_frame_count_note(tmp_dir):
     clip = os.path.join(FIXTURES, "video", "mpeg2", "ipb_closed.dcm")
     check(dcmnorm.video_frame_count_note(clip) is None, "a healthy video has no note")
@@ -187,14 +215,15 @@ def check_video_frame_count_note(tmp_dir):
     note = dcmnorm.video_frame_count_note(wrong)
     check(isinstance(note, str), "a wrong NumberOfFrames should give a note")
     check("999" in note and str(held) in note, f"the note should name both counts: {note}")
-    # H.264 is counted by decoding it with FFmpeg, which this extension links.
-    h264 = os.path.join(FIXTURES, "video", "h264", "h264_small.dcm")
-    check(dcmnorm.video_frame_count_note(h264) is None, "a healthy H.264 video has no note")
-    h264_held = json.loads(dcmnorm.read_tags(h264, ["NumberOfFrames"]))["00280008"]
-    h264_wrong = os.path.join(tmp_dir, "h264_wrong_count.dcm")
-    dcmnorm.edit_tags(h264, output_path=h264_wrong, set={"NumberOfFrames": "999"})
-    h264_note = dcmnorm.video_frame_count_note(h264_wrong)
-    check(h264_note is not None and "999" in h264_note and str(h264_held) in h264_note, f"H.264 note: {h264_note}")
+    # H.264 is counted without decoding; HEVC by decoding it with FFmpeg, which this extension links.
+    for codec in ("h264", "hevc"):
+        small = os.path.join(FIXTURES, "video", codec, f"{codec}_small.dcm")
+        check(dcmnorm.video_frame_count_note(small) is None, f"a healthy {codec} video has no note")
+        small_held = json.loads(dcmnorm.read_tags(small, ["NumberOfFrames"]))["00280008"]
+        small_wrong = os.path.join(tmp_dir, f"{codec}_wrong_count.dcm")
+        dcmnorm.edit_tags(small, output_path=small_wrong, set={"NumberOfFrames": "999"})
+        small_note = dcmnorm.video_frame_count_note(small_wrong)
+        check(small_note is not None and "999" in small_note and str(small_held) in small_note, f"{codec} note: {small_note}")
     try:
         dcmnorm.video_frame_count_note(os.path.join(tmp_dir, "missing.dcm"))
         raise AssertionError("video_frame_count_note should raise for an unreadable file")
@@ -255,6 +284,7 @@ def main():
 
         check_dicomdir(tmp_dir)
         check_video_frame_count_note(tmp_dir)
+        check_video_conversion_note(tmp_dir)
 
         transcoded = os.path.join(tmp_dir, "transcoded.dcm")
         dcmnorm.transcode(FIXTURE, transcoded, "1.2.840.10008.1.2.1")
@@ -316,6 +346,15 @@ def main():
                 raise AssertionError(f"region {bad_region} should raise")
             except dcmnorm.DcmnormError as error:
                 check("region" in str(error), f"unexpected error message: {error}")
+        movie = dcmnorm.render_movie(MR_FIXTURE, fps=10, region=(0, 0, 101, 51))
+        check(movie.mime_type == "video/mp4", "render_movie should report video/mp4")
+        check(movie.data[4:8] == b"ftyp", "render_movie should make an MP4 file")
+        # An odd size gets one more column or row.
+        check(movie_facts(movie.data) == (1, 102, 52, 10), f"movie: {movie_facts(movie.data)}")
+        cine = os.path.join(FIXTURES, "video", "mpeg2", "ipb_closed.dcm")
+        ntsc = movie_facts(dcmnorm.render_movie(cine, fps=29.97, output_width=176).data)
+        check(ntsc == (36, 176, 144, 30000 / 1001), f"movie: {ntsc}")
+
         pixels = dcmnorm.render_pixels(MR_FIXTURE, region=(10, 20, 30, 40))
         check((pixels.width, pixels.height) == (30, 40), "render_pixels should honor region")
 

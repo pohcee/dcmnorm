@@ -1387,7 +1387,7 @@ fn prepare_store<'a>(
     let is_video = is_mpeg_transfer_syntax(&file.transfer_syntax_uid);
     let object = match transcode_dcmnorm_object_owned(object, ts.uid()) {
         Ok(object) => object,
-        // Damage, or no FFmpeg for H.264: this video stays behind, the others still go.
+        // Damage, or no FFmpeg for HEVC: this video stays behind, the others still go.
         Err(error) if is_video => {
             let reason = format!("converting it to {} failed: {error}", ts.uid());
             return Err(behind(Stays::Unsendable(&reason)));
@@ -1401,7 +1401,7 @@ fn prepare_store<'a>(
     }
     // Before the request goes out, rather than in the middle of the data set.
     if let Err(error) = object.check_value_lengths() {
-        // H.264 and HEVC may turn out to be longer than they say.
+        // HEVC may turn out to be longer than it says.
         return Err(Unready::Error(error.into()));
     }
     check_send_limits(deadline, cancel)?;
@@ -2350,6 +2350,8 @@ mod tests {
     const MPEG_2: &str = "1.2.840.10008.1.2.4.100";
     const H264: &str = "1.2.840.10008.1.2.4.102";
     const HTJ2K: &str = "1.2.840.10008.1.2.4.201";
+    #[cfg(feature = "video-codec")]
+    const HEVC: &str = "1.2.840.10008.1.2.4.107";
 
     #[test]
     fn a_query_value_is_read_by_vr() {
@@ -2441,8 +2443,8 @@ mod tests {
         assert_eq!(chosen(H264, &[explicit, H264]).unwrap(), H264);
     }
 
-    /// The number of H.264 and HEVC frames is only what the file claims, so that can choose a better
-    /// context but not refuse. What cannot be read is no long video.
+    /// The number of HEVC frames is only what the file claims, so that can choose a better context but
+    /// not refuse. What cannot be read is no long video.
     #[cfg(feature = "video-codec")]
     #[test]
     fn a_claimed_length_never_refuses_a_video() {
@@ -2459,19 +2461,27 @@ mod tests {
             }
         };
         let both = [explicit, HTJ2K];
-        let mut h264 = read("h264/h264_small.dcm");
-        assert_eq!(instead(&h264, H264, &both), None);
-        h264.put_str(tags::NUMBER_OF_FRAMES, VR::IS, "99999999");
-        assert_eq!(instead(&h264, H264, &both), Some(HTJ2K));
-        assert_eq!(instead(&h264, H264, &both[..1]), None);
+        let mut hevc = read("hevc/hevc_small.dcm");
+        assert_eq!(instead(&hevc, HEVC, &both), None);
+        hevc.put_str(tags::NUMBER_OF_FRAMES, VR::IS, "99999999");
+        assert_eq!(instead(&hevc, HEVC, &both), Some(HTJ2K));
+        assert_eq!(instead(&hevc, HEVC, &both[..1]), None);
 
+        let mut videos = vec![("mpeg2/ipb_closed.dcm", MPEG_2)];
+        if cfg!(feature = "video-h264") {
+            videos.push(("h264/h264_small.dcm", H264));
+        }
+        for (name, uid) in videos {
+            let mut video = read(name);
+            video.put_str(tags::NUMBER_OF_FRAMES, VR::IS, "99999999");
+            assert_eq!(
+                instead(&video, uid, &both),
+                None,
+                "{name}: the stream knows better"
+            );
+        }
         let mut broken = read("mpeg2/ipb_closed.dcm");
         broken.put_str(tags::NUMBER_OF_FRAMES, VR::IS, "99999999");
-        assert_eq!(
-            instead(&broken, MPEG_2, &both),
-            None,
-            "the stream knows better"
-        );
         broken.put(DataElement::new(
             tags::PIXEL_DATA,
             VR::OB,

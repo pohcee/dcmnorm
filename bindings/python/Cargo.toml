@@ -15,13 +15,14 @@ crate-type = ["cdylib", "rlib"]
 # FFmpeg from source (Linux, macOS); Windows builds swap it for ffmpeg-codec-linked with vcpkg's
 # static FFmpeg (.github/workflows/release.yml, the bindings' Windows builds).
 [features]
-default = ["ffmpeg-codec", "jpeg-ls-codec", "jpeg-xl-codec", "jpeg2000-openjpeg-encode", "video-codec"]
+default = ["ffmpeg-codec", "jpeg-ls-codec", "jpeg-xl-codec", "jpeg2000-openjpeg-encode", "video-codec", "video-h264"]
 ffmpeg-codec = ["dcmnorm/ffmpeg-codec"]
 ffmpeg-codec-linked = ["dcmnorm/ffmpeg-codec-linked"]
 jpeg-ls-codec = ["dcmnorm/jpeg-ls-codec"]
 jpeg-xl-codec = ["dcmnorm/jpeg-xl-codec"]
 jpeg2000-openjpeg-encode = ["dcmnorm/jpeg2000-openjpeg-encode"]
 video-codec = ["dcmnorm/video-codec"]
+video-h264 = ["dcmnorm/video-h264"]
 
 [dependencies]
 dcmnorm = { path = "../..", default-features = false }

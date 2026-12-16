@@ -371,11 +371,11 @@ public final class Dcmnorm {
     /**
      * What to know before relying on the frames of a video file: that NumberOfFrames is not the
      * number of frames the video stream holds (the number that counts when the video is converted
-     * or rendered), that per-frame attributes describe another number, or that the video is
-     * incomplete.
+     * or rendered), that per-frame attributes describe another number, that only one view of a
+     * stereo video is read or each frame holds both, or that the video is incomplete.
      *
-     * <p>H.264 and HEVC are decoded in full to count their frames with FFmpeg, so this can take
-     * time for them; MPEG-2 is counted without decoding.
+     * <p>HEVC is decoded in full to count its frames with FFmpeg, so this can take time for it;
+     * MPEG-2 and H.264 are counted without decoding.
      *
      * @return the text, or {@code null} if there is nothing to say, the file is no video, or its
      *     video stream can't be read
@@ -383,6 +383,23 @@ public final class Dcmnorm {
      */
     public static String videoFrameCountNote(String filePath) throws DcmnormException {
         return nativeVideoFrameCountNote(filePath);
+    }
+
+    /**
+     * What converting a file to {@code transferSyntaxUid} changes for good: H.264 ({@code .102},
+     * {@code .104}) makes colour of grey video, with the file's window fixed in or, if it shows next
+     * to nothing, ignored, and an odd Rows or Columns grows by one. Also says if the SOP Class
+     * allows grey only, so that strict readers may refuse the result.
+     *
+     * <p>Only grey video with a window has to be decoded for this.
+     *
+     * @return the text, or {@code null} if there is nothing of the kind to say; whether the
+     *     conversion works is told by doing it
+     * @throws DcmnormException if the file can't be read
+     */
+    public static String videoConversionNote(String filePath, String transferSyntaxUid)
+        throws DcmnormException {
+        return nativeVideoConversionNote(filePath, transferSyntaxUid);
     }
 
     // -----------------------------------------------------------------------------------------
@@ -578,9 +595,9 @@ public final class Dcmnorm {
     }
 
     /**
-     * Renders every frame of a multi-frame DICOM file to an MP4 (requires {@code ffmpeg} on
-     * {@code PATH}). Mirrors {@code dcmnorm --render-fps ... file.dcm out.mp4}. Does not
-     * currently support the overlay options {@link #renderFrame} does.
+     * Renders every frame of a multi-frame DICOM file to an H.264 MP4. Mirrors {@code
+     * dcmnorm --render-fps ... file.dcm out.mp4}. The overlay options of {@link #renderFrame} are
+     * not supported here.
      */
     public static RenderedMovie renderMovie(String filePath, RenderMovieOptions options) throws DcmnormException {
         return nativeRenderMovie(filePath, options.toJson());
@@ -930,6 +947,9 @@ public final class Dcmnorm {
     private static native boolean nativeCheckDicom(String filePath);
 
     private static native String nativeVideoFrameCountNote(String filePath) throws DcmnormException;
+
+    private static native String nativeVideoConversionNote(String filePath, String transferSyntaxUid)
+        throws DcmnormException;
 
     private static native String nativeTransferSyntaxSupport() throws DcmnormException;
 

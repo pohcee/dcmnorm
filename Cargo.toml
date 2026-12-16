@@ -47,16 +47,17 @@ repository = "https://github.com/pohcee/dcmnorm"
 homepage = "https://github.com/pohcee/dcmnorm"
 
 [features]
-default = ["jpeg-ls-codec", "jpeg-xl-codec", "jpeg-xl-threads", "jpeg2000-openjpeg-encode", "video-codec"]
+default = ["jpeg-ls-codec", "jpeg-xl-codec", "jpeg-xl-threads", "jpeg2000-openjpeg-encode", "video-codec", "video-h264"]
 kakadu-ffi = []
-# Our own video codecs (crates/dcmnorm-video, pure Rust), so far MPEG-2. With this feature MPEG-2
-# never goes near FFmpeg, whatever the two FFmpeg features below say; without it MPEG-2 needs FFmpeg
-# like the rest.
-video-codec = ["dep:dcmnorm-video"]
-# The other video transfer syntaxes (MPEG-4 AVC/H.264, HEVC) need FFmpeg. By default nothing
-# FFmpeg-related is built: they go through the `ffmpeg` command on PATH and fail with an install
-# hint when it is missing (src/dicom_io/mpeg.rs), which keeps builds fast and lets the CLIs start
-# on machines without FFmpeg. The two features below link FFmpeg in instead, for in-process use
+# Our own video codecs (crates/dcmnorm-video, pure Rust). With video-codec MPEG-2, writing H.264 and
+# .mp4/.mov movies never go near FFmpeg, whatever the two FFmpeg features below say. With video-h264
+# reading H.264 doesn't either; that is a feature of its own so that a build can leave it to FFmpeg.
+# Without video-codec there are no movies, and FFmpeg does what it can of the rest.
+video-codec = ["dep:dcmnorm-video", "dcmnorm-video/video-h264"]
+video-h264 = ["video-codec"]
+# HEVC needs FFmpeg. By default nothing FFmpeg-related is built: HEVC goes through the `ffmpeg`
+# command on PATH and fails with an install hint when it is missing (src/dicom_io/mpeg.rs), which
+# keeps builds fast and lets the CLIs start on machines without FFmpeg. The two features below link FFmpeg in instead, for in-process use
 # with no runtime dependency (the bindings enable ffmpeg-codec):
 # ffmpeg-codec builds FFmpeg from source and links it statically (Linux, see the dependency
 # comment below). ffmpeg-codec-linked is the same codec support without the source build: it
@@ -91,13 +92,13 @@ needless_range_loop = "allow"
 [dependencies]
 base64 = "0.22"
 dcmnorm-core = { path = "crates/dcmnorm-core", version = "=0.30.2" }
-dcmnorm-dictionary = { path = "crates/dcmnorm-dictionary", version = "=0.30.2" }
+dcmnorm-dictionary = { path = "crates/dcmnorm-dictionary", version = "=0.30.2", features = ["sop-class"] }
 dcmnorm-encoding = { path = "crates/dcmnorm-encoding", version = "=0.30.2" }
 dcmnorm-object = { path = "crates/dcmnorm-object", version = "=0.30.2" }
 dcmnorm-transcode = { path = "crates/dcmnorm-transcode", version = "=0.30.2", default-features = false, features = ["native", "deflate", "jpeg2000"] }
 dcmnorm-jpeg2000 = { path = "crates/dcmnorm-jpeg2000", version = "=0.30.2" }
 dcmnorm-jpegls = { path = "crates/dcmnorm-jpegls", version = "=0.30.2", optional = true }
-dcmnorm-video = { path = "crates/dcmnorm-video", version = "=0.30.2", optional = true }
+dcmnorm-video = { path = "crates/dcmnorm-video", version = "=0.30.2", optional = true, default-features = false }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 # Scalar paths only: the SIMD ones round some samples differently from the wasm build, whose
 # textures must match the Node binding's byte for byte.
@@ -171,6 +172,9 @@ opt-level = 3
 opt-level = 3
 
 [profile.wasm-release.package.dcmnorm]
+opt-level = 3
+
+[profile.wasm-release.package."dcmnorm-video"]
 opt-level = 3
 
 # bindings/wasm/build.sh --simd: the whole wasm at opt-level 3, built with

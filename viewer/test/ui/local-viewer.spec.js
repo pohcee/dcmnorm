@@ -212,7 +212,7 @@ test.describe("local viewer", () => {
     await pdfThumb.click();
     await expect(page.locator(".viewer-pdf .viewer-pdf-page canvas").first()).toBeVisible({ timeout: 30000 });
 
-    // Server-only features are absent: reading bar, notes, reporting, Save Movie, registration.
+    // Server-only features are absent (reading bar, notes, reporting, registration), and a document has no Save Movie.
     await expect(page.locator("#reading-bar")).toHaveCount(0);
     await expect(page.locator("#study-notes")).toHaveCount(0);
     await expect(page.locator(".viewer-shell")).not.toHaveClass(/report-open|report-editor-on/);
@@ -292,11 +292,11 @@ test.describe("local viewer", () => {
     await expect(page.locator("#local-files-status")).toHaveText("1 file unreadable");
     await expect(page.locator("#local-files-status")).toHaveAttribute("title", /B1S1\/I3/);
 
-    // Focus 3: the MPEG-2 series can't be decoded in the browser: a plain sentence in its pane and the status bar
+    // Focus 3: the synthetic MPEG-2 series holds no video: a plain sentence in its pane and the status bar
     // (not the SOP UID and transfer syntax), and the next series opens as usual in the same pane.
     await thumb(4).click();
     const pane = page.locator("#viewport-grid .viewport-pane").first();
-    await expect(pane.locator(".viewer-placeholder")).toHaveText("This series is a video, which the dcmnorm Viewer can't play. The rest of the study is shown.", { timeout: 30000 });
+    await expect(pane.locator(".viewer-placeholder")).toHaveText("This series is a video, which could not be read: the file is damaged. The rest of the study is shown.", { timeout: 30000 });
     await expect(pane.locator(".viewer-placeholder")).toBeVisible();
     await expect(page.locator("#status-text")).toHaveText(/^This series is a video/);
 

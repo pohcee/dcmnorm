@@ -1,5 +1,6 @@
 //! MPEG-2 video (ISO/IEC 13818-2).
 
+mod cut;
 mod decode;
 mod encode;
 mod headers;
@@ -8,6 +9,7 @@ mod lost;
 mod motion;
 mod vlc;
 
+pub(crate) use cut::cut;
 pub(crate) use decode::SegmentDecoder;
 #[doc(hidden)]
 pub use encode::encode_with_reconstruction;
@@ -22,8 +24,12 @@ use headers::{
     PICTURE, SEQUENCE, SEQUENCE_END, USER_DATA,
 };
 
+use serde::{Deserialize, Serialize};
+
 use crate::segment::{plan, AccessUnit};
-use crate::{ColorInfo, Limits, Rational, VideoCodec, VideoError, VideoIndex};
+use crate::{
+    ChromaFormat, ColorInfo, Headers, Limits, Rational, VideoCodec, VideoError, VideoIndex,
+};
 use lost::{lost_references, Missing};
 
 /// What the first sequence header (and its extension) says about the stream.
@@ -40,7 +46,7 @@ struct Info {
 
 /// Which headers are in force for the slices after `at`, until the next entry. A picture's headers
 /// can lie far before it, so the index lists them once and the decoder never searches backwards.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct HeadersInForce {
     /// Position of the header that made the change.
     at: usize,
@@ -51,6 +57,15 @@ pub(crate) struct HeadersInForce {
     matrices: [MatrixSource; 2],
     /// Joined recordings can differ in it.
     color: ColorInfo,
+}
+
+/// What an MPEG-2 stream holds besides its pictures.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct StreamHeaders {
+    /// In stream order: where the headers that pictures depend on are.
+    in_force: Vec<HeadersInForce>,
+    /// Position of the last unit. Something that is no video may follow its last slice.
+    last_unit: usize,
 }
 
 /// The colour of the pictures in a unit: that of the headers in force where its first picture
@@ -80,7 +95,7 @@ fn color_of(headers: &[HeadersInForce], stream: &[u8], unit: &AccessUnit) -> Col
 }
 
 /// Where a quantiser matrix in force comes from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum MatrixSource {
     /// The sequence header: its own matrix, or the default one.
     Sequence,
@@ -290,7 +305,16 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
             } else {
                 Following::Nothing
             };
-            if finish_sequence(&mut info, &seq, following, limits)? {
+            let finished = finish_sequence(&mut info, &seq, following, limits);
+            if finished.is_err() && !pics.is_empty() {
+                // Of the bytes behind the last picture, which may be no video, some can look like a
+                // header. It describes no picture.
+                let mut left = StartCodes::new(stream.get(pos..).unwrap_or(&[]));
+                if !left.any(|(_, code)| code == PICTURE || is_slice(code)) {
+                    break;
+                }
+            }
+            if finished? {
                 let has_rest = stream
                     .get(at + 4..pos)
                     .is_some_and(|body| sequence_has_rest(body, &seq.matrices));
@@ -491,10 +515,10 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
             _ => after = After::Other,
         }
     }
-    if let Some((_, seq)) = open_seq.take() {
+    pics.extend(open_pic);
+    if let Some((_, seq)) = open_seq.filter(|_| pics.is_empty()) {
         finish_sequence(&mut info, &seq, Following::Nothing, limits)?;
     }
-    pics.extend(open_pic);
 
     let info = info.ok_or_else(|| VideoError::NotVideo("no MPEG-2 sequence header".into()))?;
     if pics.is_empty() {
@@ -504,6 +528,7 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
     let stream_end = sequence_end.unwrap_or(stream.len());
     let (units, missing) = build_units(&pics, stream_end, &info)?;
     let segments = plan(&units);
+    let last_unit = units.last().map_or(0, |unit| unit.offset);
     let mut index = VideoIndex {
         codec: VideoCodec::Mpeg2,
         width: info.width,
@@ -511,9 +536,14 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
         frame_rate: info.rate,
         color: color_of(&headers, stream, &units[0]),
         interlaced: !info.progressive,
+        bit_depth: 8,
+        chroma: ChromaFormat::Yuv420,
         units,
         segments,
-        headers,
+        headers: Headers::Mpeg2(StreamHeaders {
+            in_force: headers,
+            last_unit,
+        }),
     };
     if matrices_change {
         // Any gap may have held a matrix for the pictures behind it. The index looks for them all,
@@ -536,7 +566,11 @@ pub(crate) fn index(stream: &[u8], limits: &Limits) -> Result<VideoIndex, VideoE
             .filter(|&(n, _)| is_gap(n))
             .map(|(_, unit)| unit.offset)
             .collect();
-        forget_matrices(&mut index.headers, &gaps);
+        match &mut index.headers {
+            Headers::Mpeg2(headers) => forget_matrices(&mut headers.in_force, &gaps),
+            #[cfg(feature = "video-h264")]
+            Headers::H264(_) => {}
+        }
     }
     Ok(index)
 }

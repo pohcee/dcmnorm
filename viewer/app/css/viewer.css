@@ -2280,6 +2280,77 @@ body.embedded-viewer .viewer-shell {
   z-index: 5;
 }
 
+/* What is damaged or missing in a video (pane-video.js), over its picture. */
+.viewer-video-note {
+  position: absolute;
+  left: 50%;
+  bottom: 10px;
+  transform: translateX(-50%);
+  max-width: calc(100% - 24px);
+  background: rgba(13, 17, 23, 0.86);
+  color: #f0c36a;
+  font-size: 12px;
+  line-height: 1.4;
+  padding: 5px 10px;
+  border: 1px solid rgba(240, 195, 106, 0.45);
+  border-radius: 4px;
+  pointer-events: none;
+  z-index: 5;
+}
+
+.viewer-video-note[hidden] {
+  display: none;
+}
+
+/* Save Movie (movie-save.js): the dialog, its first frame and its progress. */
+@media (min-width: 768px) {
+  .movie-save-dialog {
+    width: 440px;
+  }
+}
+
+.movie-save-preview {
+  display: block;
+  max-width: 100%;
+  max-height: 240px;
+  margin: 0 auto 12px;
+  border: 1px solid var(--border-color);
+  background: #000;
+}
+
+.movie-save-preview[hidden] {
+  display: none;
+}
+
+.movie-save-summary.help-block,
+.movie-save-rate-note.help-block {
+  color: var(--text-light); /* Bootstrap's own grey is too dark here, and this line is the progress */
+}
+
+.movie-save-progress progress {
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 6px;
+  border: 0;
+  border-radius: 3px;
+  overflow: hidden;
+  background: var(--border-color);
+}
+
+.movie-save-progress progress::-webkit-progress-bar {
+  background: var(--border-color);
+}
+
+/* Two rules: a browser drops a whole rule for a pseudo-element it doesn't know. */
+.movie-save-progress progress::-webkit-progress-value {
+  background: var(--primary-color);
+}
+
+.movie-save-progress progress::-moz-progress-bar {
+  background: var(--primary-color);
+}
+
 .viewer-kos-caption .kos-caption-title {
   font-weight: 600;
   margin-bottom: 3px;

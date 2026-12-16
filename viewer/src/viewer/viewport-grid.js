@@ -377,11 +377,14 @@ class ViewportGrid {
       c.toggleMultiframePlayback();
     }));
     $("#multiframe-fps").on("input", (event) => dispatch((c) => {
+      // The field is left as typed until it is done ("change"): "0" may become "0.5".
       const numeric = Number(event.currentTarget.value);
-      const normalized = Number.isFinite(numeric) ? Math.max(1, Math.min(120, numeric)) : 15;
-      c.playbackFps = normalized;
-      event.currentTarget.value = String(Math.round(normalized));
+      if (!(numeric > 0)) return;
+      c.playbackFps = Math.max(0.1, Math.min(120, numeric));
       if (c.playbackTimer) c.startMultiframePlayback();
+    }));
+    $("#multiframe-fps").on("change", (event) => dispatch((c) => {
+      event.currentTarget.value = c._playbackFpsText();
     }));
 
     $("#viewer-zoom-range").on("input", (event) => dispatch((c) => {
@@ -531,17 +534,20 @@ class ViewportGrid {
       c: "#btn-tool-crosshair",
     };
 
+    // Save Movie's dialog is modal, in every window of the viewer.
+    const movieDialogOpen = () => typeof DVMovieSave !== "undefined" && DVMovieSave.isOpen();
+
     // A host's report editor hotkeys (its global ViewerReporting): not while typing in a field.
     this._onReadingHotkeyKeyDown = (event) => {
       const target = event.target;
       const tag = target && target.tagName;
       const field = tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || !!(target && target.isContentEditable);
-      if (field || event.defaultPrevented) return;
+      if (field || event.defaultPrevented || movieDialogOpen()) return;
       if (typeof ViewerReporting !== "undefined" && ViewerReporting.handleHotkey) ViewerReporting.handleHotkey(event);
     };
 
     this._onShortcutKeyDown = (event) => {
-      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      if (event.ctrlKey || event.metaKey || event.altKey || movieDialogOpen()) return;
       const target = event.target;
       const tag = target && target.tagName;
       if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || (target && target.isContentEditable)) return;

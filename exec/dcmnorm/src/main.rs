@@ -4,6 +4,7 @@ use std::io::{self, BufRead, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use clap::{ArgAction, CommandFactory, FromArgMatches, Parser, ValueEnum};
+use dcmnorm::dicom_io::{add_rendered_frame, finish_movie, movie_format_for_path, movie_writer};
 use dcmnorm::dicom_io::{
     apply_filter_to_object, assign_file_ids, build_volume, canonical_view_basis, check_dicom_logic,
     collect_dicomdir_entries, compute_frame_histogram, compute_instance_histograms,
@@ -16,20 +17,21 @@ use dcmnorm::dicom_io::{
     read_dicom_json_with_options, redact_dicom_pixels_to_transfer_syntax, reformat_plane,
     reformat_plane_values, remove_attribute_path, render_all_dicom_frames, render_dicom_frame,
     render_wsi, render_wsi_files, rotate_basis, set_attributes, transcode_dcmnorm_object_owned,
-    transcode_dicom_file, video_engine_name_for, write_dicom_file, write_dicom_json_with_options,
-    write_dicom_video, write_dicomdir, write_nifti, write_nrrd, write_reformatted_dicom_slice,
-    BoundingBox, BoxLength, ConsistencyReport, DicomJsonBulkDataMode, DicomJsonFormat,
-    DicomJsonKeyStyle, DicomJsonReadOptions, DicomJsonWriteOptions, DicomPathSegment,
-    DicomdirEntry, DicomdirOptions, FileIdInstance, FileIdLayout, HistogramOptions, Interpolation,
-    PackedTexture, PatientFolders, PlaneParams, Region, RenderOutputFormat, RenderPipelineOptions,
-    Severity, SlabProjection, SliceGeometry, TextureCompression, VideoFrameClaim, Volume,
-    VolumeGeometry, WsiRenderOptions, WsiRenderOutput, JPEG2000_CODEC_ENV_FLAG,
-    JPEG2000_DEBUG_ENV_FLAG,
+    transcode_dicom_file, video_conversion_note, video_engine_name_for, video_redaction_note,
+    write_dicom_file, write_dicom_json_with_options, write_dicom_video, write_dicomdir,
+    write_movie_file, write_nifti, write_nrrd, write_reformatted_dicom_slice, BoundingBox,
+    BoxLength, ConsistencyReport, DicomJsonBulkDataMode, DicomJsonFormat, DicomJsonKeyStyle,
+    DicomJsonReadOptions, DicomJsonWriteOptions, DicomPathSegment, DicomdirEntry, DicomdirOptions,
+    FileIdInstance, FileIdLayout, HistogramOptions, Interpolation, PackedTexture, PatientFolders,
+    PlaneParams, Region, RenderOutputFormat, RenderPipelineOptions, Severity, SlabProjection,
+    SliceGeometry, TextureCompression, VideoFrameClaim, Volume, VolumeGeometry, WsiRenderOptions,
+    WsiRenderOutput, JPEG2000_CODEC_ENV_FLAG, JPEG2000_DEBUG_ENV_FLAG,
 };
 // Volume rendering (--vr), kept in its own import list.
 use dcmnorm::dicom_io::{
-    orbit_basis, parse_on_off, render_volume, resolve_turntable_volume_render_params,
-    resolve_volume_render_params, VolumeRenderError, VolumeRenderOptions, VolumeRenderParams,
+    orbit_basis_about, parse_on_off, render_volume, resolve_turntable_volume_render_params_about,
+    resolve_volume_render_params, OrbitAxis, VolumeRenderError, VolumeRenderOptions,
+    VolumeRenderParams,
 };
 use dcmnorm::perf;
 use dcmnorm::remove_private_tags_inplace;
@@ -625,11 +627,21 @@ struct Cli {
     #[arg(
         long,
         value_name = "N",
-        help = "Render a turntable of N frames orbiting 360 degrees about the screen-vertical axis: numbered .png/.jpg files (out_000001.png, ...), concatenated .raw, or one .mp4/.mov movie (needs ffmpeg; --render-fps sets the rate, default 24)",
+        help = "Render a turntable of N frames turning 360 degrees about an axis of the screen (--vr-turntable-axis), starting at the view and ending one step before it, so that it loops: numbered .png/.jpg files (out_000001.png, ...), concatenated .raw, or one .mp4/.mov movie (--render-fps sets the rate, default 24)",
         help_heading = "Volume Rendering (3D)",
         display_order = 76
     )]
     vr_turntable: Option<u32>,
+
+    #[arg(
+        long,
+        value_enum,
+        value_name = "AXIS",
+        help = "The axis of the screen that --vr-turntable turns about: vertical (default) or horizontal",
+        help_heading = "Volume Rendering (3D)",
+        display_order = 77
+    )]
+    vr_turntable_axis: Option<TurntableAxis>,
 
     #[arg(
         long,
@@ -907,11 +919,19 @@ impl Cli {
             ("--vr-crop-mm", self.vr_crop_mm.is_some()),
             ("--vr-background", self.vr_background.is_some()),
             ("--vr-turntable", self.vr_turntable.is_some()),
+            ("--vr-turntable-axis", self.vr_turntable_axis.is_some()),
         ]
         .into_iter()
         .filter_map(|(flag, present)| present.then_some(flag))
         .collect()
     }
+}
+
+/// The axis of the screen that a turntable turns about.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+enum TurntableAxis {
+    Vertical,
+    Horizontal,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
@@ -2825,9 +2845,11 @@ fn run_dicom_to_dicom_streaming(
             target_transfer_syntax
         ),
     );
-    // Video is never streamed, and there may be something to say about its frames.
+    // Video is never streamed, from or to, and there may be something to say about it.
     let source = file_transfer_syntax(input_path);
-    if source.is_some_and(|uid| uid != trimmed_uid(target_transfer_syntax) && is_video(&uid)) {
+    let target = trimmed_uid(target_transfer_syntax);
+    let video = is_video(target) || source.as_deref().is_some_and(is_video);
+    if video && source.as_deref() != Some(target) {
         return run_dicom_to_dicom_with_object(cli, input_path, read_dicom_file(input_path)?);
     }
     transcode_dicom_file(input_path, output_path, target_transfer_syntax)?;
@@ -2849,7 +2871,8 @@ fn is_video(transfer_syntax: &str) -> bool {
     video_engine_name_for(transfer_syntax).is_some()
 }
 
-/// Says so if the frames of a video are not those that its file promises.
+/// Says so if the frames of a video are not those that its file promises, or if converting it has
+/// changed it for good.
 fn print_video_note(note: Option<String>) {
     if let Some(note) = note {
         eprintln!("warning: {note}");
@@ -2899,6 +2922,7 @@ fn run_dicom_to_dicom_with_object(
             ),
         );
         let claim = VideoFrameClaim::of(&object);
+        let lost = video_redaction_note(&object, target_transfer_syntax);
         let mut redacted = {
             let _redact_scope = perf::scope("cli.dicom_to_dicom.redact_pixels");
             redact_dicom_pixels_to_transfer_syntax(
@@ -2909,6 +2933,7 @@ fn run_dicom_to_dicom_with_object(
             )?
         };
         print_video_note(claim.and_then(|claim| claim.note_after(&redacted)));
+        print_video_note(lost);
         write_dicom_file(&mut redacted, output_path)?;
         return Ok(());
     }
@@ -2926,11 +2951,13 @@ fn run_dicom_to_dicom_with_object(
         let claim = VideoFrameClaim::of(&object).filter(|_| {
             trimmed_uid(object.meta().transfer_syntax()) != trimmed_uid(target_transfer_syntax)
         });
+        let lost = video_conversion_note(&object, target_transfer_syntax);
         let mut transcoded = {
             let _transcode_scope = perf::scope("cli.dicom_to_dicom.transcode");
             transcode_dcmnorm_object_owned(object, target_transfer_syntax)?
         };
         print_video_note(claim.and_then(|claim| claim.note_after(&transcoded)));
+        print_video_note(lost);
         write_dicom_file(&mut transcoded, output_path)?;
     } else {
         verbose_log(
@@ -4067,6 +4094,17 @@ fn run_vr(
         )
         .into());
     }
+    if cli.vr_turntable_axis.is_some() && turntable_frames == 0 {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "--vr-turntable-axis requires --vr-turntable N",
+        )
+        .into());
+    }
+    let axis = match cli.vr_turntable_axis {
+        Some(TurntableAxis::Horizontal) => OrbitAxis::Horizontal,
+        Some(TurntableAxis::Vertical) | None => OrbitAxis::Vertical,
+    };
     match format {
         RenderFormat::Texture => {
             return Err(io::Error::new(
@@ -4117,7 +4155,7 @@ fn run_vr(
     // every frame (explicit --output-width/--output-height, --vr-spacing and --vr-zoom stay as
     // given).
     let params = if turntable_frames > 0 {
-        resolve_turntable_volume_render_params(&volume, &options)
+        resolve_turntable_volume_render_params_about(axis, &volume, &options)
     } else {
         resolve_volume_render_params(&volume, &options)
     }
@@ -4158,11 +4196,21 @@ fn run_vr(
         return Ok(());
     }
 
+    // A movie takes each frame as it is rendered; the other formats are written together.
     let raw_frames = format == RenderFormat::Mpeg4;
-    let mut frames = Vec::with_capacity(turntable_frames as usize);
+    let mut movie = if raw_frames {
+        let (width, height) = (params.output_width, params.output_height);
+        let fps = cli.render_fps.unwrap_or(24.0);
+        let format = movie_format_for_path(output_path);
+        Some(movie_writer(width, height, fps, format)?)
+    } else {
+        None
+    };
+    let mut frames = Vec::new();
     let started = std::time::Instant::now();
     for index in 0..turntable_frames {
-        let (row_dir, col_dir) = orbit_basis(
+        let (row_dir, col_dir) = orbit_basis_about(
+            axis,
             params.row_dir,
             params.col_dir,
             360.0 * f64::from(index) / f64::from(turntable_frames),
@@ -4172,20 +4220,19 @@ fn run_vr(
             col_dir,
             ..params.clone()
         };
-        frames.push(
-            render_volume(
-                &volume,
-                &frame_params,
-                if raw_frames {
-                    RenderOutputFormat::Raw
-                } else {
-                    output_format
-                },
-                cli.jpeg_quality,
-            )
-            .map_err(invalid_input)?,
-        );
+        let frame_format = if raw_frames {
+            RenderOutputFormat::Raw
+        } else {
+            output_format
+        };
+        let frame = render_volume(&volume, &frame_params, frame_format, cli.jpeg_quality)
+            .map_err(invalid_input)?;
+        match &mut movie {
+            Some(movie) => add_rendered_frame(movie, &frame)?,
+            None => frames.push(frame),
+        }
     }
+    let movie = movie.map(finish_movie).transpose()?;
     verbose_log(
         cli,
         format!(
@@ -4193,81 +4240,10 @@ fn run_vr(
             started.elapsed().as_secs_f64() * 1000.0
         ),
     );
-    if raw_frames {
-        write_frames_as_movie(output_path, &frames, cli.render_fps.unwrap_or(24.0))
-    } else {
-        write_multi_frame_outputs(output_path, format, frames)
+    match movie {
+        Some(movie) => Ok(write_movie_file(output_path, &movie)?),
+        None => write_multi_frame_outputs(output_path, format, frames),
     }
-}
-
-/// Pipes already-rendered raw frames (all the same size, 1 or 3 samples per pixel) through the
-/// `ffmpeg` command into an H.264 MP4 (or QuickTime for `.mov`) - the same encoder settings
-/// `write_dicom_video` uses for `--render-fps`.
-fn write_frames_as_movie(
-    output_path: &Path,
-    frames: &[dcmnorm::dicom_io::RenderFrameOutput],
-    fps: f64,
-) -> Result<(), Box<dyn std::error::Error>> {
-    use std::process::{Command, Stdio};
-    if !(fps > 0.0) || !fps.is_finite() {
-        return Err(io::Error::new(
-            ErrorKind::InvalidInput,
-            "--render-fps must be greater than zero",
-        )
-        .into());
-    }
-    let first = frames
-        .first()
-        .ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "no frames rendered"))?;
-    let pixel_format = if first.samples_per_pixel == 1 {
-        "gray"
-    } else {
-        "rgb24"
-    };
-    let muxer = match output_path
-        .extension()
-        .and_then(|value| value.to_str())
-        .map(|value| value.to_ascii_lowercase())
-        .as_deref()
-    {
-        Some("mov") => "mov",
-        _ => "mp4",
-    };
-    let mut child = Command::new("ffmpeg")
-        .args(["-y", "-loglevel", "error", "-framerate"])
-        .arg(format!("{fps}"))
-        .args(["-f", "rawvideo", "-pixel_format", pixel_format, "-video_size"])
-        .arg(format!("{}x{}", first.width, first.height))
-        .args(["-i", "-", "-vf", "pad=width=ceil(iw/2)*2:height=ceil(ih/2)*2"])
-        .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-f", muxer])
-        .arg(output_path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .spawn()
-        .map_err(|error| {
-            if error.kind() == ErrorKind::NotFound {
-                io::Error::new(
-                    ErrorKind::NotFound,
-                    "ffmpeg executable not found in PATH (required for --vr-turntable movie output)",
-                )
-            } else {
-                io::Error::new(error.kind(), format!("failed to execute ffmpeg: {error}"))
-            }
-        })?;
-    {
-        let mut stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| io::Error::other("failed to open ffmpeg stdin"))?;
-        for frame in frames {
-            stdin.write_all(&frame.bytes)?;
-        }
-    }
-    let status = child.wait()?;
-    if !status.success() {
-        return Err(io::Error::other(format!("ffmpeg failed with exit status {status}")).into());
-    }
-    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -5601,7 +5577,7 @@ mod tests {
         resolve_render_format, run_check_dicom_logic, run_dicom_to_json_with_object,
         run_dicom_to_render_with_object, run_mpr, validate_check_dicom_logic_flags, Cli, DepthSpec,
         Direction, FileKind, MprOutputKind, OutputType, RenderFormat, TextureCompressionArg,
-        VolumeFormat,
+        TurntableAxis, VolumeFormat,
     };
     use super::{parse_crop_box, run_vr, validate_vr_flags, vr_options_from_cli};
     use super::{register_output_is_json, validate_register_flags, RegisterMetric};
@@ -5700,6 +5676,7 @@ mod tests {
             vr_crop_mm: None,
             vr_background: None,
             vr_turntable: None,
+            vr_turntable_axis: None,
             texture_max_dim: None,
             wsi: false,
             wsi_level: None,
@@ -6131,6 +6108,8 @@ mod tests {
                 "off",
                 "--vr-crop-mm",
                 "-100:100,-50:50,0:200",
+                "--vr-turntable-axis",
+                "horizontal",
                 "--vr-turntable",
                 "36",
                 "a.dcm",
@@ -6143,6 +6122,7 @@ mod tests {
         assert_eq!(cli.vr.as_deref(), Some("composite"));
         assert_eq!(cli.vr_rotate.as_deref(), Some("-10,20,0"));
         assert_eq!(cli.vr_turntable, Some(36));
+        assert_eq!(cli.vr_turntable_axis, Some(TurntableAxis::Horizontal));
         let options = vr_options_from_cli(&cli).unwrap();
         assert_eq!(options.view.as_deref(), Some("left"));
         assert_eq!(options.rotation_deg, Some([-10.0, 20.0, 0.0]));
@@ -6224,6 +6204,20 @@ mod tests {
             assert!(fs::metadata(&path).unwrap().len() > 0);
             fs::remove_file(path).ok();
         }
+
+        // Or one movie.
+        for (extension, brand) in [("mp4", b"mp42"), ("mov", b"qt  ")] {
+            let output_path = temp_output_path("vr-turntable").with_extension(extension);
+            run_vr(&cli, &paths, &output_path).unwrap();
+            let bytes = fs::read(&output_path).unwrap();
+            fs::remove_file(&output_path).ok();
+            assert_eq!(&bytes[4..12], [b"ftyp", &brand[..]].concat());
+        }
+        cli.render_fps = Some(0.0);
+        let movie = temp_output_path("vr-movie").with_extension("mp4");
+        let error = run_vr(&cli, &paths, &movie).unwrap_err().to_string();
+        assert!(error.contains("frame rate"), "{error}");
+        assert!(!movie.exists());
 
         // Invalid combinations fail before any rendering.
         let mut cli = base_cli();
@@ -7681,6 +7675,72 @@ mod tests {
             assert!(error.contains("not valid with --mpr"), "{flag}: {error}");
             assert!(!output_path.exists(), "{flag}: wrote output");
         }
+        for path in &paths {
+            fs::remove_file(path).ok();
+        }
+    }
+
+    #[test]
+    fn run_vr_turntable_turns_about_the_chosen_axis_and_loops() {
+        let paths = write_synthetic_ct_series_for_cli(6, 1.0);
+        let small = || Cli {
+            vr: Some("mip".to_string()),
+            output_width: Some(64),
+            output_height: Some(48),
+            vr_spacing: Some(8.0),
+            window_center: Some(0.0),
+            window_width: Some(4000.0),
+            ..base_cli()
+        };
+        let view = |name: &str| {
+            let path = temp_output_path("vr-axis-view").with_extension("png");
+            let mut cli = small();
+            cli.vr_view = Some(name.to_string());
+            run_vr(&cli, &paths, &path).unwrap();
+            let image = image::open(&path).unwrap().to_luma8();
+            fs::remove_file(path).ok();
+            image
+        };
+        for (axis, side) in [
+            (None, "right"),
+            (Some(TurntableAxis::Vertical), "right"),
+            (Some(TurntableAxis::Horizontal), "inferior"),
+        ] {
+            let output_path = temp_output_path("vr-axis").with_extension("png");
+            let mut cli = small();
+            cli.vr_turntable = Some(4);
+            cli.vr_turntable_axis = axis;
+            run_vr(&cli, &paths, &output_path).unwrap();
+            let frames: Vec<_> = (1..=4)
+                .map(|frame| {
+                    let path = frame_output_path(&output_path, frame).unwrap();
+                    let image = image::open(&path).unwrap().to_luma8();
+                    fs::remove_file(path).ok();
+                    image
+                })
+                .collect();
+            let same = |a: &image::GrayImage, b: &image::GrayImage| {
+                a.pixels()
+                    .zip(b.pixels())
+                    .all(|(a, b)| a.0[0].abs_diff(b.0[0]) <= 1)
+            };
+            // From the view itself in quarter turns; the last one is not the first again.
+            assert!(same(&frames[0], &view("anterior")), "{axis:?}");
+            assert!(same(&frames[1], &view(side)), "{axis:?}");
+            assert!(!same(&frames[0], &frames[1]), "{axis:?}");
+            assert!(!same(&frames[0], &frames[3]), "{axis:?}");
+            assert!(!frame_output_path(&output_path, 5).unwrap().exists());
+        }
+
+        let mut cli = small();
+        cli.vr_turntable_axis = Some(TurntableAxis::Horizontal);
+        let error = run_vr(
+            &cli,
+            &paths,
+            &temp_output_path("vr-axis").with_extension("png"),
+        );
+        let error = error.unwrap_err().to_string();
+        assert!(error.contains("requires --vr-turntable"), "{error}");
         for path in &paths {
             fs::remove_file(path).ok();
         }

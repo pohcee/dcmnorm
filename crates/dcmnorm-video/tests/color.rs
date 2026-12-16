@@ -402,3 +402,96 @@ fn yuv422() {
         near(&out[(5 + x) * 3..(5 + x) * 3 + 3], &flat_px(cr));
     }
 }
+
+/// matrix_coefficients means the same in every codec: what names a matrix is converted or refused by
+/// name, and what names none is taken for BT.601, as if it were not stated.
+#[test]
+fn a_matrix_is_converted_or_refused_by_name() {
+    for (code, matrix) in [
+        (1, Matrix::Bt709),
+        (2, Matrix::Bt601),
+        (4, Matrix::Fcc),
+        (5, Matrix::Bt601),
+        (6, Matrix::Bt601),
+        (7, Matrix::Smpte240m),
+        (9, Matrix::Bt2020),
+    ]
+    .into_iter()
+    .chain(
+        [3].into_iter()
+            .chain(18..=255)
+            .map(|code| (code, Matrix::Bt601)),
+    ) {
+        assert_eq!(Matrix::from_code(code), matrix, "{code}");
+        assert_eq!(matrix.supported(ChromaFormat::Yuv444), Ok(()), "{code}");
+    }
+    // Samples that are RGB can't have less chroma, so there the code is a mistake.
+    let rgb = Matrix::from_code(0);
+    for chroma in [ChromaFormat::Yuv420, ChromaFormat::Yuv422] {
+        assert_eq!(rgb.supported(chroma), Ok(()));
+        let picture = |matrix| {
+            let color = ColorInfo {
+                matrix,
+                full_range: false,
+            };
+            let mut frame = frame444(8, 126, 90, 170, color);
+            frame.chroma = chroma;
+            let rows = if chroma == ChromaFormat::Yuv420 { 2 } else { 4 };
+            for plane in &mut frame.planes[1..] {
+                (plane.width, plane.height) = (2, rows);
+                let Samples::U8(samples) = &mut plane.samples else {
+                    panic!("8 bits");
+                };
+                samples.truncate(2 * rows);
+            }
+            rgb8(&frame, 4, 4)
+        };
+        assert_eq!(picture(rgb), picture(Matrix::Bt601));
+    }
+    for (code, name) in [
+        (0, "RGB"),
+        (8, "YCgCo"),
+        (10, "constant luminance"),
+        (11, "YDzDx"),
+        (12, "primaries"),
+        (13, "primaries"),
+        (14, "ICtCp"),
+        (15, "IPT-C2"),
+        (16, "YCgCo"),
+        (17, "YCgCo"),
+    ] {
+        let matrix = Matrix::from_code(code);
+        let color = ColorInfo {
+            matrix,
+            full_range: false,
+        };
+        let frame = frame444(8, 126, 128, 128, color);
+        let Err(VideoError::Unsupported(text)) = to_rgb8(&frame, 4, 4) else {
+            panic!("{code} was converted");
+        };
+        assert!(
+            text.contains(name) && text.contains(&format!("matrix_coefficients {code}")),
+            "{text}"
+        );
+        // Brightness needs no matrix.
+        assert_eq!(grey8(&frame, 4, 4), [128; 16]);
+    }
+}
+
+/// Pure red and blue of each, worked out by hand from Kr and Kb.
+#[test]
+fn fcc_and_smpte_240m_known_values() {
+    for (matrix, red, blue) in [
+        (Matrix::Fcc, (76, 85, 255), (28, 255, 108)),
+        (Matrix::Smpte240m, (54, 99, 255), (22, 255, 114)),
+    ] {
+        for ((y, cb, cr), rgb) in [(red, [254, 0, 0]), (blue, [0, 0, 254])] {
+            let color = ColorInfo {
+                matrix,
+                full_range: true,
+            };
+            let out = rgb8(&frame444(8, y, cb, cr, color), 4, 4);
+            near(&out[..3], &rgb);
+        }
+    }
+}

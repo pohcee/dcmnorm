@@ -7,10 +7,9 @@
 # <classifier> is the platform, e.g. linux-x86_64; its library must already be staged in
 # natives/target/natives/<classifier>/native/<classifier>/ (packaging/build-binding-linux.sh on
 # Linux, the release workflow on macOS and Windows). Runs NativeLoaderTest (the extraction cache),
-# LoadCheck (parse, an MPEG-2 round trip, and an H.264 decode with no `ffmpeg` command on PATH, which
+# LoadCheck (parse, an MPEG-2 round trip, and an HEVC decode with no `ffmpeg` command on PATH, which
 # needs FFmpeg linked in) and, given a dcmtalk
-# binary, the full Smoke test (which also needs the `ffmpeg` command for renderMovie). Needs a
-# JDK 11+ and Maven. Works under Git Bash on Windows.
+# binary, the full Smoke test. Needs a JDK 11+ and Maven. Works under Git Bash on Windows.
 set -euo pipefail
 
 CLASSIFIER="${1:?usage: $0 <classifier> [<dcmtalk binary>]}"
@@ -54,7 +53,7 @@ CP="$API_JAR$SEP$(native_path "$DIR/target/test-classes")"
 java -cp "$CP" com.pohcee.dcmnorm.internal.NativeLoaderTest
 # A fresh cache directory, so the library really is extracted from this jar.
 CACHE="$(mktemp -d)"
-# LoadCheck decodes H.264, which falls back to an `ffmpeg` command on PATH when FFmpeg is not linked
+# LoadCheck decodes HEVC, which falls back to an `ffmpeg` command on PATH when FFmpeg is not linked
 # in (the Linux job installs one for Smoke). Run it with the directories that hold that command
 # taken off PATH, and java by its full path, so only the linked FFmpeg can pass. Only those
 # directories: on Windows an empty PATH can also hide DLLs a process needs.

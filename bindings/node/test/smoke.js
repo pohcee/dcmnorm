@@ -23,6 +23,17 @@ const us2Fixture = path.join(__dirname, "..", "..", "..", "test", "files", "us2.
 const MAX_ALLOWED_GLIBC = "2.31";
 const MAX_ALLOWED_GLIBCXX = "3.4.28";
 
+// What the boxes of an MP4 file say about its one track.
+function movieFacts(file) {
+  const at = (box, offset) => file.readUInt32BE(file.indexOf(box, 0, "latin1") + offset);
+  return {
+    frames: at("stsz", 12),
+    width: at("tkhd", 80) / 65536,
+    height: at("tkhd", 84) / 65536,
+    rate: at("mdhd", 16) / at("stts", 16),
+  };
+}
+
 function compareVersions(a, b) {
   const pa = a.split(".").map(Number);
   const pb = b.split(".").map(Number);
@@ -200,6 +211,16 @@ const tagsJson = await binding.readTags(fixture, ["StudyInstanceUID", "SOPInstan
   );
   const roiPixels = await require("../dcmnorm.js").renderPixels(fixture, 0, { region: { x: 1, y: 2, width: 3, height: 4 } });
   assert.deepStrictEqual([roiPixels.width, roiPixels.height], [3, 4], "renderPixels honors region");
+
+  const movie = await binding.renderMovie(fixture, { fps: 10, region: { x: 0, y: 0, width: 101, height: 51 } });
+  assert.strictEqual(movie.mimeType, "video/mp4");
+  assert.strictEqual(movie.data.toString("latin1", 4, 8), "ftyp", "renderMovie makes an MP4 file");
+  // An odd size gets one more column or row.
+  assert.deepStrictEqual(movieFacts(movie.data), { frames: 1, width: 102, height: 52, rate: 10 });
+  const cine = path.join(__dirname, "..", "..", "..", "test", "files", "video", "mpeg2", "ipb_closed.dcm");
+  const ntsc = await binding.renderMovie(cine, { fps: 29.97, outputWidth: 176 });
+  assert.deepStrictEqual(movieFacts(ntsc.data), { frames: 36, width: 176, height: 144, rate: 30000 / 1001 });
+  await assert.rejects(binding.renderMovie(fixture, { fps: 0 }), /frame rate/);
 
   const wsiSynth = (name) => path.join(__dirname, "..", "..", "..", "test", "files", "wsi_synth", name);
   const pyramid = ["pyramid_l2_native.dcm", "pyramid_l0_jpeg.dcm", "pyramid_l1_jpeg.dcm"].map(wsiSynth);
@@ -404,15 +425,28 @@ const tagsJson = await binding.readTags(fixture, ["StudyInstanceUID", "SOPInstan
   const note = await binding.videoFrameCountNote(wrongCount);
   assert.strictEqual(typeof note, "string", "a wrong NumberOfFrames should give a note");
   assert.ok(note.includes("999") && note.includes(String(held)), `the note should name both counts: ${note}`);
-  // H.264 is counted by decoding it with FFmpeg, which this addon links.
-  const h264 = path.join(__dirname, "..", "..", "..", "test", "files", "video", "h264", "h264_small.dcm");
-  assert.strictEqual(await binding.videoFrameCountNote(h264), null, "a healthy H.264 video has no note");
-  const h264Held = JSON.parse(await binding.readTags(h264, ["NumberOfFrames"]))["00280008"];
-  const h264Wrong = path.join(tmpDir, "h264_wrong_count.dcm");
-  await binding.editTags(h264, { outputPath: h264Wrong, set: { NumberOfFrames: "999" } });
-  const h264Note = await binding.videoFrameCountNote(h264Wrong);
-  assert.ok(typeof h264Note === "string" && h264Note.includes("999") && h264Note.includes(String(h264Held)), `H.264 note: ${h264Note}`);
+  // H.264 is counted without decoding; HEVC by decoding it with FFmpeg, which this addon links.
+  for (const codec of ["h264", "hevc"]) {
+    const small = path.join(__dirname, "..", "..", "..", "test", "files", "video", codec, `${codec}_small.dcm`);
+    assert.strictEqual(await binding.videoFrameCountNote(small), null, `a healthy ${codec} video has no note`);
+    const smallHeld = JSON.parse(await binding.readTags(small, ["NumberOfFrames"]))["00280008"];
+    const smallWrong = path.join(tmpDir, `${codec}_wrong_count.dcm`);
+    await binding.editTags(small, { outputPath: smallWrong, set: { NumberOfFrames: "999" } });
+    const smallNote = await binding.videoFrameCountNote(smallWrong);
+    assert.ok(typeof smallNote === "string" && smallNote.includes("999") && smallNote.includes(String(smallHeld)), `${codec} note: ${smallNote}`);
+  }
   await assert.rejects(binding.videoFrameCountNote(path.join(tmpDir, "missing.dcm")), "an unreadable file rejects");
+
+  // --- videoConversionNote: what H.264 makes of grey video
+  const grey = path.join(__dirname, "..", "..", "..", "test", "files", "us2.dcm");
+  const h264Uid = "1.2.840.10008.1.2.4.102";
+  assert.match(await binding.videoConversionNote(grey, h264Uid), /in colour for good.*window of the file fixed in/);
+  const badWindow = path.join(tmpDir, "bad_window.dcm");
+  await binding.editTags(grey, { outputPath: badWindow, set: { WindowCenter: "240", WindowWidth: "20" } });
+  assert.match(await binding.videoConversionNote(badWindow, h264Uid), /window of the file was ignored/);
+  assert.strictEqual(await binding.videoConversionNote(grey, "1.2.840.10008.1.2.4.100"), null, "MPEG-2 keeps grey");
+  assert.strictEqual(await binding.videoConversionNote(fixture, h264Uid), null, "colour of even size stays as it is");
+  await assert.rejects(binding.videoConversionNote(path.join(tmpDir, "missing.dcm"), h264Uid));
 
   fs.rmSync(tmpDir, { recursive: true, force: true });
   console.log("smoke test passed");

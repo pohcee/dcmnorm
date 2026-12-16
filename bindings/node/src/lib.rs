@@ -33,29 +33,34 @@ use dcmnorm::dicom_io::{
     render_wsi_files as dcm_render_wsi_files, set_attributes_from_map, start_scp as dcm_start_scp,
     store_scu as dcm_store_scu, transcode_dicom_file,
     try_extract_passthrough_jpeg_frame as dcm_try_extract_passthrough_jpeg_frame,
+    video_conversion_note as dcm_video_conversion_note,
     video_frame_count_note as dcm_video_frame_count_note,
     write_dicom_bytes as dcm_write_dicom_bytes, write_dicom_file, write_dicom_json_with_options,
-    write_dicom_video as dcm_write_dicom_video, write_dicomdir as dcm_write_dicomdir,
-    wsi_layout_json as dcm_wsi_layout_json, CancelMode as DcmCancelMode, CancelSignal,
-    DicomJsonBulkDataMode, DicomJsonFormat, DicomJsonKeyStyle, DicomJsonReadOptions,
-    DicomJsonWriteOptions, DicomScp, DicomdirEntry as DcmDicomdirEntry,
-    DicomdirOptions as DcmDicomdirOptions, DicomdirReport as DcmDicomdirReport, DimseLogger,
-    EchoScuOptions as DcmEchoScuOptions, FileIdInstance as DcmFileIdInstance,
-    FileIdLayout as DcmFileIdLayout, FindInformationModel as DcmFindInformationModel,
-    FindJsonNaming as DcmFindJsonNaming, FindMatchOptions as DcmFindMatchOptions,
-    FindOutcome as DcmFindOutcome, FindRequest as DcmFindRequest,
-    FindRequestEnded as DcmFindRequestEnded, FindScuOptions as DcmFindScuOptions,
-    HistogramOptions as DcmHistogramOptions, Initialization as DcmInitialization,
-    Interpolation as DcmInterpolation, MaskMode as DcmMaskMode, MetricChoice as DcmMetricChoice,
-    MoveScuOptions as DcmMoveScuOptions, OverlaySummary as DcmOverlaySummary,
-    PatientFolders as DcmPatientFolders, PlaneParams as DcmPlaneParams,
-    QueryRetrieveLevel as DcmQueryRetrieveLevel, Region as DcmRegion,
-    RegistrationOptions as DcmRegistrationOptions, RenderOutputFormat as DcmRenderOutputFormat,
-    RenderPipelineOptions as DcmRenderPipelineOptions, ScpHandlers as DcmScpHandlers,
-    ScpOptions as DcmScpOptions, SlabProjection as DcmSlabProjection,
-    StoreScuOptions as DcmStoreScuOptions, TextureCompression as DcmTextureCompression,
-    TextureMeta as DcmTextureMeta, TranslationOptions as DcmTranslationOptions,
-    Volume as DcmVolume, WsiLevelInfo as DcmWsiLevelInfo, WsiRenderOptions as DcmWsiRenderOptions,
+    write_dicomdir as dcm_write_dicomdir, wsi_layout_json as dcm_wsi_layout_json,
+    CancelMode as DcmCancelMode, CancelSignal, DicomJsonBulkDataMode, DicomJsonFormat,
+    DicomJsonKeyStyle, DicomJsonReadOptions, DicomJsonWriteOptions, DicomScp,
+    DicomdirEntry as DcmDicomdirEntry, DicomdirOptions as DcmDicomdirOptions,
+    DicomdirReport as DcmDicomdirReport, DimseLogger, EchoScuOptions as DcmEchoScuOptions,
+    FileIdInstance as DcmFileIdInstance, FileIdLayout as DcmFileIdLayout,
+    FindInformationModel as DcmFindInformationModel, FindJsonNaming as DcmFindJsonNaming,
+    FindMatchOptions as DcmFindMatchOptions, FindOutcome as DcmFindOutcome,
+    FindRequest as DcmFindRequest, FindRequestEnded as DcmFindRequestEnded,
+    FindScuOptions as DcmFindScuOptions, HistogramOptions as DcmHistogramOptions,
+    Initialization as DcmInitialization, Interpolation as DcmInterpolation,
+    MaskMode as DcmMaskMode, MetricChoice as DcmMetricChoice, MoveScuOptions as DcmMoveScuOptions,
+    OverlaySummary as DcmOverlaySummary, PatientFolders as DcmPatientFolders,
+    PlaneParams as DcmPlaneParams, QueryRetrieveLevel as DcmQueryRetrieveLevel,
+    Region as DcmRegion, RegistrationOptions as DcmRegistrationOptions,
+    RenderOutputFormat as DcmRenderOutputFormat, RenderPipelineOptions as DcmRenderPipelineOptions,
+    ScpHandlers as DcmScpHandlers, ScpOptions as DcmScpOptions,
+    SlabProjection as DcmSlabProjection, StoreScuOptions as DcmStoreScuOptions,
+    TextureCompression as DcmTextureCompression, TextureMeta as DcmTextureMeta,
+    TranslationOptions as DcmTranslationOptions, Volume as DcmVolume,
+    WsiLevelInfo as DcmWsiLevelInfo, WsiRenderOptions as DcmWsiRenderOptions,
+};
+#[cfg(feature = "video-codec")]
+use dcmnorm::dicom_io::{
+    render_dicom_movie as dcm_render_dicom_movie, MovieFormat as DcmMovieFormat,
 };
 // Volume rendering (renderVolume / renderVolumePixels), kept in its own import list.
 use dcmnorm::dicom_io::{
@@ -491,16 +496,60 @@ impl Task for VideoFrameCountNoteTask {
 
 /// What to know before relying on the frames of a video file: that NumberOfFrames is not the
 /// number of frames the video stream holds (the number that counts when the video is converted or
-/// rendered), that per-frame attributes describe another number, or that the video is incomplete.
-/// Resolves to the text, or `null` if there is nothing to say, the file is no video, or its video
-/// stream can't be read. An unreadable file rejects.
+/// rendered), that per-frame attributes describe another number, that only one view of a stereo
+/// video is read or each frame holds both, or that the video is incomplete. Resolves to the text,
+/// or `null` if there is nothing to say, the file is no video, or its video stream can't be read.
+/// An unreadable file rejects.
 ///
-/// H.264 and HEVC are decoded in full to count their frames with FFmpeg, so this can
-/// take time for them; MPEG-2 is counted without decoding.
+/// HEVC is decoded in full to count its frames with FFmpeg, so this can take time for it; MPEG-2
+/// and H.264 are counted without decoding.
 #[napi(ts_return_type = "Promise<string | null>")]
 pub fn video_frame_count_note(file_path: String) -> AsyncTask<VideoFrameCountNoteTask> {
     AsyncTask::new(VideoFrameCountNoteTask {
         file_path: PathBuf::from(file_path),
+    })
+}
+
+pub struct VideoConversionNoteTask {
+    file_path: PathBuf,
+    transfer_syntax_uid: String,
+}
+
+impl Task for VideoConversionNoteTask {
+    type Output = Option<String>;
+    type JsValue = Option<String>;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        guarded(|| {
+            let object = read_dicom_file(&self.file_path).map_err(to_napi_err)?;
+            Ok(dcm_video_conversion_note(
+                &object,
+                &self.transfer_syntax_uid,
+            ))
+        })
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+/// What converting a file to `transferSyntaxUid` changes for good: H.264 (`.102`, `.104`) makes
+/// colour of grey video, with the file's window fixed in or, if it shows next to nothing, ignored,
+/// and an odd Rows or Columns grows by one. Also says if the SOP Class allows grey only, so that
+/// strict readers may refuse the result.
+/// Resolves to the text, or `null` if there is nothing of the kind to say; whether the conversion
+/// works is told by doing it. An unreadable file rejects.
+///
+/// Only grey video with a window has to be decoded for this.
+#[napi(ts_return_type = "Promise<string | null>")]
+pub fn video_conversion_note(
+    file_path: String,
+    transfer_syntax_uid: String,
+) -> AsyncTask<VideoConversionNoteTask> {
+    AsyncTask::new(VideoConversionNoteTask {
+        file_path: PathBuf::from(file_path),
+        transfer_syntax_uid,
     })
 }
 
@@ -1660,21 +1709,6 @@ pub fn move_scu(
 // Rendering: renderFrame / renderMovie
 // ---------------------------------------------------------------------------------------------
 
-fn unique_temp_path(extension: &str) -> PathBuf {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
-        "dcmnorm-node-{}-{nanos}-{sequence}.{extension}",
-        std::process::id()
-    ))
-}
-
 #[napi(object)]
 #[derive(Default)]
 pub struct RenderFrameOptions {
@@ -1946,6 +1980,7 @@ pub fn render_frame(
     })
 }
 
+#[cfg(feature = "video-codec")]
 #[napi(object)]
 #[derive(Default)]
 pub struct RenderMovieOptions {
@@ -1965,17 +2000,20 @@ pub struct RenderMovieOptions {
     pub region: Option<RenderRegion>,
 }
 
+#[cfg(feature = "video-codec")]
 #[napi(object)]
 pub struct RenderedMovie {
     pub mime_type: String,
     pub data: Buffer,
 }
 
+#[cfg(feature = "video-codec")]
 pub struct RenderMovieTask {
     file_path: PathBuf,
     options: RenderMovieOptions,
 }
 
+#[cfg(feature = "video-codec")]
 impl Task for RenderMovieTask {
     type Output = RenderedMovie;
     type JsValue = RenderedMovie;
@@ -1993,19 +2031,12 @@ impl Task for RenderMovieTask {
             };
             let fps = self.options.fps.unwrap_or(24.0);
 
-            // write_dicom_video needs a real (seekable) output file for ffmpeg's muxer - there's
-            // no way to mux MP4/MOV to an in-memory buffer or unseekable pipe. Render to a private
-            // temp file, then read it back into the Buffer napi hands to JS, same trade-off the
-            // CLI itself makes (it also always writes to a real file).
-            let temp_path = unique_temp_path("mp4");
-            let result = dcm_write_dicom_video(&object, &temp_path, &pipeline_options, fps)
-                .map_err(to_napi_err);
-            let bytes = result.and_then(|_| std::fs::read(&temp_path).map_err(|e| to_napi_err(e)));
-            let _ = std::fs::remove_file(&temp_path);
-
+            let bytes =
+                dcm_render_dicom_movie(&object, DcmMovieFormat::Mp4, &pipeline_options, fps)
+                    .map_err(to_napi_err)?;
             Ok(RenderedMovie {
-                mime_type: "video/mp4".to_owned(),
-                data: bytes?.into(),
+                mime_type: DcmMovieFormat::Mp4.mime_type().to_owned(),
+                data: bytes.into(),
             })
         })
     }
@@ -2015,8 +2046,9 @@ impl Task for RenderMovieTask {
     }
 }
 
-/// Renders every frame of a multi-frame DICOM file to an MP4 (via a piped `ffmpeg` subprocess -
-/// requires `ffmpeg` on `PATH`). Mirrors `dcmnorm --render-fps ... --output-width ... file.dcm out.mp4`.
+/// Renders every frame of a multi-frame DICOM file to an H.264 MP4. Mirrors
+/// `dcmnorm --render-fps ... --output-width ... file.dcm out.mp4`.
+#[cfg(feature = "video-codec")]
 #[napi]
 pub fn render_movie(
     file_path: String,

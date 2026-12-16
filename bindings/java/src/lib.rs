@@ -37,18 +37,19 @@ use dcmnorm::dicom_io::{
     read_dicom_json_with_options, reformat_plane as dcm_reformat_plane, remove_attribute,
     remove_private_tags_inplace, render_dicom_frame as dcm_render_dicom_frame,
     set_attributes_from_map, store_scu as dcm_store_scu,
+    video_conversion_note as dcm_video_conversion_note,
     video_frame_count_note as dcm_video_frame_count_note, write_dicom_file,
-    write_dicom_json_with_options, write_dicom_video as dcm_write_dicom_video,
-    write_dicomdir as dcm_write_dicomdir, CancelMode as DcmCancelMode, DicomJsonBulkDataMode,
-    DicomJsonFormat, DicomJsonKeyStyle, DicomJsonReadOptions, DicomJsonWriteOptions,
-    DicomdirEntry as DcmDicomdirEntry, DicomdirOptions as DcmDicomdirOptions, DimseLogger,
-    EchoScuOptions as DcmEchoScuOptions, FindInformationModel as DcmFindInformationModel,
-    FindMatchOptions as DcmFindMatchOptions, FindScuOptions as DcmFindScuOptions,
-    Interpolation as DcmInterpolation, MoveScuOptions as DcmMoveScuOptions,
-    PlaneParams as DcmPlaneParams, QueryRetrieveLevel as DcmQueryRetrieveLevel,
-    RenderOutputFormat as DcmRenderOutputFormat, RenderPipelineOptions as DcmRenderPipelineOptions,
-    SlabProjection as DcmSlabProjection, StoreScuOptions as DcmStoreScuOptions,
-    TextureCompression as DcmTextureCompression, Volume as DcmVolume,
+    write_dicom_json_with_options, write_dicomdir as dcm_write_dicomdir,
+    CancelMode as DcmCancelMode, DicomJsonBulkDataMode, DicomJsonFormat, DicomJsonKeyStyle,
+    DicomJsonReadOptions, DicomJsonWriteOptions, DicomdirEntry as DcmDicomdirEntry,
+    DicomdirOptions as DcmDicomdirOptions, DimseLogger, EchoScuOptions as DcmEchoScuOptions,
+    FindInformationModel as DcmFindInformationModel, FindMatchOptions as DcmFindMatchOptions,
+    FindScuOptions as DcmFindScuOptions, Interpolation as DcmInterpolation,
+    MoveScuOptions as DcmMoveScuOptions, PlaneParams as DcmPlaneParams,
+    QueryRetrieveLevel as DcmQueryRetrieveLevel, RenderOutputFormat as DcmRenderOutputFormat,
+    RenderPipelineOptions as DcmRenderPipelineOptions, SlabProjection as DcmSlabProjection,
+    StoreScuOptions as DcmStoreScuOptions, TextureCompression as DcmTextureCompression,
+    Volume as DcmVolume,
 };
 use dcmnorm::dicom_io::{
     describe_wsi_files as dcm_describe_wsi_files,
@@ -56,6 +57,10 @@ use dcmnorm::dicom_io::{
     render_wsi_files as dcm_render_wsi_files, wsi_layout_json as dcm_wsi_layout_json,
     Region as DcmRegion, WsiLevelInfo as DcmWsiLevelInfo, WsiRenderOptions as DcmWsiRenderOptions,
     DEFAULT_WSI_MAX_OUTPUT_PIXELS,
+};
+#[cfg(feature = "video-codec")]
+use dcmnorm::dicom_io::{
+    render_dicom_movie as dcm_render_dicom_movie, MovieFormat as DcmMovieFormat,
 };
 
 // Volume rendering (renderVolume / renderVolumePixels), kept in its own import list.
@@ -401,6 +406,7 @@ fn new_rendered_frame(
     Ok(object.into_raw())
 }
 
+#[cfg(feature = "video-codec")]
 fn new_rendered_movie(env: &mut JNIEnv, mime_type: &str, data: &[u8]) -> Result<jobject, String> {
     let class = env
         .find_class("com/pohcee/dcmnorm/RenderedMovie")
@@ -778,10 +784,39 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeVideoFrameCountNote
         Ok(value) => value,
         Err(message) => return throw(&mut env, message),
     };
+    note_of_file(env, file_path, dcm_video_frame_count_note)
+}
+
+/// The note on what converting a video changes (`video_conversion_note`), or null if there is none.
+#[no_mangle]
+pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeVideoConversionNote<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    file_path: JString<'local>,
+    transfer_syntax_uid: JString<'local>,
+) -> jstring {
+    let file_path = match get_string(&mut env, &file_path) {
+        Ok(value) => value,
+        Err(message) => return throw(&mut env, message),
+    };
+    let uid = match get_string(&mut env, &transfer_syntax_uid) {
+        Ok(value) => value,
+        Err(message) => return throw(&mut env, message),
+    };
+    note_of_file(env, file_path, |object| {
+        dcm_video_conversion_note(object, &uid)
+    })
+}
+
+fn note_of_file(
+    mut env: JNIEnv<'_>,
+    file_path: String,
+    note: impl FnOnce(&dcmnorm_object::DefaultDicomObject) -> Option<String>,
+) -> jstring {
     let result = guarded(|| {
         let object =
             read_dicom_file(PathBuf::from(file_path)).map_err(|error| error.to_string())?;
-        Ok(dcm_video_frame_count_note(&object))
+        Ok(note(&object))
     });
     match result {
         Ok(None) => std::ptr::null_mut(),
@@ -1357,21 +1392,6 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeMoveScu<'local>(
 // Rendering: renderFrame / renderMovie
 // -------------------------------------------------------------------------------------------
 
-fn unique_temp_path(extension: &str) -> PathBuf {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
-        "dcmnorm-java-{}-{nanos}-{sequence}.{extension}",
-        std::process::id()
-    ))
-}
-
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct RenderFrameOptionsIn {
@@ -1460,6 +1480,7 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeRenderFrame<'local>
     }
 }
 
+#[cfg(feature = "video-codec")]
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct RenderMovieOptionsIn {
@@ -1471,9 +1492,10 @@ struct RenderMovieOptionsIn {
     region: Option<RegionIn>,
 }
 
-/// Renders every frame of a multi-frame DICOM file to an MP4 (via a piped `ffmpeg` subprocess -
-/// requires `ffmpeg` on `PATH`). Mirrors `dcmnorm --render-fps ... file.dcm out.mp4`. Does not
-/// currently support the overlay options `renderFrame` does.
+/// Renders every frame of a multi-frame DICOM file to an H.264 MP4. Mirrors
+/// `dcmnorm --render-fps ... file.dcm out.mp4`. Does not currently support the overlay options
+/// `renderFrame` does.
+#[cfg(feature = "video-codec")]
 #[no_mangle]
 pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeRenderMovie<'local>(
     mut env: JNIEnv<'local>,
@@ -1504,19 +1526,12 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeRenderMovie<'local>
         };
         let fps = options.fps.unwrap_or(24.0);
 
-        // write_dicom_video needs a real (seekable) output file for ffmpeg's muxer - render to a
-        // private temp file, then read it back, same trade-off the Node/Python bindings make.
-        let temp_path = unique_temp_path("mp4");
-        let render_result = dcm_write_dicom_video(&object, &temp_path, &pipeline_options, fps)
-            .map_err(|error| error.to_string());
-        let bytes = render_result
-            .and_then(|_| std::fs::read(&temp_path).map_err(|error| error.to_string()));
-        let _ = std::fs::remove_file(&temp_path);
-        bytes
+        dcm_render_dicom_movie(&object, DcmMovieFormat::Mp4, &pipeline_options, fps)
+            .map_err(|error| error.to_string())
     });
 
     match result {
-        Ok(bytes) => match new_rendered_movie(&mut env, "video/mp4", &bytes) {
+        Ok(bytes) => match new_rendered_movie(&mut env, DcmMovieFormat::Mp4.mime_type(), &bytes) {
             Ok(object) => object,
             Err(message) => throw(&mut env, message),
         },
