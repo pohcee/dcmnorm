@@ -68,7 +68,7 @@ for (const name of faulty) {
   test(`the suite finds: ${name}`, async ({ page, consoleErrors }) => {
     const { FAULTS } = await faults;
     const { CASES } = await import("../../src/testing/index.js");
-    const { fails, error, contract, only, asks } = FAULTS[name];
+    const { fails, also = [], error, contract, only, asks } = FAULTS[name];
     const shown = (ids) => CASES.filter(seen).some((c) => ids.includes(c.id));
     test.skip(only ? !shown(only) : !EVERYTHING && !shown(fails), "in Node: conformance-kit.test.js");
     const alone = only || (EVERYTHING ? null : fails);
@@ -79,8 +79,9 @@ for (const name of faulty) {
     const how = { fault: name };
     const results = alone ? await run(page, { only: alone, timeout }, how) : await all(page, { timeout }, how, { asks });
     const wrong = failed(results);
-    expect(wrong.map((r) => r.id), JSON.stringify(wrong, null, 1)).toEqual(fails);
-    if (fails.length === 1) expect(wrong[0].error).toMatch(error);
+    const expected = alone ? fails : CASES.map((c) => c.id).filter((id) => fails.includes(id) || also.includes(id));
+    expect(wrong.map((r) => r.id), JSON.stringify(wrong, null, 1)).toEqual(expected);
+    if (fails.length === 1) expect(wrong.find((r) => r.id === fails[0]).error).toMatch(error);
     if (contract) expect(wrong.at(-1).contract).toMatch(contract);
   });
 }

@@ -1,8 +1,9 @@
 // Storages that break the host contract, each in one way, to test the conformance suite with (test/conformance-kit.test.js,
 // test/ui/conformance.spec.js): `break_` changes a fakeHost() (and the suite's options) so. `fails` are the cases that have to
-// fail, and no other; `error` is in what is said. `only`: where other cases fail for the same reason, or wait long for the
-// viewer to ask again, these are run. `asks`: it is about events or changes(), so case 2 (10 s long) is run with it too. And
-// right storages, RIGHT. Runs in a page and in Node.
+// fail, and no other; `error` is in what is said. `also`: cases with a viewer that fail for the same reason when every case is
+// run (DV_CONFORMANCE=all). `only`: where other cases fail for the same reason, or wait long for the viewer to ask again, these
+// are run. `asks`: it is about events or changes(), so case 2 (10 s long) is run with it too. And right storages, RIGHT. Runs in
+// a page and in Node.
 
 const studyOf = (host, uid) => host.storage.study(uid);
 
@@ -225,6 +226,7 @@ export const FAULTS = {
   },
   "a study that was closed can't be opened again": {
     fails: [9],
+    also: [4, 5], // they open their study more than once
     error: /in use/,
     break_(host) {
       const { open } = host.storage;
@@ -409,6 +411,7 @@ export const FAULTS = {
 
   "bytes are replaced under the same content": {
     fails: ["content"],
+    also: [4], // assets are made of what is told, and the storage, which knows what it has, doesn't give them
     error: /the same `content` \("c"\) as before/,
     contract: /fingerprint of the file; changes if its bytes do/,
     break_: (host) => told(host, { state: (s) => (s.content ? { ...s, content: "c" } : s) }),
@@ -461,12 +464,14 @@ export const FAULTS = {
   "a replaced object keeps its old bytes": { fails: ["content"], only: ["content"], error: /gives the new bytes of an object that was replaced/, break_: (host) => (host.replace = () => {}) },
   "a header is corrected under the same headerContent": {
     fails: ["correction"],
+    also: [4], // assets are made of what is told, and the storage, which knows what it has, doesn't give them
     error: /the same `headerContent` as before/,
     contract: /fingerprint of the header as given/,
     break_: (host) => told(host, { state: (s) => (s.headerContent ? { ...s, headerContent: "h" } : s) }),
   },
   "headerContent is made of the name alone": {
     fails: ["correction"],
+    also: [4], // assets are made of what is told, and the storage, which knows what it has, doesn't give them
     error: /the Patient ID was corrected.*the same `headerContent` as before/,
     contract: /changes when an attribute is corrected/,
     break_: (host) => told(host, { state: (s, study) => (s.headerContent ? { ...s, headerContent: study.items.get(s.sop).given["00100010"].Value[0].Alphabetic } : s) }),
