@@ -3269,10 +3269,11 @@ pub struct RegistrationResult {
     /// Multi-start only: true when a start that began 40 mm or more from the best one converged to
     /// the same result (within 3 mm, mean over the fixed body's central box), false when other
     /// starts ran and none of them agrees. When only nearer ones agree, or no other start gave a
-    /// result, and none contradicts it: whether the result was found again from a little way off
-    /// (12 to 25 mm, up to 45 mm in z). Often false for short scans and small parts even when
-    /// right, and false when the time limit ended the test. True is no proof: two scans with no
-    /// anatomy in common can pass, above all two PET scans. Absent (undefined) for a single start.
+    /// result, and no start ended elsewhere with a metric within a fifth of the best one's: whether
+    /// the result was found again from a little way off (12 to 25 mm, up to 45 mm in z). Often false
+    /// for short scans and small parts even when right, and false when the time limit ended the test.
+    /// True is no proof: two scans with no anatomy in common can pass, above all two PET scans.
+    /// Absent (undefined) for a single start.
     pub consistent: Option<bool>,
     /// Multi-start only: every start, the returned one first.
     pub starts: Vec<RegistrationStart>,
