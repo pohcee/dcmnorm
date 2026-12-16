@@ -1212,17 +1212,21 @@ function studyRefusal(source, open, other) {
 }
 
 // Which details of `other`, which the source says is of the open study's patient, aren't the open study's, for a person to
-// read: "Patient ID, name"; "" for none. Where there are any, the study's own stand wherever it is shown. One that either study
-// doesn't say (its headers may not be here yet) isn't known to differ. Names are compared without case, repeated spaces and
-// empty components at the end ("DOE^JANE^").
+// read: "Patient ID, name"; "" for none. Where there are any, the study's own stand wherever it is shown. One that `other`
+// doesn't say isn't known to differ. One that the open study doesn't say differs once a header of it is here (source.headed;
+// a source without that has them all): the window, which names the open study's patient, says nothing of it then. An issuer
+// that only one of them has is no difference. Names are compared without case, repeated spaces and empty components at the
+// end ("DOE^JANE^").
 function otherDetails(source, open, other) {
   if (!open || !other || open.studyInstanceUID === other.studyInstanceUID || !source || typeof source.samePatient !== "function") return "";
   const value = (study, name) => String([].concat((study.metadata || {})[name] ?? "")[0] ?? "").trim();
   const plain = (name) => name.toUpperCase().replace(/\s*([\^=])\s*/g, "$1").replace(/\s+/g, " ").replace(/\^+(?==|$)/g, "").replace(/=+$/, "");
   const both = (name, as = (text) => text) => [as(value(open, name)), as(value(other, name))];
-  const differ = ([one, two]) => !!one && !!two && one !== two;
+  const isHeaded = !!open.metadata && (typeof source.headed !== "function" || source.headed(open.studyInstanceUID));
+  const areTwo = ([one, two]) => !!one && !!two && one !== two;
+  const differ = ([one, two]) => areTwo([one, two]) || (isHeaded && !one && !!two);
   return [
-    differ(both("PatientID")) ? "Patient ID" : differ(both("IssuerOfPatientID")) ? "issuer of the Patient ID" : "",
+    differ(both("PatientID")) ? "Patient ID" : areTwo(both("IssuerOfPatientID")) ? "issuer of the Patient ID" : "",
     differ(both("PatientBirthDate")) ? "birth date" : "",
     differ(both("PatientName", plain)) ? "name" : "",
   ].filter(Boolean).join(", ");

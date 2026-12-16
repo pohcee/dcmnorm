@@ -460,3 +460,60 @@ test("the layout says ready of a plane and of tiles only while they are there to
   await near(page, 40);
   expect(await marks()).toEqual([true, true]);
 });
+
+// The open study's headers and summary with other details of the patient ("" for none); the host tells of both at once.
+const correctOpen = (page, { name, id, born }) =>
+  page.evaluate(([n, i, b]) => {
+    const s = window.__s;
+    const one = (vr, value) => (value ? { vr, Value: [value] } : { vr });
+    const deliver = s.study.deliver;
+    s.study.deliver = () => {};
+    for (const o of s.made.objects) s.study.header(o.sop, { ...o.header, "00100010": n ? { vr: "PN", Value: [{ Alphabetic: n }] } : { vr: "PN" }, "00100020": one("LO", i), "00100030": one("DA", b) });
+    s.study.deliver = deliver;
+    s.study.describe({ patientName: n, patientId: i, patientBirthDate: b });
+  }, [name, id, born]);
+async function priorOnTheOther(page, patient) {
+  await ready(page);
+  await addPrior(page, { patient });
+  await page.evaluate(() => window.__s.priors[0].study.arriveTogether(window.__s.priors[0].made.objects.map((o) => o.sop)));
+  await page.evaluate(() => window.__s.begin());
+  const other = await surfacePage(page.context(), "2");
+  await compare(page);
+  await near(page, 40);
+  return other;
+}
+
+test("a prior says whose it is where the open study was corrected to say nothing of its patient", async ({ page }) => {
+  const other = await priorOnTheOther(page, { name: "THIRD^ONE", id: "ZZ-2", birthDate: "19550505", sex: "O" });
+  await correctOpen(page, { name: "", id: "", born: "" });
+  await expect(other.locator("body")).toContainText("This study has no patient name or ID");
+  await expect(otherPane(other).locator(".hud-patient")).toHaveText(/^THIRD\^ONE\s+ID: ZZ-2\s+DOB: \S*1955\S*\s+Not as in the open study: Patient ID, birth date, name$/);
+  // The same in the list of studies, and in a pane of the viewer's own page.
+  const own = /THIRD\^ONE\s+ID: ZZ-2[^]*Not as in the open study: Patient ID, birth date, name/;
+  await expect(page.locator("#viewer .study-panel-patient:visible")).toHaveText(own);
+  await page.evaluate(() => window.DV.viewportGrid.activateSeriesInPane(0, window.__s.priors[0].made.studyUid, 0));
+  await expect(page.locator("#viewer .viewport-pane .hud-patient").first()).toHaveText(own);
+});
+
+test("a prior whose name is the open study's says its Patient ID where the open study has none, and nothing of one that it lacks", async ({ page }) => {
+  const other = await priorOnTheOther(page);
+  const line = otherPane(other).locator(".hud-patient");
+  await expect(line).toBeHidden();
+  const said = await page.evaluate(() => window.__s.priors[0].summary);
+  await correctOpen(page, { name: said.patientName, id: "", born: said.patientBirthDate });
+  await expect(line).toHaveText(new RegExp(`ID: ${said.patientId}\\s+DOB: \\S+\\s+Not as in the open study: Patient ID$`));
+  // The other way round: only what the prior itself says stands in its line.
+  await correctOpen(page, { name: "OTHER^BETA", id: "NEW-11", born: "19710203" });
+  await page.evaluate(() => {
+    const { priors } = window.__s;
+    const { study, made } = priors[0];
+    const deliver = study.deliver;
+    study.deliver = () => {};
+    for (const o of made.objects) study.header(o.sop, { ...o.header, "00100020": { vr: "LO" } });
+    study.deliver = deliver;
+    study.describe({ patientId: "" });
+  });
+  await expect(line).toHaveText(/Not as in the open study: birth date, name$/);
+  await expect(line).not.toContainText("NEW-11");
+  await expect(line).not.toContainText("ID:");
+});

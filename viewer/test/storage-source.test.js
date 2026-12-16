@@ -630,13 +630,21 @@ test("a prior of which only related() says whose it is has that name until its f
   await K.until(async () => (await read())[0] === undefined, "the header without a name");
 });
 
-test("which details of two studies differ: never one that either of them doesn't say", () => {
+test("which details of two studies differ: one that the open study lacks once its headers are here, never one that the other lacks", () => {
   const { otherDetails } = require("../src/viewer/hanging-protocol.js");
-  const source = { samePatient: () => true };
+  let isHeaded = false;
+  const source = { samePatient: () => true, headed: (uid) => uid === "1" && isHeaded };
   const study = (studyInstanceUID, metadata) => ({ studyInstanceUID, metadata });
   const open = { PatientID: "SYN-90", PatientBirthDate: "19600101", PatientName: "SYNTHETIC^ALPHA", IssuerOfPatientID: "A" };
   assert.equal(otherDetails(source, study("1", open), study("2", {})), "");
   assert.equal(otherDetails(source, study("1", {}), study("2", open)), "");
+  isHeaded = true;
+  assert.equal(otherDetails(source, study("1", open), study("2", {})), "");
+  assert.equal(otherDetails(source, study("1", {}), study("2", open)), "Patient ID, birth date, name");
+  assert.equal(otherDetails(source, study("1", { ...open, PatientID: "" }), study("2", open)), "Patient ID");
+  assert.equal(otherDetails(source, study("1", { ...open, IssuerOfPatientID: "" }), study("2", open)), "");
+  assert.equal(otherDetails({ samePatient: () => true }, study("1", {}), study("2", open)), "Patient ID, birth date, name", "a source that has every header");
+  assert.equal(otherDetails({ samePatient: () => true }, study("1", null), study("2", open)), "", "not open yet");
   assert.equal(otherDetails(source, study("1", open), study("2", { PatientName: "OTHER" })), "name");
   assert.equal(otherDetails(source, study("1", open), study("2", { PatientID: "SYN-90", IssuerOfPatientID: "B" })), "issuer of the Patient ID");
   assert.equal(otherDetails(source, study("1", open), study("2", { PatientID: "ZZ", PatientBirthDate: "1970", IssuerOfPatientID: "B" })), "Patient ID, birth date");

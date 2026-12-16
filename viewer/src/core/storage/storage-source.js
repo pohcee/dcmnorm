@@ -22,6 +22,7 @@
 // Beyond WasmSource's surface:
 //   ready                      the first snapshot has been laid out as far as it can be; rejects with the host's own error
 //   related(studyUid)          -> Promise<StudySummary[]>: the only other studies that can be opened (by asking for them)
+//   headed(studyUid)           whether a header of that study is here
 //   samePatient(openStudyUid, studyUid)  whether the host named that study for the open one (src/viewer/study-source.js)
 //   studyState(studyUid)       storage-index.js studyState(), or null for a study that isn't open
 //   instanceState(studyUid, sop)   storage-index.js stateOf(), and `headed`: its row is made of its current header, not only
@@ -1707,6 +1708,12 @@ export class StorageStudySource extends WasmStudySource {
     const link = this._openLink(studyUid);
     const entry = link && link.catalog.entries.get(String(sop || ""));
     return entry ? { ...link.catalog.stateOf(entry), headed: !!entry.record && !entry.record.standIn } : null;
+  }
+
+  /** Whether a header of the study is here: what it says of the patient is known then. */
+  headed(studyUid) {
+    const link = this._openLink(studyUid);
+    return !!link && !!this._speaker([...link.catalog.entries.values()]);
   }
 
   contentVersion(studyUid, seriesUid, sop) {
