@@ -315,6 +315,7 @@ for (const [what, api, tries] of [
 }
 
 test("the page alone, without its script, says what it is", async ({ page }) => {
+  test.skip(!!process.env.DV_UITEST_SITE, "src/surface is not a part of a built site");
   await page.context().route(SCRIPT, (route) => route.abort("connectionreset"));
   await page.goto(`${process.env.DV_UITEST_WEB}${SURFACE()}`);
   await expect(page.locator("body")).toContainText("a screen of the viewer");
@@ -373,6 +374,7 @@ test("two windows failed and the bar dismissed: each comes back when it is reloa
 });
 
 test("a window that nobody takes says what to do", async ({ page }) => {
+  test.skip(!!process.env.DV_UITEST_SITE, "src/surface is not a part of a built site");
   await page.clock.install();
   await page.goto(`${process.env.DV_UITEST_WEB}${SURFACE()}`);
   await expect.poll(() => page.evaluate(() => !!window.DVSurface)).toBe(true);
