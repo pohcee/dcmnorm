@@ -33,6 +33,9 @@ mod movie;
 #[cfg(all(test, feature = "video-codec", not(target_arch = "wasm32")))]
 mod movie_tests;
 mod mpeg;
+mod redact;
+#[cfg(test)]
+mod redact_tests;
 mod region;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod region_tests;

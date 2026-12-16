@@ -7,7 +7,7 @@ use dcmnorm_core::{DataElement, PrimitiveValue, Tag, VR};
 use dcmnorm_dictionary::{tags, uids};
 use dcmnorm_encoding::transfer_syntax::{Codec, TransferSyntaxIndex};
 use dcmnorm_object::DefaultDicomObject;
-use dcmnorm_transcode::TransferSyntaxRegistry;
+use dcmnorm_transcode::{one_bit, TransferSyntaxRegistry};
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
 use image::{ColorType, GrayImage, ImageEncoder, RgbImage};
@@ -18,12 +18,13 @@ use rayon::prelude::*;
 use super::grey_look::forget_stored_values;
 use super::io::{
     apply_jpeg2000_component_correction, apply_jpeg2000_precision_correction, check_fits_native,
-    encapsulated_frame_fragment_range, is_htj2k_transfer_syntax, is_jpeg2000_transfer_syntax,
-    is_jpeg_ls_transfer_syntax, is_mpeg_transfer_syntax, jpeg2000_component_mismatch,
-    jpeg2000_frame_uses_mct, jpeg2000_precision_mismatch, kakadu_ffi_enabled,
-    normalize_transfer_syntax_uid, transcode_dcmnorm_object, transcode_in_memory,
-    JPEG2000_DEBUG_ENV_FLAG,
+    encapsulated_frame_fragment_range, holds_native_frames, is_htj2k_transfer_syntax,
+    is_jpeg2000_transfer_syntax, is_jpeg_ls_transfer_syntax, is_mpeg_transfer_syntax,
+    jpeg2000_component_mismatch, jpeg2000_frame_uses_mct, jpeg2000_precision_mismatch,
+    kakadu_ffi_enabled, native_pixel_value_from_little_endian_bytes, normalize_transfer_syntax_uid,
+    transcode_dcmnorm_object, transcode_in_memory, JPEG2000_DEBUG_ENV_FLAG,
 };
+use super::redact::{self, FrameBoxes};
 use super::region::{crop_raw_output, crop_rendered_frame};
 use super::types::RenderError;
 
@@ -100,6 +101,10 @@ pub struct RenderPipelineOptions {
     /// Filled rectangles to draw over the output image for redaction.
     ///
     /// Coordinates are applied after any resizing, but before padding, referencing source image pixels.
+    /// On a tile of a whole slide image, or of another image with a total pixel matrix, they are in
+    /// pixels of that matrix instead, before any region or resizing; if the place of the tile is not
+    /// known, rendering fails.
+    /// Raw output, which is never resized, refuses them together with an output size.
     pub bounding_boxes: Vec<BoundingBox>,
     /// Fill color for bounding boxes as `[R, G, B]`, values 0-255. Defaults to `[0, 0, 0]` (black).
     pub bounding_box_color: [u8; 3],
@@ -240,6 +245,7 @@ fn render_dicom_frames_impl(
     let _scope = perf::scope("render.render_dicom_frames");
     validate_user_window_overrides(options)?;
 
+    let boxes = FrameBoxes::of(object, &options.bounding_boxes)?;
     if let Some(frame_object) = try_decode_single_frame_object(object, options.frame_index)? {
         let metadata = read_render_metadata(&frame_object)?;
         let overlays = discover_overlays(&frame_object);
@@ -247,21 +253,9 @@ fn render_dicom_frames_impl(
 
         if output_format == RenderOutputFormat::Raw && !rendered_pixels {
             let _raw_scope = perf::scope("render.raw_frame_extract");
-            let bytes = get_frame_bytes(&frame_object, &metadata, 0)?;
-            return Ok(vec![crop_raw_output(
-                RenderFrameOutput {
-                    width: metadata.cols,
-                    height: metadata.rows,
-                    samples_per_pixel: metadata.samples_per_pixel,
-                    bits_allocated: metadata.bits_allocated,
-                    format: RenderOutputFormat::Raw,
-                    bytes,
-                    overlays,
-                    selected_overlay_index: None,
-                },
-                options.region.as_ref(),
-                metadata.planar_configuration == 1,
-            )?]);
+            let on_frame = (&boxes, options.frame_index, true);
+            let raw = raw_frame_output(&frame_object, &metadata, 0, on_frame, options, overlays)?;
+            return Ok(vec![raw]);
         }
 
         let selected_overlay = resolve_selected_overlay(options, &overlays);
@@ -279,10 +273,7 @@ fn render_dicom_frames_impl(
                 options.overlay_color,
             )?;
         }
-        let frame = crop_rendered_frame(frame, options.region.as_ref())?;
-        let mut frame = maybe_resize_frame(frame, options);
-        draw_bounding_boxes(&mut frame, options);
-        let frame = maybe_pad_frame(frame, options);
+        let frame = finish_frame(frame, options.frame_index, true, &boxes, options)?;
         let mut encoded = encode_rendered_frame(&frame, output_format, options.jpeg_quality)?;
         encoded.overlays = overlays;
         encoded.selected_overlay_index = selected_overlay;
@@ -296,21 +287,17 @@ fn render_dicom_frames_impl(
 
     if output_format == RenderOutputFormat::Raw && !rendered_pixels {
         let _raw_scope = perf::scope("render.raw_frame_extract");
-        let bytes = get_frame_bytes(working.as_ref(), &metadata, options.frame_index)?;
-        return Ok(vec![crop_raw_output(
-            RenderFrameOutput {
-                width: metadata.cols,
-                height: metadata.rows,
-                samples_per_pixel: metadata.samples_per_pixel,
-                bits_allocated: metadata.bits_allocated,
-                format: RenderOutputFormat::Raw,
-                bytes,
-                overlays,
-                selected_overlay_index: None,
-            },
-            options.region.as_ref(),
-            metadata.planar_configuration == 1,
-        )?]);
+        let index = options.frame_index;
+        let on_frame = (&boxes, index, true);
+        let raw = raw_frame_output(
+            working.as_ref(),
+            &metadata,
+            index,
+            on_frame,
+            options,
+            overlays,
+        )?;
+        return Ok(vec![raw]);
     }
 
     let selected_overlay = resolve_selected_overlay(options, &overlays);
@@ -333,14 +320,94 @@ fn render_dicom_frames_impl(
             options.overlay_color,
         )?;
     }
-    let frame = crop_rendered_frame(frame, options.region.as_ref())?;
-    let mut frame = maybe_resize_frame(frame, options);
-    draw_bounding_boxes(&mut frame, options);
-    let frame = maybe_pad_frame(frame, options);
+    let frame = finish_frame(frame, options.frame_index, true, &boxes, options)?;
     let mut encoded = encode_rendered_frame(&frame, output_format, options.jpeg_quality)?;
     encoded.overlays = overlays;
     encoded.selected_overlay_index = selected_overlay;
     Ok(vec![encoded])
+}
+
+/// Frame `pixel_frame` of the pixel data of `object` as it is stored, cropped to the region and
+/// with the boxes painted over it: those of the frame with this number in the whole image, and
+/// whether to warn of boxes beside it.
+fn raw_frame_output(
+    object: &DefaultDicomObject,
+    metadata: &RenderMetadata,
+    pixel_frame: usize,
+    (frame_boxes, frame_index, warn): (&FrameBoxes, usize, bool),
+    options: &RenderPipelineOptions,
+    overlays: Vec<OverlaySummary>,
+) -> Result<RenderFrameOutput, RenderError> {
+    let boxes = frame_boxes.on(frame_index)?;
+    if !options.bounding_boxes.is_empty() {
+        check_subsampling(object, metadata)?;
+        // Raw output is never scaled, so boxes for the scaled image would miss.
+        if options.output_width.is_some()
+            || options.output_height.is_some()
+            || options.scale_max_size.is_some()
+        {
+            return Err(RenderError::InvalidRegion(
+                "redaction boxes can't be placed on a scaled image in raw output, which is not \
+                 scaled; leave the output size out"
+                    .to_owned(),
+            ));
+        }
+    }
+    let color = options.bounding_box_color;
+    let mut bytes = get_frame_bytes(object, metadata, pixel_frame)?;
+    let on_tile = matches!(frame_boxes, FrameBoxes::Tiles(_));
+    if on_tile {
+        let size = (metadata.cols, metadata.rows);
+        paint_boxes_on_stored_frame(&mut bytes, size, metadata, boxes, color)?;
+    }
+    let mut output = crop_raw_output(
+        RenderFrameOutput {
+            width: metadata.cols,
+            height: metadata.rows,
+            samples_per_pixel: metadata.samples_per_pixel,
+            bits_allocated: metadata.bits_allocated,
+            format: RenderOutputFormat::Raw,
+            bytes,
+            overlays,
+            selected_overlay_index: None,
+        },
+        options.region.as_ref(),
+        metadata.planar_configuration == 1,
+    )?;
+    if !on_tile {
+        let size = (output.width, output.height);
+        if warn {
+            redact::warn_of_boxes_beside(boxes, u32::from(size.0), u32::from(size.1));
+        }
+        paint_boxes_on_stored_frame(&mut output.bytes, size, metadata, boxes, color)?;
+    }
+    Ok(output)
+}
+
+/// Crops, scales and pads a rendered frame and draws the boxes on it. They are placed on what is
+/// shown, but on a tile, which is only a part of an image, on that image.
+fn finish_frame(
+    mut frame: RenderedFramePixels,
+    frame_index: usize,
+    warn: bool,
+    boxes: &FrameBoxes,
+    options: &RenderPipelineOptions,
+) -> Result<RenderedFramePixels, RenderError> {
+    let color = options.bounding_box_color;
+    let on_frame = boxes.on(frame_index)?;
+    let on_tile = matches!(boxes, FrameBoxes::Tiles(_));
+    if on_tile {
+        draw_bounding_boxes(&mut frame, on_frame, color);
+    }
+    let frame = crop_rendered_frame(frame, options.region.as_ref())?;
+    let mut frame = maybe_resize_frame(frame, options);
+    if !on_tile {
+        if warn {
+            redact::warn_of_boxes_beside(on_frame, frame.width.into(), frame.height.into());
+        }
+        draw_bounding_boxes(&mut frame, on_frame, color);
+    }
+    Ok(maybe_pad_frame(frame, options))
 }
 
 pub fn render_all_dicom_frames(
@@ -350,6 +417,7 @@ pub fn render_all_dicom_frames(
 ) -> Result<Vec<RenderFrameOutput>, RenderError> {
     let _scope = perf::scope("render.render_all_dicom_frames");
     validate_user_window_overrides(options)?;
+    let boxes = FrameBoxes::of(object, &options.bounding_boxes)?;
     let working = ensure_native_render_object(object)?;
     let metadata = read_render_metadata(working.as_ref())?;
     let overlays = discover_overlays(working.as_ref());
@@ -357,25 +425,20 @@ pub fn render_all_dicom_frames(
     let selected_overlay = resolve_selected_overlay(options, &overlays);
 
     if output_format == RenderOutputFormat::Raw {
-        let mut frames = Vec::with_capacity(metadata.number_of_frames);
-        for frame_index in 0..metadata.number_of_frames {
-            let bytes = get_frame_bytes(working.as_ref(), &metadata, frame_index)?;
-            frames.push(crop_raw_output(
-                RenderFrameOutput {
-                    width: metadata.cols,
-                    height: metadata.rows,
-                    samples_per_pixel: metadata.samples_per_pixel,
-                    bits_allocated: metadata.bits_allocated,
-                    format: RenderOutputFormat::Raw,
-                    bytes,
-                    overlays: overlays.clone(),
-                    selected_overlay_index: None,
-                },
-                options.region.as_ref(),
-                metadata.planar_configuration == 1,
-            )?);
-        }
-        return Ok(frames);
+        return (0..metadata.number_of_frames)
+            .map(|index| {
+                let overlays = overlays.clone();
+                let on_frame = (&boxes, index, index == 0);
+                raw_frame_output(
+                    working.as_ref(),
+                    &metadata,
+                    index,
+                    on_frame,
+                    options,
+                    overlays,
+                )
+            })
+            .collect();
     }
 
     let rendered = render_all_frames(working.as_ref(), &metadata, options)?;
@@ -392,10 +455,7 @@ pub fn render_all_dicom_frames(
                 options.overlay_color,
             )?;
         }
-        let frame = crop_rendered_frame(frame, options.region.as_ref())?;
-        let mut resized = maybe_resize_frame(frame, options);
-        draw_bounding_boxes(&mut resized, options);
-        let final_frame = maybe_pad_frame(resized, options);
+        let final_frame = finish_frame(frame, frame_index, frame_index == 0, &boxes, options)?;
         let mut encoded = encode_rendered_frame(&final_frame, output_format, options.jpeg_quality)?;
         encoded.overlays = overlays.clone();
         encoded.selected_overlay_index = selected_overlay;
@@ -438,6 +498,7 @@ pub(super) fn for_each_video_frame(
 ) -> Result<(), RenderError> {
     let _scope = perf::scope("render.for_each_video_frame");
     validate_user_window_overrides(options)?;
+    let boxes = FrameBoxes::of(object, &options.bounding_boxes)?;
     let working = ensure_native_render_object(object)?;
     let metadata = read_render_metadata(working.as_ref())?;
     let overlays = discover_overlays(working.as_ref());
@@ -456,10 +517,7 @@ pub(super) fn for_each_video_frame(
                 options.overlay_color,
             )?;
         }
-        let frame = crop_rendered_frame(frame, options.region.as_ref())?;
-        let mut resized = maybe_resize_frame(frame, options);
-        draw_bounding_boxes(&mut resized, options);
-        let final_frame = maybe_pad_frame(resized, options);
+        let final_frame = finish_frame(frame, frame_index, frame_index == 0, &boxes, options)?;
         // Only the pixels go into a movie, with the overlay drawn, not what describes it.
         Ok(RenderFrameOutput {
             width: final_frame.width,
@@ -488,13 +546,17 @@ pub(super) fn for_each_video_frame(
     Ok(())
 }
 
+/// A copy of `object` whose pixel data is every frame as rendered, with `options.bounding_boxes`
+/// drawn over it, in the given transfer syntax. With boxes the copies of the pixels are removed as
+/// [`redact_dicom_pixels_to_transfer_syntax`] does. The frames keep the size of the image: the
+/// options for output size, region and padding do not apply, and the boxes are placed on the image.
 pub fn render_dicom_to_recompressed_object(
     object: &DefaultDicomObject,
     target_transfer_syntax_uid: &str,
     options: &RenderPipelineOptions,
 ) -> Result<DefaultDicomObject, RenderError> {
-    check_fits_native(object, target_transfer_syntax_uid)?;
-    let mut working = transcode_in_memory(object.clone(), uids::EXPLICIT_VR_LITTLE_ENDIAN)?;
+    let (mut working, boxes) =
+        native_copy_to_paint(object, target_transfer_syntax_uid, &options.bounding_boxes)?;
     let metadata = read_render_metadata(&working)?;
     let rendered_frames = render_all_frames(&working, &metadata, options)?;
 
@@ -504,7 +566,8 @@ pub fn render_dicom_to_recompressed_object(
         forget_stored_values(&mut working);
     }
     let mut rendered_pixel_data = Vec::new();
-    for frame in rendered_frames {
+    for (index, mut frame) in rendered_frames.into_iter().enumerate() {
+        draw_bounding_boxes(&mut frame, boxes.on(index)?, options.bounding_box_color);
         rendered_pixel_data.extend_from_slice(&frame.bytes);
     }
 
@@ -564,14 +627,26 @@ pub fn render_dicom_to_recompressed_object(
     Ok(recompressed)
 }
 
+/// A copy of `object` in the given transfer syntax, with `boxes` painted over the pixels of every
+/// frame.
+///
+/// The boxes are in pixels of a frame, but for tiles (a whole slide image) in those of the total pixel
+/// matrix. If the place of a tile is not known, that is an error.
+///
+/// What would still show the covered pixels is removed with them: every Icon Image Sequence, at the
+/// top level and in the items of sequences, also where these are stored with unknown VR; Float and
+/// Double Float Pixel Data next to the Pixel Data; the former pixel data that an Original Attributes
+/// Sequence may keep; and the padding after the data set. Overlays are cleared inside the boxes.
+/// What can't be read is removed or kept with a warning on stderr. Other images in private elements
+/// or in sequences stay: they need not show the same image. With no boxes nothing is removed.
 pub fn redact_dicom_pixels_to_transfer_syntax(
     object: &DefaultDicomObject,
     target_transfer_syntax_uid: &str,
     boxes: &[BoundingBox],
     color: [u8; 3],
 ) -> Result<DefaultDicomObject, RenderError> {
-    check_fits_native(object, target_transfer_syntax_uid)?;
-    let mut working = transcode_in_memory(object.clone(), uids::EXPLICIT_VR_LITTLE_ENDIAN)?;
+    let has_boxes = !boxes.is_empty();
+    let (mut working, boxes) = native_copy_to_paint(object, target_transfer_syntax_uid, boxes)?;
     let metadata = read_render_metadata(&working)?;
 
     if metadata.bits_allocated != 1 && metadata.bits_allocated != 8 && metadata.bits_allocated != 16
@@ -593,18 +668,33 @@ pub fn redact_dicom_pixels_to_transfer_syntax(
         ));
     }
 
+    if has_boxes {
+        check_subsampling(&working, &metadata)?;
+    }
+    let (_, frame_len) = frame_layout(&metadata)?;
     #[cfg(feature = "video-codec")]
     let look = super::video::look_in_h264(&working, target_transfer_syntax_uid);
-    let frame_len = frame_length_bytes(&metadata)?;
     let mut redacted_pixel_data = Vec::with_capacity(frame_len * metadata.number_of_frames);
     for frame_index in 0..metadata.number_of_frames {
         let mut frame_bytes = get_frame_bytes(&working, &metadata, frame_index)?;
-        apply_bounding_boxes_to_raw_frame(&mut frame_bytes, &metadata, boxes, color)?;
+        let size = (metadata.cols, metadata.rows);
+        paint_boxes_on_stored_frame(
+            &mut frame_bytes,
+            size,
+            &metadata,
+            boxes.on(frame_index)?,
+            color,
+        )?;
         redacted_pixel_data.extend_from_slice(&frame_bytes);
     }
     #[cfg(feature = "video-codec")]
     if let Some(look) = look {
         super::video::fix_look(&mut working, &look, &mut redacted_pixel_data, frame_len);
+    }
+
+    if metadata.bits_allocated == 1 {
+        let pixels = frame_layout(&metadata)?.0;
+        redacted_pixel_data = one_bit::join(redacted_pixel_data.chunks(frame_len.max(1)), pixels);
     }
 
     let pixel_vr = if metadata.bits_allocated > 8 {
@@ -615,11 +705,38 @@ pub fn redact_dicom_pixels_to_transfer_syntax(
     working.put(DataElement::new(
         tags::PIXEL_DATA,
         pixel_vr,
-        PrimitiveValue::from(redacted_pixel_data),
+        native_pixel_value_from_little_endian_bytes(redacted_pixel_data, metadata.bits_allocated)?,
     ));
 
     let recompressed = transcode_dcmnorm_object(&working, target_transfer_syntax_uid)?;
     Ok(recompressed)
+}
+
+/// The native copy of `object` that a function writing DICOM works on. Every such function that
+/// paints `boxes` over pixels must start here, so that no other copy of what they cover is written.
+fn native_copy_to_paint(
+    object: &DefaultDicomObject,
+    target_transfer_syntax_uid: &str,
+    boxes: &[BoundingBox],
+) -> Result<(DefaultDicomObject, FrameBoxes), RenderError> {
+    let on_frames = FrameBoxes::of(object, boxes)?;
+    check_fits_native(object, target_transfer_syntax_uid)?;
+    let mut working = object.clone();
+    if !boxes.is_empty() {
+        // Before the conversion, which refuses a compressed icon.
+        redact::remove_copies_of_the_pixels(&mut working);
+    }
+    let mut working = transcode_in_memory(working, uids::EXPLICIT_VR_LITTLE_ENDIAN)?;
+    check_number_of_frames(&working)?;
+    if !boxes.is_empty() {
+        let metadata = read_render_metadata(&working)?;
+        let size = (metadata.cols, metadata.rows);
+        if matches!(on_frames, FrameBoxes::Same(_)) {
+            redact::warn_of_boxes_beside(boxes, u32::from(size.0), u32::from(size.1));
+        }
+        redact::clear_overlays(&mut working, &on_frames, size);
+    }
+    Ok((working, on_frames))
 }
 
 fn render_nth_frame(
@@ -660,20 +777,12 @@ fn render_all_frames(
     results.into_iter().collect()
 }
 
-fn frame_length_bytes(metadata: &RenderMetadata) -> Result<usize, RenderError> {
-    let samples_per_frame = usize::from(metadata.rows)
-        * usize::from(metadata.cols)
-        * usize::from(metadata.samples_per_pixel);
-    match metadata.bits_allocated {
-        1 => Ok(samples_per_frame.div_ceil(8)),
-        8 => Ok(samples_per_frame),
-        16 => Ok(samples_per_frame * 2),
-        other => Err(RenderError::UnsupportedBitsAllocated(other)),
-    }
-}
-
-fn apply_bounding_boxes_to_raw_frame(
-    frame_bytes: &mut [u8],
+/// Paints `boxes` over the stored samples of one native frame of `width` by `height` pixels.
+///
+/// A layout it does not know is an error, never a frame that only looks redacted.
+fn paint_boxes_on_stored_frame(
+    frame: &mut [u8],
+    (width, height): (u16, u16),
     metadata: &RenderMetadata,
     boxes: &[BoundingBox],
     color: [u8; 3],
@@ -682,112 +791,146 @@ fn apply_bounding_boxes_to_raw_frame(
         return Ok(());
     }
 
-    let width = u32::from(metadata.cols);
-    let height = u32::from(metadata.rows);
-    let pixel_count = usize::from(metadata.rows) * usize::from(metadata.cols);
+    let samples = usize::from(metadata.samples_per_pixel);
+    let pixels = usize::from(width) * usize::from(height);
+    let photometric = metadata.photometric_interpretation.as_str();
+    let subsampled = photometric == "YBR_FULL_422";
+    if photometric.ends_with("_420")
+        || photometric.ends_with("_422")
+            && (!subsampled || samples != 3 || metadata.bits_allocated != 8)
+    {
+        return Err(RenderError::UnsupportedPhotometricInterpretation(
+            photometric.to_owned(),
+        ));
+    }
+    if samples > 1 && metadata.planar_configuration > 1 {
+        return Err(RenderError::UnsupportedPlanarConfiguration(
+            metadata.planar_configuration,
+        ));
+    }
+    if metadata.bits_allocated == 1 && samples != 1 {
+        return Err(RenderError::UnsupportedSamplesPerPixel(
+            metadata.samples_per_pixel,
+        ));
+    }
+    let expected = match metadata.bits_allocated {
+        1 => pixels.div_ceil(8),
+        8 if subsampled => pixels * 2,
+        8 => pixels * samples,
+        16 => pixels * samples * 2,
+        other => return Err(RenderError::UnsupportedBitsAllocated(other)),
+    };
+    if frame.len() < expected {
+        return Err(RenderError::InvalidPixelDataLength {
+            expected,
+            actual: frame.len(),
+        });
+    }
 
-    match (metadata.samples_per_pixel, metadata.bits_allocated) {
-        (1, 1) => {
-            let threshold = rgb_to_luma(color) >= 128;
-            for bbox in boxes {
-                let (x_start, x_end, y_start, y_end) = clamped_box(bbox, width, height);
-                for y in y_start..y_end {
-                    for x in x_start..x_end {
-                        let pixel_index = (y * width + x) as usize;
-                        set_bit_sample(frame_bytes, pixel_index, threshold);
+    let values = stored_box_color(metadata, color);
+    let planar = samples > 1 && metadata.planar_configuration == 1;
+    for bbox in boxes {
+        let (x_start, x_end, y_start, y_end) =
+            clamped_box(bbox, u32::from(width), u32::from(height));
+        for y in y_start..y_end {
+            for x in x_start..x_end {
+                let pixel = y as usize * usize::from(width) + x as usize;
+                if metadata.bits_allocated == 1 {
+                    set_bit_sample(frame, pixel, rgb_to_luma(color) >= 128);
+                } else if subsampled {
+                    // Two pixels share their Cb and Cr, so both are painted.
+                    let pair = pixel / 2;
+                    let at = if planar {
+                        let (cb, cr) = (pixels + pair, pixels + pixels / 2 + pair);
+                        [pair * 2, pair * 2 + 1, cb, cr]
+                    } else {
+                        [pair * 4, pair * 4 + 1, pair * 4 + 2, pair * 4 + 3]
+                    };
+                    for (at, value) in at.into_iter().zip([0, 0, 1, 2]) {
+                        if let Some(sample) = frame.get_mut(at) {
+                            *sample = values[value] as u8;
+                        }
                     }
-                }
-            }
-        }
-        (1, 8) => {
-            let value = scale_u8_to_bits_stored(rgb_to_luma(color), metadata.bits_stored) as u8;
-            for bbox in boxes {
-                let (x_start, x_end, y_start, y_end) = clamped_box(bbox, width, height);
-                for y in y_start..y_end {
-                    for x in x_start..x_end {
-                        let pixel_index = (y * width + x) as usize;
-                        frame_bytes[pixel_index] = value;
-                    }
-                }
-            }
-        }
-        (1, 16) => {
-            let value = scale_u8_to_bits_stored(rgb_to_luma(color), metadata.bits_stored);
-            for bbox in boxes {
-                let (x_start, x_end, y_start, y_end) = clamped_box(bbox, width, height);
-                for y in y_start..y_end {
-                    for x in x_start..x_end {
-                        let pixel_index = (y * width + x) as usize;
-                        let byte_index = pixel_index * 2;
-                        let bytes = value.to_le_bytes();
-                        frame_bytes[byte_index] = bytes[0];
-                        frame_bytes[byte_index + 1] = bytes[1];
-                    }
-                }
-            }
-        }
-        (3, 8) => {
-            let r = scale_u8_to_bits_stored(color[0], metadata.bits_stored) as u8;
-            let g = scale_u8_to_bits_stored(color[1], metadata.bits_stored) as u8;
-            let b = scale_u8_to_bits_stored(color[2], metadata.bits_stored) as u8;
-            for bbox in boxes {
-                let (x_start, x_end, y_start, y_end) = clamped_box(bbox, width, height);
-                for y in y_start..y_end {
-                    for x in x_start..x_end {
-                        let pixel_index = (y * width + x) as usize;
-                        if metadata.planar_configuration == 0 {
-                            let base = pixel_index * 3;
-                            frame_bytes[base] = r;
-                            frame_bytes[base + 1] = g;
-                            frame_bytes[base + 2] = b;
+                } else {
+                    for (sample, value) in values.iter().enumerate() {
+                        let at = if planar {
+                            sample * pixels + pixel
                         } else {
-                            frame_bytes[pixel_index] = r;
-                            frame_bytes[pixel_index + pixel_count] = g;
-                            frame_bytes[pixel_index + 2 * pixel_count] = b;
+                            pixel * samples + sample
+                        };
+                        if metadata.bits_allocated == 8 {
+                            frame[at] = *value as u8;
+                        } else {
+                            frame[at * 2..at * 2 + 2].copy_from_slice(&value.to_le_bytes());
                         }
                     }
                 }
             }
         }
-        (3, 16) => {
-            let r = scale_u8_to_bits_stored(color[0], metadata.bits_stored).to_le_bytes();
-            let g = scale_u8_to_bits_stored(color[1], metadata.bits_stored).to_le_bytes();
-            let b = scale_u8_to_bits_stored(color[2], metadata.bits_stored).to_le_bytes();
-            for bbox in boxes {
-                let (x_start, x_end, y_start, y_end) = clamped_box(bbox, width, height);
-                for y in y_start..y_end {
-                    for x in x_start..x_end {
-                        let pixel_index = (y * width + x) as usize;
-                        if metadata.planar_configuration == 0 {
-                            let base = pixel_index * 6;
-                            frame_bytes[base] = r[0];
-                            frame_bytes[base + 1] = r[1];
-                            frame_bytes[base + 2] = g[0];
-                            frame_bytes[base + 3] = g[1];
-                            frame_bytes[base + 4] = b[0];
-                            frame_bytes[base + 5] = b[1];
-                        } else {
-                            let r_base = pixel_index * 2;
-                            let g_base = (pixel_index + pixel_count) * 2;
-                            let b_base = (pixel_index + 2 * pixel_count) * 2;
-                            frame_bytes[r_base] = r[0];
-                            frame_bytes[r_base + 1] = r[1];
-                            frame_bytes[g_base] = g[0];
-                            frame_bytes[g_base + 1] = g[1];
-                            frame_bytes[b_base] = b[0];
-                            frame_bytes[b_base + 1] = b[1];
-                        }
-                    }
-                }
-            }
-        }
-        (samples, _) => return Err(RenderError::UnsupportedSamplesPerPixel(samples)),
     }
 
     Ok(())
 }
 
-fn clamped_box(bbox: &BoundingBox, width: u32, height: u32) -> (u32, u32, u32, u32) {
+/// The value of each sample of a pixel in the color of a box.
+fn stored_box_color(metadata: &RenderMetadata, color: [u8; 3]) -> Vec<u16> {
+    let samples = if metadata.samples_per_pixel == 3 {
+        match metadata.photometric_interpretation.as_str() {
+            "YBR_FULL" | "YBR_FULL_422" | "YBR_ICT" => rgb_to_ybr(color),
+            "YBR_RCT" => rgb_to_ybr_rct(color),
+            _ => color,
+        }
+        .to_vec()
+    } else {
+        vec![rgb_to_luma(color); usize::from(metadata.samples_per_pixel)]
+    };
+    samples
+        .into_iter()
+        .map(|value| scale_u8_to_bits_stored(value, metadata.bits_stored))
+        .collect()
+}
+
+/// The inverse of [`ybr_to_rgb`].
+fn rgb_to_ybr(color: [u8; 3]) -> [u8; 3] {
+    let [r, g, b] = color.map(f64::from);
+    [
+        0.299 * r + 0.587 * g + 0.114 * b,
+        128.0 - 0.1687 * r - 0.3313 * g + 0.5 * b,
+        128.0 + 0.5 * r - 0.4187 * g - 0.0813 * b,
+    ]
+    .map(|value| value.round().clamp(0.0, 255.0) as u8)
+}
+
+/// The inverse of [`ybr_rct_to_rgb`], as far as 8 bits hold it.
+fn rgb_to_ybr_rct(color: [u8; 3]) -> [u8; 3] {
+    let [r, g, b] = color.map(i32::from);
+    [(r + 2 * g + b) >> 2, b - g + 128, r - g + 128].map(|value| value.clamp(0, 255) as u8)
+}
+
+/// Refuses to paint pixel data that calls itself YBR_FULL_422 but is longer than that: some
+/// software leaves the name when it writes every sample, and the box would miss.
+fn check_subsampling(
+    object: &DefaultDicomObject,
+    metadata: &RenderMetadata,
+) -> Result<(), RenderError> {
+    if metadata.photometric_interpretation != "YBR_FULL_422" {
+        return Ok(());
+    }
+    let expected = frame_layout(metadata)?
+        .1
+        .saturating_mul(metadata.number_of_frames);
+    let actual = object
+        .element(tags::PIXEL_DATA)
+        .ok()
+        .and_then(|element| element.to_bytes().ok().map(|bytes| bytes.len()))
+        .unwrap_or(0);
+    if actual > expected.next_multiple_of(2) {
+        return Err(RenderError::InvalidPixelDataLength { expected, actual });
+    }
+    Ok(())
+}
+
+pub(super) fn clamped_box(bbox: &BoundingBox, width: u32, height: u32) -> (u32, u32, u32, u32) {
     let x_start = resolve_axis_start(bbox.x, width);
     let box_width = resolve_axis_length(&bbox.width, width);
     let x_end = x_start.saturating_add(box_width).min(width);
@@ -833,7 +976,7 @@ fn scale_u8_to_bits_stored(value: u8, bits_stored: u16) -> u16 {
 
 fn set_bit_sample(bytes: &mut [u8], pixel_index: usize, value: bool) {
     let byte_index = pixel_index / 8;
-    let bit = 7 - (pixel_index % 8);
+    let bit = pixel_index % 8;
     if value {
         bytes[byte_index] |= 1 << bit;
     } else {
@@ -1420,6 +1563,18 @@ pub(crate) fn ybr_rct_to_rgb(y: u8, cb: u8, cr: u8) -> (u8, u8, u8) {
 // attribute, never per-frame) before deciding whether a frame needs the grayscale or RGB decode
 // path - a plain top-level tag read, no pixel data touched, so calling it on the object BEFORE
 // narrowing to a single frame/transcoding is always safe and cheap.
+fn number_of_frames(object: &DefaultDicomObject) -> usize {
+    object
+        .get(tags::NUMBER_OF_FRAMES)
+        .and_then(|element| element.to_str().ok())
+        .and_then(|text| {
+            text.split('\\')
+                .next()
+                .and_then(|value| value.trim().parse::<usize>().ok())
+        })
+        .unwrap_or(1)
+}
+
 pub(crate) fn read_render_metadata(
     object: &DefaultDicomObject,
 ) -> Result<RenderMetadata, RenderError> {
@@ -1444,15 +1599,7 @@ pub(crate) fn read_render_metadata(
         .get(tags::PLANAR_CONFIGURATION)
         .and_then(|element| element.uint16().ok())
         .unwrap_or(0);
-    let number_of_frames = object
-        .get(tags::NUMBER_OF_FRAMES)
-        .and_then(|element| element.to_str().ok())
-        .and_then(|text| {
-            text.split('\\')
-                .next()
-                .and_then(|value| value.trim().parse::<usize>().ok())
-        })
-        .unwrap_or(1);
+    let number_of_frames = number_of_frames(object);
     let photometric_interpretation = object
         .get(tags::PHOTOMETRIC_INTERPRETATION)
         .and_then(|element| element.to_str().ok())
@@ -1543,6 +1690,57 @@ fn frame_layout(metadata: &RenderMetadata) -> Result<(usize, usize), RenderError
         usize::try_from(samples_per_frame).map_err(|_| too_large())?,
         usize::try_from(frame_len).map_err(|_| too_large())?,
     ))
+}
+
+/// Refuses an object that says it has more frames than its pixel data can hold. The number is only
+/// a claim, so this comes before memory is reserved for each of them.
+pub(super) fn check_number_of_frames(object: &DefaultDicomObject) -> Result<(), RenderError> {
+    let pixel_data = object
+        .get(tags::PIXEL_DATA)
+        .ok_or(RenderError::MissingImageAttribute("PixelData"))?;
+    let Some(fragments) = pixel_data.fragments() else {
+        let metadata = read_render_metadata(object)?;
+        let (samples, frame_len) = frame_layout(&metadata)?;
+        // One-bit frames follow each other without a gap. No frame is empty.
+        let expected = match metadata.bits_allocated {
+            1 => samples
+                .max(1)
+                .saturating_mul(metadata.number_of_frames)
+                .div_ceil(8),
+            _ => frame_len.max(1).saturating_mul(metadata.number_of_frames),
+        };
+        let actual = match pixel_data.value() {
+            Value::Primitive(value) => value.calculate_byte_len(),
+            _ => 0,
+        };
+        return match actual < expected {
+            true => Err(RenderError::InvalidPixelDataLength { expected, actual }),
+            false => Ok(()),
+        };
+    };
+    // A fragment belongs to one frame (PS3.5 A.4), but a video and a JPEG 2000 Part 2 codestream
+    // have many frames in one. Each of those takes some of the bytes.
+    let uid = normalize_transfer_syntax_uid(object.meta().transfer_syntax());
+    let shares_fragments =
+        is_mpeg_transfer_syntax(uid) || uid.ends_with(".4.92") || uid.ends_with(".4.93");
+    let most = match shares_fragments {
+        true => fragments.iter().map(|fragment| fragment.len()).sum(),
+        false => fragments.len(),
+    };
+    let frames = number_of_frames(object);
+    if frames > most {
+        let name = TransferSyntaxRegistry.get(uid).map(|ts| ts.name());
+        return Err(RenderError::Transcode(
+            super::types::TranscodeError::DecodePixelData {
+                uid: uid.to_owned(),
+                name: name.unwrap_or("unknown").to_owned(),
+                message: format!(
+                    "NumberOfFrames is {frames}, but the pixel data can't hold more than {most}"
+                ),
+            },
+        ));
+    }
+    Ok(())
 }
 
 /// Read `path` for rendering just frame `frame_index`, without reading any other frame's pixel
@@ -1710,6 +1908,20 @@ fn get_frame_bytes(
         .map_err(|_| RenderError::MissingImageAttribute("PixelData"))?;
 
     let (samples_per_frame, frame_len) = frame_layout(metadata)?;
+    if metadata.bits_allocated == 1 {
+        let data = pixel_data
+            .to_bytes()
+            .map_err(|_| RenderError::MissingImageAttribute("PixelData"))?;
+        return frame_index
+            .checked_mul(samples_per_frame)
+            .and_then(|start| one_bit::frame(&data, start, samples_per_frame))
+            .ok_or_else(|| RenderError::InvalidPixelDataLength {
+                expected: samples_per_frame
+                    .saturating_mul(frame_index.saturating_add(1))
+                    .div_ceil(8),
+                actual: data.len(),
+            });
+    }
     let expected = frame_index
         .checked_add(1)
         .and_then(|frames| frames.checked_mul(frame_len))
@@ -1720,7 +1932,7 @@ fn get_frame_bytes(
     let start = expected - frame_len;
 
     match (metadata.bits_allocated, pixel_data.value()) {
-        (1 | 8, Value::Primitive(PrimitiveValue::U8(values))) => {
+        (8, Value::Primitive(PrimitiveValue::U8(values))) => {
             let bytes = values.as_ref();
             if bytes.len() < expected {
                 return Err(RenderError::InvalidPixelDataLength {
@@ -1789,8 +2001,9 @@ fn decode_grayscale_values(
         1 => {
             let mut values = Vec::with_capacity(pixel_count);
             for pixel_index in 0..pixel_count {
+                // The first pixel is in the least significant bit (PS3.5 8.1.1).
                 let byte = frame_bytes[pixel_index / 8];
-                let bit = 7 - (pixel_index % 8);
+                let bit = pixel_index % 8;
                 let value = (byte >> bit) & 1;
                 values.push(f64::from(value));
             }
@@ -2393,17 +2606,13 @@ fn color_type(samples_per_pixel: u16) -> ColorType {
 
 pub(crate) fn draw_bounding_boxes(
     frame: &mut RenderedFramePixels,
-    options: &RenderPipelineOptions,
+    boxes: &[BoundingBox],
+    [cr, cg, cb]: [u8; 3],
 ) {
-    if options.bounding_boxes.is_empty() {
-        return;
-    }
-
     let width = u32::from(frame.width);
     let height = u32::from(frame.height);
-    let [cr, cg, cb] = options.bounding_box_color;
 
-    for bbox in &options.bounding_boxes {
+    for bbox in boxes {
         let x_start = resolve_axis_start(bbox.x, width);
         let box_width = resolve_axis_length(&bbox.width, width);
         let x_end = x_start.saturating_add(box_width).min(width);
@@ -2659,8 +2868,7 @@ fn decode_embedded_overlay_bits(
 
 /// Current-standard overlay encoding: a distinct `OverlayData` element, 1 bit per pixel, packed
 /// **LSB-first** (pixel `p` is byte `p/8`, bit `p%8`) - confirmed empirically against
-/// `overlay.dcm`'s bundled dose-report text overlay (LSB-first decodes to legible text; the
-/// MSB-first order this crate's *pixel data* 1-bpp path uses elsewhere produces garbled output).
+/// `overlay.dcm`'s bundled dose-report text overlay. One-bit pixel data has the same order.
 ///
 /// Returns `Ok(None)` when there's no `OverlayData` element, or when a multi-frame overlay
 /// (`NumberOfFramesInOverlay` > 1) doesn't cover `original_frame_index`.
@@ -2679,7 +2887,6 @@ fn decode_overlay_data_bits(
     };
 
     let pixel_count = rows * columns;
-    let plane_len = pixel_count.div_ceil(8);
 
     let number_of_frames_in_overlay = object
         .get(Tag(overlay.group, NUMBER_OF_FRAMES_IN_OVERLAY_OFFSET))
@@ -2707,21 +2914,20 @@ fn decode_overlay_data_bits(
         0
     };
 
-    let offset = sub_frame * plane_len;
-    if data.len() < offset + plane_len {
+    let frame_bits =
+        redact::overlay_frame_bits(data.len(), pixel_count, number_of_frames_in_overlay);
+    let first = sub_frame * frame_bits;
+    let expected = (first + pixel_count).div_ceil(8);
+    if data.len() < expected {
         return Err(RenderError::InvalidPixelDataLength {
-            expected: offset + plane_len,
+            expected,
             actual: data.len(),
         });
     }
 
-    let plane_bytes = &data[offset..offset + plane_len];
-    let mut bits = Vec::with_capacity(pixel_count);
-    for pixel_index in 0..pixel_count {
-        let byte = plane_bytes[pixel_index / 8];
-        let bit = pixel_index % 8;
-        bits.push(((byte >> bit) & 1) != 0);
-    }
+    let bits = (first..first + pixel_count)
+        .map(|bit| (data[bit / 8] >> (bit % 8)) & 1 != 0)
+        .collect();
     Ok(Some(bits))
 }
 
@@ -4093,6 +4299,9 @@ fn normalize_decoded_render_attributes(
     source_ts_uid: &str,
     jpeg2000_uses_mct: Option<bool>,
 ) {
+    if holds_native_frames(source_ts_uid) {
+        return;
+    }
     let samples_per_pixel = object
         .get(tags::SAMPLES_PER_PIXEL)
         .and_then(|element| element.uint16().ok())
@@ -4119,7 +4328,8 @@ fn normalize_decoded_render_attributes(
             || (is_jpeg2000_transfer_syntax(source_ts_uid) && jpeg2000_uses_mct == Some(false));
         let is_ybr = current_photometric.starts_with("YBR_");
         let target_photometric = if preserves_ybr_on_decode && is_ybr {
-            current_photometric
+            // The decoder gives every sample of every pixel.
+            current_photometric.replace("YBR_FULL_422", "YBR_FULL")
         } else {
             "RGB".to_owned()
         };

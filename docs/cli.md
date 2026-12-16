@@ -934,6 +934,59 @@ every file in the output stack; `SOPInstanceUID`/`StudyInstanceUID` (when not co
 source) use the UUID-derived DICOM UID scheme (PS3.5 Annex B, `2.25.<uuid>`), needing no
 registered organization root.
 
+#### Redaction
+
+`--redact-box` paints a filled box over the pixels, in a rendered image or, with DICOM output, in
+every frame of the file. Repeat it for more boxes; `--redact-color` sets the color (default black):
+
+```bash
+dcmnorm --redact-box 0,0,100%,40 us.dcm redacted.dcm
+```
+
+In a rendered image the boxes are placed on what is written, after `--region` and scaling. A box that
+covers no pixel gives a warning.
+
+The frames of a whole slide image are tiles of one image. With DICOM output, and where tiles are
+rendered one by one (`--render-all-frames`, `--render-frame`, `--no-wsi-stitch`, movies), the boxes
+are in pixels of the total pixel matrix, before `--region` and scaling, and each tile is painted where
+a box lies on it, in every focal plane and optical path. If the place of a tile isn't known, or the
+matrix is larger than a frame and the file says that it isn't tiled (`3D`), the command refuses and
+writes nothing. Where the slide is rendered as one image, the boxes are in its
+output pixels, which are those of the matrix if it is neither cropped nor scaled. The same goes for
+other images with a total pixel matrix. **The other files of a slide are separate images and are not
+redacted with it**: other resolutions, the label, which often has the patient's name on it, and the
+overview. Other resolutions need boxes of their own size.
+
+Raw output is painted too: the covered samples get the value for the color, or black where the image
+has no colors. It is never scaled, so boxes can't be combined with an output size there. In native
+`YBR_FULL_422` images two pixels share their color, so raw and DICOM output cover such pairs as a
+whole. A `PALETTE COLOR` image gets a palette index, so the color of the box depends on the palette.
+Layouts that can't be painted are refused, and so are files with more frames declared than their pixel
+data holds. Nothing is written then.
+
+A DICOM file can hold the covered pixels a second time. With DICOM output, redaction also removes:
+
+- every Icon Image Sequence (`0088,0200`), the embedded thumbnail, at the top level and in the items
+  of sequences, private ones included, and in values of unknown representation (`UN`) that hold a
+  sequence. A `UN` element that seems to hold an icon or former pixel data but can't be read is
+  removed as a whole, with a warning
+- Float and Double Float Pixel Data (`7FE0,0008`/`0009`) next to the Pixel Data
+- former pixel data of the image, at any depth: in the Modified Attributes and the Nonconforming
+  Modified Attributes Sequence (`0400,0550`/`0551`)
+- Data Set Trailing Padding (`FFFC,FFFC`)
+- the part of overlay planes (`60xx,3000`) inside the boxes. The rest of the overlay stays. If an
+  overlay doesn't say where it lies, all of it stays, with a warning. If it isn't sure where its
+  second frame begins, more than the box is cleared, also with a warning
+
+It leaves what need not show the same image, so check for these when you de-identify:
+
+- private elements and other images inside sequences. `--remove-private-tags` removes the private
+  elements at the top level, with all they hold, but not those inside the items of standard sequences
+- private elements of known representation with data in a format of their own (`OB`)
+- other elements with identifying text (the header), and other files, such as a `DICOMDIR` with icons
+
+Files written without `--redact-box` keep all of this.
+
 #### Overlay planes
 
 DICOM overlay planes (group `60xx`, up to 16 per instance: `6000,eeee` .. `601E,eeee`) are

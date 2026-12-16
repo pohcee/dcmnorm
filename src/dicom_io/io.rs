@@ -7,6 +7,7 @@ use std::process::Command;
 use std::sync::OnceLock;
 
 use crate::perf;
+use dcmnorm_core::header::Header;
 use dcmnorm_core::ops::ApplyOp;
 use dcmnorm_core::value::PixelFragmentSequence;
 use dcmnorm_core::value::Value;
@@ -16,12 +17,14 @@ use dcmnorm_encoding::adapters::EncodeOptions;
 use dcmnorm_encoding::transfer_syntax::{Codec, TransferSyntaxIndex};
 use dcmnorm_object::ReadPreamble;
 use dcmnorm_object::{
-    DefaultDicomObject, DeferredValues, FileMetaTableBuilder, InMemDicomObject, OpenFileOptions,
+    DefaultDicomObject, DeferredValues, FileMetaTableBuilder, InMemDicomObject, InMemElement,
+    OpenFileOptions,
 };
-use dcmnorm_transcode::TransferSyntaxRegistry;
+use dcmnorm_transcode::{one_bit, TransferSyntaxRegistry};
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
 
+use super::common::{keyword_for_tag, tag_key};
 use super::jpeg2000_openjpeg;
 use super::jpeg_ls;
 use super::jpeg_xl;
@@ -1317,11 +1320,11 @@ pub(super) fn transcode_in_memory(
 
     // Encapsulated nested PixelData (e.g. compressed IconImageSequence) shares the dataset's
     // transfer syntax per PS3.5 Annex A.4 and cannot stay compressed under a different syntax.
-    if has_nested_encapsulated_pixel_data(&object) {
+    if let Some(holder) = nested_encapsulated_pixel_data(&object) {
         return Err(TranscodeError::EncodePixelData {
             uid: target_uid.to_owned(),
             name: target_ts.name().to_owned(),
-            message: "cannot transcode dataset containing encapsulated nested PixelData (e.g. IconImageSequence) to a different transfer syntax".to_owned(),
+            message: nested_pixel_data_refusal(holder),
         });
     }
 
@@ -1392,26 +1395,28 @@ where
     Ok(())
 }
 
-fn has_nested_encapsulated_pixel_data(object: &InMemDicomObject) -> bool {
-    fn item_has(item: &InMemDicomObject) -> bool {
-        for elem in item.iter() {
-            match elem.value() {
-                Value::PixelSequence(_) => return true,
-                Value::Sequence(seq) if seq.items().iter().any(item_has) => return true,
-                _ => {}
-            }
-        }
-        false
+/// The first sequence of the object that holds compressed pixel data, at any depth.
+pub(super) fn nested_encapsulated_pixel_data(object: &InMemDicomObject) -> Option<Tag> {
+    fn holds(element: &InMemElement) -> bool {
+        matches!(element.value(), Value::PixelSequence(_)) || item_holds(element)
     }
+    fn item_holds(element: &InMemElement) -> bool {
+        let items = element.items().unwrap_or(&[]);
+        items.iter().any(|item| item.iter().any(holds))
+    }
+    object
+        .iter()
+        .find(|element| item_holds(element))
+        .map(|element| element.tag())
+}
 
-    for elem in object.iter() {
-        if let Value::Sequence(seq) = elem.value() {
-            if seq.items().iter().any(item_has) {
-                return true;
-            }
-        }
-    }
-    false
+pub(super) fn nested_pixel_data_refusal(holder: Tag) -> String {
+    let (name, key) = (keyword_for_tag(holder), tag_key(holder));
+    format!(
+        "cannot transcode dataset containing encapsulated nested PixelData (in {name}) to a \
+         different transfer syntax; if that image isn't needed, remove the element that holds it \
+         first (with the dcmnorm command: --remove {key})"
+    )
 }
 
 pub(super) fn normalize_transfer_syntax_uid(uid: &str) -> &str {
@@ -1651,6 +1656,31 @@ pub(super) fn interleave_planar_frame(
         }
     }
     out
+}
+
+/// The same for the native pixel data of an object, for encoders that know no other layout.
+fn interleave_native_frames(object: &mut DefaultDicomObject) -> Result<(), TranscodeError> {
+    let number = |tag| object.get(tag)?.uint16().ok();
+    let samples = number(tags::SAMPLES_PER_PIXEL).unwrap_or(1);
+    let bits = number(tags::BITS_ALLOCATED).unwrap_or(0);
+    let size = number(tags::ROWS).zip(number(tags::COLUMNS));
+    let (Some((rows, columns)), 8 | 16, true) = (size, bits, is_planar(object, samples)) else {
+        return Ok(());
+    };
+    let Some(Ok(data)) = object.get(tags::PIXEL_DATA).map(|e| e.to_bytes()) else {
+        return Ok(());
+    };
+    let pixels = usize::from(rows) * usize::from(columns);
+    let (samples, width) = (usize::from(samples), usize::from(bits / 8));
+    let frames = data.chunks_exact((pixels * samples * width).max(1));
+    let frames: Vec<u8> = frames
+        .flat_map(|frame| interleave_planar_frame(frame, pixels, samples, width))
+        .collect();
+    let vr = native_pixel_vr(bits);
+    let value = native_pixel_value_from_little_endian_bytes(frames, bits)?;
+    object.put(DataElement::new(tags::PIXEL_DATA, vr, value));
+    set_planar_configuration_interleaved(object);
+    Ok(())
 }
 
 /// After encoding to a JPEG 2000 family syntax, a colour image's pixel attributes describe
@@ -2373,6 +2403,10 @@ fn encode_pixel_data(
         });
     };
 
+    if !holds_native_frames(target_ts.uid()) {
+        interleave_native_frames(object)?;
+    }
+
     let mut fragments = Vec::new();
     let mut offset_table = Vec::new();
     let operations = writer
@@ -2420,6 +2454,11 @@ fn replace_with_native_pixel_data(
             length: decoded.len(),
         });
     }
+    let decoded = if bits_allocated == 1 {
+        join_one_bit_frames(object, decoded)
+    } else {
+        decoded
+    };
     // Drop the old encapsulated fragments before allocating the converted native word buffer
     // so both do not coexist in memory at peak.
     object.remove_element(tags::PIXEL_DATA);
@@ -2429,6 +2468,19 @@ fn replace_with_native_pixel_data(
     remove_encapsulation_sidecar_attributes(object);
     object.put(DataElement::new(tags::PIXEL_DATA, vr, value));
     Ok(())
+}
+
+/// Decoded frames of one bit per pixel each begin with a byte, but native ones follow each other
+/// without a gap.
+fn join_one_bit_frames(object: &DefaultDicomObject, decoded: Vec<u8>) -> Vec<u8> {
+    let number = |tag| object.get(tag)?.uint16().ok().map(usize::from);
+    let bits = number(tags::ROWS).unwrap_or(0)
+        * number(tags::COLUMNS).unwrap_or(0)
+        * number(tags::SAMPLES_PER_PIXEL).unwrap_or(1);
+    if bits % 8 == 0 {
+        return decoded;
+    }
+    one_bit::join(decoded.chunks(bits.div_ceil(8)), bits)
 }
 
 /// Odd-length fragments get the trailing NULL byte that PS3.5 A.4 requires.
@@ -2500,7 +2552,7 @@ pub(super) fn remove_encapsulation_sidecar_attributes(object: &mut DefaultDicomO
     object.remove_element(Tag(0x7FE0, 0x0003));
 }
 
-fn native_pixel_value_from_little_endian_bytes(
+pub(super) fn native_pixel_value_from_little_endian_bytes(
     bytes: Vec<u8>,
     bits_allocated: u16,
 ) -> Result<PrimitiveValue, TranscodeError> {
@@ -2552,11 +2604,24 @@ pub(super) fn native_pixel_vr(bits_allocated: u16) -> VR {
     }
 }
 
+/// Whether frames in this encapsulated transfer syntax are native ones, deflated or as they are.
+/// Decoding them changes nothing about their samples: neither the color space nor the planar
+/// configuration, which every other decoder here makes interleaved.
+pub(super) fn holds_native_frames(uid: &str) -> bool {
+    matches!(
+        normalize_transfer_syntax_uid(uid),
+        "1.2.840.10008.1.2.8.1" | "1.2.840.10008.1.2.1.98"
+    )
+}
+
 pub(super) fn normalize_decoded_pixel_data_attributes(
     object: &mut DefaultDicomObject,
     source_ts_uid: &str,
     jpeg2000_uses_mct: Option<bool>,
 ) {
+    if holds_native_frames(source_ts_uid) {
+        return;
+    }
     let samples_per_pixel = object
         .get(tags::SAMPLES_PER_PIXEL)
         .and_then(|element| element.uint16().ok())
@@ -2577,7 +2642,8 @@ pub(super) fn normalize_decoded_pixel_data_attributes(
             || (is_jpeg2000_transfer_syntax(source_ts_uid) && jpeg2000_uses_mct == Some(false));
         let is_ybr = current_photometric.starts_with("YBR_");
         let target_photometric = if preserves_ybr_on_decode && is_ybr {
-            current_photometric
+            // The decoder gives every sample of every pixel.
+            current_photometric.replace("YBR_FULL_422", "YBR_FULL")
         } else {
             "RGB".to_owned()
         };

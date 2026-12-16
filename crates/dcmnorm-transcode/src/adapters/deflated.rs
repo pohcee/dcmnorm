@@ -12,6 +12,8 @@ use dcmnorm_encoding::{
     snafu::{OptionExt, ResultExt},
 };
 
+use crate::one_bit;
+
 use flate2::{read::DeflateDecoder, write::DeflateEncoder, Compression};
 
 /// Adapter for [Deflated Image Frame Compression][1]
@@ -99,9 +101,18 @@ impl PixelDataWriter for DeflatedImageFrameAdapter {
             .fragment(0)
             .context(encode_error::MissingAttributeSnafu { name: "Pixel Data" })?;
 
-        let frame_data = pixeldata_uncompressed
-            .get(frame_size * frame as usize..frame_size * (frame as usize + 1))
-            .whatever_context("Frame index out of bounds")?;
+        let one_bit_frame;
+        let frame_data = if bits_allocated == 1 {
+            let pixels = cols as usize * rows as usize * samples_per_pixel as usize;
+            one_bit_frame =
+                one_bit::frame(&pixeldata_uncompressed, pixels * frame as usize, pixels)
+                    .whatever_context("Frame index out of bounds")?;
+            one_bit_frame.as_slice()
+        } else {
+            pixeldata_uncompressed
+                .get(frame_size * frame as usize..frame_size * (frame as usize + 1))
+                .whatever_context("Frame index out of bounds")?
+        };
 
         let len_before = dst.len();
 

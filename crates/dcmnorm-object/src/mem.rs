@@ -124,6 +124,11 @@ impl InMemDicomObject {
         self.elements.iter()
     }
 
+    /// Iterate over all elements, in tag order, to change their values. The tags must stay.
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut InMemElement> {
+        self.elements.iter_mut()
+    }
+
     /// The number of top-level elements in this object.
     pub fn len(&self) -> usize {
         self.elements.len()

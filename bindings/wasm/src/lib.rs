@@ -225,6 +225,10 @@ export interface RenderFrameOptions {
   applyIccProfile?: boolean;
   pad?: boolean;
   padColor?: [number, number, number];
+  /**
+   * In output pixels, but for a tile of a whole slide image in pixels of the total pixel matrix,
+   * before any region or scaling.
+   */
   boundingBoxes?: BoundingBoxOption[];
   boundingBoxColor?: [number, number, number];
 }
@@ -392,6 +396,9 @@ export interface RenderWsiOptions {
   opticalPath?: number;
   /** Refuse outputs over this many pixels (default 100,000,000). */
   maxOutputPixels?: number;
+  /** Filled boxes over the picture, in its output pixels. */
+  boundingBoxes?: BoundingBoxOption[];
+  boundingBoxColor?: [number, number, number];
   /** Monochrome slides only; default is the full BitsStored range. */
   windowCenter?: number;
   windowWidth?: number;
@@ -636,6 +643,18 @@ struct BoundingBoxInput {
     height: BoxLengthInput,
 }
 
+fn bounding_boxes(boxes: Vec<BoundingBoxInput>) -> Result<Vec<BoundingBox>, JsError> {
+    let parsed = boxes.into_iter().map(|b| {
+        Ok(BoundingBox {
+            x: b.x,
+            y: b.y,
+            width: b.width.into_box_length()?,
+            height: b.height.into_box_length()?,
+        })
+    });
+    parsed.collect()
+}
+
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RegionInput {
@@ -718,16 +737,7 @@ impl RenderFrameOptionsInput {
             pipeline_options.bounding_box_color = color;
         }
         if let Some(boxes) = self.bounding_boxes {
-            let mut parsed_boxes = Vec::with_capacity(boxes.len());
-            for b in boxes {
-                parsed_boxes.push(BoundingBox {
-                    x: b.x,
-                    y: b.y,
-                    width: b.width.into_box_length()?,
-                    height: b.height.into_box_length()?,
-                });
-            }
-            pipeline_options.bounding_boxes = parsed_boxes;
+            pipeline_options.bounding_boxes = bounding_boxes(boxes)?;
         }
         Ok((format, pipeline_options))
     }
@@ -771,10 +781,12 @@ struct RenderWsiOptionsInput {
     window_center: Option<f64>,
     window_width: Option<f64>,
     apply_icc_profile: Option<bool>,
+    bounding_boxes: Option<Vec<BoundingBoxInput>>,
+    bounding_box_color: Option<[u8; 3]>,
 }
 
 impl RenderWsiOptionsInput {
-    fn into_wsi_options(self) -> (Option<String>, WsiRenderOptions) {
+    fn into_wsi_options(self) -> Result<(Option<String>, WsiRenderOptions), JsError> {
         let mut render = RenderPipelineOptions {
             region: self.region.map(Region::from),
             output_width: self.output_width,
@@ -783,6 +795,8 @@ impl RenderWsiOptionsInput {
             window_center: self.window_center,
             window_width: self.window_width,
             show_overlays: false,
+            bounding_boxes: bounding_boxes(self.bounding_boxes.unwrap_or_default())?,
+            bounding_box_color: self.bounding_box_color.unwrap_or_default(),
             ..Default::default()
         };
         if let Some(quality) = self.jpeg_quality {
@@ -809,7 +823,7 @@ impl RenderWsiOptionsInput {
                 .map(|value| value as u64)
                 .unwrap_or(DEFAULT_WSI_MAX_OUTPUT_PIXELS),
         };
-        (self.format, options)
+        Ok((self.format, options))
     }
 }
 
@@ -882,7 +896,7 @@ fn render_wsi_js(
     options: Option<JsRenderWsiOptions>,
 ) -> Result<JsRenderedWsi, JsError> {
     let opts: RenderWsiOptionsInput = parse_optional(options.map(JsValue::from))?;
-    let (format_str, wsi_options) = opts.into_wsi_options();
+    let (format_str, wsi_options) = opts.into_wsi_options()?;
     let (format, mime_type) = parse_render_output_format(format_str.as_deref())?;
     let WsiRenderOutput {
         frame,
