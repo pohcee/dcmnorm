@@ -1,0 +1,138 @@
+// A prior registered to the current study in the real page, by dcmnorm-wasm in the registration's own worker: the linked
+// panes show the same anatomy, scrolling and decoding go on while it runs, a prior of other anatomy stays "Not aligned",
+// and the worker is gone when it has nothing to do or the study is closed. Synthetic bodies (registration-fixtures.mjs).
+const fs = require("node:fs");
+const path = require("node:path");
+const { test, expect } = require("./fixtures");
+const { openFolder } = require("./write-helpers");
+
+const ORG = "1.2.826.0.1.3680043.10.1512.78";
+const GRID = { cols: 128, rows: 104, slices: 110, spacing: 3, step: 2.5, centre: [0, 10, 60] };
+const registrationWorkers = (page) => page.workers().filter((w) => w.url().endsWith("/registration-worker.js")).length;
+
+// The current study (2) and one prior (1) of one patient, in two panes side by side; -> the transform that aligns them.
+async function openPair(page, testInfo, { prior = {}, degrees = [0, 0, 4], moved = [9, -7, 22], idleMs = null } = {}) {
+  const F = await import("../fixtures.mjs");
+  const R = await import("../registration-fixtures.mjs");
+  const wasm = await F.loadWasm();
+  const truth = R.transform(degrees, moved);
+  const dir = testInfo.outputPath("studies");
+  const write = (n, volume) => {
+    for (const f of R.bodyFiles(wasm, { volume, study: `${ORG}.${n}`, series: `${ORG}.${n}.1`, date: `2026110${n}`, seriesNumber: n })) {
+      const out = path.join(dir, String(n), f.path.replaceAll("/", "_"));
+      fs.mkdirSync(path.dirname(out), { recursive: true });
+      fs.writeFileSync(out, f.bytes);
+    }
+  };
+  write(2, R.bodyVolume("CT", GRID));
+  write(1, R.bodyVolume("CT", { ...GRID, ...prior }, truth));
+  if (idleMs !== null) {
+    await page.route("**/src/core/decode/registration-jobs.js", async (route) => {
+      const response = await route.fetch({ maxRetries: 3 });
+      const body = await response.text();
+      expect(body).toContain("const IDLE_MS = 30000;");
+      await route.fulfill({ response, body: body.replace("const IDLE_MS = 30000;", `const IDLE_MS = ${idleMs};`) });
+    });
+  }
+  await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
+  await openFolder(page, dir);
+  await expect(page.locator("#local-start")).toBeHidden({ timeout: 30000 });
+  const thumb = (n) => page.locator(`.thumb-item[data-study-uid="${ORG}.${n}"]`).first();
+  await page.evaluate(() => { viewportGrid.setLinkEnabled(false); viewportGrid.setLayout("1x2"); viewportGrid.setActiveIndex(0); });
+  for (const [i, n] of [[0, 2], [1, 1]]) {
+    await page.evaluate((index) => viewportGrid.setActiveIndex(index), i);
+    await expect(thumb(n)).toBeVisible({ timeout: 30000 });
+    await thumb(n).click();
+    const pane = page.locator(".viewport-pane").nth(i);
+    const shown = () => page.evaluate((index) => viewportGrid.controllers[index].studyEntry?.studyInstanceUID, i);
+    await expect.poll(shown, { timeout: 30000 }).toBe(`${ORG}.${n}`);
+    await expect(pane.locator(".hud-quality")).toHaveText(/lossless/i, { timeout: 30000 });
+  }
+  await page.evaluate(() => viewportGrid.setActiveIndex(0));
+  return { truth, R };
+}
+
+const line = (page) => page.locator(".viewport-pane").nth(1).locator(".hud-registration");
+const link = (page, on = true) => page.evaluate((value) => viewportGrid.setLinkEnabled(value), on);
+const edge = (page) => page.evaluate(() => [...viewportGrid.paneLink.registry.edges.values()].map(({ matrix, source, type, quality }) => ({ matrix, source, type, quality }))[0] || null);
+
+test("a prior is aligned while the reader scrolls on; the rigid run is the reader's to accept", async ({ page }, testInfo) => {
+  test.setTimeout(120000);
+  const { truth, R } = await openPair(page, testInfo);
+  expect(registrationWorkers(page)).toBe(0);
+
+  // The current pane is scrolled, and an image of each study decoded, as long as the line says that it runs.
+  const during = await page.evaluate(async () => {
+    const c = viewportGrid.controllers[0];
+    const registration = viewportGrid.paneLink.registration;
+    const look = new OffscreenCanvas(64, 64).getContext("2d", { willReadFrequently: true });
+    const pictures = new Set();
+    const out = { steps: 0, decoded: 0, pictures: 0, longestMs: 0 };
+    const pending = () => [...registration.status.values()].some((s) => s.state === "pending");
+    const sops = viewportGrid.controllers.map((x) => x.getSelectedImageInstance().sopInstanceUID.replace(/\.\d+$/, ""));
+    viewportGrid.setLinkEnabled(true);
+    out.line = document.querySelectorAll(".hud-registration")[1].textContent;
+    while (pending()) {
+      const at = performance.now();
+      c.navigateSeriesImages(1);
+      await c.renderCurrentSeriesImage();
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      const canvas = c.getGpuCanvasElement();
+      look.drawImage(canvas, 0, 0, canvas.width, canvas.height, 0, 0, 64, 64);
+      const decoded = await Promise.all(sops.map((sop) => studySource._decodeForTest(`${sop}.${1 + (out.steps % 100)}`)));
+      if (!pending()) break;
+      pictures.add(look.getImageData(0, 0, 64, 64).data.join(""));
+      out.steps += 1;
+      out.decoded += decoded.length;
+      out.longestMs = Math.max(out.longestMs, performance.now() - at);
+    }
+    return { ...out, pictures: pictures.size };
+  });
+  testInfo.annotations.push({ type: "while it ran", description: JSON.stringify(during) });
+  console.log(`while it ran: ${JSON.stringify(during)}`);
+  expect(during.line).toBe("Registering…");
+  expect(during.steps).toBeGreaterThan(5);
+  expect(during.pictures).toBeGreaterThan(5);
+
+  await expect(line(page)).toHaveText(/^Registered: auto/, { timeout: 60000 });
+  const auto = await edge(page);
+  expect(auto.type).toBe("rigid");
+  expect(R.errorMm(auto.matrix, truth)).toBeLessThan(3);
+  expect(registrationWorkers(page)).toBe(1);
+
+  await page.evaluate(() => viewportGrid.paneLink.registration.perform("rigid", viewportGrid.controllers[1]));
+  await expect(line(page)).toHaveText(/^Rigid preview · good · Enter accept/, { timeout: 60000 });
+  await page.keyboard.press("Enter");
+  await expect(line(page)).toHaveText(/^Registered: rigid/);
+  expect(R.errorMm((await edge(page)).matrix, truth)).toBeLessThan(3);
+});
+
+test("a prior of other anatomy isn't aligned; the worker ends when idle", async ({ page }, testInfo) => {
+  test.setTimeout(120000);
+  await openPair(page, testInfo, { prior: { centre: [0, 10, -520], slices: 80 }, idleMs: 300 });
+  await link(page);
+  await expect(line(page)).toHaveText(/^Not aligned/, { timeout: 60000 });
+  const captured = await edge(page);
+  expect(captured.source).toBe("captured");
+  expect(captured.quality.unconfirmed).toBe(true);
+  await expect.poll(() => registrationWorkers(page)).toBe(0);
+  await page.evaluate(() => viewportGrid.paneLink.registration.perform("rigid", viewportGrid.controllers[1]));
+  // The answer is a preview that Enter doesn't take, or that the two have nothing in common.
+  await expect.poll(() => page.evaluate(() => !viewportGrid.paneLink.registration._rigidRun), { timeout: 60000 }).toBe(true);
+  await page.keyboard.press("Enter");
+  expect(await page.evaluate(() => [...viewportGrid.paneLink.registry.edges.values()].some((e) => e.source !== "captured" && !e.provisional))).toBe(false);
+});
+
+test("linking off, or the study closed, ends a run at once with its worker", async ({ page }, testInfo) => {
+  test.setTimeout(120000);
+  await openPair(page, testInfo);
+  await link(page);
+  await expect.poll(() => registrationWorkers(page)).toBe(1);
+  await link(page, false);
+  await expect.poll(() => registrationWorkers(page)).toBe(0);
+  expect(await edge(page)).toBe(null);
+  await link(page);
+  await expect.poll(() => registrationWorkers(page)).toBe(1);
+  await page.evaluate(() => studySource.close());
+  await expect.poll(() => registrationWorkers(page)).toBe(0);
+});

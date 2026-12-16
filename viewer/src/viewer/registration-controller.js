@@ -10,9 +10,10 @@
  *   3. the automatic estimate: render-server `studies.register` mode "estimate" (dcmnorm's translation
  *      estimate, CT/MR/PT and cross-modality: z from 1D profiles along the patient axis, x/y from body centroids), used
  *      when its confidence is at least FR_AUTO_MIN_CONFIDENCE;
- *      The server checks the estimate with a rigid registration from several starts and returns that instead
- *      (type "rigid", rotation included) when it is good, or fair and consistent: on public CT/PT/MR pairs with partial
- *      overlap or different FOV truncation the estimate alone was 150-200 mm wrong.
+ *      The server (for local files src/core/decode/registration-match.js) checks the estimate with a rigid
+ *      registration from several starts and returns that instead (type "rigid", rotation included) when it is good, or
+ *      fair and consistent: on public CT/PT/MR pairs with partial overlap or different FOV truncation the estimate
+ *      alone was 150-200 mm wrong.
  *   4. capture on link: the two panes' current slice centres taken as the same anatomy - the fallback when the
  *      server finds no registration. It is UNCONFIRMED (quality.unconfirmed): often two unrelated levels (both panes on
  *      image 1), so the HUD says "Not aligned · click to align", the status bar says how, it is never a rigid seed and
@@ -226,7 +227,10 @@ class PaneRegistration {
     this.frames = new Map(); // frame key -> { studyUid, seriesUid, forUid, patientId, modality }
     this.adjusting = null; // { controller, movingKey, fixedKey, before }
     this.preview = null; // { movingKey, fixedKey, before, result, label }
-    this._rigidRun = null; // { pairKey, token }: the rigid run whose result is still wanted
+    // The runs whose result is still wanted: { pairKey, movingKey, fixedKey, requestId }. One that isn't any more is
+    // cancelled at the source (_drop), and an answer that comes all the same is ignored.
+    this._rigidRun = null;
+    this._autoRuns = new Map(); // pairKey -> the automatic run
     this._regStudies = new Map(); // studyUid -> the metadata whose REG objects were read (a reload is read again)
     this._regSeen = new Set(); // REG SOP Instance UIDs already put into the graph
     this._edited = new Set(); // pairKeys the reader edited since their last save to the study
@@ -248,6 +252,40 @@ class PaneRegistration {
   close() {
     if (this._doc) this._doc.removeEventListener("dv:study-metadata-changed", this._onMetadataChanged);
     this._doc = null;
+    this._dropRuns();
+  }
+
+  // The source stops working on `run`, where it can.
+  _drop(run) {
+    const source = this.grid && this.grid.source;
+    if (run.requestId && source && typeof source.cancel === "function") source.cancel([run.requestId]);
+  }
+
+  // The automatic run of a pair is no longer wanted.
+  _dropAuto(pairKey) {
+    const run = this._autoRuns.get(pairKey);
+    if (!run) return;
+    this._autoRuns.delete(pairKey);
+    this.status.delete(pairKey);
+    this._drop(run);
+  }
+
+  // The rigid run is no longer wanted.
+  _dropRigid() {
+    const run = this._rigidRun;
+    if (!run) return;
+    this._rigidRun = null;
+    if (this.status.get(run.pairKey) && this.status.get(run.pairKey).kind === "rigid") this.status.delete(run.pairKey);
+    this._drop(run);
+  }
+
+  // Every run that is no longer wanted: all of them, or with `panes` those of a pair that is no longer on screen. While a
+  // pane's series is still loading, what it will show isn't known.
+  _dropRuns(panes = null) {
+    if (panes && panes.some((p) => !p.key && p.controller.selectedSeries)) return;
+    const gone = (run) => !panes || ![run.movingKey, run.fixedKey].every((key) => panes.some((p) => p.key === key));
+    [...this._autoRuns.values()].filter(gone).forEach((run) => this._dropAuto(run.pairKey));
+    if (this._rigidRun && gone(this._rigidRun)) this._dropRigid();
   }
 
   // Whether the grid's StudySource can do `capability` (study-source.js); none, or one without can, can.
@@ -324,13 +362,16 @@ class PaneRegistration {
   // ---- Keeping the graph filled (PaneLinkController.refreshOverlays -> update) ----
 
   linkChanged(enabled) {
-    if (!enabled) this._endInteraction();
+    if (enabled) return;
+    this._endInteraction();
+    this._dropRuns();
   }
 
   update() {
     const panes = this._panes();
     // A pane that left its plane (3D: no basis, no linking) or its series ends an adjustment there.
     if (this.adjusting && !this._volumetric(this._pane(this.adjusting.controller, panes))) this.cancelAdjust({ quiet: true });
+    this._dropRuns(panes);
     if (this.link.enabled) {
       this._readDicomRegistrations(panes);
       const storedReady = this._loadStored(panes);
@@ -426,13 +467,16 @@ class PaneRegistration {
 
   _autoRegister(fixed, moving, { force = false } = {}) {
     const pairKey = frPairKey(moving.key, fixed.key);
+    this._dropAuto(pairKey);
+    const run = { pairKey, movingKey: moving.key, fixedKey: fixed.key, requestId: null };
+    this._autoRuns.set(pairKey, run);
     this.status.set(pairKey, { state: "pending", kind: "auto" });
     this._renderAll();
     // Slices: image instances, or the frames of an enhanced multi-frame object.
     const images = (p) => getSeriesImageInstances(p.controller.selectedSeries || { instances: [] })
       .reduce((sum, instance) => sum + (typeof getFrameCountForInstance === "function" ? getFrameCountForInstance(instance) : 1), 0);
     const single = images(moving) < 2 || images(fixed) < 2;
-    const run = single
+    const asked = single
       ? Promise.reject(Object.assign(new Error("single image"), { code: "SINGLE_IMAGE" }))
       : this.request("studies.register", {
         studyInstanceUID: fixed.descriptor.studyInstanceUID,
@@ -441,7 +485,9 @@ class PaneRegistration {
         mode: "estimate",
         priority: "texture",
       });
-    return Promise.resolve(run).then((result) => {
+    run.requestId = (asked && asked.requestId) || null;
+    return Promise.resolve(asked).then((result) => {
+      if (this._autoRuns.get(pairKey) !== run) return; // dropped
       const confidence = Number(result && result.confidence);
       if (!result || !frIsMatrix(result.matrix) || !(confidence >= FR_AUTO_MIN_CONFIDENCE)) {
         throw Object.assign(new Error("not confident"), { code: "LOW_CONFIDENCE", confidence });
@@ -462,10 +508,12 @@ class PaneRegistration {
       }, { force });
       this.status.set(pairKey, { state: "done", kind: "auto" });
     }).catch((error) => {
+      if (this._autoRuns.get(pairKey) !== run) return; // dropped
       // Fallback: capture on link, UNCONFIRMED: the HUD and the status bar say how to align it.
       const note = error && error.code === "LOW_CONFIDENCE" ? "no confident automatic match"
         : error && error.code === "SINGLE_IMAGE" ? "single image"
-          : error && error.code === "REGISTRATION_NO_OVERLAP" ? "no overlap found" : "automatic registration unavailable";
+          : error && error.code === "REGISTRATION_TOO_FEW_SLICES" ? "too few slices"
+            : error && error.code === "REGISTRATION_NO_OVERLAP" ? "no overlap found" : "automatic registration unavailable";
       const panes = this._panes();
       const m = this._pane(moving.controller, panes);
       const f = this._pane(fixed.controller, panes);
@@ -473,7 +521,11 @@ class PaneRegistration {
         this.setStatus("The prior could not be registered automatically: it is linked at the positions the panes showed, which may not be the same anatomy. Click its \"Not aligned\" line > Align by scrolling: scroll the prior to the current's anatomy, then Enter.");
       }
       this.status.set(pairKey, { state: "failed", kind: "auto", note });
-    }).finally(() => this.link.refreshOverlays());
+    }).finally(() => {
+      if (this._autoRuns.get(pairKey) !== run) return;
+      this._autoRuns.delete(pairKey);
+      this.link.refreshOverlays();
+    });
   }
 
   // Slice centres (MPR: the plane's origin, already its centre) of two panes taken as the same anatomy.
@@ -580,11 +632,7 @@ class PaneRegistration {
   _endInteraction({ keepPreview = false } = {}) {
     if (this.adjusting) this.cancelAdjust({ quiet: true });
     if (this.preview && !keepPreview) this.rejectRigid({ quiet: true });
-    if (this._rigidRun && !keepPreview) {
-      const run = this._rigidRun;
-      this._rigidRun = null;
-      if (this.status.get(run.pairKey) && this.status.get(run.pairKey).kind === "rigid") this.status.delete(run.pairKey);
-    }
+    if (!keepPreview) this._dropRigid();
   }
 
   perform(id, controller) {
@@ -606,6 +654,7 @@ class PaneRegistration {
     }
     if (id === "save") return this.saveToStudy(controller);
     this._endInteraction();
+    this._dropAuto(pair.pairKey);
     if (id === "capture") {
       const fresh = this._panes();
       const p = this._pairFor(controller, fresh);
@@ -638,7 +687,9 @@ class PaneRegistration {
     const pair = this._pairFor(controller, panes);
     if (!pair) return null;
     const readingKey = this._readingPane(panes).key;
-    if (!this.registry.getEdge(pair.moving.key, readingKey)) this._capture(pair.moving, pair.fixed, { force: true });
+    this._dropAuto(pair.pairKey);
+    // Unconfirmed until Enter: Esc leaves the pair not aligned.
+    if (!this.registry.getEdge(pair.moving.key, readingKey)) this._capture(pair.moving, pair.fixed, { force: true, unconfirmed: true });
     const before = this.registry.getEdge(pair.moving.key, readingKey);
     this.adjusting = { controller, movingKey: pair.moving.key, fixedKey: readingKey, before: before ? { ...before.edge } : null };
     this.setStatus("Adjust registration: scroll this pane (only this one moves) until it shows the same anatomy as the current study; arrow keys move it sideways, Shift+Up/Down up and down. Enter keeps, Esc cancels.");
@@ -746,19 +797,21 @@ class PaneRegistration {
     const readingKey = this._readingPane(panes).key;
     const current = this.registry.getEdge(pair.moving.key, readingKey);
     const seed = current && !frIsUnconfirmed(current.edge) && !current.edge.provisional ? current.matrix : null;
-    const run = { pairKey: pair.pairKey, token: {} };
+    const run = { pairKey: pair.pairKey, movingKey: pair.moving.key, fixedKey: readingKey, requestId: null };
     this._rigidRun = run;
     this.status.set(pair.pairKey, { state: "pending", kind: "rigid" });
     this._renderAll();
     this.setStatus("Rigid registration running…");
-    return Promise.resolve(this.request("studies.register", {
+    const asked = this.request("studies.register", {
       studyInstanceUID: pair.fixed.descriptor.studyInstanceUID,
       fixed: { studyInstanceUID: pair.fixed.descriptor.studyInstanceUID, seriesInstanceUID: pair.fixed.descriptor.seriesInstanceUID },
       moving: { studyInstanceUID: pair.moving.descriptor.studyInstanceUID, seriesInstanceUID: pair.moving.descriptor.seriesInstanceUID },
       mode: "rigid",
       ...(seed ? { initialMatrix: seed } : {}),
       priority: "texture",
-    })).then((result) => {
+    });
+    run.requestId = (asked && asked.requestId) || null;
+    return Promise.resolve(asked).then((result) => {
       if (this._rigidRun !== run) return; // superseded: the reader started something else meanwhile
       this._rigidRun = null;
       if (!result || !frIsMatrix(result.matrix)) throw new Error("no result");
