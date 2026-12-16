@@ -208,6 +208,16 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
   Node binding returns the same index and decoded bytes, and `test/frames/expected.json` (kept by
   it) is what the Python and Java tests and the CLI's `--index-frames` are checked against. Errors carry a `code` (the
   table in `src/frames.rs`).
+  For a file that is still arriving, `indexFrames(source, { availableBytes })` indexes its first
+  `availableBytes` bytes and reads nothing past them; `source.size` is still the whole file's, so
+  pass `{ size, read }`. The result is the beginning of the whole index: `complete: false`, the
+  `spans` of the frames known to be whole in the prefix, and `needBytes`, the smallest prefix that
+  could give more. In a prefix that ends inside the header `pixel` and `spans` are null. A cut at
+  the prefix is never an error; damage inside it is the one the whole file gives. Once all of Pixel
+  Data is there the result is the whole file's and has no `needBytes`. An encapsulated frame is
+  listed once the next one's start (its item header and first 8 bytes) is there. A file with
+  several fragments per frame and no offset table gives no more than the frames before the first
+  such frame until it has more fragments than frames: which fragments belong together isn't known earlier.
 - Video, for a page that decodes in pieces: `indexVideo(source)` reads a file once and returns
   its frames, rate, segments, what is lost around the stream and which frames are unreadable.
   `new VideoSegmentDecoder(bytes, segment.index, index, firstFrame, frameCount)` then gives the

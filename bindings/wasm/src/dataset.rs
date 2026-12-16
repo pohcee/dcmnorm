@@ -221,6 +221,8 @@ pub(crate) struct JsRandomAccess {
     target: JsValue,
     read: Function,
     size: u64,
+    /// Where reads end: `size`, or less when the rest isn't there yet.
+    readable: u64,
     position: u64,
     cache: Vec<u8>,
     cache_start: u64,
@@ -281,10 +283,10 @@ impl JsRandomAccess {
 
 impl Read for JsRandomAccess {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        if buffer.is_empty() || self.position >= self.size {
+        if buffer.is_empty() || self.position >= self.readable {
             return Ok(0);
         }
-        let remaining = self.size - self.position;
+        let remaining = self.readable - self.position;
         let cache_end = self.cache_start + self.cache.len() as u64;
         if self.position < self.cache_start || self.position >= cache_end {
             if buffer.len() >= CHUNK {
@@ -372,11 +374,20 @@ impl SourceInput {
             target: value.clone(),
             read,
             size: size as u64,
+            readable: size as u64,
             position: 0,
             cache: Vec::new(),
             cache_start: 0,
             failure: failure.clone(),
         }))
+    }
+
+    /// Never asks a random-access source for a byte at or past `available` (its read-ahead
+    /// included); its size stays the whole file's.
+    pub(crate) fn limit_reads(&mut self, available: u64) {
+        if let Self::Random(reader) = self {
+            reader.readable = reader.size.min(available);
+        }
     }
 
     /// The source as one `Read + Seek` (a `Cursor` over the bytes, or the random-access adapter).

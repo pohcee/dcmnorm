@@ -64,8 +64,15 @@ export interface FrameIndex {
   valueOffset: number;
   /** Native: declared length; encapsulated: through the end of the delimiter item. */
   valueLength: number;
-  /** false: the source ends inside Pixel Data. */
+  /** false: the source (or the prefix that is there, see needBytes) ends inside Pixel Data or before it. */
   complete: boolean;
+  /**
+   * Only with the availableBytes option, when the prefix ends before the index does: the smallest prefix that could
+   * give more. Until then the rest is the beginning of the whole file's index: spans lists the first frames, those
+   * known to be whole (none: empty). pixel and spans are null, with unsupported null, while the header isn't all
+   * there. valueLength and fragments aren't final, and method is null until it's known.
+   */
+  needBytes?: number;
   method: 'native' | 'eot' | 'bot' | 'scan' | null;
   /** [offset0, length0, offset1, length1, ...], absolute file offsets. */
   spans: Float64Array | null;
@@ -117,6 +124,11 @@ export interface IndexFramesOptions {
   window?: number;
   /** Trust the Extended / Basic Offset Table when they validate (default true); false always scans. */
   useOffsetTables?: boolean;
+  /**
+   * Only bytes [0, availableBytes) are there yet: nothing beyond is read, and frames that aren't whole in them are left
+   * out (see FrameIndex.needBytes). The source's size is the whole file's. Its size or more: as without the option.
+   */
+  availableBytes?: number;
 }
 "#;
 
@@ -287,6 +299,9 @@ fn index_to_js(index: FrameIndex) -> Result<JsValue, JsValue> {
     set(&object, "valueOffset", index.value_offset as f64);
     set(&object, "valueLength", index.value_length as f64);
     set(&object, "complete", index.complete);
+    if let Some(need) = index.need_bytes {
+        set(&object, "needBytes", need as f64);
+    }
     set(
         &object,
         "method",
@@ -336,6 +351,9 @@ fn index_to_js(index: FrameIndex) -> Result<JsValue, JsValue> {
 /// the fragment item headers, never the pixel data. `source` is a `Uint8Array`, an `ArrayBuffer`
 /// or a random-access `{ size, read(offset, length) }`.
 ///
+/// `options.availableBytes` indexes a prefix of a source that is still arriving: the result has
+/// the frames that are whole in it and `needBytes`; a cut at its end is never an error.
+///
 /// Throws an `Error` with `code` `DV_FRAMES_IMPOSSIBLE` (NumberOfFrames the Pixel Data can't
 /// hold), `DV_FRAMES_IO` (the source's `read` failed) or `DV_FRAMES_INVALID` (not readable).
 #[wasm_bindgen(js_name = indexFrames)]
@@ -365,9 +383,24 @@ pub fn index_frames_js(
             )
         })?;
     }
+    if let Some(available) = get(&options, "availableBytes")? {
+        let value = available
+            .as_f64()
+            .filter(|n| n.fract() == 0.0 && (0.0..=9_007_199_254_740_991.0).contains(n))
+            .ok_or_else(|| {
+                coded(
+                    "DV_FRAME_ARGUMENT",
+                    "options.availableBytes must be a whole number of bytes",
+                )
+            })?;
+        parsed.available = Some(value as u64);
+    }
     let failure = Failure::default();
     let mut input = SourceInput::parse(&source.into(), &failure, "source")
         .map_err(|error| coded("DV_FRAME_ARGUMENT", &message_of(&error)))?;
+    if let Some(available) = parsed.available {
+        input.limit_reads(available);
+    }
     let index = index_frames(&mut *input.reader(), &parsed)
         .map_err(|error| index_error(&error, &failure))?;
     if let Some(error) = failure.take_error(|message| coded("DV_FRAMES_IO", message)) {
