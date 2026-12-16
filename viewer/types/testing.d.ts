@@ -1,6 +1,6 @@
 // dcmnorm-viewer/testing: the conformance kit (docs/viewer.md "Testing a host's storage"). For tests, in a page.
 import type { mount } from "./index.js";
-import type { DicomJson, InstanceState, StudySnapshot, StudyStorage, StudySummary } from "./contract.js";
+import type { DicomJson, DicomJsonElement, InstanceState, StudySnapshot, StudyStorage, StudySummary } from "./contract.js";
 
 /** An object of a study, as a storage gets it. */
 export interface TestObject {
@@ -23,7 +23,10 @@ export interface TestObject {
 /** How the suite gets objects into the storage under test. A method may return a promise, which is awaited. */
 export interface ConformanceHost {
   storage: StudyStorage;
-  /** The objects are known, with their headers and no bytes. Called again for a study: these are added. */
+  /**
+   * The objects are known, with their headers and no bytes. Called again for a study: these are added. After
+   * `clear` the person may see the study, also where it was taken back before.
+   */
   list(
     studyUid: string,
     objects: TestObject[],
@@ -31,36 +34,84 @@ export interface ConformanceHost {
   ): unknown;
   /** The object's first `available` bytes are there; left out, all of it is. */
   arrive(object: TestObject, available?: number): unknown;
-  /** The study is taken back. */
+  /**
+   * The study is taken back: every open handle is told `revoked`, and `open` refuses the study
+   * (DV_ACCESS_DENIED, or DV_STUDY_NOT_FOUND where it is deleted).
+   */
   revoke(studyUid: string, reason: "access"): unknown;
-  /** Deletes the study's files. Rejects while one of them is open. */
+  /**
+   * The study is gone, with every file that was ever its own. Rejects while one of them is open: by that the suite finds a file
+   * that is never closed. Also called before a case, for what an earlier run left.
+   */
   clear(studyUid: string): unknown;
+
+  // What may happen to a study later. Without one of these its case is skipped, and the result says what wasn't checked.
+
+  /**
+   * Another file came for the same SOP Instance UID: `object` has its bytes, its header is the same. The old file isn't given
+   * any more; `arrive(object)` follows, and may have nothing left to do.
+   */
+  replace?(object: TestObject): unknown;
+  /** Attributes were corrected: `objects` have the new headers (and the bytes they had). */
+  correct?(studyUid: string, objects: TestObject[], more: { summary: StudySummary }): unknown;
+  /** The object can't be fetched. `arrive(object)` follows: a later attempt succeeded. */
+  fail?(object: TestObject, error: NonNullable<InstanceState["error"]>): unknown;
+  /** The bytes from `available` on (or more) were no good and are gone. `arrive(object)` follows. */
+  withdraw?(object: TestObject, available: number): unknown;
+  /** The object is no longer part of the study. */
+  remove?(object: TestObject): unknown;
+  /** The patient's other studies: what `storage.related(studyUid)` has to name. They are listed before. */
+  relate?(studyUid: string, summaries: StudySummary[]): unknown;
 }
+
+/** A case's number in the contract (section 11), or its name. */
+export type CaseId = number | string;
 
 export interface ConformanceResult {
-  /** The case's number in the contract (section 11). */
-  id: number;
+  id: CaseId;
   title: string;
-  ok: boolean;
+  /** `null`: the case was skipped, and nothing is known of what it checks. */
+  ok: boolean | null;
   /** What wasn't so. */
   error?: string;
+  /** With `error`: the sentence of the contract that it breaks, after the number of its section. */
+  contract?: string;
+  /** Why the case was skipped, and what wasn't checked. */
+  skipped?: string;
+  /** Of a case that passed, to be read: what took long, what couldn't be checked, a change that no event told of. */
+  note?: string;
 }
 
-export const CASES: readonly { readonly id: number; readonly title: string }[];
+export interface ConformanceCase {
+  readonly id: CaseId;
+  readonly title: string;
+  /** Without one of these it is skipped: optional methods of `ConformanceHost`, and "mount". */
+  readonly needs: readonly string[];
+  /** What nobody has looked at when it is skipped. */
+  readonly unchecked: string;
+}
 
-/** Runs the cases one after the other, in `element`, which is empty and has a height. A failed case doesn't reject. */
+export const CASES: readonly ConformanceCase[];
+
+/**
+ * Runs the cases one after the other, in `element`, which is empty and has a height. A failed case doesn't reject. Without
+ * `mount` and `element` the cases that look at the viewer are skipped.
+ */
 export function runConformance(options: {
-  mount: typeof mount;
-  element: Element;
+  mount?: typeof mount;
+  element?: Element;
   host: ConformanceHost;
-  /** The `id`s to run. Default: all. */
-  only?: number[] | null;
+  /** The `id`s to run; an unknown one is a TypeError. Default: all. */
+  only?: CaseId[] | null;
   /** Milliseconds for what the contract sets no limit for. Default 20000. */
   timeout?: number;
 }): Promise<ConformanceResult[]>;
 
-/** A host over the fake storage. */
-export function fakeHost(options?: { disk?: TestDisk }): ConformanceHost & { storage: FakeStorage };
+/** The results as text, for a log: each case, what failed, what wasn't checked. */
+export function conformanceReport(results: ConformanceResult[]): string;
+
+/** A host over the fake storage, with every optional method. */
+export function fakeHost(options?: { disk?: TestDisk }): Required<ConformanceHost> & { storage: FakeStorage };
 
 // ---- a storage to play the host with --------------------------------------------------------------------------------
 
@@ -88,6 +139,8 @@ export interface FakeStorage extends StudyStorage {
   study(studyUid: string): FakeStudy;
   /** What `related(studyUid)` answers. */
   relate(studyUid: string, summaries: StudySummary[] | Promise<StudySummary[]>): void;
+  /** Deletes the study and its files, and `related()` doesn't name it any more. Rejects while one of them is open. */
+  clear(studyUid: string): Promise<void>;
 }
 
 export interface FakeStudy {
@@ -131,6 +184,24 @@ export function createFakeStorage(options?: { disk?: TestDisk; contract?: string
 
 // ---- synthetic studies ----------------------------------------------------------------------------------------------
 
+/** For objects of one's own: a UID under the kit's root. The kit's studies are `uid(n)`, the suite's `uid(101)` and on. */
+export function uid(...numbers: (number | string)[]): string;
+
+/**
+ * A Part 10 file (Explicit VR Little Endian) of DICOM JSON elements: SOP Class and Instance UID at least. An element with a
+ * binary value has `bytes` in place of `Value`.
+ */
+export function part10(elements: Record<string, DicomJsonElement & { bytes?: Uint8Array }>): Uint8Array;
+
+/** A patient that nobody is. */
+export interface SyntheticPatient {
+  name: string;
+  id: string;
+  /** DICOM DA. */
+  birthDate: string;
+  sex: string;
+}
+
 /** An image of flat grey frames, each of its own level (0 to 255, as displayed). */
 export interface SyntheticObject extends TestObject {
   levels: number[];
@@ -149,9 +220,11 @@ export function syntheticImage(options: {
   seriesDescription?: string;
   /** DICOM DA. */
   date?: string;
-  patient?: { name: string; id: string; birthDate: string; sex: string };
+  patient?: SyntheticPatient;
   /** Characters of filler in the header. */
   padding?: number;
+  /** Bytes of an ICC Profile: in the file, and marked as left out in the header. */
+  profile?: number;
 }): SyntheticObject;
 
 /** Study number `n`: a series of single images, one of one multi-frame object, one of one image. */
@@ -164,7 +237,7 @@ export function syntheticStudy(
     cols?: number;
     date?: string;
     description?: string;
-    patient?: { name: string; id: string; birthDate: string; sex: string };
+    patient?: SyntheticPatient;
   },
 ): {
   studyUid: string;
@@ -174,7 +247,11 @@ export function syntheticStudy(
   single: SyntheticObject;
 };
 
-export function summaryOf(studyUid: string, objects: TestObject[]): StudySummary;
+/** The same object with other pixels: a file that replaces it. `binary`: elements that its header leaves out, as `part10` takes them. */
+export function withLevels(object: TestObject, levels: number[], binary?: Record<string, DicomJsonElement & { bytes: Uint8Array }>): SyntheticObject;
+
+/** The summary of objects, from the first one's header. `patient`: for what that doesn't say, and where there is none. */
+export function summaryOf(studyUid: string, objects: TestObject[], patient?: SyntheticPatient): StudySummary;
 
 /** The header with some text elements (tag -> text) set, or removed (`null`). */
 export function corrected(header: DicomJson, values: Record<string, string | null>): DicomJson;
@@ -201,6 +278,8 @@ export function viewerPage(element: Element): {
   series(): Element[];
   patient(): string;
   measurements(n?: number): (string | null)[];
+  /** Draws a length, from one place of the pane to another ([x, y], each 0 to 1). */
+  measure(from: [number, number], to: [number, number], n?: number): void;
   /** Opens the n-th series of the series panel in the active pane. */
   open(n: number): void;
   /** One notch of the wheel: 1 the next image, -1 the one before. */

@@ -8,7 +8,7 @@ import type {
 } from "dcmnorm-viewer";
 import { canDecode, createPreparer, WORKERS_UNAVAILABLE } from "dcmnorm-viewer/prepare";
 import { describe, planOpen, selectPrior, selectProtocol, validate } from "dcmnorm-viewer/hanging";
-import { createFakeStorage, runConformance, syntheticStudy } from "dcmnorm-viewer/testing";
+import { conformanceReport, createFakeStorage, part10, runConformance, syntheticStudy, uid, withLevels } from "dcmnorm-viewer/testing";
 import type { ConformanceHost } from "dcmnorm-viewer/testing";
 
 const summary: StudySummary = { studyInstanceUID: "1.2.3", studyDate: "20260601", modalities: ["CT"] };
@@ -162,10 +162,18 @@ export async function conforms(element: Element, storage: StudyStorage, files: M
     arrive: async (object, available = object.size) => void files.set(object.sop, object.bytes.subarray(0, available)),
     revoke: () => files.clear(),
     clear: () => files.clear(),
+    replace: (object) => void files.set(object.sop, object.bytes),
+    fail: (object, { code, retrying }) => console.log(object.sop, code, retrying),
   };
-  const results = await runConformance({ mount, element, host, only: [1, 2] });
+  const results = await runConformance({ mount, element, host, only: [1, 2, "content"] });
+  // The cases that ask the storage alone, and what a host logs.
+  console.log(conformanceReport(await runConformance({ host })));
   const { studyUid, stack } = syntheticStudy(1, { slices: 3 });
   const fake = createFakeStorage();
   fake.study(studyUid).list(stack).fail(stack[0]!.sop, { retrying: true });
-  return results.filter((r) => !r.ok).map((r) => `${r.id} ${r.error}`);
+  // An object of the host's own, and the file that replaces one.
+  const sop = uid(1, 9);
+  const file = part10({ "00080016": { vr: "UI", Value: ["1.2.840.10008.5.1.4.1.1.7"] }, "00080018": { vr: "UI", Value: [sop] }, "00420011": { vr: "OB", bytes: new Uint8Array(4) } });
+  files.set(sop, file).set(stack[1]!.sop, withLevels(stack[1]!, [200]).bytes);
+  return results.filter((r) => !r.ok).map((r) => `${r.id} ${r.ok === null ? r.skipped : `${r.error} (${r.contract})`}`);
 }

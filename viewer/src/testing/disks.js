@@ -10,7 +10,10 @@ export function memoryDisk() {
     name: file.name,
     isSameEntry: async (other) => other.file === file,
     file,
-    getFile: async () => new Blob([file.bytes]),
+    async getFile() {
+      if (files.get(file.name) !== file) throw Object.assign(new Error("the file is not there"), { name: "NotFoundError" });
+      return new Blob([file.bytes]);
+    },
     async createSyncAccessHandle() {
       if (files.get(file.name) !== file) throw Object.assign(new Error("the file is not there"), { name: "NotFoundError" });
       file.open += 1;
@@ -62,7 +65,9 @@ export function opfsDisk(directory = `dcmnorm-viewer-testing-${Math.random().toS
       return handle;
     },
     async remove(name) {
-      await (await dir()).removeEntry(name);
+      await (await dir()).removeEntry(name).catch((error) => {
+        if (error.name !== "NotFoundError") throw error;
+      });
     },
     openHandles: () => null,
     // A file with an open access handle can't be removed: this rejects while a worker has one.
