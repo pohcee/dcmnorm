@@ -9,12 +9,12 @@ description: Read, inspect, edit, anonymize, convert, transcode, and render DICO
 
 ## Setup
 
-This skill is written for **dcmnorm 0.30.2**. Before the first `dcmnorm` or `dcmtalk` command in a session, run `dcmnorm --version` (it prints e.g. `dcmnorm 0.7.2-<build id>`).
+This skill is written for **dcmnorm 0.31.0**. Before the first `dcmnorm` or `dcmtalk` command in a session, run `dcmnorm --version` (it prints e.g. `dcmnorm 0.7.2-<build id>`).
 
-- **Found, version 0.30.2 or newer:** go ahead.
-- **Not found, or older:** stop and tell the user this skill needs the dcmnorm command-line tools (`dcmnorm` and `dcmtalk`, version 0.30.2 or newer), and that the dcmnorm project's README lists the ways to get them (a Python package of prebuilt binaries, release archives, a Debian package and a container image). Don't install anything yourself, and don't substitute another DICOM tool without asking. If the user says the tools are installed but the command isn't found, ask for the full path to the `dcmnorm` binary and use that.
+- **Found, version 0.31.0 or newer:** go ahead.
+- **Not found, or older:** stop and tell the user this skill needs the dcmnorm command-line tools (`dcmnorm` and `dcmtalk`, version 0.31.0 or newer), and that the dcmnorm project's README lists the ways to get them (a Python package of prebuilt binaries, release archives, a Debian package and a container image). Don't install anything yourself, and don't substitute another DICOM tool without asking. If the user says the tools are installed but the command isn't found, ask for the full path to the `dcmnorm` binary and use that.
 
-Only the video transfer syntaxes (MPEG-2, MPEG-4 AVC/H.264, HEVC) and `.mp4`/`.mov` output also need the `ffmpeg` command. Check `ffmpeg -version` when a task needs one of those; if it's missing, dcmnorm fails with a message saying so: tell the user that task needs ffmpeg. `dcmnorm --list-transfer-syntaxes` shows what the installed build can decode and encode.
+MPEG-2, H.264 and HEVC video and `.mp4`/`.mov` output are built in, so no video needs another program. HEVC is only read: to store a video, use H.264 or MPEG-2. `dcmnorm --list-transfer-syntaxes` shows what the installed build can decode and encode.
 
 For talking to a DICOM network peer (PACS, modality, another node) instead of local files, use the companion `dcmtalk` CLI — see [Network operations with `dcmtalk`](#network-operations-with-dcmtalk) below.
 
@@ -106,6 +106,8 @@ Edit in place with `--overwrite` (no OUTPUT argument):
 dcmnorm --overwrite --set PatientName=ANON file.dcm
 ```
 
+Values are read by VR: numbers for numeric elements (`--set Rows=512`), several separated by backslashes, and an empty value (`--set "Manufacturer="`) makes an empty element. `--set "RequestAttributesSequence[0].ScheduledProcedureStepID=A1"` reaches into a sequence that exists. Without the index it is set in every item, and a file with none gets only a warning. A value that does not fit its VR, or an indexed item that is not there, is an error and nothing is written; in a batch the other files still are.
+
 Editing flags combine freely with each other and with conversion/transcoding in one pass. A typical de-identification:
 
 ```bash
@@ -196,6 +198,8 @@ dcmnorm --redact-box 10,10,200,40 --redact-box -110,-60,100,50 \
         --redact-color 0,0,0 us.dcm redacted.png
 ```
 
+With a DICOM output the boxes are painted into every frame, and the embedded thumbnails (Icon Image Sequence) are removed, since they still show the covered pixels. Overlays are cleared inside the boxes. Other private elements and images in other sequences stay, as does identifying text in the header: look for them, and remove what should not be there. A warning on stderr names an overlay that could not be cleared, or an element that was removed as a whole. For a whole slide image, the boxes of a DICOM output are in pixels of the total pixel matrix; the slide's other files (other resolutions, label, overview) are not redacted with it, so handle each.
+
 ## Multiplanar Reformation (MPR)
 
 `--mpr` combines multiple slice files from one parallel stack (e.g. a CT/MR/PT series) into a 3D volume — honoring real `ImagePositionPatient`/`ImageOrientationPatient`/spacing, not just stacking images — and reformats a plane or a whole stack of planes out of it. Give it every slice file as INPUT with the last path as OUTPUT (shell globs work as usual):
@@ -227,7 +231,7 @@ dcmnorm --vr minip series_dir/*.dcm minip.png                   # minimum intens
 dcmnorm --vr average series_dir/*.dcm drr.png                   # ray average, DRR-like
 dcmnorm --vr composite series_dir/*.dcm bone.png                # color DVR (ct-bone preset for CT)
 dcmnorm --vr composite --vr-preset ct-angio --vr-view left --vr-rotate 0,0,15 series_dir/*.dcm angio.png
-dcmnorm --vr composite --vr-turntable 72 series_dir/*.dcm spin.mp4   # needs ffmpeg; or spin.png -> spin_000001.png...
+dcmnorm --vr composite --vr-turntable 72 series_dir/*.dcm spin.mp4   # or spin.png -> spin_000001.png...; --vr-turntable-axis horizontal tumbles it
 ```
 
 - `--vr-view anterior|posterior|left|right|superior|inferior` — where the viewer stands (default `anterior`: patient's right on the image left, head up); `--vr-rotate YAW,PITCH,ROLL` rotates from there (same convention as `--mpr`); `--vr-perspective DEG` for a perspective camera.
