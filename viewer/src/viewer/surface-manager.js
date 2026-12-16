@@ -179,8 +179,8 @@ class SurfaceManager {
     //   flight, loading, failed }
     // state: "opening" | "ready" | "blocked" | "failed" | "closed" | "taken"
     // attempt: counts its openings; what comes back for an earlier one isn't wanted any more (_wants). flight: the
-    // promise of the one under way, until the window is there and blank; loading: its page is waited for. failed: the document that
-    //   the page didn't come in.
+    //   promise of the one under way, until the window is there and blank; loading: its page is waited for. failed: the
+    //   document that the page didn't come in.
     this.surfaces = [];
     this.entry = null;
     this.hanging = null;

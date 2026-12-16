@@ -178,7 +178,7 @@ session.windows.closeAll();  // closes them; after session.close(), those that n
   patient's details. `screens()` and `openSurface()` are waited for 2 s each; what comes later is used when it comes, and
   of several answers the one to the latest question. For support the console has one line of it, with counts and no
   names: `[screens] 2 other screens: 1 in use, 1 blocked by the browser`.
-- **A window that could not be loaded.** When its script or its stylesheet is refused, it is asked for once more by itself.
+- **A window that could not be loaded.** When its script or its stylesheet is refused, it is asked for once more.
   What hasn't come after 10 s is given up: the bar says "did not load", and the window says what it is and what to do,
   without the patient. "Open screen" then loads the page in that window again, when `openSurface` returns the same one.
   Only the surface page is, and only while its script or its styles are missing: not a window with another page in it,

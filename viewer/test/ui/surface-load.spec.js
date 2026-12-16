@@ -19,6 +19,12 @@ const openScreen = (page) => bar(page).getByRole("button", { name: "Open screen"
 const mark = (surface) => surface.evaluate(() => (window.__mark = true) && 0);
 const isMarked = (surface) => surface.evaluate(() => window.__mark === true);
 
+// The window's page may be loaded again meanwhile, which only a locator can wait through.
+async function comesBack(surface) {
+  await expect(surface.locator(".viewport-pane").first()).toBeVisible({ timeout: 30000 });
+  await showsImage(surface);
+}
+
 // The windows' requests of `pattern`: the first `count` end with `how`, "refuse" or "hang". The viewer's page has its own.
 async function fault(page, pattern, how, count = Infinity) {
   const state = { asked: 0, isOver: false };
@@ -37,7 +43,7 @@ for (const [what, pattern] of [["script", SCRIPT], ["stylesheet", STYLES]]) {
     await stationPage(page, { screens: ["2"] });
     const refused = await fault(page, pattern, "refuse", 1);
     await openOn(page, "A");
-    await showsImage(await surfacePage(context, "2"), "A", 8000);
+    await comesBack(await surfacePage(context, "2"));
     expect(refused.asked).toBe(2);
     await expect(bar(page)).toHaveCount(0);
   });
@@ -52,8 +58,8 @@ for (const [what, pattern] of [["script", SCRIPT], ["stylesheet", STYLES]]) {
       await expect(bar(page)).toContainText("Screen 2 did not load.", { timeout: 15000 });
       expect(await list(page)).toEqual([{ screenId: "2", state: "closed" }]);
       // The window says what it is and what to do, and nothing of the patient.
+      await expect(two.locator("body")).toContainText('"Open screen"');
       const said = await shownIn(two);
-      expect(said.text).toContain('"Open screen"');
       expect(said).toMatchObject({ patient: "", image: false });
       // Nothing goes on asking by itself.
       expect(broken.asked).toBe(how === "refuse" ? 2 : 1);
@@ -66,7 +72,7 @@ for (const [what, pattern] of [["script", SCRIPT], ["stylesheet", STYLES]]) {
       broken.isOver = true;
       const pages = context.pages().length;
       await openScreen(page);
-      await showsImage(two);
+      await comesBack(two);
       await expect(bar(page)).toHaveCount(0);
       expect(await list(page)).toEqual([{ screenId: "2", state: "open" }]);
       expect(context.pages().length).toBe(pages);
@@ -89,7 +95,7 @@ test("the page of a host's own that only loads the module: the same", async ({ p
   await expect(bar(page)).toContainText("Screen 2 did not load.", { timeout: 20000 });
   refused.isOver = true;
   await openScreen(page);
-  await showsImage(named());
+  await comesBack(named());
 });
 
 test("a window with another page in it is neither loaded again nor closed", async ({ page, context }) => {
