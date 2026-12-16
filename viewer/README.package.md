@@ -15,7 +15,13 @@ It is **not for diagnostic use**.
 ```
 
 There is nothing to build and nothing else to install. Copy the folder to your own origin, anywhere on it: every file it
-needs is found relative to its modules. With a bundler or an import map the names are:
+needs is found relative to its modules.
+
+**Keep it out of your bundle.** A bundler moves the modules away from the files they ask for (scripts, styles, workers,
+the WebAssembly), so import `index.js` and `prepare.js` from the address the folder is served at, with an import map or
+an import that your bundler leaves alone (`external`). Only `dcmnorm-viewer/hanging` asks for nothing: it can be bundled.
+
+The names are:
 
 | | |
 | --- | --- |

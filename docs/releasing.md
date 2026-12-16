@@ -17,9 +17,9 @@ One GitHub Actions workflow, [`.github/workflows/release.yml`](../.github/workfl
   `test/dicomdir/oracle.py`). When the video crate, the test clips or `scripts/video-reference.py`
   change, the `video-reference` job also decodes every clip with FFmpeg in Docker and checks that
   dcmnorm's pixels match (and that FFmpeg decodes what dcmnorm encodes). It is not part of a
-  release: no publishing job waits for it, and it does not run on tags. The viewer's npm package
-  is built and checked on every run as well (`viewer/scripts/build-package.mjs`,
-  `viewer/test/package-build.test.js`), with the WebAssembly bundle of the same run.
+  release: no publishing job waits for it, and it does not run on tags. The viewer's npm
+  package is checked by the Lint workflow on the same events (its `viewer` job: the package's tests,
+  and that it has the licence of every crate in the WebAssembly bundle).
 - **On a pushed `v*.*.*` tag**, it also builds the native bindings for the same five platforms plus
   the WebAssembly bundle (`dcmnorm-wasm`), and after the tests and every build pass, publishes:
     - a GitHub release with, for each of `dcmnorm` and `dcmtalk` and each platform

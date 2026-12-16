@@ -228,7 +228,9 @@ again under the new name. After a download the bar says to add the files to the 
 
 `dcmnorm-viewer` on npm, or `npm run build:package` in `viewer/` (into `viewer/dist/package/`), is the viewer ready to
 serve: copy the folder to your own origin, under any path. It has no dependencies, and nothing in it asks for a file
-outside it. It has the version of dcmnorm and dcmnorm-wasm; pin one exact version, since anything that its types don't
+outside it. Keep it out of a bundle: a bundler moves the modules away from the files they ask for, so import `index.js`
+and `prepare.js` from where the folder is served, by an import map or as `external` (`hanging.js` can be bundled). It has
+the version of dcmnorm and dcmnorm-wasm; pin one exact version, since anything that its types don't
 name may change in any release.
 
 | Entry point | File | |
@@ -242,8 +244,8 @@ The types (`*.d.ts`) are those of the entry points, and of what a host writes by
 [host contract](viewer-host-contract.md): `StudyStorage`, `PreparedStore`, `HostStation` and the others. What this
 version of the viewer doesn't use yet is marked so. The codes of `ErrorCode` are in `src/errors.js`.
 
-`LICENSE`, `NOTICE` and `licenses/` have the licence of everything in the package, the crates compiled into the
-WebAssembly included: keep them with the copy you serve.
+`LICENSE`, `NOTICE` and `licenses/` have the licence of everything in the package, the crates and the Rust standard
+library compiled into the WebAssembly included: keep them with the copy you serve.
 
 **A page opened from disk** (`file://`) can't load ES modules, start a worker from a file or `fetch`. For such a page
 `classic/` is the same viewer as plain scripts. Copy that folder and load its one script:

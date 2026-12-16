@@ -110,6 +110,14 @@ test("the crates whose licences are listed are those of Cargo.lock", () => {
   assert.deepEqual(listed.filter((crate) => !locked.has(crate)), [], "run npm run build:licenses");
 });
 
+test("Rust's standard library, which Cargo.lock doesn't have, is in the notices", async () => {
+  await build();
+  assert.ok(read("NOTICE").includes("licenses/rust-std.txt"));
+  const text = read("licenses/rust-std.txt");
+  for (const part of ["The Rust Project Developers", "Unicode, Inc.", "musl libc", "dlmalloc", "hashbrown", "memchr"])
+    assert.ok(text.includes(part), part);
+});
+
 test("the hanging entry point answers in Node, by its own test vectors", async () => {
   await build();
   const load = (file) => import(pathToFileURL(path.join(OUT, file)).href);
@@ -165,4 +173,29 @@ test("the classic build: plain scripts, with nothing of a module left in them", 
   assert.doesNotMatch(read("classic/dcmnorm-viewer.js"), /import\.meta/);
   const css = read("classic/dcmnorm-viewer.css");
   assert.deepEqual([...css.matchAll(/url\((?!data:)[^)]*\)/g)].map((m) => m[0]), []);
+});
+
+// The viewer's package must not be able to hold up the other packages of a release, or the site.
+test("the release workflow: only the viewer's own publishing waits for the viewer's package", () => {
+  const workflow = (name) => fs.readFileSync(path.join(ROOT, "../.github/workflows", name), "utf8");
+  const text = workflow("release.yml");
+  const jobs = {};
+  for (const part of text.slice(text.indexOf("\njobs:\n")).split(/\n(?=  [a-z][\w-]*:\n)/).slice(1)) {
+    const [, name] = /^ {2}([\w-]+):/.exec(part);
+    const needs = (/^ {4}needs: \[(.*)\]$/m.exec(part) || ["", ""])[1].split(", ").filter(Boolean);
+    jobs[name] = { needs, text: part };
+  }
+  const all = (name) => jobs[name].needs.flatMap((need) => [need, ...all(need)]);
+  const viewer = ["build-viewer", "npm-viewer"];
+  for (const need of ["npm", "build-viewer"]) assert.ok(all("npm-viewer").includes(need), need);
+  for (const [name, job] of Object.entries(jobs)) {
+    if (viewer.includes(name)) continue;
+    assert.deepEqual(all(name).filter((need) => viewer.includes(need)), [], `${name} waits for the viewer's package`);
+    assert.doesNotMatch(job.text, /build:package|package-build|build:licenses|viewer-pkg/, name);
+  }
+  const when = /^ {4}if: (.*)$/m.exec(jobs["npm-viewer"].text)[1];
+  for (const what of ["refs/tags/", "vars.NPM_PUBLISH == 'true'", "vars.VIEWER_PUBLISH == 'true'"])
+    assert.ok(when.includes(what), what);
+  // A crate without its licence is found by the pull request that brings it, not at the tag.
+  assert.match(workflow("lint.yml"), /npm run build:licenses -- --check/);
 });

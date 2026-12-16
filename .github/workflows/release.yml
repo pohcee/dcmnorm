@@ -1059,27 +1059,46 @@ jobs:
           npm run sync-wasm
           node scripts/build-site.mjs --out ../_site/viewer
 
-      - name: Build and check the viewer's npm package
-        # With this job's dcmnorm-wasm. Also fails when the licences in it are not those of the crates in it.
-        shell: bash
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  build-viewer:
+    name: Viewer (npm package)
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
+    needs: [build-wasm]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Download the WASM package
+        uses: actions/download-artifact@v8
+        with:
+          name: wasm-pkg
+          path: bindings/wasm/pkg
+
+      - name: Build and check the package
         working-directory: viewer
         run: |
           set -euo pipefail
-          npm run build:licenses -- --check
+          npm ci
+          npm run sync-wasm
           node --test test/package-build.test.js
           npm run build:package
 
-      - name: Upload the viewer's npm package
+      - name: Upload the package
         uses: actions/upload-artifact@v7
         with:
           name: viewer-pkg
           path: viewer/dist/package/**
           if-no-files-found: error
-
-      - name: Upload GitHub Pages artifact
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: _site
 
   # --- Publish ----------------------------------------------------------------------------------
 
@@ -1276,16 +1295,38 @@ jobs:
           case "$version" in *-*) tag=next ;; esac
           npm publish --provenance --access public --tag "$tag"
 
+  # Not in any other job's `needs:`, and neither is build-viewer: whatever is wrong with the viewer's package, the
+  # others and the site are published.
+  npm-viewer:
+    name: Publish the viewer to npm
+    if: startsWith(github.ref, 'refs/tags/') && vars.NPM_PUBLISH == 'true' && vars.VIEWER_PUBLISH == 'true'
+    needs: [npm, build-viewer]
+    runs-on: ubuntu-24.04
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/dcmnorm-viewer
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      - name: Update npm
+        # Trusted Publishing (OIDC) needs npm 11.5.1 or newer.
+        run: npm install -g npm@^11.5.1 && npm --version
+
       - name: Download the viewer package
         uses: actions/download-artifact@v8
         with:
           name: viewer-pkg
-          path: viewer/dist/package
+          path: viewer-package
 
       - name: Publish dcmnorm-viewer
-        # Its own switch: npm refuses a name that was not claimed first (packaging/README.md).
-        if: vars.VIEWER_PUBLISH == 'true'
-        working-directory: viewer/dist/package
+        working-directory: viewer-package
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |

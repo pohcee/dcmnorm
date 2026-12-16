@@ -5,13 +5,15 @@ Licensed under the Apache License, Version 2.0. See LICENSE (in this package).
 The viewer contains the following third-party components, unmodified, under app/vendor/. Each one's licence text is
 the file(s) named below. Two files are made from them, with the changes their first lines name: src/shell/jquery.js
 (jQuery and Bootstrap's JS, by scripts/build-jquery.mjs) and src/shell/viewer.css (Bootstrap's and Font Awesome's CSS,
-by scripts/build-css.mjs). The npm package has only the files of each that are loaded, and all of these texts; its
-classic/ folder holds the same components inside its scripts and stylesheet, and the texts again.
+by scripts/build-css.mjs). The npm package has only the files of each that are loaded, and all of these texts. Its
+classic/ folder has the components inside its scripts and stylesheet, and the texts again; of pdf.js it has the scripts
+only, not what is listed below in iccs/, standard_fonts/ and wasm/.
 
 dcmnorm-wasm, the same version as this package (https://github.com/pohcee/dcmnorm)
   Path:    app/vendor/dcmnorm-wasm/
   Licence: Apache-2.0 -- app/vendor/dcmnorm-wasm/LICENSE; its decoders' copyright is in app/vendor/dcmnorm-wasm/NOTICE
-  Compiled into it: the Rust crates of licenses/dcmnorm-wasm.txt, each with its licence. This software is based in part
+  Compiled into it: the Rust crates of licenses/dcmnorm-wasm.txt, each with its licence, and Rust's
+  standard library (licenses/rust-std.txt). This software is based in part
   on the work of the Independent JPEG Group.
   A build of bindings/wasm/pkg/ from the same repository, copied in by `npm run sync-wasm`.
 

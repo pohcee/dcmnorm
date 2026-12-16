@@ -35,7 +35,7 @@ version in `../Cargo.toml`. The package version must also match the workspace ve
   host contract.
 - `src/classic/`: what the build for a page opened from disk has instead of ES modules and `fetch`.
 - `app/css/`: the sources of the styles; `app/vendor/`: the vendored packages. `licenses/`: the licence texts that aren't
-  beside what they are of.
+  beside what they are of (`rust-std.txt` is kept by hand).
 - `types/`: the types of the package, one file for each entry point and `contract.d.ts` for what a host implements.
   `test/types/host.ts` is a host written against them, which a test compiles.
 

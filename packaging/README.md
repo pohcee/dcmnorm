@@ -162,11 +162,14 @@ partial publish); prerelease versions get the `next` dist-tag. `bindings/node/pr
 generates and checks the layout (see `bindings/node/README.md`, "Packaging"). `dcmnorm-wasm` is
 built in `build-wasm` (`wasm-bindgen --target web` + `wasm-opt -O3 --converge`) and its static demo
 site (`bindings/wasm/demo/`) is deployed to GitHub Pages (`deploy-wasm-demo`). `dcmnorm-viewer` is
-built there too, with that dcmnorm-wasm in it, by `viewer/scripts/build-package.mjs` into
-`viewer/dist/package/`, the folder that is published. To see what would be: `cd viewer && npm ci &&
+built and published by jobs of its own, `build-viewer` and `npm-viewer`, which no other job waits for: if it
+fails, everything else is still released, and the two jobs can be run again. `viewer/scripts/build-package.mjs`
+puts it together, with the dcmnorm-wasm of `build-wasm` in it, in `viewer/dist/package/`, the folder that is
+published. To see what would be: `cd viewer && npm ci &&
 npm run sync-wasm && npm run build:package && cd dist/package && npm pack --dry-run`. The licences
 of the crates in the WebAssembly are `viewer/licenses/dcmnorm-wasm.txt`; after a change of
-`Cargo.lock`, `npm run build:licenses` writes them again, and the build fails until then.
+`Cargo.lock`, `npm run build:licenses` writes them again, and the Lint workflow fails until then. Rust's standard
+library is in `viewer/licenses/rust-std.txt`, kept by hand.
 
 ### Maven Central: `com.pohcee:dcmnorm` + `com.pohcee:dcmnorm-natives`
 
