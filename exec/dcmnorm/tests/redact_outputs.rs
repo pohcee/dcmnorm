@@ -862,3 +862,122 @@ fn a_tile_whose_place_is_not_known_is_not_written() {
     let whole = redact(Slide::read("full_mono_2planes.dcm").object);
     assert!(redact(part(Some(7))) == whole[7 * 64 * 64..]);
 }
+
+/// Some 8 by 8 frames with one bright value each, and the sizes of the matrix, if it has one.
+fn small_frames(frames: u8, matrix: Option<u32>, organization: Option<&str>) -> InMemDicomObject {
+    let number = |tag, value: u16| DataElement::new(tag, VR::US, PrimitiveValue::from(value));
+    let text = |tag, vr, value: &str| DataElement::new(tag, vr, PrimitiveValue::from(value));
+    let pixels: Vec<u8> = (0..frames).flat_map(|frame| [200 + frame; 64]).collect();
+    let mut object = InMemDicomObject::from_element_iter([
+        text(tags::SOP_CLASS_UID, VR::UI, "1.2.840.10008.5.1.4.1.1.7.2"),
+        text(tags::SOP_INSTANCE_UID, VR::UI, "2.25.1"),
+        number(tags::SAMPLES_PER_PIXEL, 1),
+        text(tags::PHOTOMETRIC_INTERPRETATION, VR::CS, "MONOCHROME2"),
+        text(tags::NUMBER_OF_FRAMES, VR::IS, &frames.to_string()),
+        number(tags::ROWS, 8),
+        number(tags::COLUMNS, 8),
+        number(tags::BITS_ALLOCATED, 8),
+        number(tags::BITS_STORED, 8),
+        number(tags::HIGH_BIT, 7),
+        number(tags::PIXEL_REPRESENTATION, 0),
+        DataElement::new(tags::PIXEL_DATA, VR::OB, PrimitiveValue::from(pixels)),
+    ]);
+    if let Some(size) = matrix {
+        for tag in [
+            tags::TOTAL_PIXEL_MATRIX_COLUMNS,
+            tags::TOTAL_PIXEL_MATRIX_ROWS,
+        ] {
+            object.put(DataElement::new(tag, VR::UL, PrimitiveValue::from(size)));
+        }
+    }
+    if let Some(organization) = organization {
+        object.put(text(
+            tags::DIMENSION_ORGANIZATION_TYPE,
+            VR::CS,
+            organization,
+        ));
+    }
+    object
+}
+
+/// Every kind of output with a box ends with an error that has `why` in it, and writes nothing.
+fn assert_refused(dir: &Dir, source: &Path, why: &str) {
+    for (file, args) in [
+        ("output.dcm", &[][..]),
+        ("jpeg.dcm", &["--transfer-syntax", "1.2.840.10008.1.2.4.90"]),
+        ("output.raw", &["--no-wsi-stitch", "--render-frame", "0"]),
+        ("output.png", &["--no-wsi-stitch", "--render-frame", "0"]),
+        ("output.raw", &["--render-all-frames"]),
+        ("output.png", &["--render-all-frames"]),
+        ("output.mp4", &[]),
+    ] {
+        let output = dir.path(file);
+        let _ = std::fs::remove_file(&output);
+        let args = [&["--redact-box", "0,0,4,4"], args].concat();
+        let said = dcmnorm(&args, &[source, &output]);
+        let text = String::from_utf8_lossy(&said.stderr);
+        assert_eq!(said.status.code(), Some(1), "{source:?} {args:?}: {text}");
+        assert!(text.contains(why), "{source:?} {args:?}: {text}");
+        assert!(!output.exists(), "{source:?} {args:?}");
+    }
+}
+
+/// The number of frames is only a claim, and a small file can't have memory taken for it.
+#[test]
+fn more_frames_than_the_pixel_data_holds_are_refused() {
+    let dir = Dir::new("frames");
+    let source = dir.path("source.dcm");
+    let claim = |object: &mut InMemDicomObject, frames: &str| {
+        let frames = PrimitiveValue::from(frames);
+        object.put(DataElement::new(tags::NUMBER_OF_FRAMES, VR::IS, frames));
+    };
+    for (what, matrix, organization) in [
+        ("tiled", Some(8), Some("TILED_FULL")),
+        ("sparse", Some(8), Some("TILED_SPARSE")),
+        ("plain", None, None),
+    ] {
+        for transfer_syntax in [EXPLICIT, "1.2.840.10008.1.2.4.90", "1.2.840.10008.1.2.1.98"] {
+            let path = dir.path(&format!("{what}-{transfer_syntax}.dcm"));
+            let object = small_frames(1, matrix, organization);
+            write_dataset_as_dicom_file(object, &source, EXPLICIT).unwrap();
+            let file = run(&["--transfer-syntax", transfer_syntax], &source, &path);
+            std::fs::write(&path, file.unwrap()).unwrap();
+            let mut object = read_dicom_file(&path).unwrap();
+            claim(&mut object, "2147483647");
+            write_dicom_file(&mut object, &path).unwrap();
+            let why = match transfer_syntax {
+                EXPLICIT => "at least 137438953408 bytes, got 64",
+                _ => "NumberOfFrames is 2147483647",
+            };
+            assert_refused(&dir, &path, why);
+        }
+    }
+
+    let video =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/files/video/h264/h264_small.dcm");
+    let mut object = read_dicom_file(&video).unwrap();
+    claim(&mut object, "2147483647");
+    write_dicom_file(&mut object, &source).unwrap();
+    assert_refused(&dir, &source, "2147483647");
+
+    // As many as there are, in the layouts whose frames have no length of their own.
+    for layout in LAYOUTS
+        .iter()
+        .filter(|layout| layout.bits == 1 || layout.pairs)
+    {
+        let mut object = source_of(layout);
+        write_dataset_as_dicom_file(object.clone(), &source, EXPLICIT).unwrap();
+        assert!(
+            run(&BOXES, &source, &dir.path("output.dcm")).is_some(),
+            "{}",
+            layout.name
+        );
+        claim(&mut object, &(FRAMES + 1).to_string());
+        write_dataset_as_dicom_file(object, &source, EXPLICIT).unwrap();
+        assert_refused(&dir, &source, "expected at least");
+    }
+}
+
+fn source_of(layout: &Layout) -> InMemDicomObject {
+    source(layout, &BTreeSet::new(), false)
+}

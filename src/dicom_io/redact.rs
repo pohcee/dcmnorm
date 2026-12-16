@@ -11,7 +11,7 @@ use dcmnorm_dictionary::{tags, StandardDataDictionary};
 use dcmnorm_object::{DefaultDicomObject, InMemDicomObject, InMemElement};
 
 use super::common::keyword_for_tag;
-use super::render::{clamped_box, BoundingBox, BoxLength};
+use super::render::{check_number_of_frames, clamped_box, BoundingBox, BoxLength};
 use super::types::RenderError;
 use super::wsi;
 
@@ -125,20 +125,21 @@ pub(super) enum FrameBoxes {
 }
 
 impl FrameBoxes {
-    /// Refuses a tiled image if the place of a tile isn't known, as boxes would miss then.
+    /// Refuses an image without pixel data for all its frames, and a tiled image if the place of a
+    /// tile isn't known, as boxes would miss then.
     pub(super) fn of(
         object: &DefaultDicomObject,
         boxes: &[BoundingBox],
     ) -> Result<Self, RenderError> {
-        let places = match boxes {
-            [] => None,
-            _ => wsi::tile_places(object)?,
-        };
+        if boxes.is_empty() {
+            return Ok(Self::Same(Vec::new()));
+        }
+        check_number_of_frames(object)?;
         let Some(wsi::TilePlaces {
             matrix,
             tile,
             places,
-        }) = places
+        }) = wsi::tile_places(object)?
         else {
             return Ok(Self::Same(boxes.to_vec()));
         };

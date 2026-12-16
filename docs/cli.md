@@ -949,8 +949,9 @@ covers no pixel gives a warning.
 The frames of a whole slide image are tiles of one image. With DICOM output, and where tiles are
 rendered one by one (`--render-all-frames`, `--render-frame`, `--no-wsi-stitch`, movies), the boxes
 are in pixels of the total pixel matrix, before `--region` and scaling, and each tile is painted where
-a box lies on it, in every focal plane and optical path. If the place of a tile isn't known, the
-command refuses and writes nothing. Where the slide is rendered as one image, the boxes are in its
+a box lies on it, in every focal plane and optical path. If the place of a tile isn't known, or the
+matrix is larger than a frame and the file says that it isn't tiled (`3D`), the command refuses and
+writes nothing. Where the slide is rendered as one image, the boxes are in its
 output pixels, which are those of the matrix if it is neither cropped nor scaled. The same goes for
 other images with a total pixel matrix. **The other files of a slide are separate images and are not
 redacted with it**: other resolutions, the label, which often has the patient's name on it, and the
@@ -960,7 +961,8 @@ Raw output is painted too: the covered samples get the value for the color, or b
 has no colors. It is never scaled, so boxes can't be combined with an output size there. In native
 `YBR_FULL_422` images two pixels share their color, so raw and DICOM output cover such pairs as a
 whole. A `PALETTE COLOR` image gets a palette index, so the color of the box depends on the palette.
-Layouts that can't be painted are refused, and nothing is written.
+Layouts that can't be painted are refused, and so are files with more frames declared than their pixel
+data holds. Nothing is written then.
 
 A DICOM file can hold the covered pixels a second time. With DICOM output, redaction also removes:
 

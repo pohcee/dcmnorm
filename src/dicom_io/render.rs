@@ -417,12 +417,12 @@ pub fn render_all_dicom_frames(
 ) -> Result<Vec<RenderFrameOutput>, RenderError> {
     let _scope = perf::scope("render.render_all_dicom_frames");
     validate_user_window_overrides(options)?;
+    let boxes = FrameBoxes::of(object, &options.bounding_boxes)?;
     let working = ensure_native_render_object(object)?;
     let metadata = read_render_metadata(working.as_ref())?;
     let overlays = discover_overlays(working.as_ref());
     validate_overlay_index(options, &overlays)?;
     let selected_overlay = resolve_selected_overlay(options, &overlays);
-    let boxes = FrameBoxes::of(object, &options.bounding_boxes)?;
 
     if output_format == RenderOutputFormat::Raw {
         return (0..metadata.number_of_frames)
@@ -498,12 +498,12 @@ pub(super) fn for_each_video_frame(
 ) -> Result<(), RenderError> {
     let _scope = perf::scope("render.for_each_video_frame");
     validate_user_window_overrides(options)?;
+    let boxes = FrameBoxes::of(object, &options.bounding_boxes)?;
     let working = ensure_native_render_object(object)?;
     let metadata = read_render_metadata(working.as_ref())?;
     let overlays = discover_overlays(working.as_ref());
     validate_overlay_index(options, &overlays)?;
     let selected_overlay = resolve_selected_overlay(options, &overlays);
-    let boxes = FrameBoxes::of(object, &options.bounding_boxes)?;
     let render_one = |frame_index| {
         let mut frame = render_nth_frame(working.as_ref(), &metadata, options, frame_index)?;
         if let Some(index) = selected_overlay {
@@ -727,6 +727,7 @@ fn native_copy_to_paint(
         redact::remove_copies_of_the_pixels(&mut working);
     }
     let mut working = transcode_in_memory(working, uids::EXPLICIT_VR_LITTLE_ENDIAN)?;
+    check_number_of_frames(&working)?;
     if !boxes.is_empty() {
         let metadata = read_render_metadata(&working)?;
         let size = (metadata.cols, metadata.rows);
@@ -1562,6 +1563,18 @@ pub(crate) fn ybr_rct_to_rgb(y: u8, cb: u8, cr: u8) -> (u8, u8, u8) {
 // attribute, never per-frame) before deciding whether a frame needs the grayscale or RGB decode
 // path - a plain top-level tag read, no pixel data touched, so calling it on the object BEFORE
 // narrowing to a single frame/transcoding is always safe and cheap.
+fn number_of_frames(object: &DefaultDicomObject) -> usize {
+    object
+        .get(tags::NUMBER_OF_FRAMES)
+        .and_then(|element| element.to_str().ok())
+        .and_then(|text| {
+            text.split('\\')
+                .next()
+                .and_then(|value| value.trim().parse::<usize>().ok())
+        })
+        .unwrap_or(1)
+}
+
 pub(crate) fn read_render_metadata(
     object: &DefaultDicomObject,
 ) -> Result<RenderMetadata, RenderError> {
@@ -1586,15 +1599,7 @@ pub(crate) fn read_render_metadata(
         .get(tags::PLANAR_CONFIGURATION)
         .and_then(|element| element.uint16().ok())
         .unwrap_or(0);
-    let number_of_frames = object
-        .get(tags::NUMBER_OF_FRAMES)
-        .and_then(|element| element.to_str().ok())
-        .and_then(|text| {
-            text.split('\\')
-                .next()
-                .and_then(|value| value.trim().parse::<usize>().ok())
-        })
-        .unwrap_or(1);
+    let number_of_frames = number_of_frames(object);
     let photometric_interpretation = object
         .get(tags::PHOTOMETRIC_INTERPRETATION)
         .and_then(|element| element.to_str().ok())
@@ -1685,6 +1690,57 @@ fn frame_layout(metadata: &RenderMetadata) -> Result<(usize, usize), RenderError
         usize::try_from(samples_per_frame).map_err(|_| too_large())?,
         usize::try_from(frame_len).map_err(|_| too_large())?,
     ))
+}
+
+/// Refuses an object that says it has more frames than its pixel data can hold. The number is only
+/// a claim, so this comes before memory is reserved for each of them.
+pub(super) fn check_number_of_frames(object: &DefaultDicomObject) -> Result<(), RenderError> {
+    let pixel_data = object
+        .get(tags::PIXEL_DATA)
+        .ok_or(RenderError::MissingImageAttribute("PixelData"))?;
+    let Some(fragments) = pixel_data.fragments() else {
+        let metadata = read_render_metadata(object)?;
+        let (samples, frame_len) = frame_layout(&metadata)?;
+        // One-bit frames follow each other without a gap. No frame is empty.
+        let expected = match metadata.bits_allocated {
+            1 => samples
+                .max(1)
+                .saturating_mul(metadata.number_of_frames)
+                .div_ceil(8),
+            _ => frame_len.max(1).saturating_mul(metadata.number_of_frames),
+        };
+        let actual = match pixel_data.value() {
+            Value::Primitive(value) => value.calculate_byte_len(),
+            _ => 0,
+        };
+        return match actual < expected {
+            true => Err(RenderError::InvalidPixelDataLength { expected, actual }),
+            false => Ok(()),
+        };
+    };
+    // A fragment belongs to one frame (PS3.5 A.4), but a video and a JPEG 2000 Part 2 codestream
+    // have many frames in one. Each of those takes some of the bytes.
+    let uid = normalize_transfer_syntax_uid(object.meta().transfer_syntax());
+    let shares_fragments =
+        is_mpeg_transfer_syntax(uid) || uid.ends_with(".4.92") || uid.ends_with(".4.93");
+    let most = match shares_fragments {
+        true => fragments.iter().map(|fragment| fragment.len()).sum(),
+        false => fragments.len(),
+    };
+    let frames = number_of_frames(object);
+    if frames > most {
+        let name = TransferSyntaxRegistry.get(uid).map(|ts| ts.name());
+        return Err(RenderError::Transcode(
+            super::types::TranscodeError::DecodePixelData {
+                uid: uid.to_owned(),
+                name: name.unwrap_or("unknown").to_owned(),
+                message: format!(
+                    "NumberOfFrames is {frames}, but the pixel data can't hold more than {most}"
+                ),
+            },
+        ));
+    }
+    Ok(())
 }
 
 /// Read `path` for rendering just frame `frame_index`, without reading any other frame's pixel
