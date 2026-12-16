@@ -284,3 +284,68 @@ test("toCachedFrameIndex keeps PixelFacts.byteSwapped", () => {
   swapped.pixel = { ...swapped.pixel, bitsAllocated: 8, bitsStored: 8, highBit: 7, transferSyntaxUid: "1.2.840.10008.1.2.2", byteSwapped: true };
   assert.equal(C.toCachedFrameIndex(swapped, "0.26.0").pixel.byteSwapped, true);
 });
+
+test("storage that never answers: writes are dropped, clear() and idle() end, and it is asked again once it answers", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const warnings = t.mock.method(console, "warn", () => {});
+  const memory = C.memoryBackend();
+  const asked = [];
+  let answer = null; // lets go of what is held
+  const held = new Promise((resolve) => (answer = resolve));
+  let isStuck = true;
+  const backend = {};
+  for (const [name, method] of Object.entries(memory)) {
+    backend[name] = async (...args) => {
+      asked.push(name);
+      if (isStuck) await held;
+      return method(...args);
+    };
+  }
+  const turns = () => new Promise((resolve) => setImmediate(resolve));
+  const cache = C.createFrameIndexCache({ backend });
+  const ended = [];
+  const end = (name, promise) => promise.then((value) => ended.push([name, value]));
+  end("get", cache.get("a"));
+  end("put", cache.put("a", index(1)));
+  end("idle", cache.idle());
+  await turns();
+  t.mock.timers.tick(5000);
+  for (let n = 0; n < 5; n += 1) await turns();
+  assert.deepEqual(ended.map(([name]) => name).sort(), ["get", "idle", "put"], "nothing waits longer than 5 s");
+  const before = asked.length;
+  for (let n = 0; n < 50; n += 1) end("more", cache.put(`k${n}`, index(n)));
+  end("clear", cache.clear());
+  for (let n = 0; n < 60; n += 1) await turns();
+  t.mock.timers.tick(5000);
+  for (let n = 0; n < 20; n += 1) await turns();
+  assert.equal(ended.length, 3 + 51, "what comes while it is stuck doesn't wait in line");
+  assert.ok(asked.length - before <= 1, "and isn't asked");
+  assert.equal(warnings.mock.callCount(), 1);
+
+  isStuck = false;
+  answer();
+  for (let n = 0; n < 5; n += 1) await turns();
+  await cache.put("b", index(2));
+  assert.equal((await cache.get("b")).pixelDataOffset, 776, "it is used again");
+});
+
+test("the page's storage never answers: the next cache on the page doesn't wait for it again", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(console, "warn", () => {});
+  const before = Object.getOwnPropertyDescriptor(globalThis, "indexedDB");
+  Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: { open: () => ({}) } });
+  t.after(() => (before ? Object.defineProperty(globalThis, "indexedDB", before) : delete globalThis.indexedDB));
+  const turns = async () => {
+    for (let n = 0; n < 5; n += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
+  const first = C.createFrameIndexCache().get("a");
+  await turns();
+  t.mock.timers.tick(5000);
+  assert.equal(await first, null);
+  let second = "waits";
+  C.createFrameIndexCache()
+    .get("a")
+    .then((value) => (second = value));
+  await turns();
+  assert.equal(second, null);
+});

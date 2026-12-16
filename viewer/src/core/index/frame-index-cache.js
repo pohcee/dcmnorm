@@ -269,9 +269,13 @@ export function idbBackend({ indexedDB: factory = availableIndexedDB(), dbName =
   };
 }
 
+const pageStorage = { asks: 0 }; // how many of its answers are late
+
 /** The frame-index cache over a Backend (see the top of this file). */
 export function createFrameIndexCache({ backend, maxEntries = DEFAULT_MAX_ENTRIES } = {}) {
   const store = backend || idbBackend();
+  // The page's storage is one: the next viewer on the page doesn't wait for it again.
+  const stuck = backend ? { asks: 0 } : pageStorage;
   const limit = Math.max(1, Math.floor(Number(maxEntries)) || DEFAULT_MAX_ENTRIES);
   let warned = false;
   let clock = 0;
@@ -289,22 +293,26 @@ export function createFrameIndexCache({ backend, maxEntries = DEFAULT_MAX_ENTRIE
       return fallback;
     }
   };
-  // What the open waits for: a browser's storage can be stuck, and the cache only saves time. It is waited for once.
-  let isStuck = false;
-  const inTime = (fn, fallback) => {
-    if (isStuck) return Promise.resolve(fallback);
-    let timer;
-    const late = new Promise((resolve, reject) => {
-      timer = setTimeout(() => {
-        isStuck = true;
-        reject(new Error(`no answer for ${ANSWER_MS / 1000} s`));
-      }, ANSWER_MS);
-    });
-    return safe(() => Promise.race([fn(), late]), fallback).finally(() => clearTimeout(timer));
-  };
+  // A browser's storage can be stuck, and the cache only saves time: what has no answer in ANSWER_MS is given up, and
+  // nothing more is asked or kept for writing until the answer does come.
+  const inTime = (fn, fallback) =>
+    safe(() => {
+      let timer;
+      const answer = Promise.resolve(fn());
+      const late = new Promise((resolve, reject) => {
+        timer = setTimeout(() => {
+          stuck.asks += 1;
+          const isBack = () => (stuck.asks -= 1);
+          answer.then(isBack, isBack);
+          reject(new Error(`no answer for ${ANSWER_MS / 1000} s`));
+        }, ANSWER_MS);
+      });
+      return Promise.race([answer, late]).finally(() => clearTimeout(timer));
+    }, fallback);
+  const ask = (fn, fallback) => (stuck.asks ? Promise.resolve(fallback) : inTime(fn, fallback));
   // Writes run one after another, in the background; each call's promise settles when its own write is done.
   const write = (fn) => {
-    const done = writes.then(() => safe(fn));
+    const done = writes.then(() => ask(fn));
     writes = done;
     return done;
   };
@@ -337,7 +345,7 @@ export function createFrameIndexCache({ backend, maxEntries = DEFAULT_MAX_ENTRIE
     /** This profile's key salt, or null (storage refused: run without the cache). */
     salt() {
       if (!saltPromise) {
-        saltPromise = inTime(storedSalt, null).then((salt) => {
+        saltPromise = ask(storedSalt, null).then((salt) => {
           if (!salt) saltPromise = null;
           return salt;
         });
@@ -348,7 +356,7 @@ export function createFrameIndexCache({ backend, maxEntries = DEFAULT_MAX_ENTRIE
       const wanted = keys.map((key) => (key ? key : null));
       const asked = wanted.filter(Boolean);
       if (!asked.length) return wanted.map(() => null);
-      const records = await inTime(() => getMany(asked), []);
+      const records = await ask(() => getMany(asked), []);
       const byKey = new Map();
       asked.forEach((key, i) => byKey.set(key, records[i]));
       const stale = Date.now() - TOUCH_MS;
@@ -381,7 +389,9 @@ export function createFrameIndexCache({ backend, maxEntries = DEFAULT_MAX_ENTRIE
     },
     clear() {
       saltPromise = null;
-      return write(() => store.clear());
+      // Also where the storage was stuck: it was asked for, and it may have come back.
+      writes = writes.then(() => inTime(() => store.clear()));
+      return writes;
     },
     idle() {
       return writes.then(() => undefined);
