@@ -243,13 +243,30 @@ test.describe("a host that tells of its screens at once, or late", () => {
         window.requestAnimationFrame = on ? window.__raf : (fn) => window.__later.push(fn);
         if (on) window.__later.splice(0).forEach((fn) => window.requestAnimationFrame(fn));
       }, go);
-    await frames(false); // it can't show that it is blank
+    await page.evaluate(() => {
+      const { host } = window.__station;
+      const { openSurface } = host;
+      window.__asked = [];
+      host.openSurface = (id) => {
+        if (id === "2") window.__asked.push(performance.now());
+        return openSurface(id);
+      };
+    });
+    // Until `ms` after the first session below asked for the window.
+    const until = (ms) =>
+      page.evaluate(async (time) => {
+        while (!window.__asked.length || performance.now() < window.__asked[0] + time) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+      }, ms);
+    await frames(false); // it can't show that it is blank, which is waited for for a second
     await close(page);
     await mountOn(page, "B");
-    await page.waitForTimeout(300);
+    await until(700);
     await close(page);
+    await mountOn(page, "A");
+    await until(1250); // the closed one's second is over, the next one's isn't
     await frames(true);
-    await openOn(page, "A");
     await showsImage(two);
     await page.waitForTimeout(1200);
     expect(two.isClosed()).toBe(false);
