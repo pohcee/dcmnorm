@@ -243,6 +243,14 @@ replace the whole-file `frameTexture`, `stackTexture` and `volumeTexture`), and 
 On a coded failure the page also shows the message, and the pickers stay hidden. The session stays current until
 `close()`.
 
+## Prior studies
+
+The prior a hanging protocol shows is the most recent earlier study of the same kind of modality and body region. Spine
+studies also have levels: cervical, thoracic, lumbar (with the sacrum and coccyx), or all of them for a whole spine or
+scoliosis study. They are read from the study description and Body Part Examined. When two studies share only the spine
+and both name a level, the levels must overlap: a lumbar spine is never hung beside a cervical one. An earlier spine
+study that names no level is used only when there is none of the same level.
+
 ## Saving
 
 Everything the viewer saves is a standard DICOM object built in the browser. Any DICOM viewer shows it, and this viewer

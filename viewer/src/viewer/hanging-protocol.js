@@ -34,7 +34,7 @@ const REGION_KEYWORDS = {
   cardiac: /\b(CARDIAC|HEART|CORONARY|ECHO|MYOCARDIAL)\b/,
   abdomen: /\b(ABD|ABDOMEN|ABDOMINAL|LIVER|HEPATIC|KIDNEYS?|RENAL|PANCREAS|GALLBLADDER|BILIARY|SPLEEN|BOWEL|KUB)\b/,
   pelvis: /\b(PELVIS|PELVIC|PROSTATE|UTERUS|UTERINE|OVARIAN|BLADDER|TRANSVAGINAL|TV)\b/,
-  spine: /\b(SPINE|SPINAL|LUMBAR|THORACIC|CERVICAL|SACRUM|SACRAL|COCCYX|C-?SPINE|L-?SPINE|T-?SPINE)\b/,
+  spine: /\b([CTL]-?SPINE|SPINE|SPINAL|(CERVICO)?THORACIC|CERVICAL|(THORACO)?LUMBAR|(LUMBO)?SACRAL|SACRUM|COCCYX|SCOLIOSIS)\b/,
   breast: /\b(BREAST|BREASTS|MAMMO|MAMMOGRAM|MAMMOGRAPHY)\b/,
   extremity: /\b(KNEE|SHOULDER|HIP|ANKLE|FOOT|FEET|HAND|WRIST|ELBOW|FEMUR|TIBIA|FIBULA|HUMERUS|FOREARM|EXTREMITY|ARM|LEG|CLAVICLE|SCAPULA)\b/,
 };
@@ -42,8 +42,26 @@ const REGION_KEYWORDS = {
 const BODYPART_CODE_REGION = {
   HEAD: "head", BRAIN: "head", SKULL: "head", ORBIT: "head", FACE: "head", NECK: "neck", CHEST: "chest", HEART: "cardiac",
   ABDOMEN: "abdomen", PELVIS: "pelvis", ABDOMENPELVIS: "abdomen", CSPINE: "spine", TSPINE: "spine", LSPINE: "spine", SPINE: "spine",
+  SSPINE: "spine", CTSPINE: "spine", TLSPINE: "spine", LSSPINE: "spine", WHOLESPINE: "spine",
   BREAST: "breast", KNEE: "extremity", SHOULDER: "extremity", HIP: "extremity", ANKLE: "extremity", FOOT: "extremity",
   HAND: "extremity", WRIST: "extremity", ELBOW: "extremity", EXTREMITY: "extremity", LEG: "extremity", ARM: "extremity",
+};
+
+// ---- Spine levels: cervical, thoracic, lumbar (with the sacrum and coccyx). A whole spine is all three. ----
+
+const SPINE_LEVEL_KEYWORDS = {
+  cervical: /\b(CERVICAL|CERVICOTHORACIC)\b/,
+  thoracic: /\b(THORACIC|CERVICOTHORACIC|THORACOLUMBAR|DORSAL)\b/,
+  lumbar: /\b(LUMBAR|THORACOLUMBAR|LUMBOSACRAL|SACRUM|SACRAL|COCCYX)\b/,
+};
+const SPINE_WHOLE = /\b(SCOLIOSIS|(WHOLE|ENTIRE|FULL|TOTAL)[ -]?(LENGTH )?SPINE)\b/;
+// "C-SPINE", "T/L SPINE", "C AND T SPINE", "CTL SPINE": single letters before SPINE, or the run-together forms.
+// "CT SPINE" and "CT L SPINE" begin with a modality: CT alone is never read as two levels.
+const SPINE_LETTERS = /\b([CTL](?:(?: AND |[ /-]+)[CTLS])*|CTLS?|TLS?|LS)[ /-]*SPINE\b/g;
+const SPINE_LETTER_LEVEL = { C: "cervical", T: "thoracic", L: "lumbar", S: "lumbar" };
+const BODYPART_CODE_SPINE_LEVELS = {
+  CSPINE: ["cervical"], TSPINE: ["thoracic"], LSPINE: ["lumbar"], SSPINE: ["lumbar"], CTSPINE: ["cervical", "thoracic"],
+  TLSPINE: ["thoracic", "lumbar"], LSSPINE: ["lumbar"], WHOLESPINE: ["cervical", "thoracic", "lumbar"],
 };
 
 // ---- Built-ins (the table in docs/hanging-protocols.md section 3) ----
@@ -569,12 +587,37 @@ function hpStudyRegions(study) {
   return regions;
 }
 
+// The spine levels a study names in its description and BodyPartExamined, as a Set; empty when it names none.
+function spineLevels(study) {
+  const levels = new Set();
+  const read = (text) => {
+    const normalized = hpNormText(text);
+    hpKeywordHits(SPINE_LEVEL_KEYWORDS, normalized).forEach((level) => levels.add(level));
+    if (SPINE_WHOLE.test(normalized)) Object.keys(SPINE_LEVEL_KEYWORDS).forEach((level) => levels.add(level));
+    for (const match of normalized.matchAll(SPINE_LETTERS)) {
+      for (const letter of match[1].replace(/ AND /g, " ")) {
+        if (SPINE_LETTER_LEVEL[letter]) levels.add(SPINE_LETTER_LEVEL[letter]);
+      }
+    }
+  };
+  read(study.studyDescription);
+  for (const part of hpValues(study.bodyParts)) {
+    const coded = BODYPART_CODE_SPINE_LEVELS[part.toUpperCase().replace(/[^A-Z]/g, "")];
+    if (coded) coded.forEach((level) => levels.add(level));
+    else read(part);
+  }
+  return levels;
+}
+
 const hpIntersects = (a, b) => [...a].some((value) => b.has(value));
 
 // The prior to hang next to `current`, or null. Rows: { studyInstanceUID, studyDate, studyTime, studyDescription,
 // modalities, accessionNumber } (optionally bodyParts). The date filter and order are SurfaceManager.pickPriors'.
 // Stricter than the server-side prior prefetch, which fails open: an unknown modality family on either side is no match, because
 // showing a knee beside a chest misleads where pulling one only costs a little.
+// Two studies that share only the spine have to share a level of it when both name one (a lumbar spine says nothing
+// about a cervical one). With a level known for the current study, a spine prior naming none comes after every one that
+// matches.
 function selectPrior(current, related) {
   const study = current || {};
   const currentKey = `${study.studyDate || ""}${study.studyTime || ""}`;
@@ -586,17 +629,24 @@ function selectPrior(current, related) {
   const families = hpStudyFamilies(study);
   if (families.size === 0) return null;
   const regions = hpStudyRegions(study);
+  const levels = spineLevels(study);
+  let noLevelMatch = null;
   let noRegionMatch = null;
   for (const row of priors) {
     if (!hpIntersects(families, hpStudyFamilies(row))) continue;
     const rowRegions = hpStudyRegions(row);
     if (regions.size && rowRegions.size) {
-      if (hpIntersects(regions, rowRegions)) return row; // most recent region match
-      continue; // a knee beside a chest
+      const shared = [...regions].filter((region) => rowRegions.has(region));
+      if (!shared.length) continue; // a knee beside a chest
+      if (shared.length > 1 || shared[0] !== "spine" || !levels.size) return row; // most recent region match
+      const rowLevels = spineLevels(row);
+      if (hpIntersects(levels, rowLevels)) return row;
+      if (!rowLevels.size && !noLevelMatch) noLevelMatch = row;
+      continue;
     }
     if (!noRegionMatch) noRegionMatch = row;
   }
-  return noRegionMatch;
+  return noLevelMatch || noRegionMatch;
 }
 
 // ---- planHanging ----
@@ -1012,7 +1062,7 @@ function buildProtocolFromPanes({ name, study, panes, layout, link, scope, scree
 // ES module (src/hanging/rules.js). The viewer's page uses the plain globals.
 const HP_RULES = {
   classifySeries, isForProcessing: hpIsForProcessing, hpPlaneFromOrientation, rankDiagnosticSeries, selectProtocol,
-  protocolCandidates, studySummary, selectPrior, planHanging, buildProtocolFromPanes,
+  protocolCandidates, studySummary, spineLevels, selectPrior, planHanging, buildProtocolFromPanes,
   protocolScreens, paneScreen, paneDisplay, fitToStation, sectionAssignments, planSections, protocolHangsPrior,
   isSamePatient, BUILTIN_PROTOCOLS, hpStationPaneLimit, hpDirections, hpLayoutCells, HP_LAYOUT_SHAPES,
   HP_DISPLAY_SIZES, HP_MAX_PANES, HP_MAX_TOTAL_PANES, HP_MAX_PANES_PER_PANE_CONTEXTS,
