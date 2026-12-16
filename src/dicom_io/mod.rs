@@ -28,6 +28,8 @@ mod kakadu;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod large_file_tests;
 mod mpeg;
+#[cfg(test)]
+mod redact_tests;
 mod region;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod region_tests;

@@ -2,11 +2,12 @@ use std::borrow::Cow;
 use std::sync::OnceLock;
 
 use crate::perf;
+use dcmnorm_core::header::Header;
 use dcmnorm_core::value::{PixelFragmentSequence, Value};
 use dcmnorm_core::{DataElement, PrimitiveValue, Tag, VR};
 use dcmnorm_dictionary::{tags, uids};
 use dcmnorm_encoding::transfer_syntax::{Codec, TransferSyntaxIndex};
-use dcmnorm_object::DefaultDicomObject;
+use dcmnorm_object::{DefaultDicomObject, InMemDicomObject};
 use dcmnorm_transcode::TransferSyntaxRegistry;
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
@@ -606,18 +607,23 @@ pub fn write_dicom_video(
     Ok(())
 }
 
+/// A copy of `object` whose pixel data is every frame as rendered, with `options.bounding_boxes`
+/// drawn over it, in the given transfer syntax. With boxes the copies of the pixels are removed as
+/// [`redact_dicom_pixels_to_transfer_syntax`] does. The frames keep the size of the image: the
+/// options for output size, region and padding do not apply, and the boxes are placed on the image.
 pub fn render_dicom_to_recompressed_object(
     object: &DefaultDicomObject,
     target_transfer_syntax_uid: &str,
     options: &RenderPipelineOptions,
 ) -> Result<DefaultDicomObject, RenderError> {
-    check_fits_native(object, target_transfer_syntax_uid)?;
-    let mut working = transcode_in_memory(object.clone(), uids::EXPLICIT_VR_LITTLE_ENDIAN)?;
+    let mut working =
+        native_copy_to_paint(object, target_transfer_syntax_uid, &options.bounding_boxes)?;
     let metadata = read_render_metadata(&working)?;
     let rendered_frames = render_all_frames(&working, &metadata, options)?;
 
     let mut rendered_pixel_data = Vec::new();
-    for frame in rendered_frames {
+    for mut frame in rendered_frames {
+        draw_bounding_boxes(&mut frame, options);
         rendered_pixel_data.extend_from_slice(&frame.bytes);
     }
 
@@ -682,14 +688,21 @@ pub fn render_dicom_to_recompressed_object(
     Ok(recompressed)
 }
 
+/// A copy of `object` in the given transfer syntax, with `boxes` painted over the pixels of every
+/// frame.
+///
+/// What would still show the covered pixels is removed with them: every Icon Image Sequence, at the
+/// top level and in the items of sequences; Float and Double Float Pixel Data next to the Pixel
+/// Data; and the former pixel data that an Original Attributes Sequence may keep. Other images in
+/// private elements or in sequences, and overlays, stay: they need not show the same image. With no
+/// boxes nothing is removed.
 pub fn redact_dicom_pixels_to_transfer_syntax(
     object: &DefaultDicomObject,
     target_transfer_syntax_uid: &str,
     boxes: &[BoundingBox],
     color: [u8; 3],
 ) -> Result<DefaultDicomObject, RenderError> {
-    check_fits_native(object, target_transfer_syntax_uid)?;
-    let mut working = transcode_in_memory(object.clone(), uids::EXPLICIT_VR_LITTLE_ENDIAN)?;
+    let mut working = native_copy_to_paint(object, target_transfer_syntax_uid, boxes)?;
     let metadata = read_render_metadata(&working)?;
 
     if metadata.bits_allocated != 1 && metadata.bits_allocated != 8 && metadata.bits_allocated != 16
@@ -732,6 +745,66 @@ pub fn redact_dicom_pixels_to_transfer_syntax(
 
     let recompressed = transcode_dcmnorm_object(&working, target_transfer_syntax_uid)?;
     Ok(recompressed)
+}
+
+/// The native copy of `object` that a function writing DICOM works on. Every such function that
+/// paints `boxes` over pixels must start here, so that no other copy of what they cover is written.
+fn native_copy_to_paint(
+    object: &DefaultDicomObject,
+    target_transfer_syntax_uid: &str,
+    boxes: &[BoundingBox],
+) -> Result<DefaultDicomObject, RenderError> {
+    check_fits_native(object, target_transfer_syntax_uid)?;
+    let mut working = object.clone();
+    if !boxes.is_empty() {
+        // Before the conversion, which refuses a compressed icon.
+        remove_icon_images(&mut working);
+        remove_other_pixel_data_of_the_image(&mut working);
+    }
+    Ok(transcode_in_memory(
+        working,
+        uids::EXPLICIT_VR_LITTLE_ENDIAN,
+    )?)
+}
+
+fn remove_icon_images(object: &mut InMemDicomObject) {
+    remove_all(object, tags::ICON_IMAGE_SEQUENCE);
+    for item in items_of_sequences(object, |_| true) {
+        remove_icon_images(item);
+    }
+}
+
+/// Pixel data that the standard defines to be of this image: the float forms share its Rows and
+/// Columns, and the Modified Attributes Sequence holds former values of its top-level attributes.
+fn remove_other_pixel_data_of_the_image(object: &mut InMemDicomObject) {
+    const FLOAT: [Tag; 2] = [tags::FLOAT_PIXEL_DATA, tags::DOUBLE_FLOAT_PIXEL_DATA];
+    for tag in FLOAT {
+        remove_all(object, tag);
+    }
+    for original in items_of_sequences(object, |tag| tag == tags::ORIGINAL_ATTRIBUTES_SEQUENCE) {
+        for former in items_of_sequences(original, |tag| tag == tags::MODIFIED_ATTRIBUTES_SEQUENCE)
+        {
+            for tag in [tags::PIXEL_DATA].into_iter().chain(FLOAT) {
+                remove_all(former, tag);
+            }
+        }
+    }
+}
+
+/// Also an element that a faulty file holds twice.
+fn remove_all(object: &mut InMemDicomObject, tag: Tag) {
+    while object.remove_element(tag) {}
+}
+
+fn items_of_sequences(
+    object: &mut InMemDicomObject,
+    wanted: impl Fn(Tag) -> bool,
+) -> impl Iterator<Item = &mut InMemDicomObject> {
+    object
+        .iter_mut()
+        .filter(move |element| wanted(element.tag()))
+        .filter_map(|element| element.items_mut())
+        .flatten()
 }
 
 fn render_all_frames(
