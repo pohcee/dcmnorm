@@ -47,6 +47,7 @@ use dcmnorm_object::{DefaultDicomObject, InMemDicomObject};
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
 
+use super::redact::warn_of_boxes_beside;
 use super::region::Region;
 use super::render::{
     draw_bounding_boxes, encode_rendered_frame, icc_profile_to_srgb_transform, maybe_pad_frame,
@@ -1186,6 +1187,98 @@ fn sparse_tiles(
     Ok(tiles)
 }
 
+/// Where every frame of a tiled image lies.
+pub(super) struct TilePlaces {
+    /// Columns and rows of the whole image.
+    pub(super) matrix: (u32, u32),
+    /// Columns and rows of a frame.
+    pub(super) tile: (u32, u32),
+    /// The column and row that the first pixel of each frame lies on, counted from 0, whatever its
+    /// focal plane and optical path.
+    pub(super) places: Vec<(i64, i64)>,
+}
+
+/// The places of the frames of a tiled image, which a whole slide image is, and others may be; or
+/// `None` if each frame is an image of its own. An error if a place can't be told for sure.
+pub(super) fn tile_places(object: &DefaultDicomObject) -> Result<Option<TilePlaces>, RenderError> {
+    let has = |tag| object.get(tag).is_some();
+    let has_matrix = has(tags::TOTAL_PIXEL_MATRIX_COLUMNS) && has(tags::TOTAL_PIXEL_MATRIX_ROWS);
+    let declared = text(object, tags::DIMENSION_ORGANIZATION_TYPE).unwrap_or_default();
+    let tiled = is_whole_slide_object(object)
+        || has(tags::TOTAL_PIXEL_MATRIX_COLUMNS)
+        || has(tags::TOTAL_PIXEL_MATRIX_ROWS)
+        || declared.starts_with("TILED");
+    if !tiled {
+        return Ok(None);
+    }
+    let unknown = |reason: &str| {
+        wsi_error(format!(
+            "the redaction boxes can't be placed on the tiles of this image: {reason}"
+        ))
+    };
+    let level = level_info(object, 0)?;
+    let frames = level.number_of_frames;
+    if frames > 1 && !has_matrix {
+        return Err(unknown(
+            "it has no TotalPixelMatrixColumns or no TotalPixelMatrixRows",
+        ));
+    }
+
+    let per_frame = items(object, tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE);
+    let shared =
+        first_item(object, tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE).and_then(sparse_position);
+    let given = (0..frames).map(|frame| {
+        let own = per_frame.get(frame).and_then(sparse_position);
+        own.or(shared).map(|(column, row, _)| (column, row))
+    });
+    let any_given = shared.is_some() || given.clone().any(|place| place.is_some());
+    let places = if declared == "TILED_SPARSE" || (declared != "TILED_FULL" && any_given) {
+        given
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| unknown("a frame has no position in the total pixel matrix"))?
+    } else {
+        // Row by row, and that again for each focal plane and optical path (PS3.3 C.7.6.17.3).
+        let across = u64::from(level.total_columns.div_ceil(level.tile_columns));
+        let down = u64::from(level.total_rows.div_ceil(level.tile_rows));
+        // A part of an image that is in several files says how many frames come before its own.
+        let before = uint(object, tags::CONCATENATION_FRAME_OFFSET_NUMBER);
+        let is_part = has(tags::CONCATENATION_UID) || has(tags::IN_CONCATENATION_NUMBER);
+        if is_part && before.is_none() {
+            return Err(unknown(
+                "it is a part of a concatenation without a frame offset",
+            ));
+        }
+        if !is_part && before.is_none() && !(frames as u64).is_multiple_of(across * down) {
+            return Err(unknown(&format!(
+                "{frames} frames do not fill {across} by {down} tiles"
+            )));
+        }
+        let places: Vec<(i64, i64)> = (0..frames as u64)
+            .map(|frame| frame.wrapping_add(before.unwrap_or(0)) % (across * down))
+            .map(|cell| {
+                (
+                    (cell % across * u64::from(level.tile_columns)) as i64,
+                    (cell / across * u64::from(level.tile_rows)) as i64,
+                )
+            })
+            .collect();
+        if given
+            .zip(&places)
+            .any(|(given, place)| given.is_some_and(|given| given != *place))
+        {
+            return Err(unknown(
+                "it says TILED_FULL, but its frames have other positions",
+            ));
+        }
+        places
+    };
+    Ok(Some(TilePlaces {
+        matrix: (level.total_columns, level.total_rows),
+        tile: (level.tile_columns, level.tile_rows),
+        places,
+    }))
+}
+
 struct RenderPlan {
     level: WsiLevelInfo,
     base_region: Region,
@@ -1822,7 +1915,9 @@ fn render_planned(
         ..Default::default()
     };
     let mut frame = maybe_resize_frame(stitched, &resize_options);
-    draw_bounding_boxes(&mut frame, &options.render);
+    let boxes = &options.render.bounding_boxes;
+    warn_of_boxes_beside(boxes, u32::from(frame.width), u32::from(frame.height));
+    draw_bounding_boxes(&mut frame, boxes, options.render.bounding_box_color);
     let frame = maybe_pad_frame(frame, &options.render);
     let encoded = encode_rendered_frame(&frame, output_format, options.render.jpeg_quality)?;
     Ok(WsiRenderOutput {

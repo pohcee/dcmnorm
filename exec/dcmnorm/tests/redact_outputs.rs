@@ -13,7 +13,7 @@ use dcmnorm::dicom_io::{read_dicom_file, write_dataset_as_dicom_file, write_dico
 use dcmnorm_core::value::DataSetSequence;
 use dcmnorm_core::{DataElement, PrimitiveValue, Tag, VR};
 use dcmnorm_dictionary::tags;
-use dcmnorm_object::InMemDicomObject;
+use dcmnorm_object::{DefaultDicomObject, InMemDicomObject};
 
 const EXPLICIT: &str = "1.2.840.10008.1.2.1";
 
@@ -625,4 +625,240 @@ fn no_output_of_a_video_depends_on_covered_pixels() {
         let average = off as f64 / wanted.len() as f64;
         assert!(average < 6.0, "{clip}: {average}");
     }
+}
+
+/// A slide: where each of its tiles lies, and the object to change.
+struct Slide {
+    object: DefaultDicomObject,
+    tile: (usize, usize),
+    matrix: (usize, usize),
+    samples: usize,
+    places: Vec<(usize, usize)>,
+}
+
+impl Slide {
+    fn read(name: &str) -> Self {
+        let files = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/files/wsi_synth");
+        let object = read_dicom_file(files.join(name)).unwrap();
+        let number = |tag| object.element(tag).unwrap().to_int::<usize>().unwrap();
+        let tile = (number(tags::COLUMNS), number(tags::ROWS));
+        let matrix = (
+            number(tags::TOTAL_PIXEL_MATRIX_COLUMNS),
+            number(tags::TOTAL_PIXEL_MATRIX_ROWS),
+        );
+        let groups = object.get(tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE);
+        let groups = groups.and_then(|groups| groups.items()).unwrap_or(&[]);
+        let position = |item: &InMemDicomObject| {
+            let place = item.get(tags::PLANE_POSITION_SLIDE_SEQUENCE)?;
+            let place = place.items()?.first()?;
+            let number = |tag| place.element(tag).unwrap().to_int::<usize>().unwrap() - 1;
+            Some((
+                number(tags::COLUMN_POSITION_IN_TOTAL_IMAGE_PIXEL_MATRIX),
+                number(tags::ROW_POSITION_IN_TOTAL_IMAGE_PIXEL_MATRIX),
+            ))
+        };
+        let (across, down) = (matrix.0.div_ceil(tile.0), matrix.1.div_ceil(tile.1));
+        let places = (0..number(tags::NUMBER_OF_FRAMES))
+            .map(|frame| {
+                let in_order = (
+                    frame % (across * down) % across * tile.0,
+                    frame % (across * down) / across * tile.1,
+                );
+                groups.get(frame).and_then(position).unwrap_or(in_order)
+            })
+            .collect();
+        Slide {
+            samples: number(tags::SAMPLES_PER_PIXEL),
+            tile,
+            matrix,
+            places,
+            object,
+        }
+    }
+
+    /// Whether a sample of the pixel data is covered by the two boxes. The second one reaches the
+    /// end of the matrix, and so it covers what fills up the last tiles, which may repeat the edge.
+    fn covers(&self, sample: usize) -> bool {
+        let pixel = sample / self.samples;
+        let (left, top) = self.places[pixel / (self.tile.0 * self.tile.1)];
+        let pixel = pixel % (self.tile.0 * self.tile.1);
+        let (x, y) = (left + pixel % self.tile.0, top + pixel / self.tile.0);
+        (150..210).contains(&x) && (100..140).contains(&y)
+            || x >= self.matrix.0 - 20 && y >= self.matrix.1 - 30
+    }
+
+    fn pixels(object: &DefaultDicomObject) -> Vec<u8> {
+        let element = object.element(tags::PIXEL_DATA).unwrap();
+        element.to_bytes().unwrap().into_owned()
+    }
+
+    fn set_pixels(&mut self, pixels: Vec<u8>) {
+        let value = PrimitiveValue::from(pixels);
+        self.object
+            .put(DataElement::new(tags::PIXEL_DATA, VR::OB, value));
+    }
+}
+
+const SLIDE_BOXES: [&str; 4] = [
+    "--redact-box",
+    "150,100,60,40",
+    "--redact-box",
+    "-20,-30,20,30",
+];
+
+/// A slide is one image made of tiles, so a box lies on the whole of it and not on each tile.
+#[test]
+fn the_boxes_lie_on_the_slide_and_not_on_each_tile() {
+    let dir = Dir::new("slide");
+    for name in [
+        "full_mono_2planes.dcm",
+        "pyramid_l2_native.dcm",
+        "sparse_native.dcm",
+    ] {
+        let mut slide = Slide::read(name);
+        let sources = [dir.path("source.dcm"), dir.path("changed.dcm")];
+        write_dicom_file(&mut slide.object, &sources[0]).unwrap();
+        let pixels = Slide::pixels(&slide.object);
+        let changed = pixels.iter().enumerate();
+        let changed = changed.map(|(at, value)| if slide.covers(at) { !value } else { *value });
+        let changed = changed.collect();
+        slide.set_pixels(changed);
+        write_dicom_file(&mut slide.object, &sources[1]).unwrap();
+
+        // The stored samples: black in the box, and as they were everywhere else.
+        let output = dir.path("output.dcm");
+        run(
+            &[&SLIDE_BOXES[..], &["--transfer-syntax", EXPLICIT]].concat(),
+            &sources[0],
+            &output,
+        )
+        .map(|bytes| std::fs::write(&output, bytes).unwrap())
+        .unwrap();
+        let redacted = Slide::pixels(&read_dicom_file(&output).unwrap());
+        for (at, value) in redacted.iter().enumerate() {
+            let wanted = if slide.covers(at) { 0 } else { pixels[at] };
+            assert_eq!(*value, wanted, "{name}: sample {at}");
+        }
+        let raw = run(
+            &[&SLIDE_BOXES[..], &["--render-all-frames"]].concat(),
+            &sources[0],
+            &dir.path("output.raw"),
+        );
+        assert!(raw.unwrap() == redacted[..pixels.len()], "{name}");
+
+        // The file shows as a whole what the image of the whole slide shows. A sparse slide also
+        // has boxes where there is no tile.
+        if name != "sparse_native.dcm" {
+            let planes = if name.starts_with("full") { 2 } else { 1 };
+            for plane in (0..planes).map(|plane| plane.to_string()) {
+                let args = ["--wsi-focal-plane", &plane];
+                let png = dir.path("output.png");
+                let boxed = run(&[&SLIDE_BOXES[..], &args].concat(), &sources[0], &png);
+                assert!(boxed.is_some());
+                assert!(boxed == run(&args, &output, &png), "{name} {plane}");
+            }
+        }
+
+        let tile = 7.min(slide.places.len() - 1).to_string();
+        let window = ["--window-center", "128", "--window-width", "256"];
+        for (file, args) in [
+            (
+                "output.dcm",
+                &["--transfer-syntax", "1.2.840.10008.1.2.4.90"][..],
+            ),
+            (
+                "output.dcm",
+                &["--transfer-syntax", "1.2.840.10008.1.2.4.50"],
+            ),
+            ("output.raw", &[]),
+            ("output.raw", &["--render-frame", &tile]),
+            ("output.raw", &["--no-wsi-stitch"]),
+            (
+                "output.png",
+                &[&["--render-frame", &tile][..], &window].concat(),
+            ),
+            (
+                "output.jpg",
+                &[
+                    &[
+                        "--render-frame",
+                        &tile,
+                        "--region",
+                        "5,5,50,40",
+                        "--scale-max-size",
+                        "90",
+                    ][..],
+                    &window,
+                ]
+                .concat(),
+            ),
+            ("output.mp4", &window),
+        ] {
+            let what = format!("{name} {args:?} to {file}");
+            let args = [&SLIDE_BOXES[..], args].concat();
+            let found = same_for_both(&what, &args, &sources, &dir.path(file));
+            assert!(found.is_some(), "{what}: refused");
+        }
+    }
+}
+
+#[test]
+fn a_tile_whose_place_is_not_known_is_not_written() {
+    let dir = Dir::new("tiles");
+    let source = dir.path("source.dcm");
+    let refuses = |mut object: DefaultDicomObject, what: &str| {
+        write_dicom_file(&mut object, &source).unwrap();
+        for (file, args) in [
+            ("output.dcm", &[][..]),
+            ("output.raw", &["--render-all-frames"]),
+            ("output.png", &["--render-frame", "3"]),
+            ("output.mp4", &[]),
+        ] {
+            let output = dir.path(file);
+            assert!(run(args, &source, &output).is_some(), "{what} to {file}");
+            let args = [&SLIDE_BOXES[..], args].concat();
+            assert_eq!(run(&args, &source, &output), None, "{what} to {file}");
+        }
+    };
+    let mut sparse = Slide::read("sparse_native.dcm").object;
+    sparse.remove_element(tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE);
+    refuses(sparse, "no positions");
+    let mut no_matrix = Slide::read("full_mono_2planes.dcm").object;
+    no_matrix.remove_element(tags::TOTAL_PIXEL_MATRIX_COLUMNS);
+    refuses(no_matrix, "no size of the matrix");
+
+    // A part of a slide that is in several files: the frames from the eighth on.
+    let part = |offset: Option<u32>| {
+        let mut slide = Slide::read("full_mono_2planes.dcm");
+        let pixels = Slide::pixels(&slide.object)[7 * 64 * 64..].to_vec();
+        slide.set_pixels(pixels);
+        slide.object.put(DataElement::new(
+            tags::NUMBER_OF_FRAMES,
+            VR::IS,
+            PrimitiveValue::from("33"),
+        ));
+        slide.object.put(DataElement::new(
+            tags::IN_CONCATENATION_NUMBER,
+            VR::US,
+            PrimitiveValue::from(2u16),
+        ));
+        if let Some(offset) = offset {
+            slide.object.put(DataElement::new(
+                tags::CONCATENATION_FRAME_OFFSET_NUMBER,
+                VR::UL,
+                PrimitiveValue::from(offset),
+            ));
+        }
+        slide.object
+    };
+    refuses(part(None), "a part that does not say which");
+    let redact = |mut object: DefaultDicomObject| {
+        write_dicom_file(&mut object, &source).unwrap();
+        let output = dir.path("output.dcm");
+        let said = dcmnorm(&SLIDE_BOXES, &[&source, &output]);
+        assert!(said.status.success(), "{said:?}");
+        Slide::pixels(&read_dicom_file(&output).unwrap())
+    };
+    let whole = redact(Slide::read("full_mono_2planes.dcm").object);
+    assert!(redact(part(Some(7))) == whole[7 * 64 * 64..]);
 }

@@ -379,7 +379,7 @@ struct Cli {
         value_name = "X,Y,W,H",
         action = ArgAction::Append,
         allow_hyphen_values = true,
-        help = "Add redaction box at X,Y (in output pixels) with size W×H. Negative coords anchor from right/bottom. W/H as pixels or %%. Repeat for multiple",
+        help = "Add redaction box at X,Y (in output pixels; for the tiles of a whole slide image, in pixels of its total pixel matrix) with size W×H. Negative coords anchor from right/bottom. W/H as pixels or %%. Repeat for multiple",
         help_heading = "Rendering",
         display_order = 43
     )]

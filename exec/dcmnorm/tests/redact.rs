@@ -280,3 +280,26 @@ fn the_command_says_what_it_could_not_clean() {
     assert!(said.contains("27 more elements"), "{said}");
     assert!(said.lines().count() < 10, "{said}");
 }
+
+#[test]
+fn a_box_that_covers_nothing_gives_a_warning() {
+    let dir = Dir::new("beside");
+    let source = dir.path("source.dcm");
+    write_dataset_as_dicom_file(image_with_icons(), &source, EXPLICIT).unwrap();
+    for output in ["output.dcm", "output.png", "output.raw", "output.mp4"] {
+        for (bounds, covers) in [
+            ("16,0,5,5", false),
+            ("0,0,0,5", false),
+            ("0,0,5,0%", false),
+            ("15,15,5,5", true),
+            ("-1,-1,1,1", true),
+        ] {
+            let args = ["--redact-box", "1,1,2,2", &format!("--redact-box={bounds}")];
+            let said = dcmnorm(&args, &[&source, &dir.path(output)]);
+            assert_success(&said, bounds);
+            let said = String::from_utf8(said.stderr).unwrap();
+            let warnings = said.matches("covers no pixel").count();
+            assert_eq!(warnings, usize::from(!covers), "{bounds} {output}: {said}");
+        }
+    }
+}

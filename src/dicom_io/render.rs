@@ -24,7 +24,7 @@ use super::io::{
     kakadu_ffi_enabled, native_pixel_value_from_little_endian_bytes, normalize_transfer_syntax_uid,
     transcode_dcmnorm_object, transcode_in_memory, JPEG2000_DEBUG_ENV_FLAG,
 };
-use super::redact;
+use super::redact::{self, FrameBoxes};
 use super::region::{crop_raw_output, crop_rendered_frame};
 use super::types::RenderError;
 
@@ -101,6 +101,9 @@ pub struct RenderPipelineOptions {
     /// Filled rectangles to draw over the output image for redaction.
     ///
     /// Coordinates are applied after any resizing, but before padding, referencing source image pixels.
+    /// On a tile of a whole slide image, or of another image with a total pixel matrix, they are in
+    /// pixels of that matrix instead, before any region or resizing; if the place of the tile is not
+    /// known, rendering fails.
     /// Raw output, which is never resized, refuses them together with an output size.
     pub bounding_boxes: Vec<BoundingBox>,
     /// Fill color for bounding boxes as `[R, G, B]`, values 0-255. Defaults to `[0, 0, 0]` (black).
@@ -242,6 +245,7 @@ fn render_dicom_frames_impl(
     let _scope = perf::scope("render.render_dicom_frames");
     validate_user_window_overrides(options)?;
 
+    let boxes = FrameBoxes::of(object, &options.bounding_boxes)?;
     if let Some(frame_object) = try_decode_single_frame_object(object, options.frame_index)? {
         let metadata = read_render_metadata(&frame_object)?;
         let overlays = discover_overlays(&frame_object);
@@ -249,7 +253,8 @@ fn render_dicom_frames_impl(
 
         if output_format == RenderOutputFormat::Raw && !rendered_pixels {
             let _raw_scope = perf::scope("render.raw_frame_extract");
-            let raw = raw_frame_output(&frame_object, &metadata, 0, options, overlays)?;
+            let on_frame = (&boxes, options.frame_index, true);
+            let raw = raw_frame_output(&frame_object, &metadata, 0, on_frame, options, overlays)?;
             return Ok(vec![raw]);
         }
 
@@ -268,10 +273,7 @@ fn render_dicom_frames_impl(
                 options.overlay_color,
             )?;
         }
-        let frame = crop_rendered_frame(frame, options.region.as_ref())?;
-        let mut frame = maybe_resize_frame(frame, options);
-        draw_bounding_boxes(&mut frame, options);
-        let frame = maybe_pad_frame(frame, options);
+        let frame = finish_frame(frame, options.frame_index, true, &boxes, options)?;
         let mut encoded = encode_rendered_frame(&frame, output_format, options.jpeg_quality)?;
         encoded.overlays = overlays;
         encoded.selected_overlay_index = selected_overlay;
@@ -286,7 +288,15 @@ fn render_dicom_frames_impl(
     if output_format == RenderOutputFormat::Raw && !rendered_pixels {
         let _raw_scope = perf::scope("render.raw_frame_extract");
         let index = options.frame_index;
-        let raw = raw_frame_output(working.as_ref(), &metadata, index, options, overlays)?;
+        let on_frame = (&boxes, index, true);
+        let raw = raw_frame_output(
+            working.as_ref(),
+            &metadata,
+            index,
+            on_frame,
+            options,
+            overlays,
+        )?;
         return Ok(vec![raw]);
     }
 
@@ -310,10 +320,7 @@ fn render_dicom_frames_impl(
             options.overlay_color,
         )?;
     }
-    let frame = crop_rendered_frame(frame, options.region.as_ref())?;
-    let mut frame = maybe_resize_frame(frame, options);
-    draw_bounding_boxes(&mut frame, options);
-    let frame = maybe_pad_frame(frame, options);
+    let frame = finish_frame(frame, options.frame_index, true, &boxes, options)?;
     let mut encoded = encode_rendered_frame(&frame, output_format, options.jpeg_quality)?;
     encoded.overlays = overlays;
     encoded.selected_overlay_index = selected_overlay;
@@ -321,16 +328,18 @@ fn render_dicom_frames_impl(
 }
 
 /// Frame `pixel_frame` of the pixel data of `object` as it is stored, cropped to the region and
-/// with the boxes painted over it.
+/// with the boxes painted over it: those of the frame with this number in the whole image, and
+/// whether to warn of boxes beside it.
 fn raw_frame_output(
     object: &DefaultDicomObject,
     metadata: &RenderMetadata,
     pixel_frame: usize,
+    (frame_boxes, frame_index, warn): (&FrameBoxes, usize, bool),
     options: &RenderPipelineOptions,
     overlays: Vec<OverlaySummary>,
 ) -> Result<RenderFrameOutput, RenderError> {
-    let boxes = &options.bounding_boxes;
-    if !boxes.is_empty() {
+    let boxes = frame_boxes.on(frame_index)?;
+    if !options.bounding_boxes.is_empty() {
         check_subsampling(object, metadata)?;
         // Raw output is never scaled, so boxes for the scaled image would miss.
         if options.output_width.is_some()
@@ -344,6 +353,13 @@ fn raw_frame_output(
             ));
         }
     }
+    let color = options.bounding_box_color;
+    let mut bytes = get_frame_bytes(object, metadata, pixel_frame)?;
+    let on_tile = matches!(frame_boxes, FrameBoxes::Tiles(_));
+    if on_tile {
+        let size = (metadata.cols, metadata.rows);
+        paint_boxes_on_stored_frame(&mut bytes, size, metadata, boxes, color)?;
+    }
     let mut output = crop_raw_output(
         RenderFrameOutput {
             width: metadata.cols,
@@ -351,17 +367,47 @@ fn raw_frame_output(
             samples_per_pixel: metadata.samples_per_pixel,
             bits_allocated: metadata.bits_allocated,
             format: RenderOutputFormat::Raw,
-            bytes: get_frame_bytes(object, metadata, pixel_frame)?,
+            bytes,
             overlays,
             selected_overlay_index: None,
         },
         options.region.as_ref(),
         metadata.planar_configuration == 1,
     )?;
-    let size = (output.width, output.height);
-    let color = options.bounding_box_color;
-    paint_boxes_on_stored_frame(&mut output.bytes, size, metadata, boxes, color)?;
+    if !on_tile {
+        let size = (output.width, output.height);
+        if warn {
+            redact::warn_of_boxes_beside(boxes, u32::from(size.0), u32::from(size.1));
+        }
+        paint_boxes_on_stored_frame(&mut output.bytes, size, metadata, boxes, color)?;
+    }
     Ok(output)
+}
+
+/// Crops, scales and pads a rendered frame and draws the boxes on it. They are placed on what is
+/// shown, but on a tile, which is only a part of an image, on that image.
+fn finish_frame(
+    mut frame: RenderedFramePixels,
+    frame_index: usize,
+    warn: bool,
+    boxes: &FrameBoxes,
+    options: &RenderPipelineOptions,
+) -> Result<RenderedFramePixels, RenderError> {
+    let color = options.bounding_box_color;
+    let on_frame = boxes.on(frame_index)?;
+    let on_tile = matches!(boxes, FrameBoxes::Tiles(_));
+    if on_tile {
+        draw_bounding_boxes(&mut frame, on_frame, color);
+    }
+    let frame = crop_rendered_frame(frame, options.region.as_ref())?;
+    let mut frame = maybe_resize_frame(frame, options);
+    if !on_tile {
+        if warn {
+            redact::warn_of_boxes_beside(on_frame, frame.width.into(), frame.height.into());
+        }
+        draw_bounding_boxes(&mut frame, on_frame, color);
+    }
+    Ok(maybe_pad_frame(frame, options))
 }
 
 pub fn render_all_dicom_frames(
@@ -376,12 +422,21 @@ pub fn render_all_dicom_frames(
     let overlays = discover_overlays(working.as_ref());
     validate_overlay_index(options, &overlays)?;
     let selected_overlay = resolve_selected_overlay(options, &overlays);
+    let boxes = FrameBoxes::of(object, &options.bounding_boxes)?;
 
     if output_format == RenderOutputFormat::Raw {
         return (0..metadata.number_of_frames)
             .map(|index| {
                 let overlays = overlays.clone();
-                raw_frame_output(working.as_ref(), &metadata, index, options, overlays)
+                let on_frame = (&boxes, index, index == 0);
+                raw_frame_output(
+                    working.as_ref(),
+                    &metadata,
+                    index,
+                    on_frame,
+                    options,
+                    overlays,
+                )
             })
             .collect();
     }
@@ -400,10 +455,7 @@ pub fn render_all_dicom_frames(
                 options.overlay_color,
             )?;
         }
-        let frame = crop_rendered_frame(frame, options.region.as_ref())?;
-        let mut resized = maybe_resize_frame(frame, options);
-        draw_bounding_boxes(&mut resized, options);
-        let final_frame = maybe_pad_frame(resized, options);
+        let final_frame = finish_frame(frame, frame_index, frame_index == 0, &boxes, options)?;
         let mut encoded = encode_rendered_frame(&final_frame, output_format, options.jpeg_quality)?;
         encoded.overlays = overlays.clone();
         encoded.selected_overlay_index = selected_overlay;
@@ -451,6 +503,7 @@ pub(super) fn for_each_video_frame(
     let overlays = discover_overlays(working.as_ref());
     validate_overlay_index(options, &overlays)?;
     let selected_overlay = resolve_selected_overlay(options, &overlays);
+    let boxes = FrameBoxes::of(object, &options.bounding_boxes)?;
     let render_one = |frame_index| {
         let mut frame = render_nth_frame(working.as_ref(), &metadata, options, frame_index)?;
         if let Some(index) = selected_overlay {
@@ -464,10 +517,7 @@ pub(super) fn for_each_video_frame(
                 options.overlay_color,
             )?;
         }
-        let frame = crop_rendered_frame(frame, options.region.as_ref())?;
-        let mut resized = maybe_resize_frame(frame, options);
-        draw_bounding_boxes(&mut resized, options);
-        let final_frame = maybe_pad_frame(resized, options);
+        let final_frame = finish_frame(frame, frame_index, frame_index == 0, &boxes, options)?;
         // Only the pixels go into a movie, with the overlay drawn, not what describes it.
         Ok(RenderFrameOutput {
             width: final_frame.width,
@@ -505,7 +555,7 @@ pub fn render_dicom_to_recompressed_object(
     target_transfer_syntax_uid: &str,
     options: &RenderPipelineOptions,
 ) -> Result<DefaultDicomObject, RenderError> {
-    let mut working =
+    let (mut working, boxes) =
         native_copy_to_paint(object, target_transfer_syntax_uid, &options.bounding_boxes)?;
     let metadata = read_render_metadata(&working)?;
     let rendered_frames = render_all_frames(&working, &metadata, options)?;
@@ -516,8 +566,8 @@ pub fn render_dicom_to_recompressed_object(
         forget_stored_values(&mut working);
     }
     let mut rendered_pixel_data = Vec::new();
-    for mut frame in rendered_frames {
-        draw_bounding_boxes(&mut frame, options);
+    for (index, mut frame) in rendered_frames.into_iter().enumerate() {
+        draw_bounding_boxes(&mut frame, boxes.on(index)?, options.bounding_box_color);
         rendered_pixel_data.extend_from_slice(&frame.bytes);
     }
 
@@ -580,6 +630,9 @@ pub fn render_dicom_to_recompressed_object(
 /// A copy of `object` in the given transfer syntax, with `boxes` painted over the pixels of every
 /// frame.
 ///
+/// The boxes are in pixels of a frame, but for tiles (a whole slide image) in those of the total pixel
+/// matrix. If the place of a tile is not known, that is an error.
+///
 /// What would still show the covered pixels is removed with them: every Icon Image Sequence, at the
 /// top level and in the items of sequences, also where these are stored with unknown VR; Float and
 /// Double Float Pixel Data next to the Pixel Data; the former pixel data that an Original Attributes
@@ -592,7 +645,8 @@ pub fn redact_dicom_pixels_to_transfer_syntax(
     boxes: &[BoundingBox],
     color: [u8; 3],
 ) -> Result<DefaultDicomObject, RenderError> {
-    let mut working = native_copy_to_paint(object, target_transfer_syntax_uid, boxes)?;
+    let has_boxes = !boxes.is_empty();
+    let (mut working, boxes) = native_copy_to_paint(object, target_transfer_syntax_uid, boxes)?;
     let metadata = read_render_metadata(&working)?;
 
     if metadata.bits_allocated != 1 && metadata.bits_allocated != 8 && metadata.bits_allocated != 16
@@ -614,7 +668,7 @@ pub fn redact_dicom_pixels_to_transfer_syntax(
         ));
     }
 
-    if !boxes.is_empty() {
+    if has_boxes {
         check_subsampling(&working, &metadata)?;
     }
     let (_, frame_len) = frame_layout(&metadata)?;
@@ -624,7 +678,13 @@ pub fn redact_dicom_pixels_to_transfer_syntax(
     for frame_index in 0..metadata.number_of_frames {
         let mut frame_bytes = get_frame_bytes(&working, &metadata, frame_index)?;
         let size = (metadata.cols, metadata.rows);
-        paint_boxes_on_stored_frame(&mut frame_bytes, size, &metadata, boxes, color)?;
+        paint_boxes_on_stored_frame(
+            &mut frame_bytes,
+            size,
+            &metadata,
+            boxes.on(frame_index)?,
+            color,
+        )?;
         redacted_pixel_data.extend_from_slice(&frame_bytes);
     }
     #[cfg(feature = "video-codec")]
@@ -658,7 +718,8 @@ fn native_copy_to_paint(
     object: &DefaultDicomObject,
     target_transfer_syntax_uid: &str,
     boxes: &[BoundingBox],
-) -> Result<DefaultDicomObject, RenderError> {
+) -> Result<(DefaultDicomObject, FrameBoxes), RenderError> {
+    let on_frames = FrameBoxes::of(object, boxes)?;
     check_fits_native(object, target_transfer_syntax_uid)?;
     let mut working = object.clone();
     if !boxes.is_empty() {
@@ -668,9 +729,13 @@ fn native_copy_to_paint(
     let mut working = transcode_in_memory(working, uids::EXPLICIT_VR_LITTLE_ENDIAN)?;
     if !boxes.is_empty() {
         let metadata = read_render_metadata(&working)?;
-        redact::clear_overlays(&mut working, boxes, (metadata.cols, metadata.rows));
+        let size = (metadata.cols, metadata.rows);
+        if matches!(on_frames, FrameBoxes::Same(_)) {
+            redact::warn_of_boxes_beside(boxes, u32::from(size.0), u32::from(size.1));
+        }
+        redact::clear_overlays(&mut working, &on_frames, size);
     }
-    Ok(working)
+    Ok((working, on_frames))
 }
 
 fn render_nth_frame(
@@ -2485,17 +2550,13 @@ fn color_type(samples_per_pixel: u16) -> ColorType {
 
 pub(crate) fn draw_bounding_boxes(
     frame: &mut RenderedFramePixels,
-    options: &RenderPipelineOptions,
+    boxes: &[BoundingBox],
+    [cr, cg, cb]: [u8; 3],
 ) {
-    if options.bounding_boxes.is_empty() {
-        return;
-    }
-
     let width = u32::from(frame.width);
     let height = u32::from(frame.height);
-    let [cr, cg, cb] = options.bounding_box_color;
 
-    for bbox in &options.bounding_boxes {
+    for bbox in boxes {
         let x_start = resolve_axis_start(bbox.x, width);
         let box_width = resolve_axis_length(&bbox.width, width);
         let x_end = x_start.saturating_add(box_width).min(width);

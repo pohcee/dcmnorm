@@ -7,10 +7,12 @@ use dcmnorm_core::header::Header;
 use dcmnorm_core::value::{PrimitiveValue, Value};
 use dcmnorm_core::{DataElement, Tag, VR};
 use dcmnorm_dictionary::{tags, StandardDataDictionary};
-use dcmnorm_object::{InMemDicomObject, InMemElement};
+use dcmnorm_object::{DefaultDicomObject, InMemDicomObject, InMemElement};
 
 use super::common::keyword_for_tag;
-use super::render::{clamped_box, BoundingBox};
+use super::render::{clamped_box, BoundingBox, BoxLength};
+use super::types::RenderError;
+use super::wsi;
 
 const WARNINGS: usize = 5;
 
@@ -112,13 +114,128 @@ fn remove_all(object: &mut InMemDicomObject, tag: Tag) {
     while object.remove_element(tag) {}
 }
 
+/// The redaction boxes for each frame of an image.
+pub(super) enum FrameBoxes {
+    /// Every frame is an image of its own, and the boxes lie on each.
+    Same(Vec<BoundingBox>),
+    /// The frames are tiles of one image, and the boxes lie on that: for each frame, the parts of
+    /// them that lie on it, in pixels of the frame.
+    Tiles(Vec<Vec<BoundingBox>>),
+}
+
+impl FrameBoxes {
+    /// Refuses a tiled image if the place of a tile isn't known, as boxes would miss then.
+    pub(super) fn of(
+        object: &DefaultDicomObject,
+        boxes: &[BoundingBox],
+    ) -> Result<Self, RenderError> {
+        let places = match boxes {
+            [] => None,
+            _ => wsi::tile_places(object)?,
+        };
+        let Some(wsi::TilePlaces {
+            matrix,
+            tile,
+            places,
+        }) = places
+        else {
+            return Ok(Self::Same(boxes.to_vec()));
+        };
+        warn_of_boxes_beside(boxes, matrix.0, matrix.1);
+        let boxes: Vec<[i64; 4]> = boxes
+            .iter()
+            .map(|bbox| clamped_box(bbox, matrix.0, matrix.1))
+            .filter(|(x_start, x_end, y_start, y_end)| x_start < x_end && y_start < y_end)
+            .map(|(x_start, x_end, y_start, y_end)| {
+                // What fills up the tiles at the end of the matrix often repeats its last pixels.
+                let with_filling = |end: u32, size: u32| match end == size {
+                    true => i64::MAX,
+                    false => i64::from(end),
+                };
+                [
+                    i64::from(x_start),
+                    with_filling(x_end, matrix.0),
+                    i64::from(y_start),
+                    with_filling(y_end, matrix.1),
+                ]
+            })
+            .collect();
+        let on_tile = |(left, top): (i64, i64)| {
+            let part = |start: i64, end: i64, first: i64, size: u32| {
+                let start = start.saturating_sub(first).clamp(0, i64::from(size));
+                let end = end.saturating_sub(first).clamp(0, i64::from(size));
+                (start as i32, (end - start).max(0) as u32)
+            };
+            boxes
+                .iter()
+                .map(|[x_start, x_end, y_start, y_end]| {
+                    let (x, width) = part(*x_start, *x_end, left, tile.0);
+                    let (y, height) = part(*y_start, *y_end, top, tile.1);
+                    (x, y, width, height)
+                })
+                .filter(|(_, _, width, height)| *width > 0 && *height > 0)
+                .map(|(x, y, width, height)| BoundingBox {
+                    x,
+                    y,
+                    width: BoxLength::Pixels(width),
+                    height: BoxLength::Pixels(height),
+                })
+                .collect()
+        };
+        Ok(Self::Tiles(places.into_iter().map(on_tile).collect()))
+    }
+
+    /// The boxes of a frame, in pixels of the frame.
+    pub(super) fn on(&self, frame: usize) -> Result<&[BoundingBox], RenderError> {
+        match self {
+            Self::Same(boxes) => Ok(boxes),
+            Self::Tiles(tiles) => {
+                tiles
+                    .get(frame)
+                    .map(Vec::as_slice)
+                    .ok_or(RenderError::InvalidFrameIndex {
+                        requested: frame,
+                        number_of_frames: tiles.len(),
+                    })
+            }
+        }
+    }
+
+    /// The boxes of the frames that a frame of an overlay lies on, or of all if that isn't known.
+    fn under_overlay(&self, frame: Option<usize>) -> Vec<&BoundingBox> {
+        match self {
+            Self::Same(boxes) => boxes.iter().collect(),
+            Self::Tiles(tiles) => match frame.and_then(|frame| tiles.get(frame)) {
+                Some(boxes) => boxes.iter().collect(),
+                None => tiles.iter().flatten().collect(),
+            },
+        }
+    }
+}
+
+/// A box beside the image is a mistake that nothing else shows.
+pub(super) fn warn_of_boxes_beside(boxes: &[BoundingBox], width: u32, height: u32) {
+    for bbox in boxes {
+        let (x_start, x_end, y_start, y_end) = clamped_box(bbox, width, height);
+        if x_start >= x_end || y_start >= y_end {
+            let length = |length: &BoxLength| match length {
+                BoxLength::Pixels(pixels) => pixels.to_string(),
+                BoxLength::Percent(percent) => format!("{percent}%"),
+            };
+            eprintln!(
+                "warning: the redaction box {},{},{},{} covers no pixel of the image of {width}x{height}",
+                bbox.x,
+                bbox.y,
+                length(&bbox.width),
+                length(&bbox.height)
+            );
+        }
+    }
+}
+
 /// Clears the bits of every overlay that lie in a box on the image of `size` (columns, rows), in
 /// all frames. Overlays inside the pixel data need none of this: the paint covers their bits.
-pub(super) fn clear_overlays(
-    object: &mut InMemDicomObject,
-    boxes: &[BoundingBox],
-    size: (u16, u16),
-) {
+pub(super) fn clear_overlays(object: &mut InMemDicomObject, boxes: &FrameBoxes, size: (u16, u16)) {
     // Standard overlays end at 601E, but the dictionary names repeat up to 60FF.
     for group in (0x6000..=0x60FF).step_by(2) {
         let data_tag = Tag(group, 0x3000);
@@ -154,7 +271,7 @@ fn clear_overlay(
     object: &InMemDicomObject,
     group: u16,
     mut data: Vec<u8>,
-    boxes: &[BoundingBox],
+    boxes: &FrameBoxes,
     (width, height): (u16, u16),
 ) -> Result<Vec<u8>, &'static str> {
     let number = |element| object.get(Tag(group, element))?.uint16().ok();
@@ -190,7 +307,21 @@ fn clear_overlay(
              a gap or each start in a new byte; what a box covers is cleared for both"
         );
     }
-    for bbox in boxes {
+    // An overlay of one frame lies on all frames of the image.
+    let first_frame = match object.get(Tag(group, 0x0051)) {
+        Some(first) => first
+            .to_int::<usize>()
+            .ok()
+            .and_then(|at| at.checked_sub(1)),
+        None => Some(0),
+    };
+    let starts = (0..frames).flat_map(|at| strides.iter().map(move |stride| (at, at * stride)));
+    let all_boxes = starts.flat_map(|(at, start)| {
+        let frame = first_frame.filter(|_| frames > 1).map(|first| first + at);
+        let boxes = boxes.under_overlay(frame);
+        boxes.into_iter().map(move |bbox| (start, bbox))
+    });
+    for (start, bbox) in all_boxes {
         let (x_start, x_end, y_start, y_end) =
             clamped_box(bbox, u32::from(width), u32::from(height));
         // The rows and columns of the overlay that the box covers.
@@ -203,11 +334,8 @@ fn clear_overlay(
         };
         for row in covered(y_start, y_end, first_row, rows) {
             for column in covered(x_start, x_end, first_column, columns) {
-                let pixel = row * usize::from(columns) + column;
-                for start in (0..frames).flat_map(|at| strides.iter().map(move |s| at * s)) {
-                    let bit = start + pixel;
-                    data[bit / 8] &= !(1 << (bit % 8));
-                }
+                let bit = start + row * usize::from(columns) + column;
+                data[bit / 8] &= !(1 << (bit % 8));
             }
         }
     }
