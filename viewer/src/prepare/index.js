@@ -5,6 +5,8 @@
 // code.
 //
 // The module is ready when its import is: dcmnorm-wasm is loaded on the page too, where plan() and canDecode() ask it.
+// When it can't be loaded the import ends all the same, for a module whose import failed stays failed: canDecode() and
+// createPreparer() then throw DV_LOAD_FAILED, and load() tries again.
 
 import viewerCore from "../core/viewer-core/index.js";
 import { defaultWorkerCount } from "../core/decode/decode-pool.js";
@@ -14,7 +16,7 @@ import {
 import { moduleWorkerFactory } from "../core/decode/module-worker.js";
 import { DEFAULT_MAX_VOLUME_BYTES, checkVolumeImages, volumeTexture } from "../core/decode/volume-texture.js";
 import { loadWasmModule } from "../core/decode/wasm-module.js";
-import { DATA_DAMAGED, DATA_PENDING, PLAN_MISMATCH, STORAGE_FAILED, UNSUPPORTED } from "../errors.js";
+import { DATA_DAMAGED, DATA_PENDING, LOAD_FAILED, PLAN_MISMATCH, STORAGE_FAILED, UNSUPPORTED } from "../errors.js";
 import { encodeFrames, encodeIndex, encodeThumb, encodeVolume } from "./assets.js";
 import { canDecodeWith } from "./can-decode.js";
 import { FORMATS, THUMB_VIEWPORT, slabOf } from "./formats.js";
@@ -23,14 +25,33 @@ import { createRunner } from "./runner.js";
 import { indexParts, isVideo, seriesOf } from "./series-assets.js";
 
 export * from "./formats.js";
-export { WORKERS_UNAVAILABLE } from "./runner.js";
+export { WORKERS_UNAVAILABLE } from "../errors.js";
 export { decodeFrame, decodeIndex, decodeThumb, decodeVolume, frameRange } from "./assets.js";
 
 const VC = viewerCore;
-const wasm = await loadWasmModule();
+let wasm = null;
+let failure = null;
+
+/** Loads dcmnorm-wasm again when the import could not. Rejects with DV_LOAD_FAILED. */
+export async function load() {
+  if (!wasm) wasm = await loadWasmModule();
+}
+
+await load().catch((error) => {
+  failure = error;
+});
+
+function loaded() {
+  if (!wasm) throw coded(LOAD_FAILED, failure.message, { cause: failure });
+  return wasm;
+}
 
 /** canDecode(header, transferSyntax?) -> true | {code: "DV_CODEC_UNSUPPORTED", detail: its syntax} (can-decode.js). */
-export const canDecode = canDecodeWith(wasm);
+let answer = null;
+export function canDecode(header, transferSyntax) {
+  answer = answer || canDecodeWith(loaded());
+  return answer(header, transferSyntax);
+}
 
 const STUCK_MS = 60 * 1000;
 const DEFAULT_MEMORY_BYTES = 512 * 1024 * 1024;
@@ -110,6 +131,7 @@ const count = (value, fallback) =>
  * viewer's source). For tests: createWorker? (decode-pool.js), clock? ({setTimeout, clearTimeout}).
  */
 export function createPreparer(opts = {}) {
+  loaded();
   const maxVolumeBytes = positive(opts.maxVolumeBytes, DEFAULT_MAX_VOLUME_BYTES);
   const cores = typeof navigator === "undefined" ? undefined : navigator.hardwareConcurrency;
   const runner = createRunner({

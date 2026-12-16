@@ -1544,7 +1544,9 @@
         this.setAttribute("aria-pressed", this.getAttribute("data-measure-tool") === tool ? "true" : "false");
       });
       $("#btn-tool-measure .measure-tool-icon").html(iconSvg(tool || this.lastTool)); // eslint-disable-line no-undef
-      $("#btn-tool-measure").attr("title", `Measure: ${TOOLS[tool || this.lastTool].label} (${TOOLS[tool || this.lastTool].key}) — draw on the image; Delete removes the selected one`); // eslint-disable-line no-undef
+      const ownKey = TOOLS[tool || this.lastTool].key;
+      const key = DV.viewerConfig ? DV.viewerConfig.keyFor(ownKey) : ownKey;
+      $("#btn-tool-measure").attr("title", `Measure: ${TOOLS[tool || this.lastTool].label}${key ? ` (${key})` : ""} — draw on the image; Delete removes the selected one`); // eslint-disable-line no-undef
       const list = $list[0];
       const listDoc = list.ownerDocument;
       while (list.firstChild) list.removeChild(list.firstChild);

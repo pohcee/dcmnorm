@@ -122,6 +122,7 @@ const NOT_ASKED = [
   [/^src\/viewer\/package\.json$/, "for Node: these files are plain scripts"],
   [/^classic\//, "for a page opened from disk, tested below"],
   [/^src\/hanging\/vectors\.json$/, "the test vectors of a host's own tests"],
+  [/^surface\.js$/, "for a page of the host's own on a second screen"],
   [/^src\/core\/movie\/movie-(worker|writer)\.js$/, "the worker of Save movie (movie.spec.js)"],
   [/^app\/vendor\/pdfjs-[\d.]+\/(standard_fonts|iccs|wasm)\/[^/]+$/, "pdf.js asks for one when a PDF needs it"],
   [/^app\/vendor\/(bootstrap|fontawesome)[^/]+\/.+\.woff2$/, "a font is asked for with its first icon"],
@@ -172,6 +173,13 @@ test("the folder under any path, with the contract's policy: opens a study from 
       return runConformance({ mount, element: document.getElementById("viewer"), host: fakeHost(), only: [1, 7] });
     }, root);
     expect(results.map(({ id, ok, error }) => ({ id, ok, error }))).toEqual([1, 7].map((id) => ({ id, ok: true, error: undefined })));
+
+    // The page for a second screen: it waits for a viewer, under the same policy.
+    const surface = await context.newPage();
+    await surface.goto(`${root}/src/surface/index.html`);
+    await expect.poll(() => surface.evaluate(() => !!window.DVSurface && window.DVSurface.owned)).toBe(false);
+    await expect(surface.locator(".surface-cover")).toHaveText("Waiting for the viewer...");
+    await surface.close();
 
     // Another contract major: refused, and the element as it was.
     const refused = await page.evaluate(async (at) => {
@@ -268,6 +276,38 @@ test("the build without ES modules: a page opened from disk opens a study and re
   const asked = [...new Set(seen.requests.filter((url) => !/^(blob|data):/.test(url)))].sort();
   const files = ["dcmnorm-viewer.css", "dcmnorm-viewer.js", "dcmnorm-wasm.js", "pdf.js"];
   expect(asked).toEqual(["index.html", ...files.map((file) => `viewer/${file}`)].map((file) => `${at}/${file}`));
+});
+
+test("the build without ES modules: its wasm script refused once opens; refused again, mount says so and the next one works", async ({
+  page,
+  context,
+}) => {
+  test.setTimeout(90000);
+  const at = makeDisc();
+  let left = 1;
+  await context.route("**/viewer/dcmnorm-wasm.js*", (route) =>
+    (left -= 1) >= 0 ? route.abort("connectionreset") : route.continue(),
+  );
+  await page.goto(`${at}/index.html`);
+  const open = async (patient) => {
+    await page.evaluate(() => {
+      window.viewerApi = window.DcmnormViewer;
+    });
+    return openStudy(page, patient).catch((error) => error.message);
+  };
+  const { A } = await studyFiles();
+  expect(await open(A)).toEqual({ studyUid: STUDY, contract: "1.0" });
+
+  left = 2;
+  await page.reload();
+  expect(await open(A)).toContain("the viewer's dcmnorm-wasm.js could not be loaded");
+  expect(left).toBe(0);
+  const rest = await page.evaluate(() => {
+    const element = document.getElementById("viewer");
+    return [element.childElementCount, document.querySelectorAll('script[src*="dcmnorm-wasm"]').length];
+  });
+  expect(rest, "nothing of it is left").toEqual([0, 0]);
+  expect(await open(A)).toEqual({ studyUid: STUDY, contract: "1.0" });
 });
 
 test("the build without ES modules: one PDF after the other, and several at once", async ({ page, context }) => {

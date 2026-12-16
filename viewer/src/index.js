@@ -9,16 +9,29 @@
 // (shell/load.js), the workers, the wasm module, the fonts and the images come from addresses relative to this module.
 //   session.contract  "1.0", the contract version (major.minor)
 //   session.opened    resolves with { studyUid } once the study is open (with a storage: once it is laid out)
-//   session.on(event, fn) -> off(). "closed": the session has ended and the element is empty; with { reason }: "closed"
-//                     (close() was called), or why the storage took the study back ("signed-out", "access", ...). The
-//                     other events say how far the study has come (viewer/load-events.js, docs/viewer.md "Events")
-//   session.close()   closes the viewer and leaves the element empty; then mount works again, there or elsewhere
+//   session.on(name, fn) -> off(). "closed": the session has ended and the element is empty; with { reason }: "closed"
+//                     (close() was called), or why the storage took the study back ("signed-out", "access", ...).
+//                     "layout-changed", session.layout and session.windows: src/start.js. The others say how far the
+//                     study has come (viewer/load-events.js, docs/viewer.md "Events")
+//   session.configure(partial)  changes options.config while the viewer runs: what `partial` names, the rest stays
+//   session.hanging   .edit(id) shows a hanging protocol in the viewer's dialog -> whether there is one;
+//                     .saveCurrentAs({ name, scope, auto, match }) -> Promise of the protocol saved of what is on screen
+//   session.close()   closes the viewer and leaves the element empty; then mount works again, there or elsewhere.
+//                     -> Promise of true, or of false when an extension objected and the reader stays;
+//                     close({ ask: false }) asks nobody, and so it is when the storage takes the study back
+// options.config (src/config/schema.js) is the host's settings, options.stores (src/config/stores.js) where it keeps
+// things, options.extensions ([{ id, activate(ctx) }], src/extensions/) what it adds to the viewer. What of them can't
+// be used is named on the console and left out: it never keeps the study from opening.
 // One viewer at a time on a page: mount rejects while one is there.
 // An error the host can act on has a `code`: DV_CONTRACT_MISMATCH (options.storage is of another contract major;
-// nothing was drawn), DV_UNSUPPORTED.
-import { CONTRACT_MISMATCH, UNSUPPORTED } from "./errors.js";
+// nothing was drawn), DV_UNSUPPORTED, DV_LOAD_FAILED (a script or the styles could not be loaded, or none of
+// them came for a minute; the element says so, and mount may be called again). `opened` has its own (src/start.js).
+import { viewerConfig } from "./config/apply.js";
+import { viewerExtensions } from "./extensions/page.js";
+import { CONTRACT_MISMATCH, LOAD_FAILED, UNSUPPORTED } from "./errors.js";
 import { MARKUP } from "./shell/markup.js";
 import { loadScripts } from "./shell/load.js";
+import { loadAll, preload } from "./shell/loading.js";
 import { bindPage, discard } from "./shell/jquery-private.js";
 
 /** The contract version this viewer implements. */
@@ -26,6 +39,7 @@ export const CONTRACT = "1.0";
 const STYLES = new URL("./shell/viewer.css", import.meta.url).href;
 const DV = (globalThis.DV = globalThis.DV || {});
 
+const SLOW_MS = 2000;
 const TURNED = "The page shows the viewer turned, skewed or mirrored: a position on an image would be wrong.";
 
 let mounted = null; // the element in use, from the call of mount to the end of close
@@ -69,11 +83,6 @@ function build() {
     for (const template of parent.querySelectorAll("template")) apply(template.content);
   };
   apply(root);
-  // A reading station's primary window: the station's own window has the top bar (viewer.css .embedded-viewer).
-  const station = globalThis.DVReadingStation;
-  if (globalThis.DV_MODE !== undefined && globalThis.DV_MODE !== "local" && station && station.isChromeless(window)) {
-    root.classList.add("embedded-viewer", "station-viewer");
-  }
   return root;
 }
 
@@ -89,7 +98,9 @@ function takePresses(root) {
       // A page can turn the viewer after it is mounted: a measurement would be drawn elsewhere than it is made.
       const told = root.querySelector(".viewer-turned");
       if (told) told.remove();
-      if (event.button !== 0 || !event.target.closest(".viewport-area") || !DV.isTurned()) return;
+      // The other buttons have a tool only by the config: without one the right one opens the pane's menu.
+      const draws = event.button === 0 || viewerConfig.mouseMode(event.button);
+      if (!draws || !event.target.closest(".viewport-area") || !DV.isTurned()) return;
       event.preventDefault();
       event.stopPropagation();
       const note = root.appendChild(document.createElement("div"));
@@ -101,21 +112,45 @@ function takePresses(root) {
   );
 }
 
-function loadStyles(root) {
-  return new Promise((resolve, reject) => {
-    const link = document.createElement("link");
-    link.rel = "stylesheet";
-    link.onload = resolve;
-    link.onerror = () => reject(new Error("the viewer's styles could not be loaded"));
-    link.href = STYLES;
+async function loadStyles(root, signal) {
+  const opts = { signal, whatOf: () => "styles" };
+  const [address] = await preload([STYLES], "style", root, opts);
+  const make = (href) => {
+    const link = Object.assign(document.createElement("link"), { rel: "stylesheet", href });
     root.prepend(link);
-  });
+    return link;
+  };
+  await loadAll([address], make, opts);
+}
+
+// The root is hidden until the viewer starts. On a slow line that takes long enough to say what goes on.
+function sayLoading(root) {
+  const note = document.createElement("p");
+  note.setAttribute("role", "status");
+  note.style.cssText =
+    "visibility: visible; position: absolute; margin: 0; padding: 24px; font: 14px/1.5 sans-serif; color: #c9d1d9; " +
+    "background: #0d1117";
+  note.textContent = "Loading the viewer...";
+  const timer = setTimeout(() => root.append(note), SLOW_MS);
+  return () => {
+    clearTimeout(timer);
+    note.remove();
+  };
+}
+
+// What the person sees where the viewer could not be loaded. The next mount replaces it.
+function sayFailed(element, error) {
+  const text = document.createElement("p");
+  text.setAttribute("role", "alert");
+  text.style.cssText = "margin: 0; padding: 24px; font: 14px/1.5 sans-serif; color: #c9d1d9; background: #0d1117";
+  text.textContent = `The viewer could not be loaded: ${error.message}. Check the connection and open the study again.`;
+  element.replaceChildren(text);
 }
 
 /**
  * Loads the viewer's scripts and draws nothing, for a host that uses one of their DV* names before mount
  * (DVStudySource.register). mount does it by itself.
- * @param {Element} element where the <script> elements are while they load
+ * @param {Element} element an element of the page, where the <link> and <script> elements are while they load
  * @returns {Promise<void>}
  */
 export function load(element) {
@@ -124,7 +159,7 @@ export function load(element) {
 
 /**
  * @param {Element} element the element the viewer fills; what it holds is replaced
- * @param {object} [options] DcmnormViewer.start's options (src/start.js)
+ * @param {object} [options] DcmnormViewer.start's options (src/start.js), config, stores and extensions
  * @returns {Promise<object>} the session
  */
 export async function mount(element, options = {}) {
@@ -138,30 +173,47 @@ export async function mount(element, options = {}) {
   let unbind = null;
   // Lets go of everything: a host may keep the closed session.
   const unmount = () => {
+    viewerExtensions.close();
+    viewerConfig.close();
     if (unbind) unbind();
     discard(root);
     root = unbind = DV.root = mounted = null;
   };
   try {
     element.replaceChildren(root);
-    await Promise.all([loadStyles(root), loadScripts(root)]);
+    const isLoaded = sayLoading(root);
+    const loading = new AbortController();
+    try {
+      await Promise.all([loadStyles(root, loading.signal), loadScripts(root, loading.signal)]);
+    } catch (error) {
+      loading.abort(error); // the other of the two ends with it
+      throw error;
+    } finally {
+      isLoaded();
+    }
     DV.root = root;
     if (DV.isTurned()) throw coded(UNSUPPORTED, TURNED);
     takePresses(root);
     unbind = bindPage();
-    const listeners = new Set();
-    let session = null;
+    const plugins = viewerConfig.open(root, options);
+    viewerExtensions.open(options.extensions);
+    const listeners = new Set(); // of "closed"
+    let ended = null; // the event, once it was told
     let close = null;
     let closing = null;
-    let ended = null; // the event, once it was told
-    const end = (reason) => {
+    let why = null; // the first reason: what an extension does as it goes is no other
+    const shut = (reason) => {
       if (!closing) {
-        // What the viewer shows is gone when this returns, not a moment later: a storage may have taken the study back.
+        why = why || reason;
+        viewerExtensions.close(); // while everything it is about is still there
+        if (closing) return closing; // an extension's own code closed the session meanwhile
+        // What the viewer shows is gone when this returns, in every window, not a moment later: a storage may have
+        // taken the study back.
         closing = close();
         close = null;
         unmount();
         closing = closing.then(() => {
-          ended = { reason };
+          ended = { reason: why };
           for (const fn of [...listeners]) {
             try {
               fn(ended);
@@ -170,31 +222,59 @@ export async function mount(element, options = {}) {
             }
           }
           listeners.clear();
+          return true;
         });
       }
       return closing;
     };
     let revoked = null;
-    session = await DV.DcmnormViewer.start({
+    const session = await DV.DcmnormViewer.start({
       ...options,
       askedAt,
-      onRevoked: (reason) => (close ? end(reason) : (revoked = reason)),
+      plugins: { ...options.plugins, ...plugins },
+      // As close({ ask: false }): nobody is asked, and a question that is open goes.
+      onRevoked: (reason) => (close ? shut(reason) : (revoked = reason)),
     });
     root.style.visibility = "";
     close = session.close;
     session.contract = CONTRACT;
-    session.close = () => end("closed");
+    session.opened = session.opened.then((opened) => {
+      try {
+        if (!closing) viewerExtensions.start();
+      } catch (error) {
+        console.error("[viewer] the extensions could not be started:", error); // the study is open all the same
+      }
+      return opened;
+    });
+    session.opened.catch(() => {}); // start() has said it
     const { on } = session;
-    session.on = (event, fn) => {
-      if (event !== "closed") return on(event, fn);
+    session.on = (name, fn) => {
+      if (name !== "closed") return on(name, fn);
+      if (typeof fn !== "function") throw new TypeError("session.on needs a function");
       if (ended) queueMicrotask(() => fn(ended));
       listeners.add(fn);
       return () => listeners.delete(fn);
     };
-    if (revoked) end(revoked);
+    session.configure = (partial) => {
+      if (!closing) viewerConfig.configure(partial);
+    };
+    session.hanging = {
+      edit: (id) => !closing && DV.editProtocol(id),
+      saveCurrentAs: async (given) => {
+        if (closing) throw new Error("the viewer is closed");
+        return DV.saveProtocol(given || {});
+      },
+    };
+    session.close = async (given) => {
+      const ask = !closing && !(given && given.ask === false) && viewerExtensions.asks("close");
+      if (ask && !(await viewerExtensions.before("close"))) return closing || false;
+      return shut("closed");
+    };
+    if (revoked) shut(revoked);
     return session;
   } catch (error) {
     unmount();
+    if (error.code === LOAD_FAILED) sayFailed(element, error);
     throw error;
   }
 }

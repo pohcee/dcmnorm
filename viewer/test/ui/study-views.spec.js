@@ -2,6 +2,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { test, expect } = require("./fixtures");
 const { storagePage } = require("./storage-page");
+const { addStation, surfacePage } = require("./station");
 
 // DV.studyViews (src/viewer/study-views.js) is the list of everything that shows a study and is told of its changes. Here every
 // dialog, tab, panel and window is opened first, so that what a place writes only then is seen too. Then: nothing that isn't on
@@ -24,8 +25,8 @@ const MADE_BY_SCRIPTS = {
   "pdf-document.js": [1, "the panes"], // and the documents window, which draws itself again
   "series-panel.js": [1, "the series panel"],
   "slide-hud.js": [2, "the panes"],
-  "surface-manager.js": [1, "the report window"],
   "tile-mode.js": [1, "the panes"],
+  "toolbar-overflow.js": [1, null], // measures words
   "viewport-controller.js": [13, "the panes"],
 };
 
@@ -35,17 +36,24 @@ const NEW = { name: "OTHER^BETA", id: "NEW-11", born: "19710203", date: "2027030
 const OLD_WORDS = ["ALPHA", "SYN-90", "19600101", "1960", "01-01-1960", "20261101", "2026-11-01", "SYN0090", "SYNTHETIC STUDY", "SERIES 1", "SERIES 2", "SERIES 3", "SERIES 11", "SERIES 12", "SERIES 14", "OLD WORDS"];
 const OLD_LEVELS = [40, 48, 56, 64, 72, 120, 128, 136, 144, 152, 160, 168, 176, 230];
 
-// The whole study with a report, a key object and a PDF, and everything of the viewer that shows any of it open.
+// The whole study with a report, a key object and a PDF, and everything of the viewer that shows any of it open, with a window
+// on another screen, and a host's extension that says something of it wherever it can.
 async function openEverything(page) {
   await storagePage(page);
-  const opening = page.waitForEvent("popup");
+  await addStation(page, { screens: ["2"] });
   await page.evaluate(async () => {
     const s = window.__s;
     s.extra = [s.report(1, "OLD WORDS"), s.keyObject(1, "OLD WORDS", [s.made.stack[2]]), s.pdf(1, "OLD WORDS")];
     s.study.list(s.extra, {});
     s.all = [...s.made.objects, ...s.extra];
     await s.arrive(s.all.map((o) => o.sop));
-    await s.open({ sink: { kind: "test", capabilities: new Set(["sr", "kos", "pdf", "gsps", "sc"]), store: async () => ({ stored: [] }) } });
+    s.said = "OLD WORDS";
+    const activate = ({ session }) => {
+      session.panels.add({ id: "notes", title: "Notes", side: "left", mount: (el) => (el.textContent = "The host's"), unmount() {} });
+      for (const target of ["series", "study", "pane"]) session.badges.add({ target, text: () => s.said });
+      session.overlay.add({ corner: "bl", text: () => s.said });
+    };
+    await s.open({ station: window.__station.host, extensions: [{ id: "notes", activate }], sink: { kind: "test", capabilities: new Set(["sr", "kos", "pdf", "gsps", "sc"]), store: async () => ({ stored: [] }) } });
     const { DV } = window;
     const root = document.getElementById("viewer");
     const until = async (done, what) => {
@@ -73,9 +81,19 @@ async function openEverything(page) {
     root.querySelector("#btn-show-metadata").click();
     root.querySelector("#btn-tool-histogram").click();
     await until(() => /120/.test(root.querySelector("#histogram-stats").textContent), "the histogram");
-    root.querySelector("#btn-documents").click();
   });
+  const opening = page.waitForEvent("popup");
+  await page.evaluate(() => document.querySelector("#viewer #btn-documents").click());
   const popup = await opening;
+  const other = await surfacePage(page.context(), "2");
+  await page.evaluate(() => {
+    const grid = window.DV.viewportGrid;
+    const at = grid.controllers.findIndex((c) => c.surfaceId !== "main");
+    return grid.activateSeriesInPane(at, window.__s.made.studyUid, grid.controllers[0].seriesIndex);
+  });
+  await expect(other.locator(".viewer-gpu-canvas, .viewer-image").filter({ visible: true }).first()).toBeVisible();
+  await expect(other.locator("body")).toContainText("SYN-90");
+  await expect(other.locator("body")).toContainText("OLD WORDS");
   await expect(popup.locator("canvas, img").first()).toBeVisible();
   await page.evaluate(async () => {
     window.DVMovieSave.open(window.DV.viewportGrid.controllers[0]);
@@ -85,7 +103,7 @@ async function openEverything(page) {
   return popup;
 }
 
-// In the page: __s.read(words, levels) -> the places, in the viewer and the documents window, that show one of the words (text or
+// In the page: __s.read(words, levels) -> the places, in the viewer, the other screen and the documents window, that show one of the words (text or
 // attributes) or, with `levels`, a picture of such a level or one that was there when this ran: [{el, name, what}].
 const readEverything = () => {
   const s = window.__s;
@@ -106,7 +124,8 @@ const readEverything = () => {
   const picture = (el) => (el.tagName === "IMG" ? el.src : /url\(/.test((el.style && el.style.backgroundImage) || "") ? el.style.backgroundImage : "");
   s.places = () => {
     const popup = s.popupDocument && s.popupDocument();
-    return [document.getElementById("viewer"), ...document.querySelectorAll("body > .modal"), ...(popup ? [popup.body] : [])].flatMap((root) => [...root.querySelectorAll("*")]);
+    s.other = window.__station.windows["2"].document;
+    return [document.getElementById("viewer"), ...document.querySelectorAll("body > .modal"), s.other.body, ...(popup ? [popup.body] : [])].flatMap((root) => [...root.querySelectorAll("*")]);
   };
   s.read = (words, levels) => s.places().flatMap((el) => {
     if (/^(SCRIPT|STYLE|TEMPLATE)$/.test(el.tagName)) return [];
@@ -137,34 +156,37 @@ test("whatever shows anything of a study is registered for its changes", async (
     const s = window.__s;
     const root = document.getElementById("viewer");
     const known = [...s.views.flatMap((v) => v.shows), ...exempt].filter((one) => /^[.#]/.test(one));
-    const covered = (el) => el.ownerDocument !== document || known.some((selector) => el.closest(selector));
+    const ours = (el) => el.ownerDocument === document || el.ownerDocument === s.other;
+    const covered = (el) => !ours(el) || known.some((selector) => el.closest(selector));
     const shows = s.read([...words, s.measured], levels);
     const pixels = [...root.querySelectorAll("*")].filter((el) => el.matches("canvas, img, video, .modal, [role=dialog]") || /url\(/.test((el.style && el.style.backgroundImage) || ""));
     // What each registration is for: the places that would be nobody's without it.
     const needed = Object.fromEntries(s.views.map((view) => {
       const others = [...s.views.filter((v) => v !== view).flatMap((v) => v.shows), ...exempt].filter((one) => /^[.#]/.test(one));
       const mine = view.shows.filter((one) => /^[.#]/.test(one));
-      return [view.name, [...shows, ...pixels.map((el) => ({ el }))].some(({ el }) => el.ownerDocument === document && mine.some((m) => el.closest(m)) && !others.some((o) => el.closest(o)))];
+      return [view.name, [...shows, ...pixels.map((el) => ({ el }))].some(({ el }) => ours(el) && mine.some((m) => el.closest(m)) && !others.some((o) => el.closest(o)))];
     }));
     return {
       loose: shows.filter(({ el }) => !covered(el)).map(({ name, what }) => `${name}: ${what}`),
       pixels: pixels.filter((el) => !covered(el)).map((el) => `${el.tagName}#${el.id}.${el.className}`),
-      gone: s.views.flatMap((v) => v.shows).filter((one) => /^[.#]/.test(one) && !root.querySelector(one)),
+      gone: s.views.flatMap((v) => v.shows).filter((one) => /^[.#]/.test(one) && !root.querySelector(one) && !s.other.querySelector(one)),
       needed,
       names: s.views.map((v) => v.name),
     };
   }, { exempt: Object.keys(NOTHING_OF_A_STUDY), words: OLD_WORDS, levels: OLD_LEVELS });
   expect({ loose: got.loose, pixels: got.pixels }).toEqual({ loose: [], pixels: [] });
   expect(got.gone).toEqual([".fusion-colorbar"]); // nothing is fused here
-  // Windows of their own; nothing is fused; the line on whose study it is (test/ui/storage-reader.spec.js) is in the panes' HUD.
-  expect(Object.entries(got.needed).filter(([, needed]) => !needed).map(([name]) => name).sort()).toEqual(["fusion", "the documents window", "the report window", "which study a pane shows"]);
+  // Nothing is fused; a window of its own; a line that another window needs only where its toolbar is cut off; lines in the
+  // panes, also the one on whose study it is (test/ui/storage-reader.spec.js), and in the series panel.
+  expect(Object.entries(got.needed).filter(([, needed]) => !needed).map(([name]) => name).sort()).toEqual(["fusion", "the documents window", "the windows on other screens", "what extensions say of a study", "which study a pane shows"]);
 
-  const folder = path.join(__dirname, "../../src/viewer");
   const made = {};
-  for (const file of fs.readdirSync(folder, { recursive: true })) {
+  const src = path.join(__dirname, "../../src");
+  const files = ["viewer", "extensions", "surface"].flatMap((folder) => fs.readdirSync(path.join(src, folder), { recursive: true }).map((file) => [file, path.join(src, folder, file)]));
+  for (const [file, at] of files) {
     if (!file.endsWith(".js") || file.startsWith("vendor")) continue;
-    const code = fs.readFileSync(path.join(folder, file), "utf8").replace(/^\s*(\/\/|\*|\/\*).*$/gm, "");
-    const places = code.match(/(createElement|\bel)\((doc, )?["'`](canvas|img|video|dialog|iframe|object|embed)["'`]|createElementNS\(|\$\(["'`]<(canvas|img|video|iframe)|<(canvas|img|video|iframe) |new Image\(|role=\\?["']dialog|new OffscreenCanvas\(|\bw(in|indow|)\.open\(|backgroundImage = /g);
+    const code = fs.readFileSync(at, "utf8").replace(/^\s*(\/\/|\*|\/\*).*$/gm, "");
+    const places = code.match(/(createElement|\bel)\((doc, )?["'`](canvas|img|video|dialog|iframe|object|embed)["'`]|createElementNS\(|\$\(["'`]<(canvas|img|video|iframe)|<(canvas|img|video|iframe) |new Image\(|role=\\?["']dialog|new OffscreenCanvas\(|\bw(in|indow|)\.open\(|\.open\(""|backgroundImage = /g);
     if (places) made[file] = places.length;
   }
   expect(made).toEqual(Object.fromEntries(Object.entries(MADE_BY_SCRIPTS).map(([file, [count]]) => [file, count])));
@@ -210,6 +232,7 @@ for (const [what, change] of Object.entries(CHANGES)) {
       });
       // One event for all of it, when everything is stored.
       s.deliver = s.study.deliver;
+      s.said = "NEWER"; // the host knows first
       s.study.deliver = () => {};
     }, { fresh: NEW, levels: OLD_LEVELS });
     await page.evaluate(change);

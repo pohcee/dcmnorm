@@ -501,8 +501,10 @@ function hpFoldScreens(screens, fold, panes) {
 //     reaches takes the last screen's layout, all extra panes.
 //   - Over maxPanes panes: prior panes go first, from the last section backwards, then current ones; a section keeps one
 //     pane and takes the smallest layout holding what is left.
+// currentOnMain: a protocol that nobody chose (it was picked by itself) also has a pane of the open study on section 0,
+// if it hangs only priors there: in a cell left empty, else in one pane more (with no layout or room for one, the last).
 // Pure: the protocol (a frozen built-in, say) is never changed.
-function fitToStation({ protocol, sectionCount, maxPanes = HP_MAX_TOTAL_PANES } = {}) {
+function fitToStation({ protocol, sectionCount, maxPanes = HP_MAX_TOTAL_PANES, currentOnMain = false } = {}) {
   const source = protocol || {};
   const sectionTotal = Math.max(1, Math.floor(Number(sectionCount)) || 1);
   const limit = Math.max(1, Math.floor(Number(maxPanes)) || HP_MAX_TOTAL_PANES);
@@ -568,6 +570,21 @@ function fitToStation({ protocol, sectionCount, maxPanes = HP_MAX_TOTAL_PANES } 
       }
       if (kept.length < before) sections[s] = hpSectionInOrder(kept, panes);
     }
+  }
+
+  if (currentOnMain && filled(sections[0]).every((index) => hpIsPriorPane(panes[index]))) {
+    const { cells } = sections[0];
+    const total = sections.reduce((sum, section) => sum + filled(section).length, 0);
+    const lastFilled = cells.findLastIndex((index) => index != null);
+    const added = extra();
+    const free = cells.indexOf(null);
+    const larger = hpSmallestLayout(cells.length + 1);
+    if (total >= limit) cells[Math.max(0, lastFilled)] = added;
+    else if (free >= 0) cells[free] = added;
+    else if (hpLayoutCells(larger) > cells.length) {
+      const rest = Array(hpLayoutCells(larger) - cells.length - 1).fill(null);
+      sections[0] = { layout: larger, cells: [...cells, added, ...rest] };
+    } else cells[cells.length - 1] = added;
   }
 
   const order = [];
@@ -833,7 +850,8 @@ function spineLevels(study) {
 const hpIntersects = (a, b) => [...a].some((value) => b.has(value));
 
 // The prior to hang next to `current`, or null. Rows: { studyInstanceUID, studyDate, studyTime, studyDescription,
-// modalities, accessionNumber } (optionally bodyParts). The date filter and order are SurfaceManager.pickPriors'.
+// modalities, accessionNumber } (optionally bodyParts). A prior is dated on or before the
+// current study (one without a date is none); the most recent comes first.
 // An unknown modality family on either side is no match: a knee hung beside a chest misleads.
 // Two studies that share only the spine have to share a level of it when both name theirs and no word could be one
 // more (a lumbar spine says nothing about a cervical one). With a level known for the current study, a spine prior
@@ -1131,8 +1149,11 @@ function planHanging({ protocol, current, prior, paneCount, priorsLast = false, 
 // is fitToStation's answer, sections[i] the assignments of screen i's cells. The viewer (HangingController) and
 // planOpen (src/hanging/plan-open.js) both hang by this.
 // prior: planHanging's, or a function of the fitted protocol that gives it: whether a prior is needed depends on the fit.
-function planSections({ protocol, sectionCount = 1, maxPanes, current, prior, activeSeriesIndex = null }) {
-  const fit = fitToStation({ protocol, sectionCount, maxPanes });
+// currentOnMain: fitToStation's.
+function planSections({
+  protocol, sectionCount = 1, maxPanes, current, prior, activeSeriesIndex = null, currentOnMain = false,
+}) {
+  const fit = fitToStation({ protocol, sectionCount, maxPanes, currentOnMain });
   const plan = planHanging({
     protocol: fit.protocol,
     current,
@@ -1171,8 +1192,8 @@ const isSamePatient = (a, b) => patientProblem(a, b) === "";
 const refusedText = (problem) => `Not shown: this may be a different patient (${problem})`;
 
 // Why the study `other` may not be shown beside the open one, "" when it may; both as the StudyStore has them
-// ({ studyInstanceUID, metadata }). Everything that shows a second study asks here: a protocol's prior,
-// the documents, the panes of other screens. A source that knows which studies are one patient's says so with
+// ({ studyInstanceUID, metadata }). Everything that shows a second study asks here: panes, overlays, a protocol's
+// prior, the list of studies, the documents. A source that knows which studies are one patient's says so with
 // samePatient(openStudyUid, studyUid), and what their headers say then doesn't count; without it patientProblem does.
 function studyRefusal(source, open, other) {
   if (open && other && open.studyInstanceUID === other.studyInstanceUID) return "";
@@ -1335,7 +1356,8 @@ const rules = {
   classifySeries, isForProcessing: hpIsForProcessing, hpPlaneFromOrientation, rankDiagnosticSeries, selectProtocol,
   protocolCandidates, studySummary, spineLevels, selectPrior, planHanging, buildProtocolFromPanes,
   protocolScreens, paneScreen, paneDisplay, fitToStation, sectionAssignments, planSections, protocolHangsPrior,
-  isSamePatient, patientProblem, refusedText, studyRefusal, otherDetails, BUILTIN_PROTOCOLS, hpStationPaneLimit, hpDirections, hpLayoutCells, HP_LAYOUT_SHAPES,
+  isSamePatient, patientProblem, refusedText, studyRefusal, otherDetails,
+  BUILTIN_PROTOCOLS, hpStationPaneLimit, hpDirections, hpLayoutCells, HP_LAYOUT_SHAPES,
   HP_DISPLAY_SIZES, HP_MAX_PANES, HP_MAX_TOTAL_PANES, HP_MAX_PANES_PER_PANE_CONTEXTS,
 };
 if (typeof module !== "undefined" && module.exports) module.exports = rules;

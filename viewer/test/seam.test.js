@@ -1124,7 +1124,7 @@ function startContext({ shellResult, sinks, blockedStorage = false }) {
     URL: { createObjectURL: () => "blob:x", revokeObjectURL() {} },
     Worker: class { constructor(url, o) { void o.type; } terminate() {} },
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
-    DV: { setStatusText() {}, wirePage: () => () => {}, startViewer: () => () => {}, SessionEvents: require("../src/viewer/session-events.js").SessionEvents },
+    DV: { setStatusText() {}, wirePage: () => () => {}, startViewer: () => () => [], SessionEvents: require("../src/viewer/session-events.js").SessionEvents },
     DVLocalShell: { open: () => ({ opened: Promise.resolve(shellResult), close() {} }) },
     DVSinks: sinks,
     DVIdentity: require("../src/viewer/identity.js"),

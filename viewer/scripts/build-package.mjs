@@ -1,6 +1,7 @@
 // Builds the npm package: node scripts/build-package.mjs [--out dist/package]   (npm run build:package)
 //
-//   dist/package/{index,prepare,hanging,testing}.js   the entry points (ENTRIES), one line each, with their types beside them
+//   dist/package/{index,prepare,hanging,testing,surface}.js   the entry points (ENTRIES), one line each, with their
+//                                             types beside them
 //   dist/package/{src,app}/                   the files they load, as they are in the repository and where they are to
 //                                             each other: every address is relative to the module it's in. Of a
 //                                             vendored package only what is loaded, and its licence texts
@@ -25,6 +26,7 @@ const ENTRIES = [
   { name: "prepare", module: "src/prepare/index.js" },
   { name: "hanging", module: "src/hanging/index.js", data: ["src/hanging/vectors.json"] },
   { name: "testing", module: "src/testing/index.js" },
+  { name: "surface", module: "src/surface/index.js", data: ["src/surface/index.html"] },
 ];
 
 // What can't be read from the code. Of pdf.js: the folders it loads by name (its QuickJS is for a PDF's scripts, which
@@ -134,6 +136,13 @@ const CLASSIC_EDITS = [
   // Its workers are classic ones.
   ["src/start.js", `else if (!moduleWorkers(win)) missing.push("module workers");`, ""],
   ["src/core/decode/wasm-module.js", "import(DCMNORM_WASM_MODULE)", "importWasm()", "importWasm"],
+  ["src/core/decode/wasm-module.js", "new URL(url || DCMNORM_WASM_MODULE, import.meta.url).href", `"dcmnorm-wasm"`],
+  [
+    "src/core/decode/wasm-module.js",
+    `fetchModule(new URL("dcmnorm_wasm_bg.wasm", url).href, file)`,
+    "compiledWasm()",
+    "compiledWasm",
+  ],
   [
     "src/core/decode/decode-worker.js",
     "import(new URL(msg.wasmModuleUrl || DCMNORM_WASM_MODULE, import.meta.url).href)",
@@ -148,7 +157,7 @@ const CLASSIC_EDITS = [
   ],
   [
     "src/core/decode/module-worker.js",
-    `new Worker(new URL("./decode-worker.js", import.meta.url), { type: "module" })`,
+    `new Worker(new URL("./worker-start.js", import.meta.url), { type: "module" })`,
     `startWorker("decode-worker")`,
     "startWorker",
   ],

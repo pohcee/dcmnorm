@@ -467,6 +467,53 @@ test("one header that the host can't give keeps no other away", async () => {
   }
 });
 
+// A study of 152 images whose headers() never goes past a header in `silent(i)`, and the calls that it had.
+function silentStudy(silent) {
+  const studyUid = T.uid(9);
+  const objects = Array.from({ length: 152 }, (_, i) => T.syntheticImage({ study: studyUid, series: T.uid(9, 1), sop: T.uid(9, 1, i + 1), number: i + 1, levels: [9], rows: 10, cols: 10 }));
+  const storage = K.createFakeStorage();
+  storage.study(studyUid).list(objects, { listing: "complete", summary: K.summaryOf(studyUid, objects) });
+  const never = new Set(objects.filter((_, i) => silent(i)).map((o) => o.sop));
+  const calls = [];
+  const { open } = storage;
+  storage.open = async (...args) => {
+    const handle = await open(...args);
+    const { headers } = handle;
+    handle.headers = async function* (sops) {
+      calls.push(sops);
+      for (const sop of sops) {
+        if (never.has(sop)) await new Promise(() => {});
+        yield* headers.call(handle, [sop]);
+      }
+    };
+    return handle;
+  };
+  return { storage, studyUid, calls };
+}
+const SILENT = { answer: 100, layout: 20, poll: 20 };
+
+test("a headers() that never answers is told after three calls", async () => {
+  const { storage, studyUid, calls } = silentStudy(() => true);
+  const source = openSource(storage, studyUid, { timing: SILENT });
+  await source.ready;
+  await K.until(() => source.studyState(studyUid).failed === 152, "all of them are said");
+  assert.ok(calls.length <= 4, `${calls.length} calls`); // the fourth may be on its way
+  assert.ok(source.studyState(studyUid).failures.every((f) => f.message === "the storage did not answer" && f.retrying));
+  source.close();
+});
+
+test("one header that never comes: the others come with the next call, wherever it is", async () => {
+  for (const at of [0, 70, 151]) {
+    const { storage, studyUid, calls } = silentStudy((i) => i === at);
+    const source = openSource(storage, studyUid, { timing: SILENT });
+    await source.ready;
+    await K.until(() => source._study(studyUid).instances.filter((r) => !r.standIn).length === 151, `the others (${at})`);
+    assert.ok(calls.length <= 3, `${calls.length} calls (${at})`);
+    await K.until(() => source.studyState(studyUid).failed === 1, "the silent one is said");
+    source.close();
+  }
+});
+
 test("a host that can give no header at all is asked a few times with each poll", async () => {
   const studyUid = T.uid(9);
   const objects = Array.from({ length: 250 }, (_, i) => T.syntheticImage({ study: studyUid, series: T.uid(9, 1), sop: T.uid(9, 1, i + 1), number: i + 1, levels: [9], rows: 10, cols: 10 }));
@@ -532,6 +579,23 @@ test("a decoder that fails once isn't the image's damage; one that keeps stoppin
   assert.deepEqual([state, error.code], ["failed", "DV_WORKERS_UNAVAILABLE"]);
   assert.doesNotMatch(error.message, /pixel data/);
   assert.equal(K.middle(await K.image(source, multiframe, 3)), multiframe.levels[3]);
+  assert.equal(source.studyState(studyUid).done, true);
+});
+
+test("decode workers that can't be started: the opening says so, and no image is called damaged for it", async () => {
+  const { storage, study, studyUid, objects, single } = K.listedStudy();
+  for (const object of objects) await study.arrive(object.sop);
+  const broken = openSource(storage, studyUid, { createWorker: () => { throw new Error("blocked"); } });
+  await assert.rejects(broken.ready, { code: "DV_WORKERS_UNAVAILABLE" });
+  broken.close();
+  assert.equal([...storage.opened].length, 0, "no handle is left open");
+
+  const source = openSource(storage, studyUid);
+  await source.ready;
+  await K.until(() => source.studyState(studyUid).done);
+  const { run } = source._pool;
+  source._pool.run = (op, ...rest) => (op === "frame" ? Promise.reject(Object.assign(new Error("none left"), { code: "DV_WORKERS_UNAVAILABLE" })) : run.call(source._pool, op, ...rest));
+  await assert.rejects(K.image(source, single), { code: "DV_WORKERS_UNAVAILABLE" });
   assert.equal(source.studyState(studyUid).done, true);
 });
 

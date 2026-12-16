@@ -1,0 +1,275 @@
+const { test, expect } = require("./fixtures");
+const { storagePage } = require("./storage-page");
+const { addStation, surfacePage, shownIn } = require("./station");
+
+// A study from a host's storage (docs/viewer-host-contract.md section 3) with a window on another screen (section 7) and
+// a host's panel (section 9.3): what the storage says reaches all of them, and a study that is taken back is in none.
+
+// Within 2 levels of `want`, in the host's page ("main") or the other window.
+const near = (page, want, where = "other", n = 0) =>
+  expect
+    .poll(
+      async () => {
+        const level = await page.evaluate(([w, k]) => window.__s[w].level(k), [where, n]);
+        return level !== null && Math.abs(level - want) <= 2 ? want : level;
+      },
+      { timeout: 15000 },
+    )
+    .toBe(want);
+const otherPane = (other, n = 0) => other.locator(".viewport-pane").nth(n);
+
+// The study whole in the storage, not open yet. __s.main and __s.other read the viewer and the other window as a reader does
+// (src/testing/page.js); __s.begin(options) opens it with the panel "notes"; __s.calls is what the host's code was told.
+async function ready(page) {
+  await storagePage(page);
+  await addStation(page, { screens: ["2"] });
+  await page.evaluate(async (root) => {
+    const s = window.__s;
+    const { viewerPage } = await import(`${root}/src/testing/page.js`);
+    s.calls = [];
+    s.main = viewerPage(document.getElementById("viewer"));
+    Object.defineProperty(s, "other", { get: () => viewerPage(window.__station.windows["2"].document.body) });
+    s.text = () => [document, window.__station.windows["2"].document].map((d) => d.body.innerText).join("\n");
+    s.notes = {
+      id: "notes",
+      activate({ session, signal }) {
+        signal.addEventListener("abort", () => s.calls.push("ended"));
+        session.panels.add({
+          id: "notes",
+          title: "Notes",
+          side: "left",
+          mount: (el) => (s.calls.push("mount"), (el.textContent = "A host's notes")),
+          unmount: () => (s.calls.push("unmount"), s.onUnmount && s.onUnmount()),
+        });
+        session.badges.add({ target: "study", text: () => s.badge || null });
+        session.before("close", () => (s.calls.push("asked"), "The notes aren't saved."));
+      },
+    };
+    s.begin = (options = {}) => s.open({ station: window.__station.host, extensions: [s.notes], ...options });
+    await s.arrive(s.made.objects.map((o) => o.sop));
+  }, process.env.DV_UITEST_BASE);
+}
+
+// The first series of the open study in the other window too.
+async function both(page) {
+  await page.evaluate(() => window.__s.begin());
+  const other = await surfacePage(page.context(), "2");
+  await near(page, 120); // the protocol's own choice for that window: the second series
+  await page.evaluate(() => {
+    const grid = window.DV.viewportGrid;
+    const at = grid.controllers.findIndex((c) => c.surfaceId !== "main");
+    return grid.activateSeriesInPane(at, window.__s.made.studyUid, grid.controllers[0].seriesIndex);
+  });
+  await near(page, 40, "main");
+  await near(page, 40);
+  await expect(page.locator("#viewer .dv-panel")).toBeVisible();
+  return other;
+}
+
+const addPrior = (page, { n = 2, date = "20240305", patient, list = true } = {}) =>
+  page.evaluate(
+    async ([k, studyDate, who, isListed]) => {
+      const s = window.__s;
+      const made = s.synthetic.syntheticStudy(k, { date: studyDate, ...(who ? { patient: who } : {}) });
+      const study = s.storage.study(made.studyUid);
+      const summary = s.synthetic.summaryOf(made.studyUid, made.objects);
+      study.describe(summary);
+      const prior = { made, study, summary, list: () => study.list(made.objects, { listing: "complete", summary }) };
+      s.priors = [...(s.priors || []), prior];
+      if (isListed) prior.list();
+      s.storage.relate(s.made.studyUid, s.priors.map((p) => p.summary));
+    },
+    [n, date, patient, list],
+  );
+const compare = (page) => page.evaluate(() => window.__s.session.layout.applyProtocol("builtin:compare"));
+
+test("an image that is withdrawn is off every screen in the event, and comes back there as it is now", async ({ page }) => {
+  await ready(page);
+  const other = await both(page);
+  const inTheEvent = await page.evaluate(() => {
+    const s = window.__s;
+    const shown = new Promise((resolve) => {
+      window.DV.studyViews.register({ name: "this test", shows: ["nothing"], replaced: () => resolve([s.main.level(0), s.other.level(0)]) });
+    });
+    s.study.withdraw(s.made.stack[0].sop);
+    return shown;
+  });
+  expect(inTheEvent).toEqual([null, null]);
+  await expect(otherPane(other).locator(".viewer-not-here")).toHaveText(/^Image 1 of 5 has not arrived yet/);
+  await expect(otherPane(other).locator(".hud-arrival")).toHaveText("Series incomplete: 4 of 5 images");
+  await page.evaluate(() => {
+    const s = window.__s;
+    const { study, series, sop } = s.made.stack[0];
+    s.study.replace(s.synthetic.syntheticImage({ study, series, sop, number: 1, levels: [180] }));
+    return s.arrive(sop);
+  });
+  await near(page, 180, "main");
+  await near(page, 180);
+  await expect(otherPane(other).locator(".viewer-not-here")).toBeHidden();
+  expect(await page.evaluate(() => window.__s.calls)).toEqual(["mount"]);
+});
+
+test("a corrected patient is on every screen, and the host's badge is asked for again", async ({ page }) => {
+  await ready(page);
+  await page.evaluate(() => (window.__s.badge = "Notes on ALPHA"));
+  const other = await both(page);
+  await expect(page.locator("#viewer .dv-ext-badge")).toHaveText("Notes on ALPHA");
+  await expect(other.locator("body")).toContainText("SYN-90");
+  await page.evaluate(() => {
+    const s = window.__s;
+    const one = (vr, value) => ({ vr, Value: [value] });
+    s.badge = "Notes on BETA";
+    const deliver = s.study.deliver;
+    s.study.deliver = () => {};
+    for (const o of s.made.objects) s.study.header(o.sop, { ...o.header, "00100010": { vr: "PN", Value: [{ Alphabetic: "OTHER^BETA" }] }, "00100020": one("LO", "NEW-11"), "00100030": one("DA", "19710203") });
+    s.study.deliver = deliver;
+    s.study.describe({ patientName: "OTHER^BETA", patientId: "NEW-11", patientBirthDate: "19710203" });
+  });
+  for (const words of ["BETA", "NEW-11", "1971"]) await expect(other.locator("body")).toContainText(words);
+  await expect(page.locator("#viewer .dv-ext-badge")).toHaveText("Notes on BETA");
+  // Old words nowhere, also not in what a name shows on hover.
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        [document, window.__station.windows["2"].document].flatMap((d) =>
+          [...d.body.querySelectorAll("*")].filter((el) => /ALPHA|SYN-90|1960/.test(`${el.title} ${[...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.data)}`)).map((el) => el.className),
+        ),
+      ),
+    )
+    .toEqual([]);
+  await near(page, 40);
+});
+
+for (const [what, reason, prepare] of [
+  ["while the host's question before closing is open", "access", "() => void window.__s.session.close()"],
+  ["and the host's panel closes the session itself as it goes", "signed-out", "() => { window.__s.onUnmount = () => { window.__s.session.close({ ask: false }); throw new Error('the notes'); }; }"],
+]) {
+  test(`a study that is taken back is on no screen in the event, ${what}`, async ({ page, consoleErrors }) => {
+    consoleErrors.allow(/unmount of "notes": Error: the notes/);
+    await ready(page);
+    const other = await both(page);
+    await page.evaluate(`(${prepare})()`);
+    if (/question/.test(what)) await expect(page.locator("#viewer #extension-ask")).toBeVisible();
+    const got = await page.evaluate(async (why) => {
+      const s = window.__s;
+      s.study.revoke(why);
+      const left = [document.getElementById("viewer").innerHTML, s.text(), document.querySelectorAll("dialog[open]").length, s.other.level(0)];
+      for (const end = Date.now() + 2000; !s.closed && Date.now() < end; ) await new Promise((r) => setTimeout(r, 20));
+      const failed = await (async () => {
+        for (const end = Date.now() + 2000; ; await new Promise((r) => setTimeout(r, 50))) {
+          const error = await s.disk.clear().then(() => null, (e) => String(e));
+          if (!error || Date.now() > end) return error;
+        }
+      })();
+      return { left, closed: s.closed, failed, calls: s.calls };
+    }, reason);
+    expect(got.left[0]).toBe("");
+    expect(got.left[1]).not.toMatch(/ALPHA|SYN-90|SYNTHETIC/);
+    expect(got.left.slice(2)).toEqual([0, null]);
+    expect(got).toMatchObject({ closed: { reason }, failed: null });
+    expect(got.calls.filter((c) => c !== "asked").sort()).toEqual(["ended", "mount", "unmount"]);
+    // The window stays, blank, for the next study.
+    expect(await shownIn(other)).toMatchObject({ covered: true, image: false });
+  });
+}
+
+test("a study that is taken back is on no screen, with every event lost but the answer of changes()", async ({ page }) => {
+  await ready(page);
+  const other = await both(page);
+  await page.evaluate(() => {
+    const { study } = window.__s;
+    study.deliver = () => {};
+    study.before = async (call) => {
+      if (call === "changes") throw Object.assign(new Error("not yours"), { code: "DV_ACCESS_DENIED" });
+    };
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect.poll(() => page.evaluate(() => window.__s.closed)).toEqual({ reason: "access" });
+  expect(await shownIn(other)).toMatchObject({ covered: true, image: false });
+});
+
+test("a prior that is yet to come keeps its pane on the other screen, which says so, and is hung there", async ({ page }) => {
+  await ready(page);
+  await addPrior(page, { list: false });
+  await page.evaluate(() => {
+    const { storage } = window.__s;
+    const { related } = storage;
+    let calls = 0;
+    storage.related = async (...args) => {
+      calls += 1;
+      if (calls === 1) throw new Error("busy");
+      return related.apply(storage, args);
+    };
+  });
+  await page.evaluate(() => window.__s.begin());
+  const other = await surfacePage(page.context(), "2");
+  await compare(page);
+  await expect(otherPane(other)).toContainText("The prior studies could not be looked up. Trying again.");
+  await expect(otherPane(other)).toContainText("The prior study has not arrived yet", { timeout: 15000 });
+  await near(page, 40, "main");
+  await page.evaluate(() => window.__s.priors[0].list());
+  await expect(otherPane(other).locator(".hud-prior")).toContainText("PRIOR");
+  await expect(otherPane(other).locator(".hud-arrival")).toHaveText("Series incomplete: 0 of 5 images");
+  await page.evaluate(() => window.__s.priors[0].study.arriveTogether(window.__s.priors[0].made.objects.map((o) => o.sop)));
+  await near(page, 40);
+  await expect(otherPane(other).locator(".hud-arrival")).toBeHidden();
+});
+
+test("a prior with another ID says whose it is on the other screen, where the window names the open study's patient", async ({ page }) => {
+  await ready(page);
+  await addPrior(page, { patient: { name: "OTHER^PERSON", id: "ZZ-1", birthDate: "19600101", sex: "O" } });
+  await page.evaluate(() => window.__s.priors[0].study.arriveTogether(window.__s.priors[0].made.objects.map((o) => o.sop)));
+  await page.evaluate(() => window.__s.begin());
+  const other = await surfacePage(page.context(), "2");
+  await compare(page);
+  await near(page, 40);
+  await expect(otherPane(other).locator(".hud-patient")).toHaveText(/^OTHER\^PERSON\s+ID: ZZ-1\s+DOB: \S+\s+Not as in the open study: Patient ID, name$/);
+  await expect(other.locator("#patient-info-meta")).toContainText("SYN-90");
+  // Taken back, the prior is off that screen too.
+  await page.evaluate(() => window.__s.priors[0].study.revoke("access"));
+  expect(await shownIn(other)).toMatchObject({ covered: true, image: false });
+  expect(await page.evaluate(() => window.__s.text())).not.toContain("ZZ-1");
+});
+
+test("a prior that the host refuses: the older one is hung on the other screen, which says that there is a newer one", async ({ page }) => {
+  await ready(page);
+  await addPrior(page);
+  await addPrior(page, { n: 3, date: "20230105" });
+  await page.evaluate(async () => {
+    const [newer, older] = window.__s.priors;
+    newer.study.before = async (call) => {
+      if (call === "open") throw Object.assign(new Error("not for you"), { code: "DV_ACCESS_DENIED" });
+    };
+    await older.study.arriveTogether(older.made.objects.map((o) => o.sop));
+    await window.__s.begin();
+  });
+  const other = await surfacePage(page.context(), "2");
+  await compare(page);
+  await near(page, 40);
+  const label = otherPane(other).locator(".hud-prior");
+  await expect(label).toHaveText(/2023\S* \(a newer one can't be shown\)$/);
+  await expect(label).toHaveAttribute("title", /2024\S* can't be shown: not for you$/);
+});
+
+test("series that come later fill the panes that are left empty on the other screen, and no other", async ({ page }) => {
+  await ready(page);
+  await page.evaluate(async () => {
+    const s = window.__s;
+    const study = s.synthetic.syntheticStudy(4);
+    s.late = { study, of: s.storage.study(study.studyUid) };
+    s.late.of.list(study.stack, { listing: "partial", summary: s.synthetic.summaryOf(study.studyUid, study.objects) });
+    await s.late.of.arriveTogether(study.stack.map((o) => o.sop));
+    await s.begin({ studyUid: study.studyUid });
+  });
+  const other = await surfacePage(page.context(), "2");
+  await near(page, 40, "main");
+  await expect(otherPane(other).locator(".thumb-item, .hud-title")).toHaveCount(1);
+  expect(await page.evaluate(() => window.__s.other.level(0))).toBe(null);
+  await page.evaluate(async () => {
+    const { study, of } = window.__s.late;
+    of.list(study.objects.filter((o) => !study.stack.includes(o)), { listing: "complete" });
+    await of.arriveTogether(study.objects.map((o) => o.sop));
+  });
+  await expect.poll(() => page.evaluate(() => window.__s.other.level(0)), { timeout: 15000 }).not.toBe(null);
+  await near(page, 40, "main");
+});

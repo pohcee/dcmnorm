@@ -49,7 +49,17 @@ test("DcmnormViewer answers before the viewer's scripts are loaded, and after", 
     window.__cleared = window.DcmnormViewer.clearFrameIndexCache().then((v) => `cleared ${v}`);
   });
   release();
-  expect(await page.evaluate(() => window.__cleared)).toBe("cleared undefined");
+  expect(await page.evaluate(() => window.__cleared)).toBe("cleared true");
   expect(await page.evaluate(() => typeof globalThis.DV.byId)).toBe("function");
   expect(await read(page)).toEqual(IDLE);
+});
+
+test("clearFrameIndexCache says that nothing was cleared when the browser's storage never answers", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.DV_AUTOSTART = false;
+    IDBFactory.prototype.open = () => ({});
+  });
+  await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
+  await page.waitForFunction(() => window.DcmnormViewer);
+  expect(await page.evaluate(() => window.DcmnormViewer.clearFrameIndexCache())).toBe(false);
 });

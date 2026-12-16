@@ -8,11 +8,11 @@
  *       kept in the order in which it happened
  *   forget(name, study)    a kept one is so no more
  *   close()                nothing is heard any more
- * Events carry UIDs, counts and times only, never names, IDs or descriptions.
+ * Events carry UIDs, counts and times only (a layout: the protocol's name too), never names, IDs or descriptions.
  */
 (function (DV) {
 class SessionEvents {
-  static NAMES = ["study-opening", "study-laid-out", "first-image", "layout-ready", "study-complete", "study-incomplete", "study-changed"];
+  static NAMES = ["study-opening", "study-laid-out", "first-image", "layout-ready", "study-complete", "study-incomplete", "study-changed", "layout-changed"];
 
   constructor() {
     this._listeners = new Map(); // name -> Set({fn})

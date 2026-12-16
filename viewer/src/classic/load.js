@@ -2,29 +2,24 @@
 // one, as dvClassic.scripts(). What is large is in scripts of its own beside it, loaded when it's needed:
 // dcmnorm-wasm.js (the module, deflated, as base64) and pdf.js (pdf.js and the text of its worker).
 import { $ } from "../shell/jquery-private.js";
+import { loadAll, loadFailed } from "../shell/loading.js";
 import { useWasmModule } from "./wasm.js";
 
 const DV = globalThis.DV;
 const parts = (DV.classicParts = {}); // what those scripts leave, by name
 
-function loadPart(name, host) {
-  return new Promise((resolve, reject) => {
-    const script = document.createElement("script");
-    const failed = () => {
-      script.remove();
-      reject(new Error(`the viewer's ${name}.js could not be loaded`));
-    };
-    script.onerror = failed;
-    script.onload = () => {
-      const part = parts[name];
-      delete parts[name];
-      if (part === undefined) return failed();
-      script.remove();
-      return resolve(part);
-    };
-    script.src = new URL(`${name}.js`, dvClassic.base).href;
-    host.appendChild(script);
-  });
+// One script can be megabytes, and nothing says how much of it has come, so this is no limit of a silence but of all.
+const PART_LIMIT_MS = 10 * 60 * 1000;
+
+async function loadPart(name, host) {
+  const url = new URL(`${name}.js`, dvClassic.base).href;
+  const make = (src) => host.appendChild(Object.assign(document.createElement("script"), { src }));
+  const [script] = await loadAll([url], make, { limitMs: PART_LIMIT_MS });
+  script.remove();
+  const part = parts[name];
+  delete parts[name];
+  if (part === undefined) throw loadFailed(`the viewer's ${name}.js could not be loaded`);
+  return part;
 }
 
 async function compileWasm(base64) {
@@ -66,7 +61,10 @@ async function loadPdf() {
 
 let loading = null;
 
-/** @returns {Promise<void>} once every script has run; `host` is the element the <script> elements are in meanwhile. */
+/**
+ * @returns {Promise<void>} once every script has run; `host` is the element the <script> is in meanwhile. Rejects with
+ * DV_LOAD_FAILED; the next call tries again. What was asked for has no viewer in it, so it may come at any time.
+ */
 export function loadScripts(host) {
   if (loading) return loading;
   if (globalThis.DV_MODE === undefined) globalThis.DV_MODE = "local";

@@ -863,8 +863,12 @@
     }
 
     _handleMouseDown(event) {
-      if (!this._active || event.button !== 0) return;
-      const mode = this.controller ? this.controller.viewerToolMode : "pan";
+      if (!this._active) return;
+      // Another button than the left one only with a tool of the host's config (ViewportController._mouseButtonMode).
+      const c = this.controller;
+      const given = event.button !== 0 && c && c._mouseButtonMode ? c._mouseButtonMode(event.button) : null;
+      if (event.button !== 0 && !given) return;
+      const mode = given || (c ? c.viewerToolMode : "pan");
       if (mode !== "pan" && mode !== "zoom" && !(mode === "window" && this.monochrome)) return;
       const startWindow = this._window || this._firstWindow;
       if (mode === "window" && !startWindow) return;

@@ -350,6 +350,9 @@
     return toggleController(ctx.grid.activeController, options);
   }
 
+  // Whether the host's config has key images (config.allow.keyImages); without it, what is marked already is kept.
+  const offered = () => !DV.viewerConfig || DV.viewerConfig.allowed("keyImages");
+
   // The star on every pane's HUD (top right, above the reset button); filled when what the pane shows is marked.
   function refreshStars() {
     if (!ctx) return;
@@ -370,11 +373,13 @@
       }
       const ref = paneKeyRef(c);
       const marked = !!ref && ctx.store.has(ref);
-      const shown = !!ref;
-      if ($star[0].dataset.state !== `${shown}:${marked}`) {
-        $star[0].dataset.state = `${shown}:${marked}`;
+      const shown = !!ref && offered();
+      const key = DV.viewerConfig ? DV.viewerConfig.keyFor("K") : "K";
+      const hint = key ? ` (${key})` : "";
+      if ($star[0].dataset.state !== `${shown}:${marked}${hint}`) {
+        $star[0].dataset.state = `${shown}:${marked}${hint}`;
         $star.toggle(shown).toggleClass("is-key", marked).attr("aria-pressed", String(marked));
-        $star.attr("title", marked ? "Remove from key images (K)" : "Add to key images (K)");
+        $star.attr("title", `${marked ? "Remove from key images" : "Add to key images"}${hint}`);
         $star.find(".glyphicon").toggleClass("glyphicon-star", marked).toggleClass("glyphicon-star-empty", !marked);
       }
     }
@@ -556,7 +561,7 @@
     });
   }
   function onThumbContextMenu(event) {
-    if (!ctx) return;
+    if (!ctx || !offered()) return;
     const item = event.currentTarget;
     const studyUid = item.getAttribute("data-study-uid");
     if (studyUid !== ctx.studyUid) return; // key images belong to the opened study; priors keep the browser menu
@@ -712,7 +717,12 @@
       ctx.listeners.add(cb);
       return () => ctx.listeners.delete(cb);
     },
-    isActive: () => !!ctx,
+    refresh() {
+      renderStrip();
+      refreshStars();
+    },
+    isActive: () => !!ctx && offered(),
+    isOpen: () => !!ctx, // also when the host's config doesn't offer them
     // Objects have other content or were withdrawn (study-views.js): their pictures go, and come anew from the series panel.
     contentReplaced(sops) {
       if (!ctx) return;

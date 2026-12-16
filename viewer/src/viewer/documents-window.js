@@ -6,8 +6,9 @@
  * own, so a viewer of local files has it as well. It
  *   - follows the active pane's study: another study in the active pane, another opened study, or a patient other than
  *     the opened study's closes it, in the same turn as the change, before the new study's first image is drawn;
- *   - lists nothing of another patient (same PatientID and PatientBirthDate as the opened study; names only when both
- *     have no ID; or what a source with samePatient says), and names the patient of the study whose documents it shows;
+ *   - lists nothing of another study than the opened one that a pane couldn't show beside it either (hanging-protocol.js
+ *     studyRefusal: the same PatientID and PatientBirthDate, and no other issuer, or what the source says), and names the
+ *     patient of the study whose documents it shows;
  *   - says what isn't there of a study that is still coming in (a source with studyState): the study's state under the
  *     patient, and in an object's place why it isn't shown. It draws again when that changes;
  *   - closes with the viewer (DVDocumentsWindow.close(), the page's pagehide) and releases what it drew;
@@ -15,7 +16,6 @@
  * The button is hidden while the study has no documents. N is the number of rows the window lists.
  *
  *   listDocuments(entry) -> [{ key, kind: "pdf" | "sc", title, studyInstanceUID, seriesInstanceUID, sopInstanceUID, frames }]
- *   samePatient(metadataA, metadataB) -> boolean
  *   windowTitle(metadata) -> "Documents - PATIENT - study description, date"
  *   windowName(studyUid) -> a window name (one window per study, re-used by a second click)
  *   create({ win, grid, studyStore, source, button, setStatus, events }) -> { update, open, close, destroy, isOpen, count, list }
@@ -85,15 +85,8 @@
     return out;
   }
 
-  function samePatient(a, b) {
-    if (!a || !b) return false;
-    const id = (m) => text(m.PatientID);
-    if (id(a) !== id(b) || text(a.PatientBirthDate) !== text(b.PatientBirthDate)) return false;
-    return id(a) !== "" || text(a.PatientName) === text(b.PatientName);
-  }
-  // A source that knows which studies are one patient's decides it (hanging-protocol.js studyRefusal).
-  const mayShow = (source, current, entry) => (source && typeof source.samePatient === "function"
-    ? DV.studyRefusal(source, current, entry) === "" : samePatient(entry.metadata, current.metadata));
+  // hanging-protocol.js is loaded after this file.
+  const rules = () => (typeof DV.studyRefusal === "function" ? DV : require("./hanging-protocol.js"));
 
   function windowTitle(metadata) {
     const m = metadata || {};
@@ -173,7 +166,7 @@
       const entry = effectiveEntry();
       const current = currentEntry();
       if (!entry || !entry.metadata || !current || !current.metadata) return { entry: null, list: [] };
-      if (!mayShow(source, current, entry)) return { entry: null, list: [] };
+      if (rules().studyRefusal(source, current, entry)) return { entry: null, list: [] };
       return { entry, list: listDocuments(entry).filter((item) => (stateOf(item) || {}).state !== "removed") };
     }
 
@@ -368,8 +361,10 @@
       const { entry, list } = compute();
       if (!entry || list.length === 0) return false;
       let p = null;
+      // The button's copy on another screen was clicked (toolbar-mirror.js): that window may open one, this may not.
+      const from = (root.DV && root.DV.clickedWindow) || win;
       try {
-        p = win.open("", windowName(entry.studyInstanceUID), "popup=yes,width=900,height=800");
+        p = from.open("", windowName(entry.studyInstanceUID), "popup=yes,width=900,height=800");
       } catch (error) {
         p = null;
       }
@@ -428,7 +423,18 @@
       if (grid.onStudyContext === update) grid.onStudyContext = previousHook;
     }
 
-    return { update, open, close, destroy, isOpen, count: () => last.length, list: () => last.slice() };
+    function refresh() {
+      const config = root.DV && root.DV.viewerConfig;
+      if (isOpen() && config && config.panelOff("documents")) {
+        close();
+        say("The documents window was closed: documents were switched off");
+      } else if (isOpen()) {
+        const { entry, list } = compute();
+        if (entry && list.length) render(entry, list);
+      }
+    }
+
+    return { update, refresh, open, close, destroy, isOpen, count: () => last.length, list: () => last.slice() };
   }
 
   let page = null;
@@ -463,6 +469,7 @@
       button.textContent = "Documents (0)";
       const toolbar = bar && bar.querySelector(".patient-info-toolbar");
       if (bar) bar.insertBefore(button, toolbar || null);
+      if (root.DV && root.DV.viewerConfig) root.DV.viewerConfig.paint(); // the host's config may hide it
     }
     const mine = create({ win: root, grid, studyStore, source, button, setStatus, events: doc });
     const onHide = () => mine.close();
@@ -481,5 +488,10 @@
     if (page) page.close();
   }
 
-  return { listDocuments, samePatient, windowTitle, windowName, create, init, close: closePage, destroy: destroyPage };
+  // The date format changed: the open window says its dates in it.
+  function refresh() {
+    if (page) page.refresh();
+  }
+
+  return { refresh, listDocuments, windowTitle, windowName, create, init, close: closePage, destroy: destroyPage };
 });

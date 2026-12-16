@@ -10,6 +10,7 @@ const half = (object) => Math.floor(object.bytes.length / 2);
 const fault = (kit, found) => found && kit.check(false, ...found);
 
 const PART_MS = 2000; // a storage needn't say that a part of an object is there: one that hasn't by then is taken not to
+const NO_PART = `The storage didn't say within ${PART_MS / 1000} s that a part is there`;
 const OTHER = Object.freeze({ name: "SYNTHETIC^GAMMA", id: "SYN-77", birthDate: "19750615", sex: "O" });
 const NAMESAKE = Object.freeze({ name: "SYNTHETIC^ALPHA", id: "SYN-78", birthDate: "19810402", sex: "O" }); // of the kit's patient
 
@@ -109,7 +110,7 @@ export async function bytesAreTheFiles(kit) {
   const [object] = stack;
   await kit.host.arrive(object, half(object));
   const part = await kit.state(held, (now) => now.of(object).bytes === "partial", "", RULES.partial, PART_MS).catch(() => null);
-  if (!part) kit.note("not checked: whether the part of an object that readable() gives stays as it is while the rest arrives. The storage didn't say that a part is there");
+  if (!part) kit.note("not checked: whether the part of an object that readable() gives stays as it is while the rest arrives. " + NO_PART);
   const early = part && (await held.ask("readable", object.sop));
   await kit.arrive(objects);
   const now = await kit.state(held, (s) => objects.every((o) => s.of(o).bytes === "complete"), "every instance is \"complete\"", RULES.answers);
@@ -491,7 +492,7 @@ export async function clearDeletes(kit) {
   // The file of a part stays behind where a whole one takes its place.
   await kit.host.arrive(halved, half(halved));
   if (await kit.state(held, (now) => now.of(halved).bytes === "partial", "", RULES.partial, PART_MS).catch(() => null)) await collect([halved]);
-  else kit.note("not checked: whether clear() deletes the file of a part of an object too. The storage didn't say that a part is there");
+  else kit.note("not checked: whether clear() deletes the file of a part of an object too. " + NO_PART);
   await kit.arrive(objects);
   await kit.state(held, (now) => objects.every((o) => now.of(o).bytes === "complete"), "every instance is \"complete\"", RULES.answers);
   await collect(objects);

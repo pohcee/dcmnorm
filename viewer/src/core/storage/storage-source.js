@@ -123,7 +123,7 @@ const without = (from, keys) => Object.fromEntries(Object.entries(from).filter((
 const pick = (from, keys) => Object.fromEntries(keys.filter((key) => from[key] !== undefined).map((key) => [key, from[key]]));
 
 // What a failure to decode says of the request or of this page, not of the image.
-const NOT_THE_IMAGE = new Set([DATA_PENDING, STORAGE_FAILED, "CANCELLED", "LOCAL_SOURCE_CLOSED", "LOCAL_WORKER_FAILED", "LOCAL_FRAME_OUT_OF_RANGE"]);
+const NOT_THE_IMAGE = new Set([DATA_PENDING, STORAGE_FAILED, WORKERS_UNAVAILABLE, "CANCELLED", "LOCAL_SOURCE_CLOSED", "LOCAL_WORKER_FAILED", "LOCAL_FRAME_OUT_OF_RANGE"]);
 
 // A decoder that stopped (no memory, a trap): what the browser says of it.
 const STOPPED = /memory|unreachable|allocation|out of bounds|call stack/i;
@@ -141,10 +141,10 @@ const sameSpans = (a, b) => {
   return true;
 };
 
-// `promise`, or a rejection once `ms` (null: no limit) have gone by or `signal` aborts.
+// `promise`, or a rejection once `ms` (null: no limit) have gone by (the error's `late`) or `signal` aborts.
 function within(promise, ms, signal) {
   return new Promise((resolve, reject) => {
-    const timer = ms === null ? undefined : setTimeout(() => reject(coded(STORAGE_FAILED, "the storage did not answer")), ms);
+    const timer = ms === null ? undefined : setTimeout(() => reject(Object.assign(coded(STORAGE_FAILED, "the storage did not answer"), { late: true })), ms);
     const stop = () => reject(closedError());
     signal.addEventListener("abort", stop, { once: true });
     const done = (settle) => (value) => {
@@ -509,7 +509,7 @@ class StudyLink {
     this._asking = true;
     const asked = new Map(entries.map((e) => [e.sop, { entry: e, of: e.state.headerContent }]));
     for (const entry of entries) entry.dicomAsked = true;
-    const round = { throws: 0, down: null };
+    const round = { throws: 0, down: null, late: false };
     await this._askThese(asked, [...asked.keys()], round);
     if (this.closed) return;
     // One that is ready and doesn't come: told after a few times, and asked for with every poll.
@@ -520,16 +520,18 @@ class StudyLink {
     }
     this._asking = false;
     this._askLater = !!round.down;
-    this._headerBatch = round.down ? Math.max(1, this._headerBatch >> 2) : HEADER_BATCH;
+    this._headerBatch = round.down && !round.late ? Math.max(1, this._headerBatch >> 2) : HEADER_BATCH;
     this._after();
   }
 
   // The headers of `sops`; what came is no longer in `asked`. One that the host can't give takes its call down with it: the rest
-  // is asked for by halves, so that it keeps no other away. A host that fails every call is left alone (round.down).
+  // is asked for by halves, so that it keeps no other away. A host that fails every call is left alone (round.down), and at once
+  // one that doesn't answer: each further call would wait as long again.
   async _askThese(asked, sops, round) {
     let failed = null;
+    let answers = null;
     try {
-      const answers = this.handle.headers(sops)[Symbol.asyncIterator]();
+      answers = this.handle.headers(sops)[Symbol.asyncIterator]();
       for (;;) {
         const { done, value } = await this._ask(() => answers.next());
         if (this.closed) {
@@ -555,6 +557,15 @@ class StudyLink {
     round.throws += 1;
     const rest = sops.filter((sop) => asked.has(sop) && !isIn(asked.get(sop).entry));
     for (const sop of rest) asked.get(sop).why = failed.message;
+    if (failed.late && answers) {
+      if (answers.return) Promise.resolve(answers.return()).catch(() => {});
+      if (!rest.length) return;
+      Object.assign(round, { down: failed.message, late: true });
+      // The host stood still at this one: the next call asks for it after the others.
+      const { entry } = asked.get(rest[0]);
+      entry.headerMisses = (entry.headerMisses || 0) + 1;
+      return;
+    }
     if (round.throws >= HEADER_THROWS && rest.length) {
       round.down = failed.message || "its header could not be read";
       return;
@@ -789,7 +800,7 @@ class StudyLink {
     try {
       return await this.source._headerJob(items, priority);
     } catch (error) {
-      if (items.length === 1 || this.closed) return items.map(() => ({ error }));
+      if (items.length === 1 || this.closed || error.code === WORKERS_UNAVAILABLE) return items.map(() => ({ error }));
       return (await Promise.all(items.map((item) => this._headersOf([item], priority)))).flat();
     }
   }
@@ -917,7 +928,14 @@ export class StorageStudySource extends WasmStudySource {
       this._seen = () => document.visibilityState === "visible" && this._links.forEach(({ link }) => link.sync());
       document.addEventListener("visibilitychange", this._seen);
     }
-    await this._link(this.studyUid);
+    try {
+      // Nothing of the study is seen without a decode worker.
+      await Promise.all([this._link(this.studyUid), this._pool.started]);
+    } catch (error) {
+      for (const { link } of this._links.values()) link.close();
+      this._links.clear();
+      throw error;
+    }
     return { studyUid: this.studyUid };
   }
 
