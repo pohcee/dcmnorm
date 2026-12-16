@@ -247,21 +247,8 @@ fn render_dicom_frames_impl(
 
         if output_format == RenderOutputFormat::Raw && !rendered_pixels {
             let _raw_scope = perf::scope("render.raw_frame_extract");
-            let bytes = get_frame_bytes(&frame_object, &metadata, 0)?;
-            return Ok(vec![crop_raw_output(
-                RenderFrameOutput {
-                    width: metadata.cols,
-                    height: metadata.rows,
-                    samples_per_pixel: metadata.samples_per_pixel,
-                    bits_allocated: metadata.bits_allocated,
-                    format: RenderOutputFormat::Raw,
-                    bytes,
-                    overlays,
-                    selected_overlay_index: None,
-                },
-                options.region.as_ref(),
-                metadata.planar_configuration == 1,
-            )?]);
+            let raw = raw_frame_output(&frame_object, &metadata, 0, options, overlays)?;
+            return Ok(vec![raw]);
         }
 
         let selected_overlay = resolve_selected_overlay(options, &overlays);
@@ -296,21 +283,9 @@ fn render_dicom_frames_impl(
 
     if output_format == RenderOutputFormat::Raw && !rendered_pixels {
         let _raw_scope = perf::scope("render.raw_frame_extract");
-        let bytes = get_frame_bytes(working.as_ref(), &metadata, options.frame_index)?;
-        return Ok(vec![crop_raw_output(
-            RenderFrameOutput {
-                width: metadata.cols,
-                height: metadata.rows,
-                samples_per_pixel: metadata.samples_per_pixel,
-                bits_allocated: metadata.bits_allocated,
-                format: RenderOutputFormat::Raw,
-                bytes,
-                overlays,
-                selected_overlay_index: None,
-            },
-            options.region.as_ref(),
-            metadata.planar_configuration == 1,
-        )?]);
+        let index = options.frame_index;
+        let raw = raw_frame_output(working.as_ref(), &metadata, index, options, overlays)?;
+        return Ok(vec![raw]);
     }
 
     let selected_overlay = resolve_selected_overlay(options, &overlays);
@@ -343,6 +318,50 @@ fn render_dicom_frames_impl(
     Ok(vec![encoded])
 }
 
+/// Frame `pixel_frame` of the pixel data of `object` as it is stored, cropped to the region and
+/// with the boxes painted over it.
+fn raw_frame_output(
+    object: &DefaultDicomObject,
+    metadata: &RenderMetadata,
+    pixel_frame: usize,
+    options: &RenderPipelineOptions,
+    overlays: Vec<OverlaySummary>,
+) -> Result<RenderFrameOutput, RenderError> {
+    let boxes = &options.bounding_boxes;
+    if !boxes.is_empty() {
+        check_subsampling(object, metadata)?;
+        // Raw output is never scaled, so boxes for the scaled image would miss.
+        if options.output_width.is_some()
+            || options.output_height.is_some()
+            || options.scale_max_size.is_some()
+        {
+            return Err(RenderError::InvalidRegion(
+                "redaction boxes can't be placed on a scaled image in raw output, which is not \
+                 scaled; leave the output size out"
+                    .to_owned(),
+            ));
+        }
+    }
+    let mut output = crop_raw_output(
+        RenderFrameOutput {
+            width: metadata.cols,
+            height: metadata.rows,
+            samples_per_pixel: metadata.samples_per_pixel,
+            bits_allocated: metadata.bits_allocated,
+            format: RenderOutputFormat::Raw,
+            bytes: get_frame_bytes(object, metadata, pixel_frame)?,
+            overlays,
+            selected_overlay_index: None,
+        },
+        options.region.as_ref(),
+        metadata.planar_configuration == 1,
+    )?;
+    let size = (output.width, output.height);
+    let color = options.bounding_box_color;
+    paint_boxes_on_stored_frame(&mut output.bytes, size, metadata, boxes, color)?;
+    Ok(output)
+}
+
 pub fn render_all_dicom_frames(
     object: &DefaultDicomObject,
     output_format: RenderOutputFormat,
@@ -357,25 +376,12 @@ pub fn render_all_dicom_frames(
     let selected_overlay = resolve_selected_overlay(options, &overlays);
 
     if output_format == RenderOutputFormat::Raw {
-        let mut frames = Vec::with_capacity(metadata.number_of_frames);
-        for frame_index in 0..metadata.number_of_frames {
-            let bytes = get_frame_bytes(working.as_ref(), &metadata, frame_index)?;
-            frames.push(crop_raw_output(
-                RenderFrameOutput {
-                    width: metadata.cols,
-                    height: metadata.rows,
-                    samples_per_pixel: metadata.samples_per_pixel,
-                    bits_allocated: metadata.bits_allocated,
-                    format: RenderOutputFormat::Raw,
-                    bytes,
-                    overlays: overlays.clone(),
-                    selected_overlay_index: None,
-                },
-                options.region.as_ref(),
-                metadata.planar_configuration == 1,
-            )?);
-        }
-        return Ok(frames);
+        return (0..metadata.number_of_frames)
+            .map(|index| {
+                let overlays = overlays.clone();
+                raw_frame_output(working.as_ref(), &metadata, index, options, overlays)
+            })
+            .collect();
     }
 
     let rendered = render_all_frames(working.as_ref(), &metadata, options)?;

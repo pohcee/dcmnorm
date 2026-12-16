@@ -7,9 +7,10 @@ use dcmnorm_dictionary::{tags, uids};
 use dcmnorm_object::{DefaultDicomObject, InMemDicomObject};
 
 use super::{
-    read_dicom_bytes, redact_dicom_pixels_to_transfer_syntax, render_dicom_frame_pixels,
-    render_dicom_to_recompressed_object, write_dataset_as_dicom_bytes, write_dicom_bytes,
-    BoundingBox, BoxLength, RenderPipelineOptions,
+    read_dicom_bytes, redact_dicom_pixels_to_transfer_syntax, render_all_dicom_frames,
+    render_dicom_frame, render_dicom_frame_pixels, render_dicom_to_recompressed_object,
+    write_dataset_as_dicom_bytes, write_dicom_bytes, BoundingBox, BoxLength, RenderOutputFormat,
+    RenderPipelineOptions,
 };
 
 const EXPLICIT: &str = uids::EXPLICIT_VR_LITTLE_ENDIAN;
@@ -504,4 +505,97 @@ fn frames_stored_as_they_are_keep_their_layout() {
         }
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn raw_output_is_redacted() {
+    for layout in [
+        layout("MONOCHROME2", 1, 0, 8),
+        layout("MONOCHROME2", 1, 0, 16),
+        layout("RGB", 3, 1, 8),
+        layout("YBR_FULL_422", 3, 0, 8),
+    ] {
+        let object = layout.image(&noise(layout.frame_bits() * FRAMES), vec![]);
+        let boxes = vec![boxed(4, 1, 4, 3)];
+        let expected = pixels(&redact(&object, &boxes));
+        let frame = layout.frame_bits() / 8;
+        let mut options = RenderPipelineOptions {
+            bounding_boxes: boxes,
+            ..Default::default()
+        };
+        let mut sources = vec![(object.clone(), "native")];
+        if layout.photometric != "YBR_FULL_422" {
+            let compressed = super::transcode_dcmnorm_object(&object, DEFLATED_FRAMES).unwrap();
+            sources.push((compressed, "decoded by the frame"));
+        }
+        for (source, how) in &sources {
+            let name = format!("{} {} bits, {how}", layout.photometric, layout.bits);
+            let all = render_all_dicom_frames(source, RenderOutputFormat::Raw, &options).unwrap();
+            assert_eq!(all.len(), FRAMES, "{name}");
+            for (index, output) in all.iter().enumerate() {
+                options.frame_index = index;
+                let one = render_dicom_frame(source, RenderOutputFormat::Raw, &options).unwrap();
+                let wanted = &expected[index * frame..][..frame];
+                assert_eq!(one.bytes, wanted, "{name}: frame {index}");
+                assert_eq!(output.bytes, wanted, "{name}: frame {index} of all");
+            }
+        }
+    }
+}
+
+/// The box is placed on what is written, as it is for PNG.
+#[test]
+fn a_box_is_placed_on_the_region_in_raw_output() {
+    let layout = layout("MONOCHROME2", 1, 0, 8);
+    let object = layout.image(&vec![200; PIXELS * FRAMES], vec![]);
+    let options = RenderPipelineOptions {
+        region: Some(super::Region::new(2, 1, 4, 3)),
+        bounding_boxes: vec![boxed(-1, 0, 1, 2)],
+        ..Default::default()
+    };
+    let raw = render_dicom_frame(&object, RenderOutputFormat::Raw, &options).unwrap();
+    let mut expected = vec![200; 12];
+    expected[3] = 0;
+    expected[7] = 0;
+    assert_eq!((raw.width, raw.height, raw.bytes), (4, 3, expected));
+}
+
+/// Raw output is not scaled, so a box that was placed on the scaled image would miss.
+#[test]
+fn raw_output_takes_no_box_for_a_scaled_image() {
+    let layout = layout("MONOCHROME2", 1, 0, 8);
+    let object = layout.image(&vec![200; PIXELS * FRAMES], vec![]);
+    let scaled = RenderPipelineOptions {
+        scale_max_size: Some(5),
+        ..Default::default()
+    };
+    assert!(render_dicom_frame(&object, RenderOutputFormat::Raw, &scaled).is_ok());
+    let boxes = RenderPipelineOptions {
+        bounding_boxes: vec![boxed(0, 0, 1, 1)],
+        ..scaled
+    };
+    assert!(render_dicom_frame(&object, RenderOutputFormat::Raw, &boxes).is_err());
+    assert!(render_all_dicom_frames(&object, RenderOutputFormat::Raw, &boxes).is_err());
+}
+
+#[test]
+fn raw_output_of_an_unknown_layout_is_refused() {
+    let says = layout("YBR_FULL_422", 3, 0, 8);
+    let options = RenderPipelineOptions {
+        bounding_boxes: left_half(),
+        ..Default::default()
+    };
+    for (layout, data) in [
+        (&says, noise(PIXELS * 24 * FRAMES)),
+        (
+            &layout("YBR_PARTIAL_422", 3, 0, 8),
+            noise(PIXELS * 24 * FRAMES),
+        ),
+    ] {
+        let object = layout.image(&data, vec![]);
+        assert!(render_dicom_frame(&object, RenderOutputFormat::Raw, &options).is_err());
+        assert!(render_all_dicom_frames(&object, RenderOutputFormat::Raw, &options).is_err());
+        let plain = RenderPipelineOptions::default();
+        assert!(render_dicom_frame(&object, RenderOutputFormat::Raw, &plain).is_ok());
+    }
 }
