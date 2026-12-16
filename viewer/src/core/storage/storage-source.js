@@ -344,8 +344,7 @@ class StudyLink {
 
   _plan() {
     if (this.closed || !this.catalog.known) return;
-    // A file that is read again is read with the host's header, which isn't kept: by itself it could say what was corrected.
-    for (const entry of this.catalog.entries.values()) if (entry.headerIn && !entry.dicom && this._toRead(entry)) this.source._askHeaderAgain(entry);
+    for (const entry of this.catalog.entries.values()) if (this._toRead(entry)) this._hasHeader(entry);
     this._askHeaders();
     this._layHeaders();
     this._readFiles();
@@ -524,10 +523,19 @@ class StudyLink {
     this._after();
   }
 
-  // Whether the file can be read now: a host's header that is on its way is waited for (the file's own could show what was
-  // corrected), and one that is here is laid out first.
+  // The rule of every look at a file: where the host has a header, the file is never read without it, nor is anything taken from
+  // one that was; by itself the file could say what was corrected. Asked when a file is chosen (_readable), when it is read
+  // (_readBatch) and of what came of it (_took, with the header it was read with). It goes by what the host says now and by
+  // what is held, however it came to be missing: one that isn't held (any more) is asked for again, and the file waits.
+  _hasHeader(entry, dicom = entry.dicom) {
+    if (entry.state.header !== "ready" || dicom) return true;
+    this.source._askHeaderAgain(entry);
+    return false;
+  }
+
+  // Whether the file can be read now; a host's header that is here is laid out first.
   _readable(entry) {
-    return this._toRead(entry) && (entry.state.header !== "ready" || !!entry.dicom) && !this._aheadOfFile(entry);
+    return this._toRead(entry) && this._hasHeader(entry) && !this._aheadOfFile(entry);
   }
 
   // Whether there are bytes of the entry that a look at the file would learn something from.
@@ -567,7 +575,8 @@ class StudyLink {
   // Asks the host for the entries' files and reads what it gives, what came together in one job: one that the host is slow
   // with holds up no other.
   _readBatch(entries, priority) {
-    const looks = entries.map((entry) => ({ entry, version: entry.version, dicom: entry.dicom, stale: !!entry.headerStale, whole: entry.state.bytes === "complete" }));
+    const looks = entries.filter((entry) => this._hasHeader(entry)).map((entry) => ({ entry, version: entry.version, dicom: entry.dicom, stale: !!entry.headerStale, whole: entry.state.bytes === "complete" }));
+    if (!looks.length) return;
     for (const { entry } of looks) Object.assign(entry, { reading: true, headerStale: false, retry: false, looked: entry.state.available, lookAgain: Date.now() + this.source.timing.reindex });
     this._reading += 1;
     let asked = looks.length;
@@ -651,7 +660,7 @@ class StudyLink {
   _took({ entry, version, dicom, stale, whole, readable, result, error }) {
     // Another content now, or another header: looked at again.
     if (entry.version !== version) return;
-    if (entry.dicom !== dicom) {
+    if (entry.dicom !== dicom || !this._hasHeader(entry, dicom)) {
       entry.headerStale = true;
       return;
     }

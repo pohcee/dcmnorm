@@ -314,6 +314,64 @@ test("a file that is read again is read with the host's header, not by itself", 
   assert.deepEqual(await namesIn(source, studyUid), ["SYNTHETIC^BETA SYN-90"]);
 });
 
+// Every look at a file, held until `during(entry)` has run for it once.
+function duringReads(source, studyUid, during) {
+  const job = source._headerJob.bind(source);
+  const met = new Set();
+  const without = [];
+  source._headerJob = async (items, priority) => {
+    const { entries } = source._openLink(studyUid).catalog;
+    const answer = job(items, priority);
+    for (const { id, readable, dicom } of items) {
+      if (!readable) continue;
+      if (!dicom && entries.get(id).state.header === "ready") without.push(id);
+      if (met.has(id)) continue;
+      met.add(id);
+      await during(entries.get(id));
+    }
+    return answer;
+  };
+  return without;
+}
+
+test("a header that becomes ready while the file is read without it: what the file says of the patient is never shown", async () => {
+  const { storage, study, studyUid, objects } = K.listedStudy(1, { header: false });
+  for (const object of objects) await study.arrive(object.sop);
+  // Slower with it than the file is read.
+  study.before = async (call) => call === "headers" && (await new Promise((done) => setTimeout(done, 60)));
+  const source = openSource(storage, studyUid);
+  const link = () => source._openLink(studyUid);
+  duringReads(source, studyUid, async ({ sop, state }) => {
+    if (state.header === "ready") return;
+    study.header(sop, T.corrected(study.items.get(sop).object.header, { "00100010": "SYNTHETIC^BETA" }));
+    await K.until(() => link().catalog.entries.get(sop).state.header === "ready", "the header's event");
+  });
+  const old = [];
+  const set = source._setMetadata.bind(source);
+  source._setMetadata = (of, entry, metadata, make) => {
+    if (entry.state.header === "ready" && /ALPHA/.test(metadata.PatientName)) old.push(entry);
+    return set(of, entry, metadata, make);
+  };
+  await source.ready;
+  await K.until(() => source.studyState(studyUid).done);
+  assert.deepEqual(old.map((e) => e.sop), []);
+  assert.deepEqual([...new Set(rowsOf(await K.metadata(source, studyUid)).map((i) => i.PatientName))], ["SYNTHETIC^BETA"]);
+});
+
+for (const [how, lost] of [["as taken over", { dicom: null, dicomAsked: true, headerIn: true }], ["as asked for", { dicom: null, dicomAsked: true, headerIn: false }], ["altogether", { dicom: null }]]) {
+  test(`a host's header that isn't held any more when the file was read (${how}): the file isn't read again without it`, async () => {
+    const { storage, study, studyUid, objects } = K.listedStudy();
+    correctAll(study, objects, { "00100010": "SYNTHETIC^BETA" });
+    for (const object of objects) await study.arrive(object.sop);
+    const source = openSource(storage, studyUid);
+    const without = duringReads(source, studyUid, async (entry) => Object.assign(entry, lost));
+    await source.ready;
+    await K.until(() => source.studyState(studyUid).done);
+    assert.deepEqual(without, []);
+    assert.deepEqual([...new Set(rowsOf(await K.metadata(source, studyUid)).map((i) => i.PatientName))], ["SYNTHETIC^BETA"]);
+  });
+}
+
 test("a file without a host's header, of another patient than the summary's: failed, until summary or header say otherwise", async () => {
   const { storage, study, studyUid, objects, single } = K.listedStudy(1, { header: false });
   const other = T.syntheticImage({ study: studyUid, series: single.series, sop: single.sop, seriesNumber: 3, levels: [230], patient: { name: "OTHER^PERSON", id: "SYN-OTHER", birthDate: "19700101", sex: "O" } });
