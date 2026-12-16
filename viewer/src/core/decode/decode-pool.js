@@ -20,12 +20,11 @@
 // A worker is anything with postMessage, addEventListener("message" | "error") and terminate(): a module Worker in the
 // browser, decode-worker.js createInProcessWorker in the tests.
 
+import { WORKERS_UNAVAILABLE } from "../../errors.js";
+
 // Every pool's live workers (liveWorkers()): a worker counts from its creation to its pool's terminate().
 const live = { workers: 0 };
 export const liveWorkers = () => live.workers;
-
-/** The code of a job for which no worker could be started: no fault of the file, and another try may work. */
-export const WORKERS_UNAVAILABLE = "DV_WORKERS_UNAVAILABLE";
 
 /** How a worker is started: `tries` in all, `pauseMs` apart; one that says nothing for `limitMs` is given up. */
 export const WORKER_START = Object.freeze({ tries: 2, pauseMs: 500, limitMs: 60 * 1000 });

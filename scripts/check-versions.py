@@ -55,7 +55,7 @@ PYPI_VERSION = r"\d+\.\d+\.\d+(?:(?:a|b|rc)\d+)?"  # the PyPI form the skill ins
 NODE_PACKAGE_JSON = REPO_ROOT / "bindings" / "node" / "package.json"
 NODE_INDEX_JS = REPO_ROOT / "bindings" / "node" / "index.js"
 WASM_PACKAGE_JSON = REPO_ROOT / "bindings" / "wasm" / "package.json"
-# The browser viewer is not published, but its version follows the release (viewer/test/package.test.js).
+# The browser viewer: dcmnorm-viewer on npm, whose package.json viewer/scripts/build-package.mjs makes from this one.
 VIEWER_PACKAGE_JSON = REPO_ROOT / "viewer" / "package.json"
 VIEWER_PACKAGE_LOCK = REPO_ROOT / "viewer" / "package-lock.json"
 # The version the viewer shows in its top bar.

@@ -153,3 +153,20 @@ test("closed with the Save Movie dialog open: the page gets its keys again", asy
   await page.keyboard.press("a");
   expect(await page.evaluate(() => window.__keys)).toEqual(["a"]);
 });
+
+test("a host's source that is a frozen object opens", async ({ page }) => {
+  await hostPage(page);
+  const opened = await page.evaluate(async () => {
+    const { source } = await window.__host.slow("A");
+    const own = {};
+    for (let o = source; o && o !== Object.prototype; o = Object.getPrototypeOf(o)) {
+      for (const name of Object.getOwnPropertyNames(o)) {
+        if (name in own || name === "constructor" || name === "requestLog") continue; // the built-in source's debugging
+        own[name] = typeof source[name] === "function" ? source[name].bind(source) : source[name];
+      }
+    }
+    return (await window.__host.mount({ source: Object.freeze(own) })).opened.then(Boolean, String);
+  });
+  expect(opened).toBe(true);
+  await expectImage(page);
+});

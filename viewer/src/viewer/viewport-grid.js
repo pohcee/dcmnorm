@@ -340,6 +340,9 @@ class ViewportGrid {
     $("#link-zoompan-checkbox").on("change", (event) => {
       this.paneLink.setAspect("linkZoomPan", event.currentTarget.checked);
     });
+    $("#link-lines-checkbox").on("change", (event) => {
+      this.paneLink.setLinesFromEveryPane(event.currentTarget.checked);
+    });
     // Raw scanner coordinates across studies instead of the registration: an explicit, grid-wide choice.
     $("#link-scanner-checkbox").on("change", (event) => {
       if (this.paneLink.registration) this.paneLink.registration.setScannerCoordinates(event.currentTarget.checked);
@@ -1044,6 +1047,8 @@ class ViewportGrid {
       if ($label.text() !== label) $label.text(label);
       $label.toggleClass("hidden", !label);
     });
+    // The documents window and its button follow the study of the active pane (src/viewer/documents-window.js).
+    if (this.onStudyContext) this.onStudyContext();
   }
 
   // "PRIOR 2024-03-05" for a study dated before the opened one's date; "2024-03-05" for one dated
@@ -1052,7 +1057,7 @@ class ViewportGrid {
   static priorLabel(yyyymmdd, currentYyyymmdd) {
     const d = String(yyyymmdd || "");
     if (!/^\d{8}$/.test(d)) return "OTHER STUDY";
-    const date = `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}`;
+    const date = DVDateFormat.format(d);
     const cur = String(currentYyyymmdd || "");
     return /^\d{8}$/.test(cur) && d < cur ? `PRIOR ${date}` : date;
   }
@@ -1191,14 +1196,11 @@ class ViewportGrid {
     if (!controller) return;
     const byProtocol = !!options && options.source === "protocol";
     const claim = byProtocol ? null : {
-      attempt: (controller._readerAttempt = (controller._readerAttempt || 0) + 1),
       userAssigned: controller.userAssigned,
       reservedMessage: controller.reservedMessage,
+      attempt: controller.claimForReader(),
     };
-    if (claim) {
-      controller.userAssigned = true;
-      controller.clearReserved();
-    }
+    if (claim) controller.clearReserved();
     try {
       let entry = this.studyStore.getEntry(studyUid);
       if (!entry || !entry.loaded) {

@@ -1,6 +1,6 @@
 /**
- * HangingController (docs/hanging-protocols.md section 4): what the viewer hangs and when. One per ViewportGrid, owned
- * by portal/viewer.html: its open flow, the toolbar's Protocol menu, the reading station's secondary panes (`hanging` on
+ * HangingController: what the viewer hangs and when. One per ViewportGrid, owned
+ * by the viewer's page: its open flow, the toolbar's Protocol menu, the reading station's secondary panes (`hanging` on
  * SurfaceManager.start). The rules are src/viewer/hanging-protocol.js; this holds the state they run on.
  *
  *  - open: selectProtocol + planHanging with the prior pending. Current panes load at once, pane 0 first; a prior pane is
@@ -10,7 +10,7 @@
  *  - Generation: every open and menu action bumps it. A fill checks it before it activates and after each await, so a fill
  *    a newer action replaced does nothing and two activations on one pane cannot land out of order. Learning the prior is
  *    not such a step: it survives a menu action, and then fills what the newest plan still reserves.
- *  - Screens (docs/hanging-screens.md section 4): the protocol decides every window's layout. _plan fits it to the
+ *  - Screens: the protocol decides every window's layout. _plan fits it to the
  *    viewer sections (fitToStation: 1 without a station, else primary + secondaries), plans once over the fitted panes and
  *    splits the assignments by section (sectionAssignments): section 0 is the main grid, section n secondary screen n
  *    (SurfaceManager reads surfaceInput.screen(n): its layout and assignments). A matched assignment carries its pane's
@@ -86,6 +86,10 @@ class HangingController {
     }
   }
 
+  get closed() {
+    return !!this._closed;
+  }
+
   // The viewer closes: a host's protocol store outlives it.
   close() {
     this.generation++;
@@ -128,7 +132,7 @@ class HangingController {
     return { sections: sections.length, calibration: sections.map((section) => (section && Number(section.mmPerPx) > 0 ? Number(section.mmPerPx) : null)) };
   }
 
-  // True size on this window (docs/hanging-screens.md 7.4): the primary section's calibration, none without a station.
+  // True size on this window: the primary section's calibration, none without a station.
   _calibrateMain() {
     if (typeof this.grid.setSurfaceCalibration === "function") {
       this.grid.setSurfaceCalibration(DV.ViewportGrid.MAIN_SURFACE, this.station ? this.station.calibration[0] : null);
@@ -137,7 +141,7 @@ class HangingController {
 
   // What planHanging gets for the prior. Reading it starts the load, once, when a pane needs it.
   _priorForPlan(protocol) {
-    if (!protocol.panes.some((pane) => pane.study === "prior")) return null;
+    if (!DV.protocolHangsPrior(protocol)) return null;
     if (this.priorStudy) return this.priorStudy;
     if (this.relatedState !== "settled") return "pending";
     if (!this.priorRow) return null;
@@ -150,15 +154,15 @@ class HangingController {
   _plan() {
     // One WebGL context per window allows every screen full; one per pane keeps the old 14.
     const sharedContexts = typeof DV.gpuPaneContextsShared === "function" ? DV.gpuPaneContextsShared() : true;
-    const fit = DV.fitToStation({ protocol: this.protocol, sectionCount: this.station ? this.station.sections : 1, maxPanes: DV.hpStationPaneLimit(sharedContexts) });
-    const assignments = DV.planHanging({
-      protocol: fit.protocol,
+    const { fit, sections } = DV.planSections({
+      protocol: this.protocol,
+      sectionCount: this.station ? this.station.sections : 1,
+      maxPanes: DV.hpStationPaneLimit(sharedContexts),
       current: { studyUid: this.entry.studyInstanceUID, seriesList: this.entry.seriesList },
-      prior: this._priorForPlan(fit.protocol),
-      paneCount: fit.protocol.panes.length,
+      // Only a protocol that hangs a prior, as fitted, has its study loaded.
+      prior: (fitted) => this._priorForPlan(fitted),
       activeSeriesIndex: this.activeSeriesIndex,
     });
-    const sections = DV.sectionAssignments(fit, assignments);
     this.fit = fit;
     this.mainPlan = sections[0] || [];
     this.secondaryPlans = this.station ? fit.sections.slice(1).map((section, i) => ({ layout: section.layout, assignments: sections[i + 1] })) : [];
@@ -304,6 +308,7 @@ class HangingController {
       if (!controller.isMprAvailable() || controller.userAssigned) return;
       if (controller.mprController.isVolumeRendering()) controller.exitMpr();
       await controller.activateMpr(assignment.view);
+      if (controller.destroyed) return;
       // Building the volume takes a while: a newer plan may not want this pane in MPR any more, and that plan's own fill
       // could not tell, because MPR was not on yet when it ran.
       if (generation !== this.generation) {
@@ -421,17 +426,21 @@ class HangingController {
   }
 
   // The station resolved only now ("Allow window management", or SurfaceManager decided it after the open): the protocol
-  // is fitted again over its sections, so the main grid may change layout. What the reader chose stays.
+  // is fitted again over its sections, so the main grid may change layout. What the reader chose stays: the series, and
+  // MPR or 3D in a pane the plan so far gave no view. Claimed here, as protocols activate MPR through the same calls.
   stationResolved(resolved) {
     if (this._closed) return;
     this.station = this._stationFrom(resolved);
     this._calibrateMain();
     if (!this.station || !this.entry || !this.protocol) return;
     const generation = ++this.generation;
+    const before = this.mainPlan || [];
     this._plan();
     const layout = this._mainLayout();
     if (this.grid.layout !== layout) this.grid.setLayout(layout, { autoFill: false });
     this._mainPanes().forEach((controller, i) => {
+      const mpr = controller.mprController;
+      if (mpr && mpr.active && !(before[i] && before[i].view)) controller.claimForReader();
       if (controller.userAssigned || !this.mainPlan[i]) return;
       this._apply(controller, this.mainPlan[i], generation).catch((error) => {
         console.warn("[hanging] series failed to load in pane", i, error && error.message ? error.message : error);
@@ -452,7 +461,7 @@ class HangingController {
 
   _onMenuItem(action, protocolId) {
     if (action === "protocol") {
-      const found = this.store.list().concat(DV.BUILTIN_PROTOCOLS).find((p) => p.id === protocolId);
+      const found = this.store.list().concat(DV.BUILTIN_PROTOCOLS).find((p) => p && p.id === protocolId);
       if (found) this.pick(found);
     } else if (action === "compare") this.compareToPrior();
     else if (action === "mpr") this.mprQuad();

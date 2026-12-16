@@ -14,8 +14,7 @@
 (function (DV, $) {
 
 function seriesPanelFormatStudyDate(yyyymmdd) {
-  if (!yyyymmdd || yyyymmdd.length !== 8) return yyyymmdd || "";
-  return `${yyyymmdd.slice(0, 4)}-${yyyymmdd.slice(4, 6)}-${yyyymmdd.slice(6, 8)}`;
+  return DVDateFormat.format(yyyymmdd);
 }
 
 function seriesPanelSanitizeId(studyInstanceUID) {

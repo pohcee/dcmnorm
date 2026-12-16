@@ -14,15 +14,18 @@
 // An error the host can act on has a `code`: DV_CONTRACT_MISMATCH (options.storage is of another contract major;
 // nothing was drawn), DV_UNSUPPORTED, DV_LOAD_FAILED (a script or the styles could not be loaded, or did not arrive
 // within a minute; the element says so, and mount may be called again). `opened` has its own (src/start.js).
+import { CONTRACT_MISMATCH, LOAD_FAILED, UNSUPPORTED } from "./errors.js";
 import { MARKUP } from "./shell/markup.js";
 import { loadScripts } from "./shell/load.js";
-import { LOAD_FAILED, loadAll } from "./shell/loading.js";
+import { loadAll } from "./shell/loading.js";
 import { bindPage, discard } from "./shell/jquery-private.js";
 
 /** The contract version this viewer implements. */
 export const CONTRACT = "1.0";
 const STYLES = new URL("./shell/viewer.css", import.meta.url).href;
 const DV = (globalThis.DV = globalThis.DV || {});
+
+const TURNED = "The page shows the viewer turned, skewed or mirrored: a position on an image would be wrong.";
 
 let mounted = null; // the element in use, from the call of mount to the end of close
 
@@ -37,11 +40,11 @@ function checkOptions(options) {
   const [, major] = /^(\d+)\.\d+$/.exec(storage.contract) || [];
   if (major !== CONTRACT.split(".")[0]) {
     throw coded(
-      "DV_CONTRACT_MISMATCH",
+      CONTRACT_MISMATCH,
       `the storage is made for contract ${storage.contract}, this viewer for ${CONTRACT}`,
     );
   }
-  throw coded("DV_UNSUPPORTED", "this version of the viewer can't open a study from a storage yet");
+  throw coded(UNSUPPORTED, "this version of the viewer can't open a study from a storage yet");
 }
 
 // The viewer's element, hidden until its styles are there. Style attributes are set through the style object: a policy
@@ -50,6 +53,7 @@ function build() {
   const root = document.createElement("div");
   root.className = "dv-viewer local-viewer";
   root.style.visibility = "hidden";
+  root.tabIndex = -1; // takes the focus, not in the order of Tab
   root.innerHTML = MARKUP.replaceAll(' style="', ' data-dv-style="');
   const apply = (parent) => {
     for (const el of parent.querySelectorAll("[data-dv-style]")) {
@@ -65,6 +69,30 @@ function build() {
     root.classList.add("embedded-viewer", "station-viewer");
   }
   return root;
+}
+
+// What a press in the viewer does before anything in it has the press.
+function takePresses(root) {
+  root.addEventListener(
+    "mousedown",
+    (event) => {
+      // The keys after it are the viewer's: a pane keeps the browser from moving the focus, which can be on a control
+      // of the page or on an element of it around the viewer. With the focus nowhere they are the viewer's already.
+      const focused = root.getRootNode().activeElement || document.activeElement;
+      if (focused && focused !== document.body && !root.contains(focused)) root.focus({ preventScroll: true });
+      // A page can turn the viewer after it is mounted: a measurement would be drawn elsewhere than it is made.
+      const told = root.querySelector(".viewer-turned");
+      if (told) told.remove();
+      if (event.button !== 0 || !event.target.closest(".viewport-area") || !DV.isTurned()) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const note = root.appendChild(document.createElement("div"));
+      note.className = "viewer-turned";
+      note.setAttribute("role", "alert");
+      note.textContent = TURNED;
+    },
+    true,
+  );
 }
 
 function loadStyles(root) {
@@ -119,6 +147,8 @@ export async function mount(element, options = {}) {
     element.replaceChildren(root);
     await Promise.all([loadStyles(root), loadScripts(root)]);
     DV.root = root;
+    if (DV.isTurned()) throw coded(UNSUPPORTED, TURNED);
+    takePresses(root);
     unbind = bindPage();
     const session = await DV.DcmnormViewer.start(options);
     root.style.visibility = "";

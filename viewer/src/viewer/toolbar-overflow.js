@@ -217,8 +217,8 @@ class ToolbarOverflow {
       if (this.isOpen()) this.setOpen(false);
     } else {
       const html = root.closest(".dv-viewer") || this.doc.documentElement;
-      const bar = root.getBoundingClientRect();
-      const right = Math.max(0, bar.right - this.more.getBoundingClientRect().right);
+      const bar = DV.ownRect(root);
+      const right = Math.max(0, bar.right - DV.ownRect(this.more).right);
       html.style.setProperty("--tb-more-right", `${Math.round(Math.min(right, Math.max(0, bar.width - ToolbarOverflow.PANEL_WIDTH)))}px`);
       html.style.setProperty("--tb-more-rows", String(slots.length));
     }

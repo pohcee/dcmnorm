@@ -17,7 +17,8 @@ It shows:
 It is **not for diagnostic use**.
 
 The code is in [`viewer/`](../viewer). Each release publishes it to the project's GitHub Pages site under `/viewer/`, as
-an installable app.
+an installable app, and as the npm package `dcmnorm-viewer` for a page of your own (see
+[The package](#the-package)).
 
 ## Run it locally
 
@@ -84,7 +85,7 @@ await session.close();  // closes the viewer (decode workers ended, listeners re
 
 `mount` builds the markup and loads the styles, the scripts, the workers, the wasm module, the fonts and the images, all
 from addresses relative to `src/index.js`. No bundler is needed: serve `viewer/src/` and `viewer/app/` side by side, as
-they are here.
+they are here, or the folder of [the package](#the-package), where that module is `index.js`.
 
 **What the page needs.**
 - A size for the element, its height above all: the viewer is as large as it, and without a height nothing is seen. The
@@ -100,14 +101,20 @@ stay inside. Over the edge go only what the browser draws itself: the list of a 
 folder pickers. A reading room wants all of the screen; below about 1000 x 600 the toolbar folds into its "More tools"
 menu.
 
+The page may draw the element larger or smaller, with CSS `zoom` or `transform: scale()` on it or on an element around
+it: pointing, measuring, menus and drags stay right, and "True size" is that of the screen. Images are drawn at the
+element's own size and scaled by the browser, so a scaled element is less sharp than a larger one, and 1:1 is one image
+pixel per pixel of the element's own. An element that is turned, skewed, mirrored or tilted in perspective is refused:
+`mount` rejects. One that gets so while the viewer is open takes no press on an image, and says why.
+
 **What the page keeps.** Everything the viewer draws, its dialogs and menus included, is inside the element, and its
 styles apply only there. The page's own rules for elements, svg, pseudo-elements and class names such as `.btn` change
 nothing in the viewer; one with `!important`, or with more than one `#id` in its selector, can. Its jQuery and Bootstrap
 are its own: the page's `$`, `jQuery` and Bootstrap are neither used nor changed. On `window` it adds only names that
 start with `DV` (and `__dv`, for debugging). The page's title and icon are the page's. The viewer's shortcuts work while
 the focus is in the viewer or nowhere: a key typed in any other element of the page is the page's, and so are drops on
-one. Two things a browser keeps per document, not per element: the names of the viewer's fonts (all start with "DV "),
-and the fonts of a PDF that is shown.
+one. A press anywhere in the viewer moves the focus into it. Two things a browser keeps per document, not per element:
+the names of the viewer's fonts (all start with "DV "), and the fonts of a PDF that is shown.
 
 **One at a time.** A page has one viewer: `mount` rejects while one is there. After `session.close()` a second `mount`,
 on the same element or another, works. From the call of `close()` on, nothing of the closed session is drawn, in the
@@ -137,7 +144,9 @@ or `window.DV_AUTOSTART = false` before `page.js` runs.
 **Plugins.**
 - `DcmnormViewer.can(name)` is true for each plugin the host gave. A feature whose plugin is missing hides its UI.
 - `protocolStore` replaces the localStorage hanging-protocol store. It implements the methods of
-  `DVHangingProtocols.createStore()`.
+  `DVHangingProtocols.createStore()`. A protocol without panes, or with a pane that isn't an object, is
+  damaged; so is one whose `modalities`, `bodyParts` or `descriptions` isn't a list. A damaged protocol is never chosen
+  and isn't in the Protocol menu. "Manage my protocols" shows those the store lists, so that they can be deleted.
 - `reporting` is the host's own reporting. It replaces the built-in Report tab: with it, the Report tab is not shown and
   the viewer saves no report SR or PDF.
 - `registrationStore` replaces the in-memory registration store. It also turns on "Save registration to study".
@@ -221,6 +230,50 @@ again under the new name. After a download the bar says to add the files to the 
 - `DcmnormViewer.clearFrameIndexCache()` forgets every stored frame index. It is not immediate while a study is open:
   that session may still write a few entries under the old salt, which is harmless, since no later key can reach them.
 
+### The package
+
+`dcmnorm-viewer` on npm, or `npm run build:package` in `viewer/` (into `viewer/dist/package/`), is the viewer ready to
+serve: copy the folder to your own origin, under any path. It has no dependencies, and nothing in it asks for a file
+outside it. Keep it out of a bundle: a bundler moves the modules away from the files they ask for, so import `index.js`
+and `prepare.js` from where the folder is served, by an import map or as `external` (`hanging.js` can be bundled). It has
+the version of dcmnorm and dcmnorm-wasm; pin one exact version, since anything that its types don't
+name may change in any release.
+
+| Entry point | File | |
+| --- | --- | --- |
+| `dcmnorm-viewer` | `index.js` | `mount`, `load`, `CONTRACT` (this section) |
+| `dcmnorm-viewer/prepare` | `prepare.js` | [Preparing without a viewer](#preparing-without-a-viewer) |
+| `dcmnorm-viewer/hanging` | `hanging.js` | [What to fetch first, without a viewer](#what-to-fetch-first-without-a-viewer); `dcmnorm-viewer/hanging/vectors.json` are its test vectors |
+| none | `classic/dcmnorm-viewer.js` | the viewer for a page opened from disk, below |
+
+The types (`*.d.ts`) are those of the entry points, and of what a host writes by the
+[host contract](viewer-host-contract.md): `StudyStorage`, `PreparedStore`, `HostStation` and the others. What this
+version of the viewer doesn't use yet is marked so. The codes of `ErrorCode` are in `src/errors.js`.
+
+`LICENSE`, `NOTICE` and `licenses/` have the licence of everything in the package, the crates and the Rust standard
+library compiled into the WebAssembly included: keep them with the copy you serve.
+
+**A page opened from disk** (`file://`) can't load ES modules, start a worker from a file or `fetch`. For such a page
+`classic/` is the same viewer as plain scripts. Copy that folder and load its one script:
+
+```html
+<div id="viewer"></div>
+<script src="classic/dcmnorm-viewer.js"></script>
+<script>
+  DcmnormViewer.mount(document.querySelector("#viewer"), { /* as above */ });
+</script>
+```
+
+`window.DcmnormViewer` has what `index.js` exports. The script loads `dcmnorm-viewer.css`, `dcmnorm-wasm.js` and, for the
+first PDF, `pdf.js` from beside it, with elements, and starts its workers from `blob:` addresses. What differs:
+- It needs `DecompressionStream` with `"deflate-raw"`, and no module workers.
+- A policy needs `blob:` in `worker-src` and `data:` in `font-src` and `img-src`, as above.
+- pdf.js has none of its own files there: a PDF that doesn't embed its fonts is drawn with the computer's, and a JPEG
+  2000 or JBIG2 picture in a PDF may be missing.
+- `prepare` and `hanging` are not in it.
+
+On a web server use the modules: a browser loads only what it needs of them, and can stream the WebAssembly.
+
 ### Frame indexes and large files
 
 The built-in local source reads only the bytes of the frames it shows, whatever the file's size. When a file is opened,
@@ -281,6 +334,7 @@ replace the whole-file `frameTexture`, `stackTexture` and `volumeTexture`), and 
 | `mount()` while a viewer is on the page | `mount()` rejects with an `Error` ("already started"). |
 | A `storage` made for another major version of the [host contract](viewer-host-contract.md) | `mount()` rejects with `code: "DV_CONTRACT_MISMATCH"`, before anything is drawn. |
 | Any other `storage`: this version can't open a study from one yet | `mount()` rejects with `code: "DV_UNSUPPORTED"`. |
+| The element is shown turned, skewed, mirrored or in perspective | `mount()` rejects with `code: "DV_UNSUPPORTED"`. |
 | A script or the styles of the viewer can't be loaded, or don't arrive within a minute | `mount()` rejects with `code: "DV_LOAD_FAILED"`, and the element says so until the next `mount`. |
 | No decode worker can be started: its script, its modules or the wasm file can't be loaded, or it doesn't answer within a minute | `opened` rejects with `code: "DV_WORKERS_UNAVAILABLE"`. |
 | No study in the provider or source could be opened | `opened` rejects with `code: "DV_NO_STUDIES"`. |
@@ -296,15 +350,84 @@ for twice by then, half a second apart. Call `mount` again (after `close()`, if 
 failure, and the page needs no reload. While some of the decode workers start, the study opens with those. An `import()` of
 `src/index.js` itself that fails is the page's to catch and repeat.
 
+## Prior studies
+
+The prior a hanging protocol shows is the most recent earlier study of the same kind of modality and body region.
+
+Spine studies also have levels: cervical, thoracic, lumbar (with the sacrum and coccyx), or all of them for a whole
+spine or scoliosis study. Two spine studies that both name a level, in the study description or Body Part Examined, by
+name, abbreviation or vertebra, have to share one: a lumbar spine is never hung beside a cervical one. A word that
+could be a level written short or wrongly ("CERVICAL SPINE/THRC") leaves the study's level open: it's never refused
+for it, but comes after an earlier study of the same level. Any other word, or a Body Part Examined that isn't a spine
+level, makes no difference.
+
+"Spine complete" is the whole spine where the description names no level; on radiographs, a level in Body Part Examined
+wins over it.
+
+## What to fetch first, without a viewer
+
+`dcmnorm-viewer/hanging` (`viewer/src/hanging/index.js`) is an ES module with the viewer's hanging protocols and prior selection and nothing else:
+no DOM, no WebGL, no request. Load it in a page, a worker or Node to fetch a study before it is opened. It runs the
+viewer's own rules, so what it answers is what the viewer does when it opens the study. In a page or a worker it leaves
+four names on `globalThis`, by which its own parts find each other: `DVPrivateTags`, `DVStudyStoreApi`, `DVHangingRules`
+and `DVSeriesParts`. A viewer on the same page is not affected.
+
+```js
+import { planOpen, selectPrior, selectProtocol, validate, describe } from "dcmnorm-viewer/hanging";
+
+const { priors, order, priorOrder } = planOpen({
+  current: { summary, headers },           // headers: DICOM JSON (PS3.18 F.2)
+  candidates: [otherStudySummary],         // the patient's other studies
+  priorHeaders: { [studyUid]: headers },   // of the candidates whose headers you have
+  protocols,                               // the organisation's and the reader's; the built-in ones are always there
+  station: { screens: [{ role: "primary" }, { role: "viewer" }] },
+  complete: [studyUid],                    // studies whose every instance is among the headers given; may be left out
+});
+```
+
+- A summary is `StudySummary` of the [host contract](viewer-host-contract.md) (3.1). The rules read `studyInstanceUID`,
+  `studyDate`, `studyTime`, `studyDescription`, `modalities` and `bodyParts`. A study without `studyDate` is never a
+  prior.
+- Once you give headers of the current study, they choose its protocol and prior, as in the viewer; its summary is used
+  only while there are none. So keep the study-level attributes (Study Date, Study Description) in the headers.
+- `priors`: the studies that will be hung, at most one today. Empty when the protocol for the study shows no prior, when
+  no candidate fits, or when the prior's headers don't have the same Patient ID and birth date.
+- `order`: the current study's images, the one needed first at the top. `priorOrder[uid]` is the prior's, empty until
+  you give its headers. An item is `{ sop?, series?, frames?: [first, count], priority }`.
+
+**The order** is the list's. Fetch in that order, not by `priority`, which only says how the viewer would ask for the
+item:
+1. One image of each series: those on screen, pane by pane (`interactive`), then the others (`thumbnail`). A multi-frame
+   image gives its first frame.
+2. The rest of the series on screen (`visible`), of the series a reader opens next (`next`), and of the others, nearest
+   first (`background`). For a prior, only the series on screen.
+3. FOR PROCESSING images, unless they are on screen.
+
+Reports, key object selections, presentation states and registrations are not listed: the viewer reads them from their
+headers.
+
+**Headers.** One per series is enough. Include Number of Series Related Instances (0020,1209) when you have it: the
+largest stack is hung first, and only the count says which that is. An image whose header you gave is listed by `sop`; the
+ones you gave no header for are listed together, as their `series`. With every header given, name the study in
+`complete` (or give the count in each header), and nothing is listed by `series`. The same input always gives the same
+output.
+
+`selectProtocol(study, protocols)` gives the protocol for `{ modalities, bodyParts, description }`.
+`selectPrior(current, related)` gives the prior's summary, or `null` (see [Prior studies](#prior-studies)).
+`validate(protocol)` gives `{ valid, errors }`, and `describe(protocol)` one line of text.
+
+`viewer/src/hanging/vectors.json` has inputs with their expected answers (`spineLevels`, `priors`, `planOpen`) and names
+of one spine level (`spineNames`), for a host that checks code of its own against these rules.
+
 ## Preparing without a viewer
 
-`viewer/src/prepare/index.js` does the work of opening a study before anyone opens it, in a page that
+`dcmnorm-viewer/prepare` (`viewer/src/prepare/index.js`) does the work of opening a study before anyone opens it, in a page that
 shows nothing, and gives the results to the host to store. It uses the viewer's own decode workers and assembly, has no DOM
 or WebGL and sets no global. It is an ES module that loads dcmnorm-wasm as it is imported. The contract is
 [viewer-host-contract.md](viewer-host-contract.md) 5.1, 5.2 and 12.
 
 ```js
-import { createPreparer, canDecode } from "./src/prepare/index.js";
+import { createPreparer, canDecode } from "dcmnorm-viewer/prepare";
 
 const preparer = createPreparer({ workers: 2, maxMemoryBytes: 512 * 1024 * 1024 });
 const { listing, instances } = await handle.snapshot();
@@ -554,6 +677,31 @@ The audit found no control that is shown but greyed out in every MPR and 3D stat
 linked), so no MPR or 3D tool is hidden beyond the table: those columns have no greyed-out-forever entries ("–"). Scroll is shown, and greyed out, on a
 document that is the only instance of its series.
 
+## Wheel across series, reference lines, 3D redraw
+
+- **Wheel.** At the last image of a projection X-ray series (CR, DX, MG, IO, PX, RG) or of a series of one image, the
+  wheel goes on to the next series that has images; at the first image it goes back to the previous series, opened on
+  its last image (and last frame). CT, MR and other stacks stop at their ends, and so does a series of multi-frame
+  images (tomosynthesis, multi-frame PX or RG), also while cine plays. Passed over: reports (SR), key-image views,
+  presentation states, slides, modality DOC, and Secondary Capture objects of Conversion Type SD (scanned documents)
+  whatever the modality; saved images and reformats (SC, OT) are landed on. One series per flick: after a crossing the
+  pane ignores the wheel while the series loads and until 350 ms have passed since it loaded and 150 ms since the last
+  wheel event (a touchpad's momentum goes on for a second or more; a change of direction does not end the wait).
+  Choosing a series by any other means ends the wait at once, and a load that does not settle in 5 s no longer holds
+  the wheel. An event with no vertical movement (a horizontal swipe, Shift+wheel) does nothing, in any tool (Zoom, MPR and 3D too). A Scroll drag is
+  unchanged. A series the reader chose (the wheel, the next and previous series buttons, a thumbnail, a report's image
+  reference, a key image, a measurement of the Findings tab) stays in its pane when a host's reading station resolves
+  later and the protocol is fitted again, as long as that pane exists: a layout with fewer panes removes the others
+  with what they show. The same goes for MPR or 3D the reader opened in a pane the protocol hung without it, and for
+  an overlay the reader fused or removed. `src/viewer/wheel-series.js`.
+- **Reference lines.** Linked panes draw only the reference line of the pane last scrolled, or last clicked with the
+  crosshair, and that pane draws none. Until a pane is scrolled or clicked, and again when that pane leaves the link, the
+  source is the active pane. "Lines from every pane" in the Link panel (off) draws every pane's line in every other.
+  Panes of parallel planes draw nothing of each other (no ring); crossing planes keep their line and the crosshair
+  keeps its marker.
+- **3D.** When a finer volume arrives while the pane shows MPR or 3D, that view is drawn again at once; the upload
+  resizes, and so clears, the canvas of a pane that shrank meanwhile.
+
 ## Whole slide images
 
 A VL Whole Slide Microscopy series (SOP class 1.2.840.10008.5.1.4.1.1.77.1.6) opens as one slide in a deep-zoom viewport,
@@ -764,6 +912,37 @@ attributes of groups 0008, 0018, 0020 and 0040 (an absent one was removed: the f
 out), and the file's for everything else (group 0028, transfer syntax, functional groups, geometry, Pixel Data).
 `headerResult` (`src/core/index/header-result.js`) makes the index entry from such a header before its file is there. An item of
 the decode worker's `header` op takes one too (`dicom`): its answer then has the two merged.
+
+## Dates and the documents window
+
+**Dates.** Every date the viewer writes (the patient bar's birth date, the series list, a prior's label such as `PRIOR 2024-03-05`,
+the documents window, the study picker) goes through `DVDateFormat` (`src/viewer/date-format.js`):
+
+- `DVDateFormat.set("YYYYMMDD" | "YYYY-MM-DD" | "MM/DD/YYYY")` sets the format and returns whether it was taken: an unknown one is
+  named on the console and ignored. The default is `YYYY-MM-DD`, as before. `get()` returns it, `onChange(fn)` calls `fn` after a
+  change (what is on the screen is written again at the next draw; a host repaints with its own `configure`).
+- `DVDateFormat.format(da)` writes a whole, real calendar date (eight digits, a month 1 to 12 and a day that month has, leap years included) in the format. Anything else
+  is shown **as stored**: a year only, `2026.12.01`, month 13, text. A missing date is empty.
+
+**Documents.** The patient bar shows **Documents (N)** when the study of the active pane holds Encapsulated PDFs or Secondary Capture
+images (`src/viewer/documents-window.js`). The button opens a window of its own: an empty same-origin popup that the viewer fills and
+drives, so it also exists in a viewer of local files. N is the number of rows the window lists: one per PDF or SC image, in the series
+list's order, titled by the document's own title, else its series description.
+
+- Its title and name carry the patient and the study: `Documents - SYNTHETIC ALPHA - CT CHEST, 2026-11-01`.
+- It follows the active pane's study. Another study in the active pane, another opened study, or a patient other than the opened
+  study's closes it in the same turn, before the new study's first image is drawn. It shows nothing of another patient (same
+  PatientID and PatientBirthDate as the opened study).
+- It closes with the viewer (`DVDocumentsWindow.destroy()` when the session closes, which also removes the button and every listener
+  the viewer added, and the page's `pagehide`), and releases what it drew. A window the user closed is forgotten. A read that
+  finishes after the window closed, the study changed or the session ended draws nothing and makes no blob URL.
+- A Secondary Capture object with several frames (scanned pages) shows every frame, one under the other, each read when it comes
+  near the visible part. A saved object that joins the study updates the count and an open window at once.
+- The popup's styles are a constructed stylesheet of its own, not a `<style>` element, so a host page whose policy forbids inline styles
+  still gets a styled window. The window's document is not inside the viewer's element: the viewer builds its elements with the
+  popup's own document and finds none of them by id.
+- A browser that blocks the popup gets the status line "The documents window was blocked by the browser. Allow pop-ups for this page
+  and try again."; the viewer goes on.
 
 ## The window of an image that has none
 

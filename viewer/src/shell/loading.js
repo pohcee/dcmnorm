@@ -3,9 +3,7 @@
 // DV_LOAD_FAILED. Nothing remembers it: the next call asks for the file again. Asked for under the same address, a file
 // that never came would share the request that is still open, and never come either: after one like that the addresses
 // have a query of their own.
-
-/** The code of a file of the viewer that could not be loaded: the connection's fault, and another try may work. */
-export const LOAD_FAILED = "DV_LOAD_FAILED";
+import { LOAD_FAILED } from "../errors.js";
 
 // A file that was refused is asked for once more after this long: a change of network breaks whatever is on its way.
 const PAUSE_MS = 500;

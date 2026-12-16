@@ -59,13 +59,14 @@ import viewerCore from "../viewer-core/index.js";
 import { FileListProvider } from "../providers/index.js";
 import { indexFiles, summarize, studySummary, wholeReadLimit } from "../index/file-index.js";
 import { createFrameIndexCache, frameIndexKey, isCacheable, availableIndexedDB } from "../index/frame-index-cache.js";
-import { WORKERS_UNAVAILABLE, createDecodePool, liveWorkers } from "./decode-pool.js";
+import { createDecodePool, liveWorkers } from "./decode-pool.js";
 import { moduleWorkerFactory } from "./module-worker.js";
 import { createTextureLru } from "./texture-lru.js";
 import { chooseRoute } from "./frame-route.js";
 import { assembleStack, frameValuesAt, stackMeta, withAskedWindow } from "./frame-texture.js";
 import { asRgba, bySopFile, coded, fitDimensionsToViewport, frameCountOf, frameMessage, headerFiles, layerValues, renderMessage, renderOptions, sharedStored, storedLayerOf, storedLayers, wireFile } from "./frame-jobs.js";
 import { DEFAULT_MAX_VOLUME_BYTES, checkVolumeBytes, checkVolumeImages, volumeTexture } from "./volume-texture.js";
+import { WORKERS_UNAVAILABLE } from "../../errors.js";
 import { readRange } from "../providers/worker-readable.js";
 import { LocalVideos, VIDEO_TRANSFER_SYNTAXES, isVideo } from "./video-source.js";
 

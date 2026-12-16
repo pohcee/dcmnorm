@@ -12,8 +12,10 @@
 // A task is one item's jobs. No more tasks are let in than `maxMemoryBytes` has room for by their own estimates; one is
 // always let in.
 
-import { WORKERS_UNAVAILABLE, createDecodePool } from "../core/decode/decode-pool.js";
+import { createDecodePool } from "../core/decode/decode-pool.js";
 import { coded } from "../core/decode/frame-jobs.js";
+
+export { WORKERS_UNAVAILABLE } from "../errors.js";
 
 // The ops that leave a worker's memory as large as a volume (wasm memory never shrinks), or that are too long to be
 // left to finish when nobody wants them any more.

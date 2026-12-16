@@ -16,6 +16,7 @@ import {
 import { moduleWorkerFactory } from "../core/decode/module-worker.js";
 import { DEFAULT_MAX_VOLUME_BYTES, checkVolumeImages, volumeTexture } from "../core/decode/volume-texture.js";
 import { loadWasmModule } from "../core/decode/wasm-module.js";
+import { DATA_DAMAGED, DATA_PENDING, PLAN_MISMATCH, STORAGE_FAILED, UNSUPPORTED } from "../errors.js";
 import { encodeFrames, encodeIndex, encodeThumb, encodeVolume } from "./assets.js";
 import { canDecodeWith } from "./can-decode.js";
 import { FORMATS, THUMB_VIEWPORT, slabOf } from "./formats.js";
@@ -23,7 +24,7 @@ import { createPlanner } from "./plan.js";
 import { createRunner } from "./runner.js";
 
 export * from "./formats.js";
-export { WORKERS_UNAVAILABLE } from "../core/decode/decode-pool.js";
+export { WORKERS_UNAVAILABLE } from "../errors.js";
 export { decodeFrame, decodeIndex, decodeThumb, decodeVolume, frameRange } from "./assets.js";
 
 const VC = viewerCore;
@@ -46,8 +47,8 @@ const PRIORITIES = ["interactive", "visible", "thumbnail", "next", "background"]
 
 const isVideo = (metadata) => VIDEO_TRANSFER_SYNTAXES.has(metadata && metadata.TransferSyntaxUID);
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
-const damaged = (sop, why) => coded("DV_DATA_DAMAGED", `${sop} can't be read: ${why}`);
-const mismatch = (why) => coded("DV_PLAN_MISMATCH", `the files are not what their headers said: ${why}`);
+const damaged = (sop, why) => coded(DATA_DAMAGED, `${sop} can't be read: ${why}`);
+const mismatch = (why) => coded(PLAN_MISMATCH, `the files are not what their headers said: ${why}`);
 
 // `fn` over `list`, `limit` at a time: the results in order. The first failure is the whole's; nothing more is started.
 async function eachOf(list, limit, fn) {
@@ -78,9 +79,9 @@ const chunks = (list, size) =>
 function headerFailure(result) {
   if (result.kind === "pending") {
     const { id, needBytes } = result;
-    return coded("DV_DATA_PENDING", `${needBytes} bytes of ${id} are needed`, { needBytes });
+    return coded(DATA_PENDING, `${needBytes} bytes of ${id} are needed`, { needBytes });
   }
-  if (result.reason === "storage") return coded("DV_STORAGE_FAILED", `the stored file of ${result.id} can't be read`);
+  if (result.reason === "storage") return coded(STORAGE_FAILED, `the stored file of ${result.id} can't be read`);
   return null;
 }
 
@@ -88,6 +89,17 @@ function headerFailure(result) {
 function decodeFailure(sop, error) {
   if (!error || /^(DV_(?!FRAME)|LOCAL_|VOLUME_|CANCELLED)/.test(error.code || "")) return error;
   return Object.assign(damaged(sop, error.message), { cause: error });
+}
+
+// What the viewer's own parts refuse, by the contract's codes; `cause` is the original.
+function refusal(error) {
+  const code = error && error.code;
+  // The plan was for a volume, so its files are others than their headers said.
+  if (code === "VOLUME_UNSUPPORTED") return Object.assign(mismatch(error.message), { cause: error });
+  if (code === "LOCAL_OPFS_UNSUPPORTED") {
+    return coded(UNSUPPORTED, error.message, { detail: "OPFS read-only access", cause: error });
+  }
+  return error;
 }
 
 const positive = (value, fallback) => (Number(value) > 0 ? Number(value) : fallback);
@@ -256,7 +268,7 @@ export function createPreparer(opts = {}) {
       if (task.over) throw task.over;
     }
     const missing = from.find((f) => !isObject(dicom.get(f.sop)));
-    if (missing) throw coded("DV_DATA_PENDING", `there is no header of ${missing.sop} yet`);
+    if (missing) throw coded(DATA_PENDING, `there is no header of ${missing.sop} yet`);
     const results = await eachOf(chunks(from, HEADERS_PER_JOB), JOBS_AT_ONCE, async (chunk) => {
       const items = await Promise.all(chunk.map(async ({ sop, content }) => {
         const known = content === undefined ? null : kept.get(`${sop} ${content}`);
@@ -326,7 +338,7 @@ export function createPreparer(opts = {}) {
     const from = sourcesOf(item, snapshot);
     const { kind } = item.produces[0].key;
     const unnamed = kind === "index" && from.find((f) => f.headerContent === undefined);
-    if (unnamed) throw coded("DV_DATA_PENDING", `there is no header of ${unnamed.sop} yet`);
+    if (unnamed) throw coded(DATA_PENDING, `there is no header of ${unnamed.sop} yet`);
     const named = from.map(({ sop, content, headerContent }) =>
       kind === "index" ? { sop, content, headerContent } : { sop, content });
     const made = await MAKERS[kind](task, handle, item, named);
@@ -386,6 +398,8 @@ export function createPreparer(opts = {}) {
       if (signal) signal.addEventListener("abort", abort, { once: true });
       try {
         return await Promise.race([admitted.then(() => make(task, item, { handle })), task.ended]);
+      } catch (error) {
+        throw refusal(error);
       } finally {
         if (signal) signal.removeEventListener("abort", abort);
         task.leave(coded("CANCELLED", "the item is over"));

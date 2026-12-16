@@ -14,6 +14,7 @@
 import { headerResult } from "../core/index/header-result.js";
 import { asRgba, coded } from "../core/decode/frame-jobs.js";
 import { frameValuesAt, image2dMeta } from "../core/decode/frame-texture.js";
+import { ASSET_INVALID, DATA_DAMAGED } from "../errors.js";
 import { THUMB_VIEWPORT } from "./formats.js";
 
 // The bytes of a sample, or of a colour pixel.
@@ -24,7 +25,7 @@ const isColour = (sampleFormat) => sampleFormat === "rgba8";
 
 // ---- checks ---------------------------------------------------------------------------------------------------------
 
-const invalid = (why) => coded("DV_ASSET_INVALID", `the prepared asset can't be used: ${why}`);
+const invalid = (why) => coded(ASSET_INVALID, `the prepared asset can't be used: ${why}`);
 const need = (ok, why) => {
   if (!ok) throw invalid(why);
 };
@@ -132,7 +133,7 @@ export function decodeIndex(meta, buffer) {
     need(numbers.used === meta.numbers, "its numbers are not the ones its meta says");
     return { series, instances, volumePlan: planned && { ...planned, plan }, slide: layout };
   } catch (error) {
-    throw error.code === "DV_ASSET_INVALID" ? error : invalid(error.message);
+    throw error.code === ASSET_INVALID ? error : invalid(error.message);
   }
 }
 
@@ -171,7 +172,7 @@ export function encodeFrames(first, results) {
   const { width, height, sampleFormat, dataBytes } = frames[0];
   const stride = dataBytes.byteLength;
   const differs = (f) => f.sampleFormat !== sampleFormat || f.dataBytes.byteLength !== stride || f.width !== width;
-  if (frames.some(differs)) throw coded("DV_DATA_DAMAGED", "the frames differ in size or sample format");
+  if (frames.some(differs)) throw coded(DATA_DAMAGED, "the frames differ in size or sample format");
   const meta = { first, count: frames.length, width, height, sampleFormat, stride };
   if (!isColour(sampleFormat)) {
     meta.storedMin = frames.map((f) => f.storedMin);

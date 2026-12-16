@@ -130,10 +130,7 @@ function getCacheOptions() {
   };
 }
 
-function formatDate(yyyymmdd) {
-  if (!yyyymmdd || yyyymmdd.length !== 8) return yyyymmdd || "";
-  return `${yyyymmdd.slice(0, 4)}-${yyyymmdd.slice(4, 6)}-${yyyymmdd.slice(6, 8)}`;
-}
+const formatDate = (yyyymmdd) => DVDateFormat.format(yyyymmdd);
 
 // Study Date/Description are deliberately left out here - with multiple studies/viewports
 // now on screen at once (see the series accordion and each pane's own HUD), a single "the"
@@ -450,6 +447,7 @@ function startViewer(source, studyUid) {
     onManage: () => DVHangingDialogs.openManage({ store: hangingStore }),
   });
   initStudyTools(mine);
+  DVDocumentsWindow.init({ grid: viewportGrid, studyStore, source: studySource, setStatus: mine.say });
 
   let pageLeaving = false;
   // Both: the beforeunload handler above tears the source down, before pagehide fires.
@@ -497,6 +495,7 @@ function startViewer(source, studyUid) {
     const closing = [
       () => window.DVMovieSave && DVMovieSave.close(),
       () => window.DVReportTab && DVReportTab.close(),
+      () => window.DVDocumentsWindow && DVDocumentsWindow.destroy(),
       () => window.DVStudySave && DVStudySave.close(),
       () => window.DVFindingsPanel && DVFindingsPanel.close(),
       () => DV.KeyImages && DV.KeyImages.close(),
