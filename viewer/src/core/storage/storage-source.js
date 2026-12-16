@@ -18,6 +18,7 @@
 // Beyond WasmSource's surface:
 //   ready                      the first snapshot has been laid out as far as it can be; rejects with the host's own error
 //   related(studyUid)          -> Promise<StudySummary[]>: the only other studies that can be opened (by asking for them)
+//   samePatient(openStudyUid, studyUid)  whether the host named that study for the open one (src/viewer/study-source.js)
 //   studyState(studyUid)       storage-index.js studyState(), or null for a study that isn't open
 //   instanceState(studyUid, sop)
 //   contentVersion(studyUid, seriesUid, sop?)  a text that changes when what was decoded from the instance is no longer its
@@ -675,7 +676,7 @@ export class StorageStudySource extends WasmStudySource {
     this.signal = this._abort.signal;
     this.poolSize = this._pool.size;
     this._links = new Map(); // study uid -> {link, opened: Promise}
-    this._relatedTo = new Set(); // the studies that the host named
+    this._relatedTo = new Set(); // the studies that the host named for the open one
     this._kept = new Map(); // `${study}/${sop}` -> Set(LRU key)
     this._index = { patients: [{ patientKey: PATIENT, studies: [] }], studies: new Map(), files: new Map(), unreadable: [], skipped: { byKind: {} }, warnings: [], dicomdir: null };
     this._patient = this._index.patients[0];
@@ -715,8 +716,14 @@ export class StorageStudySource extends WasmStudySource {
   async related(studyUid) {
     const list = await within(this.storage.related(studyUid, { signal: this.signal }), null, this.signal);
     const out = (Array.isArray(list) ? list : []).filter((s) => s && typeof s.studyInstanceUID === "string" && s.studyInstanceUID && s.studyInstanceUID !== studyUid);
-    for (const s of out) this._relatedTo.add(s.studyInstanceUID);
+    // Only what it names for the open study is that patient's, as of its last answer.
+    if (studyUid === this.studyUid) this._relatedTo = new Set(out.map((s) => s.studyInstanceUID));
     return out;
+  }
+
+  // Who is the same patient is the host's to say: the open study, and what it named for it.
+  samePatient(openStudyUid, studyUid) {
+    return openStudyUid === this.studyUid && this._relatedTo.has(studyUid);
   }
 
   // ---- records ---------------------------------------------------------------------------------------------------------------

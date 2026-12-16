@@ -383,3 +383,75 @@ test("MPR comes back after an image of its series was removed", async ({ page })
   await expect(note(page)).toBeHidden();
   await expect.poll(() => level(page)).not.toBe(null);
 });
+
+// ---- priors --------------------------------------------------------------------------------------------------------------------
+
+const OTHER = { name: "OTHER^PERSON", id: "ZZ-1", birthDate: "19600101", sex: "O" };
+// A prior of `patient` with a scanned page, whole and related; `more` goes into each header.
+const withPrior = (page, patient, { relate = true, more = {}, empty = false } = {}) =>
+  page.evaluate(async ({ patient, relate, more, empty }) => {
+    const s = window.__s;
+    const made = s.synthetic.syntheticStudy(2, { date: "20240305", patient });
+    const scan = s.variant(s.synthetic.syntheticImage({ study: made.studyUid, series: s.synthetic.uid(2, 5), sop: s.synthetic.uid(2, 5, 1), seriesNumber: 5, levels: [100], date: "20240305", patient }), { "00080060": { vr: "CS", Value: ["OT"] }, "00080016": { vr: "UI", Value: ["1.2.840.10008.5.1.4.1.1.7"] } });
+    const objects = empty ? [] : [...made.objects, scan].map((o) => s.variant(o, more));
+    const study = s.storage.study(made.studyUid);
+    const summary = s.synthetic.summaryOf(made.studyUid, [...made.objects]);
+    study.list(objects, { listing: "complete", summary });
+    for (const o of objects) await study.arrive(o.sop);
+    s.prior = { made, study, summary, objects };
+    if (relate) s.storage.relate(s.made.studyUid, [summary]);
+  }, { patient, relate, more, empty });
+const whole = (page) => page.evaluate(() => window.__s.arrive(window.__s.made.objects.map((o) => o.sop)));
+const open = (page) => page.evaluate(() => window.__s.open());
+const whose = (page, n) => pane(page, n).locator(".hud-patient");
+const panel = (page, date) => page.locator("#viewer .study-panel", { hasText: date });
+
+test("a prior whose name or ID is another says whose it is: in its pane in every layout, in the list, in the documents", async ({ page }) => {
+  await storagePage(page);
+  await whole(page);
+  await withPrior(page, OTHER);
+  await open(page);
+  await near(page, 40, 1);
+  await expect(pane(page, 1).locator(".hud-prior")).toContainText("PRIOR");
+  await expect(whose(page, 1)).toHaveText(/^OTHER\^PERSON\s+ID: ZZ-1\s+DOB: \S+\s+Not as in the open study: Patient ID, name$/);
+  await expect(whose(page, 0)).toBeHidden();
+  await expect(panel(page, "2024").locator(".study-panel-patient")).toContainText("OTHER^PERSON");
+  await expect(page.locator("#viewer .study-panel").first().locator(".study-panel-patient")).toBeHidden();
+  // Active, the patient line still is the open study's; the pane says its own.
+  await page.evaluate(() => window.DV.viewportGrid.setActiveIndex(1));
+  await expect(whose(page, 1)).toBeVisible();
+  const button = page.locator("#viewer #btn-documents");
+  await expect(button).toHaveText("Documents (2)");
+  const [popup] = await Promise.all([page.waitForEvent("popup"), button.click()]);
+  await expect(popup.locator("header")).toContainText("OTHER PERSON, ZZ-1");
+  await popup.close();
+  for (const layout of ["1x1", "1x3", "3x3"]) {
+    await page.evaluate(async (to) => {
+      const grid = window.DV.viewportGrid;
+      grid.setLayout(to);
+      const entry = await grid.studyStore.getOrLoadStudy(window.__s.prior.made.studyUid);
+      await grid.controllers[0].loadStudySeries(entry, 0);
+    }, layout);
+    await expect(whose(page, 0)).toBeInViewport();
+    await expect(whose(page, 0)).toContainText("ZZ-1");
+  }
+});
+
+test("a prior whose name is only written otherwise says nothing, one whose ID is of another issuer says that", async ({ page }) => {
+  await storagePage(page);
+  await page.evaluate(() => {
+    const s = window.__s;
+    for (const o of s.made.objects) s.study.header(o.sop, { ...o.header, "00100021": { vr: "LO", Value: ["SITE A"] } });
+  });
+  await whole(page);
+  await withPrior(page, { name: "Synthetic ^alpha^", id: "SYN-90", birthDate: "19600101", sex: "O" });
+  await open(page);
+  await near(page, 40, 1);
+  await expect(whose(page, 1)).toBeHidden();
+  await page.evaluate(() => {
+    const { prior } = window.__s;
+    for (const o of prior.objects) prior.study.header(o.sop, { ...o.header, "00100021": { vr: "LO", Value: ["SITE B"] } });
+  });
+  await expect(whose(page, 1)).toContainText("Issuer: SITE B");
+  await expect(whose(page, 1)).toContainText("Not as in the open study: issuer of the Patient ID");
+});

@@ -1147,6 +1147,7 @@ class PaneFusion {
   }
 
   _sync() {
+    if (this.controller.onOverlayChanged) this.controller.onOverlayChanged();
     const area = this._area();
     if (!area) return;
     const hud = this._hudButton();

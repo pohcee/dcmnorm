@@ -550,6 +550,7 @@ export const MARKUP = `
               class="glyphicon glyphicon-link" aria-hidden="true"></span><span class="hud-link-text"></span></button>
           </div>
           <div class="hud-prior hidden"></div>
+          <div class="hud-patient hidden"></div>
           <!-- What of the study or the series has not arrived, or failed (src/viewer/study-arrival.js). -->
           <div class="hud-arrival" role="status" hidden></div>
           <div class="hud-display-note hidden"></div>

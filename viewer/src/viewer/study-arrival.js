@@ -62,6 +62,7 @@ class StudyArrival {
     this._demandedAt = -Infinity;
     source.on("studychanged", (event) => this._changed(event));
     seriesPanel.arrivalOf = (uid) => this.stateOf(uid);
+    seriesPanel.patientLineOf = (study) => grid.patientLineOf(study);
     const previous = grid.onPanesChanged;
     grid.onPanesChanged = () => {
       if (previous) previous();

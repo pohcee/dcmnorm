@@ -90,6 +90,33 @@ test("only the study asked for and the ones that the host names as related can b
   assert.equal(storage.opened.size, 2);
 });
 
+test("one patient's are the open study's related ones as the host named them, and no others", async () => {
+  const { storage, studyUid } = K.listedStudy(1);
+  const [prior, other, third] = [2, 3, 4].map((n) => K.syntheticStudy(n));
+  const source = openSource(storage, studyUid);
+  await source.ready;
+  assert.equal(source.samePatient(studyUid, prior.studyUid), false); // not asked yet
+  storage.relate(studyUid, [K.summaryOf(prior.studyUid, prior.objects)]);
+  storage.relate(prior.studyUid, [K.summaryOf(other.studyUid, other.objects), K.summaryOf(studyUid, [])]);
+  await source.related(studyUid);
+  await source.related(prior.studyUid); // what is related to another study isn't to this one
+  assert.equal(source.samePatient(studyUid, prior.studyUid), true);
+  assert.equal(source.samePatient(studyUid, other.studyUid), false);
+  assert.equal(source.samePatient(prior.studyUid, other.studyUid), false);
+  assert.equal(source.samePatient(prior.studyUid, studyUid), false); // not the study that is open here
+  await assert.rejects(K.metadata(source, other.studyUid), code("LOCAL_STUDY_NOT_FOUND"));
+  // Another viewer's session over the same storage, with another study open: nothing carries over.
+  storage.study(other.studyUid).list(other.objects, { listing: "complete" });
+  const next = openSource(storage, other.studyUid);
+  await next.ready;
+  assert.equal(next.samePatient(other.studyUid, prior.studyUid), false);
+  assert.equal(next.samePatient(studyUid, prior.studyUid), false);
+  // The host's last answer counts.
+  storage.relate(studyUid, [K.summaryOf(third.studyUid, third.objects)]);
+  await source.related(studyUid);
+  assert.deepEqual([prior, third].map((s) => source.samePatient(studyUid, s.studyUid)), [false, true]);
+});
+
 // ---- waiting ------------------------------------------------------------------------------------------------------------------
 
 test("a request for bytes that aren't there waits, and is answered when they come, in any order of arrival", async () => {

@@ -45,8 +45,7 @@ class HangingController {
   // store: DVHangingProtocols.createStore(); getSurfaceManager() -> the page's SurfaceManager or null, which exists later
   // than this; setStatus(text): the status bar.
   // arriving(studyUid): whether more of the study is to come.
-  constructor({ grid, studyStore, store, setStatus, getSurfaceManager, $menu, onSave, onManage, relatedIsSamePatient = false, arriving = () => false }) {
-    this.relatedIsSamePatient = relatedIsSamePatient;
+  constructor({ grid, studyStore, store, setStatus, getSurfaceManager, $menu, onSave, onManage, arriving = () => false }) {
     this.arriving = arriving;
     this._priorToCome = null; // the loaded prior that has no series yet
     this.grid = grid;
@@ -358,7 +357,7 @@ class HangingController {
     try {
       const entry = await this.studyStore.getOrLoadStudy(this.priorRow.studyInstanceUID);
       if (this._closed) return;
-      const samePatient = this.relatedIsSamePatient || DV.SurfaceManager.isSamePatient(this.entry.metadata, entry.metadata);
+      const samePatient = !DV.studyRefusal(this.grid.source, this.entry, entry);
       if (samePatient && entry.seriesList.length === 0 && this.arriving(entry.studyInstanceUID)) {
         this._priorToCome = entry; // _priorLoading stays set: it still is
         this._mainPanes().forEach((controller) => controller.isReserved && controller.showReserved(HangingController.PRIOR_TO_COME));

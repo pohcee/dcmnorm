@@ -51,8 +51,7 @@
  */
 (function (DV, $) {
 // hanging-protocol.js's in the page; under node its module.
-const smIsSamePatient =
-  typeof DV.isSamePatient === "function" ? DV.isSamePatient : require("./hanging-protocol.js").isSamePatient;
+const smRules = typeof DV.studyRefusal === "function" ? DV : require("./hanging-protocol.js");
 
 class SurfaceManager {
   static SURFACE_PREFIX = "surface-";
@@ -83,7 +82,19 @@ class SurfaceManager {
   // Same patient by the keys the related search matches on: PatientID and PatientBirthDate, both
   // present and equal. Anything less is "not provably the same patient" and is refused.
   static isSamePatient(a, b) {
-    return smIsSamePatient(a, b);
+    return smRules.isSamePatient(a, b);
+  }
+
+  // The patient whose study it is, in one line, for where another one might be taken for it.
+  static patientLine(metadata, formatDate) {
+    const m = metadata || {};
+    const parts = [];
+    const text = (value) => String(Array.isArray(value) ? value[0] : value == null ? "" : value).trim();
+    if (text(m.PatientName)) parts.push(text(m.PatientName));
+    if (text(m.PatientID)) parts.push(`ID: ${text(m.PatientID)}`);
+    if (!parts.length) parts.push("This study has no patient name or ID");
+    if (text(m.PatientBirthDate)) parts.push(`DOB: ${formatDate(text(m.PatientBirthDate))}`);
+    return parts.join("   ");
   }
 
   // What each secondary shows. surfaces: [{ n, paneCount }] (n = 1..); priors: pickPriors() result;
@@ -410,8 +421,7 @@ class SurfaceManager {
 
   _mayShow(candidate) {
     if (!candidate || !this.currentEntry) return false;
-    if (candidate.studyInstanceUID === this.currentEntry.studyInstanceUID) return true;
-    return SurfaceManager.isSamePatient(this.currentEntry.metadata, candidate.metadata);
+    return smRules.studyRefusal(this.source, this.currentEntry, candidate) === "";
   }
 
   _computePlan(related) {

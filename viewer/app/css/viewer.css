@@ -971,10 +971,21 @@ body.embedded-viewer nav.navbar {
 }
 
 /* What of a study is missing or failed (study-arrival.js): on its header, on a series, on a pane and in the status bar. */
-.study-panel-arrival {
+.study-panel-arrival,
+.study-panel-patient {
   color: #ffb547;
   font-size: 12px;
   font-weight: 600;
+}
+
+.study-panel-patient {
+  display: block;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.study-panel-patient[hidden] {
+  display: none;
 }
 
 .study-panel-arrival[data-failed="true"] {
@@ -1660,6 +1671,15 @@ body.embedded-viewer nav.navbar {
   color: #ffb547;
   font-weight: 600;
   letter-spacing: 0.02em;
+}
+
+/* Whose study the pane shows, where the source counts it as the open patient's and its header says another ID, birth
+   date or name. Always whole: it wraps. */
+.viewport-hud .hud-patient {
+  color: #ffb547;
+  font-weight: 600;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 /* The pane's study or series isn't all there. Readable in a corner that has no scrim too (an empty pane). */

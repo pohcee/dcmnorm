@@ -308,7 +308,10 @@ What a reader sees while a study is arriving:
   Panes that the hanging protocol left empty are filled when their series comes.
 
 The prior studies are those that `related()` names, whenever it answers; a failed call is made again. One that has nothing
-stored yet keeps its pane until its first series comes. The host decides who is the same patient: the viewer doesn't check.
+stored yet keeps its pane until its first series comes. The host decides who is the same patient: only the open study and
+what `related()` named for it are shown. Where a prior's Patient ID, its issuer, the birth date or the name isn't the open
+study's, the prior's own stand in its pane (also where it is overlaid), in the list of studies and in the documents window,
+with what differs. A name that differs only in case, spaces or carets at its end is the same.
 
 When a study is `revoked`, the one opened or a prior, the session ends: in the event itself the element is emptied, the
 workers are ended (with them every open file) and the textures dropped; then `closed` is told, with the reason.

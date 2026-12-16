@@ -2830,7 +2830,9 @@
 .dv-viewer:not(#_) .study-panel-desc { color: var(--text-light); font-weight: 600; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; word-break: break-word; }
 .dv-viewer:not(#_) .study-panel-meta-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; color: var(--text-muted); font-size: 12px; }
 .dv-viewer:not(#_) .study-panel-date { white-space: nowrap; }
-.dv-viewer:not(#_) .study-panel-arrival { color: #ffb547; font-size: 12px; font-weight: 600; }
+.dv-viewer:not(#_) .study-panel-arrival, .dv-viewer:not(#_) .study-panel-patient { color: #ffb547; font-size: 12px; font-weight: 600; }
+.dv-viewer:not(#_) .study-panel-patient { display: block; overflow-wrap: anywhere; white-space: pre-wrap; }
+.dv-viewer:not(#_) .study-panel-patient[hidden] { display: none; }
 .dv-viewer:not(#_) .study-panel-arrival[data-failed="true"] { color: #ff8f85; }
 .dv-viewer:not(#_) .study-panel-arrival[hidden], .dv-viewer:not(#_) .thumb-arrival[hidden], .dv-viewer:not(#_) #arrival-status[hidden] { display: none; }
 .dv-viewer:not(#_) .thumb-arrival { background: rgba(0, 0, 0, 0.75); border-radius: 3px; padding: 2px 4px; font-size: 9px; font-weight: 600; color: #ffb547; border: 1px solid rgba(255, 181, 71, 0.6); }
@@ -2936,6 +2938,7 @@
 .dv-viewer:not(#_) .viewport-hud .hud-link[data-group="C"] { color: var(--link-group-C); }
 .dv-viewer:not(#_) .viewport-hud .hud-link[data-group="none"] { color: #8b949e; font-weight: 400; border-style: dashed; }
 .dv-viewer:not(#_) .viewport-hud .hud-prior { color: #ffb547; font-weight: 600; letter-spacing: 0.02em; }
+.dv-viewer:not(#_) .viewport-hud .hud-patient { color: #ffb547; font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
 .dv-viewer:not(#_) .viewport-hud .hud-arrival { width: fit-content; max-width: 100%; margin-top: 2px; padding: 1px 5px; border-radius: 3px; background: rgba(0, 0, 0, 0.75); color: #ffb547; font-weight: 600; pointer-events: auto; }
 .dv-viewer:not(#_) .viewport-hud .hud-arrival[data-failed="true"] { color: #ff8f85; }
 .dv-viewer:not(#_) .viewport-hud .hud-arrival[hidden] { display: none; }

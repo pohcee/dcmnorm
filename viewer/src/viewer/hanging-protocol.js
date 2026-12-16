@@ -1129,14 +1129,66 @@ function planSections({ protocol, sectionCount = 1, maxPanes, current, prior, ac
 
 const protocolHangsPrior = (protocol) => ((protocol && protocol.panes) || []).some(hpIsPriorPane);
 
-// Same patient by study metadata: PatientID and PatientBirthDate, both present and equal. Anything less is "not
-// provably the same patient" and is refused.
-function isSamePatient(a, b) {
-  const norm = (v) => String(Array.isArray(v) ? v[0] : v == null ? "" : v).trim();
-  const id = norm(a && a.PatientID);
-  const birthDate = norm(a && a.PatientBirthDate);
-  if (!id || !birthDate) return false;
-  return id === norm(b && b.PatientID) && birthDate === norm(b && b.PatientBirthDate);
+// Same patient by study metadata: PatientID and PatientBirthDate, both present and equal, and no other issuer of the
+// ID where both studies name one. Anything less is "not provably the same patient" and is refused. -> "" for the same
+// patient, else what speaks against it, for a person to read. Values that stand for "unknown" ("0", 19000101) are
+// compared as they are.
+function patientProblem(a, b) {
+  const text = (study, name) => {
+    const value = study && study[name];
+    return String(Array.isArray(value) ? value[0] : value == null ? "" : value).trim();
+  };
+  const both = (name) => [text(a, name), text(b, name)];
+  const [id, otherId] = both("PatientID");
+  if (!id || !otherId) return "no Patient ID to compare";
+  if (id !== otherId) return "another Patient ID";
+  const [birthDate, otherBirthDate] = both("PatientBirthDate");
+  if (!birthDate || !otherBirthDate) return "no birth date to compare";
+  if (birthDate !== otherBirthDate) return "another birth date";
+  const [issuer, otherIssuer] = both("IssuerOfPatientID");
+  return issuer && otherIssuer && issuer !== otherIssuer ? "another issuer of the Patient ID" : "";
+}
+
+const isSamePatient = (a, b) => patientProblem(a, b) === "";
+
+// What stands where a study would be that isn't shown because of `problem` (patientProblem).
+const refusedText = (problem) => `Not shown: this may be a different patient (${problem})`;
+
+// Why the study `other` may not be shown beside the open one, "" when it may; both as the StudyStore has them
+// ({ studyInstanceUID, metadata }). Everything that shows a second study asks here: a protocol's prior,
+// the documents, the panes of other screens. A source that knows which studies are one patient's says so with
+// samePatient(openStudyUid, studyUid), and what their headers say then doesn't count; without it patientProblem does.
+function studyRefusal(source, open, other) {
+  if (open && other && open.studyInstanceUID === other.studyInstanceUID) return "";
+  if (!open || !other) return refusedText("no study to compare");
+  if (!source || typeof source.samePatient !== "function") {
+    const problem = patientProblem(open.metadata, other.metadata);
+    return problem && refusedText(problem);
+  }
+  let same = false;
+  try {
+    same = source.samePatient(open.studyInstanceUID, other.studyInstanceUID) === true;
+  } catch (error) {
+    console.warn("[viewer] the source did not say whose study this is:", (error && error.message) || error);
+  }
+  return same ? "" : refusedText("not among this patient's studies");
+}
+
+// Which details of `other`, which the source says is of the open study's patient, aren't the open study's, for a person to
+// read: "Patient ID, name"; "" for none. Where there are any, the study's own stand wherever it is shown. Names are compared without case, repeated spaces and empty
+// components at the end ("DOE^JANE^").
+function otherDetails(source, open, other) {
+  if (!open || !other || open.studyInstanceUID === other.studyInstanceUID || !source || typeof source.samePatient !== "function") return "";
+  const value = (study, name) => String([].concat((study.metadata || {})[name] ?? "")[0] ?? "").trim();
+  const plain = (name) => name.toUpperCase().replace(/\s*([\^=])\s*/g, "$1").replace(/\s+/g, " ").replace(/\^+(?==|$)/g, "").replace(/=+$/, "");
+  const both = (name, as = (text) => text) => [as(value(open, name)), as(value(other, name))];
+  const differ = ([one, two]) => one !== two;
+  const [issuer, otherIssuer] = both("IssuerOfPatientID");
+  return [
+    differ(both("PatientID")) ? "Patient ID" : issuer && otherIssuer && issuer !== otherIssuer ? "issuer of the Patient ID" : "",
+    differ(both("PatientBirthDate")) ? "birth date" : "",
+    differ(both("PatientName", plain)) ? "name" : "",
+  ].filter(Boolean).join(", ");
 }
 
 // ---- buildProtocolFromPanes ----
@@ -1267,7 +1319,7 @@ const rules = {
   classifySeries, isForProcessing: hpIsForProcessing, hpPlaneFromOrientation, rankDiagnosticSeries, selectProtocol,
   protocolCandidates, studySummary, spineLevels, selectPrior, planHanging, buildProtocolFromPanes,
   protocolScreens, paneScreen, paneDisplay, fitToStation, sectionAssignments, planSections, protocolHangsPrior,
-  isSamePatient, BUILTIN_PROTOCOLS, hpStationPaneLimit, hpDirections, hpLayoutCells, HP_LAYOUT_SHAPES,
+  isSamePatient, patientProblem, refusedText, studyRefusal, otherDetails, BUILTIN_PROTOCOLS, hpStationPaneLimit, hpDirections, hpLayoutCells, HP_LAYOUT_SHAPES,
   HP_DISPLAY_SIZES, HP_MAX_PANES, HP_MAX_TOTAL_PANES, HP_MAX_PANES_PER_PANE_CONTEXTS,
 };
 if (typeof module !== "undefined" && module.exports) module.exports = rules;
@@ -1275,6 +1327,6 @@ if (isModule) globalThis.DVHangingRules = rules;
 // What other files use.
 else Object.assign(DV, { BUILTIN_PROTOCOLS, hpStationPaneLimit, classifySeries, hpIsForProcessing, selectProtocol,
   protocolCandidates, studySummary, planSections, protocolHangsPrior, selectPrior, buildProtocolFromPanes, hpHangable,
-  isSamePatient, hpPlaneFromOrientation });
+  isSamePatient, patientProblem, refusedText, studyRefusal, otherDetails, hpPlaneFromOrientation });
 // At a file's top level `this` is undefined only in an ES module (a bundler keeps to that too). That one leaves no DV.
 })(this === undefined ? {} : (globalThis.DV = globalThis.DV || {}), this === undefined);

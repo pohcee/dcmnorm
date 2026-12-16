@@ -7,7 +7,7 @@
  *   - follows the active pane's study: another study in the active pane, another opened study, or a patient other than
  *     the opened study's closes it, in the same turn as the change, before the new study's first image is drawn;
  *   - lists nothing of another patient (same PatientID and PatientBirthDate as the opened study; names only when both
- *     have no ID);
+ *     have no ID; or what a source with samePatient says), and names the patient of the study whose documents it shows;
  *   - says what isn't there of a study that is still coming in (a source with studyState): the study's state under the
  *     patient, and in an object's place why it isn't shown. It draws again when that changes;
  *   - closes with the viewer (DVDocumentsWindow.close(), the page's pagehide) and releases what it drew;
@@ -91,6 +91,9 @@
     if (id(a) !== id(b) || text(a.PatientBirthDate) !== text(b.PatientBirthDate)) return false;
     return id(a) !== "" || text(a.PatientName) === text(b.PatientName);
   }
+  // A source that knows which studies are one patient's decides it (hanging-protocol.js studyRefusal).
+  const mayShow = (source, current, entry) => (source && typeof source.samePatient === "function"
+    ? DV.studyRefusal(source, current, entry) === "" : samePatient(entry.metadata, current.metadata));
 
   function windowTitle(metadata) {
     const m = metadata || {};
@@ -170,7 +173,7 @@
       const entry = effectiveEntry();
       const current = currentEntry();
       if (!entry || !entry.metadata || !current || !current.metadata) return { entry: null, list: [] };
-      if (!samePatient(entry.metadata, current.metadata)) return { entry: null, list: [] };
+      if (!mayShow(source, current, entry)) return { entry: null, list: [] };
       return { entry, list: listDocuments(entry).filter((item) => (stateOf(item) || {}).state !== "removed") };
     }
 

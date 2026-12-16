@@ -94,7 +94,11 @@ class SeriesPanel {
       const study = state ? DV.arrivalText("Study", state) : null;
       record.$panel.find(".study-panel-arrival").text(study ? study.text.replace("Study incomplete", "Incomplete") : "")
         .attr("title", study ? study.title : "").attr("data-failed", study && study.failed ? "true" : null).prop("hidden", !study);
-      const entry = record.built ? this.studyStore.getEntry(studyUid) : null;
+      // Whose it is, where it isn't plainly the open study's patient.
+      const loaded = this.studyStore.getEntry(studyUid);
+      const patient = this.patientLineOf ? this.patientLineOf(loaded && loaded.metadata ? loaded : { studyInstanceUID: studyUid, summary: record.summary }) : "";
+      record.$panel.find(".study-panel-patient").text(patient).prop("hidden", !patient);
+      const entry = record.built ? loaded : null;
       if (!state || !entry) return;
       record.$body.find(".thumb-item").each((index, el) => {
         const info = entry.seriesList[index];
@@ -168,6 +172,7 @@ class SeriesPanel {
               <span class="study-panel-modality label label-default">${DV.escapeHtml(modalityLabel)}</span>
             </div>
             <span class="study-panel-arrival" hidden></span>
+            <span class="study-panel-patient" hidden></span>
           </a>
         </div>
         <div id="${bodyId}" class="panel-collapse collapse ${isCurrent ? "in" : ""}" role="tabpanel">

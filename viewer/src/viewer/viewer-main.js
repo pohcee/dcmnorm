@@ -490,7 +490,6 @@ function startViewer(source, studyUid) {
     setStatus: mine.say,
     getSurfaceManager: () => (mine.live() ? surfaceManager : null),
     $menu: $("#protocol-select-menu"),
-    relatedIsSamePatient: typeof studySource.related === "function",
     arriving: (uid) => {
       const state = typeof source.studyState === "function" ? source.studyState(uid) : null;
       return !!state && !state.done;
