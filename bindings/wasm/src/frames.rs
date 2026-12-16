@@ -67,10 +67,12 @@ export interface FrameIndex {
   /** false: the source (or the prefix that is there, see needBytes) ends inside Pixel Data or before it. */
   complete: boolean;
   /**
-   * Only with the availableBytes option, when the prefix ends before the index does: the smallest prefix that could
-   * give more. Until then the rest is the beginning of the whole file's index: spans lists the first frames, those
-   * known to be whole (none: empty). pixel and spans are null, with unsupported null, while the header isn't all
-   * there. valueLength and fragments aren't final, and method is null until it's known.
+   * Only with the availableBytes option, when the prefix ends before the index does: no smaller prefix gives more.
+   * spans then lists the first frames found whole in the prefix (none: empty), fewer when anything is in doubt. They
+   * are provisional until complete is true: a later call may change or withdraw them, so compare its spans with the
+   * ones you have and drop what was drawn from a span that changed or went. pixel and spans are null, with unsupported
+   * null, while the header isn't all there. valueLength and fragments aren't final, and method is null until it's known.
+   * Never set together with unsupported, which is final: waiting for more bytes doesn't give spans.
    */
   needBytes?: number;
   method: 'native' | 'eot' | 'bot' | 'scan' | null;
@@ -78,7 +80,7 @@ export interface FrameIndex {
   spans: Float64Array | null;
   /** Encapsulated fragment count (excluding the BOT item); 0 native. */
   fragments: number;
-  /** Why spans is null. */
+  /** Why spans is null. Final, also in a prefix (needBytes is then absent). */
   unsupported: 'bitpacked' | 'byteswapped' | 'fragments_ambiguous' | 'no_pixel_data' | null;
   /** null for colour. */
   values: FrameValues | null;
@@ -352,7 +354,8 @@ fn index_to_js(index: FrameIndex) -> Result<JsValue, JsValue> {
 /// or a random-access `{ size, read(offset, length) }`.
 ///
 /// `options.availableBytes` indexes a prefix of a source that is still arriving: the result has
-/// the frames that are whole in it and `needBytes`; a cut at its end is never an error.
+/// the frames found whole in it, provisional until `complete`, and `needBytes`; a cut at its end
+/// is never an error.
 ///
 /// Throws an `Error` with `code` `DV_FRAMES_IMPOSSIBLE` (NumberOfFrames the Pixel Data can't
 /// hold), `DV_FRAMES_IO` (the source's `read` failed) or `DV_FRAMES_INVALID` (not readable).
