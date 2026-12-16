@@ -29,6 +29,20 @@ async function fault(page, pattern, how, count = Infinity) {
   return state;
 }
 
+// Runs the page's clock by the minute until `result` settles, and gives what it gave. One minute need not do: the clock
+// jumps while the last files and the workers' words are still on their way, and each that comes begins the minute again.
+// What is left of it then would pass in real time.
+async function runUntilEnded(page, result, minutes = 8) {
+  const isWaiting = Symbol("waiting");
+  for (let n = 0; n < minutes; n += 1) {
+    await page.clock.runFor(MINUTE);
+    const pause = new Promise((resolve) => setTimeout(resolve, 500, isWaiting));
+    const value = await Promise.race([result, pause]);
+    if (value !== isWaiting) return value;
+  }
+  throw new Error(`it still waits after ${minutes} minutes of the page's clock`);
+}
+
 // What mount and opened give, and what the page says.
 const mounting = (page) =>
   page.evaluate(async () => {
@@ -88,8 +102,7 @@ for (const [what, pattern] of [
     const silent = await fault(page, pattern, "hang");
     const result = mounting(page);
     await expect.poll(() => silent.asked, { timeout: 20000 }).toBeGreaterThan(0);
-    await page.clock.runFor(MINUTE);
-    const { opened } = await result;
+    const { opened } = await runUntilEnded(page, result);
     expect(opened.code).toBe("DV_WORKERS_UNAVAILABLE");
     expect(opened.cause).toMatch(/no answer for 60 s|did not arrive in 60 s/);
     silent.lift();
@@ -97,6 +110,57 @@ for (const [what, pattern] of [
     await closeAndOpen(page);
   });
 }
+
+test("what a worker says in the middle of the minute begins it again", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.__workers = [];
+    window.Worker = class extends Worker {
+      constructor(...args) {
+        super(...args);
+        window.__workers.push(this);
+      }
+    };
+  });
+  await page.clock.install();
+  await hostPage(page);
+  const silent = await fault(page, MODULE, "hang");
+  let ended = null;
+  const result = mounting(page).then((value) => (ended = value));
+  await expect.poll(() => silent.asked, { timeout: 20000 }).toBeGreaterThan(0);
+  for (let n = 0; n < 3; n += 1) {
+    await page.evaluate(() => {
+      for (const worker of window.__workers) worker.dispatchEvent(new MessageEvent("message", { data: { alive: true } }));
+    });
+    await page.clock.runFor(MINUTE / 2);
+    expect(ended).toBe(null);
+  }
+  expect((await runUntilEnded(page, result)).opened.code).toBe("DV_WORKERS_UNAVAILABLE");
+  silent.lift();
+  await page.clock.resume();
+  await closeAndOpen(page);
+});
+
+// The server holds the request, and no route is left: with one Playwright turns the browser's cache off, which is what
+// holds the next request for the same address.
+test("closed while the workers' script stands still, the line is back: the next mount opens at once", async ({
+  page,
+}) => {
+  const held = [];
+  page.context().on("request", (request) => /worker-start\.js/.test(request.url()) && held.push(request.url()));
+  await hostPage(page);
+  await page.unrouteAll();
+  await page.context().addCookies([{ name: "hold", value: "worker-start.js", url: process.env.DV_UITEST_WEB }]);
+  const opened = page.evaluate(async () => (await window.__host.mount()).opened.catch((error) => error.name));
+  await expect.poll(() => held.length).toBeGreaterThan(0);
+  await page.waitForTimeout(500);
+  await page.evaluate(() => window.__host.session.close());
+  expect(await opened).toBe("AbortError");
+  await page.context().clearCookies();
+  const start = Date.now();
+  expect(await mounting(page)).toBe("opened");
+  expect(Date.now() - start).toBeLessThan(10000);
+  await expectImage(page);
+});
 
 test("one worker that never comes holds nothing up", async ({ page }) => {
   await hostPage(page);
@@ -146,10 +210,7 @@ for (const [what, pattern] of [
     const silent = await fault(page, pattern, "hang", 1);
     const result = mounting(page);
     await expect.poll(() => silent.asked, { timeout: 20000 }).toBeGreaterThan(0);
-    // Its limit counts from the last file that came.
-    await page.waitForTimeout(1000);
-    await page.clock.runFor(MINUTE);
-    const { mount } = await result;
+    const { mount } = await runUntilEnded(page, result);
     expect(mount.code).toBe("DV_LOAD_FAILED");
     expect(mount.text).toContain(`the viewer's ${what} did not arrive in 60 s`);
     await page.clock.resume();
@@ -220,9 +281,7 @@ for (const how of ["comes", "breaks"]) {
     await page.context().route("**/src/viewer/suv.js*", (route) => (held.length ? route.continue() : held.push(route)));
     const result = mounting(page);
     await expect.poll(() => held.length, { timeout: 20000 }).toBe(1);
-    await page.waitForTimeout(1000);
-    await page.clock.runFor(MINUTE);
-    expect((await result).mount.code).toBe("DV_LOAD_FAILED");
+    expect((await runUntilEnded(page, result)).mount.code).toBe("DV_LOAD_FAILED");
     await page.clock.resume();
     await closeAndOpen(page);
     const names = () => Object.keys(window).filter((name) => name.startsWith("DV"));
@@ -251,16 +310,9 @@ test("a worker that is there and then never answers: opened says so", async ({ p
     await page.context().route(`**/src/core/decode/${script}`, (route) =>
       route.fulfill({ contentType: "text/javascript", body: stub }),
     );
-  let ended = null;
-  const result = mounting(page).then((value) => (ended = value));
+  const result = mounting(page);
   await expect.poll(() => jobs, { timeout: 20000 }).toBeGreaterThan(0);
-  // Each job is tried on one more worker.
-  for (let n = 0; n < 8 && !ended; n += 1) {
-    await page.clock.runFor(MINUTE);
-    await page.waitForTimeout(500);
-  }
-  expect(ended, "it ended").not.toBe(null);
-  const { opened } = await result;
+  const { opened } = await runUntilEnded(page, result); // each job is tried on one more worker
   expect(opened.code).toBe("DV_WORKERS_UNAVAILABLE");
   expect(opened.text).toContain("The viewer stopped while it read the files");
 });
@@ -460,8 +512,9 @@ test.describe("the viewer's own page", () => {
     const silent = await fault(page, "**/src/core/objects/gsps.js", "hang");
     await page.goto(OWN_PAGE(), { waitUntil: "commit" });
     await expect.poll(() => silent.asked).toBeGreaterThan(0);
-    await page.clock.runFor(MINUTE);
-    await expect(page.locator("#viewer [role=alert]")).toContainText("did not arrive in 60 s");
+    const alert = page.locator("#viewer [role=alert]");
+    await runUntilEnded(page, alert.waitFor());
+    await expect(alert).toContainText("did not arrive in 60 s");
     silent.lift();
     await page.getByRole("button", { name: "Try again" }).click();
     await expect(page.locator("#local-btn-files")).toBeVisible();
