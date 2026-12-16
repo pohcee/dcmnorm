@@ -70,22 +70,62 @@ test("a scroll of the page, or of an element around the viewer, closes the menu;
         "#around { height: 370px; overflow: auto; } #viewer { height: 360px; }",
     },
   });
-  const scroll = (selector, by = 5) =>
-    page.evaluate(([s, px]) => {
+  // What was scrolled just before the click, whose event comes a frame after it, has moved nothing since.
+  await page.evaluate(() => {
+    document.querySelector("#around").scrollTop = 30;
+    const area = document.querySelector("#viewer .viewport-pane .viewport-area");
+    const { left, top } = area.getBoundingClientRect();
+    const at = { clientX: left + 60, clientY: top + 60, button: 2, bubbles: true, cancelable: true };
+    area.dispatchEvent(new MouseEvent("contextmenu", at));
+  });
+  await expect.poll(() => page.evaluate(() => window.__scrolled.length)).toBeGreaterThan(0);
+  await expect(menu(page)).toBeVisible();
+  // Nor does the menu scroll the page to show the entry that has the focus.
+  for (const key of ["End", "Home"]) await page.keyboard.press(key);
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  expect(await page.evaluate(() => document.querySelector("#around").scrollTop)).toBe(30);
+  await expect(menu(page)).toBeVisible();
+  await page.keyboard.press("Escape");
+  const scroll = (selector) =>
+    page.evaluate((s) => {
       const el = s ? document.querySelector(s) : document.scrollingElement;
-      el.scrollTop += px;
+      el.scrollTop += 5;
       return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    }, [selector, by]);
+    }, selector);
   for (const [selector, stays] of [["#own", true], ["#around", false], ["", false]]) {
-    // click() scrolls the pane to where it presses, and that scroll's event can come after the menu is open.
-    await page.evaluate(() => document.getElementById("viewer").scrollIntoView({ block: "nearest" }));
-    await scroll(selector, 0);
-    const box = await page.locator("#viewer .viewport-pane").first().boundingBox();
-    await page.mouse.click(box.x + box.width / 2, box.y + 100, { button: "right" });
+    await rightClick(page, 0); // scrolls the pane into view first, where it isn't
     await expect(menu(page)).toBeVisible();
     await page.evaluate(() => window.__scrolled.splice(0));
     await scroll(selector);
     expect(await page.evaluate(() => window.__scrolled.length)).toBeGreaterThan(0);
     expect({ selector, open: await menu(page).isVisible() }).toEqual({ selector, open: stays });
   }
+});
+
+test("a viewer in a web component: a scroll of what that is in closes the menu", async ({ page, consoleErrors }) => {
+  consoleErrors.allow(/dcmnorm-icon/); // the start screen's picture, which a web component does not get
+  await hostPage(page, {
+    head: '<link rel="stylesheet" href="box.css">',
+    body: '<div id="around"><div id="component"></div><div class="long"></div></div>',
+    assets: {
+      "box.css": ".long { height: 2000px; } #around { height: 700px; overflow: auto; } #component { height: 600px; }",
+    },
+  });
+  await page.evaluate(async (studyUid) => {
+    const { mount } = await import(window.__host.module);
+    const inside = document.createElement("div");
+    inside.style.height = "600px";
+    document.getElementById("component").attachShadow({ mode: "open" }).append(inside);
+    await mount(inside, { provider: await window.__host.provider(), studyUid });
+  }, FIRST);
+  await expect(page.locator("#component .viewport-pane").first().locator(".hud-quality")).toHaveText(/lossless/i, {
+    timeout: 30000,
+  });
+  await page.locator("#component .viewport-pane").first().locator(".viewport-area").click({ button: "right" });
+  const open = page.locator("#component .vp-ctx-menu").first();
+  await expect(open).toBeVisible();
+  await page.evaluate(() => {
+    document.querySelector("#around").scrollTop = 20;
+  });
+  await expect(open).toBeHidden();
 });

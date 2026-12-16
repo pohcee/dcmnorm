@@ -1323,6 +1323,33 @@ class ViewportController {
     return images[this.selectedSeriesImageIndex] || null;
   }
 
+  // What is in the pane, for something that was asked of it and is done later (the pane's menu, a save): `series` is
+  // another value once the pane has another study, series (or part of a split one) or overlay, the planes of a volume
+  // instead of its images, or another patient (a corrected header); `image` once it is at another image, frame, page or
+  // plane of the same.
+  shownContent() {
+    const { studyEntry, selectedSeries, mprController: mpr } = this;
+    const patient = (studyEntry && studyEntry.metadata) || {};
+    const overlay = this._fusion && this._fusion.overlay;
+    const planes = !!(mpr && mpr.active);
+    const instance = this.getSelectedImageInstance();
+    return {
+      series: JSON.stringify([
+        studyEntry && studyEntry.studyInstanceUID,
+        patient.PatientID, patient.PatientName, patient.PatientBirthDate,
+        // By id, not by place: the list is sorted anew when the study is read again. The slide of a key object has the
+        // id of the slide's own series.
+        selectedSeries && [selectedSeries.id, selectedSeries.kosSlideOf], this.selectedPresentationStateSopUid,
+        overlay && [overlay.studyEntry.studyInstanceUID, overlay.seriesInfo.id],
+        planes && (this._isVolumeRendering() ? "3d" : "mpr"),
+      ]),
+      image: JSON.stringify([
+        instance && instance.sopInstanceUID, this.selectedFrameIndex, this.activeContainerInstanceIndex,
+        planes && [mpr.currentView, mpr.origin, mpr.rowDir, mpr.colDir],
+      ]),
+    };
+  }
+
   getSelectedImageFrameCount() {
     return DV.getFrameCountForInstance(this.getSelectedImageInstance());
   }
@@ -3110,8 +3137,11 @@ class ViewportController {
 
     const annotationsSvg = this.$root.find(".viewer-pr-annotations")[0];
     if (annotationsSvg && annotationsSvg.childElementCount > 0 && this.win.getComputedStyle(annotationsSvg).display !== "none") {
+      const drawn = JSON.stringify(this.shownContent());
       try {
         const annotationsImg = await this.rasterizeAnnotationsSvg(annotationsSvg, Math.round(finalWidth * pixelScale), Math.round(finalHeight * pixelScale));
+        // Another image's measurements would come over this one, and a caller would name that one.
+        if (JSON.stringify(this.shownContent()) !== drawn) return null;
         ctx.drawImage(annotationsImg, -fitWidth / 2, -fitHeight / 2, fitWidth, fitHeight);
       } catch (error) {
         console.error(error);
@@ -3240,6 +3270,12 @@ class ViewportController {
     // Like captureSnapshot: at the device pixels, but neither side over 65535 (the Rows/Columns VR).
     const rect = DV.ownRect(this.$root.find(".viewport-area")[0]);
     const scale = DVViewState.snapshotScale(Math.round(rect.width), Math.round(rect.height), this.win.devicePixelRatio, SC_MAX_SIDE);
+    let ref = null;
+    const inst = this.isImageSelectionActive() && !(this.mprController && this.mprController.active) ? this.getSelectedImageInstance() : null;
+    if (inst && inst.sopInstanceUID) {
+      ref = { series: inst.seriesInstanceUID, sop: inst.sopInstanceUID, sopClass: inst.sopClassUID };
+      if (DV.getFrameCountForInstance(inst) > 1) ref.frame = this.selectedFrameIndex + 1;
+    }
     const composed = await this._composeViewportCanvas({ scale });
     if (!composed) return null;
     const { width, height } = composed;
@@ -3249,12 +3285,6 @@ class ViewportController {
       rgb[j] = rgba[i];
       rgb[j + 1] = rgba[i + 1];
       rgb[j + 2] = rgba[i + 2];
-    }
-    let ref = null;
-    const inst = this.isImageSelectionActive() && !(this.mprController && this.mprController.active) ? this.getSelectedImageInstance() : null;
-    if (inst && inst.sopInstanceUID) {
-      ref = { series: inst.seriesInstanceUID, sop: inst.sopInstanceUID, sopClass: inst.sopClassUID };
-      if (DV.getFrameCountForInstance(inst) > 1) ref.frame = this.selectedFrameIndex + 1;
     }
     return { rgb, width, height, ref };
   }
@@ -3475,13 +3505,21 @@ class ViewportController {
     if (!this.currentRenderedImageSrc && !this._getActiveViewportImageSource()) return;
     const button = $("#btn-save-image");
     button.prop("disabled", true);
+    const name = (this.selectedSeries && this.selectedSeries.seriesDescription) || "viewer-image";
+    const asked = this.shownContent();
     try {
       const blob = await this.composeViewportImageBlob();
-      if (!blob || this.destroyed || switchedOff()) return;
+      if (this.destroyed || switchedOff()) return;
+      const now = this.shownContent();
+      if (now.series !== asked.series || (!blob && now.image !== asked.image)) {
+        this.setStatusText("Not saved: the pane shows something else now");
+        return;
+      }
+      if (!blob) return;
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement("a");
       anchor.href = url;
-      anchor.download = `${(this.selectedSeries && this.selectedSeries.seriesDescription) || "viewer-image"}.png`;
+      anchor.download = `${name}.png`;
       anchor.click();
       URL.revokeObjectURL(url);
     } catch (error) {

@@ -124,7 +124,7 @@ class SeriesPanel {
       <div class="panel panel-default study-panel">
         <div class="panel-heading" role="tab">
           <a role="button" data-dv-toggle="collapse" href="#${bodyId}" class="study-panel-header-link ${collapsedClass}">
-            <span class="study-panel-desc" title="${DV.escapeHtml(descLabel)}">${DV.escapeHtml(descLabel)}</span>
+            <span class="study-panel-desc" dir="auto" title="${DV.escapeHtml(descLabel)}">${DV.escapeHtml(descLabel)}</span>
             <div class="study-panel-meta-row">
               <span class="study-panel-date">${DV.escapeHtml(dateLabel)}</span>
               <span class="study-panel-modality label label-default">${DV.escapeHtml(modalityLabel)}</span>
@@ -276,7 +276,7 @@ class SeriesPanel {
               <div class='thumb-instance-count'>${instanceCount}</div>
             </div>
           </div>
-          <strong class='thumb-title'>${DV.escapeHtml(descLabel)}</strong>
+          <strong class='thumb-title' dir='auto'>${DV.escapeHtml(descLabel)}</strong>
         </div>`
       );
 

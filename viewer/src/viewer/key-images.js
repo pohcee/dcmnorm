@@ -480,7 +480,7 @@
             ${thumb ? "" : '<span class="glyphicon glyphicon-picture kis-placeholder" aria-hidden="true"></span>'}
             <span class="kis-mark" aria-hidden="true">${stored ? "&#10003;" : ""}</span>
           </div>
-          <span class="kis-label">${esc(label)}</span>
+          <span class="kis-label" dir="auto">${esc(label)}</span>
           ${held ? "" : `<button type="button" class="kis-remove" data-key="${esc(k)}" aria-label="Remove ${esc(label)}" title="Remove">&times;</button>`}
         </div>`;
       })
