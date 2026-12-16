@@ -1413,7 +1413,9 @@
   // ---- drafts ----
 
   // Both: a draft written that can never be read back would take work off the page for good.
-  const canDraft = (c) => !!(c && c.sink && typeof c.sink.saveDraft === "function" && typeof c.sink.loadDraft === "function");
+  // config.allow.save: without it nothing goes to the sink, drafts neither; what is on screen stays.
+  const offered = () => !DV.viewerConfig || DV.viewerConfig.allowed("save");
+  const canDraft = (c) => offered() && !!(c && c.sink && typeof c.sink.saveDraft === "function" && typeof c.sink.loadDraft === "function");
 
   function draftProblem(c, error, clearing) {
     const code = error && error.code;
@@ -2235,7 +2237,7 @@
 
   function save(opts = {}) {
     const c = ctx;
-    if (!c) return Promise.resolve(emptyResult());
+    if (!c || !offered()) return Promise.resolve(emptyResult());
     const only = Array.isArray(opts.only) ? opts.only.slice() : null;
     if (hasSavable(only)) askPermission(c);
     if (c.running) {
@@ -2271,7 +2273,7 @@
 
   async function storeObjects(objects, { supersedes } = {}) {
     const c = ctx;
-    if (!c) return { stored: [], failed: [] };
+    if (!c || !offered()) return { stored: [], failed: [] };
     const list = Array.from(objects || []);
     try {
       await objectsReady(c);
@@ -2305,7 +2307,7 @@
   // nothing starts while a save or another image save runs, and the buttons show it (aria-disabled) until it is done.
   async function saveImage(controller) {
     const c = ctx;
-    if (!c || !c.sink || !c.sink.capabilities || !c.sink.capabilities.has("sc")) return emptyResult();
+    if (!c || !can("sc")) return emptyResult();
     if (!controller || typeof controller.captureRgb !== "function") return emptyResult();
     if (c.saving || c.running) {
       setStatus(c, "The image was not saved: another save is running. Try again when it is done.");
@@ -2364,7 +2366,7 @@
   // A frame pair's registration saved as a REG. A save that runs is waited for; another one-off save running refuses it.
   async function storeRegistration(record, { fixedInstances, movingInstances } = {}) {
     const c = ctx;
-    if (!c || !c.sink || !c.sink.capabilities || !c.sink.capabilities.has("reg") || !isObj(record)) return false;
+    if (!c || !can("reg") || !isObj(record)) return false;
     if (!c.saving) askPermission(c);
     if (c.running) await c.running.catch(() => {});
     if (ctx !== c) return false;
@@ -2422,6 +2424,7 @@
   }
 
   function can(capability) {
+    if (!offered()) return false;
     const caps = ctx && ctx.sink && ctx.sink.capabilities;
     return !!(caps && typeof caps.has === "function" && caps.has(capability));
   }
@@ -2684,6 +2687,7 @@
       statusSeq: statusCount,
       offs: [],
       ui: null,
+      offered: offered(), // whether saving was offered when the config was last looked at
       closed: null, // a promise that close() resolves
       sayClosed: null,
     };
@@ -2693,7 +2697,8 @@
     const MS = measurementSave();
     if (MS && typeof MS.isActive === "function" && MS.isActive()) register(measurementPart());
     const KI = keyImagesApi();
-    if (KI && typeof KI.isActive === "function" && KI.isActive() && typeof KI.fromMetadata === "function") register(keyImagesPart());
+    const kept = !!KI && ["isActive", "isOpen"].some((name) => typeof KI[name] === "function" && KI[name]());
+    if (kept && typeof KI.fromMetadata === "function") register(keyImagesPart());
     const hooks = hooksApi();
     if (hooks && typeof hooks.add === "function") {
       for (const name of ["onMeasurementsChanged", "onKeyImagesChanged"]) ctx.offs.push(hooks.add(name, () => { scheduleDraft(true); notify(); }));
@@ -2794,6 +2799,13 @@
     discardHeld,
     flushDraft: () => writeDraft(),
     close,
+    // The host's config changed: what may be saved now is offered, and what changed meanwhile is kept as a draft.
+    refresh() {
+      if (!ctx) return;
+      if (offered() && !ctx.offered) scheduleDraft();
+      ctx.offered = offered();
+      notify();
+    },
     isActive: () => !!ctx,
   };
 });

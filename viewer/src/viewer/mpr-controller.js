@@ -1210,7 +1210,7 @@ class MprController {
     this._planeKey = null;
     const controller = this.controller;
     if (controller.orientationCube) controller.orientationCube.hide();
-    controller.setViewerToolMode("scroll");
+    controller.setViewerToolMode(controller.getDefaultToolMode());
     // Restore exactly the 2D pan/zoom/rotation/flip the user had before activate() saved it -
     // falling back to a plain reset only if, somehow, activate() never ran (shouldn't happen,
     // since deactivate() itself is a no-op unless this.active was already true).

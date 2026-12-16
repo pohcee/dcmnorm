@@ -217,9 +217,11 @@ class PaneRegistration {
       } })
       : null;
     this.api = api || plugin || sinkStore || frCreateMemoryRegistrationStore();
-    // Whether the store can write a REG object into the study (a host's, or the sink's): "Save registration to study" is offered.
-    this.canStoreToStudy = !!(api || plugin || sinkStore);
-    this._sinkStore = !!sinkStore;
+    // What can write a REG object into the study (a host's, or the sink's). A store made of the host's
+    // `stores.registrations` (src/config/stores.js) may write through the sink.
+    this._studyStore = api || plugin || sinkStore;
+    this._sinkStore = !!sinkStore || !!(plugin && plugin.throughSink);
+    this._hostStore = !!(plugin && plugin.ofHost);
     this._request = request || null;
     this.setStatus = setStatus || ((text) => { if (typeof DV.setStatusText === "function") DV.setStatusText(text); }); // eslint-disable-line no-undef
     this.status = new Map(); // pairKey -> { state: "pending" | "done" | "failed" | "resetting", kind, note }
@@ -394,8 +396,8 @@ class PaneRegistration {
     const studies = [...new Set(panes.map((p) => p.descriptor && p.descriptor.studyInstanceUID).filter(Boolean))].sort();
     // Nothing to register with one frame on screen.
     if (new Set(panes.map((p) => p.key).filter(Boolean)).size < 2 || !studies.length) return true;
-    // Stored registrations are an API feature: a source without the server has none.
-    if (!this._sourceCan("server")) return true;
+    // Stored registrations are an API feature: a source without the server has none, but for those of the host's own store.
+    if (!this._hostStore && !this._sourceCan("server")) return true;
     const key = studies.join(",");
     const state = this._storedRequests.get(key);
     if (state === "loaded" || state === "failed") return true;
@@ -542,6 +544,11 @@ class PaneRegistration {
   }
 
   // ---- Reader actions ----
+
+  // "Save registration to study" is offered. The host's stores.registrations say it themselves, as its config is now.
+  get canStoreToStudy() {
+    return !!this._studyStore && this._studyStore.canStore !== false;
+  }
 
   menuState(controller) {
     if (!this.link.enabled) return null;
@@ -1050,5 +1057,5 @@ if (typeof module === "object" && module.exports) {
 }
 
 // What other files use.
-Object.assign(DV, { PaneRegistration });
+Object.assign(DV, { PaneRegistration, frCreateMemoryRegistrationStore });
 })((globalThis.DV = globalThis.DV || {}), globalThis.DV.$);
