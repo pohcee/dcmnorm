@@ -1692,8 +1692,7 @@ mod tests {
             for_all_order_counts(|order_counts| {
                 for long_term in [false, true] {
                     let mut expected = ([0; 2], [0; 2]);
-                    for i in 0..2 {
-                        let col = i64::from(mv_col[i]);
+                    for (i, col) in mv_col.map(i64::from).into_iter().enumerate() {
                         let (mv_l0, mv_l1) = match factor_by_the_equations(order_counts) {
                             Some(factor) if !long_term => {
                                 let mv_l0 = (factor * col + 128) >> 8;
