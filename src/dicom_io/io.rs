@@ -7,6 +7,7 @@ use std::process::Command;
 use std::sync::OnceLock;
 
 use crate::perf;
+use dcmnorm_core::header::Header;
 use dcmnorm_core::ops::ApplyOp;
 use dcmnorm_core::value::PixelFragmentSequence;
 use dcmnorm_core::value::Value;
@@ -16,12 +17,14 @@ use dcmnorm_encoding::adapters::EncodeOptions;
 use dcmnorm_encoding::transfer_syntax::{Codec, TransferSyntaxIndex};
 use dcmnorm_object::ReadPreamble;
 use dcmnorm_object::{
-    DefaultDicomObject, DeferredValues, FileMetaTableBuilder, InMemDicomObject, OpenFileOptions,
+    DefaultDicomObject, DeferredValues, FileMetaTableBuilder, InMemDicomObject, InMemElement,
+    OpenFileOptions,
 };
 use dcmnorm_transcode::TransferSyntaxRegistry;
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
 
+use super::common::{keyword_for_tag, tag_key};
 use super::jpeg2000_openjpeg;
 use super::jpeg_ls;
 use super::jpeg_xl;
@@ -1315,11 +1318,11 @@ pub(super) fn transcode_in_memory(
 
     // Encapsulated nested PixelData (e.g. compressed IconImageSequence) shares the dataset's
     // transfer syntax per PS3.5 Annex A.4 and cannot stay compressed under a different syntax.
-    if has_nested_encapsulated_pixel_data(&object) {
+    if let Some(holder) = nested_encapsulated_pixel_data(&object) {
         return Err(TranscodeError::EncodePixelData {
             uid: target_uid.to_owned(),
             name: target_ts.name().to_owned(),
-            message: "cannot transcode dataset containing encapsulated nested PixelData (e.g. IconImageSequence) to a different transfer syntax".to_owned(),
+            message: nested_pixel_data_refusal(holder),
         });
     }
 
@@ -1390,26 +1393,28 @@ where
     Ok(())
 }
 
-fn has_nested_encapsulated_pixel_data(object: &InMemDicomObject) -> bool {
-    fn item_has(item: &InMemDicomObject) -> bool {
-        for elem in item.iter() {
-            match elem.value() {
-                Value::PixelSequence(_) => return true,
-                Value::Sequence(seq) if seq.items().iter().any(item_has) => return true,
-                _ => {}
-            }
-        }
-        false
+/// The first sequence of the object that holds compressed pixel data, at any depth.
+pub(super) fn nested_encapsulated_pixel_data(object: &InMemDicomObject) -> Option<Tag> {
+    fn holds(element: &InMemElement) -> bool {
+        matches!(element.value(), Value::PixelSequence(_)) || item_holds(element)
     }
+    fn item_holds(element: &InMemElement) -> bool {
+        let items = element.items().unwrap_or(&[]);
+        items.iter().any(|item| item.iter().any(holds))
+    }
+    object
+        .iter()
+        .find(|element| item_holds(element))
+        .map(|element| element.tag())
+}
 
-    for elem in object.iter() {
-        if let Value::Sequence(seq) = elem.value() {
-            if seq.items().iter().any(item_has) {
-                return true;
-            }
-        }
-    }
-    false
+pub(super) fn nested_pixel_data_refusal(holder: Tag) -> String {
+    let (name, key) = (keyword_for_tag(holder), tag_key(holder));
+    format!(
+        "cannot transcode dataset containing encapsulated nested PixelData (in {name}) to a \
+         different transfer syntax; if that image isn't needed, remove the element that holds it \
+         first (with the dcmnorm command: --remove {key})"
+    )
 }
 
 pub(super) fn normalize_transfer_syntax_uid(uid: &str) -> &str {

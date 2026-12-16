@@ -927,3 +927,34 @@ fn an_overlay_with_gaps_between_its_frames_loses_the_right_bits() {
     let element = redacted.element(Tag(0x6000, 0x3000)).unwrap();
     assert_eq!(element.to_bytes().unwrap(), [0, 0, 0, 0, 0xF8].repeat(4));
 }
+
+#[test]
+fn the_refusal_of_compressed_pixel_data_elsewhere_says_what_to_do() {
+    let compressed = || {
+        let fragments = PixelFragmentSequence::new(Vec::new(), vec![vec![0u8; 4]]);
+        DataElement::new(tags::PIXEL_DATA, VR::OB, fragments)
+    };
+    for (tag, name, argument) in [
+        (PRIVATE_SEQUENCE, "(0029,1010)", "00291010"),
+        (
+            tags::REFERENCED_IMAGE_SEQUENCE,
+            "ReferencedImageSequence",
+            "00081140",
+        ),
+    ] {
+        let plain = image(vec![]);
+        let mut object = super::transcode_dcmnorm_object(&plain, DEFLATED_FRAMES).unwrap();
+        let inner = sequence(tags::REFERENCED_SERIES_SEQUENCE, vec![compressed()]);
+        object.put(sequence(tag, vec![inner]));
+        let error = redact_dicom_pixels_to_transfer_syntax(&object, EXPLICIT, &left_half(), [0; 3])
+            .map(|_| ())
+            .unwrap_err()
+            .to_string();
+        let advice = format!("--remove {argument}");
+        for part in [name, &advice] {
+            assert!(error.contains(part), "{error}");
+        }
+        object.remove_element(tag);
+        redact(&object, &left_half());
+    }
+}
