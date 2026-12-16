@@ -881,8 +881,11 @@ fn an_overlay_loses_what_lies_in_the_box() {
                 let column = pixel as i32 % 7 + i32::from(origin[1]) - 1;
                 let covered =
                     index < 35 * frames && (1..4).contains(&row) && (3..7).contains(&column);
-                let wanted = bit(&bits, index) && !covered;
-                assert_eq!(bit(&after, index), wanted, "{group:04X} {frames}: {index}");
+                // Two frames of this size can also be read with the second one in its own bytes.
+                if frames == 1 || covered {
+                    let wanted = bit(&bits, index) && !covered;
+                    assert_eq!(bit(&after, index), wanted, "{group:04X} {frames}: {index}");
+                }
             }
         }
     }
@@ -925,7 +928,13 @@ fn an_overlay_with_gaps_between_its_frames_loses_the_right_bits() {
     let data = noise(layout.frame_bits() * FRAMES);
     let redacted = redact(&layout.image(&data, extra), &[boxed(0, 0, 7, 5)]);
     let element = redacted.element(Tag(0x6000, 0x3000)).unwrap();
-    assert_eq!(element.to_bytes().unwrap(), [0, 0, 0, 0, 0xF8].repeat(4));
+    // Other bits may be gone as well, as the frames could also be without gaps.
+    let covered = [0xFF, 0xFF, 0xFF, 0xFF, 0x07].repeat(4);
+    let after = element.to_bytes().unwrap();
+    assert!(after
+        .iter()
+        .zip(covered)
+        .all(|(byte, mask)| byte & mask == 0));
 }
 
 #[test]
@@ -1022,5 +1031,85 @@ fn every_frame_of_an_overlay_is_drawn() {
         let seen = render_dicom_frame_pixels(&object, &options).unwrap();
         let drawn = seen.bytes.iter().position(|value| *value == 255);
         assert_eq!(drawn, wanted);
+    }
+}
+
+fn in_unknown(tag: Tag, value: Vec<u8>) -> Option<Vec<u8>> {
+    let redacted = redact(&image(vec![bytes(tag, VR::UN, value)]), &left_half());
+    let element = redacted.get(tag)?;
+    Some(element.to_bytes().unwrap().into_owned())
+}
+
+/// Pixels and tables may have the bytes of the tag of an icon image too.
+#[test]
+fn a_value_without_a_sequence_keeps_the_bytes_of_the_tag() {
+    let private = Tag(0x0029, 0x1010);
+    let mut values = [0x88, 0, 0, 2].repeat(8);
+    assert_eq!(in_unknown(private, values.clone()), Some(values.clone()));
+    values.extend(unknown_icon());
+    for tag in [
+        tags::RED_PALETTE_COLOR_LOOKUP_TABLE_DATA,
+        tags::IMAGE_COMMENTS,
+        Tag(0x5400, 0x1010),
+    ] {
+        assert_eq!(in_unknown(tag, values.clone()), Some(values.clone()));
+        let inside = implicit(ITEM, &implicit(tag, &values));
+        assert_eq!(in_unknown(private, inside.clone()), Some(inside));
+    }
+    // A private one may be a format of its own that holds an icon.
+    assert_eq!(in_unknown(private, values.clone()), None);
+    let inside = implicit(ITEM, &implicit(Tag(0x0029, 0x1020), &values));
+    assert_eq!(in_unknown(private, inside), Some(implicit(ITEM, &[])));
+}
+
+#[test]
+fn an_icon_in_other_encodings_goes_with_its_value() {
+    let private = Tag(0x0029, 0x1010);
+    let big = b"\xFF\xFE\xE0\x00\0\0\0\x14\0\x88\x02\0\0\0\0\x0C\xFF\xFE\xE0\0\0\0\0\x04MARK";
+    assert_eq!(in_unknown(private, big.to_vec()), None);
+    let big = b"\xFF\xFE\xE0\x00\0\0\0\x18\0\x88\x02\0SQ\0\0\0\0\0\x0C\xFF\xFE\xE0\0\0\0\0\x04MARK";
+    assert_eq!(in_unknown(private, big.to_vec()), None);
+    let explicit =
+        b"\xFE\xFF\0\xE0\x18\0\0\0\x88\0\0\x02SQ\0\0\x0C\0\0\0\xFE\xFF\0\xE0\x04\0\0\0MARK";
+    assert_eq!(in_unknown(private, explicit.to_vec()), None);
+    // Former pixel data where only a whole value can go.
+    let former = b"\xFF\xFE\xE0\x00\0\0\0\x0C\x7F\xE0\0\x10\0\0\0\x04MARK";
+    let tag = tags::MODIFIED_ATTRIBUTES_SEQUENCE;
+    assert_eq!(in_unknown(tag, former.to_vec()), None);
+    assert!(in_unknown(tags::REFERENCED_STUDY_SEQUENCE, former.to_vec()).is_some());
+}
+
+#[test]
+fn former_pixel_data_goes_from_nonconforming_values_of_unknown_vr() {
+    let value = |tag: Tag, value: &[u8]| {
+        let name = [tag.0.to_le_bytes(), tag.1.to_le_bytes()].concat();
+        let name = implicit(tags::SELECTOR_ATTRIBUTE, &name);
+        let value = implicit(tags::NONCONFORMING_DATA_ELEMENT_VALUE, value);
+        implicit(ITEM, &[name, value].concat())
+    };
+    let sequence = |items: &[u8]| {
+        implicit(
+            ITEM,
+            &implicit(tags::NONCONFORMING_MODIFIED_ATTRIBUTES_SEQUENCE, items),
+        )
+    };
+    let kept = value(tags::PATIENT_ID, b"KEPT");
+    let all = [value(tags::PIXEL_DATA, b"MARK"), kept.clone()].concat();
+    let found = in_unknown(tags::ORIGINAL_ATTRIBUTES_SEQUENCE, sequence(&all));
+    assert_eq!(found, Some(sequence(&kept)));
+}
+
+/// 80 bits hold two frames of 35 one after the other, and also with each in bytes of its own.
+#[test]
+fn an_overlay_that_can_be_read_in_two_ways_is_cleared_in_both() {
+    let layout = layout("MONOCHROME2", 1, 0, 8);
+    let data = noise(layout.frame_bits() * FRAMES);
+    let extra = overlay(0x6000, [1, 1], 2, vec![0xFF; 10]);
+    let redacted = redact(&layout.image(&data, extra), &[boxed(0, 0, 7, 1)]);
+    let element = redacted.element(Tag(0x6000, 0x3000)).unwrap();
+    let after = element.to_bytes().unwrap();
+    for index in 0..80 {
+        let covered = index < 7 || (35..42).contains(&index) || (40..47).contains(&index);
+        assert_eq!(bit(&after, index), !covered, "{index}");
     }
 }

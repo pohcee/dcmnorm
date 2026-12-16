@@ -2,14 +2,17 @@
 
 use std::borrow::Cow;
 
+use dcmnorm_core::dictionary::{DataDictionary, DataDictionaryEntry, VirtualVr};
 use dcmnorm_core::header::Header;
 use dcmnorm_core::value::{PrimitiveValue, Value};
 use dcmnorm_core::{DataElement, Tag, VR};
-use dcmnorm_dictionary::tags;
+use dcmnorm_dictionary::{tags, StandardDataDictionary};
 use dcmnorm_object::{InMemDicomObject, InMemElement};
 
 use super::common::keyword_for_tag;
 use super::render::{clamped_box, BoundingBox};
+
+const WARNINGS: usize = 5;
 
 const FLOAT_PIXELS: [Tag; 2] = [tags::FLOAT_PIXEL_DATA, tags::DOUBLE_FLOAT_PIXEL_DATA];
 
@@ -20,7 +23,20 @@ pub(super) fn remove_copies_of_the_pixels(object: &mut InMemDicomObject) {
     for tag in FLOAT_PIXELS {
         remove_all(object, tag);
     }
-    clean(object, false);
+    let mut unreadable = Vec::new();
+    clean(object, false, &mut unreadable);
+    // A damaged file may have millions of them.
+    for tag in unreadable.iter().take(WARNINGS) {
+        eprintln!(
+            "warning: {} is removed as a whole: it seems to hold an icon image or former pixel \
+             data, but it can't be read",
+            keyword_for_tag(*tag)
+        );
+    }
+    if unreadable.len() > WARNINGS {
+        let more = unreadable.len() - WARNINGS;
+        eprintln!("warning: {more} more elements are removed for the same reason");
+    }
 }
 
 /// Whether an element goes. `former`: it is in an item with values the image used to have.
@@ -36,7 +52,7 @@ fn holds_former_values(tag: Tag) -> bool {
         || tag == tags::NONCONFORMING_MODIFIED_ATTRIBUTES_SEQUENCE
 }
 
-fn clean(object: &mut InMemDicomObject, former: bool) {
+fn clean(object: &mut InMemDicomObject, former: bool, unreadable: &mut Vec<Tag>) {
     let mut gone: Vec<Tag> = Vec::new();
     for element in object.iter_mut() {
         let tag = element.tag();
@@ -51,18 +67,14 @@ fn clean(object: &mut InMemDicomObject, former: bool) {
                 }
             }
             for item in items.iter_mut() {
-                clean(item, holds_former_values(tag));
+                clean(item, holds_former_values(tag), unreadable);
             }
         } else if element.vr() == VR::UN || tag == tags::NONCONFORMING_DATA_ELEMENT_VALUE {
-            let mut unreadable = Vec::new();
             let cleaned = match element.to_bytes() {
-                Ok(value) => {
-                    match clean_unknown_value(&value, holds_former_values(tag), 0, &mut unreadable)
-                    {
-                        Some(cleaned) if cleaned == value => None,
-                        cleaned => Some(cleaned.map(Cow::into_owned)),
-                    }
-                }
+                Ok(value) => match clean_unknown_value(&value, tag, 0, unreadable) {
+                    Some(cleaned) if cleaned == value => None,
+                    cleaned => Some(cleaned.map(Cow::into_owned)),
+                },
                 Err(_) => None,
             };
             match cleaned {
@@ -74,13 +86,6 @@ fn clean(object: &mut InMemDicomObject, former: bool) {
                     unreadable.push(tag);
                     gone.push(tag);
                 }
-            }
-            for tag in unreadable {
-                eprintln!(
-                    "warning: {} is removed as a whole: it seems to hold an icon image, but it \
-                     can't be read",
-                    keyword_for_tag(tag)
-                );
             }
         }
     }
@@ -171,25 +176,37 @@ fn clear_overlay(
         return Err("it has no origin");
     };
     let pixels = usize::from(rows) * usize::from(columns);
-    let stride = overlay_frame_bits(data.len(), pixels, frames);
-    if stride.saturating_mul(frames).div_ceil(8) > data.len() {
+    if pixels.saturating_mul(frames).div_ceil(8) > data.len() {
         return Err("its data is too short");
+    }
+    // Frames that each start in a new byte fit as well: which it is can't be told for sure.
+    let whole_bytes = pixels.next_multiple_of(8);
+    let mut strides = vec![pixels];
+    if frames > 1 && whole_bytes != pixels && data.len() >= (whole_bytes / 8).saturating_mul(frames)
+    {
+        strides.push(whole_bytes);
+        eprintln!(
+            "warning: the frames of the overlay in group {group:04X} may follow each other without \
+             a gap or each start in a new byte; what a box covers is cleared for both"
+        );
     }
     for bbox in boxes {
         let (x_start, x_end, y_start, y_end) =
             clamped_box(bbox, u32::from(width), u32::from(height));
-        for row in 0..rows {
-            let y = i64::from(first_row) - 1 + i64::from(row);
-            for column in 0..columns {
-                let x = i64::from(first_column) - 1 + i64::from(column);
-                if (i64::from(y_start)..i64::from(y_end)).contains(&y)
-                    && (i64::from(x_start)..i64::from(x_end)).contains(&x)
-                {
-                    let pixel = usize::from(row) * usize::from(columns) + usize::from(column);
-                    for frame in 0..frames {
-                        let bit = frame * stride + pixel;
-                        data[bit / 8] &= !(1 << (bit % 8));
-                    }
+        // The rows and columns of the overlay that the box covers.
+        let covered = |start: u32, end: u32, first: i32, count: u16| {
+            let on_overlay = |at: u32| {
+                let at = i64::from(at) - (i64::from(first) - 1);
+                at.clamp(0, i64::from(count)) as usize
+            };
+            on_overlay(start)..on_overlay(end)
+        };
+        for row in covered(y_start, y_end, first_row, rows) {
+            for column in covered(x_start, x_end, first_column, columns) {
+                let pixel = row * usize::from(columns) + column;
+                for start in (0..frames).flat_map(|at| strides.iter().map(move |s| at * s)) {
+                    let bit = start + pixel;
+                    data[bit / 8] &= !(1 << (bit % 8));
                 }
             }
         }
@@ -219,8 +236,8 @@ const UNDEFINED: u32 = u32::MAX;
 /// Deeper than any real file, and well within the stack.
 const MAX_DEPTH: usize = 64;
 
-/// A value of unknown VR without what goes, or `None` if it has to go as a whole: it holds the tag
-/// of an icon image, but can't be read.
+/// The value of `tag`, whose VR is unknown, without what goes, or `None` if it has to go as a whole:
+/// it seems to hold an icon image or former pixel data, but can't be read.
 ///
 /// A sequence whose VR the writer did not know is such a value, and its elements are in Implicit
 /// VR Little Endian then (PS3.5 6.2.2). Nothing but the lengths around a removed element changes,
@@ -228,50 +245,90 @@ const MAX_DEPTH: usize = 64;
 /// went as a whole.
 fn clean_unknown_value<'a>(
     value: &'a [u8],
-    former: bool,
+    tag: Tag,
     depth: usize,
     unreadable: &mut Vec<Tag>,
 ) -> Option<Cow<'a, [u8]>> {
-    const ICON: [u8; 4] = [0x88, 0x00, 0x00, 0x02];
-    if value.starts_with(&[0xFE, 0xFF, 0x00, 0xE0]) {
+    if tag != tags::NONCONFORMING_DATA_ELEMENT_VALUE && is_known_as_no_sequence(tag) {
+        return Some(Cow::Borrowed(value));
+    }
+    if value.starts_with(&tag_bytes(ITEM)[0]) {
         let known = unreadable.len();
         let mut rest = value;
-        if let Some(cleaned) = clean_items(&mut rest, false, former, depth, unreadable) {
+        if let Some(cleaned) = clean_items(&mut rest, false, tag, depth, unreadable) {
             return Some(Cow::Owned(cleaned));
         }
         unreadable.truncate(known);
-    } else if depth > 0 {
-        // Most elements inside are no sequences, and pixels may have the bytes of the tag.
-        return Some(Cow::Borrowed(value));
     }
-    let has_icon = value.windows(ICON.len()).any(|bytes| bytes == ICON);
-    (!has_icon).then_some(Cow::Borrowed(value))
+    (!seems_to_hold_copies(value, tag)).then_some(Cow::Borrowed(value))
 }
 
-/// The items of a sequence up to its end: the end of `input`, or a delimiter if it is `open`.
+fn is_known_as_no_sequence(tag: Tag) -> bool {
+    StandardDataDictionary
+        .by_tag(tag)
+        .is_some_and(|entry| !matches!(entry.vr(), VirtualVr::Exact(VR::SQ | VR::UN)))
+}
+
+/// A tag in Little and in Big Endian.
+fn tag_bytes(tag: Tag) -> [[u8; 4]; 2] {
+    let (group, element) = (tag.group(), tag.element());
+    [
+        [group.to_le_bytes(), element.to_le_bytes()],
+        [group.to_be_bytes(), element.to_be_bytes()],
+    ]
+    .map(|[group, element]| [group[0], group[1], element[0], element[1]])
+}
+
+/// Whether the bytes of a value that can't be read have the tag of an icon image with an item
+/// after it, in any encoding. The tag alone is in many other data by chance. Where former values
+/// of the image are kept, the tag of the pixel data is enough.
+fn seems_to_hold_copies(value: &[u8], tag: Tag) -> bool {
+    let (icons, items) = (tag_bytes(tags::ICON_IMAGE_SEQUENCE), tag_bytes(ITEM));
+    let former = (tag == tags::ORIGINAL_ATTRIBUTES_SEQUENCE || holds_former_values(tag))
+        .then_some(tag_bytes(tags::PIXEL_DATA));
+    value.windows(4).enumerate().any(|(at, bytes)| {
+        let icon = icons.iter().zip(&items).any(|(icon, item)| {
+            // After the length, or after the VR and the length.
+            let item_at = |from: usize| value.get(at + from..at + from + 4) == Some(item);
+            bytes == icon && (item_at(8) || item_at(12))
+        });
+        icon || former.is_some_and(|tags| tags.iter().any(|tag| bytes == tag))
+    })
+}
+
+/// The items of the sequence `holder` up to its end: the end of `input`, or a delimiter if it is `open`.
 fn clean_items(
     input: &mut &[u8],
     open: bool,
-    former: bool,
+    holder: Tag,
     depth: usize,
     unreadable: &mut Vec<Tag>,
 ) -> Option<Vec<u8>> {
     if depth > MAX_DEPTH {
         return None;
     }
+    let former = holds_former_values(holder);
+    let is_value_that_goes = |item: &[u8]| {
+        holder == tags::NONCONFORMING_MODIFIED_ATTRIBUTES_SEQUENCE && names_what_goes(item)
+    };
     let mut out = Vec::new();
     while open || !input.is_empty() {
         match take_header(input)? {
             (ITEM, UNDEFINED) => {
-                put_header(&mut out, ITEM, UNDEFINED);
-                out.extend(clean_elements(input, true, former, depth, unreadable)?);
-                put_header(&mut out, ITEM_END, 0);
+                let item = clean_elements(input, true, former, depth, unreadable)?;
+                if !is_value_that_goes(&item) {
+                    put_header(&mut out, ITEM, UNDEFINED);
+                    out.extend(item);
+                    put_header(&mut out, ITEM_END, 0);
+                }
             }
             (ITEM, length) => {
                 let mut item = take(input, length)?;
                 let item = clean_elements(&mut item, false, former, depth, unreadable)?;
-                put_header(&mut out, ITEM, item.len() as u32);
-                out.extend(item);
+                if !is_value_that_goes(&item) {
+                    put_header(&mut out, ITEM, item.len() as u32);
+                    out.extend(item);
+                }
             }
             (SEQUENCE_END, 0) if open || input.is_empty() => {
                 put_header(&mut out, SEQUENCE_END, 0);
@@ -304,8 +361,7 @@ fn clean_elements(
             let value = if tag == tags::PIXEL_DATA {
                 take_fragments(input)?
             } else {
-                let former = holds_former_values(tag);
-                clean_items(input, true, former, depth + 1, unreadable)?
+                clean_items(input, true, tag, depth + 1, unreadable)?
             };
             if !goes(tag, former) {
                 put_header(&mut out, tag, UNDEFINED);
@@ -317,7 +373,7 @@ fn clean_elements(
         if goes(tag, former) {
             continue;
         }
-        match clean_unknown_value(value, holds_former_values(tag), depth + 1, unreadable) {
+        match clean_unknown_value(value, tag, depth + 1, unreadable) {
             Some(value) => {
                 put_header(&mut out, tag, value.len() as u32);
                 out.extend_from_slice(&value);
@@ -326,6 +382,24 @@ fn clean_elements(
         }
     }
     Some(out)
+}
+
+/// [`is_former_value_that_goes`] for the elements of an item that have been read before.
+fn names_what_goes(mut item: &[u8]) -> bool {
+    while let Some((tag, length)) = take_header(&mut item) {
+        let Some(value) = take(&mut item, length) else {
+            // A sequence of undefined length: what names the value comes before it.
+            return false;
+        };
+        if tag == tags::SELECTOR_ATTRIBUTE || tag == tags::SELECTOR_SEQUENCE_POINTER {
+            let number = |pair: &[u8]| u16::from_le_bytes([pair[0], pair[1]]);
+            let mut named = value.chunks_exact(4);
+            if named.any(|name| goes(Tag(number(&name[..2]), number(&name[2..])), true)) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// The fragments of compressed pixel data, with the delimiter after them.

@@ -238,7 +238,6 @@ fn a_file_that_is_not_redacted_keeps_its_icon_images() {
 fn the_command_says_what_it_could_not_clean() {
     let dir = Dir::new("warnings");
     let (source, output) = (dir.path("source.dcm"), dir.path("output.dcm"));
-    let unknown = Tag(0x0029, 0x1020);
     let overlay = Tag(0x6000, 0x3000);
     let mut object = image(16, 16);
     object.put(text(
@@ -248,12 +247,16 @@ fn the_command_says_what_it_could_not_clean() {
     ));
     object.put(text(tags::SOP_INSTANCE_UID, VR::UI, "2.25.1"));
     object.put(pixels(source_pixels()));
-    // The tag of the icon image, and then nothing that makes sense.
-    object.put(DataElement::new(
-        unknown,
-        VR::UN,
-        PrimitiveValue::from(vec![1u8, 2, 0x88, 0, 0, 2, 9, 9]),
-    ));
+    // The beginning of an icon image, and then nothing that makes sense.
+    let mut damaged = vec![1u8, 2, 0x88, 0, 0, 2, 9, 9, 9, 9];
+    damaged.extend([0xFE, 0xFF, 0, 0xE0, 9, 9]);
+    for element in 0x20..0x40 {
+        object.put(DataElement::new(
+            Tag(0x0029, 0x1000 + element),
+            VR::UN,
+            PrimitiveValue::from(damaged.clone()),
+        ));
+    }
     object.put(DataElement::new(
         overlay,
         VR::OB,
@@ -264,11 +267,16 @@ fn the_command_says_what_it_could_not_clean() {
     let said = dcmnorm(&["--redact-box", "0,0,8,16"], &[&source, &output]);
     assert_success(&said, "redacting");
     let redacted = read_dicom_file(&output).unwrap();
-    assert!(redacted.get(unknown).is_none());
+    for element in 0x20..0x40 {
+        assert!(redacted.get(Tag(0x0029, 0x1000 + element)).is_none());
+    }
     assert!(redacted.get(overlay).is_some());
     let said = String::from_utf8(said.stderr).unwrap();
     for what in ["(0029,1020)", "the overlay in group 6000"] {
         let warned = |line: &str| line.starts_with("warning: ") && line.contains(what);
         assert!(said.lines().any(warned), "{what}: {said}");
     }
+    // A damaged file may have any number of them, so only the first few are named.
+    assert!(said.contains("27 more elements"), "{said}");
+    assert!(said.lines().count() < 10, "{said}");
 }
