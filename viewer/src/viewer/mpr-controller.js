@@ -132,6 +132,8 @@ class MprController {
     // Drives the "Building MPR volume..." overlay and blocks further interaction until it clears
     // - see activate() and the interaction-entry methods' guards below.
     this.buildingVolume = false;
+    this._awaitingPlane = false; // _setAwaitingPlane
+    this._viewChoices = 0; // how often the reader has chosen a view (setView)
     this.origin = null;
     this._baseOrigin = null;
     this._axialOrigin = null;
@@ -233,6 +235,17 @@ class MprController {
 
   isVolumeRendering() {
     return this.active && this.currentView === MPR_VOLUME_VIEW;
+  }
+
+  // "axial", "coronal", "sagittal", "oblique" or "3d".
+  get currentView() {
+    return this._view;
+  }
+
+  set currentView(view) {
+    const isAnother = view !== this._view;
+    this._view = view;
+    if (isAnother) this._tellView();
   }
 
   // The presets this pane's series can use (its modality's transfer functions, then MIP/MinIP/AvgIP).
@@ -1031,7 +1044,10 @@ class MprController {
     // never fires.
     // 3D: straight to the GPU volume, no server-rendered first paint.
     if (view === MPR_VOLUME_VIEW) {
+      const choice = this._viewChoices;
       const shown = await this._enterVolumeRendering();
+      // A plane that was chosen while the volume loaded stays.
+      if (!shown && choice !== this._viewChoices && this.active && !this.isVolumeRendering() && this._canRedrawPlane()) return true;
       if (!shown && this.active && activationToken === this._activationToken) {
         this.deactivate();
         controller.paintToolbar();
@@ -1256,13 +1272,16 @@ class MprController {
     // (activate()) for why Axial and Coronal/Sagittal need DIFFERENT default origins.
     if (view === MPR_VOLUME_VIEW) {
       if (this.isVolumeRendering()) return Promise.resolve(true);
+      const choice = ++this._viewChoices;
       // Resolves with whether 3D shows (applyViewState waits for it).
       const entering = this._enterVolumeRendering().then((shown) => {
         if (!shown && this.active && !this.isVolumeRendering()) {
           // A plane can only come back from the GPU volume (still resident) or the server reformat; with neither
           // (the volume was refused), the pane goes back to the stack rather than label a plane it cannot draw.
-          if (this._canRedrawPlane() && MprController.isMprAvailable(this.controller.selectedSeries, (series, sop) => this.controller.findInstanceMetadataBySop(series, sop))) this.setView("axial");
-          else this.deactivate();
+          // One that was chosen while the volume loaded stays.
+          if (this._canRedrawPlane() && MprController.isMprAvailable(this.controller.selectedSeries, (series, sop) => this.controller.findInstanceMetadataBySop(series, sop))) {
+            if (choice === this._viewChoices) this.setView("axial");
+          } else this.deactivate();
         }
         this.controller.paintToolbar();
         return shown;
@@ -1273,6 +1292,7 @@ class MprController {
       this.controller.paintToolbar();
       return entering;
     }
+    this._viewChoices += 1;
     this._clearVolumeReloadBackoff(); // an explicit action: a failed volume reload may be tried again
     const wasVolume = this.isVolumeRendering();
     this._leaveVolumeRendering();
@@ -1280,11 +1300,14 @@ class MprController {
       // The volume never landed (or the context was lost), or only the downsampled 3D first frame did: planes
       // come from the server until the full volume lands (_applyGpuVolumeTexture turns GPU mode on then).
       this.gpuMode = false;
-      this.buildingVolume = false;
-      this.controller.$root.find(".viewer-mpr-building").css("display", "none");
-      // The 3D render stays on the canvas until the server's plane arrives: hidden meanwhile (cleared when it draws,
-      // or the pane goes back to the stack if it fails).
-      if (this._sourceCanReformat()) this._setAwaitingPlane(true);
+      // Without a server's plane the pane waits for the volume on, and says so.
+      if (this._sourceCanReformat()) {
+        this.buildingVolume = false;
+        this.controller.$root.find(".viewer-mpr-building").css("display", "none");
+        // The 3D render stays on the canvas until the server's plane arrives: hidden meanwhile (cleared when it draws,
+        // or the pane goes back to the stack if it fails).
+        this._setAwaitingPlane(true);
+      }
     }
     this.currentView = view;
     if (MPR_PLANE_VIEWS.includes(view)) this.baseView = view;
@@ -2194,12 +2217,21 @@ class MprController {
 
   // ---- Refusals ----
 
-  // While the first plane is being built, the pane still holds the stack's frame under the plane's labels: hidden
-  // (the image, its presentation-state overlay and the orientation letters, viewer.css .mpr-awaiting-plane) until
+  // While the first plane is being built, the pane still holds the stack's frame under the plane's labels: hidden (the
+  // image, its presentation-state overlay, quality badge and orientation letters, viewer.css .mpr-awaiting-plane) until
   // the plane draws or the pane goes back to the stack, so no label ever sits over a plane it does not describe.
   _setAwaitingPlane(on) {
     const $root = this.controller.$root;
     if ($root && typeof $root.toggleClass === "function") $root.toggleClass("mpr-awaiting-plane", !!on);
+    if (this._awaitingPlane === !!on) return;
+    this._awaitingPlane = !!on;
+    this._tellView();
+  }
+
+  // Another view, or it is (not) there to see now: the layout says both of the pane (layout-state.js).
+  _tellView() {
+    const { controller } = this;
+    if (controller && controller.onPainted) controller.onPainted();
   }
 
   _sourceCanReformat() {

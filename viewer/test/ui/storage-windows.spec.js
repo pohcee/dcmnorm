@@ -461,6 +461,60 @@ test("the layout says ready of a plane and of tiles only while they are there to
   expect(await marks()).toEqual([true, true]);
 });
 
+test("the layout says which plane or volume a pane waits for, and its badge is of nothing else", async ({ page }) => {
+  await ready(page);
+  await page.evaluate(() => window.__s.begin());
+  await near(page, 40, "main");
+  await page.evaluate(() => {
+    const s = window.__s;
+    s.states = (layout) => layout.screens[0].panes.slice(0, 1).map((pane) => [pane.view, pane.state]);
+    s.told = [];
+    s.session.on("layout-changed", (layout) => s.told.push(s.states(layout)));
+    s.view = (name) => void window.DV.viewportGrid.controllers[0].setMprView(name);
+  });
+  const badge = page.locator("#viewer .viewport-pane").first().locator(".hud-quality");
+  const building = page.locator("#viewer .viewport-pane").first().locator(".viewer-mpr-building");
+  await expect(badge).toBeVisible();
+  // An image of the volume that the pane doesn't show has gone: the pane's own is still there.
+  await page.evaluate(() => window.__s.study.withdraw(window.__s.made.stack[3].sop));
+  for (const view of ["axial", "coronal", "3d", "sagittal"]) {
+    await page.waitForTimeout(300); // nothing else is left to tell
+    await page.evaluate((name) => window.__s.view(name), view);
+    await states(page, [[view, "waiting"]]);
+    await expect(badge).toBeHidden();
+    await expect(building, view).toBeVisible();
+  }
+  await page.evaluate(() => window.__s.arrive(window.__s.made.stack[3].sop));
+  await states(page, [["sagittal", "ready"]]);
+  await expect(badge).toBeVisible();
+  // The same where the pane went straight to 3D.
+  await page.evaluate(() => {
+    const s = window.__s;
+    window.DV.viewportGrid.controllers[0].exitMpr();
+    s.study.withdraw(s.made.stack[3].sop);
+    s.view("3d");
+  });
+  await states(page, [["3d", "waiting"]]);
+  await page.evaluate(() => window.__s.view("sagittal"));
+  await states(page, [["sagittal", "waiting"]]);
+  await page.evaluate(() => window.__s.arrive(window.__s.made.stack[3].sop));
+  await states(page, [["sagittal", "ready"]]);
+  await page.waitForTimeout(300);
+  await states(page, [["sagittal", "ready"]]);
+  // One that is there at once is told too, also when the reader turns it.
+  await page.evaluate(() => window.__s.view("coronal"));
+  await states(page, [["coronal", "ready"]]);
+  await page.evaluate(() => window.DV.viewportGrid.controllers[0].mprController.rotate(5, 0));
+  await states(page, [["oblique", "ready"]]);
+  // Back to the stack while a volume is awaited.
+  await page.evaluate(() => window.__s.study.withdraw(window.__s.made.stack[3].sop));
+  await states(page, [["oblique", "waiting"]]);
+  await expect(badge).toBeHidden();
+  await page.evaluate(() => window.DV.viewportGrid.controllers[0].exitMpr());
+  await states(page, [["stack", "ready"]]);
+  await expect(badge).toBeVisible();
+});
+
 // The open study's headers and summary with other details of the patient ("" for none); the host tells of both at once.
 const correctOpen = (page, { name, id, born }) =>
   page.evaluate(([n, i, b]) => {
