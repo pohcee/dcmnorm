@@ -6,11 +6,12 @@ const assert = require("node:assert/strict");
 const path = require("node:path");
 
 const DECODE = path.join(__dirname, "../src/core/decode");
-let V, M, R, wasm;
+let V, M, S, R, wasm;
 
 test.before(async () => {
   V = await import(path.join(DECODE, "registration-volume.js"));
   M = await import(path.join(DECODE, "registration-match.js"));
+  S = await import(path.join(DECODE, "registration-side.js"));
   R = await import("./registration-fixtures.mjs");
   wasm = await (await import("./fixtures.mjs")).loadWasm();
 });
@@ -177,7 +178,7 @@ test("the estimate alone is never believed: one that is sure of itself and wrong
 });
 
 test("what makes a good-looking rigid result poor", () => {
-  const good = { matrix: R.IDENTITY, centerMm: [0, 0, 0], quality: 0.9, qualityLabel: "good", plausible: true, metric: "ncc", bodyOverlapFraction: 0.8, stopReason: "converged", rotationAngleDeg: 2 };
+  const good = { matrix: R.IDENTITY, centerMm: [0, 0, 0], quality: 0.9, qualityLabel: "good", plausible: true, metric: "ncc", normalizedMetric: 0.9, bodyOverlapFraction: 0.8, stopReason: "converged", rotationAngleDeg: 2 };
   const judge = (over, opts = {}) => M.judgeRigid({ ...good, ...over }, { sameModality: true, shared: 100, ...opts });
   assert.deepEqual(judge({}), { qualityLabel: "good", qualityNote: null });
   const poor = (over, note, opts) => {
@@ -192,32 +193,39 @@ test("what makes a good-looking rigid result poor", () => {
   poor({}, /little anatomy in common \(39 mm\)/, { shared: 39 });
   assert.equal(judge({}, { shared: 40 }).qualityLabel, "good");
   poor({ metric: "mattes-mi" }, /don't correlate/);
-  assert.equal(judge({ metric: "mattes-mi" }, { sameModality: false }).qualityLabel, "good");
-  poor({ matrix: R.transform([0, 0, 0], [160, 0, 0]) }, /160 mm sideways/);
-  assert.equal(judge({ matrix: R.transform([0, 0, 0], [0, 0, 400]) }).qualityLabel, "good", "a table can be anywhere along the patient");
+  // A spine that is one vertebra off still correlates somewhat.
+  poor({ normalizedMetric: 0.74 }, /don't correlate/);
+  for (const normalizedMetric of [0.74, undefined]) assert.equal(judge({ metric: "mattes-mi", normalizedMetric }, { sameModality: false }).qualityLabel, "good");
+  for (const mm of [[0, 0, 400], [160, 90, 0]]) assert.equal(judge({ matrix: R.transform([0, 0, 0], mm) }).qualityLabel, "good", "a table can be anywhere");
 });
 
 // What both volumes show under a transform, along the stacks.
 const boxed = (over = {}) => {
   const { depth = 26, step = 4, colDir = [0, 1, 0], rowDir = [1, 0, 0], origin = [-100, -100, 0], normal = [0, 0, 1] } = over;
-  return { width: 51, height: 41, depth, rowSpacingMm: 5, colSpacingMm: 4, rowDir, colDir, modality: "CT", ...over.more, positions: Array.from({ length: depth }, (_, k) => origin.map((v, i) => v + k * step * normal[i])).flat() };
+  return { width: 51, height: 41, depth, rowSpacingMm: 5, colSpacingMm: 4, rowDir, colDir, modality: "CT", rescaleSlope: 1, rescaleIntercept: 0, samples: new Int16Array(51 * 41 * depth), ...over.more, positions: Array.from({ length: depth }, (_, k) => origin.map((v, i) => v + k * step * normal[i])).flat() };
 };
 
 test("the mm that two series have in common under a transform", () => {
   const near = (got, want, why) => assert.ok(Math.abs(got - want) <= 5, `${why}: ${got}, not ${want}`);
   const a = boxed();
-  near(M.sharedMm(a, a, R.IDENTITY), 102, "one place");
-  near(M.sharedMm(a, a, R.transform([0, 0, 0], [0, 0, 70])), 32, "70 mm up");
-  assert.equal(M.sharedMm(a, a, R.transform([0, 0, 0], [0, 0, 120])), 0);
-  assert.equal(M.sharedMm(a, a, R.transform([0, 0, 0], [300, 0, 0])), 0);
-  near(M.sharedMm(a, boxed({ depth: 8 }), R.transform([0, 0, 0], [0, 0, 40])), 32, "a slab inside");
+  const sharedMm = (...args) => (M.sharedPart(...args) || { mm: 0 }).mm;
+  near(sharedMm(a, a, R.IDENTITY), 102, "one place");
+  near(sharedMm(a, a, R.transform([0, 0, 0], [0, 0, 70])), 32, "70 mm up");
+  assert.equal(sharedMm(a, a, R.transform([0, 0, 0], [0, 0, 120])), 0);
+  assert.equal(sharedMm(a, a, R.transform([0, 0, 0], [300, 0, 0])), 0);
+  near(sharedMm(a, boxed({ depth: 8 }), R.transform([0, 0, 0], [0, 0, 40])), 32, "a slab inside");
   // Slices that go down, and a stack that leans over.
-  near(M.sharedMm(a, boxed({ origin: [-100, -100, 100], normal: [0, 0, -1] }), R.IDENTITY), 102, "the other way round");
-  near(M.sharedMm(a, boxed({ normal: [0, 0.3, 1] }), R.IDENTITY), 102, "tilted");
+  near(sharedMm(a, boxed({ origin: [-100, -100, 100], normal: [0, 0, -1] }), R.IDENTITY), 102, "the other way round");
+  near(sharedMm(a, boxed({ normal: [0, 0.3, 1] }), R.IDENTITY), 102, "tilted");
   // Sagittal, 40 mm from side to side, against axial: what they share is narrow along the sagittal stack only.
   const sagittal = boxed({ depth: 10, rowDir: [0, 1, 0], colDir: [0, 0, 1], origin: [-20, -100, -50], normal: [1, 0, 0] });
-  near(M.sharedMm(a, sagittal, R.IDENTITY), 39, "across");
-  near(M.sharedMm(sagittal, a, R.IDENTITY), 39, "across, the other way");
+  near(sharedMm(a, sagittal, R.IDENTITY), 39, "across");
+  near(sharedMm(sagittal, a, R.IDENTITY), 39, "across, the other way");
+  // Where that is, in the fixed patient's mm.
+  const { from, to } = M.sharedPart(a, boxed({ depth: 8 }), R.transform([0, 0, 0], [30, 0, 40]));
+  [-70, -100, 40].forEach((v, i) => near(from[i], v, `from, ${i}`));
+  [100, 100, 68].forEach((v, i) => near(to[i], v, `to, ${i}`));
+  assert.equal(M.sharedPart(a, a, R.transform([0, 0, 0], [300, 0, 0])), null);
 });
 
 // dcmnorm's answers by where a run starts: `multi` of the run from several starts, `from(shift)` of one that starts `shift`
@@ -243,6 +251,8 @@ test("a result is believed when runs that begin clearly apart from it come back 
   const mock = answering({});
   const answer = ask(mock);
   assert.deepEqual([answer.qualityLabel, answer.qualityNote, answer.consistent], ["good", null, true]);
+  assert.equal(answer.sharedMm, M.sharedPart(boxed(), boxed(), R.IDENTITY).mm);
+  assert.deepEqual(answer.checkedPart.to.map(Math.sign), [1, 1, 1]);
   const probes = mock.calls.slice(1).filter((o) => o.volumes[0] === mock.calls[0].volumes[0]);
   const shifts = probes.map((o) => o.initialMatrix[11]);
   for (const mm of [-40, 40]) assert.ok(shifts.includes(mm), `${mm} of ${shifts}`);
@@ -327,6 +337,120 @@ test("the time limit is for all the runs together; what isn't confirmed in time 
   assert.equal(late.calls.length, 2);
   const cut = ask(answering({ from: () => ({ stopReason: "time-limit" }) }));
   assert.deepEqual([cut.qualityLabel, cut.stopReason], ["poor", "time-limit"]);
+});
+
+// ---- left and right ----------------------------------------------------------------------------------------------------
+
+test("a volume as its mirror image: the same samples, x turned about a place", () => {
+  const a = boxed({ rowDir: [0.8, 0.6, 0], colDir: [-0.6, 0.8, 0] });
+  const b = S.mirrored(a, 10);
+  assert.equal(b.samples, a.samples);
+  const at = (v, k, r, c) => [0, 1, 2].map((i) => v.positions[3 * k + i] + r * v.rowSpacingMm * v.colDir[i] + c * v.colSpacingMm * v.rowDir[i]);
+  for (const where of [[0, 0, 0], [3, 7, 20], [25, 40, 50]]) {
+    const [x, y, z] = at(a, ...where);
+    at(b, ...where).forEach((v, i) => assert.ok(Math.abs(v - [20 - x, y, z][i]) < 1e-9));
+  }
+});
+
+// Cylinders (x, y, radius in mm) along the patient, as a CT shows them.
+const cylinders = (list, { size = 200, tilt = 0, table = false } = {}) => {
+  const grid = { cols: size / 5, rows: size / 5, slices: 20, spacing: 5, step: 5, centre: [0, 0, 0], tilt };
+  return R.bodyVolume("CT", { ...grid, value: ([x, y]) => (list.some(([cx, cy, r]) => Math.hypot(x - cx, y - cy) < r) || (table && y > 75 && y < 90) ? 40 : -1000) });
+};
+
+test("what a series shows, by its cross-section", () => {
+  assert.equal(S.bodyPart(cylinders([[0, 0, 60]])), "side", "a limb, air around it");
+  assert.equal(S.bodyPart(cylinders([[0, 0, 60]], { tilt: 1 })), "side", "with the gantry tilted");
+  assert.equal(S.bodyPart(cylinders([[0, 45, 60]])), "side", "cut off behind");
+  assert.equal(S.bodyPart(cylinders([[0, 0, 60]], { size: 110 })), "part", "a small field inside: a limb or a spine");
+  assert.equal(S.bodyPart(cylinders([[0, 0, 90]])), "part", "a head");
+  assert.equal(S.bodyPart(cylinders([[90, 0, 130]])), "side", "a shoulder: air on one side");
+  assert.equal(S.bodyPart(cylinders([[0, 0, 160]], { size: 400 })), "whole");
+  const legs = cylinders([[-80, 0, 60], [80, 0, 60]], { size: 400 });
+  assert.equal(S.bodyPart(legs), "part");
+  assert.equal(S.bodyPart(legs, [-200, 10]), "side", "one of two legs");
+  assert.equal(S.bodyPart(legs, [-500, 500]), "part");
+  assert.equal(S.bodyPart(legs, [500, 501]), "side", "nothing there: refused unless something speaks for it");
+});
+
+test("a limb has to fit better than its mirror image; a head mustn't fit worse; a trunk isn't asked", () => {
+  const limb = cylinders([[0, 0, 60]]);
+  const head = cylinders([[0, 0, 90]]);
+  const trunk = cylinders([[0, 0, 160]], { size: 400 });
+  const run = (normalizedMetric, bodyOverlapFraction = 0.8) => ({ normalizedMetric, bodyOverlapFraction });
+  const judge = (a, b, runs, opts) => S.otherSide(a, b, () => runs, opts);
+  const alike = [run(0.9), run(0.89), run(0.4)];
+  const other = [run(0.9), run(0.5), run(0.93)];
+  const right = [run(0.9), run(0.8), null];
+  for (const pair of [[limb, limb], [limb, trunk], [trunk, limb]]) {
+    assert.equal(judge(...pair, right), null);
+    assert.match(judge(...pair, other), /other side fits better/);
+    assert.match(judge(...pair, alike), /can't be told apart/);
+    assert.match(judge(...pair, [run(0.9), run(0.5), null]), /can't be told apart/, "its mirror image wasn't found");
+    assert.match(judge(...pair, [run(0.9), run(0.8, 0.3)]), /can't be told apart/, "nor there, with little in common");
+    // The files say that it is one side: only images that say otherwise refuse it.
+    assert.equal(judge(...pair, alike, { stated: true }), null);
+    assert.match(judge(...pair, other, { stated: true }), /other side fits better/);
+  }
+  assert.equal(judge(head, head, alike), null);
+  assert.match(judge(head, head, other), /other side fits better/);
+  assert.equal(S.otherSide(trunk, trunk, () => assert.fail("asked")), null);
+  // Two legs in both fields, but one of the one on the other of the other.
+  const legs = cylinders([[-80, 0, 60], [80, 0, 60]], { size: 400 });
+  assert.equal(judge(legs, legs, alike, { shared: [[-200, 200], [-200, 200]] }), null);
+  assert.match(judge(legs, legs, alike, { shared: [[-200, 40], [-40, 200]] }), /can't be told apart/);
+  // PET shows little of a limb's fat: the other one's size counts.
+  assert.equal(S.otherSide({ ...limb, modality: "PT" }, trunk, () => assert.fail("asked")), null);
+});
+
+test("one knee against the same and against the other, each in the middle of the magnet", () => {
+  const grid = { cols: 56, rows: 56, slices: 44, spacing: 2.5, step: 3, centre: [0, 0, 5] };
+  const truth = R.transform([0, 5, -4], [5, -4, 12]);
+  const pair = (other, even = false) => [R.kneeVolume(grid, { side: 1, even }), R.kneeVolume({ ...grid, centre: [3, 2, 20] }, { side: other ? -1 : 1, even }, truth)];
+  const match = (volumes, more = {}) => M.matchVolumes(wasm, ...volumes, { mode: "rigid", ...more });
+  const same = match(pair(false));
+  assert.notEqual(same.qualityLabel, "poor", same.qualityNote);
+  assert.ok(R.errorMm(same.matrix, truth, [0, 0, 0]) < 3, `${R.errorMm(same.matrix, truth, [0, 0, 0])} mm off`);
+  const other = match(pair(true));
+  assert.equal(other.nativeQualityLabel, "good");
+  assert.equal(other.qualityLabel, "poor");
+  assert.match(other.qualityNote, /other side fits better/);
+  assert.ok(M.matchVolumes(wasm, ...pair(true), { mode: "estimate" }).confidence < 0.3);
+  // Knees whose halves are alike: only the files can tell.
+  assert.match(match(pair(false, true)).qualityNote, /can't be told apart/);
+  assert.equal(match(pair(false, true), { sameSide: true }).qualityLabel, "good");
+});
+
+test("one leg on the other, with both in the two fields: not aligned, wherever the tables were", () => {
+  const legs = cylinders([[-80, 0, 60], [80, 0, 60]], { size: 400 });
+  const moved = (mm) => R.transform([0, 0, 0], [mm, 0, 0]);
+  const answer = (mm) => M.matchVolumes(answering({ multi: { matrix: moved(mm) }, from: () => ({ matrix: moved(mm) }), swapped: () => ({ matrix: moved(-mm) }) }), legs, { ...legs }, { mode: "rigid" });
+  assert.equal(answer(5).qualityLabel, "good");
+  for (const mm of [160, -160]) assert.match(answer(mm).qualityNote, /can't be told apart/);
+});
+
+test("two legs of which one fits: not aligned", () => {
+  const legs = cylinders([[-80, 0, 60], [80, 0, 60]], { size: 400 });
+  assert.equal(S.legsApart(legs), true);
+  assert.equal(S.legsApart(legs, [-200, 20]), false, "one of them");
+  assert.equal(S.legsApart(cylinders([[0, 0, 120], [-160, 0, 25], [160, 0, 25]], { size: 400 })), false, "arms beside a chest");
+  assert.equal(S.legsApart(cylinders([[0, 0, 160]], { size: 400 })), false);
+  // Turned about the one leg, the other goes sideways.
+  const about = (degrees) => R.transform([0, 0, degrees], [0, 0, 0], [-80, 0, 0]);
+  const answer = (degrees, moving = { ...legs }) => M.matchVolumes(answering({ multi: { matrix: about(degrees) }, from: () => ({ matrix: about(degrees) }), swapped: () => ({ matrix: about(-degrees) }) }), legs, moving, { mode: "rigid" });
+  assert.equal(answer(1).qualityLabel, "good");
+  assert.match(answer(7).qualityNote, /one leg fits/);
+  assert.equal(answer(1, cylinders([[-80, 0, 60], [80, 0, 60]], { size: 400, table: true })).qualityLabel, "good", "a table isn't a leg");
+});
+
+test("a head, alike on both sides, is registered", () => {
+  const grid = { cols: 76, rows: 84, slices: 50, spacing: 3, step: 3, centre: [0, 10, 330] };
+  const truth = R.transform([3, -2, 5], [6, -4, 9], [0, 10, 330]);
+  const pair = [body("CT", grid), body("CT", { ...grid, centre: [2, 8, 322] }, truth)];
+  assert.deepEqual(pair.map((volume) => S.bodyPart(volume)), ["part", "part"]);
+  const answer = M.matchVolumes(wasm, ...pair, { mode: "estimate" });
+  assert.equal(answer.type, "rigid", answer.qualityNote);
+  assert.ok(R.errorMm(answer.matrix, truth, [0, 10, 330]) < 4);
 });
 
 test("too few slices are refused before anything is matched", () => {

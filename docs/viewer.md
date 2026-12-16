@@ -682,22 +682,34 @@ little. The viewer therefore runs it again from 40, 80 and 120 mm above and belo
 - both series show at least 40 mm of the same anatomy along their slices, and a quarter of the current one's body is in the
   other,
 - the two match well enough, and two scans of one modality correlate,
-- the rotation is under 30 degrees and the shift to the side under 100 mm.
+- the rotation is under 30 degrees,
+- what the two have in common isn't of the other side, as far as the images tell (below).
+
+How far apart the two scanners' tables were doesn't count.
 
 dcmnorm's quick estimate of the shift is never used alone, and the reader's own alignment is one more start, which confirms
 nothing. A series needs at least 5 slices and 25 mm.
 
-On 6,000 synthetic pairs of CT, MR and PT series, a third of them with nothing in common, 1,046 were registered: all within
-4 mm in the anatomy that both series show, up to 19 mm off at the middle of a current series that lies mostly outside it.
-Of those that could have been registered, 4 in 10 stayed "Not aligned". Patients differ from synthetic bodies: a
-registration stays a proposal, check it on the images.
+One knee looks much like the other, and the scanner's coordinates don't say which one it was. The viewer therefore registers
+the prior's mirror image too. For a limb, or a part with air on one side only, the result is used only when the mirror image
+fits clearly worse; for a head, a spine or a hip in a small field when it doesn't fit clearly better. Which of these a series
+shows is told by the images, not by its description. It can't tell apart two knees that look alike both ways, when their files
+don't state a side: they stay "Not aligned". When both files state the same side, this refuses only a mirror image that fits clearly
+better. A side that is stated wrongly, or an orientation that is wrong in the header (a patient who lay the other way round
+than it says), can't be recognised. Where both series show two legs, both legs have to fit.
+
+On 3,000 synthetic pairs of CT, MR and PT series, a third of them with nothing in common, 525 were registered: all within
+6 mm in the anatomy that both series show, up to 13 mm off at the middle of a current series that lies mostly outside it. Of
+1,000 pairs of a left and a right knee, hip, calf or shoulder whose files stated no side, none was registered. The price: of
+the pairs that dcmnorm had right, with 40 mm or more in common, about half stay "Not aligned", and most knees do whose two
+halves are alike. Patients differ from synthetic bodies: a registration stays a proposal, check it on the images.
 
 For local files this runs in a worker of its own, which reads both series from the files, so scrolling and decoding go
 on. It works on both series at about 2 mm: 512 x 512 x 300 becomes 171 x 171 x 150, and a pair of those takes about
 140 MB and some seconds. Longer series are taken coarser, up to 8 mm, and refused beyond that.
 The run ends when one of the two series leaves the screen, Link is turned off, the reader does something else with the
 pair or the study is closed, and the worker ends with the pair, or 30 seconds after its last run. A run that takes over 20
-seconds isn't used. Nothing is stored or sent.
+seconds isn't used; it can end about a second later than that. Nothing is stored or sent.
 
 A source of a host answers `studies.register` itself when it has the `register` capability (`src/viewer/study-source.js`).
 A page that gives the local source its own `createWorker` gives `createRegistrationWorker` too, or it has no registration.

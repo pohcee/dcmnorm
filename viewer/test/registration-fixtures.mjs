@@ -2,6 +2,7 @@
 // head) as a CT, MR or PET would show it, seen through a known rigid transform. No real person, no real anatomy.
 //
 //   bodyVolume(modality, grid, transform?) -> {samples, width, height, depth, ...}: a RegistrationVolume
+//   kneeVolume(grid, {side, even}, transform?) -> the same of one knee, as MR, about its own middle
 //   bodyFiles(wasm, {volume, patientId, study, series, date, ...}) -> [{path, bytes, sop}]: the same as DICOM, a file a slice
 //   transform(degrees, mm, centre?), errorMm(a, b, at)
 
@@ -90,6 +91,7 @@ export function bodyVolume(modality, grid, seen = IDENTITY) {
   const normal = cross(rowDir, colDir);
   const along = normal.map((n, i) => n * step + colDir[i] * tilt);
   const origin = centre.map((c, i) => c - ((cols - 1) * spacing * rowDir[i] + (rows - 1) * rowSpacing * colDir[i] + (slices - 1) * along[i]) / 2);
+  const value = grid.value || VALUE[modality];
   const samples = new Int16Array(cols * rows * slices);
   const positions = [];
   let i = 0;
@@ -98,12 +100,39 @@ export function bodyVolume(modality, grid, seen = IDENTITY) {
     positions.push(...o);
     for (let r = 0; r < rows; r += 1) {
       for (let c = 0; c < cols; c += 1) {
-        samples[i] = Math.round(VALUE[modality](apply(seen, o.map((v, a) => v + c * spacing * rowDir[a] + r * rowSpacing * colDir[a])), i));
+        samples[i] = Math.round(value(apply(seen, o.map((v, a) => v + c * spacing * rowDir[a] + r * rowSpacing * colDir[a])), i));
         i += 1;
       }
     }
   }
   return { samples, width: cols, height: rows, depth: slices, rowSpacingMm: rowSpacing, colSpacingMm: spacing, rowDir, colDir, positions, rescaleSlope: 1, rescaleIntercept: 0, modality };
+}
+
+// One knee about its own middle, y to the back: the inner condyle and the inner half of the calf are the bigger ones, the fibula
+// is outside. `side` 1 or -1; `even`: the two halves are alike.
+function knee([px, y, z], side, even) {
+  const x = px * side;
+  const inner = even ? [22, 21] : [25, 25];
+  const outer = even ? [22, 21] : [20, 17];
+  const rod = (at, r, low, high) => soft(((x - at[0]) / r) ** 2 + ((y - at[1]) / r) ** 2, r) * Math.min(1, Math.max(0, (z - low) / 4)) * Math.min(1, Math.max(0, (high - z) / 4));
+  const bones = [
+    rod([0, 0], 14, 15, 400), ball([x, y, z], [inner[0], 4, 12], [inner[1], 28, 22]), ball([x, y, z], [-outer[0], 2, 14], [outer[1], 24, 19]),
+    ball([x, y, z], [0, 2, -22], [41, 25, 13]), rod([0, 0], 13, -400, -28), ball([x, y, z], [even ? 0 : -7, -42, 16], [17, 9, 19]), even ? 0 : rod([-33, 18], 7, -400, -30),
+  ];
+  const calf = (at, r) => ball([x, y, z], [at, 34, -75], [r, 18, 50]);
+  return {
+    body: soft((x / (60 + 0.06 * z)) ** 2 + (y / (62 + 0.06 * z)) ** 2, 60),
+    bone: Math.min(1, bones.reduce((a, b) => a + b, 0)),
+    muscle: even ? calf(20, 20) + calf(-20, 20) : calf(21, 25) + 0.6 * calf(-22, 17),
+  };
+}
+
+export function kneeVolume(grid, { side, even = false }, seen = IDENTITY) {
+  const value = (p, i) => {
+    const t = knee(p, side, even);
+    return Math.max(0, t.body * 350 + t.bone * 300 - t.muscle * 150 + 10 * noise(i));
+  };
+  return bodyVolume("MR", { ...grid, value }, seen);
 }
 
 /** The volume with its scanner's coordinates moved by `offset` mm: where the table's zero is says nothing of the patient. */

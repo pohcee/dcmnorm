@@ -1134,7 +1134,7 @@ export class WasmStudySource {
   // One series registered to another of the same patient (registration-match.js), in the registration's own worker: the series'
   // image records go there as they are, and their files are read and decoded there.
   async _register(entry, payload) {
-    const { fixed, moving, mode, initialMatrix, priority } = registrationRequest(payload);
+    const { fixed, moving, mode, initialMatrix, sameSide, priority } = registrationRequest(payload);
     const recordsOf = ({ studyInstanceUID, seriesInstanceUID }) => {
       const loaded = this._load(studyInstanceUID);
       const series = (loaded.metadata.series || []).find((s) => String(s.SeriesInstanceUID) === seriesInstanceUID);
@@ -1148,7 +1148,8 @@ export class WasmStudySource {
       // The files a series is made of name it for the worker: a study can gain images.
       const [a, b] = records.map((list) => registrationSeries(list, list.map((r) => r.id).join(" "), { isVideo }));
       const used = new Map(records.flat().map((r) => [r.id, r.frameIndex]));
-      entry.registration = this._registrar.run({ fixed: a, moving: b, mode, initialMatrix, wholeReadMaxBytes: this.wholeReadMaxBytes }, { priority });
+      const message = { fixed: a, moving: b, mode, initialMatrix, sameSide, wholeReadMaxBytes: this.wholeReadMaxBytes };
+      entry.registration = this._registrar.run(message, { priority });
       try {
         return { mode, ...(await entry.registration.promise), fixed, moving };
       } catch (error) {

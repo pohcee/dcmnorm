@@ -111,6 +111,8 @@ test("a prior is registered from its files: the estimate's answer is the rigid t
   assert.equal(rigid.mode, "rigid");
   assert.notEqual(rigid.qualityLabel, "poor");
   assert.ok(R.errorMm(rigid.matrix, move()) < 3);
+  assert.ok(rigid.sharedMm > 100 && rigid.sharedMm < 240, `${rigid.sharedMm} mm`);
+  assert.equal(rigid.checkedPart.from.length, 3);
   assert.equal(started.registration.length, 1, "one worker for both");
   assert.equal(source.stats.decodes, decodes, "the decode workers had nothing to do with it");
 });
@@ -183,8 +185,14 @@ test("the worker is told geometry, modality and where the files are: no patient 
   assert.deepEqual(words.filter((w) => /SYN|1\.2\.826|Patient|UID|2026|1970/i.test(w) && w !== "transferSyntaxUid"), []);
   assert.equal(msg.fixed.modality, "CT");
   assert.equal(msg.fixed.files.length, CT.slices);
+  assert.equal(msg.sameSide, false);
   log[0].answer();
   await answer;
+  const stated = source.wsRequest("studies.register", ask("rigid", 1, 2, { sameSide: true }));
+  await until(() => log[0].jobs.length === 2, "the next one too");
+  assert.equal(log[0].jobs[1].sameSide, true);
+  log[0].answer(undefined, 1);
+  await stated;
 });
 
 test("a cancelled run ends its worker at once; one that waits just leaves the queue", async (t) => {
