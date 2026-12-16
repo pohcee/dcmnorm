@@ -234,29 +234,99 @@ export interface StationScreen {
   mmPerPx?: number;
 }
 
-// ---- 9. Stores and extensions ---------------------------------------------------------------------------------------
+// ---- 9. Config, stores and extensions --------------------------------------------------------------------------------
+
+// The IDs: docs/viewer.md "Configuration" says what each is. The viewer's own lists are src/config/schema.js.
+export type MeasureToolId =
+  | "measure-length" | "measure-angle" | "measure-cobb" | "measure-ellipse" | "measure-rect" | "measure-freehand"
+  | "measure-arrow" | "measure-text";
+/** What a drag can do. */
+export type DragToolId = "scroll" | "window" | "zoom" | "pan" | "rotate" | "crosshair";
+export type ToolId = DragToolId | MeasureToolId
+  | "measure" | "navigate" | "cine" | "transform" | "mpr" | "link" | "fusion" | "overlay" | "tiles" | "metadata"
+  | "histogram" | "save-image" | "save-image-dicom" | "save-movie" | "layout" | "protocol";
+export type CommandId = MeasureToolId | `window-preset-${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}`
+  | "previous-series" | "next-series" | "previous-page" | "next-page" | "previous-image" | "next-image"
+  | "previous-instance" | "next-instance" | "first-image" | "last-image" | "tool-scroll" | "tool-window"
+  | "tool-zoom" | "tool-pan" | "tool-crosshair" | "delete-measurement" | "cancel" | "window-auto"
+  | "window-default" | "key-image" | "link-group" | "volume-3d" | "fusion-toggle" | "fusion-less" | "fusion-more";
+export type PanelId = "series" | "findings" | "report" | "documents";
+export type PatientField = "name" | "id" | "sex" | "birthDate" | "accession";
+/** The first five are the pane's own values, the others plain text. */
+export type OverlayField =
+  | "series" | "image" | "quality" | "window" | "zoom" | "patientName" | "patientId" | "patientBirthDate"
+  | "studyDate" | "studyDescription" | "accession";
+export type ThemeToken =
+  | "primary" | "background" | "backgroundDeep" | "text" | "textMuted" | "border" | "card" | "bar" | "font";
+export type DateFormat = "YYYYMMDD" | "YYYY-MM-DD" | "MM/DD/YYYY";
+export type AllowId =
+  | "save" | "measure" | "keyImages" | "registrationStore" | "editOrgProtocols" | "exportImage" | "exportMovie";
+export type Corner = "tl" | "tr" | "bl" | "br";
+/** A value, or `null` for the viewer's own again. */
+type OrOwn<T> = { [K in keyof T]?: T[K] | null };
 
 /**
- * Not used yet: `mount` has no `stores` option. Today's stores are `plugins` (index.d.ts), whose methods and answers
- * are others.
+ * What the viewer shows and how it behaves (docs/viewer.md "Configuration"). `null`, for a key or for a member of one, is
+ * the viewer's own again; but `notice: null` is no notice, and `null` for one command is a command without a key.
  */
+export interface ViewerConfig {
+  tools?: OrOwn<{
+    hide: ToolId[];
+    mouse: OrOwn<{
+      left: DragToolId | MeasureToolId | "measure";
+      middle: DragToolId;
+      right: DragToolId;
+      wheel: "scroll" | "zoom";
+    }>;
+  }> | null;
+  /** "Shift+Z", "F2", "ArrowUp". */
+  shortcuts?: Partial<Record<CommandId, string | null>> | null;
+  /** By modality. */
+  windowPresets?: Record<string, { name: string; center: number; width: number }[] | null> | null;
+  panels?: OrOwn<{ hide: PanelId[]; open: Exclude<PanelId, "documents">[] }> | null;
+  /** In this order; the name comes first when it is left out. */
+  patientBar?: PatientField[] | null;
+  overlay?: { corner: Corner; fields: OverlayField[] }[] | null;
+  dateFormat?: DateFormat | null;
+  theme?: OrOwn<Record<ThemeToken, string>> | null;
+  notice?: string | null;
+  /** `false` hides the feature. It is no access control: that is the host's, behind its sink and stores. */
+  allow?: OrOwn<Record<AllowId, boolean>> | null;
+}
+
+/** Where the host keeps things (docs/viewer.md "Stores"). Each goes before the plugin of the same name. */
 export interface ViewerStores {
   protocols?: {
     list(): Promise<Protocol[]>;
-    create(protocol: Protocol): Promise<Protocol>;
-    update(id: string, protocol: Protocol, version: number): Promise<Protocol>;
-    remove(id: string): Promise<void>;
-    reorder(scope: ProtocolScope, ids: string[]): Promise<void>;
+    /** `create` and `update` without an answer: the list is read again. */
+    create(protocol: Protocol): Promise<Protocol | void>;
+    /** The whole protocol. Reject with `status: 409` when the stored one is newer than `version`. */
+    update(id: string, protocol: Protocol, version?: number): Promise<Protocol | void>;
+    remove(id: string): Promise<unknown>;
+    reorder(scope: ProtocolScope, ids: string[]): Promise<Protocol[] | void>;
   };
+  /**
+   * `false` refuses, as a rejection does. With `{ status: 409, registration }` as the rejection, the stored one is shown:
+   * it is newer than `version`, or there is one already where `put` has a new one.
+   */
   registrations?: {
-    list(studyUids: string[]): Promise<object[]>;
-    put(registration: object): Promise<object>;
-    remove(id: string): Promise<void>;
-    storeToStudy?(id: string): Promise<void>;
+    list(studyUids: string[]): Promise<StoredRegistration[]>;
+    /** Without a `version` it is a new record. The answer is the stored one, with its version. */
+    put(registration: StoredRegistration): Promise<Partial<StoredRegistration> | void | false>;
+    /** `version`: that of the record the reader saw, for a host that gives versions. */
+    remove(id: string, version?: number): Promise<unknown>;
+    storeToStudy?(id: string): Promise<unknown>;
   };
   /** The reader's own settings. Never patient data. */
-  preferences?: { load(): Promise<object>; save(partial: object): Promise<void> };
-  identity?: { current(): Identity | null };
+  preferences?: { load(): Promise<object | null | void>; save(partial: object): Promise<unknown> };
+  identity?: { current(): Identity | null | Promise<Identity | null> };
+}
+
+/** The same `id` for the same pair of frames. A host that keeps versions gives each record its `version`. */
+export interface StoredRegistration {
+  id: string;
+  version?: number;
+  [member: string]: unknown;
 }
 
 /** Not used yet: `mount` has no `extensions` option. What `session` will give an extension isn't described here. */

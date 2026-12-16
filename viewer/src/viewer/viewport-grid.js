@@ -554,16 +554,20 @@ class ViewportGrid {
       if (typeof ViewerReporting !== "undefined" && ViewerReporting.handleHotkey) ViewerReporting.handleHotkey(event);
     };
 
-    this._onShortcutKeyDown = (event) => {
-      if (event.ctrlKey || event.metaKey || event.altKey || movieDialogOpen()) return;
-      const target = DV.eventElement(event);
+    this._onShortcutKeyDown = (pressed) => {
+      const modified = pressed.ctrlKey || pressed.metaKey || pressed.altKey;
+      if ((modified && !DV.viewerConfig) || movieDialogOpen()) return;
+      const target = DV.eventElement(pressed);
       if (!target || DV.isField(target)) return;
       // Adjusting or previewing a registration: Enter/Esc and the arrow keys are its own first, whatever kind the active
       // pane is (the adjustment acts on its own pane, not the active one).
-      if (this.paneLink.registration && this.paneLink.registration.handleKey(event)) {
-        event.preventDefault();
+      if (!modified && this.paneLink.registration && this.paneLink.registration.handleKey(pressed)) {
+        pressed.preventDefault();
         return;
       }
+      // From here on the keys are the commands' own: what the host's config gave a command stands for it.
+      const event = DV.viewerConfig ? DV.viewerConfig.command(pressed) : pressed;
+      if (!event) return;
       // Tools by viewport kind (viewport-kinds.js): a key that stands for a control the active pane's kind can't use
       // does nothing there, before any tool, measuring, key image or navigation dispatch below.
       if (typeof DV.ViewportKinds !== "undefined") {
@@ -958,7 +962,8 @@ class ViewportGrid {
     const HUD_MENUS = ".hud-registration, [data-hud-menu]";
     viewportArea.on("click", HUD_MENUS, (event) => {
       event.stopPropagation();
-      if (typeof DV.ViewportContextMenu === "undefined") return;
+      // A line of a tool that the host's config hides is text (src/config/apply.js).
+      if (typeof DV.ViewportContextMenu === "undefined" || event.currentTarget.hasAttribute("data-dv-plain")) return;
       const paneIndex = this.controllers.indexOf(controller);
       if (paneIndex < 0) return;
       this.setActiveIndex(paneIndex);
@@ -989,7 +994,9 @@ class ViewportGrid {
       const paneIndex = this.controllers.indexOf(controller);
       if (paneIndex < 0) return;
       this.setActiveIndex(paneIndex);
-      DV.ViewportContextMenu.open({ grid: this, controller, clientX: event.clientX, clientY: event.clientY });
+      const { clientX, clientY } = event;
+      const open = () => DV.ViewportContextMenu.open({ grid: this, controller, clientX, clientY });
+      if (!controller.deferMenu(open)) open();
     });
 
     // Auto-populate a newly-created pane from the CURRENT study's (pane 0's) own series, continuing on from
@@ -1043,6 +1050,11 @@ class ViewportGrid {
     this._updatePriorLabels();
   }
 
+  // What the panes say of their studies, again: a study's metadata, the date format or the host's config changed.
+  refreshStudyText() {
+    this._updatePriorLabels();
+  }
+
   // A label in the HUD of every pane showing a study other than the one this viewer was opened
   // for (with panes on several screens, each must say which study it shows): "PRIOR <date>"
   // only when that study is dated before the opened one, otherwise just its date.
@@ -1056,15 +1068,11 @@ class ViewportGrid {
       const $label = controller.$root.find(".hud-prior");
       if ($label.text() !== label) $label.text(label);
       $label.toggleClass("hidden", !label);
+      if (DV.viewerConfig) DV.viewerConfig.paintPane(controller.$root[0], entry && entry.metadata);
     });
     this._updatePatientLines();
     // The documents window and its button follow the study of the active pane (src/viewer/documents-window.js).
     if (this.onStudyContext) this.onStudyContext();
-  }
-
-  // The panes' labels again: a study's metadata changed, or the way dates are written.
-  refreshLabels() {
-    this._updatePriorLabels();
   }
 
   // Whose study a pane or its overlay shows, in its HUD, when the source says it is the open patient's and its header

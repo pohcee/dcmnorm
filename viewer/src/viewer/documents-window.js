@@ -391,7 +391,18 @@
       if (grid.onStudyContext === update) grid.onStudyContext = previousHook;
     }
 
-    return { update, open, close, destroy, isOpen, count: () => last.length, list: () => last.slice() };
+    function refresh() {
+      const config = root.DV && root.DV.viewerConfig;
+      if (isOpen() && config && config.panelOff("documents")) {
+        close();
+        say("The documents window was closed: documents were switched off");
+      } else if (isOpen()) {
+        const { entry, list } = compute();
+        if (entry && list.length) render(entry, list);
+      }
+    }
+
+    return { update, refresh, open, close, destroy, isOpen, count: () => last.length, list: () => last.slice() };
   }
 
   let page = null;
@@ -420,6 +431,7 @@
       button.textContent = "Documents (0)";
       const toolbar = bar && bar.querySelector(".patient-info-toolbar");
       if (bar) bar.insertBefore(button, toolbar || null);
+      if (root.DV && root.DV.viewerConfig) root.DV.viewerConfig.paint(); // the host's config may hide it
     }
     const mine = create({ win: root, grid, studyStore, source, button, setStatus, events: doc });
     const onHide = () => mine.close();
@@ -438,5 +450,10 @@
     if (page) page.close();
   }
 
-  return { listDocuments, windowTitle, windowName, create, init, close: closePage, destroy: destroyPage };
+  // The date format changed: the open window says its dates in it.
+  function refresh() {
+    if (page) page.refresh();
+  }
+
+  return { refresh, listDocuments, windowTitle, windowName, create, init, close: closePage, destroy: destroyPage };
 });

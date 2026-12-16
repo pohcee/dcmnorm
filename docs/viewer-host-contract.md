@@ -471,7 +471,7 @@ interface ViewerConfig {
 ```ts
 stores: {
   protocols?:     { list(): Promise<Protocol[]>; create(p); update(id, p, version); remove(id); reorder(scope, ids) },
-  registrations?: { list(studyUids: string[]); put(r); remove(id); storeToStudy?(id) },
+  registrations?: { list(studyUids: string[]); put(r); remove(id, version?); storeToStudy?(id) },
   preferences?:   { load(): Promise<object>; save(partial): Promise<void> },
   identity?:      { current(): { name: string; id?: string } | null },
 }

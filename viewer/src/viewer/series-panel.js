@@ -66,6 +66,13 @@ class SeriesPanel {
     $("#study-count").text(String(relatedStudies.length));
   }
 
+  // The date format changed: the studies stay as they are, open or not.
+  refreshDates() {
+    this.panels.forEach(({ $panel, summary }) => {
+      $panel.find(".study-panel-date").text(seriesPanelFormatStudyDate(summary.studyDate) || "Unknown date");
+    });
+  }
+
   // A study's series list changed (StudyStore.reloadStudyMetadata): rebuilds that study's thumbnails only.
   refreshStudy(studyUid) {
     const record = this.panels.get(studyUid);

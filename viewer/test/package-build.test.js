@@ -134,6 +134,7 @@ test("the types: a host's code compiles, and they name exactly what each entry p
   const host = path.join(tmp, "host");
   fs.copyFileSync(path.join(__dirname, "types/host.ts"), path.join(host, "host.ts"));
   const { ERROR_CODES } = await import("../src/errors.js");
+  const schema = await import("../src/config/schema.js");
   // What the modules export, from their text: ./prepare loads dcmnorm-wasm, which Node can't fetch.
   const esbuild = require("esbuild");
   const exportsOf = async (file) => {
@@ -144,6 +145,19 @@ test("the types: a host's code compiles, and they name exactly what each entry p
   let text = `import type { ErrorCode } from "dcmnorm-viewer";\n`;
   text += `type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;\n`;
   text += `const codes: Same<ErrorCode, ${ERROR_CODES.map((c) => `"${c}"`).join(" | ")}> = true;\nvoid codes;\n`;
+  // Every ID a config takes, as src/config/schema.js has it.
+  const lists = {
+    ToolId: schema.TOOL_IDS, CommandId: schema.COMMAND_IDS, PanelId: schema.PANEL_IDS, AllowId: schema.ALLOW,
+    PatientField: schema.PATIENT_FIELDS, OverlayField: schema.OVERLAY_FIELDS, Corner: schema.CORNERS,
+    DateFormat: schema.DATE_FORMATS, ThemeToken: schema.THEME_TOKENS, DragToolId: schema.MOUSE_TOOLS.right,
+    MeasureToolId: schema.MEASURE_TOOLS.map((name) => `measure-${name}`),
+  };
+  for (const [i, [type, ids]] of Object.entries(lists).entries()) {
+    text += `import type { ${type} } from "dcmnorm-viewer";\n`;
+    text += `const id${i}: Same<${type}, ${ids.map((id) => `"${id}"`).join(" | ")}> = true;\nvoid id${i};\n`;
+  }
+  text += `import type { ViewerConfig } from "dcmnorm-viewer";\n`;
+  text += `const keys: Same<keyof ViewerConfig, ${schema.CONFIG_KEYS.map((k) => `"${k}"`).join(" | ")}> = true;\nvoid keys;\n`;
   const entries = [["", "src/index.js"], ["/prepare", "src/prepare/index.js"], ["/hanging", "src/hanging/index.js"]];
   for (const [i, [name, module]] of entries.entries()) {
     const names = await exportsOf(module);

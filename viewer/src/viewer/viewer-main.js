@@ -70,7 +70,7 @@ function onStudyMetadataChanged(event) {
   if (entry && entry.metadata && uid === openStudyUid) renderStudyMeta(entry.metadata);
   if (viewportGrid) {
     viewportGrid.reindexStudySeries(event.detail.studyInstanceUID, event.detail.seriesRemap);
-    viewportGrid.refreshLabels();
+    viewportGrid.refreshStudyText();
   }
   if (hangingController) {
     hangingController.remapStudySeries(uid, event.detail.seriesRemap);
@@ -149,13 +149,18 @@ const formatDate = (yyyymmdd) => DVDateFormat.format(yyyymmdd);
 // study date/description in this bar would be ambiguous about which study it refers to.
 // Patient identity (name/ID/sex/DOB) is the same across every related study, so it's the
 // only thing that still makes sense to show once, globally, here.
+// Which ones, and their order, are the host's (config.patientBar, src/config/).
+const PATIENT_ROWS = {
+  name: (m) => ["name", "Patient", m.PatientName],
+  id: (m) => ["id", "ID", m.PatientID],
+  sex: (m) => ["sex", "Sex", m.PatientSex],
+  birthDate: (m) => ["dob", "DOB", formatDate(m.PatientBirthDate)],
+  accession: (m) => ["accession", "Accession", m.AccessionNumber],
+};
+
 function renderStudyMeta(metadata) {
-  const rows = [];
-  if (metadata.PatientName) rows.push(["name", "Patient", metadata.PatientName]);
-  if (metadata.PatientID) rows.push(["id", "ID", metadata.PatientID]);
-  if (metadata.PatientSex) rows.push(["sex", "Sex", metadata.PatientSex]);
-  if (metadata.PatientBirthDate) rows.push(["dob", "DOB", formatDate(metadata.PatientBirthDate)]);
-  if (metadata.AccessionNumber) rows.push(["accession", "Accession", metadata.AccessionNumber]);
+  const fields = DV.viewerConfig ? DV.viewerConfig.patientFields() : Object.keys(PATIENT_ROWS);
+  const rows = fields.map((field) => PATIENT_ROWS[field](metadata)).filter(([, , value]) => value);
 
   // The name's title is everything: sex and accession leave the row when space is short (ToolbarOverflow),
   // the name may truncate; name, ID and DOB always show.
@@ -351,6 +356,44 @@ function initStudyTools({ say }) {
   } catch (error) {
     console.error("Error initializing the report tab:", error);
   }
+  if (DV.viewerConfig) DV.viewerConfig.paint();
+}
+
+// The host changed its config (session.configure), or its preferences came: what is on screen is drawn by it again.
+function followConfig(mine, changed) {
+  if (!mine.live()) return;
+  initStudyTools(mine); // a feature that wasn't allowed until now
+  if (window.DVFindingsPanel) DVFindingsPanel.configChanged();
+  if (DV.KeyImages) DV.KeyImages.refresh();
+  // What is open and no longer offered ends. A menu shows what there was.
+  if (changed) {
+    if (DV.ViewportContextMenu) DV.ViewportContextMenu.close();
+    $(".kis-menu").remove();
+  }
+  if (window.DVStudySave) DVStudySave.refresh();
+  const movie = $("#movie-save-modal").data("bs.modal"); // not shown: it is closing, with the movie saved or given up
+  if (movie && movie.isShown && !DV.viewerConfig.allowed("exportMovie")) {
+    movie.hide(); // its own end: a movie being made goes with it
+    setStatusText("Not saved: saving movies was switched off");
+  }
+  DVHangingDialogs.configChanged();
+  DVDocumentsWindow.refresh();
+  viewportGrid.paneLink.registration.configChanged();
+  viewportGrid.paneLink.refreshOverlays();
+  for (const controller of viewportGrid.controllers) controller.configChanged();
+  viewportGrid.refreshStudyText();
+  const entry = studyStore.getEntry(getStudyUid());
+  if (entry && entry.metadata) renderStudyMeta(entry.metadata);
+}
+
+// Every date on screen again, in the format there is now.
+function followDateFormat(mine) {
+  if (!mine.live()) return;
+  const entry = studyStore.getEntry(getStudyUid());
+  if (entry && entry.metadata) renderStudyMeta(entry.metadata);
+  seriesPanel.refreshDates();
+  viewportGrid.refreshStudyText();
+  DVDocumentsWindow.refresh();
 }
 
 // The WasmSource: no connection; the status label says where the images come from.
@@ -403,6 +446,8 @@ function startViewer(source, studyUid, { station = null, events = null } = {}) {
   // Built-in protocols + the user's own: the host's protocolStore plugin, else localStorage.
   const plugins = DV.DcmnormViewer ? DV.DcmnormViewer.plugins() : {};
   const hangingStore = plugins.protocolStore || DVHangingProtocols.createStore();
+  const canOrg = () => (hangingStore.hasOrg || DV.hasPerm("viewer.protocols_org", clientConfig))
+    && (!DV.viewerConfig || DV.viewerConfig.allowed("editOrgProtocols"));
   hangingController = new DV.HangingController({
     grid: viewportGrid,
     studyStore,
@@ -413,10 +458,10 @@ function startViewer(source, studyUid, { station = null, events = null } = {}) {
     onSave: () => DVHangingDialogs.openSave({
       store: hangingStore,
       controller: hangingController,
-      canOrg: DV.hasPerm("viewer.protocols_org", clientConfig),
+      canOrg,
       setStatus: mine.say,
     }),
-    onManage: () => DVHangingDialogs.openManage({ store: hangingStore }),
+    onManage: (id) => DVHangingDialogs.openManage({ store: hangingStore, canOrg, id }),
   });
   surfaceManager = new DV.SurfaceManager({
     grid: viewportGrid,
@@ -441,11 +486,10 @@ function startViewer(source, studyUid, { station = null, events = null } = {}) {
   const windowsReady = surfaceManager.prepare().catch((error) => {
     console.warn("[screens] the other screens are not used:", error && error.message ? error.message : error);
   });
-  const offDates = DVDateFormat.onChange(() => {
-    const entry = studyStore && studyStore.getEntry(openStudyUid);
-    if (mine.live() && entry && entry.metadata) renderStudyMeta(entry.metadata);
-    if (mine.live()) viewportGrid.refreshLabels();
-  });
+  const unfollow = [
+    DV.viewerConfig && DV.viewerConfig.onChange((changed) => followConfig(mine, changed)),
+    DVDateFormat.onChange(() => followDateFormat(mine)),
+  ];
   initStudyTools(mine);
   DVDocumentsWindow.init({ grid: viewportGrid, studyStore, source: studySource, setStatus: mine.say });
 
@@ -498,7 +542,7 @@ function startViewer(source, studyUid, { station = null, events = null } = {}) {
       // First: every window is blank before anything else is done.
       () => { windows = surfaceManager.close(); },
       () => layoutState.close(),
-      offDates,
+      ...unfollow.filter(Boolean),
       () => ofSession.release(),
       () => window.removeEventListener("beforeunload", onLeaving, { capture: true }),
       () => window.removeEventListener("pagehide", onLeaving),
@@ -536,8 +580,32 @@ function startViewer(source, studyUid, { station = null, events = null } = {}) {
 
 if (typeof module !== "undefined" && module.exports) module.exports = { VIEWER_CLIENT_CONFIG, viewerClientConfig };
 
+// session.hanging (src/index.js): a protocol of the reader's or the organisation's shown in "Manage my
+// protocols" -> whether there is one to show.
+function editProtocol(id) {
+  if (!hangingController) return false;
+  const found = hangingController.store.list().some((p) => p.id === id && p.scope !== "builtin");
+  if (found) hangingController.onManage(id);
+  return found;
+}
+
+// ... and what is on screen saved as one: { name, scope, auto, match }, name required.
+async function saveProtocol(given) {
+  if (!hangingController) throw new Error("no study is open");
+  const controller = hangingController;
+  if (given.scope === "org" && !(DV.DcmnormViewer && DV.DcmnormViewer.plugins().protocolStore)) {
+    throw new Error("Only the host's protocol store keeps the organisation's protocols, and there is none.");
+  }
+  if (given.scope === "org" && DV.viewerConfig && !DV.viewerConfig.allowed("editOrgProtocols")) {
+    throw new Error("The organisation's protocols can't be made or changed here.");
+  }
+  const saved = await DVHangingDialogs.saveAs({ store: controller.store, controller, given });
+  if (!controller.closed) controller.markSaved(saved);
+  return saved;
+}
+
 // What other files use.
-Object.assign(DV, { setStatusText, clearStatusTextOf, getStudyUid, getViewportSize, wirePage, startViewer });
+Object.assign(DV, { setStatusText, clearStatusTextOf, getStudyUid, getViewportSize, wirePage, startViewer, editProtocol, saveProtocol });
 for (const [name, get] of Object.entries({
   studySource: () => studySource,
   studyStore: () => studyStore,

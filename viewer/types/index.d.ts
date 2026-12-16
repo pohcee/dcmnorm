@@ -7,6 +7,8 @@ import type {
   StoredObject,
   StudySink,
   StudyStorage,
+  ViewerConfig,
+  ViewerStores,
   WorkerReadable,
 } from "./contract.js";
 
@@ -44,6 +46,8 @@ export interface MountOptions {
   plugins?: ViewerPlugins;
   /** The other screens, with a window for each (docs/viewer.md "More than one screen"). */
   station?: HostStation;
+  config?: ViewerConfig;
+  stores?: ViewerStores;
   branding?: Branding;
   /** `false`: none. Default: one in IndexedDB. */
   frameIndexCache?: FrameIndexCache | false;
@@ -71,6 +75,19 @@ export interface ViewerSession {
     list(): { screenId: string; state: "open" | "blank" | "closed" }[];
     /** Closes them; after `close()` those that no later session has. */
     closeAll(): void;
+  };
+  /** Changes the config: what `partial` names, the rest stays. `null` puts the viewer's own back (ViewerConfig). */
+  configure(partial: ViewerConfig): void;
+  readonly hanging: {
+    /** Shows a protocol in "Manage my protocols"; whether there is one. */
+    edit(id: string): boolean;
+    /** Stores what is on the screens as a protocol. */
+    saveCurrentAs(given: {
+      name: string;
+      scope?: "personal" | "org";
+      auto?: boolean;
+      match?: Protocol["match"];
+    }): Promise<Protocol>;
   };
   /** Closes the viewer and leaves the element empty. The windows on other screens stay open, blank. */
   close(): Promise<void>;

@@ -1074,7 +1074,8 @@
     const tileCell = !only && tiles && tiles.active && typeof tiles.cellAtClient === "function" ? tiles.cellAtClient(clientX, clientY) : -1;
     const tileMiss = !only && !!(tiles && tiles.active) && tileCell < 0;
     const state = readState({ grid, controller, ownerDoc: root.document, tileCell, tileMiss });
-    const items = only ? (ONLY[only] ? ONLY[only](state) : []) : buildItems(state);
+    const all = only ? (ONLY[only] ? ONLY[only](state) : []) : buildItems(state);
+    const items = DV.viewerConfig ? DV.viewerConfig.menuItems(all) : all;
     if (!items.length) return false;
 
     const menu = renderMenu(doc, items);

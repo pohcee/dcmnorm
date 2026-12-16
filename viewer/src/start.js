@@ -28,6 +28,8 @@
 //               (hanging-protocol-client.js): load, refresh, list, save, update, remove, reorder, on.
 //               registrationStore replaces the page's memory registration store and offers "Save registration to
 //               study": list, save, remove, store, each resolving { status, body } (registration-controller.js).
+//               reporting is the host's own: no Report tab.
+//               mount() makes protocolStore, registrationStore and identity of its option `stores` (src/config/stores.js).
 //     branding  a Partial<Branding> (src/viewer/branding.js) applied to the viewer's markup.
 //     frameIndexCache  passed to DVStudySource.wasm: a FrameIndexCache (src/core/index/frame-index-cache.js), or false
 //               (no frame-index cache); default: the IndexedDB one.
@@ -217,7 +219,9 @@
     var hostSink = opts.sink && typeof opts.sink === "object" ? opts.sink : null;
     // localStorage is looked up lazily (and guarded) by the identity: reading it throws where storage is blocked, and the
     // viewer must still open there (the name then lasts for the page; drafts say they are unavailable).
-    var identity = plugins.identity || (root.DVIdentity ? root.DVIdentity.local(function () { return root.localStorage; }) : null);
+    var identity = plugins.identity || (root.DVIdentity ? root.DVIdentity.local(function () {
+      return DV.viewerConfig ? DV.viewerConfig.storage() : root.localStorage;
+    }) : null);
     current = { session: session, plugins: plugins, sink: hostSink, identity: identity, frameIndexCache: opts.frameIndexCache || null };
 
     var missing = missingFeatures(root);

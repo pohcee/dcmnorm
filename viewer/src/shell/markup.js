@@ -628,7 +628,8 @@ export const MARKUP = `
         </div>
         <div class="modal-body">
           <input type="text" class="form-control" id="dv-identity-name" maxlength="64" autocomplete="name"
-            placeholder="Your name" aria-label="Your name">
+            placeholder="Your name" aria-label="Your name" aria-describedby="dv-identity-note">
+          <p class="help-block" id="dv-identity-note" hidden></p>
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-default" id="dv-identity-cancel">Cancel</button>

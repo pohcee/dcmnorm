@@ -10,10 +10,16 @@
 //   session.contract  "1.0", the contract version (major.minor)
 //   session.opened    resolves with { studyUid } once the study is open
 //   session.on(name, fn), session.layout, session.windows   src/start.js
+//   session.configure(partial)  changes options.config while the viewer runs: what `partial` names, the rest stays
+//   session.hanging   .edit(id) shows a hanging protocol in the viewer's dialog -> whether there is one;
+//                     .saveCurrentAs({ name, scope, auto, match }) -> Promise of the protocol saved of what is on screen
 //   session.close()   closes the viewer and leaves the element empty; then mount works again, there or elsewhere
+// options.config (src/config/schema.js) is the host's settings, options.stores (src/config/stores.js) where it keeps
+// things. What of them can't be used is named on the console and left out: it never keeps the study from opening.
 // One viewer at a time on a page: mount rejects while one is there.
 // An error the host can act on has a `code`: DV_CONTRACT_MISMATCH (options.storage is of another contract major;
 // nothing was drawn), DV_UNSUPPORTED.
+import { viewerConfig } from "./config/apply.js";
 import { CONTRACT_MISMATCH, UNSUPPORTED } from "./errors.js";
 import { MARKUP } from "./shell/markup.js";
 import { loadScripts } from "./shell/load.js";
@@ -77,7 +83,9 @@ function takePresses(root) {
       // A page can turn the viewer after it is mounted: a measurement would be drawn elsewhere than it is made.
       const told = root.querySelector(".viewer-turned");
       if (told) told.remove();
-      if (event.button !== 0 || !event.target.closest(".viewport-area") || !DV.isTurned()) return;
+      // The other buttons have a tool only by the config: without one the right one opens the pane's menu.
+      const draws = event.button === 0 || viewerConfig.mouseMode(event.button);
+      if (!draws || !event.target.closest(".viewport-area") || !DV.isTurned()) return;
       event.preventDefault();
       event.stopPropagation();
       const note = root.appendChild(document.createElement("div"));
@@ -112,7 +120,7 @@ export function load(element) {
 
 /**
  * @param {Element} element the element the viewer fills; what it holds is replaced
- * @param {object} [options] DcmnormViewer.start's options (src/start.js)
+ * @param {object} [options] DcmnormViewer.start's options (src/start.js), config and stores
  * @returns {Promise<object>} the session
  */
 export async function mount(element, options = {}) {
@@ -125,6 +133,7 @@ export async function mount(element, options = {}) {
   let unbind = null;
   // Lets go of everything: a host may keep the closed session.
   const unmount = () => {
+    viewerConfig.close();
     if (unbind) unbind();
     discard(root);
     root = unbind = DV.root = mounted = null;
@@ -136,11 +145,22 @@ export async function mount(element, options = {}) {
     if (DV.isTurned()) throw coded(UNSUPPORTED, TURNED);
     takePresses(root);
     unbind = bindPage();
-    const session = await DV.DcmnormViewer.start(options);
+    const plugins = viewerConfig.open(root, options);
+    const session = await DV.DcmnormViewer.start({ ...options, plugins: { ...options.plugins, ...plugins } });
     root.style.visibility = "";
     let close = session.close;
     let closing = null;
     session.contract = CONTRACT;
+    session.configure = (partial) => {
+      if (!closing) viewerConfig.configure(partial);
+    };
+    session.hanging = {
+      edit: (id) => !closing && DV.editProtocol(id),
+      saveCurrentAs: async (given) => {
+        if (closing) throw new Error("the viewer is closed");
+        return DV.saveProtocol(given || {});
+      },
+    };
     session.close = () => {
       if (!closing) {
         closing = close().finally(unmount);

@@ -344,3 +344,31 @@ test("close() removes the study-metadata listener", async () => {
     else globalThis.document = before;
   }
 });
+
+// ---- a record that another reader changed, or that the host has already ----------------------------------------------
+
+test("another stored registration of the pair: theirs is shown with its version, and the status line says why", async () => {
+  const side = (forUid) => ({ studyUid: STUDY, forUid });
+  const theirs = { id: "H1", version: 4, moving: side(MOVING_FOR), fixed: side(FIXED_FOR), matrix: FR.frTranslation([9, 0, 0]), source: "manual", type: "translation" };
+  for (const [reason, said] of [
+    [undefined, /changed by another reader: theirs is shown/],
+    ["Another one is stored.", /^Another one is stored\.$/],
+  ]) {
+    await withPage({}, async () => {
+      const refused = { status: 409, body: { registration: theirs }, ...(reason ? { reason } : {}) };
+      for (const action of ["store", "save", "remove"]) {
+        const { registration, registry, moving, fixed, status } = rig();
+        const own = { ...theirs, id: "own", version: 1, matrix: FR.frTranslation([3, 0, 0]) };
+        registration.api = { save: async () => refused, store: async () => refused, remove: async () => refused };
+        registration._studyStore = registration.api;
+        registration._adoptRecord(own, { force: true });
+        if (action === "store") await registration.saveToStudy(moving.controller);
+        else if (action === "save") await registration._persist(MOVING_FOR, FIXED_FOR);
+        else await registration.reset({ moving, fixed, pairKey: PAIR }, fixed);
+        assert.equal(registration.records.get(PAIR).version, 4, action);
+        assert.equal(FR.frTranslationOf(registry.getEdge(MOVING_FOR, FIXED_FOR).matrix)[0], 9, action);
+        assert.match(status.at(-1), said, action);
+      }
+    });
+  }
+});
