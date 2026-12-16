@@ -973,6 +973,7 @@ fn wsi_applies_the_optical_path_icc_profile_and_falls_back_to_top_level() {
     let mut expected = reference.bytes.clone();
     super::render::icc_profile_to_srgb_transform(&p3)
         .unwrap()
+        .unwrap()
         .transform(&mut expected)
         .unwrap();
     assert_ne!(expected, reference.bytes);

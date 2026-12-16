@@ -1029,30 +1029,35 @@ fn render_single_frame(
 
     if options.apply_icc_profile && rendered.samples_per_pixel == 3 {
         if let Some(profile) = read_icc_profile_bytes(object).as_deref().or(slide_icc) {
-            apply_icc_profile_bytes(profile, &mut rendered.bytes);
+            apply_icc_profile_bytes(profile, &mut rendered.bytes)?;
         }
     }
 
     Ok(rendered)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "render"))]
 fn apply_embedded_icc_profile(object: &DefaultDicomObject, rgb_bytes: &mut [u8]) {
     if let Some(icc_profile_bytes) = read_icc_profile_bytes(object) {
-        apply_icc_profile_bytes(&icc_profile_bytes, rgb_bytes);
+        let _ = apply_icc_profile_bytes(&icc_profile_bytes, rgb_bytes);
     }
 }
 
 /// Converts interleaved 8-bit RGB in place from the profile to sRGB. A buffer that isn't whole pixels, or a
-/// profile that can't be parsed or applied, leaves the pixels as they are.
-fn apply_icc_profile_bytes(icc_profile_bytes: &[u8], rgb_bytes: &mut [u8]) {
+/// profile that can't be parsed or applied, leaves the pixels as they are. Returns
+/// `RenderError::FeatureDisabled` when built without the `render` feature.
+fn apply_icc_profile_bytes(
+    icc_profile_bytes: &[u8],
+    rgb_bytes: &mut [u8],
+) -> Result<(), RenderError> {
     if rgb_bytes.is_empty() || !rgb_bytes.len().is_multiple_of(3) {
-        return;
+        return Ok(());
     }
-    let Some(transform) = icc_profile_to_srgb_transform(icc_profile_bytes) else {
-        return;
+    let Some(transform) = icc_profile_to_srgb_transform(icc_profile_bytes)? else {
+        return Ok(());
     };
     let _ = transform.transform(rgb_bytes);
+    Ok(())
 }
 
 #[cfg(feature = "render")]
@@ -1084,24 +1089,29 @@ impl IccTransform {
     }
 }
 
-/// An in-place 8-bit RGB transform from an ICC profile to sRGB (perceptual intent), or `None`
-/// when the profile can't be parsed or transformed (or when built without the `render` feature) -
-/// the same rules as the embedded top-level profile. Shared with `super::wsi`, whose profile
-/// lives in the OpticalPathSequence item and is built once per stitched image rather than per tile.
+/// An in-place 8-bit RGB transform from an ICC profile to sRGB (perceptual intent), or `Ok(None)`
+/// when the profile can't be parsed or transformed - the same rules as the embedded top-level
+/// profile. Returns `Err(RenderError::FeatureDisabled)` when built without the `render` feature so
+/// callers never silently receive unconverted samples when an embedded profile is present. Shared
+/// with `super::wsi`, whose profile lives in the OpticalPathSequence item and is built once per
+/// stitched image rather than per tile.
 #[cfg(feature = "render")]
-pub(crate) fn icc_profile_to_srgb_transform(icc_profile_bytes: &[u8]) -> Option<IccTransform> {
-    let input_profile = ColorProfile::new_from_slice_with_options(
+pub(crate) fn icc_profile_to_srgb_transform(
+    icc_profile_bytes: &[u8],
+) -> Result<Option<IccTransform>, RenderError> {
+    let Ok(input_profile) = ColorProfile::new_from_slice_with_options(
         icc_profile_bytes,
         ParsingOptions {
             max_profile_size: 32 * 1024 * 1024,
             ..Default::default()
         },
-    )
-    .ok()?;
+    ) else {
+        return Ok(None);
+    };
 
     let output_profile = ColorProfile::new_srgb();
 
-    input_profile
+    Ok(input_profile
         .create_transform_8bit(
             Layout::Rgb,
             &output_profile,
@@ -1112,12 +1122,16 @@ pub(crate) fn icc_profile_to_srgb_transform(icc_profile_bytes: &[u8]) -> Option<
             },
         )
         .ok()
-        .map(IccTransform)
+        .map(IccTransform))
 }
 
 #[cfg(not(feature = "render"))]
-pub(crate) fn icc_profile_to_srgb_transform(_icc_profile_bytes: &[u8]) -> Option<IccTransform> {
-    None
+pub(crate) fn icc_profile_to_srgb_transform(
+    _icc_profile_bytes: &[u8],
+) -> Result<Option<IccTransform>, RenderError> {
+    Err(RenderError::FeatureDisabled(
+        "ICC color profile conversion requires the `render` feature",
+    ))
 }
 
 fn read_icc_profile_bytes(object: &DefaultDicomObject) -> Option<Vec<u8>> {
@@ -3707,6 +3721,25 @@ mod tests {
         let resize_err = render_dicom_frame_pixels(&object, &resize_options)
             .expect_err("resizing should refuse when `render` is disabled");
         assert!(matches!(resize_err, RenderError::FeatureDisabled(_)));
+
+        let mut rgb = read_dicom_file(fixture("rgb_interleaved.dcm"))
+            .expect("RGB fixture should be readable");
+        rgb.put(DataElement::new(
+            tags::ICC_PROFILE,
+            VR::OB,
+            PrimitiveValue::from(vec![0xAAu8; 64]),
+        ));
+        let icc_err = render_dicom_frame_pixels(&rgb, &options)
+            .expect_err("applying an embedded ICC profile should refuse when `render` is disabled");
+        assert!(matches!(icc_err, RenderError::FeatureDisabled(_)));
+
+        let no_icc_options = RenderPipelineOptions {
+            apply_icc_profile: false,
+            ..Default::default()
+        };
+        let no_icc = render_dicom_frame_pixels(&rgb, &no_icc_options)
+            .expect("explicitly disabling apply_icc_profile should succeed without `render`");
+        assert!(!no_icc.bytes.is_empty());
     }
 }
 

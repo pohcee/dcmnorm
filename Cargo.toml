@@ -50,7 +50,9 @@ homepage = "https://github.com/pohcee/dcmnorm"
 default = ["render", "jpeg-ls-codec", "jpeg-xl-codec", "jpeg-xl-threads", "jpeg2000-openjpeg-encode", "video-codec", "video-h264", "video-hevc"]
 # PNG/JPEG frame encoding, resizing (`image`), and ICC color-profile transforms (`moxcms`).
 # Consumers that only parse, transcode, or inspect DICOM (without rendering encoded images)
-# can omit this via `default-features = false` to drop `image`, `moxcms`, and `pxfm`.
+# can omit this via `default-features = false` to drop `image`, `moxcms`, and `pxfm`. When
+# omitted, PNG/JPEG encoding, image resizing, and ICC profile application (when a profile is
+# present and `apply_icc_profile` is enabled) return `RenderError::FeatureDisabled`.
 render = ["dep:image", "dep:moxcms"]
 kakadu-ffi = []
 # Our own video codecs (crates/dcmnorm-video, pure Rust). video-codec reads and writes MPEG-2, and
