@@ -138,6 +138,27 @@ const brightFrom = (page, [insideX, insideY]) =>
 for (const dpr of [1, 2]) {
   test.describe(`at ${dpr} device pixel${dpr > 1 ? "s" : ""} per px`, () => {
     test.use({ deviceScaleFactor: dpr });
+    for (const [name, geometry] of [["square pixels", {}], ["pixels twice as high as wide", { rowMm: 4, colMm: 2 }]]) {
+      test(`the image is drawn in one place, whatever it is drawn from: ${name}`, async ({ page }, testInfo) => {
+        await openGrid(page, testInfo, { ...geometry, ...CORNER });
+        const area = await pane(page);
+        const at = (p) => placeOf({ ...area, x: 0, y: 0 }, p);
+        for (const tier of ["volume", "frame"]) {
+          await show(page, 3, tier);
+          const [x, y] = await brightFrom(page, at([12.5, 9.5]));
+          expect(Math.abs(x - at([5, 4])[0]), `${tier}: column 5 begins at ${x}`).toBeLessThan(1.1);
+          expect(Math.abs(y - at([5, 4])[1]), `${tier}: row 4 begins at ${y}`).toBeLessThan(1.1);
+        }
+        // Through a colour map, which another program draws.
+        await show(page, 3, "volume");
+        await page.evaluate(() => globalThis.DV.PaneFusion.for(globalThis.DV.viewportGrid.controllers[0]).setBaseColormap("hot-iron"));
+        await show(page, 4, "volume");
+        const [x, y] = await brightFrom(page, at([12.5, 9.5]));
+        expect(Math.abs(x - at([5, 4])[0]), `colour map: column 5 begins at ${x}`).toBeLessThan(1.1);
+        expect(Math.abs(y - at([5, 4])[1]), `colour map: row 4 begins at ${y}`).toBeLessThan(1.1);
+      });
+    }
+
     test("a frame of a stack's texture is drawn in the same place", async ({ page }, testInfo) => {
       await openGrid(page, testInfo, { modality: "OT", ...CORNER });
       await show(page, 3, "stack");
@@ -146,6 +167,77 @@ for (const dpr of [1, 2]) {
       const [x, y] = await brightFrom(page, at([12.5, 9.5]));
       expect(Math.abs(x - at([5, 4])[0])).toBeLessThan(1.1);
       expect(Math.abs(y - at([5, 4])[1])).toBeLessThan(1.1);
+    });
+
+    for (const size of ["a whole pane", "a pane under 256 px"]) {
+      test(`MPR: the plane drawn, the value under the pointer and the patient's place agree in ${size}`, async ({ page }, testInfo) => {
+        await openGrid(page, testInfo, { rowMm: 4, colMm: 2, stepMm: 2.5, origin: [-11, 7, 30] });
+        if (size !== "a whole pane") {
+          await page.evaluate(() => Object.assign(globalThis.DV.viewportGrid.controllers[0].$root.find(".viewport-area")[0].style, { width: "210px", height: "170px", flex: "none" }));
+          await page.waitForTimeout(700);
+        }
+        await page.evaluate(() => globalThis.DV.viewportGrid.controllers[0].setMprView("coronal"));
+        await page.waitForFunction(() => { const m = globalThis.DV.viewportGrid.controllers[0].mprController; return m.active && m.gpuMode && !m.buildingVolume; }, null, { timeout: 30000 });
+        // The plane through the centres of row 7.
+        await page.evaluate(() => globalThis.DV.viewportGrid.controllers[0].mprController.setDepthFromPatientPoint([0, 7 + 7 * 4, 0]));
+        const area = await pane(page);
+        // Fitted as the viewer fits it: the whole volume's width (16 x 2 mm) and height (9 steps of 2.5 mm) in the pane, its
+        // middle in the middle of the pane; the patient's left is on the right, the head at the top.
+        const view = [Math.max(Math.floor(area.width), 256), Math.max(Math.floor(area.height), 256)];
+        const mm = Math.max(32 / view[0], 22.5 / view[1]) / Math.min(area.width / view[0], area.height / view[1]);
+        const placeAt = (c, k) => [area.x + area.width / 2 + ((c - 8) * 2) / mm, area.y + area.height / 2 - ((k - 5) * 2.5) / mm];
+        const inside = [[0, 4], [3, 2], [7, 6], [12, 7], [15, 5]].flatMap(([c, k]) => [[0.06, 0.06], [0.94, 0.94]].map(([u, v]) => ({ c, k, at: [c + u, k + v] })));
+        const seen = await probeAt(page, inside.map((p) => placeAt(...p.at)));
+        expect(seen).toEqual(inside.map(({ c, k }) => valueOf(c, 7, k)));
+        // In the middle column of the pane (column 8's left edge), the value is 4.5 slices' where slices 4 and 5 meet (k = 5):
+        // with the window there, the plane is bright from the last slice (the head, at the top) down to it.
+        const turns = await page.evaluate(async () => {
+          const c = globalThis.DV.viewportGrid.controllers[0];
+          c.updateWindowLevel(4.5 * 192 + 7 * 16 + 7.5, 4);
+          await new Promise((r) => requestAnimationFrame(r));
+          const canvas = c.getGpuCanvasElement();
+          const k = canvas.width / c.$root.find(".viewport-area")[0].getBoundingClientRect().width;
+          const g = new OffscreenCanvas(canvas.width, canvas.height).getContext("2d");
+          c.mprController._drawGpuPlane();
+          g.drawImage(canvas, 0, 0);
+          const { data } = g.getImageData(Math.floor(canvas.width / 2), 0, 1, canvas.height);
+          let top = 0;
+          while (top < canvas.height && data[4 * top] < 128) top += 1;
+          let y = top;
+          while (y < canvas.height && data[4 * y] >= 128) y += 1;
+          return { head: top / k, middle: y / k };
+        });
+        expect(Math.abs(turns.middle - (placeAt(8, 5)[1] - area.y))).toBeLessThan(1.1);
+        // The plane ends one step past the last slice's centre (k = 9.5).
+        expect(Math.abs(turns.head - Math.max(0, placeAt(8, 10.5)[1] - area.y))).toBeLessThan(1.1);
+      });
+    }
+  });
+}
+
+for (const dpr of [1, 2]) {
+  test.describe(`3D at ${dpr} device pixel${dpr > 1 ? "s" : ""} per px`, () => {
+    test.use({ deviceScaleFactor: dpr });
+    test("the volume is as large as its mm per px says", async ({ page }, testInfo) => {
+      await openGrid(page, testInfo, { value: () => 1000 });
+      const seen = await page.evaluate(async () => {
+        const c = globalThis.DV.viewportGrid.controllers[0];
+        await c.toggleVolumeRendering();
+        const mpr = c.mprController;
+        for (let i = 0; i < 200 && (mpr.buildingVolume || !mpr.gpuMode); i += 1) await new Promise((r) => setTimeout(r, 50));
+        mpr.setVolumePreset(mpr.getVolumePresets().find((p) => p.mode === "mip").id);
+        mpr.setWindowLevel(0, 20);
+        mpr._drawGpuVolume("full");
+        const canvas = c.getGpuCanvasElement();
+        const g = new OffscreenCanvas(canvas.width, canvas.height).getContext("2d");
+        g.drawImage(canvas, 0, 0);
+        const row = g.getImageData(0, Math.floor(canvas.height / 2), canvas.width, 1).data;
+        let lit = 0;
+        for (let x = 0; x < canvas.width; x += 1) lit += row[4 * x] >= 128 ? 1 : 0;
+        return { width: (lit * c.$root.find(".viewport-area")[0].getBoundingClientRect().width) / canvas.width, mm: mpr.spacingMm };
+      });
+      // From the front: 16 columns of 3 mm.
+      expect(Math.abs(seen.width - (16 * 3) / seen.mm)).toBeLessThan(2.5);
     });
   });
 }

@@ -55,7 +55,7 @@ uniform float uSliceSpacingMm;
 uniform vec3 uPlaneOrigin;
 uniform vec3 uPlaneRowDir;
 uniform vec3 uPlaneColDir;
-uniform float uPlaneSpacingMm;
+uniform vec2 uPlaneSpacingMm;
 uniform float uWindowCenter;
 uniform float uWindowWidth;
 uniform bool uInvert;
@@ -131,8 +131,8 @@ void main() {
   vec3 colDir = normalize(uPlaneColDir);
   vec3 planeNormal = normalize(cross(rowDir, colDir));
   vec3 world = uPlaneOrigin
-    + rowDir * (col - uCanvasSize.x * 0.5) * uPlaneSpacingMm
-    + colDir * (row - uCanvasSize.y * 0.5) * uPlaneSpacingMm;
+    + rowDir * (col - uCanvasSize.x * 0.5) * uPlaneSpacingMm.x
+    + colDir * (row - uCanvasSize.y * 0.5) * uPlaneSpacingMm.y;
 
   // Both layers project the same slab (thin plane = one sample) along the plane's normal, each skipping its own
   // out-of-volume samples.
@@ -251,7 +251,7 @@ DV.GpuVolumeRenderer.prototype._drawFusedPlane = function (params) {
   gl.uniform3fv(u.uPlaneOrigin, params.origin);
   gl.uniform3fv(u.uPlaneRowDir, DV.normalize3(params.rowDir));
   gl.uniform3fv(u.uPlaneColDir, DV.normalize3(params.colDir));
-  gl.uniform1f(u.uPlaneSpacingMm, params.spacingMm);
+  gl.uniform2fv(u.uPlaneSpacingMm, DV.gpuPlaneSpacing(this.canvas, params));
   const windowCenter = params.windowCenter != null ? params.windowCenter : meta.defaultWindowCenter;
   const windowWidth = params.windowWidth != null ? params.windowWidth : meta.defaultWindowWidth;
   gl.uniform1f(u.uWindowCenter, windowCenter != null ? windowCenter : 0);

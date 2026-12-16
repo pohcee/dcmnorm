@@ -49,6 +49,7 @@ function pane(MprController, { view, paneSize }) {
       studyStore: { setSeriesVolumeBuilt() {} },
       updateQualityHud() {},
       showGpuCanvas() {},
+      getViewportSize: () => ({ width: paneSize.size, height: paneSize.size }),
     },
     ensureGpuRenderer: () => renderer,
     _gpuVolumeCacheKey: () => "k",

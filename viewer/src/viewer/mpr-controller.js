@@ -673,11 +673,14 @@ class MprController {
     const preset = this.vrPreset;
     const windowCenter = this.windowCenter != null ? this.windowCenter : renderer.volumeMeta.defaultWindowCenter;
     const windowWidth = this.windowWidth != null ? this.windowWidth : renderer.volumeMeta.defaultWindowWidth;
+    const view = this.controller.getViewportSize();
     return {
       origin: this.origin,
       rowDir: this.rowDir,
       colDir: this.colDir,
       spacingMm: this.spacingMm,
+      viewWidth: view.width,
+      viewHeight: view.height,
       mode: preset.mode,
       lookupTable: this._vrLookupTable,
       lookupKey: preset.id,
@@ -1700,11 +1703,14 @@ class MprController {
       this._drawGpuVolume("full");
       return;
     }
+    const view = this.controller.getViewportSize();
     this.gpuRenderer.drawPlane({
       origin: this.origin,
       rowDir: this.rowDir,
       colDir: this.colDir,
       spacingMm: this.spacingMm,
+      viewWidth: view.width,
+      viewHeight: view.height,
       windowCenter: this.windowCenter,
       windowWidth: this.windowWidth,
       slabThicknessMm: this.slabThicknessMm,
@@ -1883,32 +1889,20 @@ class MprController {
     if (!geometry) return null;
     const metadata = this.controller.findInstanceMetadataBySop(seriesInfo.seriesInstanceUID, sopInstanceUID);
     const ipp = metadata ? DV.splitDicomMultiValue(metadata.ImagePositionPatient) : [];
-    if (ipp.length < 3) return null;
     const inPlaneCenterOffset = computeInPlaneCenterOffset(metadata, geometry.rowDir, geometry.colDir);
-    const origin = inPlaneCenterOffset ? mprAdd(ipp, inPlaneCenterOffset) : ipp;
-
-    // Same "fit the volume's own physical extent to the viewport" math as _computeFitSpacingMm,
-    // but stateless (geometry.extentHalfVectors comes from a fresh checkGeometry() call here, not
-    // this.extentHalfVectors, which is only ever populated by activate()).
-    const viewport = this.controller.getViewportSize();
-    let spacingMm = null;
-    if (geometry.extentHalfVectors && viewport.width > 0 && viewport.height > 0) {
-      const projectedExtentMm = (direction) =>
-        geometry.extentHalfVectors.reduce((sum, half) => sum + Math.abs(mprDot(half, direction)), 0) * 2;
-      const widthMm = projectedExtentMm(geometry.rowDir);
-      const heightMm = projectedExtentMm(geometry.colDir);
-      if (widthMm > 0 && heightMm > 0) {
-        spacingMm = Math.max(widthMm / viewport.width, heightMm / viewport.height);
-      }
-    }
-    if (!spacingMm) spacingMm = this._estimateSpacingMm(seriesInfo);
+    if (ipp.length < 3 || !inPlaneCenterOffset) return null;
+    const origin = mprAdd(ipp, inPlaneCenterOffset);
+    // The image's own pixels, fitted into the pane as its other pictures are (its texture, its rendered image): the
+    // overlays, the measurements and the probe all take the pane for those Columns x Rows square pixels.
+    const [rowSpacingMm, spacingMm] = DV.splitDicomMultiValue(metadata.PixelSpacing).map(Number);
 
     const resolvedWindowCenter = windowCenter != null ? windowCenter : renderer.volumeMeta.defaultWindowCenter;
     const resolvedWindowWidth = windowWidth != null ? windowWidth : renderer.volumeMeta.defaultWindowWidth;
 
     renderer.resize();
     renderer.drawPlane({
-      origin, rowDir: geometry.rowDir, colDir: geometry.colDir, spacingMm,
+      origin, rowDir: geometry.rowDir, colDir: geometry.colDir, spacingMm, rowSpacingMm,
+      viewWidth: Number(metadata.Columns), viewHeight: Number(metadata.Rows),
       windowCenter: resolvedWindowCenter, windowWidth: resolvedWindowWidth,
       slabThicknessMm: 0, slabProjection: "mip",
       fusion: this._fusionParams(),

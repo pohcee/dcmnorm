@@ -1126,8 +1126,12 @@ class GpuVolumeRenderer {
    * convention exactly (row/colDir need not be pre-normalized - the shader normalizes them).
    *
    * params: { origin: [x,y,z], rowDir: [x,y,z], colDir: [x,y,z], spacingMm,
+   *           rowSpacingMm = spacingMm, viewWidth, viewHeight,
    *           windowCenter, windowWidth, slabThicknessMm = 0, slabProjection = "mip",
    *           interpolation = "trilinear" }
+   * The plane is a picture of viewWidth x viewHeight pixels, each spacingMm wide and rowSpacingMm high, its middle at
+   * `origin`, fitted into the canvas (gpuPlaneSpacing): what the pane's overlays take it for, whatever the canvas's
+   * size in device pixels. Without a view size, the canvas's own pixels are that picture.
    * interpolation "nearest" samples the nearest voxel (texelFetch); anything else is the R16F
    * texture's hardware trilinear filter. mpr-controller.js's GPU mode draws trilinear
    * always: it has no settle pass that would replace a nearest-sampled drag frame.
@@ -1166,7 +1170,7 @@ class GpuVolumeRenderer {
     gl.uniform3fv(u.uPlaneOrigin, params.origin);
     gl.uniform3fv(u.uPlaneRowDir, normalize3(params.rowDir));
     gl.uniform3fv(u.uPlaneColDir, normalize3(params.colDir));
-    gl.uniform1f(u.uPlaneSpacingMm, params.spacingMm);
+    gl.uniform2fv(u.uPlaneSpacingMm, gpuPlaneSpacing(this.canvas, params));
 
     const windowCenter = params.windowCenter != null ? params.windowCenter : meta.defaultWindowCenter;
     const windowWidth = params.windowWidth != null ? params.windowWidth : meta.defaultWindowWidth;
@@ -1200,7 +1204,7 @@ class GpuVolumeRenderer {
    * through the whole volume (both sides of the plane), so MPR's trackball, orientation cube and labels serve as
    * the 3D camera as they are.
    *
-   * params: { origin, rowDir, colDir, spacingMm,
+   * params: { origin, rowDir, colDir, spacingMm, viewWidth, viewHeight (as drawPlane's),
    *           mode: "composite" | "mip" | "minip" | "average",
    *           lookupTable (composite: RGBA8 Uint8Array, transfer-functions.js vrBuildLookupTable), lookupKey,
    *           tfLow, tfWidth (composite: the physical range the table spans now, i.e. the pane's window),
@@ -1251,7 +1255,7 @@ class GpuVolumeRenderer {
     gl.uniform3fv(u.uPlaneOrigin, params.origin);
     gl.uniform3fv(u.uPlaneRowDir, rowDir);
     gl.uniform3fv(u.uPlaneColDir, colDir);
-    gl.uniform1f(u.uPlaneSpacingMm, params.spacingMm / renderScale);
+    gl.uniform1f(u.uPlaneSpacingMm, gpuPlaneSpacing(this.canvas, params)[0] / renderScale);
 
     const stepMm = params.stepMm > 0 ? params.stepMm : Math.max(0.05, Math.min(meta.rowSpacingMm, meta.colSpacingMm, meta.sliceSpacingMm || Infinity) * 0.75);
     gl.uniform1f(u.uStepMm, stepMm);
@@ -3105,6 +3109,13 @@ function gpuWindowWidth(width, fromRange) {
   return fromRange && width > 0 && width < 1 ? -width : Math.max(width, 0);
 }
 
+// The mm a canvas pixel covers, [along rowDir, along colDir], for a picture of viewWidth x viewHeight pixels of
+// spacingMm x rowSpacingMm fitted into the canvas as `object-fit: contain` fits an image (drawPlane, drawVolume).
+function gpuPlaneSpacing(canvas, { spacingMm, rowSpacingMm, viewWidth, viewHeight }) {
+  const fit = viewWidth > 0 && viewHeight > 0 ? Math.min(canvas.width / viewWidth, canvas.height / viewHeight) : 1;
+  return [spacingMm / fit, (rowSpacingMm > 0 ? rowSpacingMm : spacingMm) / fit];
+}
+
 const VOLUME_UNIFORM_NAMES = [
   "uVolume", "uVolumeDims", "uValueScale", "uNearest", "uCanvasSize",
   "uOrigin", "uRowVector", "uColVector", "uSliceNormal",
@@ -3138,7 +3149,7 @@ uniform float uSliceSpacingMm;
 uniform vec3 uPlaneOrigin;
 uniform vec3 uPlaneRowDir;
 uniform vec3 uPlaneColDir;
-uniform float uPlaneSpacingMm;
+uniform vec2 uPlaneSpacingMm; // per canvas pixel: along the row, along the column
 
 uniform float uWindowCenter;
 uniform float uWindowWidth;
@@ -3191,7 +3202,7 @@ bool inTexelBounds(vec3 texelPos) {
 
 void main() {
   // Reproduces dicom_io::volume::reformat_plane_values' own per-pixel world-point math:
-  // world = origin + rowDir*(col-halfWidth)*spacing + colDir*(row-halfHeight)*spacing.
+  // world = origin + rowDir*(col-halfWidth)*spacing.x + colDir*(row-halfHeight)*spacing.y.
   // gl_FragCoord's origin is bottom-left; row 0 (top of the reformatted image, matching the
   // CPU path's row-major raster order) is the LARGEST fragment y.
   vec2 fragXY = gl_FragCoord.xy;
@@ -3204,8 +3215,8 @@ void main() {
   vec3 colDir = normalize(uPlaneColDir);
   vec3 planeNormal = normalize(cross(rowDir, colDir));
   vec3 world = uPlaneOrigin
-    + rowDir * (col - halfWidth) * uPlaneSpacingMm
-    + colDir * (row - halfHeight) * uPlaneSpacingMm;
+    + rowDir * (col - halfWidth) * uPlaneSpacingMm.x
+    + colDir * (row - halfHeight) * uPlaneSpacingMm.y;
 
   float value;
   if (uSlabSamples <= 1) {
@@ -3714,7 +3725,7 @@ if (typeof module !== "undefined" && module.exports) {
     gpuFloatToHalfBits, gpuHalfBitsToFloat, gpuHalfSortKey, gpuHalfSortKeyToBits, gpuConvertSamplesToHalf,
     gpuRebiasedLayerRescale, gpuVolumeConversionPlan, gpuAutoWindowFromHistogram, gpuGraySamplesFromBytes, gpuGunzipBytes, gpuFrameId, gpuPixelChecksum,
     GpuSlabLayerReader, gpuIsSlabSource, gpuConvertGraySlab, gpuConvertRgbSlab, gpuColorFormat, gpuIsColorSampleFormat,
-    GpuTextureRegistry, GpuSharedContext, gpuParseSharedSwitch, gpuScaledSize, gpuWindowWidth, VOLUME_RENDER_FS, VOLUME_RENDER_MODE_CODES, gpuSharedContextEnabled, gpuPaneContextsShared, GPU_CONTEXT_STATS,
+    GpuTextureRegistry, GpuSharedContext, gpuParseSharedSwitch, gpuScaledSize, gpuWindowWidth, gpuPlaneSpacing, VOLUME_RENDER_FS, VOLUME_RENDER_MODE_CODES, gpuSharedContextEnabled, gpuPaneContextsShared, GPU_CONTEXT_STATS,
     _resetGpuSharedSwitchForTests: () => { gpuSharedSwitchMemo = null; },
   };
 }
@@ -3724,5 +3735,5 @@ Object.assign(DV, { GpuVolumeRenderer, gpuRebiasedLayerRescale, gpuGunzipBytes, 
   GPU_CONTEXT_STATS, gpuCountContext, gpuCreateContext, gpuCompileProgram, gpuCollectUniformLocations,
   gpuSharedContextEnabled, gpuPaneContextsShared, GpuSharedContext, gpuIsColorSampleFormat, gpuColorFormat,
   gpuStackTextureRangeReadable, normalize3, SLAB_PROJECTION_CODES, FULLSCREEN_TRIANGLE_VS, VOI_WINDOW_GLSL,
-  gpuWindowWidth });
+  gpuWindowWidth, gpuPlaneSpacing });
 })((globalThis.DV = globalThis.DV || {}));
