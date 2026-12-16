@@ -244,6 +244,7 @@ fn native_signed_8bit_matches_legacy() {
     assert!(values.iter().any(|&v| v < 0.0) && values.iter().any(|&v| v > 0.0));
 }
 
+#[cfg(feature = "render")]
 #[test]
 fn dx2_takes_the_legacy_route() {
     // dx2.dcm declares BitsStored 14 over a wider JPEG 2000 codestream: decode_into turns it
@@ -446,7 +447,12 @@ fn matches_legacy_rgb() {
             continue;
         }
         let object = read_dicom_bytes(&bytes).unwrap();
-        if decode_frame_texture_rgb_values(&object, 0).is_err() {
+        let legacy_ok = if facts.has_icc_profile {
+            decode_frame_rgb_values(&object, 0).is_ok()
+        } else {
+            decode_frame_texture_rgb_values(&object, 0).is_ok()
+        };
+        if !legacy_ok {
             // Today's path can't decode it either (a damaged fixture).
             continue;
         }
@@ -729,6 +735,7 @@ fn enhanced_bytes() -> Vec<u8> {
     bytes
 }
 
+#[cfg(feature = "render")]
 #[test]
 fn single_frame_part10_renders_the_same() {
     let enhanced = enhanced_bytes();
@@ -773,6 +780,7 @@ fn single_frame_part10_renders_the_same() {
     }
 }
 
+#[cfg(feature = "render")]
 #[test]
 fn single_frame_part10_keeps_every_item_of_the_span() {
     let bytes = split_fragments();
@@ -871,6 +879,7 @@ fn png_of(object: &DefaultDicomObject, frame_index: usize) -> Vec<u8> {
 /// Explicit VR Big Endian stores 8-bit Pixel Data as OW: bytes swapped within each 16-bit word
 /// (dcmnorm's transcoder writes it so). The frame routes must undo the swap, as the whole-file
 /// path does: every frame byte-for-byte equal to the little-endian source's.
+#[cfg(feature = "render")]
 #[test]
 fn big_endian_8bit_ow_matches_little_endian() {
     for name in ["sc.dcm", "rgb_interleaved.dcm", "us.dcm", "us2.dcm"] {
@@ -917,6 +926,7 @@ fn big_endian_8bit_ow_matches_little_endian() {
 
 /// PALETTE COLOR takes the legacy route: a big-endian OW frame as its own object maps the same
 /// indices through the palette as the little-endian source.
+#[cfg(feature = "render")]
 #[test]
 fn big_endian_8bit_ow_palette_legacy_route() {
     let source = palette_sc();
@@ -933,6 +943,7 @@ fn big_endian_8bit_ow_palette_legacy_route() {
 }
 
 /// explicit_vr_be.dcm stores its 8-bit Pixel Data as OB: nothing is swapped.
+#[cfg(feature = "render")]
 #[test]
 fn big_endian_8bit_ob_is_not_swapped() {
     let bytes = std::fs::read(fixture("explicit_vr_be.dcm")).unwrap();

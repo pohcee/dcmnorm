@@ -8,9 +8,13 @@ use dcmnorm_dictionary::{tags, uids};
 use dcmnorm_encoding::transfer_syntax::{Codec, TransferSyntaxIndex};
 use dcmnorm_object::DefaultDicomObject;
 use dcmnorm_transcode::{one_bit, TransferSyntaxRegistry};
+#[cfg(feature = "render")]
 use image::codecs::jpeg::JpegEncoder;
+#[cfg(feature = "render")]
 use image::codecs::png::PngEncoder;
+#[cfg(feature = "render")]
 use image::{ColorType, GrayImage, ImageEncoder, RgbImage};
+#[cfg(feature = "render")]
 use moxcms::{ColorProfile, Layout, ParsingOptions, RenderingIntent, TransformOptions};
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
@@ -400,7 +404,7 @@ fn finish_frame(
         draw_bounding_boxes(&mut frame, on_frame, color);
     }
     let frame = crop_rendered_frame(frame, options.region.as_ref())?;
-    let mut frame = maybe_resize_frame(frame, options);
+    let mut frame = maybe_resize_frame(frame, options)?;
     if !on_tile {
         if warn {
             redact::warn_of_boxes_beside(on_frame, frame.width.into(), frame.height.into());
@@ -1025,34 +1029,41 @@ fn render_single_frame(
 
     if options.apply_icc_profile && rendered.samples_per_pixel == 3 {
         if let Some(profile) = read_icc_profile_bytes(object).as_deref().or(slide_icc) {
-            apply_icc_profile_bytes(profile, &mut rendered.bytes);
+            apply_icc_profile_bytes(profile, &mut rendered.bytes)?;
         }
     }
 
     Ok(rendered)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "render"))]
 fn apply_embedded_icc_profile(object: &DefaultDicomObject, rgb_bytes: &mut [u8]) {
     if let Some(icc_profile_bytes) = read_icc_profile_bytes(object) {
-        apply_icc_profile_bytes(&icc_profile_bytes, rgb_bytes);
+        let _ = apply_icc_profile_bytes(&icc_profile_bytes, rgb_bytes);
     }
 }
 
 /// Converts interleaved 8-bit RGB in place from the profile to sRGB. A buffer that isn't whole pixels, or a
-/// profile that can't be parsed or applied, leaves the pixels as they are.
-fn apply_icc_profile_bytes(icc_profile_bytes: &[u8], rgb_bytes: &mut [u8]) {
+/// profile that can't be parsed or applied, leaves the pixels as they are. Returns
+/// `RenderError::FeatureDisabled` when built without the `render` feature.
+fn apply_icc_profile_bytes(
+    icc_profile_bytes: &[u8],
+    rgb_bytes: &mut [u8],
+) -> Result<(), RenderError> {
     if rgb_bytes.is_empty() || !rgb_bytes.len().is_multiple_of(3) {
-        return;
+        return Ok(());
     }
-    let Some(transform) = icc_profile_to_srgb_transform(icc_profile_bytes) else {
-        return;
+    let Some(transform) = icc_profile_to_srgb_transform(icc_profile_bytes)? else {
+        return Ok(());
     };
     let _ = transform.transform(rgb_bytes);
+    Ok(())
 }
 
+#[cfg(feature = "render")]
 pub(crate) struct IccTransform(std::sync::Arc<moxcms::Transform8BitExecutor>);
 
+#[cfg(feature = "render")]
 impl IccTransform {
     pub(crate) fn transform(&self, rgb_bytes: &mut [u8]) -> Result<(), moxcms::CmsError> {
         // Transform in fixed chunks so LUT and Lab PCS profiles (which moxcms does not
@@ -1068,23 +1079,39 @@ impl IccTransform {
     }
 }
 
-/// An in-place 8-bit RGB transform from an ICC profile to sRGB (perceptual intent), or `None`
+#[cfg(not(feature = "render"))]
+pub(crate) struct IccTransform;
+
+#[cfg(not(feature = "render"))]
+impl IccTransform {
+    pub(crate) fn transform(&self, _rgb_bytes: &mut [u8]) -> Result<(), ()> {
+        Ok(())
+    }
+}
+
+/// An in-place 8-bit RGB transform from an ICC profile to sRGB (perceptual intent), or `Ok(None)`
 /// when the profile can't be parsed or transformed - the same rules as the embedded top-level
-/// profile. Shared with `super::wsi`, whose profile lives in the OpticalPathSequence item and
-/// is built once per stitched image rather than per tile.
-pub(crate) fn icc_profile_to_srgb_transform(icc_profile_bytes: &[u8]) -> Option<IccTransform> {
-    let input_profile = ColorProfile::new_from_slice_with_options(
+/// profile. Returns `Err(RenderError::FeatureDisabled)` when built without the `render` feature so
+/// callers never silently receive unconverted samples when an embedded profile is present. Shared
+/// with `super::wsi`, whose profile lives in the OpticalPathSequence item and is built once per
+/// stitched image rather than per tile.
+#[cfg(feature = "render")]
+pub(crate) fn icc_profile_to_srgb_transform(
+    icc_profile_bytes: &[u8],
+) -> Result<Option<IccTransform>, RenderError> {
+    let Ok(input_profile) = ColorProfile::new_from_slice_with_options(
         icc_profile_bytes,
         ParsingOptions {
             max_profile_size: 32 * 1024 * 1024,
             ..Default::default()
         },
-    )
-    .ok()?;
+    ) else {
+        return Ok(None);
+    };
 
     let output_profile = ColorProfile::new_srgb();
 
-    input_profile
+    Ok(input_profile
         .create_transform_8bit(
             Layout::Rgb,
             &output_profile,
@@ -1095,7 +1122,16 @@ pub(crate) fn icc_profile_to_srgb_transform(icc_profile_bytes: &[u8]) -> Option<
             },
         )
         .ok()
-        .map(IccTransform)
+        .map(IccTransform))
+}
+
+#[cfg(not(feature = "render"))]
+pub(crate) fn icc_profile_to_srgb_transform(
+    _icc_profile_bytes: &[u8],
+) -> Result<Option<IccTransform>, RenderError> {
+    Err(RenderError::FeatureDisabled(
+        "ICC color profile conversion requires the `render` feature",
+    ))
 }
 
 fn read_icc_profile_bytes(object: &DefaultDicomObject) -> Option<Vec<u8>> {
@@ -2569,6 +2605,7 @@ pub(super) fn normalize_to_u8(values: &[f64]) -> Vec<u8> {
         .collect()
 }
 
+#[cfg(feature = "render")]
 fn encode_png(frame: &RenderedFramePixels) -> Result<Vec<u8>, RenderError> {
     let _scope = perf::scope("render.encode_png");
     let mut output = Vec::new();
@@ -2582,6 +2619,14 @@ fn encode_png(frame: &RenderedFramePixels) -> Result<Vec<u8>, RenderError> {
     Ok(output)
 }
 
+#[cfg(not(feature = "render"))]
+fn encode_png(_frame: &RenderedFramePixels) -> Result<Vec<u8>, RenderError> {
+    Err(RenderError::FeatureDisabled(
+        "PNG encoding requires the `render` feature",
+    ))
+}
+
+#[cfg(feature = "render")]
 fn encode_jpeg(frame: &RenderedFramePixels, quality: u8) -> Result<Vec<u8>, RenderError> {
     let _scope = perf::scope("render.encode_jpeg");
     let mut output = Vec::new();
@@ -2596,6 +2641,14 @@ fn encode_jpeg(frame: &RenderedFramePixels, quality: u8) -> Result<Vec<u8>, Rend
     Ok(output)
 }
 
+#[cfg(not(feature = "render"))]
+fn encode_jpeg(_frame: &RenderedFramePixels, _quality: u8) -> Result<Vec<u8>, RenderError> {
+    Err(RenderError::FeatureDisabled(
+        "JPEG encoding requires the `render` feature",
+    ))
+}
+
+#[cfg(feature = "render")]
 fn color_type(samples_per_pixel: u16) -> ColorType {
     if samples_per_pixel == 1 {
         ColorType::L8
@@ -3042,6 +3095,7 @@ mod tests {
         assert_eq!(ybr_rct_to_rgb(112, 78, 228), (200, 100, 50));
     }
 
+    #[cfg(feature = "render")]
     #[test]
     fn applies_embedded_icc_profile_to_srgb() {
         use super::apply_embedded_icc_profile;
@@ -3071,6 +3125,7 @@ mod tests {
         assert!((pixels[5] as i16 - 128).abs() <= 2);
     }
 
+    #[cfg(feature = "render")]
     #[test]
     fn applies_embedded_v4_mab_lab_icc_profile_with_clamped_pcs() {
         use super::apply_embedded_icc_profile;
@@ -3314,6 +3369,7 @@ mod tests {
     /// back down to 8 bits recovers the original sample unchanged. The source data is already
     /// 8-bit MONOCHROME2, so a correct VOI LUT application reproduces the PNG's decoded pixel
     /// bytes exactly equal to the object's own raw stored bytes.
+    #[cfg(feature = "render")]
     #[test]
     fn voi_lut_sequence_png_output_matches_the_source_bytes_exactly() {
         let object =
@@ -3509,6 +3565,7 @@ mod tests {
     /// re-encoded with each layout. Note this specifically exercises PNG output: `Raw` output
     /// deliberately preserves the source's native storage layout (see `get_frame_bytes`), so
     /// only the actually-normalizing encode paths (PNG/JPEG) can be expected to agree here.
+    #[cfg(feature = "render")]
     #[test]
     fn planar_and_interleaved_rgb_render_to_identical_png_bytes() {
         let planar =
@@ -3631,45 +3688,111 @@ mod tests {
             "an uncompressed source is never passthrough-eligible"
         );
     }
+
+    #[cfg(not(feature = "render"))]
+    #[test]
+    fn without_render_feature_raw_works_and_encoded_or_resized_return_feature_disabled() {
+        use super::{render_dicom_frame_pixels, RenderError};
+
+        let object = read_dicom_file(fixture("mr_small.dcm")).expect("fixture should be readable");
+        let options = RenderPipelineOptions::default();
+
+        let raw = render_dicom_frame(&object, RenderOutputFormat::Raw, &options)
+            .expect("raw rendering should work without the `render` feature");
+        assert!(!raw.bytes.is_empty());
+
+        let pixels = render_dicom_frame_pixels(&object, &options)
+            .expect("unresized rendered pixels should work without the `render` feature");
+        assert!(!pixels.bytes.is_empty());
+
+        let png_err = render_dicom_frame(&object, RenderOutputFormat::Png, &options)
+            .expect_err("PNG encoding should refuse when `render` is disabled");
+        assert!(matches!(png_err, RenderError::FeatureDisabled(_)));
+
+        let jpeg_err = render_dicom_frame(&object, RenderOutputFormat::Jpeg, &options)
+            .expect_err("JPEG encoding should refuse when `render` is disabled");
+        assert!(matches!(jpeg_err, RenderError::FeatureDisabled(_)));
+
+        let resize_options = RenderPipelineOptions {
+            output_width: Some(16),
+            output_height: Some(16),
+            ..Default::default()
+        };
+        let resize_err = render_dicom_frame_pixels(&object, &resize_options)
+            .expect_err("resizing should refuse when `render` is disabled");
+        assert!(matches!(resize_err, RenderError::FeatureDisabled(_)));
+
+        let mut rgb = read_dicom_file(fixture("rgb_interleaved.dcm"))
+            .expect("RGB fixture should be readable");
+        rgb.put(DataElement::new(
+            tags::ICC_PROFILE,
+            VR::OB,
+            PrimitiveValue::from(vec![0xAAu8; 64]),
+        ));
+        let icc_err = render_dicom_frame_pixels(&rgb, &options)
+            .expect_err("applying an embedded ICC profile should refuse when `render` is disabled");
+        assert!(matches!(icc_err, RenderError::FeatureDisabled(_)));
+
+        let no_icc_options = RenderPipelineOptions {
+            apply_icc_profile: false,
+            ..Default::default()
+        };
+        let no_icc = render_dicom_frame_pixels(&rgb, &no_icc_options)
+            .expect("explicitly disabling apply_icc_profile should succeed without `render`");
+        assert!(!no_icc.bytes.is_empty());
+    }
 }
 
 pub(crate) fn maybe_resize_frame(
     frame: RenderedFramePixels,
     options: &RenderPipelineOptions,
-) -> RenderedFramePixels {
+) -> Result<RenderedFramePixels, RenderError> {
     let Some((new_width, new_height)) =
         compute_output_dimensions(frame.width, frame.height, options)
     else {
-        return frame;
+        return Ok(frame);
     };
 
     if new_width == u32::from(frame.width) && new_height == u32::from(frame.height) {
-        return frame;
+        return Ok(frame);
     }
 
-    use image::imageops;
-    let _scope = perf::scope("render.resize_frame");
-    let filter = resize_filter(
-        u32::from(frame.width),
-        u32::from(frame.height),
-        new_width,
-        new_height,
-    );
-    let resized_bytes = if frame.samples_per_pixel == 1 {
-        let img = GrayImage::from_raw(u32::from(frame.width), u32::from(frame.height), frame.bytes)
-            .expect("grayscale frame buffer size mismatch");
-        imageops::resize(&img, new_width, new_height, filter).into_raw()
-    } else {
-        let img = RgbImage::from_raw(u32::from(frame.width), u32::from(frame.height), frame.bytes)
-            .expect("RGB frame buffer size mismatch");
-        imageops::resize(&img, new_width, new_height, filter).into_raw()
-    };
+    #[cfg(feature = "render")]
+    {
+        use image::imageops;
+        let _scope = perf::scope("render.resize_frame");
+        let filter = resize_filter(
+            u32::from(frame.width),
+            u32::from(frame.height),
+            new_width,
+            new_height,
+        );
+        let resized_bytes = if frame.samples_per_pixel == 1 {
+            let img =
+                GrayImage::from_raw(u32::from(frame.width), u32::from(frame.height), frame.bytes)
+                    .expect("grayscale frame buffer size mismatch");
+            imageops::resize(&img, new_width, new_height, filter).into_raw()
+        } else {
+            let img =
+                RgbImage::from_raw(u32::from(frame.width), u32::from(frame.height), frame.bytes)
+                    .expect("RGB frame buffer size mismatch");
+            imageops::resize(&img, new_width, new_height, filter).into_raw()
+        };
 
-    RenderedFramePixels {
-        width: new_width as u16,
-        height: new_height as u16,
-        samples_per_pixel: frame.samples_per_pixel,
-        bytes: resized_bytes,
+        Ok(RenderedFramePixels {
+            width: new_width as u16,
+            height: new_height as u16,
+            samples_per_pixel: frame.samples_per_pixel,
+            bytes: resized_bytes,
+        })
+    }
+
+    #[cfg(not(feature = "render"))]
+    {
+        let _ = (new_width, new_height);
+        Err(RenderError::FeatureDisabled(
+            "image resizing requires the `render` feature",
+        ))
     }
 }
 
@@ -3696,27 +3819,36 @@ pub(crate) fn maybe_pad_frame(
         return frame; // already square and correctly sized
     }
 
-    let x_offset = (target_size - current_w) / 2;
-    let y_offset = (target_size - current_h) / 2;
-
-    use image::{GenericImage, GrayImage, Luma, Rgb, RgbImage};
+    let x_offset = ((target_size - current_w) / 2) as usize;
+    let y_offset = ((target_size - current_h) / 2) as usize;
+    let cw = current_w as usize;
+    let ch = current_h as usize;
+    let ts = target_size as usize;
 
     let padded_bytes = if frame.samples_per_pixel == 1 {
         let luma = rgb_to_luma(options.pad_color);
-        let mut base = GrayImage::from_pixel(target_size, target_size, Luma([luma]));
-        let img = GrayImage::from_raw(current_w, current_h, frame.bytes)
-            .expect("grayscale frame buffer size mismatch");
-        base.copy_from(&img, x_offset, y_offset)
-            .expect("failed to overlay grayscale image during padding");
-        base.into_raw()
+        let mut out = vec![luma; ts * ts];
+        for row in 0..ch {
+            let src_start = row * cw;
+            let dst_start = (y_offset + row) * ts + x_offset;
+            out[dst_start..dst_start + cw].copy_from_slice(&frame.bytes[src_start..src_start + cw]);
+        }
+        out
     } else if frame.samples_per_pixel == 3 {
         let [r, g, b] = options.pad_color;
-        let mut base = RgbImage::from_pixel(target_size, target_size, Rgb([r, g, b]));
-        let img = RgbImage::from_raw(current_w, current_h, frame.bytes)
-            .expect("RGB frame buffer size mismatch");
-        base.copy_from(&img, x_offset, y_offset)
-            .expect("failed to overlay RGB image during padding");
-        base.into_raw()
+        let mut out = Vec::with_capacity(ts * ts * 3);
+        for _ in 0..(ts * ts) {
+            out.extend_from_slice(&[r, g, b]);
+        }
+        let row_bytes = cw * 3;
+        let dst_stride = ts * 3;
+        for row in 0..ch {
+            let src_start = row * row_bytes;
+            let dst_start = (y_offset + row) * dst_stride + x_offset * 3;
+            out[dst_start..dst_start + row_bytes]
+                .copy_from_slice(&frame.bytes[src_start..src_start + row_bytes]);
+        }
+        out
     } else {
         // Handle other formats (e.g. unknown channels) by bypassing padding
         // or panicking explicitly to protect memory consistency.
@@ -3775,6 +3907,7 @@ pub(crate) fn scale_by_ratio(to_scale: u32, reference: u32, new_reference: u32) 
     (scaled.round() as u32).max(1)
 }
 
+#[cfg(feature = "render")]
 fn resize_filter(
     source_width: u32,
     source_height: u32,
@@ -4647,6 +4780,7 @@ mod per_frame_decode_tests {
         }
     }
 
+    #[cfg(feature = "render")]
     #[test]
     fn jpeg_ls_frames_decode_one_at_a_time_identically_to_the_full_decode() {
         for shape in [GRAY8, GRAY12, GRAY16_SIGNED, RGB8] {
@@ -4774,6 +4908,7 @@ mod per_frame_decode_tests {
             .is_none());
     }
 
+    #[cfg(feature = "render")]
     #[test]
     fn jpeg2000_htj2k_and_rle_frames_decode_without_cloning_pixel_data_identically() {
         for shape in [GRAY8, GRAY12, GRAY16_SIGNED, RGB8] {

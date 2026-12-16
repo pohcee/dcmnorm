@@ -22,7 +22,7 @@ ffmpeg-codec = ["dcmnorm/ffmpeg-codec"]
 ffmpeg-codec-linked = ["dcmnorm/ffmpeg-codec-linked"]
 
 [dependencies]
-dcmnorm = { path = "../..", default-features = false }
+dcmnorm = { path = "../..", default-features = false, features = ["render"] }
 dcmnorm-object = { path = "../../crates/dcmnorm-object" }
 futures = "0.3"
 napi = { version = "3", default-features = false, features = ["napi4"] }
