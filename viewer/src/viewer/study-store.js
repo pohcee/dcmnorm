@@ -1,5 +1,5 @@
 /**
- * StudyStore - owns all per-study data for portal/viewer.html: related-study
+ * StudyStore - owns all per-study data for the viewer's page: related-study
  * search, full per-study metadata (lazy-loaded per study), and a cross-study
  * image/thumbnail prefetch + cache-progress system.
  *
@@ -14,7 +14,7 @@
  * setStudyVisibility()/setStudySelection() then reprioritizeQueue() whenever
  * what's being looked at changes.
  */
-(function (DV, $) {
+(function (DV, $, isModule) {
 
 // ---- Pure DICOM/series classification helpers (shared with the rest of the viewer) ----
 
@@ -537,7 +537,7 @@ function describeRemainderPart(instances) {
   return { kind: "mixed", label };
 }
 
-// ---- Superseded viewer results (docs/diagnostic-reporting.md section 22, docs/dicomweb.md)
+// ---- Superseded viewer results ----
 // A key image note or measurement GSPS written from a user's working set carries JSON in the creator's element (0099,xx11) {v: 1, user, set,
 // supersedes: [SOP UIDs], empty?}. The newest of a set is what counts: objects it supersedes stay in the archive but are not
 // shown, and neither is an empty one (a tombstone: everything was removed). Only that user's own objects can be superseded:
@@ -1316,7 +1316,7 @@ function resolveThumbnailReferenceForSeries(seriesInfo, entry) {
   return null;
 }
 
-// A global in the browser (series-panel.js and viewport-controller.js use it); delegates to the portal's one
+// A global in the browser (series-panel.js and viewport-controller.js use it); delegates to the page's one
 // helper (src/viewer/lib/html-escape.js) when the page loaded it, else (node tests) the same escaping inline.
 function escapeHtml(value) {
   if (typeof DVHtml !== "undefined" && DVHtml && typeof DVHtml.escapeHtml === "function") return DVHtml.escapeHtml(value);
@@ -1641,6 +1641,49 @@ function getCacheStateStatus(instanceState) {
   if (cached > 0) return "partial";
   if (failed) return "failed";
   return "pending";
+}
+
+// Where a task stands within its study: lower goes first. entry: { selection, visibleSeries }. Also the order planOpen
+// (src/hanging/plan-open.js) lists a study's series in.
+function withinStudyPriority(task, entry) {
+  if (task.type === "thumbnail") return 0;
+  const sel = entry.selection;
+  if (sel.seriesIndex < 0) {
+    const defaultFrameBias = task.frameIndex === 0 ? 0 : 10 + task.frameIndex;
+    return (task.seriesIndex * 100000) + (task.imageIndex * 100) + defaultFrameBias;
+  }
+  if (task.seriesIndex === sel.seriesIndex) {
+    if (task.imageIndex === sel.imageIndex) {
+      return Math.abs(task.frameIndex - sel.frameIndex);
+    }
+    const imageDistance = Math.abs(task.imageIndex - sel.imageIndex);
+    const frameBias = task.frameIndex === 0 ? 0 : 10 + task.frameIndex;
+    return 100 + (imageDistance * 100) + frameBias;
+  }
+  // Another pane shows this series (ViewportGrid._recomputeStudyVisibility): after the lead pane's own series,
+  // before every series not on screen (those start at 110000). In pane order, so a protocol's panes fill left to right.
+  const paneRank = entry.visibleSeries ? entry.visibleSeries.indexOf(task.seriesIndex) : -1;
+  if (paneRank >= 0) {
+    const visibleFrameBias = task.frameIndex === 0 ? 0 : 1 + Math.min(task.frameIndex, 9);
+    return 10000 + (paneRank * 10000) + Math.min(task.imageIndex * 10, 9000) + visibleFrameBias;
+  }
+  const seriesDistance = Math.abs(task.seriesIndex - sel.seriesIndex);
+  const distantFrameBias = task.frameIndex === 0 ? 0 : 10 + task.frameIndex;
+  return 10000 + (seriesDistance * 100000) + (task.imageIndex * 100) + distantFrameBias;
+}
+
+// The image series that follows `selected` (else the nearest one before it) that is read (not FOR PROCESSING) and not
+// on screen, or -1. Also planOpen's.
+function nextSeriesIndex(seriesList, selected, isOnScreen) {
+  const candidate = (index) => {
+    const seriesInfo = seriesList[index];
+    if (!seriesInfo || isOnScreen(index)) return false;
+    if (typeof DV.hpIsForProcessing === "function" && DV.hpIsForProcessing(seriesInfo)) return false;
+    return getSeriesImageInstances(seriesInfo).length > 0;
+  };
+  for (let index = selected + 1; index < seriesList.length; index++) if (candidate(index)) return index;
+  for (let index = selected - 1; index >= 0; index--) if (candidate(index)) return index;
+  return -1;
 }
 
 class StudyStore {
@@ -2518,30 +2561,7 @@ class StudyStore {
   }
 
   _withinStudyPriority(task, entry) {
-    if (task.type === "thumbnail") return 0;
-    const sel = entry.selection;
-    if (sel.seriesIndex < 0) {
-      const defaultFrameBias = task.frameIndex === 0 ? 0 : 10 + task.frameIndex;
-      return (task.seriesIndex * 100000) + (task.imageIndex * 100) + defaultFrameBias;
-    }
-    if (task.seriesIndex === sel.seriesIndex) {
-      if (task.imageIndex === sel.imageIndex) {
-        return Math.abs(task.frameIndex - sel.frameIndex);
-      }
-      const imageDistance = Math.abs(task.imageIndex - sel.imageIndex);
-      const frameBias = task.frameIndex === 0 ? 0 : 10 + task.frameIndex;
-      return 100 + (imageDistance * 100) + frameBias;
-    }
-    // Another pane shows this series (ViewportGrid._recomputeStudyVisibility): after the lead pane's own series,
-    // before every series not on screen (those start at 110000). In pane order, so a protocol's panes fill left to right.
-    const paneRank = entry.visibleSeries ? entry.visibleSeries.indexOf(task.seriesIndex) : -1;
-    if (paneRank >= 0) {
-      const visibleFrameBias = task.frameIndex === 0 ? 0 : 1 + Math.min(task.frameIndex, 9);
-      return 10000 + (paneRank * 10000) + Math.min(task.imageIndex * 10, 9000) + visibleFrameBias;
-    }
-    const seriesDistance = Math.abs(task.seriesIndex - sel.seriesIndex);
-    const distantFrameBias = task.frameIndex === 0 ? 0 : 10 + task.frameIndex;
-    return 10000 + (seriesDistance * 100000) + (task.imageIndex * 100) + distantFrameBias;
+    return withinStudyPriority(task, entry);
   }
 
   getPriorityForTask(task) {
@@ -3435,19 +3455,8 @@ class StudyStore {
     const entry = this._leadEntry();
     if (!entry || !Array.isArray(entry.seriesList)) return null;
     const selected = entry.selection && entry.selection.seriesIndex >= 0 ? entry.selection.seriesIndex : -1;
-    const candidate = (index) => {
-      const seriesInfo = entry.seriesList[index];
-      if (!seriesInfo || onScreen.has(`${entry.studyInstanceUID}|${index}`)) return false;
-      if (typeof DV.hpIsForProcessing === "function" && DV.hpIsForProcessing(seriesInfo)) return false;
-      return getSeriesImageInstances(seriesInfo).length > 0;
-    };
-    for (let index = selected + 1; index < entry.seriesList.length; index++) {
-      if (candidate(index)) return `${entry.studyInstanceUID}|${index}`;
-    }
-    for (let index = selected - 1; index >= 0; index--) {
-      if (candidate(index)) return `${entry.studyInstanceUID}|${index}`;
-    }
-    return null;
+    const index = nextSeriesIndex(entry.seriesList, selected, (i) => onScreen.has(`${entry.studyInstanceUID}|${i}`));
+    return index < 0 ? null : `${entry.studyInstanceUID}|${index}`;
   }
 
   _losslessNow() {
@@ -3933,22 +3942,22 @@ class StudyStore {
   }
 }
 
-// Node (test/virtual-series.test.js); a no-op in the browser, where these are plain globals.
-if (typeof module !== "undefined" && module.exports) {
-  module.exports = {
-    buildSeriesList, groupSlideSeries, slideOwnsSop, findSlideSeriesForSop, wsiImageTypeValue3, isSlideSeries, WSI_SOP_CLASS_UID, supersededSopUids, splitIntoVirtualSeries, getSeriesDisplayLabel, findSeriesIndexForInstance,
-    findContributingSeriesForReferences, findImageInstanceInStudy, getGpuStackCacheKey, decodeGpuStackTextureResponse, losslessTextureCached,
-    planFrameStackSlabs, stackColorBytesPerPixel, stackSlabRange, getGpuStackSlabCacheKey, stackSlabSettings, readCachedGpuTexture, SLAB_STACK_PERMANENT_CODES,
-    getGpuVolumeCacheKey, getGpuFrameCacheKey, gpuCacheKeySeries, losslessTaskSeriesKey, getSeriesImageInstances, heldTextureKey, indexHeldTextures, FRAME_STACK_DEFAULT_BYTES, FRAME_STACK_CEILING_BYTES, frameStackExceedsLimit, isFrameStackEligible,
-    classifyGpuRenderer, gpuMaxStackBytes, lowerGpuMaxStackBytes, resetGpuMaxStackBytes, getSeriesPdfInstances, getFrameCountForInstance, StudyStore,
-    getPresentationStateGroupKey, getDisplayablePresentationStateInstances, resolvePresentationStateForSeries,
-    resolveThumbnailReferenceForSeries, mergePresentationStatePlans, collectKeyImageReferences, prEllipsePolygon, buildPresentationStatePlan,
-    splitDicomMultiValue, studySourceDrawsStoredImage, headerFrameRate,
-  };
-}
-
+// module.exports in node; DVStudyStoreApi for the headless hanging module (src/hanging/rules.js), which loads this file
+// as an ES module. A viewer on the same page keeps its own on DV then.
+const api = {
+  buildSeriesList, groupSlideSeries, slideOwnsSop, findSlideSeriesForSop, wsiImageTypeValue3, isSlideSeries, WSI_SOP_CLASS_UID, supersededSopUids, splitIntoVirtualSeries, getSeriesDisplayLabel, findSeriesIndexForInstance,
+  findContributingSeriesForReferences, findImageInstanceInStudy, getGpuStackCacheKey, decodeGpuStackTextureResponse, losslessTextureCached,
+  planFrameStackSlabs, stackColorBytesPerPixel, stackSlabRange, getGpuStackSlabCacheKey, stackSlabSettings, readCachedGpuTexture, SLAB_STACK_PERMANENT_CODES,
+  getGpuVolumeCacheKey, getGpuFrameCacheKey, gpuCacheKeySeries, losslessTaskSeriesKey, getSeriesImageInstances, heldTextureKey, indexHeldTextures, FRAME_STACK_DEFAULT_BYTES, FRAME_STACK_CEILING_BYTES, frameStackExceedsLimit, isFrameStackEligible,
+  classifyGpuRenderer, gpuMaxStackBytes, lowerGpuMaxStackBytes, resetGpuMaxStackBytes, getSeriesPdfInstances, getFrameCountForInstance, StudyStore,
+  getPresentationStateGroupKey, getDisplayablePresentationStateInstances, resolvePresentationStateForSeries,
+  resolveThumbnailReferenceForSeries, mergePresentationStatePlans, collectKeyImageReferences, prEllipsePolygon, buildPresentationStatePlan,
+  splitDicomMultiValue, studySourceDrawsStoredImage, headerFrameRate, withinStudyPriority, nextSeriesIndex,
+};
+if (typeof module !== "undefined" && module.exports) module.exports = api;
+if (isModule) globalThis.DVStudyStoreApi = api;
 // What other files use.
-Object.assign(DV, { instanceOrderValue, headerFrameRate, getFrameCountForInstance, slideOwnsSop,
+else Object.assign(DV, { instanceOrderValue, headerFrameRate, getFrameCountForInstance, slideOwnsSop,
   findSlideSeriesForSop, getSeriesImageInstances, getSeriesPdfInstances, getSeriesSrInstances, getSeriesKosInstances,
   getSeriesOtherInstances, getSeriesPrInstances, STACK_UNSUPPORTED_CODES, studySourceDrawsStoredImage,
   gpuMaxStackBytes, lowerGpuMaxStackBytes, stackSlabRange, supersededSopUids, getSeriesDisplayLabel,
@@ -3957,4 +3966,5 @@ Object.assign(DV, { instanceOrderValue, headerFrameRate, getFrameCountForInstanc
   getGpuVolumeCacheKey, getGpuFrameCacheKey, SLAB_STACK_PERMANENT_CODES, decodeGpuStackTextureResponse,
   getGpuStackCacheKey, purgeLossyFramesForInstance, purgeLossyFramesForSeries, findInstanceMetadataInStudy, StudyStore
   });
-})((globalThis.DV = globalThis.DV || {}), globalThis.DV.$);
+// At a file's top level `this` is undefined only in an ES module (a bundler keeps to that too).
+})((globalThis.DV = globalThis.DV || {}), globalThis.DV.$, this === undefined);

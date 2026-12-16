@@ -1,14 +1,13 @@
 /**
- * SurfaceManager (docs/multi-monitor-viewer.md "One viewer across several windows") - owned by
- * portal/viewer.html. When this viewer is the reading station's primary window (dv-viewer-primary), it
- * opens (or re-adopts, by name) one secondary window per secondary screen (portal/viewer-surface.html,
- * a "surface") and renders panes into it through the same ViewportGrid, StudyStore and RenderSocket:
- * one study across all windows, nothing to synchronise.
+ * SurfaceManager - one viewer across several windows, owned by the viewer's page. When this viewer is the reading
+ * station's primary window (dv-viewer-primary), it opens (or re-adopts, by name) one secondary window per secondary
+ * screen (the surface page, a "surface") and renders panes into it through the same ViewportGrid, StudyStore and
+ * RenderSocket: one study across all windows, nothing to synchronise.
  *
  *  - Adoption: DVReadingStation.openSurface(n) -> wait for the page's window.dvSurface -> copy this
- *    page's pane styles into it (pane CSS is inline in viewer.html) -> grid.attachDocument (keyboard),
+ *    page's pane styles into it (pane CSS is inline in the viewer's page) -> grid.attachDocument (keyboard),
  *    source.watchActivity (idle timer) -> grid.addSurface with that screen's layout -> fill.
- *  - What a surface shows (docs/hanging-screens.md section 4): the viewer's hanging plan for it
+ *  - What a surface shows: the viewer's hanging plan for it
  *    (`hanging.screen(n)`: the layout and one assignment per pane; studies may mix on a screen, every prior assignment is
  *    checked for the same patient, a pending one is reserved until the prior is known). The plan's layout is applied when
  *    it changes (another protocol, the station resolved); the screen's own Layout menu wins until then. No `hanging`, or
@@ -38,7 +37,7 @@
  *    context, or the screens changed since the station was saved) gets a bar saying so, with "Allow
  *    window management" / "Reading station setup" - never a silent single window.
  *  - One console.info line per start with the decision (no PHI), so a report can be diagnosed.
- *  - The report window (docs/multi-monitor-viewer.md "Report window"): a station with a `report`
+ *  - The report window: a station with a `report`
  *    section gets the window `dv-report` (a host's report window page), opened
  *    (DVReadingStation.openReportWindow), re-adopted by name, blanked on pagehide, polled and closed with the
  *    secondary windows by the same rules. On adoption it gets the patient line and the owner study
@@ -51,6 +50,10 @@
  * object) for node tests (test/surface-manager.test.js).
  */
 (function (DV, $) {
+// hanging-protocol.js's in the page; under node its module.
+const smIsSamePatient =
+  typeof DV.isSamePatient === "function" ? DV.isSamePatient : require("./hanging-protocol.js").isSamePatient;
+
 class SurfaceManager {
   static SURFACE_PREFIX = "surface-";
   static READY_TIMEOUT_MS = 10000;
@@ -80,11 +83,7 @@ class SurfaceManager {
   // Same patient by the keys the related search matches on: PatientID and PatientBirthDate, both
   // present and equal. Anything less is "not provably the same patient" and is refused.
   static isSamePatient(a, b) {
-    const norm = (v) => String(Array.isArray(v) ? v[0] : v == null ? "" : v).trim();
-    const idA = norm(a && a.PatientID);
-    const dobA = norm(a && a.PatientBirthDate);
-    if (!idA || !dobA) return false;
-    return idA === norm(b && b.PatientID) && dobA === norm(b && b.PatientBirthDate);
+    return smIsSamePatient(a, b);
   }
 
   // What each secondary shows. surfaces: [{ n, paneCount }] (n = 1..); priors: pickPriors() result;

@@ -137,7 +137,9 @@ or `window.DV_AUTOSTART = false` before `page.js` runs.
 **Plugins.**
 - `DcmnormViewer.can(name)` is true for each plugin the host gave. A feature whose plugin is missing hides its UI.
 - `protocolStore` replaces the localStorage hanging-protocol store. It implements the methods of
-  `DVHangingProtocols.createStore()`.
+  `DVHangingProtocols.createStore()`. A protocol without panes, or with a pane that isn't an object, is
+  damaged; so is one whose `modalities`, `bodyParts` or `descriptions` isn't a list. A damaged protocol is never chosen
+  and isn't in the Protocol menu. "Manage my protocols" shows those the store lists, so that they can be deleted.
 - `reporting` is the host's own reporting. It replaces the built-in Report tab: with it, the Report tab is not shown and
   the viewer saves no report SR or PDF.
 - `registrationStore` replaces the in-memory registration store. It also turns on "Save registration to study".
@@ -288,6 +290,73 @@ replace the whole-file `frameTexture`, `stackTexture` and `volumeTexture`), and 
 
 On a coded failure the page also shows the message, and the pickers stay hidden. The session stays current until
 `close()`.
+
+## Prior studies
+
+The prior a hanging protocol shows is the most recent earlier study of the same kind of modality and body region.
+
+Spine studies also have levels: cervical, thoracic, lumbar (with the sacrum and coccyx), or all of them for a whole
+spine or scoliosis study. Two spine studies that both name a level, in the study description or Body Part Examined, by
+name, abbreviation or vertebra, have to share one: a lumbar spine is never hung beside a cervical one. A word that
+could be a level written short or wrongly ("CERVICAL SPINE/THRC") leaves the study's level open: it's never refused
+for it, but comes after an earlier study of the same level. Any other word, or a Body Part Examined that isn't a spine
+level, makes no difference.
+
+"Spine complete" is the whole spine where the description names no level; on radiographs, a level in Body Part Examined
+wins over it.
+
+## What to fetch first, without a viewer
+
+`viewer/src/hanging/index.js` is an ES module with the viewer's hanging protocols and prior selection and nothing else:
+no DOM, no WebGL, no request. Load it in a page, a worker or Node to fetch a study before it is opened. It runs the
+viewer's own rules, so what it answers is what the viewer does when it opens the study.
+
+```js
+import { planOpen, selectPrior, selectProtocol, validate, describe } from "./src/hanging/index.js";
+
+const { priors, order, priorOrder } = planOpen({
+  current: { summary, headers },           // headers: DICOM JSON (PS3.18 F.2)
+  candidates: [otherStudySummary],         // the patient's other studies
+  priorHeaders: { [studyUid]: headers },   // of the candidates whose headers you have
+  protocols,                               // the organisation's and the reader's; the built-in ones are always there
+  station: { screens: [{ role: "primary" }, { role: "viewer" }] },
+  complete: [studyUid],                    // studies whose every instance is among the headers given; may be left out
+});
+```
+
+- A summary is `StudySummary` of the [host contract](viewer-host-contract.md) (3.1). The rules read `studyInstanceUID`,
+  `studyDate`, `studyTime`, `studyDescription`, `modalities` and `bodyParts`. A study without `studyDate` is never a
+  prior.
+- Once you give headers of the current study, they choose its protocol and prior, as in the viewer; its summary is used
+  only while there are none. So keep the study-level attributes (Study Date, Study Description) in the headers.
+- `priors`: the studies that will be hung, at most one today. Empty when the protocol for the study shows no prior, when
+  no candidate fits, or when the prior's headers don't have the same Patient ID and birth date.
+- `order`: the current study's images, the one needed first at the top. `priorOrder[uid]` is the prior's, empty until
+  you give its headers. An item is `{ sop?, series?, frames?: [first, count], priority }`.
+
+**The order** is the list's. Fetch in that order, not by `priority`, which only says how the viewer would ask for the
+item:
+1. One image of each series: those on screen, pane by pane (`interactive`), then the others (`thumbnail`). A multi-frame
+   image gives its first frame.
+2. The rest of the series on screen (`visible`), of the series a reader opens next (`next`), and of the others, nearest
+   first (`background`). For a prior, only the series on screen.
+3. FOR PROCESSING images, unless they are on screen.
+
+Reports, key object selections, presentation states and registrations are not listed: the viewer reads them from their
+headers.
+
+**Headers.** One per series is enough. Include Number of Series Related Instances (0020,1209) when you have it: the
+largest stack is hung first, and only the count says which that is. An image whose header you gave is listed by `sop`; the
+ones you gave no header for are listed together, as their `series`. With every header given, name the study in
+`complete` (or give the count in each header), and nothing is listed by `series`. The same input always gives the same
+output.
+
+`selectProtocol(study, protocols)` gives the protocol for `{ modalities, bodyParts, description }`.
+`selectPrior(current, related)` gives the prior's summary, or `null` (see [Prior studies](#prior-studies)).
+`validate(protocol)` gives `{ valid, errors }`, and `describe(protocol)` one line of text.
+
+`viewer/src/hanging/vectors.json` has inputs with their expected answers (`spineLevels`, `priors`, `planOpen`) and names
+of one spine level (`spineNames`), for a host that checks code of its own against these rules.
 
 ## Preparing without a viewer
 

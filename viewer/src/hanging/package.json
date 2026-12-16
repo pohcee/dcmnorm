@@ -1,0 +1,5 @@
+{
+  "type": "module",
+  "private": true,
+  "description": "The headless hanging module is ES modules; this tells Node so."
+}
