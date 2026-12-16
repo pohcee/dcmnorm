@@ -74,12 +74,15 @@ const session = await mount(document.querySelector("#viewer"), {
   // "dv-identity-name". plugins.identity ({ current(): {name, id?} | null | Promise }) replaces it: the host's identity is used
   // as is (nothing is read from that key; the modal appears only if current() gives no name).
   plugins,       // { protocolStore?, registrationStore?, reporting?, identity? }
+  config,        // what the viewer shows and how it behaves (see "Configuration" below)
+  stores,        // where the host keeps protocols, registrations, preferences, and who reads (see "Stores" below)
   branding,      // { name?, logoUrl?, helpUrl?, homeUrl?, notice? }
   frameIndexCache,    // the built-in local source's frame-index cache: a FrameIndexCache, or false for none (default: IndexedDB)
   wholeReadMaxBytes,  // the largest file the built-in local source reads whole (default 1 GiB; see below)
 });
 await session.opened;   // { studyUid } once a study is open
 session.contract        // "1.0": the host contract (major.minor) this viewer implements
+session.configure({ dateFormat: "MM/DD/YYYY" });   // changes the config while the viewer runs
 await session.close();  // closes the viewer (decode workers ended, listeners removed) and leaves the element empty
 ```
 
@@ -148,7 +151,8 @@ or `window.DV_AUTOSTART = false` before `page.js` runs.
   damaged; so is one whose `modalities`, `bodyParts` or `descriptions` isn't a list. A damaged protocol is never chosen
   and isn't in the Protocol menu. "Manage my protocols" shows those the store lists, so that they can be deleted.
 - `reporting` is the host's own reporting. It replaces the built-in Report tab: with it, the Report tab is not shown and
-  the viewer saves no report SR or PDF.
+  the viewer saves no report SR or PDF. Where the viewer uses several screens, `reporting.onReportWindow(api)`, if it is
+  there, is given the window the host's editor can go in.
 - `registrationStore` replaces the in-memory registration store. It also turns on "Save registration to study".
   Without it, a sink with `reg` turns that on too: the registration is written as a DICOM Spatial Registration (REG)
   through the sink. After the save the pane shows the saved REG; a later edit of the pair enables Save again, and the next
@@ -342,6 +346,137 @@ replace the whole-file `frameTexture`, `stackTexture` and `volumeTexture`), and 
 
 On a coded failure the page also shows the message, and the pickers stay hidden. The session stays current until
 `close()`.
+
+## Configuration
+
+`mount(element, { config })` takes the host's settings, all optional. `session.configure(partial)` changes them while the
+viewer runs and what is on the screen follows at once.
+
+```js
+config: {
+  tools: { hide: ["tiles", "measure-text"], mouse: { left: "window", middle: "pan", right: "zoom", wheel: "scroll" } },
+  shortcuts: { "tool-zoom": "Shift+Z", "key-image": null },           // null: the command has no key
+  windowPresets: { CT: [{ name: "Lung", center: -600, width: 1500 }] },
+  panels: { hide: ["report"], open: ["findings"] },
+  patientBar: ["name", "id", "birthDate"],
+  overlay: [{ corner: "tl", fields: ["patientName", "series", "image"] }, { corner: "br", fields: ["window"] }],
+  dateFormat: "MM/DD/YYYY",
+  theme: { primary: "#0a7", bar: "#101418" },
+  notice: "For teaching",
+  allow: { save: false },
+}
+```
+
+- **`tools.hide`** takes a tool from the toolbar, the pane's menu and the keyboard: `scroll`, `window`, `zoom`, `pan`,
+  `rotate`, `crosshair`, `measure` (all of them) or one of `measure-length`, `measure-angle`, `measure-cobb`,
+  `measure-ellipse`, `measure-rect`, `measure-freehand`, `measure-arrow`, `measure-text`; `navigate`, `cine`,
+  `transform`, `mpr`, `link`, `fusion`, `overlay`, `tiles`, `metadata`, `histogram`, `save-image`, `save-image-dicom`,
+  `save-movie`, `layout`, `protocol`. The keys that move through the images stay.
+- **`tools.mouse`**: `left` is the tool a pane starts with and goes back to (a drag tool, `measure` or `measure-...`);
+  `middle` and `right` are a drag tool (`scroll`, `window`, `zoom`, `pan`, `rotate`, `crosshair`); `wheel` is `scroll` or
+  `zoom`, whatever the tool is. With a tool on the right button, a click without a drag still opens the pane's menu. On an
+  image that a tool does nothing on, the viewer's own choice applies.
+- **`shortcuts`**: a key is a letter, digit or sign, or `ArrowUp`, `ArrowDown`, `ArrowLeft`, `ArrowRight`, `PageUp`,
+  `PageDown`, `Home`, `End`, `Insert`, `Delete`, `Backspace`, `Escape`, `Space`, `F1` to `F12`, with `Ctrl+`, `Alt+`,
+  `Meta+`, `Shift+` before it. It replaces the command's own keys, and the viewer shows it in titles and menus. One that
+  another command has is refused, unless that command is given another key too. The commands and their keys:
+
+  | Command | Key | Command | Key |
+  |---|---|---|---|
+  | `previous-image`, `next-image` | ArrowUp, ArrowDown | `measure-length` | M |
+  | `previous-instance`, `next-instance` | ArrowLeft, ArrowRight | `measure-angle` | G |
+  | `previous-series`, `next-series` | Shift+ArrowUp, Shift+ArrowDown | `measure-cobb` | O |
+  | `previous-page`, `next-page` | PageUp, PageDown | `measure-ellipse` | E |
+  | `first-image`, `last-image` | Home, End | `measure-rect` | X |
+  | `tool-scroll` | S | `measure-freehand` | F |
+  | `tool-window` | W | `measure-arrow` | Q |
+  | `tool-zoom` | Z | `measure-text` | T |
+  | `tool-pan` | P | `delete-measurement` | Delete, Backspace |
+  | `tool-crosshair` | C | `cancel` | Escape |
+  | `window-auto`, `window-default` | A, 0 | `key-image` | K |
+  | `window-preset-1` to `window-preset-9` | 1 to 9 | `link-group` | L |
+  | `fusion-toggle` | H | `volume-3d` | V |
+  | `fusion-less`, `fusion-more` | [, ] | | |
+
+- **`windowPresets`** replaces the viewer's own windows of a modality. The windows in the image itself always come first.
+- **`panels`**: `series`, `findings`, `report`, `documents`. `open` is the tab the sidebar starts with, the first of the
+  list there is; the reader's own choice is neither asked for nor overwritten. `documents` can be hidden, not opened: it is
+  a window of its own, which a browser only opens on a click.
+- **`patientBar`**: `name`, `id`, `sex`, `birthDate`, `accession`, in this order. The name is put first when it is left out.
+- **`overlay`** replaces the text of all four corners (`tl`, `tr`, `bl`, `br`): `series`, `image`, `quality`, `window`,
+  `zoom` (a click on them still opens their menu), `patientName`, `patientId`, `patientBirthDate`, `studyDate`,
+  `studyDescription`, `accession`. A prior's date, the registration, the link group and the fusion note always stay, and so
+  does the quality of an image that has lost something.
+- **`dateFormat`**: `YYYYMMDD`, `YYYY-MM-DD` (the default) or `MM/DD/YYYY`.
+- **`theme`**: the colours `primary`, `background`, `backgroundDeep`, `text`, `textMuted`, `border`, `card` and `bar`, and
+  `font`, each a CSS value. A `text` or `textMuted` that can't be seen on `bar`, `background` or `card` is refused.
+- **`notice`** is the line in the top bar, before that of `branding`; `null` is none.
+- **`allow`**, each true unless it is set to false. It hides the feature; it is no access control, which is the host's,
+  behind its sink and stores.
+  - `save`: nothing goes to the sink, drafts neither, and there is no Report tab.
+  - `measure`: no measuring tools; what was drawn stays.
+  - `keyImages`: no star, strip, menu entry or key.
+  - `registrationStore`: registrations are kept for the page only, and not offered to the study.
+  - `editOrgProtocols`: the organisation's hanging protocols can be used, not made or changed.
+  - `exportImage`, `exportMovie`: no Save Image, no Save Movie.
+
+**What a hidden tool leaves.** Hiding a tool never hides what a pane is, or a warning: the fusion line with its colour bar
+("Fused: PT", "not aligned"), the link group, the window and the zoom stay as text, without their menus.
+
+**Switched off while it is in use.** `allow.<name>: false` counts at once, also for a dialog that is open and for work under
+way, until something has been handed to the sink or the store: the name dialog, Save Movie, the organisation's part of the
+protocol dialogs and (with `panels.hide`) the documents window close, and the status line says what wasn't done. Nothing the
+reader made is thrown away: unsaved work stays on the page and can be saved when `save` is on again.
+
+`configure` changes only what it names: an object member by member, a list as a whole. `undefined` changes nothing, and
+`null` puts the viewer's own back, for a key (`overlay: null`) or for a member of one (`theme: { bar: null }`). Two differ:
+`notice: null` is no notice, and `shortcuts: { "<command>": null }` leaves the command without a key (`shortcuts: null` puts
+every key back).
+
+Nothing in a config keeps a study from opening. An unknown key or ID, or a value of the wrong type, is named on the console
+(`[viewer] config.tools.hide: "brush" is not known`) and left out; the rest is used. Every list of IDs is in
+`viewer/src/config/schema.js`, and in the package's types (`ToolId`, `CommandId`, `PanelId`, `OverlayField` and the others).
+
+## Stores
+
+`mount(element, { stores })` says where the host keeps things. Each store is optional; one that lacks a method is named on
+the console and not used.
+
+```ts
+stores: {
+  protocols?:     { list(): Promise<Protocol[]>; create(p); update(id, p, version); remove(id); reorder(scope, ids) },
+  registrations?: { list(studyUids: string[]); put(r); remove(id); storeToStudy?(id) },
+  preferences?:   { load(): Promise<object>; save(partial): Promise<void> },
+  identity?:      { current(): { name: string; id?: string } | null },
+}
+```
+
+- **`protocols`**: the hanging protocols of the organisation (`scope: "org"`) and the reader (`"personal"`), beside the
+  built-in ones, which the viewer always has. `create` and `update` answer with the stored protocol; without an answer the
+  list is read again, and the change has failed when the list doesn't show it. `update` gets the whole protocol and the version the reader changed. Reject with `status: 409` when
+  the stored one is newer. Without this store the reader's protocols are kept in the browser.
+- **`registrations`**: `put` gets a record with an `id`, the same one for the same pair of frames, and random where it is
+  new. "Save registration to study" calls `storeToStudy(id)`; without that method it goes through the sink, if that takes
+  `reg`, and else isn't offered. A registration made while `allow.registrationStore` was false gets an `id` and goes to `put`
+  first. `put`, `remove` and `storeToStudy` can refuse by rejecting or with `false`.
+- **`preferences`**: the reader's own settings, `sidebarTab` and, without `identity`, `readerName`. `save` gets only what
+  changed. Without this store they are in the browser's localStorage. Never patient data.
+- **`identity`**: who reads and saves. When it gives no name, fails or doesn't answer, the viewer asks for one, and says
+  that the page didn't give it. That name counts until the viewer closes. It isn't kept, and one that this browser or the
+  host's `preferences` have from before is never used.
+
+A store that rejects, throws or never answers doesn't hold the images up. The study opens without the host's protocols when
+`list` takes over 2 seconds; a later answer only fills the menu, what is on the screen stays. Every other call has 10 seconds
+(writing a registration through the sink has no limit: the sink may ask the reader something). Failures are named on the
+console, and a change the reader made is said to have failed. After `session.close()` an answer changes nothing.
+
+A store goes before the plugin of the same name.
+
+**From the host's own buttons.** `session.hanging.edit(id)` shows a protocol in "Manage my protocols" and returns whether
+there is one. `session.hanging.saveCurrentAs({ name, scope, auto, match })` stores what is on the screen and resolves with
+the protocol; only `name` is needed. It rejects when there is nothing on the screen, when `scope` is neither `"personal"` nor
+`"org"`, when a member of `match` (`modalities`, `bodyParts`, `descriptions`) is no list of texts, and for `"org"` without
+`stores.protocols` or while `allow.editOrgProtocols` is false.
 
 ## Prior studies
 
@@ -913,7 +1048,7 @@ the documents window, the study picker) goes through `DVDateFormat` (`src/viewer
 
 - `DVDateFormat.set("YYYYMMDD" | "YYYY-MM-DD" | "MM/DD/YYYY")` sets the format and returns whether it was taken: an unknown one is
   named on the console and ignored. The default is `YYYY-MM-DD`, as before. `get()` returns it, `onChange(fn)` calls `fn` after a
-  change (what is on the screen is written again at the next draw; a host repaints with its own `configure`).
+  change: the viewer writes every date on the screen again. A host sets it with `config.dateFormat`, which lasts for the session.
 - `DVDateFormat.format(da)` writes a whole, real calendar date (eight digits, a month 1 to 12 and a day that month has, leap years included) in the format. Anything else
   is shown **as stored**: a year only, `2026.12.01`, month 13, text. A missing date is empty.
 

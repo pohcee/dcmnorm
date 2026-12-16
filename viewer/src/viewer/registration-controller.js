@@ -78,7 +78,8 @@ const FR_OWN_REG_LABEL = "saved REG";
 // { registrationStore } })), or new PaneRegistration(link, { api }).
 function frCreateMemoryRegistrationStore({ storeReg } = {}) {
   const records = new Map(); // "moving|fixed" -> record
-  let nextId = 1;
+  // Another page's, or a host's, is never the same.
+  const newId = () => `reg-${Array.from(crypto.getRandomValues(new Uint32Array(3)), (n) => n.toString(16).padStart(8, "0")).join("")}`; // eslint-disable-line no-undef
   const keyOf = (record) => `${record.moving && record.moving.forUid}|${record.fixed && record.fixed.forUid}`;
   return {
     list: (studyUids) => {
@@ -92,7 +93,7 @@ function frCreateMemoryRegistrationStore({ storeReg } = {}) {
       if (previous && Number.isInteger(record.version) && record.version !== previous.version) {
         return Promise.resolve({ status: 409, body: { registration: previous } });
       }
-      const saved = { ...record, id: previous ? previous.id : `local-reg-${nextId++}`, version: previous ? previous.version + 1 : 1 };
+      const saved = { ...record, id: previous ? previous.id : newId(), version: previous ? previous.version + 1 : 1 };
       records.set(key, saved);
       return Promise.resolve({ status: 200, body: saved });
     },
@@ -217,9 +218,11 @@ class PaneRegistration {
       } })
       : null;
     this.api = api || plugin || sinkStore || frCreateMemoryRegistrationStore();
-    // Whether the store can write a REG object into the study (a host's, or the sink's): "Save registration to study" is offered.
-    this.canStoreToStudy = !!(api || plugin || sinkStore);
-    this._sinkStore = !!sinkStore;
+    // What can write a REG object into the study (a host's, or the sink's). A store made of the host's
+    // `stores.registrations` (src/config/stores.js) may write through the sink.
+    this._studyStore = api || plugin || sinkStore;
+    this._sinkStore = !!sinkStore || !!(plugin && plugin.throughSink);
+    this._hostStore = !!(plugin && plugin.ofHost);
     this._request = request || null;
     this.setStatus = setStatus || ((text) => { if (typeof DV.setStatusText === "function") DV.setStatusText(text); }); // eslint-disable-line no-undef
     this.status = new Map(); // pairKey -> { state: "pending" | "done" | "failed" | "resetting", kind, note }
@@ -239,6 +242,27 @@ class PaneRegistration {
     };
     if (this._doc) this._doc.addEventListener("dv:study-metadata-changed", this._onMetadataChanged);
     this._storedRequests = new Map(); // sorted study set -> "pending" | "loaded" | "failed"
+    this._listens = this._storeListens();
+  }
+
+  // Whether the host's own store is asked, by its config as it is now (src/config/stores.js).
+  _storeListens() {
+    return !this._hostStore || this.api.listens !== false;
+  }
+
+  // The host's config changed: its store is asked again when it is used from now on, or didn't answer before.
+  configChanged() {
+    if (!this._hostStore || this._closed) return;
+    const was = this._listens;
+    this._listens = this._storeListens();
+    if (!this._listens) return;
+    let again = false;
+    for (const [key, state] of [...this._storedRequests]) {
+      if (was && state !== "failed") continue;
+      this._storedRequests.delete(key);
+      again = true;
+    }
+    if (again) this.link.refreshOverlays();
   }
 
   get grid() {
@@ -394,8 +418,8 @@ class PaneRegistration {
     const studies = [...new Set(panes.map((p) => p.descriptor && p.descriptor.studyInstanceUID).filter(Boolean))].sort();
     // Nothing to register with one frame on screen.
     if (new Set(panes.map((p) => p.key).filter(Boolean)).size < 2 || !studies.length) return true;
-    // Stored registrations are an API feature: a source without the server has none.
-    if (!this._sourceCan("server")) return true;
+    // Stored registrations are an API feature: a source without the server has none, but for those of the host's own store.
+    if (!this._hostStore && !this._sourceCan("server")) return true;
     const key = studies.join(",");
     const state = this._storedRequests.get(key);
     if (state === "loaded" || state === "failed") return true;
@@ -407,11 +431,19 @@ class PaneRegistration {
         this._storedRequests.set(key, "failed");
       } else {
         this._storedRequests.set(key, "loaded");
-        res.body.registrations.forEach((record) => this._adoptRecord(record));
+        // What the reader made here meanwhile is the newer one.
+        res.body.registrations.filter((record) => !this._madeHere(record)).forEach((record) => this._adoptRecord(record));
       }
       this.link.refreshOverlays();
     });
     return false;
+  }
+
+  _madeHere(record) {
+    const { moving, fixed } = record || {};
+    if (!moving || !fixed) return false;
+    const key = DV.frPairKey(moving.forUid, fixed.forUid);
+    return this._edited.has(key) && this.records.has(key);
   }
 
   _adoptRecord(record, { force = false } = {}) {
@@ -542,6 +574,11 @@ class PaneRegistration {
   }
 
   // ---- Reader actions ----
+
+  // "Save registration to study" is offered. The host's stores.registrations say it themselves, as its config is now.
+  get canStoreToStudy() {
+    return !!this._studyStore && this._studyStore.canStore !== false;
+  }
 
   menuState(controller) {
     if (!this.link.enabled) return null;
@@ -893,6 +930,8 @@ class PaneRegistration {
     const seq = frStudySaveStatusSeq();
     const res = await this.api.store(record.id, { version: record.version, fixedInstances: instances(fixedPane), movingInstances: instances(pair.moving) });
     if (this._closed) return res;
+    // The host has the pair's record since, whatever came of the study: from now on that is the one.
+    if (res.record) this._adoptRecord(res.record, { force: true });
     if (res.status === 200 && res.body) {
       this._adoptRecord(res.body, { force: true });
       if (this._sinkStore) {
@@ -902,6 +941,8 @@ class PaneRegistration {
         this._readDicomRegistrations(this._panes());
       }
       this.setStatus(this._storedText());
+    } else if (res.reason) {
+      this.setStatus(res.reason);
     } else if (res.status === 422) {
       this.setStatus("This registration cannot be saved to the study: a series without a frame of reference.");
     } else if (res.status === 403) {
@@ -1050,5 +1091,5 @@ if (typeof module === "object" && module.exports) {
 }
 
 // What other files use.
-Object.assign(DV, { PaneRegistration });
+Object.assign(DV, { PaneRegistration, frCreateMemoryRegistrationStore });
 })((globalThis.DV = globalThis.DV || {}), globalThis.DV.$);

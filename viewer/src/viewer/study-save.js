@@ -1413,7 +1413,19 @@
   // ---- drafts ----
 
   // Both: a draft written that can never be read back would take work off the page for good.
-  const canDraft = (c) => !!(c && c.sink && typeof c.sink.saveDraft === "function" && typeof c.sink.loadDraft === "function");
+  // config.allow.save: without it nothing goes to the sink, drafts neither; what is on screen stays.
+  const offered = () => !DV.viewerConfig || DV.viewerConfig.allowed("save");
+  // Asked again right before anything goes to the sink: the host may take saving away while a save waits for the name, the
+  // study or the image. -> whether it has, with the status line saying so.
+  const SWITCHED_OFF = "saving was switched off";
+  function stopped(c, what) {
+    if (offered() && (!what || !DV.viewerConfig || DV.viewerConfig.allowed(what.key))) return false;
+    setStatus(c, `Not saved: ${offered() ? what.off : SWITCHED_OFF}`);
+    return true;
+  }
+  const REGISTRATIONS = { key: "registrationStore", off: "storing registrations was switched off" };
+  const switchedOff = (list) => list.map((o) => ({ sopInstanceUid: o && o.sopInstanceUid, error: SWITCHED_OFF, kind: o && o.kind }));
+  const canDraft = (c) => offered() && !!(c && c.sink && typeof c.sink.saveDraft === "function" && typeof c.sink.loadDraft === "function");
 
   function draftProblem(c, error, clearing) {
     const code = error && error.code;
@@ -1759,6 +1771,11 @@
       delete merged._merge;
       entries[owner] = merged;
     }
+    if (!offered()) {
+      // Switched off while the stored draft was read: the work stays in memory, and is written when it is on again.
+      c.lastDraftError = new Error(SWITCHED_OFF);
+      return false;
+    }
     try {
       await c.sink.saveDraft(c.studyUid, Object.keys(entries).length ? { v: 2, users: entries } : null);
       // Only once written: a failed write leaves the unnamed entry to be moved (and removed) by the next one.
@@ -2064,6 +2081,7 @@
     try {
       who = await identityApi().ensure(c.identity, { doc: root.document });
     } catch (error) {
+      if (stopped(c)) return emptyResult({ cancelled: true });
       if (error && error.name === "AbortError") {
         setStatus(c, "Not saved: no name was given");
         return emptyResult({ cancelled: true });
@@ -2111,6 +2129,8 @@
       setStatus(c, "Not saved: the user changed while saving; save again");
       return emptyResult({ cancelled: true });
     }
+    // From here to the sink nothing is waited for.
+    if (stopped(c)) return emptyResult({ cancelled: true });
 
     const now = new Date();
     const build = { facts: factsOf(metadata), metadata, user: who.key, by: who.name, now, saveId: newSaveId(now) };
@@ -2176,7 +2196,10 @@
       failed.push(...enc.failed);
       h.sops.push(...objs.map((o) => o.sopInstanceUid));
     }
-    if (moreEncoded.length && ctx === c) {
+    if (moreEncoded.length && ctx === c && !offered()) {
+      res.failed.push(...switchedOff(moreEncoded));
+      encoded = [...encoded, ...moreEncoded];
+    } else if (moreEncoded.length && ctx === c) {
       const moreSupersedes = supersedesOf(moreEncoded);
       const res2 = await storeThrough(c.sink, moreEncoded, moreSupersedes, { sameSave: true });
       res.stored.push(...res2.stored);
@@ -2236,6 +2259,7 @@
   function save(opts = {}) {
     const c = ctx;
     if (!c) return Promise.resolve(emptyResult());
+    if (stopped(c)) return Promise.resolve(emptyResult({ cancelled: true }));
     const only = Array.isArray(opts.only) ? opts.only.slice() : null;
     if (hasSavable(only)) askPermission(c);
     if (c.running) {
@@ -2273,6 +2297,7 @@
     const c = ctx;
     if (!c) return { stored: [], failed: [] };
     const list = Array.from(objects || []);
+    if (stopped(c)) return { stored: [], failed: switchedOff(list) };
     try {
       await objectsReady(c);
     } catch (error) {
@@ -2284,6 +2309,7 @@
       return { stored: [], failed };
     }
     if (!list.length) return { stored: [], failed: [] };
+    if (stopped(c)) return { stored: [], failed: switchedOff(list) };
     const { encoded, failed } = encodeAll(list);
     const sup = Array.isArray(supersedes) ? supersedes.slice() : supersedesOf(encoded);
     const res = encoded.length ? await storeThrough(c.sink, encoded, sup) : { stored: [], failed: [] };
@@ -2305,7 +2331,7 @@
   // nothing starts while a save or another image save runs, and the buttons show it (aria-disabled) until it is done.
   async function saveImage(controller) {
     const c = ctx;
-    if (!c || !c.sink || !c.sink.capabilities || !c.sink.capabilities.has("sc")) return emptyResult();
+    if (!c || stopped(c) || !can("sc")) return emptyResult();
     if (!controller || typeof controller.captureRgb !== "function") return emptyResult();
     if (c.saving || c.running) {
       setStatus(c, "The image was not saved: another save is running. Try again when it is done.");
@@ -2331,6 +2357,7 @@
     try {
       who = await identityApi().ensure(c.identity, { doc: root.document });
     } catch (error) {
+      if (stopped(c)) return emptyResult({ cancelled: true });
       if (error && error.name === "AbortError") {
         setStatus(c, "Not saved: no name was given");
         return emptyResult({ cancelled: true });
@@ -2338,6 +2365,7 @@
       throw error;
     }
     if (ctx !== c) return emptyResult();
+    if (stopped(c)) return emptyResult({ cancelled: true });
     await becomeUser(c, who.key);
     if (ctx !== c) return emptyResult();
     await objectsReady(c);
@@ -2364,7 +2392,7 @@
   // A frame pair's registration saved as a REG. A save that runs is waited for; another one-off save running refuses it.
   async function storeRegistration(record, { fixedInstances, movingInstances } = {}) {
     const c = ctx;
-    if (!c || !c.sink || !c.sink.capabilities || !c.sink.capabilities.has("reg") || !isObj(record)) return false;
+    if (!c || stopped(c, REGISTRATIONS) || !can("reg") || !isObj(record)) return false;
     if (!c.saving) askPermission(c);
     if (c.running) await c.running.catch(() => {});
     if (ctx !== c) return false;
@@ -2391,6 +2419,7 @@
     try {
       who = await identityApi().ensure(c.identity, { doc: root.document });
     } catch (error) {
+      if (stopped(c, REGISTRATIONS)) return false;
       if (error && error.name === "AbortError") {
         setStatus(c, "Not saved: no name was given");
         return false;
@@ -2406,6 +2435,7 @@
     const metadata = currentMetadata();
     if (ctx !== c) return false;
     if (!metadata) throw new Error("the study is not loaded yet");
+    if (stopped(c, REGISTRATIONS)) return false;
     const O = objectsApi();
     const set = O.regSetOf(record.moving && record.moving.forUid, record.fixed && record.fixed.forUid);
     // The user's REG of the pair in the study, and the one this session stored (a host source without addObjects never lists it).
@@ -2422,6 +2452,7 @@
   }
 
   function can(capability) {
+    if (!offered()) return false;
     const caps = ctx && ctx.sink && ctx.sink.capabilities;
     return !!(caps && typeof caps.has === "function" && caps.has(capability));
   }
@@ -2430,6 +2461,7 @@
     const c = ctx;
     const Download = downloadSinkClass();
     if (!c || !c.lastFailed || !Download) return { stored: [], failed: [] };
+    if (stopped(c)) return { stored: [], failed: switchedOff(c.lastFailed.objects) };
     let { objects, supersedes } = c.lastFailed;
     const { handlers } = c.lastFailed;
     // A download stores all it is given in one call: the deferred groups the refused save never built go in it too, built
@@ -2684,6 +2716,7 @@
       statusSeq: statusCount,
       offs: [],
       ui: null,
+      offered: offered(), // whether saving was offered when the config was last looked at
       closed: null, // a promise that close() resolves
       sayClosed: null,
     };
@@ -2693,7 +2726,8 @@
     const MS = measurementSave();
     if (MS && typeof MS.isActive === "function" && MS.isActive()) register(measurementPart());
     const KI = keyImagesApi();
-    if (KI && typeof KI.isActive === "function" && KI.isActive() && typeof KI.fromMetadata === "function") register(keyImagesPart());
+    const kept = !!KI && ["isActive", "isOpen"].some((name) => typeof KI[name] === "function" && KI[name]());
+    if (kept && typeof KI.fromMetadata === "function") register(keyImagesPart());
     const hooks = hooksApi();
     if (hooks && typeof hooks.add === "function") {
       for (const name of ["onMeasurementsChanged", "onKeyImagesChanged"]) ctx.offs.push(hooks.add(name, () => { scheduleDraft(true); notify(); }));
@@ -2794,6 +2828,21 @@
     discardHeld,
     flushDraft: () => writeDraft(),
     close,
+    // The host's config changed: what may be saved now is offered, and what changed meanwhile is kept as a draft.
+    refresh() {
+      if (!ctx) return;
+      const was = ctx.offered;
+      ctx.offered = offered();
+      if (ctx.offered && !was) scheduleDraft();
+      if (!ctx.offered && was) {
+        // A save that waits for the name ends (and says so). Work that is not saved stays on the page.
+        const asking = identityApi();
+        if (asking && typeof asking.dismiss === "function") asking.dismiss();
+        const n = [...parts.values()].reduce((sum, p) => sum + dirtyOf(p).savable + dirtyOf(p).unsavable, 0);
+        if (n && !ctx.saving) setStatus(ctx, `Saving was switched off: ${plural(n, "change")} not saved ${n === 1 ? "stays" : "stay"} on this page`);
+      }
+      notify();
+    },
     isActive: () => !!ctx,
   };
 });

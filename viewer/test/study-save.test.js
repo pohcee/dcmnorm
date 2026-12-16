@@ -494,6 +494,103 @@ test("saveImage: no sc in the sink, nothing shown, and a refused capture store n
   v.close();
 });
 
+// ---- config.allow.save switched off while something is saved --------------------------------------------------------
+
+// Every save waits for the name; meanwhile the host takes saving away. Nothing reaches the sink, the reader reads why.
+function switchable() {
+  const off = new Set();
+  globalThis.DV.viewerConfig = { allowed: (name) => !off.has(name) };
+  let name;
+  const named = new Promise((resolve) => { name = () => resolve({ name: "Ana" }); });
+  let asking = false;
+  return { off, name, identity: { current: () => (asking ? named : { name: "Ana" }) }, ask: () => { asking = true; } };
+}
+
+for (const [what, run] of [
+  ["the study", (v) => v.SS.save()],
+  ["an image", (v) => v.SS.saveImage({ captureRgb: async () => shot() })],
+  ["a registration", (v) => v.SS.storeRegistration(regRecord(5), regInstances())],
+]) {
+  test(`saving switched off while ${what} waits for the name: nothing is stored, and the status line says why`, async () => {
+    const host = switchable();
+    const v = await viewer({ identity: host.identity });
+    try {
+      v.sink.capabilities.add("reg");
+      v.add({ id: "m1", sop: SOP().ct1, series: SER().ct });
+      host.ask();
+      const done = run(v);
+      await tick(5);
+      host.off.add("save");
+      host.name();
+      await done;
+      assert.equal(v.sink.calls.length, 0);
+      assert.match(v.status.at(-1), /^Not saved: saving was switched off/);
+      assert.equal(v.SS.state().saving, false);
+      assert.equal(v.SS.state().dirty.measurements, 1, "the work stays");
+      // Back on: the same work can be saved.
+      host.off.clear();
+      v.SS.refresh();
+      assert.equal((await v.SS.save()).stored.length, 1);
+    } finally {
+      v.close();
+      delete globalThis.DV.viewerConfig;
+    }
+  });
+}
+
+test("saving switched off: a click that still comes, Download instead and a draft under way reach nothing", async () => {
+  const host = switchable();
+  const v = await viewer({ identity: host.identity, sink: fakeSink({ fail: () => "permission" }) });
+  try {
+    v.add({ id: "m1", sop: SOP().ct1, series: SER().ct });
+    await v.SS.save();
+    assert.equal(v.SS.state().downloadFallback, true);
+    await tick(20);
+    const drafts = v.sink.drafts.length;
+    const calls = v.sink.calls.length;
+    let read;
+    v.sink.loadDraft = () => new Promise((resolve) => { read = () => resolve(v.sink.draft); });
+    v.add({ id: "m2", sop: SOP().ct1, series: SER().ct });
+    const writing = v.SS.flushDraft();
+    await tick(5);
+    host.off.add("save");
+    v.SS.refresh();
+    assert.match(v.status.at(-1), /Saving was switched off.*2 changes.*stay on this page/i);
+    read();
+    await writing;
+    assert.equal(v.sink.drafts.length, drafts);
+    await v.SS.downloadInstead();
+    assert.equal(v.downloads.length, 0);
+    assert.match(v.status.at(-1), /^Not saved: saving was switched off/);
+    await v.SS.save();
+    assert.equal(v.sink.calls.length, calls);
+    const refused = await v.SS.storeObjects([{ kind: "sc", sopInstanceUid: "2.25.1" }]);
+    assert.deepEqual(refused.failed.map((f) => f.error), ["saving was switched off"]);
+  } finally {
+    v.close();
+    delete globalThis.DV.viewerConfig;
+  }
+});
+
+test("registrations switched off while one waits for the name: not stored, and the status line says why", async () => {
+  const host = switchable();
+  const v = await viewer({ identity: host.identity });
+  try {
+    v.sink.capabilities.add("reg");
+    host.ask();
+    const done = v.SS.storeRegistration(regRecord(5), regInstances());
+    await tick(5);
+    host.off.add("registrationStore");
+    host.name();
+    assert.equal(await done, false);
+    assert.equal(v.sink.calls.length, 0);
+    assert.match(v.status.at(-1), /^Not saved: storing registrations was switched off/);
+  } finally {
+    v.close();
+    delete globalThis.DV.viewerConfig;
+  }
+});
+
 // ---- storeRegistration (Save registration to study through the sink) ----------------------------------------------
 
 const regRecord = (dx, source = "manual") => ({

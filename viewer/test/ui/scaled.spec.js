@@ -333,3 +333,36 @@ test("an element turned while the viewer is open takes no press on an image, and
   await expectLength(page, area, { x: area.x + 60, y: area.y + 30 });
   await expect(page.locator(".dv-viewer .viewer-turned")).toHaveCount(0);
 });
+
+// config.tools.mouse gives the middle and the right button a tool: their drags are the left one's.
+test("the tools of the other buttons go as far as the pointer, and take no press on a turned image", async ({ page }) => {
+  await hostPage(page);
+  const config = { tools: { mouse: { middle: "pan", right: "window" } } };
+  await page.evaluate((given) => window.__host.open({ config: given }), config);
+  await expectImage(page);
+  await scale(page, SCALES[0].style);
+  const state = () =>
+    page.evaluate(() => {
+      const c = globalThis.DV.viewportGrid.activeController;
+      return { pan: c.viewerImageState.panX, width: c.currentWindowWidth };
+    });
+  const press = async (button, dx) => {
+    const at = middleOf(await areaOf(page));
+    await page.mouse.move(at.x, at.y);
+    await page.mouse.down({ button });
+    await page.mouse.move(at.x + dx, at.y, { steps: 4 });
+    await page.mouse.up({ button });
+  };
+  const start = await state();
+  await press("middle", 50);
+  const panned = await state();
+  expect(panned.pan - start.pan).toBeCloseTo(50 / SCALES[0].x, 0);
+
+  await scale(page, { zoom: "1", transform: "rotate(0.5turn)", transformOrigin: "50% 50%" });
+  const before = await state();
+  for (const button of ["middle", "right"]) {
+    await press(button, 40);
+    await expect(page.locator(".dv-viewer .viewer-turned"), button).toBeVisible();
+    expect(await state(), button).toEqual(before);
+  }
+});

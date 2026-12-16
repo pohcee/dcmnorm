@@ -6,6 +6,8 @@ import type {
   StoredObject,
   StudySink,
   StudyStorage,
+  ViewerConfig,
+  ViewerStores,
   WorkerReadable,
 } from "./contract.js";
 
@@ -41,6 +43,8 @@ export interface MountOptions {
   /** `null`: none. Left out: a provider gets a folder or download sink, a source none. */
   sink?: StudySink | null;
   plugins?: ViewerPlugins;
+  config?: ViewerConfig;
+  stores?: ViewerStores;
   branding?: Branding;
   /** `false`: none. Default: one in IndexedDB. */
   frameIndexCache?: FrameIndexCache | false;
@@ -55,6 +59,19 @@ export interface ViewerSession {
   readonly supported: boolean;
   /** Once a study is open. Rejects when it can't be opened, or with an AbortError when the session is closed first. */
   readonly opened: Promise<{ studyUid: string }>;
+  /** Changes the config: what `partial` names, the rest stays. `null` puts the viewer's own back (ViewerConfig). */
+  configure(partial: ViewerConfig): void;
+  readonly hanging: {
+    /** Shows a protocol in "Manage my protocols"; whether there is one. */
+    edit(id: string): boolean;
+    /** Stores what is on the screen as a protocol. */
+    saveCurrentAs(given: {
+      name: string;
+      scope?: "personal" | "org";
+      auto?: boolean;
+      match?: Protocol["match"];
+    }): Promise<Protocol>;
+  };
   /** Closes the viewer and leaves the element empty. */
   close(): Promise<void>;
 }

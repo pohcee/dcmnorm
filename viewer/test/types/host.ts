@@ -3,8 +3,8 @@
 import { mount, load, CONTRACT } from "dcmnorm-viewer";
 import type {
   AssetKey, DemandItem, HostStation, InstanceHeader, InstanceState, PreparedAsset, PreparedStore, StudyChanges,
-  StudyEvent, StudyHandle, StudySink, StudySnapshot, StudyStorage, StudySummary, ViewerError, ViewerExtension,
-  ViewerStores, WorkerReadable,
+  StudyEvent, StudyHandle, StudySink, StudySnapshot, StudyStorage, StudySummary, ViewerConfig, ViewerError,
+  ViewerExtension, ViewerStores, WorkerReadable,
 } from "dcmnorm-viewer";
 import { canDecode, createPreparer, WORKERS_UNAVAILABLE } from "dcmnorm-viewer/prepare";
 import { describe, planOpen, selectPrior, selectProtocol, validate } from "dcmnorm-viewer/hanging";
@@ -81,7 +81,27 @@ export const station: HostStation = {
   focus: () => window.focus(),
   onScreensChanged: () => () => {},
 };
-export const stores: ViewerStores = { identity: { current: () => ({ name: "A Reader" }) } };
+export const stores: ViewerStores = {
+  identity: { current: () => ({ name: "A Reader" }) },
+  protocols: {
+    list: async () => [],
+    create: async (protocol) => ({ ...protocol, id: "p1", version: 1 }),
+    update: async () => {},
+    remove: async () => {},
+    reorder: async () => {},
+  },
+  preferences: { load: async () => ({}), save: async () => {} },
+};
+export const config: ViewerConfig = {
+  tools: { hide: ["tiles", "measure-text"], mouse: { left: "measure", middle: "pan", right: null, wheel: "zoom" } },
+  shortcuts: { "tool-zoom": "Shift+Z", "key-image": null, "window-preset-9": "F9" },
+  windowPresets: { CT: [{ name: "Lung", center: -600, width: 1500 }] },
+  panels: { hide: ["report", "documents"], open: ["findings"] },
+  overlay: [{ corner: "tl", fields: ["patientName", "series"] }],
+  theme: { primary: "#0a7", bar: null },
+  notice: null,
+  allow: { save: false },
+};
 export const extension: ViewerExtension = { id: "host.panel", activate: ({ signal }) => signal.throwIfAborted() };
 
 const isCoded = (error: unknown): error is ViewerError => error instanceof Error && "code" in error;
@@ -100,7 +120,11 @@ export async function show(element: Element, storage: StudyStorage, files: File[
     sink: null,
     plugins: { identity: { current: async () => ({ name: "A Reader", id: "reader-1" }) } },
     frameIndexCache: false,
+    config,
+    stores,
   });
+  session.configure({ dateFormat: "MM/DD/YYYY", overlay: null, tools: { mouse: null } });
+  if (!session.hanging.edit("p1")) await session.hanging.saveCurrentAs({ name: "Mine", match: { modalities: ["CT"] } });
   const { studyUid } = await session.opened;
   await session.close();
   return `${studyUid} ${CONTRACT}`;
@@ -143,6 +167,10 @@ export function order(headers: InstanceHeader[], others: StudySummary[]): Demand
 export const noContract: StudyStorage = { open: async () => new Handle("1", null!), related: async () => [] };
 // @ts-expect-error: there is no such state
 export const noState: InstanceState = { ...instance, bytes: "loading" };
+// @ts-expect-error: there is no such tool
+export const noTool: ViewerConfig = { tools: { hide: ["brush"] } };
+// @ts-expect-error: no button of the mouse measures but the left one
+export const noMouse: ViewerConfig = { tools: { mouse: { right: "measure" } } };
 // @ts-expect-error: there is no such code
 export const noCode = (error: ViewerError) => error.code === "DV_SOMETHING";
 // @ts-expect-error: a part names its file
