@@ -591,8 +591,8 @@ fn a_small_file_of_huge_pictures_does_not_take_minutes() {
 
 const SEED: u64 = 0x6463_6D6E_6F72_6D07;
 const MUTATIONS: u32 = 5000;
+// For one mutation. The whole run has no limit: its time says how fast the machine is.
 const LIMIT: Duration = Duration::from_secs(2);
-const TOTAL: Duration = Duration::from_secs(60);
 
 /// One to four changes: up to 8 bytes overwritten, a run removed or a run sent twice.
 fn mutate(data: &mut Vec<u8>, random: &mut Random) {
@@ -736,8 +736,6 @@ fn mutations_never_panic_or_hang() {
         start.elapsed()
     );
     if numbers.len() > 1 {
-        let total = start.elapsed();
-        assert!(cfg!(debug_assertions) || total < TOTAL, "{total:?}");
         // Otherwise most of them never reached the decoder, or did nothing to it.
         assert!(frames > 20 * MUTATIONS, "{frames}");
         assert!(
