@@ -115,10 +115,10 @@ const sameSpans = (a, b) => {
   return true;
 };
 
-// `promise`, or a rejection once `ms` (null: no limit) have gone by or `signal` aborts.
+// `promise`, or a rejection once `ms` (null: no limit) have gone by (the error's `late`) or `signal` aborts.
 function within(promise, ms, signal) {
   return new Promise((resolve, reject) => {
-    const timer = ms === null ? undefined : setTimeout(() => reject(coded(STORAGE_FAILED, "the storage did not answer")), ms);
+    const timer = ms === null ? undefined : setTimeout(() => reject(Object.assign(coded(STORAGE_FAILED, "the storage did not answer"), { late: true })), ms);
     const stop = () => reject(closedError());
     signal.addEventListener("abort", stop, { once: true });
     const done = (settle) => (value) => {
@@ -390,7 +390,7 @@ class StudyLink {
     this._asking = true;
     const asked = new Map(entries.map((e) => [e.sop, { entry: e, of: e.state.headerContent }]));
     for (const entry of entries) entry.dicomAsked = true;
-    const round = { throws: 0, down: null };
+    const round = { throws: 0, down: null, late: false };
     await this._askThese(asked, [...asked.keys()], round);
     if (this.closed) return;
     // One that is ready and doesn't come: told after a few times, and asked for with every poll.
@@ -400,16 +400,18 @@ class StudyLink {
     }
     this._asking = false;
     this._askLater = !!round.down;
-    this._headerBatch = round.down ? Math.max(1, this._headerBatch >> 2) : HEADER_BATCH;
+    this._headerBatch = round.down && !round.late ? Math.max(1, this._headerBatch >> 2) : HEADER_BATCH;
     this._after();
   }
 
   // The headers of `sops`; what came is no longer in `asked`. One that the host can't give takes its call down with it: the rest
-  // is asked for by halves, so that it keeps no other away. A host that fails every call is left alone (round.down).
+  // is asked for by halves, so that it keeps no other away. A host that fails every call is left alone (round.down), and at once
+  // one that doesn't answer: each further call would wait as long again.
   async _askThese(asked, sops, round) {
     let failed = null;
+    let answers = null;
     try {
-      const answers = this.handle.headers(sops)[Symbol.asyncIterator]();
+      answers = this.handle.headers(sops)[Symbol.asyncIterator]();
       for (;;) {
         const { done, value } = await this._ask(() => answers.next());
         if (this.closed) {
@@ -433,6 +435,15 @@ class StudyLink {
     round.throws += 1;
     const rest = sops.filter((sop) => asked.has(sop));
     for (const sop of rest) asked.get(sop).why = failed.message;
+    if (failed.late && answers) {
+      if (answers.return) Promise.resolve(answers.return()).catch(() => {});
+      if (!rest.length) return;
+      Object.assign(round, { down: failed.message, late: true });
+      // The host stood still at this one: the next call asks for it after the others.
+      const { entry } = asked.get(rest[0]);
+      entry.headerMisses = (entry.headerMisses || 0) + 1;
+      return;
+    }
     if (round.throws >= HEADER_THROWS && rest.length) {
       round.down = failed.message || "its header could not be read";
       return;
