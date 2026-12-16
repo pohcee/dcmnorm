@@ -197,7 +197,10 @@ pub struct TextureMeta {
     /// different value ranges/photometrics (e.g. 16-bit fluoro frames plus an 8-bit secondary
     /// capture dose sheet) - the stack-wide `default_window_*`/`invert` above come from one
     /// representative layer and would render every other kind of layer unreadable. Clients should
-    /// prefer these over the stack-wide fields whenever they're present.
+    /// prefer these over the stack-wide fields whenever they're present. A layer without a window
+    /// in its object has its own frame's min/max span, so it looks the same in any stack and alone,
+    /// and the brightness can vary from frame to frame. The stack-wide window is then the span of
+    /// the layers packed here, which depends on which ones those are.
     pub layer_default_windows: Vec<(f64, f64)>,
     pub layer_invert: Vec<bool>,
     /// `(width, height, depth)` before any capability/progressive-driven downsampling.
@@ -948,37 +951,20 @@ pub fn pack_dicom_frame_stack_texture(
     }
 
     // Per-layer defaults (see `TextureMeta::layer_default_windows`): a layer's own
-    // WindowCenter/Width (per-frame for Enhanced Multi-frame, via resolve_default_window), else a
-    // min/max span over ALL of its source object's frames in the stack - per object rather than
-    // per frame, so an untagged cine loop keeps one stable window instead of flickering
-    // frame-to-frame.
-    let mut object_min_max: Vec<(*const dcmnorm_object::DefaultDicomObject, (f64, f64))> =
-        Vec::new();
-    let mut layer_default_windows = Vec::with_capacity(sources.len());
-    for (object, frame_index) in sources {
-        let (center, width) = resolve_default_window(object, *frame_index);
-        let window = match center.zip(width) {
-            Some(window) => window,
-            None => {
-                let key: *const dcmnorm_object::DefaultDicomObject = *object;
-                match object_min_max.iter().find(|(cached, _)| *cached == key) {
-                    Some((_, window)) => *window,
-                    None => {
-                        let object_frames: Vec<&[f32]> = sources
-                            .iter()
-                            .zip(decoded.iter())
-                            .filter(|((other, _), _)| std::ptr::eq(*other, *object))
-                            .map(|(_, frame)| frame.values.as_slice())
-                            .collect();
-                        let window = window_from_stats(&sample_stats_parts(&object_frames));
-                        object_min_max.push((key, window));
-                        window
-                    }
-                }
-            }
-        };
-        layer_default_windows.push(window);
-    }
+    // WindowCenter/Width (per-frame for Enhanced Multi-frame, via resolve_default_window), else
+    // its own min/max span, as `pack_dicom_frame_texture` and the CLI give that frame. Never a span
+    // of several frames: which ones are packed together says nothing about the frame, and a frame
+    // would change brightness with the request it came in.
+    let layer_default_windows = sources
+        .iter()
+        .zip(&decoded)
+        .map(|((object, frame_index), frame)| {
+            let (center, width) = resolve_default_window(object, *frame_index);
+            center
+                .zip(width)
+                .unwrap_or_else(|| window_from_stats(&sample_stats(&frame.values)))
+        })
+        .collect();
 
     let mut packed = pack_frame_stack_texture(&decoded, default_window, compression, invert)?;
     packed.meta.layer_default_windows = layer_default_windows;

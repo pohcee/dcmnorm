@@ -208,7 +208,9 @@ is none), `invert`, the per-layer windows of a frame stack, ...) and the bytes a
   full.
 - `exportFrameStackTexture` / `exportFrameStackTextureRgb` pack the given frames of one or more
   sources (`frameIndices` default `[0]`) as layers of one texture array, in order; each source is
-  read in full.
+  read in full. `layerWindowCenters`/`layerWindowWidths` are each frame's own window, as
+  `exportFrameTexture` gives it: the file's, else that frame's range (so the brightness can vary
+  between the frames of a file without a window).
 - `exportVolumeTexture` builds the volume as `buildVolumeFromFiles` does and packs its native
   voxel lattice (`targetMaxDim` caps the longest axis, trilinear).
 

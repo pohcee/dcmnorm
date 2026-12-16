@@ -129,11 +129,15 @@ test("assembleStack: layers in order; stackMeta: per-layer windows and invert", 
   assert.equal(meta.payloadBytesRaw, stack.length);
   assert.equal(meta.invert, true);
   assert.deepEqual(meta.layerInvert, [true, true, true]);
-  // The first layer's own window speaks for the stack; a layer without one takes the span of every layer.
+  // The first layer's own window speaks for the stack; a layer without one takes its own span, as image2dMeta gives it.
   assert.equal(meta.defaultWindowCenter, 50);
   assert.equal(meta.defaultWindowWidth, 60);
-  assert.deepEqual(meta.layerWindowCenters, [50, 21.5, 21.5]);
-  assert.deepEqual(meta.layerWindowWidths, [60, 23, 23]);
+  assert.deepEqual(meta.layerWindowCenters, [50, 21, 31.5]);
+  assert.deepEqual(meta.layerWindowWidths, [60, 2, 3]);
+  results.forEach((result, i) => {
+    const alone = T.image2dMeta(result, { values, frameIndex: i + 1 });
+    assert.deepEqual([meta.layerWindowCenters[i], meta.layerWindowWidths[i]], [alone.defaultWindowCenter, alone.defaultWindowWidth]);
+  });
   const asked = T.stackMeta(results, { values, frameIndices: [1, 2, 3], window: { windowCenter: 1, windowWidth: 2 } });
   assert.equal(asked.defaultWindowCenter, 1);
   assert.equal(asked.defaultWindowWidth, 2);

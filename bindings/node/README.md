@@ -460,7 +460,10 @@ and `dcmnorm::dicom_io::texture_export`'s own module doc for the full format con
   per instance file (`frameIndices` defaulting to `[0]`). `FrameStackSource` is `{ filePath,
   frameIndices?: number[] }`. The result's layer order is the flattened source order followed by
   each source's own `frameIndices` order — callers must supply sources in the exact order the
-  client's own frame/instance index expects. This has no CLI equivalent — it's Node-bindings-only.
+  client's own frame/instance index expects. `layerWindowCenters`/`layerWindowWidths` are each
+  frame's own window, as `exportFrameTexture` gives it: the file's, else that frame's range (so the
+  brightness can vary between the frames of a file without a window). This has no CLI equivalent —
+  it's Node-bindings-only.
 - `TextureExportResult`: `{ contentKind: 'volume'|'image2d'|'framestack', sampleFormat:
   'int16'|'uint16', compression: 'none'|'gzip', lossless, width, height, depth, rescaleSlope,
   rescaleIntercept, rowSpacingMm, colSpacingMm, sliceSpacingMm, origin: number[3], rowDir:

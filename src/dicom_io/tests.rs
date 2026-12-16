@@ -5854,6 +5854,70 @@ fn pack_dicom_frame_stack_texture_carries_each_layers_own_default_window_and_inv
 }
 
 #[test]
+fn pack_dicom_frame_stack_texture_gives_each_frame_without_a_window_its_own_range() {
+    // Whether a frame is packed alone, with some frames of its file or with all of them, it is
+    // shown in the same window, and that is the one the CLI renders it in.
+    let mut object = read_dicom_bytes(fixture_bytes(fixture_path("mr_small.dcm"))).unwrap();
+    object.remove_element(tags::WINDOW_CENTER);
+    object.remove_element(tags::WINDOW_WIDTH);
+    object.put(DataElement::new(
+        tags::NUMBER_OF_FRAMES,
+        VR::IS,
+        PrimitiveValue::from("2"),
+    ));
+    object.put(DataElement::new(
+        tags::ROWS,
+        VR::US,
+        PrimitiveValue::from(1u16),
+    ));
+    object.put(DataElement::new(
+        tags::COLUMNS,
+        VR::US,
+        PrimitiveValue::from(2u16),
+    ));
+    object.put(DataElement::new(
+        tags::PIXEL_DATA,
+        VR::OW,
+        PrimitiveValue::U16(vec![0u16, 100, 0, 900].into()),
+    ));
+    let alone = [0usize, 1].map(|frame| {
+        let meta = pack_dicom_frame_texture(&object, frame, None, None, TextureCompression::None)
+            .unwrap()
+            .meta;
+        (
+            meta.default_window_center.unwrap(),
+            meta.default_window_width.unwrap(),
+        )
+    });
+    assert_ne!(alone[0], alone[1], "the frames need different ranges");
+
+    let windows = |frames: &[usize]| {
+        let sources: Vec<_> = frames.iter().map(|frame| (&object, *frame)).collect();
+        pack_dicom_frame_stack_texture(&sources, None, TextureCompression::None)
+            .unwrap()
+            .meta
+            .layer_default_windows
+    };
+    assert_eq!(windows(&[0, 1]), alone);
+    assert_eq!(windows(&[1]), [alone[1]]);
+
+    // A window of the file's own is every frame's.
+    object.put(DataElement::new(
+        tags::WINDOW_CENTER,
+        VR::DS,
+        PrimitiveValue::from("40"),
+    ));
+    object.put(DataElement::new(
+        tags::WINDOW_WIDTH,
+        VR::DS,
+        PrimitiveValue::from("80"),
+    ));
+    let sources = [(&object, 0usize), (&object, 1usize)];
+    let packed = pack_dicom_frame_stack_texture(&sources, None, TextureCompression::None).unwrap();
+    assert_eq!(packed.meta.layer_default_windows, [(40.0, 80.0); 2]);
+}
+
+#[test]
 fn pack_dicom_frame_stack_texture_fails_closed_if_any_source_is_a_color_instance() {
     // A stack with one grayscale source and one RGB source (us.dcm, SamplesPerPixel=3) must
     // reject the WHOLE stack, not silently drop just the color frame - matching

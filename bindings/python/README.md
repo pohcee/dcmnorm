@@ -294,6 +294,9 @@ round-tripping to the server per interaction. Mirrors the CLI's `--output-type t
   frame_indices=None)` is a small class - construct one per source. The result's layer order is
   the flattened source order followed by each source's own `frame_indices` order - callers must
   supply sources in the exact order the client's own frame/instance index expects.
+  `layer_window_centers`/`layer_window_widths` are each frame's own window, as `export_frame_texture`
+  gives it: the file's, else that frame's range (so the brightness can vary between the frames of a
+  file without a window).
 - `TextureExportResult`: `content_kind` (`"volume"|"image2d"|"framestack"`), `sample_format`
   (`"int16"|"uint16"`), `compression` (`"none"|"gzip"`), `lossless`, `width`, `height`, `depth`,
   `rescale_slope`, `rescale_intercept`, `row_spacing_mm`, `col_spacing_mm`, `slice_spacing_mm`,

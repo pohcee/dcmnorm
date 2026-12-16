@@ -725,7 +725,10 @@ dcmnorm --mpr axial series_dir/*.dcm volume.gputex --texture-compression none
 A third texture kind, `ContentKind::FrameStack` (`"framestack"` in the sidecar), packs several
 independent original frames — a cine instance's own frames, or one file per instance in a
 non-MPR-eligible multi-image series — as one texture-array upload with no resampling and no
-physical geometry (`rowSpacing`/`origin`/etc. are meaningless for this kind). It has no CLI
+physical geometry (`rowSpacing`/`origin`/etc. are meaningless for this kind). The sidecar's
+`layerWindowCenters`/`layerWindowWidths` hold each frame's own window: the file's, else the range of
+that frame, as the CLI renders it, so the brightness can vary between the frames of a file without a
+window. `defaultWindowCenter`/`Width` is one window for the whole stack. This kind has no CLI
 invocation today; it's exposed only via each binding's own `exportFrameStackTexture`/
 `export_frame_stack_texture` — see [`bindings/node`](../bindings/node/)'s,
 [`bindings/python`](../bindings/python/)'s, or [`bindings/java`](../bindings/java/)'s own README.

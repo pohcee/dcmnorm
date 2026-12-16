@@ -190,15 +190,14 @@ export function assembleStack(results) {
 /**
  * TextureMeta (contentKind "framestack") for same-sized layers (assembleStack's buffer), as
  * pack_dicom_frame_stack_texture gives it: the stack's window is `window`, else the first layer's VOI, else the span
- * of every layer; each layer's own window is its VOI, else the span of every layer of its instance (one stable window
- * for an untagged cine loop). opts:
+ * of every layer; each layer's own window is its VOI, else its own span, as image2dMeta gives it: the layers packed with
+ * it are whatever was asked for (a slab, the whole stack), and the same frame must look the same from each. opts:
  *   values, frameIndices: each layer's FrameValues (one for all, or one per layer) and frame;
  *   rescales: each layer's own {slope, intercept} in place of its values' (a legacy layer's: its export's);
- *   groups: each layer's instance key (default: its values object);
  *   packed: {sampleFormat, rescaleSlope, rescaleIntercept, lossless} of stackPack's samples, for layers whose rescale
  *     or sample format differs. Without it the layers must share one rescale and one sample format; throws otherwise.
  */
-export function stackMeta(results, { values, frameIndices, window, rescales, groups, packed } = {}) {
+export function stackMeta(results, { values, frameIndices, window, rescales, packed } = {}) {
   const first = results[0];
   if (!first) throw new Error("stackMeta: no layers");
   for (const r of results) {
@@ -227,26 +226,13 @@ export function stackMeta(results, { values, frameIndices, window, rescales, gro
   // Each layer's modality span, worked out only for the windows that need it (layers without their own VOI).
   const spans = new Array(results.length);
   const spanAt = (i) => spans[i] || (spans[i] = modalitySpan(storedRange(results[i]), perLayer[i].slope, perLayer[i].intercept));
-  const spanOf = (indices) => indices.reduce((acc, i) => {
-    const s = spanAt(i);
-    return { min: Math.min(acc.min, s.min), max: Math.max(acc.max, s.max) };
-  }, { min: Infinity, max: -Infinity });
-  const all = results.map((_, i) => i);
-  // Per instance: layers sharing one values object (or all of them, with one FrameValues), or one group key.
-  const instanceWindow = new Map();
-  const instanceOf = (i) => (groups ? groups[i] : layerValues(values, i) || null);
-  const layerWindows = perLayer.map((v, i) => {
-    const own = voiWindow(v);
-    if (own) return own;
-    const key = instanceOf(i);
-    if (!instanceWindow.has(key)) instanceWindow.set(key, windowFromStats(spanOf(all.filter((j) => instanceOf(j) === key))));
-    return instanceWindow.get(key);
-  });
+  const layerWindows = perLayer.map((v, i) => voiWindow(v) || windowFromStats(spanAt(i)));
   meta.invert = perLayer[0].invert;
   meta.layerWindowCenters = layerWindows.map((w) => w[0]);
   meta.layerWindowWidths = layerWindows.map((w) => w[1]);
   meta.layerInvert = perLayer.map((v) => v.invert);
-  const chosen = askedWindow(window) || voiWindow(perLayer[0]) || windowFromStats(spanOf(all));
+  const wholeSpan = () => results.map((_, i) => spanAt(i)).reduce((a, b) => ({ min: Math.min(a.min, b.min), max: Math.max(a.max, b.max) }));
+  const chosen = askedWindow(window) || voiWindow(perLayer[0]) || windowFromStats(wholeSpan());
   return withWindow(meta, chosen);
 }
 

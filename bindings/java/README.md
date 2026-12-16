@@ -317,7 +317,9 @@ round-tripping to the server per interaction. Mirrors the CLI's `--output-type t
   is parsed once), a multi-image series supplies one source per instance file (frame indices
   defaulting to `[0]`). The result's layer order is the flattened source order followed by each
   source's own frame-index order - callers must supply sources in the exact order the client's
-  own frame/instance index expects. This has no CLI equivalent - like the Node bindings' own copy
+  own frame/instance index expects. `getLayerWindowCenters()`/`getLayerWindowWidths()` are each
+  frame's own window, as `exportFrameTexture` gives it: the file's, else that frame's range (so the
+  brightness can vary between the frames of a file without a window). This has no CLI equivalent - like the Node bindings' own copy
   of this call, it's binding-only.
 - `TextureExportResult` getters: `getContentKind()` (`"volume"`/`"image2d"`/`"framestack"`),
   `getSampleFormat()` (`"int16"`/`"uint16"`), `getCompression()` (`"none"`/`"gzip"`),
