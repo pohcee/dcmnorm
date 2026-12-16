@@ -169,6 +169,11 @@ export interface StudySource {
     skipped: { sopInstanceUid: string; reason: string }[];
     failed: { sopInstanceUid: string; reason: string }[];
   }>;
+  /**
+   * The source knows which studies are one patient's: whether `studyUid` may be shown beside the open study, whatever
+   * their headers say. Without it the viewer compares Patient ID, issuer and birth date.
+   */
+  samePatient?(openStudyUid: string, studyUid: string): boolean;
   close?(): void;
   [member: string]: unknown;
 }

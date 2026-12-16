@@ -392,7 +392,9 @@ The host places windows and remembers the station. The viewer decides what is in
 **Patient safety. These are requirements on the viewer, whatever the host does:**
 
 1. Every window shows the same patient: the open study and that patient's priors, checked in code against the owner's study.
-   A study that can't be shown to be of that patient is refused, and its pane says so and why.
+   A study that can't be shown to be of that patient is refused, and its pane says so and why. With `storage` the host
+   says which studies are (§3 `related`), and a pane whose study has another ID, birth date or name than the open one
+   shows them; for files their Patient ID, its issuer and the birth date are compared.
 2. A surface blanks itself within 1 s when the owner is gone or shows another study.
 3. Changing the study blanks all surfaces **before** the next study's first image is drawn in any window.
 4. Every window shows which patient it is: name, ID and date of birth, whatever the host's settings.

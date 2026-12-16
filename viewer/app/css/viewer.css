@@ -1617,6 +1617,15 @@ body {
   letter-spacing: 0.02em;
 }
 
+/* Whose study the pane shows, where the source counts it as the open patient's and its header says another ID, birth
+   date or name. Always whole: it wraps. */
+.viewport-hud .hud-patient {
+  color: #ffb547;
+  font-weight: 600;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* Registration state of the pane: how this frame is registered to the current study. A button inside the
    pointer-events:none HUD, so it opts back in; the tone colours it. */
 .viewport-hud .hud-registration {

@@ -2929,6 +2929,7 @@
 .dv-viewer:not(#_) .viewport-hud .hud-link[data-group="C"] { color: var(--link-group-C); }
 .dv-viewer:not(#_) .viewport-hud .hud-link[data-group="none"] { color: #8b949e; font-weight: 400; border-style: dashed; }
 .dv-viewer:not(#_) .viewport-hud .hud-prior { color: #ffb547; font-weight: 600; letter-spacing: 0.02em; }
+.dv-viewer:not(#_) .viewport-hud .hud-patient { color: #ffb547; font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
 .dv-viewer:not(#_) .viewport-hud .hud-registration { pointer-events: auto; display: block; max-width: 100%; margin-top: 2px; padding: 0; border: none; background: none; color: #9fd7ff; font: inherit; text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; cursor: pointer; }
 .dv-viewer:not(#_) .viewport-hud .hud-registration.hidden { display: none; }
 .dv-viewer:not(#_) .viewport-hud .hud-registration:hover, .dv-viewer:not(#_) .viewport-hud .hud-registration:focus-visible { text-decoration: underline; }

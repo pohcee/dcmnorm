@@ -46,7 +46,7 @@ function collect(node, out = []) {
   return out;
 }
 
-function harness({ studies, active, current, blocked = false }) {
+function harness({ studies, active, current, blocked = false, samePatient }) {
   const entries = new Map(studies.map((e) => [e.studyInstanceUID, e]));
   const grid = { activeController: { studyEntry: entries.get(active) }, currentStudyUid: current, onStudyContext: null };
   const opened = [];
@@ -62,6 +62,7 @@ function harness({ studies, active, current, blocked = false }) {
   };
   const requests = [];
   const source = { wsRequest: async (action, payload) => { requests.push({ action, payload }); return action === "studies.pdf" ? { dataBytes: new Uint8Array([37, 80]) } : { dataBytes: new Uint8Array(0) }; } };
+  if (samePatient) source.samePatient = samePatient;
   const status = [];
   const button = { hidden: true, textContent: "", handlers: {}, addEventListener(t, f) { this.handlers[t] = f; } };
   const api = DVDocumentsWindow.create({ win, grid, studyStore: { getEntry: (uid) => entries.get(uid) || null }, source, button, setStatus: (m) => status.push(m) });
@@ -231,6 +232,18 @@ test("another study's documents: only as provably the same patient's, as in a pa
   assert.equal(button({ PatientID: "" }, { PatientID: "" }), false);
   assert.equal(button({ IssuerOfPatientID: "X" }, { IssuerOfPatientID: "Y" }), false);
   assert.equal(button({ IssuerOfPatientID: "X" }), true);
+});
+
+test("another study's documents, from a source that knows whose studies they are", () => {
+  const shown = (named, change) => {
+    const studies = [twoDocsStudy("1.1", { ...patientA, ...change }), entry("1.2", patientA, [])];
+    const samePatient = (open, uid) => open === "1.2" && named.includes(uid);
+    const h = harness({ studies, active: "1.1", current: "1.2", samePatient });
+    h.api.update();
+    return !h.button.hidden;
+  };
+  assert.equal(shown(["1.1"], { PatientID: "SYN-Z", PatientBirthDate: "" }), true);
+  assert.equal(shown([], {}), false);
 });
 
 test("the open study's own documents are there whatever its header lacks", () => {

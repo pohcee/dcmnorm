@@ -891,6 +891,7 @@ class ViewportGrid {
       paneLink: this.paneLink,
     });
     controller.surfaceId = surface.id;
+    controller.onOverlayChanged = () => this._updatePatientLines();
     controller.onPainted = () => this.onLayoutChanged && this.onLayoutChanged();
     controller.checkStudy = (entry) => this.checkStudy(controller, entry);
     controller.displayTissueBoxes = this._tissueBoxes;
@@ -1056,8 +1057,33 @@ class ViewportGrid {
       if ($label.text() !== label) $label.text(label);
       $label.toggleClass("hidden", !label);
     });
+    this._updatePatientLines();
     // The documents window and its button follow the study of the active pane (src/viewer/documents-window.js).
     if (this.onStudyContext) this.onStudyContext();
+  }
+
+  // The panes' labels again: a study's metadata changed, or the way dates are written.
+  refreshLabels() {
+    this._updatePriorLabels();
+  }
+
+  // Whose study a pane or its overlay shows, in its HUD, when the source says it is the open patient's and its header
+  // has other details (hanging-protocol.js hasOtherDetails): the window names the open study's patient only.
+  _updatePatientLines() {
+    const current = this.currentStudyUid ? this.studyStore.getEntry(this.currentStudyUid) : null;
+    this.controllers.forEach((controller) => {
+      const overlay = controller._fusion && controller._fusion.overlay;
+      const lineOf = (entry) => {
+        if (!entry || !DV.hasOtherDetails(this.source, current, entry)) return "";
+        return DV.SurfaceManager.patientLine(entry.metadata, (date) => DVDateFormat.format(date));
+      };
+      const shown = lineOf(controller.studyEntry);
+      const over = overlay && overlay.studyEntry !== controller.studyEntry ? lineOf(overlay.studyEntry) : "";
+      const line = [shown, over && `Overlay: ${over}`].filter(Boolean).join("\n");
+      const $line = controller.$root.find(".hud-patient");
+      if ($line.text() !== line) $line.text(line);
+      $line.toggleClass("hidden", !line);
+    });
   }
 
   // "PRIOR 2024-03-05" for a study dated before the opened one's date; "2024-03-05" for one dated

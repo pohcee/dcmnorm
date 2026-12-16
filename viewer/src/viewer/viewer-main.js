@@ -68,7 +68,10 @@ function onStudyMetadataChanged(event) {
   const uid = event.detail.studyInstanceUID;
   const entry = studyStore && studyStore.getEntry(uid);
   if (entry && entry.metadata && uid === openStudyUid) renderStudyMeta(entry.metadata);
-  if (viewportGrid) viewportGrid.reindexStudySeries(event.detail.studyInstanceUID, event.detail.seriesRemap);
+  if (viewportGrid) {
+    viewportGrid.reindexStudySeries(event.detail.studyInstanceUID, event.detail.seriesRemap);
+    viewportGrid.refreshLabels();
+  }
   if (hangingController) {
     hangingController.remapStudySeries(uid, event.detail.seriesRemap);
     hangingController.metadataChanged(uid);
@@ -441,6 +444,7 @@ function startViewer(source, studyUid, { station = null, events = null } = {}) {
   const offDates = DVDateFormat.onChange(() => {
     const entry = studyStore && studyStore.getEntry(openStudyUid);
     if (mine.live() && entry && entry.metadata) renderStudyMeta(entry.metadata);
+    if (mine.live()) viewportGrid.refreshLabels();
   });
   initStudyTools(mine);
   DVDocumentsWindow.init({ grid: viewportGrid, studyStore, source: studySource, setStatus: mine.say });

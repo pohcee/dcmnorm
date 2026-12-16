@@ -189,7 +189,10 @@ session.windows.closeAll();  // closes them; after session.close(), those that n
    times a second for what is on screen, so a header that is corrected counts. A pane that such a study was for says
    so: "Not shown: this may be a different patient (no birth date to compare)". The list of studies says it too, and
    has no pictures of that study. When the header is corrected, the message goes, and a series that the reader had put
-   in the pane is there again.
+   in the pane is there again. A `source` with `samePatient(openStudyUid, studyUid)` decides this instead of the headers
+   (see "Host StudySource"): then only the open study and those it says `true` for are shown, and a pane that shows one
+   whose Patient ID, birth date or name is another than the open study's has that study's own in its top left corner, as
+   has a pane with an overlay of one.
 2. A surface blanks itself within a second when its owner is gone, or has another study open than the surface shows. It
    looks five times a second, by itself; it doesn't depend on the owner telling it.
 3. All surfaces are blank before anything of the next study is drawn in any window. A window that can't show within a
@@ -1029,6 +1032,13 @@ ignored.
 - lossy render first;
 - `mprReformat`;
 - `movie` (see [Save Movie](#save-movie)).
+
+A source that knows which studies are one patient's has `samePatient(openStudyUid, studyUid)`, which answers at once with
+`true` or `false`. It is the only question then: the studies' own Patient ID, birth date and name aren't compared. It is
+asked for every study but the open one that is to be shown (a pane, an overlay, a protocol's prior, documents), and again
+while it is on screen, so an answer that changes counts. Without it the viewer compares the headers ("More than one
+screen", patient safety, rule 1). Panes of two studies with different Patient IDs are still not registered to each other:
+they link by position only within one frame of reference.
 
 **Headers as DICOM JSON:** an instance's header may come as standard DICOM JSON (PS3.18 F.2, no Pixel Data) instead of
 being parsed from its file (`src/core/index/dicom-json.js`). `flatFromDicomJson(dcmnorm, dicom)` converts it with

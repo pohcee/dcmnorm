@@ -349,11 +349,13 @@ test.describe("a host that tells of its screens at once, or late", () => {
 });
 
 // The metadata of studies A1 and A2 as __host.change (a function of the metadata and the study's UID) makes it.
-async function changedHeaders(page, change, { screens, protocol } = {}) {
+// named: the studies that the source counts as the open one's patient's (__host.named), instead of comparing headers.
+async function changedHeaders(page, change, { screens, protocol, named } = {}) {
   await stationPage(page, { screens });
   await page.evaluate(
-    async ([text, own]) => {
+    async ([text, own, uids]) => {
       const host = window.__host;
+      host.named = uids;
       host.change = new Function(`return (${text})`)();
       const a = (host.a = await host.slow("A"));
       const { wsRequest } = a.source;
@@ -367,6 +369,7 @@ async function changedHeaders(page, change, { screens, protocol } = {}) {
         });
         return Object.assign(changed, { requestId: answer.requestId });
       };
+      if (uids) a.source.samePatient = (open, uid) => open.endsWith(".1") && host.named.includes(uid);
       const store = { load: async () => [own], refresh: async () => [own], list: () => [own], on: () => () => {} };
       await host.mount({
         source: a.source,
@@ -375,7 +378,7 @@ async function changedHeaders(page, change, { screens, protocol } = {}) {
         ...(own ? { plugins: { protocolStore: store } } : {}),
       });
     },
-    [change.toString(), protocol || null],
+    [change.toString(), protocol || null, named || null],
   );
 }
 const reload = (page, uid) => page.evaluate((study) => globalThis.DV.studyStore.reloadStudyMetadata(study) && 0, uid);
@@ -550,6 +553,88 @@ test.describe("what is left out for patient safety says so", () => {
     // The reader's own choice of it hangs what it says.
     await page.evaluate(() => window.__host.session.layout.applyProtocol("only-prior"));
     await expect.poll(async () => (await main(page)).panes.map((p) => p.study)).toEqual([A2]);
+  });
+});
+
+test.describe("a source that knows which studies are the patient's", () => {
+  test.use({ bypassCSP: true });
+  const ZULU = "SYNTHETIC^ZULU   ID: SYN-Z   DOB: 1980-02-02";
+  const zulu = (m, uid) => {
+    if (!uid.endsWith(".2")) return;
+    m.PatientName = "SYNTHETIC^ZULU";
+    m.PatientID = "SYN-Z";
+    m.PatientBirthDate = "19800202";
+  };
+  const pick = (page, index) =>
+    page.evaluate(
+      ([uid, i]) => globalThis.DV.viewportGrid.activateSeriesInPane(i, uid, 0).catch(() => {}),
+      [A2, index],
+    );
+
+  test("a study it names is shown in every window, with its own patient's details", async ({ page, context }) => {
+    await changedHeaders(page, zulu, { screens: ["2"], named: [A2] });
+    await expectImage(page);
+    const two = await surfacePage(context, "2");
+    await page.evaluate(() => window.__host.session.layout.applyProtocol("builtin:compare"));
+    await expect.poll(async () => (await second(page))[0]).toMatchObject({ study: A2, state: "ready" });
+    const line = two.locator(".hud-patient:visible");
+    await expect(line).toHaveText(ZULU);
+    await expect(two.locator("#patient-info-meta")).toContainText("SYN-A");
+    await expect(page.locator(".hud-patient:visible")).toHaveCount(0);
+    // The page's own window too, and its thumbnails and documents are the study's.
+    await pick(page, 0);
+    await expect(page.locator(".hud-patient:visible")).toHaveText(ZULU);
+    const panel = page.locator("#viewer .study-panel").nth(1);
+    await panel.locator(".study-panel-header-link").click();
+    await expect(panel.locator("img").first()).toBeAttached();
+    await page.evaluate(() => globalThis.DVDateFormat.set("MM/DD/YYYY"));
+    await expect(line).toContainText("DOB: 02/02/1980");
+
+    // The header is corrected: nothing to tell apart.
+    await setChange(page, () => {});
+    await reload(page, A2);
+    await expect(two.locator(".hud-patient:visible")).toHaveCount(0);
+    await expect(page.locator(".hud-patient:visible")).toHaveCount(0);
+    expect((await second(page))[0].study).toBe(A2);
+
+    // The source doesn't count it as the patient's any more: the headers, now alike, don't matter.
+    await page.evaluate(() => {
+      window.__host.named = [];
+    });
+    const said = "Not shown: this may be a different patient (not among this patient's studies)";
+    await expect(two.locator(".viewer-placeholder", { hasText: said })).toBeVisible();
+    await expect(page.locator(".viewer-placeholder", { hasText: said }).first()).toBeVisible();
+    await expect(panel).toContainText(said);
+  });
+
+  test("a study that it doesn't name is refused, though the headers are alike", async ({ page, context }) => {
+    await changedHeaders(page, () => {}, { screens: ["2"], named: [] });
+    await expectImage(page);
+    const two = await surfacePage(context, "2");
+    await page.evaluate(() => window.__host.session.layout.applyProtocol("builtin:compare"));
+    const said = two.locator(".viewer-placeholder", { hasText: "not among this patient's studies" });
+    await expect(said).toBeVisible();
+    await pick(page, 0);
+    expect((await layout(page)).screens.flatMap((s) => s.panes.map((p) => p.study))).not.toContain(A2);
+  });
+
+  test("an overlay of another study: whose it is, beside the pane's own", async ({ page }) => {
+    await changedHeaders(page, zulu, { screens: [], named: [A2] });
+    await expectImage(page);
+    await page.evaluate((uid) => {
+      const { viewportGrid: grid, studyStore, PaneFusion } = globalThis.DV;
+      return studyStore.getOrLoadStudy(uid).then((studyEntry) => {
+        const fusion = PaneFusion.for(grid.controllers[0]);
+        // As startOverlay leaves it once the reader has fused the series.
+        fusion.overlay = { studyEntry, seriesInfo: studyEntry.seriesList[0], state: "loading", message: "" };
+        fusion.controller.onOverlayChanged();
+      });
+    }, A2);
+    const line = page.locator("#viewer .viewport-pane").first().locator(".hud-patient");
+    await expect(line).toBeVisible();
+    await expect(line).toHaveText(`Overlay: ${ZULU}`);
+    await page.evaluate(() => globalThis.DV.PaneFusion.for(globalThis.DV.viewportGrid.controllers[0]).removeOverlay());
+    await expect(line).toBeHidden();
   });
 });
 

@@ -32,7 +32,7 @@
  */
 (function (DV) {
 // hanging-protocol.js's in the page; under node its module.
-const smRules = typeof DV.patientProblem === "function" ? DV : require("./hanging-protocol.js");
+const smRules = typeof DV.studyRefusal === "function" ? DV : require("./hanging-protocol.js");
 
 // Keeps a promise from being waited for longer than `ms`; -> its value, or `late`.
 function within(promise, ms, late) {
@@ -90,12 +90,6 @@ class SurfaceManager {
   static POLL_MS = 250;
 
   // ---- pure ----
-
-  // Same patient by PatientID and PatientBirthDate (hanging-protocol.js patientProblem). Anything less is "not provably
-  // the same patient" and is refused.
-  static isSamePatient(a, b) {
-    return smRules.isSamePatient(a, b);
-  }
 
   // Which of the details that say who it is the study has.
   static patientDetails(metadata) {
@@ -468,9 +462,7 @@ class SurfaceManager {
   // Why that study may not be shown, "" when it may.
   _refusal(candidate) {
     if (!candidate || !this.entry) return smRules.refusedText("no study is open");
-    if (candidate.studyInstanceUID === this.entry.studyInstanceUID) return "";
-    const problem = smRules.patientProblem(this.entry.metadata, candidate.metadata);
-    return problem && smRules.refusedText(problem);
+    return smRules.studyRefusal(this.source, this.entry, candidate);
   }
 
   // The study is hung in this page's window: the others get theirs. hanging: { screen(n) -> { layout, assignments } |

@@ -1191,6 +1191,34 @@ const isSamePatient = (a, b) => patientProblem(a, b) === "";
 // What stands where a study would be that isn't shown because of `problem` (patientProblem).
 const refusedText = (problem) => `Not shown: this may be a different patient (${problem})`;
 
+// Why the study `other` may not be shown beside the open one, "" when it may; both as the StudyStore has them
+// ({ studyInstanceUID, metadata }). Everything that shows a second study asks here: panes, overlays, a protocol's
+// prior, the list of studies, the documents. A source that knows which studies are one patient's says so with
+// samePatient(openStudyUid, studyUid), and what their headers say then doesn't count; without it patientProblem does.
+function studyRefusal(source, open, other) {
+  if (open && other && open.studyInstanceUID === other.studyInstanceUID) return "";
+  if (!open || !other) return refusedText("no study to compare");
+  if (!source || typeof source.samePatient !== "function") {
+    const problem = patientProblem(open.metadata, other.metadata);
+    return problem && refusedText(problem);
+  }
+  let same = false;
+  try {
+    same = source.samePatient(open.studyInstanceUID, other.studyInstanceUID) === true;
+  } catch (error) {
+    console.warn("[viewer] the source did not say whose study this is:", (error && error.message) || error);
+  }
+  return same ? "" : refusedText("not among this patient's studies");
+}
+
+// Whether `other`, which the source says is of the open study's patient, names another ID, birth date or name than the
+// open study: where it is shown, its own must stand beside it.
+function hasOtherDetails(source, open, other) {
+  if (!open || !other || !source || typeof source.samePatient !== "function") return false;
+  const value = (study, name) => String([].concat((study.metadata || {})[name] ?? "")[0] ?? "").trim();
+  return ["PatientID", "PatientBirthDate", "PatientName"].some((name) => value(open, name) !== value(other, name));
+}
+
 // ---- buildProtocolFromPanes ----
 
 // Description words safe to store: lowercase, no digits, dates or punctuation, 3+ letters, at most 4, and none of the
@@ -1319,7 +1347,7 @@ const rules = {
   classifySeries, isForProcessing: hpIsForProcessing, hpPlaneFromOrientation, rankDiagnosticSeries, selectProtocol,
   protocolCandidates, studySummary, spineLevels, selectPrior, planHanging, buildProtocolFromPanes,
   protocolScreens, paneScreen, paneDisplay, fitToStation, sectionAssignments, planSections, protocolHangsPrior,
-  isSamePatient, patientProblem, refusedText,
+  isSamePatient, patientProblem, refusedText, studyRefusal, hasOtherDetails,
   BUILTIN_PROTOCOLS, hpStationPaneLimit, hpDirections, hpLayoutCells, HP_LAYOUT_SHAPES,
   HP_DISPLAY_SIZES, HP_MAX_PANES, HP_MAX_TOTAL_PANES, HP_MAX_PANES_PER_PANE_CONTEXTS,
 };
@@ -1328,6 +1356,6 @@ if (isModule) globalThis.DVHangingRules = rules;
 // What other files use.
 else Object.assign(DV, { BUILTIN_PROTOCOLS, hpStationPaneLimit, classifySeries, hpIsForProcessing, selectProtocol,
   protocolCandidates, studySummary, planSections, protocolHangsPrior, selectPrior, buildProtocolFromPanes, hpHangable,
-  isSamePatient, patientProblem, refusedText, hpPlaneFromOrientation });
+  isSamePatient, patientProblem, refusedText, studyRefusal, hasOtherDetails, hpPlaneFromOrientation });
 // At a file's top level `this` is undefined only in an ES module (a bundler keeps to that too). That one leaves no DV.
 })(this === undefined ? {} : (globalThis.DV = globalThis.DV || {}), this === undefined);

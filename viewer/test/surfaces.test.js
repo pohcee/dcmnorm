@@ -168,3 +168,43 @@ test("the sections are the screens that can be used, and stay until asked for ag
   assert.deepEqual([two, three, four].map((s) => s.section), [0, 0, 1]);
   assert.equal(manager.sectionOf("surface-99"), 0);
 });
+
+test("a source that knows which studies are the patient's: membership alone, whatever the headers say", async () => {
+  const { studyRefusal, hasOtherDetails } = require("../src/viewer/hanging-protocol.js");
+  const named = new Set(["2"]);
+  const asked = [];
+  const source = {
+    samePatient: (open, uid) => {
+      asked.push([open, uid]);
+      return open === "1" && named.has(uid);
+    },
+  };
+  const manager = new SurfaceManager({ grid: {}, source });
+  const open = (manager.entry = entry("1", { ...PATIENT, PatientName: "SYNTHETIC^ALPHA" }));
+  const other = { PatientID: "SYN-Z", PatientBirthDate: "19800202", PatientName: "SYNTHETIC^ZULU" };
+  for (const metadata of [other, {}, null]) assert.equal(manager._refusal(entry("2", metadata)), "");
+  assert.deepEqual(asked[0], ["1", "2"]);
+  const refused = "Not shown: this may be a different patient (not among this patient's studies)";
+  // The open study's own details don't help one that the source doesn't name.
+  assert.equal(manager._refusal(entry("3", open.metadata)), refused);
+  named.delete("2");
+  assert.equal(manager._refusal(entry("2", other)), refused);
+  assert.equal(manager._refusal(entry("1", {})), "", "the open study itself");
+  // No plain yes is a no.
+  for (const samePatient of [async () => true, () => "yes", () => undefined]) {
+    assert.equal(studyRefusal({ samePatient }, open, entry("2", open.metadata)), refused);
+  }
+  const throws = { samePatient: () => { throw new Error("no"); } };
+  const [answer] = await quiet(() => studyRefusal(throws, open, entry("2", open.metadata)));
+  assert.equal(answer, refused);
+
+  // Its own details are shown where one of them is another, or missing.
+  const details = (metadata, from = source) => hasOtherDetails(from, open, entry("2", metadata));
+  assert.equal(details({ ...open.metadata }), false);
+  for (const name of ["PatientID", "PatientBirthDate", "PatientName"]) {
+    assert.equal(details({ ...open.metadata, [name]: "X" }), true, name);
+    assert.equal(details({ ...open.metadata, [name]: "" }), true, name);
+  }
+  assert.equal(details(null), true);
+  assert.equal(details(other, {}), false, "files: refused already");
+});

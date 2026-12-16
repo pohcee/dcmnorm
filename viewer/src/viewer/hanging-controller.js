@@ -15,7 +15,7 @@
  *    splits the assignments by section (sectionAssignments): section 0 is the main grid, section n secondary screen n
  *    (SurfaceManager reads surfaceInput.screen(n): its layout and assignments). A matched assignment carries its pane's
  *    display rule, passed to the load (or applied to a pane already showing the series).
- *  - A prior from the related search goes on screen only as the same patient (patientProblem), on the main grid too. One
+ *  - A prior from the related search goes on screen only as the same patient (studyRefusal), on the main grid too. One
  *    that is refused says so in the panes that were for it, with the reason; a corrected header is asked about again
  *    (metadataChanged).
  *  - A protocol that the viewer picks by itself has the open study on the main window (planSections' currentOnMain); one
@@ -372,9 +372,8 @@ class HangingController {
     let prior = null;
     try {
       const entry = await this.studyStore.getOrLoadStudy(this.priorRow.studyInstanceUID);
-      const problem = DV.patientProblem(this.entry.metadata, entry.metadata);
-      if (problem) this.priorRefused = DV.refusedText(problem);
-      else if (entry.seriesList.length > 0) {
+      this.priorRefused = DV.studyRefusal(this.grid.source, this.entry, entry);
+      if (!this.priorRefused && entry.seriesList.length > 0) {
         this.priorEntry = entry;
         prior = { studyUid: entry.studyInstanceUID, seriesList: entry.seriesList };
       }
@@ -396,8 +395,7 @@ class HangingController {
     if (studyUid !== this.entry.studyInstanceUID && studyUid !== priorUid) return;
     const prior = this.studyStore.getEntry(priorUid);
     if (!prior || !prior.loaded) return; // asked when it is
-    const problem = DV.patientProblem(this.entry.metadata, prior.metadata);
-    const refused = problem && DV.refusedText(problem);
+    const refused = DV.studyRefusal(this.grid.source, this.entry, prior);
     if (refused === this.priorRefused) return;
     this.priorRefused = refused;
     const usable = !refused && prior.seriesList.length > 0;
