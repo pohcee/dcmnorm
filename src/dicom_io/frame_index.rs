@@ -122,9 +122,10 @@ pub struct FrameIndex {
     /// Grey only (`SamplesPerPixel` 1).
     pub values: Option<FrameValues>,
     /// Only with [`IndexFramesOptions::available`], when the bytes there end before the index
-    /// does: the fewest bytes that could give more. The index is then the beginning of the whole
-    /// file's: `spans` holds the first frames, those known to be whole within `available`, and
-    /// without `pixel` the header itself isn't all there.
+    /// does: no fewer bytes give more. `spans` then holds the first frames found whole within
+    /// `available`, and without `pixel` the header itself isn't all there. The spans are
+    /// provisional until `complete`: an index of more bytes may change or withdraw them.
+    /// Never set together with `unsupported`, which is final: more bytes don't give spans.
     pub need_bytes: Option<u64>,
     /// The source bytes `[0, pixel_data_offset)`; empty without Pixel Data.
     pub header: Vec<u8>,
@@ -287,18 +288,22 @@ fn io_error(source: std::io::Error, context: &'static str) -> ReadError {
 ///
 /// With [`IndexFramesOptions::available`] the same index, as far as the bytes there tell it.
 /// Damage within them is found as in the whole file; what they cut off is never an error. A frame
-/// is listed once it can't come out otherwise in the whole file's index:
+/// is listed only when nothing there speaks against it; in doubt it and all after it wait for
+/// the end of the value, so that no frame is listed under another one's number:
 /// - native: when its bytes are there;
-/// - with an offset table: when the next frame's start is there and confirmed as one. The table
-///   is checked as a whole file's is, at the starts that are there, and dropped for the scan when
-///   it fails;
-/// - scanned: when the next fragment is seen to start a frame. One that doesn't (it continues the
-///   frame, or has lost its marker) holds back what follows until there are more fragments than
-///   frames, or the value ends.
+/// - encapsulated: when its first fragment and the next frame's are seen to start a frame
+///   ([`FrameStart`]; a codec with nothing to tell that by lists nothing before the end). Without
+///   an offset table every fragment up to there must start one. With a table its starts must be
+///   exactly the fragments that do, each checked up to the last frame listed.
+///
+/// Spans stay provisional until `complete`: two faults that agree (a lost marker where the table
+/// is wrong too) show only later, and a file that turns out `fragments_ambiguous` may have listed
+/// frames before. Compare the spans of each call with the last, and drop what came from a changed
+/// or missing one.
 ///
 /// Until the index is complete `value_length` (undefined length) runs to the source's end,
 /// `fragments` counts those found so far, and `method` is `None` while the Basic Offset Table
-/// isn't all there. A file that turns out `fragments_ambiguous` may have listed frames before.
+/// isn't all there.
 pub fn index_frames<R: Read + Seek + ?Sized>(
     source: &mut R,
     options: &IndexFramesOptions,
@@ -459,7 +464,7 @@ pub fn index_frames<R: Read + Seek + ?Sized>(
             defined_end,
             keep: frames.saturating_mul(64).clamp(65_536, MAX_SCAN_FRAGMENTS),
             start_markers: has_start_markers(&pixel.transfer_syntax_uid),
-            one_fragment: one_fragment_per_frame(&pixel.transfer_syntax_uid),
+            frame_start: FrameStart::of(&pixel),
         };
         let eot = extended_offset_table(&object, frames);
         index_encapsulated(source, eot, extent, frames, options, &mut index)?;
@@ -563,9 +568,6 @@ fn index_native(
     let value_end = value_offset.saturating_add(index.value_length);
     index.complete = defined && value_end <= there;
     let pending = there < size && !index.complete;
-    if pending {
-        index.need_bytes = Some(value_end.min(size));
-    }
     if pixel.bits_allocated == 1 {
         index.unsupported = Some("bitpacked");
         return;
@@ -574,6 +576,9 @@ fn index_native(
     if pixel.byte_swapped && frame_len % 2 == 1 {
         index.unsupported = Some("byteswapped");
         return;
+    }
+    if pending {
+        index.need_bytes = Some(value_end.min(size));
     }
     let whole = if pending {
         let bytes = there.saturating_sub(value_offset);
@@ -613,7 +618,8 @@ struct Extent {
     /// Every frame's codestream opens with a marker [`starts_frame`] knows (the JPEG family,
     /// JPEG-LS, JPEG 2000 and HTJ2K): offset-table starts are checked for it.
     start_markers: bool,
-    one_fragment: Option<OneFragment>,
+    /// What a frame's first fragment is told by, if anything.
+    frame_start: Option<FrameStart>,
 }
 
 impl Extent {
@@ -680,44 +686,58 @@ fn index_encapsulated<R: Read + Seek + ?Sized>(
     index.complete = walk.end.is_some();
     index.value_length = extent.value_length(walk.end);
 
-    index.need_bytes = walk.need;
-
     let fragments = &walk.fragments;
-    let pending = walk.need.is_some();
-    if walk.count > fragments.len() as u64 || (fragments.is_empty() && !pending) {
+    // Only the codec's own marker: another's bytes are ordinary data in its fragments.
+    let marker = extent.frame_start.filter(FrameStart::is_marker);
+    let by_marker = || {
+        (0..fragments.len())
+            .filter(|&i| i == 0 || marker.is_some_and(|marker| marker.opens(&fragments[i])))
+    };
+    let kept = walk.count == fragments.len() as u64;
+    if let Some(need) = walk.need {
+        // More fragments than frames, and no way to group them into that many.
+        let hopeless = frames > 1
+            && fragments.len() > frames
+            && (marker.is_none() || by_marker().count() > frames);
+        if !kept || hopeless {
+            index.unsupported = Some("fragments_ambiguous");
+            return Ok(());
+        }
+        // One fragment per frame, or several: not known yet, but the same up to the first
+        // fragment that doesn't start a frame (or that lost its marker).
+        let opens = |fragment| {
+            extent
+                .frame_start
+                .is_some_and(|start| start.opens(fragment))
+        };
+        let spans = fragments
+            .windows(2)
+            .take_while(|pair| frames > 1 && opens(&pair[0]) && opens(&pair[1]))
+            .map(|pair| (pair[0].offset, pair[0].end() - pair[0].offset))
+            .collect();
+        index.spans = Some(spans);
+        index.need_bytes = Some(need);
+        return Ok(());
+    }
+    if !kept || fragments.is_empty() {
         // Too many fragments to keep in memory for grouping (or none at all).
         index.unsupported = Some("fragments_ambiguous");
         return Ok(());
     }
-    let groups: Vec<usize> = if pending && fragments.len() <= frames && frames > 1 {
-        // One fragment per frame, or several: not known yet, but the same up to the first
-        // fragment that doesn't start a frame.
-        (0..fragments.len())
-            .take_while(|&i| match extent.one_fragment {
-                Some(OneFragment::Always) => true,
-                Some(OneFragment::RleHeader) => starts_rle_frame(&fragments[i].head),
-                None => starts_frame(&fragments[i].head),
-            })
-            .collect()
-    } else if fragments.len() == frames {
+    let groups: Vec<usize> = if fragments.len() == frames {
         (0..frames).collect()
     } else if frames == 1 {
         vec![0]
     } else {
-        (0..fragments.len())
-            .filter(|&i| i == 0 || starts_frame(&fragments[i].head))
-            .collect()
+        by_marker().collect()
     };
-    // In a prefix the last group is still open.
-    let closed = groups.len().saturating_sub(usize::from(pending));
-    if groups.len() > frames || (!pending && closed != frames) {
+    if groups.len() != frames {
         index.unsupported = Some("fragments_ambiguous");
         return Ok(());
     }
     let spans = groups
         .iter()
         .enumerate()
-        .take(closed)
         .map(|(g, &first)| {
             let last = groups.get(g + 1).map_or(fragments.len(), |&next| next) - 1;
             let start = fragments[first].offset;
@@ -729,52 +749,87 @@ fn index_encapsulated<R: Read + Seek + ?Sized>(
     Ok(())
 }
 
-/// Transfer syntaxes whose every frame starts with a marker [`starts_frame`] recognises: the
-/// JPEG processes (.50-.70) and JPEG-LS (SOI), JPEG 2000 and HTJ2K (SOC SIZ, or a JP2 box) and
-/// JPEG XL (a bare codestream signature, or the JXL container box).
-pub(crate) fn has_start_markers(uid: &str) -> bool {
-    let uid = normalize_transfer_syntax_uid(uid);
-    let jpeg = uid
-        .strip_prefix("1.2.840.10008.1.2.4.")
-        .and_then(|process| process.parse::<u32>().ok())
-        .is_some_and(|process| (50..=70).contains(&process));
-    jpeg || is_jpeg_ls_transfer_syntax(uid)
-        || is_jpeg2000_transfer_syntax(uid)
-        || is_htj2k_transfer_syntax(uid)
-        || is_jpeg_xl_transfer_syntax(uid)
-}
-
-/// Transfer syntaxes that put each frame in one fragment (PS3.5 A.4): their
-/// fragments are frames, without start markers the scan could group by.
+/// What a frame's first fragment is told by.
 #[derive(Clone, Copy)]
-enum OneFragment {
-    /// RLE: a frame starts with the RLE header ([`starts_rle_frame`]).
-    RleHeader,
-    /// Deflated Image Frame Compression and Encapsulated Uncompressed: nothing to check.
-    Always,
+enum FrameStart {
+    /// SOI: the JPEG processes (.50-.70) and JPEG-LS.
+    Jpeg,
+    /// SOC + SIZ, or the JP2 signature box: JPEG 2000 and HTJ2K.
+    Jpeg2000,
+    /// A bare codestream's signature, or the container's `JXL ` box.
+    JpegXl,
+    /// The RLE header: 1 to 15 segments, the first right after the 64-byte header.
+    Rle,
+    /// Encapsulated Uncompressed: a fragment as long as a frame (padded to even).
+    Length(u64),
 }
 
-fn one_fragment_per_frame(uid: &str) -> Option<OneFragment> {
-    match normalize_transfer_syntax_uid(uid) {
-        uids::RLE_LOSSLESS => Some(OneFragment::RleHeader),
-        "1.2.840.10008.1.2.8.1" | "1.2.840.10008.1.2.1.98" => Some(OneFragment::Always),
-        _ => None,
+impl FrameStart {
+    fn of(pixel: &PixelFacts) -> Option<Self> {
+        match normalize_transfer_syntax_uid(&pixel.transfer_syntax_uid) {
+            uids::RLE_LOSSLESS => Some(Self::Rle),
+            uids::ENCAPSULATED_UNCOMPRESSED_EXPLICIT_VR_LITTLE_ENDIAN => native_frame_bits(pixel)
+                .filter(|&bits| bits > 0)
+                .map(|bits| Self::Length(bits.div_ceil(8).next_multiple_of(2))),
+            uid => Self::marker_of(uid),
+        }
+    }
+
+    /// The transfer syntaxes whose every frame starts with a marker of the codec's.
+    fn marker_of(uid: &str) -> Option<Self> {
+        let jpeg = uid
+            .strip_prefix("1.2.840.10008.1.2.4.")
+            .and_then(|process| process.parse::<u32>().ok())
+            .is_some_and(|process| (50..=70).contains(&process));
+        if jpeg || is_jpeg_ls_transfer_syntax(uid) {
+            Some(Self::Jpeg)
+        } else if is_jpeg2000_transfer_syntax(uid) || is_htj2k_transfer_syntax(uid) {
+            Some(Self::Jpeg2000)
+        } else if is_jpeg_xl_transfer_syntax(uid) {
+            Some(Self::JpegXl)
+        } else {
+            None
+        }
+    }
+
+    fn is_marker(&self) -> bool {
+        !matches!(self, Self::Rle | Self::Length(_))
+    }
+
+    fn opens(&self, fragment: &Fragment) -> bool {
+        let head = &fragment.head;
+        match *self {
+            Self::Jpeg => head[..2] == [0xFF, 0xD8],
+            Self::Jpeg2000 => {
+                head[..4] == [0xFF, 0x4F, 0xFF, 0x51]
+                    || *head == [0x00, 0x00, 0x00, 0x0C, 0x6A, 0x50, 0x20, 0x20]
+            }
+            Self::JpegXl => {
+                head[..2] == [0xFF, 0x0A]
+                    || *head == [0x00, 0x00, 0x00, 0x0C, 0x4A, 0x58, 0x4C, 0x20]
+            }
+            Self::Rle => (1..=15).contains(&head[0]) && head[1..] == [0, 0, 0, 64, 0, 0, 0],
+            Self::Length(length) => u64::from(fragment.length) == length,
+        }
     }
 }
 
-/// The RLE header: 1 to 15 segments, the first right after the 64-byte header.
-fn starts_rle_frame(head: &[u8; 8]) -> bool {
-    (1..=15).contains(&head[0]) && head[1..] == [0, 0, 0, 64, 0, 0, 0]
+/// Transfer syntaxes whose every frame starts with a marker [`starts_frame`] recognises.
+pub(crate) fn has_start_markers(uid: &str) -> bool {
+    FrameStart::marker_of(normalize_transfer_syntax_uid(uid)).is_some()
 }
 
-/// SOI (JPEG family), SOC + SIZ (a raw J2K / HTJ2K codestream), the JP2 signature box, or the
-/// JPEG XL signature (FF 0A for a bare codestream, the `JXL ` box for the container).
+/// Any codec's start marker: an offset table over frames of another codec than the transfer
+/// syntax says is still a good one.
 fn starts_frame(head: &[u8; 8]) -> bool {
-    head[..2] == [0xFF, 0xD8]
-        || head[..4] == [0xFF, 0x4F, 0xFF, 0x51]
-        || head[..2] == [0xFF, 0x0A]
-        || *head == [0x00, 0x00, 0x00, 0x0C, 0x6A, 0x50, 0x20, 0x20]
-        || *head == [0x00, 0x00, 0x00, 0x0C, 0x4A, 0x58, 0x4C, 0x20]
+    let fragment = Fragment {
+        offset: 0,
+        length: 0,
+        head: *head,
+    };
+    [FrameStart::Jpeg, FrameStart::Jpeg2000, FrameStart::JpegXl]
+        .iter()
+        .any(|marker| marker.opens(&fragment))
 }
 
 /// What an offset table turned out to be.
@@ -796,8 +851,8 @@ struct TableSpans {
 enum Tail {
     /// Every start was checked; the walk of the last frame.
     Last(Walk),
-    /// In a prefix: the first `frames` (not all) are whole and checked, `fragments` is the last
-    /// one's count, and one more frame needs `need` bytes.
+    /// In a prefix: the first `frames` (not all) are whole and checked, in `fragments`
+    /// fragments, and no fewer than `need` bytes give more.
     Cut {
         frames: usize,
         fragments: u64,
@@ -812,7 +867,11 @@ fn apply_tables(index: &mut FrameIndex, found: TableSpans, extent: Extent) {
         tail,
     } = found;
     let (frames, fragments, last_end) = match &tail {
-        Tail::Last(walk) => (starts.len(), walk.count, tail_end(walk, extent.limit)),
+        Tail::Last(walk) => (
+            starts.len(),
+            starts.len() as u64 - 1 + walk.count,
+            tail_end(walk, extent.limit),
+        ),
         &Tail::Cut {
             frames, fragments, ..
         } => (frames, fragments, extent.limit),
@@ -828,8 +887,7 @@ fn apply_tables(index: &mut FrameIndex, found: TableSpans, extent: Extent) {
         .collect();
     index.method = Some(method);
     index.spans = Some(spans);
-    index.fragments =
-        u32::try_from((frames as u64).saturating_sub(1) + fragments).unwrap_or(u32::MAX);
+    index.fragments = u32::try_from(fragments).unwrap_or(u32::MAX);
     match tail {
         Tail::Last(walk) => {
             index.complete = walk.end.is_some();
@@ -872,7 +930,7 @@ fn offset_table_spans<R: Read + Seek + ?Sized>(
             .map(|&offset| first_item.checked_add(offset))
             .collect();
         if let Some(starts) = starts {
-            if let Some(tail) = validate_starts(source, extent, &starts)? {
+            if let Some(tail) = validate_starts(source, extent, first_item, &starts)? {
                 let last_end = match &tail {
                     Tail::Last(walk) => Some(tail_end(walk, extent.limit)),
                     Tail::Cut { .. } => None,
@@ -915,14 +973,16 @@ fn offset_table_spans<R: Read + Seek + ?Sized>(
         return Ok(Table::Invalid);
     }
     let starts: Vec<u64> = bot.iter().map(|&offset| first_item + offset).collect();
-    Ok(match validate_starts(source, extent, &starts)? {
-        Some(tail) => Table::Valid(TableSpans {
-            method: FrameIndexMethod::Bot,
-            starts,
-            tail,
-        }),
-        None => Table::Invalid,
-    })
+    Ok(
+        match validate_starts(source, extent, first_item, &starts)? {
+            Some(tail) => Table::Valid(TableSpans {
+                method: FrameIndexMethod::Bot,
+                starts,
+                tail,
+            }),
+            None => Table::Invalid,
+        },
+    )
 }
 
 /// The EOT and its lengths, when both are present with one entry per frame.
@@ -948,24 +1008,22 @@ fn extended_offset_table(
 /// of the last frame's items that ends at the delimiter (or the end of a truncated source).
 /// `None` when any check fails.
 ///
-/// In a prefix, the same for the starts that are there, the last of them included; until that is
-/// the last frame's, the frame before it must also consist of items that end where it starts.
+/// In a prefix, the same for those of the starts that are there: a table that fails is dropped
+/// in the whole file too. Until the last frame's end is there, the frames listed are those up
+/// to where the table and the fragments from `first_item` on part ([`agreed_frames`]).
 fn validate_starts<R: Read + Seek + ?Sized>(
     source: &mut R,
     extent: Extent,
+    first_item: u64,
     starts: &[u64],
 ) -> Result<Option<Tail>, ReadError> {
     let n = starts.len();
     if n == 0 || starts.windows(2).any(|w| w[1] <= w[0]) || starts[n - 1] >= extent.limit {
         return Ok(None);
     }
-    // The last start there is enough of to check (0 also when there is none).
-    let confirm = if extent.start_markers { 16 } else { 8 };
-    let last = starts
-        .partition_point(|&start| extent.missing(start, confirm).is_none())
-        .saturating_sub(1);
-    for i in [0, n / 2, last] {
-        if i > last || extent.missing(starts[i], confirm).is_some() {
+    let missing = |i: usize| extent.missing(starts[i], CONFIRM);
+    for i in [0, n / 2, n - 1] {
+        if missing(i).is_some() {
             continue;
         }
         let bytes = read_at(source, extent.there, starts[i], 16)?;
@@ -982,39 +1040,54 @@ fn validate_starts<R: Read + Seek + ?Sized>(
             }
         }
     }
-    let mut fragments = 0;
-    let mut need = starts.get(last + 1).map(|&start| start + confirm);
-    if last == n - 1 {
-        let tail = Walker::new(source, extent, SMALL_REFILL).walk(starts[last], false, 0)?;
+    let seen = starts.partition_point(|&start| extent.missing(start, CONFIRM).is_none());
+    let need = if seen < n {
+        missing(seen)
+    } else {
+        let tail = Walker::new(source, extent, SMALL_REFILL).walk(starts[n - 1], false, 0)?;
         if tail.malformed {
             return Ok(None);
         }
         if tail.need.is_none() {
             return Ok(Some(Tail::Last(tail)));
         }
-        need = tail.need;
-    }
-    if last > 0 {
-        let end = starts[last];
-        let frame = Extent {
-            limit: end,
-            there: end,
-            defined_end: Some(end),
-            ..extent
-        };
-        let walk = Walker::new(source, frame, SMALL_REFILL).walk(starts[last - 1], false, 0)?;
-        if walk.end.is_none() {
-            return Ok(None);
+        tail.need
+    };
+    let (frames, fragments) = match (seen, extent.frame_start) {
+        (2.., Some(start)) => {
+            let walk =
+                Walker::new(source, extent, SMALL_REFILL).walk(first_item, true, extent.keep)?;
+            agreed_frames(start, &walk.fragments, starts)
         }
-        fragments = walk.count;
-    } else if let Some(first) = extent.missing(starts[0], confirm) {
-        need = Some(first);
-    }
+        _ => (0, 0),
+    };
     Ok(Some(Tail::Cut {
-        frames: last,
+        frames,
         fragments,
-        need: need.unwrap_or(extent.limit).min(extent.limit),
+        need: need.unwrap_or(extent.limit),
     }))
+}
+
+/// The bytes that show a fragment's start: its item header and the first 8 of its value.
+const CONFIRM: u64 = 16;
+
+/// How many frames from the first `fragments` and the table's `starts` agree on, and how many
+/// fragments those have: every start is a fragment that opens a frame, and no fragment
+/// in between opens one. A frame counts once the next one's start is seen.
+fn agreed_frames(start: FrameStart, fragments: &[Fragment], starts: &[u64]) -> (usize, u64) {
+    let mut opened: usize = 0;
+    let mut last = (0, 0);
+    for (i, fragment) in fragments.iter().enumerate() {
+        let at_start = starts.get(opened) == Some(&fragment.offset);
+        if at_start != start.opens(fragment) || (i == 0 && !at_start) {
+            break;
+        }
+        if at_start {
+            last = (opened, i as u64);
+            opened += 1;
+        }
+    }
+    last
 }
 
 /// 16 bytes per fragment kept for grouping.

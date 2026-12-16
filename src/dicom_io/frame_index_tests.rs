@@ -1010,26 +1010,172 @@ fn prefix_encapsulated() {
     assert!(last[rle.len() - 9] == 3);
 }
 
-/// Without a table, several fragments per frame can't be told from one (a frame that lost its
-/// start marker) until there are more fragments than frames: nothing is guessed before that.
+/// Without a table, a fragment without a start marker continues its frame or is a frame that lost
+/// its marker. Nothing from there on is listed until the value ends: a wrong guess would give
+/// later frames another frame's number.
 #[test]
 fn prefix_fragments_without_table_are_not_guessed() {
     let bytes = encapsulated_part10(&jpeg_frames(4, 3), BotMode::Empty, false);
     let counts = check_every_prefix("no table, 3 fragments", &bytes, true);
-    let spans = index_default(&bytes).spans.unwrap();
-    // Fragment 5 is the second of frame 1.
-    let fifth = (spans[1].0 + 8 + 26) as usize;
-    assert_eq!(&bytes[fifth..fifth + 4], &[0xFE, 0xFF, 0x00, 0xE0]);
-    assert_eq!((counts[fifth + 15], counts[fifth + 16]), (0, 1));
-    assert_eq!(counts[spans[3].0 as usize + 16], 3);
+    assert_eq!((counts[bytes.len() - 1], counts[bytes.len()]), (0, 4));
 
-    // One fragment per frame, frame 2 without its marker: what comes before it is given, what
-    // comes after it only when every fragment has been counted.
+    // One fragment per frame, frame 2 without its marker.
     let mut frames = jpeg_frames(5, 1);
     frames[2][0][0] = 0;
     let bytes = encapsulated_part10(&frames, BotMode::Empty, false);
     let counts = check_every_prefix("frame without marker", &bytes, true);
     assert_eq!((counts[bytes.len() - 1], counts[bytes.len()]), (1, 5));
+
+    // Two fragments per frame, frame 2 without its marker: the whole file can't be grouped.
+    let frames = jpeg_frames(5, 2);
+    let correct = index_default(&encapsulated_part10(&frames, BotMode::Empty, false));
+    let mut lost = frames.clone();
+    lost[2][0][0] = 0;
+    let bytes = encapsulated_part10(&lost, BotMode::Empty, false);
+    assert_eq!(
+        index_default(&bytes).unsupported,
+        Some("fragments_ambiguous")
+    );
+    check_never_wrong("lost marker", &bytes, &correct.spans.unwrap());
+}
+
+/// No prefix lists anything but the first of the `right` spans, until the index is complete.
+/// Returns the most frames one listed.
+fn check_never_wrong(name: &str, bytes: &[u8], right: &[(u64, u64)]) -> usize {
+    let mut most = 0;
+    for n in 0..bytes.len() {
+        let index = try_prefix(bytes, n, true).unwrap();
+        assert!(
+            index.unsupported.is_none() || index.need_bytes.is_none(),
+            "{name}: {n}"
+        );
+        if index.complete {
+            assert!(text(&index) == text(&index_default(bytes)), "{name}: {n}");
+            continue;
+        }
+        let spans = index.spans.unwrap_or_default();
+        assert!(spans.len() <= right.len(), "{name}: {n}");
+        assert_eq!(spans[..], right[..spans.len()], "{name}: {n}");
+        most = most.max(spans.len());
+    }
+    most
+}
+
+/// A codec's frames are grouped by its own start markers only: FF 0A opens a JPEG XL codestream
+/// and is ordinary data anywhere else.
+#[test]
+fn scan_groups_by_the_codecs_own_markers() {
+    const J2K: &str = "1.2.840.10008.1.2.4.90";
+    let soc = [0xFF, 0x4F, 0xFF, 0x51];
+    for (uid, marker, other) in [
+        (J2K, &soc[..], &[0xFF, 0x0A][..]),
+        (J2K, &soc[..], &[0xFF, 0xD8][..]),
+        ("1.2.840.10008.1.2.4.50", &[0xFF, 0xD8][..], &soc[..]),
+        ("1.2.840.10008.1.2.4.80", &[0xFF, 0xD8][..], &[0xFF, 0x0A]),
+        ("1.2.840.10008.1.2.4.110", &[0xFF, 0x0A][..], &[0xFF, 0xD8]),
+    ] {
+        let mut frames = jpeg_frames(5, 2);
+        for frame in &mut frames {
+            frame[0][..marker.len()].copy_from_slice(marker);
+        }
+        let plain = encapsulated_part10_ts(uid, &frames, BotMode::Correct, false);
+        let table = index_default(&plain);
+        assert_eq!(table.method, Some(FrameIndexMethod::Bot), "{uid}");
+        // Frame 1's second fragment begins as another codec's frame would.
+        frames[1][1][..other.len()].copy_from_slice(other);
+        for bot in [BotMode::Empty, BotMode::Correct] {
+            let bytes = encapsulated_part10_ts(uid, &frames, bot, false);
+            check_every_prefix(uid, &bytes, true);
+            check_every_prefix(uid, &bytes, false);
+            let moved = |spans: Vec<(u64, u64)>, from: u64| -> Vec<(u64, u64)> {
+                spans.iter().map(|s| (s.0 - from, s.1)).collect()
+            };
+            let spans = index(
+                &bytes,
+                &IndexFramesOptions {
+                    use_offset_tables: false,
+                    ..IndexFramesOptions::default()
+                },
+            )
+            .spans
+            .unwrap();
+            let expected = table.spans.clone().unwrap();
+            let (a, b) = (spans[0].0, expected[0].0);
+            assert_eq!(moved(spans, a), moved(expected, b), "{uid}");
+        }
+    }
+}
+
+/// Encapsulated Uncompressed has no marker: a fragment opens a frame when it's a frame's length.
+/// A codec with nothing to check lists nothing before its value ends.
+#[test]
+fn prefix_of_codecs_without_markers() {
+    const UNCOMPRESSED: &str = "1.2.840.10008.1.2.1.98";
+    const DEFLATED_FRAMES: &str = "1.2.840.10008.1.2.8.1";
+    let whole: Vec<Vec<Vec<u8>>> = (0..4).map(|f| vec![vec![f as u8; 64]]).collect();
+    let halves: Vec<Vec<Vec<u8>>> = (0..4).map(|f| vec![vec![f as u8; 32]; 2]).collect();
+    for bot in [BotMode::Empty, BotMode::Correct] {
+        let bytes = encapsulated_part10_ts(UNCOMPRESSED, &whole, bot, false);
+        let counts = check_every_prefix("uncompressed", &bytes, true);
+        let spans = index_default(&bytes).spans.unwrap();
+        assert_eq!(counts, expected_counts(&bytes, &spans));
+
+        let bytes = encapsulated_part10_ts(UNCOMPRESSED, &halves, bot, false);
+        assert_eq!(check_never_wrong("uncompressed halves", &bytes, &[]), 0);
+        let bytes = encapsulated_part10_ts(DEFLATED_FRAMES, &whole, bot, false);
+        let counts = check_every_prefix("deflated frames", &bytes, true);
+        assert_eq!((counts[bytes.len() - 1], counts[bytes.len()]), (0, 4));
+    }
+    // Two fragments per RLE frame, against the standard, and no table.
+    let mut frames = rle_frames(4);
+    for frame in &mut frames {
+        frame.push(vec![9; 30]);
+    }
+    let bytes = encapsulated_part10_ts(RLE, &frames, BotMode::Empty, false);
+    assert_eq!(check_never_wrong("RLE in two", &bytes, &[]), 0);
+}
+
+/// A one-frame file whose value holds no fragment, then another element: `[0]` in its table is
+/// the delimiter, never a frame.
+#[test]
+fn prefix_of_a_table_without_fragments() {
+    for uid in ["1.2.840.10008.1.2.4.50", RLE] {
+        let mut bytes = encapsulated_part10_ts(uid, &[vec![]], BotMode::Correct, false);
+        bytes.extend_from_slice(&[0xFC, 0xFF, 0xFC, 0xFF, b'O', b'B', 0, 0, 16, 0, 0, 0]);
+        bytes.extend_from_slice(&[0u8; 16]);
+        let whole = index_default(&bytes);
+        assert_eq!(whole.unsupported, Some("fragments_ambiguous"));
+        assert_eq!(check_never_wrong(uid, &bytes, &[]), 0);
+    }
+}
+
+/// Native data without spans says so from the header on; more bytes don't change that.
+#[test]
+fn prefix_of_native_data_without_spans() {
+    let odd = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("test/files/sc_odd_length.dcm"),
+    )
+    .unwrap();
+    let swapped =
+        super::transcode_dicom_bytes(&odd, super::test_support::EXPLICIT_VR_BIG_ENDIAN).unwrap();
+    for (bytes, reason) in [
+        (native_part10(8, 8, 1, 3), "bitpacked"),
+        (swapped, "byteswapped"),
+    ] {
+        let whole = index_default(&bytes);
+        assert_eq!(whole.unsupported, Some(reason));
+        let value = whole.value_offset as usize;
+        let end = value + whole.value_length as usize;
+        for n in 0..=bytes.len() {
+            let index = try_prefix(&bytes, n, true).unwrap();
+            assert_eq!(index.spans, None, "{reason}: {n}");
+            assert_eq!(index.complete, n >= end, "{reason}: {n}");
+            let in_header = n < value;
+            assert_eq!(index.need_bytes.is_some(), in_header, "{reason}: {n}");
+            assert_eq!(index.pixel.is_none(), in_header, "{reason}: {n}");
+            assert_eq!(index.unsupported, (!in_header).then_some(reason), "{n}");
+        }
+    }
 }
 
 #[test]
@@ -1052,34 +1198,157 @@ fn prefix_defined_length_and_no_preamble() {
     }
 }
 
-/// A table the whole file's index rejects never gives a wrong frame while the file arrives.
+/// `frames` with a table (BOT, or EOT) of `entries`, offsets into the items.
+fn with_table(uid: &str, frames: &[Vec<Vec<u8>>], eot: bool, entries: &[u64]) -> Vec<u8> {
+    let bot = if eot {
+        BotMode::Empty
+    } else {
+        BotMode::Correct
+    };
+    let mut bytes = encapsulated_part10_ts(uid, frames, bot, eot);
+    if eot {
+        let find = |element: u8| {
+            let marker = [0xE0, 0x7F, element, 0x00, b'O', b'V'];
+            bytes.windows(6).position(|w| w == marker).unwrap() + 12
+        };
+        let (offsets, lengths) = (find(1), find(2));
+        for (i, entry) in entries.iter().enumerate() {
+            bytes[offsets + 8 * i..][..8].copy_from_slice(&entry.to_le_bytes());
+            // Short enough to fit whatever the offsets say.
+            bytes[lengths + 8 * i..][..8].copy_from_slice(&2u64.to_le_bytes());
+        }
+    } else {
+        let at = index_default(&bytes).value_offset as usize + 8;
+        for (i, &entry) in entries.iter().enumerate() {
+            bytes[at + 4 * i..][..4].copy_from_slice(&(entry as u32).to_le_bytes());
+        }
+    }
+    bytes
+}
+
+/// The offsets of every fragment of `frames` into the items, frame by frame.
+fn fragment_offsets(frames: &[Vec<Vec<u8>>]) -> Vec<Vec<u64>> {
+    let mut at = 0;
+    frames
+        .iter()
+        .map(|frame| {
+            frame
+                .iter()
+                .map(|fragment| {
+                    let offset = at;
+                    at += 8 + fragment.len().next_multiple_of(2) as u64;
+                    offset
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Whatever is wrong with a table, no prefix lists a frame that isn't one.
 #[test]
 fn prefix_with_a_wrong_table() {
-    let frames = jpeg_frames(5, 2);
     for shift in [-30, 2, 28] {
-        let bytes = encapsulated_part10(&frames, BotMode::Shifted(shift), false);
+        let bytes = encapsulated_part10(&jpeg_frames(5, 2), BotMode::Shifted(shift), false);
         check_every_prefix("shifted", &bytes, true);
     }
-    // Frame `wrong`'s start moved to its second fragment.
-    for wrong in 1..5 {
-        let mut bytes = encapsulated_part10(&frames, BotMode::Correct, false);
-        let correct = index_default(&bytes);
-        let at = correct.value_offset as usize + 8 + 4 * wrong;
-        let entry = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
-        let moved = entry + 8 + frames[wrong][0].len() as u32;
-        bytes[at..at + 4].copy_from_slice(&moved.to_le_bytes());
-        for n in 0..bytes.len() {
-            let index = try_prefix(&bytes, n, true).unwrap();
-            // Only a start the whole file's check skips too can be off, and then only until
-            // the bytes there show it.
-            if index.method == Some(FrameIndexMethod::Scan) {
-                let spans = index.spans.unwrap();
-                assert_eq!(spans[..], correct.spans.as_ref().unwrap()[..spans.len()]);
+    let rle: Vec<_> = rle_frames(8)
+        .into_iter()
+        .map(|mut frame| {
+            frame.push(vec![9; 30]);
+            frame
+        })
+        .collect();
+    for (uid, frames) in [("1.2.840.10008.1.2.4.50", jpeg_frames(8, 2)), (RLE, rle)] {
+        let offsets = fragment_offsets(&frames);
+        let starts: Vec<u64> = offsets.iter().map(|frame| frame[0]).collect();
+        let mut tables = vec![
+            // The first 8 fragments, as if each were a frame.
+            (
+                "fragments",
+                offsets
+                    .iter()
+                    .flatten()
+                    .copied()
+                    .take(8)
+                    .collect::<Vec<u64>>(),
+                0,
+            ),
+        ];
+        for wrong in 1..8 {
+            // One start at the frame's second fragment, and off every item.
+            for (name, by) in [
+                ("second fragment", offsets[wrong][1] - starts[wrong]),
+                ("no item", 2),
+            ] {
+                let mut table = starts.clone();
+                table[wrong] += by;
+                tables.push((name, table.clone(), wrong - 1));
+                // The last start wrong too: the whole file rejects the table.
+                table[7] = offsets[7][1] + 2;
+                tables.push((name, table, wrong - 1));
             }
         }
-        let bad = correct.spans.as_ref().unwrap()[wrong].0 as usize;
-        let index = try_prefix(&bytes, bad + 70, true).unwrap();
-        assert_eq!(index.method, Some(FrameIndexMethod::Scan), "{wrong}");
+        for eot in [false, true] {
+            let correct = index_default(&with_table(uid, &frames, eot, &starts));
+            assert_ne!(correct.method, Some(FrameIndexMethod::Scan));
+            let right = correct.spans.unwrap();
+            for (name, table, good) in &tables {
+                let name = format!("{uid}, EOT {eot}, {name}, {good} good");
+                let bytes = with_table(uid, &frames, eot, table);
+                let most = check_never_wrong(&name, &bytes, &right);
+                assert_eq!(most, *good, "{name}");
+                // What the whole file lists, right or wrong, starts the same.
+                if let Some(whole) = index_default(&bytes).spans {
+                    assert_eq!(whole[..*good], right[..*good], "{name}");
+                }
+            }
+        }
+        // An Extended Offset Table that starts at the second frame.
+        let mut late = starts.clone();
+        late.rotate_left(1);
+        late[7] = starts[7] + 2;
+        let bytes = with_table(uid, &frames, true, &late);
+        check_never_wrong("late", &bytes, &right_spans(&bytes, &frames));
+    }
+}
+
+/// The spans of `frames` in `bytes`, from where the first item after the offset table is.
+fn right_spans(bytes: &[u8], frames: &[Vec<Vec<u8>>]) -> Vec<(u64, u64)> {
+    let value = index_default(bytes).value_offset;
+    let table = u32::from_le_bytes(bytes[value as usize + 4..][..4].try_into().unwrap());
+    let mut at = value + 8 + u64::from(table);
+    frames
+        .iter()
+        .map(|frame| {
+            let length = frame
+                .iter()
+                .map(|f| 8 + f.len().next_multiple_of(2) as u64)
+                .sum();
+            let span = (at, length);
+            at += length;
+            span
+        })
+        .collect()
+}
+
+/// A correct table over a frame that lost its marker lists the frames before it, then waits.
+#[test]
+fn prefix_table_over_a_damaged_frame() {
+    for lost in 1..5 {
+        let mut frames = jpeg_frames(6, 2);
+        frames[lost][0][0] = 0;
+        for eot in [false, true] {
+            let bot = if eot {
+                BotMode::Empty
+            } else {
+                BotMode::Correct
+            };
+            let bytes = encapsulated_part10(&frames, bot, eot);
+            let right = right_spans(&bytes, &frames);
+            // The middle start is one the whole file checks: it drops the table there.
+            let most = check_never_wrong("damaged frame", &bytes, &right);
+            assert_eq!(most, lost - 1, "{lost} {eot}");
+        }
     }
 }
 
