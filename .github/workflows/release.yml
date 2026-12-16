@@ -925,6 +925,7 @@ jobs:
       - name: Smoke, texture, video and C-FIND matching parity tests
         run: |
           node bindings/wasm/test/smoke.mjs
+          node bindings/wasm/test/registration.mjs
           node bindings/wasm/test/texture-parity.mjs
           node bindings/wasm/test/video-parity.mjs
           node bindings/wasm/test/movie-parity.mjs
@@ -1086,6 +1087,7 @@ jobs:
         run: |
           set -euo pipefail
           node bindings/wasm/test/smoke.mjs
+          node bindings/wasm/test/registration.mjs
 
       - name: Package WASM release archive
         shell: bash

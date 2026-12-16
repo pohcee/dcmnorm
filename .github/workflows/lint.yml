@@ -113,6 +113,8 @@ jobs:
           fi
       - name: Build dcmnorm-wasm
         run: ./bindings/wasm/build.sh
+      - name: Registration in the wasm build
+        run: node bindings/wasm/test/registration.mjs
       - name: Install viewer dependencies and sync the wasm package
         working-directory: viewer
         run: |

@@ -19,10 +19,11 @@ use std::time::Duration;
 
 use dcmnorm::dicom_io::{
     build_spatial_registration_in, estimate_translation, plan_volume_from_geometry,
-    read_dicom_bytes, register_rigid_monitored, write_dicom_json_with_options, DicomJsonFormat,
-    DicomJsonKeyStyle, DicomJsonWriteOptions, Initialization, MaskMode, Mat4, MetricChoice,
-    RegistrationBuildEnv, RegistrationError, RegistrationMonitor, RegistrationOptions,
-    RegistrationProgress, SliceStackGeometry, TranslationOptions, Volume,
+    read_dicom_bytes, register_rigid_monitored, registration_memory_bytes,
+    write_dicom_json_with_options, DicomJsonFormat, DicomJsonKeyStyle, DicomJsonWriteOptions,
+    Initialization, MaskMode, Mat4, MetricChoice, RegistrationBuildEnv, RegistrationError,
+    RegistrationMonitor, RegistrationOptions, RegistrationProgress, SliceStackGeometry,
+    TranslationOptions, Volume, VolumeFramePlan,
 };
 use js_sys::{Array, Float64Array, Function, Int16Array, Object, Reflect, Uint16Array};
 use serde_json::Value as Json;
@@ -55,13 +56,17 @@ export interface RegistrationVolume {
   origin?: number[];
   /** From slice to slice along `normalDir`. Not read when `positions` is given. */
   sliceSpacingMm?: number;
-  /** ImageOrientationPatient: along a row, and down a column. */
+  /** ImageOrientationPatient: along a row, and down a column. Unit vectors. */
   rowDir: number[]; colDir: number[];
-  /** Default: rowDir x colDir. */
+  /**
+   * A unit vector at right angles to both, pointing from the first slice to the last. Default:
+   * rowDir x colDir. Leave it out when `positions` are in no order along it.
+   */
   normalDir?: number[];
   /**
    * Each slice's ImagePositionPatient, flattened, in the samples' order (any order): for uneven
-   * gaps and gantry tilt. Leave it out for a volume `finishVolume` has resampled.
+   * gaps and gantry tilt. A `VolumePlan`'s are in the order of its `slices`, so the samples must be
+   * too. Leave it out for a volume `finishVolume` has resampled.
    */
   positions?: ArrayLike<number>;
   /** One for all, or one per slice. Default 1 and 0. */
@@ -407,8 +412,10 @@ impl Input {
                 "{which}.samples holds {length} values, not width * height * depth = {expected}"
             )));
         }
-        let row_vector = vec3(value, "rowDir")?.ok_or_else(|| required("rowDir"))?;
-        let col_vector = vec3(value, "colDir")?.ok_or_else(|| required("colDir"))?;
+        let row_dir = vec3(value, "rowDir")?.ok_or_else(|| required("rowDir"))?;
+        let col_dir = vec3(value, "colDir")?.ok_or_else(|| required("colDir"))?;
+        let normal_dir = vec3(value, "normalDir")?;
+        let directions = Directions::check(which, row_dir, col_dir, normal_dir)?;
         let positions = match numbers(value, "positions")? {
             Some(flat) if flat.len() == usize::from(depth) * 3 => flat.as_chunks::<3>().0.to_vec(),
             Some(_) => {
@@ -420,12 +427,7 @@ impl Input {
                 let origin = vec3(value, "origin")?.ok_or_else(|| required("origin"))?;
                 let spacing =
                     number(value, "sliceSpacingMm")?.ok_or_else(|| required("sliceSpacingMm"))?;
-                let (a, b) = (row_vector, col_vector);
-                let normal = vec3(value, "normalDir")?.unwrap_or([
-                    a[1] * b[2] - a[2] * b[1],
-                    a[2] * b[0] - a[0] * b[2],
-                    a[0] * b[1] - a[1] * b[0],
-                ]);
+                let normal = directions.normal;
                 (0..depth)
                     .map(|k| {
                         [0, 1, 2].map(|axis| origin[axis] + f64::from(k) * spacing * normal[axis])
@@ -433,6 +435,7 @@ impl Input {
                     .collect()
             }
         };
+        directions.check_order(which, &positions)?;
         let per_slice = |key: &str, default: f64| -> Result<Vec<f64>, JsValue> {
             let values = match get(value, key)? {
                 None => vec![default; usize::from(depth)],
@@ -458,8 +461,8 @@ impl Input {
             geometry: SliceStackGeometry {
                 rows,
                 cols,
-                row_vector,
-                col_vector,
+                row_vector: directions.row,
+                col_vector: directions.col,
                 positions,
                 row_spacing_mm: spacing("rowSpacingMm")?,
                 col_spacing_mm: spacing("colSpacingMm")?,
@@ -467,8 +470,7 @@ impl Input {
         })
     }
 
-    fn volume(self) -> Result<Volume, JsValue> {
-        let plan = plan_volume_from_geometry(&self.geometry).map_err(geometry)?;
+    fn volume(self, plan: &VolumeFramePlan) -> Result<Volume, JsValue> {
         let plane = plan.width as usize * plan.height as usize;
         let mut values: Vec<f32> = Vec::new();
         values
@@ -493,10 +495,89 @@ impl Input {
         }
         plan.build_volume(values, self.modality).map_err(geometry)
     }
+}
 
-    fn bytes(&self) -> u64 {
-        let g = &self.geometry;
-        u64::from(g.rows) * u64::from(g.cols) * g.positions.len() as u64 * 4
+/// A volume's directions, unit length and at right angles to the normal.
+struct Directions {
+    row: [f64; 3],
+    col: [f64; 3],
+    normal: [f64; 3],
+    /// Whether the page gave the normal, so that it must agree with the slices' order.
+    given: bool,
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+impl Directions {
+    /// What rounding to a few decimals can change in a unit vector.
+    const TOLERANCE: f64 = 1e-3;
+
+    /// A direction's length would otherwise act as a scale on the slices' distances, and a normal
+    /// that leans as a shear, both with a result that looks good. An orientation that is no
+    /// direction at all (NaN, zero) is left to the plan and its message.
+    fn check(
+        which: &str,
+        row: [f64; 3],
+        col: [f64; 3],
+        normal: Option<[f64; 3]>,
+    ) -> Result<Self, JsValue> {
+        let unit = |key: &str, v: [f64; 3]| {
+            let length = dot(v, v).sqrt();
+            if (length - 1.0).abs() <= Self::TOLERANCE {
+                Ok(v.map(|x| x / length))
+            } else {
+                Err(geometry(format!(
+                    "{which}.{key} must be a unit vector, not {length} long"
+                )))
+            }
+        };
+        let direction = |key: &str, v: [f64; 3]| {
+            if v.iter().all(|x| x.is_finite()) && v != [0.0; 3] {
+                unit(key, v)
+            } else {
+                Ok(v)
+            }
+        };
+        let (row, col) = (direction("rowDir", row)?, direction("colDir", col)?);
+        let cross = [
+            row[1] * col[2] - row[2] * col[1],
+            row[2] * col[0] - row[0] * col[2],
+            row[0] * col[1] - row[1] * col[0],
+        ];
+        let length = dot(cross, cross).sqrt();
+        let mut out = Self {
+            row,
+            col,
+            normal: cross.map(|x| x / length),
+            given: normal.is_some(),
+        };
+        if let Some(normal) = normal {
+            let normal = unit("normalDir", normal)?;
+            if dot(normal, row).abs().max(dot(normal, col).abs()) > Self::TOLERANCE {
+                return Err(geometry(format!(
+                    "{which}.normalDir is not at right angles to rowDir and colDir"
+                )));
+            }
+            if dot(normal, out.normal) < 0.0 {
+                out.normal = out.normal.map(|x| -x);
+            }
+        }
+        Ok(out)
+    }
+
+    fn check_order(&self, which: &str, positions: &[[f64; 3]]) -> Result<(), JsValue> {
+        let (Some(first), Some(last)) = (positions.first(), positions.last()) else {
+            return Ok(());
+        };
+        let along = [0, 1, 2].map(|a| last[a] - first[a]);
+        if self.given && dot(along, self.normal) < 0.0 {
+            return Err(geometry(format!(
+                "{which}.normalDir points the other way than the slices, which go from the first to the last"
+            )));
+        }
+        Ok(())
     }
 }
 
@@ -507,21 +588,41 @@ fn memory_error() -> JsValue {
     )
 }
 
-/// Both volumes, refused before the copy when they and `working_bytes` can't fit in wasm32's
-/// 4 GiB: an allocation that fails later would end the instance.
+/// For the instance itself: code's data, the stack, what a small call allocates.
+const INSTANCE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Both volumes, refused before the copy when they and the work on them (`options`: `None` for the
+/// estimate alone) can't fit in wasm32's 4 GiB: an allocation that fails later would end the
+/// instance. A straightened copy is counted next to its source, for both volumes: what the first
+/// one's source leaves free need not fit the second.
 fn volumes(
     fixed: &JsValue,
     moving: &JsValue,
-    working_bytes: u64,
+    options: Option<&RegistrationOptions>,
 ) -> Result<(Volume, Volume), JsValue> {
     let (fixed, moving) = (
         Input::parse(fixed, "fixed")?,
         Input::parse(moving, "moving")?,
     );
-    if (fixed.bytes() + moving.bytes()).saturating_add(working_bytes) > u64::from(u32::MAX) {
+    let plan = |input: &Input| plan_volume_from_geometry(&input.geometry).map_err(geometry);
+    let (fixed_plan, moving_plan) = (plan(&fixed)?, plan(&moving)?);
+    let built = |plan: &VolumeFramePlan| plan.built_geometry().map_err(geometry);
+    let (fixed_built, moving_built) = (built(&fixed_plan)?, built(&moving_plan)?);
+    let bytes = |cols: u32, rows: u32, slices: u32| {
+        u64::from(cols) * u64::from(rows) * u64::from(slices) * 4
+    };
+    let mut need = registration_memory_bytes(&fixed_built, &moving_built, options)
+        .saturating_add(INSTANCE_BYTES);
+    for (plan, built) in [(&fixed_plan, &fixed_built), (&moving_plan, &moving_built)] {
+        need = need.saturating_add(bytes(plan.width, plan.height, plan.depth));
+        if plan.needs_deshear {
+            need = need.saturating_add(bytes(built.cols, built.rows, built.num_slices));
+        }
+    }
+    if need > u64::from(u32::MAX) {
         return Err(memory_error());
     }
-    Ok((fixed.volume()?, moving.volume()?))
+    Ok((fixed.volume(&fixed_plan)?, moving.volume(&moving_plan)?))
 }
 
 fn object_or_nothing(options: JsValue) -> Result<JsValue, JsValue> {
@@ -736,11 +837,7 @@ pub fn estimate_translation_js(
     let clock = Clock::start();
     let options = object_or_nothing(options.map_or(JsValue::UNDEFINED, JsValue::from))?;
     let options = translation_options(&options)?;
-    let (fixed, moving) = volumes(
-        fixed,
-        moving,
-        RegistrationOptions::default().max_memory_bytes,
-    )?;
+    let (fixed, moving) = volumes(fixed, moving, None)?;
     let estimate = estimate_translation(&fixed, &moving, &options)
         .map_err(|error| registration_error(&error))?;
     let out = Object::new();
@@ -785,7 +882,7 @@ pub fn register_volumes_js(
         .map(|value| JsValue::from(value).dyn_into::<Function>())
         .transpose()
         .map_err(|_| argument("onProgress must be a function"))?;
-    let (fixed, moving) = volumes(fixed, moving, options.max_memory_bytes)?;
+    let (fixed, moving) = volumes(fixed, moving, Some(&options))?;
     let monitor = Monitor {
         clock: Clock::start(),
         on_progress,

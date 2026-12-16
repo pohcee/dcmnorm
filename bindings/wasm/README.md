@@ -229,7 +229,12 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
 
 ```ts
 // In a worker of its own: both calls are synchronous.
-const fixed = { ...planVolume(headers), samples, rescaleSlope, rescaleIntercept, modality: "CT" };
+const plan = planVolume(headers);
+const samples = new Int16Array(plan.width * plan.height * plan.depth);
+// In the order of plan.slices, not of the files: plan.positions are in that order.
+// stored(file, frame): that frame's decoded samples.
+plan.slices.forEach(([file, frame], k) => samples.set(stored(file, frame), k * plan.width * plan.height));
+const fixed = { ...plan, samples, rescaleSlope, rescaleIntercept, modality: "CT" };
 const result = registerVolumes(fixed, moving, { levelsMm: [8, 4, 2] }, ({ level, levels }) => {
   postMessage({ level, levels });
   return Atomics.load(stop, 0) === 0; // false cancels
@@ -241,8 +246,14 @@ A volume is `samples` (an `Int16Array` or `Uint16Array`, slice after slice), `wi
 `depth`, `rowSpacingMm`, `colSpacingMm`, `rowDir`, `colDir`, the slices' places (`positions`, or
 `origin` and `sliceSpacingMm`), `rescaleSlope` and `rescaleIntercept` (one, or one per slice) and
 `modality`. These are the names `planVolume` and the texture exports use, so their results can be
-spread into it. Slices may come in any order. A sheared stack (gantry tilt, from `positions`) is
-straightened as `buildVolume` does.
+spread into it. A sheared stack (gantry tilt, from `positions`) is straightened as `buildVolume` does.
+
+- The samples, `positions` and per-slice rescale values must be in the same order. It can be any
+  order, but with a plan's `positions` it is the order of `plan.slices`: samples in the files' order
+  would give a wrong volume and no error.
+- `rowDir`, `colDir` and `normalDir` must be unit vectors (to 0.001). `normalDir` must be at right
+  angles to the other two and point from the first slice to the last. Leave it out when the slices
+  come in another order.
 
 Options and results are the Node binding's (see its README, "Registration");
 `test/registration-parity.mjs` checks that both give the same transform. Differences:
@@ -253,13 +264,29 @@ Options and results are the Node binding's (see its README, "Registration");
   `SharedArrayBuffer`, or terminate the worker.
 - `timeLimitMs` (30 seconds unless given) counts from after the samples are copied. A slow machine
   can reach it: check `stopReason`.
-- It runs on one thread, and holds both volumes as 32-bit floats: 512x512x300 against the same size
-  took 2 seconds and 710 MiB on a desktop. wasm memory never shrinks, so end the worker when done.
+- It runs on one thread. 512x512x300 against the same size took 2.5 seconds on a desktop.
+- Between two calls of `onProgress` nothing can stop it but ending the worker. The longest stretch is
+  the starting estimate after the first call: 1 second for that pair, and longer with more slices.
+  `estimateTranslation` as a whole, and the copy before the first call (0.1 seconds), can't be
+  stopped either, and `timeLimitMs` is only checked in between.
+
+wasm has 4 GiB of memory. Both volumes are held as 32-bit floats (4 bytes a voxel; a sheared stack
+also needs its straightened copy, which is larger than the stack) next to the working images. That
+is added up before anything is copied, and a pair that might not fit is refused with
+`DV_REGISTRATION_MEMORY`: about 1,600 slices of 512x512 each still fit, 800 when both are sheared.
+`maxMemoryBytes` (256 MiB unless given) is a cap on a level's working images, which get coarser to
+stay under it. It is not a reservation, so a large value is no reason for a refusal. What else the
+instance holds isn't known to the check, so give registration a worker of its own, and end it when
+done: wasm memory never shrinks (707 MiB for the pair above).
+
+An error without a `code` (a `RuntimeError`) means the instance itself failed and can't be used
+again: end the worker and start a new one.
 
 Errors have the native library's message and a `code`: `DV_REGISTRATION_ARGUMENT` (options, or
 samples that don't fit their dimensions), `DV_REGISTRATION_GEOMETRY` (one slice, sheared beyond a
-gantry tilt, NaN, ...), `DV_REGISTRATION_MEMORY`, `DV_REGISTRATION_EMPTY` (no body in a volume),
-`DV_REGISTRATION_NO_OVERLAP` and `DV_REGISTRATION_CANCELLED`.
+gantry tilt, a direction that is no unit vector, NaN, ...), `DV_REGISTRATION_MEMORY`,
+`DV_REGISTRATION_EMPTY` (no body in a volume), `DV_REGISTRATION_NO_OVERLAP` and
+`DV_REGISTRATION_CANCELLED`.
 
 ## Video in segments
 
