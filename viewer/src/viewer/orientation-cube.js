@@ -33,8 +33,9 @@ class OrientationCube {
   _wireEvents() {
     this.canvas.addEventListener("mousedown", (event) => {
       this._dragging = true;
-      this._lastX = event.clientX;
-      this._lastY = event.clientY;
+      const at = DV.ownPoint(event, this.canvas.ownerDocument);
+      this._lastX = at.x;
+      this._lastY = at.y;
       event.preventDefault();
       event.stopPropagation();
     });
@@ -47,10 +48,11 @@ class OrientationCube {
         this._dragging = false;
         return;
       }
-      const deltaX = event.clientX - this._lastX;
-      const deltaY = event.clientY - this._lastY;
-      this._lastX = event.clientX;
-      this._lastY = event.clientY;
+      const at = DV.ownPoint(event, this.canvas.ownerDocument);
+      const deltaX = at.x - this._lastX;
+      const deltaY = at.y - this._lastY;
+      this._lastX = at.x;
+      this._lastY = at.y;
       if (this.onDragRotate) this.onDragRotate(deltaX, deltaY);
     };
     this._onWindowMouseUp = () => {

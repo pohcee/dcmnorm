@@ -1075,7 +1075,7 @@
     context({ cell } = {}) {
       const c = this.c;
       if (!c.studyEntry || !c.selectedSeries) return null;
-      const rect = this.area.getBoundingClientRect();
+      const rect = DV.ownRect(this.area);
       if (!(rect.width > 0) || !(rect.height > 0)) return null;
       const st = c.viewerImageState;
       const sv = c.slideViewport;
@@ -1191,7 +1191,7 @@
 
     // Tile mode: the context of every cell showing an image, in cell order.
     _cellContexts(tiles) {
-      const rect = this.area.getBoundingClientRect();
+      const rect = DV.ownRect(this.area);
       const st = this.c.viewerImageState;
       return tiles.cellRects().map((_, i) => this._cellContext(tiles, i, rect, st)).filter(Boolean);
     }
@@ -1670,8 +1670,9 @@
     // ---- pointer ----
 
     _local(event) {
-      const rect = this.area.getBoundingClientRect();
-      return [event.clientX - rect.left, event.clientY - rect.top];
+      const rect = DV.ownRect(this.area);
+      const at = DV.ownPoint(event, this.doc);
+      return [at.x - rect.left, at.y - rect.top];
     }
 
     // From ViewportController's mousedown: true when a measuring tool took the press.

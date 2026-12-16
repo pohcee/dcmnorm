@@ -1721,6 +1721,9 @@ class StudyStore {
     // Whose ready frame says whether frame stacks come in slabs (stackSlabSettings).
     stackSlabSource = source;
     this.headless = !!options.headless;
+    // Set by close(). The caches of lib/cache-manager.js are the page's, and cleared as a session closes: what still
+    // comes after a wait (an answer, a decode) looks here before it writes to one, or the next session would read it.
+    this.closed = false;
     this.priorityClass = options.priority || null;
     this.viewportSizeFn = typeof options.viewportSize === "function" ? options.viewportSize : null;
 
@@ -2780,7 +2783,7 @@ class StudyStore {
         request.settled = true;
         if (!cacheFn) return release();
         return Promise.resolve()
-          .then(() => cacheFn(response))
+          .then(() => (this.closed ? undefined : cacheFn(response)))
           .catch((error) => console.warn("[study-store] failed to cache GPU texture", error))
           .finally(release);
       },
@@ -3692,7 +3695,7 @@ class StudyStore {
             result = { imageSrc: URL.createObjectURL(blob), mimeType: response.mimeType };
           }
           this.markThumbnailCached(seriesInfo);
-          if (!windowed && typeof DV.opfsThumbnailCache !== "undefined" && DV.opfsThumbnailCache.set) {
+          if (!windowed && !this.closed && typeof DV.opfsThumbnailCache !== "undefined" && DV.opfsThumbnailCache.set) {
             await DV.opfsThumbnailCache.set(ref.studyInstanceUID, ref.seriesInstanceUID, ref.sopInstanceUID, StudyStore.THUMBNAIL_CACHE_FRAME_INDEX, response);
           }
         } else {
@@ -3728,6 +3731,7 @@ class StudyStore {
       this.markInstanceFrameFailed(instanceInfo, StudyStore.PDF_CACHE_FRAME_INDEX);
       throw error;
     }
+    if (this.closed) return;
     await DV.opfsCache.set(task.studyInstanceUID, task.seriesInstanceUID, task.sopInstanceUID, StudyStore.PDF_CACHE_FRAME_INDEX, response);
     this.markInstanceFrameCached(instanceInfo, StudyStore.PDF_CACHE_FRAME_INDEX);
   }
@@ -3818,6 +3822,7 @@ class StudyStore {
       this.markInstanceFrameFailed(instanceInfo, task.frameIndex);
       throw error;
     }
+    if (this.closed) return;
     if (!(response.dataBytes instanceof Uint8Array) || response.dataBytes.length === 0) {
       this.markInstanceFrameFailed(instanceInfo, task.frameIndex);
       return;
@@ -3839,6 +3844,7 @@ class StudyStore {
 
   // The viewer closes: nothing more is prefetched, and the pictures' object URLs go (nothing on the page shows them).
   close() {
+    this.closed = true;
     this.headless = true;
     this.queue.length = 0;
     this.losslessQueue.length = 0;

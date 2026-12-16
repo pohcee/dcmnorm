@@ -100,14 +100,20 @@ stay inside. Over the edge go only what the browser draws itself: the list of a 
 folder pickers. A reading room wants all of the screen; below about 1000 x 600 the toolbar folds into its "More tools"
 menu.
 
+The page may draw the element larger or smaller, with CSS `zoom` or `transform: scale()` on it or on an element around
+it: pointing, measuring, menus and drags stay right, and "True size" is that of the screen. Images are drawn at the
+element's own size and scaled by the browser, so a scaled element is less sharp than a larger one, and 1:1 is one image
+pixel per pixel of the element's own. An element that is turned, skewed, mirrored or tilted in perspective is refused:
+`mount` rejects. One that gets so while the viewer is open takes no press on an image, and says why.
+
 **What the page keeps.** Everything the viewer draws, its dialogs and menus included, is inside the element, and its
 styles apply only there. The page's own rules for elements, svg, pseudo-elements and class names such as `.btn` change
 nothing in the viewer; one with `!important`, or with more than one `#id` in its selector, can. Its jQuery and Bootstrap
 are its own: the page's `$`, `jQuery` and Bootstrap are neither used nor changed. On `window` it adds only names that
 start with `DV` (and `__dv`, for debugging). The page's title and icon are the page's. The viewer's shortcuts work while
 the focus is in the viewer or nowhere: a key typed in any other element of the page is the page's, and so are drops on
-one. Two things a browser keeps per document, not per element: the names of the viewer's fonts (all start with "DV "),
-and the fonts of a PDF that is shown.
+one. A press anywhere in the viewer moves the focus into it. Two things a browser keeps per document, not per element:
+the names of the viewer's fonts (all start with "DV "), and the fonts of a PDF that is shown.
 
 **One at a time.** A page has one viewer: `mount` rejects while one is there. After `session.close()` a second `mount`,
 on the same element or another, works. From the call of `close()` on, nothing of the closed session is drawn, in the
@@ -283,6 +289,7 @@ replace the whole-file `frameTexture`, `stackTexture` and `volumeTexture`), and 
 | `mount()` while a viewer is on the page | `mount()` rejects with an `Error` ("already started"). |
 | A `storage` made for another major version of the [host contract](viewer-host-contract.md) | `mount()` rejects with `code: "DV_CONTRACT_MISMATCH"`, before anything is drawn. |
 | Any other `storage`: this version can't open a study from one yet | `mount()` rejects with `code: "DV_UNSUPPORTED"`. |
+| The element is shown turned, skewed, mirrored or in perspective | `mount()` rejects with `code: "DV_UNSUPPORTED"`. |
 | No study in the provider or source could be opened | `opened` rejects with `code: "DV_NO_STUDIES"`. |
 | The provider's `list()`/`readable()` threw, reading failed, the source's factory threw, or its `ready` rejected | `opened` rejects with `code: "DV_PROVIDER_FAILED"`; `cause` is the original error. |
 | `close()` before a study opened | `opened` rejects with an `AbortError`. |

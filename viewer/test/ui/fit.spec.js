@@ -189,6 +189,22 @@ test("the panes, the toolbar and a dialog follow the element when only it change
     .toBeCloseTo(588.8, 0);
 });
 
+test("a part that is a share of the window's height is that share of the whole element's", async ({ page }) => {
+  await hostPage(page); // #viewer is as large as the window: 1440 x 900
+  await page.evaluate(() => window.__host.open());
+  await expectImage(page);
+  await page.evaluate(() => globalThis.DV.$("#instance-metadata-modal").modal("show"));
+  await expect(page.locator("#instance-metadata-json")).toHaveCSS("max-height", "612px"); // 68vh
+  await page.evaluate(() => globalThis.DV.$("#instance-metadata-modal").modal("hide"));
+  await page.setViewportSize({ width: 820, height: 700 });
+  await expect
+    .poll(async () => (await page.locator("#viewer .viewer-card-series").boundingBox()).height)
+    .toBeCloseTo(245, 0); // 35vh
+  // The images end where the status bar begins.
+  const shell = await page.locator("#viewer .viewer-shell").boundingBox();
+  expect([shell.y, shell.y + shell.height]).toEqual([70, 670]);
+});
+
 test("the pointer is where it is drawn", async ({ page }) => {
   await boxPage(page);
   await page.evaluate(() => window.__host.open());

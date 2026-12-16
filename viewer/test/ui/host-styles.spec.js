@@ -8,8 +8,42 @@ const { hostPage, expectImage } = require("./host-page");
 
 const CSS = fs.readFileSync(path.join(__dirname, "host-rules.css"), "utf8");
 
-// What differs between the sheet on and off: ["selector: property on -> off"], the first 40.
-const differences = (page) =>
+const PAGE = {
+  head: '<link rel="stylesheet" href="layout.css"><link rel="stylesheet" href="rules.css">',
+  body: '<main id="content"><div id="viewer"></div></main>',
+  assets: { "layout.css": "#content { height: 100%; }", "rules.css": CSS },
+};
+
+// Until nothing in the viewer has been redrawn for a second: thumbnails, and what the study's images are read into.
+const quiet = (page) =>
+  page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        let timer = 0;
+        const again = () => {
+          clearTimeout(timer);
+          timer = setTimeout(() => {
+            observer.disconnect();
+            resolve();
+          }, 1000);
+        };
+        const observer = new MutationObserver(again);
+        observer.observe(document.querySelector("#viewer"), { childList: true, subtree: true });
+        again();
+      }),
+  );
+
+// What differs between the sheet on and off: ["selector: property on -> off"], the first 40. An element that was
+// redrawn between the two looks has no styles to compare: both are taken again.
+async function differences(page) {
+  for (;;) {
+    await quiet(page);
+    const result = await compare(page);
+    if (!result.redrawn) return result;
+  }
+}
+
+const compare = (page) =>
   page.evaluate(async () => {
     const link = document.querySelector("link[href='rules.css']");
     const elements = [...document.querySelectorAll("#viewer *")].filter(
@@ -39,6 +73,7 @@ const differences = (page) =>
     await settled(false);
     const off = look();
     await settled(true);
+    const redrawn = elements.some((el) => !el.isConnected);
     const found = [];
     elements.forEach((el, i) => {
       const name = `${el.nodeName.toLowerCase()}${el.id ? `#${el.id}` : ""}${el.getAttribute("class") ? `.${el.getAttribute("class").trim().split(/\s+/).join(".")}` : ""}`;
@@ -46,16 +81,12 @@ const differences = (page) =>
         if (on[i][key] !== off[i][key]) found.push(`${name}${key}: ${on[i][key]} -> ${off[i][key]}`);
       }
     });
-    return { compared: elements.length, found: found.slice(0, 40) };
+    return { redrawn, compared: elements.length, found: found.slice(0, 40) };
   });
 
 test("a host's component library changes nothing in the viewer", async ({ page }) => {
   test.setTimeout(90000);
-  await hostPage(page, {
-    head: '<link rel="stylesheet" href="layout.css"><link rel="stylesheet" href="rules.css">',
-    body: '<main id="content"><div id="viewer"></div></main>',
-    assets: { "layout.css": "#content { height: 100%; }", "rules.css": CSS },
-  });
+  await hostPage(page, PAGE);
   await page.evaluate(() => window.__host.open());
   await expectImage(page);
   // A drawn measurement, for the svg on the image, and a measuring tool's panel.
@@ -101,4 +132,37 @@ test("a host's component library changes nothing in the viewer", async ({ page }
   );
   await expect(page.locator("#viewer .modal.in")).toBeVisible();
   expect((await differences(page)).found).toEqual([]);
+});
+
+test("a host's scrollbars are not the viewer's", async ({ playwright }) => {
+  // The browser of the other tests has no scrollbars.
+  const browser = await playwright.chromium.launch({ ignoreDefaultArgs: ["--hide-scrollbars"] });
+  try {
+    const page = await browser.newPage();
+    await hostPage(page, PAGE);
+    await page.evaluate(() => window.__host.open());
+    await expectImage(page);
+    // The list of series, longer than its place, with the sheet on and off: as wide, and the same pixels.
+    await quiet(page);
+    const list = page.locator("#viewer #sidebar-pane-series .card-body");
+    const look = async (on) => {
+      await page.evaluate((enabled) => {
+        document.querySelector("link[href='rules.css']").disabled = !enabled;
+      }, on);
+      await list.evaluate((el) => {
+        el.style.overflow = "scroll";
+      });
+      await page.waitForTimeout(600); // a transition the change of styles started
+      const bar = await list.evaluate((el) => el.offsetWidth - el.clientWidth);
+      return { bar, pixels: (await list.screenshot({ animations: "disabled" })).toString("base64") };
+    };
+    const off = await look(false);
+    const on = await look(true);
+    expect(on.bar).toBe(off.bar);
+    expect(on.bar).toBeGreaterThan(0);
+    expect((await look(false)).pixels === off.pixels).toBe(true);
+    expect(on.pixels === off.pixels).toBe(true);
+  } finally {
+    await browser.close();
+  }
 });

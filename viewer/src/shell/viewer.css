@@ -1,5 +1,5 @@
 /* Made by scripts/build-css.mjs from the sheets named below: change those, then run `npm run build:css`. */
-.dv-viewer:not(#_) { all: initial; display: block; visibility: inherit; direction: ltr; unicode-bidi: isolate; }
+.dv-viewer:not(#_) { all: initial; display: block; visibility: inherit; direction: ltr; unicode-bidi: isolate; scrollbar-color: #8b8b8b #fcfcfc; }
 .dv-viewer:not(#_) :where(:not(svg, svg *)) { all: revert; }
 .dv-viewer:not(#_) :where(svg, svg *) { all: revert-layer; }
 .dv-viewer:not(#_) :where(svg) { display: inline; vertical-align: baseline; margin: 0; max-width: none; }
@@ -2666,10 +2666,11 @@
   .dv-viewer:not(#_) .dv-brand-subtitle, .dv-viewer:not(#_) .dv-pill { display: none; }
 }
 /* app/css/viewer.css */
-.dv-viewer:not(#_) { position: relative; contain: strict; container: dv-viewer / size; height: 100%; background: var(--bg-darker); color: var(--text-light); padding-top: 70px; padding-bottom: 30px; }
-.dv-viewer:not(#_).embedded-viewer { padding-top: 0; }
+.dv-viewer:not(#_) { position: relative; contain: strict; container: dv-viewer / size; height: 100%; background: var(--bg-darker); color: var(--text-light); outline: none; }
+.dv-viewer:not(#_).embedded-viewer .viewer-shell { height: calc(100% - 30px); margin-top: 0; }
 .dv-viewer:not(#_).embedded-viewer nav.navbar { display: none; }
-.dv-viewer:not(#_) .viewer-shell { display: grid; grid-template-columns: 180px minmax(0, 1fr); grid-template-rows: auto 1fr; gap: 0; height: 100%; padding: 0; }
+.dv-viewer:not(#_) .viewer-shell { display: grid; grid-template-columns: 180px minmax(0, 1fr); grid-template-rows: auto 1fr; gap: 0; height: calc(100% - 100px); margin-top: 70px; padding: 0; }
+.dv-viewer:not(#_) .viewer-turned { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 1036; max-width: 420px; padding: 10px 14px; border: 1px solid #f0ad4e; border-radius: 4px; background: #6b4510; color: #fff; font-size: 14px; }
 .dv-viewer:not(#_) .viewer-card { background: var(--card-bg); overflow: hidden; display: flex; flex-direction: column; min-height: 0; height: 100%; }
 .dv-viewer:not(#_) .viewer-card-series { grid-row: 2; grid-column: 1; }
 .dv-viewer:not(#_) .sidebar-tabs { display: flex; margin: 6px 8px 2px; }
