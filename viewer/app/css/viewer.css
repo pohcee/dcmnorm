@@ -9,8 +9,7 @@ body {
 /* Chrome-less viewer: a reading station's primary viewer window (DVReadingStation.isChromeless)
    gets .embedded-viewer plus .station-viewer: its worklist, logout and org live in the main window,
    so the portal navbar is hidden and the patient-info/tools bar is its top row (no banner;
-   the secondary screens mirror that row). Toggled by src/viewer/viewer-chrome.js at the top of <body>,
-   before first paint. Only layout changes with these classes; the reading bar, report panel and
+   the secondary screens mirror that row). Set by mount() (src/index.js) before first paint. Only layout changes with these classes; the reading bar, report panel and
    status bar stay. */
 body.embedded-viewer {
   padding-top: 0;
@@ -1095,6 +1094,10 @@ body.embedded-viewer .viewer-shell {
   font-weight: 600;
   color: #e5ebf6;
   border: 1px solid rgba(255, 255, 255, 0.2);
+}
+
+.thumb-badge > .fas {
+  font-size: 12px;
 }
 
 .thumb-modality {

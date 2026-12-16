@@ -6,6 +6,8 @@
   "type": "commonjs",
   "scripts": {
     "sync-wasm": "node scripts/sync-wasm.mjs",
+    "build:css": "node scripts/build-css.mjs",
+    "build:jquery": "node scripts/build-jquery.mjs",
     "test": "node --test test/*.test.js",
     "test:ui": "playwright test",
     "bench": "node bench/run.mjs"
