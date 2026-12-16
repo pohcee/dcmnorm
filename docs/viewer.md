@@ -1002,7 +1002,7 @@ and open `examples/extension/`.
 | `overlay.add({ corner, text(pane) })` | Text in a corner of every pane (`"tl"`, `"tr"`, `"bl"`, `"br"`), past the viewer's own there; `\n` starts another line. |
 | `view.state()` | What the active pane shows: `{ pane, study, series, sop, frame, window, layout }`. |
 | `view.open(reference)` | Shows it again in the active pane: any of `study`, `series`, `sop`, `frame`, `window`, or a `measurement` by its id. Resolves with whether it is shown. |
-| `view.capture(pane?)` | What a pane shows, as a PNG `Blob`, without the text in its corners: the active one, the one with that number, or a place as `view.state()` or `text` gave it. `null` without an image, and when the pane doesn't show that image any more. |
+| `view.capture(pane?)` | What a pane shows, as a PNG `Blob`, without the text in its corners: the active one, the one with that number, or a place as `view.state()` or `text` gave it. `null` without an image, when the pane doesn't show that image any more, and when the image or the patient's details were replaced, corrected or withdrawn before the picture was made. |
 | `annotations.list()`, `keyImages.list()` | The measurements and the key images of the opened study. |
 | `before("close" \| "change-study", answer)` | Asked before the viewer closes, and before "Open..." leaves the study. `answer()` gives true, or `false` or a reason (or a promise of it): then the reader is asked, and can stay. |
 

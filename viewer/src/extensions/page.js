@@ -10,7 +10,7 @@ import { viewerConfig } from "../config/apply.js";
 import { keyOfEvent } from "../config/schema.js";
 import { createRegistry } from "./registry.js";
 import { clearCorners, cut, make, setBadges, setCorners } from "./texts.js";
-import { createView, placeIn } from "./view.js";
+import { createView, picturesOutdated, placeIn } from "./view.js";
 
 const DV = (globalThis.DV = globalThis.DV || {});
 
@@ -388,7 +388,8 @@ const api = {
    * Objects of a study were replaced or withdrawn: what is said of it goes at once (it may be of them), and every text
    * is asked for again.
    */
-  studyReplaced(studyUid) {
+  studyReplaced(studyUid, sops) {
+    picturesOutdated(sops);
     const mine = session;
     if (!mine || !mine.started) return;
     safely(() => {

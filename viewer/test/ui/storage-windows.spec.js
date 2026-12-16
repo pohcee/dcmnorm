@@ -548,3 +548,37 @@ test("a prior that the host refuses once the open study was corrected to be olde
   await expect(otherPane(other)).toContainText(/The prior study of 2024\S* can't be shown: not for you/);
   expect(await page.evaluate(() => window.__s.unhandled)).toEqual([]);
 });
+
+for (const [what, change, isGiven] of [
+  ["replaced", "(s, one) => s.study.replace(s.synthetic.syntheticImage({ study: one.study, series: one.series, sop: one.sop, number: 1, levels: [180] }))", false],
+  ["withdrawn", "(s, one) => s.study.withdraw(one.sop)", false],
+  ["of a patient whose ID is corrected", "(s) => { for (const o of s.made.objects) s.study.header(o.sop, { ...o.header, '00100020': { vr: 'LO', Value: ['NEW-11'] } }); s.study.describe({ patientId: 'NEW-11' }); }", false],
+  ["left alone while another one is withdrawn", "(s) => s.study.withdraw(s.made.stack[3].sop)", true],
+]) {
+  test(`a picture for an extension of an image that is ${what} while it is made: ${isGiven ? "given" : "none"}`, async ({ page }) => {
+    await ready(page);
+    await page.evaluate(async () => {
+      const s = window.__s;
+      const toBlob = HTMLCanvasElement.prototype.toBlob;
+      HTMLCanvasElement.prototype.toBlob = function (done, ...rest) {
+        toBlob.call(this, (blob) => (s.encoded ? s.encoded(() => done(blob)) : done(blob)), ...rest);
+      };
+      await s.begin({ extensions: [{ id: "view", activate: ({ session }) => void (s.view = session.view) }] });
+    });
+    await surfacePage(page.context(), "2");
+    await near(page, 40, "main");
+    expect(await page.evaluate(async () => (await window.__s.view.capture(0)).type)).toBe("image/png");
+    const got = await page.evaluate(`(async () => {
+      const s = window.__s;
+      const told = new Promise((resolve) => window.DV.studyViews.register({ name: "this test", shows: ["nothing"], reread: (change) => change.metadata && resolve() }));
+      const encoded = new Promise((resolve) => (s.encoded = resolve));
+      const asked = s.view.capture(0);
+      const hand = await encoded;
+      (${change})(s, s.made.stack[0]);
+      await told;
+      hand();
+      return (await asked) ? "a picture" : null;
+    })()`);
+    expect(got).toBe(isGiven ? "a picture" : null);
+  });
+}

@@ -38,6 +38,25 @@ export function placeIn(DV, controller) {
   return { ...at, sop: (one && one.sopInstanceUID) || null };
 }
 
+const beingMade = new Set(); // pictures under way: { sops: of what is drawn, isOld }
+
+// What the pane draws, as instances: one image, the images of the tiles, or a series with its overlay.
+function drawnIn(DV, controller) {
+  const { mprController: mpr, tileMode: tiles, selectedSeries: series, _fusion: fusion } = controller;
+  if (!series) return [];
+  const images = DV.getSeriesImageInstances(series);
+  if (tiles && tiles.active) return tiles.shownPositions().map(({ image }) => images[image]).filter(Boolean);
+  const isWhole = (mpr && mpr.active) || series.slide || !controller.isImageSelectionActive();
+  const own = isWhole ? [...images, ...(series.instances || [])] : [controller.getSelectedImageInstance()];
+  const overlay = fusion && fusion.overlay;
+  return [...own, ...(overlay ? DV.getSeriesImageInstances(overlay.seriesInfo) : [])].filter(Boolean);
+}
+
+/** The objects `sops` have other content, or are gone: a picture under way with one of them isn't given. */
+export function picturesOutdated(sops) {
+  for (const one of beingMade) if ([...sops].some((sop) => one.sops.has(sop))) one.isOld = true;
+}
+
 export function createView({ DV, placeOf, live }) {
   const gridOf = () => (live() ? DV.viewportGrid : null);
   const allowed = (name) => DV.viewerConfig.allowed(name);
@@ -124,9 +143,21 @@ export function createView({ DV, placeOf, live }) {
     const index = place ? place.pane : pane;
     const controller = index === undefined || index === null ? grid.activeController : grid.controllers[index];
     if (!controller || (place && !shows(controller, place))) return null;
-    const picture = await controller.captureSnapshot();
+    const drawn = drawnIn(DV, controller);
+    const { studyEntry: entry } = controller;
+    const headers = () => {
+      const { PatientName, PatientID, PatientBirthDate } = entry.metadata || {};
+      const ofOne = (one) => DV.findInstanceMetadataInStudy(entry.metadata, one.seriesInstanceUID, one.sopInstanceUID);
+      return JSON.stringify([PatientName, PatientID, PatientBirthDate, drawn.map(ofOne)]);
+    };
+    const before = entry && headers();
+    const making = { sops: new Set(drawn.map((one) => one.sopInstanceUID)), isOld: false };
+    beingMade.add(making);
+    const picture = await controller.captureSnapshot().finally(() => beingMade.delete(making));
     // Meanwhile the pane may have gone on, and pictures may have been switched off.
     if (!picture || gridOf() !== grid || !allowed("exportImage") || (place && !shows(controller, place))) return null;
+    // The host may have taken the image back, or corrected its header.
+    if (making.isOld || (entry && headers() !== before)) return null;
     return picture.blob;
   }
 
