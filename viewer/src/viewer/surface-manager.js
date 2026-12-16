@@ -656,7 +656,8 @@ class SurfaceManager {
       const help = `Allow pop-up windows for ${window.location.host} in the browser's settings for this site`;
       make("div", "surface-bar-help", `${help}, then open the screens.`, bar);
     }
-    DV.layerOf(document).appendChild(bar);
+    const layer = DV.layerOf(document);
+    (layer.querySelector(".viewer-shell") || layer).prepend(bar); // a row of its own: it covers nothing
   }
 }
 

@@ -449,7 +449,8 @@ class HangingController {
   }
 
   // The screens are others than the study was hung on (resolved: SurfaceManager.sections()): the protocol is fitted
-  // again over them, so the main grid may change layout. What the reader chose stays.
+  // again over them, so the main grid may change layout. What the reader chose stays: the series, and MPR or 3D in a
+  // pane the plan so far gave no view. Claimed here, as protocols activate MPR through the same calls.
   stationResolved(resolved) {
     if (this._closed) return;
     this.station = this._stationFrom(resolved);
@@ -459,6 +460,11 @@ class HangingController {
       return;
     }
     const generation = ++this.generation;
+    (this.mainPlan || []).forEach((before, i) => {
+      const controller = this._mainPanes()[i];
+      const mpr = controller && controller.mprController;
+      if (mpr && mpr.active && !(before && before.view)) controller.claimForReader();
+    });
     this._plan();
     const layout = this._layoutWithReaders();
     if (this.grid.layout !== layout) this.grid.setLayout(layout, { autoFill: false });

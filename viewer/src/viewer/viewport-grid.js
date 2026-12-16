@@ -345,6 +345,9 @@ class ViewportGrid {
     $("#link-zoompan-checkbox").on("change", (event) => {
       this.paneLink.setAspect("linkZoomPan", event.currentTarget.checked);
     });
+    $("#link-lines-checkbox").on("change", (event) => {
+      this.paneLink.setLinesFromEveryPane(event.currentTarget.checked);
+    });
     // Raw scanner coordinates across studies instead of the registration: an explicit, grid-wide choice.
     $("#link-scanner-checkbox").on("change", (event) => {
       if (this.paneLink.registration) this.paneLink.registration.setScannerCoordinates(event.currentTarget.checked);
@@ -1203,14 +1206,11 @@ class ViewportGrid {
     if (!controller) return;
     const byProtocol = !!options && options.source === "protocol";
     const claim = byProtocol ? null : {
-      attempt: (controller._readerAttempt = (controller._readerAttempt || 0) + 1),
       userAssigned: controller.userAssigned,
       reservedMessage: controller.reservedMessage,
+      attempt: controller.claimForReader(),
     };
-    if (claim) {
-      controller.userAssigned = true;
-      controller.clearReserved();
-    }
+    if (claim) controller.clearReserved();
     try {
       let entry = this.studyStore.getEntry(studyUid);
       if (!entry || !entry.loaded) {

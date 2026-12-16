@@ -281,7 +281,7 @@ interface PreparedAsset {
   fewer, each with the same `content` (and `headerContent`). Entry by entry isn't enough: every entry of an asset of half a series
   still matches.
 - `run` gives exactly what was planned, or fails: files that turn out to be other than their headers said reject with
-  `DV_PLAN_MISMATCH` (another size, other bytes; an `index` may be larger than planned). The series is the host's, whatever the
+  `DV_PLAN_MISMATCH` (another size, other bytes, no volume after all; an `index` may be larger than planned). The series is the host's, whatever the
   files say.
 - The functions that read an asset check it against its `meta` and throw `DV_ASSET_INVALID` for one that is cut short or damaged.
   The viewer then does without it, as if there were none.
@@ -296,6 +296,7 @@ interface PreparedAsset {
   2 s later is ended with its worker, so no file stays open longer than that.
 - When no worker can be started (its script or the decoder doesn't load), `run` rejects with `DV_WORKERS_UNAVAILABLE`. That says
   nothing of the item: keep it, and try later. Each `run` tries to start workers again.
+- `run` rejects with `DV_UNSUPPORTED` where the browser can't read an `opfs` or `parts` readable (Chromium before 121).
 - Workers here and in the viewer page compete for the same cores. The host uses `setLimits` to make way while someone is reading.
 - `setLimits` ends nothing that has begun. With fewer `workers`, each one too many finishes the job it is at (a frame, a header, a
   volume's last step) and then ends; the items that run go on with the rest, so they may still finish first, and wait at

@@ -177,7 +177,7 @@ common workflow to its dcm4che idiom.
 - [`bindings/java`](bindings/java/): Java bindings (`com.pohcee:dcmnorm` + `com.pohcee:dcmnorm-natives` on Maven Central; `dcmnorm-java` / `dcmnorm-java-natives` up to 0.13.x, now relocated) that call the library in-process via the [jni](https://docs.rs/jni) crate — see that package's own README for its API
 - [`bindings/wasm`](bindings/wasm/): WebAssembly bindings (`npm i dcmnorm-wasm`) compiled with `wasm-bindgen --target web` using pure-Rust transfer syntax codecs (Uncompressed, Deflated, JPEG, JPEG-LS, RLE, JPEG 2000/HTJ2K via `j2k`, JPEG-XL, MPEG-2, H.264 and HEVC video, and MP4 movies) and pure-Rust ICC profiles (`moxcms`)
   - [`bindings/wasm/demo`](bindings/wasm/demo/): zero-build static interactive demo site deployed automatically to [GitHub Pages](https://pohcee.com/dcmnorm/) on release tags
-- [`viewer`](viewer/): the dcmnorm Viewer, a browser DICOM viewer for whole studies built on `dcmnorm-wasm`, deployed with the demo site to [pohcee.com/dcmnorm/viewer](https://pohcee.com/dcmnorm/viewer/) on release tags ([docs](docs/viewer.md))
+- [`viewer`](viewer/): the dcmnorm Viewer, a browser DICOM viewer for whole studies built on `dcmnorm-wasm`, deployed with the demo site to [pohcee.com/dcmnorm/viewer](https://pohcee.com/dcmnorm/viewer/) on release tags, and the npm package `dcmnorm-viewer` to embed it ([docs](docs/viewer.md))
 
 ## Documentation
 

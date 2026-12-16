@@ -22,6 +22,10 @@ const OPTIONAL = {
   dvBrowserCache: "a page's own copy of the studies it has downloaded",
   viewerMetrics: "a page's own timings",
   ViewerReporting: "a page's own reporting window",
+  DVReadingStation: "a page's own secondary screens",
+  DV_PDFJS_LOADER: "set by a page that brings its own pdf.js",
+  DV_DISC: "a disc's page",
+  DV_DISC_CONTENT: "a disc's page",
 };
 
 test("the names of every classic script are there", async ({ page }) => {
@@ -42,7 +46,7 @@ test("the names of every classic script are there", async ({ page }) => {
       missing.push(`${file}: ${name} is not declared`);
     }
     for (const name of shared) if (!there.dv.includes(name)) missing.push(`${file}: DV.${name}`);
-    for (const { name, on } of byString) {
+    for (const { name, on } of byString.filter((b) => !OPTIONAL[b.name])) {
       if (!(on === "DV" ? there.dv : there.win).includes(name)) missing.push(`${file}: "${name}" on ${on}`);
     }
   }

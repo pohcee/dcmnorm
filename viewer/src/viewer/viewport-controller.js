@@ -507,6 +507,15 @@ const GPU_UPGRADE_SETTLE_MS = 400;
 // image was 1.0 s p50 against 0.6 s local-warm.
 const TEXTURE_FIRST_MAX_BYTES = 24 * 1024 * 1024;
 const TEXTURE_FIRST_WAIT_MS = 1200;
+// How often one render loads its frame's texture when another load keeps taking the renderer's frame slot
+// (_renderCurrentSeriesImageViaGpu).
+const GPU_FRAME_LOAD_ATTEMPTS = 3;
+
+// Whether the renderer's frame slot (its frameMeta) holds the picture a load got `loaded` for: the same meta, or that of
+// another load of the same picture (frameId: image, frame, version and pixels, gpu-volume-renderer.js gpuFrameId).
+function gpuSlotHoldsFrame(slotMeta, loaded) {
+  return slotMeta === loaded || (!!slotMeta && loaded.frameId != null && slotMeta.frameId === loaded.frameId);
+}
 
 // Vertical pixels of click-drag movement, in Scroll tool mode, that equal one wheel "tick" -
 // see ViewportController._wireEvents' "scroll" dragState handling. Tuned to feel similar to a
@@ -818,7 +827,7 @@ class ViewportController {
 
   getViewportSize() {
     const node = this.$root.find(".viewport-area")[0];
-    const rect = node.getBoundingClientRect();
+    const rect = DV.ownRect(node);
     return {
       width: Math.max(Math.floor(rect.width), 256),
       height: Math.max(Math.floor(rect.height), 256),
@@ -838,6 +847,15 @@ class ViewportController {
     this.activePresentationStateSeriesIndex = null;
     this.activePresentationStateLabel = null;
     await this._selectSeriesIndex(seriesIndex);
+  }
+
+  // The reader chose what this pane shows: it is theirs from now on, and no hanging protocol fills it again by itself
+  // (ViewportGrid.activateSeriesInPane, HangingController). Every choice of theirs comes here; what the viewer does by
+  // itself doesn't: a protocol's fill, a linked pane's step, a restored view. -> the number of this choice, for a load
+  // that fails: it gives the pane back only if no later choice was made.
+  claimForReader() {
+    this.userAssigned = true;
+    return (this._readerAttempt = (this._readerAttempt || 0) + 1);
   }
 
   // Holds this pane for a series still to come (a hanging protocol's prior, "Looking for prior..."): no series,
@@ -1169,8 +1187,8 @@ class ViewportController {
       el.hide();
       return;
     }
-    const origin = DV.layerOf(this.doc).getBoundingClientRect();
-    el.text(text).css({ left: `${clientX - origin.left}px`, top: `${clientY - origin.top}px` }).show();
+    const at = DV.ownPoint({ clientX, clientY }, this.doc);
+    el.text(text).css({ left: `${at.x}px`, top: `${at.y}px` }).show();
   }
 
   _hidePixelProbe() {
@@ -2276,14 +2294,15 @@ class ViewportController {
   // The pane's real CSS size (getViewportSize clamps to 256 for render requests; the CSS transform works on this).
   _paneCssSize() {
     const node = this.$root && this.$root.find(".viewport-area")[0];
-    const rect = node && node.getBoundingClientRect ? node.getBoundingClientRect() : null;
+    const rect = node && node.getBoundingClientRect ? DV.ownRect(node) : null;
     if (!rect || !(rect.width > 0) || !(rect.height > 0)) return null;
     return { width: rect.width, height: rect.height };
   }
 
+  // The station's calibration, of one of the viewer's own px: where the page scales the viewer, it is another length.
   _screenMmPerCssPx() {
     const value = typeof this.getScreenCalibration === "function" ? Number(this.getScreenCalibration()) : NaN;
-    return value > 0 ? value : null;
+    return value > 0 ? value * DV.ownSpace(this.doc).x : null;
   }
 
   // The shown image: {selected, metadata, frameIndex, imageKey}, or null (no image, MPR, metadata not loaded).
@@ -2496,8 +2515,8 @@ class ViewportController {
   }
 
   _trueSizePxPerMm() {
-    const mmPerCssPx = this._screenMmPerCssPx() || (typeof DVDisplayGeometry !== "undefined" ? DVDisplayGeometry.NOMINAL_MM_PER_CSS_PX : 25.4 / 96);
-    return 1 / mmPerCssPx;
+    const nominal = typeof DVDisplayGeometry !== "undefined" ? DVDisplayGeometry.NOMINAL_MM_PER_CSS_PX : 25.4 / 96;
+    return 1 / (this._screenMmPerCssPx() || nominal * DV.ownSpace(this.doc).x);
   }
 
   // Zoom panel "True size": the reader's zoom (the rule's view is theirs from here), keeping orientation and alignment.
@@ -2968,7 +2987,7 @@ class ViewportController {
     }
 
     const container = this.$root.find(".viewport-area")[0];
-    const rect = container.getBoundingClientRect();
+    const rect = DV.ownRect(container);
     const canvasWidth = Math.max(1, Math.round(rect.width));
     const canvasHeight = Math.max(1, Math.round(rect.height));
     const pixelScale = scale > 0 && Number.isFinite(scale) ? scale : 1;
@@ -3132,7 +3151,7 @@ class ViewportController {
   async captureRgb() {
     if (!this._getActiveViewportImageSource()) return null;
     // Like captureSnapshot: at the device pixels, but neither side over 65535 (the Rows/Columns VR).
-    const rect = this.$root.find(".viewport-area")[0].getBoundingClientRect();
+    const rect = DV.ownRect(this.$root.find(".viewport-area")[0]);
     const scale = DVViewState.snapshotScale(Math.round(rect.width), Math.round(rect.height), this.win.devicePixelRatio, SC_MAX_SIDE);
     const composed = await this._composeViewportCanvas({ scale });
     if (!composed) return null;
@@ -3161,7 +3180,7 @@ class ViewportController {
     // the LABEL, and never composed from the 2D image path.
     if (this.slideViewport && this.slideViewport.active) return this._captureSlideSnapshot(maxDim);
     if (!this._getActiveViewportImageSource()) return null;
-    const rect = this.$root.find(".viewport-area")[0].getBoundingClientRect();
+    const rect = DV.ownRect(this.$root.find(".viewport-area")[0]);
     const scale = DVViewState.snapshotScale(Math.round(rect.width), Math.round(rect.height), this.win.devicePixelRatio, maxDim);
     const composed = await this._composeViewportCanvas({ scale });
     if (!composed) return null;
@@ -3217,7 +3236,8 @@ class ViewportController {
   // into the pane first): series (or the PR group of view.presentationState), instance, frame,
   // then the MPR plane, window and zoom/pan/rotation/flip/invert. Resolves true once rendered,
   // false when the reference is not in this study. Never broadcasts to linked panes.
-  async applyViewState(ref) {
+  // `byReader`: the reader opened it, so the pane is theirs (claimForReader) once the reference is found.
+  async applyViewState(ref, { byReader = false } = {}) {
     if (!ref || !this.studyEntry) return false;
     if (ref.study && ref.study !== this.studyEntry.studyInstanceUID) return false;
     const target = DVViewState.deserializeView(ref.view, {});
@@ -3249,6 +3269,7 @@ class ViewportController {
         this.setStatusText("Referenced image was not found in this study.");
         return false;
       }
+      if (byReader) this.claimForReader();
       // The slide this pane already shows is not reopened: that would close it, and its measurements (never saved)
       // would go with it when no other pane shows it. Only its view is restored, below.
       const targetSlide = seriesList[seriesIndex] && seriesList[seriesIndex].slide;
@@ -3603,6 +3624,14 @@ class ViewportController {
     if (String(active.seriesInstanceUID || "") !== String(seriesInstanceUID || "")) return false;
     if (String(active.sopInstanceUID || "") !== String(sopInstanceUID || "")) return false;
     return Number(this.selectedFrameIndex) === Number(frameIndex);
+  }
+
+  // Whether a lossy 2D picture for this image, read or rendered while the code waited, is no longer to be shown: the
+  // pane is gone, the selection moved on, or the pane went into MPR or 3D (a late picture would hide that view's
+  // canvas). Every landing of a 2D picture after a wait asks it; leaving MPR draws the pane's current slice again
+  // (deactivate).
+  _lateLossyPictureUnwanted(selected, frameIndex) {
+    return !!this.destroyed || !!(this.mprController && this.mprController.active) || !this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, frameIndex);
   }
 
   // Same series+instance check as isCurrentImageSelection, but ignoring frame index - for
@@ -4027,6 +4056,7 @@ class ViewportController {
       const handledFromCache = await this._performGpuUpgrade(
         selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid, { cacheOnly: true }
       );
+      if (this.destroyed) return;
       if (handledFromCache) {
         this._freshSeriesSelection = false;
         finishRenderUi();
@@ -4053,6 +4083,7 @@ class ViewportController {
       const handledFromCache = await this._performGpuUpgrade(
         selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid, { cacheOnly: true }
       );
+      if (this.destroyed) return;
       if (handledFromCache) {
         finishRenderUi();
         return;
@@ -4076,6 +4107,7 @@ class ViewportController {
 
     if (canUseMemoryCache && this.studyStore.seriesImageCache[cacheKey]) {
       const cached = this.studyStore.seriesImageCache[cacheKey];
+      if (this._lateLossyPictureUnwanted(selected, requestFrameIndex)) return;
       // An entry the prefetch (or an earlier paint) read from OPFS is a browser-cache image, like the OPFS path below.
       this.setViewerImageSource(cached.imageSrc, cached.mimeType, { sourceTransferSyntaxUid, passthrough: cached.passthrough, paintSource: cached.origin === "opfs" ? "opfs" : "memory" });
       this.applyPresentationStateVisualsForCurrentImage(selected);
@@ -4095,6 +4127,7 @@ class ViewportController {
         selected.sopInstanceUID,
         requestFrameIndex
       );
+      if (this.destroyed) return;
       if (cachedFrame) {
         if (!(cachedFrame.dataBytes instanceof Uint8Array) || cachedFrame.dataBytes.length === 0) {
           this.studyStore.setInstanceFrameInFlight(selected, requestFrameIndex, false);
@@ -4112,9 +4145,7 @@ class ViewportController {
           selectedOverlayIndex: cachedFrame.selectedOverlayIndex,
           passthrough: cachedFrame.passthrough,
         };
-        if (!this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex)) {
-          return;
-        }
+        if (this._lateLossyPictureUnwanted(selected, requestFrameIndex)) return;
         this.setViewerImageSource(imageSrc, cachedFrame.mimeType, { sourceTransferSyntaxUid, passthrough: cachedFrame.passthrough, paintSource: "opfs" });
         this.applyPresentationStateVisualsForCurrentImage(selected);
         this.currentWindowCenter = cachedFrame.windowCenter;
@@ -4188,16 +4219,13 @@ class ViewportController {
     }
     const imageSrc = URL.createObjectURL(new Blob([response.dataBytes], { type: response.mimeType }));
 
-    this.currentWindowCenter = response.windowCenter || null;
-    this.currentWindowWidth = response.windowWidth || null;
-
     if (canUseMemoryCache) {
       this.studyStore.markInstanceFrameCached(selected, requestFrameIndex);
       this.studyStore.seriesImageCache[cacheKey] = {
         imageSrc: imageSrc,
         mimeType: response.mimeType,
-        windowCenter: this.currentWindowCenter,
-        windowWidth: this.currentWindowWidth,
+        windowCenter: response.windowCenter || null,
+        windowWidth: response.windowWidth || null,
         overlays: response.overlays,
         selectedOverlayIndex: response.selectedOverlayIndex,
         passthrough: response.passthrough,
@@ -4205,7 +4233,7 @@ class ViewportController {
     }
 
     // Persist without holding up the paint - the frame is already in the memory cache above.
-    if (canUseOpfsCache) {
+    if (canUseOpfsCache && !this.studyStore.closed) {
       DV.opfsCache.set(
         selected.studyInstanceUID,
         selected.seriesInstanceUID,
@@ -4215,10 +4243,12 @@ class ViewportController {
       ).catch((error) => console.warn("[viewer] OPFS frame cache write failed", error));
     }
 
-    if (!this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex)) {
-      return;
-    }
+    if (this._lateLossyPictureUnwanted(selected, requestFrameIndex)) return;
 
+    // The window of the picture shown, set only once it is: a late answer must not leave MPR's next window drag
+    // starting from these 2D values.
+    this.currentWindowCenter = response.windowCenter || null;
+    this.currentWindowWidth = response.windowWidth || null;
     this.setViewerImageSource(imageSrc, response.mimeType, { sourceTransferSyntaxUid, passthrough: response.passthrough, paintSource: "server" });
     this.applyPresentationStateVisualsForCurrentImage(selected);
     this.updateOverlayToolbar(response.overlays, response.selectedOverlayIndex);
@@ -4370,7 +4400,8 @@ class ViewportController {
       const drawn = await this._renderCurrentSeriesImageViaGpu({
         selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, finishRenderUi: () => {}, sourceTransferSyntaxUid,
       });
-      // false only when the selection moved on meanwhile.
+      // false only when the selection moved on, or the pane went into MPR or 3D, meanwhile: a load that lost the frame
+      // slot while its image was still the wanted one loaded again, or threw.
       return drawn ? true : null;
     } catch (error) {
       if (this.destroyed || (error && error.rendererDisposed)) throw error;
@@ -5026,6 +5057,38 @@ class ViewportController {
     return this.source.wsRequest("studies.imageTexture", payload);
   }
 
+  // Puts one frame's texture into the renderer's frame slot: another pane's, the browser's cached one, or the source's
+  // (not with `cacheOnly`). -> the renderer's meta of it, which the caller compares with the slot's once it resumes;
+  // null: not wanted any more, the slot keeps what it has; undefined: `cacheOnly` and not in a cache.
+  async _loadGpuFrameTexture(renderer, selected, requestFrameIndex, { isWanted, cacheOnly }) {
+    const cacheKey = this._gpuFrameCacheKey(selected, requestFrameIndex);
+    const upload = (meta, dataBytes) => {
+      this._gpuFrameTextureKey = null; // an upload can replace the slot and then fail
+      return renderer.uploadFrameTextureAuto(meta, dataBytes, {
+        textureKey: cacheKey,
+        isWanted,
+        onDecoded: (samples, effectiveIntercept) => this._cacheDecodedGpuFrameTexture(cacheKey, meta, samples, effectiveIntercept),
+      });
+    };
+    // The same frame in another pane of this window: taken as it is, no read, decode or upload.
+    const adopted = await renderer.adoptSharedTexture("frame", cacheKey, { isWanted });
+    if (adopted) return adopted;
+    const cached = await this._getCachedGpuFrameTexture(cacheKey, selected, requestFrameIndex);
+    if (!isWanted()) return null;
+    if (cached) return upload(cached.meta, cached.dataBytes);
+    if (cacheOnly) return undefined;
+    // Deduped against StudyStore's own background lossless-prefetch queue possibly
+    // fetching this SAME frame concurrently - see study-store.js's dedupedGpuFetch for why
+    // the cache write is passed in here rather than called separately afterward.
+    const response = await this.studyStore.dedupedGpuFetch(
+      cacheKey,
+      () => this._fetchGpuFrameTexture(selected, requestFrameIndex),
+      (fetched) => this._cacheGpuFrameTexture(cacheKey, fetched),
+    );
+    if (!isWanted()) return null;
+    return upload(response.texture, response.dataBytes);
+  }
+
   // GPU counterpart to the studies.render branch above - fetches a lossless texture instead of a
   // lossy JPEG, but ONLY when `_gpuFrameTextureKey` doesn't already match this exact instance/
   // frame. That single check is what makes a window/level drag on an already-displayed image
@@ -5037,56 +5100,39 @@ class ViewportController {
   // way this is the single-frame tier's own final step, analogous to mpr-controller.js's
   // _applyGpuVolumeTexture for the volume tier.
   // Returns true once it actually draws, false whenever it bails for any reason (stale
-  // selection, or - with cacheOnly - no local cache hit) - see _performFrameStackUpgrade's own
+  // selection, MPR or 3D, or - with cacheOnly - no local cache hit); throws when the texture fails,
+  // or lost the slot every time while its frame was still the wanted one - see _performFrameStackUpgrade's own
   // doc on why the return value exists (renderCurrentSeriesImage's own early cache-only attempt,
   // renderCurrentSeriesImage's cache-only early-render block (the `gpuUpgradeEligible && this._freshSeriesSelection` check), uses it to decide whether to fall through to the lossy path).
   async _renderCurrentSeriesImageViaGpu({ selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, finishRenderUi, sourceTransferSyntaxUid, cacheOnly }) {
+    // The selection moved on, or the pane went into MPR or 3D while this loaded: the renderer is theirs now, and a 2D
+    // slice drawn here would land over their view.
+    const stale = () => this.destroyed || this.mprController.active || !this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex);
+    // Gone while the caller waited: no new renderer for it, and nothing to fall back to.
+    if (this.destroyed) return true;
     const renderer = this.mprController.ensureGpuRenderer();
     const frameKey = `${selected.sopInstanceUID}:${requestFrameIndex}`;
-    let frameMeta = renderer.frameMeta;
 
     if (this._gpuFrameTextureKey !== frameKey) {
-      const cacheKey = this._gpuFrameCacheKey(selected, requestFrameIndex);
-      // The same frame in another pane of this window: taken as it is, no read, decode or upload.
-      const adopted = await renderer.adoptSharedTexture("frame", cacheKey);
-      const cached = adopted ? null : await this._getCachedGpuFrameTexture(cacheKey, selected, requestFrameIndex);
-      if (!this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex)) {
-        return false;
-      }
-
-      if (adopted) {
-        frameMeta = adopted;
-        this._gpuFrameTextureKey = frameKey;
-      } else if (cached) {
-        frameMeta = await renderer.uploadFrameTextureAuto(cached.meta, cached.dataBytes, {
-          textureKey: cacheKey,
-          onDecoded: (samples, effectiveIntercept) => this._cacheDecodedGpuFrameTexture(cacheKey, cached.meta, samples, effectiveIntercept),
-        });
-        this._gpuFrameTextureKey = frameKey;
-      } else {
-        if (cacheOnly) return false;
-        // Deduped against StudyStore's own background lossless-prefetch queue possibly
-        // fetching this SAME frame concurrently - see study-store.js's dedupedGpuFetch for why
-        // the cache write is passed in here rather than called separately afterward.
-        const fullResponse = await this.studyStore.dedupedGpuFetch(
-          cacheKey,
-          () => this._fetchGpuFrameTexture(selected, requestFrameIndex),
-          (response) => this._cacheGpuFrameTexture(cacheKey, response),
-        );
-        if (!this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex)) {
-          return false;
+      // _gpuFrameTextureKey names the frame the renderer's frame slot holds and must never disagree with it, on any
+      // return. A load that isn't wanted any more never takes the slot (isWanted), so the frame there stays with its
+      // key. A load can still lose the slot, between the renderer filling it and this code resuming, to another load
+      // wanted at that moment; what the slot itself holds tells. Another load of this same picture (a window drag
+      // starts several) is no loss: it is drawn from the slot. If another picture is there and this frame is the
+      // wanted one all the same, it loads again, GPU_FRAME_LOAD_ATTEMPTS times at most.
+      for (let attempt = 1, held = false; !held; attempt += 1) {
+        if (attempt > GPU_FRAME_LOAD_ATTEMPTS) {
+          if (cacheOnly) return false;
+          throw new Error("The image's texture was replaced by another one each time it loaded");
         }
-        frameMeta = await renderer.uploadFrameTextureAuto(fullResponse.texture, fullResponse.dataBytes, {
-          textureKey: cacheKey,
-          onDecoded: (samples, effectiveIntercept) => this._cacheDecodedGpuFrameTexture(cacheKey, fullResponse.texture, samples, effectiveIntercept),
-        });
-        this._gpuFrameTextureKey = frameKey;
-      }
-      // uploadFrameTexture itself is async (gzip decompress + GPU upload) - one more check after
-      // it resolves, same as every other async step above, so a selection that moved on DURING
-      // the upload doesn't get this (now stale) frame drawn into it.
-      if (!this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex)) {
-        return false;
+        const loaded = await this._loadGpuFrameTexture(renderer, selected, requestFrameIndex, { isWanted: () => !stale(), cacheOnly });
+        if (loaded) {
+          held = gpuSlotHoldsFrame(renderer.frameMeta, loaded);
+          this._gpuFrameTextureKey = held ? frameKey : null;
+        }
+        // One more check after the upload, same as after every other async step, so a selection that moved on DURING it
+        // doesn't get this (now stale) frame drawn into it.
+        if (stale() || loaded === undefined) return false;
       }
       // markInstanceFrameLosslessCached (not markInstanceLosslessCached directly) - this tier
       // fetches one frame at a time, so for a multiframe instance reached via the per-frame
@@ -5095,7 +5141,10 @@ class ViewportController {
       // method's own doc. A genuinely single-frame instance keeps the same one-shot behavior.
       this.studyStore.markInstanceFrameLosslessCached(selected, requestFrameIndex);
     }
+    // The slot holds this frame: nothing has waited since that was checked.
+    const frameMeta = renderer.frameMeta;
 
+    if (stale()) return false;
     // The window asked for at the moment this actually lands, not when the upgrade was scheduled (the reader may have
     // adjusted it), else the frame's own. Never that of the last draw: it may be another frame's.
     const asked = this.askedWindow(selected);
@@ -5223,7 +5272,7 @@ class ViewportController {
         this.studyStore.markInstanceFrameFailed(selected, DV.StudyStore.PDF_CACHE_FRAME_INDEX);
         throw error;
       }
-      if (typeof DV.opfsCache !== 'undefined' && DV.opfsCache.set) {
+      if (!this.studyStore.closed && typeof DV.opfsCache !== 'undefined' && DV.opfsCache.set) {
         await DV.opfsCache.set(
           selected.studyInstanceUID,
           selected.seriesInstanceUID,
@@ -5284,7 +5333,7 @@ class ViewportController {
       this.setStatusText("Referenced image was not found in this study.");
       return;
     }
-    this._selectSeriesIndex(location.seriesIndex)
+    this._selectSeriesIndex(location.seriesIndex, { byReader: true })
       .then(() => {
         this.selectedSeriesImageIndex = location.imageIndex;
         this.selectedFrameIndex = 0;
@@ -5802,13 +5851,13 @@ class ViewportController {
 
   // Toolbar/shortcut "next/previous Series": switches this pane to the next/previous series in
   // the current study's seriesList order (the same order the series panel accordion shows) - a
-  // deliberate, explicit action, unlike scroll/Instance stepping, so it never fires as a side
-  // effect of scrolling or stepping past the end of a series' own content.
+  // deliberate, explicit action. Scroll/Instance stepping never does it; only the wheel at the end of a projection
+  // series or a one-image series goes on to another series (wheel-series.js, through _selectSeriesIndex).
   navigateSeries(delta) {
     if (!this.studyEntry || this.seriesIndex < 0) return;
     const newIndex = this.seriesIndex + delta;
     if (newIndex < 0 || newIndex >= this.studyEntry.seriesList.length) return;
-    this._selectSeriesIndex(newIndex).catch((error) => {
+    this._selectSeriesIndex(newIndex, { byReader: true }).catch((error) => {
       console.error(error);
       this.setStatusText(error.message || "Series navigation failed");
     });
@@ -5816,9 +5865,9 @@ class ViewportController {
 
   // Single-step frame/referenced-image/container-instance navigation, shared by wheel scroll and
   // click-drag scroll (see _wireEvents) so both gestures move through exactly the same sequence
-  // one step at a time. direction is +1 (forward/down) or -1 (backward/up). Deliberately does
-  // NOT cross a series boundary - see navigateSeries's own doc for why that stays a separate,
-  // explicit action. Returns whether the step was actually handled, so callers can decide
+  // one step at a time. direction is +1 (forward/down) or -1 (backward/up). Does NOT cross a
+  // series boundary itself: the wheel handler does that, for the series wheel-series.js allows, after this returns
+  // false; navigateSeries is the explicit action. Returns whether the step was actually handled, so callers can decide
   // whether to preventDefault/consume the gesture.
   // First or last image of the series (the frames of a single multi-frame image), from the HUD image menu and
   // Home/End. Links like a scroll. -> whether it moved.
@@ -5878,11 +5927,14 @@ class ViewportController {
   // Internal series-selection dispatch (by index into this.studyEntry.seriesList). Used both by
   // the public loadStudySeries() and by internal navigation (Presentation State activation,
   // SR/KOS image-reference jumps).
-  async _selectSeriesIndex(index) {
+  // `atEnd`: the series opens on its last image and that image's last frame (the wheel going back across a series).
+  // `byReader`: the reader chose it (claimForReader).
+  async _selectSeriesIndex(index, { atEnd = false, byReader = false } = {}) {
     const seriesList = this.studyEntry ? this.studyEntry.seriesList : [];
     if (index < 0 || index >= seriesList.length) return Promise.resolve();
     // A pane of a window that just closed (its surface is removed on the next poll): nothing can show there.
     if (this._paneWindowGone()) return Promise.resolve();
+    if (byReader) this.claimForReader();
 
     if (this.selectedPresentationStateSopUid && this.activePresentationStateSeriesIndex !== index) {
       this._clearActivePresentationStateInternal();
@@ -5895,6 +5947,13 @@ class ViewportController {
     this.selectedSeries = seriesList[index];
     this.selectedSeriesImageIndex = 0;
     this.selectedFrameIndex = 0;
+    if (atEnd) {
+      const images = DV.getSeriesImageInstances(this.selectedSeries);
+      if (images.length) {
+        this.selectedSeriesImageIndex = images.length - 1;
+        this.selectedFrameIndex = DV.getFrameCountForInstance(images[images.length - 1]) - 1;
+      }
+    }
     this.activeContainerInstanceIndex = 0;
     this.applyDefaultFrameRateForSelection();
     // A hanging protocol's rule only for the series it was set for (setDisplayRule just before this load); any
@@ -6366,6 +6425,7 @@ class ViewportController {
       // Over a PDF the wheel scrolls its pages (the box's own scrolling); ←/→ and the steppers go to the next PDF.
       if (event.target && event.target.closest && event.target.closest(".viewer-pdf")) return;
       const deltaY = event.originalEvent && event.originalEvent.deltaY ? event.originalEvent.deltaY : 0;
+      if (!deltaY) return; // a horizontal swipe or Shift+wheel: no vertical movement, nothing steps, rotates or zooms
       if (this.mprController.active) {
         // MPR claims wheel for its own depth-scroll only while "Rotate" (the default sub-mode)
         // is selected - Zoom falls through to the same zoomViewerImage() 2D already uses (it
@@ -6396,7 +6456,8 @@ class ViewportController {
         this.zoomViewerImage(deltaY > 0 ? -0.05 : 0.05);
         return;
       }
-      if (this.stepImageSelection(deltaY > 0 ? 1 : -1)) {
+      // At the end of a projection series (or one image) the wheel goes on to the next series (wheel-series.js).
+      if (DV.wsHandleWheel(this, deltaY > 0 ? 1 : -1)) {
         event.preventDefault();
       }
     });
@@ -6411,6 +6472,7 @@ class ViewportController {
       if (event.target && event.target.closest && event.target.closest(".viewer-pdf")) return;
       // A measuring tool takes the press: draw, select, move or edit (src/viewer/measurements.js).
       if (this.measureOverlay && this.measureOverlay.onMouseDown(event.originalEvent || event)) return;
+      const at = DV.ownPoint(event, this.doc); // a drag's moves are in the viewer's own px
       // Crosshair (movable): the press places the shared crosshair point
       // and renavigates every comparable linked pane to it; dragging moves it (mousemove below,
       // one update per animation frame).
@@ -6418,19 +6480,19 @@ class ViewportController {
         if (!this.isCrosshairToolAvailable()) return;
         const point = DV.plgScreenPointToPatient(this, event.clientX, event.clientY);
         if (point) this._notifyLinkInteraction("crosshair-click", { point });
-        this.dragState = { mode: "crosshair", startX: event.clientX, startY: event.clientY, pending: null };
+        this.dragState = { mode: "crosshair", startX: at.x, startY: at.y, pending: null };
         event.preventDefault();
         return;
       }
       if (this.mprController.active) {
         if (this.viewerToolMode === "mpr-rotate") {
-          this.dragState = { mode: "mpr", startX: event.clientX, startY: event.clientY };
+          this.dragState = { mode: "mpr", startX: at.x, startY: at.y };
           event.preventDefault();
           return;
         }
         // 3D: Pan and Zoom move the camera (the CSS pan/zoom of a plane would stretch the rendered pixels).
         if (this._isVolumeRendering() && (this.viewerToolMode === "pan" || this.viewerToolMode === "zoom")) {
-          this.dragState = { mode: this.viewerToolMode === "pan" ? "vr-pan" : "vr-zoom", startX: event.clientX, startY: event.clientY };
+          this.dragState = { mode: this.viewerToolMode === "pan" ? "vr-pan" : "vr-zoom", startX: at.x, startY: at.y };
           event.preventDefault();
           return;
         }
@@ -6439,7 +6501,7 @@ class ViewportController {
         if (!["zoom", "pan", "window"].includes(this.viewerToolMode)) return;
       } else if (this.viewerToolMode === "scroll") {
         if (!this.isScrollToolAvailable()) return;
-        this.dragState = { mode: "scroll", startX: event.clientX, startY: event.clientY, accumulatedY: 0 };
+        this.dragState = { mode: "scroll", startX: at.x, startY: at.y, accumulatedY: 0 };
         event.preventDefault();
         return;
       } else if (!this.isImageSelectionActive() || this.viewerToolMode === "browse") {
@@ -6447,14 +6509,14 @@ class ViewportController {
       }
       // A fused overlay's window: its W/L layer selected, or Shift with the base selected.
       if (this.viewerToolMode === "window" && this._fusion && this._fusion.beginWindowDrag(event)) {
-        this.dragState = { mode: "fusion-window", startX: event.clientX, startY: event.clientY };
+        this.dragState = { mode: "fusion-window", startX: at.x, startY: at.y };
         event.preventDefault();
         return;
       }
       this.dragState = {
         mode: this.viewerToolMode,
-        startX: event.clientX,
-        startY: event.clientY,
+        startX: at.x,
+        startY: at.y,
         zoom: this.viewerImageState.zoom,
         panX: this.viewerImageState.panX,
         panY: this.viewerImageState.panY,
@@ -6478,8 +6540,9 @@ class ViewportController {
         this.dragState = null;
         return;
       }
-      const deltaX = event.clientX - this.dragState.startX;
-      const deltaY = event.clientY - this.dragState.startY;
+      const at = DV.ownPoint(event, this.doc);
+      const deltaX = at.x - this.dragState.startX;
+      const deltaY = at.y - this.dragState.startY;
 
       if (this.dragState.mode === "crosshair") {
         // rAF-throttled: each move renavigates and redraws every linked pane.
@@ -6499,21 +6562,21 @@ class ViewportController {
         // MPR rotation is applied incrementally - handleDragMove() rotates the CURRENT plane
         // basis by this move's own delta, so startX/startY must track the last move, not the
         // drag's origin.
-        this.dragState.startX = event.clientX;
-        this.dragState.startY = event.clientY;
+        this.dragState.startX = at.x;
+        this.dragState.startY = at.y;
         this.mprController.handleDragMove(deltaX, deltaY);
       } else if (this.dragState.mode === "vr-pan" || this.dragState.mode === "vr-zoom") {
         // Incremental, like MPR rotation.
-        this.dragState.startX = event.clientX;
-        this.dragState.startY = event.clientY;
+        this.dragState.startX = at.x;
+        this.dragState.startY = at.y;
         if (this.dragState.mode === "vr-pan") this.mprController.panVolume(deltaX, deltaY);
         else this.mprController.zoomVolumeBy(Math.exp(-deltaY / 200));
       } else if (this.dragState.mode === "scroll") {
         // Same incremental-since-last-move tracking as MPR rotation above (not a fixed-origin
         // recompute like pan/zoom/window), so a drag that overshoots a step boundary carries its
         // leftover pixels into the next move rather than losing them.
-        this.dragState.startX = event.clientX;
-        this.dragState.startY = event.clientY;
+        this.dragState.startX = at.x;
+        this.dragState.startY = at.y;
         this.dragState.accumulatedY += deltaY;
         while (Math.abs(this.dragState.accumulatedY) >= SCROLL_DRAG_PIXELS_PER_STEP) {
           const direction = this.dragState.accumulatedY > 0 ? 1 : -1;

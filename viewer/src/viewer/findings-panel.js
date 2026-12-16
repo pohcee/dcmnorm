@@ -278,7 +278,7 @@
       instanceNumber: r.space === "patient" ? undefined : r.instanceNumber,
       view: r.view || undefined,
     });
-    const shown = await c.applyViewState(ref);
+    const shown = await c.applyViewState(ref, { byReader: true });
     if (ctx !== mine) return;
     if (shown && c.measureOverlay) c.measureOverlay.select(id);
     scheduleRender();

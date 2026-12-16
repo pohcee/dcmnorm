@@ -531,7 +531,7 @@
       // drawing the grid's first image in 1x1: applyViewState draws the key image. Only if it shows nothing is the pane
       // redrawn as tile mode's own way off does.
       const untiled = c._closeTileMode();
-      const shown = await c.applyViewState(ref);
+      const shown = await c.applyViewState(ref, { byReader: true });
       if (ctx !== mine) return false;
       if (untiled && !shown) c._afterTileModeChange();
       // Restored without its own picture (a reload, another workstation): take it now from the pane.

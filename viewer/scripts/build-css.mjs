@@ -35,8 +35,10 @@ export const SCOPE = ".dv-viewer:not(#_)";
 const ROOT_FONT_PX = 10;
 
 // `all: revert` would also undo an svg's presentation attributes, `revert-layer` leaves them; what a host says of svg
-// in a cascade layer stays with it, so the usual ones are named.
-const RESET = `${SCOPE} { all: initial; display: block; visibility: inherit; direction: ltr; unicode-bidi: isolate; }
+// in a cascade layer stays with it, so the usual ones are named. A host's ::-webkit-scrollbar can't be undone, only
+// turned off by a scrollbar-color, which everything inherits: the colours are those Chromium draws without one.
+const RESET = `${SCOPE} { all: initial; display: block; visibility: inherit; direction: ltr; unicode-bidi: isolate; \
+scrollbar-color: #8b8b8b #fcfcfc; }
 ${SCOPE} :where(:not(svg, svg *)) { all: revert; }
 ${SCOPE} :where(svg, svg *) { all: revert-layer; }
 ${SCOPE} :where(svg) { display: inline; vertical-align: baseline; margin: 0; max-width: none; }

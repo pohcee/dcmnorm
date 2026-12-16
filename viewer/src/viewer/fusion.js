@@ -437,6 +437,19 @@ class PaneFusion {
     this.redraw();
   }
 
+  // The reader's own choice of an overlay, or of none: no protocol hangs the pane again (ViewportController
+  // claimForReader). A refused overlay changes nothing, so it claims nothing.
+  fuseForReader(studyEntry, seriesInfo) {
+    const started = this.startOverlay(studyEntry, seriesInfo); // sets this.overlay before it waits for the volume
+    if (this.overlay && this.overlay.seriesInfo === seriesInfo) this.controller.claimForReader();
+    return started;
+  }
+
+  removeForReader() {
+    this.controller.claimForReader();
+    return this.removeOverlay();
+  }
+
   async startOverlay(studyEntry, seriesInfo) {
     const c = this.controller;
     const why = PaneFusion.unavailableReason(c, { overlay: true });
@@ -905,7 +918,7 @@ class PaneFusion {
     if (id.startsWith("adjust:")) return fusion.setAdjustLayer(id.slice(7));
     if (id === "reset-window") return fusion.resetOverlayWindow();
     if (id === "toggle-hidden") return fusion.toggleHidden();
-    if (id === "remove") return fusion.removeOverlay();
+    if (id === "remove") return fusion.removeForReader();
     if (id === "colour") {
       if (fusion.baseColormap) return fusion.setBaseColormap(null);
       return fusion.setBaseColormap(fsnModality(controller.selectedSeries && controller.selectedSeries.modality) === "PT" ? "hot-iron" : "jet");
@@ -913,8 +926,8 @@ class PaneFusion {
     if (id.startsWith("fuse:")) {
       const cand = (fusion._menuCandidates || [])[Number(id.slice(5))];
       if (!cand) return null;
-      if (fusion.overlay && fusion.overlay.seriesInfo === cand.seriesInfo) return fusion.removeOverlay();
-      return fusion.startOverlay(cand.studyEntry, cand.seriesInfo);
+      if (fusion.overlay && fusion.overlay.seriesInfo === cand.seriesInfo) return fusion.removeForReader();
+      return fusion.fuseForReader(cand.studyEntry, cand.seriesInfo);
     }
     return null;
   }
@@ -976,7 +989,7 @@ class PaneFusion {
       if (index >= 0) grid.setActiveIndex(index);
       Promise.resolve(grid.studyStore.getOrLoadStudy(payload.studyUid)).then((entry) => {
         const seriesInfo = entry && entry.seriesList && entry.seriesList[payload.seriesIndex];
-        if (seriesInfo && !controller.destroyed) return PaneFusion.for(controller).startOverlay(entry, seriesInfo);
+        if (seriesInfo && !controller.destroyed) return PaneFusion.for(controller).fuseForReader(entry, seriesInfo);
         return null;
       }).catch((error) => {
         console.error(error);

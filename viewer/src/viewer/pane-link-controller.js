@@ -54,6 +54,11 @@ class PaneLinkController {
     // [{ point, source, descriptor }]: the crosshair point, the pane it was placed or last moved
     // in, and that pane's plgPaneLinkDescriptor at the time (what decides who shares it).
     this.crosshairs = [];
+    // Reference lines: only those of `lineSource`, the pane last scrolled or last clicked with the crosshair (null
+    // until there is one, and again when it leaves the link: the active pane's), unless `linesFromEveryPane` (the Link
+    // panel's choice). Panes of parallel planes draw nothing of each other.
+    this.lineSource = null;
+    this.linesFromEveryPane = false;
     // The frame graph and what fills it. PaneRegistration is absent in tests that load only
     // the geometry: the registry then holds whatever a test puts in it.
     // Per pane: its link group (absent = "A"; null = not linked) and the aspects it opted out of.
@@ -73,7 +78,10 @@ class PaneLinkController {
 
   setEnabled(enabled) {
     this.enabled = !!enabled;
-    if (!this.enabled) this.crosshairs = [];
+    if (!this.enabled) {
+      this.crosshairs = [];
+      this.lineSource = null;
+    }
     if (this.registration) this.registration.linkChanged(this.enabled);
     this.refreshOverlays();
   }
@@ -82,6 +90,12 @@ class PaneLinkController {
     if (!["linkCrosshair", "linkScroll", "linkWindowLevel", "linkZoomPan"].includes(name)) return;
     this[name] = !!value;
     if (name === "linkCrosshair" && !this[name]) this.crosshairs = [];
+    this.refreshOverlays();
+  }
+
+  // Every pane's reference line in every other pane (true), or only the line of the pane last scrolled or clicked.
+  setLinesFromEveryPane(on) {
+    this.linesFromEveryPane = !!on;
     this.refreshOverlays();
   }
 
@@ -243,6 +257,7 @@ class PaneLinkController {
     // Only the pane's own link group takes part; a pane out of the link sends nothing.
     if (this.isPaneLinked(sourceController)) {
       const others = this._peers(sourceController);
+      if (kind === "scroll" || kind === "mpr-scroll" || kind === "crosshair-click") this.lineSource = sourceController;
       if (kind === "scroll" || kind === "mpr-scroll") {
         const crosshair = this._followScroll(sourceController);
         if (this.linkScroll) this._broadcastPosition(sourceController, others, crosshair ? crosshair.point : null, { scroll: true });
@@ -379,9 +394,10 @@ class PaneLinkController {
   // panes without a shared frame) plus the crosshair point of its group - called after every
   // linked interaction (handlePaneInteraction) and also from ViewportGrid whenever panes/
   // selections change (layout change, series switch, a pane becoming active) so overlays never
-  // show a stale plane. Where a crosshair point is shown, it replaces the slice-center rings
-  // (parallel panes); the lines (crossing planes) stay. Each pane's color tag (setPaneLinkColor)
-  // says which pane a line or marker in that color belongs to.
+  // show a stale plane. Panes of parallel planes draw nothing of each other (no ring); the lines of crossing
+  // planes and the crosshair's marker stay, the lines only from the pane last scrolled or clicked unless
+  // linesFromEveryPane (before the first scroll or click, those of the active pane). Each pane's color tag
+  // (setPaneLinkColor) says which pane a line or marker in that color belongs to.
   refreshOverlays() {
     this._refreshing = true;
     try {
@@ -398,6 +414,11 @@ class PaneLinkController {
     // Registration first: stored/REG edges, the automatic estimate for an unregistered pair
     // (asynchronous: its result changes the registry, which refreshes again), the panes' HUD state.
     if (this.registration) this.registration.update();
+    if (this.lineSource && (!controllers.includes(this.lineSource) || !this.isPaneLinked(this.lineSource))) this.lineSource = null;
+    // The pane whose lines show: the one last scrolled or clicked, else the active pane (also once the source left the
+    // link); with neither linked, every pane's.
+    const active = this.grid.activeController;
+    const lineSource = this.lineSource || (active && this.isPaneLinked(active) ? active : null);
     const showing = this.enabled && this.linkCrosshair;
     // A pane out of the link draws no lines and is drawn in no other pane.
     const panes = controllers.map((controller) => {
@@ -434,11 +455,13 @@ class PaneLinkController {
       const items = [];
       panes.forEach((source) => {
         if (source === target || !source.basis) return;
+        if (!this.linesFromEveryPane && lineSource && source.controller !== lineSource) return;
         const relation = this._relation(source.descriptor, target.descriptor);
         if (relation.mode !== "position") return;
         // The source's plane in the target's frame, then the usual intersection.
         const geometry = DV.plgComputeReferenceGeometryForTarget(DV.plgTransformBasis(source.basis, relation.matrix), target.basis);
-        if (!geometry || (geometry.type === "point" && crosshairs.length > 0)) return;
+        // Parallel planes: no ring of one in the other (the crosshair's marker below is what they share).
+        if (!geometry || geometry.type === "point") return;
         items.push({ ...geometry, colorIndex: source.controller.index });
       });
       crosshairs.forEach(({ entry, point }) => {

@@ -223,12 +223,13 @@ function plgComputeRecenterPan(controller, patientPoint) {
   pt.x = pixel.px;
   pt.y = pixel.py;
   const currentScreen = pt.matrixTransform(ctm);
-  const areaRect = controller.$root.find(".viewport-area")[0].getBoundingClientRect();
+  const areaRect = DV.ownRect(controller.$root.find(".viewport-area")[0]);
+  const current = DV.ownPoint({ clientX: currentScreen.x, clientY: currentScreen.y }, svg.ownerDocument);
   const centerX = areaRect.left + areaRect.width / 2;
   const centerY = areaRect.top + areaRect.height / 2;
   return {
-    panX: controller.viewerImageState.panX + (centerX - currentScreen.x),
-    panY: controller.viewerImageState.panY + (centerY - currentScreen.y),
+    panX: controller.viewerImageState.panX + (centerX - current.x),
+    panY: controller.viewerImageState.panY + (centerY - current.y),
   };
 }
 

@@ -1,6 +1,7 @@
 /* The viewer's element (src/index.js), as large as the page's element it is in, and nothing of the viewer is outside
    it: `contain` makes it what `position: fixed` refers to, and clips. Its size is what vh, vw and the width conditions
-   of these sheets are about (scripts/build-css.mjs). The padding is the top bar's and the status bar's. */
+   of these sheets are about (scripts/build-css.mjs): without a padding, which those would leave out. The room of the
+   top bar and the status bar is .viewer-shell's. It takes the focus of a press (src/index.js), and shows no ring. */
 body {
   position: relative;
   contain: strict;
@@ -8,17 +9,34 @@ body {
   height: 100%;
   background: var(--bg-darker);
   color: var(--text-light);
-  padding-top: 70px;
-  padding-bottom: 30px;
+  outline: none;
 }
 
 .viewer-shell {
   display: grid;
   grid-template-columns: 180px minmax(0, 1fr);
-  grid-template-rows: auto 1fr;
+  /* The bar about other screens (.surface-bar, usually absent: no height), the patient details and tools, the cards. */
+  grid-template-rows: auto auto 1fr;
   gap: 0;
-  height: 100%;
+  height: calc(100% - 100px);
+  margin-top: 70px; /* the top bar's; 30 px below are the status bar's */
   padding: 0;
+}
+
+/* The page turned the viewer (src/index.js): a press on an image does nothing. */
+.viewer-turned {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 1036;
+  max-width: 420px;
+  padding: 10px 14px;
+  border: 1px solid #f0ad4e;
+  border-radius: 4px;
+  background: #6b4510;
+  color: #fff;
+  font-size: 14px;
 }
 
 .viewer-card {
@@ -31,7 +49,7 @@ body {
 }
 
 .viewer-card-series {
-  grid-row: 2;
+  grid-row: 3;
   grid-column: 1;
 }
 
@@ -205,7 +223,7 @@ body {
 }
 
 .viewer-card-viewport {
-  grid-row: 2;
+  grid-row: 3;
   grid-column: 2;
   /* Anchor for #viewer-tool-settings, which floats over the grid instead of sitting in
      flow above it (see that rule) - opening it must never resize this card. */
@@ -574,6 +592,7 @@ body {
 /* One row: src/viewer/toolbar-overflow.js moves what does not fit into More tools. data-tb-wrap is its answer
    to a bar too narrow for that: the patient details take their own row. */
 .patient-info-bar {
+  grid-row: 2;
   grid-column: 1 / -1;
   display: flex;
   flex-wrap: nowrap;
@@ -2415,15 +2434,11 @@ a.sr-image-link {
 }
 
 /* Other screens (src/viewer/surface-manager.js): those that don't show (a blocked window, one that did not load or was
-   closed), with "Open screens". Prominent, just below the navbar, over the top of the viewer. */
+   closed), with "Open screens". Prominent: the first row of .viewer-shell, above the patient details and the tools, so
+   that it covers neither of them. */
 .surface-bar {
-  position: fixed;
-  top: 56px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 1036;
-  width: max-content;
-  max-width: calc(100vw - 32px);
+  grid-row: 1;
+  grid-column: 1 / -1;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -2434,7 +2449,6 @@ a.sr-image-link {
   background: #6b4510;
   color: #fff;
   font-size: 14px;
-  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.5);
 }
 
 .surface-bar .glyphicon-warning-sign {
@@ -2979,16 +2993,16 @@ body.surface-page {
 @media (max-width: 900px) {
   .viewer-shell {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto 35vh 1fr;
+    grid-template-rows: auto auto 35vh 1fr;
   }
 
   .viewer-card-series {
-    grid-row: 2;
+    grid-row: 3;
     grid-column: 1;
   }
 
   .viewer-card-viewport {
-    grid-row: 3;
+    grid-row: 4;
     grid-column: 1;
   }
 

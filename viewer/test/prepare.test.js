@@ -1018,6 +1018,30 @@ test("files that aren't what their headers said fail the item: no asset of anoth
   await assert.rejects(preparer.run(wrong, { handle: study.handle }), { code: "DV_PLAN_MISMATCH" });
 });
 
+test("a refusal has a code of the contract: no volume after all, a browser without OPFS reads", async (t) => {
+  const preparer = preparerOf(t);
+  const shape = { rows: 24, cols: 20, tilt: 20, ts: HTJ2K };
+  const study = studyOf([F.enhancedVolume(wasm, { ...shape, frames: 10 })]);
+  const [entry] = study.entries;
+  const [planned] = byKind(planOf(preparer, study), "volume");
+  entry.readable = { kind: "bytes", bytes: F.enhancedVolume(wasm, { ...shape, frames: 1 }).bytes };
+  entry.state.content = "one frame";
+  const one = preparer.run({ ...planned, from: undefined }, { handle: study.handle });
+  await assert.rejects(one, (e) => e.code === "DV_PLAN_MISMATCH" && e.cause.code === "VOLUME_UNSUPPORTED");
+
+  entry.state.content = "in OPFS";
+  entry.readable = {
+    kind: "opfs",
+    handle: { kind: "file", createSyncAccessHandle: () => Promise.reject(new TypeError("no such option")) },
+  };
+  for (const item of planOf(preparer, study)) {
+    await assert.rejects(preparer.run(item, { handle: study.handle }), (e) => {
+      assert.deepEqual([e.code, e.detail], ["DV_UNSUPPORTED", "OPFS read-only access"], item.produces[0].key.kind);
+      return e.cause.code === "LOCAL_OPFS_UNSUPPORTED";
+    });
+  }
+});
+
 // ---- damaged assets -------------------------------------------------------------------------------------------------
 
 test("an asset that was cut short, or whose meta is junk, is refused with one code by every reader", async (t) => {

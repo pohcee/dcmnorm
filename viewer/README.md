@@ -1,7 +1,7 @@
 # dcmnorm Viewer
 
-A browser-side DICOM viewer built on [dcmnorm-wasm](../bindings/wasm). Work in progress: this
-directory currently holds the package scaffold, the wasm sync and the benchmark harness.
+A browser-side DICOM viewer built on [dcmnorm-wasm](../bindings/wasm): an app of its own, and the npm package
+`dcmnorm-viewer` for a page of your own ([docs/viewer.md](../docs/viewer.md)).
 
 ## Develop
 
@@ -12,6 +12,8 @@ npm ci
 npm run sync-wasm               # copies pkg/ into app/vendor/dcmnorm-wasm/ (gitignored)
 npm test                        # node --test test/*.test.js
 npm run test:ui                 # playwright test
+npm run build:package           # the npm package, in dist/package/
+npm run build:licenses          # licenses/dcmnorm-wasm.txt, after a change of ../Cargo.lock (needs cargo)
 ```
 
 `sync-wasm` fails if `bindings/wasm/pkg/` is missing or the version reported by the built wasm (`version()`) differs from the workspace
@@ -29,9 +31,19 @@ version in `../Cargo.toml`. The package version must also match the workspace ve
 - `src/core/`: the DOM-free ES modules (read-seam providers, the index pass, the decode pool and worker, the import
   engine, viewer-core).
 - `src/viewer/`: the viewer UI, classic scripts; `src/start.js`: `DcmnormViewer.start`, which `mount` calls.
-- `app/css/`: the sources of the styles; `app/vendor/`: the vendored packages.
+- `src/prepare/`, `src/hanging/`: the package's entry points without a viewer. `src/errors.js`: every error code of the
+  host contract.
+- `src/classic/`: what the build for a page opened from disk has instead of ES modules and `fetch`.
+- `app/css/`: the sources of the styles; `app/vendor/`: the vendored packages. `licenses/`: the licence texts that aren't
+  beside what they are of (`rust-std.txt` is kept by hand).
+- `types/`: the types of the package, one file for each entry point and `contract.d.ts` for what a host implements.
+  `test/types/host.ts` is a host written against them, which a test compiles.
 
 `scripts/closure.mjs` (`collectAppFiles()`) lists every file the page loads.
+
+`scripts/build-package.mjs` builds the package. A new entry point is a line of its `ENTRIES` and a file in `types/`. The
+build for `file://` replaces the few expressions that don't work there (`CLASSIC_EDITS`) and fails when one is gone.
+`README.package.md` is the package's README.
 
 ## Changing the UI
 
