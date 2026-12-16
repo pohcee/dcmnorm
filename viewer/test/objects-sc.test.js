@@ -8,7 +8,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 globalThis.DVPrivateTags = require("../src/viewer/private-tags.js");
-globalThis.supersededSopUids = require("../src/viewer/study-store.js").supersededSopUids;
+(globalThis.DV = globalThis.DV || {}).supersededSopUids = require("../src/viewer/study-store.js").supersededSopUids;
 
 const LOCAL = path.join(__dirname, "../src/core/decode");
 let wasm, F, W, Worker, C, E, S, O, files;

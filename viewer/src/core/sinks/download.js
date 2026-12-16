@@ -33,10 +33,7 @@ export class DownloadSink {
     const a = doc.createElement("a");
     a.href = url;
     a.download = name;
-    a.style.display = "none";
-    if (doc.body && doc.body.appendChild) doc.body.appendChild(a);
     a.click();
-    if (a.remove) a.remove();
     setTimeout(() => urlApi.revokeObjectURL(url), 30000);
   }
 

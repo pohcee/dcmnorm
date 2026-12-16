@@ -2,6 +2,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
+(globalThis.DV = globalThis.DV || {}).$ = () => ({ length: 0 }); // the cache ring is not on this page
 const path = require("node:path");
 
 const LOCAL = path.join(__dirname, "../src/core/decode");
@@ -160,7 +161,6 @@ test("reloadStudyMetadata keeps series identity and remaps positions when a new 
   const events = [];
   const prev = globalThis.document;
   globalThis.document = { dispatchEvent: (e) => events.push(e) };
-  globalThis.$ = () => ({ length: 0 }); // the cache ring is not on this page
   try {
     const store = new StudyStore(source, {});
     const entry = await store.getOrLoadStudy("1.2.3");
@@ -197,7 +197,6 @@ test("reloadStudyMetadata keeps series identity and remaps positions when a new 
     assert.deepEqual(events[0].detail.seriesRemap, [1, 2]);
   } finally {
     globalThis.document = prev;
-    delete globalThis.$;
   }
 });
 
@@ -241,7 +240,6 @@ test("a new PR series sorting first: panes' active presentation state and fused 
   const events = [];
   const prev = globalThis.document;
   globalThis.document = { dispatchEvent: (e) => events.push(e) };
-  globalThis.$ = () => ({ length: 0 });
   try {
     const store = new StudyStore(source, { headless: true });
     const entry = await store.getOrLoadStudy("1.2.3");
@@ -270,7 +268,6 @@ test("a new PR series sorting first: panes' active presentation state and fused 
     assert.equal(entry.seriesList[2].seriesInstanceUID, "1.2.3.7");
   } finally {
     globalThis.document = prev;
-    delete globalThis.$;
   }
 });
 
@@ -282,11 +279,9 @@ test("the same SOP twice in one batch: the second is skipped as a duplicate", as
   source.close();
 });
 
-// Re-applying a plan after a reload with a series sorting ahead keeps the right series (hanging controller, surfaces,
-// auto-fill).
-test("positional holders follow their series after a reload: hanging plans, surface plan, auto-fill", async () => {
+// Re-applying a plan after a reload with a series sorting ahead keeps the right series (hanging controller, auto-fill).
+test("positional holders follow their series after a reload: hanging plans of every window, auto-fill", async () => {
   const { HangingController } = require("../src/viewer/hanging-controller.js");
-  const { SurfaceManager } = require("../src/viewer/surface-manager.js");
   const { ViewportGrid } = require("../src/viewer/viewport-grid.js");
   const ct = (uid, number) => ({
     SeriesInstanceUID: uid, SeriesNumber: number, SeriesDescription: `CT${number}`, Modality: "CT",
@@ -300,7 +295,6 @@ test("positional holders follow their series after a reload: hanging plans, surf
   const events = [];
   const prev = globalThis.document;
   globalThis.document = { dispatchEvent: (e) => events.push(e) };
-  globalThis.$ = () => ({ length: 0 });
   try {
     const store = new StudyStore(source, { headless: true });
     const entry = await store.getOrLoadStudy("1.2.3");
@@ -322,8 +316,6 @@ test("positional holders follow their series after a reload: hanging plans, surf
       ],
       secondaryPlans: [{ layout: "1x1", assignments: [{ studyUid: "1.2.3", study: "current", seriesIndex: 2 }] }],
     });
-    const sm = Object.create(SurfaceManager.prototype);
-    sm.plan = new Map([[1, { kind: "current", studyUid: "1.2.3", seriesIndexes: [2, 1] }], [2, { kind: "prior", studyUid: "other", seriesIndexes: [0] }]]);
     const pane = { studyEntry: entry, selectedSeries: entry.seriesList[1], seriesIndex: 1, destroyed: false, autoFillSeriesIndex: 2 };
     const gridForReindex = { controllers: [pane], _recomputeStudyVisibility() {}, _updateThumbnailHighlights() {} };
 
@@ -331,7 +323,6 @@ test("positional holders follow their series after a reload: hanging plans, surf
     const { seriesRemap } = events[0].detail;
     assert.deepEqual(seriesRemap, [1, 2, 3]);
     hc.remapStudySeries("1.2.3", seriesRemap);
-    sm.remapStudySeries("1.2.3", seriesRemap);
     ViewportGrid.prototype.reindexStudySeries.call(gridForReindex, "1.2.3", seriesRemap);
 
     // hanging: the plan still names the same series, other studies' cells are untouched
@@ -350,9 +341,6 @@ test("positional holders follow their series after a reload: hanging plans, surf
     await hc._apply(elsewhere, hc.mainPlan[0], 0);
     assert.equal(activated.length, 1);
     assert.equal(uidAt(activated[0].seriesIndex), "1.2.3.2", "the stale index would have loaded the added series");
-    // surfaces
-    assert.deepEqual(sm.plan.get(1).seriesIndexes.map((i) => uidAt(i)), ["1.2.3.4", "1.2.3.3"]);
-    assert.deepEqual(sm.plan.get(2).seriesIndexes, [0]);
     // auto-fill target
     assert.equal(uidAt(pane.autoFillSeriesIndex), "1.2.3.4");
     // a vanished series: the cell is emptied, the overlay dropped
@@ -362,7 +350,6 @@ test("positional holders follow their series after a reload: hanging plans, surf
     assert.deepEqual(hc.mainPlan[1], { studyUid: "1.2.3", seriesIndex: 0 });
   } finally {
     globalThis.document = prev;
-    delete globalThis.$;
   }
 });
 

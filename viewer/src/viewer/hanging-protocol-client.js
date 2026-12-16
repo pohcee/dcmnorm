@@ -27,7 +27,7 @@
 
   function errorMessage(error) {
     const e = error || {};
-    if (e.code === "name_taken" || e.code === "too_many_protocols") return e.message;
+    if (e.code === "name_taken" || e.code === "too_many_protocols" || e.code === "switched_off") return e.message;
     if (e.code === "invalid_protocol") return (e.errors || []).join("; ") || "The protocol is not valid.";
     if (e.code === "stale" && e.protocols) return "The protocols changed in another window. The list was reloaded; try again.";
     if (e.code === "stale") return "This protocol changed in another window. Check it and try again.";

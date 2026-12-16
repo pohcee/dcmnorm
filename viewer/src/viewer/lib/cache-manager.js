@@ -9,6 +9,7 @@
  *   opfsThumbnailCache  thumbnails
  * The names stay those of the OPFS pools they replace, so the viewer's callers are unchanged.
  */
+(function (DV) {
 
 // The same interface the viewer used on the OPFS pools (get/set for frames, getEntry/setEntry/hasEntry/deleteEntry for
 // textures, deleteFrame, listKeys, findStudies), held in this page's memory, least recently used out first over maxSizeMB.
@@ -143,3 +144,7 @@ const opfsThumbnailCache = new MemoryCacheManager(64);
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = { MemoryCacheManager, opfsCache, opfsVolumeCache, opfsThumbnailCache };
 }
+
+// What other files use.
+Object.assign(DV, { opfsCache, opfsVolumeCache, opfsThumbnailCache });
+})((globalThis.DV = globalThis.DV || {}));

@@ -71,6 +71,7 @@
   else root.DVSlideViewport = api;
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
+  const DV = (globalThis.DV = globalThis.DV || {});
 
   const MAX_IN_FLIGHT_TILES = 8;
   // At most this many tiles of one level are listed, requested or drawn for a view (a 4K screen at 1:1 shows about 150
@@ -684,7 +685,7 @@
       if (!this._errorReported) {
         this._errorReported = true;
         this._errorStatus = `A slide tile could not be shown (it is outlined and tried again when the view changes): ${message}`;
-        if (typeof globalThis.setStatusText === "function") globalThis.setStatusText(this._errorStatus, this);
+        if (typeof DV.setStatusText === "function") DV.setStatusText(this._errorStatus, this);
       }
       this.render();
     }
@@ -694,7 +695,7 @@
     _tileRecovered(key) {
       if (!this._errors.delete(key) || this._errors.size || !this._errorReported) return;
       this._errorReported = false;
-      if (typeof globalThis.clearStatusTextOf === "function") globalThis.clearStatusTextOf(this);
+      if (typeof DV.clearStatusTextOf === "function") DV.clearStatusTextOf(this);
       this._errorStatus = null;
     }
 
@@ -839,8 +840,9 @@
     // ---- input ----
 
     _pointer(event) {
-      const r = this.canvas.getBoundingClientRect();
-      return [event.clientX - r.left, event.clientY - r.top];
+      const r = DV.ownRect(this.canvas);
+      const at = DV.ownPoint(event, this.win.document);
+      return [at.x - r.left, at.y - r.top];
     }
 
     _handleWheel(event) {
@@ -857,13 +859,18 @@
     }
 
     _handleMouseDown(event) {
-      if (!this._active || event.button !== 0) return;
-      const mode = this.controller ? this.controller.viewerToolMode : "pan";
+      if (!this._active) return;
+      // Another button than the left one only with a tool of the host's config (ViewportController._mouseButtonMode).
+      const c = this.controller;
+      const given = event.button !== 0 && c && c._mouseButtonMode ? c._mouseButtonMode(event.button) : null;
+      if (event.button !== 0 && !given) return;
+      const mode = given || (c ? c.viewerToolMode : "pan");
       if (mode !== "pan" && mode !== "zoom" && !(mode === "window" && this.monochrome)) return;
       const startWindow = this._window || this._firstWindow;
       if (mode === "window" && !startWindow) return;
       event.preventDefault();
-      this._drag = { mode, x: event.clientX, y: event.clientY, start: this._pointer(event), startX: event.clientX, startY: event.clientY, window: startWindow };
+      const { x, y } = DV.ownPoint(event, this.win.document);
+      this._drag = { mode, x, y, start: this._pointer(event), startX: x, startY: y, window: startWindow };
       this.win.addEventListener("mousemove", this._onMouseMove);
       this.win.addEventListener("mouseup", this._onMouseUp);
     }
@@ -872,18 +879,19 @@
       const drag = this._drag;
       if (!drag || !this._active) return;
       if (event.buttons === 0) return this._endDrag();
-      const dx = event.clientX - drag.x;
-      const dy = event.clientY - drag.y;
-      drag.x = event.clientX;
-      drag.y = event.clientY;
+      const { x, y } = DV.ownPoint(event, this.win.document);
+      const dx = x - drag.x;
+      const dy = y - drag.y;
+      drag.x = x;
+      drag.y = y;
       if (drag.mode === "pan") {
         this._setCamera(model().panBy(this._camera, dx, dy));
       } else if (drag.mode === "zoom") {
         this._zoomAbout(Math.exp(-dy * DRAG_ZOOM_RATE), drag.start);
       } else if (drag.mode === "window") {
         const units = Math.max(0.5, drag.window.width / 400);
-        const center = drag.window.center - (event.clientY - drag.startY) * units;
-        const width = Math.max(1, drag.window.width + (event.clientX - drag.startX) * units);
+        const center = drag.window.center - (y - drag.startY) * units;
+        const width = Math.max(1, drag.window.width + (x - drag.startX) * units);
         // Through the pane, as a 1x1 drag: its W/L override, preset mark and readout follow (it calls setWindow).
         const c = this.controller;
         if (c && typeof c.updateWindowLevel === "function") c.updateWindowLevel(center, width);

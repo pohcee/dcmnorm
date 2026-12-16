@@ -7,7 +7,7 @@ const { expectStudyClock, withTz } = require("./study-clock.js");
 const path = require("node:path");
 
 globalThis.DVPrivateTags = require("../src/viewer/private-tags.js");
-globalThis.supersededSopUids = require("../src/viewer/study-store.js").supersededSopUids;
+(globalThis.DV = globalThis.DV || {}).supersededSopUids = require("../src/viewer/study-store.js").supersededSopUids;
 const MS = require("../src/viewer/measurement-save.js");
 
 const LOCAL = path.join(__dirname, "../src/core/decode");
@@ -213,7 +213,7 @@ test("tombstone: an emptied series supersedes its old GSPS, both hidden", async 
   assert.equal(tomb.dataset["00700060"], undefined, "no graphic layer");
   assert.ok(tomb.dataset["00081115"].Value[0]["00081140"].Value.length, "references the image");
   await store(s, objects);
-  const hidden = globalThis.supersededSopUids(s.md);
+  const hidden = globalThis.DV.supersededSopUids(s.md);
   assert.ok(hidden.has(old) && hidden.has(tomb.sopInstanceUid));
   assert.deepEqual(MS.recordsFromMetadata(s.md, F.STUDY_A1), []);
   s.source.close();

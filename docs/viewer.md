@@ -17,7 +17,8 @@ It shows:
 It is **not for diagnostic use**.
 
 The code is in [`viewer/`](../viewer). Each release publishes it to the project's GitHub Pages site under `/viewer/`, as
-an installable app.
+an installable app, and as the npm package `dcmnorm-viewer` for a page of your own (see
+[The package](#the-package)).
 
 ## Run it locally
 
@@ -54,47 +55,262 @@ and saves; the name you give lasts for the page, and unsaved work is not kept as
 
 ## Embedding: the host API
 
-A host page has the same markup and scripts as `viewer/app/index.html`. By default that page starts the viewer on its
-own, showing the open screen. To start it yourself, turn autostart off before the DOM is ready, in either of two ways:
-- set `data-dv-autostart="false"` on `<html>` or `<body>`;
-- set `window.DV_AUTOSTART = false`.
+A host has a page with one element, which the viewer fills, and calls `mount` of `viewer/src/index.js`:
 
-Then call:
+```html
+<div id="viewer"></div>
+```
 
 ```js
-const session = await DcmnormViewer.start({
+import { mount } from "./viewer/src/index.js";
+
+const session = await mount(document.querySelector("#viewer"), {
   provider,      // a StudyFileProvider: the host's files, opened without the pick screen
   // or
   source,        // a StudySource instance, or { kind, options } for a kind registered with DVStudySource.register
   studyUid,      // with a source: the study to open (default: the newest of source.studies())
+  station,       // a HostStation: the other screens, and a window for each (see "More than one screen")
   sink,          // the write seam's StudySink (DcmnormViewer.sink()): an object is yours, null is none; left out, an opened provider gets DVSinks.defaultSinkFor(provider) (folder writes, else downloads) and a host source gets none
   // identity: the viewer keeps the name the user gives (asked once, in #dv-identity-modal) in localStorage under
   // "dv-identity-name". plugins.identity ({ current(): {name, id?} | null | Promise }) replaces it: the host's identity is used
   // as is (nothing is read from that key; the modal appears only if current() gives no name).
   plugins,       // { protocolStore?, registrationStore?, reporting?, identity? }
+  config,        // what the viewer shows and how it behaves (see "Configuration" below)
+  stores,        // where the host keeps protocols, registrations, preferences, and who reads (see "Stores" below)
+  extensions,    // what the host adds to the viewer: [{ id, activate(ctx) }] (see "Extensions" below)
   branding,      // { name?, logoUrl?, helpUrl?, homeUrl?, notice? }
   frameIndexCache,    // the built-in local source's frame-index cache: a FrameIndexCache, or false for none (default: IndexedDB)
   wholeReadMaxBytes,  // the largest file the built-in local source reads whole (default 1 GiB; see below)
 });
 await session.opened;   // { studyUid } once a study is open
-await session.close();  // closes the open screen and the viewer (decode workers terminated, listeners removed)
+session.contract        // "1.0": the host contract (major.minor) this viewer implements
+session.on("layout-changed", (state) => {});   // -> a function that takes the listener off (see "Layout")
+session.layout, session.windows                // see "Layout" and "More than one screen"
+session.configure({ dateFormat: "MM/DD/YYYY" });   // changes the config while the viewer runs
+await session.close();  // closes the viewer (decode workers ended, listeners removed) and leaves the element empty; -> true, or false when an extension objected and the reader stays (close({ ask: false }) asks nobody)
 ```
+
+`mount` builds the markup and loads the styles, the scripts, the workers, the wasm module, the fonts and the images, all
+from addresses relative to `src/index.js`. No bundler is needed: serve `viewer/src/` and `viewer/app/` side by side, as
+they are here, or the folder of [the package](#the-package), where that module is `index.js`.
+
+**What the page needs.**
+- A size for the element, its height above all: the viewer is as large as it, and without a height nothing is seen. The
+  whole window is `html, body, #viewer { height: 100%; margin: 0 }`; under a bar of the host's own, for example,
+  `body { display: flex; flex-direction: column }` and `#viewer { flex: 1; min-height: 0 }`.
+- A content security policy, if it has one, with `script-src 'self' 'wasm-unsafe-eval'`, `worker-src 'self' blob:`,
+  `img-src 'self' blob: data:`, `font-src 'self' data:`, `media-src blob:`, `style-src 'self'` and
+  `connect-src 'self'`. Neither `unsafe-inline` nor `unsafe-eval` is needed, for scripts or for styles.
+
+**The size.** The viewer follows its element, also when only that changes size, and lays itself out for its width (under
+900 px the series are above the images). Its bars, panels, menus and dialogs, and what dims the rest behind a dialog,
+stay inside. Over the edge go only what the browser draws itself: the list of a `<select>`, tooltips, and the file and
+folder pickers. A reading room wants all of the screen. Tools that don't fit beside the patient's details go into the "More
+tools" menu, which scrolls in a low viewer. The patient's name and ID stay at every width: a long name is cut at its end, to 20
+characters at least while the viewer has room for that many, and an ID only when it is longer than a whole line. A cut value ends in
+"..." and has all of it in its tooltip. The end is that of the direction it is written in: of a right-to-left value that
+ends in a long run of Latin letters or digits, the beginning of that run is what is cut.
+
+The page may draw the element larger or smaller, with CSS `zoom` or `transform: scale()` on it or on an element around
+it: pointing, measuring, menus and drags stay right, and "True size" is that of the screen. Images are drawn at the
+element's own size and scaled by the browser, so a scaled element is less sharp than a larger one, and 1:1 is one image
+pixel per pixel of the element's own. An element that is turned, skewed, mirrored or tilted in perspective is refused:
+`mount` rejects. One that gets so while the viewer is open takes no press on an image, and says why.
+
+A pane's menu is for what the pane shows when it is opened. It closes when another study, series or overlay comes into the
+pane, however that happens. At another image of the same series it stays, but "Mark key image", "Metadata", "Save image",
+"Save as DICOM", a registration and an extension's entry then do nothing, and the status line says so.
+
+**What the page keeps.** Everything the viewer draws, its dialogs and menus included, is inside the element, and its
+styles apply only there. The page's own rules for elements, svg, pseudo-elements and class names such as `.btn` change
+nothing in the viewer; one with `!important`, or with more than one `#id` in its selector, can. Its jQuery and Bootstrap
+are its own: the page's `$`, `jQuery` and Bootstrap are neither used nor changed. On `window` it adds only names that
+start with `DV` (and `__dv`, for debugging). The page's title and icon are the page's. The viewer's shortcuts work while
+the focus is in the viewer or nowhere: a key typed in any other element of the page is the page's, and so are drops on
+one. A press anywhere in the viewer moves the focus into it. Two things a browser keeps per document, not per element:
+the names of the viewer's fonts (all start with "DV "), and the fonts of a PDF that is shown.
+
+**One at a time.** A page has one viewer: `mount` rejects while one is there. After `session.close()` a second `mount`,
+on the same element or another, works. From the call of `close()` on, nothing of the closed session is drawn, in the
+page or in the next session, also when the source answers late: its requests are left without an answer, and the
+source's events are not heard any more.
+
+### More than one screen
+
+One page is the viewer's, the owner. It draws into windows that the host opens on other screens, the surfaces: the study
+is hung over all of them, each has the toolbar (whose Layout menu is for that screen), and shortcuts work in each. The
+host gives `mount` a `station`:
+
+```js
+const station = {
+  // Every screen that has a part in it. role "primary": the one this page is on; "viewer": gets a surface. Any other
+  // role is the host's own window. mmPerPx (millimetres per CSS pixel) is for true size; left out, 96 dpi is assumed.
+  screens: async () => [
+    { id: "left", role: "primary", bounds, mmPerPx: 0.23 },
+    { id: "right", role: "viewer", bounds, mmPerPx: 0.23 },
+  ],
+  // The window of that screen, or null when the browser blocked it.
+  openSurface: async (screenId) => {
+    const win = window.open("", `viewer-${screenId}`, "popup,left=1920,top=0,width=1920,height=1080");
+    if (win && win.location.href === "about:blank") win.location.replace("/viewer/src/surface/index.html");
+    return win;
+  },
+  focus() {},                          // brings the set to the front; called once after the windows were opened
+  onScreensChanged: (fn) => () => {},  // calls fn when screens came or went
+};
+await mount(element, { provider, station });
+session.windows.list();      // [{ screenId, state: "open" | "blank" | "closed" }], the "viewer" screens
+session.windows.closeAll();  // closes them; after session.close(), those that no later viewer has
+```
+
+- **The page in the windows** is `viewer/src/surface/index.html` (in the package `dcmnorm-viewer/surface/index.html`, the
+  file `src/surface/index.html`), from the same origin as the viewer's page. It needs
+  `script-src 'self'`, `style-src 'self'`, `font-src 'self'` and `img-src 'self' blob: data:`, loads
+  `../shell/viewer.css` beside it, and asks for nothing else. A page of the host's own will do too, if all it has is
+  `<script type="module" src=".../src/surface/index.js">`: everything in its body is replaced. Open it without
+  `noopener`, and give neither page a Cross-Origin-Opener-Policy that parts them: the viewer reaches into the window.
+- **The next study.** `session.close()` leaves the windows open and blank. The next `mount`, on the same page or on the
+  page loaded again, takes them over when `openSurface` returns them, which is what opening by name does (above); so no
+  window is opened anew, and nothing can be blocked.
+- **Two viewers and one window.** A viewer on another page of the host (a second tab) finds the same windows by their
+  names, and takes them: they go blank, the first viewer stops drawing there at once and says in its bar that another
+  viewer uses the screen. Only its "Open screen" takes the window back, never a change of the screens: until then a
+  viewer that another one took windows from doesn't open any either, also not on a screen that is new. A window that is
+  taken back gets what the hanging protocol has for it, not the layout that the reader had made there. A viewer only
+  ever closes windows that are its own.
+- **Screens that don't show.** Without a window (blocked, failed, closed by the reader) the study is on the others, and
+  a bar in the viewer says which screen is missing, with a button that opens it. A window that the reader closes doesn't
+  lay the others out again until the next hanging. A screen that the hanging has nothing for stays empty, with the
+  patient's details. `screens()` and `openSurface()` are waited for 2 s each; what comes later is used when it comes, and
+  of several answers the one to the latest question. For support the console has one line of it, with counts and no
+  names: `[screens] 2 other screens: 1 in use, 1 blocked by the browser`.
+- **A window that could not be loaded.** When its script or its stylesheet is refused, it is asked for once more; that
+  takes 5 s for a window that was there before the viewer asked for it. What hasn't come after 10 s is given up: the
+  bar says "did not load", and the window says what it is and what to do, without the patient. Reloading the window
+  brings it back, and so does "Open screen": when `openSurface` returns the same window as it was, the viewer loads
+  the page in it again. A page that comes after the 10 s is used too. This return without "Open screen" is only for a
+  window that the viewer's own page was the last to open (its `opener`): one that another viewer has opened since is
+  that one's, and one that the host opens from another page, or whose `opener` it clears, comes back with "Open
+  screen" alone. When another viewer uses the window, the bar says so. A window that `openSurface` sends to an
+  address, the same or another, is left to that, if that page answers within the 5 s when the window was there
+  already. Only the surface page is ever loaded again, and only while its script or its styles are missing: not a
+  window with another page in it, nor one that another viewer uses. A page of the host's own in the windows is known
+  by its script, `src/surface/index.js` or the package's `surface.js` from the same place as the viewer's. It is empty
+  until that runs; it can have such a text in its body.
+- **The host's own code may throw.** When a viewer closes, the windows are blank before any function of the host is
+  called (what `onScreensChanged` gave, `close()` of a source), and one that throws keeps nothing else from closing. An
+  element that is taken out of the page without `session.close()` blanks the windows too; still, call it.
+- **The open study stays on the page's own window.** When the viewer picks the hanging protocol by itself, the screens
+  change, a window closes or the Layout menu is used, at least one pane of that window shows the study that was opened. A
+  pane that the reader filled stays: if there is no other, the window gets one pane more than was asked for. Only what
+  somebody asks for takes it away: a protocol that the reader picks or `applyProtocol` names, and `layout.set`.
+
+**Patient safety.** The viewer keeps to these, whatever the host does:
+
+1. Every window shows one patient: the open study, and studies with the same Patient ID and birth date. Both must be
+   there in both studies, and no two different issuers of the ID (Issuer of Patient ID), or the other study is refused;
+   with surfaces, also in the page's own window. This is checked whenever a study goes in a pane or over one, and four
+   times a second for what is on screen, so a header that is corrected counts. A pane that such a study was for says
+   so: "Not shown: this may be a different patient (no birth date to compare)". The list of studies says it too, and
+   has no pictures of that study. When the header is corrected, the message goes, and a series that the reader had put
+   in the pane is there again. A `source` with `samePatient(openStudyUid, studyUid)` decides this instead of the headers
+   (see "Host StudySource"): then only the open study and those it says `true` for are shown, and a pane that shows one
+   whose Patient ID, birth date or name is another than the open study's has that study's own in its top left corner, as
+   has a pane with an overlay of one.
+2. A surface blanks itself within a second when its owner is gone, or has another study open than the surface shows. It
+   looks five times a second, by itself; it doesn't depend on the owner telling it.
+3. All surfaces are blank before anything of the next study is drawn in any window. A window that can't show within a
+   second that it is blank is closed.
+4. Every window says who the patient is: name, ID and date of birth, as far as the study has them, in the toolbar, or in
+   a line of their own where the toolbar doesn't show all of them in full. No image is there before that is. No setting
+   takes it away. A study without a name and an ID says that.
+5. When the owner is closed, the surfaces close.
+
+**What these can't promise.** The surfaces and the owner are one program: windows of one origin that opened each other run
+in one process, on one thread.
+
+- While that thread is busy or hangs, nothing runs in any of them: a surface keeps its last picture for as long as it
+  lasts, longer than a second if need be, also when the owner's window is gone. Nothing new can be drawn meanwhile
+  either, so no second patient can come beside the first. If the process crashes, all of them go.
+- A browser may slow down or freeze a window that can't be seen (hidden, minimised). The rules then hold when it is seen
+  again: it covers itself before it is frozen, if the browser says so first (the `freeze` event), and looks at its owner
+  before it uncovers. A browser that freezes a window without saying so, and shows it again, shows its last picture
+  until the first check has run. No page can prevent that.
+- The values are compared as they are. Two patients whose files have the same stand-ins (an ID of "0" or "UNKNOWN", a
+  birth date of 19000101) are one patient to the viewer: a source that has such files must not offer one as the other's
+  prior.
+- A picture that the operating system keeps of a window (a preview in the task bar, a remote session that stands still)
+  is out of the page's reach.
+- When the host takes longer than 3 s to give back windows that are open already, the next study is drawn without
+  waiting for them: rule 2 has blanked them by then, unless the window was frozen.
+
+### Layout
+
+```js
+session.layout.get();               // a LayoutState
+await session.layout.set(state);    // lays out, and resolves with what was applied
+await session.layout.applyProtocol("builtin:mpr-quad");   // a hanging protocol by its id, as the Protocol menu does
+const off = session.on("layout-changed", (state) => {});
+
+// LayoutState
+{
+  screens: [{ screenId: "left", rows: 1, cols: 2, panes: [
+    { study, series, sop, frame, view: "stack", state: "ready" },
+    { view: "stack", state: "empty" },
+  ] }],
+  active: { screenId: "left", pane: 0 },
+  protocol: { id, name },           // the hanging protocol in force, if one is
+}
+```
+
+- `screens` has the page's own window first, whose `screenId` is the primary screen's ("main" without a `station`), then
+  each surface that shows the study. It is empty until the study is laid out, and after `close()`. Panes go row by row.
+- `view` is `"stack"`, `"tiles"`, `"slide"`, `"document"`, `"axial"`, `"coronal"`, `"sagittal"`, `"oblique"` or `"3d"`.
+  `frame` is there for a file with several frames, and counts from 0. A plane or a volume has no `sop`.
+- `state` is `"empty"`, `"waiting"` (nothing to see yet, or a pane kept for a prior), `"ready"` (a picture is shown, of
+  whatever quality) or `"failed"`. `"partial"` is not given yet.
+- `set(state)` lays out the screens it names and leaves the others. It ends the protocol, and the panes count as the
+  reader's choice. Layouts are 1x1, 1x2, 1x3, 1x4, 2x2, 2x4 and 3x3 (rows x columns): anything else gets the smallest
+  that holds it, or 3x3. `view` can ask for a stack, `"axial"`, `"coronal"`, `"sagittal"` and `"3d"`. Without a `study`
+  a series is of the open one. A pane that can't show what was asked (a series that isn't there, another patient's
+  study) is `"failed"`. `set` resolves when every pane has its series; the pictures come after it.
+- `set` for a screen without a window, as one that another viewer has, resolves without an error and the state that it
+  gives doesn't have that screen. No protocol is in force after it, so when the window comes (back) it is empty, with the
+  patient's details.
+- `set` and `applyProtocol` wait for a study that is being opened, and reject with an `AbortError` once the session is
+  closed. `applyProtocol` rejects for an id that there isn't.
+- `layout-changed` comes after the layout, what a pane shows (scrolling too) or the active pane has changed, at most ten
+  times a second, and never twice with the same state. It carries UIDs and the protocol's name, nothing of the patient.
+
+**Names before the first mount.** `DVStudySource.register`, `DVProviders`, `DVHooks` and the other `DV*` names below are
+there once the scripts are loaded. `mount` loads them; to use one earlier, `await load(element)` first (`load` is
+exported beside `mount`; it draws nothing).
+
+`DcmnormViewer` below is the running viewer's own API: `DV.DcmnormViewer` on a host's page.
+
+**The viewer's own page**, `viewer/app/index.html`, is such a host: its `page.js` mounts the viewer with the open
+screen. There `window.DcmnormViewer` has the same API, with `start(options)`, which is `mount` on that page's element.
+To have that page wait for your `DcmnormViewer.start(options)`, set `data-dv-autostart="false"` on `<html>` or `<body>`,
+or `window.DV_AUTOSTART = false` before `page.js` runs.
 
 **What to open.** Pass at most one of these:
 - `provider`: built-in providers are `DVProviders.FileListProvider(files)`, `DirectoryProvider(handle)` and
   `ZipProvider(file)`, or `DVProviders.providerFor(...)`. A host can write its own, with `list()` and `readable(id)`;
   see `viewer/src/core/providers/`.
 - `source`: replaces the built-in local-files source with the host's own, for example a remote one. Its optional
-  `ready` promise is awaited. Once passed to `start()` the source belongs to the session: `close()` (or a failed open) calls
-  the source's own `close()`, so pass a fresh source to each `start()` rather than reusing one across sessions.
+  `ready` promise is awaited. Once passed to `mount()` the source belongs to the session: `close()` (or a failed open)
+  calls the source's own `close()`, so pass a fresh source to each `mount()` rather than reusing one across sessions.
 - Neither: the open screen is shown, with the pickers, drag and drop, and files launched with the installed app.
 
 **Plugins.**
 - `DcmnormViewer.can(name)` is true for each plugin the host gave. A feature whose plugin is missing hides its UI.
 - `protocolStore` replaces the localStorage hanging-protocol store. It implements the methods of
-  `DVHangingProtocols.createStore()`.
+  `DVHangingProtocols.createStore()`. A protocol without panes, or with a pane that isn't an object, is
+  damaged; so is one whose `modalities`, `bodyParts` or `descriptions` isn't a list. A damaged protocol is never chosen
+  and isn't in the Protocol menu. "Manage my protocols" shows those the store lists, so that they can be deleted.
 - `reporting` is the host's own reporting. It replaces the built-in Report tab: with it, the Report tab is not shown and
-  the viewer saves no report SR or PDF.
+  the viewer saves no report SR or PDF. A window of the host's own on another screen is the host's to open and fill: the
+  `station` names it with a role other than "viewer" ([More than one screen](#more-than-one-screen)).
 - `registrationStore` replaces the in-memory registration store. It also turns on "Save registration to study".
   Without it, a sink with `reg` turns that on too: the registration is written as a DICOM Spatial Registration (REG)
   through the sink. After the save the pane shows the saved REG; a later edit of the pair enables Save again, and the next
@@ -173,9 +389,56 @@ again under the new name. After a download the bar says to add the files to the 
 
 **Other calls.**
 - `DcmnormViewer.session` is the running session, or `null`.
-- Only one session runs at a time. `start()` while one is running rejects, so `close()` it first.
-- `DcmnormViewer.clearFrameIndexCache()` forgets every stored frame index. It is not immediate while a study is open:
-  that session may still write a few entries under the old salt, which is harmless, since no later key can reach them.
+- `DcmnormViewer.clearFrameIndexCache()` forgets every stored frame index. It gives `true` when they are gone, and `false`
+  when they may still be there: the browser refused its storage, or did not answer within 5 s. It never rejects, so a
+  host that clears at sign-out has to look at the value, and to call it again after a `false`. While a study is open it
+  is not immediate: that session may still write a few entries under the old salt, which is harmless, since no later key
+  can reach them.
+
+### The package
+
+`dcmnorm-viewer` on npm, or `npm run build:package` in `viewer/` (into `viewer/dist/package/`), is the viewer ready to
+serve: copy the folder to your own origin, under any path. It has no dependencies, and nothing in it asks for a file
+outside it. Keep it out of a bundle: a bundler moves the modules away from the files they ask for, so import `index.js`
+and `prepare.js` from where the folder is served, by an import map or as `external` (`hanging.js` can be bundled). It has
+the version of dcmnorm and dcmnorm-wasm; pin one exact version, since anything that its types don't
+name may change in any release.
+
+| Entry point | File | |
+| --- | --- | --- |
+| `dcmnorm-viewer` | `index.js` | `mount`, `load`, `CONTRACT` (this section) |
+| `dcmnorm-viewer/prepare` | `prepare.js` | [Preparing without a viewer](#preparing-without-a-viewer) |
+| `dcmnorm-viewer/hanging` | `hanging.js` | [What to fetch first, without a viewer](#what-to-fetch-first-without-a-viewer); `dcmnorm-viewer/hanging/vectors.json` are its test vectors |
+| `dcmnorm-viewer/surface` | `surface.js` | the page for a second screen ([More than one screen](#more-than-one-screen)), as a module; `dcmnorm-viewer/surface/index.html` is the page |
+| none | `classic/dcmnorm-viewer.js` | the viewer for a page opened from disk, below |
+
+The types (`*.d.ts`) are those of the entry points, and of what a host writes by the
+[host contract](viewer-host-contract.md): `StudyStorage`, `PreparedStore`, `HostStation` and the others. What this
+version of the viewer doesn't use yet is marked so. The codes of `ErrorCode` are in `src/errors.js`.
+
+`LICENSE`, `NOTICE` and `licenses/` have the licence of everything in the package, the crates and the Rust standard
+library compiled into the WebAssembly included: keep them with the copy you serve.
+
+**A page opened from disk** (`file://`) can't load ES modules, start a worker from a file or `fetch`. For such a page
+`classic/` is the same viewer as plain scripts. Copy that folder and load its one script:
+
+```html
+<div id="viewer"></div>
+<script src="classic/dcmnorm-viewer.js"></script>
+<script>
+  DcmnormViewer.mount(document.querySelector("#viewer"), { /* as above */ });
+</script>
+```
+
+`window.DcmnormViewer` has what `index.js` exports. The script loads `dcmnorm-viewer.css`, `dcmnorm-wasm.js` and, for the
+first PDF, `pdf.js` from beside it, with elements, and starts its workers from `blob:` addresses. What differs:
+- It needs `DecompressionStream` with `"deflate-raw"`, and no module workers.
+- A policy needs `blob:` in `worker-src` and `data:` in `font-src` and `img-src`, as above.
+- pdf.js has none of its own files there: a PDF that doesn't embed its fonts is drawn with the computer's, and a JPEG
+  2000 or JBIG2 picture in a PDF may be missing.
+- `prepare`, `hanging` and `surface` are not in it: such a page has one window.
+
+On a web server use the modules: a browser loads only what it needs of them, and can stream the WebAssembly.
 
 ### Frame indexes and large files
 
@@ -189,7 +452,8 @@ lastModified]` with a per-browser salt; only complete indexes of files with a `l
 viewer saves during the session are indexed but never cached. A host passes its own cache
 (`createFrameIndexCache({backend})` from `src/core/index/frame-index-cache.js`, with `memoryBackend()` or
 `idbBackend({dbName, store})`), or `false` for none. `DcmnormViewer.clearFrameIndexCache()` empties the default store and
-the running session's cache. The header itself is parsed again on every open.
+the running session's cache (`false`: one of them could not be emptied; a host's own `clear()` may say nothing).
+The header itself is parsed again on every open.
 
 **`wholeReadMaxBytes`.** Some files have to be read whole, because their frames can't be located in place:
 - files with no File Meta, deflated files, and files with no Pixel Data (header and render reads);
@@ -221,6 +485,14 @@ bytes before Pixel Data) is read again when the slide layout is needed. `src/dic
 **A host that bundles the decode worker** (`src/core/decode/decode-worker.js`) into its own build must rebuild that
 bundle against this version: the worker protocol changed (the `frame`, `volumePlan`, `stackPack` and `volumeFinish` ops
 replace the whole-file `frameTexture`, `stackTexture` and `volumeTexture`), and so did the dcmnorm-wasm exports it calls.
+The worker takes no job before it was given its decoder and has answered the pool:
+- the host's `createWorker` posts `{op: "init"}` to the worker it has made, with `wasmModule` (a compiled
+  `WebAssembly.Module`) or `wasmModuleUrl` (the address of `dcmnorm_wasm.js`, for the worker to load it). Where that takes a
+  while, it posts `{op: "loading"}` first;
+- the pool posts `{id: 0, op: "hello"}`, and the worker answers `{id: 0, ok: true}` once it has its decoder. Its own message
+  loop does that. A worker with another loop has to answer it too.
+
+A worker that never gets an `init` is silent, and is given up after a minute (`DV_WORKERS_UNAVAILABLE`).
 
 **Interfaces added in phase 3**, beyond the spec's (additive; nothing was renamed or removed):
 - `planVolume(...)` results carry `irregularSpacing` (the slices are unevenly spaced: `finishVolume` resamples them);
@@ -233,25 +505,376 @@ replace the whole-file `frameTexture`, `stackTexture` and `volumeTexture`), and 
 
 | What happens | How it is reported |
 | --- | --- |
-| Both `provider` and `source`, a `source` of neither shape, or an unregistered kind | `start()` rejects with a `TypeError`. |
-| `start()` while a session runs | `start()` rejects with an `Error` ("already started"). |
+| No element of the page; both `provider` and `source`, a `source` of neither shape, or an unregistered kind | `mount()` rejects with a `TypeError`. |
+| `mount()` while a viewer is on the page | `mount()` rejects with an `Error` ("already started"). |
+| A `storage` made for another major version of the [host contract](viewer-host-contract.md) | `mount()` rejects with `code: "DV_CONTRACT_MISMATCH"`, before anything is drawn. |
+| Any other `storage`: this version can't open a study from one yet | `mount()` rejects with `code: "DV_UNSUPPORTED"`. |
+| The element is shown turned, skewed, mirrored or in perspective | `mount()` rejects with `code: "DV_UNSUPPORTED"`. |
+| A script or the styles of the viewer can't be loaded, or none of them arrives for a minute | `mount()` rejects with `code: "DV_LOAD_FAILED"`, and the element says so until the next `mount`. |
+| No decode worker can be started: its script, its modules or the wasm file can't be loaded, or nothing of them arrives for a minute. Or two workers in a row fail, or are silent, at the same step of opening | `opened` rejects with `code: "DV_WORKERS_UNAVAILABLE"`; `cause` says which. |
 | No study in the provider or source could be opened | `opened` rejects with `code: "DV_NO_STUDIES"`. |
 | The provider's `list()`/`readable()` threw, reading failed, the source's factory threw, or its `ready` rejected | `opened` rejects with `code: "DV_PROVIDER_FAILED"`; `cause` is the original error. |
 | `close()` before a study opened | `opened` rejects with an `AbortError`. |
 | The browser lacks a required feature | `session.supported` is `false`, and `opened` rejects. |
 
-On a coded failure the page also shows the message, and the pickers stay hidden. The session stays current until
-`close()`.
+On a coded failure of `opened` the page also shows the message, and the pickers stay hidden. The session stays current
+until `close()`.
+
+`DV_LOAD_FAILED` and `DV_WORKERS_UNAVAILABLE` are the connection's fault, not the study's. What was refused has been asked
+for twice by then, half a second apart. Call `mount` again (after `close()`, if there is a session): nothing remembers the
+failure, and the page needs no reload. While some of the decode workers start, the study opens with those. An `import()` of
+`src/index.js` itself that fails is the page's to catch and repeat. In one case the message asks for a reload: when the
+browser lets go of scripts that had arrived and can't get them again while they run.
+
+Only silence has a limit. A slow line that keeps delivering opens the study however long it takes, and the page says so
+meanwhile ("Loading the viewer...", with the megabytes of the wasm file). A read of the study's files has no limit either:
+a provider whose `readable()` or stream never ends is the host's to end. The page loads and compiles the wasm file once and
+gives it to its workers. When the last viewer that waits for the file is closed, the load ends; one that opens while it
+has brought nothing for 5 s begins its own. Where the page's policy has no `connect-src` or `wasm-unsafe-eval` for that,
+each worker loads it, under the policy of its own script, and the page shows the megabytes of the one that is furthest.
+
+## Configuration
+
+`mount(element, { config })` takes the host's settings, all optional. `session.configure(partial)` changes them while the
+viewer runs and what is on the screen follows at once.
+
+```js
+config: {
+  tools: { hide: ["tiles", "measure-text"], mouse: { left: "window", middle: "pan", right: "zoom", wheel: "scroll" } },
+  shortcuts: { "tool-zoom": "Shift+Z", "key-image": null },           // null: the command has no key
+  windowPresets: { CT: [{ name: "Lung", center: -600, width: 1500 }] },
+  panels: { hide: ["report"], open: ["findings"] },
+  patientBar: ["name", "id", "birthDate"],
+  overlay: [{ corner: "tl", fields: ["patientName", "series", "image"] }, { corner: "br", fields: ["window"] }],
+  dateFormat: "MM/DD/YYYY",
+  theme: { primary: "#0a7", bar: "#101418" },
+  notice: "For teaching",
+  allow: { save: false },
+}
+```
+
+- **`tools.hide`** takes a tool from the toolbar, the pane's menu and the keyboard: `scroll`, `window`, `zoom`, `pan`,
+  `rotate`, `crosshair`, `measure` (all of them) or one of `measure-length`, `measure-angle`, `measure-cobb`,
+  `measure-ellipse`, `measure-rect`, `measure-freehand`, `measure-arrow`, `measure-text`; `navigate`, `cine`,
+  `transform`, `mpr`, `link`, `fusion`, `overlay`, `tiles`, `metadata`, `histogram`, `save-image`, `save-image-dicom`,
+  `save-movie`, `layout`, `protocol`. The keys that move through the images stay.
+- **`tools.mouse`**: `left` is the tool a pane starts with and goes back to (a drag tool, `measure` or `measure-...`);
+  `middle` and `right` are a drag tool (`scroll`, `window`, `zoom`, `pan`, `rotate`, `crosshair`); `wheel` is `scroll` or
+  `zoom`, whatever the tool is. With a tool on the right button, a click without a drag still opens the pane's menu. On an
+  image that a tool does nothing on, the viewer's own choice applies.
+- **`shortcuts`**: a key is a letter, digit or sign, or `ArrowUp`, `ArrowDown`, `ArrowLeft`, `ArrowRight`, `PageUp`,
+  `PageDown`, `Home`, `End`, `Insert`, `Delete`, `Backspace`, `Escape`, `Space`, `F1` to `F12`, with `Ctrl+`, `Alt+`,
+  `Meta+`, `Shift+` before it. It replaces the command's own keys, and the viewer shows it in titles and menus. One that
+  another command has is refused, unless that command is given another key too. The commands and their keys:
+
+  | Command | Key | Command | Key |
+  |---|---|---|---|
+  | `previous-image`, `next-image` | ArrowUp, ArrowDown | `measure-length` | M |
+  | `previous-instance`, `next-instance` | ArrowLeft, ArrowRight | `measure-angle` | G |
+  | `previous-series`, `next-series` | Shift+ArrowUp, Shift+ArrowDown | `measure-cobb` | O |
+  | `previous-page`, `next-page` | PageUp, PageDown | `measure-ellipse` | E |
+  | `first-image`, `last-image` | Home, End | `measure-rect` | X |
+  | `tool-scroll` | S | `measure-freehand` | F |
+  | `tool-window` | W | `measure-arrow` | Q |
+  | `tool-zoom` | Z | `measure-text` | T |
+  | `tool-pan` | P | `delete-measurement` | Delete, Backspace |
+  | `tool-crosshair` | C | `cancel` | Escape |
+  | `window-auto`, `window-default` | A, 0 | `key-image` | K |
+  | `window-preset-1` to `window-preset-9` | 1 to 9 | `link-group` | L |
+  | `fusion-toggle` | H | `volume-3d` | V |
+  | `fusion-less`, `fusion-more` | [, ] | | |
+
+- **`windowPresets`** replaces the viewer's own windows of a modality. The windows in the image itself always come first.
+- **`panels`**: `series`, `findings`, `report`, `documents`. `open` is the tab the sidebar starts with, the first of the
+  list there is; the reader's own choice is neither asked for nor overwritten. `documents` can be hidden, not opened: it is
+  a window of its own, which a browser only opens on a click.
+- **`patientBar`**: `name`, `id`, `sex`, `birthDate`, `accession`, in this order. The name is put first when it is left out.
+  The tools make room for these fields. Where the bar is too narrow for that the fields have a row of their own, and when that
+  is too short too, `accession`, `sex` and `birthDate` leave it, in this order. The name's tooltip has them all, and so has **Info > Metadata** (the
+  attributes of the image on screen), which can be opened by touch and from the keyboard too.
+- **`overlay`** replaces the text of all four corners (`tl`, `tr`, `bl`, `br`): `series`, `image`, `quality`, `window`,
+  `zoom` (a click on them still opens their menu), `patientName`, `patientId`, `patientBirthDate`, `studyDate`,
+  `studyDescription`, `accession`. A prior's date, the registration, the link group and the fusion note always stay, and so
+  does the quality of an image that has lost something.
+- **`dateFormat`**: `YYYYMMDD`, `YYYY-MM-DD` (the default) or `MM/DD/YYYY`.
+- **`theme`**: the colours `primary`, `background`, `backgroundDeep`, `text`, `textMuted`, `border`, `card` and `bar`, and
+  `font`, each a CSS value. A `text` or `textMuted` that can't be seen on `bar`, `background` or `card` is refused.
+- **`notice`** is the line in the top bar, before that of `branding`; `null` is none.
+- **`allow`**, each true unless it is set to false. It hides the feature; it is no access control, which is the host's,
+  behind its sink and stores.
+  - `save`: nothing goes to the sink, drafts neither, and there is no Report tab.
+  - `measure`: no measuring tools; what was drawn stays.
+  - `keyImages`: no star, strip, menu entry or key.
+  - `registrationStore`: registrations are kept for the page only, and not offered to the study.
+  - `editOrgProtocols`: the organisation's hanging protocols can be used, not made or changed.
+  - `exportImage`, `exportMovie`: no Save Image, no Save Movie.
+
+**On other screens** ([More than one screen](#more-than-one-screen)) all of it holds too: in the windows' toolbars, panes,
+menus, keys and mouse, also in one that opens later. Two things it doesn't change there. A window whose toolbar leaves the
+patient's ID or date of birth out (`patientBar`) says them in a line of its own. And `tools.hide` with `layout` or
+`protocol` takes the menu away, not `session.layout` or a layout that is there.
+
+**What a hidden tool leaves.** Hiding a tool never hides what a pane is, or a warning: the fusion line with its colour bar
+("Fused: PT", "not aligned"), the link group, the window and the zoom stay as text, without their menus.
+
+**Switched off while it is in use.** `allow.<name>: false` counts at once, also for a dialog that is open and for work under
+way, until something has been handed to the sink or the store: the name dialog, Save Movie, the organisation's part of the
+protocol dialogs and (with `panels.hide`) the documents window close, and the status line says what wasn't done. Nothing the
+reader made is thrown away: unsaved work stays on the page and can be saved when `save` is on again.
+
+`configure` changes only what it names: an object member by member, a list as a whole. `undefined` changes nothing, and
+`null` puts the viewer's own back, for a key (`overlay: null`) or for a member of one (`theme: { bar: null }`). Two differ:
+`notice: null` is no notice, and `shortcuts: { "<command>": null }` leaves the command without a key (`shortcuts: null` puts
+every key back).
+
+Nothing in a config keeps a study from opening. An unknown key or ID, or a value of the wrong type, is named on the console
+(`[viewer] config.tools.hide: "brush" is not known`) and left out; the rest is used. Every list of IDs is in
+`viewer/src/config/schema.js`, and in the package's types (`ToolId`, `CommandId`, `PanelId`, `OverlayField` and the others).
+
+## Stores
+
+`mount(element, { stores })` says where the host keeps things. Each store is optional; one that lacks a method is named on
+the console and not used.
+
+```ts
+stores: {
+  protocols?:     { list(): Promise<Protocol[]>; create(p); update(id, p, version); remove(id); reorder(scope, ids) },
+  registrations?: { list(studyUids: string[]); put(r); remove(id, version); storeToStudy?(id) },
+  preferences?:   { load(): Promise<object>; save(partial): Promise<void> },
+  identity?:      { current(): { name: string; id?: string } | null },
+}
+```
+
+- **`protocols`**: the hanging protocols of the organisation (`scope: "org"`) and the reader (`"personal"`), beside the
+  built-in ones, which the viewer always has. `create` and `update` answer with the stored protocol; without an answer the
+  list is read again, and the change has failed when the list doesn't show it. `update` gets the whole protocol and the version the reader changed. Reject with `status: 409` when
+  the stored one is newer. Without this store the reader's protocols are kept in the browser.
+- **`registrations`**: `put` gets a record with an `id`, the same one for the same pair of frames, and random where it is
+  new. "Save registration to study" calls `storeToStudy(id)`; without that method it goes through the sink, if that takes
+  `reg`, and else isn't offered. `put`, `remove` and `storeToStudy` can refuse by rejecting or with `false`.
+  **Versions:** `put` and `remove` get the `version` of the record the reader saw. A host that keeps versions answers `put`
+  with the stored record, and rejects with `{ status: 409, registration }`, the stored one, when that is newer: it is shown,
+  and the next change carries its version. A `put` without a `version` is a new record: when there is one of that `id` or that
+  pair already, reject it the same way. (A host that gives no versions never gets one.)
+  **Made while `allow.registrationStore` was false:** such a registration stays on the page, and its version with it. Once the
+  store is allowed, the reader's next change of it, or "Save registration to study", asks `list` again and then sends it to
+  `put` as a new record. When the host has one of the pair, nothing is sent: the host's is shown, and the reader is told that
+  theirs was not saved. Resetting it removes the host's of that pair too. While the store isn't allowed, the host is asked
+  nothing, so a reset then only counts on the page.
+- **`preferences`**: the reader's own settings, `sidebarTab` and, without `identity`, `readerName`. `save` gets only what
+  changed. Without this store they are in the browser's localStorage. Never patient data.
+- **`identity`**: who reads and saves. When it gives no name, fails or doesn't answer, the viewer asks for one, and says
+  that the page didn't give it. That name counts until the viewer closes. It isn't kept, and one that this browser or the
+  host's `preferences` have from before is never used.
+
+A store that rejects, throws or never answers doesn't hold the images up. The study opens without the host's protocols when
+`list` takes over 2 seconds; a later answer only fills the menu, what is on the screen stays. Every other call has 10 seconds
+(writing a registration through the sink has no limit: the sink may ask the reader something). Failures are named on the
+console, and a change the reader made is said to have failed. After `session.close()` an answer changes nothing.
+
+A store goes before the plugin of the same name.
+
+**From the host's own buttons.** `session.hanging.edit(id)` shows a protocol in "Manage my protocols" and returns whether
+there is one. `session.hanging.saveCurrentAs({ name, scope, auto, match })` stores what is on the screens and resolves with
+the protocol; only `name` is needed. It rejects when there is nothing on the screen, when `scope` is neither `"personal"` nor
+`"org"`, when a member of `match` (`modalities`, `bodyParts`, `descriptions`) is no list of texts, and for `"org"` without
+`stores.protocols` or while `allow.editOrgProtocols` is false.
+
+## Extensions
+
+`mount(element, { extensions })` adds a host's own commands, panels, badges and lines to the viewer. An extension is
+`{ id, activate(ctx) }`; `activate` is called once the study is open.
+
+```js
+const seen = {
+  id: "host.seen",
+  activate({ session, signal }) {
+    const images = new Set();
+    session.commands.register({
+      id: "mark",
+      title: "Mark as seen",
+      icon: "eye-open",
+      shortcut: "N",
+      when: () => !!session.view.state()?.sop,
+      run: () => images.add(session.view.state().sop),
+    });
+    session.toolbar.add({ command: "mark", group: "seen" });
+    session.paneMenu.add({ command: "mark" });
+    session.overlay.add({ corner: "bl", text: (pane) => (images.has(pane.sop) ? "Seen" : null) });
+    session.before("close", () => (images.size ? true : "No image was marked as seen."));
+    signal.addEventListener("abort", () => images.clear());
+  },
+};
+const session = await mount(element, { provider, extensions: [seen] });
+```
+
+`viewer/examples/extension/` is a whole one, notes about images, which uses everything below. To try it, serve `viewer/`
+and open `examples/extension/`.
+
+**What `ctx.session` has.** Nothing else of the viewer is handed out, and everything given is a copy.
+
+| | |
+| --- | --- |
+| `commands.register({ id, title, icon?, shortcut?, when?, run })` | A command of the extension's. `icon` is the name of a Glyphicon of Bootstrap 3 (`"pencil"`). While `when()` isn't true it is shown disabled and its key does nothing. `run({ window })` gets the window it was asked in. |
+| `toolbar.add({ command, group, order? })` | A button for it, after the viewer's own; those of the same `group` are together. A title without an icon is cut at 160 px, the whole is in its tooltip. Where there is no room beside the patient's details, all of the extensions' buttons go into "More tools". |
+| `paneMenu.add({ command, order? })` | An entry at the end of a pane's menu. |
+| `panels.add({ id, title, side, mount(el), unmount(), resizable? })` | A place at the `"left"`, `"right"` or `"top"` of the images, which get smaller by it. |
+| `badges.add({ target, text(ref) })` | A short text at a `"series"` (`{ study, series }`) or a `"study"` (`{ study }`) of the series list, or at a `"pane"`. `null`: none. |
+| `overlay.add({ corner, text(pane) })` | Text in a corner of every pane (`"tl"`, `"tr"`, `"bl"`, `"br"`), past the viewer's own there; `\n` starts another line. |
+| `view.state()` | What the active pane shows: `{ pane, study, series, sop, frame, window, layout }`. |
+| `view.open(reference)` | Shows it again in the active pane: any of `study`, `series`, `sop`, `frame`, `window`, or a `measurement` by its id. Resolves with whether it is shown. |
+| `view.capture(pane?)` | What a pane shows, as a PNG `Blob`, without the text in its corners: the active one, the one with that number, or a place as `view.state()` or `text` gave it. `null` without an image, and when the pane doesn't show that image any more. |
+| `annotations.list()`, `keyImages.list()` | The measurements and the key images of the opened study. |
+| `before("close" \| "change-study", answer)` | Asked before the viewer closes, and before "Open..." leaves the study. `answer()` gives true, or `false` or a reason (or a promise of it): then the reader is asked, and can stay. |
+
+A pane is `{ pane, study, series, sop, frame }`: its number, and what is in it. `frame` counts from 1 and is null for an
+image that has one. `sop` is null where there is no one image: a plane, a volume, a grid of tiles. A line or a badge is
+taken away with the image it was about before the next one has its own. On a slide, and in the top right of a plane, the
+corners have the viewer's own parts in them: the lines are in the top left there.
+
+`text` and `when` are asked when something changes and once a second, so they have to answer at once, from what the
+extension knows already. All of an extension's together, for all panes and series, have 50 ms each time they are asked:
+over it three times running the extension is switched off. So it is after three answers of one `text` or `when` that took
+more than 50 ms each while they are asked once, but not the first time the extension is asked. While they are asked once,
+`annotations.list()` and `keyImages.list()` give the same list again, the extension's own copy: sort or change a copy of it.
+
+**A text has the room that is there.** In a corner that is four lines of all extensions together, and no more than 42% of
+the pane's width; fewer in a small pane, down to none, because the viewer's own lines and marks are neither moved nor
+covered. A line has at most 200 characters. What is left out ends in "…", and the whole of it is the text's title. Host
+text has a look of its own, which no theme changes, so that it isn't taken for a value of the viewer.
+
+**A panel's element** is in a shadow root. Neither the viewer's styles nor the page's reach it and its own don't get out:
+put them on the root (`el.getRootNode().adoptedStyleSheets = [sheet]`), or a `<link>` in the element. The colours and the
+font are those around it until the panel says otherwise. Keys typed in a field of it are no shortcuts, and a control of it
+that has the focus keeps Enter, Space, the arrows and the like, whatever commands have them.
+
+A panel is clipped: nothing in it is drawn outside, however it is placed. A menu has to fit in, or scroll. For something
+larger `ctx.session` has nothing. What the browser has works: a `<dialog>` in the panel, opened with `showModal()`, and an
+element with `popover` are drawn above the page. Open one only when the reader asked for it, as it lies over the images.
+
+**On other screens** ([More than one screen](#more-than-one-screen)) lines and badges are in the panes there too, by the
+same rules, and a pane's number counts on from window to window. Each window's toolbar has the extensions' buttons, with its
+own "More tools", and makes room for the patient's details first. One that is pressed there acts on a pane of that window:
+it makes one the active pane, if none of them is, as the viewer's own tools do. Whether it is shown disabled is, in every
+window, what `when()` says now. What it leads to:
+
+- A window that `run` opens: use `run({ window })` and `window.open(...)`, before anything is waited for. A browser lets
+  only the window that was clicked open another, and blocks it from any other.
+- Panels, the badges of studies and series, and "Switched off: ..." are on the viewer's own page only.
+- The question before closing is on the viewer's own page too, whichever window it was asked from. While it stands the
+  shortcuts do nothing in any window; the images on the other screens can be used with the mouse.
+
+A window that shows nothing any more (the viewer was closed, another one took the window) has none of their text left.
+
+**Shortcuts** are written as in `config.shortcuts`. One that the viewer has, by itself or by the config, or that another
+extension has, is left out with a line on the console that names both; the command stays, without a key. So are the
+browser's copy, cut, paste and select all. When
+`session.configure` changes the viewer's keys this is looked at again.
+
+**What the config forbids stays forbidden**: without `allow.exportImage` `capture` gives null, without `allow.keyImages`
+the list is empty. `view.open` shows only studies that are in the series list: for any other, another patient's above
+all, it answers false.
+
+**Closing.** `session.close()` asks the extensions first and resolves with false when the reader stays. "Open..." asks only
+what is there for `"change-study"`: an extension with something to lose needs both. The question is above every other
+dialog, the page's too, and while it stands only it can be used on that page. `session.close({ ask: false })` asks nobody, and takes a
+question that stands away: for signing out. Neither is anybody asked when the browser closes the page; for that the page
+has `beforeunload`. Before anything else of the viewer goes, `unmount()` is called for each panel and
+`ctx.signal` is aborted. What an extension has running of its own (timers, requests, listeners on the page) it ends then.
+
+**When one fails.** An error in any function of an extension that the viewer calls, also in a promise it gives back,
+switches that extension off: everything it added goes, its signal is aborted, and what it still calls does nothing. So
+does an answer to `before` that takes longer than 5 seconds. The reader sees "Switched off: host.seen" in the status bar,
+the console has the error. The images, the viewer's tools and the other extensions go on, and the viewer closes without
+it.
+
+That is meant for mistakes, not for what can go wrong in good order. A request that fails in `run` is an error like any
+other: uncaught, it takes the extension with it, and what the reader had typed in its panel. Catch it and say it in the
+panel, as the example does. What an extension's own timers or listeners throw is the page's: the viewer doesn't see it.
+
+An extension runs in the page, with the page's rights. This keeps its errors away from the images; it doesn't confine
+code the host doesn't trust. The element of a panel, for one, is in the viewer's own document, and from it an extension
+can get anywhere in it. What isn't in `ctx.session` is no promise, and can be another thing in the next version.
+
+## Prior studies
+
+The prior a hanging protocol shows is the most recent earlier study of the same kind of modality and body region.
+
+Spine studies also have levels: cervical, thoracic, lumbar (with the sacrum and coccyx), or all of them for a whole
+spine or scoliosis study. Two spine studies that both name a level, in the study description or Body Part Examined, by
+name, abbreviation or vertebra, have to share one: a lumbar spine is never hung beside a cervical one. A word that
+could be a level written short or wrongly ("CERVICAL SPINE/THRC") leaves the study's level open: it's never refused
+for it, but comes after an earlier study of the same level. Any other word, or a Body Part Examined that isn't a spine
+level, makes no difference.
+
+"Spine complete" is the whole spine where the description names no level; on radiographs, a level in Body Part Examined
+wins over it.
+
+## What to fetch first, without a viewer
+
+`dcmnorm-viewer/hanging` (`viewer/src/hanging/index.js`) is an ES module with the viewer's hanging protocols and prior selection and nothing else:
+no DOM, no WebGL, no request. Load it in a page, a worker or Node to fetch a study before it is opened. It runs the
+viewer's own rules, so what it answers is what the viewer does when it opens the study. In a page or a worker it leaves
+four names on `globalThis`, by which its own parts find each other: `DVPrivateTags`, `DVStudyStoreApi`, `DVHangingRules`
+and `DVSeriesParts`. A viewer on the same page is not affected.
+
+```js
+import { planOpen, selectPrior, selectProtocol, validate, describe } from "dcmnorm-viewer/hanging";
+
+const { priors, order, priorOrder } = planOpen({
+  current: { summary, headers },           // headers: DICOM JSON (PS3.18 F.2)
+  candidates: [otherStudySummary],         // the patient's other studies
+  priorHeaders: { [studyUid]: headers },   // of the candidates whose headers you have
+  protocols,                               // the organisation's and the reader's; the built-in ones are always there
+  station: { screens: [{ role: "primary" }, { role: "viewer" }] },
+  complete: [studyUid],                    // studies whose every instance is among the headers given; may be left out
+});
+```
+
+- A summary is `StudySummary` of the [host contract](viewer-host-contract.md) (3.1). The rules read `studyInstanceUID`,
+  `studyDate`, `studyTime`, `studyDescription`, `modalities` and `bodyParts`. A study without `studyDate` is never a
+  prior.
+- Once you give headers of the current study, they choose its protocol and prior, as in the viewer; its summary is used
+  only while there are none. So keep the study-level attributes (Study Date, Study Description) in the headers.
+- `priors`: the studies that will be hung, at most one today. Empty when the protocol for the study shows no prior, when
+  no candidate fits, or when the prior's headers don't have the same Patient ID and birth date.
+- `order`: the current study's images, the one needed first at the top. `priorOrder[uid]` is the prior's, empty until
+  you give its headers. An item is `{ sop?, series?, frames?: [first, count], priority }`.
+
+**The order** is the list's. Fetch in that order, not by `priority`, which only says how the viewer would ask for the
+item:
+1. One image of each series: those on screen, pane by pane (`interactive`), then the others (`thumbnail`). A multi-frame
+   image gives its first frame.
+2. The rest of the series on screen (`visible`), of the series a reader opens next (`next`), and of the others, nearest
+   first (`background`). For a prior, only the series on screen.
+3. FOR PROCESSING images, unless they are on screen.
+
+Reports, key object selections, presentation states and registrations are not listed: the viewer reads them from their
+headers.
+
+**Headers.** One per series is enough. Include Number of Series Related Instances (0020,1209) when you have it: the
+largest stack is hung first, and only the count says which that is. An image whose header you gave is listed by `sop`; the
+ones you gave no header for are listed together, as their `series`. With every header given, name the study in
+`complete` (or give the count in each header), and nothing is listed by `series`. The same input always gives the same
+output.
+
+`selectProtocol(study, protocols)` gives the protocol for `{ modalities, bodyParts, description }`.
+`selectPrior(current, related)` gives the prior's summary, or `null` (see [Prior studies](#prior-studies)).
+`validate(protocol)` gives `{ valid, errors }`, and `describe(protocol)` one line of text.
+
+`viewer/src/hanging/vectors.json` has inputs with their expected answers (`spineLevels`, `priors`, `planOpen`) and names
+of one spine level (`spineNames`), for a host that checks code of its own against these rules.
 
 ## Preparing without a viewer
 
-`viewer/src/prepare/index.js` does the work of opening a study before anyone opens it, in a page that
+`dcmnorm-viewer/prepare` (`viewer/src/prepare/index.js`) does the work of opening a study before anyone opens it, in a page that
 shows nothing, and gives the results to the host to store. It uses the viewer's own decode workers and assembly, has no DOM
-or WebGL and sets no global. It is an ES module that loads dcmnorm-wasm as it is imported. The contract is
+or WebGL and sets no global. It is an ES module that loads dcmnorm-wasm as it is imported. When that fails, the import works
+all the same, and `createPreparer` and `canDecode` throw `DV_LOAD_FAILED` until `await load()` has worked. The contract is
 [viewer-host-contract.md](viewer-host-contract.md) 5.1, 5.2 and 12.
 
 ```js
-import { createPreparer, canDecode } from "./src/prepare/index.js";
+import { createPreparer, canDecode } from "dcmnorm-viewer/prepare";
 
 const preparer = createPreparer({ workers: 2, maxMemoryBytes: 512 * 1024 * 1024 });
 const { listing, instances } = await handle.snapshot();
@@ -301,8 +924,8 @@ slide image, and videos. `formats()` has no `video`.
 
 `run` rejects with `DV_DATA_PENDING` (bytes or a header that aren't there yet; `needBytes` where it is known),
 `DV_STORAGE_FAILED`, `DV_DATA_DAMAGED`, `DV_PLAN_MISMATCH` (the files are not what their headers said: plan again),
-`LOCAL_FILE_TOO_LARGE`, `LOCAL_WORKER_FAILED` (the worker crashed on the item, or was at one job for 60 s; the next item
-gets another), `DV_WORKERS_UNAVAILABLE` (no worker could be started, which says nothing of the item; the next `run` tries
+`LOCAL_FILE_TOO_LARGE`, `LOCAL_WORKER_FAILED` (the worker crashed on the item, or was silent at one job for 60 s, not counting
+a read of the files; the next item gets another), `DV_WORKERS_UNAVAILABLE` (no worker could be started, which says nothing of the item; the next `run` tries
 again; exported as `WORKERS_UNAVAILABLE`), `LOCAL_SOURCE_CLOSED` (after `close()`), or the signal's reason.
 
 Idle workers stay for the next item. `setLimits({ workers: 0 })` ends them at once, and a busy one after its job; `close()`
@@ -501,6 +1124,31 @@ The audit found no control that is shown but greyed out in every MPR and 3D stat
 linked), so no MPR or 3D tool is hidden beyond the table: those columns have no greyed-out-forever entries ("–"). Scroll is shown, and greyed out, on a
 document that is the only instance of its series.
 
+## Wheel across series, reference lines, 3D redraw
+
+- **Wheel.** At the last image of a projection X-ray series (CR, DX, MG, IO, PX, RG) or of a series of one image, the
+  wheel goes on to the next series that has images; at the first image it goes back to the previous series, opened on
+  its last image (and last frame). CT, MR and other stacks stop at their ends, and so does a series of multi-frame
+  images (tomosynthesis, multi-frame PX or RG), also while cine plays. Passed over: reports (SR), key-image views,
+  presentation states, slides, modality DOC, and Secondary Capture objects of Conversion Type SD (scanned documents)
+  whatever the modality; saved images and reformats (SC, OT) are landed on. One series per flick: after a crossing the
+  pane ignores the wheel while the series loads and until 350 ms have passed since it loaded and 150 ms since the last
+  wheel event (a touchpad's momentum goes on for a second or more; a change of direction does not end the wait).
+  Choosing a series by any other means ends the wait at once, and a load that does not settle in 5 s no longer holds
+  the wheel. An event with no vertical movement (a horizontal swipe, Shift+wheel) does nothing, in any tool (Zoom, MPR and 3D too). A Scroll drag is
+  unchanged. A series the reader chose (the wheel, the next and previous series buttons, a thumbnail, a report's image
+  reference, a key image, a measurement of the Findings tab) stays in its pane when a host's other screens
+  come later and the protocol is fitted again: the main window keeps as many panes as that takes. The same goes for MPR
+  or 3D the reader opened in a pane the protocol hung without it, and for an overlay the reader fused or removed.
+  `src/viewer/wheel-series.js`.
+- **Reference lines.** Linked panes draw only the reference line of the pane last scrolled, or last clicked with the
+  crosshair, and that pane draws none. Until a pane is scrolled or clicked, and again when that pane leaves the link, the
+  source is the active pane. "Lines from every pane" in the Link panel (off) draws every pane's line in every other.
+  Panes of parallel planes draw nothing of each other (no ring); crossing planes keep their line and the crosshair
+  keeps its marker.
+- **3D.** When a finer volume arrives while the pane shows MPR or 3D, that view is drawn again at once; the upload
+  resizes, and so clears, the canvas of a pane that shrank meanwhile.
+
 ## Whole slide images
 
 A VL Whole Slide Microscopy series (SOP class 1.2.840.10008.5.1.4.1.1.77.1.6) opens as one slide in a deep-zoom viewport,
@@ -612,11 +1260,12 @@ pane's menu and in its image line's menu offers 1×1 (off), 1×2, 2×2, 3×3 and
   changes (once a W/L drag stops; the tile keeps its last render meanwhile).
 - Tiles are full-resolution textures. A 4×4 grid of very large images (full-field mammograms) can hold more than the
   256 MiB tile cache on screen: the tiles on screen are never evicted.
-- A presentation state's crop and annotations, and non-square pixel aspect ratios, are not applied per tile.
+- A presentation state's crop and annotations are not applied per tile.
+- An image's pixels are square on screen in 2D, in a tile as in 1×1 and whatever the image is drawn from (its own
+  texture, the series' volume or the source's render), also when its Pixel Spacing says otherwise. MPR and 3D have the
+  patient's proportions.
 - Tile mode is not offered on a slide, in MPR or 3D, or with fusion; turning any of those on turns it off. Choosing
   another series turns it off too.
-- Tiles are drawn by the slide viewport's tile layer, which samples texel-centred; the 1×1 view's frame shader does
-  not, so a tile can sit half a source pixel off the same image in 1×1.
 - Overlays: each tile shows its image's overlays as the source draws them (a graphic overlay plane is burned into that
   image's render). Hiding an overlay, or choosing which to show, is a 1×1 setting.
 - Measurements belong to the tile they are drawn on and are saved as in 1×1. ROI statistics are read in 1×1 only: a
@@ -685,10 +1334,6 @@ Save Movie writes an MP4 file (H.264), which is downloaded. The viewer's own ren
 A host source with the `movie` capability makes a multi-frame image's movie itself, at the chosen rate (`studies.movie`),
 unless the pane is inverted. From a source without it, and in 3D, the browser encodes.
 
-A host page with its own markup needs the two scripts of `viewer/app/index.html`, `src/viewer/movie-save.js` and
-`src/core/movie/movie-encoder.js`: without the first there is no Save Movie, also not for a source with `movie`. It needs
-the module script `src/core/viewer-core/register.js` in any case: the series list is built with it.
-
 The encoder is behind `viewer/src/core/movie/movie-writer.js`, the only file that knows `MovieWriter`.
 
 ## What the viewer reads
@@ -699,10 +1344,17 @@ Measurements and key-image objects the viewer saved: measurements are GSPS objec
 ignored.
 
 **Host StudySource:** a host's remote source plugs in through `DVStudySource.register("remote", factory)` and
-`DcmnormViewer.start({ source: { kind: "remote", options } })`. The viewer keeps the capability-gated remote paths:
+`mount(element, { source: { kind: "remote", options } })`. The viewer keeps the capability-gated remote paths:
 - lossy render first;
 - `mprReformat`;
 - `movie` (see [Save Movie](#save-movie)).
+
+A source that knows which studies are one patient's has `samePatient(openStudyUid, studyUid)`, which answers at once with
+`true` or `false`. It is the only question then: the studies' own Patient ID, birth date and name aren't compared. It is
+asked for every study but the open one that is to be shown (a pane, an overlay, a protocol's prior, documents), and again
+while it is on screen, so an answer that changes counts. Without it the viewer compares the headers ("More than one
+screen", patient safety, rule 1). Panes of two studies with different Patient IDs are still not registered to each other:
+they link by position only within one frame of reference.
 
 **Headers as DICOM JSON:** an instance's header may come as standard DICOM JSON (PS3.18 F.2, no Pixel Data) instead of
 being parsed from its file (`src/core/index/dicom-json.js`). `flatFromDicomJson(dcmnorm, dicom)` converts it with
@@ -715,6 +1367,37 @@ attributes of groups 0008, 0018, 0020 and 0040 (an absent one was removed: the f
 out), and the file's for everything else (group 0028, transfer syntax, functional groups, geometry, Pixel Data).
 `headerResult` (`src/core/index/header-result.js`) makes the index entry from such a header before its file is there. An item of
 the decode worker's `header` op takes one too (`dicom`): its answer then has the two merged.
+
+## Dates and the documents window
+
+**Dates.** Every date the viewer writes (the patient bar's birth date, the series list, a prior's label such as `PRIOR 2024-03-05`,
+the documents window, the study picker) goes through `DVDateFormat` (`src/viewer/date-format.js`):
+
+- `DVDateFormat.set("YYYYMMDD" | "YYYY-MM-DD" | "MM/DD/YYYY")` sets the format and returns whether it was taken: an unknown one is
+  named on the console and ignored. The default is `YYYY-MM-DD`, as before. `get()` returns it, `onChange(fn)` calls `fn` after a
+  change: the viewer writes every date on the screen again. A host sets it with `config.dateFormat`, which lasts for the session.
+- `DVDateFormat.format(da)` writes a whole, real calendar date (eight digits, a month 1 to 12 and a day that month has, leap years included) in the format. Anything else
+  is shown **as stored**: a year only, `2026.12.01`, month 13, text. A missing date is empty.
+
+**Documents.** The patient bar shows **Documents (N)** when the study of the active pane holds Encapsulated PDFs or Secondary Capture
+images (`src/viewer/documents-window.js`). The button opens a window of its own: an empty same-origin popup that the viewer fills and
+drives, so it also exists in a viewer of local files. N is the number of rows the window lists: one per PDF or SC image, in the series
+list's order, titled by the document's own title, else its series description.
+
+- Its title and name carry the patient and the study: `Documents - SYNTHETIC ALPHA - CT CHEST, 2026-11-01`.
+- It follows the active pane's study. Another study in the active pane, another opened study, or a patient other than the opened
+  study's closes it in the same turn, before the new study's first image is drawn. It shows nothing of another patient: the rule is
+  that of the panes ("More than one screen", patient safety, rule 1).
+- It closes with the viewer (`DVDocumentsWindow.destroy()` when the session closes, which also removes the button and every listener
+  the viewer added, and the page's `pagehide`), and releases what it drew. A window the user closed is forgotten. A read that
+  finishes after the window closed, the study changed or the session ended draws nothing and makes no blob URL.
+- A Secondary Capture object with several frames (scanned pages) shows every frame, one under the other, each read when it comes
+  near the visible part. A saved object that joins the study updates the count and an open window at once.
+- The popup's styles are a constructed stylesheet of its own, not a `<style>` element, so a host page whose policy forbids inline styles
+  still gets a styled window. The window's document is not inside the viewer's element: the viewer builds its elements with the
+  popup's own document and finds none of them by id.
+- A browser that blocks the popup gets the status line "The documents window was blocked by the browser. Allow pop-ups for this page
+  and try again."; the viewer goes on.
 
 ## The window of an image that has none
 
@@ -739,9 +1422,10 @@ Such a range is not a window that anybody set: a saved measurement or view of th
   doesn't apply the LUT, `dcmnorm` does.
 - **Windows below 1.** A window that the reader sets by dragging is the DICOM linear one, which has no widths below 1. An
   image of very small values (a rescale slope of 0.001) opens in its own range, but can't be adjusted finely by a drag.
-- **Multi-window.** The local viewer has no multi-window reading station. A host that adds secondary screens gets the
-  same viewport-kind toolbar and context menu there as in the main window (see
-  [Tools by viewport kind](#tools-by-viewport-kind)).
+- **Multi-window.** The viewer's own page has one window; more need a host
+  (see [More than one screen](#more-than-one-screen)). Dialogs (metadata, saving, the histogram) and the status line are
+  in the page's own window, also for a pane on another screen. `session.layout` doesn't set oblique planes, tiles or
+  zoom and window.
 - **Thumbnails.** When a series' thumbnail is replaced while the page is open (a reload adds a THUMBNAIL level, a
   key image's picture changes), the earlier picture's object URL is not revoked: an image on the page may still show
   it. Each is one small JPEG, held until the page closes.

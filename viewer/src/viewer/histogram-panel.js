@@ -19,6 +19,7 @@
  * viewport-grid.js's `_wireGlobalToolbar()` (mirrors how that file dispatches to
  * `c.showSelectedInstanceMetadata()` for the neighboring "Metadata" button).
  */
+(function (DV, $) {
 
 // The most recently fetched frame's channel histograms (length 1 grayscale, or 3 red/green/blue),
 // kept around so toggling log/linear scale (and redrawing the hover highlight) redraws instantly
@@ -107,7 +108,7 @@ async function hgpFetchFrameChannels(controller, frameIndex, binCount) {
 
 function hgpRedraw(useLogScale) {
   if (!hgpLastChannels) return;
-  hgpDrawHistogram(document.getElementById("histogram-canvas"), hgpLastChannels, useLogScale, hgpHoveredBinIndex);
+  hgpDrawHistogram(DV.byId("histogram-canvas"), hgpLastChannels, useLogScale, hgpHoveredBinIndex);
   $("#histogram-stats").text(hgpFormatStats(hgpLastChannels));
 }
 
@@ -117,12 +118,15 @@ async function hgpLoadAndRender(controller, frameIndex) {
   $("#histogram-tooltip").hide();
   $("#histogram-stats").text("Loading…");
   try {
-    hgpLastChannels = await hgpFetchFrameChannels(controller, frameIndex, binCount);
+    const channels = await hgpFetchFrameChannels(controller, frameIndex, binCount);
+    if (controller.destroyed) return;
+    hgpLastChannels = channels;
     hgpRedraw($("#histogram-log-toggle").is(":checked"));
   } catch (error) {
+    if (controller.destroyed) return;
     hgpLastChannels = null;
     $("#histogram-stats").text(`Failed to load histogram: ${(error && error.message) || error}`);
-    const canvas = document.getElementById("histogram-canvas");
+    const canvas = DV.byId("histogram-canvas");
     canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height);
   }
 }
@@ -188,10 +192,11 @@ function hgpHandleCanvasHover(event) {
 }
 
 function hgpPositionTooltip($tooltip, canvas, event) {
-  const wrapRect = canvas.parentElement.getBoundingClientRect();
+  const wrapRect = DV.ownRect(canvas.parentElement);
+  const at = DV.ownPoint(event);
   $tooltip.css({
-    left: `${event.clientX - wrapRect.left}px`,
-    top: `${event.clientY - wrapRect.top}px`,
+    left: `${at.x - wrapRect.left}px`,
+    top: `${at.y - wrapRect.top}px`,
   });
 }
 
@@ -235,3 +240,13 @@ function hgpShowHistogram(controller) {
     .on("mousemove.histogram", hgpHandleCanvasHover)
     .on("mouseleave.histogram", hgpHandleCanvasLeave);
 }
+
+// The viewer closes: the histogram last shown was its study's.
+function closeHistogram() {
+  hgpLastChannels = null;
+  hgpHoveredBinIndex = null;
+}
+
+// What other files use.
+Object.assign(DV, { hgpShowHistogram, closeHistogram });
+})((globalThis.DV = globalThis.DV || {}), globalThis.DV.$);

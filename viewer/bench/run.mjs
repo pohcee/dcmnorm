@@ -62,14 +62,14 @@ async function slideSmoke(ctx, port, files) {
     await page.goto(`http://127.0.0.1:${port}/app/index.html`);
     const t0 = Date.now();
     await page.locator("#local-input-files").setInputFiles(files);
-    const active = () => { const c = typeof viewportGrid !== "undefined" && viewportGrid && viewportGrid.activeController; return !!(c && c.slideViewport && c.slideViewport.active); };
+    const active = () => { const c = typeof DV.viewportGrid !== "undefined" && DV.viewportGrid && DV.viewportGrid.activeController; return !!(c && c.slideViewport && c.slideViewport.active); };
     await page.waitForFunction(active, null, { timeout: 120000 });
     const slideOpenMs = Date.now() - t0;
-    await page.evaluate(() => viewportGrid.activeController.slideViewport._idleForTest());
-    await page.evaluate(() => viewportGrid.activeController.slideViewport.zoomTo("1:1"));
-    await page.evaluate(() => viewportGrid.activeController.slideViewport._idleForTest());
+    await page.evaluate(() => DV.viewportGrid.activeController.slideViewport._idleForTest());
+    await page.evaluate(() => DV.viewportGrid.activeController.slideViewport.zoomTo("1:1"));
+    await page.evaluate(() => DV.viewportGrid.activeController.slideViewport._idleForTest());
     const out = await page.evaluate(() => {
-      const s = viewportGrid.activeController.slideViewport;
+      const s = DV.viewportGrid.activeController.slideViewport;
       const memory = performance.memory ? performance.memory.usedJSHeapSize : 0;
       return {
         slideTileRequests: window.__dvSource.requestLog.filter((r) => r.action === "studies.wsiTile").length,

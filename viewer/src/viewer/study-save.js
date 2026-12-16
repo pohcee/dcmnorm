@@ -97,6 +97,7 @@
   else root.DVStudySave = api;
 })(typeof globalThis !== "undefined" ? globalThis : this, function (root) {
   "use strict";
+  const DV = (globalThis.DV = globalThis.DV || {});
 
   const DEBOUNCE_MS = 500;
   const LOAD_POLL_MS = 500;
@@ -138,7 +139,7 @@
   const measurementSave = () => dep("measurementSave", "DVMeasurementSave");
   const identityApi = () => dep("identityApi", "DVIdentity");
   const hooksApi = () => dep("hooks", "DVHooks");
-  const keyImagesApi = () => dep("keyImages", "KeyImages");
+  const keyImagesApi = () => (ctx && ctx.deps.keyImages) || DV.KeyImages || null;
   function downloadSinkClass() {
     if (ctx && ctx.deps.DownloadSink) return ctx.deps.DownloadSink;
     return root.DVSinks && root.DVSinks.DownloadSink ? root.DVSinks.DownloadSink : null;
@@ -146,8 +147,9 @@
   const later = (fn, ms) => ((ctx && ctx.deps.setTimeout) || setTimeout)(fn, ms);
   const cancel = (id) => ((ctx && ctx.deps.clearTimeout) || clearTimeout)(id);
 
-  function setStatus(text) {
-    if (!ctx) return;
+  // Of the study `c`: nothing once it is closed (the status line is the page's, or the next study's).
+  function setStatus(c, text) {
+    if (!c || ctx !== c) return;
     ctx.status = text;
     statusCount += 1;
     ctx.statusSeq = statusCount;
@@ -160,8 +162,11 @@
   }
 
   function defaultSetStatus(text) {
-    if (typeof root.setStatusText === "function") root.setStatusText(text);
+    if (typeof DV.setStatusText === "function") DV.setStatusText(text);
   }
+
+  // What `promise` gives, or undefined as soon as the study `c` is closed.
+  const unlessClosed = (c, promise) => Promise.race([promise, c.closed]);
 
   // ---- the study ----
 
@@ -301,16 +306,16 @@
       if (dropped.length) {
         const why = "its draft could not be made";
         if (refuseUnkept) {
-          setStatus(`The name was not changed: ${prevName}'s unsaved ${partsText(dropped)} could not be kept as a draft (${why}); save them first`);
+          setStatus(c, `The name was not changed: ${prevName}'s unsaved ${partsText(dropped)} could not be kept as a draft (${why}); save them first`);
           return { refused: true };
         }
         hold(dropped);
-        setStatus(`${prevName}'s unsaved ${partsText(dropped)} could not be kept as a draft (${why}): they stay on the page, held for ${prevName} and not saved as yours; ${keepText(prevName)}`);
+        setStatus(c, `${prevName}'s unsaved ${partsText(dropped)} could not be kept as a draft (${why}): they stay on the page, held for ${prevName} and not saved as yours; ${keepText(prevName)}`);
       }
       if (unkept !== null) {
         const others = ["keyImages", "report"].filter((n) => parts.has(n) && savableOrUnknown(parts.get(n)));
         if (others.length && refuseUnkept) {
-          setStatus(`The name was not changed: ${prevName}'s unsaved ${partsText(others)} could not be kept as a draft (${unkept}); save them first`);
+          setStatus(c, `The name was not changed: ${prevName}'s unsaved ${partsText(others)} could not be kept as a draft (${unkept}); save them first`);
           return { refused: true };
         }
         hold(others);
@@ -322,7 +327,7 @@
         if (others.length) {
           said.push(`${prevName}'s unsaved ${partsText(others)} could not be kept as a draft (${unkept}): they stay on the page, held for ${prevName} and not saved as yours; ${keepText(prevName)}`);
         }
-        if (said.length) setStatus(said.join("; "));
+        if (said.length) setStatus(c, said.join("; "));
       } else {
         // Records never saved (no GSPS, no owner) leave the session; the rest (stored, or stored and edited since) go
         // read-only under the previous user's name.
@@ -389,8 +394,8 @@
     if (ctx !== c) return {};
     const said = broughtText(brought);
     const over = kiOverNow();
-    if (said || over) setStatus([said && `Your earlier unsaved work was brought in: ${said}`, over].filter(Boolean).join("; "));
-    if (brought.reportKept) setStatus("An earlier unsaved report version was kept in your draft; the newer one is on the page");
+    if (said || over) setStatus(c, [said && `Your earlier unsaved work was brought in: ${said}`, over].filter(Boolean).join("; "));
+    if (brought.reportKept) setStatus(c, "An earlier unsaved report version was kept in your draft; the newer one is on the page");
     return { brought: said ? brought : null };
   }
 
@@ -483,7 +488,7 @@
       byUser.set(hold.name, [...(byUser.get(hold.name) || []), p.name]);
     }
     if (!byUser.size) return false;
-    setStatus([...byUser].map(([who, n]) => `${heldSaid(who, n.sort())} discarded`).join("; "));
+    setStatus(c, [...byUser].map(([who, n]) => `${heldSaid(who, n.sort())} discarded`).join("; "));
     heldChanged(c);
     return true;
   }
@@ -1408,7 +1413,20 @@
   // ---- drafts ----
 
   // Both: a draft written that can never be read back would take work off the page for good.
-  const canDraft = (c) => !!(c && c.sink && typeof c.sink.saveDraft === "function" && typeof c.sink.loadDraft === "function");
+  // config.allow.save: without it nothing goes to the sink, drafts neither; what is on screen stays.
+  const offered = () => !DV.viewerConfig || DV.viewerConfig.allowed("save");
+  // Asked again right before anything goes to the sink: the host may take saving away while a save waits for the name, the
+  // study or the image. -> whether it has, with the status line saying so.
+  const SWITCHED_OFF = "saving was switched off";
+  const allowed = (what) => !DV.viewerConfig || DV.viewerConfig.allowed(what.key);
+  function stopped(c, what) {
+    if (offered() && (!what || allowed(what))) return false;
+    setStatus(c, `Not saved: ${offered() ? what.off : SWITCHED_OFF}`);
+    return true;
+  }
+  const REGISTRATIONS = { key: "registrationStore", off: "storing registrations was switched off" };
+  const switchedOff = (list) => list.map((o) => ({ sopInstanceUid: o && o.sopInstanceUid, error: SWITCHED_OFF, kind: o && o.kind }));
+  const canDraft = (c) => offered() && !!(c && c.sink && typeof c.sink.saveDraft === "function" && typeof c.sink.loadDraft === "function");
 
   function draftProblem(c, error, clearing) {
     const code = error && error.code;
@@ -1416,15 +1434,15 @@
       // Clearing after a save, or storage that was never there: nothing the user can act on beyond saving.
       if (!clearing && !c.unavailableShown) {
         c.unavailableShown = true;
-        setStatus("Drafts are unavailable in this browser; save to keep your work");
+        setStatus(c, "Drafts are unavailable in this browser; save to keep your work");
       }
       return;
     }
     if (clearing) return;
     c.lastError = { kind: "draft", error };
-    if (code === "DV_DRAFT_TOO_LARGE") setStatus("Unsaved work is too large to keep as a draft; save it to the study");
-    else if (code === "DV_DRAFT_QUOTA") setStatus("Browser storage is full; unsaved work is not kept as a draft; save it to the study");
-    else setStatus(`Unsaved work could not be kept as a draft (${msg(error)}); save it to the study`);
+    if (code === "DV_DRAFT_TOO_LARGE") setStatus(c, "Unsaved work is too large to keep as a draft; save it to the study");
+    else if (code === "DV_DRAFT_QUOTA") setStatus(c, "Browser storage is full; unsaved work is not kept as a draft; save it to the study");
+    else setStatus(c, `Unsaved work could not be kept as a draft (${msg(error)}); save it to the study`);
   }
 
   // The draft is one per study with every user's work under their own key (the identity key; "" for work made before any
@@ -1638,7 +1656,7 @@
       }
       if (names.length) said.push(`${heldSaid(h.name, names.sort())} kept in ${h.name}'s draft; the page shows your own work again`);
     }
-    if (said.length) setStatus(said.join("; "));
+    if (said.length) setStatus(c, said.join("; "));
     heldChanged(c);
   }
 
@@ -1719,7 +1737,7 @@
         const brought = adoptEntry(c, entries[c.me], c.me);
         const said = broughtText(brought);
         const over = kiOverNow();
-        if (said || over) setStatus([said && `Your earlier unsaved work was brought in: ${said}`, over].filter(Boolean).join("; "));
+        if (said || over) setStatus(c, [said && `Your earlier unsaved work was brought in: ${said}`, over].filter(Boolean).join("; "));
         if (snap.key === c.me) snap = draftSnapshot(c);
       }
     }
@@ -1753,6 +1771,11 @@
       const merged = entries[owner] ? mergeEntries(h.entry, entries[owner]) : h.entry;
       delete merged._merge;
       entries[owner] = merged;
+    }
+    if (!offered()) {
+      // Switched off while the stored draft was read: the work stays in memory, and is written when it is on again.
+      c.lastDraftError = new Error(SWITCHED_OFF);
+      return false;
     }
     try {
       await c.sink.saveDraft(c.studyUid, Object.keys(entries).length ? { v: 2, users: entries } : null);
@@ -1923,13 +1946,14 @@
 
   // ---- storing ----
 
-  // Adds what was stored to the open study and re-reads its metadata. -> a note for the status line, or "".
+  // Adds what was stored to the open study and re-reads its metadata. -> a note for the status line, or "". Once the
+  // study is closed its source answers no more (session-source.js): the save ends then, not waiting for it.
   async function joinStudy(c, stored) {
     let note = "";
     const src = c.source;
     if (src && typeof src.can === "function" && src.can("addObjects") && typeof src.addObjects === "function") {
       try {
-        const r = await src.addObjects(stored);
+        const r = await unlessClosed(c, src.addObjects(stored));
         // A stored object the source files under another study or patient is never shown with this one: say so.
         const elsewhere = r && Array.isArray(r.skipped) ? r.skipped.filter((s) => s && s.reason === "other_study").length : 0;
         if (elsewhere) note = `; ${plural(elsewhere, "object")} not shown in this study (the source files it under another study or patient)`;
@@ -1939,7 +1963,9 @@
       }
     }
     try {
-      if (c.studyStore && typeof c.studyStore.reloadStudyMetadata === "function") await c.studyStore.reloadStudyMetadata(c.studyUid);
+      if (c.studyStore && typeof c.studyStore.reloadStudyMetadata === "function") {
+        await unlessClosed(c, c.studyStore.reloadStudyMetadata(c.studyUid));
+      }
     } catch (error) {
       note = "; not shown in the study yet";
     }
@@ -2041,13 +2067,13 @@
     const heldOnly = () => {
       const held = heldText(selected);
       if (!held) return null;
-      setStatus(`Not saved: ${held}`);
+      setStatus(c, `Not saved: ${held}`);
       return emptyResult({ cancelled: true });
     };
     // Held work goes on to the identity: the user may be its owner again.
     if (!toBuild.length && !heldText(selected)) {
       const result = emptyResult({ skipped: selected.flatMap((p) => (dirtyOf(p).unsavable ? skippedOf(p) : [])) });
-      setStatus(describe(c, result, verbOf(c.sink)));
+      setStatus(c, describe(c, result, verbOf(c.sink)));
       await finishDraft(c);
       return result;
     }
@@ -2056,12 +2082,13 @@
     try {
       who = await identityApi().ensure(c.identity, { doc: root.document });
     } catch (error) {
+      if (stopped(c)) return emptyResult({ cancelled: true });
       if (error && error.name === "AbortError") {
-        setStatus("Not saved: no name was given");
+        setStatus(c, "Not saved: no name was given");
         return emptyResult({ cancelled: true });
       }
       c.lastError = { kind: "identity", error };
-      setStatus(`Not saved: ${msg(error)}`);
+      setStatus(c, `Not saved: ${msg(error)}`);
       return emptyResult();
     }
     if (ctx !== c) return emptyResult();
@@ -2071,7 +2098,7 @@
     // Naming oneself brought earlier unsaved work in (a merge): nothing is stored by this click, so none of it is stored
     // unseen; the user checks it and saves again.
     if (became.brought) {
-      setStatus(`Not saved yet: your earlier unsaved work was brought in (${broughtText(became.brought)}); check it and save again`);
+      setStatus(c, `Not saved yet: your earlier unsaved work was brought in (${broughtText(became.brought)}); check it and save again`);
       return emptyResult({ cancelled: true });
     }
     // The user may have changed (the host's identity): what is theirs to save, again.
@@ -2079,7 +2106,7 @@
     if (!toBuild.length) {
       const refused = heldOnly();
       if (refused) return refused;
-      setStatus(describe(c, emptyResult(), verbOf(c.sink)));
+      setStatus(c, describe(c, emptyResult(), verbOf(c.sink)));
       await finishDraft(c);
       return emptyResult();
     }
@@ -2088,21 +2115,23 @@
     try {
       await objectsReady(c);
       const e = entry();
-      if (e && e.loadPromise) await e.loadPromise;
+      if (e && e.loadPromise) await unlessClosed(c, e.loadPromise);
       metadata = currentMetadata();
       if (!metadata) throw new Error("the study is not loaded yet");
     } catch (error) {
       c.lastError = { kind: "objects", error };
-      setStatus(`Not saved: ${msg(error)}`);
+      setStatus(c, `Not saved: ${msg(error)}`);
       return emptyResult();
     }
     // The user changed while this save waited (the host's identity, picked up by a metadata change): the fields are
     // theirs now, so nothing is built under the name this save started with.
     if (ctx !== c) return emptyResult();
     if (c.me !== who.key) {
-      setStatus("Not saved: the user changed while saving; save again");
+      setStatus(c, "Not saved: the user changed while saving; save again");
       return emptyResult({ cancelled: true });
     }
+    // From here to the sink nothing is waited for.
+    if (stopped(c)) return emptyResult({ cancelled: true });
 
     const now = new Date();
     const build = { facts: factsOf(metadata), metadata, user: who.key, by: who.name, now, saveId: newSaveId(now) };
@@ -2168,7 +2197,10 @@
       failed.push(...enc.failed);
       h.sops.push(...objs.map((o) => o.sopInstanceUid));
     }
-    if (moreEncoded.length && ctx === c) {
+    if (moreEncoded.length && ctx === c && !offered()) {
+      res.failed.push(...switchedOff(moreEncoded));
+      encoded = [...encoded, ...moreEncoded];
+    } else if (moreEncoded.length && ctx === c) {
       const moreSupersedes = supersedesOf(moreEncoded);
       const res2 = await storeThrough(c.sink, moreEncoded, moreSupersedes, { sameSave: true });
       res.stored.push(...res2.stored);
@@ -2183,6 +2215,7 @@
     const storedSet = new Set(res.stored);
     const storedObjects = encoded.filter((o) => storedSet.has(o.sopInstanceUid));
     const note = storedObjects.length ? await joinStudy(c, storedObjects) : "";
+    if (ctx !== c) return { stored: res.stored, failed, skipped };
 
     c.lastError = null;
     noteFailures(c, encoded, failed, supersedes, handlers);
@@ -2190,7 +2223,7 @@
     const result = { stored: res.stored, failed, skipped };
     let text = describe(c, result, verbOf(c.sink)) + note;
     if (buildError) text += `; ${buildError.kind} could not be built (${msg(buildError.error)})`;
-    setStatus(text);
+    setStatus(c, text);
     await finishDraft(c);
     return result;
   }
@@ -2227,6 +2260,7 @@
   function save(opts = {}) {
     const c = ctx;
     if (!c) return Promise.resolve(emptyResult());
+    if (stopped(c)) return Promise.resolve(emptyResult({ cancelled: true }));
     const only = Array.isArray(opts.only) ? opts.only.slice() : null;
     if (hasSavable(only)) askPermission(c);
     if (c.running) {
@@ -2249,7 +2283,7 @@
     c.running = runSave(c, only)
       .catch((error) => {
         c.lastError = { kind: "save", error };
-        setStatus(`Not saved: ${msg(error)}`);
+        setStatus(c, `Not saved: ${msg(error)}`);
         return emptyResult();
       })
       .finally(() => {
@@ -2264,17 +2298,19 @@
     const c = ctx;
     if (!c) return { stored: [], failed: [] };
     const list = Array.from(objects || []);
+    if (stopped(c)) return { stored: [], failed: switchedOff(list) };
     try {
       await objectsReady(c);
     } catch (error) {
       const failed = list.map((o) => ({ sopInstanceUid: o && o.sopInstanceUid, error: msg(error), kind: o && o.kind }));
       if (failed.length) {
         c.lastError = { kind: failed[0].kind || "objects", error: failed[0].error };
-        setStatus(describe(c, { stored: [], failed, skipped: [] }, verbOf(c.sink)));
+        setStatus(c, describe(c, { stored: [], failed, skipped: [] }, verbOf(c.sink)));
       }
       return { stored: [], failed };
     }
     if (!list.length) return { stored: [], failed: [] };
+    if (stopped(c)) return { stored: [], failed: switchedOff(list) };
     const { encoded, failed } = encodeAll(list);
     const sup = Array.isArray(supersedes) ? supersedes.slice() : supersedesOf(encoded);
     const res = encoded.length ? await storeThrough(c.sink, encoded, sup) : { stored: [], failed: [] };
@@ -2284,9 +2320,10 @@
     const storedSet = new Set(res.stored);
     const storedObjects = encoded.filter((o) => storedSet.has(o.sopInstanceUid));
     const note = storedObjects.length ? await joinStudy(c, storedObjects) : "";
+    if (ctx !== c) return { stored: res.stored, failed };
     c.lastError = null;
     noteFailures(c, encoded, failed, sup, []);
-    setStatus(describe(c, { stored: res.stored, failed, skipped: [] }, verbOf(c.sink)) + note);
+    setStatus(c, describe(c, { stored: res.stored, failed, skipped: [] }, verbOf(c.sink)) + note);
     return { stored: res.stored, failed };
   }
 
@@ -2295,10 +2332,10 @@
   // nothing starts while a save or another image save runs, and the buttons show it (aria-disabled) until it is done.
   async function saveImage(controller) {
     const c = ctx;
-    if (!c || !c.sink || !c.sink.capabilities || !c.sink.capabilities.has("sc")) return emptyResult();
+    if (!c || stopped(c) || !can("sc")) return emptyResult();
     if (!controller || typeof controller.captureRgb !== "function") return emptyResult();
     if (c.saving || c.running) {
-      setStatus("The image was not saved: another save is running. Try again when it is done.");
+      setStatus(c, "The image was not saved: another save is running. Try again when it is done.");
       return emptyResult();
     }
     askPermission(c);
@@ -2308,7 +2345,7 @@
       return await saveImageNow(c, controller);
     } catch (error) {
       c.lastError = { kind: "sc", error };
-      setStatus(`Not saved: ${msg(error)}`);
+      setStatus(c, `Not saved: ${msg(error)}`);
       return emptyResult();
     } finally {
       settle(c);
@@ -2317,30 +2354,44 @@
   }
 
   async function saveImageNow(c, controller) {
+    // The picture of now: the pane may be at another image once the name is given and the study is there. With another
+    // study or series in it by then (maybe since this one may not be shown any more) nothing is saved.
+    const series = () => (typeof controller.shownContent === "function" ? controller.shownContent().series : "");
+    const asked = series();
+    const shot = await controller.captureRgb();
+    if (ctx !== c) return emptyResult();
+    const moved = () => {
+      if (series() === asked) return false;
+      setStatus(c, "Not saved: the pane shows something else now");
+      return true;
+    };
+    if (moved()) return emptyResult();
+    if (!shot) {
+      setStatus(c, "Not saved: there is no image to save");
+      return emptyResult();
+    }
     let who;
     try {
       who = await identityApi().ensure(c.identity, { doc: root.document });
     } catch (error) {
+      if (stopped(c)) return emptyResult({ cancelled: true });
       if (error && error.name === "AbortError") {
-        setStatus("Not saved: no name was given");
+        setStatus(c, "Not saved: no name was given");
         return emptyResult({ cancelled: true });
       }
       throw error;
     }
     if (ctx !== c) return emptyResult();
+    if (stopped(c)) return emptyResult({ cancelled: true });
     await becomeUser(c, who.key);
     if (ctx !== c) return emptyResult();
     await objectsReady(c);
     const e = entry();
-    if (e && e.loadPromise) await e.loadPromise;
+    if (e && e.loadPromise) await unlessClosed(c, e.loadPromise);
     const metadata = currentMetadata();
-    if (!metadata) throw new Error("the study is not loaded yet");
-    const shot = await controller.captureRgb();
     if (ctx !== c) return emptyResult();
-    if (!shot) {
-      setStatus("Not saved: there is no image to save");
-      return emptyResult();
-    }
+    if (!metadata) throw new Error("the study is not loaded yet");
+    if (moved()) return emptyResult();
     const built = objectsApi().buildSecondaryCapture({
       facts: factsOf(metadata), metadata, rgb: shot.rgb, width: shot.width, height: shot.height, source: shot.ref || undefined,
       by: who.name, user: who.key, now: new Date(),
@@ -2353,12 +2404,12 @@
   // A frame pair's registration saved as a REG. A save that runs is waited for; another one-off save running refuses it.
   async function storeRegistration(record, { fixedInstances, movingInstances } = {}) {
     const c = ctx;
-    if (!c || !c.sink || !c.sink.capabilities || !c.sink.capabilities.has("reg") || !isObj(record)) return false;
+    if (!c || stopped(c, REGISTRATIONS) || !can("reg") || !isObj(record)) return false;
     if (!c.saving) askPermission(c);
     if (c.running) await c.running.catch(() => {});
     if (ctx !== c) return false;
     if (c.saving) {
-      setStatus("The registration was not saved: another save is running. Try again when it is done.");
+      setStatus(c, "The registration was not saved: another save is running. Try again when it is done.");
       return false;
     }
     c.saving = true;
@@ -2367,7 +2418,7 @@
       return await storeRegistrationNow(c, record, fixedInstances, movingInstances);
     } catch (error) {
       c.lastError = { kind: "reg", error };
-      setStatus(`Not saved: ${msg(error)}`);
+      setStatus(c, `Not saved: ${msg(error)}`);
       return false;
     } finally {
       settle(c);
@@ -2377,23 +2428,29 @@
 
   async function storeRegistrationNow(c, record, fixedInstances, movingInstances) {
     let who;
+    c.namingRegistration = true;
     try {
       who = await identityApi().ensure(c.identity, { doc: root.document });
     } catch (error) {
+      if (stopped(c, REGISTRATIONS)) return false;
       if (error && error.name === "AbortError") {
-        setStatus("Not saved: no name was given");
+        setStatus(c, "Not saved: no name was given");
         return false;
       }
       throw error;
+    } finally {
+      c.namingRegistration = false;
     }
     if (ctx !== c) return false;
     await becomeUser(c, who.key);
     if (ctx !== c) return false;
     await objectsReady(c);
     const e = entry();
-    if (e && e.loadPromise) await e.loadPromise;
+    if (e && e.loadPromise) await unlessClosed(c, e.loadPromise);
     const metadata = currentMetadata();
+    if (ctx !== c) return false;
     if (!metadata) throw new Error("the study is not loaded yet");
+    if (stopped(c, REGISTRATIONS)) return false;
     const O = objectsApi();
     const set = O.regSetOf(record.moving && record.moving.forUid, record.fixed && record.fixed.forUid);
     // The user's REG of the pair in the study, and the one this session stored (a host source without addObjects never lists it).
@@ -2410,6 +2467,7 @@
   }
 
   function can(capability) {
+    if (!offered()) return false;
     const caps = ctx && ctx.sink && ctx.sink.capabilities;
     return !!(caps && typeof caps.has === "function" && caps.has(capability));
   }
@@ -2418,6 +2476,7 @@
     const c = ctx;
     const Download = downloadSinkClass();
     if (!c || !c.lastFailed || !Download) return { stored: [], failed: [] };
+    if (stopped(c)) return { stored: [], failed: switchedOff(c.lastFailed.objects) };
     let { objects, supersedes } = c.lastFailed;
     const { handlers } = c.lastFailed;
     // A download stores all it is given in one call: the deferred groups the refused save never built go in it too, built
@@ -2450,6 +2509,7 @@
     const storedSet = new Set(res.stored);
     const storedObjects = objects.filter((o) => storedSet.has(o.sopInstanceUid));
     const note = storedObjects.length ? await joinStudy(c, storedObjects) : "";
+    if (ctx !== c) return res;
     c.lastError = null;
     c.lastFailed = null;
     c.downloadFallback = false;
@@ -2458,7 +2518,7 @@
       c.lastFailed = { objects: objects.filter((o) => again.has(o.sopInstanceUid)), supersedes, handlers };
       c.lastError = { kind: res.failed[0].kind || "unknown", error: res.failed[0].error };
     }
-    setStatus(describe(c, { stored: res.stored, failed: res.failed, skipped: [] }, "Downloaded") + note);
+    setStatus(c, describe(c, { stored: res.stored, failed: res.failed, skipped: [] }, "Downloaded") + note);
     await finishDraft(c);
     return res;
   }
@@ -2483,7 +2543,7 @@
     } catch (error) {
       if (error && error.name === "AbortError") return null;
       c.lastError = { kind: "identity", error };
-      setStatus(`The name was not changed: ${msg(error)}`);
+      setStatus(c, `The name was not changed: ${msg(error)}`);
       return null;
     }
     if (ctx !== c) return null;
@@ -2507,8 +2567,8 @@
     return who;
   }
 
-  // ---- the Save button (app/index.html: #dv-save-group, #dv-btn-save with #dv-save-badge, the menu's #dv-save-name and
-  // #dv-save-download, #dv-save-note) ----
+  // ---- the Save button (src/shell/markup.js: #dv-save-group, #dv-btn-save with #dv-save-badge, the menu's
+  // #dv-save-name and #dv-save-download, #dv-save-note) ----
 
   const DOWNLOADED_NOTE = "Downloaded \u2014 add the files to the study folder to keep them with it";
 
@@ -2535,7 +2595,7 @@
   }
 
   function bindUi(c, doc) {
-    const get = (id) => (doc && typeof doc.getElementById === "function" ? doc.getElementById(id) : null);
+    const get = (id) => (!doc || typeof doc.getElementById !== "function" ? null : DV.byId ? DV.byId(id, doc) : doc.getElementById(id));
     const group = get("dv-save-group");
     const button = get("dv-btn-save");
     if (!group || !button) return null;
@@ -2671,13 +2731,18 @@
       statusSeq: statusCount,
       offs: [],
       ui: null,
+      offered: offered(), // whether saving was offered when the config was last looked at
+      closed: null, // a promise that close() resolves
+      sayClosed: null,
     };
+    ctx.closed = new Promise((resolve) => { ctx.sayClosed = resolve; });
     const ids = identityApi();
     ctx.identity = identity || (ids && typeof ids.forSession === "function" ? ids.forSession() : null);
     const MS = measurementSave();
     if (MS && typeof MS.isActive === "function" && MS.isActive()) register(measurementPart());
     const KI = keyImagesApi();
-    if (KI && typeof KI.isActive === "function" && KI.isActive() && typeof KI.fromMetadata === "function") register(keyImagesPart());
+    const kept = !!KI && ["isActive", "isOpen"].some((name) => typeof KI[name] === "function" && KI[name]());
+    if (kept && typeof KI.fromMetadata === "function") register(keyImagesPart());
     const hooks = hooksApi();
     if (hooks && typeof hooks.add === "function") {
       for (const name of ["onMeasurementsChanged", "onKeyImagesChanged"]) ctx.offs.push(hooks.add(name, () => { scheduleDraft(true); notify(); }));
@@ -2742,6 +2807,7 @@
     }
     if (c.ui) c.ui.off();
     ctx = null;
+    c.sayClosed();
     for (const wake of c.idleWaiters.splice(0)) wake(); // a name change waiting on a save gives up
     parts.clear();
   }
@@ -2777,6 +2843,24 @@
     discardHeld,
     flushDraft: () => writeDraft(),
     close,
+    // The host's config changed: what may be saved now is offered, and what changed meanwhile is kept as a draft.
+    refresh() {
+      if (!ctx) return;
+      const was = ctx.offered;
+      ctx.offered = offered();
+      if (ctx.offered && !was) scheduleDraft();
+      // A save that waits for the name ends (and says so).
+      if ((!ctx.offered && was) || (ctx.namingRegistration && !allowed(REGISTRATIONS))) {
+        const asking = identityApi();
+        if (asking && typeof asking.dismiss === "function") asking.dismiss();
+      }
+      if (!ctx.offered && was) {
+        // Work that is not saved stays on the page.
+        const n = [...parts.values()].reduce((sum, p) => sum + dirtyOf(p).savable + dirtyOf(p).unsavable, 0);
+        if (n && !ctx.saving) setStatus(ctx, `Saving was switched off: ${plural(n, "change")} not saved ${n === 1 ? "stays" : "stay"} on this page`);
+      }
+      notify();
+    },
     isActive: () => !!ctx,
   };
 });

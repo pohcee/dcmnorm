@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
+(globalThis.DV = globalThis.DV || {}).$ = () => ({ length: 0 }); // the cache ring is not on this page
 const S = require("../src/viewer/study-store.js");
 const WSI = "1.2.840.10008.5.1.4.1.1.77.1.6";
 const inst = (sop, type, cols, rows) => ({ SOPInstanceUID: sop, SOPClassUID: WSI, ImageType: `DERIVED\\PRIMARY\\${type}\\NONE`, Rows: 256, Columns: 256,
@@ -76,7 +77,6 @@ test("reloadStudyMetadata updates a slide entry when an OVERVIEW and a level arr
   const source = { wsReady: true, wsRequest: async () => ({ metadata: metas[Math.min(n++, 1)] }), can: () => false };
   const prevDoc = globalThis.document;
   globalThis.document = { dispatchEvent: () => {} };
-  globalThis.$ = () => ({ length: 0 });
   try {
     const store = new S.StudyStore(source, {});
     const entry = await store.getOrLoadStudy("1.2.3");
@@ -90,7 +90,6 @@ test("reloadStudyMetadata updates a slide entry when an OVERVIEW and a level arr
     assert.equal(slide.representative.sopInstanceUID, "9.4"); // the smallest level, never the OVERVIEW
   } finally {
     globalThis.document = prevDoc;
-    delete globalThis.$;
   }
 });
 
@@ -168,7 +167,6 @@ test("reloadStudyMetadata picks up a same-size instance that arrives later as pa
   const source = { wsReady: true, wsRequest: async () => ({ metadata: metas[Math.min(n++, 1)] }), can: () => false };
   const prevDoc = globalThis.document;
   globalThis.document = { dispatchEvent: () => {} };
-  globalThis.$ = () => ({ length: 0 });
   try {
     const store = new S.StudyStore(source, {});
     const entry = await store.getOrLoadStudy("1.2.3");
@@ -177,7 +175,6 @@ test("reloadStudyMetadata picks up a same-size instance that arrives later as pa
     assert.ok(S.slideOwnsSop(entry.seriesList[0], "9.6"));
   } finally {
     globalThis.document = prevDoc;
-    delete globalThis.$;
   }
 });
 
@@ -204,7 +201,6 @@ test("a slide's cached thumbnail follows its representative: a same-size THUMBNA
   };
   const prevDoc = globalThis.document;
   globalThis.document = { dispatchEvent: () => {} };
-  globalThis.$ = () => ({ length: 0 });
   const text = async (thumb) => (thumb ? Buffer.from(await (await fetch(thumb.imageSrc)).arrayBuffer()).toString() : null);
   try {
     const store = new S.StudyStore(source, {});
@@ -225,17 +221,16 @@ test("a slide's cached thumbnail follows its representative: a same-size THUMBNA
     assert.deepEqual(rendered, ["9.9", "9.5"]);
   } finally {
     globalThis.document = prevDoc;
-    delete globalThis.$;
   }
 });
 
 test("a page without the series list's rule is told which module script it lacks", () => {
   const file = require.resolve("../src/viewer/study-store.js");
   const DVPrivateTags = require("../src/viewer/private-tags.js");
-  const context = vm.createContext({ console, DVPrivateTags });
+  const context = vm.createContext({ console, DVPrivateTags, module: { exports: {} } });
   vm.runInContext(fs.readFileSync(file, "utf8"), context, { filename: file });
   context.metadata = metadata([inst("9.1", "VOLUME", 800, 300)]);
-  const build = () => vm.runInContext("buildSeriesList(metadata)", context);
+  const build = () => vm.runInContext("module.exports.buildSeriesList(metadata)", context);
   assert.throws(build, /src\/core\/viewer-core\/register\.js \(a module script\)/);
   context.DVSeriesParts = require("../src/core/viewer-core/series-parts.js");
   assert.equal(build().length, 1);

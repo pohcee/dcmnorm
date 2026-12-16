@@ -4,11 +4,15 @@
 // so this file holds no rendering rule. A frame's pixels come from FrameDecoder or the browser's JPEG decoder (raw stored
 // values / RGBA8, frame-texture.js builds their TextureMeta), else from dcmnorm's texture export over that one frame.
 //
-// Protocol (decode-pool.js): {op: "init", wasmModuleUrl?, wasmModule?} first (no answer; a failure fails every later job), then
-// {id, op, ...} -> {id, ok, result | error: {code, message, needBytes?}}. A file is {id, readable, size, frames}, `readable`
-// a WorkerReadable (spec section 5.1, src/core/providers/worker-readable.js). A job that needs bytes of a file that is still
-// arriving fails with DV_DATA_PENDING and needBytes, one whose storage fails with DV_STORAGE_FAILED. In the header op that is
-// the item's result, not the job's: {id, path, kind: "pending", needBytes} or {id, path, kind: "unreadable", reason: "storage"}.
+// Protocol (decode-pool.js): {op: "loading"}, where the init takes time: until it comes the worker says that it is there
+// (no answer). {op: "init", wasmModuleUrl?, wasmModule? (compiled; else the worker loads it) | error
+// ({message, isSilent?}: why the page has none)} once (no answer; a failure fails every job, the pool's "hello" first),
+// and {id, op, ...} -> {id, ok, result | error: {code, message, needBytes?}}. Between them {alive: true | "reading",
+// bytes?}: the worker is there (with so many bytes of the wasm file, which it loads itself), and before a read that may
+// block it, that it's at one. A file is {id, readable, size, frames}, `readable` a WorkerReadable (spec section 5.1,
+// src/core/providers/worker-readable.js). A job that needs bytes of a file that is still arriving fails with
+// DV_DATA_PENDING and needBytes, one whose storage fails with DV_STORAGE_FAILED. In the header op that is the item's
+// result, not the job's: {id, path, kind: "pending", needBytes} or {id, path, kind: "unreadable", reason: "storage"}.
 //   header        {items: [{id, path, readable, size, lastModified, cachedIndex?, dicom? (the host's header, DICOM JSON,
 //                 merged into the file's)}], window?, useOffsetTables? (true),
 //                 ignoreCache?, wholeReadMaxBytes? (maxInMemoryBytes: its alias; wholeReadMaxBytes wins)}
@@ -43,12 +47,14 @@
 // createDecodeHandler is also what the Node tests run in-process (createInProcessWorker), over the same code.
 
 import { readFileHeader, wholeReadLimit, withHostHeader } from "../index/file-index.js";
-import { toSyncSource, readAll, openReadable, closeReadable, openFiles, readFailure } from "../providers/worker-readable.js";
+import {
+  onReading, toSyncSource, readAll, openReadable, closeReadable, openFiles, readFailure,
+} from "../providers/worker-readable.js";
 import { BROWSER_JPEG_TS, chooseRoute, codestreamOf } from "./frame-route.js";
 import { browserJpegAvailable, decodeJpegRgba } from "./browser-jpeg.js";
 import { image2dMeta, withStoredRange } from "./frame-texture.js";
 import { createVideoOps } from "./video-ops.js";
-import { DCMNORM_WASM_MODULE } from "./wasm-module.js";
+import { DCMNORM_WASM_MODULE, glueUrl, wasmFile } from "./wasm-module.js";
 
 export { DCMNORM_WASM_MODULE };
 
@@ -423,6 +429,7 @@ export function createDecodeHandler(env) {
       video.dispose();
     },
     async handle(op, msg, using = (readable, ranges, fn) => fn(readable)) {
+      if (op === "hello") return { result: {} }; // of a message loop that doesn't answer it
       const fn = ops[op];
       if (!fn) throw coded("LOCAL_UNSUPPORTED_ACTION", `decode worker: unknown op ${op}`);
       return fn(msg, using);
@@ -469,7 +476,8 @@ export async function runJob(handler, msg) {
 function wireError(error) {
   const failure = readFailure(error);
   if (failure) return { code: failure.code, message: failure.message, ...(failure.needBytes !== undefined ? { needBytes: failure.needBytes } : {}) };
-  return { code: (error && error.code) || null, message: String((error && error.message) || error) };
+  const silent = error && error.isSilent ? { isSilent: true } : {};
+  return { code: (error && error.code) || null, message: String((error && error.message) || error), ...silent };
 }
 
 /** A worker in this thread over a handler (the tests; same protocol as the module worker). */
@@ -482,7 +490,7 @@ export function createInProcessWorker(handler) {
         if (closed) return;
         let data;
         try {
-          const out = await runJob(handler, msg);
+          const out = msg.op === "hello" ? {} : await runJob(handler, msg);
           data = { id: msg.id, ok: true, result: out.result };
         } catch (error) {
           data = { id: msg.id, ok: false, error: wireError(error) };
@@ -504,36 +512,63 @@ export function createInProcessWorker(handler) {
 // ---- the module worker ----------------------------------------------------------------------------------------------
 
 const inWorker = typeof WorkerGlobalScope !== "undefined" && typeof self !== "undefined" && self instanceof WorkerGlobalScope; // eslint-disable-line no-undef
-// The patient disc's classic blob worker (disc-worker.js) bundles this file for createDecodeHandler and runs its own
-// message loop: its bundle sets self.DV_DISC_WORKER first, so this module worker's loop is not started there.
-if (inWorker && !self.DV_DISC_WORKER) {
-  let ready = null;
+// How often a worker that waits for its first message says that it is there.
+const ALIVE_MS = 5000;
+
+/**
+ * The message loop of a module worker over createHandler(env) (createDecodeHandler's env, with this worker's
+ * dcmnorm-wasm): the protocol at the top of this file.
+ */
+export function serveWorker(createHandler) {
   const post = (data, transfer) => self.postMessage(data, transfer || []);
+  const isAlive = () => post({ alive: true });
+  let take;
+  const init = new Promise((resolve) => {
+    take = resolve;
+  });
+  // Since the page has said that it is loading dcmnorm-wasm, for which it has a limit. Without that word, or an init,
+  // this worker is silent.
+  let waiting = null;
+  const ready = init.then(async (msg) => {
+    clearInterval(waiting);
+    if (msg.error) throw Object.assign(new Error(msg.error.message), msg.error);
+    const url = glueUrl(msg.wasmModuleUrl);
+    const [wasm, module] = await Promise.all([
+      import(new URL(msg.wasmModuleUrl || DCMNORM_WASM_MODULE, import.meta.url).href),
+      msg.wasmModule || wasmFile(url, { onProgress: (bytes) => post({ alive: true, bytes }) }),
+    ]);
+    wasm.initSync({ module });
+    return createHandler({ wasm, syncSource: toSyncSource, readWhole: readAll });
+  }).catch((error) => {
+    // Every job of this worker fails with this: it is the worker that is no good, not a file.
+    const why = (error && error.message) || error;
+    const failure = coded("LOCAL_WORKER_FAILED", `the decode worker could not start: ${why}`);
+    throw Object.assign(failure, { isSilent: Boolean(error && error.isSilent) });
+  });
+  ready.catch(() => {}); // the first job says it
+  onReading((isReading) => post({ alive: isReading ? "reading" : true }));
+  self.addEventListener("messageerror", () => {
+    throw new Error("a message to the decode worker could not be read"); // the page hears it as the worker's error
+  });
   self.addEventListener("message", async (event) => {
     const msg = event.data || {};
-    if (msg.op === "dispose") {
-      if (ready) ready.then((handler) => handler.dispose(), () => {});
-      return;
+    if (msg.op === "loading") {
+      waiting = waiting || setInterval(isAlive, ALIVE_MS);
+      return undefined;
     }
-    if (msg.op === "init") {
-      ready = (async () => {
-        const wasm = await import(new URL(msg.wasmModuleUrl || DCMNORM_WASM_MODULE, import.meta.url).href);
-        if (msg.wasmModule) wasm.initSync({ module: msg.wasmModule });
-        else await wasm.default();
-        return createDecodeHandler({ wasm, syncSource: toSyncSource, readWhole: readAll });
-      })().catch((error) => {
-        // Every job of this worker fails with this: it is the worker that is no good, not a file.
-        throw coded("LOCAL_WORKER_FAILED", `the decode worker could not start: ${(error && error.message) || error}`);
-      });
-      return;
-    }
+    if (msg.op === "init") return take(msg);
+    if (msg.op === "dispose") return ready.then((handler) => handler.dispose(), () => {});
     try {
-      if (!ready) throw coded("LOCAL_WORKER_FAILED", "decode worker not initialised");
       const handler = await ready;
+      if (msg.op === "hello") return post({ id: msg.id, ok: true });
       const out = await runJob(handler, msg);
-      post({ id: msg.id, ok: true, result: out.result }, out.transfer);
+      return post({ id: msg.id, ok: true, result: out.result }, out.transfer);
     } catch (error) {
-      post({ id: msg.id, ok: false, error: wireError(error) });
+      return post({ id: msg.id, ok: false, error: wireError(error) });
     }
   });
 }
+
+// The patient disc's classic blob worker (disc-worker.js) bundles this file for createDecodeHandler and runs its own
+// message loop: its bundle sets self.DV_DISC_WORKER first, so this module worker's loop is not started there.
+if (inWorker && !self.DV_DISC_WORKER) serveWorker(createDecodeHandler);

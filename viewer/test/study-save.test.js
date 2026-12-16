@@ -7,7 +7,7 @@ const assert = require("node:assert/strict");
 const path = require("node:path");
 
 globalThis.DVPrivateTags = require("../src/viewer/private-tags.js");
-globalThis.supersededSopUids = require("../src/viewer/study-store.js").supersededSopUids;
+(globalThis.DV = globalThis.DV || {}).supersededSopUids = require("../src/viewer/study-store.js").supersededSopUids;
 const Measurements = require("../src/viewer/measurements.js");
 globalThis.DVMeasurements = Measurements;
 const Hooks = require("../src/viewer/hooks.js");
@@ -472,6 +472,28 @@ test("saveImage stores the shown image as a Secondary Capture, once while it run
   v.close();
 });
 
+test("saveImage: the picture is the one of the click; with another series in the pane by the time of the save, none", async () => {
+  for (const [then, stored] of [[{ series: "CT", image: "2" }, 1], [{ series: "MR", image: "1" }, 0]]) {
+    const v = await viewer();
+    let shown = { series: "CT", image: "1" };
+    const taken = [];
+    const captureRgb = async () => {
+      taken.push(shown.image);
+      return shot();
+    };
+    const saved = v.SS.saveImage({ shownContent: () => shown, captureRgb });
+    await Promise.resolve();
+    shown = then; // while the name is asked for and the study is waited for
+    const res = await saved;
+    assert.deepEqual(taken, ["1"]);
+    assert.equal(res.stored.length, stored);
+    assert.equal(v.sink.calls.length, stored);
+    if (!stored) assert.match(v.status.at(-1), /Not saved: the pane shows something else now/);
+    assert.equal(v.SS.state().saving, false);
+    v.close();
+  }
+});
+
 test("saveImage: no sc in the sink, nothing shown, and a refused capture store nothing", async () => {
   const sink = fakeSink();
   sink.capabilities = new Set(["gsps"]);
@@ -492,6 +514,138 @@ test("saveImage: no sc in the sink, nothing shown, and a refused capture store n
   assert.equal(v.SS.state().saving, false);
   assert.equal(v.sink.calls.length, 0);
   v.close();
+});
+
+// ---- config.allow.save switched off while something is saved --------------------------------------------------------
+
+// Every save waits for the name; meanwhile the host takes saving away. Nothing reaches the sink, the reader reads why.
+function switchable() {
+  const off = new Set();
+  globalThis.DV.viewerConfig = { allowed: (name) => !off.has(name) };
+  let name;
+  const named = new Promise((resolve) => { name = () => resolve({ name: "Ana" }); });
+  let asking = false;
+  return { off, name, identity: { current: () => (asking ? named : { name: "Ana" }) }, ask: () => { asking = true; } };
+}
+
+for (const [what, run] of [
+  ["the study", (v) => v.SS.save()],
+  ["an image", (v) => v.SS.saveImage({ captureRgb: async () => shot() })],
+  ["a registration", (v) => v.SS.storeRegistration(regRecord(5), regInstances())],
+]) {
+  test(`saving switched off while ${what} waits for the name: nothing is stored, and the status line says why`, async () => {
+    const host = switchable();
+    const v = await viewer({ identity: host.identity });
+    try {
+      v.sink.capabilities.add("reg");
+      v.add({ id: "m1", sop: SOP().ct1, series: SER().ct });
+      host.ask();
+      const done = run(v);
+      await tick(5);
+      host.off.add("save");
+      host.name();
+      await done;
+      assert.equal(v.sink.calls.length, 0);
+      assert.match(v.status.at(-1), /^Not saved: saving was switched off/);
+      assert.equal(v.SS.state().saving, false);
+      assert.equal(v.SS.state().dirty.measurements, 1, "the work stays");
+      // Back on: the same work can be saved.
+      host.off.clear();
+      v.SS.refresh();
+      assert.equal((await v.SS.save()).stored.length, 1);
+    } finally {
+      v.close();
+      delete globalThis.DV.viewerConfig;
+    }
+  });
+}
+
+test("saving switched off: a click that still comes, Download instead and a draft under way reach nothing", async () => {
+  const host = switchable();
+  const v = await viewer({ identity: host.identity, sink: fakeSink({ fail: () => "permission" }) });
+  try {
+    v.add({ id: "m1", sop: SOP().ct1, series: SER().ct });
+    await v.SS.save();
+    assert.equal(v.SS.state().downloadFallback, true);
+    await tick(20);
+    const drafts = v.sink.drafts.length;
+    const calls = v.sink.calls.length;
+    let read;
+    v.sink.loadDraft = () => new Promise((resolve) => { read = () => resolve(v.sink.draft); });
+    v.add({ id: "m2", sop: SOP().ct1, series: SER().ct });
+    const writing = v.SS.flushDraft();
+    await tick(5);
+    host.off.add("save");
+    v.SS.refresh();
+    assert.match(v.status.at(-1), /Saving was switched off.*2 changes.*stay on this page/i);
+    read();
+    await writing;
+    assert.equal(v.sink.drafts.length, drafts);
+    await v.SS.downloadInstead();
+    assert.equal(v.downloads.length, 0);
+    assert.match(v.status.at(-1), /^Not saved: saving was switched off/);
+    await v.SS.save();
+    assert.equal(v.sink.calls.length, calls);
+    const refused = await v.SS.storeObjects([{ kind: "sc", sopInstanceUid: "2.25.1" }]);
+    assert.deepEqual(refused.failed.map((f) => f.error), ["saving was switched off"]);
+  } finally {
+    v.close();
+    delete globalThis.DV.viewerConfig;
+  }
+});
+
+test("registrations switched off while one waits for the name: not stored, and the status line says why", async () => {
+  const host = switchable();
+  const v = await viewer({ identity: host.identity });
+  try {
+    v.sink.capabilities.add("reg");
+    host.ask();
+    const done = v.SS.storeRegistration(regRecord(5), regInstances());
+    await tick(5);
+    host.off.add("registrationStore");
+    host.name();
+    assert.equal(await done, false);
+    assert.equal(v.sink.calls.length, 0);
+    assert.match(v.status.at(-1), /^Not saved: storing registrations was switched off/);
+  } finally {
+    v.close();
+    delete globalThis.DV.viewerConfig;
+  }
+});
+
+test("registrations switched off with the name dialog open: the dialog ends; one for the study's own save stays", async () => {
+  for (const [what, ends] of [["registration", 1], ["study", 0]]) {
+    const host = switchable();
+    let dismissed = 0;
+    let give;
+    const identityApi = {
+      ...require("../src/viewer/identity.js"),
+      ensure: () => new Promise((resolve, reject) => {
+        give = resolve;
+        identityApi.dismiss = () => {
+          dismissed += 1;
+          reject(Object.assign(new Error("no name was given"), { name: "AbortError" }));
+        };
+      }),
+    };
+    const v = await viewer({ identity: host.identity, identityApi });
+    try {
+      v.sink.capabilities.add("reg");
+      v.add({ id: "m1", sop: SOP().ct1, series: SER().ct });
+      const done = what === "study" ? v.SS.save() : v.SS.storeRegistration(regRecord(5), regInstances());
+      await tick(5);
+      host.off.add("registrationStore");
+      v.SS.refresh();
+      assert.equal(dismissed, ends, what);
+      if (!ends) give({ name: "Ana", key: "ana" });
+      await done;
+      if (ends) assert.match(v.status.at(-1), /^Not saved: storing registrations was switched off/);
+      else assert.equal(v.sink.calls.length, 1);
+    } finally {
+      v.close();
+      delete globalThis.DV.viewerConfig;
+    }
+  }
 });
 
 // ---- storeRegistration (Save registration to study through the sink) ----------------------------------------------
@@ -535,7 +689,7 @@ test("storeRegistration writes a REG through the sink; the next save of the pair
   assert.equal(second.seriesUid, first.seriesUid);
   const k = JSON.parse(wasm.readJson(second.bytes));
   assert.equal(k.RegistrationSequence[1].MatrixRegistrationSequence[0].RegistrationTypeCodeSequence[0].CodeValue, "125024", "rigid: image content-based");
-  assert.ok(globalThis.supersededSopUids(v.entry.metadata).has(first.sopInstanceUid));
+  assert.ok(globalThis.DV.supersededSopUids(v.entry.metadata).has(first.sopInstanceUid));
   // Another one-off save running (Save as DICOM image): refused, and the status line says so.
   let release;
   v.sink.gate = new Promise((r) => { release = r; });
@@ -561,13 +715,15 @@ test("Save registration to study from the pane controller: the REG lands in the 
   const { PaneRegistration } = require("../src/viewer/registration-controller.js");
   const v = await viewer();
   v.sink.capabilities.add("reg");
-  const globals = {
+  const shared = {
     ...FR,
     getSeriesImageInstances: (series) => series.instances,
     plgText: (x) => (Array.isArray(x) ? String(x[0]) : x == null ? "" : String(x)),
-    DVStudySave: v.SS,
-    window: { DcmnormViewer: { can: () => false, plugins: () => ({}), sink: () => v.sink } },
+    DcmnormViewer: { can: () => false, plugins: () => ({}), sink: () => v.sink },
   };
+  const sharedBefore = { ...globalThis.DV };
+  Object.assign(globalThis.DV, shared);
+  const globals = { DVStudySave: v.SS, window: {} };
   const saved = {};
   for (const [k, val] of Object.entries(globals)) {
     saved[k] = Object.prototype.hasOwnProperty.call(globalThis, k) ? globalThis[k] : undefined;
@@ -615,6 +771,8 @@ test("Save registration to study from the pane controller: the REG lands in the 
     const j = JSON.parse(wasm.readJson(reg.bytes));
     assert.deepEqual(j.RegistrationSequence[1].MatrixRegistrationSequence[0].MatrixSequence[0].FrameOfReferenceTransformationMatrix.split("\\").map(Number).slice(0, 4), [1, 0, 0, 4]);
   } finally {
+    for (const k of Object.keys(shared)) delete globalThis.DV[k];
+    Object.assign(globalThis.DV, sharedBefore);
     for (const [k, val] of Object.entries(saved)) {
       if (val === undefined) delete globalThis[k];
       else globalThis[k] = val;
@@ -733,7 +891,7 @@ test("a split series whose second group fails to store: the stored group never s
   assert.equal(out.stored.length, 1);
   const newA = v.sink.calls[1].objects.find((o) => !holdsB(o));
   assert.deepEqual(markerOfObj(newA).supersedes, [oldA], "not the failed group's old object");
-  const hidden = globalThis.supersededSopUids(v.entry.metadata);
+  const hidden = globalThis.DV.supersededSopUids(v.entry.metadata);
   assert.ok(hidden.has(oldA));
   assert.ok(!hidden.has(oldB), "the old object whose replacement failed stays current");
   assert.equal(v.record("b").gsps, null, "b is unsaved");
@@ -747,7 +905,7 @@ test("a split series whose second group fails to store: the stored group never s
   const supersededNow = third.flatMap((o) => markerOfObj(o).supersedes);
   assert.ok(supersededNow.includes(oldB), "the next save supersedes it");
   assert.ok(supersededNow.includes(newA.sopInstanceUid));
-  assert.ok(globalThis.supersededSopUids(v.entry.metadata).has(oldB));
+  assert.ok(globalThis.DV.supersededSopUids(v.entry.metadata).has(oldB));
   assert.equal(v.SS.state().dirty.measurements, 0);
   v.close();
 });
@@ -781,7 +939,7 @@ for (const failSecond of [true, false]) {
     const written = v.sink.calls.slice(1).flatMap((c) => c.objects);
     // Two groups now; when b's group (the first call) stores nothing, the deferred group is not stored either.
     assert.equal(written.length, failSecond ? 1 : 2);
-    const hidden = globalThis.supersededSopUids(v.entry.metadata);
+    const hidden = globalThis.DV.supersededSopUids(v.entry.metadata);
     if (failSecond) {
       assert.ok(!hidden.has(old.sopInstanceUid), "b's group failed: the old object holding b stays current");
       assert.ok(!written.some((o) => markerOfObj(o).supersedes.includes(old.sopInstanceUid)));
@@ -794,7 +952,7 @@ for (const failSecond of [true, false]) {
       await v.SS.save();
       const again = v.sink.calls.slice(before).flatMap((c) => c.objects);
       assert.ok(again.some((o) => markerOfObj(o).supersedes.includes(old.sopInstanceUid)), "the next save supersedes it");
-      assert.ok(globalThis.supersededSopUids(v.entry.metadata).has(old.sopInstanceUid));
+      assert.ok(globalThis.DV.supersededSopUids(v.entry.metadata).has(old.sopInstanceUid));
     } else {
       assert.ok(hidden.has(old.sopInstanceUid), "both groups stored: superseded");
     }
@@ -852,7 +1010,7 @@ test("m1: a download where another group fails to encode leaves the spanning old
   const after = v.sink.calls.slice(calls);
   assert.equal(after.length, 1, "one store call: one download");
   assert.ok(!after.flatMap((c) => c.objects).some((o) => markerOfObj(o).supersedes.includes(old.sopInstanceUid)), "nothing supersedes the old object");
-  assert.ok(!globalThis.supersededSopUids(v.entry.metadata).has(old.sopInstanceUid), "it stays current");
+  assert.ok(!globalThis.DV.supersededSopUids(v.entry.metadata).has(old.sopInstanceUid), "it stays current");
   assert.equal(v.record("b").gsps, null, "b is unsaved");
   v.close();
 });
@@ -866,14 +1024,14 @@ test("CR 4903411869: an old object a deferred group carried stays spanning: a se
   failB = true;
   v.add({ id: "c", sop: sop.mr, series: ser.mr }); // another series: stores, so the deferred group is built and stored
   await v.SS.save();
-  assert.ok(!globalThis.supersededSopUids(v.entry.metadata).has(old.sopInstanceUid), "b failed: the old object stays");
+  assert.ok(!globalThis.DV.supersededSopUids(v.entry.metadata).has(old.sopInstanceUid), "b failed: the old object stays");
   // Again with b failing: a's group must still not supersede the old object holding b.
   v.store.update("a", { points: [[2, 2], [6, 6]] });
   await v.SS.save();
-  assert.ok(!globalThis.supersededSopUids(v.entry.metadata).has(old.sopInstanceUid), "still current while b fails");
+  assert.ok(!globalThis.DV.supersededSopUids(v.entry.metadata).has(old.sopInstanceUid), "still current while b fails");
   failB = false;
   await v.SS.save();
-  assert.ok(globalThis.supersededSopUids(v.entry.metadata).has(old.sopInstanceUid), "superseded once b stores");
+  assert.ok(globalThis.DV.supersededSopUids(v.entry.metadata).has(old.sopInstanceUid), "superseded once b stores");
   assert.equal(v.SS.state().dirty.measurements, 0);
   v.close();
 });
@@ -902,7 +1060,7 @@ test("I6: when the first store stores nothing, the deferred group is not stored 
   assert.equal(v.sink.calls.length - calls, 1, "no second store call");
   assert.equal(v.record("a").gsps, null);
   assert.equal(v.record("b").gsps, null);
-  assert.ok(!globalThis.supersededSopUids(v.entry.metadata).has(old.sopInstanceUid));
+  assert.ok(!globalThis.DV.supersededSopUids(v.entry.metadata).has(old.sopInstanceUid));
   v.close();
 });
 

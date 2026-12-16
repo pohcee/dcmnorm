@@ -1,7 +1,7 @@
 // The GPU volume renderer's upload bookkeeping, on a stubbed GL context (no WebGL in node).
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { GpuVolumeRenderer, gpuWindowWidth } = require("../src/viewer/gpu-volume-renderer.js");
+const { GpuTextureRegistry, GpuVolumeRenderer, gpuFrameId, gpuPixelChecksum, gpuPlaneSpacing, gpuWindowWidth } = require("../src/viewer/gpu-volume-renderer.js");
 
 // A GL stand-in: every call is a no-op and every constant a number.
 function fakeGl() {
@@ -45,6 +45,104 @@ test("a taken volume upload forgets the old plane draw", async () => {
   assert.equal(r._lastDraw, null);
 });
 
+// A frame load whose pane moved on while it decoded: gray and colour, with a registry (shared context) and without.
+for (const sampleFormat of ["uint16", "rgb8"]) {
+  for (const keyed of [false, true]) {
+    test(`a frame upload no longer wanted once decoded leaves the frame slot alone (${sampleFormat}, ${keyed ? "keyed" : "own texture"})`, async () => {
+      const shown = { method: "drawFrame", params: {} };
+      const r = stubRenderer(shown);
+      const meta = { ...META, depth: 1, sampleFormat };
+      const held = { texture: {}, meta: { shown: "a" } };
+      const registry = keyed ? new GpuTextureRegistry() : null;
+      Object.assign(r, { _registry: registry, _slotEntries: { volume: null, frame: null, stack: null }, frameTexture: held.texture, frameMeta: held.meta });
+      r._holdTexture = GpuVolumeRenderer.prototype._holdTexture;
+      let wanted = true;
+      const decoded = () => { wanted = false; };
+      r._decodeSamples = async () => { decoded(); return { samples: new Uint16Array(4), effectiveIntercept: 0, decodeWasFree: true }; };
+      r._decodeRgbSamples = async () => { decoded(); return new Uint8Array(12); };
+      const upload = () => r.uploadFrameTextureAuto(meta, new Uint8Array(0), { textureKey: "b", isWanted: () => wanted });
+      assert.equal(await upload(), null);
+      assert.equal(r.frameTexture, held.texture);
+      assert.equal(r.frameMeta, held.meta);
+      assert.equal(r._lastDraw, shown, "the shown frame stays redrawable");
+      if (keyed) assert.ok(!registry.get("b"), "a pane waiting for this frame uploads its own");
+      // Not wanted before the decode: not decoded either.
+      let decodes = 0;
+      r._decodeSamples = r._decodeRgbSamples = async () => { decodes += 1; };
+      if (keyed) assert.equal(await upload(), null);
+      assert.equal(decodes, 0);
+      // Wanted: it takes the slot.
+      wanted = true;
+      r._decodeSamples = async () => ({ samples: new Uint16Array(4), effectiveIntercept: 0, decodeWasFree: true });
+      r._decodeRgbSamples = async () => new Uint8Array(12);
+      const taken = await upload();
+      assert.ok(taken);
+      assert.equal(r.frameMeta, taken);
+      assert.notEqual(r.frameTexture, held.texture);
+    });
+  }
+}
+
+// Without shared textures: the slot is asked what it holds, by the cache key, the version and the pixels.
+for (const sampleFormat of ["uint16", "rgb8"]) {
+  test(`a frame the slot already holds is not uploaded again, any other version of it is (${sampleFormat})`, async () => {
+    const r = stubRenderer(null);
+    let made = 0;
+    const deleted = [];
+    Object.assign(r.gl, { createTexture: () => ({ n: (made += 1) }), deleteTexture: (t) => deleted.push(t.n) });
+    Object.assign(r, { _registry: null, frameTexture: null, frameMeta: null });
+    for (const own of ["_decodeSamples", "_holdTexture"]) delete r[own];
+    const color = sampleFormat === "rgb8";
+    const base = { width: 2, height: 2, sampleFormat, rescaleSlope: 1, rescaleIntercept: 0, lossless: true, defaultWindowCenter: 5, defaultWindowWidth: 9 };
+    const upload = (more = {}, fill = 1, textureKey = "k") =>
+      r.uploadFrameTextureAuto({ ...base, ...more }, color ? new Uint8Array(12).fill(fill) : new Uint8Array(new Uint16Array(4).fill(fill).buffer), { textureKey });
+    const first = await upload();
+    assert.equal(await upload(), first, "the slot's own");
+    assert.equal(made, 1);
+    const versions = [[{ downsampled: true, nativeWidth: 4, nativeHeight: 4 }], [{ lossless: false }], [{}, 2], [{}, 1, "another frame"],
+      ...(color ? [] : [[{ rescaleSlope: 2 }], [{ rescaleIntercept: -1024 }], [{ defaultWindowCenter: 6 }], [{ invert: true }]])];
+    for (const version of versions) {
+      await upload();
+      const before = made;
+      const meta = await upload(...version);
+      assert.equal(made, before + 1, JSON.stringify(version));
+      assert.notEqual(meta.frameId, first.frameId);
+      assert.equal(r.frameMeta, meta);
+    }
+    assert.equal(made - deleted.length, 1, "only the slot's texture is left");
+    // With shared textures the upload goes through, so that the panes waiting for it get it.
+    await upload();
+    Object.assign(r, { _registry: new GpuTextureRegistry(), _slotEntries: { volume: null, frame: null, stack: null } });
+    await upload();
+    assert.equal(r._registry.get("k").state, "ready");
+    assert.equal(r._registry.get("k").meta, r.frameMeta);
+    assert.equal(r.frameMeta.frameId, null, "no checksum: the registry's entry is the frame's identity");
+    r._registry = null;
+    r._slotEntries = null;
+    // Without a key nothing says which image it is.
+    assert.equal((await upload({}, 1, null)).frameId, null);
+    const before = made;
+    await upload({}, 1, null);
+    assert.equal(made, before + 1);
+  });
+}
+
+test("the pixel checksum: the same for the same bytes wherever they lie, another for any changed byte", () => {
+  const bytes = Uint8Array.from({ length: 23 }, (_, i) => i * 11);
+  const shifted = new Uint8Array(30);
+  shifted.set(bytes, 2);
+  const sum = gpuPixelChecksum(bytes);
+  assert.equal(gpuPixelChecksum(shifted.subarray(2, 25)), sum);
+  for (let i = 0; i < bytes.length; i += 1) {
+    for (const bit of [1, 128]) {
+      const changed = bytes.slice();
+      changed[i] ^= bit;
+      assert.notEqual(gpuPixelChecksum(changed), sum, `byte ${i}`);
+    }
+  }
+  assert.equal(gpuFrameId(null, {}, bytes), null);
+});
+
 // A range below 1 has no linear window: exact, a negative uWindowWidth. A window of the file is never turned into one.
 test("gpuWindowWidth: exact only below 1 on an image without a window", () => {
   const cases = [[0.25, true, -0.25], [0.25, false, 0.25], [1, true, 1], [400, true, 400], [0, true, 0], [-5, false, 0], [null, true, 1], [0.25, undefined, 0.25]];
@@ -57,4 +155,15 @@ test("a fused overlay without a window runs from its smallest to its largest val
   assert.deepEqual(window(1, 2, true), { low: 0, width: 1 }); // values 0 and 1
   assert.deepEqual(window(0.1, 0.2, true), { low: 0, width: 0.2 });
   assert.deepEqual(window(40, 400, false), { low: -160, width: 400 });
+});
+
+test("a plane fills the canvas as an image of its size would, whatever the canvas's pixels are", () => {
+  // 100 x 50 px of 2 mm in a canvas with two device pixels a px, then in one that is wider than the picture.
+  const picture = { spacingMm: 2, viewWidth: 100, viewHeight: 50 };
+  assert.deepEqual(gpuPlaneSpacing({ width: 200, height: 100 }, picture), [1, 1]);
+  assert.deepEqual(gpuPlaneSpacing({ width: 900, height: 200 }, picture), [0.5, 0.5]);
+  // Pixels that are twice as high as wide stay square on the canvas, as the image's other pictures are.
+  assert.deepEqual(gpuPlaneSpacing({ width: 200, height: 100 }, { ...picture, rowSpacingMm: 4 }), [1, 2]);
+  // Without a size nothing is drawn: the canvas's own pixels are not a place in the pane.
+  assert.throws(() => gpuPlaneSpacing({ width: 200, height: 100 }, { spacingMm: 2 }), /view/);
 });

@@ -1,23 +1,42 @@
 {
   "name": "dcmnorm-viewer",
   "version": "0.31.0",
-  "description": "Browser-side DICOM viewer built on dcmnorm-wasm",
+  "private": true,
+  "description": "DICOM viewer for the browser, on dcmnorm-wasm: mount it in a page, give it studies from files or a source of your own",
   "license": "Apache-2.0",
-  "type": "commonjs",
+  "author": "Jason Klotzer",
+  "homepage": "https://github.com/pohcee/dcmnorm/blob/main/docs/viewer.md",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pohcee/dcmnorm.git",
+    "directory": "viewer"
+  },
+  "bugs": {
+    "url": "https://github.com/pohcee/dcmnorm/issues"
+  },
+  "keywords": [
+    "dicom",
+    "viewer",
+    "medical-imaging",
+    "mpr",
+    "webgl",
+    "wasm"
+  ],
   "scripts": {
     "sync-wasm": "node scripts/sync-wasm.mjs",
+    "build:css": "node scripts/build-css.mjs",
+    "build:jquery": "node scripts/build-jquery.mjs",
+    "build:licenses": "node scripts/build-licenses.mjs",
+    "build:package": "node scripts/build-package.mjs",
     "test": "node --test test/*.test.js",
     "test:ui": "playwright test",
     "bench": "node bench/run.mjs"
   },
   "devDependencies": {
-    "@playwright/test": "1.64.1"
-  },
-  "files": [
-    "app/",
-    "src/",
-    "LICENSE",
-    "NOTICE",
-    "README.md"
-  ]
+    "@playwright/test": "1.64.1",
+    "acorn": "8.19.2",
+    "esbuild": "0.28.2",
+    "eslint-scope": "9.1.3",
+    "typescript": "7.0.2"
+  }
 }

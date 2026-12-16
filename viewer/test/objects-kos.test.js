@@ -9,7 +9,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 globalThis.DVPrivateTags = require("../src/viewer/private-tags.js");
-globalThis.supersededSopUids = require("../src/viewer/study-store.js").supersededSopUids;
+(globalThis.DV = globalThis.DV || {}).supersededSopUids = require("../src/viewer/study-store.js").supersededSopUids;
 const KeyImages = require("../src/viewer/key-images.js");
 
 const LOCAL = path.join(__dirname, "../src/core/decode");
@@ -204,7 +204,7 @@ test("text is sanitised and clipped: the title and the observer name", async () 
 test("permission follows the sink", () => {
   const src = fs.readFileSync(path.join(__dirname, "../src/viewer/viewer-main.js"), "utf8");
   const mod = { exports: {} };
-  vm.runInNewContext(src, { module: mod, document: { addEventListener() {} }, $: () => ({ ready() {} }), console }, { filename: "viewer-main.js" });
+  vm.runInNewContext(src, { module: mod, document: { addEventListener() {} }, DV: { $: () => ({ ready() {} }) }, console }, { filename: "viewer-main.js" });
   const { VIEWER_CLIENT_CONFIG, viewerClientConfig } = mod.exports;
   const perms = (sink) => [...viewerClientConfig(sink).Permissions]; // the vm's arrays are another realm's
   assert.deepEqual(perms({ capabilities: new Set(["gsps"]) }), ["study.view"]);
