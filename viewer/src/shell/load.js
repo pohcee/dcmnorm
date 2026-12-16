@@ -7,6 +7,7 @@ import "../core/decode/wasm-source.js";
 import "../core/objects/index.js";
 import "../core/sinks/index.js";
 import "../core/movie/movie-encoder.js";
+import "../config/apply.js"; // DV.viewerConfig, which the scripts ask
 import { $ } from "./jquery-private.js";
 import { watchSilence } from "../core/waiting.js";
 import { loadFailed, nameOf, preload } from "./loading.js";
@@ -68,8 +69,11 @@ const SCRIPTS = [
   "../viewer/hanging-dialogs.js",
   "../viewer/toolbar-overflow.js",
   "../viewer/toolbar-mirror.js",
+  "../viewer/host-station.js",
   "../viewer/surface-manager.js",
   "../viewer/hanging-controller.js",
+  "../viewer/layout-state.js",
+  "../viewer/session-events.js",
   "../viewer/branding.js",
   "../viewer/open-shell.js",
   "../viewer/viewer-main.js",

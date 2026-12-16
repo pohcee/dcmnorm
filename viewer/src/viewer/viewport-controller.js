@@ -127,8 +127,10 @@ function vcGetWindowLevelPresets(instanceMetadata) {
   }
   // The modality's standard windows after the image's own: the image's keep their 1-9 keys, a standard one the
   // image already carries is not listed twice. CT only: its values are Hounsfield units on every scanner; MR/PT/XA
-  // values have no common scale to preset.
-  (VC_MODALITY_WINDOW_PRESETS[String(instanceMetadata.Modality || "").toUpperCase()] || []).forEach((preset) => {
+  // values have no common scale to preset. The host's config may have its own for a modality (windowPresets).
+  const modality = String(instanceMetadata.Modality || "").toUpperCase();
+  const ofHost = DV.viewerConfig ? DV.viewerConfig.windowPresets(modality) : null;
+  (ofHost || VC_MODALITY_WINDOW_PRESETS[modality] || []).forEach((preset) => {
     if (presets.some((p) => Math.abs(p.center - preset.center) < 0.5 && Math.abs(p.width - preset.width) < 0.5)) return;
     presets.push({ ...preset, standard: true });
   });
@@ -137,6 +139,9 @@ function vcGetWindowLevelPresets(instanceMetadata) {
 
 // The longest side Save as DICOM captures (Rows and Columns are US).
 const SC_MAX_SIDE = 65535;
+
+// A right press that moved less is a click: it opens the pane's menu where the button has a tool too.
+const MENU_PRESS_PX = 3;
 
 const VC_MODALITY_WINDOW_PRESETS = Object.freeze({
   CT: Object.freeze([
@@ -563,6 +568,7 @@ class ViewportController {
     this.selectedSeriesImageIndex = 0;
     this.selectedFrameIndex = 0;
     this.viewerToolMode = "browse";
+    this._configTool = DV.viewerConfig ? DV.viewerConfig.defaultTool() : null; // the left button's tool, by the host
     this.viewerImageState = {
       zoom: 1, panX: 0, panY: 0, window: 1, level: 0.5,
       rotation: 0, flipH: false, flipV: false, invert: false,
@@ -834,10 +840,18 @@ class ViewportController {
     };
   }
 
+  // CSS px of the pane per px of that size, which is fitted into it: under 1 in a pane under 256 px.
+  getViewScale() {
+    const view = this.getViewportSize();
+    const pane = this._paneCssSize();
+    return pane ? Math.min(pane.width / view.width, pane.height / view.height) : 1;
+  }
+
   // Points this pane at a (possibly different) study and shows one of its series. The
   // StudyEntry itself is owned by StudyStore and shared with the series accordion / other
   // panes - nothing here re-fetches or rebuilds series data.
   async loadStudySeries(studyEntry, seriesIndex) {
+    if (this.checkStudy) this.checkStudy(studyEntry);
     this.clearReserved();
     this._clearLoadFailure();
     this.studyEntry = studyEntry;
@@ -895,6 +909,7 @@ class ViewportController {
   _clearLoadFailure() {
     if (!this._loadFailureShown) return;
     this._loadFailureShown = false;
+    this.refused = null;
     this.$root.find(".viewer-placeholder").text(this._defaultPlaceholderText);
     if (this._loadFailureStatus != null && typeof DV.clearStatusTextOf === "function") DV.clearStatusTextOf(this._loadFailureToken);
     else if ($("#status-text").text() === this._loadFailureMessage) this.setStatusText("");
@@ -905,12 +920,66 @@ class ViewportController {
   // placeholder, until the next series loads here. statusText: also written to the status bar, and cleared with the message.
   showLoadFailure(message, statusText = null) {
     if (this.destroyed) return;
+    this.refused = null;
     this._loadFailureShown = true;
     this._loadFailureMessage = String(message == null ? "" : message);
     this._loadFailureStatus = statusText == null ? null : String(statusText);
     this.$root.find(".viewer-placeholder").text(this._loadFailureMessage).show();
     this._loadFailureToken = {}; // this failure's own status (clearStatusTextOf), not any later one
     if (this._loadFailureStatus != null) this.setStatusText(this._loadFailureStatus, this._loadFailureToken);
+  }
+
+  // Empties the pane, whatever it shows, and says why. `entry`: the study that isn't shown for its patient's sake
+  // (ViewportGrid.checkStudy); `refused` says so for as long as the message is there.
+  showInstead(message, entry = null) {
+    this.showReserved("");
+    this.clearReserved();
+    this.showLoadFailure(message);
+    this.refused = entry && { entry, series: null };
+  }
+
+  // The study that the pane shows may not be shown any more. A pane that the reader filled stays theirs, and `refused`
+  // keeps the series, for when it may again (SurfaceManager).
+  refuseShown(message) {
+    const { studyEntry, selectedSeries, userAssigned } = this;
+    this.showInstead(message, studyEntry);
+    if (!userAssigned) return;
+    this.refused.series = selectedSeries;
+    this.userAssigned = true;
+  }
+
+  updateRefusal(message) {
+    if (message === this._loadFailureMessage) return;
+    const { refused } = this;
+    this.showLoadFailure(message);
+    this.refused = refused;
+  }
+
+  endRefusal() {
+    this._clearLoadFailure();
+  }
+
+  // Whether the pane shows its series: a picture, a plane or a document, and not the message that one is to come.
+  get pictureShown() {
+    const $placeholder = this.$root.find(".viewer-placeholder");
+    if (this.$root.hasClass("mpr-awaiting-plane")) return false;
+    if ($placeholder[0].style.display === "none") return true;
+    // Nothing of such a series can be drawn: the message is what there is to see.
+    const shown = $placeholder.text() !== this._defaultPlaceholderText && this._containerInstanceKindAndList();
+    return !!shown && shown.kind === "other";
+  }
+
+  // Whether it says that its series, or what that refers to, can't be shown.
+  get loadFailed() {
+    if (this._loadFailureShown) return true;
+    const $placeholder = this.$root.find(".viewer-placeholder");
+    return !this.isReserved && $placeholder[0].style.display !== "none" && $placeholder.text() !== this._defaultPlaceholderText && !this.pictureShown;
+  }
+
+  // The instance of the document shown (a PDF, an SR, a KOS), or null.
+  shownDocument() {
+    const info = this._containerInstanceKindAndList();
+    return (info && info.instances[this.activeContainerInstanceIndex]) || null;
   }
 
   get isReserved() {
@@ -971,6 +1040,7 @@ class ViewportController {
   // paintSource ("server" | "memory" | "opfs"; GPU paints leave it unset) is only for viewer
   // metrics - where the image just painted came from.
   updateQualityHud(status, { paintSource } = {}) {
+    if (this.onPainted) this.onPainted();
     this._reportPaintToMetrics(status, paintSource);
     const el = this.$root.find(".hud-quality");
     const nextMode = status ? status.mode : null;
@@ -1029,8 +1099,8 @@ class ViewportController {
 
   // Window/Level and zoom-factor readouts (bottom-left/bottom-right corners).
   _updateHudReadouts(nativeInfo) {
-    // 3D: the zoom is the camera's, so the readout always comes from it.
-    if (nativeInfo == null && this._isVolumeRendering()) nativeInfo = this.getNativeZoomInfo();
+    // MPR and 3D: the zoom is the drawn plane's or the camera's, so the readout always comes from it.
+    if (nativeInfo == null && this.mprController && this.mprController.active) nativeInfo = this.getNativeZoomInfo();
     // None on a slide: its overlay's magnification and scale bar say it, and the 2D zoom is not its camera's.
     const hasZoom = this.isImageSelectionActive() && !this._slideOwnsPane();
     if (hasZoom) {
@@ -1471,9 +1541,46 @@ class ViewportController {
   // selection (MPR deactivating, a color image making Window/Level unavailable, ...) - MPR's own
   // default (Rotate) while MPR is active, since Scroll (series navigation) doesn't apply to a
   // reformatted plane. Mirrored by viewport-grid.js's own defaultToolMode for toolbar clicks.
+  // The host's config may name another, or have hidden this one (src/config/apply.js defaultMode).
   getDefaultToolMode() {
-    if (this.slideViewport && this.slideViewport.active) return "pan";
-    return this.mprController.active ? "mpr-rotate" : "scroll";
+    const own = this.slideViewport && this.slideViewport.active ? "pan" : this.mprController && this.mprController.active ? "mpr-rotate" : "scroll";
+    if (!DV.viewerConfig) return own;
+    return DV.viewerConfig.defaultMode(own, (mode) => mode === own || this._canUseMode(mode), this.measureOverlay && this.measureOverlay.lastTool);
+  }
+
+  // Whether a tool mode does something on what this pane shows.
+  _canUseMode(mode) {
+    const mpr = !!(this.mprController && this.mprController.active);
+    const slide = this.slideViewport && this.slideViewport.active ? this.slideViewport : null;
+    if (slide) return mode === "pan" || mode === "zoom" || (mode === "window" && slide.monochrome) || mode.startsWith("measure-");
+    if (mode === "scroll") return !mpr;
+    if (mode === "mpr-rotate") return mpr;
+    if (mode.startsWith("measure-")) return this.isMeasureToolAvailable();
+    if (mode === "crosshair") return this.isCrosshairToolAvailable();
+    if (!this.isImageSelectionActive() && !mpr) return false;
+    if (mode !== "window") return true;
+    // Not isWindowLevelToolAvailable: that is false while the first frames come, and the default is asked for then.
+    const selected = this.getSelectedImageInstance();
+    return !!selected && !vcIsColorImage(this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID));
+  }
+
+  // The host's config changed (viewer-main.js followConfig): the tool, the windows and the toolbar follow.
+  configChanged() {
+    if (this.destroyed) return;
+    const config = DV.viewerConfig;
+    // A text being typed is kept before its tool goes.
+    if (config.toolOff("measure-text") && this.measureOverlay && this.measureOverlay.textInput) this.measureOverlay._commitText();
+    if (this._fusion) this._fusion.configChanged();
+    const left = config.defaultTool();
+    // The left button's tool is the pane's when the host changes it; a tool that is hidden now is none.
+    const lost = this.viewerToolMode === "browse" || config.modeOff(this.viewerToolMode);
+    if ((lost || left !== this._configTool) && this._canUseMode("pan")) this.setViewerToolMode(this.getDefaultToolMode());
+    this._configTool = left;
+    this.windowLevelPresetSopInstanceUID = null;
+    const selected = this.getSelectedImageInstance();
+    if (selected && this.studyEntry) this._refreshWindowLevelPresets(selected);
+    if (this.isActivePane) this.paintToolbar();
+    this._renderMeasurements();
   }
 
   // Cross-pane linking - the Crosshair tool needs a resolvable patient-space plane
@@ -1990,21 +2097,19 @@ class ViewportController {
     // conveys nothing once the reformat itself already fits the viewport by default. See
     // MprController.getNativeResolutionEquivalent, which derives the equivalent pixel count for
     // the CURRENT view's own physical extent (exactly the acquisition's Rows/Columns for axial;
-    // the analogous figure for coronal/sagittal/oblique).
+    // the analogous figure for coronal/sagittal/oblique). The scale is the draw's own: spacingMm per px of the
+    // view, and the view fitted into the pane.
     if (this.mprController && this.mprController.active) {
       const nativeInfo = this.mprController.getNativeResolutionEquivalent();
-      const box = this.getViewportSize();
-      if (!nativeInfo || !(box.width > 0) || !(box.height > 0)) return null;
-      const fitScale = Math.min(box.width / nativeInfo.nativeColumns, box.height / nativeInfo.nativeRows);
-      if (!(fitScale > 0)) return null;
-      return { nativeColumns: nativeInfo.nativeColumns, nativeRows: nativeInfo.nativeRows, fitScale };
+      const fitScale = (this.getViewScale() * this.mprController.nativeSpacingMm) / this.mprController.spacingMm;
+      return nativeInfo && fitScale > 0 ? { ...nativeInfo, fitScale } : null;
     }
 
     const instanceMetadata = this.getSelectedInstanceMetadata();
     const nativeColumns = instanceMetadata ? Number(instanceMetadata.Columns) : NaN;
     const nativeRows = instanceMetadata ? Number(instanceMetadata.Rows) : NaN;
     if (!(nativeColumns > 0) || !(nativeRows > 0)) return null;
-    const box = this.getViewportSize();
+    const box = this._paneCssSize() || this.getViewportSize();
     if (!(box.width > 0) || !(box.height > 0)) return null;
     const fitScale = Math.min(box.width / nativeColumns, box.height / nativeRows);
     if (!(fitScale > 0)) return null;
@@ -2118,7 +2223,7 @@ class ViewportController {
         ? "True size needs an image with a pixel spacing"
         : this._screenMmPerCssPx()
           ? "Display at true size (1 mm of the image = 1 mm on this screen)"
-          : "Display at true size - this screen is not calibrated (96 dpi assumed; Reading station setup > Calibrate size)");
+          : "Display at true size - this screen is not calibrated (96 dpi assumed)");
 
     if (this.currentWindowCenter != null && this.currentWindowWidth != null) {
       const bounds = this.getWindowLevelBounds();
@@ -2587,7 +2692,8 @@ class ViewportController {
     $("#mpr-projection-select").val(mpr.slabProjection).prop("disabled", mpr.slabThicknessMm <= 0);
   }
 
-  setViewerToolMode(mode) {
+  setViewerToolMode(wanted) {
+    const mode = DV.viewerConfig && DV.viewerConfig.modeOff(wanted) ? this.getDefaultToolMode() : wanted;
     this.viewerToolMode = mode;
     // Drives the per-mode cursor (see the [data-tool-cursor] rules next to .viewport-area in
     // viewer.html) - set unconditionally, unlike the toolbar DOM writes below, since each pane
@@ -2627,8 +2733,12 @@ class ViewportController {
   }
 
   // Selects measuring tool `type` (DVMeasurements.TOOLS); selecting the active one again goes back to the default tool.
-  toggleMeasureTool(type) {
-    if (!this.isMeasureToolAvailable() || !DVMeasurements.TOOLS[type]) return;
+  toggleMeasureTool(wanted) {
+    if (!this.isMeasureToolAvailable() || !DVMeasurements.TOOLS[wanted]) return;
+    // The last used one may be hidden by the host's config now: the first there is, then.
+    const there = (name) => !DV.viewerConfig || !DV.viewerConfig.toolOff(`measure-${name}`);
+    const type = there(wanted) ? wanted : DVMeasurements.TOOL_NAMES.find(there);
+    if (!type) return;
     const mode = `measure-${type}`;
     this.measureOverlay.lastTool = type;
     this.setViewerToolMode(this.viewerToolMode === mode ? this.getDefaultToolMode() : mode);
@@ -3351,6 +3461,12 @@ class ViewportController {
   }
 
   async downloadCurrentImage() {
+    const switchedOff = () => {
+      if (!DV.viewerConfig || DV.viewerConfig.allowed("exportImage")) return false;
+      this.setStatusText("Not saved: saving images was switched off");
+      return true;
+    };
+    if (switchedOff()) return;
     // currentRenderedImageSrc is only ever set by the <img>-based (server-side) render path -
     // the GPU path (MPR and 2D texture) never touches it, so gating on it alone silently no-ops
     // Save Image whenever GPU mode is active. _getActiveViewportImageSource() checks both.
@@ -3359,7 +3475,7 @@ class ViewportController {
     button.prop("disabled", true);
     try {
       const blob = await this.composeViewportImageBlob();
-      if (!blob || this.destroyed) return;
+      if (!blob || this.destroyed || switchedOff()) return;
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement("a");
       anchor.href = url;
@@ -3525,9 +3641,10 @@ class ViewportController {
     // itself documents the hotkey rather than requiring a separate help screen.
     const addItem = (index, label) => {
       const isActive = index === this.windowLevelPresetActiveIndex;
-      const hotkeyDigit = index === VC_WINDOW_LEVEL_DEFAULT_INDEX ? "0"
+      const ownKey = index === VC_WINDOW_LEVEL_DEFAULT_INDEX ? "0"
         : index === VC_WINDOW_LEVEL_AUTO_INDEX ? "A"
         : (index >= 0 && index <= 8 ? String(index + 1) : null);
+      const hotkeyDigit = ownKey && DV.viewerConfig ? DV.viewerConfig.keyFor(ownKey) : ownKey;
       const item = $("<li></li>");
       const link = $("<a href='#'></a>")
         .append($('<span class="glyphicon glyphicon-ok"></span>').css("visibility", isActive ? "visible" : "hidden"), " ")
@@ -3824,7 +3941,7 @@ class ViewportController {
       }
       this._setHud(seriesLabel, subtitleParts.join(" · "));
       if (this.viewerToolMode === "browse") {
-        this.setViewerToolMode("scroll");
+        this.setViewerToolMode(this.getDefaultToolMode());
       } else if (this.viewerToolMode === "window" && !this.isWindowLevelToolAvailable()) {
         // Landed on a color image (e.g. scrolled from a grayscale image into a color one within
         // the same series) while Window/Level was active - that tool no longer applies, so fall
@@ -3938,7 +4055,7 @@ class ViewportController {
         const windowCenter = effectiveWindowCenter != null ? effectiveWindowCenter : layerDefaults.windowCenter;
         const windowWidth = effectiveWindowWidth != null ? effectiveWindowWidth : layerDefaults.windowWidth;
         renderer.resize();
-        renderer.drawStackFrame({ layer: stackLayer, zoom: this._gpuFrameFitZoom(renderer, stackMeta), windowCenter, windowWidth });
+        renderer.drawStackFrame({ layer: stackLayer, zoom: this._gpuFrameFitZoom(renderer, stackMeta), centred: true, windowCenter, windowWidth });
         this.showGpuCanvas();
         this.applyViewerImageState();
         this.applyPresentationStateVisualsForCurrentImage(selected);
@@ -3981,7 +4098,7 @@ class ViewportController {
         const windowCenter = effectiveWindowCenter != null ? effectiveWindowCenter : frameMeta.defaultWindowCenter;
         const windowWidth = effectiveWindowWidth != null ? effectiveWindowWidth : frameMeta.defaultWindowWidth;
         renderer.resize();
-        renderer.drawFrame({ zoom: this._gpuFrameFitZoom(renderer, frameMeta), windowCenter, windowWidth });
+        renderer.drawFrame({ zoom: this._gpuFrameFitZoom(renderer, frameMeta), centred: true, windowCenter, windowWidth });
         this.showGpuCanvas();
         this.applyViewerImageState();
         this.applyPresentationStateVisualsForCurrentImage(selected);
@@ -4960,7 +5077,7 @@ class ViewportController {
     const windowCenter = asked ? asked.center : layerDefaults.windowCenter;
     const windowWidth = asked ? asked.width : layerDefaults.windowWidth;
     renderer.resize();
-    renderer.drawStackFrame({ layer, zoom: this._gpuFrameFitZoom(renderer, stackMeta), windowCenter, windowWidth });
+    renderer.drawStackFrame({ layer, zoom: this._gpuFrameFitZoom(renderer, stackMeta), centred: true, windowCenter, windowWidth });
     this.showGpuCanvas();
     this.applyViewerImageState();
     this.applyPresentationStateVisualsForCurrentImage(currentSelected);
@@ -5136,7 +5253,7 @@ class ViewportController {
       shownMeta = fromVolume;
     } else {
       renderer.resize();
-      renderer.drawFrame({ zoom: this._gpuFrameFitZoom(renderer, frameMeta), windowCenter, windowWidth });
+      renderer.drawFrame({ zoom: this._gpuFrameFitZoom(renderer, frameMeta), centred: true, windowCenter, windowWidth });
     }
     // Draw first, reveal after - see ViewportController.getGpuCanvasElement's own doc for why
     // this order (not ensureGpuRenderer showing the canvas up front) is what avoids a visible
@@ -5939,7 +6056,7 @@ class ViewportController {
 
     this.clearViewport({ resetImageCache: false });
     if (this.isImageSelectionActive()) {
-      this.setViewerToolMode("scroll");
+      this.setViewerToolMode(this.getDefaultToolMode());
     }
 
     const imageCount = DV.getSeriesImageInstances(this.selectedSeries).length;
@@ -6373,6 +6490,23 @@ class ViewportController {
     }, 150);
   }
 
+  // The tool mode a drag with `button` has by the host's config (1 middle, 2 right), where this pane can use it.
+  _mouseButtonMode(button) {
+    const mode = DV.viewerConfig ? DV.viewerConfig.mouseMode(button) : null;
+    return mode && this._canUseMode(mode) ? mode : null;
+  }
+
+  // The right button has a tool: its menu (open()) waits for the release, and a drag has none. The browser asks for the
+  // menu at the press or at the release, as its system does. -> whether the menu is taken care of.
+  deferMenu(open) {
+    const press = this._buttonPress;
+    if (!press) return false;
+    if (!press.released) press.menu = open;
+    else if (!press.moved) open();
+    if (press.released) this._buttonPress = null;
+    return true;
+  }
+
   // ---- Per-pane DOM event wiring, scoped to this.$root. Shared toolbar buttons/sliders are
   // wired once, globally, by ViewportGrid - not here. ----
 
@@ -6401,6 +6535,9 @@ class ViewportController {
       if (event.target && event.target.closest && event.target.closest(".viewer-pdf")) return;
       const deltaY = event.originalEvent && event.originalEvent.deltaY ? event.originalEvent.deltaY : 0;
       if (!deltaY) return; // a horizontal swipe or Shift+wheel: no vertical movement, nothing steps, rotates or zooms
+      // The host's config may give the wheel one thing to do whatever the tool is.
+      const wheel = DV.viewerConfig ? DV.viewerConfig.wheel() : null;
+      const zooms = wheel ? wheel === "zoom" : this.viewerToolMode === "zoom";
       if (this.mprController.active) {
         // MPR claims wheel for its own depth-scroll only while "Rotate" (the default sub-mode)
         // is selected - Zoom falls through to the same zoomViewerImage() 2D already uses (it
@@ -6410,23 +6547,23 @@ class ViewportController {
         // plane.
         if (this._isVolumeRendering()) {
           // 3D: the wheel zooms the camera in Rotate and Zoom.
-          if (this.viewerToolMode === "mpr-rotate" || this.viewerToolMode === "zoom") {
+          if (wheel === "zoom" || this.viewerToolMode === "mpr-rotate" || this.viewerToolMode === "zoom") {
             event.preventDefault();
             this.mprController.handleWheel(deltaY);
           }
           return;
         }
-        if (this.viewerToolMode === "mpr-rotate" || this.isMeasureToolMode()) {
+        if (wheel ? wheel === "scroll" : this.viewerToolMode === "mpr-rotate" || this.isMeasureToolMode()) {
           event.preventDefault();
           this.mprController.handleWheel(deltaY);
           this._notifyLinkInteraction("mpr-scroll");
-        } else if (this.viewerToolMode === "zoom") {
+        } else if (zooms) {
           event.preventDefault();
           this.zoomViewerImage(deltaY > 0 ? -0.05 : 0.05);
         }
         return;
       }
-      if (this.viewerToolMode === "zoom") {
+      if (zooms) {
         event.preventDefault();
         this.zoomViewerImage(deltaY > 0 ? -0.05 : 0.05);
         return;
@@ -6438,11 +6575,14 @@ class ViewportController {
     });
 
     viewportArea.on("mousedown", (event) => {
-      // Only the left button uses a tool: the right one opens the pane's menu, the middle one is the browser's.
-      // The pane still becomes active for any button (root mousedown above).
-      if (event.button !== 0) return;
+      // Only the left button uses a tool: the right one opens the pane's menu, the middle one is the browser's, but for
+      // a tool the host's config gives them. The pane still becomes active for any button (root mousedown above).
+      const given = this._mouseButtonMode(event.button);
+      if (event.button !== 0 && !given) return;
+      this._buttonPress = event.button === 2 ? { x: event.clientX, y: event.clientY, moved: false, released: false, menu: null } : null;
+      const mode = given || this.viewerToolMode;
       // A slide takes its own drags (slide-viewport.js); a measuring tool is the overlay's, as on any image.
-      if (this.slideViewport && this.slideViewport.active && !this.isMeasureToolMode()) return;
+      if (this.slideViewport && this.slideViewport.active && (given || !this.isMeasureToolMode())) return;
       // A PDF's pages take no tool: a drag there must not step through the series' documents.
       if (event.target && event.target.closest && event.target.closest(".viewer-pdf")) return;
       // A measuring tool takes the press: draw, select, move or edit (src/viewer/measurements.js).
@@ -6451,7 +6591,7 @@ class ViewportController {
       // Crosshair (movable): the press places the shared crosshair point
       // and renavigates every comparable linked pane to it; dragging moves it (mousemove below,
       // one update per animation frame).
-      if (this.viewerToolMode === "crosshair") {
+      if (mode === "crosshair") {
         if (!this.isCrosshairToolAvailable()) return;
         const point = DV.plgScreenPointToPatient(this, event.clientX, event.clientY);
         if (point) this._notifyLinkInteraction("crosshair-click", { point });
@@ -6460,36 +6600,36 @@ class ViewportController {
         return;
       }
       if (this.mprController.active) {
-        if (this.viewerToolMode === "mpr-rotate") {
+        if (mode === "mpr-rotate") {
           this.dragState = { mode: "mpr", startX: at.x, startY: at.y };
           event.preventDefault();
           return;
         }
         // 3D: Pan and Zoom move the camera (the CSS pan/zoom of a plane would stretch the rendered pixels).
-        if (this._isVolumeRendering() && (this.viewerToolMode === "pan" || this.viewerToolMode === "zoom")) {
-          this.dragState = { mode: this.viewerToolMode === "pan" ? "vr-pan" : "vr-zoom", startX: at.x, startY: at.y };
+        if (this._isVolumeRendering() && (mode === "pan" || mode === "zoom")) {
+          this.dragState = { mode: mode === "pan" ? "vr-pan" : "vr-zoom", startX: at.x, startY: at.y };
           event.preventDefault();
           return;
         }
         // Zoom/Pan/Window fall through to the exact same drag handling 2D uses below (they're
         // display-source-agnostic); any other sub-mode leaves drag unclaimed.
-        if (!["zoom", "pan", "window"].includes(this.viewerToolMode)) return;
-      } else if (this.viewerToolMode === "scroll") {
+        if (!["zoom", "pan", "window"].includes(mode)) return;
+      } else if (mode === "scroll") {
         if (!this.isScrollToolAvailable()) return;
         this.dragState = { mode: "scroll", startX: at.x, startY: at.y, accumulatedY: 0 };
         event.preventDefault();
         return;
-      } else if (!this.isImageSelectionActive() || this.viewerToolMode === "browse") {
+      } else if (!this.isImageSelectionActive() || mode === "browse") {
         return;
       }
       // A fused overlay's window: its W/L layer selected, or Shift with the base selected.
-      if (this.viewerToolMode === "window" && this._fusion && this._fusion.beginWindowDrag(event)) {
+      if (mode === "window" && this._fusion && this._fusion.beginWindowDrag(event)) {
         this.dragState = { mode: "fusion-window", startX: at.x, startY: at.y };
         event.preventDefault();
         return;
       }
       this.dragState = {
-        mode: this.viewerToolMode,
+        mode,
         startX: at.x,
         startY: at.y,
         zoom: this.viewerImageState.zoom,
@@ -6497,7 +6637,7 @@ class ViewportController {
         panY: this.viewerImageState.panY,
         windowCenter: this.currentWindowCenter,
         windowWidth: this.currentWindowWidth,
-        windowLevelScale: this.viewerToolMode === "window"
+        windowLevelScale: mode === "window"
           ? { bounds: this.getWindowLevelBounds(), unitsPerPixel: Math.max(1, (this.currentWindowWidth || 0) / 400) }
           : null,
       };
@@ -6507,6 +6647,8 @@ class ViewportController {
     // On the pane's own window (not the global one): a drag's moves and its release outside the
     // pane are only delivered to the window the drag started in.
     $(this.win).on(`mousemove${ns}`, (event) => {
+      const press = this._buttonPress;
+      if (press && Math.hypot(event.clientX - press.x, event.clientY - press.y) > MENU_PRESS_PX) press.moved = true;
       if (!this.dragState) return;
       // Self-heals a mouseup swallowed by an iframe (e.g. releasing over a PDF pane) or one
       // that happened outside the window - without this, dragState never clears and every
@@ -6584,7 +6726,17 @@ class ViewportController {
       }
     });
 
-    $(this.win).on(`mouseup${ns}`, () => {
+    $(this.win).on(`mouseup${ns}`, (event) => {
+      // A right press that was no drag opens the menu it was also for (deferMenu).
+      const press = this._buttonPress;
+      if (press) {
+        press.released = true;
+        // Released elsewhere, the menu isn't asked for here: the next one that is has nothing to do with this press.
+        if (press.menu || !viewportArea[0].contains(event.target)) {
+          this._buttonPress = null;
+          if (press.menu && !press.moved) press.menu();
+        }
+      }
       // A crosshair drag's last move may still wait for its animation frame: place it now.
       const drag = this.dragState;
       this.dragState = null;

@@ -205,7 +205,7 @@
     const find = (id) => (DV.byId ? DV.byId(id, doc) : doc.getElementById(id));
     TOOLBAR_CONTROLS.forEach((id) => apply(find(id), controlAllowed(kind, id, options)));
     IMAGE_NAV_BUTTONS.forEach((id) => apply(find(id), controlAllowed(kind, IMAGE_NAV, options)));
-    const tools = (DV.root && DV.root.ownerDocument === doc ? DV.root : doc).querySelectorAll("[data-measure-tool]");
+    const tools = (DV.scopeOf ? DV.scopeOf(doc) : doc).querySelectorAll("[data-measure-tool]");
     Array.from(tools || []).forEach((el) => {
       const tool = el.getAttribute("data-measure-tool");
       apply(el, controlAllowed(kind, `measure:${tool}`, options));

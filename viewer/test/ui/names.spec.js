@@ -22,7 +22,6 @@ const OPTIONAL = {
   dvBrowserCache: "a page's own copy of the studies it has downloaded",
   viewerMetrics: "a page's own timings",
   ViewerReporting: "a page's own reporting window",
-  DVReadingStation: "a page's own secondary screens",
   DV_PDFJS_LOADER: "set by a page that brings its own pdf.js",
   DV_DISC: "a disc's page",
   DV_DISC_CONTENT: "a disc's page",

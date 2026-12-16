@@ -550,6 +550,7 @@ export const MARKUP = `
               class="glyphicon glyphicon-link" aria-hidden="true"></span><span class="hud-link-text"></span></button>
           </div>
           <div class="hud-prior hidden"></div>
+          <div class="hud-patient hidden"></div>
           <div class="hud-display-note hidden"></div>
           <!-- Registration of this pane's frame to the current study (registration-controller.js hudFor); a click opens its menu. -->
           <button type="button" class="hud-registration hidden" aria-label="Registration"></button>
@@ -627,7 +628,8 @@ export const MARKUP = `
         </div>
         <div class="modal-body">
           <input type="text" class="form-control" id="dv-identity-name" maxlength="64" autocomplete="name"
-            placeholder="Your name" aria-label="Your name">
+            placeholder="Your name" aria-label="Your name" aria-describedby="dv-identity-note">
+          <p class="help-block" id="dv-identity-note" hidden></p>
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-default" id="dv-identity-cancel">Cancel</button>

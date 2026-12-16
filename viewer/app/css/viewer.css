@@ -9,28 +9,20 @@ body {
   height: 100%;
   background: var(--bg-darker);
   color: var(--text-light);
+  font-family: var(--dv-font, "Helvetica Neue", Helvetica, Arial, sans-serif);
   outline: none;
 }
 
-/* Chrome-less viewer: a reading station's primary viewer window (DVReadingStation.isChromeless)
-   gets .embedded-viewer plus .station-viewer: its worklist, logout and org live in the main window,
-   so the portal navbar is hidden and the patient-info/tools bar is its top row (no banner;
-   the secondary screens mirror that row). Set by mount() (src/index.js) before first paint.
-   Only layout changes with these classes; the reading bar, report panel and
-   status bar stay. */
-body.embedded-viewer .viewer-shell {
-  height: calc(100% - 30px);
-  margin-top: 0;
-}
-
-body.embedded-viewer nav.navbar {
-  display: none;
+/* What the host's config hides (src/config/apply.js), whatever else says it shows. */
+[data-dv-off],
+.hud-quality-lossless[data-dv-unasked] {
+  display: none !important;
 }
 
 .viewer-shell {
   display: grid;
   grid-template-columns: 180px minmax(0, 1fr);
-  /* The reading station bar (.surface-bar, usually absent: no height), the patient details and tools, the cards. */
+  /* The bar about other screens (.surface-bar, usually absent: no height), the patient details and tools, the cards. */
   grid-template-rows: auto auto 1fr;
   gap: 0;
   height: calc(100% - 100px);
@@ -52,6 +44,11 @@ body.embedded-viewer nav.navbar {
   background: #6b4510;
   color: #fff;
   font-size: 14px;
+}
+
+/* No panel left in the sidebar: its place is the images'. */
+.viewer-shell.no-sidebar {
+  grid-template-columns: 0 minmax(0, 1fr);
 }
 
 .viewer-card {
@@ -85,7 +82,7 @@ body.embedded-viewer nav.navbar {
 }
 
 .sidebar-tabs .btn.active {
-  background: rgba(0, 123, 255, 0.25);
+  background: color-mix(in srgb, var(--primary-color) 25%, transparent);
   color: #fff;
   box-shadow: none;
 }
@@ -275,7 +272,7 @@ body.embedded-viewer nav.navbar {
 }
 
 .viewer-toolbar-actions .btn.active {
-  background: rgba(0, 123, 255, 0.25);
+  background: color-mix(in srgb, var(--primary-color) 25%, transparent);
   border-color: var(--primary-color);
   color: #fff;
 }
@@ -814,6 +811,11 @@ body.embedded-viewer nav.navbar {
   font-size: 11px;
 }
 
+/* The one a host asked for (session.hanging.edit). */
+.hp-manage-row.hp-manage-current {
+  border-left: 3px solid var(--primary-color);
+}
+
 .hp-manage-row .hp-manage-actions {
   margin-top: 4px;
 }
@@ -1044,7 +1046,7 @@ body.embedded-viewer nav.navbar {
 
 .thumb-item.active {
   border-color: var(--primary-color);
-  box-shadow: 0 0 0 2px rgba(0, 123, 255, 0.25);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary-color) 25%, transparent);
 }
 
 .thumb-item .line-small {
@@ -1473,7 +1475,7 @@ body.embedded-viewer nav.navbar {
 }
 
 .thumb-item.selected {
-  box-shadow: 0 0 0 2px rgba(0, 123, 255, 0.6), 0 0 0 4px rgba(0, 123, 255, 0.15);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary-color) 60%, transparent), 0 0 0 4px color-mix(in srgb, var(--primary-color) 15%, transparent);
 }
 
 .viewport-area {
@@ -1531,6 +1533,41 @@ body.embedded-viewer nav.navbar {
   border-radius: 4px;
 }
 
+/* A host's own choice of the corners' text (config.overlay, src/config/apply.js): a corner with text has the scrim. */
+[data-dv-overlay] .viewport-hud-top-left.has-content,
+[data-dv-overlay] .viewport-hud-bottom-left.has-content,
+[data-dv-overlay] .viewport-hud-bottom-right.has-content {
+  background: none;
+}
+
+[data-dv-overlay] .viewport-hud[data-dv-text] {
+  background: rgba(0, 0, 0, 0.55);
+  padding: 3px 6px;
+  border-radius: 4px;
+  max-width: 42%;
+}
+
+[data-dv-overlay] .viewport-hud-top-right,
+[data-dv-overlay] .viewport-hud-bottom-right {
+  text-align: right;
+}
+
+[data-dv-overlay] .viewport-hud-top-right > *,
+[data-dv-overlay] .viewport-hud-bottom-right > * {
+  margin-left: auto;
+}
+
+.viewport-hud .hud-field {
+  color: #cfd8e6;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.viewport-hud .hud-field:empty {
+  display: none;
+}
+
 .viewport-hud .hud-title {
   font-weight: 600;
   overflow: hidden;
@@ -1579,6 +1616,13 @@ body.embedded-viewer nav.navbar {
 .viewport-hud .hud-link:hover .hud-link-text,
 .viewport-hud .hud-link:focus-visible .hud-link-text {
   text-decoration: underline;
+}
+
+/* The line of a tool the host has hidden: what it says stays, as text. */
+.viewport-area [data-dv-plain],
+.viewport-area [data-dv-plain] * {
+  cursor: default;
+  text-decoration: none !important;
 }
 
 .viewport-hud .hud-nav-row {
@@ -1630,6 +1674,15 @@ body.embedded-viewer nav.navbar {
   color: #ffb547;
   font-weight: 600;
   letter-spacing: 0.02em;
+}
+
+/* Whose study the pane shows, where the source counts it as the open patient's and its header says another ID, birth
+   date or name. Always whole: it wraps. */
+.viewport-hud .hud-patient {
+  color: #ffb547;
+  font-weight: 600;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 /* Registration state of the pane: how this frame is registered to the current study. A button inside the
@@ -2032,7 +2085,7 @@ body.embedded-viewer nav.navbar {
 }
 
 .measure-tool-grid .btn.active {
-  background: rgba(0, 123, 255, 0.25);
+  background: color-mix(in srgb, var(--primary-color) 25%, transparent);
   border-color: var(--primary-color);
   color: #fff;
 }
@@ -2448,10 +2501,17 @@ a.sr-image-link {
   font-size: 11px;
 }
 
-/* Reading station bar (src/viewer/surface-manager.js): secondary screens that are not
-   showing (blocked pop-up, failed to load; a closed one closes the set) with "Open screens",
-   or a station that does not resolve in this window. Prominent: the first row of
-   .viewer-shell, above the patient details and the tools, so that it covers neither of them. */
+/* Why a study of the list has no pictures (SeriesPanel.recheck). */
+.study-panel-refused {
+  padding: 6px 8px;
+  border-left: 3px solid #f0ad4e;
+  color: var(--text-light);
+  font-size: 12px;
+}
+
+/* Other screens (src/viewer/surface-manager.js): those that don't show (a blocked window, one that did not load or was
+   closed), with "Open screens". Prominent: the first row of .viewer-shell, above the patient details and the tools, so
+   that it covers neither of them. */
 .surface-bar {
   grid-row: 1;
   grid-column: 1 / -1;
@@ -2486,6 +2546,58 @@ a.sr-image-link {
   flex: 1 1 100%;
   font-size: 12px;
   opacity: 0.9;
+}
+
+/* The page of another screen (src/surface/index.js), all of it: the toolbar's copy, the patient where that doesn't say
+   it, the panes with the tool panels over them; or the cover alone. */
+body.surface-page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: 0;
+  overflow: hidden;
+}
+
+.surface-content {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* On the bar's colour: text that can't be seen on that is refused (config.theme, src/config/apply.js). */
+.surface-patient {
+  background: var(--navbar-bg);
+  padding: 4px 10px;
+  font-weight: 600;
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.surface-patient[hidden] {
+  display: none;
+}
+
+.surface-area {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.surface-area > .viewport-grid {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.surface-cover {
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  font-size: 16px;
 }
 
 .viewer-statusbar {
@@ -2960,6 +3072,11 @@ a.sr-image-link {
   .viewer-shell {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto auto 35vh 1fr;
+  }
+
+  .viewer-shell.no-sidebar {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto 0 1fr;
   }
 
   .viewer-card-series {

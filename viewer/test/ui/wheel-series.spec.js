@@ -2,6 +2,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { test, expect } = require("./fixtures");
 const { openA1Series, openFindings, openFolder } = require("./write-helpers");
+const { SURFACE } = require("./station");
 // The wheel across series (src/viewer/wheel-series.js) on the synthetic study A1: Series 3 is one RGB image.
 const where = (page) => page.evaluate(() => {
   const c = DV.viewportGrid.activeController;
@@ -83,33 +84,40 @@ test("a horizontal swipe does not zoom in the Zoom tool either", async ({ page }
   await expect.poll(zoom).toBeGreaterThan(before);
 });
 
-// A host with a reading station, which may not see the screens until the reader allows it. With `secondaries`, its other
-// screens, whose windows are blocked.
-async function stationHost(page, { secondaries = [] } = {}) {
-  await page.addInitScript((others) => {
-    window.name = "reading-primary";
-    let allowed = false;
-    window.DVReadingStation = {
-      PRIMARY_WINDOW: "reading-primary",
-      isChromeless: () => false,
-      isSupported: () => true,
-      permissionState: async () => (allowed ? "granted" : "prompt"),
-      getScreens: async ({ prompt }) => {
-        allowed = allowed || prompt;
-        return allowed ? { screens: [{}, ...others] } : null;
-      },
-      resolve: () => ({ primary: { name: "Main", mmPerPx: 0.25 }, secondaries: others }),
-      openSurface: () => null,
-      load: () => ({ stations: {} }),
-      summary: () => "Main",
-    };
-  }, secondaries);
+// A host whose second screen ("right") comes while the study is open (allowScreens), in a window of its own. `blocked`:
+// it is there from the start, and the browser doesn't open its window.
+async function stationHost(page, { blocked = false } = {}) {
+  await page.addInitScript(
+    ([url, isBlocked]) => {
+      if (window.opener) return;
+      window.DV_AUTOSTART = false;
+      const listeners = new Set();
+      const all = [
+        { id: "desk", role: "primary", mmPerPx: 0.25 },
+        { id: "right", role: "viewer" },
+      ];
+      let known = isBlocked ? all : [];
+      window.__station = {
+        screens: async () => known,
+        openSurface: async (id) => (isBlocked ? null : window.open(url, `screen-${id}`, "popup,width=900,height=700")),
+        onScreensChanged: (fn) => {
+          listeners.add(fn);
+          return () => listeners.delete(fn);
+        },
+        all: () => {
+          known = all;
+          listeners.forEach((fn) => fn());
+        },
+      };
+    },
+    [SURFACE(), blocked],
+  );
 }
 
-// The station resolves now. The protocol is fitted again in the same task, the panes it changes follow.
+// The other screen is there now. The protocol is fitted again, the panes it changes follow.
 async function allowScreens(page) {
   expect(await page.evaluate(() => DV.viewportGrid.surfaceCalibration())).toBe(null);
-  await page.locator(".surface-bar-grant").click();
+  await page.evaluate(() => window.__station.all());
   await expect.poll(() => page.evaluate(() => DV.viewportGrid.surfaceCalibration())).toBe(0.25);
   await page.waitForTimeout(500);
 }
@@ -129,6 +137,7 @@ async function openHung(page, dir, names) {
   fs.mkdirSync(dir, { recursive: true });
   for (const [name, bytes] of list) fs.writeFileSync(path.join(dir, name), bytes);
   await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
+  await page.evaluate(() => window.__station && window.DcmnormViewer.start({ station: window.__station }) && 0);
   await openFolder(page, dir);
   await expect(page.locator(".viewport-pane.active .hud-quality")).toHaveText(/lossless|lossy/i, { timeout: 30000 });
 }
@@ -163,7 +172,7 @@ const READER = {
 };
 
 for (const [how, choose] of Object.entries(READER)) {
-  test(`a series reached by ${how} stays when the reading station resolves later`, async ({ page }, testInfo) => {
+  test(`a series reached by ${how} stays when another screen comes later`, async ({ page }, testInfo) => {
     await stationHost(page);
     await openHung(page, testInfo.outputPath("study"), TWO_IMAGES);
     const other = 1 - (await where(page)).index;
@@ -184,9 +193,9 @@ async function ownProtocol(page, rules) {
 }
 
 // A protocol of the reader's that hangs the prior above the current study on one window, and the current study alone on
-// the main one of two screens: the first pane changes when the station resolves.
+// the main one of two screens: the first pane changes when the other screen comes.
 async function openPriorAbove(page, dir) {
-  await stationHost(page, { secondaries: [{ name: "Right" }] });
+  await stationHost(page);
   const panes = [{ study: "current" }, { study: "prior", screen: 1 }];
   await ownProtocol(page, { panes, screens: [{ layout: "1x1" }, { layout: "1x1" }], fold: "rows" });
   await openHung(page, dir, { CT: "A1S1/I1", PRIOR: "A2S1/I1" });
@@ -194,16 +203,16 @@ async function openPriorAbove(page, dir) {
 }
 const [CURRENT, PRIOR] = ["1.2.826.0.1.3680043.10.1512.1", "1.2.826.0.1.3680043.10.1512.2"];
 const studies = (page) =>
-  page.evaluate(() => DV.viewportGrid.controllers.map((c) => c.studyEntry && c.studyEntry.studyInstanceUID));
+  page.evaluate(() => DV.viewportGrid.surfaceControllers("main").map((c) => c.studyEntry && c.studyEntry.studyInstanceUID));
 
-test("a pane that shows what a protocol hung there gives way when the station resolves", async ({ page }, testInfo) => {
+test("a pane that shows what a protocol hung there gives way when another screen comes", async ({ page }, testInfo) => {
   await openPriorAbove(page, testInfo.outputPath("study"));
   await allowScreens(page);
   expect(await studies(page)).toEqual([CURRENT]);
 });
 
 for (const [view, button] of [["axial", "#btn-tool-mpr"], ["3d", null]]) {
-  const title = `a pane the reader put into ${view === "3d" ? "3D" : "MPR"} stays so when the station resolves`;
+  const title = `a pane the reader put into ${view === "3d" ? "3D" : "MPR"} stays so when another screen comes`;
   test(title, async ({ page }, testInfo) => {
     await stationHost(page);
     await openHung(page, testInfo.outputPath("study"), PHANTOM);
@@ -220,7 +229,7 @@ for (const [view, button] of [["axial", "#btn-tool-mpr"], ["3d", null]]) {
   });
 }
 
-test("an overlay the reader removed stays away when the station resolves", async ({ page }, testInfo) => {
+test("an overlay the reader removed stays away when another screen comes", async ({ page }, testInfo) => {
   await stationHost(page);
   await ownProtocol(page, { panes: [{ study: "current", fuse: { modality: "CT" } }] });
   await openHung(page, testInfo.outputPath("study"), "two stacks");
@@ -235,8 +244,8 @@ test("an overlay the reader removed stays away when the station resolves", async
   expect(await overlay()).toBe(null);
 });
 
-test("the station's bar covers neither the patient, the tools nor the images", async ({ page }, testInfo) => {
-  await stationHost(page);
+test("the bar about other screens covers neither the patient, the tools nor the images", async ({ page }, testInfo) => {
+  await stationHost(page, { blocked: true });
   await openHung(page, testInfo.outputPath("study"), TWO_IMAGES);
   const before = await page.locator("#viewport-grid").boundingBox();
   for (const width of [1440, 1000, 600]) {

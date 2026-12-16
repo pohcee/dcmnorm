@@ -1452,7 +1452,7 @@
 
     // An MPR ROI: the pane's pixel centres inside the ROI -> nearest voxel -> one region read per volume layer.
     _sampleVolume(ctx, record, source) {
-      const toVoxel = globalFn("pxpVoxelFromPatientPoint");
+      const toVoxel = globalFn("pxpVoxelAt");
       const fromPixel = globalFn("plgPatientPointFromPixel");
       if (!toVoxel || !fromPixel) return null;
       const meta = source.meta;
@@ -1469,12 +1469,9 @@
         for (let px = x0; px < x1; px += stride) {
           if (!contains(px + 0.5, py + 0.5)) continue;
           const v = toVoxel(meta, fromPixel(ctx.basis, px + 0.5, py + 0.5));
-          const vx = Math.round(v.x);
-          const vy = Math.round(v.y);
-          const vz = Math.round(v.z);
-          if (vx < 0 || vy < 0 || vz < 0 || vx >= meta.width || vy >= meta.height || vz >= meta.depth) continue;
-          if (!byLayer.has(vz)) byLayer.set(vz, []);
-          byLayer.get(vz).push([vx, vy]);
+          if (!v) continue;
+          if (!byLayer.has(v.z)) byLayer.set(v.z, []);
+          byLayer.get(v.z).push([v.x, v.y]);
         }
       }
       const out = [];
@@ -1546,7 +1543,9 @@
         this.setAttribute("aria-pressed", this.getAttribute("data-measure-tool") === tool ? "true" : "false");
       });
       $("#btn-tool-measure .measure-tool-icon").html(iconSvg(tool || this.lastTool)); // eslint-disable-line no-undef
-      $("#btn-tool-measure").attr("title", `Measure: ${TOOLS[tool || this.lastTool].label} (${TOOLS[tool || this.lastTool].key}) — draw on the image; Delete removes the selected one`); // eslint-disable-line no-undef
+      const ownKey = TOOLS[tool || this.lastTool].key;
+      const key = DV.viewerConfig ? DV.viewerConfig.keyFor(ownKey) : ownKey;
+      $("#btn-tool-measure").attr("title", `Measure: ${TOOLS[tool || this.lastTool].label}${key ? ` (${key})` : ""} — draw on the image; Delete removes the selected one`); // eslint-disable-line no-undef
       const list = $list[0];
       const listDoc = list.ownerDocument;
       while (list.firstChild) list.removeChild(list.firstChild);
