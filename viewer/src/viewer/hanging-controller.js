@@ -475,17 +475,21 @@ class HangingController {
   }
 
   // The station resolved only now ("Allow window management", or SurfaceManager decided it after the open): the protocol
-  // is fitted again over its sections, so the main grid may change layout. What the reader chose stays.
+  // is fitted again over its sections, so the main grid may change layout. What the reader chose stays: the series, and
+  // MPR or 3D in a pane the plan so far gave no view. Claimed here, as protocols activate MPR through the same calls.
   stationResolved(resolved) {
     if (this._closed) return;
     this.station = this._stationFrom(resolved);
     this._calibrateMain();
     if (!this.station || !this.entry || !this.protocol) return;
     const generation = ++this.generation;
+    const before = this.mainPlan || [];
     this._plan();
     const layout = this._mainLayout();
     if (this.grid.layout !== layout) this.grid.setLayout(layout, { autoFill: false });
     this._mainPanes().forEach((controller, i) => {
+      const mpr = controller.mprController;
+      if (mpr && mpr.active && !(before[i] && before[i].view)) controller.claimForReader();
       if (controller.userAssigned || !this.mainPlan[i]) return;
       this._apply(controller, this.mainPlan[i], generation).catch((error) => {
         console.warn("[hanging] series failed to load in pane", i, error && error.message ? error.message : error);

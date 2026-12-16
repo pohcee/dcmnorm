@@ -1025,7 +1025,8 @@ class SurfaceManager {
       this._bar = this.doc.createElement("div");
       this._bar.className = "surface-bar";
       this._bar.setAttribute("role", "alert");
-      DV.layerOf(this.doc).appendChild(this._bar);
+      const layer = DV.layerOf(this.doc);
+      (layer.querySelector(".viewer-shell") || layer).prepend(this._bar); // a row of its own: it covers nothing
     }
     const bar = this._bar;
     bar.setAttribute("data-kind", model.kind);

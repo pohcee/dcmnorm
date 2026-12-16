@@ -35,6 +35,7 @@ function pxpScaleToTexture(px, py, basis, textureWidth, textureHeight) {
 // rowDir/colDir/normalDir basis gpu-volume-renderer.js's volumeMeta already carries - a plain
 // dot-product projection (no matrix inverse needed) since IOP-derived row/col directions are unit
 // and mutually perpendicular by DICOM convention, and normalDir is their cross product.
+// Voxel i's centre is i.
 function pxpVoxelFromPatientPoint(volumeMeta, patientPoint) {
   const offset = DV.mprSub(patientPoint, volumeMeta.origin);
   return {
@@ -42,6 +43,18 @@ function pxpVoxelFromPatientPoint(volumeMeta, patientPoint) {
     y: DV.mprDot(offset, volumeMeta.colDir) / volumeMeta.rowSpacingMm,
     z: DV.mprDot(offset, volumeMeta.normalDir) / volumeMeta.sliceSpacingMm,
   };
+}
+
+// The voxel that a patient point is in, {x, y, z}, or null outside the volume, which ends where it is drawn to
+// (GPU_VOLUME_EDGE): on that very edge it is the outermost voxel.
+function pxpVoxelAt(volumeMeta, patientPoint) {
+  const at = pxpVoxelFromPatientPoint(volumeMeta, patientPoint);
+  const voxel = {};
+  for (const [axis, size] of [["x", volumeMeta.width], ["y", volumeMeta.height], ["z", volumeMeta.depth]]) {
+    if (!(at[axis] >= -DV.GPU_VOLUME_EDGE && at[axis] <= size - 1 + DV.GPU_VOLUME_EDGE)) return null;
+    voxel[axis] = Math.max(0, Math.min(size - 1, Math.round(at[axis])));
+  }
+  return voxel;
 }
 
 // Resolves the raw GPU sample under (clientX, clientY) for `controller`'s currently displayed
@@ -57,8 +70,8 @@ function pxpReadRawSampleAtScreenPoint(controller, clientX, clientY) {
   if (source.kind === "volume") {
     // An MPR plane, or a 2D slice drawn from the resident volume: either way a patient point.
     const patientPoint = DV.plgPatientPointFromPixel(basis, px, py);
-    const voxel = pxpVoxelFromPatientPoint(source.meta, patientPoint);
-    const raw = source.renderer.readVolumeValue(Math.round(voxel.x), Math.round(voxel.y), Math.round(voxel.z));
+    const voxel = pxpVoxelAt(source.meta, patientPoint);
+    const raw = voxel && source.renderer.readVolumeValue(voxel.x, voxel.y, voxel.z);
     return raw == null ? null : { raw, meta: source.meta };
   }
 
@@ -97,5 +110,5 @@ function pxpProbeAtScreenPoint(controller, clientX, clientY, modality, metadata 
 }
 
 // What other files use.
-Object.assign(DV, { pxpVoxelFromPatientPoint, pxpProbeAtScreenPoint });
+Object.assign(DV, { pxpVoxelFromPatientPoint, pxpVoxelAt, pxpProbeAtScreenPoint });
 })((globalThis.DV = globalThis.DV || {}));
