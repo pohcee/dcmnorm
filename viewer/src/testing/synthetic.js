@@ -131,12 +131,19 @@ export function syntheticImage({ study, series, sop, levels, number = 1, seriesN
     "00281053": one("DS", "1"),
     ...(padding ? { "00204000": one("LT", "x".repeat(padding)) } : {}),
   };
+  const object = { study, series, sop, sopClass: header["00080016"].Value[0], transferSyntax: EXPLICIT_LITTLE, header };
+  return withLevels(object, levels);
+}
+
+/** The same object with other pixels: its frames have these grey levels. */
+export function withLevels(object, levels) {
+  const [rows, cols] = ["00280010", "00280011"].map((tag) => object.header[tag].Value[0]);
   const px = new Uint16Array(rows * cols * levels.length);
   levels.forEach((level, k) => {
     for (let r = 4; r < rows - 4; r += 1) px.fill(level, (k * rows + r) * cols + 4, (k * rows + r + 1) * cols - 4);
   });
-  const bytes = part10({ ...header, "7FE00010": { vr: "OW", bytes: new Uint8Array(px.buffer) } });
-  return { study, series, sop, sopClass: header["00080016"].Value[0], transferSyntax: EXPLICIT_LITTLE, frames: levels.length, size: bytes.length, header, bytes, levels };
+  const bytes = part10({ ...object.header, "7FE00010": { vr: "OW", bytes: new Uint8Array(px.buffer) } });
+  return { ...object, frames: levels.length, size: bytes.length, bytes, levels };
 }
 
 /** A StudySummary (3.1) of TestObjects. */

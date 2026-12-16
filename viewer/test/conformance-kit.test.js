@@ -1,0 +1,120 @@
+// The conformance suite's cases that ask a storage alone (src/testing/storage-cases.js), in Node over the fake storage: every
+// faulty storage fails the case that is about its fault and no other, and right ones pass. With the viewer: ui/conformance.spec.js.
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+
+const CONTRACT = path.join(__dirname, "../../docs/viewer-host-contract.md");
+const load = async () => ({ ...(await import("../src/testing/index.js")), ...(await import("./storage-faults.mjs")) });
+
+async function run(change, options = {}) {
+  const { fakeHost, memoryDisk, runConformance } = await load();
+  const host = fakeHost({ disk: memoryDisk() });
+  if (change) change(host);
+  return runConformance({ host, timeout: 1500, ...options });
+}
+
+test("every rule is a sentence of the contract, and the section is the one it is in", async () => {
+  const { RULES } = await import("../src/testing/rules.js");
+  const plain = (text) => text.replace(/^\s*(\/\/|#+|-|\|)\s*/gm, " ").replace(/\s\/\/\s/g, " ").replace(/\s+/g, " ");
+  const text = fs.readFileSync(CONTRACT, "utf8");
+  const sections = new Map();
+  let at = "";
+  for (const line of text.split("\n")) {
+    const heading = /^#{2,3} ([\d.]*\d)\.? /.exec(line);
+    if (heading) at = heading[1];
+    sections.set(at, `${sections.get(at) || ""}${line}\n`);
+    if (at.includes(".")) continue;
+  }
+  for (const [name, [section, sentence]] of Object.entries(RULES)) {
+    assert.ok(plain(sections.get(section) || "").includes(plain(sentence)), `${name}: section ${section} has no "${sentence}"`);
+  }
+});
+
+test("every case has an id of its own, a rule, and a faulty storage that fails it alone", async () => {
+  const { CASES, FAULTS } = await load();
+  assert.equal(new Set(CASES.map((c) => c.id)).size, CASES.length);
+  for (const { id, rule, run: go } of CASES) {
+    assert.ok(Array.isArray(rule) && typeof go === "function", String(id));
+    assert.ok(Object.values(FAULTS).some((f) => !f.only && f.fails.length === 1 && f.fails[0] === id), `no fault is shown to fail case ${id} alone`);
+  }
+});
+
+test("right storages pass, and what wasn't looked at is said", async () => {
+  const { CASES, RIGHT } = await load();
+  for (const [what, change] of Object.entries(RIGHT)) {
+    const results = await run(change, { timeout: 5000 });
+    for (const { id, ok, error, skipped } of results) {
+      const alone = !CASES.find((c) => c.id === id).needs.includes("mount");
+      if (alone && id === "events" && what.startsWith("no event")) {
+        assert.match(skipped, /no event came/);
+        continue;
+      }
+      assert.equal(ok, alone ? true : null, `${what}, case ${id}: ${error}`);
+      if (!alone) assert.match(skipped, /no viewer was given.*Not checked: ./);
+    }
+  }
+});
+
+test("each faulty storage fails its case, with the sentence it breaks", async (t) => {
+  const { CASES, FAULTS } = await load();
+  const alone = (id) => !CASES.find((c) => c.id === id).needs.includes("mount");
+  for (const [what, { fails, error, contract, break_, only = null }] of Object.entries(FAULTS)) {
+    if (only && !only.some(alone)) continue;
+    await t.test(what, async () => {
+      const results = (await run(break_, { only })).filter((r) => r.ok !== null);
+      const failed = results.filter((r) => !r.ok);
+      assert.deepEqual(failed.map((r) => r.id), fails.filter(alone), JSON.stringify(failed, null, 1));
+      for (const r of failed) {
+        if (fails.length === 1) assert.match(r.error, error);
+        assert.match(r.contract, /^[\d.]+: ".+"$/);
+        if (contract) assert.match(r.contract, contract);
+      }
+    });
+  }
+});
+
+test("a host without an ability: its case is skipped by name, not passed", async () => {
+  const { CASES, conformanceReport } = await load();
+  const optional = CASES.flatMap((c) => c.needs.filter((name) => name !== "mount"));
+  assert.deepEqual([...optional].sort(), ["correct", "fail", "relate", "remove", "replace", "withdraw"]);
+  const results = await run((host) => optional.forEach((name) => delete host[name]), { mount: () => assert.fail("not mounted"), element: {}, only: CASES.filter((c) => c.needs.some((n) => optional.includes(n))).map((c) => c.id) });
+  assert.equal(results.length, 6);
+  for (const { id, ok, skipped } of results) {
+    const { needs, unchecked } = CASES.find((c) => c.id === id);
+    assert.equal(ok, null);
+    assert.equal(skipped, `the host has no ${needs.at(-1)}(). Not checked: ${unchecked}`);
+  }
+  const report = conformanceReport(results);
+  assert.match(report, /NOT CHECKED content: .*\n +the host has no replace\(\)\. Not checked: whether `content` changes/);
+  assert.match(report, /\n0 passed, 0 failed, 6 not checked$/);
+});
+
+test("a storage that never sends an event isn't said to send them right; one that never answers doesn't hold the suite", async () => {
+  const { RIGHT } = await load();
+  const [events] = await run(RIGHT["no event comes but that a study is taken back"], { only: ["events"] });
+  assert.equal(events.ok, null);
+  assert.match(events.skipped, /no event came/);
+  const [demand] = await run((host) => (host.storage.open = () => new Promise(() => {})), { only: ["demand"], timeout: 100 });
+  assert.match(demand.error, /open\("[\d.]+"\) didn't answer within 100 ms/);
+});
+
+test("clear() of the fake storage deletes one study's files and leaves the others'", async () => {
+  const { fakeHost, memoryDisk, summaryOf, syntheticStudy } = await load();
+  const host = fakeHost({ disk: memoryDisk() });
+  const [one, other] = [syntheticStudy(1), syntheticStudy(2)];
+  for (const { studyUid, objects } of [one, other]) {
+    host.list(studyUid, objects, { summary: summaryOf(studyUid, objects), listing: "complete" });
+    for (const object of objects) await host.arrive(object);
+  }
+  const fileOf = async ({ studyUid, single }) => (await (await host.storage.open(studyUid)).readable(single.sop)).parts[0].handle;
+  const [gone, stays] = [await fileOf(one), await fileOf(other)];
+  const access = await gone.createSyncAccessHandle();
+  await assert.rejects(host.clear(one.studyUid), /is open/);
+  access.close();
+  await host.clear(one.studyUid);
+  await assert.rejects(gone.getFile(), { name: "NotFoundError" });
+  assert.equal((await stays.getFile()).size > 0, true);
+  await assert.rejects(host.storage.open(one.studyUid), { code: "DV_STUDY_NOT_FOUND" });
+});

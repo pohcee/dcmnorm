@@ -1,0 +1,47 @@
+// The sentences of docs/viewer-host-contract.md that the conformance suite holds a storage to, word for word
+// (test/conformance-kit.test.js compares them): [section, sentence].
+
+export const RULES = Object.freeze({
+  layout: ["3.1", "The viewer MUST lay out series, thumbnail placeholders and panes from a snapshot whose headers are ready and whose bytes are all `none`."],
+  events: ["3.2", "Events MAY be merged, repeated, late or lost; none of that may lead to a wrong state, only to a delay."],
+  hint: ["3.2", "The viewer calls `changes(since)` with the last revision it applied."],
+  truth: ["3.2", "the stored state is the truth, an event is a hint"],
+  revision: ["3.1", "only ever goes up for a study while the handle is open"],
+  changed: ["3.2", "current state of each one that changed"],
+  keeps: ["3.2", "Applying changes MUST keep what the reader is doing: pane contents, scroll position, window, zoom, measurements."],
+  revoked: ["3.2", "On `revoked` the viewer MUST clear every window at once"],
+  revocation: ["3", "`revoked` (§3.2) is the one exception."],
+  content: ["3.1", "fingerprint of the file; changes if its bytes do"],
+  newBytes: ["3.2", "An instance whose `content` changed has new bytes: drop what was decoded from the old ones."],
+  headerContent: ["3.1", "fingerprint of the header as given; changes when an attribute is corrected"],
+  corrected: ["3.2", "One whose `headerContent` changed has corrected attributes: read its header again, and update the patient details in every window."],
+  left: ["3.3", "a patient, visit, study, request, series, equipment or clinical trial attribute that is absent from it has been removed"],
+  header: ["3.3", "Standard DICOM JSON (PS3.18 F.2), one object per instance, without Pixel Data."],
+  headerComplete: ["3.3", "A header is complete but for the elements it marks as left out"],
+  headerPixels: ["3.3", "The host MUST NOT alter those in a header."],
+  leftOut: ["3.3", "was **left out, not empty** (binary values over about 1 KB: palette and other LUTs, overlays, ICC profiles)"],
+  summary: ["3.1", "patient + study level, enough for a header and a prior picker"],
+  listing: ["3.1", "complete: every instance the study has is in `instances`"],
+  partial: ["3.1", "partial: bytes [0, available) can be read"],
+  size: ["3.1", "size: of the whole Part 10 file"],
+  holes: ["3.4", "Parts cover `[0, available)` with no holes."],
+  part: ["3.4", "A part says: bytes `[at, at + length)` of the DICOM file are at `offset` in this OPFS file."],
+  published: ["3.4", "A published part never changes."],
+  whole: ["3.4", "A `WorkerReadable` of another kind than `parts` is always the whole file."],
+  part10: ["3.4", "The bytes are always a plain Part 10 file in its archived transfer syntax."],
+  released: ["3.4", "a file with an open handle can't be deleted"],
+  withdrawn: ["3.2", "a damaged part may have been withdrawn and replaced in between"],
+  failed: ["3.1", "`failed` MUST be visible on the series and the pane. It is never silently skipped."],
+  answers: ["4", "The host answers by things arriving, or by `failed`."],
+  removed: ["3.2", "A `removed` instance stays in the list, in that state, while the handle is open."],
+  related: ["3", "same patient only; the host decides who that is"],
+  prior: ["3.1", "`related` is asynchronous and covers studies with nothing stored yet. Opening a prior is `open` on another `studyUid`."],
+  demand: ["4", "It's a request, not a promise."],
+  holds: ["3", "`open` holds the study: until `close()` (or until the page is gone, however it went)"],
+  open: ["3", "open(studyUid: string, opts?: { signal?: AbortSignal }): Promise<StudyHandle>;"],
+  notFound: ["11", "Thrown by the host from `open`; shown as they are"],
+  closed: ["11", "After `close()` no file handle is left open, and a second `mount` works."],
+});
+
+/** A rule as a result shows it. */
+export const quoted = ([section, sentence]) => `${section}: "${sentence}"`;
