@@ -128,7 +128,7 @@ class HangingController {
 
   // What planHanging gets for the prior. Reading it starts the load, once, when a pane needs it.
   _priorForPlan(protocol) {
-    if (!protocol.panes.some((pane) => pane.study === "prior")) return null;
+    if (!protocolHangsPrior(protocol)) return null;
     if (this.priorStudy) return this.priorStudy;
     if (this.relatedState !== "settled") return "pending";
     if (!this.priorRow) return null;
@@ -141,15 +141,15 @@ class HangingController {
   _plan() {
     // One WebGL context per window allows every screen full; one per pane keeps the old 14.
     const sharedContexts = typeof gpuPaneContextsShared === "function" ? gpuPaneContextsShared() : true;
-    const fit = fitToStation({ protocol: this.protocol, sectionCount: this.station ? this.station.sections : 1, maxPanes: hpStationPaneLimit(sharedContexts) });
-    const assignments = planHanging({
-      protocol: fit.protocol,
+    const { fit, sections } = planSections({
+      protocol: this.protocol,
+      sectionCount: this.station ? this.station.sections : 1,
+      maxPanes: hpStationPaneLimit(sharedContexts),
       current: { studyUid: this.entry.studyInstanceUID, seriesList: this.entry.seriesList },
-      prior: this._priorForPlan(fit.protocol),
-      paneCount: fit.protocol.panes.length,
+      // Only a protocol that hangs a prior, as fitted, has its study loaded.
+      prior: (fitted) => this._priorForPlan(fitted),
       activeSeriesIndex: this.activeSeriesIndex,
     });
-    const sections = sectionAssignments(fit, assignments);
     this.fit = fit;
     this.mainPlan = sections[0] || [];
     this.secondaryPlans = this.station ? fit.sections.slice(1).map((section, i) => ({ layout: section.layout, assignments: sections[i + 1] })) : [];

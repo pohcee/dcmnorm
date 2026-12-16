@@ -3,7 +3,7 @@
  * docs/hanging-protocols.md, sections 2-4; screens, fitToStation and display rules: docs/hanging-screens.md.
  *
  * Pure: no DOM, no globals read, nothing kept between calls. A script in the browser (plain globals, like
- * study-store.js) and a module in node (test/hanging-protocol.test.js).
+ * study-store.js), a module in node, and loaded as a module by the headless hanging module (src/hanging/rules.js).
  *
  * Series are StudyStore seriesList entries (buildSeriesEntry, src/viewer/study-store.js). The tags this
  * module reads are the entry's raw fields (bodyPart, imageType, protocolName, laterality, viewPosition,
@@ -858,6 +858,34 @@ function planHanging({ protocol, current, prior, paneCount, priorsLast = false, 
   return [...others.filter((a) => !a.empty), ...others.filter((a) => a.empty), ...out.filter(isPriorAssignment)];
 }
 
+// What every screen shows: the protocol fitted to sectionCount screens and planned over them. -> { fit, sections }: fit
+// is fitToStation's answer, sections[i] the assignments of screen i's cells. The viewer (HangingController) and
+// planOpen (src/hanging/plan-open.js) both hang by this.
+// prior: planHanging's, or a function of the fitted protocol that gives it: whether a prior is needed depends on the fit.
+function planSections({ protocol, sectionCount = 1, maxPanes, current, prior, activeSeriesIndex = null }) {
+  const fit = fitToStation({ protocol, sectionCount, maxPanes });
+  const plan = planHanging({
+    protocol: fit.protocol,
+    current,
+    prior: typeof prior === "function" ? prior(fit.protocol) : prior,
+    paneCount: fit.protocol.panes.length,
+    activeSeriesIndex,
+  });
+  return { fit, sections: sectionAssignments(fit, plan) };
+}
+
+const protocolHangsPrior = (protocol) => ((protocol && protocol.panes) || []).some(hpIsPriorPane);
+
+// Same patient by study metadata: PatientID and PatientBirthDate, both present and equal. Anything less is "not
+// provably the same patient" and is refused.
+function isSamePatient(a, b) {
+  const norm = (v) => String(Array.isArray(v) ? v[0] : v == null ? "" : v).trim();
+  const id = norm(a && a.PatientID);
+  const birthDate = norm(a && a.PatientBirthDate);
+  if (!id || !birthDate) return false;
+  return id === norm(b && b.PatientID) && birthDate === norm(b && b.PatientBirthDate);
+}
+
 // ---- buildProtocolFromPanes ----
 
 // Description words safe to store: lowercase, no digits, dates or punctuation, 3+ letters, at most 4, and none of the
@@ -980,11 +1008,14 @@ function buildProtocolFromPanes({ name, study, panes, layout, link, scope, scree
   return protocol;
 }
 
-// Node (test/hanging-protocol.test.js); a no-op in the browser, where these are plain globals.
-if (typeof module !== "undefined" && module.exports) {
-  module.exports = {
-    classifySeries, isForProcessing: hpIsForProcessing, hpPlaneFromOrientation, rankDiagnosticSeries, selectProtocol, protocolCandidates, studySummary, selectPrior, planHanging, buildProtocolFromPanes,
-    protocolScreens, paneScreen, paneDisplay, fitToStation, sectionAssignments, BUILTIN_PROTOCOLS,
-    hpStationPaneLimit, HP_MAX_TOTAL_PANES, HP_MAX_PANES_PER_PANE_CONTEXTS,
-  };
-}
+// The rules as one object: module.exports in node; DVHangingRules for the headless module, which loads this file as an
+// ES module (src/hanging/rules.js). The viewer's page uses the plain globals.
+const HP_RULES = {
+  classifySeries, isForProcessing: hpIsForProcessing, hpPlaneFromOrientation, rankDiagnosticSeries, selectProtocol,
+  protocolCandidates, studySummary, selectPrior, planHanging, buildProtocolFromPanes,
+  protocolScreens, paneScreen, paneDisplay, fitToStation, sectionAssignments, planSections, protocolHangsPrior,
+  isSamePatient, BUILTIN_PROTOCOLS, hpStationPaneLimit, hpDirections, hpLayoutCells, HP_LAYOUT_SHAPES,
+  HP_DISPLAY_SIZES, HP_MAX_PANES, HP_MAX_TOTAL_PANES, HP_MAX_PANES_PER_PANE_CONTEXTS,
+};
+if (typeof module !== "undefined" && module.exports) module.exports = HP_RULES;
+else globalThis.DVHangingRules = HP_RULES;

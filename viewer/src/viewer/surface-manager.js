@@ -50,6 +50,10 @@
  * Pure helpers are static (pickPriors, isSamePatient, planSurfaces, pollVerdict, barModel; decide with a station
  * object) for node tests (test/surface-manager.test.js).
  */
+// hanging-protocol.js's plain global in the page; under node its module.
+const smIsSamePatient =
+  typeof isSamePatient === "function" ? isSamePatient : require("./hanging-protocol.js").isSamePatient;
+
 class SurfaceManager {
   static SURFACE_PREFIX = "surface-";
   static READY_TIMEOUT_MS = 10000;
@@ -79,11 +83,7 @@ class SurfaceManager {
   // Same patient by the keys the related search matches on: PatientID and PatientBirthDate, both
   // present and equal. Anything less is "not provably the same patient" and is refused.
   static isSamePatient(a, b) {
-    const norm = (v) => String(Array.isArray(v) ? v[0] : v == null ? "" : v).trim();
-    const idA = norm(a && a.PatientID);
-    const dobA = norm(a && a.PatientBirthDate);
-    if (!idA || !dobA) return false;
-    return idA === norm(b && b.PatientID) && dobA === norm(b && b.PatientBirthDate);
+    return smIsSamePatient(a, b);
   }
 
   // What each secondary shows. surfaces: [{ n, paneCount }] (n = 1..); priors: pickPriors() result;
