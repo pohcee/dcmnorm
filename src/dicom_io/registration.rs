@@ -44,9 +44,9 @@
 //!
 //! Deterministic: sample selection is a fixed hash, every parallel reduction is summed in a fixed
 //! chunk order, and nothing depends on the thread count. Bounded: the working images are capped
-//! by `max_memory_bytes` (a level coarsens rather than exceeding it) and the metric uses at most
-//! `max_samples` fixed points. Interruptible: every metric evaluation checks the time limit and
-//! the cancel flag.
+//! by `max_memory_bytes` (a level coarsens rather than exceeding it, to 16 mm at most; a cap that
+//! needs more is refused) and the metric uses at most `max_samples` fixed points. Interruptible:
+//! every metric evaluation checks the time limit and the cancel flag.
 //!
 //! On wasm32 the same code runs on one thread (`serial` below), and as there is no clock there the
 //! caller brings one: `register_rigid_monitored` with its own `RegistrationMonitor`.
@@ -1793,11 +1793,11 @@ const COARSEST_FIT_MM: f64 = 16.0;
 fn fit_spacing(fixed: &Volume, moving: &Volume, spacing: f64, budget: u64) -> Option<f64> {
     let mut s = spacing;
     while work_image_bytes(fixed, s).saturating_add(work_image_bytes(moving, s)) > budget {
-        // A spacing too small to grow by a factor starts at a micrometre.
-        s = (s * 1.25).max(1e-3);
-        if s > COARSEST_FIT_MM {
+        if s >= COARSEST_FIT_MM {
             return None;
         }
+        // A spacing too small to grow by a factor starts at a micrometre.
+        s = (s * 1.25).clamp(1e-3, COARSEST_FIT_MM);
     }
     Some(s)
 }

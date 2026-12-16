@@ -751,6 +751,32 @@ fn an_initial_matrix_is_used_and_invalid_options_are_rejected() {
             "{max_memory_bytes} bytes, {level} mm"
         );
     }
+    // The last cap that works is the one 16 mm fits in, though 13 mm grows past it in one step.
+    let mut max_memory_bytes = 4_000_000;
+    let last = loop {
+        let result = register_rigid(
+            &f,
+            &m,
+            &RegistrationOptions {
+                levels_mm: vec![13.0],
+                max_iterations: 1,
+                initial_matrix: Some(initial),
+                max_memory_bytes,
+                ..untimed()
+            },
+        );
+        match result {
+            Err(RegistrationError::MemoryCap) => break None,
+            result => {
+                let spacing = result.unwrap().levels[0].spacing_mm;
+                if spacing > 13.0 {
+                    break Some(spacing);
+                }
+            }
+        }
+        max_memory_bytes = max_memory_bytes * 19 / 20;
+    };
+    assert_eq!(last, Some(16.0));
     assert!(register_rigid(
         &f,
         &m,
