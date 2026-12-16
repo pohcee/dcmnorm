@@ -4,7 +4,8 @@
 // so this file holds no rendering rule. A frame's pixels come from FrameDecoder or the browser's JPEG decoder (raw stored
 // values / RGBA8, frame-texture.js builds their TextureMeta), else from dcmnorm's texture export over that one frame.
 //
-// Protocol (decode-pool.js): {op: "init", wasmModuleUrl?, wasmModule?} first (no answer; a failure fails every later job), then
+// Protocol (decode-pool.js): {op: "init", wasmModuleUrl?, wasmModule?} first (no answer; a failure fails every later job, of
+// which the pool's `capabilities` is the first), then
 // {id, op, ...} -> {id, ok, result | error: {code, message, needBytes?}}. A file is {id, readable, size, frames}, `readable`
 // a WorkerReadable (spec section 5.1, src/core/providers/worker-readable.js). A job that needs bytes of a file that is still
 // arriving fails with DV_DATA_PENDING and needBytes, one whose storage fails with DV_STORAGE_FAILED. In the header op that is
@@ -525,6 +526,7 @@ if (inWorker && !self.DV_DISC_WORKER) {
         // Every job of this worker fails with this: it is the worker that is no good, not a file.
         throw coded("LOCAL_WORKER_FAILED", `the decode worker could not start: ${(error && error.message) || error}`);
       });
+      ready.catch(() => {}); // each job says it
       return;
     }
     try {

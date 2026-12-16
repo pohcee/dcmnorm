@@ -59,7 +59,7 @@ import viewerCore from "../viewer-core/index.js";
 import { FileListProvider } from "../providers/index.js";
 import { indexFiles, summarize, studySummary, wholeReadLimit } from "../index/file-index.js";
 import { createFrameIndexCache, frameIndexKey, isCacheable, availableIndexedDB } from "../index/frame-index-cache.js";
-import { createDecodePool, liveWorkers } from "./decode-pool.js";
+import { WORKERS_UNAVAILABLE, createDecodePool, liveWorkers } from "./decode-pool.js";
 import { moduleWorkerFactory } from "./module-worker.js";
 import { createTextureLru } from "./texture-lru.js";
 import { chooseRoute } from "./frame-route.js";
@@ -321,8 +321,10 @@ export class WasmStudySource {
     let salt;
     try {
       [version, salt] = await Promise.all([this._wasmVersion, this._frameIndexCache.salt()]);
-    } catch {
+    } catch (error) {
       this._wasmVersion = null;
+      // The headers need the same workers.
+      if (error.code === WORKERS_UNAVAILABLE) throw error;
     }
     if (!version || !salt) return items.map(() => null);
     return Promise.all(items.map((item) => frameIndexKey(item, version, salt).catch(() => null)));

@@ -23,7 +23,7 @@ import { createPlanner } from "./plan.js";
 import { createRunner } from "./runner.js";
 
 export * from "./formats.js";
-export { WORKERS_UNAVAILABLE } from "./runner.js";
+export { WORKERS_UNAVAILABLE } from "../core/decode/decode-pool.js";
 export { decodeFrame, decodeIndex, decodeThumb, decodeVolume, frameRange } from "./assets.js";
 
 const VC = viewerCore;

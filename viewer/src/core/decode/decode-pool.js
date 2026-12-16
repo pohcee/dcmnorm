@@ -9,12 +9,30 @@
 // frame job) moves it up.
 //
 // Worker protocol: post {id, op, ...msg} -> {id, ok: true, result} | {id, ok: false, error: {code, message, needBytes?}}.
+//
+// A worker gets no job before it has answered that it is there: its first message asks what it can do, which needs no file.
+// A worker whose script, modules or dcmnorm-wasm don't load says nothing on its own, or only that, once: a job sent to it
+// would wait for ever. One that can't be started is ended and, after a short pause, started once more; the others do the
+// work meanwhile. When none is left the jobs that wait fail with DV_WORKERS_UNAVAILABLE, and the next job starts them all
+// again. A worker that breaks later is replaced in the same way, and only the job it was at fails.
+//
 // A worker is anything with postMessage, addEventListener("message" | "error") and terminate(): a module Worker in the
 // browser, decode-worker.js createInProcessWorker in the tests.
 
 // Every pool's live workers (liveWorkers()): a worker counts from its creation to its pool's terminate().
 const live = { workers: 0 };
 export const liveWorkers = () => live.workers;
+
+/** The code of a job for which no worker could be started: no fault of the file, and another try may work. */
+export const WORKERS_UNAVAILABLE = "DV_WORKERS_UNAVAILABLE";
+
+/** How a worker is started: `tries` in all, `pauseMs` apart; one that says nothing for `limitMs` is given up. */
+export const WORKER_START = Object.freeze({ tries: 2, pauseMs: 500, limitMs: 60 * 1000 });
+// With other workers at work, one that couldn't be started is tried again by a job this long after.
+const REVIVE_MS = 10 * 1000;
+// The id of the first message; jobs count from 1.
+const HELLO_ID = 0;
+const CLOCK = { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (id) => clearTimeout(id) };
 
 export const PRIORITY_RANK = Object.freeze({ interactive: 0, thumbnail: 1, texture: 2, prefetch: 3, background: 4 });
 
@@ -49,27 +67,123 @@ function toError(payload) {
 
 /**
  * {run(op, msg, {priority, affinity, transfer}) -> Promise (with .jobId), cancel(jobId) -> boolean,
- * raise(jobId, priority) -> boolean, pendingCount(), size, terminate()}. `createWorker(index)` makes one worker (called `workers` times, up front).
+ * raise(jobId, priority) -> boolean, pendingCount(), size, started, terminate()}. `createWorker(index)` makes one worker
+ * (called `workers` times, up front, and for a worker that has to be replaced). `started`: a Promise, resolved by the first
+ * worker that is there, rejected (DV_WORKERS_UNAVAILABLE) when there is none. start: WORKER_START's fields, and clock
+ * ({setTimeout, clearTimeout}).
  */
-export function createDecodePool({ workers, createWorker } = {}) {
+export function createDecodePool({ workers, createWorker, start = {} } = {}) {
+  const { tries, pauseMs, limitMs, clock } = { ...WORKER_START, clock: CLOCK, ...start };
   const count = Number(workers) > 0 ? Math.floor(Number(workers)) : defaultWorkerCount(typeof navigator !== "undefined" ? navigator.hardwareConcurrency : undefined);
   const shared = [];
   const jobs = new Map(); // id -> job (queued or running)
   let seq = 0;
   let terminated = false;
 
-  const slots = Array.from({ length: count }, (_, index) => {
-    const slot = { index, worker: createWorker(index), queue: [], current: null };
-    live.workers += 1;
-    slot.worker.addEventListener("message", (event) => finish(slot, event.data));
-    slot.worker.addEventListener("error", (event) => {
-      const job = slot.current;
-      slot.current = null;
-      if (job) settle(job, false, { code: "LOCAL_WORKER_FAILED", message: (event && event.message) || "decode worker failed" });
-      dispatch();
-    });
-    return slot;
+  let sayStarted;
+  let sayNone;
+  const started = new Promise((resolve, reject) => {
+    sayStarted = resolve;
+    sayNone = reject;
   });
+  started.catch(() => {}); // the jobs say it too
+
+  // state: "starting" | "ready" | "out" (it couldn't be started; since `outAt`).
+  const slots = Array.from({ length: count }, (_, index) => ({ index, worker: null, state: "out", outAt: 0, timer: null, queue: [], current: null }));
+  for (const slot of slots) begin(slot, tries);
+
+  function endWorker(slot) {
+    clock.clearTimeout(slot.timer);
+    slot.timer = null;
+    const { worker } = slot;
+    slot.worker = null;
+    if (!worker) return;
+    live.workers -= 1;
+    try {
+      worker.terminate();
+    } catch {
+      // gone
+    }
+  }
+
+  function begin(slot, left) {
+    slot.state = "starting";
+    let worker;
+    try {
+      worker = createWorker(slot.index);
+    } catch (error) {
+      notStarted(slot, left, error && error.message);
+      return;
+    }
+    slot.worker = worker;
+    live.workers += 1;
+    const mine = () => slot.worker === worker;
+    worker.addEventListener("message", ({ data }) => {
+      if (!mine() || !data) return;
+      if (slot.state === "ready") finish(slot, data);
+      else if (data.id !== HELLO_ID) return;
+      else if (data.ok) isReady(slot);
+      else notStarted(slot, left, data.error && data.error.message);
+    });
+    worker.addEventListener("error", (event) => {
+      if (!mine()) return;
+      if (slot.state === "ready") broke(slot, event && event.message);
+      else notStarted(slot, left, (event && event.message) || "its script could not be loaded");
+    });
+    // A worker that is only slow is not tried again: another one would be as slow.
+    slot.timer = clock.setTimeout(() => notStarted(slot, 1, `no answer for ${Math.round(limitMs / 1000)} s`), limitMs);
+    try {
+      worker.postMessage({ id: HELLO_ID, op: "capabilities" });
+    } catch (error) {
+      notStarted(slot, left, error.message);
+    }
+  }
+
+  function isReady(slot) {
+    clock.clearTimeout(slot.timer);
+    slot.timer = null;
+    slot.state = "ready";
+    sayStarted();
+    dispatch();
+  }
+
+  function notStarted(slot, left, why) {
+    endWorker(slot);
+    if (terminated) return;
+    if (left > 1) {
+      slot.timer = clock.setTimeout(() => begin(slot, left - 1), pauseMs);
+      return;
+    }
+    slot.state = "out";
+    slot.outAt = Date.now();
+    // Its own jobs may run anywhere: the affinity only saves work.
+    shared.push(...slot.queue.splice(0));
+    if (slots.some((s) => s.state !== "out")) {
+      dispatch();
+      return;
+    }
+    const unavailable = { code: WORKERS_UNAVAILABLE, message: `no decode worker could be started: ${why || "it failed"}` };
+    sayNone(toError(unavailable));
+    for (const job of shared.splice(0)) settle(job, false, unavailable);
+  }
+
+  // A worker that was at work says that it failed: it may be gone, and then it never answers again.
+  function broke(slot, why) {
+    const job = slot.current;
+    slot.current = null;
+    endWorker(slot);
+    slot.state = "starting";
+    slot.timer = clock.setTimeout(() => begin(slot, tries), pauseMs);
+    if (job) settle(job, false, { code: "LOCAL_WORKER_FAILED", message: why || "decode worker failed" });
+    dispatch();
+  }
+
+  // For a new job: what couldn't be started is tried again.
+  function revive() {
+    const none = slots.every((slot) => slot.state === "out");
+    const before = Date.now() - REVIVE_MS;
+    for (const slot of slots) if (slot.state === "out" && (none || slot.outAt <= before)) begin(slot, tries);
+  }
 
   function settle(job, ok, payload) {
     jobs.delete(job.id);
@@ -79,7 +193,7 @@ export function createDecodePool({ workers, createWorker } = {}) {
   }
 
   function finish(slot, data) {
-    if (!data || data.id === undefined) return;
+    if (data.id === undefined) return;
     const job = slot.current;
     if (!job || job.id !== data.id) return;
     slot.current = null;
@@ -97,7 +211,7 @@ export function createDecodePool({ workers, createWorker } = {}) {
   function dispatch() {
     if (terminated) return;
     for (const slot of slots) {
-      if (slot.current) continue;
+      if (slot.current || slot.state !== "ready") continue;
       const own = best(slot.queue);
       const any = best(shared);
       const job = own && (!any || better(own, any)) ? own : any;
@@ -116,6 +230,7 @@ export function createDecodePool({ workers, createWorker } = {}) {
 
   return {
     size: count,
+    started,
     run(op, msg = {}, { priority, affinity, transfer } = {}) {
       seq += 1;
       const id = seq;
@@ -133,8 +248,10 @@ export function createDecodePool({ workers, createWorker } = {}) {
       const rank = Object.hasOwn(PRIORITY_RANK, priority) ? PRIORITY_RANK[priority] : PRIORITY_RANK.texture;
       const job = { id, op, msg, transfer, rank, seq: id, resolve, reject, cancelled: false, priority: priority || "texture" };
       jobs.set(id, job);
-      if (affinity != null) slots[(Number.isSafeInteger(affinity) ? affinity : hash(affinity)) % count].queue.push(job);
+      const own = affinity != null ? slots[(Number.isSafeInteger(affinity) ? affinity : hash(affinity)) % count] : null;
+      if (own && own.state !== "out") own.queue.push(job);
       else shared.push(job);
+      revive();
       dispatch();
       return promise;
     },
@@ -171,13 +288,9 @@ export function createDecodePool({ workers, createWorker } = {}) {
       for (const slot of slots) {
         slot.queue.length = 0;
         slot.current = null;
-        try {
-          slot.worker.terminate();
-        } catch {
-          // gone
-        }
-        live.workers -= 1;
+        endWorker(slot);
       }
+      sayNone(toError({ code: "LOCAL_SOURCE_CLOSED", message: "the local source is closed" }));
     },
   };
 }

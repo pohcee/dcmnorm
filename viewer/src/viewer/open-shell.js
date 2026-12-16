@@ -7,7 +7,8 @@
 //     source: DVStudySource.wasm over a StudyFileProvider (spec section 5.1, src/core/providers/, a module script the page
 //     loads first), with its patient chosen; studyUid: that patient's newest study (the others are its priors).
 //     provider: read it at once, without the pick screen (a host's own files); else the pickers below make one. A
-//     provider that can't be opened rejects `opened` (code "DV_NO_STUDIES" | "DV_PROVIDER_FAILED", cause); a failed pick
+//     provider that can't be opened rejects `opened` (code "DV_NO_STUDIES" | "DV_PROVIDER_FAILED" |
+//     "DV_WORKERS_UNAVAILABLE", cause); a failed pick
 //     only shows its message and the pickers again.
 //     source: a host's own StudySource, read at once like a provider (an instance, or { kind, options } made by
 //     DVStudySource.create): its optional `ready` is waited for (a rejection: DV_PROVIDER_FAILED); a `ready` with
@@ -600,12 +601,15 @@
       function fail(error, text, code) {
         if (closed) return;
         busy = false;
-        var message = text || (opts.source ? "The study could not be opened: " : "The files could not be read: ") + errorText(error);
+        // The viewer's own workers didn't start: not the fault of what was opened.
+        var noWorkers = !!error && error.code === "DV_WORKERS_UNAVAILABLE";
+        var what = opts.source ? "The study could not be opened: " : "The files could not be read: ";
+        var message = text || what + errorText(error) + (noWorkers ? ". Check the connection and try again." : "");
         show("local-start-progress", false);
         show("local-start-choose", !hosted);
         setMessage(message, "error");
         setStatus("Ready");
-        hostFailed(code || "DV_PROVIDER_FAILED", error, message);
+        hostFailed(code || (noWorkers ? error.code : "DV_PROVIDER_FAILED"), error, message);
       }
 
       // ---- pickers ---------------------------------------------------------------------------------------------------

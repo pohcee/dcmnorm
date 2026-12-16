@@ -12,7 +12,7 @@
 // A task is one item's jobs. No more tasks are let in than `maxMemoryBytes` has room for by their own estimates; one is
 // always let in.
 
-import { createDecodePool } from "../core/decode/decode-pool.js";
+import { WORKERS_UNAVAILABLE, createDecodePool } from "../core/decode/decode-pool.js";
 import { coded } from "../core/decode/frame-jobs.js";
 
 // The ops that leave a worker's memory as large as a volume (wasm memory never shrinks), or that are too long to be
@@ -23,9 +23,6 @@ const TRAP_RE = /\bunreachable\b|out of (bounds|memory)|allocation failed/i;
 
 // How long a job that nobody waits for any more may go on.
 const ABANDONED_MS = 2000;
-
-/** The code of a task that no worker could be started for. */
-export const WORKERS_UNAVAILABLE = "DV_WORKERS_UNAVAILABLE";
 
 const closedError = () => coded("LOCAL_SOURCE_CLOSED", "the preparer is closed");
 
@@ -89,39 +86,31 @@ export function createRunner({ workers, maxMemoryBytes, createWorker, clock, stu
     );
   }
 
-  // Asks a new worker something that needs no file: its answer says that its script and dcmnorm-wasm are there.
+  // A new worker, once: whether another is tried is decided here, not by the pool.
   function addLane() {
     const lane = { pool: null, isReady: false, job: null, timer: null };
     lanes.add(lane);
-    const failed = (error) => {
-      if (!lanes.has(lane)) return;
-      endLane(lane);
-      startFailed(error);
-    };
-    const seconds = Math.round(stuckMs / 1000);
-    try {
-      lane.pool = createDecodePool({ workers: 1, createWorker });
-    } catch (error) {
-      failed(error);
-      return;
-    }
-    lane.timer = clock.setTimeout(() => failed(new Error(`no answer for ${seconds} s`)), stuckMs);
-    lane.pool.run("capabilities").then(() => {
-      if (!lanes.has(lane)) return;
-      clock.clearTimeout(lane.timer);
-      lane.isReady = true;
-      pump();
-    }, failed);
+    lane.pool = createDecodePool({ workers: 1, createWorker, start: { tries: 1, limitMs: stuckMs, clock } });
+    lane.pool.started.then(
+      () => {
+        if (!lanes.has(lane)) return;
+        lane.isReady = true;
+        pump();
+      },
+      (error) => {
+        if (!lanes.has(lane)) return;
+        endLane(lane);
+        startFailed(error);
+      }
+    );
   }
 
   function startFailed(error) {
     mayStart = false;
     if (!lanes.size) {
-      const why = (error && error.message) || error;
-      const unavailable = coded(WORKERS_UNAVAILABLE, `no worker could be started: ${why}`);
       const jobs = queue.splice(0);
-      for (const job of jobs) job.reject(unavailable);
-      for (const job of jobs) leave(job.task, unavailable);
+      for (const job of jobs) job.reject(error);
+      for (const job of jobs) leave(job.task, error);
     }
     pump();
   }

@@ -34,7 +34,9 @@
 //   AbortError if the session is closed first. With a provider or a source, `opened` also rejects when it can't be opened, with an
 //   Error whose `code` is "DV_NO_STUDIES" (no study in it could be opened) or "DV_PROVIDER_FAILED" (its list() or
 //   readable() threw, or reading failed; `cause` is the error); the page shows the message, the pickers stay hidden, and
-//   the session stays current until close(). Without a provider, a failed pick only shows the message and the pickers
+//   the session stays current until close(). A third code, "DV_WORKERS_UNAVAILABLE", is not the study's fault: the
+//   viewer's decode workers could not be started (their script, its modules or the wasm file didn't load), and opening
+//   again may work. Without a provider, a failed pick only shows the message and the pickers
 //   again: `opened` waits for a pick that opens.
 //   `supported` is false when this browser can't run the viewer (no WebGL 2, module workers or WebAssembly: feature
 //   detection, never a UA check), in which case the start screen says so and nothing is started.
@@ -50,6 +52,8 @@
   var DV = (globalThis.DV = globalThis.DV || {});
 
   var PLUGINS = ["protocolStore", "registrationStore", "reporting", "identity"];
+  // The codes `opened` rejects with.
+  var OPEN_FAILURES = ["DV_NO_STUDIES", "DV_PROVIDER_FAILED", "DV_WORKERS_UNAVAILABLE"];
   var current = null; // { session, plugins, sink }
 
   // Whether this browser's Worker takes { type: "module" } (the decode workers are module workers). The standard probe:
@@ -202,7 +206,7 @@
     session.opened.catch(function (error) {
       if (error && error.name === "AbortError") return;
       // A provider that could not be opened is the host's to handle (opened rejects); the page already says why.
-      if (error && (error.code === "DV_NO_STUDIES" || error.code === "DV_PROVIDER_FAILED")) return;
+      if (error && OPEN_FAILURES.indexOf(error.code) >= 0) return;
       if (root.console) root.console.error("The viewer failed to start:", error);
       setStatus((error && error.message) || "Failed to open the files");
     });
