@@ -26,7 +26,8 @@ const VERSION = 1;
 const CHECK_MS = 200;
 const PAUSE_MS = 500; // before the styles are asked for once more: a change of network breaks whatever is on its way
 const LATE_MS = 10 * 1000; // what the owner waits for this page (surface-manager.js PAGE_MS)
-const WHAT_TO_DO = 'Choose "Open screen" in the viewer, or reload this window.';
+const WHAT_TO_DO =
+  "Reload this window, or open the screen again from the bar at the top of the viewer, if there is one.";
 const STYLES = new URL("../shell/viewer.css", import.meta.url).href;
 
 const { body, documentElement: html } = document;
@@ -40,6 +41,7 @@ const asLoaded = {
 
 let view = null; // { root, content, toolbar, patientLine, tools, container, cover }: one owner's
 let owner = null; // { window, document, lease, handle, unlisten }
+let freeSince = Date.now(); // when it was last let go, or this page came
 let last = null; // the window of the owner that let go of this one
 let shown = null; // { studyUid, patient, details } while the window is meant to be uncovered
 let frozen = false;
@@ -116,6 +118,7 @@ function letGo(message) {
     owner.unlisten();
     last = owner.window;
     owner = null;
+    freeSince = Date.now();
   }
   renew(message);
 }
@@ -151,12 +154,19 @@ function namePatient() {
   if (view.patientLine.textContent !== text) view.patientLine.textContent = text;
 }
 
+// Nobody has taken it: it says why that may be, and what to do.
+function sayWaiting() {
+  const text = `Waiting for the viewer. If it has a study open and nothing appears here: ${WHAT_TO_DO}`;
+  if (view.cover.textContent !== text) view.cover.textContent = text;
+}
+
 function check() {
   const state = ownerState();
   if (state === "none") {
     // The owner that let go was closed; or whoever opened this window (by its name) before it took it, maybe while this
     // page was loading still.
     if (last ? last.closed : !window.opener && window.name) window.close();
+    else if (window.DVSurface && Date.now() - freeSince > LATE_MS) sayWaiting();
   } else if (state === "closed") {
     letGo("The viewer was closed.");
     window.close();
@@ -256,6 +266,7 @@ const late = setTimeout(() => {
 // Only with the styles: panes are laid out by them.
 function styled() {
   clearTimeout(late);
+  freeSince = Date.now();
   view.cover.textContent = "Waiting for the viewer...";
   for (const el of document.querySelectorAll("meta[data-until-styled]")) el.remove();
   window.DVSurface = Object.freeze({
