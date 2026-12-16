@@ -330,6 +330,25 @@ test("a measurement under another series' plan entry is skipped: series_mismatch
   s.source.close();
 });
 
+test("an image's window is that of its first measurement that has one: the reader may have set it after the first was made", async () => {
+  const s = await open();
+  const { ct: series } = SER();
+  const { ct1: sop } = SOP();
+  const measured = (id, window) => {
+    const m = rec(s, { id, type: "length", sop, series, points: [[2, 3], [20, 24]] });
+    return { ...m, image: { ...m.image, window } };
+  };
+  const windowsOf = (...windows) => {
+    const plan = { [series]: entry(windows.map((w, i) => measured(`m${i}`, w))) };
+    const { objects } = G.planMeasurementGsps({ facts: factsOf(s), metadata: s.md, saveId: "save-w", plan, by: "Ana", user: "ana", now: NOW });
+    assert.equal(objects.length, 1);
+    return (objects[0].dataset["00283110"]?.Value || []).flatMap((i) => [i["00281050"].Value[0], i["00281051"].Value[0]]);
+  };
+  assert.deepEqual(windowsOf(undefined, { center: 40, width: 400 }, { center: 50, width: 350 }), [40, 400]);
+  assert.deepEqual(windowsOf({ center: 40, width: 0 }, { center: 50, width: 350 }), [50, 350]);
+  assert.deepEqual(windowsOf({ center: 40, width: 400 }, undefined), [40, 400]);
+});
+
 test("RescaleType default follows each measurement's modality before the study facts' (mixed CT/PT)", async () => {
   const s = await open();
   const ser = SER();

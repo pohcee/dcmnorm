@@ -89,6 +89,23 @@ test("a frame of a video has its own window and rescale, on every path, as dcmno
   source.close();
 });
 
+test("a grey video without a window: each frame in its own range, alone, in the stack and as dcmnorm renders it", async () => {
+  const { bytes } = F.perFrameWindows(wasm, { ts: F.MPEG2, windows: false });
+  const { source, ask } = await open(bytes);
+  const stack = (await ask("studies.imageStackTexture", {})).texture;
+  for (const k of [0, 1, 20, 39]) {
+    const whole = wasm.exportFrameTexture(bytes, { frameIndex: k, compression: "none" });
+    const { texture } = await ask("studies.imageTexture", { frameIndex: k });
+    const numbers = (t) => [t.defaultWindowCenter, t.defaultWindowWidth, t.defaultWindowFromRange];
+    assert.deepEqual(numbers(texture), numbers(whole));
+    assert.ok(Math.abs(texture.defaultWindowWidth - (256 - 4 * k)) <= 6, `frame ${k}: ${texture.defaultWindowWidth}`);
+    assert.deepEqual([stack.layerWindowCenters[k], stack.layerWindowWidths[k], stack.layerWindowFromRange[k]], numbers(texture));
+    const rendered = await ask("studies.render", { frameIndex: k, format: "png", viewportWidth: 128, viewportHeight: 64 });
+    F.assertBytesEqual(Buffer.from(rendered.dataBytes), Buffer.from(wasm.renderFrame(bytes, { format: "png", frameIndex: k, outputWidth: 128, outputHeight: 64 }).data), `render of frame ${k}`);
+  }
+  source.close();
+});
+
 test("studies.render at the image's own size, however small or narrow", async () => {
   for (const [rows, cols] of [[32, 48], [16, 4200]]) {
     const { bytes } = F.perFrameWindows(wasm, { frames: 2, rows, cols });

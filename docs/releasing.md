@@ -47,12 +47,14 @@ One GitHub Actions workflow, [`.github/workflows/release.yml`](../.github/workfl
 The Linux CLIs are built in a manylinux_2_28 container and run on any glibc 2.28+ distribution;
 the same binaries go into the archives, the `.deb` packages and the wheels.
 
-Before the next release: `dcmnorm-video` (the MPEG-2 codec) is a new crate and not on crates.io
-yet. Trusted publishing works only for a crate that exists, so the crates.io job of the first
-release that contains it fails unless the owner prepares it. Use the steps the repository already
-has for a new crate ([packaging/README.md](../packaging/README.md), "crates.io"): add the
-`CARGO_REGISTRY_TOKEN` secret (a token with the `publish-new` and `publish-update` scopes), release,
-add the trusted publisher for `dcmnorm-video` on crates.io, then remove the token and revoke it.
+A crate that is new in the workspace needs one more step: trusted publishing works only for a crate
+that exists, so the crates.io job can't publish its first version. After pushing the tag, and before
+that job starts (it waits for every build), publish that crate from a clean checkout of the tag with
+your own `cargo login`: `cargo publish --locked -p <crate>`. The job skips a version that is already on
+crates.io. A new crate that others depend on goes first, one that depends on others of the same release
+can't go this way: use the `CARGO_REGISTRY_TOKEN` secret instead
+([packaging/README.md](../packaging/README.md), "crates.io"). Then add the crate's trusted publisher on
+crates.io, before the next release. `dcmnorm-video` was the last such crate (0.31.0).
 
 To cut a release, run the local helper script:
 

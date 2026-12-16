@@ -30,9 +30,9 @@ use dcmnorm::dicom_io::{
 };
 // Volume rendering (--vr), kept in its own import list.
 use dcmnorm::dicom_io::{
-    orbit_basis_about, parse_on_off, render_volume, resolve_turntable_volume_render_params_about,
-    resolve_volume_render_params, OrbitAxis, VolumeRenderError, VolumeRenderOptions,
-    VolumeRenderParams,
+    orbit_basis_about, parse_on_off, render_volume, render_volume_views,
+    resolve_turntable_volume_render_params_about, resolve_volume_render_params, OrbitAxis,
+    VolumeRenderError, VolumeRenderOptions, VolumeRenderParams,
 };
 use dcmnorm::perf;
 use dcmnorm::remove_private_tags_inplace;
@@ -4212,30 +4212,40 @@ fn run_vr(
     };
     let mut frames = Vec::new();
     let started = std::time::Instant::now();
-    for index in 0..turntable_frames {
-        let (row_dir, col_dir) = orbit_basis_about(
-            axis,
-            params.row_dir,
-            params.col_dir,
-            360.0 * f64::from(index) / f64::from(turntable_frames),
-        );
-        let frame_params = VolumeRenderParams {
-            row_dir,
-            col_dir,
-            ..params.clone()
-        };
-        let frame_format = if raw_frames {
-            RenderOutputFormat::Raw
-        } else {
-            output_format
-        };
-        let frame = render_volume(&volume, &frame_params, frame_format, cli.jpeg_quality)
-            .map_err(invalid_input)?;
-        match &mut movie {
-            Some(movie) => add_rendered_frame(movie, &frame)?,
-            None => frames.push(frame),
-        }
-    }
+    let views: Vec<VolumeRenderParams> = (0..turntable_frames)
+        .map(|index| {
+            let (row_dir, col_dir) = orbit_basis_about(
+                axis,
+                params.row_dir,
+                params.col_dir,
+                360.0 * f64::from(index) / f64::from(turntable_frames),
+            );
+            VolumeRenderParams {
+                row_dir,
+                col_dir,
+                ..params.clone()
+            }
+        })
+        .collect();
+    let frame_format = if raw_frames {
+        RenderOutputFormat::Raw
+    } else {
+        output_format
+    };
+    render_volume_views(
+        &volume,
+        &views,
+        frame_format,
+        cli.jpeg_quality,
+        &mut |frame| {
+            match &mut movie {
+                Some(movie) => add_rendered_frame(movie, &frame)?,
+                None => frames.push(frame),
+            }
+            Ok(())
+        },
+    )
+    .map_err(invalid_input)?;
     let movie = movie.map(finish_movie).transpose()?;
     verbose_log(
         cli,

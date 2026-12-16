@@ -403,6 +403,7 @@ void main() {
         invert: !!meta.invert,
         defaultWindowCenter: meta.defaultWindowCenter != null ? meta.defaultWindowCenter : null,
         defaultWindowWidth: meta.defaultWindowWidth != null ? meta.defaultWindowWidth : null,
+        defaultWindowFromRange: meta.defaultWindowFromRange === true,
       };
     }
 
@@ -460,7 +461,7 @@ void main() {
             gl.uniform1f(u.uRescaleSlope, entry.rescaleSlope);
             gl.uniform1f(u.uRescaleIntercept, entry.effectiveIntercept);
             gl.uniform1f(u.uWindowCenter, center != null ? center : 0);
-            gl.uniform1f(u.uWindowWidth, width != null ? width : 1);
+            gl.uniform1f(u.uWindowWidth, gpuWindowWidth(width, entry.defaultWindowFromRange));
             gl.uniform1i(u.uInvert, !!invert !== entry.invert ? 1 : 0);
           } else {
             gl.uniform1i(u.uInvert, invert ? 1 : 0);

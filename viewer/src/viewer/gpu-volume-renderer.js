@@ -387,6 +387,7 @@ class GpuVolumeRenderer {
       nativeDepth: meta.nativeDepth,
       defaultWindowCenter: meta.defaultWindowCenter != null ? meta.defaultWindowCenter : null,
       defaultWindowWidth: meta.defaultWindowWidth != null ? meta.defaultWindowWidth : null,
+      defaultWindowFromRange: meta.defaultWindowFromRange === true, // absent from a host on an older dcmnorm
       invert: !!meta.invert,
     };
     const bytes = meta.width * meta.height * meta.depth * 2;
@@ -536,6 +537,7 @@ class GpuVolumeRenderer {
       nativeHeight: meta.nativeHeight,
       defaultWindowCenter: meta.defaultWindowCenter != null ? meta.defaultWindowCenter : null,
       defaultWindowWidth: meta.defaultWindowWidth != null ? meta.defaultWindowWidth : null,
+      defaultWindowFromRange: meta.defaultWindowFromRange === true, // absent from a host on an older dcmnorm
       invert: !!meta.invert,
     }, meta.width * meta.height * 2, keyed);
     return this.frameMeta;
@@ -717,11 +719,13 @@ class GpuVolumeRenderer {
       nativeDepth: meta.nativeDepth,
       defaultWindowCenter: meta.defaultWindowCenter != null ? meta.defaultWindowCenter : null,
       defaultWindowWidth: meta.defaultWindowWidth != null ? meta.defaultWindowWidth : null,
+      defaultWindowFromRange: meta.defaultWindowFromRange === true, // absent from a host on an older dcmnorm
       invert: !!meta.invert,
       // Per-layer overrides of the three stack-wide fields above (see dcmnorm's
       // TextureMeta::layer_default_windows) - empty for textures cached before they existed.
       layerWindowCenters: layerArray(meta.layerWindowCenters),
       layerWindowWidths: layerArray(meta.layerWindowWidths),
+      layerWindowFromRange: layerArray(meta.layerWindowFromRange),
       layerInvert: layerArray(meta.layerInvert),
       ...(slabSource ? { slabFrames: slabSource.slabFrames, residentLayers: Math.min(depth, slabSource.slots || depth) } : {}),
     };
@@ -742,12 +746,12 @@ class GpuVolumeRenderer {
 
   /**
    * One stack layer's own default window + invert, falling back to the stack-wide values. A
-   * multi-image series can mix value ranges (16-bit fluoro frames + an 8-bit dose sheet), so the
-   * stack-wide default (resolved from one representative layer) is wrong for the others.
+   * multi-image series can mix value ranges (16-bit fluoro frames + an 8-bit dose sheet), and a frame
+   * without a window has its own range, so the stack-wide default is wrong for the others.
    */
   stackLayerDefaults(layer) {
     const meta = this.stackMeta;
-    if (!meta) return { windowCenter: null, windowWidth: null, invert: false };
+    if (!meta) return { windowCenter: null, windowWidth: null, windowFromRange: false, invert: false };
     const center = meta.layerWindowCenters ? meta.layerWindowCenters[layer] : undefined;
     const width = meta.layerWindowWidths ? meta.layerWindowWidths[layer] : undefined;
     const invert = meta.layerInvert ? meta.layerInvert[layer] : undefined;
@@ -755,6 +759,7 @@ class GpuVolumeRenderer {
     return {
       windowCenter: hasLayerWindow ? center : meta.defaultWindowCenter,
       windowWidth: hasLayerWindow ? width : meta.defaultWindowWidth,
+      windowFromRange: hasLayerWindow ? !!(meta.layerWindowFromRange && meta.layerWindowFromRange[layer]) : !!meta.defaultWindowFromRange,
       invert: typeof invert === "boolean" ? invert : !!meta.invert,
     };
   }
@@ -1139,7 +1144,7 @@ class GpuVolumeRenderer {
     const windowCenter = params.windowCenter != null ? params.windowCenter : meta.defaultWindowCenter;
     const windowWidth = params.windowWidth != null ? params.windowWidth : meta.defaultWindowWidth;
     gl.uniform1f(u.uWindowCenter, windowCenter != null ? windowCenter : 0);
-    gl.uniform1f(u.uWindowWidth, windowWidth != null ? windowWidth : 1);
+    gl.uniform1f(u.uWindowWidth, gpuWindowWidth(windowWidth, meta.defaultWindowFromRange));
     gl.uniform1i(u.uInvert, meta.invert ? 1 : 0);
 
     const slabThicknessMm = params.slabThicknessMm > 0 ? params.slabThicknessMm : 0;
@@ -1232,7 +1237,7 @@ class GpuVolumeRenderer {
     const windowCenter = params.windowCenter != null ? params.windowCenter : (meta.defaultWindowCenter != null ? meta.defaultWindowCenter : 0);
     const windowWidth = params.windowWidth != null ? params.windowWidth : (meta.defaultWindowWidth != null ? meta.defaultWindowWidth : 1);
     gl.uniform1f(u.uWindowCenter, windowCenter);
-    gl.uniform1f(u.uWindowWidth, windowWidth);
+    gl.uniform1f(u.uWindowWidth, gpuWindowWidth(windowWidth, meta.defaultWindowFromRange));
     gl.uniform1i(u.uInvert, meta.invert ? 1 : 0);
     const cropMin = params.cropMin || [0, 0, 0];
     const cropMax = params.cropMax || [1, 1, 1];
@@ -1326,7 +1331,7 @@ class GpuVolumeRenderer {
     const windowCenter = params.windowCenter != null ? params.windowCenter : meta.defaultWindowCenter;
     const windowWidth = params.windowWidth != null ? params.windowWidth : meta.defaultWindowWidth;
     gl.uniform1f(u.uWindowCenter, windowCenter != null ? windowCenter : 0);
-    gl.uniform1f(u.uWindowWidth, windowWidth != null ? windowWidth : 1);
+    gl.uniform1f(u.uWindowWidth, gpuWindowWidth(windowWidth, meta.defaultWindowFromRange));
     gl.uniform1i(u.uInvert, meta.invert ? 1 : 0);
 
     gl.disable(gl.DEPTH_TEST);
@@ -1404,7 +1409,7 @@ class GpuVolumeRenderer {
     const windowCenter = params.windowCenter != null ? params.windowCenter : layerDefaults.windowCenter;
     const windowWidth = params.windowWidth != null ? params.windowWidth : layerDefaults.windowWidth;
     gl.uniform1f(u.uWindowCenter, windowCenter != null ? windowCenter : 0);
-    gl.uniform1f(u.uWindowWidth, windowWidth != null ? windowWidth : 1);
+    gl.uniform1f(u.uWindowWidth, gpuWindowWidth(windowWidth, layerDefaults.windowFromRange));
     gl.uniform1i(u.uInvert, layerDefaults.invert ? 1 : 0);
 
     gl.disable(gl.DEPTH_TEST);
@@ -2707,6 +2712,7 @@ function gpuConvertGraySlab(stackMeta, response, range, layerLength) {
   };
   fill(stackMeta.layerWindowCenters, texture.layerWindowCenters);
   fill(stackMeta.layerWindowWidths, texture.layerWindowWidths);
+  fill(stackMeta.layerWindowFromRange, texture.layerWindowFromRange);
   fill(stackMeta.layerInvert, texture.layerInvert);
   if (texture.lossless === false) stackMeta.lossless = false;
   return { layer: (i) => samples.subarray(i * layerLength, (i + 1) * layerLength) };
@@ -3011,15 +3017,24 @@ void main() {
 // PhotometricInterpretation MONOCHROME1, means the windowed intensity must be flipped here so
 // this GPU pipeline agrees with the classic JPEG/PNG pipeline instead of always rendering as if
 // the source were MONOCHROME2/IDENTITY.
+// A negative `width` is a window of that width by the LINEAR_EXACT formula (C.11.2.1.3.2), see gpuWindowWidth.
 const VOI_WINDOW_GLSL = `
 float applyVoiWindow(float physicalValue, float center, float width, bool invert) {
-  float denominator = max(width - 1.0, 1.0);
-  float lower = center - 0.5 - (width - 1.0) * 0.5;
-  float mapped = (physicalValue - (center - 0.5)) / denominator + 0.5;
+  float mapped = width < 0.0
+    ? (physicalValue - center) / -width + 0.5
+    : (physicalValue - (center - 0.5)) / max(width - 1.0, 1.0) + 0.5;
   mapped = clamp(mapped, 0.0, 1.0);
   return invert ? 1.0 - mapped : mapped;
 }
 `;
+
+// The shaders' uWindowWidth. The linear formula has no window for a range below 1 (it draws every width below 2 as 1), so
+// on an image without a window of its own (`fromRange`, TextureMeta defaultWindowFromRange) a narrower one is exact: a
+// negative width. A window from the file stays linear.
+function gpuWindowWidth(width, fromRange) {
+  if (width == null) return 1;
+  return fromRange && width > 0 && width < 1 ? -width : Math.max(width, 0);
+}
 
 const VOLUME_UNIFORM_NAMES = [
   "uVolume", "uVolumeDims", "uValueScale", "uNearest", "uCanvasSize",
@@ -3628,7 +3643,7 @@ if (typeof module !== "undefined" && module.exports) {
     gpuFloatToHalfBits, gpuHalfBitsToFloat, gpuHalfSortKey, gpuHalfSortKeyToBits, gpuConvertSamplesToHalf,
     gpuRebiasedLayerRescale, gpuVolumeConversionPlan, gpuAutoWindowFromHistogram, gpuGraySamplesFromBytes, gpuGunzipBytes,
     GpuSlabLayerReader, gpuIsSlabSource, gpuConvertGraySlab, gpuConvertRgbSlab, gpuColorFormat, gpuIsColorSampleFormat,
-    GpuTextureRegistry, GpuSharedContext, gpuParseSharedSwitch, gpuScaledSize, VOLUME_RENDER_FS, VOLUME_RENDER_MODE_CODES, gpuSharedContextEnabled, gpuPaneContextsShared, GPU_CONTEXT_STATS,
+    GpuTextureRegistry, GpuSharedContext, gpuParseSharedSwitch, gpuScaledSize, gpuWindowWidth, VOLUME_RENDER_FS, VOLUME_RENDER_MODE_CODES, gpuSharedContextEnabled, gpuPaneContextsShared, GPU_CONTEXT_STATS,
     _resetGpuSharedSwitchForTests: () => { gpuSharedSwitchMemo = null; },
   };
 }

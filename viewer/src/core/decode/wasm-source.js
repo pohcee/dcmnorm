@@ -948,9 +948,8 @@ export class WasmStudySource {
         );
     let windowCenter = VC.parseOptionalFiniteNumber(payload.windowCenter);
     let windowWidth = VC.parseOptionalFiniteNumber(payload.windowWidth);
-    if (payload.autoLevel !== false && windowCenter == null && windowWidth == null && instance.metadata.WindowCenter != null && instance.metadata.WindowWidth != null) {
-      windowCenter = VC.parseOptionalFiniteNumber(instance.metadata.WindowCenter);
-      windowWidth = VC.parseOptionalFiniteNumber(instance.metadata.WindowWidth);
+    if (payload.autoLevel !== false && windowCenter == null && windowWidth == null) {
+      ({ windowCenter = null, windowWidth = null } = VC.resolveDefaultWindowOptions({}, instance.metadata));
     }
     const startedAt = Date.now();
     const options = { format, outputWidth: width, outputHeight: height, ...(windowCenter != null && windowWidth != null ? { windowCenter, windowWidth } : {}) };
@@ -1157,7 +1156,7 @@ export class WasmStudySource {
       const own = frameValuesAt(l.record.frameIndex && l.record.frameIndex.values, l.frameIndex);
       const texture = results[i] && results[i].route === "legacy" ? results[i].texture : null;
       if (own || !texture) return own;
-      return { slope: texture.rescaleSlope, intercept: texture.rescaleIntercept, windowCenter: texture.defaultWindowCenter, windowWidth: texture.defaultWindowWidth, invert: !!texture.invert };
+      return { slope: texture.rescaleSlope, intercept: texture.rescaleIntercept, windowCenter: texture.defaultWindowCenter, windowWidth: texture.defaultWindowWidth, windowFromRange: texture.defaultWindowFromRange, invert: !!texture.invert };
     });
   }
 
@@ -1181,17 +1180,15 @@ export class WasmStudySource {
     }
     const values = this._layerValues(layers, results);
     const frameIndices = layers.map((l) => l.frameIndex);
-    // One instance's layers share one window span (stackMeta groups): the record.
-    const groups = layers.map((l) => l.record);
     const parts = () => results.map((r) => r.dataBytes);
-    if (colour[0]) return { texture: stackMeta(results, { values, frameIndices, window, groups }), dataParts: parts() };
+    if (colour[0]) return { texture: stackMeta(results, { values, frameIndices, window }), dataParts: parts() };
     const stored = results.map((r, i) => storedLayerOf(r, values[i]));
     const rescales = stored.map(({ slope, intercept }) => ({ slope, intercept }));
-    if (sharedStored(stored)) return { texture: stackMeta(results, { values, frameIndices, window, rescales, groups }), dataParts: parts() };
+    if (sharedStored(stored)) return { texture: stackMeta(results, { values, frameIndices, window, rescales }), dataParts: parts() };
     // Layers whose rescale or sample format (uint16 / int16) differs: packed by the worker with the export's rule.
     const samples = assembleStack(results);
     const packed = await this._job(entry, "stackPack", { samples, layers: storedLayers(stored, results[0].width, results[0].height), contentKind: "framestack" }, { transfer: [samples.buffer] });
-    const texture = stackMeta(results, { values, frameIndices, window, rescales, groups, packed: packed.texture });
+    const texture = stackMeta(results, { values, frameIndices, window, rescales, packed: packed.texture });
     return { texture, dataBytes: packed.dataBytes };
   }
 

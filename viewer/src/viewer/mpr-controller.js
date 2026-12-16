@@ -148,6 +148,9 @@ class MprController {
     // getNativeResolutionEquivalent.
     this.nativeSpacingMm = 1;
     this.windowCenter = null;
+    // Whether the window above was given (the reader's, a preset's, a presentation state's, the file's). One that was
+    // not is only what the planes are drawn in until the volume's own is known (_takeVolumeWindow).
+    this.windowGiven = false;
     this.windowWidth = null;
     this.slabThicknessMm = 0;
     this.slabProjection = "mip";
@@ -265,7 +268,7 @@ class MprController {
       setStatusText("3D needs GPU rendering (WebGL2), which this browser or device does not offer");
       return false;
     }
-    if (!this.isVolumeRendering()) this._windowBeforeVolume = { center: this.windowCenter, width: this.windowWidth };
+    if (!this.isVolumeRendering()) this._windowBeforeVolume = { center: this.windowCenter, width: this.windowWidth, given: this.windowGiven };
     this.currentView = MPR_VOLUME_VIEW;
     this._clearSettleTimer();
     this._resetVolumeCamera();
@@ -343,10 +346,7 @@ class MprController {
     const previous = this._windowBeforeVolume;
     this._windowBeforeVolume = null;
     if (previous) {
-      this.windowCenter = previous.center;
-      this.windowWidth = previous.width;
-      this.controller.currentWindowCenter = previous.center;
-      this.controller.currentWindowWidth = previous.width;
+      this._useWindow(previous.center, previous.width, previous.given);
       this.controller._updateHudReadouts(null);
     }
   }
@@ -594,12 +594,7 @@ class MprController {
     this._vrLookupTable = preset.mode === "composite" ? vrBuildLookupTable(preset) : null;
     this.vrShading = !!preset.shading;
     const window = vrPresetWindow(preset, series && series.modality);
-    if (window) {
-      this.windowCenter = window.center;
-      this.windowWidth = window.width;
-      this.controller.currentWindowCenter = window.center;
-      this.controller.currentWindowWidth = window.width;
-    }
+    if (window) this._useWindow(window.center, window.width, true);
     this.controller._updateHudReadouts(null);
     this.controller._updateMprDepthHud();
   }
@@ -666,6 +661,7 @@ class MprController {
     const renderer = this.gpuRenderer;
     if (!renderer || !renderer.volumeMeta || !this.vrPreset) return;
     if (!this._holdsSelectedVolume()) return this._reloadSelectedVolume();
+    this._takeVolumeWindow();
     renderer.drawVolume(this._volumeDraw(quality === "interactive"));
     this.controller.showGpuCanvas();
   }
@@ -972,8 +968,9 @@ class MprController {
     this._axialOrigin = geometry.axialOriginHint;
     this._centerOrigin = geometry.centerOriginHint;
     this.extentHalfVectors = geometry.extentHalfVectors;
-    this.windowCenter = controller.currentWindowCenter;
-    this.windowWidth = controller.currentWindowWidth;
+    // The planes start in the window on screen. One that nobody gave is the shown frame's own range, not the volume's
+    // (the volume would look different for each frame it was opened from): it only stands in until the volume's is known.
+    this._useWindow(controller.currentWindowCenter, controller.currentWindowWidth, controller.shownWindowIsGiven());
     this.slabThicknessMm = 0;
     this.slabProjection = "mip";
 
@@ -1333,13 +1330,29 @@ class MprController {
 
   setWindowLevel(center, width) {
     if (!this.active || this.buildingVolume) return;
-    this.windowCenter = center;
-    this.windowWidth = width;
-    this.controller.currentWindowCenter = center;
-    this.controller.currentWindowWidth = width;
+    this._useWindow(center, width, true);
     this.controller._updateHudReadouts(null);
     this._redrawOrRequest({ interpolation: "nearest" });
     this._scheduleSettle();
+  }
+
+  // The session's window, and the pane's (its HUD). `given`: see the constructor.
+  _useWindow(center, width, given) {
+    this.windowCenter = center;
+    this.windowWidth = width;
+    this.windowGiven = !!given;
+    this.controller.currentWindowCenter = center;
+    this.controller.currentWindowWidth = width;
+  }
+
+  // The window of the volume on the GPU (the range of every slice, or the file's) where none was given: again for each
+  // volume, as the full one has another range than the downsampled one before it.
+  _takeVolumeWindow() {
+    const meta = this.gpuRenderer && this.gpuRenderer.volumeMeta;
+    if (this.windowGiven || !meta || meta.defaultWindowCenter == null || !this._holdsSelectedVolume()) return;
+    if (this.windowCenter === meta.defaultWindowCenter && this.windowWidth === meta.defaultWindowWidth) return;
+    this._useWindow(meta.defaultWindowCenter, meta.defaultWindowWidth, false);
+    this.controller._updateHudReadouts(null);
   }
 
   // Thick-slab MPR: samples multiple depths spanning `mm` (centered on the current plane) and
@@ -1681,6 +1694,7 @@ class MprController {
   _drawGpuPlane() {
     if (!this.gpuRenderer) return;
     if (!this._holdsSelectedVolume()) return this._reloadSelectedVolume();
+    this._takeVolumeWindow();
     if (this.isVolumeRendering()) {
       this._drawGpuVolume("full");
       return;
@@ -1813,19 +1827,9 @@ class MprController {
     // either way, this pane's GPU renderer now genuinely holds this series' volume.
     this._residentVolumeSeriesUid = seriesInfo.seriesInstanceUID;
 
-    // Seed this pane's window/level from the texture's own DICOM-supplied default, exactly like
-    // activate() already seeds it from controller.currentWindowCenter/Width for the fallback
-    // path - only when nothing else (e.g. a value carried over from the 2D view, or a manual
-    // adjustment made against the server-rendered plane while this upgrade was in flight)
-    // already set one. Harmless no-op for the plain-2D path (this.windowCenter/Width are only
-    // ever touched by real MPR sessions), left unconditional rather than gating on this.active
-    // to avoid yet another special case.
-    if (this.windowCenter == null && this.windowWidth == null && volumeMeta.defaultWindowCenter != null) {
-      this.windowCenter = volumeMeta.defaultWindowCenter;
-      this.windowWidth = volumeMeta.defaultWindowWidth;
-      controller.currentWindowCenter = this.windowCenter;
-      controller.currentWindowWidth = this.windowWidth;
-    }
+    // The volume's window, unless one was given (also one that the reader set on a server plane while this loaded).
+    // Only in MPR and 3D: a plain 2D draw below resolves its own window.
+    if (this.active) this._takeVolumeWindow();
 
     (draw || (() => this._drawGpuPlane()))();
     if (this.active) {
@@ -2077,6 +2081,8 @@ class MprController {
       interpolation,
       format: "jpeg",
     };
+    // Always the same window for every plane, the one the HUD shows: without one the server gives each plane its own range.
+    this._takeVolumeWindow();
     if (this.windowCenter != null && this.windowWidth != null) {
       payload.windowCenter = this.windowCenter;
       payload.windowWidth = this.windowWidth;
@@ -2098,6 +2104,12 @@ class MprController {
 
       if (response.volumeBuilt) {
         controller.studyStore.setSeriesVolumeBuilt(seriesInfo, response.volumeBuildMs);
+      }
+
+      // Nothing was drawn before MPR: the first plane's window is the next ones'.
+      if (this.windowCenter == null && Number.isFinite(response.windowCenter) && response.windowWidth > 0) {
+        this._useWindow(response.windowCenter, response.windowWidth, false);
+        controller._updateHudReadouts(null);
       }
 
       const blob = new Blob([response.dataBytes], { type: response.mimeType || "image/jpeg" });
