@@ -196,7 +196,7 @@ dcmnorm --redact-box 10,10,200,40 --redact-box -110,-60,100,50 \
         --redact-color 0,0,0 us.dcm redacted.png
 ```
 
-With a DICOM output the boxes are painted into every frame, and the embedded thumbnails (Icon Image Sequence) are removed, since they still show the covered pixels. Private elements, overlays and images in other sequences stay, as does identifying text in the header: look for them, and remove what should not be there.
+With a DICOM output the boxes are painted into every frame, and the embedded thumbnails (Icon Image Sequence) are removed, since they still show the covered pixels. Overlays are cleared inside the boxes. Other private elements and images in other sequences stay, as does identifying text in the header: look for them, and remove what should not be there. A warning on stderr names an overlay that could not be cleared, or an element that was removed as a whole.
 
 ## Multiplanar Reformation (MPR)
 

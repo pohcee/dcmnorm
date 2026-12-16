@@ -911,21 +911,30 @@ every frame of the file. Repeat it for more boxes; `--redact-color` sets the col
 dcmnorm --redact-box 0,0,100%,40 us.dcm redacted.dcm
 ```
 
+Raw output is painted too: the covered samples get the value for the color, or black where the image
+has no colors. It is never scaled, so boxes can't be combined with an output size there. In native
+`YBR_FULL_422` images two pixels share their color, so raw and DICOM output cover such pairs as a
+whole. A `PALETTE COLOR` image gets a palette index, so the color of the box depends on the palette.
+Layouts that can't be painted are refused, and nothing is written.
+
 A DICOM file can hold the covered pixels a second time. With DICOM output, redaction also removes:
 
 - every Icon Image Sequence (`0088,0200`), the embedded thumbnail, at the top level and in the items
-  of sequences, private ones included
+  of sequences, private ones included, and in values of unknown representation (`UN`) that hold a
+  sequence. A `UN` element that seems to hold an icon but can't be read is removed as a whole, with a
+  warning
 - Float and Double Float Pixel Data (`7FE0,0008`/`0009`) next to the Pixel Data
-- former pixel data of the image in the Original Attributes Sequence (`0400,0561`)
+- former pixel data of the image, at any depth: in the Modified Attributes and the Nonconforming
+  Modified Attributes Sequence (`0400,0550`/`0551`)
+- Data Set Trailing Padding (`FFFC,FFFC`)
+- the part of overlay planes (`60xx,3000`) inside the boxes. The rest of the overlay stays. If an
+  overlay doesn't say where it lies, all of it stays, with a warning
 
 It leaves what need not show the same image, so check for these when you de-identify:
 
 - private elements and other images inside sequences. `--remove-private-tags` removes the private
   elements at the top level, with all they hold, but not those inside the items of standard sequences
-- sequences stored with an unknown value representation (`UN`) and a defined length, as private ones
-  in Implicit VR files are: they are not read as sequences, so an icon inside is not found
-- overlay planes (`60xx`), which viewers may draw over the box. `--remove 60003000` removes the
-  bitmap of the first one
+- private elements of known representation with data in a format of their own (`OB`)
 - other elements with identifying text (the header), and other files, such as a `DICOMDIR` with icons
 
 Files written without `--redact-box` keep all of this.

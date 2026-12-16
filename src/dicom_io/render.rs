@@ -100,6 +100,7 @@ pub struct RenderPipelineOptions {
     /// Filled rectangles to draw over the output image for redaction.
     ///
     /// Coordinates are applied after any resizing, but before padding, referencing source image pixels.
+    /// Raw output, which is never resized, refuses them together with an output size.
     pub bounding_boxes: Vec<BoundingBox>,
     /// Fill color for bounding boxes as `[R, G, B]`, values 0-255. Defaults to `[0, 0, 0]` (black).
     pub bounding_box_color: [u8; 3],
@@ -698,10 +699,11 @@ pub fn render_dicom_to_recompressed_object(
 /// frame.
 ///
 /// What would still show the covered pixels is removed with them: every Icon Image Sequence, at the
-/// top level and in the items of sequences; Float and Double Float Pixel Data next to the Pixel
-/// Data; and the former pixel data that an Original Attributes Sequence may keep. Other images in
-/// private elements or in sequences, and overlays, stay: they need not show the same image. With no
-/// boxes nothing is removed.
+/// top level and in the items of sequences, also where these are stored with unknown VR; Float and
+/// Double Float Pixel Data next to the Pixel Data; the former pixel data that an Original Attributes
+/// Sequence may keep; and the padding after the data set. Overlays are cleared inside the boxes.
+/// What can't be read is removed or kept with a warning on stderr. Other images in private elements
+/// or in sequences stay: they need not show the same image. With no boxes nothing is removed.
 pub fn redact_dicom_pixels_to_transfer_syntax(
     object: &DefaultDicomObject,
     target_transfer_syntax_uid: &str,
