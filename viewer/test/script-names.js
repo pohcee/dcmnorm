@@ -28,46 +28,92 @@ function globalObject(node) {
   return isDV && globalObject(node.object) ? "DV" : null;
 }
 
+// ["a", "b"] -> its texts; null for anything else
+function textsOf(node) {
+  if (!node || node.type !== "ArrayExpression") return null;
+  return node.elements.every((e) => e && typeof e.value === "string") ? node.elements.map((e) => e.value) : null;
+}
+
 /**
  * @returns {{ free: string[], shared: string[], byString: {name: string, on: string}[] }}
  *   free      identifiers that nothing in the file declares
- *   shared    the names read as DV.name
- *   byString  the names given as text to a function that looks them up in DV or on the window; `on` says which
+ *   shared    the names read as DV.name, or taken out of DV by destructuring
+ *   byString  the names looked up by text in DV or on the window, and the DV* ones read as window.name; `on` says which
+ * Throws for a read of DV whose name can't be told from the source, and for DV under another name.
  */
 function scriptNames(code, file) {
   const ast = acorn.parse(code, { ecmaVersion: "latest", sourceType: "script", ranges: true, locations: true });
   const scopes = eslintScope.analyze(ast, { ecmaVersion: 2024, sourceType: "script" });
   const free = new Set(scopes.globalScope.through.map((ref) => ref.identifier.name));
+  const resolved = new Map(scopes.scopes.flatMap((s) => s.references).map((ref) => [ref.identifier, ref.resolved]));
   const shared = new Set();
-  const lookups = new Map(); // a function's name -> { index of the parameter that is the name, on }
-  walk(ast, (node, parents) => {
-    if (node.type !== "MemberExpression") return;
-    const on = globalObject(node.object);
-    if (!on) return;
-    if (!node.computed) {
-      const parent = parents[parents.length - 1];
-      const written = parent.type === "AssignmentExpression" && parent.left === node;
-      if (on === "DV" && !written) shared.add(node.property.name);
-      return;
-    }
-    if (node.property.type !== "Identifier") return;
-    for (let i = parents.length - 1; i >= 0; i--) {
-      if (!isFunction(parents[i])) continue;
-      const index = parents[i].params.findIndex((p) => p.name === node.property.name);
-      if (index < 0) continue;
-      const name = nameOf(parents[i], parents[i - 1]);
-      if (name) lookups.set(name, { index, on: on === "DV" ? "DV" : "window" });
-      return;
-    }
-  });
   const byString = [];
+  const lookups = new Map(); // a function's name -> { index of the parameter that is the name, on }
+  const fail = (node, what) => {
+    throw new Error(`${file}:${node.loc.start.line}: ${what}`);
+  };
+  const parentsOf = new Map();
+  walk(ast, (node, parents) => parentsOf.set(node, parents));
+  const parentOf = (node, up = 1) => parentsOf.get(node).at(-up);
+
+  // The texts `node`, the name of a read, can be; null when it is a parameter of a named function (then in `lookups`).
+  function namesOf(node, on) {
+    if (node.type === "Literal") return [String(node.value)];
+    if (node.type === "TemplateLiteral" && !node.expressions.length) return [node.quasis[0].value.cooked];
+    const variable = node.type === "Identifier" && resolved.get(node);
+    const def = variable && variable.defs.length === 1 && variable.defs[0];
+    if (def && def.type === "Variable" && def.parent.kind === "const") {
+      const loop = parentOf(def.parent);
+      if (loop.type === "ForOfStatement" && loop.left === def.parent) return textsOf(loop.right) || undefined;
+      if (def.node.init && typeof def.node.init.value === "string") return [def.node.init.value];
+    }
+    if (def && def.type === "Parameter") {
+      const fn = def.node;
+      const call = parentOf(fn);
+      if (call.type === "CallExpression" && call.callee.type === "MemberExpression" && call.arguments[0] === fn) {
+        return (def.index === 0 && textsOf(call.callee.object)) || undefined;
+      }
+      const name = nameOf(fn, call);
+      if (name && fn.params[def.index] === def.name) {
+        lookups.set(name, { index: def.index, on });
+        return null;
+      }
+    }
+    return undefined;
+  }
+
+  function pattern(node) {
+    for (const property of node.properties) {
+      if (property.type === "RestElement" || property.computed) fail(property, "what is taken out of DV is not named");
+      shared.add(property.key.name || String(property.key.value));
+    }
+  }
+
+  walk(ast, (node) => {
+    if (node.type === "VariableDeclarator" || node.type === "AssignmentExpression") {
+      const [left, right] = node.type === "VariableDeclarator" ? [node.id, node.init] : [node.left, node.right];
+      if (!right || globalObject(right) !== "DV") return;
+      if (left.type === "ObjectPattern") pattern(left);
+      else if (left.name !== "DV") fail(node, "DV under another name");
+      return;
+    }
+    if (node.type !== "MemberExpression") return;
+    const on = globalObject(node.object) === "DV" ? "DV" : globalObject(node.object) && "window";
+    if (!on) return;
+    const parent = parentOf(node);
+    if (parent.type === "AssignmentExpression" && parent.left === node) return;
+    if (node.computed) {
+      const names = namesOf(node.property, on);
+      if (names === undefined && on === "DV") fail(node, "the name read from DV can't be told from the source");
+      for (const name of names || []) byString.push({ name, on });
+    } else if (on === "DV") shared.add(node.property.name);
+    else if (/^DV./.test(node.property.name)) byString.push({ name: node.property.name, on });
+  });
   walk(ast, (node) => {
     const lookup = node.type === "CallExpression" && node.callee.type === "Identifier" && lookups.get(node.callee.name);
     if (!lookup) return;
     const arg = node.arguments[lookup.index];
-    if (!arg || arg.type !== "Literal") {
-      throw new Error(`${file}:${node.loc.start.line}: the name ${node.callee.name} looks up is not a plain string`);
-    }
+    if (!arg || arg.type !== "Literal") fail(node, `the name ${node.callee.name} looks up is not a plain string`);
     byString.push({ name: arg.value, on: lookup.on });
   });
   return { free: [...free], shared: [...shared], byString };
