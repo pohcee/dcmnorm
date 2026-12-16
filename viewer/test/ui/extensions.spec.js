@@ -14,8 +14,8 @@ const area = (page, n = 0) => pane(page, n).locator(".viewport-area");
 const subtitle = (page) => pane(page).locator(".hud-subtitle");
 const status = (page) => $(page, "#extensions-status");
 const tool = (page, key) => $(page, `[data-ext-command="${key}"]`);
-const lines = (page, corner) => pane(page).locator(`.viewport-hud-${corner} .dv-ext-lines`);
-const dialog = (page) => $(page, "#extension-ask-modal");
+const lines = (page, corner) => pane(page).locator(`.viewport-hud-${corner} .dv-ext-line`);
+const dialog = (page) => $(page, "#extension-ask");
 const calls = (page) => page.evaluate(() => window.__calls);
 const session = (page, run, arg) =>
   page.evaluate(([source, given]) => window.__run[source](window.__host.session, given), [run, arg]);
@@ -47,6 +47,7 @@ async function open(page, extensions, options = {}) {
       },
       annotations: () => window.__ctx.session.annotations.list(),
       keyImages: () => window.__ctx.session.keyImages.list(),
+      study: () => window.__ctx.session.view.state()?.study,
     };
   });
   await page.evaluate(extensions);
@@ -168,7 +169,7 @@ test.describe("the example", () => {
     await tool(page, "example.notes/add").click();
     await close();
     await expect(dialog(page)).toContainText("example.notes: The notes have not been sent.");
-    await expect(dialog(page).getByRole("button", { name: "Stay" })).toBeFocused();
+    await expect(dialog(page)).toBeFocused();
     await page.keyboard.press("Escape");
     await expect.poll(closed).toBe(false);
     await expect(dialog(page)).toBeHidden();
@@ -214,6 +215,36 @@ test.describe("the example", () => {
     const reloaded = page.waitForEvent("load");
     await dialog(page).getByRole("button", { name: "Leave anyway" }).click();
     await reloaded;
+  });
+
+  test("what the host couldn't take is still there, and so is the question", async ({ page }) => {
+    await page.evaluate(() => {
+      window.__answer = [];
+      // The example's `send` in this spec goes through window.__sent.push.
+      window.__sent.push = () => {
+        throw new Error("503");
+      };
+    });
+    const panel = page.getByRole("region", { name: "Notes" });
+    await tool(page, "example.notes/add").click();
+    await tool(page, "example.notes/send").click();
+    await expect(panel.getByRole("status")).toContainText("could not be sent");
+    await expect(panel.locator("li")).toHaveCount(1);
+    await expect(status(page)).toBeHidden();
+    await expect(tool(page, "example.notes/send")).toBeEnabled();
+
+    // A note made while the others are on their way isn't among them.
+    await page.evaluate(() => {
+      window.__sent.push = (list) => new Promise((resolve) => (window.__taken = () => resolve(list.length)));
+    });
+    await tool(page, "example.notes/send").click();
+    await expect(panel.getByRole("status")).toBeEmpty();
+    await tool(page, "example.notes/add").click();
+    await expect(panel.locator("li")).toHaveCount(2);
+    await page.evaluate(() => window.__taken());
+    await expect(tool(page, "example.notes/send")).toBeEnabled();
+    await page.evaluate(() => void window.__host.session.close());
+    await expect(dialog(page)).toContainText("have not been sent");
   });
 
   test("a shortcut the config gives to the viewer is the viewer's, and the extension's again after", async ({ page }) => {
@@ -297,6 +328,24 @@ test.describe("what an extension asks the viewer", () => {
     await expect(status(page)).toBeHidden();
   });
 
+  test("a picture of a place is of that place, or none", async ({ page }) => {
+    await open(page, plain);
+    const first = await session(page, "state");
+    expect((await session(page, "capture", first)).type).toBe("image/png");
+    await page.keyboard.press("ArrowDown");
+    await expect.poll(async () => (await session(page, "state")).sop).not.toBe(first.sop);
+    expect(await session(page, "capture", first)).toBe(null);
+    expect((await session(page, "capture", 0)).type).toBe("image/png");
+    // Asked for in the same moment the pane goes on.
+    const now = await session(page, "state");
+    const picture = await page.evaluate((place) => {
+      const asked = window.__ctx.session.view.capture(place);
+      globalThis.DV.viewportGrid.activeController.stepImageSelection(1);
+      return asked;
+    }, now);
+    expect(picture).toBe(null);
+  });
+
   test("another study of the patient is shown", async ({ page }) => {
     await open(page, plain);
     const other = await page.evaluate(
@@ -373,8 +422,325 @@ test("the example's own page", async ({ page }) => {
   await expect($(page, "[data-ext-command], .dv-panel")).toHaveCount(0);
 });
 
+test("a handle is its own session's: the next patient's study is none of it", async ({ page }) => {
+  await hostPage(page);
+  const got = await page.evaluate(async (studyUid) => {
+    const kept = [];
+    const ran = [];
+    const closer = {
+      id: "host.closer",
+      activate: ({ session }) => {
+        kept.push(session);
+        window.__host.session.close();
+      },
+    };
+    const other = {
+      id: "host.other",
+      activate: ({ session }) => {
+        ran.push("other");
+        kept.push(session);
+      },
+    };
+    await window.__host.open({ studyUid, extensions: [closer, other] });
+    await window.__host.session.close();
+    await window.__host.open({ extensions: [{ id: "host.kept", activate: ({ session }) => void kept.push(session) }] });
+    await window.__host.session.close();
+    await window.__host.open({ patient: "B" });
+    const { DV } = globalThis;
+    const until = async (there) => {
+      while (!there()) await new Promise((resolve) => setTimeout(resolve, 50));
+    };
+    await until(() => DV.viewportGrid?.activeController?.selectedSeries);
+    const uid = DV.viewportGrid.activeController.studyEntry.studyInstanceUID;
+    const answers = [];
+    for (const { view, annotations, keyImages } of kept) {
+      const opened = await view.open({ study: uid });
+      answers.push([view.state(), await view.capture(), opened, annotations.list(), keyImages.list()]);
+    }
+    return { ran, answers };
+  }, FIRST);
+  expect(got).toEqual({ ran: [], answers: [1, 2].map(() => [null, null, false, [], []]) });
+});
+
+test("what it had asked for isn't done once it is switched off", async ({ page, consoleErrors }) => {
+  consoleErrors.allow(/extension "host\.plain"/);
+  await open(page, () => {
+    window.__list = [
+      {
+        id: "host.plain",
+        activate: (ctx) => {
+          window.__ctx = ctx;
+          ctx.session.commands.register({ id: "bad", title: "Bad", shortcut: "N", run: () => Promise.reject(new Error("x")) });
+        },
+      },
+    ];
+  });
+  const before = await session(page, "study");
+  const opened = await page.evaluate(async (first) => {
+    const { viewportGrid: grid, studyStore } = globalThis.DV;
+    const other = [...grid.seriesPanel.panels.keys()].find((uid) => uid !== first);
+    const load = studyStore.getOrLoadStudy.bind(studyStore);
+    let go;
+    studyStore.getOrLoadStudy = async (...args) => {
+      await new Promise((resolve) => (go = resolve));
+      return load(...args);
+    };
+    const asked = window.__ctx.session.view.open({ study: other });
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "n", bubbles: true }));
+    while (!window.__ctx.signal.aborted) await new Promise((resolve) => setTimeout(resolve, 10));
+    studyStore.getOrLoadStudy = load;
+    go();
+    return asked;
+  }, FIRST);
+  expect(opened).toBe(false);
+  await page.waitForTimeout(300);
+  expect(await page.evaluate(() => globalThis.DV.viewportGrid.activeController.studyEntry.studyInstanceUID)).toBe(before);
+});
+
+test.describe("a host's text", () => {
+  // The viewer's own texts and marks of all panes, by what they say, with their places.
+  const own = (page) =>
+    page.evaluate(() => {
+      const marks = [".hud-title", ".hud-subtitle", ".hud-prior", ".hud-quality", ".hud-windowlevel", ".hud-zoom"];
+      marks.push(".hud-field", ".hud-key", ".btn-reset-view", ".viewport-hud-orientation", ".tile-label");
+      return [...globalThis.DV.root.querySelectorAll(".viewport-pane")].flatMap((pane, i) =>
+        [...pane.querySelectorAll(marks.join(", "))].flatMap((el) => {
+          const { left, top, right, bottom, width, height } = el.getBoundingClientRect();
+          return width && height ? [{ what: `${i} ${el.className} ${el.textContent.trim()}`, left, top, right, bottom }] : [];
+        }),
+      );
+    });
+  const hosts = (page) =>
+    $(page, ".dv-ext-corner").evaluateAll((all) =>
+      all.map((el) => {
+        const { left, top, right, bottom } = el.getBoundingClientRect();
+        return { what: el.textContent, lines: el.children.length, title: el.title, left, top, right, bottom };
+      }),
+    );
+  const meet = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+
+  for (const [name, layout, size, config, tiles] of [
+    ["two panes", "1x2", { width: 1100, height: 800 }, {}],
+    ["nine panes", "3x3", { width: 1280, height: 800 }, {}],
+    ["a grid of tiles", "1x2", { width: 1100, height: 800 }, {}, "3x3"],
+    [
+      "the host's own corners",
+      "1x2",
+      { width: 1100, height: 800 },
+      {
+        overlay: [
+          { corner: "tl", fields: ["patientName", "series", "image"] },
+          { corner: "tr", fields: ["studyDate", "quality"] },
+          { corner: "br", fields: ["window", "zoom"] },
+        ],
+      },
+    ],
+  ]) {
+    test(`leaves the viewer's own where they are, however long it is: ${name}`, async ({ page, consoleErrors }) => {
+      consoleErrors.allow(/This series is a video, which could not be read/); // one of the nine is
+      await page.setViewportSize(size);
+      await open(
+        page,
+        () => {
+          const line = "a text of the host that goes on and on ".repeat(3);
+          window.__list = [
+            {
+              id: "host.long",
+              activate: ({ session: s }) => {
+                for (const corner of ["tl", "tr", "bl", "br"]) {
+                  s.overlay.add({ corner, text: () => (window.__said ? `${corner} ${line}` : null) });
+                  s.overlay.add({ corner, text: () => (window.__said ? Array(12).fill("more").join("\n") : null) });
+                }
+                s.badges.add({ target: "pane", text: () => (window.__said ? "Badge ".repeat(60) : null) });
+              },
+            },
+          ];
+        },
+        { config },
+      );
+      await page.evaluate(async ([grid, study]) => {
+        const { viewportGrid } = globalThis.DV;
+        if (viewportGrid.layout !== grid) viewportGrid.setLayout(grid);
+        const other = [...viewportGrid.seriesPanel.panels.keys()].find((uid) => uid !== study);
+        await viewportGrid.activateSeriesInPane(1, other, 0);
+      }, [layout, FIRST]);
+      await expect(pane(page, 1).locator(".hud-quality")).toHaveText(/lossless/i);
+      await expect(pane(page, 1).locator(".hud-prior")).toContainText("PRIOR");
+      if (tiles) {
+        await page.evaluate((grid) => globalThis.DV.viewportGrid.controllers[0].setTileGrid(grid), tiles);
+        await expect(pane(page).locator(".tile-label")).toHaveCount(9);
+      }
+      await page.waitForTimeout(300);
+      const before = await own(page);
+      await page.evaluate(() => (window.__said = true));
+      await expect($(page, ".dv-ext-corner").first()).toBeVisible();
+      await expect.poll(async () => (await hosts(page)).length).toBeGreaterThanOrEqual(6);
+      const boxes = await hosts(page);
+      expect(await own(page)).toEqual(before);
+      for (const box of boxes) {
+        expect(box.lines).toBeLessThanOrEqual(4);
+        expect(box.what).toContain("…");
+        expect(box.title.length).toBeGreaterThan(box.what.length);
+        for (const mark of before) expect(meet(box, mark), `${box.what} / ${mark.what}`).toBe(false);
+        for (const other of boxes) expect(other !== box && meet(box, other), `${box.what} / ${other.what}`).toBe(false);
+      }
+      if (layout === "1x2" && !tiles) expect(Math.max(...boxes.map((box) => box.lines))).toBe(4);
+    });
+  }
+
+  test("can't be taken for the viewer's, whatever the theme is", async ({ page }) => {
+    const theme = { text: "#e6dcff", bar: "#2c1e4c", background: "#2c1e4c", card: "#2c1e4c" };
+    await open(
+      page,
+      () => {
+        window.__list = [
+          { id: "host.a", activate: ({ session: s }) => s.overlay.add({ corner: "tl", text: () => "OTHER PATIENT" }) },
+        ];
+      },
+      { config: { theme, overlay: [{ corner: "tl", fields: ["patientName"] }] } },
+    );
+    const look = (selector) =>
+      pane(page).locator(selector).first().evaluate((el) => {
+        const { borderLeftWidth, fontStyle } = getComputedStyle(el);
+        return { borderLeftWidth, fontStyle };
+      });
+    expect(await look(".dv-ext-corner")).toEqual({ borderLeftWidth: "3px", fontStyle: "italic" });
+    expect(await look(".hud-field")).toEqual({ borderLeftWidth: "0px", fontStyle: "normal" });
+  });
+
+  test("a text is cut at a whole character, with a sign", async ({ page }) => {
+    await open(page, () => {
+      window.__list = [
+        {
+          id: "host.a",
+          activate: ({ session: s }) => s.badges.add({ target: "study", text: () => "\u{1F469}\u200D\u{1F52C}".repeat(250) }),
+        },
+      ];
+    });
+    const badge = $(page, ".study-panel-meta-row .dv-ext-badge").first();
+    await expect(badge).toHaveText(`${"\u{1F469}\u200D\u{1F52C}".repeat(199)}…`);
+  });
+});
+
+test.describe("a panel", () => {
+  test("holds what is in it, however it is placed", async ({ page }) => {
+    await open(page, () => {
+      const mount = (el) => {
+        for (const css of ["position: fixed; inset: 0", "position: absolute; top: 0; right: 0; width: 900px; height: 500px"]) {
+          const cover = el.appendChild(document.createElement("div"));
+          cover.style.cssText = `${css}; z-index: 99999; background: red; opacity: 0.5`;
+        }
+      };
+      window.__list = [
+        {
+          id: "host.cover",
+          activate: ({ session: s }) => s.panels.add({ id: "p", title: "P", side: "right", mount, unmount() {} }),
+        },
+      ];
+    });
+    const box = await area(page).boundingBox();
+    const hit = await page.evaluate(
+      ([x, y]) => document.elementFromPoint(x, y).closest(".viewport-area, .dv-panel")?.className,
+      [box.x + box.width / 2, box.y + box.height / 2],
+    );
+    expect(hit).toContain("viewport-area");
+    await $(page, "#btn-tool-pan").click({ timeout: 2000 });
+    expect(await area(page).getAttribute("data-tool-cursor")).toBe("pan");
+  });
+
+  test("a control in it keeps its keys, whatever shortcuts there are", async ({ page }) => {
+    await open(page, () => {
+      window.__list = [
+        {
+          id: "host.keys",
+          activate: ({ session: s }) => {
+            s.commands.register({ id: "space", title: "Space", shortcut: "Space", run: () => window.__calls.push("command") });
+            const mount = (el) => {
+              const button = el.appendChild(document.createElement("button"));
+              button.textContent = "Press";
+              button.addEventListener("click", () => window.__calls.push("button"));
+            };
+            s.panels.add({ id: "p", title: "P", side: "right", mount, unmount() {} });
+          },
+        },
+      ];
+    });
+    await page.keyboard.press("Space");
+    await expect.poll(() => calls(page)).toEqual(["command"]);
+    await page.getByRole("button", { name: "Press" }).focus();
+    await page.keyboard.press("Space");
+    await expect.poll(() => calls(page)).toEqual(["command", "button"]);
+  });
+});
+
+test.describe("the question before closing", () => {
+  const objects = () => {
+    window.__list = [{ id: "host.ask", activate: ({ session: s }) => s.before("close", () => "Not yet.") }];
+  };
+  const ask = (page) =>
+    page.evaluate(() => {
+      window.__answer = null;
+      window.__host.session.close().then((closed) => (window.__answer = closed));
+    });
+  const answer = (page) => page.evaluate(() => window.__answer);
+  const onTop = (page) =>
+    dialog(page).getByRole("button", { name: "Stay" }).evaluate((el) => {
+      const { left, top, width, height } = el.getBoundingClientRect();
+      return document.elementFromPoint(left + width / 2, top + height / 2) === el;
+    });
+
+  for (const [name, show] of [
+    ["the viewer's metadata", () => globalThis.DV.$("#instance-metadata-modal").modal("show")],
+    ["the viewer's protocols", () => globalThis.DVHangingDialogs.openManage({ store: globalThis.DVHangingProtocols.createStore() })],
+    [
+      "the host's own",
+      () => {
+        const own = document.body.appendChild(document.createElement("dialog"));
+        own.append(Object.assign(document.createElement("button"), { textContent: "Sign out" }));
+        own.showModal();
+      },
+    ],
+  ]) {
+    test(`is above another dialog, and a key meant for that one answers nothing: ${name}`, async ({ page }) => {
+      await open(page, objects);
+      await page.evaluate(show);
+      await expect(page.locator("body > dialog[open], #viewer .modal.in")).toBeVisible();
+      await page.waitForTimeout(400);
+      await ask(page);
+      await expect(dialog(page)).toBeVisible();
+      await expect(dialog(page)).toBeFocused();
+      expect(await onTop(page)).toBe(true);
+      const colour = (selector) => dialog(page).locator(selector).evaluate((el) => getComputedStyle(el).color);
+      expect(await colour("li")).toBe(await colour(".modal-title"));
+      await page.keyboard.press("Enter");
+      await page.keyboard.press("Space");
+      await page.waitForTimeout(200);
+      expect(await answer(page)).toBe(null);
+      await expect(dialog(page)).toBeFocused();
+      // The other dialog has no say in where the focus goes.
+      await page.keyboard.press("Tab");
+      await expect(dialog(page).getByRole("button", { name: "Close anyway" })).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect.poll(() => answer(page)).toBe(true);
+    });
+  }
+
+  test("is over the viewer, also one that the page draws smaller", async ({ page }) => {
+    await open(page, objects);
+    for (const style of ["", "zoom: 0.5", "transform: scale(0.5); transform-origin: 100px 50px"]) {
+      await page.evaluate((css) => (document.querySelector("#viewer").style.cssText = css), style);
+      await ask(page);
+      await expect(dialog(page)).toBeVisible();
+      const [asked, seen] = [await dialog(page).boundingBox(), await $(page, "").first().boundingBox()];
+      for (const side of ["x", "y", "width", "height"]) expect(Math.abs(asked[side] - seen[side]), `${style} ${side}`).toBeLessThan(2);
+      await dialog(page).getByRole("button", { name: "Stay" }).click();
+      await expect.poll(() => answer(page)).toBe(false);
+    }
+  });
+});
+
 test.describe("an extension that fails", () => {
-  test.beforeEach(({ consoleErrors }) => consoleErrors.allow(/^\[viewer\] extension "host\.bad"/));
+  test.beforeEach(({ consoleErrors }) => consoleErrors.allow(/^\[viewer\] extension "host\.bad/));
 
   // host.good has one of everything; host.bad fails as `how` says. The good one and the images stay.
   const pair = () => {
@@ -461,6 +827,50 @@ test.describe("an extension that fails", () => {
     expect(await calls(page)).toContain("unmount bad");
   });
 
+  test("by something that can't be made text: the study opens, the others are there", async ({ page }) => {
+    await openPair(page, () => {
+      window.__list = window
+        .__pair("host.bad", (ctx, add) => {
+          add();
+          throw Object.create(null);
+        })
+        .reverse();
+    });
+    await badIsGone(page, "activate: ");
+  });
+
+  test("by being slow: the images are as fast as before", async ({ page }) => {
+    await openPair(page, () => {
+      window.__list = window.__pair("host.bad", (ctx, add) => {
+        add();
+        const text = () => {
+          const until = performance.now() + 150;
+          while (performance.now() < until);
+          return "slow";
+        };
+        ctx.session.overlay.add({ corner: "tr", text });
+      });
+    });
+    await badIsGone(page, "too slow");
+  });
+
+  test("many of them: their names leave the status bar its room", async ({ page }) => {
+    await page.setViewportSize({ width: 900, height: 700 });
+    await open(page, () => {
+      const bad = (i) => ({
+        id: `host.bad-with-a-long-name-${i}`,
+        activate() {
+          throw new Error("x");
+        },
+      });
+      window.__list = [1, 2, 3, 4, 5].map(bad);
+    });
+    await expect(status(page)).toHaveText("Switched off: host.bad-with-a-long-name-1 and 4 more");
+    for (const i of [1, 5]) expect(await status(page).getAttribute("title")).toContain(`long-name-${i}`);
+    const [label, bar] = [await status(page).boundingBox(), await $(page, ".viewer-statusbar").boundingBox()];
+    expect(label.x + label.width).toBeLessThan(bar.x + bar.width * 0.8);
+  });
+
   test("in a command", async ({ page }) => {
     await openPair(page, () => {
       const run = () => {
@@ -469,7 +879,7 @@ test.describe("an extension that fails", () => {
       window.__list = window.__pair("host.bad", (ctx, add) => add({ command: { run } }));
     });
     await expect(page.getByRole("region", { name: "Panel bad" })).toBeVisible();
-    await expect(lines(page, "bottom-left").locator("span")).toHaveText(["line of good", "line of bad"]);
+    await expect(lines(page, "bottom-left")).toHaveText(["line of good", "line of bad"]);
     await tool(page, "host.bad/go").click();
     await badIsGone(page, 'command "go": no go');
   });
@@ -602,6 +1012,6 @@ test("everything of an extension goes with the viewer, and what it kept does not
   // The next one, without extensions, has nothing of it.
   await page.evaluate(() => (window.__list = undefined));
   await mount(page);
-  await expect($(page, "[data-ext-command], .dv-panel, .dv-ext-lines, .dv-ext-badges")).toHaveCount(0);
+  await expect($(page, "[data-ext-command], .dv-panel, .dv-ext-corner, .dv-ext-badges")).toHaveCount(0);
   expect(await page.evaluate(() => window.__host.session.close())).toBe(true);
 });

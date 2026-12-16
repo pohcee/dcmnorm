@@ -527,10 +527,10 @@ and open `examples/extension/`.
 | `paneMenu.add({ command, order? })` | An entry at the end of a pane's menu. |
 | `panels.add({ id, title, side, mount(el), unmount(), resizable? })` | A place at the `"left"`, `"right"` or `"top"` of the images, which get smaller by it. |
 | `badges.add({ target, text(ref) })` | A short text at a `"series"` (`{ study, series }`) or a `"study"` (`{ study }`) of the series list, or at a `"pane"`. `null`: none. |
-| `overlay.add({ corner, text(pane) })` | A line in a corner of every pane (`"tl"`, `"tr"`, `"bl"`, `"br"`). |
+| `overlay.add({ corner, text(pane) })` | Text in a corner of every pane (`"tl"`, `"tr"`, `"bl"`, `"br"`), past the viewer's own there; `\n` starts another line. |
 | `view.state()` | What the active pane shows: `{ pane, study, series, sop, frame, window, layout }`. |
 | `view.open(reference)` | Shows it again in the active pane: any of `study`, `series`, `sop`, `frame`, `window`, or a `measurement` by its id. Resolves with whether it is shown. |
-| `view.capture(pane?)` | What a pane shows, as a PNG `Blob`, without the text in its corners; `null` for a pane without an image. |
+| `view.capture(pane?)` | What a pane shows, as a PNG `Blob`, without the text in its corners: the active one, the one with that number, or a place as `view.state()` or `text` gave it. `null` without an image, and when the pane doesn't show that image any more. |
 | `annotations.list()`, `keyImages.list()` | The measurements and the key images of the opened study. |
 | `before("close" \| "change-study", answer)` | Asked before the viewer closes, and before "Open..." leaves the study. `answer()` gives true, or `false` or a reason (or a promise of it): then the reader is asked, and can stay. |
 
@@ -540,33 +540,51 @@ taken away with the image it was about before the next one has its own. On a sli
 corners have the viewer's own parts in them: the lines are in the top left there.
 
 `text` and `when` are asked when something changes and once a second, so they have to answer at once, from what the
-extension knows already. A text is cut after 200 characters.
+extension knows already. One that takes more than 50 ms three times running switches the extension off.
+
+**A text has the room that is there.** In a corner that is four lines of all extensions together, and no more than 42% of
+the pane's width; fewer in a small pane, down to none, because the viewer's own lines and marks are neither moved nor
+covered. A line has at most 200 characters. What is left out ends in "…", and the whole of it is the text's title. Host
+text has a look of its own, which no theme changes, so that it isn't taken for a value of the viewer.
 
 **A panel's element** is in a shadow root. Neither the viewer's styles nor the page's reach it and its own don't get out:
 put them on the root (`el.getRootNode().adoptedStyleSheets = [sheet]`), or a `<link>` in the element. The colours and the
-font are those around it until the panel says otherwise. Keys typed in a field of it are no shortcuts.
+font are those around it until the panel says otherwise. Keys typed in a field of it are no shortcuts, and a control of it
+that has the focus keeps Enter, Space, the arrows and the like, whatever commands have them.
+
+A panel is clipped: nothing in it is drawn outside, however it is placed. A menu has to fit in, or scroll. For something
+larger `ctx.session` has nothing. What the browser has works: a `<dialog>` in the panel, opened with `showModal()`, and an
+element with `popover` are drawn above the page. Open one only when the reader asked for it, as it lies over the images.
 
 **Shortcuts** are written as in `config.shortcuts`. One that the viewer has, by itself or by the config, or that another
-extension has, is left out with a line on the console that names both; the command stays, without a key. When
+extension has, is left out with a line on the console that names both; the command stays, without a key. So are the
+browser's copy, cut, paste and select all. When
 `session.configure` changes the viewer's keys this is looked at again.
 
 **What the config forbids stays forbidden**: without `allow.exportImage` `capture` gives null, without `allow.keyImages`
 the list is empty. `view.open` shows only studies that are in the series list: for any other, another patient's above
 all, it answers false.
 
-**Closing.** `session.close()` asks the extensions first and resolves with false when the reader stays.
-`session.close({ ask: false })` asks nobody: for signing out. Neither is anybody asked when the browser closes the page;
-for that the page has `beforeunload`. Before anything else of the viewer goes, `unmount()` is called for each panel and
+**Closing.** `session.close()` asks the extensions first and resolves with false when the reader stays. "Open..." asks only
+what is there for `"change-study"`: an extension with something to lose needs both. The question is above every other
+dialog, the page's too, and while it stands only it can be used. `session.close({ ask: false })` asks nobody, and takes a
+question that stands away: for signing out. Neither is anybody asked when the browser closes the page; for that the page
+has `beforeunload`. Before anything else of the viewer goes, `unmount()` is called for each panel and
 `ctx.signal` is aborted. What an extension has running of its own (timers, requests, listeners on the page) it ends then.
 
 **When one fails.** An error in any function of an extension that the viewer calls, also in a promise it gives back,
 switches that extension off: everything it added goes, its signal is aborted, and what it still calls does nothing. So
 does an answer to `before` that takes longer than 5 seconds. The reader sees "Switched off: host.seen" in the status bar,
 the console has the error. The images, the viewer's tools and the other extensions go on, and the viewer closes without
-it. What an extension's own timers or listeners throw is the page's: the viewer doesn't see it.
+it.
+
+That is meant for mistakes, not for what can go wrong in good order. A request that fails in `run` is an error like any
+other: uncaught, it takes the extension with it, and what the reader had typed in its panel. Catch it and say it in the
+panel, as the example does. What an extension's own timers or listeners throw is the page's: the viewer doesn't see it.
 
 An extension runs in the page, with the page's rights. This keeps its errors away from the images; it doesn't confine
-code the host doesn't trust.
+code the host doesn't trust. The element of a panel, for one, is in the viewer's own document, and from it an extension
+can get anywhere in it. What isn't in `ctx.session` is no promise, and can be another thing in the next version.
 
 ## Prior studies
 

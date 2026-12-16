@@ -287,8 +287,8 @@
   }
 
   // Shows the measurement's image (the view it was drawn in) in the active pane, then selects it there. -> whether it
-  // is shown.
-  async function openMeasurement(id) {
+  // is shown. `wanted`: asked while it loads, whether it is still to be.
+  async function openMeasurement(id, wanted = () => true) {
     const s = store();
     const r = s && s.get(id);
     const c = ctx.grid.activeController;
@@ -296,12 +296,12 @@
     const mine = ctx;
     if (!c.studyEntry || c.studyEntry.studyInstanceUID !== r.studyUid) {
       const entry = await ctx.studyStore.getOrLoadStudy(r.studyUid);
-      if (ctx !== mine) return false; // closed meanwhile
+      if (ctx !== mine || !wanted()) return false; // closed meanwhile
       const list = (entry && entry.seriesList) || [];
       let index = r.sopUid ? list.findIndex((x) => (x.instances || []).some((i) => i.sopInstanceUID === r.sopUid)) : -1;
       if (index < 0) index = list.findIndex((x) => x.seriesInstanceUID === r.seriesUid);
       await ctx.grid.activateSeriesInPane(ctx.grid.activeIndex, r.studyUid, Math.max(0, index));
-      if (ctx !== mine) return false;
+      if (ctx !== mine || !wanted()) return false;
     }
     const ref = DVViewState.buildReference({ // eslint-disable-line no-undef
       studyUid: r.studyUid,

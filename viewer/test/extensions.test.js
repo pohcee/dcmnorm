@@ -9,9 +9,9 @@ const registry = () => import("../src/extensions/registry.js");
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 // A registry over `extensions`, started; viewerKeys: { key: the viewer's command }.
-async function started(extensions, { viewerKeys = {}, view = {}, beforeMs } = {}) {
+async function started(extensions, { viewerKeys = {}, view = {}, beforeMs, now } = {}) {
   const { createRegistry } = await registry();
-  const log = { warned: [], failed: [], removed: [], changes: 0 };
+  const log = { warned: [], failed: [], late: [], removed: [], changes: 0 };
   const reg = createRegistry({
     view: { state: () => ({}), open: async () => true, capture: async () => null, annotations: () => [], keyImages: () => [], ...view },
     viewerKey: (key) => viewerKeys[key] || null,
@@ -19,7 +19,9 @@ async function started(extensions, { viewerKeys = {}, view = {}, beforeMs } = {}
     onFail: (id, what, error) => log.failed.push({ id, what, error: error.message }),
     onChange: () => log.changes++,
     onRemove: (item) => log.removed.push(`${item.kind} ${item.extension}`),
+    onLate: (id, what, error) => log.late.push({ id, what, error: error.message }),
     beforeMs,
+    ...(now ? { now } : {}),
   });
   reg.start(extensions);
   return { reg, log };
@@ -335,4 +337,95 @@ test("close: all of it is gone, the signals end, and a failure afterwards is nob
   session.commands.register(command());
   assert.equal(reg.list("command").length, 0);
   assert.deepEqual(log.failed, []);
+});
+
+test("closed by the first one's activate, the others aren't started, and a late handle adds nothing", async () => {
+  const { createRegistry } = await registry();
+  const ran = [];
+  let late;
+  const reg = createRegistry({ view: { state: () => ({ study: "the next patient's" }) } });
+  reg.start([
+    extension("host.a", ({ session }) => {
+      late = session;
+      reg.close();
+    }),
+    extension("host.b", () => ran.push("b")),
+  ]);
+  assert.deepEqual(ran, []);
+  late.overlay.add({ corner: "tl", text: () => "x" });
+  assert.deepEqual(reg.list("overlay"), []);
+  assert.equal(late.view.state(), null);
+});
+
+test("anything can be thrown, also what can't be made text", async () => {
+  const bare = Object.create(null);
+  const nasty = Object.defineProperty(new Error("x"), "message", { get: () => { throw new Error("no"); } });
+  const { reg, log } = await started([
+    extension("host.a", () => { throw bare; }),
+    extension("host.b", () => Promise.reject(bare)),
+    extension("host.c", () => { throw nasty; }),
+    extension("host.d", () => { throw Symbol("s"); }),
+    extension("host.good", ({ session }) => session.commands.register(command())),
+  ]);
+  await tick();
+  assert.deepEqual(log.failed.map((f) => f.id).sort(), ["host.a", "host.b", "host.c", "host.d"]);
+  for (const { error } of log.failed) assert.equal(typeof error, "string");
+  assert.equal(reg.list("command").length, 1);
+});
+
+test("a text or a when over its time three times running is switched off; once, or twice and then in time, isn't", async () => {
+  let clock = 0;
+  let takes = 0;
+  const { reg, log } = await started(
+    [
+      extension("host.a", ({ session }) => session.overlay.add({ corner: "tl", text: () => ((clock += takes), "x") })),
+      extension("host.b", ({ session }) => session.commands.register(command({ when: () => ((clock += takes), true) }))),
+    ],
+    { now: () => clock },
+  );
+  const [line] = reg.list("overlay");
+  const [go] = reg.list("command");
+  const ask = (ms) => {
+    takes = ms;
+    return [reg.text(line, {}), reg.enabled(go)];
+  };
+  for (const ms of [900, 10, 60, 51, 50, 60, 60]) assert.deepEqual(ask(ms), ["x", true]);
+  assert.deepEqual(log.failed, []);
+  assert.deepEqual(ask(60), ["", false]);
+  assert.deepEqual(log.failed.map((f) => f.id), ["host.a", "host.b"]);
+  assert.match(log.failed[0].error, /60 ms.*50 ms.*3 times/);
+});
+
+test("what fails after its extension is off is named too, but not what the signal ended", async () => {
+  const ends = [];
+  const run = () => new Promise((resolve, reject) => ends.push(reject));
+  const { reg, log } = await started([extension("host.a", ({ session }) => session.commands.register(command({ run })))]);
+  const [go] = reg.list("command");
+  reg.run(go);
+  reg.run(go);
+  reg.close();
+  ends[0](new Error("NOT STORED"));
+  ends[1](new DOMException("over", "AbortError"));
+  await tick();
+  assert.deepEqual(log.failed, []);
+  assert.deepEqual(log.late, [{ id: "host.a", what: 'command "go"', error: "NOT STORED" }]);
+});
+
+test("the browser's copy, cut, paste and select all are no extension's", async () => {
+  const keys = ["Ctrl+C", "meta+v", "Ctrl+Shift+V", "Ctrl+X", "Meta+A", "Ctrl+B"];
+  const { reg, log } = await started([
+    extension("host.a", ({ session }) => keys.forEach((shortcut, i) => session.commands.register(command({ id: `c${i}`, shortcut })))),
+  ]);
+  assert.deepEqual([...reg.keys.keys()], ["Ctrl+B"]);
+  assert.equal(log.warned.length, 5);
+  assert.match(log.warned[0], /host\.a\/c0.*Ctrl\+C.*browser's "copy"/);
+});
+
+test("view.open is told when the one who asked is gone", async () => {
+  let signal;
+  const view = { open: (reference, given) => ((signal = given), new Promise(() => {})) };
+  const { reg } = await started([extension("host.a", ({ session }) => void session.view.open({ sop: "1" }))], { view });
+  assert.equal(signal.aborted, false);
+  reg.close();
+  assert.equal(signal.aborted, true);
 });

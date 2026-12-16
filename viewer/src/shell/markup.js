@@ -647,23 +647,20 @@ export const MARKUP = `
   </div>
 
   <!-- What a host's extensions have to say before the reader leaves (src/extensions/page.js). -->
-  <div class="modal" id="extension-ask-modal" tabindex="-1" role="dialog" aria-labelledby="extension-ask-title"
-    aria-describedby="extension-ask-list">
-    <div class="modal-dialog modal-sm" role="document">
-      <div class="modal-content">
-        <div class="modal-header">
-          <h4 class="modal-title" id="extension-ask-title"></h4>
-        </div>
-        <div class="modal-body">
-          <ul id="extension-ask-list"></ul>
-        </div>
-        <div class="modal-footer">
-          <button type="button" class="btn btn-default" id="extension-ask-go"></button>
-          <button type="button" class="btn btn-primary" id="extension-ask-stay" data-dismiss="modal">Stay</button>
-        </div>
+  <dialog id="extension-ask" tabindex="-1" aria-labelledby="extension-ask-title" aria-describedby="extension-ask-list">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h4 class="modal-title" id="extension-ask-title"></h4>
+      </div>
+      <div class="modal-body">
+        <ul id="extension-ask-list"></ul>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-default" id="extension-ask-go"></button>
+        <button type="button" class="btn btn-primary" id="extension-ask-stay">Stay</button>
       </div>
     </div>
-  </div>
+  </dialog>
 
   <div class="modal fade" id="instance-metadata-modal" tabindex="-1" role="dialog"
     aria-labelledby="instance-metadata-title">

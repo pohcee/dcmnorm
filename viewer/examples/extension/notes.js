@@ -8,6 +8,7 @@ const PANEL_STYLE = `
   form { display: flex; gap: 4px; padding: 8px; }
   input { flex: 1; min-width: 0; }
   ul { margin: 0; padding: 0 8px; list-style: none; }
+  p { margin: 0; padding: 0 8px 8px; }
   li button { width: 100%; margin-bottom: 4px; text-align: left; }
 `;
 
@@ -15,8 +16,10 @@ export function notes({ send }) {
   return {
     id: "example.notes",
     activate({ session, signal }) {
-      let list = []; // [{ text, reference, picture }]
-      let sent = true;
+      let list = []; // [{ text, reference, picture? }]; a change makes a new one
+      let kept = list; // the one the host has
+      let sending = false;
+      let problem = "";
       let panel = null; // the panel's elements, while it is there
 
       const of = ({ study, series }) =>
@@ -27,19 +30,36 @@ export function notes({ send }) {
       };
 
       async function add() {
-        const { study, series, sop, frame, window } = session.view.state();
-        const reference = { study, series, sop, frame, window };
+        const reference = session.view.state();
         const note = { text: panel.input.value.trim() || "Look again", reference };
         list = [...list, note];
-        sent = false;
         panel.input.value = "";
         show();
-        // null where the host's config doesn't allow pictures.
-        note.picture = await session.view.capture();
+        // null when the pane shows another image by now, and where the host's config doesn't allow pictures.
+        const picture = await session.view.capture(reference);
+        if (picture) list = list.map((other) => (other === note ? { ...note, picture } : other));
+      }
+
+      // A host that can't be reached is no error of the extension's: what `run` throws would switch it off, and the
+      // notes would go with it.
+      async function sendAll() {
+        const now = list;
+        sending = true;
+        problem = "";
+        show();
+        try {
+          await send(now);
+          kept = now; // what was added meanwhile isn't in it
+        } catch {
+          problem = "The notes could not be sent. They are still here: try again.";
+        }
+        sending = false;
+        show();
       }
 
       function show() {
         if (!panel) return;
+        panel.problem.textContent = problem;
         panel.list.replaceChildren(
           ...list.map(({ text, reference }) => {
             const item = document.createElement("li");
@@ -63,11 +83,8 @@ export function notes({ send }) {
         id: "send",
         title: "Send the notes",
         icon: "send",
-        when: () => !sent,
-        run: async () => {
-          await send(list);
-          sent = true;
-        },
+        when: () => list !== kept && !sending,
+        run: sendAll,
       });
       session.toolbar.add({ command: "add", group: "notes" });
       session.toolbar.add({ command: "send", group: "notes", order: 1 });
@@ -83,8 +100,10 @@ export function notes({ send }) {
           const styles = new CSSStyleSheet();
           styles.replaceSync(PANEL_STYLE);
           el.getRootNode().adoptedStyleSheets = [styles];
-          el.innerHTML = `<form><input placeholder="A note" aria-label="A note"><button>Add</button></form><ul></ul>`;
-          panel = { input: el.querySelector("input"), list: el.querySelector("ul") };
+          el.innerHTML = `<form><input placeholder="A note" aria-label="A note"><button>Add</button></form>
+            <p role="status"></p><ul></ul>`;
+          const [input, status, items] = ["input", "p", "ul"].map((name) => el.querySelector(name));
+          panel = { input, problem: status, list: items };
           el.querySelector("form").addEventListener("submit", (event) => {
             event.preventDefault();
             add();
@@ -104,7 +123,7 @@ export function notes({ send }) {
       });
       session.overlay.add({ corner: "bl", text: (pane) => count(pane) });
 
-      const ask = () => (sent ? true : "The notes have not been sent.");
+      const ask = () => (list === kept ? true : "The notes have not been sent.");
       session.before("close", ask);
       session.before("change-study", ask);
 

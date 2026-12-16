@@ -4,13 +4,16 @@
 // Every thing added is an item { kind, extension, ... } with the id of the extension that added it, so that all of an
 // extension's goes at once: when the session ends, and when the extension is switched off. It is switched off by any
 // failure of its code that the viewer sees: a throw or a rejected promise of anything the viewer called, a text that is
-// no text, no answer to `before` in time. From then on it adds nothing and is told nothing.
+// no text, no answer to `before` in time, a `text` or `when` that is slow three times running. From then on, and once
+// the registry is closed, it adds nothing, is told nothing, and what it had asked for isn't done.
 //
-//   createRegistry({ view, viewerKey, warn, onFail, onChange, onRemove, beforeMs }) -> registry
-//     view       { state, open, capture, annotations, keyImages }: what ctx.session asks the viewer
+//   createRegistry({ view, viewerKey, warn, onFail, onLate, onChange, onRemove, beforeMs, now }) -> registry
+//     view       { state, open, capture, annotations, keyImages }: what ctx.session asks the viewer;
+//                open(reference, signal): the signal says that the one who asked is gone
 //     viewerKey  (key) -> the viewer's own command with that key, or null
 //     warn       (text): for the host, what was left out
 //     onFail     (id, what, error): the extension `id` was switched off
+//     onLate     (id, what, error): a failure of one that is off already
 //     onChange   (): items came or went
 //     onRemove   (item): that one went, its extension closed or switched off
 //   registry.start(extensions)      activates them, each with a ctx of its own
@@ -24,13 +27,27 @@ import { CORNERS, readKey } from "../config/schema.js";
 
 /** How long an extension has for its answer to `before`. */
 export const BEFORE_MS = 5000;
+/** How long one `text` or `when` may take, and how often running it may take longer. */
+export const SLOW_MS = 50;
+export const SLOW_TIMES = 3;
 export const SIDES = Object.freeze(["left", "right", "top"]);
 export const TARGETS = Object.freeze(["series", "study", "pane"]);
 export const MOMENTS = Object.freeze(["close", "change-study"]);
 
 const nothing = () => {};
 const isText = (value) => typeof value === "string" && value.trim() !== "";
-const asError = (error) => (error instanceof Error ? error : new Error(String(error)));
+// Anything can be thrown, also what can't be made text.
+function asError(error) {
+  try {
+    if (error instanceof Error && typeof error.message === "string") return error;
+    return new Error(String(error));
+  } catch {
+    return new Error("something was thrown that can't be shown as text");
+  }
+}
+// The browser's own keys in a text.
+const EDITING = { C: "copy", X: "cut", V: "paste", A: "select all" };
+const editing = (key) => (/^(?:Ctrl|Meta)\+(?:Shift\+)?([CXVA])$/.exec(key) || [])[1];
 const copy = (value) => (value === undefined || value === null ? null : structuredClone(value));
 
 // What is wrong with what an extension gives is an error of the extension's, thrown where it gives it.
@@ -48,14 +65,18 @@ export function createRegistry({
   viewerKey = () => null,
   warn = nothing,
   onFail = nothing,
+  onLate = nothing,
   onChange = nothing,
   onRemove = nothing,
   beforeMs = BEFORE_MS,
+  now = () => performance.now(),
 }) {
   let owners = []; // { id, end: AbortController }, those that are on
   let items = [];
   let keys = new Map();
   let refused = new Set(); // shortcuts that were named already
+  let closed = false;
+  const slow = new WeakMap(); // item -> how often running it was slow
 
   const isOn = (owner) => owners.includes(owner);
 
@@ -81,7 +102,10 @@ export function createRegistry({
   }
 
   function fail(owner, what, error) {
-    if (drop(owner)) onFail(owner.id, what, asError(error));
+    const said = asError(error);
+    if (drop(owner)) onFail(owner.id, what, said);
+    // What was given up because its signal ended is no failure.
+    else if (said.name !== "AbortError") onLate(owner.id, what, said);
   }
 
   // Never throws, and never waits: a promise that is rejected later switches the extension off then.
@@ -98,6 +122,20 @@ export function createRegistry({
     }
   }
 
+  // The same for what has to answer at once.
+  function quick(item, what, fn) {
+    const from = now();
+    const got = call(item, what, fn);
+    const took = now() - from;
+    if (!got.ok) return got;
+    const times = took > SLOW_MS ? (slow.get(item) || 0) + 1 : 0;
+    slow.set(item, times);
+    if (times < SLOW_TIMES) return got;
+    const error = new Error(`too slow: ${Math.round(took)} ms, over ${SLOW_MS} ms ${SLOW_TIMES} times running`);
+    fail(item.owner, what, error);
+    return { ok: false, value: undefined };
+  }
+
   // ---- keys ----
 
   function rebind() {
@@ -106,13 +144,14 @@ export function createRegistry({
     for (const command of items) {
       if (command.kind !== "command" || !command.shortcut) continue;
       const key = readKey(command.shortcut);
-      const own = key && viewerKey(key);
+      const browser = key && EDITING[editing(key)];
+      const own = key && (browser || viewerKey(key));
       const other = key && bound.get(key);
       if (key && !own && !other) {
         bound.set(key, command);
         continue;
       }
-      const holder = own ? `the viewer's "${own}"` : other && `"${other.key}"`;
+      const holder = own ? `the ${browser ? "browser" : "viewer"}'s "${own}"` : other && `"${other.key}"`;
       const why = key ? `${key} is the key of ${holder}` : `"${command.shortcut}" is no key`;
       const text = `extensions: the shortcut of "${command.key}" is left out: ${why}`;
       named.add(text);
@@ -144,7 +183,7 @@ export function createRegistry({
       if (!isOn(owner)) return none;
       let got = none;
       try {
-        got = await ask();
+        got = await ask(owner.end.signal);
       } catch (error) {
         warn(`extension "${owner.id}": ${asError(error).message}`);
       }
@@ -163,7 +202,10 @@ export function createRegistry({
           need(isText(title), `command "${id}": title must be text`);
           needFunction(given.run, `command "${id}": run`);
           if (when !== undefined) needFunction(when, `command "${id}": when`);
-          need(icon === undefined || /^[a-z][a-z-]*$/.test(icon), `command "${id}": icon must be the name of a Glyphicon`);
+          const isIcon = icon === undefined || (typeof icon === "string" && /^[a-z][a-z-]*$/.test(icon));
+          need(isIcon, `command "${id}": icon must be the name of a Glyphicon`);
+          const noKey = shortcut !== undefined && shortcut !== null && typeof shortcut !== "string";
+          need(!noKey, `command "${id}": shortcut must be text`);
           const there = items.some((item) => item.kind === "command" && item.owner === owner && item.id === id);
           need(!there, `command "${id}" is there already`);
           const own = { when: when && (() => given.when()), run: () => given.run() };
@@ -214,8 +256,8 @@ export function createRegistry({
       },
       view: {
         state: () => told(null, () => view.state()),
-        open: (reference) => asked(false, () => view.open(reference)),
-        capture: (pane) => asked(null, () => view.capture(pane)),
+        open: (reference) => asked(false, (signal) => view.open(copy(reference), signal)),
+        capture: (pane) => asked(null, () => view.capture(copy(pane))),
       },
       annotations: { list: () => told([], () => view.annotations()) },
       keyImages: { list: () => told([], () => view.keyImages()) },
@@ -237,7 +279,7 @@ export function createRegistry({
   function enabled(command) {
     if (!isOn(command.owner)) return false;
     if (!command.when) return true;
-    const { ok, value } = call(command, `when of command "${command.id}"`, () => command.when());
+    const { ok, value } = quick(command, `when of command "${command.id}"`, () => command.when());
     return ok && !!value;
   }
 
@@ -268,6 +310,7 @@ export function createRegistry({
       if (extensions === undefined || extensions === null) return;
       if (!Array.isArray(extensions)) return void warn("extensions: must be a list");
       extensions.forEach((extension, i) => {
+        if (closed) return; // one of them closed the viewer
         let id;
         let activate;
         try {
@@ -297,7 +340,7 @@ export function createRegistry({
     /** The text of a badge or an overlay for `ref`; "" for none. */
     text(item, ref) {
       const what = item.kind === "badge" ? `badge of a ${item.target}` : `overlay "${item.corner}"`;
-      const { ok, value } = call(item, what, () => {
+      const { ok, value } = quick(item, what, () => {
         const said = item.text(copy(ref));
         if (said === null || said === undefined || typeof said === "string") return said || "";
         if (typeof said.then === "function") Promise.resolve(said).catch(nothing);
@@ -315,6 +358,7 @@ export function createRegistry({
       return (await Promise.all(asked.map(answerOf))).filter(Boolean);
     },
     close() {
+      closed = true;
       for (const owner of [...owners]) drop(owner);
     },
   };

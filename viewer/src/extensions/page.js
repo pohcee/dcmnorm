@@ -2,18 +2,23 @@
 // (src/shell/load.js); they go on without it (node tests). mount() (src/index.js) opens it with options.extensions,
 // starts them once the study is open, and closes it first of all when the viewer closes.
 //
-// What they add and when one is switched off is the registry's (registry.js), what they ask the viewer is view.js's.
-// Here is what is drawn of it: from the registry's lists, whole, so what is gone from them goes from the page. Texts
-// and a command's `when` are asked again on what the viewer knows to change them, and once a second.
+// What they add and when one is switched off is the registry's (registry.js), what they ask the viewer is view.js's, and
+// texts.js puts their texts on the screen. Here is what is drawn of it: from the registry's lists, whole, so what is
+// gone from them goes from the page. Texts and a command's `when` are asked again on what the viewer knows to change
+// them, and once a second.
 import { viewerConfig } from "../config/apply.js";
 import { keyOfEvent } from "../config/schema.js";
 import { createRegistry } from "./registry.js";
+import { clearCorners, cut, make, setBadges, setCorners } from "./texts.js";
 import { createView, placeIn } from "./view.js";
 
 const DV = (globalThis.DV = globalThis.DV || {});
 
 const EVERY_MS = 1000;
-const MAX_TEXT = 200; // of a badge or a line on an image
+const MAX_REASON = 1000;
+// What a control that has the focus does with a key is its own.
+const CONTROL_KEYS = /^(Shift\+)?(Enter|Space|Escape|Tab|Home|End|PageUp|PageDown|Arrow\w+)$/;
+const CONTROLS = "button, a[href], summary, input, select, textarea, audio, video, [role], [contenteditable]";
 const SIZE_STEP = 16; // px, an arrow key on a panel's grip
 const STEPS = {
   top: { ArrowUp: -1, ArrowDown: 1 },
@@ -21,7 +26,6 @@ const STEPS = {
   right: { ArrowLeft: 1, ArrowRight: -1 },
 };
 const MIN_SIZE = 120;
-const CORNER = { tl: "top-left", tr: "top-right", bl: "bottom-left", br: "bottom-right" };
 
 let session = null; // see open()
 
@@ -36,27 +40,6 @@ function safely(fn) {
     warn(`the extensions could not be drawn: ${why(error)}`);
     return undefined;
   }
-}
-
-function make(doc, tag, className, text) {
-  const el = doc.createElement(tag);
-  if (className) el.className = className;
-  if (text !== undefined) el.textContent = text;
-  return el;
-}
-
-// `texts` in a box of their own in `parent`, before `before`; no box without one. Touched only when they change.
-function setTexts(parent, className, texts, before = null) {
-  let box = [...parent.children].find((el) => el.classList.contains(className));
-  const said = texts.filter(Boolean).map((text) => text.slice(0, MAX_TEXT));
-  if (!said.length) return void (box && box.remove());
-  const there = box ? [...box.children].map((el) => el.textContent) : [];
-  if (there.length === said.length && said.every((text, i) => there[i] === text)) return;
-  if (!box) {
-    box = make(parent.ownerDocument, "div", className);
-    parent.insertBefore(box, before);
-  }
-  box.replaceChildren(...said.map((text) => make(parent.ownerDocument, "span", "", text)));
 }
 
 // ---- commands ----
@@ -88,7 +71,7 @@ function paintToolbar() {
           const icon = button.appendChild(make(document, "span", `glyphicon glyphicon-${command.icon}`));
           icon.setAttribute("aria-hidden", "true");
           button.append(" ", make(document, "span", "btn-label", command.title));
-        } else button.append(make(document, "span", "", command.title));
+        } else button.append(make(document, "span", "dv-ext-label", command.title));
         button.addEventListener("click", () => run(command));
         if (!groups.has(group)) groups.set(group, make(document, "div", "btn-group dv-ext-group"));
         groups.get(group).append(button);
@@ -211,13 +194,13 @@ function paintBadges() {
   for (const [uid, { $panel }] of grid.seriesPanel.panels) {
     const row = $panel[0].querySelector(".study-panel-meta-row");
     const texts = study.map((item) => registry.text(item, { study: uid }));
-    setTexts(row, "dv-ext-badges", texts, row.querySelector(".study-panel-modality"));
+    setBadges(row, texts, row.querySelector(".study-panel-modality"));
     const entry = DV.studyStore.getEntry(uid);
     for (const thumb of $panel[0].querySelectorAll(".thumb-item")) {
       const shown = entry && entry.seriesList[Number(thumb.dataset.index)];
       const ref = shown && { study: uid, series: shown.seriesInstanceUID };
       const said = ref ? series.map((item) => registry.text(item, ref)) : [];
-      setTexts(thumb.querySelector(".thumb-bottom-info"), "dv-ext-badges", said);
+      setBadges(thumb.querySelector(".thumb-bottom-info"), said);
     }
   }
 }
@@ -232,27 +215,23 @@ function paintLines(controller) {
   const root = controller.$root && controller.$root[0];
   if (!root || controller.destroyed) return;
   const place = session.places.get(controller) || null;
-  const texts = { tl: [], tr: [], bl: [], br: [] };
-  const badges = [];
+  const said = { tl: { badges: [], lines: [] }, tr: { lines: [] }, bl: { lines: [] }, br: { lines: [] } };
   if (place) {
     const pane = DV.viewportGrid ? DV.viewportGrid.controllers.indexOf(controller) : -1;
     if (pane < 0) return;
     const ref = { pane, ...place };
-    for (const item of registry.list("badge")) if (item.target === "pane") badges.push(registry.text(item, ref));
+    const add = (list, text) => text && list.push(text);
+    for (const item of registry.list("badge")) {
+      if (item.target === "pane") add(said.tl.badges, registry.text(item, ref));
+    }
     for (const item of registry.list("overlay")) {
-      texts[crowded(controller, item.corner) ? "tl" : item.corner].push(registry.text(item, ref));
+      add(said[crowded(controller, item.corner) ? "tl" : item.corner].lines, registry.text(item, ref));
     }
   }
-  for (const [id, name] of Object.entries(CORNER)) {
-    const corner = root.querySelector(`.viewport-hud-${name}`);
-    if (id === "tl") setTexts(corner, "dv-ext-badges", badges, corner.querySelector(":scope > .dv-ext-lines"));
-    setTexts(corner, "dv-ext-lines", texts[id]);
-  }
+  setCorners(areaOf(controller), said);
 }
 
-const clearLines = (controller) => {
-  for (const el of controller.$root[0].querySelectorAll(".dv-ext-lines, .dv-ext-badges")) el.remove();
-};
+const areaOf = (controller) => controller.$root[0].querySelector(".viewport-area");
 
 // ---- together ----
 
@@ -281,40 +260,60 @@ function switchedOff(id, what, error) {
   console.error(`[viewer] extension "${id}" is switched off: ${what}:`, error);
   safely(() => {
     const label = DV.byId("extensions-status");
-    const names = [...session.off, id];
-    session.off = names;
-    label.textContent = `Switched off: ${names.join(", ")}`;
-    label.title = `${label.title ? `${label.title}\n` : ""}${id}: ${what}: ${why(error)}`;
+    session.off = [...session.off, id];
+    const [first, ...others] = session.off;
+    label.textContent = `Switched off: ${cut(first, 40)}${others.length ? ` and ${others.length} more` : ""}`;
+    label.title = cut(`${label.title ? `${label.title}\n` : ""}${id}: ${what}: ${why(error)}`, 4000);
     label.hidden = false;
   });
 }
 
-// The dialog with the objections. -> Promise<boolean>: go on.
+// `dialog` over what is seen of the viewer. It is in the browser's top layer, whose px are the window's, but for a CSS
+// zoom around it.
+function cover(dialog) {
+  let { left, top, right, bottom } = DV.seenBox();
+  if (right - left < 200 || bottom - top < 150) [left, top, right, bottom] = [0, 0, innerWidth, innerHeight];
+  const px = { left, top, width: right - left, height: bottom - top };
+  Object.assign(dialog.style, { left: "0", width: "100px" });
+  const zoom = dialog.getBoundingClientRect().width / 100 || 1;
+  for (const [name, value] of Object.entries(px)) dialog.style[name] = `${value / zoom}px`;
+}
+
+// The question with the objections. -> Promise<boolean>: go on. In the top layer, so that it's above every dialog, the
+// viewer's, an extension's and the host's, and none of them has the keyboard. The focus is on the question and on none
+// of its buttons: a key that was meant for something else answers nothing.
 function askReader(mine, moment, objections) {
-  const modal = DV.byId("extension-ask-modal");
-  const go = DV.byId("extension-ask-go");
+  const dialog = DV.byId("extension-ask");
+  const [go, stay] = [DV.byId("extension-ask-go"), DV.byId("extension-ask-stay")];
   DV.byId("extension-ask-title").textContent = moment === "close" ? "Close the viewer?" : "Leave this study?";
   go.textContent = moment === "close" ? "Close anyway" : "Leave anyway";
   DV.byId("extension-ask-list").replaceChildren(
     ...objections.map(({ extension, reason }) =>
-      make(document, "li", "", `${extension}: ${(reason || "asks to stay.").slice(0, 1000)}`),
+      make(document, "li", "", `${extension}: ${cut(reason || "asks to stay.", MAX_REASON)}`),
     ),
   );
   return new Promise((resolve) => {
-    let answer = false;
-    const onGo = () => {
-      answer = true;
-      DV.$(modal).modal("hide");
-    };
-    go.addEventListener("click", onGo);
-    DV.$(modal).one("hidden.bs.modal", () => {
-      go.removeEventListener("click", onGo);
+    const asked = new AbortController();
+    const { signal } = asked;
+    const finish = (answer) => {
+      if (signal.aborted) return;
+      asked.abort();
       mine.dismiss = null;
+      if (dialog.open) dialog.close();
       resolve(answer);
-    });
-    DV.$(modal).one("shown.bs.modal", () => DV.byId("extension-ask-stay").focus());
-    mine.dismiss = onGo;
-    DV.$(modal).modal("show");
+    };
+    go.addEventListener("click", () => finish(true), { signal });
+    stay.addEventListener("click", () => finish(false), { signal });
+    // Escape. The event comes late: that of the question before finds this one open.
+    dialog.addEventListener("close", () => dialog.open || finish(false), { signal });
+    dialog.addEventListener("keydown", (event) => event.stopPropagation(), { signal }); // no keys of the images
+    for (const moved of ["resize", "scroll"]) {
+      window.addEventListener(moved, () => cover(dialog), { signal, capture: true });
+    }
+    mine.dismiss = () => finish(true);
+    dialog.showModal();
+    cover(dialog);
+    dialog.focus();
   });
 }
 
@@ -325,6 +324,7 @@ const api = {
     const mine = {
       given: extensions,
       started: false,
+      grid: null, // the panes of this session
       places: new WeakMap(), // controller -> what its pane says it shows
       panels: new Map(), // item -> { el, box, mounted }
       buttons: new Map(), // item -> its button
@@ -338,10 +338,15 @@ const api = {
     };
     const ours = (fn) => (...args) => session === mine && fn(...args);
     mine.registry = createRegistry({
-      view: createView({ DV, placeOf: (controller) => mine.places.get(controller) || null }),
+      view: createView({
+        DV,
+        placeOf: (controller) => mine.places.get(controller) || null,
+        live: () => session === mine && !!mine.grid && DV.viewportGrid === mine.grid,
+      }),
       viewerKey: (key) => viewerConfig.commandOf(key),
       warn,
       onFail: ours(switchedOff),
+      onLate: (id, what, error) => console.error(`[viewer] extension "${id}", which is off: ${what}:`, error),
       onChange: ours(paint),
       onRemove: ours((item) => item.kind === "panel" && safely(() => removePanel(item))),
     });
@@ -356,6 +361,7 @@ const api = {
     mine.given = null;
     if (given === undefined || given === null) return;
     mine.started = true;
+    mine.grid = DV.viewportGrid;
     mine.unfollow.push(
       viewerConfig.onChange(() => {
         mine.registry.rebind();
@@ -384,7 +390,7 @@ const api = {
       if (place) mine.places.set(controller, place);
       else mine.places.delete(controller);
       if (same || !mine.started) return;
-      clearLines(controller);
+      clearCorners(areaOf(controller));
       // After the viewer's own code that is running, and before anything is drawn.
       if (place) queueMicrotask(() => session === mine && safely(() => paintLines(controller)));
     });
@@ -394,8 +400,12 @@ const api = {
   key(event) {
     if (!session || !session.started) return false;
     if (session.dismiss) return true; // the question is on the screen
-    const command = session.registry.keys.get(keyOfEvent(event));
+    const key = keyOfEvent(event);
+    const command = session.registry.keys.get(key);
     if (!command) return false;
+    const target = DV.eventElement(event);
+    const inControl = target && target.matches && (target.matches(CONTROLS) || target.tabIndex >= 0);
+    if (inControl && CONTROL_KEYS.test(key)) return false;
     event.preventDefault();
     if (!event.repeat) run(command);
     return true;

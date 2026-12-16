@@ -162,7 +162,11 @@ export async function mount(element, options = {}) {
     let closing = null;
     session.contract = CONTRACT;
     session.opened = session.opened.then((opened) => {
-      if (!closing) viewerExtensions.start();
+      try {
+        if (!closing) viewerExtensions.start();
+      } catch (error) {
+        console.error("[viewer] the extensions could not be started:", error); // the study is open all the same
+      }
       return opened;
     });
     session.opened.catch(() => {}); // start() has said it

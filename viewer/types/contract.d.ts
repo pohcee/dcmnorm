@@ -340,7 +340,11 @@ export interface ExtensionContext {
   readonly signal: AbortSignal;
 }
 
-/** What `add` and `register` take is the extension's until the session ends. They throw on what can't be used. */
+/**
+ * What `add` and `register` take is the extension's until the session ends. They throw on what can't be used. Once the
+ * session has ended, or the extension was switched off, nothing here does or gives anything any more.
+ * `when` and every `text` have to answer within 50 ms; three times running over it is an error.
+ */
 export interface ExtensionSession {
   readonly commands: { register(command: ExtensionCommand): void };
   /** `command`: the id of one of the extension's own. Buttons of the same `group` are together. */
@@ -355,8 +359,11 @@ export interface ExtensionSession {
     state(): ViewPlace | null;
     /** Shows it in the active pane. -> whether it is shown: `false` for what isn't in a study that is open here. */
     open(reference: ViewReference): Promise<boolean>;
-    /** What a pane shows, as a PNG (the active one without `pane`); null without an image, or without allow.exportImage. */
-    capture(pane?: number | PanePlace): Promise<Blob | null>;
+    /**
+     * What a pane shows, as a PNG: the active one, the one with that number, or the place given. null when the pane
+     * doesn't show that study, series, image and frame any more, without an image, and without allow.exportImage.
+     */
+    capture(pane?: number | PanePlace | ViewPlace): Promise<Blob | null>;
   };
   readonly annotations: { list(): AnnotationSummary[] };
   readonly keyImages: { list(): KeyImageSummary[] };
@@ -369,10 +376,14 @@ export interface ExtensionCommand {
   title: string;
   /** The name of a Glyphicon of Bootstrap 3, "pencil". Without one the toolbar shows the title. */
   icon?: string;
-  /** As in ViewerConfig.shortcuts: "N", "Shift+N". One that is another command's is left out. */
+  /**
+   * As in ViewerConfig.shortcuts: "N", "Shift+N". One that is another command's, or the browser's copy, cut, paste or
+   * select all, is left out.
+   */
   shortcut?: string;
   /** Whether it can be used now. Asked often: it has to answer from what is known. */
   when?(): boolean;
+  /** What it throws switches the extension off: an error that is expected (a server out of reach) is caught in it. */
   run(): void | Promise<void>;
 }
 
@@ -382,7 +393,7 @@ export interface ExtensionPanel {
   side: "left" | "right" | "top";
   /** The reader can change its size. */
   resizable?: boolean;
-  /** `el` is empty and in a shadow root: the viewer's and the page's styles don't reach it. */
+  /** `el` is empty and in a shadow root: the viewer's and the page's styles don't reach it. It is clipped to the panel. */
   mount(el: HTMLElement): void | Promise<void>;
   unmount(): void | Promise<void>;
 }

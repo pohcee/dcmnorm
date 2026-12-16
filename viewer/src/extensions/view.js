@@ -1,7 +1,8 @@
 // What an extension asks the viewer (docs/viewer-host-contract.md section 9.3, ctx.session.view, annotations and
 // keyImages), over the viewer's scripts. Plain values only: nothing of the viewer itself is handed out.
 //
-//   createView({ DV, placeOf }) -> { state, open, capture, annotations, keyImages }
+//   createView({ DV, placeOf, live }) -> { state, open, capture, annotations, keyImages }
+//     live     () -> whether the session it was made for is still there: after it, whatever is open then is not its own
 //     placeOf  (controller) -> the place it shows ({ study, series, sop, frame }), or null
 //
 // open() shows studies the reader can open here, no others: a reference that names another patient's finds nothing.
@@ -37,11 +38,12 @@ export function placeIn(DV, controller) {
   return { ...at, sop: (one && one.sopInstanceUID) || null };
 }
 
-export function createView({ DV, placeOf }) {
+export function createView({ DV, placeOf, live }) {
+  const gridOf = () => (live() ? DV.viewportGrid : null);
   const allowed = (name) => DV.viewerConfig.allowed(name);
 
   function state() {
-    const grid = DV.viewportGrid;
+    const grid = gridOf();
     if (!grid) return null;
     const controller = grid.activeController;
     const place = controller && placeOf(controller);
@@ -71,14 +73,15 @@ export function createView({ DV, placeOf }) {
     return at;
   }
 
-  async function open(reference) {
+  async function open(reference, signal) {
     const { study, series, sop, frame, window, measurement } = reference || {};
-    const grid = DV.viewportGrid;
+    const grid = gridOf();
     if (!grid || !grid.activeController) return false;
+    const wanted = () => gridOf() === grid && !(signal && signal.aborted);
     if ([study, series, sop, measurement].some((uid) => uid != null && typeof uid !== "string")) return false;
     if ((frame != null && !isCount(frame)) || (window != null && !isWindow(window))) return false;
     if (measurement && globalThis.DVMeasurementSave.studyRecords().some((r) => r.id === measurement)) {
-      return !!(await globalThis.DVFindingsPanel.open(measurement));
+      return !!(await globalThis.DVFindingsPanel.open(measurement, wanted));
     }
     if (!study && !series && !sop) return false;
     const uid = study || DV.getStudyUid();
@@ -86,7 +89,7 @@ export function createView({ DV, placeOf }) {
 
     const controller = grid.activeController;
     const entry = await DV.studyStore.getOrLoadStudy(uid);
-    const there = () => DV.viewportGrid === grid && !controller.destroyed && grid.activeController === controller;
+    const there = () => wanted() && !controller.destroyed && grid.activeController === controller;
     if (!there()) return false;
     const index = seriesOf(entry, { series, sop, frame });
     if (index < 0) return false;
@@ -102,22 +105,33 @@ export function createView({ DV, placeOf }) {
     // A grid of tiles has its own zoom and window.
     const untiled = controller._closeTileMode();
     const shown = await controller.applyViewState(ref, { byReader: true });
-    if (untiled && !shown && there()) controller._afterTileModeChange();
+    if (untiled && !shown && gridOf() === grid && !controller.destroyed) controller._afterTileModeChange();
     return !!shown;
   }
 
+  // Whether the pane still shows what `place` names, and is not on its way to something else.
+  function shows(controller, place) {
+    const said = placeOf(controller);
+    const next = placeIn(DV, controller);
+    const same = (name) => said[name] === next[name] && (place[name] === undefined || place[name] === said[name]);
+    return !!said && !!next && ["study", "series", "sop", "frame"].every(same);
+  }
+
   async function capture(pane) {
-    const grid = DV.viewportGrid;
+    const grid = gridOf();
     if (!grid || !allowed("exportImage")) return null;
-    const index = pane && typeof pane === "object" ? pane.pane : pane;
+    const place = pane && typeof pane === "object" ? pane : null;
+    const index = place ? place.pane : pane;
     const controller = index === undefined || index === null ? grid.activeController : grid.controllers[index];
-    if (!controller) return null;
+    if (!controller || (place && !shows(controller, place))) return null;
     const picture = await controller.captureSnapshot();
-    return picture && allowed("exportImage") ? picture.blob : null; // it may have been switched off meanwhile
+    // Meanwhile the pane may have gone on, and pictures may have been switched off.
+    if (!picture || gridOf() !== grid || !allowed("exportImage") || (place && !shows(controller, place))) return null;
+    return picture.blob;
   }
 
   const annotations = () =>
-    globalThis.DVMeasurementSave.studyRecords().map((r) => ({
+    (live() ? globalThis.DVMeasurementSave.studyRecords() : []).map((r) => ({
       id: r.id,
       type: r.type,
       study: r.studyUid,
@@ -129,7 +143,7 @@ export function createView({ DV, placeOf }) {
     }));
 
   const keyImages = () => {
-    if (!allowed("keyImages")) return [];
+    if (!live() || !allowed("keyImages")) return [];
     return DV.KeyImages.items().map(({ study, series, sop, frame }) => ({
       study,
       series,

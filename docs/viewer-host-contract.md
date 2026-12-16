@@ -501,7 +501,8 @@ before("close" | "change-study", async () => boolean | string);   // false or a 
   station says so.
 - A host shortcut that clashes with another is refused when it's registered, naming both.
 - An extension that throws is switched off and reported. It can't take the images with it. A rejected promise counts, and so does no
-  answer to `before` within 5 seconds.
+  answer to `before` within 5 seconds, and a `text` or `when` over 50 ms three times running.
+- `view.capture(place)` is a picture of that place, or null when the pane doesn't show it any more.
 - `session.close()` resolves with false when the reader stays; `session.close({ ask: false })` asks nobody.
 
 ## 10. Saving and persistent objects
