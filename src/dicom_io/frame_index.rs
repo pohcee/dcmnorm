@@ -29,7 +29,8 @@ use super::types::ReadError;
 /// How `index_frames` reads the source.
 #[derive(Clone, Debug)]
 pub struct IndexFramesOptions {
-    /// Bytes per windowed read of the fragment scan.
+    /// Bytes per windowed read of the fragment scan. Not used with `available`, which reads the
+    /// item headers alone.
     pub window: usize,
     /// Trust the Extended / Basic Offset Table when they validate. `false` always scans (the
     /// recovery path when a span from an offset table turned out wrong).
@@ -39,6 +40,10 @@ pub struct IndexFramesOptions {
     /// index with [`FrameIndex::need_bytes`] set, never an error. `None` (or the size or more):
     /// the source is whole.
     pub available: Option<u64>,
+    /// [`FrameIndex::resume`] of an earlier index of the same file: the fragments it walked
+    /// aren't read again. It changes what is read, never the result; one that doesn't fit the
+    /// file (or is junk) is ignored.
+    pub resume: Option<Vec<u32>>,
 }
 
 impl Default for IndexFramesOptions {
@@ -47,6 +52,7 @@ impl Default for IndexFramesOptions {
             window: 4 * 1024 * 1024,
             use_offset_tables: true,
             available: None,
+            resume: None,
         }
     }
 }
@@ -127,6 +133,9 @@ pub struct FrameIndex {
     /// provisional until `complete`: an index of more bytes may change or withdraw them.
     /// Never set together with `unsupported`, which is final: more bytes don't give spans.
     pub need_bytes: Option<u64>,
+    /// With `need_bytes`, once fragments were walked: what they are, for
+    /// [`IndexFramesOptions::resume`] of the next index of the same file. Opaque.
+    pub resume: Option<Vec<u32>>,
     /// The source bytes `[0, pixel_data_offset)`; empty without Pixel Data.
     pub header: Vec<u8>,
 }
@@ -135,6 +144,9 @@ const ITEM: Tag = Tag(0xFFFE, 0xE000);
 const SEQUENCE_DELIMITER: Tag = Tag(0xFFFE, 0xE0DD);
 /// The refill after a fragment longer than the window: its successor's header is all we need.
 const SMALL_REFILL: usize = 64 * 1024;
+
+/// The refill of a narrow walk after a fragment a quarter as long or less: several headers at once.
+const NARROW_REFILL: usize = 4096;
 
 const PREAMBLE_LEN: u64 = 128;
 
@@ -237,6 +249,11 @@ impl<R: Seek> Seek for Watched<'_, R> {
         self.progress.pos.set(pos);
         Ok(pos)
     }
+
+    /// Not by [`Self::seek`], which would throw away what a `BufReader` has read.
+    fn stream_position(&mut self) -> std::io::Result<u64> {
+        self.inner.stream_position()
+    }
 }
 
 /// The index of a source whose header isn't all there yet.
@@ -262,6 +279,7 @@ fn no_pixel_data() -> FrameIndex {
         unsupported: Some("no_pixel_data"),
         values: None,
         need_bytes: None,
+        resume: None,
         header: Vec::new(),
     }
 }
@@ -304,6 +322,10 @@ fn io_error(source: std::io::Error, context: &'static str) -> ReadError {
 /// Until the index is complete `value_length` (undefined length) runs to the source's end,
 /// `fragments` counts those found so far, and `method` is `None` while the Basic Offset Table
 /// isn't all there.
+///
+/// Such an index reads the header, the Basic Offset Table and 16 bytes per fragment (4 KiB
+/// together where fragments are up to 1 KiB). With [`IndexFramesOptions::resume`] it reads only
+/// the new fragments', and those of at most [`RESUME_SAMPLES`] old ones to check them.
 pub fn index_frames<R: Read + Seek + ?Sized>(
     source: &mut R,
     options: &IndexFramesOptions,
@@ -453,6 +475,7 @@ pub fn index_frames<R: Read + Seek + ?Sized>(
         unsupported: None,
         values,
         need_bytes: None,
+        resume: None,
         header,
     };
 
@@ -461,6 +484,7 @@ pub fn index_frames<R: Read + Seek + ?Sized>(
             value_offset,
             limit,
             there: limit.min(there),
+            narrow: options.available.is_some(),
             defined_end,
             keep: frames.saturating_mul(64).clamp(65_536, MAX_SCAN_FRAGMENTS),
             start_markers: has_start_markers(&pixel.transfer_syntax_uid),
@@ -612,6 +636,8 @@ struct Extent {
     limit: u64,
     /// Where the bytes that are there end: `limit`, or less in a prefix of the source.
     there: u64,
+    /// Read item headers alone, not windows: the source may be asked again and again.
+    narrow: bool,
     defined_end: Option<u64>,
     /// Fragments the scan stores before giving up on grouping them (it still counts the rest).
     keep: usize,
@@ -651,78 +677,97 @@ fn index_encapsulated<R: Read + Seek + ?Sized>(
     let value_offset = extent.value_offset;
     index.method = Some(FrameIndexMethod::Scan);
     index.value_length = extent.value_length(None);
-    if options.use_offset_tables {
-        match offset_table_spans(source, extent, frames, eot)? {
-            Table::Valid(found) => {
-                apply_tables(index, found, extent);
-                return Ok(());
-            }
-            Table::Pending(need) => {
-                index.method = None;
-                index.spans = Some(Vec::new());
-                index.need_bytes = Some(need);
-                return Ok(());
-            }
-            Table::Invalid => {}
+    if let Some(need) = extent.missing(value_offset, 8) {
+        if options.use_offset_tables {
+            index.method = None;
         }
+        index.spans = Some(Vec::new());
+        index.need_bytes = Some(need);
+        return Ok(());
     }
-
-    let mut walker = Walker::new(source, extent, options.window.max(16));
-    let first_item = match walker.item_at(value_offset)? {
-        Some((ITEM, len)) if len != u32::MAX => value_offset + 8 + u64::from(len),
-        None if extent.missing(value_offset, 8).is_some() => {
-            index.spans = Some(Vec::new());
-            index.need_bytes = extent.missing(value_offset, 8);
-            return Ok(());
-        }
+    let bot_len = match parse_item_header(&read_at(source, extent.there, value_offset, 8)?) {
+        Some((ITEM, len)) if len != u32::MAX => len,
         // No BOT item: nothing to index.
         _ => {
             index.unsupported = Some("fragments_ambiguous");
             return Ok(());
         }
     };
-    let walk = walker.walk(first_item, true, extent.keep)?;
+    let first_item = value_offset + 8 + u64::from(bot_len);
+    let key = resume_key(&index.header, first_item, extent.limit);
+    let window = options.window.max(16);
+    let walk_all = |source: &mut R| {
+        let known = match &options.resume {
+            Some(resume) => known_fragments(source, extent, first_item, key, resume)?,
+            None => Vec::new(),
+        };
+        Walker::new(source, extent, window).walk(first_item, known, true, extent.keep)
+    };
+
+    // In a prefix a table is checked against the fragments, so both ways need them.
+    let mut walk = None;
+    if extent.there < extent.limit {
+        walk = Some(walk_all(&mut *source)?);
+    }
+    if options.use_offset_tables {
+        let bot = (first_item, bot_len);
+        match offset_table_spans(source, extent, bot, frames, eot, walk.as_ref())? {
+            Table::Valid(found) => apply_tables(index, found, extent),
+            Table::Pending(need) => {
+                index.method = None;
+                index.spans = Some(Vec::new());
+                index.need_bytes = Some(need);
+            }
+            Table::Invalid => {}
+        }
+    }
+    if index.spans.is_none() {
+        let walk = match &walk {
+            Some(walk) => walk,
+            None => &*walk.insert(walk_all(source)?),
+        };
+        group_fragments(walk, extent, frames, index);
+    }
+    if index.need_bytes.is_some() {
+        index.resume = walk.and_then(|walk| resume_data(key, &walk.fragments));
+    }
+    Ok(())
+}
+
+/// The spans a walk of every fragment gives.
+fn group_fragments(walk: &Walk, extent: Extent, frames: usize, index: &mut FrameIndex) {
     index.fragments = u32::try_from(walk.count).unwrap_or(u32::MAX);
     index.complete = walk.end.is_some();
     index.value_length = extent.value_length(walk.end);
 
     let fragments = &walk.fragments;
     // Only the codec's own marker: another's bytes are ordinary data in its fragments.
-    let marker = extent.frame_start.filter(FrameStart::is_marker);
-    let by_marker = || {
-        (0..fragments.len())
-            .filter(|&i| i == 0 || marker.is_some_and(|marker| marker.opens(&fragments[i])))
-    };
+    let marked = extent.frame_start.is_some_and(|start| start.is_marker());
+    let by_marker = || (0..fragments.len()).filter(|&i| i == 0 || (marked && fragments[i].opens));
     let kept = walk.count == fragments.len() as u64;
     if let Some(need) = walk.need {
         // More fragments than frames, and no way to group them into that many.
-        let hopeless = frames > 1
-            && fragments.len() > frames
-            && (marker.is_none() || by_marker().count() > frames);
+        let hopeless =
+            frames > 1 && fragments.len() > frames && (!marked || by_marker().count() > frames);
         if !kept || hopeless {
             index.unsupported = Some("fragments_ambiguous");
-            return Ok(());
+            return;
         }
         // One fragment per frame, or several: not known yet, but the same up to the first
         // fragment that doesn't start a frame (or that lost its marker).
-        let opens = |fragment| {
-            extent
-                .frame_start
-                .is_some_and(|start| start.opens(fragment))
-        };
         let spans = fragments
             .windows(2)
-            .take_while(|pair| frames > 1 && opens(&pair[0]) && opens(&pair[1]))
+            .take_while(|pair| frames > 1 && pair[0].opens && pair[1].opens)
             .map(|pair| (pair[0].offset, pair[0].end() - pair[0].offset))
             .collect();
         index.spans = Some(spans);
         index.need_bytes = Some(need);
-        return Ok(());
+        return;
     }
     if !kept || fragments.is_empty() {
         // Too many fragments to keep in memory for grouping (or none at all).
         index.unsupported = Some("fragments_ambiguous");
-        return Ok(());
+        return;
     }
     let groups: Vec<usize> = if fragments.len() == frames {
         (0..frames).collect()
@@ -733,7 +778,7 @@ fn index_encapsulated<R: Read + Seek + ?Sized>(
     };
     if groups.len() != frames {
         index.unsupported = Some("fragments_ambiguous");
-        return Ok(());
+        return;
     }
     let spans = groups
         .iter()
@@ -746,7 +791,6 @@ fn index_encapsulated<R: Read + Seek + ?Sized>(
         })
         .collect();
     index.spans = Some(spans);
-    Ok(())
 }
 
 /// What a frame's first fragment is told by.
@@ -796,8 +840,8 @@ impl FrameStart {
         !matches!(self, Self::Rle | Self::Length(_))
     }
 
-    fn opens(&self, fragment: &Fragment) -> bool {
-        let head = &fragment.head;
+    /// Whether a fragment of `length` bytes beginning with `head` starts a frame.
+    fn opens(&self, length: u32, head: &[u8; 8]) -> bool {
         match *self {
             Self::Jpeg => head[..2] == [0xFF, 0xD8],
             Self::Jpeg2000 => {
@@ -809,7 +853,7 @@ impl FrameStart {
                     || *head == [0x00, 0x00, 0x00, 0x0C, 0x4A, 0x58, 0x4C, 0x20]
             }
             Self::Rle => (1..=15).contains(&head[0]) && head[1..] == [0, 0, 0, 64, 0, 0, 0],
-            Self::Length(length) => u64::from(fragment.length) == length,
+            Self::Length(frame) => u64::from(length) == frame,
         }
     }
 }
@@ -822,14 +866,9 @@ pub(crate) fn has_start_markers(uid: &str) -> bool {
 /// Any codec's start marker: an offset table over frames of another codec than the transfer
 /// syntax says is still a good one.
 fn starts_frame(head: &[u8; 8]) -> bool {
-    let fragment = Fragment {
-        offset: 0,
-        length: 0,
-        head: *head,
-    };
     [FrameStart::Jpeg, FrameStart::Jpeg2000, FrameStart::JpegXl]
         .iter()
-        .any(|marker| marker.opens(&fragment))
+        .any(|marker| marker.opens(0, head))
 }
 
 /// What an offset table turned out to be.
@@ -908,29 +947,19 @@ fn tail_end(tail: &Walk, limit: u64) -> u64 {
 fn offset_table_spans<R: Read + Seek + ?Sized>(
     source: &mut R,
     extent: Extent,
+    (first_item, bot_len): (u64, u32),
     frames: usize,
     eot: Option<(Vec<u64>, Vec<u64>)>,
+    walk: Option<&Walk>,
 ) -> Result<Table, ReadError> {
     let value_offset = extent.value_offset;
-    if let Some(need) = extent.missing(value_offset, 8) {
-        return Ok(Table::Pending(need));
-    }
-    let bot_header = read_at(source, extent.there, value_offset, 8)?;
-    let Some((ITEM, bot_len)) = parse_item_header(&bot_header) else {
-        return Ok(Table::Invalid);
-    };
-    if bot_len == u32::MAX {
-        return Ok(Table::Invalid);
-    }
-    let first_item = value_offset + 8 + u64::from(bot_len);
-
     if let Some((offsets, lengths)) = eot {
         let starts: Option<Vec<u64>> = offsets
             .iter()
             .map(|&offset| first_item.checked_add(offset))
             .collect();
         if let Some(starts) = starts {
-            if let Some(tail) = validate_starts(source, extent, first_item, &starts)? {
+            if let Some(tail) = validate_starts(source, extent, &starts, walk)? {
                 let last_end = match &tail {
                     Tail::Last(walk) => Some(tail_end(walk, extent.limit)),
                     Tail::Cut { .. } => None,
@@ -973,16 +1002,14 @@ fn offset_table_spans<R: Read + Seek + ?Sized>(
         return Ok(Table::Invalid);
     }
     let starts: Vec<u64> = bot.iter().map(|&offset| first_item + offset).collect();
-    Ok(
-        match validate_starts(source, extent, first_item, &starts)? {
-            Some(tail) => Table::Valid(TableSpans {
-                method: FrameIndexMethod::Bot,
-                starts,
-                tail,
-            }),
-            None => Table::Invalid,
-        },
-    )
+    Ok(match validate_starts(source, extent, &starts, walk)? {
+        Some(tail) => Table::Valid(TableSpans {
+            method: FrameIndexMethod::Bot,
+            starts,
+            tail,
+        }),
+        None => Table::Invalid,
+    })
 }
 
 /// The EOT and its lengths, when both are present with one entry per frame.
@@ -1010,12 +1037,12 @@ fn extended_offset_table(
 ///
 /// In a prefix, the same for those of the starts that are there: a table that fails is dropped
 /// in the whole file too. Until the last frame's end is there, the frames listed are those up
-/// to where the table and the fragments from `first_item` on part ([`agreed_frames`]).
+/// to where the table and the fragments (`walk`, only in a prefix) part ([`agreed_frames`]).
 fn validate_starts<R: Read + Seek + ?Sized>(
     source: &mut R,
     extent: Extent,
-    first_item: u64,
     starts: &[u64],
+    walk: Option<&Walk>,
 ) -> Result<Option<Tail>, ReadError> {
     let n = starts.len();
     if n == 0 || starts.windows(2).any(|w| w[1] <= w[0]) || starts[n - 1] >= extent.limit {
@@ -1044,7 +1071,15 @@ fn validate_starts<R: Read + Seek + ?Sized>(
     let need = if seen < n {
         missing(seen)
     } else {
-        let tail = Walker::new(source, extent, SMALL_REFILL).walk(starts[n - 1], false, 0)?;
+        let tail = match walk.and_then(|walk| walk.from(starts[n - 1])) {
+            Some(tail) => tail,
+            None => Walker::new(source, extent, SMALL_REFILL).walk(
+                starts[n - 1],
+                Vec::new(),
+                false,
+                0,
+            )?,
+        };
         if tail.malformed {
             return Ok(None);
         }
@@ -1053,14 +1088,7 @@ fn validate_starts<R: Read + Seek + ?Sized>(
         }
         tail.need
     };
-    let (frames, fragments) = match (seen, extent.frame_start) {
-        (2.., Some(start)) => {
-            let walk =
-                Walker::new(source, extent, SMALL_REFILL).walk(first_item, true, extent.keep)?;
-            agreed_frames(start, &walk.fragments, starts)
-        }
-        _ => (0, 0),
-    };
+    let (frames, fragments) = walk.map_or((0, 0), |walk| agreed_frames(&walk.fragments, starts));
     Ok(Some(Tail::Cut {
         frames,
         fragments,
@@ -1074,12 +1102,12 @@ const CONFIRM: u64 = 16;
 /// How many frames from the first `fragments` and the table's `starts` agree on, and how many
 /// fragments those have: every start is a fragment that opens a frame, and no fragment
 /// in between opens one. A frame counts once the next one's start is seen.
-fn agreed_frames(start: FrameStart, fragments: &[Fragment], starts: &[u64]) -> (usize, u64) {
+fn agreed_frames(fragments: &[Fragment], starts: &[u64]) -> (usize, u64) {
     let mut opened: usize = 0;
     let mut last = (0, 0);
     for (i, fragment) in fragments.iter().enumerate() {
         let at_start = starts.get(opened) == Some(&fragment.offset);
-        if at_start != start.opens(fragment) || (i == 0 && !at_start) {
+        if at_start != fragment.opens || (i == 0 && !at_start) {
             break;
         }
         if at_start {
@@ -1090,14 +1118,31 @@ fn agreed_frames(start: FrameStart, fragments: &[Fragment], starts: &[u64]) -> (
     last
 }
 
-/// 16 bytes per fragment kept for grouping.
+/// What is kept of a fragment for grouping.
 struct Fragment {
     offset: u64,
     length: u32,
-    head: [u8; 8],
+    /// It starts a frame, by the codec's [`FrameStart`].
+    opens: bool,
 }
 
 impl Fragment {
+    /// The fragment at `offset`, from its item header and what is there of its first 8 bytes.
+    fn parse(bytes: &[u8], offset: u64, start: Option<FrameStart>) -> Option<Self> {
+        let (ITEM, length) = parse_item_header(bytes)? else {
+            return None;
+        };
+        let mut head = [0u8; 8];
+        for (to, &from) in head.iter_mut().zip(&bytes[8..]) {
+            *to = from;
+        }
+        (length != u32::MAX).then(|| Self {
+            offset,
+            length,
+            opens: start.is_some_and(|start| start.opens(length, &head)),
+        })
+    }
+
     fn end(&self) -> u64 {
         self.offset + 8 + u64::from(self.length)
     }
@@ -1118,9 +1163,113 @@ struct Walk {
     malformed: bool,
 }
 
+impl Walk {
+    /// The same walk begun at the fragment at `pos`, when it is one (its `fragments` left out).
+    fn from(&self, pos: u64) -> Option<Walk> {
+        let at = self
+            .fragments
+            .binary_search_by_key(&pos, |fragment| fragment.offset)
+            .ok()?;
+        Some(Walk {
+            fragments: Vec::new(),
+            count: self.count - at as u64,
+            ..*self
+        })
+    }
+}
+
+/// How many fragments of a [`FrameIndex::resume`] are read again to check it, at most.
+pub(crate) const RESUME_SAMPLES: usize = 32;
+
+/// FNV-1a over what the fragments of a resume belong to: the header, and where the items are.
+pub(crate) fn resume_key(header: &[u8], first_item: u64, limit: u64) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325;
+    for &byte in header
+        .iter()
+        .chain(&first_item.to_le_bytes())
+        .chain(&limit.to_le_bytes())
+    {
+        hash = hash_step(hash, u32::from(byte));
+    }
+    hash
+}
+
+fn hash_step(hash: u64, word: u32) -> u64 {
+    (hash ^ u64::from(word)).wrapping_mul(0x0000_0100_0000_01b3)
+}
+
+/// The fragments as numbers: a checksum over `key` and the rest (2 words), each length, then one
+/// bit per fragment that starts a frame.
+fn resume_data(key: u64, fragments: &[Fragment]) -> Option<Vec<u32>> {
+    if fragments.is_empty() {
+        return None;
+    }
+    let mut data: Vec<u32> = Vec::new();
+    data.extend(fragments.iter().map(|fragment| fragment.length));
+    data.extend(fragments.chunks(32).map(|chunk| {
+        chunk
+            .iter()
+            .enumerate()
+            .fold(0, |bits, (i, f)| bits | (u32::from(f.opens) << i))
+    }));
+    Some(seal_resume(key, data))
+}
+
+pub(crate) fn seal_resume(key: u64, data: Vec<u32>) -> Vec<u32> {
+    let sum = data.iter().copied().fold(key, hash_step);
+    [vec![sum as u32, (sum >> 32) as u32], data].concat()
+}
+
+/// The fragments in `resume` that are there, or none when it isn't this file's: its checksum
+/// (which covers the header and the place of the items), the bounds of every fragment, and the
+/// item headers of a sample of them must fit.
+fn known_fragments<R: Read + Seek + ?Sized>(
+    source: &mut R,
+    extent: Extent,
+    first_item: u64,
+    key: u64,
+    resume: &[u32],
+) -> Result<Vec<Fragment>, ReadError> {
+    let Some((sum, data)) = resume.split_at_checked(2) else {
+        return Ok(Vec::new());
+    };
+    // 32 lengths to a word of bits.
+    let count = data.len() - data.len().div_ceil(33);
+    let expected = data.iter().copied().fold(key, hash_step);
+    if count > extent.keep || (sum[0], sum[1]) != (expected as u32, (expected >> 32) as u32) {
+        return Ok(Vec::new());
+    }
+    let (lengths, bits) = data.split_at(count);
+    let mut fragments = Vec::with_capacity(count);
+    let mut pos = first_item;
+    for (i, &length) in lengths.iter().enumerate() {
+        if pos.saturating_add(8) > extent.limit || extent.missing(pos, CONFIRM).is_some() {
+            // Past what is there now: a resume of a longer prefix.
+            break;
+        }
+        let fragment = Fragment {
+            offset: pos,
+            length,
+            opens: bits[i / 32] >> (i % 32) & 1 == 1,
+        };
+        pos = fragment.end();
+        fragments.push(fragment);
+    }
+    let step = fragments.len().div_ceil(RESUME_SAMPLES).max(1);
+    for fragment in fragments.iter().rev().step_by(step) {
+        let bytes = read_at(source, extent.there, fragment.offset, CONFIRM as usize)?;
+        let found = Fragment::parse(&bytes, fragment.offset, extent.frame_start);
+        if !found.is_some_and(|f| f.length == fragment.length && f.opens == fragment.opens) {
+            return Ok(Vec::new());
+        }
+    }
+    Ok(fragments)
+}
+
 /// Windowed reads over an encapsulated value: a refill reads `window` bytes at the position
 /// asked for, or [`SMALL_REFILL`] bytes right after a fragment longer than the window was
-/// skipped. Never reads past `extent.there`.
+/// skipped. With `extent.narrow`, only what was asked for, or [`NARROW_REFILL`] bytes after a
+/// small fragment. Never reads past `extent.there`.
 struct Walker<'a, R: ?Sized> {
     source: &'a mut R,
     extent: Extent,
@@ -1154,30 +1303,41 @@ impl<'a, R: Read + Seek + ?Sized> Walker<'a, R> {
         Ok(&self.buf[start..end])
     }
 
-    fn item_at(&mut self, pos: u64) -> Result<Option<(Tag, u32)>, ReadError> {
-        let window = self.window;
-        Ok(parse_item_header(self.bytes_at(pos, 8, window)?))
-    }
-
     /// Walk item headers from `pos` to the sequence delimiter (or the defined end), counting
-    /// every fragment and keeping the first `keep` (with, when `heads`, their first 8 value
-    /// bytes).
-    fn walk(&mut self, mut pos: u64, heads: bool, keep: usize) -> Result<Walk, ReadError> {
+    /// every fragment and keeping the first `keep` (with, when `heads`, whether they start a
+    /// frame). `known`: the first ones from `pos` on, when they needn't be read.
+    fn walk(
+        &mut self,
+        mut pos: u64,
+        known: Vec<Fragment>,
+        heads: bool,
+        keep: usize,
+    ) -> Result<Walk, ReadError> {
         let mut walk = Walk {
-            fragments: Vec::new(),
-            count: 0,
-            last_end: None,
+            count: known.len() as u64,
+            last_end: known.last().map(Fragment::end),
+            fragments: known,
             end: None,
             need: None,
             malformed: false,
         };
-        let mut refill = self.window;
+        pos = walk.last_end.unwrap_or(pos);
+        let mut refill = if self.extent.narrow { 0 } else { self.window };
         let want = if heads { 16 } else { 8 };
         let extent = self.extent;
         let Extent {
             limit, defined_end, ..
         } = extent;
         loop {
+            if walk.count > 0 && pos > limit {
+                walk.need = extent.missing(limit, 0);
+                return Ok(walk);
+            }
+            if heads && walk.count > keep as u64 && extent.there < limit {
+                // Too many to group: the rest of a prefix doesn't change that.
+                walk.need = Some(limit);
+                return Ok(walk);
+            }
             if defined_end == Some(pos) {
                 // The last fragment's value may still be cut off.
                 walk.need = extent.missing(pos, 0);
@@ -1207,15 +1367,10 @@ impl<'a, R: Read + Seek + ?Sized> Walker<'a, R> {
             if walk.need.is_some() {
                 return Ok(walk);
             }
-            let fragment = Fragment {
-                offset: pos,
-                length,
-                head: {
-                    let mut head = [0u8; 8];
-                    let value = &bytes[8..];
-                    head[..value.len()].copy_from_slice(value);
-                    head
-                },
+            let start = extent.frame_start.filter(|_| heads);
+            let Some(fragment) = Fragment::parse(bytes, pos, start) else {
+                walk.malformed = true;
+                return Ok(walk);
             };
             let next = fragment.end();
             walk.count += 1;
@@ -1223,11 +1378,14 @@ impl<'a, R: Read + Seek + ?Sized> Walker<'a, R> {
             if walk.fragments.len() < keep {
                 walk.fragments.push(fragment);
             }
-            if next > limit {
-                walk.need = extent.missing(limit, 0);
-                return Ok(walk);
-            }
-            refill = if length as usize > self.window {
+            let length = length as usize;
+            refill = if extent.narrow {
+                if length <= NARROW_REFILL / 4 {
+                    NARROW_REFILL
+                } else {
+                    0
+                }
+            } else if length > self.window {
                 SMALL_REFILL
             } else {
                 self.window

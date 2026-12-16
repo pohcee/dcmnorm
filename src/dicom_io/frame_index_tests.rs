@@ -855,6 +855,15 @@ fn try_prefix(
     available: usize,
     use_offset_tables: bool,
 ) -> Result<FrameIndex, super::types::ReadError> {
+    try_resumed(bytes, available, use_offset_tables, None)
+}
+
+fn try_resumed(
+    bytes: &[u8],
+    available: usize,
+    use_offset_tables: bool,
+    resume: Option<Vec<u32>>,
+) -> Result<FrameIndex, super::types::ReadError> {
     let mut source = PrefixSource {
         inner: Cursor::new(bytes),
         available: available as u64,
@@ -862,9 +871,35 @@ fn try_prefix(
     let options = IndexFramesOptions {
         available: Some(available as u64),
         use_offset_tables,
+        resume,
         ..IndexFramesOptions::default()
     };
     index_frames(&mut source, &options)
+}
+
+/// Every prefix's index again, going on from the one before (as a caller does), from a much
+/// longer one, and from damaged ones: the same as without.
+fn check_resumed(name: &str, bytes: &[u8], use_offset_tables: bool, plain: &[FrameIndex]) {
+    let mut previous: Option<Vec<u32>> = None;
+    let longest = plain.iter().rev().find_map(|index| index.resume.clone());
+    for (n, index) in plain.iter().enumerate() {
+        let expected = text(index);
+        let check = |what: &str, resume: Option<Vec<u32>>| {
+            let resumed = try_resumed(bytes, n, use_offset_tables, resume).unwrap();
+            assert!(text(&resumed) == expected, "{name}: {n}, {what}");
+        };
+        check("going on", previous.clone());
+        if n % 5 == 0 {
+            check("from a longer prefix", longest.clone());
+            let mut flipped = longest.clone().unwrap_or(vec![1, 2, 3]);
+            let at = n / 5 % flipped.len();
+            flipped[at] ^= 1 << (n % 32);
+            check("damaged", Some(flipped));
+        }
+        if index.resume.is_some() {
+            previous.clone_from(&index.resume);
+        }
+    }
 }
 
 /// Indexes every prefix of `bytes` and checks each is the beginning of the whole index. Returns
@@ -886,6 +921,7 @@ fn check_every_prefix(name: &str, bytes: &[u8], use_offset_tables: bool) -> Vec<
         })
         .collect();
     assert!(text(&prefixes[size]) == text(&whole), "{name}: all of it");
+    check_resumed(name, bytes, use_offset_tables, &prefixes);
     let counts: Vec<usize> = prefixes
         .iter()
         .map(|index| index.spans.as_ref().map_or(0, Vec::len))
@@ -1043,8 +1079,11 @@ fn prefix_fragments_without_table_are_not_guessed() {
 /// Returns the most frames one listed.
 fn check_never_wrong(name: &str, bytes: &[u8], right: &[(u64, u64)]) -> usize {
     let mut most = 0;
-    for n in 0..bytes.len() {
-        let index = try_prefix(bytes, n, true).unwrap();
+    let plain: Vec<FrameIndex> = (0..=bytes.len())
+        .map(|n| try_prefix(bytes, n, true).unwrap())
+        .collect();
+    check_resumed(name, bytes, true, &plain);
+    for (n, index) in plain.into_iter().enumerate().take(bytes.len()) {
         assert!(
             index.unsupported.is_none() || index.need_bytes.is_none(),
             "{name}: {n}"
@@ -1465,5 +1504,153 @@ fn prefix_inside_a_long_header_value() {
     for n in [value, value + 1, value + 20_000, value + 47_999] {
         let index = try_prefix(&bytes, n, true).unwrap();
         assert_eq!(index.need_bytes, Some(value as u64 + 48_000), "{n}");
+    }
+}
+
+/// A resume of another file changes nothing, not even one whose header and size are the same.
+#[test]
+fn resume_of_another_file_is_ignored() {
+    let frames = jpeg_frames(5, 2);
+    let mut lost = frames.clone();
+    lost[2][0][0] = 0;
+    let mut joined = frames.clone();
+    // The same bytes in all, cut elsewhere.
+    joined[1][0].extend([7, 7]);
+    let shorter = joined[1][1].len() - 2;
+    joined[1][1].truncate(shorter);
+    for use_tables in [true, false] {
+        let files: Vec<Vec<u8>> = [&frames, &lost, &joined]
+            .into_iter()
+            .map(|frames| encapsulated_part10(frames, BotMode::Correct, false))
+            .chain([encapsulated_part10(
+                &jpeg_frames(5, 1),
+                BotMode::Empty,
+                false,
+            )])
+            .collect();
+        assert!(files[1..3].iter().all(|file| file.len() == files[0].len()));
+        for (a, other) in files.iter().enumerate() {
+            let resume = try_prefix(other, other.len() - 1, use_tables)
+                .unwrap()
+                .resume;
+            assert!(resume.is_some());
+            for (b, bytes) in files.iter().enumerate() {
+                for n in (0..=bytes.len()).step_by(3) {
+                    let plain = try_prefix(bytes, n, use_tables).unwrap();
+                    let resumed = try_resumed(bytes, n, use_tables, resume.clone()).unwrap();
+                    assert!(text(&resumed) == text(&plain), "{a} into {b}: {n}");
+                }
+            }
+        }
+    }
+}
+
+/// Junk is ignored, and so are numbers made to pass the checksum that point past the file.
+#[test]
+fn junk_resume_is_ignored() {
+    let bytes = encapsulated_part10(&jpeg_frames(5, 2), BotMode::Empty, false);
+    let size = bytes.len();
+    let plain = text(&try_prefix(&bytes, size - 1, true).unwrap());
+    let junk = [
+        vec![],
+        vec![0],
+        vec![0, 0],
+        vec![0, 0, 0],
+        vec![u32::MAX; 5],
+        vec![1; 1000],
+        vec![u32::MAX; 200_000],
+    ];
+    for resume in junk {
+        let index = try_resumed(&bytes, size - 1, true, Some(resume)).unwrap();
+        assert!(text(&index) == plain);
+    }
+    let index = index_default(&bytes);
+    let first_item = index.value_offset + 8;
+    for data in [
+        vec![u32::MAX, 0],
+        vec![u32::MAX - 1, 20, 3],
+        vec![0; 34],
+        vec![size as u32; 40],
+        vec![],
+    ] {
+        let sealed = super::frame_index::seal_resume(
+            super::frame_index::resume_key(&index.header, first_item, size as u64),
+            data,
+        );
+        for n in 0..=size {
+            let plain = text(&try_prefix(&bytes, n, true).unwrap());
+            let resumed = try_resumed(&bytes, n, true, Some(sealed.clone())).unwrap();
+            assert!(text(&resumed) == plain, "{n}");
+        }
+    }
+}
+
+/// Counts the bytes asked for.
+struct Metered<'a> {
+    inner: Cursor<&'a [u8]>,
+    bytes: u64,
+}
+
+impl Read for Metered<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.bytes += buf.len() as u64;
+        self.inner.read(buf)
+    }
+}
+
+impl Seek for Metered<'_> {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        self.inner.seek(pos)
+    }
+}
+
+/// Following a growing file with the last result in hand reads each item header about once.
+#[test]
+fn resumed_prefixes_do_not_read_the_file_again() {
+    let frames: Vec<Vec<Vec<u8>>> = (0..1000)
+        .map(|_| vec![fragment(true, 3000, 1), fragment(false, 3000, 2)])
+        .collect();
+    let one: Vec<Vec<Vec<u8>>> = (0..1000).map(|_| vec![fragment(true, 6000, 1)]).collect();
+    for (name, bytes, listed) in [
+        (
+            "BOT",
+            encapsulated_part10(&frames, BotMode::Correct, false),
+            989,
+        ),
+        (
+            "no table",
+            encapsulated_part10(&one, BotMode::Empty, false),
+            989,
+        ),
+    ] {
+        let (mut resume, mut total, mut first) = (None, 0, 0);
+        for step in 1..=100 {
+            let mut source = Metered {
+                inner: Cursor::new(&bytes),
+                bytes: 0,
+            };
+            let options = IndexFramesOptions {
+                available: Some((bytes.len() * step / 100) as u64),
+                resume: resume.take(),
+                ..IndexFramesOptions::default()
+            };
+            let index = index_frames(&mut source, &options).unwrap();
+            total += source.bytes;
+            if step == 1 {
+                first = source.bytes;
+            }
+            if step == 99 {
+                assert!(index.spans.as_ref().unwrap().len() >= listed, "{name}");
+            }
+            assert_eq!(index.complete, step == 100, "{name}");
+            resume = index.resume;
+        }
+        // The header in one 8 KiB block, then as it is, and little else.
+        assert!(first < 8192 + 6000, "{name}: {first} bytes");
+        // Per call: the header, the table, the sample. Once: 16 bytes per fragment.
+        let per_call = first + 16 * super::frame_index::RESUME_SAMPLES as u64 + 5000;
+        let bound = 100 * per_call + 16 * 2100;
+        assert!(total < bound, "{name}: {total} bytes, bound {bound}");
+        assert!(total < bytes.len() as u64 / 2, "{name}: {total} bytes");
     }
 }
