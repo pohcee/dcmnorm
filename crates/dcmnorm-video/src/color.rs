@@ -24,12 +24,17 @@ struct Coeffs {
 
 fn coeffs(color: ColorInfo) -> Coeffs {
     let (ky, rv, gu, gv, bu) = match (color.matrix, color.full_range) {
-        (Matrix::Bt601, true) => (65536, 91881, 22553, 46802, 116130),
-        (Matrix::Bt601, false) => (76309, 104597, 25675, 53279, 132201),
+        // Grey takes only the scale of the luma, which is the same for all.
+        (Matrix::Bt601 | Matrix::Other(_), true) => (65536, 91881, 22553, 46802, 116130),
+        (Matrix::Bt601 | Matrix::Other(_), false) => (76309, 104597, 25675, 53279, 132201),
         (Matrix::Bt709, true) => (65536, 103206, 12276, 30679, 121609),
         (Matrix::Bt709, false) => (76309, 117489, 13975, 34925, 138438),
         (Matrix::Bt2020, true) => (65536, 96639, 10784, 37444, 123299),
         (Matrix::Bt2020, false) => (76309, 110014, 12277, 42626, 140363),
+        (Matrix::Fcc, true) => (65536, 91750, 21749, 46653, 116654),
+        (Matrix::Fcc, false) => (76309, 104448, 24759, 53109, 132798),
+        (Matrix::Smpte240m, true) => (65536, 103285, 14852, 31236, 119669),
+        (Matrix::Smpte240m, false) => (76309, 117579, 16907, 35559, 136230),
     };
     Coeffs { ky, rv, gu, gv, bu }
 }
@@ -296,6 +301,9 @@ fn render(frame: &Frame, width: usize, height: usize, ch: usize) -> Result<Vec<u
             frame.width, frame.height, frame.bit_depth, frame.chroma
         ))
     })?;
+    if ch == 3 && frame.chroma != ChromaFormat::Grey {
+        frame.color.matrix.supported(frame.chroma)?;
+    }
     let native = if ch == 3 {
         convert_rgb(&c)
     } else {
@@ -316,6 +324,7 @@ fn render(frame: &Frame, width: usize, height: usize, ch: usize) -> Result<Vec<u
 /// from a file.
 ///
 /// `InvalidInput` if a frame not made by this crate is inconsistent, or the size is zero.
+/// `Unsupported` if its colour matrix isn't converted (see [`Matrix::supported`]).
 pub fn to_rgb8(frame: &Frame, width: usize, height: usize) -> Result<Vec<u8>, VideoError> {
     render(frame, width, height, 3)
 }

@@ -2,20 +2,27 @@
 name = "dcmnorm-video"
 version.workspace = true
 authors = ["The dcmnorm Developers"]
-description = "Pure-Rust MPEG-2 video decoding and encoding for dcmnorm, with container readers and colour conversion (no FFmpeg, no unsafe, no DICOM types)."
+description = "Pure-Rust video for dcmnorm: MPEG-2 and H.264 decoding and encoding, MP4 and QuickTime movies, container readers and colour conversion (no FFmpeg, no unsafe, no DICOM types)."
 edition = "2021"
 license = "MIT OR Apache-2.0"
-keywords = ["video", "mpeg2", "decoder", "dicom", "codec"]
+keywords = ["video", "mpeg2", "h264", "decoder", "dicom"]
 categories = ["multimedia::video", "encoding"]
 readme = "README.md"
 repository.workspace = true
-include = ["/src/**", "/README.md", "/LICENSE-APACHE", "/LICENSE-MIT"]
+include = ["/src/**", "/README.md", "/LICENSE-APACHE", "/LICENSE-MIT", "/LICENSE-rust_h264-APACHE", "/LICENSE-rust_h264-MIT"]
 
 [lib]
 name = "dcmnorm_video"
 path = "src/lib.rs"
 
+[features]
+default = ["video-h264"]
+# The H.264 decoder, encoder and movie writer. Without it H.264 streams are refused as unsupported.
+video-h264 = []
+
 [dependencies]
+# For `SegmentCut`, which goes to another worker as text.
+serde = { version = "1.0", features = ["derive"] }
 thiserror = "2"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
@@ -24,3 +31,11 @@ rayon = "1.10"
 [dev-dependencies]
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
 sha2 = "0.10"
+
+[[example]]
+name = "h264_planes"
+required-features = ["video-h264"]
+
+[[example]]
+name = "h264_encode"
+required-features = ["video-h264"]

@@ -1,26 +1,33 @@
 //! Native video support for dcmnorm: frames, colour conversion and the codecs
-//! (MPEG-2 so far). DICOM-free, no C, no unsafe.
+//! (MPEG-2 and H.264, each to decode and to encode). DICOM-free, no C, no unsafe.
 
 #![forbid(unsafe_code)]
 
 mod bits;
 mod color;
 pub mod container;
+mod cut;
 mod frame;
+#[cfg(feature = "video-h264")]
+pub mod h264;
+#[cfg(feature = "video-h264")]
+pub mod movie;
 pub mod mpeg2;
 mod segment;
 
 pub use color::{from_grey8, from_rgb8, to_grey8, to_rgb8};
+pub use cut::SegmentCut;
 pub use frame::{ChromaFormat, ColorInfo, Frame, FrameStatus, Matrix, Plane, Rational, Samples};
 
 pub use segment::{AccessUnit, Segment};
 
 use std::ops::Range;
 
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 /// The video codecs dcmnorm handles.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum VideoCodec {
     Mpeg2,
@@ -51,6 +58,10 @@ pub enum VideoError {
     /// The frame size is beyond what is accepted.
     #[error("video frames of {width}x{height} are too large")]
     TooLarge { width: u32, height: u32 },
+    /// The keyframe that a segment starts with promises that nothing behind it depends on what came
+    /// before, and that is not so. Only a [`SegmentCut`] says this, see [`SegmentCut::behind`].
+    #[error("the segment depends on the ones before it")]
+    NeedsEarlier,
     /// The caller passed something unusable (zero size, wrong buffer length).
     #[error("invalid input: {0}")]
     InvalidInput(String),
@@ -76,6 +87,23 @@ impl Limits {
     }
 }
 
+impl Limits {
+    /// Checks the size of the frames, and that at which their pictures are decoded.
+    fn check(&self, shown: (u32, u32), coded: Option<(u32, u32)>) -> Result<(), VideoError> {
+        let within = |(width, height), [max_width, max_height]: [u32; 2]| {
+            if width > max_width || height > max_height {
+                return Err(VideoError::TooLarge { width, height });
+            }
+            Ok(())
+        };
+        let max = [self.max_width, self.max_height];
+        within(shown, max)?;
+        // It is rounded up to 16 or, for fields, 32.
+        let round = |max: u32| max.checked_next_multiple_of(32).unwrap_or(u32::MAX - 31);
+        coded.map_or(Ok(()), |coded| within(coded, max.map(round)))
+    }
+}
+
 impl Default for Limits {
     fn default() -> Self {
         Limits {
@@ -86,19 +114,33 @@ impl Default for Limits {
 }
 
 /// Everything known about a stream without decoding any pixels.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// The decoder allocates what the sizes in it say. Where they may not be those that [`index`] found,
+/// use a [`SegmentCut`], which is checked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VideoIndex {
     pub codec: VideoCodec,
     pub width: u32,
     pub height: u32,
     pub frame_rate: Option<Rational>,
+    /// Of the first frame. In H.264 they may change later, and each `Frame` has its own.
     pub color: ColorInfo,
     pub interlaced: bool,
+    /// Bits per sample.
+    pub bit_depth: u8,
+    pub chroma: ChromaFormat,
     /// One per frame, in decode order.
     pub units: Vec<AccessUnit>,
     pub segments: Vec<Segment>,
-    /// In stream order: where the headers that pictures depend on are.
-    headers: Vec<mpeg2::HeadersInForce>,
+    headers: Headers,
+}
+
+/// What the decoder of each codec has to know of the stream before a unit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+enum Headers {
+    Mpeg2(mpeg2::StreamHeaders),
+    #[cfg(feature = "video-h264")]
+    H264(h264::StreamState),
 }
 
 impl VideoIndex {
@@ -118,17 +160,20 @@ impl VideoIndex {
 }
 
 /// Lists every picture of a bare stream and splits it into segments that decode independently.
-/// Only MPEG-2 is indexed so far; H.264 and HEVC are `Unsupported`.
+/// HEVC is `Unsupported`, and so is H.264 without the Cargo feature `video-h264`.
 pub fn index(stream: &[u8], codec: VideoCodec, limits: &Limits) -> Result<VideoIndex, VideoError> {
     match codec {
         VideoCodec::Mpeg2 => mpeg2::index(stream, limits),
-        VideoCodec::H264 => Err(VideoError::Unsupported("H.264 indexing".into())),
+        #[cfg(feature = "video-h264")]
+        VideoCodec::H264 => h264::index(stream, limits),
+        #[cfg(not(feature = "video-h264"))]
+        VideoCodec::H264 => Err(VideoError::Unsupported("H.264, in this build".into())),
         VideoCodec::Hevc => Err(VideoError::Unsupported("HEVC indexing".into())),
     }
 }
 
-/// Compiles the example in the README.
-#[cfg(doctest)]
+/// Compiles the examples in the README, of which some need the feature.
+#[cfg(all(doctest, feature = "video-h264"))]
 #[doc = include_str!("../README.md")]
 struct Readme;
 
@@ -153,6 +198,21 @@ pub fn decode_segment(
     segment_frames(stream, index, segment, &wanted)?
         .map(|item| item.map(|(_, frame)| frame))
         .collect()
+}
+
+/// How many pictures `decode_segment` decodes for these frames. Only for the tests.
+#[doc(hidden)]
+pub fn decoded_pictures(
+    stream: &[u8],
+    index: &VideoIndex,
+    segment: usize,
+    wanted: Range<u32>,
+) -> Result<usize, VideoError> {
+    match segment_frames(stream, index, segment, &wanted)? {
+        SegmentFrames::Mpeg2(decoder) => decoder.count_pictures(),
+        #[cfg(feature = "video-h264")]
+        SegmentFrames::H264(_) => h264::decoded_pictures(stream, index, segment, wanted),
+    }
 }
 
 /// Frames of `wanted`, segments in parallel on native builds; calls `sink` in display order.
@@ -194,22 +254,45 @@ fn decode_frames_within(
     let end = segment_of(wanted.end - 1)? + 1;
     while next < end {
         let batch = next..next + batch_len(index, next..end, &wanted, budget);
+        let mut went_back = false;
         if batch.len() > 1 {
-            for (frames, result) in decode_batch(stream, index, batch.clone(), &wanted) {
-                for (n, frame) in frames {
+            for result in decode_batch(stream, index, batch.clone(), &wanted) {
+                for (n, frame) in result.frames {
                     sink(n, frame)?;
                 }
-                result?;
+                result.end?;
+                went_back |= result.went_back;
             }
         } else {
-            for item in segment_frames(stream, index, next, &wanted)? {
+            let mut items = segment_frames(stream, index, next, &wanted)?;
+            for item in &mut items {
                 let (n, frame) = item?;
                 sink(n, frame)?;
             }
+            went_back = items.went_back();
         }
         next = batch.end;
+        // Segments behind the same keyframe would most likely go back to it, too, each for itself.
+        // With thousands of them that takes forever, so they are decoded in one go.
+        if let Some((segment, behind)) = went_back.then(|| joined(index, next)).flatten() {
+            for item in frames_of(stream, index, &segment, &wanted)? {
+                let (n, frame) = item?;
+                sink(n, frame)?;
+            }
+            next = behind;
+        }
     }
     Ok(())
+}
+
+/// Segment `from` and those behind it as a single one, as far as they depend on the same keyframe
+/// in front of them, and the number of the segment after those.
+fn joined(index: &VideoIndex, from: usize) -> Option<(Segment, usize)> {
+    match (&index.headers, from) {
+        (Headers::Mpeg2(_), _) => None,
+        #[cfg(feature = "video-h264")]
+        (Headers::H264(_), from) => h264::joined(index, from),
+    }
 }
 
 /// Whether `wanted` is empty; an error if it reaches past the last frame.
@@ -225,20 +308,78 @@ fn check_wanted(index: &VideoIndex, wanted: &Range<u32>) -> Result<bool, VideoEr
     Ok(wanted.is_empty())
 }
 
+/// The frames of a segment one by one, each with its number.
+enum SegmentFrames<'a> {
+    Mpeg2(Box<mpeg2::SegmentDecoder<'a>>),
+    #[cfg(feature = "video-h264")]
+    H264(Box<h264::SegmentDecoder<'a>>),
+}
+
+impl SegmentFrames<'_> {
+    /// Whether decoding had to start at an earlier keyframe than that of the segment.
+    fn went_back(&self) -> bool {
+        match self {
+            SegmentFrames::Mpeg2(_) => false,
+            #[cfg(feature = "video-h264")]
+            SegmentFrames::H264(decoder) => decoder.went_back(),
+        }
+    }
+}
+
+impl Iterator for SegmentFrames<'_> {
+    type Item = Result<(u32, Frame), VideoError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            SegmentFrames::Mpeg2(decoder) => decoder.next(),
+            #[cfg(feature = "video-h264")]
+            SegmentFrames::H264(decoder) => decoder.next(),
+        }
+    }
+}
+
 /// Decodes one segment frame by frame, each with its number.
 fn segment_frames<'a>(
     stream: &'a [u8],
     index: &'a VideoIndex,
     segment: usize,
     wanted: &Range<u32>,
-) -> Result<mpeg2::SegmentDecoder<'a>, VideoError> {
+) -> Result<SegmentFrames<'a>, VideoError> {
     let segment = index
         .segments
         .get(segment)
         .ok_or_else(|| VideoError::InvalidInput(format!("there is no segment {segment}")))?;
+    frames_of(stream, index, segment, wanted)
+}
+
+/// As [`segment_frames`], of a segment that the index need not list.
+fn frames_of<'a>(
+    stream: &'a [u8],
+    index: &'a VideoIndex,
+    segment: &Segment,
+    wanted: &Range<u32>,
+) -> Result<SegmentFrames<'a>, VideoError> {
+    // `index` has seen to this, unless somebody changed it since.
+    let depths = match index.codec {
+        VideoCodec::Mpeg2 => 8..=8,
+        _ => 8..=14,
+    };
+    if index.width == 0 || index.height == 0 || !depths.contains(&index.bit_depth) {
+        let text = "frames of no size, or of a bit depth that there isn't";
+        return Err(VideoError::InvalidInput(text.into()));
+    }
     match index.codec {
-        VideoCodec::Mpeg2 => mpeg2::SegmentDecoder::new(stream, index, segment, wanted),
-        VideoCodec::H264 => Err(VideoError::Unsupported("H.264 decoding".into())),
+        VideoCodec::Mpeg2 => {
+            let decoder = mpeg2::SegmentDecoder::new(stream, index, segment, wanted)?;
+            Ok(SegmentFrames::Mpeg2(Box::new(decoder)))
+        }
+        #[cfg(feature = "video-h264")]
+        VideoCodec::H264 => {
+            let decoder = h264::SegmentDecoder::new(stream, index, segment, wanted)?;
+            Ok(SegmentFrames::H264(Box::new(decoder)))
+        }
+        #[cfg(not(feature = "video-h264"))]
+        VideoCodec::H264 => Err(VideoError::Unsupported("H.264, in this build".into())),
         VideoCodec::Hevc => Err(VideoError::Unsupported("HEVC decoding".into())),
     }
 }
@@ -257,9 +398,7 @@ fn batch_len(
     if threads == 1 {
         return 1;
     }
-    // Three planes of 4:2:0.
-    let [width, height] = [index.width, index.height].map(u64::from);
-    let frame_bytes = width * height + 2 * width.div_ceil(2) * height.div_ceil(2);
+    let frame_bytes = frame_bytes(index);
     let mut held = 0u64;
     let fitting = index.segments[segments]
         .iter()
@@ -273,8 +412,21 @@ fn batch_len(
     fitting.count().max(1)
 }
 
-/// The numbered frames of a segment up to its end or its first error.
-type SegmentResult = (Vec<(u32, Frame)>, Result<(), VideoError>);
+/// How many bytes the samples of one frame take.
+fn frame_bytes(index: &VideoIndex) -> u64 {
+    let (width, height) = (index.width as usize, index.height as usize);
+    let samples = |(width, height)| width as u64 * height as u64;
+    let chroma = index.chroma.chroma_size(width, height).map_or(0, samples);
+    let sample_bytes = if index.bit_depth > 8 { 2 } else { 1 };
+    (samples((width, height)) + 2 * chroma) * sample_bytes
+}
+
+struct SegmentResult {
+    /// With their numbers, up to the segment's end or its first error.
+    frames: Vec<(u32, Frame)>,
+    end: Result<(), VideoError>,
+    went_back: bool,
+}
 
 /// Decodes `segments` side by side. The frames before an error are kept, so that the caller passes
 /// on the same frames as when it decodes one segment at a time.
@@ -290,14 +442,19 @@ fn decode_batch(
     use rayon::iter::ParallelIterator;
 
     let decode = |segment| {
-        let mut frames = Vec::new();
-        let result = segment_frames(stream, index, segment, wanted).and_then(|items| {
-            for item in items {
+        let (mut frames, mut went_back) = (Vec::new(), false);
+        let end = segment_frames(stream, index, segment, wanted).and_then(|mut items| {
+            for item in &mut items {
                 frames.push(item?);
             }
+            went_back = items.went_back();
             Ok(())
         });
-        (frames, result)
+        SegmentResult {
+            frames,
+            end,
+            went_back,
+        }
     };
     segments.map(decode).collect()
 }
@@ -321,6 +478,21 @@ mod tests {
             mpeg2::encode(&config, 1, &|_| from_grey8(&grey, 352, 288)).unwrap()
         };
         (0..24).flat_map(one).collect()
+    }
+
+    #[test]
+    fn a_frame_takes_as_much_as_its_format_says() {
+        let data = key_frames();
+        let mut ix = index(&data, VideoCodec::Mpeg2, &Limits::default()).unwrap();
+        (ix.width, ix.height) = (5, 3);
+        for (chroma, bit_depth, bytes) in [
+            (ChromaFormat::Grey, 8, 15),
+            (ChromaFormat::Yuv420, 8, 15 + 2 * 6),
+            (ChromaFormat::Yuv422, 10, 2 * (15 + 2 * 9)),
+        ] {
+            (ix.chroma, ix.bit_depth) = (chroma, bit_depth);
+            assert_eq!(frame_bytes(&ix), bytes);
+        }
     }
 
     #[test]

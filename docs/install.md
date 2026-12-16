@@ -70,10 +70,10 @@ where skill indexers look. The `claude-plugin` branch holds just `plugin/` and i
 attaches it as `<platform>.dcmnorm.tar.gz`, which is what Gemini CLI installs. The install scripts
 below also put the skill into Claude Code, Gemini CLI and Codex CLI.
 
-### H.264, HEVC and `.mp4` output need `ffmpeg`
+### HEVC needs `ffmpeg`
 
-MPEG-2 video is built in. MPEG-4 AVC/H.264 and HEVC pixel data and `.mp4`/`.mov` output use the
-`ffmpeg` command; install FFmpeg for those (see
+MPEG-2 and MPEG-4 AVC/H.264 video and `.mp4`/`.mov` output are built in. HEVC pixel data uses the
+`ffmpeg` command; install FFmpeg for it (see
 [Video transfer syntaxes](cli.md#video-transfer-syntaxes)). Everything else works without it.
 
 ### From source with Cargo
@@ -165,7 +165,7 @@ already running as root):
 
 This repository includes a multi-stage Dockerfile that builds `dcmnorm` and `dcmtalk` in a
 toolchain stage and copies only the release binaries into a slim runtime stage. The final
-runtime image installs `ca-certificates`, `ffmpeg` (H.264 and HEVC transfer syntaxes and `.mp4` output),
+runtime image installs `ca-certificates`, `ffmpeg` (for HEVC),
 and `libstdc++6`; build-only dependencies (`build-essential`, `pkg-config`) stay in the
 builder stage.
 

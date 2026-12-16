@@ -18,6 +18,7 @@ mod frame_decoder_tests;
 mod frame_index;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod frame_index_tests;
+mod grey_look;
 mod histogram;
 mod io;
 mod jpeg2000_openjpeg;
@@ -27,6 +28,10 @@ mod json;
 mod kakadu;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod large_file_tests;
+#[cfg(feature = "video-codec")]
+mod movie;
+#[cfg(all(test, feature = "video-codec", not(target_arch = "wasm32")))]
+mod movie_tests;
 mod mpeg;
 mod redact;
 #[cfg(test)]
@@ -58,6 +63,10 @@ mod timing;
 mod types;
 #[cfg(feature = "video-codec")]
 mod video;
+#[cfg(feature = "video-codec")]
+mod video_segments;
+#[cfg(all(test, feature = "video-codec", not(target_arch = "wasm32")))]
+mod video_segments_tests;
 #[cfg(all(test, feature = "video-codec", not(target_arch = "wasm32")))]
 mod video_tests;
 mod volume;
@@ -136,7 +145,17 @@ pub use json::{
     write_dicom_json_full, write_dicom_json_full_with_source, write_dicom_json_with_options,
     write_dicom_json_with_source,
 };
-pub use mpeg::{prepare_video_for_rendering, video_frame_count_note, VideoFrameClaim};
+#[cfg(feature = "video-codec")]
+pub use movie::{
+    add_rendered_frame, finish_movie, movie_format_for_path, movie_writer, render_dicom_movie,
+    MovieFormat, MovieWriter,
+};
+#[cfg(all(feature = "video-codec", not(target_arch = "wasm32")))]
+pub use movie::{write_dicom_video, write_movie_file};
+pub use mpeg::{
+    prepare_video_for_rendering, video_conversion_note, video_frame_count_note,
+    video_redaction_note, VideoFrameClaim,
+};
 pub use region::{plane_params_for_region, Region};
 #[cfg(not(target_arch = "wasm32"))]
 pub use registration::{
@@ -145,8 +164,6 @@ pub use registration::{
     LevelResult, MaskMode, Mat4, MetricChoice, MetricKind, RegistrationError, RegistrationOptions,
     RegistrationResult, StartResult, StopReason, TranslationEstimate, TranslationOptions,
 };
-#[cfg(not(target_arch = "wasm32"))]
-pub use render::write_dicom_video;
 pub use render::{
     read_dicom_file_for_frame, read_dicom_reader_for_frame, redact_dicom_pixels_to_transfer_syntax,
     render_all_dicom_frames, render_all_dicom_video_frames, render_dicom_frame,
@@ -182,6 +199,11 @@ pub use types::{
     DicomJsonFormat, DicomJsonKeyStyle, DicomJsonReadOptions, DicomJsonWriteOptions, ReadError,
     RenderError, TranscodeError, TransferSyntaxSupport, WithMetaError, WriteError,
 };
+#[cfg(feature = "video-codec")]
+pub use video_segments::{
+    index_video, FrameShape, VideoFileIndex, VideoFrame, VideoSegment, VideoSegmentDecoder,
+    VideoSegmentsError,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use volume::build_volume;
 pub use volume::{
@@ -196,12 +218,13 @@ pub use volume_frames::{
     VolumeFramePlan,
 };
 pub use volume_render::{
-    orbit_basis, parse_on_off, render_volume, render_volume_pixels, render_volume_values,
-    resolve_turntable_volume_render_params, resolve_volume_render_params,
-    volume_render_preset_names, volume_render_view_basis, TransferFunction, TransferFunctionPoint,
-    VolumeRenderError, VolumeRenderMode, VolumeRenderOptions, VolumeRenderParams,
-    VolumeRenderPixels, MAX_VOLUME_RENDER_OUTPUT_PIXELS, MAX_VOLUME_RENDER_SAMPLES_PER_RAY,
-    VOLUME_RENDER_PRESETS,
+    orbit_basis, orbit_basis_about, parse_on_off, render_volume, render_volume_pixels,
+    render_volume_values, resolve_turntable_volume_render_params,
+    resolve_turntable_volume_render_params_about, resolve_volume_render_params,
+    volume_render_preset_names, volume_render_view_basis, OrbitAxis, TransferFunction,
+    TransferFunctionPoint, VolumeRenderError, VolumeRenderMode, VolumeRenderOptions,
+    VolumeRenderParams, VolumeRenderPixels, MAX_VOLUME_RENDER_OUTPUT_PIXELS,
+    MAX_VOLUME_RENDER_SAMPLES_PER_RAY, VOLUME_RENDER_PRESETS,
 };
 pub use wsi::{
     describe_wsi, describe_wsi_layout, is_whole_slide_object, render_wsi, wsi_layout_json,

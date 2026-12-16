@@ -6,10 +6,10 @@ const path = require("path");
 const b = require("./index.js");
 
 const fixture = path.join(__dirname, "..", "..", "test", "files", "us.dcm");
-// H.264 is decoded by the FFmpeg linked into the addon, so decoding it proves FFmpeg is linked in,
+// HEVC is decoded by the FFmpeg linked into the addon, so decoding it proves FFmpeg is linked in,
 // once the `ffmpeg` command is out of reach (below): the library falls back to that command when
-// FFmpeg is not linked. MPEG-2 is built in and proves nothing about FFmpeg.
-const h264 = path.join(__dirname, "..", "..", "test", "files", "video", "h264", "h264_small.dcm");
+// FFmpeg is not linked. MPEG-2 and H.264 are read without FFmpeg and prove nothing about it.
+const hevc = path.join(__dirname, "..", "..", "test", "files", "video", "hevc", "hevc_small.dcm");
 const MPEG2_MP_ML = "1.2.840.10008.1.2.4.100";
 const EXPLICIT_VR_LE = "1.2.840.10008.1.2.1";
 
@@ -29,12 +29,12 @@ process.env.PATH = withoutFfmpeg.join(path.delimiter);
   await b.transcode(mpeg, back, EXPLICIT_VR_LE);
   const j = JSON.parse(await b.readJson(back));
   assert.strictEqual(j.TransferSyntaxUID, EXPLICIT_VR_LE);
-  const h264Back = path.join(os.tmpdir(), "load-check-h264-back.dcm");
-  await b.transcode(h264, h264Back, EXPLICIT_VR_LE);
-  const k = JSON.parse(await b.readJson(h264Back));
+  const hevcBack = path.join(os.tmpdir(), "load-check-hevc-back.dcm");
+  await b.transcode(hevc, hevcBack, EXPLICIT_VR_LE);
+  const k = JSON.parse(await b.readJson(hevcBack));
   assert.strictEqual(k.TransferSyntaxUID, EXPLICIT_VR_LE);
-  assert.strictEqual(String(k.NumberOfFrames), "5", "h264_small should decode to its 5 frames");
-  console.log("ok: parse + MPEG-2 round trip (built in) + H.264 decode (linked FFmpeg)");
+  assert.strictEqual(String(k.NumberOfFrames), "5", "hevc_small should decode to its 5 frames");
+  console.log("ok: parse + MPEG-2 round trip (built in) + HEVC decode (linked FFmpeg)");
 })().catch((e) => {
   console.error(e);
   process.exit(1);

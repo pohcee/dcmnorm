@@ -321,6 +321,7 @@ body {
 
 /* Disabled form controls */
 .form-control:disabled,
+fieldset[disabled] .form-control,
 .form-control[readonly] {
   background-color: var(--bg-darker);
   border-color: var(--border-color);

@@ -15,6 +15,7 @@ use moxcms::{ColorProfile, Layout, ParsingOptions, RenderingIntent, TransformOpt
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
 
+use super::grey_look::forget_stored_values;
 use super::io::{
     apply_jpeg2000_component_correction, apply_jpeg2000_precision_correction, check_fits_native,
     encapsulated_frame_fragment_range, holds_native_frames, is_htj2k_transfer_syntax,
@@ -428,16 +429,30 @@ pub fn render_all_dicom_video_frames(
     object: &DefaultDicomObject,
     options: &RenderPipelineOptions,
 ) -> Result<Vec<RenderFrameOutput>, RenderError> {
-    let _scope = perf::scope("render.render_all_dicom_video_frames");
+    let mut frames = Vec::new();
+    for_each_video_frame(object, options, &mut |frame| {
+        frames.push(frame);
+        Ok(())
+    })?;
+    Ok(frames)
+}
+
+/// Renders every frame for a movie and passes them on in order. Holds as many as there are threads
+/// to render them.
+pub(super) fn for_each_video_frame(
+    object: &DefaultDicomObject,
+    options: &RenderPipelineOptions,
+    sink: &mut dyn FnMut(RenderFrameOutput) -> Result<(), RenderError>,
+) -> Result<(), RenderError> {
+    let _scope = perf::scope("render.for_each_video_frame");
     validate_user_window_overrides(options)?;
     let working = ensure_native_render_object(object)?;
     let metadata = read_render_metadata(working.as_ref())?;
     let overlays = discover_overlays(working.as_ref());
     validate_overlay_index(options, &overlays)?;
     let selected_overlay = resolve_selected_overlay(options, &overlays);
-    let rendered = render_all_frames(working.as_ref(), &metadata, options)?;
-    let _post_scope = perf::scope("render.render_all_video_postprocess_parallel");
-    let process_frame = |(frame_index, mut frame)| {
+    let render_one = |frame_index| {
+        let mut frame = render_nth_frame(working.as_ref(), &metadata, options, frame_index)?;
         if let Some(index) = selected_overlay {
             composite_overlay(
                 &mut frame,
@@ -453,8 +468,7 @@ pub fn render_all_dicom_video_frames(
         let mut resized = maybe_resize_frame(frame, options);
         draw_bounding_boxes(&mut resized, options);
         let final_frame = maybe_pad_frame(resized, options);
-        // These frames are piped straight to ffmpeg and discarded (see write_dicom_video) -
-        // overlay metadata isn't consumed downstream, only the composited pixels matter here.
+        // Only the pixels go into a movie, with the overlay drawn, not what describes it.
         Ok(RenderFrameOutput {
             width: final_frame.width,
             height: final_frame.height,
@@ -467,150 +481,18 @@ pub fn render_all_dicom_video_frames(
         })
     };
     #[cfg(not(target_arch = "wasm32"))]
-    let results = rendered
-        .into_par_iter()
-        .enumerate()
-        .map(process_frame)
-        .collect::<Vec<Result<RenderFrameOutput, RenderError>>>();
+    let at_once = rayon::current_num_threads();
     #[cfg(target_arch = "wasm32")]
-    let results = rendered
-        .into_iter()
-        .enumerate()
-        .map(process_frame)
-        .collect::<Vec<Result<RenderFrameOutput, RenderError>>>();
-
-    results.into_iter().collect()
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn mpeg4_muxer_name(output_path: &std::path::Path) -> &'static str {
-    match output_path
-        .extension()
-        .and_then(|value| value.to_str())
-        .map(|value| value.to_ascii_lowercase())
-        .as_deref()
-    {
-        Some("mov") => "mov",
-        _ => "mp4",
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn mpeg4_video_filter() -> &'static str {
-    "pad=width=ceil(iw/2)*2:height=ceil(ih/2)*2"
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn mpeg4_input_pixel_format(samples_per_pixel: u16) -> Result<&'static str, RenderError> {
-    match samples_per_pixel {
-        1 => Ok("gray"),
-        3 => Ok("rgb24"),
-        other => Err(RenderError::Video(format!(
-            "unsupported rendered movie samples-per-pixel value: {other}"
-        ))),
-    }
-}
-
-/// Renders every frame of `object` and muxes them into an MPEG4 (or QuickTime, if `output_path`
-/// ends in `.mov`) video file at `output_path`, via a piped `ffmpeg` subprocess (requires `ffmpeg`
-/// on `PATH`) - mirrors the dcmnorm CLI's `--render-fps` output path. `options.frame_index` is
-/// ignored; every frame is rendered.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn write_dicom_video(
-    object: &DefaultDicomObject,
-    output_path: &std::path::Path,
-    options: &RenderPipelineOptions,
-    fps: f64,
-) -> Result<(), RenderError> {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-
-    let _scope = perf::scope("render.write_dicom_video");
-
-    if !fps.is_finite() || fps <= 0.0 {
-        return Err(RenderError::Video(
-            "fps must be greater than zero".to_owned(),
-        ));
-    }
-
-    let frames = render_all_dicom_video_frames(object, options)?;
-    let Some(first_frame) = frames.first() else {
-        return Err(RenderError::Video("no frames rendered".to_owned()));
-    };
-
-    let first_frame_width = first_frame.width;
-    let first_frame_height = first_frame.height;
-    let first_frame_samples_per_pixel = first_frame.samples_per_pixel;
-    let pixel_format = mpeg4_input_pixel_format(first_frame_samples_per_pixel)?;
-    let video_size = format!("{first_frame_width}x{first_frame_height}");
-
-    let mut command = Command::new("ffmpeg");
-    command
-        .arg("-y")
-        .arg("-framerate")
-        .arg(format!("{fps}"))
-        .arg("-f")
-        .arg("rawvideo")
-        .arg("-pixel_format")
-        .arg(pixel_format)
-        .arg("-video_size")
-        .arg(video_size)
-        .arg("-i")
-        .arg("-")
-        .arg("-vf")
-        .arg(mpeg4_video_filter())
-        .arg("-c:v")
-        .arg("libx264")
-        .arg("-pix_fmt")
-        .arg("yuv420p")
-        .arg("-f")
-        .arg(mpeg4_muxer_name(output_path))
-        .arg(output_path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-
-    let mut child = command.spawn().map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            RenderError::Video(
-                "ffmpeg executable not found in PATH (required for video output)".to_owned(),
-            )
-        } else {
-            RenderError::Video(format!("failed to execute ffmpeg: {error}"))
-        }
-    })?;
-
-    {
-        let _pipe_scope = perf::scope("render.write_dicom_video.pipe_raw_frames");
-        let mut stdin = child.stdin.take().ok_or_else(|| {
-            RenderError::Video("failed to open ffmpeg stdin for piped frame input".to_owned())
-        })?;
-        for frame in frames {
-            if frame.width != first_frame_width
-                || frame.height != first_frame_height
-                || frame.samples_per_pixel != first_frame_samples_per_pixel
-            {
-                return Err(RenderError::Video(
-                    "rendered movie frames must all have matching dimensions and pixel format"
-                        .to_owned(),
-                ));
-            }
-            stdin.write_all(&frame.bytes).map_err(|error| {
-                RenderError::Video(format!("failed to write frame to ffmpeg stdin: {error}"))
-            })?;
+    let at_once = 1;
+    for first in (0..metadata.number_of_frames).step_by(at_once) {
+        let batch = first..metadata.number_of_frames.min(first + at_once);
+        #[cfg(not(target_arch = "wasm32"))]
+        let batch = batch.into_par_iter();
+        let rendered: Vec<Result<RenderFrameOutput, RenderError>> = batch.map(render_one).collect();
+        for frame in rendered {
+            sink(frame?)?;
         }
     }
-
-    let status = child
-        .wait()
-        .map_err(|error| RenderError::Video(format!("failed while waiting for ffmpeg: {error}")))?;
-
-    if !status.success() {
-        return Err(RenderError::Video(format!(
-            "ffmpeg failed with exit status {status}"
-        )));
-    }
-
     Ok(())
 }
 
@@ -628,17 +510,17 @@ pub fn render_dicom_to_recompressed_object(
     let metadata = read_render_metadata(&working)?;
     let rendered_frames = render_all_frames(&working, &metadata, options)?;
 
+    // One for grey only: what has a palette is rendered in colour.
+    let output_samples_per_pixel = rendered_frames.first().map_or(1, |f| f.samples_per_pixel);
+    if metadata.samples_per_pixel == 1 {
+        forget_stored_values(&mut working);
+    }
     let mut rendered_pixel_data = Vec::new();
     for mut frame in rendered_frames {
         draw_bounding_boxes(&mut frame, options);
         rendered_pixel_data.extend_from_slice(&frame.bytes);
     }
 
-    let output_samples_per_pixel = if metadata.samples_per_pixel == 1 {
-        1u16
-    } else {
-        3u16
-    };
     let output_photometric = if output_samples_per_pixel == 1 {
         "MONOCHROME2"
     } else {
@@ -736,12 +618,18 @@ pub fn redact_dicom_pixels_to_transfer_syntax(
         check_subsampling(&working, &metadata)?;
     }
     let (_, frame_len) = frame_layout(&metadata)?;
+    #[cfg(feature = "video-codec")]
+    let look = super::video::look_in_h264(&working, target_transfer_syntax_uid);
     let mut redacted_pixel_data = Vec::with_capacity(frame_len * metadata.number_of_frames);
     for frame_index in 0..metadata.number_of_frames {
         let mut frame_bytes = get_frame_bytes(&working, &metadata, frame_index)?;
         let size = (metadata.cols, metadata.rows);
         paint_boxes_on_stored_frame(&mut frame_bytes, size, &metadata, boxes, color)?;
         redacted_pixel_data.extend_from_slice(&frame_bytes);
+    }
+    #[cfg(feature = "video-codec")]
+    if let Some(look) = look {
+        super::video::fix_look(&mut working, &look, &mut redacted_pixel_data, frame_len);
     }
 
     if metadata.bits_allocated == 1 {
@@ -785,24 +673,31 @@ fn native_copy_to_paint(
     Ok(working)
 }
 
+fn render_nth_frame(
+    object: &DefaultDicomObject,
+    metadata: &RenderMetadata,
+    options: &RenderPipelineOptions,
+    frame_index: usize,
+) -> Result<RenderedFramePixels, RenderError> {
+    let mut frame_options = options.clone();
+    frame_options.frame_index = frame_index;
+    let slide_icc = slide_icc_profile(object, &frame_options);
+    render_single_frame(
+        object,
+        metadata,
+        frame_index,
+        &frame_options,
+        slide_icc.as_deref(),
+    )
+}
+
 fn render_all_frames(
     object: &DefaultDicomObject,
     metadata: &RenderMetadata,
     options: &RenderPipelineOptions,
 ) -> Result<Vec<RenderedFramePixels>, RenderError> {
     let _scope = perf::scope("render.render_all_frames");
-    let render_one = |frame_index| {
-        let mut frame_options = options.clone();
-        frame_options.frame_index = frame_index;
-        let slide_icc = slide_icc_profile(object, &frame_options);
-        render_single_frame(
-            object,
-            metadata,
-            frame_index,
-            &frame_options,
-            slide_icc.as_deref(),
-        )
-    };
+    let render_one = |frame_index| render_nth_frame(object, metadata, options, frame_index);
     #[cfg(not(target_arch = "wasm32"))]
     let results = (0..metadata.number_of_frames)
         .into_par_iter()
@@ -2210,7 +2105,7 @@ pub(crate) fn functional_group_numeric_value(
 /// Only the sequence's first item is used - `dcmnorm` doesn't expose a way to pick among
 /// multiple VOI LUT items the way `LUTExplanation`-driven UI pickers do, so the first one (the
 /// object's own default) is what renders.
-struct Lut {
+pub(super) struct Lut {
     entries: usize,
     first_input_value: i32,
     bits_per_entry: u16,
@@ -2245,7 +2140,10 @@ impl Lut {
 /// missing descriptor/data, or a malformed descriptor - so callers can fall straight through to
 /// their existing Rescale Slope/Intercept or Window Center/Width handling exactly as if the
 /// sequence had never been there.
-fn read_lut_from_sequence(object: &DefaultDicomObject, sequence_tag: Tag) -> Option<Lut> {
+pub(super) fn read_lut_from_sequence(
+    object: &DefaultDicomObject,
+    sequence_tag: Tag,
+) -> Option<Lut> {
     let element = object.get(sequence_tag)?;
     let Value::Sequence(sequence) = element.value() else {
         return None;
@@ -2320,7 +2218,11 @@ pub(crate) fn resolve_rescale(object: &DefaultDicomObject, frame_index: usize) -
     (slope, intercept)
 }
 
-fn apply_modality_lut(object: &DefaultDicomObject, frame_index: usize, values: &mut [f64]) {
+pub(super) fn apply_modality_lut(
+    object: &DefaultDicomObject,
+    frame_index: usize,
+    values: &mut [f64],
+) {
     // Modality LUT Sequence takes precedence over Rescale Slope/Intercept when present - PS3.3
     // C.11.1 requires a conformant file to carry only one of the two, but a real-world file that
     // (non-conformantly) has both should still prefer the LUT, which is the more specific/
@@ -2445,7 +2347,7 @@ pub(crate) fn resolve_default_window(
 
 /// Map already-modality-transformed values through a VOI LUT Sequence item, scaling its
 /// (typically >8-bit) output down to the 8-bit range `dcmnorm` renders to.
-fn apply_voi_lut(values: &[f64], lut: &Lut) -> Vec<u8> {
+pub(super) fn apply_voi_lut(values: &[f64], lut: &Lut) -> Vec<u8> {
     let max_output = lut.max_output();
     values
         .iter()
@@ -2509,7 +2411,7 @@ pub(crate) fn apply_explicit_window(
 }
 
 /// The linear VOI window function (DICOM PS3.3 C.11.2.1.2.1), mapped to 8 bits.
-fn map_window_strict(values: &[f64], center: f64, width: f64) -> Vec<u8> {
+pub(super) fn map_window_strict(values: &[f64], center: f64, width: f64) -> Vec<u8> {
     let mut rendered = Vec::with_capacity(values.len());
     let denominator = (width - 1.0).max(1.0);
     let lower = center - 0.5 - (width - 1.0) / 2.0;
@@ -2915,11 +2817,10 @@ fn decode_overlay_data_bits(
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_modality_lut, apply_voi_lut, apply_voi_window, clamped_box, mpeg4_input_pixel_format,
-        mpeg4_muxer_name, mpeg4_video_filter, normalize_decoded_render_attributes,
-        read_lut_from_sequence, render_dicom_frame, try_extract_passthrough_jpeg_frame,
-        ybr_rct_to_rgb, ybr_to_rgb, BoundingBox, BoxLength, Lut, RenderFrameOutput,
-        RenderOutputFormat, RenderPipelineOptions,
+        apply_modality_lut, apply_voi_lut, apply_voi_window, clamped_box,
+        normalize_decoded_render_attributes, read_lut_from_sequence, render_dicom_frame,
+        try_extract_passthrough_jpeg_frame, ybr_rct_to_rgb, ybr_to_rgb, BoundingBox, BoxLength,
+        Lut, RenderFrameOutput, RenderOutputFormat, RenderPipelineOptions,
     };
     use crate::dicom_io::read_dicom_file;
     use dcmnorm_core::{DataElement, PrimitiveValue, Tag, VR};
@@ -3193,33 +3094,6 @@ mod tests {
             .and_then(|element| element.to_str().ok())
             .unwrap_or_default();
         assert_eq!(photometric, "RGB");
-    }
-
-    #[test]
-    fn chooses_mov_muxer_for_mov_extension() {
-        assert_eq!(mpeg4_muxer_name(&PathBuf::from("out.mov")), "mov");
-    }
-
-    #[test]
-    fn chooses_mp4_muxer_for_mpeg4_extension() {
-        assert_eq!(mpeg4_muxer_name(&PathBuf::from("out.mpeg4")), "mp4");
-    }
-
-    #[test]
-    fn uses_even_dimension_padding_filter_for_movie_output() {
-        assert_eq!(
-            mpeg4_video_filter(),
-            "pad=width=ceil(iw/2)*2:height=ceil(ih/2)*2"
-        );
-    }
-
-    #[test]
-    fn maps_movie_input_pixel_formats() {
-        assert_eq!(mpeg4_input_pixel_format(1).unwrap(), "gray");
-        assert_eq!(mpeg4_input_pixel_format(3).unwrap(), "rgb24");
-
-        let error = mpeg4_input_pixel_format(2).unwrap_err().to_string();
-        assert!(error.contains("unsupported rendered movie samples-per-pixel value"));
     }
 
     fn fixture(name: &str) -> PathBuf {

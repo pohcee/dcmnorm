@@ -618,6 +618,7 @@ class ViewportController {
     this.activeContainerInstanceIndex = 0;
     this.playbackTimer = null;
     this.playbackRenderInFlight = false;
+    this.playbackClock = null; // a local video's (DVPaneVideo.PlaybackClock), from its last start
     this.playbackFps = 15;
     this._resizeTimer = null;
     this._resizeObserver = null;
@@ -960,6 +961,7 @@ class ViewportController {
     // Every GPU-tier landing (fast path or background upgrade) passes through here - the point
     // where Auto W/L first has raw pixels to compute from for the image now on screen.
     if (status && status.mode === "client") this._maybeApplyAutoWindowLevel();
+    this.updateVideoNote();
     // A paint (or a GPU upgrade landing) is when another image's measurements show, and when ROI statistics
     // become computable from the now-resident texture.
     this._renderMeasurements();
@@ -1199,23 +1201,14 @@ class ViewportController {
     this.resetViewerImageState();
   }
 
+  // The rate that an instance's header or its video stream gives, or null.
+  ownFrameRate(instanceInfo) {
+    const streamRate = Number(instanceInfo && instanceInfo.videoFrameRate);
+    return headerFrameRate(instanceInfo || {}) || (streamRate > 0 ? streamRate : null);
+  }
+
   getDefaultFrameRateForInstance(instanceInfo) {
-    const recommended = parseDicomNumeric(instanceInfo && instanceInfo.recommendedDisplayFrameRate);
-    if (Number.isFinite(recommended) && recommended > 0) {
-      return Math.max(1, Math.min(120, recommended));
-    }
-    const cineRate = parseDicomNumeric(instanceInfo && instanceInfo.cineRate);
-    if (Number.isFinite(cineRate) && cineRate > 0) {
-      return Math.max(1, Math.min(120, cineRate));
-    }
-    const frameTimeMs = parseDicomNumeric(instanceInfo && instanceInfo.frameTime);
-    if (Number.isFinite(frameTimeMs) && frameTimeMs > 0) {
-      const fpsFromFrameTime = 1000 / frameTimeMs;
-      if (Number.isFinite(fpsFromFrameTime) && fpsFromFrameTime > 0) {
-        return Math.max(1, Math.min(120, fpsFromFrameTime));
-      }
-    }
-    return 15;
+    return Math.max(0.1, Math.min(120, this.ownFrameRate(instanceInfo) || 15));
   }
 
   getSelectedImageInstance() {
@@ -1229,10 +1222,14 @@ class ViewportController {
     return getFrameCountForInstance(this.getSelectedImageInstance());
   }
 
+  _playbackFpsText() {
+    return String(Number((this.playbackFps || 15).toPrecision(3)));
+  }
+
   applyDefaultFrameRateForSelection() {
     const selected = this.getSelectedImageInstance();
     this.playbackFps = this.getDefaultFrameRateForInstance(selected);
-    if (this.isActivePane) $("#multiframe-fps").val(String(Math.round(this.playbackFps)));
+    if (this.isActivePane) $("#multiframe-fps").val(this._playbackFpsText());
   }
 
   // Whether this pane's StudySource can do `capability`: one without can (a test's fake) can do everything.
@@ -1253,7 +1250,7 @@ class ViewportController {
     const frameCount = getFrameCountForInstance(selected);
     const isMultiframe = frameCount > 1;
     $("#multiframe-controls").toggle(isMultiframe);
-    $("#btn-save-movie").toggle(isMultiframe && this.sourceCan("movie"));
+    this._updateSaveMovieButton();
     $("#multiframe-frame-label").text(`Frame ${Math.min(this.selectedFrameIndex + 1, frameCount)}/${frameCount}`);
     $("#btn-multiframe-play").toggleClass("active", !!this.playbackTimer);
     $("#btn-multiframe-play .glyphicon")
@@ -1261,10 +1258,10 @@ class ViewportController {
       .toggleClass("glyphicon-stop", !!this.playbackTimer);
     $("#btn-multiframe-play").attr("title", this.playbackTimer ? "Stop" : "Play");
     $("#btn-multiframe-play-label").text(this.playbackTimer ? "Stop" : "Play");
-    $("#multiframe-fps").val(String(Math.round(this.playbackFps || 15)));
+    // Not while a rate is typed there: this also runs for each frame that plays.
+    if (document.activeElement?.id !== "multiframe-fps") $("#multiframe-fps").val(this._playbackFpsText());
     $("#btn-multiframe-play").prop("disabled", !isMultiframe);
     $("#multiframe-fps").prop("disabled", !isMultiframe);
-    $("#btn-save-movie").prop("disabled", !isMultiframe);
   }
 
   stopMultiframePlayback() {
@@ -1273,6 +1270,7 @@ class ViewportController {
       this.playbackTimer = null;
     }
     this.playbackRenderInFlight = false;
+    if (this.mprController && this.mprController.gpuRenderer) this.mprController.gpuRenderer.setStackPlaying?.(false);
     this.updateMultiframeControls();
   }
 
@@ -1292,12 +1290,13 @@ class ViewportController {
     const eligible = resolveGpuRenderMode() && !vcHasOverlayPlane(instanceMetadata) && !vcColorPassthroughEligible(instanceMetadata);
     if (!eligible) return;
     const sourceTransferSyntaxUid = instanceMetadata && instanceMetadata.TransferSyntaxUID;
+    const asked = this.askedWindow(selected);
     this._performFrameStackUpgrade({
       kind: "instance",
       selected,
       requestFrameIndex: this.selectedFrameIndex,
-      effectiveWindowCenter: this.currentWindowCenter,
-      effectiveWindowWidth: this.currentWindowWidth,
+      effectiveWindowCenter: asked ? asked.center : null,
+      effectiveWindowWidth: asked ? asked.width : null,
       sourceTransferSyntaxUid,
     }).catch((error) => {
       console.warn("[viewer] cine frame-stack upgrade failed, staying on per-tick server render", error);
@@ -1312,11 +1311,20 @@ class ViewportController {
     }
     this.stopMultiframePlayback();
     this._triggerImmediateFrameStackUpgrade();
-    const intervalMs = Math.max(16, Math.round(1000 / Math.max(1, this.playbackFps || 15)));
+    const fps = this.playbackFps || 15;
+    // A local video goes by the clock and drops the frames it is late for; anything else shows every frame, however long
+    // each takes. The timer runs twice as often as the clock, so that a frame is not late by a whole tick.
+    const selected = this.getSelectedImageInstance();
+    const clock = this._isLocalVideo(selected) ? new DVPaneVideo.PlaybackClock(this.selectedFrameIndex, frameCount, fps, performance.now()) : null;
+    this.playbackClock = clock;
+    if (clock && resolveGpuRenderMode()) this.mprController.ensureGpuRenderer().setStackPlaying(true);
+    const intervalMs = clock ? Math.max(4, 500 / fps) : Math.max(16, Math.round(1000 / fps));
     this.playbackTimer = this.win.setInterval(() => {
       if (this.playbackRenderInFlight) return;
+      const next = clock ? this._dueVideoFrame(clock, selected) : (this.selectedFrameIndex + 1) % frameCount;
+      if (next === null) return;
       this.playbackRenderInFlight = true;
-      this.selectedFrameIndex = (this.selectedFrameIndex + 1) % frameCount;
+      this.selectedFrameIndex = next;
       this.renderCurrentSeriesImage()
         .catch((error) => {
           console.error(error);
@@ -1328,6 +1336,33 @@ class ViewportController {
         });
     }, intervalMs);
     this.updateMultiframeControls();
+  }
+
+  // The next frame of a playing video to draw, or null. Once its stack is there only frames that are in it are drawn: one
+  // decoded for itself would take the time of a worker that is needed for those to come.
+  _dueVideoFrame(clock, selected) {
+    const renderer = this.mprController.gpuRenderer;
+    const inStack = renderer && renderer.stackTexture && this._stackTextureKey === `instance:${selected.sopInstanceUID}`;
+    if (!inStack) return clock.due(performance.now(), this.selectedFrameIndex);
+    const layers = renderer.stackMeta.residentLayers || clock.count;
+    const next = clock.due(performance.now(), this.selectedFrameIndex, (frame) => renderer.isStackLayerUploaded(frame), Math.floor(layers / 2));
+    if (next === null && clock.waitingFor !== null) renderer.prioritizeStackLayer(clock.waitingFor);
+    return next;
+  }
+
+  _isLocalVideo(selected) {
+    return typeof DVPaneVideo !== "undefined" && !!selected && DVPaneVideo.isVideo(this.source, selected.studyInstanceUID, selected.sopInstanceUID);
+  }
+
+  // Says what is damaged or missing in the video on screen (nothing for anything else). Damage is found as the frames are
+  // decoded, so this is asked again with every paint.
+  updateVideoNote() {
+    const selected = this._currentDisplayMode ? this.getSelectedImageInstance() : null;
+    const text = this._isLocalVideo(selected) ? DVPaneVideo.note(this.source.videoStatus(selected.studyInstanceUID, selected.sopInstanceUID), this.selectedFrameIndex) : null;
+    const el = this.$root.find(".viewer-video-note");
+    if (text === this._videoNote) return; // the same text again would be read out again (role="status")
+    this._videoNote = text;
+    el.text(text || "").prop("hidden", !text);
   }
 
   toggleMultiframePlayback() {
@@ -2760,7 +2795,7 @@ class ViewportController {
     $("#btn-tool-measure-group").toggle(!!this.measureOverlay);
     $("#btn-save-image").show();
     this._showSaveImageDicom();
-    $("#btn-save-movie").toggle(this.sourceCan("movie"));
+    this._updateSaveMovieButton();
   }
 
   // While MPR is active, Scroll/Transform don't apply (hidden rather than shown-but-inert) -
@@ -2793,7 +2828,7 @@ class ViewportController {
     $("#btn-tool-measure-group").toggle(!!this.measureOverlay && !volume);
     $("#btn-save-image").show();
     this._showSaveImageDicom();
-    $("#btn-save-movie").hide();
+    this._updateSaveMovieButton();
     $("#multiframe-controls").hide();
     this._updateMprToolControls();
     this.updateToolSettingsVisibility();
@@ -3307,55 +3342,15 @@ class ViewportController {
     }
   }
 
-  async downloadCurrentMovie() {
-    const selected = this.getSelectedImageInstance();
-    const frameCount = getFrameCountForInstance(selected);
-    if (!selected || frameCount <= 1 || !this.sourceCan("movie")) {
-      return;
-    }
+  downloadCurrentMovie() {
+    DVMovieSave.open(this);
+  }
 
-    const button = $("#btn-save-movie");
-    const label = $("#btn-save-movie-label");
-    button.prop("disabled", true);
-    label.text("Generating...");
-
-    try {
-      const viewport = this.getViewportSize();
-      const payload = {
-        studyInstanceUID: selected.studyInstanceUID,
-        seriesInstanceUID: selected.seriesInstanceUID,
-        sopInstanceUID: selected.sopInstanceUID,
-        viewportWidth: viewport.width,
-        viewportHeight: viewport.height,
-        fps: this.playbackFps,
-      };
-      if (this.currentWindowCenter != null && this.currentWindowWidth != null) {
-        payload.windowCenter = this.currentWindowCenter;
-        payload.windowWidth = this.currentWindowWidth;
-      }
-
-      const response = await this.source.wsRequest("studies.movie", payload);
-      const bytes = response.dataBytes;
-      if (!(bytes instanceof Uint8Array) || bytes.length === 0) {
-        throw new Error("Movie payload was not returned as binary data");
-      }
-      const blob = new Blob([bytes], { type: response.mimeType || "video/mp4" });
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      const seriesLabel = (this.selectedSeries && this.selectedSeries.seriesDescription) || `series-${this.seriesIndex + 1}`;
-      anchor.href = url;
-      anchor.download = `${seriesLabel}-cine.mp4`;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      URL.revokeObjectURL(url);
-    } catch (error) {
-      console.error(error);
-      setStatusText(error.message || "Movie export failed");
-    } finally {
-      label.text("Save Movie");
-      this.updateMultiframeControls();
-    }
+  // Save Movie: a multi-frame image, or a 3D pane (movie-save.js says whether one can be made here).
+  _updateSaveMovieButton() {
+    if (!this.isActivePane) return;
+    const offered = typeof DVMovieSave !== "undefined" && DVMovieSave.canSave(this);
+    $("#btn-save-movie").toggle(offered).prop("disabled", !offered);
   }
 
   zoomViewerImage(delta) {
@@ -3689,8 +3684,22 @@ class ViewportController {
 
   static localLoadFailureText(error) {
     const code = error && error.code;
-    if (code === "LOCAL_UNSUPPORTED_VIDEO") return "This series is a video, which the dcmnorm Viewer can't play. The rest of the study is shown.";
+    if (code === "LOCAL_UNSUPPORTED_VIDEO") return `This series is a video, which the dcmnorm Viewer can't play${error.reason ? `: ${error.reason}` : ""}. The rest of the study is shown.`;
+    if (code === "LOCAL_VIDEO_UNREADABLE") return "This series is a video, which could not be read: the file is damaged. The rest of the study is shown.";
     if (code === "LOCAL_FILE_TOO_LARGE") return "This series is too large to open in the browser. The rest of the study is shown.";
+    return null;
+  }
+
+  // The window that the shown frame of `selected` is to have instead of its own, or null: the reader's for the series, the
+  // automatic one once it is known, a presentation state's. currentWindowCenter/Width is the window of the last draw, which
+  // may be that frame's own and then is not another frame's.
+  askedWindow(selected) {
+    const series = this.seriesWindowLevelOverride;
+    if (series && this.seriesWindowLevelOverrideSeriesUid === selected.seriesInstanceUID) return { center: series.center, width: series.width };
+    const auto = this.autoWindowLevelActive && this._autoWindowCache.get(this._autoWindowCacheKey(selected));
+    if (auto) return { center: auto.windowCenter, width: auto.windowWidth };
+    const planned = this.activePresentationStatePlan && this.activePresentationStatePlan.perImage.get(selected.sopInstanceUID);
+    if (planned && planned.windowCenter != null && planned.windowWidth != null) return { center: planned.windowCenter, width: planned.windowWidth };
     return null;
   }
 
@@ -3710,6 +3719,16 @@ class ViewportController {
     }
 
     const selected = images[this.selectedSeriesImageIndex];
+    if (this._isLocalVideo(selected) && DVPaneVideo.needsOpen(this.source, selected.studyInstanceUID, selected)) {
+      // Its frames are only known once its stream has been read.
+      const series = this.selectedSeries;
+      const declared = getFrameCountForInstance(selected);
+      await this.studyStore.openVideo(this.studyEntry, selected);
+      if (this.destroyed || this.selectedSeries !== series || this.getSelectedImageInstance() !== selected) return;
+      // Stepping back from the next instance goes to the last frame, which is another one now.
+      if (declared > 1 && this.selectedFrameIndex === declared - 1) this.selectedFrameIndex = getFrameCountForInstance(selected) - 1;
+      this.applyDefaultFrameRateForSelection();
+    }
     const frameCount = getFrameCountForInstance(selected);
     if (this.selectedFrameIndex < 0 || this.selectedFrameIndex >= frameCount) {
       this.selectedFrameIndex = 0;
@@ -3730,33 +3749,9 @@ class ViewportController {
 
     this._refreshWindowLevelPresets(selected);
 
-    let effectiveWindowCenter = overrideWindowCenter;
-    let effectiveWindowWidth = overrideWindowWidth;
-    if (
-      effectiveWindowCenter == null &&
-      effectiveWindowWidth == null &&
-      this.seriesWindowLevelOverride &&
-      this.seriesWindowLevelOverrideSeriesUid === selected.seriesInstanceUID
-    ) {
-      effectiveWindowCenter = this.seriesWindowLevelOverride.center;
-      effectiveWindowWidth = this.seriesWindowLevelOverride.width;
-    }
-
-    if (effectiveWindowCenter == null && effectiveWindowWidth == null && this.autoWindowLevelActive) {
-      const autoWindow = this._autoWindowCache.get(this._autoWindowCacheKey(selected));
-      if (autoWindow) {
-        effectiveWindowCenter = autoWindow.windowCenter;
-        effectiveWindowWidth = autoWindow.windowWidth;
-      }
-    }
-
-    if (effectiveWindowCenter == null && effectiveWindowWidth == null && this.activePresentationStatePlan) {
-      const planEntry = this.activePresentationStatePlan.perImage.get(selected.sopInstanceUID);
-      if (planEntry && planEntry.windowCenter != null && planEntry.windowWidth != null) {
-        effectiveWindowCenter = planEntry.windowCenter;
-        effectiveWindowWidth = planEntry.windowWidth;
-      }
-    }
+    const asked = overrideWindowCenter == null && overrideWindowWidth == null ? this.askedWindow(selected) : null;
+    const effectiveWindowCenter = asked ? asked.center : overrideWindowCenter;
+    const effectiveWindowWidth = asked ? asked.width : overrideWindowWidth;
 
     const requestFrameIndex = this.selectedFrameIndex;
     const cacheKey = getFrameCacheKey(selected.sopInstanceUID, this.selectedFrameIndex, effectiveWindowCenter, effectiveWindowWidth);
@@ -3878,9 +3873,10 @@ class ViewportController {
         const pendingLayer = this._resolveStackLayer(selected, requestFrameIndex, stackSeriesInfo);
         if (pendingLayer != null && typeof renderer.isStackLayerLocal === "function" && !renderer.isStackLayerLocal(pendingLayer)) {
           renderer.prioritizeStackLayer(pendingLayer);
-        } else if (pendingLayer != null && (await renderer.whenStackLayerUploaded(pendingLayer))) {
+        } else if (pendingLayer != null) {
+          const landed = await renderer.whenStackLayerUploaded(pendingLayer);
           if (!this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex)) return;
-          stackLayer = this._resolveStackLayerIfResident(selected, requestFrameIndex, stackSeriesInfo);
+          if (landed) stackLayer = this._resolveStackLayerIfResident(selected, requestFrameIndex, stackSeriesInfo);
         }
       }
       if (stackLayer != null && renderer && renderer.stackTexture) {
@@ -4648,6 +4644,7 @@ class ViewportController {
         },
       }).then(() => {
         if (this._stackTextureKey !== stackKey) return;
+        this.updateVideoNote(); // every frame is decoded now, so all the damage is known
         // "instance": already 1:1 with one cell, mark it directly. "series": every image shares
         // ONE texture array - the series-level stack cell reflects that once, not per-image (see
         // stackState's own doc in study-store.js).
@@ -4718,6 +4715,8 @@ class ViewportController {
       depth: plan.totalFrames,
       slabFrames: plan.slabFrames,
       slots: plan.residency === "window" ? plan.slots : null,
+      // A video's slabs take long to decode, and several workers do it at once: more of them are asked for ahead.
+      ...(this._isLocalVideo(selected) && kind === "instance" ? { maxInFlight: 4, maxHeld: 5 } : {}),
       fetchSlab: (index) => {
         if (primed && primed.index === index) {
           const response = primed.response;

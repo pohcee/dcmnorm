@@ -1,6 +1,6 @@
-//! Video pixel data: MPEG-2 goes to our own codec (`video.rs`), H.264 and HEVC to FFmpeg, which is
+//! Video pixel data: MPEG-2 and H.264 go to our own codecs (`video.rs`), HEVC to FFmpeg, which is
 //! either linked in or the `ffmpeg` command. Without the feature `video-codec` everything goes to
-//! FFmpeg.
+//! FFmpeg, without `video-h264` the decoding of H.264.
 
 use dcmnorm_core::{DataElement, PrimitiveValue, VR};
 use dcmnorm_dictionary::tags;
@@ -28,17 +28,39 @@ pub(crate) fn without_fragmentable(uid: &str) -> &str {
         .unwrap_or(uid)
 }
 
-/// Why `uid` is not written, if it is a fragmentable variant: those are only read.
-pub(crate) fn refuse_fragmentable(uid: &str) -> Option<String> {
-    let base = without_fragmentable(uid);
-    (base != uid).then(|| format!("dcmnorm reads {uid} but does not write it; use {base} instead"))
+/// Why `uid` is not written, if it is one of those that are only read: the fragmentable variants,
+/// and H.264 for Blu-ray (`.103`) and in 3D (`.105`, `.106`), which ask for more of a stream than
+/// its level.
+pub(crate) fn refuse_read_only(uid: &str) -> Option<String> {
+    let written = match without_fragmentable(uid) {
+        "1.2.840.10008.1.2.4.103" => "1.2.840.10008.1.2.4.102",
+        "1.2.840.10008.1.2.4.105" | "1.2.840.10008.1.2.4.106" => "1.2.840.10008.1.2.4.104",
+        base => base,
+    };
+    (written != uid)
+        .then(|| format!("dcmnorm reads {uid} but does not write it; use {written} instead"))
 }
 
-/// Whether our own codec handles `uid`, so that FFmpeg has nothing to do with it.
-pub(crate) fn is_native_video(uid: &str) -> bool {
+/// Whether our own codec encodes `uid`.
+pub(crate) fn encodes_natively(uid: &str) -> bool {
+    cfg!(feature = "video-codec")
+        && matches!(
+            uid,
+            "1.2.840.10008.1.2.4.100"
+                | "1.2.840.10008.1.2.4.101"
+                | "1.2.840.10008.1.2.4.102"
+                | "1.2.840.10008.1.2.4.104"
+        )
+}
+
+/// Whether our own codec decodes `uid`, so that FFmpeg has nothing to do with it.
+pub(crate) fn decodes_natively(uid: &str) -> bool {
     #[cfg(feature = "video-codec")]
     {
-        video::video_codec_of(uid) == Some(dcmnorm_video::VideoCodec::Mpeg2)
+        use dcmnorm_video::VideoCodec;
+        let codec = video::video_codec_of(uid);
+        codec == Some(VideoCodec::Mpeg2)
+            || cfg!(feature = "video-h264") && codec == Some(VideoCodec::H264)
     }
     #[cfg(not(feature = "video-codec"))]
     {
@@ -110,7 +132,7 @@ fn stream_for_ffmpeg(object: &DefaultDicomObject) -> Result<(Vec<u8>, Option<Str
 /// scaled to Rows x Columns. How many there are is up to the stream, not to NumberOfFrames.
 pub fn decode_mpeg_pixel_data(object: &DefaultDicomObject) -> Result<Vec<u8>, String> {
     #[cfg(feature = "video-codec")]
-    if is_native_video(transfer_syntax_uid(object)) {
+    if decodes_natively(transfer_syntax_uid(object)) {
         return video::decode_all(&video::open(object)?).map(|(pixels, _)| pixels);
     }
     let shape = Shape::of(object)?;
@@ -144,7 +166,7 @@ pub(crate) fn decode_video_frame(
     frame: usize,
 ) -> Result<(Option<Vec<u8>>, usize), String> {
     #[cfg(feature = "video-codec")]
-    if is_native_video(transfer_syntax_uid(object)) {
+    if decodes_natively(transfer_syntax_uid(object)) {
         let video = video::open(object)?;
         let count = video.index.frame_count();
         let number = u32::try_from(frame).ok().filter(|&number| number < count);
@@ -168,7 +190,7 @@ pub(crate) fn allows_fragments(uid: &str) -> bool {
 #[cfg(not(target_arch = "wasm32"))] // Only for sending (`dimse`).
 pub(crate) struct TooLong {
     pub(crate) reason: String,
-    /// False if only NumberOfFrames says so, which may be wrong: that of H.264 and HEVC.
+    /// False if only NumberOfFrames says so, which may be wrong: that of HEVC.
     pub(crate) certain: bool,
 }
 
@@ -181,7 +203,7 @@ pub(crate) fn too_long_before_decoding(object: &DefaultDicomObject) -> Option<To
         return None;
     }
     #[cfg(feature = "video-codec")]
-    if is_native_video(uid) {
+    if decodes_natively(uid) {
         let reason = video::too_long_for_native(&video::open(object).ok()?)?;
         return Some(TooLong {
             reason,
@@ -228,7 +250,7 @@ pub(crate) fn too_long_for_native(frames: u64, shape: &Shape) -> Option<String> 
 /// Whether the video, decoded, fits into a file. Says nothing where only decoding would tell.
 pub(crate) fn check_fits_native(object: &DefaultDicomObject) -> Result<(), String> {
     #[cfg(feature = "video-codec")]
-    if is_native_video(transfer_syntax_uid(object)) && video_fragments(object).is_ok() {
+    if decodes_natively(transfer_syntax_uid(object)) && video_fragments(object).is_ok() {
         return video::check_fits_native(&video::open(object)?);
     }
     let _ = object;
@@ -241,11 +263,11 @@ pub fn encode_mpeg_pixel_data(
     target_uid: &str,
 ) -> Result<Vec<Vec<u8>>, String> {
     let target_uid = normalize_transfer_syntax_uid(target_uid);
-    if let Some(reason) = refuse_fragmentable(target_uid) {
+    if let Some(reason) = refuse_read_only(target_uid) {
         return Err(reason);
     }
     #[cfg(feature = "video-codec")]
-    if is_native_video(target_uid) {
+    if encodes_natively(target_uid) {
         return video::encode(object, target_uid).map(|stream| vec![stream]);
     }
     mpeg_impl::encode_mpeg_pixel_data(object, target_uid)
@@ -255,14 +277,7 @@ pub fn encode_mpeg_pixel_data(
 /// need it.
 pub fn can_encode_video(uid: &str) -> bool {
     let uid = normalize_transfer_syntax_uid(uid);
-    without_fragmentable(uid) == uid && (is_native_video(uid) || mpeg_impl::can_encode_video(uid))
-}
-
-/// Whether H.264 can be written here and now.
-#[cfg(feature = "video-codec")]
-pub(crate) fn can_write_h264() -> bool {
-    mpeg_impl::can_encode_video("1.2.840.10008.1.2.4.102")
-        && (cfg!(feature = "ffmpeg-codec-linked") || super::io::ffmpeg_available())
+    refuse_read_only(uid).is_none() && (encodes_natively(uid) || mpeg_impl::can_encode_video(uid))
 }
 
 /// The length of the native frames, without padding.
@@ -286,7 +301,7 @@ pub(crate) fn set_encoded_attributes(
     encoded: u64,
 ) {
     #[cfg(feature = "video-codec")]
-    if is_native_video(target_uid) {
+    if encodes_natively(target_uid) {
         video::set_encoded_attributes(object, target_uid);
     }
     // What `frames_to_encode` takes to mean one frame, not everything that reads it does.
@@ -343,6 +358,15 @@ fn mark_as_lossy(object: &mut DefaultDicomObject, uid: &str, ratio: f64) {
 /// does not get them: its ratio is not known, and absent attributes say no more than the video did.
 pub(crate) fn set_decoded_attributes(object: &mut DefaultDicomObject, length: usize) {
     set_eight_bits(object);
+    // Frames that claim to be stereo in other than H.264 are left and right in turn (PS3.3
+    // C.7.6.6.1.3). These are of one view, or hold both.
+    if says_stereo(object) == Some(true) && Views::of(object) != Views::Plain {
+        object.put(DataElement::new(
+            tags::STEREO_PAIRS_PRESENT,
+            VR::CS,
+            PrimitiveValue::from("NO"),
+        ));
+    }
     let Ok(shape) = Shape::of(object) else {
         return;
     };
@@ -359,6 +383,64 @@ pub(crate) fn set_decoded_attributes(object: &mut DefaultDicomObject, length: us
             VR::IS,
             PrimitiveValue::from(frames),
         ));
+    }
+}
+
+/// StereoPairsPresent, if it is there.
+fn says_stereo(object: &DefaultDicomObject) -> Option<bool> {
+    let text = object.get(tags::STEREO_PAIRS_PRESENT)?.to_str().ok()?;
+    Some(text.trim_matches(|c: char| c.is_whitespace() || c == '\0') == "YES")
+}
+
+/// The views of a video for stereo.
+#[derive(Clone, Copy, PartialEq)]
+enum Views {
+    /// One, or left and right frames in turn.
+    Plain,
+    /// The frames that are read are those of one view, and the stream has another.
+    OneOfTwo,
+    /// One, though the file says that there is another one.
+    OneMarkedStereo,
+    /// Each frame holds both.
+    Packed,
+}
+
+impl Views {
+    fn of(object: &DefaultDicomObject) -> Self {
+        let marked = says_stereo(object) == Some(true);
+        match without_fragmentable(transfer_syntax_uid(object)) {
+            // Stereo High Profile codes the second view apart from the first (PS3.5 8.2.9). Nothing
+            // here reads that one, FFmpeg included.
+            "1.2.840.10008.1.2.4.106" => {
+                #[cfg(feature = "video-codec")]
+                if video::has_second_view(object) {
+                    return Views::OneOfTwo;
+                }
+                if marked {
+                    return Views::OneMarkedStereo;
+                }
+                Views::Plain
+            }
+            // High Profile for 3D packs them (PS3.5 8.2.8).
+            "1.2.840.10008.1.2.4.105" => {
+                #[cfg(feature = "video-codec")]
+                let arrangement = video::frame_packing(object);
+                #[cfg(not(feature = "video-codec"))]
+                let arrangement = None;
+                match arrangement {
+                    Some(0..=4) => Views::Packed,
+                    // Left and right in turn.
+                    Some(5) => Views::Plain,
+                    // The stream says itself that it is 2D.
+                    Some(6) if marked => Views::OneMarkedStereo,
+                    Some(6) => Views::Plain,
+                    // It says nothing, or what the standard doesn't know.
+                    _ if marked => Views::Packed,
+                    _ => Views::Plain,
+                }
+            }
+            _ => Views::Plain,
+        }
     }
 }
 
@@ -462,6 +544,7 @@ pub struct VideoFrameClaim {
     /// Attributes with one value or item for each frame, and how many they have.
     per_frame: Vec<(&'static str, u64)>,
     by_ffmpeg: bool,
+    views: Views,
 }
 
 impl VideoFrameClaim {
@@ -483,7 +566,8 @@ impl VideoFrameClaim {
         Some(VideoFrameClaim {
             number_of_frames: DeclaredFrames::of(object),
             per_frame: per_frame.into_iter().filter(|(_, n)| *n > 0).collect(),
-            by_ffmpeg: !is_native_video(transfer_syntax_uid(object)),
+            by_ffmpeg: !decodes_natively(transfer_syntax_uid(object)),
+            views: Views::of(object),
         })
     }
 
@@ -493,20 +577,80 @@ impl VideoFrameClaim {
         self.note(DeclaredFrames::of(converted).count?, None)
     }
 
+    /// Whether `count` fits a video of which `held` frames are read. The frames of a stereo video
+    /// are left and right ones (PS3.3 C.7.6.6.1.3), so there should be twice as many. PS3.5 8.2.9
+    /// doesn't say so for streams that code the views apart, so the frames of one view are right, too.
+    fn agrees(&self, count: u64, held: u64) -> bool {
+        count == held || self.views == Views::OneOfTwo && count == 2 * held
+    }
+
+    /// Whether `count` may be that of two views, of which the stream has only one. Then nothing
+    /// tells this from a video that has lost half of its frames.
+    fn is_doubtful(&self, count: u64, held: u64) -> bool {
+        self.views == Views::OneMarkedStereo && count == 2 * held
+    }
+
+    /// What is wrong with the file itself, for the logic check.
+    #[cfg(feature = "video-codec")]
+    fn fault(mut self, held: u64, incomplete: Option<String>) -> Option<String> {
+        let per_frame = std::mem::take(&mut self.per_frame);
+        let wrong = per_frame
+            .into_iter()
+            .filter(|(_, n)| !self.agrees(*n, held));
+        self.per_frame = wrong.collect();
+        self.describe(held, incomplete)
+    }
+
+    /// What a user should know before relying on the frames.
     fn note(&self, held: u64, incomplete: Option<String>) -> Option<String> {
+        let held_frames = frames(held);
+        let views = match self.views {
+            Views::Plain => None,
+            Views::OneOfTwo => Some(format!(
+                "this is stereo video, and only one of its two views is read: {held_frames} for \
+                 one eye"
+            )),
+            Views::OneMarkedStereo => Some(format!(
+                "the file is marked as stereo, but its video stream holds only one view: \
+                 {held_frames}"
+            )),
+            Views::Packed => Some(
+                "this is stereo video with both views in each frame, so a frame is not the picture \
+                 for one eye"
+                    .to_owned(),
+            ),
+        };
+        let note = [views, self.describe(held, incomplete)];
+        note.into_iter()
+            .flatten()
+            .reduce(|a, b| format!("{a}. {b}"))
+    }
+
+    fn describe(&self, held: u64, incomplete: Option<String>) -> Option<String> {
         let mut note = Vec::new();
         let declared = self.number_of_frames.count;
-        if declared != Some(held) {
+        if !declared.is_some_and(|count| self.agrees(count, held)) {
             note.push(format!(
                 "{}, but the video stream holds {}; {held} is used",
                 self.number_of_frames,
                 frames(held)
             ));
-            if let Some(lost) = declared.and_then(|n| n.checked_sub(held)) {
-                note.push(format!(
-                    "{} may be missing from the video, and then the frames after a gap have lower \
-                     numbers than they should",
+            if declared.is_some_and(|count| self.is_doubtful(count, held)) {
+                note.push(
+                    "the other half may be a second view, which is not in the stream, or half of the \
+                     video is missing"
+                        .to_owned(),
+                );
+            } else if let Some(lost) = declared.and_then(|n| n.checked_sub(held)) {
+                let lost = if matches!(self.views, Views::OneOfTwo | Views::OneMarkedStereo) {
+                    // Of which view is anyone's guess.
+                    "frames".to_owned()
+                } else {
                     frames(lost)
+                };
+                note.push(format!(
+                    "{lost} may be missing from the video, and then the frames after a gap have \
+                     lower numbers than they should"
                 ));
             }
         }
@@ -534,19 +678,55 @@ impl VideoFrameClaim {
 
 /// What a user should know before relying on the frames of a video: that NumberOfFrames is not the
 /// number the stream holds (which is the one that counts when the video is converted or rendered),
-/// that per-frame attributes are for another number, or that the container has lost a part. Some
-/// losses leave no other trace.
+/// that per-frame attributes are for another number, that the container has lost a part, or what
+/// became of the views of a stereo video. Some losses leave no other trace.
 ///
 /// `None` if there is nothing to say, the object is no video, or its stream can't be read, which is
-/// an error elsewhere. H.264 and HEVC are decoded to count their frames.
+/// an error elsewhere. HEVC is decoded to count its frames.
 pub fn video_frame_count_note(object: &DefaultDicomObject) -> Option<String> {
     let claim = VideoFrameClaim::of(object)?;
     let (held, incomplete) = count_frames(object).ok()?;
     claim.note(held, incomplete)
 }
 
+/// What a user should know before converting `object` to `target_transfer_syntax_uid`, as the
+/// original can't be had back from the result: grey video becomes colour in H.264, with its window
+/// fixed in or ignored, and an odd Rows or Columns grows by one. Such a file of a grey-only SOP Class
+/// may be refused by strict readers.
+///
+/// `None` if there is nothing of the kind to say, as for a file that has that transfer syntax already:
+/// it stays as it is. Whether the conversion works is told by doing it.
+/// The pixels are only looked at, and decoded if need be, for grey video with a window.
+pub fn video_conversion_note(
+    object: &DefaultDicomObject,
+    target_transfer_syntax_uid: &str,
+) -> Option<String> {
+    #[cfg(feature = "video-codec")]
+    return video::conversion_note(object, target_transfer_syntax_uid);
+    #[cfg(not(feature = "video-codec"))]
+    {
+        let _ = (object, target_transfer_syntax_uid);
+        None
+    }
+}
+
+/// As [`video_conversion_note`], for a redaction: that encodes the video again also when
+/// `target_transfer_syntax_uid` is the one it has.
+pub fn video_redaction_note(
+    object: &DefaultDicomObject,
+    target_transfer_syntax_uid: &str,
+) -> Option<String> {
+    #[cfg(feature = "video-codec")]
+    return video::encoding_note(object, target_transfer_syntax_uid);
+    #[cfg(not(feature = "video-codec"))]
+    {
+        let _ = (object, target_transfer_syntax_uid);
+        None
+    }
+}
+
 /// What `--check-dicom-logic` says about a video that is counted without decoding it or calling
-/// FFmpeg: MPEG-2.
+/// FFmpeg: one that our own codec decodes.
 pub(super) struct QuickNote {
     pub(super) rule: &'static str,
     pub(super) message: String,
@@ -558,19 +738,24 @@ pub(super) struct QuickNote {
 /// The note for `--check-dicom-logic`. A stream that can't be read is a finding too: nothing else
 /// about its frames can be checked, and the file would not convert or render.
 pub(super) fn quick_frame_count_note(object: &DefaultDicomObject) -> Option<QuickNote> {
-    if !is_native_video(transfer_syntax_uid(object)) {
+    let uid = transfer_syntax_uid(object);
+    if !decodes_natively(uid) {
         return None;
     }
     let claim = VideoFrameClaim::of(object)?;
     #[cfg(feature = "video-codec")]
     {
-        let video = match video::open_typed(object) {
+        let opened = video::open_typed(object).and_then(|video| {
+            video.check_colour()?;
+            Ok(video)
+        });
+        let video = match opened {
             Ok(video) => video,
             // A fault in Rows, Columns or SamplesPerPixel is for the rules on those, not this one.
             Err(video::OpenError::Other(_)) => return None,
             Err(video::OpenError::Video(error)) => {
                 use dcmnorm_video::VideoError;
-                // Only valid MPEG-2 that uses something we don't read is no fault of the file.
+                // Only valid video that uses something we don't read is no fault of the file.
                 // Another codec (MPEG-1 included), junk and damage are.
                 let is_error = !matches!(
                     error,
@@ -578,17 +763,24 @@ pub(super) fn quick_frame_count_note(object: &DefaultDicomObject) -> Option<Quic
                 );
                 return Some(QuickNote {
                     rule: "pixel/video-stream-unreadable",
-                    message: format!("the MPEG-2 video stream can't be read: {error}"),
+                    message: format!(
+                        "the {} video stream can't be read: {}",
+                        video::name_of(uid),
+                        video::explained(&error)
+                    ),
                     is_error,
                     elements: vec![tags::PIXEL_DATA],
                 });
             }
         };
         let (held, incomplete) = (video.index.frame_count().into(), video.incomplete);
-        let frames_wrong = claim.number_of_frames.count != Some(held) || incomplete.is_some();
+        let counted = claim.number_of_frames.count;
+        let frames_wrong = !counted
+            .is_some_and(|n| claim.agrees(n, held) || claim.is_doubtful(n, held))
+            || incomplete.is_some();
         Some(QuickNote {
             rule: "pixel/video-frame-count-mismatch",
-            message: claim.note(held, incomplete)?,
+            message: claim.fault(held, incomplete)?,
             is_error: frames_wrong,
             elements: vec![tags::NUMBER_OF_FRAMES, tags::PIXEL_DATA],
         })
@@ -603,7 +795,7 @@ pub(super) fn quick_frame_count_note(object: &DefaultDicomObject) -> Option<Quic
 /// How many frames the object's stream holds, and what its container lost.
 fn count_frames(object: &DefaultDicomObject) -> Result<(u64, Option<String>), String> {
     #[cfg(feature = "video-codec")]
-    if is_native_video(transfer_syntax_uid(object)) {
+    if decodes_natively(transfer_syntax_uid(object)) {
         let video = video::open(object)?;
         return Ok((video.index.frame_count().into(), video.incomplete));
     }
@@ -620,8 +812,8 @@ fn count_frames(object: &DefaultDicomObject) -> Result<(u64, Option<String>), St
 
 /// An object to render from, and the note on its video ([`video_frame_count_note`]).
 ///
-/// FFmpeg decodes a whole video whichever frame is wanted, so H.264 and HEVC are decoded here, once
-/// for the frames and the note. Anything else comes back as it is. With `single_frame`, a video
+/// FFmpeg decodes a whole video whichever frame is wanted, so HEVC is decoded here, once for the
+/// frames and the note. Anything else comes back as it is. With `single_frame`, a video
 /// whose container has lost something is good enough, and the note says what.
 ///
 /// For the dcmnorm command only, and may change at any time.
@@ -632,7 +824,7 @@ pub fn prepare_video_for_rendering(
 ) -> Result<(DefaultDicomObject, Option<String>), TranscodeError> {
     let uid = transfer_syntax_uid(&object).to_owned();
     let claim = match VideoFrameClaim::of(&object) {
-        Some(claim) if !is_native_video(&uid) => claim,
+        Some(claim) if !decodes_natively(&uid) => claim,
         _ => {
             let note = video_frame_count_note(&object);
             return Ok((object, note));
@@ -1046,8 +1238,8 @@ pub mod mpeg_impl {
 /// Video transfer syntaxes through the `ffmpeg` command on `PATH`, for builds without FFmpeg
 /// linked in (the default). Nothing FFmpeg-related is compiled: the elementary stream goes to
 /// `ffmpeg` on stdin and raw frames come back on stdout (or the reverse for encoding), so the
-/// build stays fast and the binary starts on machines without FFmpeg. Only these transfer
-/// syntaxes need it; when `ffmpeg` is missing they fail with an error saying how to install it.
+/// build stays fast and the binary starts on machines without FFmpeg. Only what our own codecs don't
+/// do comes here; when `ffmpeg` is missing it fails with an error saying how to install it.
 ///
 /// The output matches the linked backend: frames scaled to Rows x Columns as GRAY8
 /// (SamplesPerPixel 1) or RGB24, concatenated in display order; encoding takes 8-bit native
@@ -1064,16 +1256,24 @@ pub mod mpeg_impl {
 
     use super::{frames_per_second, without_fragmentable, Shape};
 
-    /// Shown whenever the `ffmpeg` command can't be started.
-    #[cfg(feature = "video-codec")]
+    /// Shown whenever the `ffmpeg` command can't be started. `$what` is what isn't built in.
+    macro_rules! ffmpeg_not_found {
+        ($what:literal) => {
+            concat!(
+                $what,
+                " the `ffmpeg` command on PATH, and it was not found. Install FFmpeg (for example \
+                 `apt install ffmpeg`, `brew install ffmpeg` or `winget install ffmpeg`) and try \
+                 again."
+            )
+        };
+    }
+    #[cfg(feature = "video-h264")]
+    pub const FFMPEG_NOT_FOUND: &str = ffmpeg_not_found!("HEVC video needs");
+    #[cfg(all(feature = "video-codec", not(feature = "video-h264")))]
     pub const FFMPEG_NOT_FOUND: &str =
-        "MPEG-4 AVC/H.264 and HEVC transfer syntaxes need the `ffmpeg` command on PATH, \
-         and it was not found. Install FFmpeg (for example `apt install ffmpeg`, `brew install ffmpeg` \
-         or `winget install ffmpeg`) and try again.";
+        ffmpeg_not_found!("HEVC video and the reading of H.264 video need");
     #[cfg(not(feature = "video-codec"))]
-    pub const FFMPEG_NOT_FOUND: &str = "MPEG-2, MPEG-4 AVC/H.264 and HEVC transfer syntaxes need the `ffmpeg` command on PATH, \
-         and it was not found. Install FFmpeg (for example `apt install ffmpeg`, `brew install ffmpeg` \
-         or `winget install ffmpeg`) and try again.";
+    pub const FFMPEG_NOT_FOUND: &str = ffmpeg_not_found!("MPEG-2, H.264 and HEVC video need");
 
     /// `ffmpeg -f` name of the raw elementary stream format for a video transfer syntax (the
     /// same name works as the demuxer and the muxer, except MPEG-2's demuxer is `mpegvideo`).
@@ -1300,11 +1500,11 @@ mod tests {
     const COLS: u16 = 256;
     const FRAME_LEN: usize = ROWS as usize * COLS as usize * 3;
 
-    /// Whether this build and machine can write and read `ts_uid`. MPEG-2 needs nothing. H.264 and
-    /// HEVC need the `ffmpeg` command, as FFmpeg linked in has no encoder for them (see
-    /// `can_encode_video`); without it they are skipped (with a note), not failed.
+    /// Whether this build and machine can write and read `ts_uid`. What our own codecs write needs
+    /// nothing. The rest needs the `ffmpeg` command, as FFmpeg linked in has an encoder for MPEG-2
+    /// only (see `can_encode_video`); without it that is skipped (with a note), not failed.
     fn round_trip_possible(ts_uid: &str) -> bool {
-        if super::is_native_video(ts_uid) {
+        if super::encodes_natively(ts_uid) {
             return true;
         }
         if !super::can_encode_video(ts_uid) {
@@ -1412,12 +1612,8 @@ mod tests {
         object
     }
 
-    /// Three solid-color-band frames, each visually unambiguous, round-tripped through real
-    /// libx264 encode and libavcodec decode (not mocked). This is the primary regression test
-    /// for `split_into_access_units`: earlier in development, sending the whole 3-frame
-    /// bitstream to the decoder as a single packet decoded frame 0 correctly and then failed
-    /// with "decode_slice_header error" on every frame after - a bug a single-frame test can't
-    /// catch, which is why this uses three.
+    /// Three solid-color-band frames, each visually unambiguous, written by FFmpeg's real encoder
+    /// and read back by our own decoder (by FFmpeg in builds without it).
     #[test]
     fn h264_multi_frame_round_trip_preserves_frame_content_and_order() {
         if !round_trip_possible("1.2.840.10008.1.2.4.102") {
@@ -1602,6 +1798,30 @@ mod tests {
     fn missing_ffmpeg_command_says_how_to_install_it() {
         let result = super::mpeg_impl::run_program("dcmnorm-test-no-such-ffmpeg", &[], Vec::new());
         assert_eq!(result.unwrap_err(), super::mpeg_impl::FFMPEG_NOT_FOUND);
+    }
+
+    /// It names the video that needs the command in this build, and none that is built in.
+    #[cfg(not(feature = "ffmpeg-codec-linked"))]
+    #[test]
+    fn the_missing_ffmpeg_command_is_only_for_what_is_not_built_in() {
+        let text = super::mpeg_impl::FFMPEG_NOT_FOUND;
+        for (uid, name) in [
+            ("1.2.840.10008.1.2.4.100", "MPEG-2"),
+            ("1.2.840.10008.1.2.4.102", "H.264"),
+            ("1.2.840.10008.1.2.4.107", "HEVC"),
+        ] {
+            let (reads, writes) = (super::decodes_natively(uid), super::encodes_natively(uid));
+            assert_eq!(text.contains(name), !(reads && writes), "{name}: {text}");
+            let only_reading = text.contains(&format!("reading of {name}"));
+            assert_eq!(only_reading, writes && !reads, "{name}: {text}");
+            assert!(!text.contains(&format!("writing of {name}")), "{text}");
+        }
+        let expected = match (cfg!(feature = "video-codec"), cfg!(feature = "video-h264")) {
+            (_, true) => "HEVC video needs the",
+            (true, false) => "HEVC video and the reading of H.264 video need the",
+            (false, false) => "MPEG-2, H.264 and HEVC video need the",
+        };
+        assert!(text.starts_with(expected), "{text}");
     }
 
     /// MPEG-2 always encodes: with our own codec, or else with either kind of FFmpeg.

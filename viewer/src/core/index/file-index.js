@@ -20,6 +20,7 @@ import * as S from "../import/sources.js";
 import { metaTransferSyntax, normPath, MEDIA_STORAGE_DIRECTORY } from "../import/scan.js";
 import { providerFor, memorySpool } from "../providers/index.js";
 import { toCachedFrameIndex } from "./frame-index-cache.js";
+import { VIDEO_TRANSFER_SYNTAXES } from "../decode/video-ops.js";
 
 export { memorySpool };
 
@@ -156,13 +157,15 @@ function indexedHeader(item, env, source, size, base, opts) {
   }
   if (!(index.pixelDataOffset >= 0)) return null;
   const encapsulated = index.pixel ? index.pixel.encapsulated : index.method !== "native";
-  if (!index.complete) {
+  // A video cut short still plays up to there (and the pane says so); an image cut short could never decode.
+  const cutVideo = !index.complete && index.fragments > 0 && !!index.pixel && VIDEO_TRANSFER_SYNTAXES.has(index.pixel.transferSyntaxUid);
+  if (!index.complete && !cutVideo) {
     // An encapsulated value that doesn't start with an item is malformed, not cut short.
     return unreadable(encapsulated && index.unsupported && !index.fragments ? "unparseable" : "truncated");
   }
 
   // readJson's own reference: an encapsulated value without its Sequence Delimitation Item.
-  const pixelRef = { offset: index.valueOffset, length: encapsulated ? Math.max(0, index.valueLength - 8) : index.valueLength };
+  const pixelRef = { offset: index.valueOffset, length: encapsulated && index.complete ? Math.max(0, index.valueLength - 8) : index.valueLength };
   let metadata;
   try {
     if (pixelRef.length <= SMALL_PIXEL_DATA_BYTES && size <= opts.wholeReadMaxBytes) {

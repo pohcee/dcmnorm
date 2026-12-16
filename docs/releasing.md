@@ -10,8 +10,8 @@ One GitHub Actions workflow, [`.github/workflows/release.yml`](../.github/workfl
   and builds every CLI artifact for every platform (archives, `.deb` packages, CLI wheels, each
   smoke-tested), but publishes nothing. The bindings themselves (FFmpeg compiled from source) are
   built only for a tag or a manual run; the WebAssembly bundle and a Node addon without FFmpeg
-  are built on every run too, to check that the wasm texture exports, MPEG-2 decoder and DICOMDIR
-  writer return the Node binding's bytes (`bindings/wasm/test/texture-parity.mjs`,
+  are built on every run too, to check that the wasm texture exports, video decoders (MPEG-2 and
+  H.264) and DICOMDIR writer return the Node binding's bytes (`bindings/wasm/test/texture-parity.mjs`,
   `bindings/wasm/test/video-parity.mjs`, `bindings/wasm/test/dicomdir-parity.mjs`), and that
   pydicom and dcmtk read the DICOMDIR it writes as intended (`bindings/node/test/dicomdir.js` with
   `test/dicomdir/oracle.py`). When the video crate, the test clips or `scripts/video-reference.py`
