@@ -129,17 +129,30 @@
   const esc = (s) =>
     String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
+  // The reader's tab is kept where the host says (stores.preferences), else in this browser.
+  const settings = () => (DV.viewerConfig ? DV.viewerConfig.storage() : window.localStorage);
+  let chosen = false; // the reader picked a tab in this session: neither the host nor a late answer takes it away
+  let opened = null; // the tab the host's config last opened
+
   function rememberedTab() {
     try {
-      return window.localStorage.getItem(TAB_KEY);
+      return settings().getItem(TAB_KEY);
     } catch (err) {
       return null;
     }
   }
-  const readTab = () => normalizeTab(rememberedTab());
+  // The tabs the host's config leaves; the one to show first: the host's (config.panels.open), else the reader's last.
+  const offeredTabs = () => tabs().filter((t) => !DV.viewerConfig || !DV.viewerConfig.panelOff(t));
+  function firstTab() {
+    const there = offeredTabs();
+    const asked = DV.viewerConfig ? DV.viewerConfig.openPanel(there) : null;
+    if (asked) return asked;
+    const remembered = normalizeTab(rememberedTab());
+    return there.includes(remembered) || !there.length ? remembered : there[0];
+  }
   function writeTab(value) {
     try {
-      window.localStorage.setItem(TAB_KEY, value);
+      settings().setItem(TAB_KEY, value);
     } catch (err) {
       /* private window, blocked storage: the tab is just not remembered */
     }
@@ -158,7 +171,10 @@
       }
       if (pane) pane.hidden = !on;
     }
-    if (remember) writeTab(tab);
+    if (remember) {
+      chosen = true;
+      writeTab(tab);
+    }
     if (tab === "findings") render();
   }
 
@@ -199,6 +215,24 @@
     return `${tab}|${canInsert()}|${sel}|${list.map((r) => `${r.id}:${r.geom || 0}:${r.statsState || ""}:${r.text || ""}:${r.readOnly ? 1 : 0}`).join(",")}`;
   }
 
+  const canMeasure = () => !DV.viewerConfig || !DV.viewerConfig.toolOff("measure");
+  function measureHint() {
+    if (!canMeasure()) return "No measurements.";
+    const key = DV.viewerConfig ? DV.viewerConfig.keyFor("M") : "M";
+    return `No measurements yet. Use the Measure tool${key ? ` (${esc(key)})` : ""}.`;
+  }
+
+  // The host's config changed, or its preferences came.
+  function configChanged() {
+    if (!ctx) return;
+    const asked = DV.viewerConfig.openPanel(offeredTabs());
+    if (asked && asked !== opened) showTab(asked, { remember: false });
+    else if (!offeredTabs().includes(tab) || !chosen) showTab(firstTab(), { remember: false });
+    opened = asked;
+    ctx.sig = "";
+    render();
+  }
+
   function render() {
     if (!ctx) return;
     const list = records();
@@ -214,7 +248,7 @@
     const selected = c && c.measureOverlay ? c.measureOverlay.selectedId : null;
     const head = `<div class="fm-head">${icon("length")}<span>Measurements (${list.length})</span></div>`;
     if (!list.length) {
-      host.innerHTML = `${head}<div class="fm-hint">No measurements yet. Use the Measure tool (M).</div>`;
+      host.innerHTML = `${head}<div class="fm-hint">${measureHint()}</div>`;
       return;
     }
     const groups = groupMeasurements(list, seriesInfo);
@@ -226,7 +260,7 @@
             const text = d.short || label(r.type);
             const where = imageLabel(r);
             const owner = r.readOnly && r.owner ? ` <span class="fm-owner">(${esc(r.owner)})</span>` : "";
-            const del = r.readOnly ? "" : `<button type="button" class="fm-act fm-del" data-fm-delete="${esc(r.id)}" aria-label="Delete ${esc(label(r.type))} ${esc(text)}" title="Delete">&times;</button>`;
+            const del = r.readOnly || !canMeasure() ? "" : `<button type="button" class="fm-act fm-del" data-fm-delete="${esc(r.id)}" aria-label="Delete ${esc(label(r.type))} ${esc(text)}" title="Delete">&times;</button>`;
             const ins = insert && Ms && Ms.isMeasurable(r.type)
               ? `<button type="button" class="fm-act fm-insert" data-fm-insert="${esc(r.id)}" aria-label="Insert ${esc(text)} into the report" title="Insert into report"><span class="glyphicon glyphicon-share-alt" aria-hidden="true"></span></button>`
               : "";
@@ -325,7 +359,7 @@
         if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
         event.preventDefault();
         event.stopPropagation(); // not the viewer's image navigation
-        const list = tabs();
+        const list = offeredTabs();
         const next = list[(list.indexOf(tab) + (event.key === "ArrowRight" ? 1 : list.length - 1)) % list.length];
         showTab(next);
         const btn = DV.byId(`sidebar-tab-${next}`);
@@ -364,9 +398,11 @@
       if (tab === "findings" && signature(list) !== ctx.sig) render();
     }, 1000);
 
-    showTab(readTab(), { remember: false });
+    chosen = false;
+    showTab(firstTab(), { remember: false });
+    opened = DV.viewerConfig ? DV.viewerConfig.openPanel(offeredTabs()) : null;
     onEnable = (name) => {
-      if (ctx && rememberedTab() === name) showTab(name, { remember: false });
+      if (ctx && !chosen && firstTab() === name) showTab(name, { remember: false });
     };
     ctx.off = () => {
       if (typeof off === "function") off();
@@ -392,6 +428,7 @@
     showTab,
     currentTab: () => tab,
     showMeasurements,
+    configChanged,
     isActive: () => !!ctx,
   });
 });

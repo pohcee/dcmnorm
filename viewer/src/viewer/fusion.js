@@ -142,9 +142,10 @@ function fsnWindowText(low, high, scale) {
 // not in 3D), "info" (loading). The title (tooltip) holds every message the old panel showed.
 // state: { overlay: { modality, label, colormapLabel, opacity, hidden, state, transform, windowText, adjustOverlay,
 //          baseModality, message, notice } | null, base: { colormapLabel, windowText } | null, threeD }
-function fsnHudLine({ overlay = null, base = null, threeD = false } = {}) {
+// `plain`: the host's config hides the fusion tool: what the line says, without how to change it.
+function fsnHudLine({ overlay = null, base = null, threeD = false, plain = false } = {}) {
   const join = (parts) => parts.filter(Boolean).join(" · ");
-  const keys = "Click: colour map, opacity, window, hide, remove · H hide/show · [ ] or the wheel here: opacity";
+  const keys = plain ? "" : "Click: colour map, opacity, window, hide, remove · H hide/show · [ ] or the wheel here: opacity";
   if (overlay) {
     const ov = overlay;
     const pct = `${Math.round((Number(ov.opacity) || 0) * 100)}%`;
@@ -163,17 +164,20 @@ function fsnHudLine({ overlay = null, base = null, threeD = false } = {}) {
       join([`Opacity ${pct}`, ov.colormapLabel, ov.windowText]),
       `Window/Level drag adjusts ${ov.adjustOverlay ? ov.modality : ov.baseModality || "the base"} (Shift+drag: the other layer)`,
       threeD ? "Fusion shows on planes and the stack, not in 3D" : "",
-      ov.hidden && !stateText.startsWith("hidden") ? "Overlay hidden (H shows it)" : "",
+      ov.hidden && !stateText.startsWith("hidden") ? `Overlay hidden${plain ? "" : " (H shows it)"}` : "",
       ov.message, ov.notice, keys,
     ].filter(Boolean).join("\n");
     return { key, rest, title, tone };
   }
   if (base) {
     const key = `Colour: ${base.colormapLabel}`;
-    return { key, rest: base.windowText || "", title: [join([`Colour map ${base.colormapLabel}`, base.windowText]), "Click: colour map, remove colour"].join("\n"), tone: "" };
+    return { key, rest: base.windowText || "", title: [join([`Colour map ${base.colormapLabel}`, base.windowText]), plain ? "" : "Click: colour map, remove colour"].filter(Boolean).join("\n"), tone: "" };
   }
   return null;
 }
+
+// The host's config hides the tool (src/config/apply.js): what is fused is still said.
+const fsnToolOff = () => !!DV.viewerConfig && DV.viewerConfig.toolOff("fusion");
 
 // Opacity after a step of `delta` (0.1 = 10 points), kept on the 5% grid and in 0-100%.
 function fsnStepOpacity(opacity, delta) {
@@ -955,7 +959,7 @@ class PaneFusion {
       const types = event.dataTransfer && Array.from(event.dataTransfer.types || []);
       if (!types || !types.includes("application/json")) return;
       // The pane itself can't fuse (server tier, 3D, no volume): no zone, the whole pane replaces as before.
-      if (!depth && !PaneFusion.unavailableReason(controller, { overlay: true, geometry: false })) show();
+      if (!depth && !fsnToolOff() && !PaneFusion.unavailableReason(controller, { overlay: true, geometry: false })) show();
       depth++;
     });
     area.addEventListener("dragleave", () => { depth = Math.max(0, depth - 1); if (!depth) hide(); });
@@ -1033,7 +1037,7 @@ class PaneFusion {
     if (!node || node._fsnWheel) return;
     node._fsnWheel = true;
     node.addEventListener("wheel", (event) => {
-      if (!this.overlay) return; // a colour-only pane: the wheel scrolls as anywhere else
+      if (!this.overlay || fsnToolOff()) return; // a colour-only pane: the wheel scrolls as anywhere else
       event.preventDefault();
       event.stopPropagation();
       if (event.deltaY) this.stepOpacity(event.deltaY < 0 ? 0.05 : -0.05);
@@ -1089,6 +1093,7 @@ class PaneFusion {
       const s = this._overlayScale();
       return fsnHudLine({
         threeD,
+        plain: fsnToolOff(),
         overlay: {
           modality: ov.modality, label: ov.label, colormapLabel: (DV.cmFindColormap(ov.colormap) || {}).label || ov.colormap,
           opacity: ov.opacity, hidden: ov.hidden, state: ov.state, transform: ov.transform,
@@ -1099,7 +1104,7 @@ class PaneFusion {
       });
     }
     const s = this._baseScale();
-    return fsnHudLine({ threeD, base: { colormapLabel: (DV.cmFindColormap(this.baseColormap) || {}).label || this.baseColormap, windowText: s ? this._windowText(s.low, s.high, s.scale) : "" } });
+    return fsnHudLine({ threeD, plain: fsnToolOff(), base: { colormapLabel: (DV.cmFindColormap(this.baseColormap) || {}).label || this.baseColormap, windowText: s ? this._windowText(s.low, s.high, s.scale) : "" } });
   }
 
   // A message the old panel's status showed goes to the status bar once per change; a lost registration also toasts.
@@ -1111,6 +1116,10 @@ class PaneFusion {
     if (!text) return;
     this.controller.setStatusText(text);
     if (ov.message === "Registration lost: overlay hidden") this._toast(text);
+  }
+
+  configChanged() {
+    if (this.active) this._sync();
   }
 
   _sync() {
@@ -1142,7 +1151,7 @@ class PaneFusion {
         k.textContent = line.key;
         r.textContent = line.rest ? ` · ${line.rest}` : "";
         hud.title = line.title;
-        hud.setAttribute("aria-label", `${line.key}${line.rest ? ` · ${line.rest}` : ""}. Fusion menu`);
+        hud.setAttribute("aria-label", `${line.key}${line.rest ? ` · ${line.rest}` : ""}${fsnToolOff() ? "" : ". Fusion menu"}`);
         hud.setAttribute("data-tone", line.tone || "");
       }
       hud.classList.remove("hidden");
@@ -1172,7 +1181,8 @@ class PaneFusion {
     if (!s) { bar.hidden = true; return; }
     const colormap = ov ? ov.colormap : this.baseColormap;
     const dim = !!(ov && (ov.hidden || ov.state !== "ready" || !ov.transform || ov.transform.unconfirmed));
-    const key = [colormap, s.low, s.high, s.scale.unit, s.reason, dim].join("|");
+    const plain = fsnToolOff();
+    const key = [colormap, s.low, s.high, s.scale.unit, s.reason, dim, plain].join("|");
     bar.hidden = false;
     if (key === this._lastBar) return;
     this._lastBar = key;
@@ -1182,8 +1192,9 @@ class PaneFusion {
     bar.querySelector(".fusion-colorbar-low").textContent = fsnScaleLabel(s.low, s.scale);
     bar.querySelector(".fusion-colorbar-unit").textContent = s.scale.unit;
     const range = `${s.scale.unit ? `${s.scale.unit} ` : ""}${fsnScaleLabel(s.low, s.scale)} to ${fsnScaleLabel(s.high, s.scale)}`;
-    bar.title = [s.reason || range, "Click: colour map, opacity, window, hide, remove"].join("\n");
-    bar.setAttribute("aria-label", `Colour scale ${s.reason || range}. Fusion menu`);
+    if (DV.viewerConfig) DV.viewerConfig.paintLine(bar, plain);
+    bar.title = `${s.reason || range}${plain ? "" : "\nClick: colour map, opacity, window, hide, remove"}`;
+    bar.setAttribute("aria-label", `Colour scale ${s.reason || range}${plain ? "" : ". Fusion menu"}`);
   }
 }
 

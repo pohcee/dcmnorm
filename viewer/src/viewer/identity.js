@@ -5,6 +5,8 @@
 //   DVIdentity.ensure(identity, { doc, prefill? }) -> Promise<{ name, id?, key }>: the current identity, else #dv-identity-modal asks
 //                                             for a name (trimmed, at most 64 characters; Save and Cancel); Cancel rejects
 //                                             with an AbortError. key = (id || name).toLowerCase(): the `by` / marker `user`.
+//                                             identity.note(), if it has one: what the dialog says besides ("" for nothing)
+//   DVIdentity.dismiss()                   -> ends the dialog that is open as Cancel does
 //   DVIdentity.forSession()                -> the host's identity plugin when DcmnormViewer.can("identity"), else the local one
 // Plain global (classic script, after hooks.js); module.exports under node for tests.
 (function (root) {
@@ -118,16 +120,26 @@
     });
   }
 
-  function ask(doc, prefill) {
+  function ask(doc, prefill, note) {
     var find = function (id) { return doc && (DV.byId ? DV.byId(id, doc) : doc.getElementById(id)); };
     var modal = find("dv-identity-modal");
     var input = find("dv-identity-name");
     var save = find("dv-identity-save");
     var cancel = find("dv-identity-cancel");
     if (!modal || !input || !save || !cancel) return Promise.reject(new Error("the page has no #dv-identity-modal"));
+    var line = find("dv-identity-note");
     return whenHidden(modal).then(function () {
+      if (line) {
+        line.textContent = note || "";
+        line.hidden = !note;
+      }
       return prompt(modal, input, save, cancel, prefill);
     });
+  }
+
+  var dismissOpen = null;
+  function dismiss() {
+    if (dismissOpen) dismissOpen();
   }
 
   function prompt(modal, input, save, cancel, prefill) {
@@ -135,6 +147,7 @@
       var stopWatching = null;
       function done() {
         if (stopWatching) stopWatching();
+        if (dismissOpen === onCancel) dismissOpen = null;
         save.removeEventListener("click", onSave);
         cancel.removeEventListener("click", onCancel);
         input.removeEventListener("keydown", onKey);
@@ -158,6 +171,7 @@
       input.addEventListener("keydown", onKey);
       input.value = clean(prefill);
       stopWatching = onDismissed(modal, onCancel);
+      dismissOpen = onCancel;
       setShown(modal, true);
       if (typeof input.focus === "function") input.focus();
     });
@@ -173,7 +187,8 @@
       .then(function (who) {
         if (who && who.name) return withKey(who);
         if (DV.root !== page) throw abortError(); // the viewer that asked is closed: the next one's prompt is not its
-        return ask(doc, options && options.prefill).then(function (given) {
+        var note = identity && typeof identity.note === "function" ? identity.note() : "";
+        return ask(doc, options && options.prefill, note).then(function (given) {
           if (identity && typeof identity.set === "function") identity.set(given.name);
           return withKey(given);
         });
@@ -191,7 +206,7 @@
     return shared;
   }
 
-  var api = { STORAGE_KEY: STORAGE_KEY, local: local, ensure: ensure, forSession: forSession };
+  var api = { STORAGE_KEY: STORAGE_KEY, local: local, ensure: ensure, dismiss: dismiss, forSession: forSession };
   if (root) root.DVIdentity = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof window !== "undefined" ? window : null);

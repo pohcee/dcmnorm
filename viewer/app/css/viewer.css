@@ -9,6 +9,7 @@ body {
   height: 100%;
   background: var(--bg-darker);
   color: var(--text-light);
+  font-family: var(--dv-font, "Helvetica Neue", Helvetica, Arial, sans-serif);
   outline: none;
 }
 
@@ -25,6 +26,12 @@ body.embedded-viewer .viewer-shell {
 
 body.embedded-viewer nav.navbar {
   display: none;
+}
+
+/* What the host's config hides (src/config/apply.js), whatever else says it shows. */
+[data-dv-off],
+.hud-quality-lossless[data-dv-unasked] {
+  display: none !important;
 }
 
 .viewer-shell {
@@ -52,6 +59,11 @@ body.embedded-viewer nav.navbar {
   background: #6b4510;
   color: #fff;
   font-size: 14px;
+}
+
+/* No panel left in the sidebar: its place is the images'. */
+.viewer-shell.no-sidebar {
+  grid-template-columns: 0 minmax(0, 1fr);
 }
 
 .viewer-card {
@@ -85,7 +97,7 @@ body.embedded-viewer nav.navbar {
 }
 
 .sidebar-tabs .btn.active {
-  background: rgba(0, 123, 255, 0.25);
+  background: color-mix(in srgb, var(--primary-color) 25%, transparent);
   color: #fff;
   box-shadow: none;
 }
@@ -275,7 +287,7 @@ body.embedded-viewer nav.navbar {
 }
 
 .viewer-toolbar-actions .btn.active {
-  background: rgba(0, 123, 255, 0.25);
+  background: color-mix(in srgb, var(--primary-color) 25%, transparent);
   border-color: var(--primary-color);
   color: #fff;
 }
@@ -814,6 +826,11 @@ body.embedded-viewer nav.navbar {
   font-size: 11px;
 }
 
+/* The one a host asked for (session.hanging.edit). */
+.hp-manage-row.hp-manage-current {
+  border-left: 3px solid var(--primary-color);
+}
+
 .hp-manage-row .hp-manage-actions {
   margin-top: 4px;
 }
@@ -1044,7 +1061,7 @@ body.embedded-viewer nav.navbar {
 
 .thumb-item.active {
   border-color: var(--primary-color);
-  box-shadow: 0 0 0 2px rgba(0, 123, 255, 0.25);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary-color) 25%, transparent);
 }
 
 .thumb-item .line-small {
@@ -1473,7 +1490,7 @@ body.embedded-viewer nav.navbar {
 }
 
 .thumb-item.selected {
-  box-shadow: 0 0 0 2px rgba(0, 123, 255, 0.6), 0 0 0 4px rgba(0, 123, 255, 0.15);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary-color) 60%, transparent), 0 0 0 4px color-mix(in srgb, var(--primary-color) 15%, transparent);
 }
 
 .viewport-area {
@@ -1531,6 +1548,41 @@ body.embedded-viewer nav.navbar {
   border-radius: 4px;
 }
 
+/* A host's own choice of the corners' text (config.overlay, src/config/apply.js): a corner with text has the scrim. */
+[data-dv-overlay] .viewport-hud-top-left.has-content,
+[data-dv-overlay] .viewport-hud-bottom-left.has-content,
+[data-dv-overlay] .viewport-hud-bottom-right.has-content {
+  background: none;
+}
+
+[data-dv-overlay] .viewport-hud[data-dv-text] {
+  background: rgba(0, 0, 0, 0.55);
+  padding: 3px 6px;
+  border-radius: 4px;
+  max-width: 42%;
+}
+
+[data-dv-overlay] .viewport-hud-top-right,
+[data-dv-overlay] .viewport-hud-bottom-right {
+  text-align: right;
+}
+
+[data-dv-overlay] .viewport-hud-top-right > *,
+[data-dv-overlay] .viewport-hud-bottom-right > * {
+  margin-left: auto;
+}
+
+.viewport-hud .hud-field {
+  color: #cfd8e6;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.viewport-hud .hud-field:empty {
+  display: none;
+}
+
 .viewport-hud .hud-title {
   font-weight: 600;
   overflow: hidden;
@@ -1579,6 +1631,13 @@ body.embedded-viewer nav.navbar {
 .viewport-hud .hud-link:hover .hud-link-text,
 .viewport-hud .hud-link:focus-visible .hud-link-text {
   text-decoration: underline;
+}
+
+/* The line of a tool the host has hidden: what it says stays, as text. */
+.viewport-area [data-dv-plain],
+.viewport-area [data-dv-plain] * {
+  cursor: default;
+  text-decoration: none !important;
 }
 
 .viewport-hud .hud-nav-row {
@@ -2032,7 +2091,7 @@ body.embedded-viewer nav.navbar {
 }
 
 .measure-tool-grid .btn.active {
-  background: rgba(0, 123, 255, 0.25);
+  background: color-mix(in srgb, var(--primary-color) 25%, transparent);
   border-color: var(--primary-color);
   color: #fff;
 }
@@ -2960,6 +3019,11 @@ a.sr-image-link {
   .viewer-shell {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto auto 35vh 1fr;
+  }
+
+  .viewer-shell.no-sidebar {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto 0 1fr;
   }
 
   .viewer-card-series {
