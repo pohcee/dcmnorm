@@ -113,6 +113,43 @@ test("the readout beside the pointer changes at the pixel's edge", async ({ page
   }
 });
 
+// Bright from column 5 and row 4 on: with the window about the middle, the edge between dark and bright on screen is where
+// column 5 and row 4 begin, also when it is drawn by blending the two pixels.
+const CORNER = { value: (c, r) => (c >= 5 && r >= 4 ? 1000 : 0) };
+
+// Where pane 0's canvas turns bright, in CSS px from its left and top edge: along the row through (inside) and the column.
+const brightFrom = (page, [insideX, insideY]) =>
+  page.evaluate(([x0, y0]) => {
+    const c = globalThis.DV.viewportGrid.controllers[0];
+    const canvas = c.getGpuCanvasElement();
+    const box = c.$root.find(".viewport-area")[0].getBoundingClientRect();
+    const k = canvas.width / box.width;
+    const g = new OffscreenCanvas(canvas.width, canvas.height).getContext("2d");
+    g.drawImage(canvas, 0, 0);
+    const { data } = g.getImageData(0, 0, canvas.width, canvas.height);
+    const bright = (x, y) => data[4 * (Math.floor(y) * canvas.width + Math.floor(x))] >= 128;
+    let x = 0;
+    while (x < canvas.width && !bright(x, y0 * k)) x += 1;
+    let y = 0;
+    while (y < canvas.height && !bright(x0 * k, y)) y += 1;
+    return [x / k, y / k];
+  }, [insideX, insideY]);
+
+for (const dpr of [1, 2]) {
+  test.describe(`at ${dpr} device pixel${dpr > 1 ? "s" : ""} per px`, () => {
+    test.use({ deviceScaleFactor: dpr });
+    test("a frame of a stack's texture is drawn in the same place", async ({ page }, testInfo) => {
+      await openGrid(page, testInfo, { modality: "OT", ...CORNER });
+      await show(page, 3, "stack");
+      const area = await pane(page);
+      const at = (p) => placeOf({ ...area, x: 0, y: 0 }, p);
+      const [x, y] = await brightFrom(page, at([12.5, 9.5]));
+      expect(Math.abs(x - at([5, 4])[0])).toBeLessThan(1.1);
+      expect(Math.abs(y - at([5, 4])[1])).toBeLessThan(1.1);
+    });
+  });
+}
+
 test("the crosshair is the same point of the patient in two linked panes of other pixel sizes", async ({ page }, testInfo) => {
   const first = { rowMm: 4, colMm: 2, origin: [0, 0, 0] };
   const second = { rowMm: 1.5, colMm: 2.5, origin: [-6, 8, 0] };

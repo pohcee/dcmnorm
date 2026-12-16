@@ -1326,7 +1326,11 @@ class GpuVolumeRenderer {
    * pixels (screen space, centered), `zoom` is a plain scale factor (1.0 = one texel per output
    * pixel at devicePixelRatio 1).
    *
-   * params: { panX = 0, panY = 0, zoom = 1, windowCenter, windowWidth }
+   * params: { panX = 0, panY = 0, zoom = 1, windowCenter, windowWidth, centred = false }
+   * `centred` puts each grey sample at the middle of its pixel's area, where the rest of the viewer (overlays,
+   * measurements, probe, the rendered image, a colour frame) has it. Without it a sample is at its pixel's top-left
+   * corner, so the picture is half a pixel up and to the left: movie-save.js, which draws one output pixel per texel,
+   * allows for that itself.
    */
   drawFrame(params) {
     const gl = this.gl;
@@ -1354,6 +1358,7 @@ class GpuVolumeRenderer {
     gl.uniform2f(u.uCanvasSize, this.canvas.width, this.canvas.height);
     gl.uniform2f(u.uPan, params.panX || 0, params.panY || 0);
     gl.uniform1f(u.uZoom, params.zoom || 1);
+    gl.uniform1f(u.uSampleAt, params.centred ? 0.5 : 0);
 
     const windowCenter = params.windowCenter != null ? params.windowCenter : meta.defaultWindowCenter;
     const windowWidth = params.windowWidth != null ? params.windowWidth : meta.defaultWindowWidth;
@@ -1401,7 +1406,7 @@ class GpuVolumeRenderer {
    * uploadStackTexture received it in - e.g. the caller's own selectedFrameIndex/
    * selectedSeriesImageIndex, so this must never be re-derived or assumed here).
    *
-   * params: { layer, panX = 0, panY = 0, zoom = 1, windowCenter, windowWidth }
+   * params: { layer, panX = 0, panY = 0, zoom = 1, windowCenter, windowWidth, centred = false }
    */
   drawStackFrame(params) {
     const gl = this.gl;
@@ -1431,6 +1436,7 @@ class GpuVolumeRenderer {
     gl.uniform2f(u.uCanvasSize, this.canvas.width, this.canvas.height);
     gl.uniform2f(u.uPan, params.panX || 0, params.panY || 0);
     gl.uniform1f(u.uZoom, params.zoom || 1);
+    gl.uniform1f(u.uSampleAt, params.centred ? 0.5 : 0);
 
     const layerDefaults = this.stackLayerDefaults(layer);
     const windowCenter = params.windowCenter != null ? params.windowCenter : layerDefaults.windowCenter;
@@ -3492,7 +3498,7 @@ void main() {
 
 const FRAME_UNIFORM_NAMES = [
   "uFrame", "uFrameDims", "uRescaleSlope", "uRescaleIntercept", "uCanvasSize",
-  "uPan", "uZoom", "uWindowCenter", "uWindowWidth", "uInvert",
+  "uPan", "uZoom", "uSampleAt", "uWindowCenter", "uWindowWidth", "uInvert",
 ];
 
 const FRAME_FS = `#version 300 es
@@ -3507,6 +3513,7 @@ uniform float uRescaleIntercept;
 uniform vec2 uCanvasSize;
 uniform vec2 uPan;
 uniform float uZoom;
+uniform float uSampleAt; // where in its pixel a sample is: 0.5 = the middle
 uniform float uWindowCenter;
 uniform float uWindowWidth;
 uniform bool uInvert;
@@ -3550,7 +3557,7 @@ void main() {
     return;
   }
 
-  float value = sampleBilinear(texelXY);
+  float value = sampleBilinear(texelXY - uSampleAt);
   float physicalValue = value * uRescaleSlope + uRescaleIntercept;
   float intensity = applyVoiWindow(physicalValue, uWindowCenter, uWindowWidth, uInvert);
   fragColor = vec4(intensity, intensity, intensity, 1.0);
@@ -3559,7 +3566,7 @@ void main() {
 
 const STACK_UNIFORM_NAMES = [
   "uStack", "uStackDims", "uLayer", "uRescaleSlope", "uRescaleIntercept", "uCanvasSize",
-  "uPan", "uZoom", "uWindowCenter", "uWindowWidth", "uInvert",
+  "uPan", "uZoom", "uSampleAt", "uWindowCenter", "uWindowWidth", "uInvert",
 ];
 
 // Same pan/zoom/window-level shader as FRAME_FS, generalized to pick one layer out of a
@@ -3581,6 +3588,7 @@ uniform float uRescaleIntercept;
 uniform vec2 uCanvasSize;
 uniform vec2 uPan;
 uniform float uZoom;
+uniform float uSampleAt; // where in its pixel a sample is: 0.5 = the middle
 uniform float uWindowCenter;
 uniform float uWindowWidth;
 uniform bool uInvert;
@@ -3620,7 +3628,7 @@ void main() {
     return;
   }
 
-  float value = sampleBilinear(texelXY);
+  float value = sampleBilinear(texelXY - uSampleAt);
   float physicalValue = value * uRescaleSlope + uRescaleIntercept;
   float intensity = applyVoiWindow(physicalValue, uWindowCenter, uWindowWidth, uInvert);
   fragColor = vec4(intensity, intensity, intensity, 1.0);

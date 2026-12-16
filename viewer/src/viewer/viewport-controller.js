@@ -3938,7 +3938,7 @@ class ViewportController {
         const windowCenter = effectiveWindowCenter != null ? effectiveWindowCenter : layerDefaults.windowCenter;
         const windowWidth = effectiveWindowWidth != null ? effectiveWindowWidth : layerDefaults.windowWidth;
         renderer.resize();
-        renderer.drawStackFrame({ layer: stackLayer, zoom: this._gpuFrameFitZoom(renderer, stackMeta), windowCenter, windowWidth });
+        renderer.drawStackFrame({ layer: stackLayer, zoom: this._gpuFrameFitZoom(renderer, stackMeta), centred: true, windowCenter, windowWidth });
         this.showGpuCanvas();
         this.applyViewerImageState();
         this.applyPresentationStateVisualsForCurrentImage(selected);
@@ -3981,7 +3981,7 @@ class ViewportController {
         const windowCenter = effectiveWindowCenter != null ? effectiveWindowCenter : frameMeta.defaultWindowCenter;
         const windowWidth = effectiveWindowWidth != null ? effectiveWindowWidth : frameMeta.defaultWindowWidth;
         renderer.resize();
-        renderer.drawFrame({ zoom: this._gpuFrameFitZoom(renderer, frameMeta), windowCenter, windowWidth });
+        renderer.drawFrame({ zoom: this._gpuFrameFitZoom(renderer, frameMeta), centred: true, windowCenter, windowWidth });
         this.showGpuCanvas();
         this.applyViewerImageState();
         this.applyPresentationStateVisualsForCurrentImage(selected);
@@ -4960,7 +4960,7 @@ class ViewportController {
     const windowCenter = asked ? asked.center : layerDefaults.windowCenter;
     const windowWidth = asked ? asked.width : layerDefaults.windowWidth;
     renderer.resize();
-    renderer.drawStackFrame({ layer, zoom: this._gpuFrameFitZoom(renderer, stackMeta), windowCenter, windowWidth });
+    renderer.drawStackFrame({ layer, zoom: this._gpuFrameFitZoom(renderer, stackMeta), centred: true, windowCenter, windowWidth });
     this.showGpuCanvas();
     this.applyViewerImageState();
     this.applyPresentationStateVisualsForCurrentImage(currentSelected);
@@ -5136,7 +5136,7 @@ class ViewportController {
       shownMeta = fromVolume;
     } else {
       renderer.resize();
-      renderer.drawFrame({ zoom: this._gpuFrameFitZoom(renderer, frameMeta), windowCenter, windowWidth });
+      renderer.drawFrame({ zoom: this._gpuFrameFitZoom(renderer, frameMeta), centred: true, windowCenter, windowWidth });
     }
     // Draw first, reveal after - see ViewportController.getGpuCanvasElement's own doc for why
     // this order (not ensureGpuRenderer showing the canvas up front) is what avoids a visible
