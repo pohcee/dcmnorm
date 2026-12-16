@@ -11,7 +11,9 @@
 //                                    "complete" | "partial"}. Called again for a study: these objects are added
 //   arrive(object, available?)       its first `available` bytes (default: all) are there
 //   revoke(studyUid, reason)         the study is taken back ("access")
-//   clear(studyUid)                  deletes the study's files; rejects while one of them is open
+//   prepare(studyUid, assets)        PreparedAssets are in the study's prepared store, as the host's own preparing would put
+//                                    them; called again: those with the same key take the place of the ones before
+//   clear(studyUid)                  deletes the study's files, and its assets; rejects while a file is open
 // All but `storage` may return a Promise. Objects are TestObjects (synthetic.js). Every case has a study of its own.
 //
 // The cases' ids are the numbers of the list in the contract; those that aren't here need what the viewer doesn't do yet.
@@ -20,10 +22,26 @@ import { createFakeStorage } from "./fake-storage.js";
 import { opfsDisk } from "./disks.js";
 import { viewerPage } from "./page.js";
 import { seeded } from "./random.js";
-import { summaryOf, syntheticStudy } from "./synthetic.js";
+import { corrected, summaryOf, syntheticImage, syntheticStudy, uid } from "./synthetic.js";
 
 const RELEASED_MS = 2000; // after close and revoked (contract 3.2)
-const near = (level, want) => level !== null && Math.abs(level - want) <= 2;
+// What dcmnorm-wasm can write of the transfer syntaxes that the viewer reads, and whether their frames are stored prepared.
+const HTJ2K = "1.2.840.10008.1.2.4.201";
+const SYNTAXES = [
+  ["1.2.840.10008.1.2.1", false], // Explicit VR Little Endian
+  ["1.2.840.10008.1.2", false], // Implicit VR Little Endian
+  ["1.2.840.10008.1.2.2", false], // Explicit VR Big Endian
+  ["1.2.840.10008.1.2.1.99", false], // Deflated
+  ["1.2.840.10008.1.2.4.80", true], // JPEG-LS
+  ["1.2.840.10008.1.2.4.81", true], // JPEG-LS near-lossless
+  ["1.2.840.10008.1.2.4.90", true], // JPEG 2000 lossless
+  ["1.2.840.10008.1.2.4.91", true], // JPEG 2000
+  ["1.2.840.10008.1.2.4.110", true], // JPEG XL lossless
+  [HTJ2K, true], // HTJ2K lossless
+  ["1.2.840.10008.1.2.4.203", true], // HTJ2K
+];
+// `by`: 4 where the images are stored with a loss.
+const near = (level, want, by = 2) => level !== null && Math.abs(level - want) <= by;
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function check(ok, what) {
@@ -32,12 +50,13 @@ function check(ok, what) {
 
 // ---- one case's surroundings ------------------------------------------------------------------------------------------------
 
-// The storage, with every handle noted: {handle, closed}. `deaf`: no event reaches the viewer.
-function watched(storage, { deaf = false } = {}) {
+// The storage, with every handle noted: {closed, read: the SOPs whose files were asked for}. `deaf`: no event reaches the
+// viewer. `prepared`: the store that the viewer is given in place of the host's (null: none).
+function watched(storage, { deaf = false, prepared } = {}) {
   const handles = [];
   const open = async (...args) => {
     const handle = await storage.open(...args);
-    const note = { closed: false };
+    const note = { closed: false, read: [] };
     handles.push(note);
     return new Proxy(handle, {
       get(target, name) {
@@ -48,6 +67,13 @@ function watched(storage, { deaf = false } = {}) {
           };
         }
         if (name === "subscribe" && deaf) return () => () => {};
+        if (name === "prepared" && prepared !== undefined) return prepared || undefined;
+        if (name === "readable") {
+          return (sop) => {
+            note.read.push(sop);
+            return target.readable(sop);
+          };
+        }
         const value = target[name];
         return typeof value === "function" ? value.bind(target) : value;
       },
@@ -94,9 +120,69 @@ class Kit {
     }
   }
 
+  // A study of one object of two frames for each [transfer syntax, levels], each in a series of its own: this case's.
+  async compressed(list) {
+    const { loadWasmModule } = await import("../core/decode/wasm-module.js");
+    const wasm = await loadWasmModule();
+    const { studyUid } = this.made;
+    const objects = list.map(([transferSyntax, levels], i) => {
+      const series = uid(...studyUid.split(".").slice(-1), i + 1);
+      const object = syntheticImage({ study: studyUid, series, sop: `${series}.1`, seriesNumber: i + 1, levels });
+      const bytes = wasm.transcode(object.bytes, transferSyntax);
+      return { ...object, transferSyntax, bytes, size: bytes.length };
+    });
+    this.made = { studyUid, objects };
+    return objects;
+  }
+
+  // run(handle) with a study handle of the host's own.
+  async withHandle(run) {
+    const handle = await this.host.storage.open(this.made.studyUid);
+    try {
+      return await run(handle);
+    } finally {
+      handle.close();
+    }
+  }
+
+  // The study prepared as a host does it. `correct`: what is made of each header first.
+  assets(correct = (dicom) => dicom) {
+    return this.withHandle(async (handle) => {
+      const { createPreparer } = await import("../prepare/index.js");
+      const preparer = createPreparer({ workers: 2 });
+      try {
+        const { instances, listing } = await handle.snapshot();
+        const headers = [];
+        for await (const { sop, dicom } of handle.headers(instances.map((i) => i.sop))) headers.push({ sop, dicom: correct(dicom) });
+        const assets = [];
+        for (const item of preparer.plan(instances, headers, listing)) assets.push(...(await preparer.run(item, { handle })));
+        return assets;
+      } finally {
+        preparer.close();
+      }
+    });
+  }
+
+  // Every frame of every series as the first pane shows it.
+  async pictures() {
+    const { objects } = this.made;
+    const { page } = this;
+    await this.until(() => page.series().length === objects.length, "every series is laid out");
+    const pictures = [];
+    for (const [i, object] of objects.entries()) {
+      page.open(i);
+      for (const [k, level] of object.levels.entries()) {
+        if (k > 0) page.scroll();
+        await this.shows(level, `frame ${k + 1} in ${object.transferSyntax}`, 0, 4);
+        pictures.push({ what: `frame ${k + 1} in ${object.transferSyntax}`, ...page.picture() });
+      }
+    }
+    return pictures;
+  }
+
   // Pane n shows the image of this level.
-  shows(level, what, n = 0) {
-    return this.until(() => near(this.page.level(n), level), `${what} (level ${level}) is shown, pane ${n} has ${this.page.level(n)}`);
+  shows(level, what, n = 0, by = 2) {
+    return this.until(() => near(this.page.level(n), level, by), `${what} (level ${level}) is shown, pane ${n} has ${this.page.level(n)}`);
   }
 
   whole(what = "the study is whole") {
@@ -180,6 +266,86 @@ async function partialMultiframe(kit) {
   await kit.shows(multiframe.levels[2], "the third frame once it is there");
 }
 
+async function preparedAndNot(kit) {
+  // Levels that no two frames share.
+  const objects = await kit.compressed(SYNTAXES.map(([syntax], i) => [syntax, [30 + 18 * i, 39 + 18 * i]]));
+  await kit.list();
+  await kit.arrive(objects);
+  await kit.open({ prepared: null });
+  const unprepared = await kit.pictures();
+  await kit.session.close();
+  await kit.host.prepare(kit.made.studyUid, await kit.assets());
+  await kit.open();
+  const prepared = await kit.pictures();
+  const read = new Set(kit.handles.at(-1).flatMap((note) => note.read));
+  for (const [i, [syntax, isStored]] of SYNTAXES.entries()) {
+    check(!isStored || !read.has(objects[i].sop), `the image in ${syntax} comes from the prepared store, not from its file`);
+  }
+  for (const [i, { what, width, height, data }] of unprepared.entries()) {
+    const other = prepared[i];
+    check(other.width === width && other.height === height && data.every((v, at) => v === other.data[at]), `${what} looks the same, prepared and not`);
+  }
+}
+
+async function staleAssets(kit) {
+  const { page, host } = kit;
+  const what = ["format", "content", "headerContent", "length"];
+  const objects = await kit.compressed(what.map((_, i) => [HTJ2K, [60 + 20 * i, 70 + 20 * i]]));
+  await kit.list();
+  await kit.arrive(objects);
+  // The assets of other bytes and of an older header: the images are nearly white, and the patient is another one.
+  const stale = (await kit.assets((dicom) => corrected(dicom, { "00100010": "OTHER^PATIENT" }))).map((asset) => {
+    const { key, format, from, bytes } = asset;
+    const wrong = what[objects.findIndex((o) => o.series === key.uid || o.sop === key.uid)];
+    const differs = (name) => from.map((f) => ({ ...f, [name]: `${f[name]}-before` }));
+    // An index alone has a header.
+    const isOld = wrong === "headerContent" && key.kind !== "index" ? "content" : wrong;
+    return {
+      ...asset,
+      wrong: isOld,
+      format: isOld === "format" ? format.replace(/\d+$/, "0") : format,
+      from: isOld === "content" || isOld === "headerContent" ? differs(isOld) : from,
+      bytes: (key.kind === "index" ? bytes : new Uint8Array(bytes.byteLength).fill(0xdc).buffer).slice(0, isOld === "length" ? bytes.byteLength >> 1 : undefined),
+    };
+  });
+  const nameOf = ({ kind, uid: of, params = null }) => JSON.stringify([kind, of, params]);
+  // The host's store doesn't give them.
+  const kept = stale.filter((asset) => asset.wrong !== "length");
+  await host.prepare(kit.made.studyUid, kept.map(({ wrong, ...asset }) => asset));
+  await kit.withHandle(async (handle) => {
+    check(handle.prepared, "the study has a prepared store");
+    for (const { key, wrong } of kept) {
+      check((await handle.prepared.get(key, [`${key.kind}/1`])) === null, `the store doesn't give the ${key.kind} asset with another ${wrong}`);
+    }
+  });
+  // And the viewer doesn't use them where a store does.
+  const disk = opfsDisk("dv-conformance-stale");
+  const asked = new Set();
+  const given = new Map();
+  for (const [i, { key, bytes, ...asset }] of stale.entries()) {
+    const { format, from, meta } = asset;
+    const handle = await disk.write(`stale-${i}`, new Uint8Array(bytes));
+    given.set(nameOf(key), { format, from, meta, readable: { kind: "opfs", handle } });
+  }
+  const careless = {
+    get: async (key) => {
+      asked.add(nameOf(key));
+      return given.get(nameOf(key)) || null;
+    },
+    put: async () => "declined",
+  };
+  try {
+    await kit.open({ prepared: careless });
+    await kit.pictures();
+    check(!kit.element.innerText.includes("OTHER"), "no text comes from an older header");
+    check(page.patient().includes("SYNTHETIC"), "the patient is the one of the header now");
+    for (const { key } of stale) if (key.kind !== "thumb") check(asked.has(nameOf(key)), `the viewer asked for the ${key.kind} asset`);
+  } finally {
+    await kit.session.close();
+    await disk.clear().catch(() => {});
+  }
+}
+
 async function objectsAdded(kit) {
   const { made, page } = kit;
   const late = [made.stack[0], made.stack[2], made.single];
@@ -246,6 +412,8 @@ export const CASES = Object.freeze([
   { id: 1, title: "layout from headers alone, then images in any order of arrival", run: headersAlone },
   { id: 2, title: "every event lost: the study still completes", run: eventsLost },
   { id: 3, title: "a multi-frame object shown while partial", run: partialMultiframe },
+  { id: 4, title: "prepared and unprepared opening draw identical pixels", run: preparedAndNot },
+  { id: 5, title: "an asset with an old format, content or headerContent is never used", run: staleAssets },
   { id: 6, title: "objects added while open: panes and measurements stay", run: objectsAdded },
   { id: 7, title: "revoked clears the viewer and releases every file", run: revoked },
   { id: 9, title: "after close() no file is open, and a second mount works", run: closedAndAgain },
@@ -281,7 +449,11 @@ export function fakeHost({ disk = opfsDisk() } = {}) {
     storage,
     list: (studyUid, objects, { summary, listing }) => void storage.study(studyUid).list(objects, { summary, listing }),
     arrive: (object, available) => storage.study(object.study).arrive(object.sop, available),
+    prepare: (studyUid, assets) => storage.study(studyUid).prepared.add(...assets),
     revoke: (studyUid, reason) => storage.study(studyUid).revoke(reason),
-    clear: () => disk.clear(),
+    clear(studyUid) {
+      storage.study(studyUid).prepared.assets.clear();
+      return disk.clear();
+    },
   };
 }

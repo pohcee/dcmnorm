@@ -164,6 +164,7 @@ export async function conforms(element: Element, storage: StudyStorage, files: M
     storage,
     list: (studyUid, objects, { listing }) => void files.set(`${studyUid} ${listing} ${objects.length}`, new Uint8Array()),
     arrive: async (object, available = object.size) => void files.set(object.sop, object.bytes.subarray(0, available)),
+    prepare: (studyUid, assets) => assets.forEach(({ key, bytes }) => files.set(`${studyUid} ${key.kind} ${key.uid}`, new Uint8Array(bytes))),
     revoke: () => files.clear(),
     clear: () => files.clear(),
   };

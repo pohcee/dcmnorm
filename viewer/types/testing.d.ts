@@ -33,7 +33,9 @@ export interface ConformanceHost {
   arrive(object: TestObject, available?: number): unknown;
   /** The study is taken back. */
   revoke(studyUid: string, reason: "access"): unknown;
-  /** Deletes the study's files. Rejects while one of them is open. */
+  /** These are in the study's prepared store, as the host's own preparing would put them, whatever they are made of. */
+  prepare(studyUid: string, assets: PreparedAsset[]): unknown;
+  /** Deletes the study's files, and its assets. Rejects while one of them is open. */
   clear(studyUid: string): unknown;
 }
 
@@ -211,6 +213,8 @@ export function viewerPage(element: Element): {
   panes(): number;
   /** The grey level in the middle of the pane's image; `null`: it shows none. */
   level(n?: number): number | null;
+  /** The pane's image as it is drawn, RGBA; `null`: it shows none. */
+  picture(n?: number): { width: number; height: number; data: Uint8ClampedArray } | null;
   /** What the pane says is missing; "" when nothing is. */
   missing(n?: number): string;
   studyMissing(): string;

@@ -8,22 +8,37 @@ const textOf = (el) => (el && !el.hidden && visible(el) ? el.textContent.trim() 
 
 export function viewerPage(element) {
   const pane = (n = 0) => element.querySelectorAll(".viewport-pane")[n] || null;
+  // The element that pane n shows its image with, or null.
+  const imageOf = (n) => {
+    const at = pane(n);
+    return (at && [...at.querySelectorAll(".viewer-gpu-canvas, .viewer-image")].find((el) => visible(el) && (el.naturalWidth || (el.tagName === "CANVAS" && el.width)))) || null;
+  };
+  // `width` x `height` pixels of it from x, y on, drawn into `to`[0] x `to`[1] of them.
+  const pixels = (shown, [x, y, width, height], to) => {
+    const canvas = element.ownerDocument.createElement("canvas");
+    [canvas.width, canvas.height] = to;
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(shown, x, y, width, height, 0, 0, ...to);
+    return ctx.getImageData(0, 0, ...to);
+  };
+  const sizeOf = (shown) => [shown.naturalWidth || shown.width, shown.naturalHeight || shown.height];
   return {
     pane,
     /** How many panes there are. */
     panes: () => element.querySelectorAll(".viewport-pane").length,
     /** The grey level (0 to 255) in the middle of pane n's image, or null while it shows none. */
     level(n = 0) {
-      const at = pane(n);
-      const shown = at && [...at.querySelectorAll(".viewer-gpu-canvas, .viewer-image")].find((el) => visible(el) && (el.naturalWidth || (el.tagName === "CANVAS" && el.width)));
+      const shown = imageOf(n);
       if (!shown) return null;
-      const width = shown.naturalWidth || shown.width;
-      const height = shown.naturalHeight || shown.height;
-      const one = element.ownerDocument.createElement("canvas");
-      one.width = one.height = 1;
-      const ctx = one.getContext("2d");
-      ctx.drawImage(shown, (width >> 1) - 1, (height >> 1) - 1, 2, 2, 0, 0, 1, 1);
-      return ctx.getImageData(0, 0, 1, 1).data[0];
+      const [width, height] = sizeOf(shown);
+      return pixels(shown, [(width >> 1) - 1, (height >> 1) - 1, 2, 2], [1, 1]).data[0];
+    },
+    /** Pane n's image as it is drawn, {width, height, data: RGBA}, or null while it shows none. */
+    picture(n = 0) {
+      const shown = imageOf(n);
+      if (!shown) return null;
+      const { width, height, data } = pixels(shown, [0, 0, ...sizeOf(shown)], sizeOf(shown));
+      return { width, height, data };
     },
     /** What pane n says is missing of its study or series; "" when nothing is. */
     missing: (n = 0) => textOf(pane(n) && pane(n).querySelector(".hud-arrival")),

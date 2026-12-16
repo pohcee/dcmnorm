@@ -356,12 +356,18 @@ import { runConformance } from "dcmnorm-viewer/testing";
 const results = await runConformance({ mount, element, host });   // [{ id, title, ok, error? }]
 ```
 
-`host` is how the suite gets its synthetic studies into your storage: `storage`, `list`, `arrive`, `revoke` and `clear`
-(`ConformanceHost` in `testing.d.ts`). The suite mounts the viewer over it and looks at the page as a reader does: which
+`host` is how the suite gets its synthetic studies into your storage: `storage`, `list`, `arrive`, `prepare`, `revoke` and
+`clear` (`ConformanceHost` in `testing.d.ts`). The suite mounts the viewer over it and looks at the page as a reader does: which
 image is shown, what is said to be missing, which files are still open. `id` is the case's number in the list of the
-[host contract](viewer-host-contract.md#conformance-kit): 1, 2, 3, 6, 7 and 9 are there. 4 and 5 need prepared assets, 8
-a second window, 10 and 11 parts of the contract that the viewer doesn't have yet. A case that waits for the viewer to
-ask without an event takes about 10 s.
+[host contract](viewer-host-contract.md#conformance-kit): 1 to 7 and 9 are there. 8 needs a second window, 10 and 11
+parts of the contract that the viewer doesn't have yet. A case that waits for the viewer to ask without an event takes
+about 10 s.
+
+For 4 and 5 the suite prepares its studies itself, with `dcmnorm-viewer/prepare` over your storage, and hands the assets
+to `prepare`. 4 opens one image in each transfer syntax that dcmnorm-wasm can write (uncompressed, deflated, JPEG-LS, JPEG
+2000, JPEG XL lossless, HTJ2K), with your prepared store and without it, and compares what is on the screen. 5 checks that
+your store doesn't give an asset with another format, `content` or `headerContent`, and that the viewer doesn't use one
+from a store that does.
 
 `createFakeStorage` is a `StudyStorage` that keeps to the contract while a test makes its studies late, partial, damaged,
 failed or revoked, with events lost, repeated or delayed: for a host that tests its own page around the viewer.
