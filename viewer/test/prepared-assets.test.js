@@ -526,3 +526,33 @@ test("a volume counts its frames, and the pictures of the series list are no ima
     assert.deepEqual(source.loadCounts(studyUid), { prepared: isPrepared ? 10 : 0, source: isPrepared ? 0 : 10, waited: 0 });
   }
 });
+
+test("the image that a pane asks for is read from the store before the rest of its series", async () => {
+  for (const tilt of [0, 20]) {
+    const files = tilt ? [F.enhancedVolume(K.wasm, { frames: 10, rows: 24, cols: 20, ts: HTJ2K, tilt }).bytes] : F.gridStack(K.wasm, {}).map((f) => K.wasm.transcode(f.bytes, HTJ2K));
+    const stored = await K.storedStudy(files);
+    const { storage, study, studyUid, objects } = stored;
+    study.prepared.add(...(await K.preparedOf(stored)));
+    const source = openSource(storage, studyUid, { timing: { prepared: 1000 } });
+    await source.ready;
+    await K.until(() => source.studyState(studyUid).done, "the study");
+    const shown = objects[0];
+    let answer;
+    const held = new Promise((resolve) => (answer = resolve));
+    const kinds = [];
+    study.prepared.before = async (call, key) => {
+      if (call === "get" && key.kind !== "thumb") kinds.push(key.kind);
+      if (key.kind === "frames" && key.uid === shown.sop) await held;
+    };
+    // As a pane does: its series first.
+    const of = { studyInstanceUID: studyUid, seriesInstanceUID: shown.series };
+    const volume = source.wsRequest("studies.mprVolumeTexture", { ...of, targetMaxDim: 2048 });
+    const stack = tilt ? null : source.wsRequest("studies.imageStackTexture", { ...of, sopInstanceUIDs: objects.map((o) => o.sop) });
+    const image = K.image(source, shown);
+    await K.tick(80);
+    assert.deepEqual(kinds, ["frames"], "only the image has been asked for");
+    answer();
+    await Promise.all([image, volume, stack]);
+    assert.ok(kinds.length > 1);
+  }
+});

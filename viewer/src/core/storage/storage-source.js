@@ -1048,6 +1048,21 @@ export class StorageStudySource extends WasmStudySource {
     return owner && owner.entry.record === record && owner.entry.read === "complete" ? owner : null;
   }
 
+  // Resolves once the single images that were asked for with `entry`, which is for a series or a whole object, have been
+  // answered (or wait for their bytes): reading hundreds of frames at once would keep the one on the screen waiting.
+  _imagesFirst(entry) {
+    if (entry.action !== "studies.imageStackTexture" && entry.action !== "studies.mprVolumeTexture") return null;
+    const turn = async () => {
+      const end = Date.now() + this.timing.prepared;
+      const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      await pause(0);
+      const images = [...this._pending.values()].filter((e) => e.action === "studies.imageTexture" && e.priority !== "prefetch");
+      while (images.some((e) => this._pending.has(e.id) && !e.wake) && Date.now() < end && !entry.cancelled) await pause(4);
+    };
+    entry.turn = entry.turn || turn();
+    return entry.turn;
+  }
+
   async _frame(entry, file, k, opts = {}) {
     const record = this._recordOf(file.id);
     const whole = this._wholeOf(record);
@@ -1056,6 +1071,8 @@ export class StorageStudySource extends WasmStudySource {
     const slab = whole && !isLimited ? frameSlabs(metadata, record.frames).find(({ first, count }) => k >= first && k < first + count) : null;
     const now = () => (this._wholeOf(record) ? fromOf([whole.entry]) : null);
     if (slab) {
+      await this._imagesFirst(entry);
+      if (entry.cancelled) throw cancelledError();
       const { prepared } = whole.link;
       const values = record.frameIndex && record.frameIndex.values;
       const found = await this._shared(`${record.id}:${k}`, () => prepared.frame(record.sop, slab, k, { metadata, values }, now));
@@ -1139,6 +1156,7 @@ export class StorageStudySource extends WasmStudySource {
     const isSameSize = stored && (stored.targetMaxDim === undefined ? targetMaxDim == null || targetMaxDim >= largest : stored.targetMaxDim === targetMaxDim);
     const { link } = records[0].owner;
     const now = () => (isSameSize && link.catalog.listing === "complete" ? fromOf(link.catalog.heldEntries(seriesUid)) : null);
+    if (isSameSize) await this._imagesFirst(entry);
     const found = await link.prepared.volume(seriesUid, stored && stored.targetMaxDim, now);
     if (entry.cancelled) throw cancelledError();
     if (found) {
