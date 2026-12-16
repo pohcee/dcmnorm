@@ -17,7 +17,9 @@ One GitHub Actions workflow, [`.github/workflows/release.yml`](../.github/workfl
   `test/dicomdir/oracle.py`). When the video crate, the test clips or `scripts/video-reference.py`
   change, the `video-reference` job also decodes every clip with FFmpeg in Docker and checks that
   dcmnorm's pixels match (and that FFmpeg decodes what dcmnorm encodes). It is not part of a
-  release: no publishing job waits for it, and it does not run on tags.
+  release: no publishing job waits for it, and it does not run on tags. The viewer's npm package
+  is built and checked on every run as well (`viewer/scripts/build-package.mjs`,
+  `viewer/test/package-build.test.js`), with the WebAssembly bundle of the same run.
 - **On a pushed `v*.*.*` tag**, it also builds the native bindings for the same five platforms plus
   the WebAssembly bundle (`dcmnorm-wasm`), and after the tests and every build pass, publishes:
     - a GitHub release with, for each of `dcmnorm` and `dcmtalk` and each platform
@@ -31,7 +33,8 @@ One GitHub Actions workflow, [`.github/workflows/release.yml`](../.github/workfl
       with the `import dcmnorm` module and both CLIs, and a `py3-none` wheel with the CLIs only
       (for Pythons the first doesn't fit). Only when the repository variable `PYPI_PUBLISH` is `true`.
     - [`dcmnorm`](https://www.npmjs.com/package/dcmnorm), its five `@dcmnorm/<platform>` addon
-      packages, and [`dcmnorm-wasm`](https://www.npmjs.com/package/dcmnorm-wasm) on npm
+      packages, [`dcmnorm-wasm`](https://www.npmjs.com/package/dcmnorm-wasm) and `dcmnorm-viewer`
+      (the [viewer](viewer.md) for a page of your own; also needs `VIEWER_PUBLISH`) on npm
       (`NPM_PUBLISH`), and `com.pohcee:dcmnorm` with
       `com.pohcee:dcmnorm-natives` (one jar per platform classifier) on Maven Central
       (`MAVEN_PUBLISH`), plus relocation POMs from their pre-0.14 names `dcmnorm-java` and
@@ -67,7 +70,7 @@ To cut a release, run the local helper script:
 The script first fast-forwards onto `origin`. It then updates versions in `Cargo.toml`,
 `exec/dcmnorm/Cargo.toml` and `exec/dcmtalk/Cargo.toml`, plus the Claude plugin's version, the
 version its skill installs and every binding package version (`bindings/node/package.json` and
-its loader, `bindings/wasm/package.json`, `bindings/python/pyproject.toml`, `bindings/java/pom.xml` and
+its loader, `bindings/wasm/package.json`, `viewer/package.json`, `bindings/python/pyproject.toml`, `bindings/java/pom.xml` and
 `bindings/java/natives/pom.xml`; `scripts/check-versions.py --set`, and CI fails if any drifts), and refreshes only the workspace's
 own entries in `Cargo.lock` (`cargo update --workspace`, so a release never silently upgrades
 dependencies). Finally it creates a release commit and pushes both the commit and the version tag

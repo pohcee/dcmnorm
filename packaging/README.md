@@ -2,13 +2,13 @@
 
 How the release artifacts are built and published: the `dcmnorm` and `dcmtalk` CLIs (archives,
 `.deb`, PyPI), the Rust crates (crates.io), the bindings (npm `dcmnorm` + `dcmnorm-wasm`, PyPI,
-Maven Central), and the GitHub Pages WebAssembly demo site. The
+Maven Central), the viewer (npm `dcmnorm-viewer`), and the GitHub Pages WebAssembly demo site. The
 [Build and release workflow](../.github/workflows/release.yml) runs all of it.
 
 | Event | What runs |
 |---|---|
 | pull request, push to `main` | tests, version pins, binding package metadata (`packages` job), the crates.io packages (`crates` job), every CLI build + smoke test (a push to `main` skips macOS arm64; see "macOS runners"). Nothing is published. |
-| `v*.*.*` tag | all of the above plus the native + WASM binding builds, then the GitHub release, crates.io, PyPI, npm (`dcmnorm` + `dcmnorm-wasm`), Maven Central, GitHub Pages WASM demo, and the `claude-plugin` branch |
+| `v*.*.*` tag | all of the above plus the native + WASM binding builds, then the GitHub release, crates.io, PyPI, npm (`dcmnorm` + `dcmnorm-wasm` + `dcmnorm-viewer`), Maven Central, GitHub Pages WASM demo, and the `claude-plugin` branch |
 | manual run (`workflow_dispatch`) | everything a tag runs; publishing only when the ref is a tag (GitHub Pages demo also deploys on `main`) |
 
 Every publishing job needs `test`, `packages`, `crates`, every `cli` and `macos` build and every
@@ -143,7 +143,7 @@ CPython 3.9+. The binaries in both wheels are the same files (the CLI build's). 
 `0.8.0rc1` (only `alpha`, `beta` and `rc` identifiers are allowed). The old separate
 `dcmnorm-python` distribution is retired (it was never published).
 
-### npm: `dcmnorm`, `@dcmnorm/<platform>`, and `dcmnorm-wasm`
+### npm: `dcmnorm`, `@dcmnorm/<platform>`, `dcmnorm-wasm` and `dcmnorm-viewer`
 
 | Package | Contents | Size (packed) |
 |---|---|---|
@@ -154,13 +154,19 @@ CPython 3.9+. The binaries in both wheels are the same files (the CLI build's). 
 | `@dcmnorm/darwin-x64` (darwin, x64) | `dcmnorm-node.darwin-x64.node`, ... | |
 | `@dcmnorm/win32-x64-msvc` (win32, x64) | `dcmnorm-node.win32-x64-msvc.node`, ... | |
 | `dcmnorm-wasm` | `pkg/{dcmnorm_wasm.js,dcmnorm_wasm.d.ts,dcmnorm_wasm_bg.wasm}`, README, LICENSE, NOTICE | 3.3 MB |
+| `dcmnorm-viewer` | the [viewer](../docs/viewer.md): `index.js`, `prepare.js`, `hanging.js` and their types, the files they load (`src/`, `app/`, dcmnorm-wasm included), `classic/` (the same for a page opened from disk), README, LICENSE, NOTICE, `licenses/` | 10.7 MB (26.8 MB unpacked) |
 
 `npm i dcmnorm` downloads only the platform package that matches. The platform packages are
-published first, then `dcmnorm`, then `dcmnorm-wasm`; a version already on npm is skipped (so a re-run finishes a
+published first, then `dcmnorm`, `dcmnorm-wasm` and `dcmnorm-viewer`; a version already on npm is skipped (so a re-run finishes a
 partial publish); prerelease versions get the `next` dist-tag. `bindings/node/prepare-npm.js`
 generates and checks the layout (see `bindings/node/README.md`, "Packaging"). `dcmnorm-wasm` is
 built in `build-wasm` (`wasm-bindgen --target web` + `wasm-opt -O3 --converge`) and its static demo
-site (`bindings/wasm/demo/`) is deployed to GitHub Pages (`deploy-wasm-demo`).
+site (`bindings/wasm/demo/`) is deployed to GitHub Pages (`deploy-wasm-demo`). `dcmnorm-viewer` is
+built there too, with that dcmnorm-wasm in it, by `viewer/scripts/build-package.mjs` into
+`viewer/dist/package/`, the folder that is published. To see what would be: `cd viewer && npm ci &&
+npm run sync-wasm && npm run build:package && cd dist/package && npm pack --dry-run`. The licences
+of the crates in the WebAssembly are `viewer/licenses/dcmnorm-wasm.txt`; after a change of
+`Cargo.lock`, `npm run build:licenses` writes them again, and the build fails until then.
 
 ### Maven Central: `com.pohcee:dcmnorm` + `com.pohcee:dcmnorm-natives`
 
@@ -269,18 +275,19 @@ are claimed once by hand first:
 
 1. Create the free npm organization `dcmnorm` (npmjs.com > Add organization), which owns the
    `@dcmnorm` scope. Use an npm account with two-factor authentication.
-2. Claim the seven names by publishing a placeholder version of each from your machine, e.g.
+2. Claim the eight names by publishing a placeholder version of each from your machine, e.g.
    `0.0.0` of a package.json with only `name`, `version`, `description`, `license` and
    `repository` (`npm publish --access public`; mark it `npm deprecate <name>@0.0.0
-   "placeholder"` afterwards if you like): `dcmnorm`, `dcmnorm-wasm`, `@dcmnorm/linux-x64-gnu`,
-   `@dcmnorm/linux-arm64-gnu`, `@dcmnorm/darwin-arm64`, `@dcmnorm/darwin-x64`,
-   `@dcmnorm/win32-x64-msvc`.
-3. For each of the seven, on npmjs.com > the package > Settings > Trusted publishing, add GitHub
+   "placeholder"` afterwards if you like): `dcmnorm`, `dcmnorm-wasm`, `dcmnorm-viewer`,
+   `@dcmnorm/linux-x64-gnu`, `@dcmnorm/linux-arm64-gnu`, `@dcmnorm/darwin-arm64`,
+   `@dcmnorm/darwin-x64`, `@dcmnorm/win32-x64-msvc`.
+3. For each of the eight, on npmjs.com > the package > Settings > Trusted publishing, add GitHub
    Actions: organization or user `pohcee`, repository `dcmnorm`, workflow `release.yml`,
    environment `npm`. Then, under Publishing access, choose "Require two-factor authentication
    and disallow tokens" so only the workflow can publish.
 4. On GitHub, create the `npm` environment (optionally limited to `v*` tags).
-5. Set `NPM_PUBLISH` to `true`.
+5. Set `NPM_PUBLISH` to `true`. `dcmnorm-viewer` waits for `VIEWER_PUBLISH` as well: set it to
+   `true` once steps 2 and 3 are done for that name. Until then the other packages go out without it.
 
 The workflow passes an `NPM_TOKEN` secret to npm when one exists; it is not needed with trusted
 publishing and only exists as a fallback for a first publish without step 3. Leave it unset.

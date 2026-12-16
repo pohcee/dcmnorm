@@ -8,7 +8,8 @@ name: Build and release
 #   push of a v*.*.* tag         the same plus the binding builds, then publish: GitHub release,
 #                                crates.io (`dcmnorm`, `dcmnorm-cli`, `dcmtalk` and the
 #                                `dcmnorm-*` library crates), PyPI (`dcmnorm` wheels), npm
-#                                (`dcmnorm` + `@dcmnorm/<platform>`) and Maven Central (`com.pohcee:dcmnorm` + `dcmnorm-natives`,
+#                                (`dcmnorm` + `@dcmnorm/<platform>`, `dcmnorm-wasm`, `dcmnorm-viewer`)
+#                                and Maven Central (`com.pohcee:dcmnorm` + `dcmnorm-natives`,
 #                                plus relocation POMs for the old `dcmnorm-java` names)
 #   workflow_dispatch            run on a ref by hand: builds the bindings too; on a tag ref it
 #                                publishes like a tag push
@@ -21,8 +22,9 @@ name: Build and release
 #
 # Every publishing job needs the tests, the package checks, every CLI build and every binding
 # build to pass. Each registry is switched on by its own repository variable (CRATES_PUBLISH,
-# PYPI_PUBLISH, NPM_PUBLISH, MAVEN_PUBLISH = "true") once its one-time setup is done:
-# packaging/README.md. crates.io, PyPI and npm use Trusted Publishing (OIDC, no token stored);
+# PYPI_PUBLISH, NPM_PUBLISH, MAVEN_PUBLISH = "true") once its one-time setup is done, and
+# dcmnorm-viewer on npm by VIEWER_PUBLISH as well: packaging/README.md. crates.io, PyPI and npm use
+# Trusted Publishing (OIDC, no token stored);
 # Maven Central uses a Central Portal token and a GPG key from secrets.
 
 on:
@@ -1057,6 +1059,23 @@ jobs:
           npm run sync-wasm
           node scripts/build-site.mjs --out ../_site/viewer
 
+      - name: Build and check the viewer's npm package
+        # With this job's dcmnorm-wasm. Also fails when the licences in it are not those of the crates in it.
+        shell: bash
+        working-directory: viewer
+        run: |
+          set -euo pipefail
+          npm run build:licenses -- --check
+          node --test test/package-build.test.js
+          npm run build:package
+
+      - name: Upload the viewer's npm package
+        uses: actions/upload-artifact@v7
+        with:
+          name: viewer-pkg
+          path: viewer/dist/package/**
+          if-no-files-found: error
+
       - name: Upload GitHub Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
@@ -1247,6 +1266,30 @@ jobs:
         run: |
           set -euo pipefail
           cp ../../LICENSE ../../NOTICE .
+          name=$(node -p "require('./package.json').name")
+          version=$(node -p "require('./package.json').version")
+          if npm view "$name@$version" version > /dev/null 2>&1; then
+            echo "$name@$version is already published"
+            exit 0
+          fi
+          tag=latest
+          case "$version" in *-*) tag=next ;; esac
+          npm publish --provenance --access public --tag "$tag"
+
+      - name: Download the viewer package
+        uses: actions/download-artifact@v8
+        with:
+          name: viewer-pkg
+          path: viewer/dist/package
+
+      - name: Publish dcmnorm-viewer
+        # Its own switch: npm refuses a name that was not claimed first (packaging/README.md).
+        if: vars.VIEWER_PUBLISH == 'true'
+        working-directory: viewer/dist/package
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
           name=$(node -p "require('./package.json').name")
           version=$(node -p "require('./package.json').version")
           if npm view "$name@$version" version > /dev/null 2>&1; then
