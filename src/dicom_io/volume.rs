@@ -401,6 +401,13 @@ fn read_multi_f64(
     Ok(values)
 }
 
+/// Whether `object` has `tag` with a value, readable or not.
+fn has_value(object: &DefaultDicomObject, tag: Tag) -> bool {
+    object
+        .get(tag)
+        .is_some_and(|element| !element.to_str().is_ok_and(|text| text.trim().is_empty()))
+}
+
 fn all_finite(values: &[f64]) -> bool {
     values.iter().all(|v| v.is_finite())
 }
@@ -792,29 +799,27 @@ pub(crate) fn frame_geometry(
             let base = [base_values[0], base_values[1], base_values[2]];
             if number_of_frames(object) > 1 {
                 let normal = normalize3(cross3(row_vector, col_vector));
-                if let Ok(offsets) = read_multi_f64(
-                    object,
-                    tags::GRID_FRAME_OFFSET_VECTOR,
-                    "GridFrameOffsetVector",
-                ) {
-                    if let Some(&offset_mm) = offsets.get(frame_index) {
-                        add3(base, scale3(normal, offset_mm))
-                    } else {
-                        base
+                // Only an attribute that isn't there is passed over: one that can't be read would
+                // put the frames in the wrong place without a word.
+                let offset_mm = if has_value(object, tags::GRID_FRAME_OFFSET_VECTOR) {
+                    let attribute = "GridFrameOffsetVector";
+                    let offsets =
+                        read_multi_f64(object, tags::GRID_FRAME_OFFSET_VECTOR, attribute)?;
+                    if offsets.len() != number_of_frames(object) {
+                        return Err(VolumeError::MissingGeometry(attribute));
                     }
-                } else if let Ok(spacings) =
-                    read_multi_f64(object, tags::SPACING_BETWEEN_SLICES, "SpacingBetweenSlices")
-                {
-                    if let Some(&spacing_mm) =
-                        spacings.first().filter(|v| v.is_finite() && **v != 0.0)
-                    {
-                        add3(base, scale3(normal, spacing_mm * frame_index as f64))
-                    } else {
-                        base
-                    }
+                    offsets[frame_index]
+                } else if has_value(object, tags::SPACING_BETWEEN_SLICES) {
+                    let spacings = read_multi_f64(
+                        object,
+                        tags::SPACING_BETWEEN_SLICES,
+                        "SpacingBetweenSlices",
+                    )?;
+                    spacings[0] * frame_index as f64
                 } else {
-                    base
-                }
+                    0.0
+                };
+                add3(base, scale3(normal, offset_mm))
             } else {
                 base
             }

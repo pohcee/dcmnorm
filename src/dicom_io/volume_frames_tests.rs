@@ -6,6 +6,8 @@
 use std::io::Cursor;
 use std::path::PathBuf;
 
+use dcmnorm_dictionary::tags;
+
 use super::frame_decoder::{FrameDecoder, FrameSampleFormat};
 use super::frame_index::{index_frames, FrameIndex, IndexFramesOptions};
 use super::io::read_dicom_bytes;
@@ -17,7 +19,7 @@ use super::texture_export::{
     pack_frame_stack_texture, pack_volume_texture, ContentKind, DecodedFrame, PackedTexture,
     TextureCompression,
 };
-use super::volume::{build_volume, build_volume_from_bytes};
+use super::volume::{build_volume, build_volume_from_bytes, extract_file_header};
 use super::volume_frames::{
     finish_volume, pack_stored_layers, plan_volume_from_geometry, plan_volume_from_headers_bytes,
     SliceStackGeometry, StoredLayers, VolumeFramePlan,
@@ -503,5 +505,70 @@ fn geometry_that_is_no_number_or_no_spacing_is_refused() {
                 .to_string();
             assert_eq!(planned, built);
         }
+    }
+}
+
+/// Slice 0 of `stack` as the header of a classic four-frame object, its attributes changed.
+fn classic_multi_frame(changes: &[(dcmnorm_core::Tag, &str)]) -> Result<Vec<Vec3>, String> {
+    use dcmnorm_core::{DataElement, VR};
+    let paths = write_synthetic_stack(&stack(4, 4, 2, 0.0), phantom);
+    let mut object = read_dicom_bytes(std::fs::read(&paths[0]).unwrap()).unwrap();
+    remove_stack(&paths);
+    object.put(DataElement::new(tags::NUMBER_OF_FRAMES, VR::IS, "4"));
+    for &(tag, value) in changes {
+        object.put(DataElement::new(tag, VR::DS, value));
+    }
+    extract_file_header(&object, 0)
+        .map(|header| header.frames.iter().map(|frame| frame.position).collect())
+        .map_err(|error| error.to_string())
+}
+
+#[test]
+fn frame_offsets_that_cannot_be_used_are_refused() {
+    let offsets = tags::GRID_FRAME_OFFSET_VECTOR;
+    let between = tags::SPACING_BETWEEN_SLICES;
+    let heights = |changes: &[_]| -> Result<Vec<f64>, String> {
+        let positions = classic_multi_frame(changes)?;
+        Ok(positions.iter().map(|p| p[2] - positions[0][2]).collect())
+    };
+    assert_eq!(
+        heights(&[(offsets, "0\\5\\11\\25"), (between, "3")]),
+        Ok(vec![0.0, 5.0, 11.0, 25.0])
+    );
+    for absent in [&[(between, "3")][..], &[(offsets, ""), (between, "3")]] {
+        assert_eq!(heights(absent), Ok(vec![0.0, 3.0, 6.0, 9.0]));
+    }
+    assert_eq!(heights(&[]), Ok(vec![0.0; 4]));
+    let refused = |attribute: &str| {
+        Err(format!(
+            "missing or unparseable {attribute} - MPR requires full slice geometry"
+        ))
+    };
+    for damaged in [
+        "0\\5\\NaN\\25",
+        "0\\5\\inf\\25",
+        "0\\5\\x\\25",
+        "0\\5\\\\25",
+        "x",
+        "0\\5\\11",
+        "0\\5\\11\\25\\30",
+    ] {
+        for changes in [
+            &[(offsets, damaged)][..],
+            &[(offsets, damaged), (between, "3")],
+        ] {
+            assert_eq!(
+                heights(changes),
+                refused("GridFrameOffsetVector"),
+                "{damaged}"
+            );
+        }
+    }
+    for damaged in ["NaN", "x"] {
+        assert_eq!(
+            heights(&[(between, damaged)]),
+            refused("SpacingBetweenSlices"),
+            "{damaged}"
+        );
     }
 }
