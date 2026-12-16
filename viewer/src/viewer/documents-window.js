@@ -12,15 +12,18 @@
  *   - when the browser blocks the popup, says so through setStatus and goes on.
  * The button is hidden while the study has no documents. N is the number of rows the window lists.
  *
- *   listDocuments(entry) -> [{ key, kind: "pdf" | "sc", title, studyInstanceUID, seriesInstanceUID, sopInstanceUID }]
+ *   listDocuments(entry) -> [{ key, kind: "pdf" | "sc", title, studyInstanceUID, seriesInstanceUID, sopInstanceUID, frames }]
  *   samePatient(metadataA, metadataB) -> boolean
  *   windowTitle(metadata) -> "Documents - PATIENT - study description, date"
  *   windowName(studyUid) -> a window name (one window per study, re-used by a second click)
- *   create({ win, grid, studyStore, source, button, setStatus }) -> { update, open, close, isOpen, count, list }
+ *   create({ win, grid, studyStore, source, button, setStatus, events }) -> { update, open, close, destroy, isOpen, count, list }
  *       grid: { activeController: { studyEntry } | null, currentStudyUid, onStudyContext } (the ViewportGrid); the controller
- *       sets grid.onStudyContext, which the grid calls whenever the study of a pane or the opened study changes
+ *       sets grid.onStudyContext, which the grid calls whenever the study of a pane or the opened study changes. `events`
+ *       (the page's document): its "dv:study-metadata-changed" (a saved object joined a study) updates the count and an open
+ *       window with no selection change. destroy() undoes all of it: the window, the click handler, the grid hook, the listener.
  *   init({ grid, studyStore, source, setStatus }) -> the controller of this page: builds the button in the patient bar
- *   close()  closes this page's window, if any
+ *   close()    closes this page's window, if any
+ *   destroy()  undoes init(): window, button, listeners and the grid's hook (the viewer's teardown calls it)
  *
  * Global `DVDocumentsWindow` (classic script; module.exports in node).
  */
@@ -66,6 +69,7 @@
           studyInstanceUID: inst.studyInstanceUID || entry.studyInstanceUID,
           seriesInstanceUID: inst.seriesInstanceUID,
           sopInstanceUID: inst.sopInstanceUID,
+          frames: kind === "sc" ? Math.max(1, Math.floor(Number(inst.numberOfFrames) || 1)) : 1,
         });
       }
     }
@@ -104,14 +108,16 @@
     ".doc-pdf { max-height: 85vh; overflow: auto; background: #eee; }",
     ".doc-pdf-failed, .doc-failed { color: #a00; padding: 8px; }",
     "img { max-width: 100%; height: auto; display: block; }",
+    ".doc-frame { min-height: 160px; margin-bottom: 8px; }",
   ].join("\n");
 
-  function create({ win, grid, studyStore, source, button, setStatus }) {
+  function create({ win, grid, studyStore, source, button, setStatus, events }) {
     let popup = null;
     let shown = null; // { studyUid, current, key } what the open window shows
     let token = 0;
     let cleanups = [];
     let last = [];
+    let popupOff = null; // removes the open window's own listener
 
     const say = (m) => (typeof setStatus === "function" ? setStatus(m) : undefined);
 
@@ -148,6 +154,8 @@
 
     function isOpen() {
       if (popup && popup.closed) {
+        if (popupOff) popupOff();
+        popupOff = null;
         release();
         popup = null;
         shown = null;
@@ -159,6 +167,8 @@
       const p = popup;
       popup = null;
       shown = null;
+      if (popupOff) popupOff();
+      popupOff = null;
       release();
       if (p && !p.closed) {
         try {
@@ -198,6 +208,7 @@
         view = new root.DVPdfDocument.PdfView({ container: box, doc, win: popup });
         cleanups.push(() => view.close());
         await view.open(bytes);
+        if (my !== token) view.close();
       } catch (error) {
         if (my !== token) return;
         box.setAttribute("class", "doc-pdf doc-pdf-failed");
@@ -205,23 +216,59 @@
       }
     }
 
-    async function fillImage(doc, box, item, my) {
+    async function fillFrame(doc, box, item, frameIndex, my) {
       try {
         const response = await source.wsRequest("studies.render", {
           studyInstanceUID: item.studyInstanceUID, seriesInstanceUID: item.seriesInstanceUID, sopInstanceUID: item.sopInstanceUID,
-          frameIndex: 0, viewportWidth: 1600, viewportHeight: 1600, format: "jpeg",
+          frameIndex, viewportWidth: 1600, viewportHeight: 1600, format: "jpeg",
         });
         if (my !== token) return;
         const bytes = response && response.dataBytes;
         if (!(bytes instanceof Uint8Array) || bytes.length === 0) throw new Error("no data");
         const url = root.URL.createObjectURL(new root.Blob([bytes], { type: response.mimeType || "image/jpeg" }));
         cleanups.push(() => root.URL.revokeObjectURL(url));
-        box.appendChild(el(doc, "img", { src: url, alt: item.title }));
+        box.appendChild(el(doc, "img", { src: url, alt: item.frames > 1 ? `${item.title}, frame ${frameIndex + 1}` : item.title }));
       } catch (error) {
         if (my !== token) return;
-        box.setAttribute("class", "doc-failed");
+        box.setAttribute("class", "doc-frame doc-failed");
         box.textContent = `This image can't be shown${error && error.message ? `: ${error.message}` : "."}`;
       }
+    }
+
+    // Every frame of the object, one under the other; a frame is read when it comes near the visible part.
+    function fillImage(doc, box, item, my) {
+      const Observer = popup && popup.IntersectionObserver;
+      const boxes = [];
+      const index = new Map();
+      for (let f = 0; f < item.frames; f += 1) {
+        const frame = el(doc, "div", { class: "doc-frame", "data-frame": String(f) });
+        box.appendChild(frame);
+        boxes.push(frame);
+        index.set(frame, f);
+      }
+      if (!Observer) {
+        boxes.forEach((frame, f) => fillFrame(doc, frame, item, f, my));
+        return;
+      }
+      const observer = new Observer((changes) => {
+        for (const change of changes) {
+          if (!change.isIntersecting || my !== token) continue;
+          observer.unobserve(change.target);
+          fillFrame(doc, change.target, item, index.get(change.target), my);
+        }
+      }, { rootMargin: "150% 0px" });
+      cleanups.push(() => observer.disconnect());
+      boxes.forEach((frame) => observer.observe(frame));
+    }
+
+    // The window's styles as a constructed stylesheet of the popup's own: no <style> element, so a host page whose policy
+    // forbids inline styles (the popup inherits it) still gets a styled window.
+    function applyStyle(doc) {
+      const Sheet = popup && popup.CSSStyleSheet;
+      if (!Sheet || !("adoptedStyleSheets" in doc)) return;
+      const sheet = new Sheet();
+      sheet.replaceSync(STYLE);
+      doc.adoptedStyleSheets = [sheet];
     }
 
     // Draws the list into the open window (all of it again: it is a handful of objects).
@@ -236,8 +283,8 @@
         doc.head.textContent = "";
         doc.head.appendChild(el(doc, "meta", { charset: "utf-8" }));
         doc.head.appendChild(el(doc, "title", { text: title }));
-        doc.head.appendChild(el(doc, "style", { text: STYLE }));
       }
+      applyStyle(doc);
       const body = doc.body;
       body.textContent = "";
       const patient = [text(md.PatientName).replace(/\^/g, " ").trim(), text(md.PatientID)].filter(Boolean).join(", ");
@@ -283,13 +330,18 @@
       }
       popup = p;
       if (typeof p.addEventListener === "function") {
-        p.addEventListener("pagehide", () => {
+        const onHide = () => {
           if (popup === p) {
             popup = null;
             shown = null;
+            popupOff = null;
             release();
           }
-        });
+        };
+        p.addEventListener("pagehide", onHide);
+        popupOff = () => {
+          if (typeof p.removeEventListener === "function") p.removeEventListener("pagehide", onHide);
+        };
       }
       render(entry, list);
       return true;
@@ -309,20 +361,40 @@
       if (list.map((d) => d.key).join("|") !== shown.key) render(entry, list);
     }
 
-    if (button && typeof button.addEventListener === "function") button.addEventListener("click", () => open());
+    const onClick = () => open();
+    const onMetadata = () => update();
+    if (button && typeof button.addEventListener === "function") button.addEventListener("click", onClick);
+    if (events && typeof events.addEventListener === "function") events.addEventListener("dv:study-metadata-changed", onMetadata);
+    const previousHook = grid.onStudyContext || null;
     grid.onStudyContext = update;
 
-    return { update, open, close, isOpen, count: () => last.length, list: () => last.slice() };
+    function destroy() {
+      close();
+      if (button && typeof button.removeEventListener === "function") button.removeEventListener("click", onClick);
+      if (events && typeof events.removeEventListener === "function") events.removeEventListener("dv:study-metadata-changed", onMetadata);
+      if (grid.onStudyContext === update) grid.onStudyContext = previousHook;
+    }
+
+    return { update, open, close, destroy, isOpen, count: () => last.length, list: () => last.slice() };
   }
 
   let page = null;
+  let pageUndo = null;
+
+  function destroyPage() {
+    if (pageUndo) pageUndo();
+    pageUndo = null;
+    page = null;
+  }
 
   function init({ grid, studyStore, source, setStatus }) {
-    if (page) page.close();
+    destroyPage();
     const doc = root.document;
     const bar = doc.getElementById("patient-info-bar");
     let button = doc.getElementById("btn-documents");
+    let built = false;
     if (!button) {
+      built = true;
       button = doc.createElement("button");
       button.type = "button";
       button.id = "btn-documents";
@@ -333,15 +405,22 @@
       const toolbar = bar && bar.querySelector(".patient-info-toolbar");
       if (bar) bar.insertBefore(button, toolbar || null);
     }
-    page = create({ win: root, grid, studyStore, source, button, setStatus });
-    root.addEventListener("pagehide", () => page && page.close());
-    page.update();
-    return page;
+    const mine = create({ win: root, grid, studyStore, source, button, setStatus, events: doc });
+    const onHide = () => mine.close();
+    root.addEventListener("pagehide", onHide);
+    pageUndo = () => {
+      mine.destroy();
+      root.removeEventListener("pagehide", onHide);
+      if (built && button.parentNode) button.parentNode.removeChild(button);
+    };
+    page = mine;
+    mine.update();
+    return mine;
   }
 
   function closePage() {
     if (page) page.close();
   }
 
-  return { listDocuments, samePatient, windowTitle, windowName, create, init, close: closePage };
+  return { listDocuments, samePatient, windowTitle, windowName, create, init, close: closePage, destroy: destroyPage };
 });

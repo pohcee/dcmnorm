@@ -223,3 +223,275 @@ test("samePatient: ID and birth date, names only without an ID", () => {
   assert.equal(DVDocumentsWindow.samePatient({ PatientName: "X" }, { PatientName: "Y" }), false);
   assert.equal(DVDocumentsWindow.samePatient(null, patientA), false);
 });
+
+// ---- the fix round: teardown, stale loads, styles, frames, a document that joins -------------------------------------
+
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((a, b) => { resolve = a; reject = b; });
+  return { promise, resolve, reject };
+}
+const tick = () => new Promise((r) => setImmediate(r));
+
+// A harness whose requests wait for the test, with a popup that has a stylesheet class and an observer.
+function heldHarness(studies, { observer = true } = {}) {
+  const h = harness({ studies, active: studies[0].studyInstanceUID, current: studies[0].studyInstanceUID });
+  h.grid.onStudyContext = null; // the harness' own controller is not under test here
+  const held = [];
+  const pending = [];
+  const observers = [];
+  const sheets = [];
+  const blobs = { made: [], revoked: [] };
+  const views = [];
+  const source = {
+    wsRequest(action, payload) {
+      const d = deferred();
+      held.push({ action, payload, d });
+      return d.promise;
+    },
+  };
+  // Rebuild the controller over the held source and a richer popup.
+  const popups = [];
+  const win = {
+    open(url, name) {
+      const p = {
+        name, closed: false, document: Object.assign(fakeDocument(), { adoptedStyleSheets: [] }), listeners: new Map(),
+        focus() {}, close() { this.closed = true; },
+        addEventListener(t, f) { this.listeners.set(t, f); },
+        removeEventListener(t, f) { if (this.listeners.get(t) === f) this.listeners.delete(t); },
+        CSSStyleSheet: function CSSStyleSheet() { this.css = ""; this.replaceSync = (c) => { this.css = c; }; sheets.push(this); },
+      };
+      if (observer) {
+        p.IntersectionObserver = function IO(cb) {
+          this.cb = cb; this.watched = new Set(); this.disconnected = false;
+          this.observe = (n) => this.watched.add(n);
+          this.unobserve = (n) => this.watched.delete(n);
+          this.disconnect = () => { this.disconnected = true; this.watched.clear(); };
+          observers.push(this);
+        };
+      }
+      popups.push(p);
+      return p;
+    },
+  };
+  const button = { hidden: true, style: {}, textContent: "", handlers: new Map(), addEventListener(t, f) { this.handlers.set(t, f); }, removeEventListener(t, f) { if (this.handlers.get(t) === f) this.handlers.delete(t); } };
+  const events = { map: new Map(), addEventListener(t, f) { this.map.set(t, f); }, removeEventListener(t, f) { if (this.map.get(t) === f) this.map.delete(t); } };
+  const api = DVDocumentsWindow.create({ win, grid: h.grid, studyStore: { getEntry: (u) => h.entries.get(u) || null }, source, button, setStatus() {}, events });
+  return { ...h, api, held, popups, observers, sheets, blobs, views, button, events, pending, win };
+}
+
+function withGlobals(fn) {
+  const saved = {};
+  const set = (k, v) => { saved[k] = Object.getOwnPropertyDescriptor(globalThis, k); Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true }); };
+  const blobs = { made: [], revoked: [] };
+  const views = [];
+  const realURL = globalThis.URL;
+  const URLStub = Object.assign(function URL(...a) { return new realURL(...a); }, {
+    createObjectURL: () => { const u = `blob:x/${blobs.made.length}`; blobs.made.push(u); return u; },
+    revokeObjectURL: (u) => blobs.revoked.push(u),
+  });
+  set("URL", URLStub);
+  set("DVPdfDocument", { PdfView: function PdfView() { this.closed = false; this.opened = null; this.open = (b) => { this.opened = b; return globalThis.DVPdfDocument.gate || Promise.resolve(); }; this.close = () => { this.closed = true; }; views.push(this); } });
+  return Promise.resolve(fn({ blobs, views })).finally(() => {
+    for (const k of Object.keys(saved)) { if (saved[k]) Object.defineProperty(globalThis, k, saved[k]); else delete globalThis[k]; }
+  });
+}
+
+const BYTES = new Uint8Array([1, 2, 3]);
+const answer = (item, value = { dataBytes: BYTES, mimeType: "image/jpeg" }) => item.d.resolve(value);
+
+test("a PDF still loading when the study changes is never drawn", () => withGlobals(async ({ views, blobs }) => {
+  const h = heldHarness([twoDocsStudy("1.1"), twoDocsStudy("3.1", patientA)]);
+  h.api.update();
+  h.api.open();
+  const pdf = h.held.find((r) => r.action === "studies.pdf");
+  h.setActive("3.1");
+  assert.equal(h.popups[0].closed, true);
+  answer(pdf, { dataBytes: BYTES });
+  await tick();
+  assert.equal(views.length, 0, "no PdfView made for the old study");
+  assert.deepEqual(blobs.made, []);
+}));
+
+test("an image still loading when the study changes makes no blob URL and draws nothing", () => withGlobals(async ({ blobs }) => {
+  const h = heldHarness([twoDocsStudy("1.1"), twoDocsStudy("3.1", patientA)], { observer: false });
+  h.api.update();
+  h.api.open();
+  const image = h.held.find((r) => r.action === "studies.render");
+  h.setActive("3.1");
+  answer(image);
+  await tick();
+  assert.deepEqual(blobs.made, []);
+  const imgs = collect(h.popups[0].document.body).filter((n) => n.tag === "img");
+  assert.equal(imgs.length, 0);
+}));
+
+test("a PDF that finishes opening after the window went is closed, and its late error is ignored", () => withGlobals(async ({ views }) => {
+  const h = heldHarness([twoDocsStudy("1.1"), twoDocsStudy("3.1", patientA)]);
+  h.api.update();
+  h.api.open();
+  const stale = deferred();
+  globalThis.DVPdfDocument.gate = stale.promise;
+  answer(h.held.find((r) => r.action === "studies.pdf"), { dataBytes: BYTES });
+  await tick();
+  assert.equal(views.length, 1);
+  h.api.close();
+  assert.equal(views[0].closed, true);
+  stale.reject(new Error("late"));
+  await tick();
+  assert.equal(collect(h.popups[0].document.body).some((n) => /can't be shown/.test(n._text)), false);
+}));
+
+test("blob URLs are revoked on close and on a change of study", () => withGlobals(async ({ blobs }) => {
+  const h = heldHarness([twoDocsStudy("1.1"), twoDocsStudy("3.1", patientA)], { observer: false });
+  h.api.update();
+  h.api.open();
+  answer(h.held.find((r) => r.action === "studies.render"));
+  await tick();
+  assert.equal(blobs.made.length, 1);
+  h.api.close();
+  assert.deepEqual(blobs.revoked, blobs.made);
+  h.api.open();
+  const again = h.held.filter((r) => r.action === "studies.render")[1];
+  answer(again);
+  await tick();
+  assert.equal(blobs.made.length, 2);
+  h.setActive("3.1");
+  assert.deepEqual(blobs.revoked.sort(), blobs.made.slice().sort());
+}));
+
+test("the window's styles are a constructed stylesheet of the popup, never a <style> element", () => withGlobals(async () => {
+  const h = heldHarness([twoDocsStudy("1.1")]);
+  h.api.update();
+  h.api.open();
+  const doc = h.popups[0].document;
+  assert.equal(collect(doc.head).some((n) => n.tag === "style"), false);
+  assert.equal(collect(doc.body).some((n) => n.tag === "style"), false);
+  assert.equal(h.sheets.length, 1);
+  assert.match(h.sheets[0].css, /doc-pdf/);
+  assert.deepEqual(doc.adoptedStyleSheets, [h.sheets[0]]);
+}));
+
+function framesStudy(frames) {
+  const e = entry("5.1", patientA, [
+    { seriesInstanceUID: "5.1.7", seriesDescription: "Scanned pages", instances: [{ ...inst("5.1", "5.1.7", "5.1.7.1", "image", { modality: "SC", sopClassUID: SC_CLASS }), numberOfFrames: String(frames) }] },
+  ]);
+  return e;
+}
+
+test("a multi-frame Secondary Capture shows every frame, each read when it comes near the visible part", () => withGlobals(async ({ blobs }) => {
+  const h = heldHarness([framesStudy(3)]);
+  h.api.update();
+  assert.equal(h.api.list()[0].frames, 3);
+  assert.equal(h.api.count(), 1, "one object is one row");
+  h.api.open();
+  const boxes = collect(h.popups[0].document.body).filter((n) => n.attrs && n.attrs.class === "doc-frame");
+  assert.equal(boxes.length, 3);
+  assert.equal(h.held.length, 0, "nothing is read before a frame is near the visible part");
+  const observer = h.observers[0];
+  observer.cb([{ isIntersecting: true, target: boxes[0] }, { isIntersecting: false, target: boxes[1] }, { isIntersecting: true, target: boxes[2] }]);
+  assert.deepEqual(h.held.map((r) => r.payload.frameIndex), [0, 2]);
+  h.held.forEach((r) => answer(r));
+  await tick();
+  assert.equal(blobs.made.length, 2);
+  assert.equal(boxes[1].children.length, 0);
+  observer.cb([{ isIntersecting: true, target: boxes[1] }]);
+  assert.deepEqual(h.held.map((r) => r.payload.frameIndex), [0, 2, 1]);
+  assert.equal(observer.watched.size, 0);
+  h.api.close();
+  assert.equal(observer.disconnected, true);
+}));
+
+test("without an observer every frame is read at once; a single-frame object has one frame", () => withGlobals(async () => {
+  const h = heldHarness([framesStudy(3)], { observer: false });
+  h.api.update();
+  h.api.open();
+  assert.deepEqual(h.held.map((r) => r.payload.frameIndex), [0, 1, 2]);
+  assert.equal(DVDocumentsWindow.listDocuments(twoDocsStudy()).find((d) => d.kind === "sc").frames, 1);
+}));
+
+test("a frame read after the study changed is not drawn", () => withGlobals(async ({ blobs }) => {
+  const h = heldHarness([framesStudy(3), twoDocsStudy("3.1", patientA)]);
+  h.api.update();
+  h.api.open();
+  const boxes = collect(h.popups[0].document.body).filter((n) => n.attrs && n.attrs.class === "doc-frame");
+  h.observers[0].cb([{ isIntersecting: true, target: boxes[0] }]);
+  h.setActive("3.1");
+  answer(h.held[0]);
+  await tick();
+  assert.deepEqual(blobs.made, []);
+}));
+
+test("a document that joins the study while it is open updates the count and the window without a selection change", () => withGlobals(async () => {
+  const study = entry("6.1", patientA, [{ seriesInstanceUID: "6.1.1", seriesDescription: "CT", instances: [inst("6.1", "6.1.1", "6.1.1.1", "image", { modality: "CT" })] }]);
+  const h = heldHarness([study], { observer: false });
+  h.api.update();
+  assert.equal(h.button.hidden, true);
+  assert.equal(h.api.count(), 0);
+  study.seriesList.push({ seriesInstanceUID: "6.1.5", seriesDescription: "Report", instances: [inst("6.1", "6.1.5", "6.1.5.1", "pdf", { sopClassUID: PDF_CLASS })] });
+  h.events.map.get("dv:study-metadata-changed")({ detail: { studyInstanceUID: "6.1" } });
+  assert.equal(h.api.count(), 1);
+  assert.equal(h.button.textContent, "Documents (1)");
+  assert.equal(h.button.hidden, false);
+  h.api.open();
+  study.seriesList.push({ seriesInstanceUID: "6.1.7", seriesDescription: "Scan", instances: [inst("6.1", "6.1.7", "6.1.7.1", "image", { modality: "SC", sopClassUID: SC_CLASS })] });
+  h.events.map.get("dv:study-metadata-changed")({});
+  assert.equal(h.api.count(), 2);
+  assert.equal(collect(h.popups[0].document.body).filter((n) => n.tag === "section").length, 2);
+}));
+
+test("destroy() undoes create(): window, click handler, grid hook, metadata listener, popup listener", () => withGlobals(async () => {
+  const h = heldHarness([twoDocsStudy("1.1")], { observer: false });
+  h.api.update();
+  h.api.open();
+  assert.equal(h.popups[0].listeners.size, 1);
+  assert.equal(typeof h.grid.onStudyContext, "function");
+  h.api.destroy();
+  assert.equal(h.popups[0].closed, true);
+  assert.equal(h.popups[0].listeners.size, 0);
+  assert.equal(h.button.handlers.size, 0);
+  assert.equal(h.events.map.size, 0);
+  assert.equal(h.grid.onStudyContext, null);
+}));
+
+test("init/destroy repeated leaves no listener, hook or button behind", () => {
+  const saved = {};
+  const set = (k, v) => { saved[k] = Object.getOwnPropertyDescriptor(globalThis, k); Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true }); };
+  const root = new Map();
+  const docListeners = new Map();
+  const children = [];
+  const bar = {
+    querySelector: () => null,
+    insertBefore: (n) => { children.push(n); n.parentNode = bar; },
+    removeChild: (n) => { children.splice(children.indexOf(n), 1); n.parentNode = null; },
+  };
+  const made = [];
+  set("document", {
+    getElementById: (id) => (id === "patient-info-bar" ? bar : children.find((c) => c.id === id) || null),
+    createElement: () => { const b = { handlers: new Map(), addEventListener(t, f) { this.handlers.set(t, f); }, removeEventListener(t, f) { if (this.handlers.get(t) === f) this.handlers.delete(t); } }; made.push(b); return b; },
+    addEventListener: (t, f) => docListeners.set(t, f),
+    removeEventListener: (t, f) => { if (docListeners.get(t) === f) docListeners.delete(t); },
+  });
+  set("addEventListener", (t, f) => root.set(`${t}${root.size}`, f));
+  set("removeEventListener", (t, f) => { for (const [k, v] of root) if (v === f) root.delete(k); });
+  try {
+    const h = harness({ studies: [twoDocsStudy()], active: "1.1", current: "1.1" });
+    h.grid.onStudyContext = null;
+    const args = { grid: h.grid, studyStore: { getEntry: (u) => h.entries.get(u) }, source: {}, setStatus() {} };
+    for (let i = 0; i < 3; i += 1) {
+      DVDocumentsWindow.init(args);
+      assert.equal(root.size, 1, "one pagehide listener");
+      assert.equal(children.length, 1, "one button");
+      assert.equal(docListeners.size, 1);
+    }
+    DVDocumentsWindow.destroy();
+    assert.equal(root.size, 0);
+    assert.equal(children.length, 0);
+    assert.equal(docListeners.size, 0);
+    assert.equal(h.grid.onStudyContext, null);
+    assert.equal(made.every((b) => b.handlers.size === 0), true);
+  } finally {
+    for (const k of Object.keys(saved)) { if (saved[k]) Object.defineProperty(globalThis, k, saved[k]); else delete globalThis[k]; }
+  }
+});

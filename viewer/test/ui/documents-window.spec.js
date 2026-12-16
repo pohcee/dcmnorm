@@ -73,6 +73,9 @@ test("Documents (N) lists the PDF and the Secondary Capture image in a window of
   expect(await popup.title()).toMatch(/SYNTHETIC ALPHA.*CT CHEST SYNTHETIC.*2026-11-01/);
   await expect(popup.locator("section[data-kind=pdf] canvas").first()).toBeVisible({ timeout: 30000 });
   await expect.poll(() => popup.evaluate(() => { const i = document.querySelector("section[data-kind=sc] img"); return !!i && i.complete && i.naturalWidth > 0; }), { timeout: 30000 }).toBe(true);
+  // Styled without an inline <style> (a strict host policy would drop it): a constructed stylesheet of the popup.
+  expect(await popup.evaluate(() => ({ styles: document.querySelectorAll("style").length, sheets: document.adoptedStyleSheets.length }))).toEqual({ styles: 0, sheets: 1 });
+  expect(await popup.evaluate(() => getComputedStyle(document.querySelector("header")).position)).toBe("sticky");
   // The window is the viewer's own: same origin.
   expect(await popup.evaluate(() => window.origin)).toBe(new URL(page.url()).origin);
 });

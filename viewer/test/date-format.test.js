@@ -56,3 +56,13 @@ test("onChange runs when the format changes, not when it is set to what it is", 
   DVDateFormat.set("YYYYMMDD");
   assert.deepEqual(seen, ["MM/DD/YYYY"]);
 });
+
+test("the day must exist in its month: 20260231 is shown as stored, 20240229 is a date, 20260229 is not", () => {
+  assert.equal(DVDateFormat.format("20260231"), "20260231");
+  assert.equal(DVDateFormat.format("20260431"), "20260431");
+  assert.equal(DVDateFormat.format("20240229"), "2024-02-29");
+  assert.equal(DVDateFormat.format("20260229"), "20260229");
+  assert.equal(DVDateFormat.format("21000229"), "21000229");
+  assert.equal(DVDateFormat.format("20000229"), "2000-02-29");
+  assert.equal(DVDateFormat.format("00500101"), "0050-01-01");
+});

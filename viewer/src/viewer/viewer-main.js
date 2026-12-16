@@ -461,7 +461,7 @@ function startViewer(source, studyUid) {
     window.removeEventListener("beforeunload", onLeaving, { capture: true });
     window.removeEventListener("pagehide", onLeaving);
     if (window.DVReportTab) DVReportTab.close();
-    DVDocumentsWindow.close();
+    DVDocumentsWindow.destroy();
     if (window.DVStudySave) DVStudySave.close();
     if (source && typeof source.close === "function") source.close();
     try {
