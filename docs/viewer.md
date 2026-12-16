@@ -633,6 +633,17 @@ ignored.
 - `mprReformat`;
 - `movie` (see [Save Movie](#save-movie)).
 
+**Headers as DICOM JSON:** an instance's header may come as standard DICOM JSON (PS3.18 F.2, no Pixel Data) instead of
+being parsed from its file (`src/core/index/dicom-json.js`). `flatFromDicomJson(dcmnorm, dicom)` converts it with
+dcmnorm-wasm's own `writeJson` / `readJson`, so it gives the flat metadata the file header pass gives (text is read as
+UTF-8, as DICOM JSON is). An element given as `{vr}` alone on a binary VR or on LUT data, or with a `BulkDataURI`, was left
+out, not empty, and so is a malformed one: it is listed in `omitted` (the URI is never fetched) and read from the file.
+`mergeHeader(dcmnorm, host, file, omittedKeys)` takes the host's value for the attributes of groups 0010, 0012, 0032 and
+0038 (but those that describe the image) and for a list of study, series, equipment, request and performed procedure
+attributes of groups 0008, 0018, 0020 and 0040 (an absent one was removed: the file's value is dropped, unless it was left
+out), and the file's for everything else (group 0028, transfer syntax, functional groups, geometry, Pixel Data).
+`headerResult` (`file-index.js`) makes the index entry from such a header before its file is there.
+
 ## The window of an image that has none
 
 A grey image without a window in its file (or with an invalid one: a `WindowWidth` of 0 or less), and without one set by the

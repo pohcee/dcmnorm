@@ -445,3 +445,18 @@ export function summarize(index) {
     dicomdir: index.dicomdir,
   };
 }
+
+/**
+ * An index entry from a header without its file: the result readFileHeader gives for a file, from the flat metadata of a host's
+ * DICOM JSON (flatFromDicomJson; mergeHeader once the file's is known) for item {id, path, size?}. The same `{kind: "dicom",
+ * facts, metadata, frameIndex: null}` that indexFiles groups, or `{kind: "unreadable", reason: "missing_uids"}` when the
+ * header lacks a study, series or instance UID. `transferSyntax` is the caller's (the host's storage knows it); without it
+ * `facts.ts` is "" until the file says it: a header carries no File Meta.
+ */
+export function headerResult(item, flat, transferSyntax) {
+  const base = { id: item.id, path: item.path };
+  const facts = D.factsFromMetadata(flat);
+  if (!facts.study || !facts.series || !facts.sop) return { ...base, kind: "unreadable", reason: "missing_uids" };
+  facts.ts = transferSyntax || (flat && typeof flat.TransferSyntaxUID === "string" ? facts.ts : "");
+  return { ...base, kind: "dicom", size: item.size, facts: pick(facts, FACT_KEYS), metadata: flat, frameIndex: null, frameIndexFrom: null };
+}
