@@ -505,8 +505,8 @@ here, and before that (or where its headers can't be had) the prior's own detail
 that the prior lacks and the open study has is said in other words and in no warning colour, in the same places: "Not
 said in this study: birth date", once a header of the prior is here. It never has the open study's value, and is the
 only line where nothing else differs. An issuer that only one of them has is neither. In a pane too low for every line
-these come first, a row for the patient, one for what differs (which wraps where the pane is narrow) and one for what
-isn't said, and are whole in their tooltip.
+these come first: a row for the patient, whole in its tooltip, one for what differs and one for what isn't said, which
+wrap where the pane is narrow.
 
 What the viewer doesn't take from a host:
 - `open()` that hasn't answered in 30 seconds: `opened` is rejected with a code; for a prior its pane says so and it is

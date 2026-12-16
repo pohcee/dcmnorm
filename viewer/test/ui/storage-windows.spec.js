@@ -625,6 +625,36 @@ test("a prior that only lacks what the open study says has a quieter line that s
   await expect(line).toHaveText(/Not as in the open study: Patient ID$/);
 });
 
+// A touch screen has no tooltip: what a narrow pane says of the patient is there to read.
+test("in a very narrow low pane what a prior lacks, and what differs, are said whole", async ({ page }) => {
+  await page.setViewportSize({ width: 420, height: 520 });
+  await ready(page);
+  await addPrior(page, { patient: { name: "SYNTHETIC^ALPHA", id: "SYN-90", birthDate: "", sex: "O" }, list: false });
+  await page.evaluate(async () => {
+    const { made, study, summary } = window.__s.priors[0];
+    study.list(made.objects, { header: true, listing: "complete", summary: { ...summary, patientBirthDate: "" } });
+    study.arriveTogether(made.objects.map((o) => o.sop));
+    await window.__s.begin();
+    const grid = window.DV.viewportGrid;
+    grid.setLayout("2x2", { autoFill: false });
+    await grid.studyStore.getOrLoadStudy(made.studyUid);
+    await Promise.all(grid.controllers.map((c, i) => (c.surfaceId === "main" ? grid.activateSeriesInPane(i, made.studyUid, 0) : null)));
+  });
+  const pane = page.locator("#viewer .viewport-pane").first();
+  const read = (row) =>
+    pane.locator(row).evaluate((el) => {
+      const own = el.getBoundingClientRect();
+      const area = el.closest(".viewport-pane").getBoundingClientRect();
+      const inside = own.left >= area.left && own.right <= area.right + 1 && own.top >= area.top && own.bottom <= area.bottom + 1;
+      return { text: el.textContent.trim(), cut: el.scrollWidth > el.clientWidth + 1, inside, size: [area.width < 180, area.height < 260] };
+    });
+  const said = { cut: false, inside: true, size: [true, true] };
+  await expect.poll(() => read(".patient-unsaid")).toEqual({ text: "Not said in this study: birth date", ...said });
+  await correctOpen(page, { name: "SYNTHETIC^ALPHA", id: "NEW-11", born: "19710203" });
+  await expect.poll(() => read(".patient-differs")).toEqual({ text: "Not as in the open study: Patient ID", ...said });
+  expect(await read(".patient-unsaid")).toEqual({ text: "Not said in this study: birth date", ...said });
+});
+
 test("a prior whose name is the open study's says its Patient ID where the open study has none, and that it has none itself", async ({ page }) => {
   const other = await priorOnTheOther(page);
   const line = otherPane(other).locator(".hud-patient");
