@@ -1036,8 +1036,8 @@ class ViewportController {
 
   // Window/Level and zoom-factor readouts (bottom-left/bottom-right corners).
   _updateHudReadouts(nativeInfo) {
-    // 3D: the zoom is the camera's, so the readout always comes from it.
-    if (nativeInfo == null && this._isVolumeRendering()) nativeInfo = this.getNativeZoomInfo();
+    // MPR and 3D: the zoom is the drawn plane's or the camera's, so the readout always comes from it.
+    if (nativeInfo == null && this.mprController && this.mprController.active) nativeInfo = this.getNativeZoomInfo();
     // None on a slide: its overlay's magnification and scale bar say it, and the 2D zoom is not its camera's.
     const hasZoom = this.isImageSelectionActive() && !this._slideOwnsPane();
     if (hasZoom) {
@@ -1997,14 +1997,12 @@ class ViewportController {
     // conveys nothing once the reformat itself already fits the viewport by default. See
     // MprController.getNativeResolutionEquivalent, which derives the equivalent pixel count for
     // the CURRENT view's own physical extent (exactly the acquisition's Rows/Columns for axial;
-    // the analogous figure for coronal/sagittal/oblique).
+    // the analogous figure for coronal/sagittal/oblique). The scale is the draw's own: spacingMm per px of the
+    // view, and the view fitted into the pane.
     if (this.mprController && this.mprController.active) {
       const nativeInfo = this.mprController.getNativeResolutionEquivalent();
-      const box = this._paneCssSize() || this.getViewportSize();
-      if (!nativeInfo || !(box.width > 0) || !(box.height > 0)) return null;
-      const fitScale = Math.min(box.width / nativeInfo.nativeColumns, box.height / nativeInfo.nativeRows);
-      if (!(fitScale > 0)) return null;
-      return { nativeColumns: nativeInfo.nativeColumns, nativeRows: nativeInfo.nativeRows, fitScale };
+      const fitScale = (this.getViewScale() * this.mprController.nativeSpacingMm) / this.mprController.spacingMm;
+      return nativeInfo && fitScale > 0 ? { ...nativeInfo, fitScale } : null;
     }
 
     const instanceMetadata = this.getSelectedInstanceMetadata();

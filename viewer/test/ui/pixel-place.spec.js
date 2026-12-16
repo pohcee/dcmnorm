@@ -494,15 +494,40 @@ test("3D in a pane under 256 px follows the pointer, and its zoom is the one on 
   }
 });
 
-test("the zoom shown in a pane under 256 px is the one on screen, in 2D and in MPR", async ({ page }, testInfo) => {
-  await openGrid(page, testInfo, FULL);
-  await resizePane(page, 300, 128);
-  const percent = async () => parseInt(await page.locator(".viewport-pane").first().locator(".hud-zoom").textContent(), 10);
-  // 12 rows of one px each in 128 px.
-  await expect.poll(percent).toBe(Math.round((128 / 12) * 100));
-  await toMpr(page, "axial");
-  await expect.poll(percent).toBe(Math.round((128 / 12) * 100));
-});
+for (const [width, height] of [[300, 128], [210, 170], [128, 300], [420, 400]]) {
+  test(`the zoom shown in a pane of ${width} x ${height} px is the one on screen, in 2D and in MPR`, async ({ page }, testInfo) => {
+    // A block of 6 columns and 6 rows through every slice, all 3 mm: 6 of the source's pixels wide in every plane.
+    await openGrid(page, testInfo, { value: (c, r) => (c >= 5 && c < 11 && r >= 3 && r < 9 ? 1000 : 0) });
+    const hud = page.locator(".viewport-pane").first().locator(".hud-zoom");
+    const px = 6;
+    const expectZoom = async (what, wanted = null) => {
+      await page.waitForTimeout(400); // the CSS move (viewer.css .viewer-image)
+      const box = await litBox(page);
+      const drawn = await page.evaluate(() => globalThis.DV.viewportGrid.controllers[0].viewerImageState.zoom);
+      const onScreen = ((box.right - box.left) * drawn) / px;
+      const shown = parseInt(await hud.textContent(), 10) / 100;
+      expect(Math.abs(shown - onScreen) * px, `${what}: ${shown} shown, ${onScreen} on screen`).toBeLessThan(1.6);
+      if (wanted) expect(Math.abs(onScreen - wanted) * px, `${what}: ${onScreen} on screen for ${wanted}`).toBeLessThan(0.3);
+    };
+    const controller = (name, ...args) => page.evaluate(([n, a]) => globalThis.DV.viewportGrid.controllers[0][n](...a), [name, args]);
+    await resizePane(page, width, height);
+    for (const view of ["2d", "axial", "coronal", "sagittal"]) {
+      const what = `${width} x ${height}, ${view}`;
+      await (view === "2d" ? show(page, 4, "volume") : toMpr(page, view));
+      await expectZoom(`${what}, as it opens`);
+      await controller("updateWindowLevel", 500, 20);
+      await expectZoom(`${what}, after a window`);
+      await controller("setZoomToNativeMultiple", 1);
+      await expectZoom(`${what}, at 1x`, 1);
+      await controller("updateWindowLevel", 500, 30);
+      await expectZoom(`${what}, at 1x after a window`, 1);
+      await controller("fitToPane");
+    }
+    // The pane's size changes while a plane is in it.
+    await resizePane(page, width + 60, height + 20);
+    await expectZoom(`${width} x ${height}, resized`);
+  });
+}
 
 test.describe("at 1.5 device pixels per px", () => {
   test.use({ deviceScaleFactor: 1.5 });

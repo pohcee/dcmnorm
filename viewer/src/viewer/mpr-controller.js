@@ -1295,7 +1295,7 @@ class MprController {
     // one won't for the other.
     this.spacingMm = this._computeFitSpacingMm(this.rowDir, this.colDir) || this.spacingMm;
     this._renderCube();
-    this.controller._updateOrientationHud();
+    this.controller.updateViewerToolControls();
     this.controller._updateMprDepthHud();
     this._redrawOrRequest({ interpolation: "trilinear", settled: true });
     if (wasVolume) this.controller.paintToolbar();
@@ -1326,9 +1326,11 @@ class MprController {
         this.gpuRenderer.resize();
         this._drawGpuVolume("full");
       }
+      this.controller.updateViewerToolControls();
       return;
     }
     this.spacingMm = this._computeFitSpacingMm(this.rowDir, this.colDir) || this.spacingMm;
+    this.controller.updateViewerToolControls();
     if (this.gpuMode && this.gpuRenderer) this.gpuRenderer.resize();
     this._redrawOrRequest({ interpolation: "trilinear", settled: true });
   }
@@ -1492,7 +1494,7 @@ class MprController {
     this.currentView = "oblique";
     this.spacingMm = this._computeFitSpacingMm(this.rowDir, this.colDir) || this.spacingMm;
     this._renderCube();
-    this.controller._updateOrientationHud();
+    this.controller.updateViewerToolControls();
     this.controller._updateMprDepthHud();
     this._redrawOrRequest({ interpolation: "trilinear", settled: true });
     return true;
