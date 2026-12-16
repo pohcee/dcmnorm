@@ -2977,7 +2977,10 @@ class ViewportController {
     if (!this.studyEntry || !this.selectedSeries) return null;
     const mprActive = !!(this.mprController && this.mprController.active);
     const nativeInfo = this.getNativeZoomInfo();
-    const window = this.currentWindowCenter != null && this.currentWindowWidth != null
+    // Only a window that was given: the range of the shown frame (or of the volume) is not the window of the other frames
+    // or files that this view is kept with, and the picture gets it again without it. 3D keeps its transfer function's.
+    const given = this._isVolumeRendering() || (mprActive ? this.mprController.windowGiven : this.shownWindowIsGiven());
+    const window = given && this.currentWindowCenter != null && this.currentWindowWidth != null
       ? { center: Number(this.currentWindowCenter), width: Number(this.currentWindowWidth) }
       : null;
     const prActive = !mprActive && !!(this.activePresentationStatePlan && this.selectedSeries.isPresentationStateReference);
@@ -3256,12 +3259,7 @@ class ViewportController {
           if (target.mpr.origin) m.origin = target.mpr.origin;
           m.slabThicknessMm = target.mpr.slabMm;
           m.slabProjection = target.mpr.projection;
-          if (target.window) {
-            m.windowCenter = target.window.center;
-            m.windowWidth = target.window.width;
-            this.currentWindowCenter = target.window.center;
-            this.currentWindowWidth = target.window.width;
-          }
+          if (target.window) m._useWindow(target.window.center, target.window.width, true);
           m.spacingMm = m._computeFitSpacingMm(m.rowDir, m.colDir) || m.spacingMm;
           m._renderCube();
           this._updateOrientationHud();
@@ -3715,6 +3713,19 @@ class ViewportController {
     const planned = this.activePresentationStatePlan && this.activePresentationStatePlan.perImage.get(selected.sopInstanceUID);
     if (planned && planned.windowCenter != null && planned.windowWidth != null) return { center: planned.windowCenter, width: planned.windowWidth };
     return null;
+  }
+
+  // Whether the shown frame's window was given: by the reader or a presentation state (askedWindow), or by the file. If
+  // not, currentWindowCenter/Width is the range of that frame's values, which says nothing about another picture.
+  shownWindowIsGiven() {
+    const selected = this.getSelectedImageInstance();
+    if (!selected) return false;
+    if (this.askedWindow(selected)) return true;
+    const md = this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
+    if (!md) return false;
+    const groups = [plgFgItem(md.PerFrameFunctionalGroupsSequence, this.selectedFrameIndex || 0), plgFgItem(md.SharedFunctionalGroupsSequence)];
+    return [md, ...groups.map((group) => group && plgFgItem(group.FrameVOILUTSequence))]
+      .some((item) => item && splitDicomMultiValue(item.WindowCenter).length > 0 && splitDicomMultiValue(item.WindowWidth)[0] > 0);
   }
 
   async _renderCurrentSeriesImage(overrideWindowCenter, overrideWindowWidth) {
@@ -4390,9 +4401,10 @@ class ViewportController {
         if (this.mprController.active) return;
         const currentSelected = this.getSelectedImageInstance();
         if (!currentSelected) return;
-        const windowCenter = this.currentWindowCenter != null ? this.currentWindowCenter : effectiveWindowCenter;
-        const windowWidth = this.currentWindowWidth != null ? this.currentWindowWidth : effectiveWindowWidth;
-        const applied = this.mprController.drawInstanceAsPlaneFromVolume(seriesInfo, currentSelected.sopInstanceUID, windowCenter, windowWidth);
+        // The window asked for, else the volume's, as every later slice is drawn: that of the last draw may be one image's
+        // own range.
+        const asked = this.askedWindow(currentSelected) || {};
+        const applied = this.mprController.drawInstanceAsPlaneFromVolume(seriesInfo, currentSelected.sopInstanceUID, asked.center, asked.width);
         if (!applied) return;
         this.showGpuCanvas();
         this.applyViewerImageState();
@@ -5047,10 +5059,21 @@ class ViewportController {
     // The window asked for at the moment this actually lands, not when the upgrade was scheduled (the reader may have
     // adjusted it), else the frame's own. Never that of the last draw: it may be another frame's.
     const asked = this.askedWindow(selected);
-    const windowCenter = asked ? asked.center : frameMeta.defaultWindowCenter;
-    const windowWidth = asked ? asked.width : frameMeta.defaultWindowWidth;
-    renderer.resize();
-    renderer.drawFrame({ zoom: this._gpuFrameFitZoom(renderer, frameMeta), windowCenter, windowWidth });
+    let windowCenter = asked ? asked.center : frameMeta.defaultWindowCenter;
+    let windowWidth = asked ? asked.width : frameMeta.defaultWindowWidth;
+    let shownMeta = frameMeta;
+    // The series' volume landed meanwhile: the slice is drawn from it, in its window, as its neighbours are.
+    const seriesInfo = this._resolveGpuTierSeriesInfo(selected);
+    const fromVolume = this.mprController.isResidentVolumeFor(seriesInfo)
+      ? this.mprController.drawInstanceAsPlaneFromVolume(seriesInfo, selected.sopInstanceUID, asked && asked.center, asked && asked.width)
+      : null;
+    if (fromVolume) {
+      ({ windowCenter, windowWidth } = fromVolume);
+      shownMeta = fromVolume;
+    } else {
+      renderer.resize();
+      renderer.drawFrame({ zoom: this._gpuFrameFitZoom(renderer, frameMeta), windowCenter, windowWidth });
+    }
     // Draw first, reveal after - see ViewportController.getGpuCanvasElement's own doc for why
     // this order (not ensureGpuRenderer showing the canvas up front) is what avoids a visible
     // blip of stale/blank content on this swap.
@@ -5072,8 +5095,8 @@ class ViewportController {
     this.updateOverlayToolbar([], null);
     this.updateQualityHud(classifyDisplayQuality({
       mode: "client",
-      lossless: frameMeta.lossless,
-      downsampled: frameMeta.downsampled,
+      lossless: shownMeta.lossless,
+      downsampled: shownMeta.downsampled,
       sourceIsLossy: isLossyTransferSyntax(sourceTransferSyntaxUid),
       sourceTransferSyntaxUid,
     }));

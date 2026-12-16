@@ -76,6 +76,7 @@ async function loadPane(source, { seriesNumber, mpr = false, gpu = true, statuse
   assert.ok(seriesIndex >= 0, `series ${seriesNumber}`);
   const context = vm.createContext({
     DVPrivateTags: require("../src/viewer/private-tags.js"),
+    DVViewState: require("../src/viewer/view-state.js"),
     plgFgItem: require("../src/viewer/pane-link-geometry.js").plgFgItem,
     $: fakeRoot().find,
     console, setTimeout, clearTimeout, setImmediate, performance, Blob, Uint8Array, Float32Array,
@@ -90,7 +91,7 @@ async function loadPane(source, { seriesNumber, mpr = false, gpu = true, statuse
     isLossyTransferSyntax: () => false,
     setStatusText: (text) => statuses.push(text),
     opfsCache: { get: async () => null, set: async () => {} },
-    ...(vr ? { GpuVolumeRenderer: class { drawVolume() {} }, vrDefaultPreset: () => null } : {}),
+    ...(vr ? { GpuVolumeRenderer: class { drawVolume() {} }, vrDefaultPreset: () => null, vrStepMm: () => 1, vrPresetMinipFloor: () => 0, VR_REFERENCE_STEP_MM: 1 } : {}),
     ...(mpr ? {} : { MprController: { isSeriesEligible: () => false } }),
   });
   context.window = context;
@@ -177,6 +178,170 @@ test("Save Movie asks the host for a window only if one was set: the shown frame
   pane.seriesWindowLevelOverrideSeriesUid = pane.selectedSeries.seriesInstanceUID;
   await pane.downloadCurrentMovie();
   assert.deepEqual(asked, [["studies.movie", undefined, undefined], ["studies.movie", 10, 20]]);
+});
+
+// The pane's series without a window in its files, the shown frame drawn in its own range (500/1000).
+function withoutWindow(entry, pane) {
+  for (const series of entry.metadata.series) for (const instance of series.instances) for (const tag of ["WindowCenter", "WindowWidth"]) delete instance[tag];
+  Object.assign(pane, { currentWindowCenter: 500, currentWindowWidth: 1000 });
+}
+
+// A renderer that keeps what it is asked to draw. `volumeMeta` is the volume that an upload brings.
+function drawingRenderer(volumeMeta) {
+  const draws = [];
+  const draw = (method) => (params) => draws.push([method, params.windowCenter, params.windowWidth]);
+  return {
+    draws,
+    volumeMeta: null,
+    async uploadVolumeTexture() {
+      return (this.volumeMeta = volumeMeta);
+    },
+    async adoptSharedTexture() {
+      return null;
+    },
+    resize() {},
+    dispose() {},
+    drawPlane: draw("plane"),
+    drawFrame: draw("frame"),
+    drawVolume: draw("volume"),
+  };
+}
+
+const VOLUME = { width: 64, height: 64, depth: 8, sliceSpacingMm: 1, rowSpacingMm: 1, colSpacingMm: 1, origin: [0, 0, 0], rowDir: [1, 0, 0], colDir: [0, 1, 0], normalDir: [0, 0, 1], lossless: true, defaultWindowCenter: 900, defaultWindowWidth: 1800 };
+
+test("server-tier MPR without a window in the files: one window for every plane, and the HUD's; the volume's once it is known", async () => {
+  const inner = await openWasm();
+  const remote = new FakeRemoteSource(inner, { without: ["mprVolumeTexture"] });
+  const { pane, entry } = await loadPane(remote, { seriesNumber: 6, mpr: true });
+  withoutWindow(entry, pane);
+  const m = pane.mprController;
+  const asked = () => remote.asked.filter((a) => a.action === "studies.mprReformat").map((a) => [a.payload.windowCenter, a.payload.windowWidth]);
+  assert.equal(await m.activate("coronal"), true);
+  await m._requestReformat({ interpolation: "trilinear", settled: true });
+  assert.deepEqual(asked(), [[500, 1000], [500, 1000]]);
+  assert.deepEqual([pane.currentWindowCenter, pane.currentWindowWidth], [500, 1000]);
+  // 3D's downsampled volume is on the GPU: its range is the planes'.
+  m.gpuRenderer = { ...drawingRenderer(), volumeMeta: VOLUME };
+  Object.assign(m, { _coarseVolume: true, _coarseSeriesUid: pane.selectedSeries.seriesInstanceUID });
+  await m._requestReformat({ interpolation: "trilinear", settled: true });
+  assert.deepEqual(asked().at(-1), [900, 1800]);
+  assert.deepEqual([pane.currentWindowCenter, pane.currentWindowWidth], [900, 1800]);
+  // Another series' volume says nothing about this one.
+  m._coarseSeriesUid = "1.2.3";
+  m.gpuRenderer.volumeMeta = { ...VOLUME, defaultWindowCenter: 1 };
+  await m._requestReformat({ interpolation: "trilinear", settled: true });
+  assert.deepEqual(asked().at(-1), [900, 1800]);
+  // The reader's window stays the reader's.
+  m._coarseSeriesUid = pane.selectedSeries.seriesInstanceUID;
+  Object.assign(m, { windowCenter: null, windowWidth: null });
+  m.setWindowLevel(10, 20);
+  await m._requestReformat({ interpolation: "trilinear", settled: true });
+  assert.deepEqual(asked().at(-1), [10, 20]);
+  m.deactivate();
+  inner.close();
+});
+
+test("a pane with nothing drawn yet: the first server plane's window is every plane's", async () => {
+  const inner = await openWasm();
+  const remote = new FakeRemoteSource(inner, { without: ["mprVolumeTexture"] });
+  const { pane, entry } = await loadPane(remote, { seriesNumber: 6, mpr: true });
+  withoutWindow(entry, pane);
+  Object.assign(pane, { currentWindowCenter: null, currentWindowWidth: null });
+  const reformat = remote._reformat.bind(remote);
+  remote._reformat = async (payload) => ({ ...(await reformat(payload)), windowCenter: 70, windowWidth: 80 });
+  const m = pane.mprController;
+  assert.equal(await m.activate("coronal"), true);
+  await m._requestReformat({ interpolation: "trilinear", settled: true });
+  const last = remote.asked.filter((a) => a.action === "studies.mprReformat").at(-1).payload;
+  assert.deepEqual([last.windowCenter, last.windowWidth], [70, 80]);
+  assert.deepEqual([pane.currentWindowCenter, pane.currentWindowWidth], [70, 80]);
+  m.deactivate();
+  inner.close();
+});
+
+test("3D and MPR take the full volume's window once it replaces the downsampled one, unless the reader set one", async () => {
+  const inner = await openWasm();
+  const { pane, entry } = await loadPane(inner, { seriesNumber: 6, mpr: true, vr: true });
+  withoutWindow(entry, pane);
+  const m = pane.mprController;
+  const renderer = drawingRenderer(VOLUME);
+  Object.assign(m, { gpuRenderer: renderer, ensureGpuRenderer: () => renderer, vrPreset: { id: "mip", mode: "mip" } });
+  Object.assign(m, { active: true, currentView: "3d", gpuMode: true, _coarseVolume: true, _coarseSeriesUid: pane.selectedSeries.seriesInstanceUID });
+  renderer.volumeMeta = { ...VOLUME, defaultWindowCenter: 850, defaultWindowWidth: 1500 };
+  m._volumeClipPlane = () => null;
+  pane.showGpuCanvas = () => true;
+  const land = () => m._applyGpuVolumeTexture(pane.selectedSeries, { texture: {}, dataBytes: new Uint8Array(1) });
+  m._drawGpuPlane();
+  await land();
+  assert.deepEqual(renderer.draws, [["volume", 850, 1500], ["volume", 900, 1800]]);
+  assert.deepEqual([pane.currentWindowCenter, pane.currentWindowWidth], [900, 1800]);
+  m.setWindowLevel(10, 20);
+  await land();
+  assert.deepEqual(renderer.draws.at(-1), ["volume", 10, 20]);
+  inner.close();
+});
+
+test("a 2D slice of a volume is drawn in the volume's window, whichever texture landed last", async () => {
+  const inner = await openWasm();
+  const { pane, entry } = await loadPane(inner, { seriesNumber: 1, mpr: true });
+  withoutWindow(entry, pane);
+  for (const own of ["_renderCurrentSeriesImageViaGpu"]) delete pane[own];
+  const m = pane.mprController;
+  const renderer = drawingRenderer(VOLUME);
+  Object.assign(m, { gpuRenderer: renderer, ensureGpuRenderer: () => renderer, adoptSharedGpuTexture: async () => null });
+  m._getCachedGpuVolumeTexture = async () => ({ meta: {}, dataBytes: new Uint8Array(1) });
+  // As another series' MPR left it.
+  Object.assign(m, { windowCenter: 1, windowWidth: 2 });
+  Object.assign(pane, { showGpuCanvas: () => true, _gpuFrameFitZoom: () => 1 });
+  pane.studyStore.markInstanceFrameLosslessCached = () => {};
+  const selected = pane.getSelectedImageInstance();
+  const volumeLands = () => pane._performVolumeUpgrade(pane.selectedSeries, undefined, undefined, false);
+  const ownLands = () => {
+    pane._gpuFrameTextureKey = null;
+    return pane._renderCurrentSeriesImageViaGpu({ selected, requestFrameIndex: 0, finishRenderUi() {} });
+  };
+  renderer.uploadFrameTextureAuto = async () => ({ width: 64, height: 64, lossless: true, defaultWindowCenter: 500, defaultWindowWidth: 1000 });
+  await ownLands();
+  assert.deepEqual(renderer.draws.splice(0), [["frame", 500, 1000]]);
+  await volumeLands();
+  assert.deepEqual(renderer.draws.splice(0), [["plane", 900, 1800]], "the volume replaces the image's own texture");
+  await ownLands();
+  assert.deepEqual(renderer.draws.splice(0), [["plane", 900, 1800]], "the image's own texture lands after the volume");
+  assert.deepEqual([pane.currentWindowCenter, pane.currentWindowWidth], [900, 1800]);
+  Object.assign(pane, { seriesWindowLevelOverride: { center: 10, width: 20 }, seriesWindowLevelOverrideSeriesUid: selected.seriesInstanceUID });
+  await volumeLands();
+  await ownLands();
+  assert.deepEqual(renderer.draws, [["plane", 10, 20], ["plane", 10, 20]]);
+  inner.close();
+});
+
+test("a saved measurement names a window only if the reader set one or the file has one", async () => {
+  const Save = require("../src/viewer/measurement-save.js");
+  const inner = await openWasm();
+  const { pane, entry } = await loadPane(inner, { seriesNumber: 6, mpr: true });
+  const selected = pane.getSelectedImageInstance();
+  Object.assign(pane, { viewerImageState: { zoom: 1 }, getNativeZoomInfo: () => null });
+  const saved = () => {
+    const record = { id: "m1", type: "length", space: "image", seriesUid: selected.seriesInstanceUID, sopUid: selected.sopInstanceUID, points: [[1, 1], [2, 2]], view: pane.getViewState({}) };
+    return Save.toRequestMeasurement(record, pane.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID)).image.window;
+  };
+  const md = pane.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
+  Object.assign(md, { WindowCenter: 40, WindowWidth: 400 });
+  Object.assign(pane, { currentWindowCenter: 40, currentWindowWidth: 400 });
+  assert.deepEqual(saved(), { center: 40, width: 400 }, "the file's");
+  withoutWindow(entry, pane);
+  assert.equal(saved(), undefined, "the shown frame's own range is not the file's window");
+  assert.equal(pane.getViewState({}).window, null);
+  // MPR: the volume's range is not the reader's window either.
+  const m = pane.mprController;
+  Object.assign(m, { active: true, currentView: "axial", rowDir: [1, 0, 0], colDir: [0, 1, 0], origin: [0, 0, 0] });
+  assert.equal(pane.getViewState({}).window, null);
+  m.setWindowLevel(10, 20);
+  assert.deepEqual(pane.getViewState({}).window, { center: 10, width: 20 });
+  m.active = false;
+  Object.assign(pane, { currentWindowCenter: 10, currentWindowWidth: 20, seriesWindowLevelOverride: { center: 10, width: 20 }, seriesWindowLevelOverrideSeriesUid: selected.seriesInstanceUID });
+  assert.deepEqual(saved(), { center: 10, width: 20 }, "the reader's");
+  inner.close();
 });
 
 test("StudySource.register / create: a host registers a source kind; wasm is built in; an unknown kind throws", async () => {

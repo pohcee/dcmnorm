@@ -573,17 +573,25 @@ ignored.
 
 ## The window of an image that has none
 
-A grey image without a window in its file, and without one set by the reader or a presentation state, is shown in the range of
-its own values. In a multi-frame image each frame has its own range, as `dcmnorm` renders it, so **the brightness can vary
+A grey image without a window in its file (or with an invalid one: a `WindowWidth` of 0 or less), and without one set by the
+reader or a presentation state, is shown in the range of its own values: the smallest black, the largest white, as `dcmnorm`
+renders it. A blank image is black (white in MONOCHROME1). In a multi-frame image each frame has its own range, as `dcmnorm` renders it, so **the brightness can vary
 from frame to frame**, also while it plays. A frame looks the same however it was loaded. For one steady window in a loop, set
 one: it then applies to every frame. A window in the file applies as it is.
 
-MPR and 3D have one window for the whole volume. It is the reader's or the file's, else the range of all slices.
+MPR and 3D have one window for the whole volume. It is the reader's or the file's, else the range of all slices. Planes that
+the host's server draws before the volume is in the browser keep the window that was on screen until then.
+
+Such a range is not a window that anybody set: a saved measurement or view of the image doesn't hold it.
 
 ## Current limits
 
 - **Saving.** See [Saving](#saving) for what can't be saved (MPR and colour measurements, images of unknown class or
   size). A host source without `addObjects` shows saved objects only after a reopen.
+- **VOI LUT.** An image whose file has a VOI LUT Sequence and no window is shown in the range of its values: the viewer
+  doesn't apply the LUT, `dcmnorm` does.
+- **Windows below 1.** A window that the reader sets by dragging is the DICOM linear one, which has no widths below 1. An
+  image of very small values (a rescale slope of 0.001) opens in its own range, but can't be adjusted finely by a drag.
 - **Multi-window.** The local viewer has no multi-window reading station. A host that adds secondary screens gets the
   same viewport-kind toolbar and context menu there as in the main window (see
   [Tools by viewport kind](#tools-by-viewport-kind)).
