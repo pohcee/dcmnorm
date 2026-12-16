@@ -35,6 +35,7 @@ function pxpScaleToTexture(px, py, basis, textureWidth, textureHeight) {
 // rowDir/colDir/normalDir basis gpu-volume-renderer.js's volumeMeta already carries - a plain
 // dot-product projection (no matrix inverse needed) since IOP-derived row/col directions are unit
 // and mutually perpendicular by DICOM convention, and normalDir is their cross product.
+// Voxel i's centre is i, so the voxel a point lies in is the rounded one.
 function pxpVoxelFromPatientPoint(volumeMeta, patientPoint) {
   const offset = DV.mprSub(patientPoint, volumeMeta.origin);
   return {
