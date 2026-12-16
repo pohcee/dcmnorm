@@ -469,6 +469,12 @@ const api = {
     return { key, shiftKey: shift || known !== key, preventDefault: () => event.preventDefault() };
   },
 
+  /** The command with the key `key` ("Shift+N"), or null. */
+  commandOf: (key) => binding.commands.get(key) || null,
+
+  /** A key as it is shown: "↑" for "ArrowUp". */
+  keyText: (key) => shownKey(key),
+
   /** The key to show where the viewer's own is `key` ("W"): "" when its command has none. */
   keyFor(key) {
     const id = COMMAND_IDS.find((c) => COMMANDS[c].includes(key));
