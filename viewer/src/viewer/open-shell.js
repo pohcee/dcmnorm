@@ -552,9 +552,16 @@
         current = source;
         debugSource = source;
         if (debugHook && source && source.requestLog === null) source.requestLog = [];
+        var startedAt = Date.now();
         if (typeof source.on === "function") source.on("progress", function (p) {
           if (!p) return;
-          if (p.phase === "index" && p.total) progress.textContent = "Reading the files... " + Math.round((100 * (p.done || 0)) / p.total) + "%";
+          // The viewer's own decoder, on a line where that takes time.
+          if (p.phase === "load") {
+            if (p.isDone) progress.textContent = reading;
+            else if (Date.now() - startedAt > 1000) {
+              progress.textContent = "Loading the viewer... " + (p.bytes / 1e6).toFixed(1) + " MB";
+            }
+          } else if (p.phase === "index" && p.total) progress.textContent = "Reading the files... " + Math.round((100 * (p.done || 0)) / p.total) + "%";
           else if (p.files) progress.textContent = "Looking at the files... " + plural(p.files, "file");
         });
         var whenReady = source.ready && typeof source.ready.then === "function" ? source.ready : Promise.resolve(null);
@@ -601,15 +608,24 @@
       function fail(error, text, code) {
         if (closed) return;
         busy = false;
-        // The viewer's own workers didn't start: not the fault of what was opened.
+        // The viewer's own workers didn't start, or two of them failed: not the fault of what was opened, or of its
+        // provider. What went wrong there is the error's cause.
         var noWorkers = !!error && error.code === "DV_WORKERS_UNAVAILABLE";
+        var workerFailed = !text && !!error && error.code === "LOCAL_WORKER_FAILED";
         var what = opts.source ? "The study could not be opened: " : "The files could not be read: ";
-        var message = text || what + errorText(error) + (noWorkers ? ". Check the connection and try again." : "");
+        var message = text || what + errorText(error);
+        if (noWorkers) {
+          message = "The viewer's own files could not be loaded. Check the connection and open the study again.";
+        } else if (workerFailed) {
+          message = "The viewer stopped while it read the files (" + errorText(error) + "). Open the study again.";
+        }
+        if (noWorkers || workerFailed) console.warn("[viewer] " + errorText(error));
         show("local-start-progress", false);
         show("local-start-choose", !hosted);
         setMessage(message, "error");
         setStatus("Ready");
-        hostFailed(code || (noWorkers ? error.code : "DV_PROVIDER_FAILED"), error, message);
+        var ownFault = noWorkers || workerFailed;
+        hostFailed(code || (ownFault ? "DV_WORKERS_UNAVAILABLE" : "DV_PROVIDER_FAILED"), error, message);
       }
 
       // ---- pickers ---------------------------------------------------------------------------------------------------
