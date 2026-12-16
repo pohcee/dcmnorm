@@ -1,0 +1,62 @@
+// What is on its way to the server, as plain data (src/viewer/study-outbox.js).
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const Outbox = require("../src/viewer/study-outbox.js");
+
+const item = (sop, more = {}) => ({
+  sop, study: "1.2", series: "1.2.3", kind: "gsps", part: "measurements", user: "ana", state: "queued", error: "", supersedes: [], marker: {}, records: null, ids: [], kept: null,
+  object: { kind: "gsps", sopInstanceUid: sop, studyUid: "1.2", seriesUid: "1.2.3", bytes: new Uint8Array([1, 2, 3]), suggestedPath: "" }, at: 10, listedAt: 0, unsure: false, unseen: false, shown: false, ...more,
+});
+const items = (...list) => new Map(list.map((i) => [i.sop, i]));
+const none = () => false;
+const part = { records: [] };
+const draft = (outbox, more = {}) => ({ v: 2, users: { ana: { parts: { measurements: part }, changedAt: 1, outbox, ...more } } });
+const word = (state, more = {}) => ({ state, at: 20, ...more });
+
+test("an item survives the draft, its bytes too", () => {
+  const given = Outbox.toDraft(item("a", { state: "sending", ids: ["m"] }));
+  const back = Outbox.fromDraft(JSON.parse(JSON.stringify(given)), "ana", "1.2");
+  assert.deepEqual([back.sop, back.state, back.at, back.unseen, [...back.object.bytes], back.ids], ["a", "sending", 10, true, [1, 2, 3], ["m"]]);
+  assert.equal(Outbox.fromDraft({ ...given, state: "other", bytes: "%" }, "ana", "1.2").state, "queued");
+});
+
+test("two tabs: the bytes are whoever's has them, the state is the one said last", () => {
+  const stored = new Map([["ana", [Outbox.toDraft(item("a", { state: "failed", error: "full", at: 30 })), Outbox.toDraft(item("b", { at: 5 })), Outbox.toDraft(item("gone"))]]]);
+  const own = items(item("a", { object: null }), item("b", { state: "failed", error: "no", at: 9 }));
+  const entries = {};
+  const changed = Outbox.mergeOutboxes(entries, stored, own, (sop) => sop === "gone");
+  assert.deepEqual(changed.map((i) => i.sop), ["a"]);
+  assert.deepEqual([own.get("a").state, own.get("a").error, !!own.get("a").object], ["failed", "full", true]);
+  assert.deepEqual(entries.ana.outbox.map((i) => [i.sop, i.state, !!i.bytes]), [["a", "failed", true], ["b", "failed", true]]);
+});
+
+test("what is said goes into the stored draft; \"stored\" is the last word, and what its part has as unsaved keeps it known", () => {
+  const a = Outbox.toDraft(item("a"));
+  const said = (w) => new Map([["a", w]]);
+  assert.equal(Outbox.applyToDraft(draft([a]), new Map([["x", word("failed")]])), undefined);
+  assert.equal(Outbox.applyToDraft(draft([{ ...a, state: "failed", error: "full" }]), said(word("failed", { error: "full" }))), undefined, "said before");
+  const failed = Outbox.applyToDraft(draft([{ ...a, listedAt: 4 }]), said(word("failed", { error: "full" }))).users.ana.outbox[0];
+  assert.deepEqual([failed.state, failed.error, failed.at, failed.listedAt, !!failed.bytes], ["failed", "full", 20, undefined, true]);
+  assert.equal(Outbox.applyToDraft(draft([a], { clean: ["measurements"] }), said(word("stored"))), null);
+  const known = Outbox.applyToDraft(draft([a]), said(word("stored")));
+  assert.deepEqual([known.users.ana.outbox[0].state, known.users.ana.outbox[0].bytes], ["stored", undefined]);
+  assert.equal(Outbox.applyToDraft(known, said(word("failed", { error: "late" }))), undefined);
+  assert.deepEqual(Outbox.applyToDraft(draft([a]), said(word("gone"))).users.ana, { parts: { measurements: part }, changedAt: 1 });
+  const others = { ...draft([a]), users: { ...draft([a]).users, bo: { parts: {}, changedAt: 1, outbox: [Outbox.toDraft(item("b"))] } } };
+  assert.deepEqual(Outbox.applyToDraft(others, said(word("gone"))).users.bo, others.users.bo);
+});
+
+test("what doesn't fit is left out; an entry with nothing in it goes", () => {
+  const entries = { ana: { parts: {}, outbox: [{ sop: "a", part: null }] }, bo: { parts: { report: {} }, clean: ["report"], outbox: [{ sop: "b", part: "report" }] } };
+  assert.deepEqual(Outbox.cutOutboxes(entries, () => true).less, false);
+  const cut = Outbox.cutOutboxes(entries, none);
+  assert.equal(cut.less, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(cut.entries)), { bo: { parts: { report: {} } } }, "the report is unsaved work again");
+});
+
+test("one known to be stored is forgotten after a while", () => {
+  const entry = { parts: { measurements: part }, changedAt: 1, clean: ["measurements"], outbox: [{ ...Outbox.toDraft(item("a")), state: "stored", at: 1000 }] };
+  assert.equal(Outbox.unexpired(entry, 2000), entry);
+  assert.equal(Outbox.unexpired(entry, 2000 + Outbox.LISTED_MS), null);
+});

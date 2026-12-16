@@ -365,7 +365,7 @@ test("permission denied on a directory sink: download fallback with the same obj
   const got = await v.SS.downloadInstead();
   assert.equal(v.downloads.length, 1);
   assert.deepEqual(v.downloads[0].objects.map((o) => o.sopInstanceUid), sink.calls[0].objects.map((o) => o.sopInstanceUid));
-  assert.equal(v.downloads[0].objects[0], sink.calls[0].objects[0]);
+  assert.deepEqual(v.downloads[0].objects[0].bytes, sink.calls[0].objects[0].bytes);
   assert.equal(got.stored.length, 2);
   assert.match(v.status.at(-1), /^Downloaded 2 objects/);
   assert.equal(v.SS.state().downloadFallback, false);
@@ -3967,7 +3967,7 @@ for (const [name, way] of Object.entries(WAYS)) {
     v.close();
   });
 
-  test(`queued when the viewer closes: ${name} - still on its way when the study is opened without it, Save sends it again; done with when it is listed`, async () => {
+  test(`queued when the viewer closes: ${name} - still on its way when the study is opened without it, Save sends it again; done with when it is listed (no onStatus)`, async () => {
     const v = await withParts();
     await way.make(v);
     const objects = v.sink.calls.at(-1).objects;
@@ -3992,7 +3992,7 @@ for (const [name, way] of Object.entries(WAYS)) {
     assert.match(y.status.at(-1), /^Not saved: .*the server refused it/);
     y.close();
 
-    const x = await withParts({ sink: queueSink({ draft: kept(draft) }), preload: objects });
+    const x = await withParts({ sink: queueSink({ draft: kept(draft), status: false }), preload: objects });
     assert.deepEqual([x.SS.state().dirty, x.SS.state().queued], [CLEAN, 0]);
     await x.SS.flushDraft();
     assert.equal(x.sink.draft, null);
@@ -4291,5 +4291,566 @@ test("a status for this study says which study when no pane shows it", async () 
   v.grid.controllers.push({ studyEntry: { studyInstanceUID: "1.2.3" } });
   v.sink.tell(lastUids(v)[0], "failed", "no");
   assert.match(v.status.at(-1), /study of .*2024/);
+  v.close();
+});
+
+// ---- from one session to the next ------------------------------------------------------------------------------------
+
+// What `way` made in a session that was closed with it queued: {draft, objects, sops}.
+async function queuedAndClosed(way) {
+  const v = await withParts();
+  await way.make(v);
+  await v.SS.flushDraft();
+  const { objects } = v.sink.calls.at(-1);
+  v.close();
+  await tick(10);
+  return { draft: kept(v.sink.draft), objects, sops: objects.map((o) => o.sopInstanceUid) };
+}
+const reopened = (draft, opts = {}) => withParts({ ...opts, sink: queueSink({ draft: kept(draft), ...(opts.sinkOpts || {}) }) });
+// A sink whose store() waits: {sink, open()}.
+function waitingSink(opts) {
+  const sink = queueSink(opts);
+  let open;
+  const gate = new Promise((r) => (open = r));
+  sink.before = () => gate;
+  return { sink, open };
+}
+const until = async (fn, what) => {
+  for (let i = 0; i < 400; i += 1) {
+    if (fn()) return;
+    await tick(5);
+  }
+  assert.fail(`waited for ${what}`);
+};
+const outboxOf = (draft, user) => ((entryOf(draft, user) || {}).outbox || []).map((o) => [o.sop, o.state]);
+
+for (const [name, way] of Object.entries(WAYS)) {
+  test(`opened again while the storage lists it: ${name} - shown as stored, its bytes kept, and a later "failed" brings it back`, async () => {
+    const { draft, objects, sops } = await queuedAndClosed(way);
+    const v = await reopened(draft, { preload: objects });
+    assert.deepEqual([v.SS.state().dirty, v.SS.state().queued], [CLEAN, 0], "no \"Saving...\"");
+    await v.SS.flushDraft();
+    assert.deepEqual(outboxOf(v.sink.draft), sops.map((sop) => [sop, "queued"]), "still in the draft");
+    for (const sop of sops) v.sink.tell(sop, "failed", "the server refused it");
+    assert.deepEqual(v.SS.state().dirty, way.dirty);
+    assert.match(v.status.at(-1), /^Not saved: .*the server refused it/);
+    assert.notEqual(v.SS.unsavedText(), "");
+    await v.SS.flushDraft();
+    const failed = kept(v.sink.draft);
+    await v.SS.save();
+    assert.deepEqual(lastUids(v), sops, "the same objects");
+    for (const sop of sops) v.sink.tell(sop, "stored");
+    await v.SS.flushDraft();
+    assert.equal(v.sink.draft, null);
+    v.close();
+
+    // Known to have failed, closed, and opened again while the storage still lists it.
+    const w = await reopened(failed, { preload: objects });
+    assert.deepEqual(w.SS.state().dirty, way.dirty);
+    assert.match(w.status.at(-1), /^Not saved: .*the server refused it/);
+    await w.SS.flushDraft();
+    assert.deepEqual(outboxOf(w.sink.draft), sops.map((sop) => [sop, "failed"]));
+    await w.SS.save();
+    assert.deepEqual(lastUids(w), sops);
+    w.close();
+  });
+
+  test(`a host that tells each new listener what it knows: ${name}`, async () => {
+    const { draft, objects, sops } = await queuedAndClosed(way);
+    for (const preload of [objects, undefined]) {
+      for (const [state, error] of [["failed", "the server refused it"], ["stored"]]) {
+        const sink = queueSink({ draft: kept(draft) });
+        const { onStatus } = sink;
+        sink.onStatus = (fn) => {
+          for (const sop of sops) fn({ sopInstanceUid: sop, state, ...(error ? { error } : {}) });
+          return onStatus(fn);
+        };
+        const v = await withParts({ sink, preload });
+        await v.SS.flushDraft();
+        assert.deepEqual([v.SS.state().dirty, v.SS.state().queued], [error ? way.dirty : CLEAN, 0], `${state}, ${preload ? "listed" : "not listed"}`);
+        if (error) assert.match(v.status.at(-1), /^Not saved: .*the server refused it/);
+        else assert.ok(!v.status.some((text) => /Not saved|Saving/.test(text)), v.status.join(" | "));
+        if (!error && preload) assert.equal(sink.draft, null);
+        v.close();
+      }
+    }
+  });
+
+  test(`closed while store() runs: ${name} - in the draft before store() is called, and the answer and later statuses still count`, async () => {
+    const { sink, open } = waitingSink();
+    const v = await withParts({ sink });
+    const making = way.make(v);
+    making.catch(() => {});
+    await until(() => sink.calls.length, "store()");
+    const sops = lastUids(v);
+    assert.deepEqual(outboxOf(sink.draft), sops.map((sop) => [sop, "sending"]), "before store() is called");
+    const crashed = kept(sink.draft);
+    assert.match(v.SS.unsavedText(), /being saved/);
+    v.close();
+    open();
+    await until(() => outboxOf(sink.draft).every(([, state]) => state === "queued"), "the answer in the draft");
+    assert.equal(sink.listeners.size, 1);
+    const queued = kept(sink.draft);
+    for (const sop of sops) sink.tell(sop, "failed", "full");
+    await until(() => outboxOf(sink.draft).every(([, state]) => state === "failed"), "the failure in the draft");
+
+    const w = await reopened(sink.draft);
+    assert.deepEqual(w.SS.state().dirty, way.dirty);
+    await w.SS.save();
+    assert.deepEqual(lastUids(w), sops, "the same objects, nothing beside them");
+    w.close();
+
+    const x = await reopened(queued);
+    assert.deepEqual([x.SS.state().dirty, x.SS.state().queued], [CLEAN, sops.length], "on its way");
+    x.close();
+
+    // The page went without a close(): nobody knows whether it arrived.
+    const y = await reopened(crashed);
+    assert.deepEqual([y.SS.state().dirty, y.SS.state().queued], [way.dirty, 0]);
+    assert.match(y.status.at(-1), /^Not saved: .*closed before/);
+    await y.SS.save();
+    assert.deepEqual(lastUids(y), sops);
+    y.close();
+
+    // It had arrived.
+    const z = await reopened(crashed, { preload: w.sink.calls[0].objects });
+    assert.deepEqual([z.SS.state().dirty, z.SS.state().queued], [CLEAN, 0]);
+    z.close();
+  });
+
+  test(`closed while the object joins the study: ${name} - in the draft as queued`, async () => {
+    const v = await withParts();
+    v.source.addObjects = () => new Promise(() => {});
+    way.make(v).catch(() => {});
+    await until(() => v.sink.calls.length, "store()");
+    await tick(10);
+    v.close();
+    await tick(30);
+    const sops = lastUids(v);
+    assert.deepEqual(outboxOf(v.sink.draft), sops.map((sop) => [sop, "queued"]));
+    for (const sop of sops) v.sink.tell(sop, "failed", "full");
+    await until(() => outboxOf(v.sink.draft).every(([, state]) => state === "failed"), "the failure in the draft");
+  });
+
+  test(`store() refuses it after the viewer was closed: ${name} - kept for the next time`, async () => {
+    const { sink, open } = waitingSink({ fail: () => "no room" });
+    const v = await withParts({ sink });
+    way.make(v).catch(() => {});
+    await until(() => sink.calls.length, "store()");
+    v.close();
+    open();
+    await tick(40);
+    const w = await reopened(sink.draft);
+    assert.deepEqual(w.SS.state().dirty, way.dirty);
+    if (way.dirty.objects) assert.match(w.status.at(-1), /no room/);
+    w.close();
+  });
+}
+
+// Closed, or dropped without a close(), while store() had the measurement: then changed, deleted or only saved again.
+for (const how of ["closed", "dropped"]) {
+  test(`a measurement whose viewer was ${how} while store() ran: one object in force, whatever the next session does`, async () => {
+    const { sink, open } = waitingSink();
+    const v = await withParts({ sink });
+    v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+    v.SS.save().catch(() => {});
+    await until(() => sink.calls.length, "store()");
+    const [first] = sink.calls[0].objects;
+    let draft = kept(sink.draft);
+    if (how === "closed") {
+      v.close();
+      open();
+      await tick(40);
+      draft = kept(sink.draft);
+    }
+    const does = {
+      same: () => {},
+      changed: (w) => w.store.update("a", { points: [[3, 3], [7, 7]] }),
+      deleted: (w) => w.store.remove("a"),
+    };
+    for (const [what, act] of Object.entries(does)) {
+      const w = await reopened(draft);
+      act(w);
+      if (what !== "same") assert.equal(w.SS.state().dirty.measurements, 1, what);
+      await w.SS.save();
+      const { objects } = w.sink.calls.at(-1);
+      assert.equal(objects.length, 1, what);
+      if (what === "same") assert.equal(objects[0].sopInstanceUid, first.sopInstanceUid);
+      else assert.deepEqual(markerOfObj(objects[0]).supersedes, [first.sopInstanceUid], what);
+      if (what === "deleted") assert.equal(markerOfObj(objects[0]).empty, true);
+      w.close();
+      // The first one arrives after all: for every reader there is one, or none.
+      const x = await viewer({ preload: [first, ...objects.filter((o) => o.sopInstanceUid !== first.sopInstanceUid)] });
+      await tick(20);
+      assert.equal(x.store.list({ studyUid: F.STUDY_A1 }).length, what === "deleted" ? 0 : 1, what);
+      assert.deepEqual(x.SS.state().dirty, CLEAN);
+      x.close();
+    }
+  });
+}
+
+test("stored after the viewer was closed, and not listed yet when it is opened again: not unsaved, and a change replaces it", async () => {
+  const { sink, open } = waitingSink();
+  sink.queues = () => false;
+  const v = await withParts({ sink });
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  v.SS.save().catch(() => {});
+  await until(() => sink.calls.length, "store()");
+  const [first] = sink.calls[0].objects;
+  v.close();
+  open();
+  await tick(40);
+  const w = await reopened(sink.draft);
+  assert.deepEqual([w.SS.state().dirty, w.SS.state().queued], [CLEAN, 0]);
+  w.store.update("a", { points: [[3, 3], [7, 7]] });
+  await w.SS.save();
+  assert.deepEqual(markerOfObj(w.sink.calls[0].objects[0]).supersedes, [first.sopInstanceUid]);
+  w.close();
+  const x = await reopened(sink.draft, { preload: [first] });
+  await x.SS.flushDraft();
+  assert.deepEqual([x.SS.state().dirty, x.sink.draft], [CLEAN, null]);
+  x.close();
+});
+
+test("a draft that can't be written: the save goes on and the reader is told to keep the viewer open", async () => {
+  const sink = queueSink({ saveDraft: async () => { throw Object.assign(new Error("full"), { code: "DV_DRAFT_QUOTA" }); } });
+  const v = await withParts({ sink });
+  await WAYS["a saved image"].make(v);
+  assert.equal(sink.calls.length, 1);
+  assert.equal(v.SS.state().queued, 1);
+  assert.match(v.status.at(-1), /keep the viewer open/);
+  v.close();
+});
+
+test("a failure the storage contradicts, of a host without onStatus: the reader is told, and decides", async () => {
+  const { draft, objects, sops } = await queuedAndClosed(WAYS["a saved image"]);
+  entryOf(draft).outbox[0].state = "failed";
+  entryOf(draft).outbox[0].error = "the server refused it";
+  const v = await reopened(draft, { preload: objects, sinkOpts: { status: false } });
+  assert.deepEqual(v.SS.state().dirty, WAYS["a saved image"].dirty);
+  assert.match(v.status.at(-1), /storage has it/);
+  assert.equal(v.SS.state().discardable, 1);
+  assert.equal(v.SS.discardFailed(), 1);
+  await v.SS.flushDraft();
+  assert.deepEqual([v.SS.state().dirty, v.sink.draft], [CLEAN, null]);
+  assert.ok(sops.length);
+  v.close();
+  // One that was only queued is settled by the list.
+  const q = await queuedAndClosed(WAYS.measurements);
+  const w = await reopened(q.draft, { preload: q.objects, sinkOpts: { status: false } });
+  await w.SS.flushDraft();
+  assert.deepEqual([w.SS.state().dirty, w.SS.state().queued, w.sink.draft], [CLEAN, 0, null]);
+  w.close();
+});
+
+test("the bytes of a listed object go after seven days without a word from the host", async () => {
+  const { draft, objects, sops } = await queuedAndClosed(WAYS.measurements);
+  const day = 24 * 3600 * 1000;
+  entryOf(draft).outbox[0].listedAt = Date.now() - 6 * day;
+  const v = await reopened(draft, { preload: objects });
+  await v.SS.flushDraft();
+  assert.deepEqual(outboxOf(v.sink.draft), [[sops[0], "queued"]]);
+  v.close();
+  entryOf(draft).outbox[0].listedAt = Date.now() - 8 * day;
+  const w = await reopened(draft, { preload: objects });
+  await w.SS.flushDraft();
+  assert.deepEqual([w.sink.draft, w.SS.state().dirty, w.record("a").gsps], [null, CLEAN, sops[0]]);
+  w.close();
+});
+
+// ---- what was sent here, and changed on another computer ----
+
+// A measurement, two key images and a report queued here; the same user's later work on another computer, stored.
+async function changedElsewhere(change, { aware = true } = {}) {
+  const v = await withParts();
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  v.ki.setItems([kiRef(SOP().ct1, SER().ct)]);
+  v.view.findings = "One.";
+  await v.SS.save();
+  await v.SS.flushDraft();
+  const here = v.sink.calls[0].objects;
+  v.close();
+  const w = await withParts({ ...(aware ? { preload: here } : {}) });
+  w.sink.queues = () => false;
+  await tick(20);
+  await change(w);
+  await w.SS.save();
+  const there = w.sink.calls.flatMap((call) => call.objects);
+  w.close();
+  return { draft: kept(v.sink.draft), here, there };
+}
+
+test("an untouched copy never wins: what was changed on another computer is shown, not what was sent here before", async () => {
+  const { draft, here, there } = await changedElsewhere((w) => {
+    w.store.update("a", { points: [[3, 3], [7, 7]] });
+    w.ki.setItems([kiRef(SOP().mr, SER().mr)]);
+    w.view.findings = "Two.";
+  });
+  for (const preload of [there, [...here, ...there]]) {
+    const v = await reopened(draft, { preload });
+    await tick(20);
+    assert.deepEqual(v.record("a").points, [[3, 3], [7, 7]]);
+    assert.deepEqual(kiSops(v.ki.items()), [SOP().mr]);
+    assert.equal(v.view.findings, "Two.");
+    assert.deepEqual([v.SS.state().dirty, v.SS.state().queued], [CLEAN, 0]);
+    await v.SS.flushDraft();
+    assert.equal(v.sink.draft, null);
+    v.close();
+  }
+});
+
+test("an untouched copy never wins: what was deleted on another computer is gone here too", async () => {
+  const { draft, here, there } = await changedElsewhere((w) => {
+    w.store.remove("a");
+    w.ki.setItems([]);
+  });
+  for (const preload of [there, [...here, ...there]]) {
+    const v = await reopened(draft, { preload });
+    await tick(20);
+    assert.equal(v.record("a") || null, null);
+    assert.deepEqual(v.ki.items(), []);
+    assert.deepEqual([v.SS.state().dirty.measurements, v.SS.state().dirty.keyImages], [0, false]);
+    v.close();
+  }
+});
+
+test("newer work from another computer that didn't know what was sent here: both are kept, and the next save makes one of them", async () => {
+  const { draft, here, there } = await changedElsewhere((w) => {
+    w.add({ id: "c", sop: SOP().ct2, series: SER().ct });
+    w.ki.setItems([kiRef(SOP().mr, SER().mr)]);
+  }, { aware: false });
+  const v = await reopened(draft, { preload: there });
+  await tick(20);
+  assert.ok(v.record("a") && v.record("c"));
+  assert.deepEqual(kiSops(v.ki.items()).sort(), [SOP().ct1, SOP().mr].sort());
+  assert.ok(v.SS.state().dirty.measurements && v.SS.state().dirty.keyImages, "seen as not saved together");
+  await v.SS.save({ only: ["measurements", "keyImages"] });
+  const made = v.sink.calls.at(-1).objects;
+  for (const kind of ["gsps", "kos"]) {
+    const mine = made.filter((o) => o.kind === kind);
+    assert.equal(mine.length, 1);
+    const old = [...here, ...there].filter((o) => o.kind === kind).map((o) => o.sopInstanceUid);
+    assert.deepEqual(markerOfObj(mine[0]).supersedes.slice().sort(), old.sort(), kind);
+  }
+  v.close();
+});
+
+// ---- another user's ----
+
+for (const who of ["Bo", ""]) {
+  for (const listed of [true, false]) {
+    test(`a failure said while ${who || "nobody known"} has the study open, the object ${listed ? "" : "not "}listed: it is in its user's draft for good`, async () => {
+      for (const [name, way] of Object.entries(WAYS)) {
+        const { draft, objects, sops } = await queuedAndClosed(way);
+        const preload = listed ? objects : undefined;
+        const v = await reopened(draft, { preload, identity: { current: () => (who ? { name: who } : null), set: async () => {} } });
+        for (const sop of sops) v.sink.tell(sop, "failed", "the server refused it");
+        await tick(40);
+        assert.deepEqual(outboxOf(v.sink.draft), sops.map((sop) => [sop, "failed"]), name);
+        assert.ok(entryOf(v.sink.draft).outbox.every((o) => o.bytes && o.error === "the server refused it"), name);
+        assert.deepEqual([v.SS.state().dirty, v.SS.state().failures, v.SS.state().queued], [CLEAN, [], 0], `${name}: not this user's`);
+        await v.SS.flushDraft();
+        v.close();
+        await tick(10);
+        const w = await reopened(v.sink.draft, { preload });
+        assert.deepEqual(w.SS.state().dirty, way.dirty, name);
+        assert.match(w.status.at(-1), /the server refused it/);
+        await w.SS.save();
+        assert.deepEqual(lastUids(w), sops, name);
+        w.close();
+      }
+    });
+  }
+}
+
+// ---- smaller things ----
+
+for (const [state, error, last] of [["stored", undefined, /^Saved 1 object$/], ["failed", "no room", /^Not saved: .*no room/]]) {
+  test(`"${state}" while the object joins the study: the status line says it as it is`, async () => {
+    const v = await withParts();
+    const add = v.source.addObjects;
+    v.source.addObjects = async (objects) => {
+      for (const o of objects) v.sink.tell(o.sopInstanceUid, state, error);
+      return add(objects);
+    };
+    for (const way of [WAYS["a saved image"], WAYS.measurements]) {
+      await way.make(v);
+      assert.match(v.status.at(-1), error ? /^Not saved: .*no room/ : last);
+    }
+    v.source.addObjects = add;
+    if (!error) {
+      v.add({ id: "m", sop: SOP().mr, series: SER().mr });
+      await v.SS.save();
+      v.sink.tell(lastUids(v)[0], "stored");
+      assert.equal(v.status.at(-1), "Saved 1 object", "only what came since");
+    }
+    v.close();
+  });
+}
+
+test("a name given late doesn't call what is only on its way \"brought in\"", async () => {
+  const { draft, sops } = await queuedAndClosed(WAYS.measurements);
+  const v = await reopened(draft, { identity: { current: () => null, set: async () => {} }, identityApi: { ...Identity, ensure: async () => ({ name: "Ana", key: "ana" }) } });
+  v.add({ id: "m", sop: SOP().mr, series: SER().mr });
+  await v.SS.save();
+  assert.ok(!v.status.some((text) => /brought in/.test(text)), v.status.join(" | "));
+  assert.ok(v.sink.calls.length, "the click saves");
+  assert.ok(!lastUids(v).includes(sops[0]) || v.sink.calls[0].objects.length === 2);
+  v.close();
+});
+
+test("what can't be stored can be given up: an image and a registration, not the work of a part", async () => {
+  for (const name of ["a saved image", "a registration", "a host's object"]) {
+    const v = await withParts();
+    await WAYS[name].make(v);
+    const [sop] = lastUids(v);
+    assert.equal(v.SS.state().discardable, 0);
+    v.sink.tell(sop, "failed", "never");
+    assert.equal(v.SS.state().discardable, 1);
+    assert.equal(v.SS.discardFailed(), 1);
+    assert.deepEqual([v.SS.state().dirty, v.SS.unsavedText()], [CLEAN, ""]);
+    assert.match(v.status.at(-1), /^Discarded 1 object/);
+    await v.SS.flushDraft();
+    assert.equal(v.sink.draft, null);
+    v.sink.tell(sop, "failed", "again");
+    assert.deepEqual(v.SS.state().dirty, CLEAN);
+    if (name === "a registration") {
+      await WAYS[name].make(v);
+      assert.ok(!markerOfObj(v.sink.calls.at(-1).objects[0]).supersedes.includes("undefined"));
+    }
+    v.close();
+  }
+  const v = await withParts();
+  await WAYS.measurements.make(v);
+  v.sink.tell(lastUids(v)[0], "failed", "no");
+  assert.equal(v.SS.state().discardable, 0, "a measurement is deleted as any other");
+  assert.equal(v.SS.discardFailed(), 0);
+  assert.equal(v.SS.state().dirty.measurements, 1);
+  v.close();
+});
+
+test("a sink that gives the bytes away keeps nothing from being sent again", async () => {
+  const v = await withParts();
+  v.sink.before = (objects) => {
+    for (const o of objects) structuredClone(o.bytes.buffer, { transfer: [o.bytes.buffer] });
+  };
+  await WAYS["a saved image"].make(v);
+  const [sop] = lastUids(v);
+  await v.SS.flushDraft();
+  const [item] = entryOf(v.sink.draft).outbox;
+  assert.ok(item.bytes.length > 1000);
+  const sizes = [];
+  v.sink.before = (objects) => {
+    for (const o of objects) {
+      sizes.push(o.bytes.length);
+      structuredClone(o.bytes.buffer, { transfer: [o.bytes.buffer] });
+    }
+  };
+  for (let i = 0; i < 2; i += 1) {
+    v.sink.tell(sop, "failed", "no");
+    await v.SS.save();
+  }
+  assert.ok(sizes.length === 2 && sizes.every((n) => n > 1000), String(sizes));
+  v.close();
+});
+
+test("no room for a queued image in the draft: the reader is told at once, and no empty entry stays", async () => {
+  const v = await withParts({
+    sink: queueSink({ saveDraft: async (uid, d) => {
+      if (d && JSON.stringify(d).length > 2500) throw Object.assign(new Error("too large"), { code: "DV_DRAFT_TOO_LARGE" });
+    } }),
+  });
+  await WAYS["a saved image"].make(v);
+  assert.match(v.status.at(-1), /^Saving 1 object\.\.\..*keep the viewer open/);
+  await v.SS.flushDraft();
+  assert.equal(v.sink.draft, null);
+  v.sink.tell(lastUids(v)[0], "failed", "no");
+  assert.match(v.status.at(-1), /keep the viewer open/);
+  v.close();
+});
+
+test("a deletion on its way is replaced by the next save", async () => {
+  const v = await withParts();
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  v.ki.setItems([kiRef(SOP().ct1, SER().ct)]);
+  await v.SS.save();
+  v.store.remove("a");
+  v.ki.setItems([]);
+  await v.SS.save();
+  const tombs = lastUids(v);
+  assert.equal(tombs.length, 2);
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  v.ki.setItems([kiRef(SOP().ct1, SER().ct)]);
+  await v.SS.save();
+  const named = v.sink.calls.at(-1).objects.flatMap((o) => markerOfObj(o).supersedes);
+  assert.ok(tombs.every((sop) => named.includes(sop)), "both deletions");
+  v.close();
+});
+
+test("two tabs: the draft keeps the bytes, whichever tab has them, and the state said last", async () => {
+  const { shared, sinkFor } = sharedDrafts();
+  const locks = fakeLocks(shared);
+  const tab = () => {
+    const plain = sinkFor();
+    const sink = queueSink();
+    return Object.assign(sink, { loadDraft: plain.loadDraft, saveDraft: plain.saveDraft });
+  };
+  const a = await withParts({ sink: tab(), locks });
+  await WAYS.measurements.make(a);
+  await a.SS.flushDraft();
+  const { objects } = a.sink.calls[0];
+  const [sop] = lastUids(a);
+  // The other tab has the object from the study, without its bytes, and is told that it failed.
+  const b = await withParts({ sink: tab(), locks, preload: objects, identity: { current: () => null, set: async () => {} } });
+  b.sink.tell(sop, "failed", "full");
+  await tick(40);
+  b.SS.changed();
+  await b.SS.flushDraft();
+  const item = () => entryOf(shared.draft, "ana").outbox.find((o) => o.sop === sop);
+  assert.ok(item().bytes, "the bytes stay");
+  assert.equal(item().state, "failed");
+  // The first tab, which wasn't told, takes it from the draft.
+  a.SS.changed();
+  await a.SS.flushDraft();
+  assert.equal(item().state, "failed");
+  assert.equal(a.SS.state().dirty.measurements, 1);
+  a.close();
+  b.close();
+});
+
+test("a host's storeObjects() is asked about at closing as any other save", async () => {
+  const { sink, open } = waitingSink();
+  const v = await withParts({ sink });
+  const making = WAYS["a host's object"].make(v);
+  await until(() => sink.calls.length, "store()");
+  assert.equal(v.SS.unsavedText(), "Your work is being saved.");
+  open();
+  await making;
+  assert.equal(v.SS.unsavedText(), "");
+  v.close();
+});
+
+test("a newer object from another computer that doesn't know this session's: both are seen, and the next save replaces both", async () => {
+  const made = [];
+  for (const [id, sop] of [["a", "ct1"], ["c", "ct2"]]) {
+    const v = await viewer();
+    v.add({ id, sop: SOP()[sop], series: SER().ct });
+    await v.SS.save();
+    made.push(v.sink.calls[0].objects[0]);
+    v.close();
+    await tick(5);
+  }
+  const v = await viewer({ preload: [made[0]] });
+  await tick(20);
+  await v.source.addObjects([made[1]]);
+  await v.studyStore.reloadStudyMetadata();
+  await tick(20);
+  assert.ok(v.record("a") && v.record("c"));
+  assert.equal(v.SS.state().dirty.measurements, 1);
+  await v.SS.save();
+  const [both] = v.sink.calls[0].objects;
+  assert.deepEqual(recordsOfObj(both).measurements.map((m) => m.id).sort(), ["a", "c"]);
+  assert.deepEqual(markerOfObj(both).supersedes.slice().sort(), made.map((o) => o.sopInstanceUid).sort());
+  assert.deepEqual(v.SS.state().dirty, CLEAN);
   v.close();
 });

@@ -528,7 +528,8 @@ export interface StoreResult {
   failed: { sopInstanceUid: string; error: string }[];
   /**
    * Safe on this computer, not at the server yet: it counts as saved, the viewer shows "Saving...", and it settles by
-   * `onStatus`, or without that when storage lists the object. After "failed" the viewer gives the same object again.
+   * `onStatus`, or without that when storage lists the object. After "failed" the viewer gives the same object again, if the
+   * reader doesn't discard it; storage listing it doesn't settle it then.
    */
   queued?: string[];
 }
@@ -537,7 +538,7 @@ export interface StoreResult {
 export interface StudySink {
   kind: string;
   capabilities: ReadonlySet<StoredObjectKind | "draft">;
-  /** Never rejects. */
+  /** Never rejects. The objects are in the draft before it is called; `bytes` are copies, the sink's to keep or transfer. */
   store(
     objects: StoredObject[],
     opts?: { supersedes?: string[]; signal?: AbortSignal; sameSave?: boolean },
@@ -547,7 +548,9 @@ export interface StudySink {
   loadDraft?(studyUid: string): Promise<unknown | null>;
   /**
    * What became of queued objects. May come before store() has answered, more than once, or for an object of an earlier
-   * session; "stored" is the last word. -> a function that ends it.
+   * session; "stored" is the last word. Each new listener is told at once the current state of every object the host still knows for
+   * the open study, "stored" included. With it, storage listing a queued object settles nothing: opened again, the study shows
+   * it as stored, and "failed" may still come. -> a function that ends it.
    */
   onStatus?(
     listener: (status: { sopInstanceUid: string; state: "stored" | "failed"; error?: string }) => void,

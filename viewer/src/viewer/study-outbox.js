@@ -2,13 +2,23 @@
  * The outbox of the save controller (study-save.js, "on its way to the server"): what a sink queued and isn't at the server yet, as
  * plain data. Nothing here knows the study, the parts or the sink; everything is a function of what it is given.
  *
- * item: {sop, study, series, kind, part, user, state, error, supersedes, marker, records, ids, kept, object, unseen, shown}, as
- * study-save.js describes it. In the draft ({v: 2, users: {<user>: entry}}) an entry has its user's items as `outbox` and, as `clean`,
+ * item: {sop, study, series, kind, part (its save part; null: an image, a registration, a host's object), user (whose it is), state,
+ * error, supersedes, marker, records, ids (the measurements in it), kept (what its part wants back), object (the StoredObject; null
+ * when its bytes are gone), at (when its state was last said, ms), listedAt, unsure, unseen, shown}
+ *   state: "sending" (given to a store() that has not answered), "queued" (safe on this computer, says the sink), "failed", or
+ *     "stored" (at the server, but the draft has its work as unsaved yet and the study may not list it: kept without its bytes,
+ *     so that the next save replaces it)
+ *   listedAt: since when the storage lists a queued one of an earlier session (ms; 0: it doesn't)
+ *   unsure: "failed" only because the viewer was gone before store() had answered
+ *   unseen: of an earlier session, not known to have arrived; shown: an unseen one that the study doesn't have, shown from the
+ *     draft's copy
+ * In the draft ({v: 2, users: {<user>: entry}}) an entry has its user's items as `outbox` and, as `clean`,
  * the names of the parts that are in it only as they were sent.
  *
  * Global `DVStudyOutbox` (classic script, before study-save.js; module.exports in node):
  *   partOfSet(set) | statusOf(said) | withHidden(items, sops, each) | toDraft(item) | fromDraft(given, user, study)
- *   pruned(entry) | mergeOutboxes(entries, stored, items, gone) | applyToDraft(raw, change) | cutOutboxes(entries, keeps)
+ *   pruned(entry) | mergeOutboxes(entries, stored, items, gone) | applyToDraft(raw, said) | cutOutboxes(entries, keeps) | onItsWay(item)
+ *   | unexpired(entry, now)
  */
 (function (root, factory) {
   const api = factory();
@@ -18,6 +28,9 @@
   "use strict";
 
   const ERROR_CHARS = 200;
+  // How long the bytes of an object are kept that the storage lists and the host says nothing of.
+  const LISTED_MS = 7 * 24 * 3600 * 1000;
+  const STATES = ["sending", "queued", "failed", "stored"];
   const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
   // User key -> entry without inherited keys: a user named "__proto__" is an entry like any other.
   const dict = () => Object.create(null);
@@ -49,6 +62,9 @@
     return out;
   }
 
+  /** Whether the reader is told that it is being saved. */
+  const onItsWay = (item) => (item.state === "queued" || item.state === "sending") && !item.listedAt;
+
   // ---- in the draft ----
 
   function base64(bytes) {
@@ -56,13 +72,17 @@
     for (let i = 0; i < bytes.length; i += 0x8000) out += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
     return btoa(out);
   }
+  const stamp = (v) => (Number.isFinite(v) ? v : 0);
   const bytesOf = (text) => Uint8Array.from(atob(text), (ch) => ch.charCodeAt(0));
 
   /** An item as the draft has it. */
   function toDraft(item) {
-    const { sop, study, series, kind, part, state, error, supersedes, marker, records, ids, kept, object } = item;
+    const { sop, study, series, kind, part, state, error, supersedes, marker, records, ids, kept, object, at, listedAt, unsure } = item;
     if (object && !item.text) item.text = base64(object.bytes);
-    return { sop, study, series, kind, part, state, error, supersedes, marker, records, ids, kept, ...(object ? { bytes: item.text, path: object.suggestedPath } : {}) };
+    return {
+      sop, study, series, kind, part, state, error, supersedes, marker, records, ids, kept, at: at || 0,
+      ...(listedAt ? { listedAt } : {}), ...(unsure ? { unsure: true } : {}), ...(object ? { bytes: item.text, path: object.suggestedPath } : {}),
+    };
   }
 
   /** A stored item, into a session of `study`. */
@@ -76,9 +96,10 @@
       object = null;
     }
     return {
-      sop, study: given.study || study, series: given.series, kind: given.kind, part: given.part || null, user, state: given.state === "failed" ? "failed" : "queued",
+      sop, study: given.study || study, series: given.series, kind: given.kind, part: given.part || null, user,
+      state: STATES.includes(given.state) ? given.state : "queued",
       error: String(given.error || ""), supersedes: list(given.supersedes), marker: isObj(given.marker) ? given.marker : {}, records: given.records || null, ids: list(given.ids),
-      kept: given.kept || null, object, text: object ? given.bytes : undefined, unseen: !!object,
+      kept: given.kept || null, object, text: object ? given.bytes : undefined, unseen: true, at: stamp(given.at), listedAt: stamp(given.listedAt), unsure: !!given.unsure,
     };
   }
 
@@ -95,57 +116,112 @@
     return items.length || Object.keys(left.parts).length || left.previousReport || left.downloaded ? left : null;
   }
 
+  /** A stored entry without what has been at the server for long; null when nothing is left. */
+  function unexpired(entry, now) {
+    const items = Array.isArray(entry.outbox) ? entry.outbox : [];
+    const left = items.filter((item) => !isObj(item) || item.state !== "stored" || now - stamp(item.at) <= LISTED_MS);
+    return left.length === items.length ? entry : pruned({ ...entry, outbox: left });
+  }
+
   /**
    * Every user's items into the entries about to be written: this session's (`items`: Map sop -> item), and what another tab's are in
-   * `stored` (Map user -> stored items), but for those that are `gone` (a Set).
+   * `stored` (Map user -> stored items), but for those that are `gone` (gone(sop)). Of one that both have, the bytes are whoever's has
+   * them, and the state is the one said last: this session's item takes it too. -> the items that changed by that
    */
   function mergeOutboxes(entries, stored, items, gone) {
     const all = [...items.values()];
+    const changed = [];
     for (const user of new Set([...stored.keys(), ...all.map((item) => item.user)])) {
+      const others = (stored.get(user) || []).filter((item) => !gone(item.sop));
       const own = all.filter((item) => item.user === user);
+      for (const item of own) {
+        const other = others.find((o) => o.sop === item.sop);
+        if (!other) continue;
+        if (!item.object && typeof other.bytes === "string" && item.state !== "stored") fill(item, other);
+        if (stamp(other.at) <= stamp(item.at) || !STATES.includes(other.state)) continue;
+        Object.assign(item, { state: other.state, error: String(other.error || ""), at: stamp(other.at), listedAt: stamp(other.listedAt), unsure: !!other.unsure });
+        if (other.state === "stored") Object.assign(item, { object: null, text: undefined });
+        changed.push(item);
+      }
       const have = new Set(own.map((item) => item.sop));
-      const list = [...(stored.get(user) || []).filter((item) => !have.has(item.sop) && !gone.has(item.sop)), ...own.map(toDraft)];
+      const list = [...others.filter((item) => !have.has(item.sop)), ...own.map(toDraft)];
       if (!list.length && !entries[user]) continue;
       const entry = pruned({ ...(entries[user] || { parts: {}, changedAt: Date.now() }), outbox: list });
       if (entry) entries[user] = entry;
       else delete entries[user];
     }
+    return changed;
   }
 
-  /** The entries with only those items that keeps(item) says. -> {entries, less: whether any was left out} */
+  /** What a stored item has and this session's lacks: its bytes, and what is read from them. */
+  function fill(item, given) {
+    const whole = fromDraft(given, item.user, item.study);
+    if (!whole.object) return;
+    for (const key of ["object", "text", "series", "kind", "records", "ids", "kept", "supersedes", "marker"]) item[key] = whole[key];
+  }
+
+  /**
+   * The entries with only those items that keeps(item) says; an entry with nothing left in it goes. -> {entries, less: whether any was
+   * left out}
+   */
   function cutOutboxes(entries, keeps) {
     const list = dict();
     let less = false;
     for (const [user, entry] of Object.entries(entries)) {
-      const items = (entry.outbox || []).filter(keeps);
-      less = less || items.length < (entry.outbox || []).length;
-      list[user] = items.length === (entry.outbox || []).length ? entry : { ...entry, outbox: items };
-      if (!items.length && entry.outbox) {
-        delete list[user].outbox;
-        delete list[user].clean;
+      const had = entry.outbox || [];
+      const items = had.filter(keeps);
+      if (items.length === had.length) {
+        list[user] = entry;
+        continue;
       }
+      less = true;
+      const left = { ...entry, outbox: items };
+      if (!items.length) delete left.outbox;
+      // A part that isn't known any more to be on its way is unsaved work.
+      if (Array.isArray(left.clean)) left.clean = left.clean.filter((name) => items.some((item) => item.part === name));
+      if (left.clean && !left.clean.length) delete left.clean;
+      if (items.length || Object.keys(left.parts).length || left.previousReport || left.downloaded) list[user] = left;
     }
     return { entries: list, less };
   }
 
-  /** A stored draft after a host's word on one of its items (statusOf's). -> the draft to write (null: nothing is left), or undefined: unchanged */
+  /**
+   * A stored draft after what was said of its items. `said`: Map sop -> {state, error, at} with state "sending" | "queued" | "failed" |
+   * "stored" | "gone" (it is dropped, and what its part has of it is unsaved). -> the draft to write (null: nothing is left), or
+   * undefined: unchanged
+   */
   function applyToDraft(raw, said) {
     const users = dict();
     let changed = false;
     for (const [user, entry] of Object.entries(raw.users)) {
       const items = isObj(entry) && Array.isArray(entry.outbox) ? entry.outbox : [];
-      if (!items.some((item) => isObj(item) && item.sop === said.sop)) {
-        users[user] = entry;
-        continue;
+      const clean = isObj(entry) && Array.isArray(entry.clean) ? entry.clean : [];
+      let touched = false;
+      const next = [];
+      for (const item of items) {
+        const word = isObj(item) ? said.get(item.sop) : null;
+        if (!word || (word.state === item.state && String(word.error || "") === String(item.error || ""))) {
+          next.push(item);
+          continue;
+        }
+        if (item.state === "stored" && word.state !== "gone") {
+          next.push(item); // the last word
+          continue;
+        }
+        touched = true;
+        if (word.state === "gone") continue;
+        const { bytes, path, listedAt, unsure, ...rest } = item; // eslint-disable-line no-unused-vars
+        const now = { ...rest, state: word.state, error: String(word.error || ""), at: stamp(word.at), ...(word.unsure ? { unsure: true } : {}) };
+        if (word.state !== "stored") next.push({ ...now, ...(bytes === undefined ? {} : { bytes, path }) });
+        else if (item.part && !clean.includes(item.part)) next.push(now);
       }
-      changed = true;
-      const next = said.state === "stored" ? items.filter((item) => item.sop !== said.sop) : items.map((item) => (item.sop === said.sop ? { ...item, state: "failed", error: said.error } : item));
-      const left = pruned({ ...entry, outbox: next });
+      const left = touched ? pruned({ ...entry, outbox: next }) : entry;
+      changed = changed || touched;
       if (left) users[user] = left;
     }
     if (!changed) return undefined;
     return Object.keys(users).length ? { ...raw, users } : null;
   }
 
-  return { partOfSet, statusOf, withHidden, toDraft, fromDraft, pruned, mergeOutboxes, cutOutboxes, applyToDraft };
+  return { LISTED_MS, partOfSet, statusOf, withHidden, onItsWay, toDraft, fromDraft, fill, pruned, unexpired, mergeOutboxes, cutOutboxes, applyToDraft };
 });

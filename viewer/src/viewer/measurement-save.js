@@ -17,7 +17,7 @@
  *
  * Global `DVMeasurementSave` (classic script, after measurements.js; utils.js hasPerm in the browser):
  *   DVMeasurementSave.init({studyUid, grid, studyStore}) | ownRecords | studyRecords | claimOwn(me) | releaseOwn(old) | workspaceRecords
- *   | applyRecords(list) | applyStored({id: sop}) | hydrate({me, knownSops, keepOwn, onAdopt})
+ *   | applyRecords(list) | applyStored({id: sop}) | replaceOwn(Map id -> record | null) | hydrate({me, knownSops, keepOwn, onAdopt})
  * The save itself is src/viewer/study-save.js (DVStudySave): it plans with planSeriesSave, builds the GSPS, stores them
  * through the sink and calls applyStored / hydrate.
  * Pure helpers (node tests, test/objects-gsps.test.js, test/study-save.test.js): imageFacts, toRequestMeasurement,
@@ -462,6 +462,18 @@
     repaint();
   }
 
+  // Own records as the study has them now: Map id -> what is other in it (recordsFromMetadata's), or null: it goes. No change event.
+  function replaceOwn(changes) {
+    const s = store();
+    if (!s || !changes.size) return;
+    for (const r of ownRecords()) {
+      if (!changes.has(r.id)) continue;
+      if (changes.get(r.id)) s.update(r.id, changes.get(r.id), { silent: true });
+      else s.remove(r.id, { silent: true });
+    }
+    repaint();
+  }
+
   // The server's answer: which record is in which GSPS (an edited or deleted one is in none).
   // `owner` (lower-case user key), when given, is stamped on every record now in a GSPS: whose it is outlives a later edit.
   function applyStored(map, owner) {
@@ -558,6 +570,7 @@
     workspaceRecords,
     applyRecords,
     applyStored,
+    replaceOwn,
     hydrate,
     isActive: () => !!ctx,
   };

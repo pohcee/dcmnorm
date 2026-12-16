@@ -37,6 +37,7 @@ export const MARKUP = `
         <ul class="dropdown-menu dropdown-menu-right" role="menu" id="dv-save-menu">
           <li role="presentation"><a href="#" role="menuitem" id="dv-save-name">Set your name&hellip;</a></li>
           <li role="presentation"><a href="#" role="menuitem" id="dv-save-download" hidden>Download instead</a></li>
+          <li role="presentation"><a href="#" role="menuitem" id="dv-save-discard" hidden>Discard what could not be stored&hellip;</a></li>
         </ul>
       </div>
       <button type="button" class="btn btn-default btn-sm" id="local-btn-open" hidden title="Close these files and open others">

@@ -425,6 +425,26 @@ function computeLatestOwn(scan, me, setPrefix) {
   return out;
 }
 
+/**
+ * What the user's own objects in the study say they replace, whether or not the study has it: Map of the replaced SOP Instance UID ->
+ * [the SOP Instance UIDs of those that name it]. A tombstone is replaced only when another object names it (supersededSopUids
+ * has every tombstone).
+ */
+export function replacedOwn(metadata, user) {
+  const me = String(user || "").toLowerCase();
+  const scan = scanOf(metadata);
+  const key = `${me}\nreplaced by`;
+  if (!scan.memo.has(key)) {
+    const out = new Map();
+    for (const { sop, marker } of scan.marked) {
+      if (String(marker.user || "").toLowerCase() !== me || !Array.isArray(marker.supersedes)) continue;
+      for (const old of marker.supersedes) if (old !== sop) out.set(old, [...(out.get(old) || []), sop]);
+    }
+    scan.memo.set(key, out);
+  }
+  return scan.memo.get(key);
+}
+
 /** The SeriesInstanceUID of an instance whose marker set is of `kind` ("gsps" is "measurements"), or null. */
 export function seriesUidFor(metadata, kind) {
   const want = kindOfSet(kind);

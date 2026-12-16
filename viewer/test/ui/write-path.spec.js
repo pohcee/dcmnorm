@@ -916,4 +916,131 @@ test.describe("write path: what is on its way to the server", () => {
     await expect(note(page)).toHaveText("Not saved: the archive is full");
     await expect(other.locator("#dv-save-group, [data-mirror-of='dv-btn-save']")).toHaveCount(0);
   });
+
+  // What the storage lists of an object that the sink was given.
+  const list = (page, n = 0) => page.evaluate(async (index) => {
+    const s = window.__s;
+    const { bytes, dataset, sopInstanceUid, seriesUid } = window.__sink.given[index];
+    s.study.list([{ sop: sopInstanceUid, series: seriesUid, study: s.made.studyUid, sopClass: dataset["00080016"].Value[0], transferSyntax: "1.2.840.10008.1.2.1", header: dataset, bytes, size: bytes.length, frames: 1 }], {});
+    await s.arrive(sopInstanceUid);
+  }, n);
+
+  test("closed and opened again while the storage lists it: shown as stored, and a later failure brings it back, for good", async ({ page }) => {
+    await openQueued(page);
+    await addLength(page);
+    await saveButton(page).click();
+    await expect(note(page)).toHaveText("Saving...");
+    const [sop] = await given(page);
+    await list(page);
+    expect(await page.evaluate(() => window.__s.session.close())).toBe(true);
+    await page.evaluate(() => window.__s.begin());
+    await expect.poll(() => inStudy(page, sop)).toBe(1);
+    await expect(note(page)).toBeHidden();
+    await expect(badge(page)).toHaveText("");
+    await say(page, sop, "failed", "the archive is full");
+    await expect(note(page)).toHaveText("Not saved: the archive is full");
+    await expect(badge(page)).toHaveText("1");
+    expect(await page.evaluate(() => window.__s.session.close({ ask: false }))).toBe(true);
+    await page.evaluate(() => window.__s.begin());
+    await expect(note(page)).toHaveText("Not saved: the archive is full");
+    await expect(badge(page)).toHaveText("1");
+    await saveButton(page).click();
+    await expect.poll(() => given(page)).toEqual([sop, sop]);
+    await say(page, sop, "stored");
+    await expect(note(page)).toBeHidden();
+    await expect.poll(() => page.evaluate(() => window.__sink.drafts.size)).toBe(0);
+  });
+
+  test("an image closed while store() has it is kept, comes back as failed, and can be discarded", async ({ page }) => {
+    await openQueued(page);
+    await page.evaluate(() => {
+      const { store } = window.__sink.host;
+      window.__sink.host.store = async (objects) => {
+        const answer = await store(objects);
+        await new Promise((resolve) => (window.__sink.open = resolve));
+        return answer;
+      };
+    });
+    await page.locator("#viewport-grid").click({ position: { x: 20, y: 20 } });
+    await page.locator("#btn-save-image-dicom").click();
+    await expect.poll(() => given(page)).toHaveLength(1);
+    const [sop] = await given(page);
+    expect(await page.evaluate(() => [...window.__sink.drafts.values()].join(""))).toContain(sop);
+    const closing = page.evaluate(() => window.__s.session.close());
+    await expect(question(page)).toContainText("Your work is being saved.");
+    await question(page).getByRole("button", { name: /close/i }).click();
+    expect(await closing).toBe(true);
+    await page.evaluate(() => window.__sink.open());
+    await expect.poll(() => page.evaluate(() => [...window.__sink.drafts.values()].join(""))).toContain('"state":"queued"');
+    await say(page, sop, "failed", "the archive is full");
+    await expect.poll(() => page.evaluate(() => [...window.__sink.drafts.values()].join(""))).toContain('"state":"failed"');
+    await page.evaluate(() => window.__s.begin());
+    await expect(note(page)).toHaveText("Not saved: the archive is full");
+    await expect.poll(() => inStudy(page, sop)).toBe(1);
+    const saved = page.locator(".thumb-item", { hasText: "Saved Images" });
+    await expect(saved).toHaveCount(1);
+    await saved.click();
+    const discard = page.locator("#dv-save-discard");
+    await page.locator("#dv-save-toggle").click();
+    await expect(discard).toHaveText(/^Discard 1 object that could not be stored/);
+    const asked = [];
+    page.once("dialog", (dialog) => (asked.push(dialog.message()), dialog.dismiss()));
+    await discard.click();
+    expect(asked[0]).toMatch(/can't be brought back/);
+    await expect(badge(page)).toHaveText("1");
+    await page.locator("#dv-save-toggle").click();
+    page.once("dialog", (dialog) => dialog.accept());
+    await discard.click();
+    await expect(status(page)).toContainText("Discarded 1 object");
+    await expect(note(page)).toBeHidden();
+    await expect(badge(page)).toHaveText("");
+    await expect.poll(() => inStudy(page, sop)).toBe(0);
+    await expect(saved).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => window.__sink.drafts.size)).toBe(0);
+    expect(await page.evaluate(() => window.__s.session.close())).toBe(true);
+  });
+
+  test("two tabs on one study: the draft they share has the work of both, and what each was told", async ({ page, context }) => {
+    const second = await context.newPage();
+    const pages = [page, second];
+    for (const tab of pages) {
+      await openQueued(tab);
+      await tab.evaluate(async () => {
+        const shared = DVSinks.localDrafts(); // eslint-disable-line no-undef
+        Object.assign(window.__sink.host, { saveDraft: shared.saveDraft, loadDraft: shared.loadDraft });
+        await window.__s.session.close({ ask: false });
+        await window.__s.begin();
+      });
+      await expect.poll(() => tab.evaluate(() => window.__s.level(0))).not.toBeNull();
+    }
+    const outbox = () => page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("dv-draft-v2:")).flatMap((k) => Object.values(JSON.parse(localStorage.getItem(k)).users))
+      .flatMap((entry) => entry.outbox || []).map((item) => [item.sop, item.state, !!item.bytes]));
+    const sops = [];
+    for (const tab of pages) {
+      await tab.bringToFront();
+      await addLength(tab);
+      await saveButton(tab).click();
+      await expect(note(tab)).toHaveText("Saving...");
+      sops.push((await given(tab))[0]);
+    }
+    await expect.poll(outbox).toEqual(expect.arrayContaining(sops.map((sop) => [sop, "queued", true])));
+    expect(await outbox()).toHaveLength(2);
+    // The second tab hears what became of its own, the first one only of its own: the draft has both words.
+    await say(second, sops[1], "failed", "the archive is full");
+    await expect(badge(second)).toHaveText("1");
+    await say(page, sops[0], "stored");
+    await expect(note(page)).toBeHidden();
+    await expect.poll(outbox).toEqual([[sops[1], "failed", true]]);
+    // The first tab goes; the second one is left without a close, and opened again.
+    expect(await page.evaluate(() => window.__s.session.close())).toBe(true);
+    await second.close();
+    await page.evaluate(() => window.__s.begin());
+    await expect(note(page)).toHaveText("Not saved: the archive is full");
+    await expect(badge(page)).toHaveText("1");
+    await saveButton(page).click();
+    await expect.poll(() => given(page)).toEqual([sops[0], sops[1]]);
+    await say(page, sops[1], "stored");
+    await expect(note(page)).toBeHidden();
+    await expect.poll(outbox).toEqual([]);
+  });
 });
