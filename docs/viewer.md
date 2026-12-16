@@ -558,6 +558,11 @@ config: {
   - `editOrgProtocols`: the organisation's hanging protocols can be used, not made or changed.
   - `exportImage`, `exportMovie`: no Save Image, no Save Movie.
 
+**On other screens** ([More than one screen](#more-than-one-screen)) all of it holds too: in the windows' toolbars, panes,
+menus, keys and mouse, also in one that opens later. Two things it doesn't change there. A window whose toolbar leaves the
+patient's ID or date of birth out (`patientBar`) says them in a line of its own. And `tools.hide` with `layout` or
+`protocol` takes the menu away, not `session.layout` or a layout that is there.
+
 **What a hidden tool leaves.** Hiding a tool never hides what a pane is, or a warning: the fusion line with its colour bar
 ("Fused: PT", "not aligned"), the link group, the window and the zoom stay as text, without their menus.
 

@@ -2565,7 +2565,9 @@ body.surface-page {
   flex-direction: column;
 }
 
+/* On the bar's colour: text that can't be seen on that is refused (config.theme, src/config/apply.js). */
 .surface-patient {
+  background: var(--navbar-bg);
   padding: 4px 10px;
   font-weight: 600;
   white-space: pre;

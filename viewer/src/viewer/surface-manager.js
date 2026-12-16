@@ -205,6 +205,7 @@ class SurfaceManager {
       () => window.removeEventListener("pageshow", onPageShow),
       DVDateFormat.onChange(() => this._showAll()),
     );
+    if (DV.viewerConfig) this._off.push(DV.viewerConfig.onChange(() => this.surfaces.forEach((s) => this._paint(s))));
     this._poll = setInterval(() => this._check(), SurfaceManager.POLL_MS);
     try {
       this._off.push(this.station.onChanged(() => this._ask()));
@@ -366,6 +367,7 @@ class SurfaceManager {
       surface.handle = page.adopt(window, lease);
       surface.doc = w.document;
       DV.setLayer(surface.doc, surface.handle.root);
+      this._paint(surface);
       return surface.handle.blank("Loading...");
     } catch {
       surface.handle = surface.doc = surface.lease = null; // on its way to another page, or of another origin
@@ -533,6 +535,13 @@ class SurfaceManager {
       patient: SurfaceManager.patientLine(this.entry.metadata, (date) => DVDateFormat.format(date)),
       details: SurfaceManager.patientDetails(this.entry.metadata),
     });
+  }
+
+  // The host's theme, on the window's own element; a font has its own widths.
+  _paint({ window: w, handle, mirror }) {
+    if (!handle || this._gone(w) || !DV.viewerConfig) return;
+    DV.viewerConfig.paintWindow(handle.root);
+    if (mirror && mirror.overflow) mirror.overflow.layout();
   }
 
   _showAll() {

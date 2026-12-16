@@ -331,8 +331,10 @@
       const { entry, list } = compute();
       if (!entry || list.length === 0) return false;
       let p = null;
+      // The button's copy on another screen was clicked (toolbar-mirror.js): that window may open one, this may not.
+      const from = (root.DV && root.DV.clickedWindow) || win;
       try {
-        p = win.open("", windowName(entry.studyInstanceUID), "popup=yes,width=900,height=800");
+        p = from.open("", windowName(entry.studyInstanceUID), "popup=yes,width=900,height=800");
       } catch (error) {
         p = null;
       }

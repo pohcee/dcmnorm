@@ -3068,7 +3068,7 @@
 .dv-viewer:not(#_) .surface-bar-help { flex: 1 1 100%; font-size: 12px; opacity: 0.9; }
 .dv-viewer:not(#_).surface-page { display: flex; flex-direction: column; height: 100%; padding: 0; overflow: hidden; }
 .dv-viewer:not(#_) .surface-content { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.dv-viewer:not(#_) .surface-patient { padding: 4px 10px; font-weight: 600; white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+.dv-viewer:not(#_) .surface-patient { background: var(--navbar-bg); padding: 4px 10px; font-weight: 600; white-space: pre; overflow: hidden; text-overflow: ellipsis; }
 .dv-viewer:not(#_) .surface-patient[hidden] { display: none; }
 .dv-viewer:not(#_) .surface-area { position: relative; flex: 1; min-height: 0; display: flex; }
 .dv-viewer:not(#_) .surface-area > .viewport-grid { flex: 1; min-width: 0; min-height: 0; }
