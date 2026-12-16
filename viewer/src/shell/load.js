@@ -66,6 +66,7 @@ const SCRIPTS = [
   "../viewer/viewport-kinds.js",
   "../viewer/key-images.js",
   "../viewer/findings-panel.js",
+  "../viewer/study-outbox.js",
   "../viewer/study-save.js",
   "../viewer/report-tab.js",
   "../viewer/hanging-protocol.js",

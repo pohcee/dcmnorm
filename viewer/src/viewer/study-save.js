@@ -107,6 +107,8 @@
   "use strict";
   const DV = (globalThis.DV = globalThis.DV || {});
 
+  const Outbox = typeof module === "object" && module.exports ? require("./study-outbox.js") : root.DVStudyOutbox;
+
   const DEBOUNCE_MS = 500;
   const LOAD_POLL_MS = 500;
   const LOAD_POLL_TRIES = 240;
@@ -2184,8 +2186,6 @@
   // with the parts as they were sent (`clean`: those without a change of their own).
 
   const EARLY_MAX = 500;
-  const ERROR_CHARS = 200;
-  const PART_OF_SET = (set) => (/^gsps:/.test(set) ? "measurements" : set === "kos" ? "keyImages" : set === "sr" || set === "pdf" ? "report" : null);
 
   const sentOf = (c, user, only) => [...c.out.values()].filter((item) => item.user === user && (!only || only.includes(item.part)));
   // What of the current user's failed after it was sent (of the parts `only`; none: all, the one-off objects too).
@@ -2204,20 +2204,7 @@
     return item.ids.filter((id) => own.has(id) && own.get(id).gsps === item.sop).length;
   }
 
-  // `sops`, and what the ones among them that aren't at the server yet were to supersede: if those never arrive, the object that
-  // is built now still replaces it. each(hidden, by)
-  function withHidden(sops, each) {
-    const out = [...new Set(sops)];
-    if (!ctx || !ctx.out.size) return out;
-    for (const sop of out) {
-      for (const hidden of (ctx.out.get(sop) || { supersedes: [] }).supersedes) {
-        if (out.includes(hidden)) continue;
-        out.push(hidden);
-        if (each) each(hidden, sop);
-      }
-    }
-    return out;
-  }
+  const withHidden = (sops, each) => Outbox.withHidden(ctx && ctx.out, sops, each);
 
   // After a store: what was queued is on its way, what was stored is done, and so is what either of them supersedes. -> how many
   // of the queued ones failed before store() had answered
@@ -2335,17 +2322,10 @@
     }
   }
 
-  // -> {sop, state, error} of what a host said, or null.
-  function statusOf(said) {
-    const sop = said && typeof said.sopInstanceUid === "string" ? said.sopInstanceUid : "";
-    if (!sop || (said.state !== "stored" && said.state !== "failed")) return null;
-    return { sop, state: said.state, error: said.state === "failed" ? String(said.error || "it could not be stored").slice(0, ERROR_CHARS) : "" };
-  }
-
   // {sopInstanceUid, state: "stored" | "failed", error?}: it may come before store() has answered, twice, out of order, or for an
   // object of an earlier session or another study.
   function onStatus(c, given) {
-    const said = statusOf(given);
+    const said = Outbox.statusOf(given);
     if (!said || c.settled.has(said.sop)) return;
     const item = c.sending.has(said.sop) ? null : c.out.get(said.sop);
     if (!item) {
@@ -2471,7 +2451,7 @@
       }
       const marker = objectsApi().markerOf(inst);
       const set = String((marker && marker.set) || "");
-      const part = marker ? PART_OF_SET(set) : null;
+      const part = marker ? Outbox.partOfSet(set) : null;
       const user = String((marker && marker.user) || "").toLowerCase();
       if (part && !objectsApi().latestOwn(currentMetadata(), user, set).some((o) => o.sop === sop)) continue; // replaced since
       if (!part || marker.empty) {
@@ -2489,36 +2469,12 @@
 
   // ---- what is on its way, in the draft ----
 
-  function base64(bytes) {
-    let out = "";
-    for (let i = 0; i < bytes.length; i += 0x8000) out += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-    return btoa(out);
-  }
-  const bytesOf = (text) => Uint8Array.from(atob(text), (ch) => ch.charCodeAt(0));
-
-  function itemDraft(item) {
-    const { sop, study, series, kind, part, state, error, supersedes, marker, records, ids, kept: own, object } = item;
-    if (object && !item.text) item.text = base64(object.bytes);
-    return { sop, study, series, kind, part, state, error, supersedes, marker, records, ids, kept: own, ...(object ? { bytes: item.text, path: object.suggestedPath } : {}) };
-  }
-
   // The items of a stored entry, into this session. -> how many there are of that user
   function takeOutbox(c, entry, user) {
     for (const given of (entry && Array.isArray(entry.outbox) ? entry.outbox : []).filter(isObj)) {
       const sop = String(given.sop || "");
       if (!sop || c.out.has(sop) || c.settled.has(sop)) continue;
-      const list = (v) => (Array.isArray(v) ? v.map(String) : []);
-      let object = null;
-      try {
-        if (typeof given.bytes === "string") object = { kind: given.kind, sopInstanceUid: sop, studyUid: given.study, seriesUid: given.series, bytes: bytesOf(given.bytes), suggestedPath: String(given.path || "") };
-      } catch (error) {
-        object = null;
-      }
-      c.out.set(sop, {
-        sop, study: given.study || c.studyUid, series: given.series, kind: given.kind, part: given.part || null, user, state: given.state === "failed" ? "failed" : "queued",
-        error: String(given.error || ""), supersedes: list(given.supersedes), marker: isObj(given.marker) ? given.marker : {}, records: given.records || null, ids: list(given.ids),
-        kept: given.kept || null, object, text: object ? given.bytes : undefined, unseen: !!object,
-      });
+      c.out.set(sop, Outbox.fromDraft(given, user, c.studyUid));
       const said = c.early.get(sop);
       c.early.delete(sop);
       if (said && said.state === "stored") doneWith(c, sop);
@@ -2542,34 +2498,13 @@
     }
   }
 
-  // A stored entry without what is there only for items that are gone; null when nothing is left.
-  function pruned(entry) {
-    const items = Array.isArray(entry.outbox) ? entry.outbox : [];
-    const left = { ...entry, parts: { ...entry.parts } };
-    if (Array.isArray(entry.clean)) {
-      left.clean = entry.clean.filter((name) => items.some((item) => item.part === name));
-      for (const name of entry.clean) if (!left.clean.includes(name)) delete left.parts[name];
-      if (!left.clean.length) delete left.clean;
-    }
-    if (!items.length) delete left.outbox;
-    return items.length || Object.keys(left.parts).length || left.previousReport || left.downloaded ? left : null;
-  }
-
   // Every user's items into the entries about to be written: this session's, and what another tab's are in `stored`.
   function putOutboxes(c, entries, stored) {
     if (c.draftKey === "" && c.me && stored.has("")) {
       stored.set(c.me, [...stored.get(""), ...(stored.get(c.me) || [])]);
       stored.delete("");
     }
-    for (const user of new Set([...stored.keys(), ...[...c.out.values()].map((item) => item.user)])) {
-      const own = sentOf(c, user);
-      const have = new Set(own.map((item) => item.sop));
-      const items = [...(stored.get(user) || []).filter((item) => !have.has(item.sop) && !c.settled.has(item.sop)), ...own.map(itemDraft)];
-      if (!items.length && !entries[user]) continue;
-      const entry = pruned({ ...(entries[user] || { parts: {}, changedAt: Date.now() }), outbox: items });
-      if (entry) entries[user] = entry;
-      else delete entries[user];
-    }
+    Outbox.mergeOutboxes(entries, stored, c.out, c.settled);
   }
 
   // The entries written. Without room for everything on its way, the images, registrations and a host's objects are left out, then
@@ -2580,17 +2515,7 @@
     let cut = false;
     let last = null;
     for (const keeps of [() => true, (item) => !!item.part, () => false]) {
-      const list = dict();
-      let less = false;
-      for (const [user, entry] of Object.entries(entries)) {
-        const items = (entry.outbox || []).filter(keeps);
-        less = less || items.length < (entry.outbox || []).length;
-        list[user] = items.length === (entry.outbox || []).length ? entry : { ...entry, outbox: items };
-        if (!items.length && entry.outbox) {
-          delete list[user].outbox;
-          delete list[user].clean;
-        }
-      }
+      const { entries: list, less } = Outbox.cutOutboxes(entries, keeps);
       if (last && !less) continue;
       try {
         await put(list);
@@ -2615,7 +2540,7 @@
   }
 
   function onStatusClosed(c, given) {
-    const said = statusOf(given);
+    const said = Outbox.statusOf(given);
     if (!said || !c.out.has(said.sop)) return;
     if (said.state === "stored") {
       doneWith(c, said.sop);
@@ -2624,20 +2549,8 @@
     const write = async () => {
       const raw = await c.sink.loadDraft(c.studyUid);
       if (!isObj(raw) || raw.v !== DRAFT_VERSION || !isObj(raw.users)) return;
-      const users = dict();
-      let changed = false;
-      for (const [user, entry] of Object.entries(raw.users)) {
-        const items = isObj(entry) && Array.isArray(entry.outbox) ? entry.outbox : [];
-        if (!items.some((item) => isObj(item) && item.sop === said.sop)) {
-          users[user] = entry;
-          continue;
-        }
-        changed = true;
-        const next = said.state === "stored" ? items.filter((item) => item.sop !== said.sop) : items.map((item) => (item.sop === said.sop ? { ...item, state: "failed", error: said.error } : item));
-        const left = pruned({ ...entry, outbox: next });
-        if (left) users[user] = left;
-      }
-      if (changed) await c.sink.saveDraft(c.studyUid, Object.keys(users).length ? { ...raw, users } : null);
+      const next = Outbox.applyToDraft(raw, said);
+      if (next !== undefined) await c.sink.saveDraft(c.studyUid, next);
     };
     const locks = draftLocks(c);
     c.draftChain = c.draftChain.then(() => (locks ? locks.request(`dv-draft-v2:${c.studyUid}`, { mode: "exclusive" }, write) : write())).catch((error) => {
