@@ -19,9 +19,10 @@ use std::time::Duration;
 use rayon::prelude::*;
 
 use super::registration::{
-    estimate_translation, mat_inverse, mat_mul, register_rigid, rigid_about, rotation_angle_deg,
-    transform_point, translation_matrix, Initialization, Mat4, MetricChoice, MetricKind,
-    RegistrationError, RegistrationOptions, RegistrationResult, StopReason, TranslationOptions,
+    estimate_translation, mat_inverse, mat_mul, register_rigid, register_rigid_monitored,
+    rigid_about, rotation_angle_deg, transform_point, translation_matrix, Initialization, Mat4,
+    MetricChoice, MetricKind, RegistrationError, RegistrationMonitor, RegistrationOptions,
+    RegistrationProgress, RegistrationResult, StopReason, TranslationOptions,
 };
 use super::volume::Volume;
 
@@ -618,6 +619,69 @@ fn cancel_and_time_limit_stop_the_registration() {
         "quality {} at a 32 mm misregistration",
         limited.quality
     );
+}
+
+/// Says stop the `stop_at`-th time a first pyramid level starts (0: never), and records the levels.
+struct StopAtFirstLevel {
+    stop_at: usize,
+    levels: std::cell::RefCell<Vec<usize>>,
+}
+
+impl RegistrationMonitor for StopAtFirstLevel {
+    fn elapsed(&self) -> Duration {
+        Duration::ZERO
+    }
+
+    fn proceed(&self, progress: &RegistrationProgress) -> bool {
+        let mut levels = self.levels.borrow_mut();
+        if levels.last() != Some(&progress.level) {
+            levels.push(progress.level);
+        }
+        self.stop_at == 0 || levels.iter().filter(|&&l| l == 1).count() < self.stop_at
+    }
+}
+
+/// An MR pair that NCC can't match is tried again with mutual information, and several starts run
+/// one after another: a stop during any of them is a cancelled registration, not a result.
+#[test]
+fn a_monitor_stops_a_retry_and_a_later_start() {
+    let grid = axial(96, 96, 45, 4.0, 6.0, [0.0, 10.0, 0.0]);
+    let f = synthetic_volume(Modality::Mr, &grid, &translation_matrix([0.0; 3]), 21);
+    let mut m = synthetic_volume(Modality::Mr, &grid, &known_transform(), 22);
+    m.samples.iter_mut().for_each(|v| *v = -*v);
+    let retried = RegistrationOptions {
+        mask: super::registration::MaskMode::None,
+        levels_mm: vec![16.0, 12.0, 8.0],
+        ..untimed()
+    };
+    let several = RegistrationOptions {
+        metric: MetricChoice::MattesMi,
+        initialization: Initialization::Multi,
+        starts: vec![translation_matrix([40.0, 0.0, 0.0])],
+        ..retried.clone()
+    };
+    for options in [retried, several] {
+        let run = |stop_at| {
+            let monitor = StopAtFirstLevel {
+                stop_at,
+                levels: Default::default(),
+            };
+            let result = register_rigid_monitored(&f, &m, &options, &monitor);
+            (result, monitor.levels.into_inner())
+        };
+        let (result, levels) = run(0);
+        result.unwrap();
+        assert_eq!(levels[..3], [0, 1, 2]);
+        let begun = levels.iter().filter(|&&l| l == 1).count();
+        assert!(begun >= 2, "{levels:?}");
+        for stop_at in 1..=begun {
+            let (result, _) = run(stop_at);
+            assert!(
+                matches!(result, Err(RegistrationError::Cancelled)),
+                "{stop_at}"
+            );
+        }
+    }
 }
 
 #[test]

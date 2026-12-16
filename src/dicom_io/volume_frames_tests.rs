@@ -19,8 +19,8 @@ use super::texture_export::{
 };
 use super::volume::build_volume_from_bytes;
 use super::volume_frames::{
-    finish_volume, pack_stored_layers, plan_volume_from_headers_bytes, StoredLayers,
-    VolumeFramePlan,
+    finish_volume, pack_stored_layers, plan_volume_from_geometry, plan_volume_from_headers_bytes,
+    SliceStackGeometry, StoredLayers, VolumeFramePlan,
 };
 
 /// The message `PERMANENT_VOLUME_ERROR_RE` (decode-worker.js) maps to VOLUME_UNSUPPORTED.
@@ -363,6 +363,54 @@ fn finish_volume_names_a_slice_count_mismatch() {
         !message.starts_with("inconsistent slice geometry"),
         "{message}"
     );
+}
+
+/// Slices whose geometry and values a caller already holds, in file order, make the volume that
+/// `build_volume_from_bytes` makes of the files: sorted, and desheared when tilted.
+#[test]
+fn a_volume_from_held_slices_is_the_files_volume() {
+    for tilt in [0.0, 15.0] {
+        let mut files = read_all(&write_synthetic_stack(&stack(24, 20, 5, tilt), phantom));
+        files.swap(0, 3);
+        let whole: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+        let expected = build_volume_from_bytes(&whole).unwrap();
+        let from_headers = plan_volume_from_headers_bytes(&whole).unwrap();
+
+        let mut positions = vec![[0.0; 3]; files.len()];
+        for (&(file, _), &position) in from_headers.slices.iter().zip(&from_headers.positions) {
+            positions[file] = position;
+        }
+        let plan = plan_volume_from_geometry(&SliceStackGeometry {
+            rows: from_headers.height as u16,
+            cols: from_headers.width as u16,
+            // Any length: the directions are normalized.
+            row_vector: from_headers.row_dir.map(|v| v * 2.0),
+            col_vector: from_headers.col_dir,
+            positions,
+            row_spacing_mm: from_headers.row_spacing_mm,
+            col_spacing_mm: from_headers.col_spacing_mm,
+        })
+        .unwrap();
+        let order = |plan: &VolumeFramePlan| plan.slices.iter().map(|s| s.0).collect::<Vec<_>>();
+        let held: Vec<usize> = plan.slices.iter().map(|s| s.1).collect();
+        assert_eq!(held, order(&from_headers));
+        assert_eq!(plan.needs_deshear, tilt > 0.0);
+
+        let mut samples = Vec::new();
+        for &slice in &held {
+            let object = read_dicom_bytes(&files[slice]).unwrap();
+            let (_, frame) = decode_frame_grayscale_values(&object, 0).unwrap();
+            samples.extend(frame.iter().map(|&v| v as f32));
+        }
+        let volume = plan.build_volume(samples, Some("CT".to_owned())).unwrap();
+        assert_eq!(volume.samples, expected.samples);
+        assert_eq!(volume.slice_zs, expected.slice_zs);
+        assert_eq!(volume.origin, expected.origin);
+        assert_eq!((volume.rows, volume.cols), (expected.rows, expected.cols));
+        assert_eq!(volume.desheared, expected.desheared);
+        assert_eq!(volume.modality.as_deref(), Some("CT"));
+        assert!(plan.build_volume(vec![0.0; 3], None).is_err());
+    }
 }
 
 #[test]

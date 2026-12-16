@@ -47,15 +47,53 @@
 //! by `max_memory_bytes` (a level coarsens rather than exceeding it) and the metric uses at most
 //! `max_samples` fixed points. Interruptible: every metric evaluation checks the time limit and
 //! the cancel flag.
+//!
+//! On wasm32 the same code runs on one thread (`serial` below), and as there is no clock there the
+//! caller brings one: `register_rigid_monitored` with its own `RegistrationMonitor`.
 
+use std::cell::Cell;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
 
-use rayon::prelude::*;
+#[cfg(not(target_arch = "wasm32"))]
+use rayon::{join, prelude::*};
+#[cfg(target_arch = "wasm32")]
+use serial::{join, *};
 
 use super::volume::Volume;
+
+/// The few rayon calls used here, on the calling thread: wasm32 has no threads (and no rayon).
+/// Every parallel reduction is summed in chunk order, so the results don't differ.
+#[cfg(target_arch = "wasm32")]
+mod serial {
+    pub trait ParallelSlice<T> {
+        fn par_iter(&self) -> std::slice::Iter<'_, T>;
+        fn par_chunks(&self, size: usize) -> std::slice::Chunks<'_, T>;
+        fn par_chunks_mut(&mut self, size: usize) -> std::slice::ChunksMut<'_, T>;
+    }
+
+    impl<T> ParallelSlice<T> for [T] {
+        fn par_iter(&self) -> std::slice::Iter<'_, T> {
+            self.iter()
+        }
+
+        fn par_chunks(&self, size: usize) -> std::slice::Chunks<'_, T> {
+            self.chunks(size)
+        }
+
+        fn par_chunks_mut(&mut self, size: usize) -> std::slice::ChunksMut<'_, T> {
+            self.chunks_mut(size)
+        }
+    }
+
+    pub fn join<A, B>(a: impl FnOnce() -> A, b: impl FnOnce() -> B) -> (A, B) {
+        (a(), b())
+    }
+}
 
 /// Row-major 4x4 matrix.
 pub type Mat4 = [f64; 16];
@@ -299,6 +337,7 @@ pub struct TranslationEstimate {
     pub overlap_mm: f64,
     /// The profiles that were correlated ("body", "lung", "bone", "intensity").
     pub profiles: Vec<&'static str>,
+    /// 0 on wasm32, which has no clock: the caller times the call.
     pub timing_ms: f64,
     /// Weighted share (0..1) of the profile channels whose own best z shift is within 10 mm of
     /// the answer (1 with a single channel).
@@ -1275,27 +1314,86 @@ enum Stop {
     Cancelled,
 }
 
-struct Budget {
-    deadline: Option<Instant>,
-    cancel: Option<Arc<AtomicBool>>,
+/// How far a registration is.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RegistrationProgress {
+    /// The pyramid level being optimized, from 1; 0 while the starting transform is looked for.
+    /// Several starts (and a second metric) each begin at 1 again.
+    pub level: usize,
+    pub levels: usize,
+    /// That level's working-grid spacing, mm (0 at level 0).
+    pub spacing_mm: f64,
+    /// Metric evaluations so far, over every level and start.
+    pub evaluations: u32,
 }
 
-impl Budget {
-    fn check(&self) -> Result<(), Stop> {
-        if self
+/// The caller's side of a running registration: its clock, and whether to go on.
+pub trait RegistrationMonitor {
+    /// Time since the registration began: `time_limit` and `timing_ms` go by it.
+    fn elapsed(&self) -> Duration;
+
+    /// Called before each level and each metric evaluation. `false` stops the registration with
+    /// `RegistrationError::Cancelled`.
+    fn proceed(&self, _progress: &RegistrationProgress) -> bool {
+        true
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct WallClock(Instant);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl RegistrationMonitor for WallClock {
+    fn elapsed(&self) -> Duration {
+        self.0.elapsed()
+    }
+}
+
+struct Budget<'a> {
+    time_limit: Option<Duration>,
+    cancel: Option<Arc<AtomicBool>>,
+    monitor: &'a dyn RegistrationMonitor,
+    progress: Cell<RegistrationProgress>,
+}
+
+impl Budget<'_> {
+    fn check_cancelled(&self) -> Result<(), Stop> {
+        let flagged = self
             .cancel
             .as_ref()
-            .is_some_and(|flag| flag.load(Ordering::Relaxed))
-        {
+            .is_some_and(|flag| flag.load(Ordering::Relaxed));
+        if flagged || !self.monitor.proceed(&self.progress.get()) {
             return Err(Stop::Cancelled);
         }
+        Ok(())
+    }
+
+    fn check(&self) -> Result<(), Stop> {
+        self.check_cancelled()?;
         if self
-            .deadline
-            .is_some_and(|deadline| Instant::now() >= deadline)
+            .time_limit
+            .is_some_and(|limit| self.monitor.elapsed() >= limit)
         {
             return Err(Stop::TimeLimit);
         }
         Ok(())
+    }
+
+    /// Level `index` of `levels` is about to be prepared and optimized.
+    fn enter_level(&self, index: usize, levels: usize, spacing_mm: f64) -> Result<(), Stop> {
+        self.progress.set(RegistrationProgress {
+            level: index + 1,
+            levels,
+            spacing_mm,
+            ..self.progress.get()
+        });
+        self.check_cancelled()
+    }
+
+    fn count_evaluation(&self) {
+        let mut progress = self.progress.get();
+        progress.evaluations += 1;
+        self.progress.set(progress);
     }
 }
 
@@ -1310,7 +1408,7 @@ struct LevelObjective<'a> {
     start: Mat4,
     center: Vec3,
     radius: f64,
-    budget: &'a Budget,
+    budget: &'a Budget<'a>,
     evaluations: u32,
     best: ([f64; 6], f64),
 }
@@ -1336,6 +1434,7 @@ impl LevelObjective<'_> {
 
     fn cost(&mut self, q: &[f64; 6]) -> Result<f64, Stop> {
         self.budget.check()?;
+        self.budget.count_evaluation();
         self.evaluations += 1;
         let cost = self.metric(q).cost;
         if cost < self.best.1 {
@@ -1692,10 +1791,21 @@ fn quality_label(quality: f64) -> &'static str {
 /// refined at the finest level and returned, `consistent` saying whether another start converged
 /// to within `AGREE_MM` of it and `starts` listing them all. The working images are built once
 /// and shared, so extra starts cost only optimizer time.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn register_rigid(
     fixed: &Volume,
     moving: &Volume,
     options: &RegistrationOptions,
+) -> Result<RegistrationResult, RegistrationError> {
+    register_rigid_monitored(fixed, moving, options, &WallClock(Instant::now()))
+}
+
+/// `register_rigid` with the caller's clock and progress callback.
+pub fn register_rigid_monitored(
+    fixed: &Volume,
+    moving: &Volume,
+    options: &RegistrationOptions,
+    monitor: &dyn RegistrationMonitor,
 ) -> Result<RegistrationResult, RegistrationError> {
     validate_options(options)?;
     let fixed_class = parse_modality(&options.fixed_modality, fixed);
@@ -1710,11 +1820,18 @@ pub fn register_rigid(
         }
         MetricChoice::Auto => MetricKind::MattesMi,
     };
-    let started = Instant::now();
     let budget = Budget {
-        deadline: options.time_limit.map(|limit| started + limit),
+        time_limit: options.time_limit,
         cancel: options.cancel.clone(),
+        monitor,
+        progress: Cell::new(RegistrationProgress {
+            levels: options.levels_mm.len(),
+            ..Default::default()
+        }),
     };
+    if budget.check_cancelled().is_err() {
+        return Err(RegistrationError::Cancelled);
+    }
     let spacings: Vec<f64> = options
         .levels_mm
         .iter()
@@ -1730,7 +1847,6 @@ pub fn register_rigid(
         spacings,
         levels: &mut levels,
         budget: &budget,
-        started,
     };
     let first = context.run(kind)?;
     // MR-MR is often two different weightings (T1 vs T2), which NCC cannot align: if NCC stays
@@ -1741,10 +1857,10 @@ pub fn register_rigid(
         && first.normalized_metric < 0.5
         && first.stop_reason != StopReason::TimeLimit
     {
-        if let Ok(second) = context.run(MetricKind::MattesMi) {
-            if second.quality > first.quality {
-                return Ok(second);
-            }
+        match context.run(MetricKind::MattesMi) {
+            Ok(second) if second.quality > first.quality => return Ok(second),
+            Err(RegistrationError::Cancelled) => return Err(RegistrationError::Cancelled),
+            _ => {}
         }
     }
     Ok(first)
@@ -1804,8 +1920,7 @@ struct RigidContext<'a> {
     moving_class: ModalityClass,
     spacings: Vec<f64>,
     levels: &'a mut Vec<Option<Level>>,
-    budget: &'a Budget,
-    started: Instant,
+    budget: &'a Budget<'a>,
 }
 
 impl RigidContext<'_> {
@@ -1893,6 +2008,12 @@ impl RigidContext<'_> {
         let max_iterations = self.options.max_iterations;
         let budget = self.budget;
         for index in range {
+            if budget
+                .enter_level(index, self.spacings.len(), self.spacings[index])
+                .is_err()
+            {
+                return Err(RegistrationError::Cancelled);
+            }
             let level = self.level(index)?;
             let mut objective = LevelObjective {
                 kind,
@@ -2150,8 +2271,12 @@ impl RigidContext<'_> {
                 continue;
             }
             tried.push(start_inverse);
-            if !runs.is_empty() && self.budget.check().is_err() {
-                break;
+            if !runs.is_empty() {
+                match self.budget.check() {
+                    Ok(()) => {}
+                    Err(Stop::Cancelled) => return Err(RegistrationError::Cancelled),
+                    Err(Stop::TimeLimit) => break,
+                }
             }
             match self.optimize(kind, &start, 0..coarse_end) {
                 Ok(run) => {
@@ -2221,12 +2346,16 @@ impl RigidContext<'_> {
                 });
             if let Some(i) = candidate {
                 let start = mat_inverse(&runs[i].1.fixed_to_moving).expect("rigid");
-                if let Ok(run) = self.optimize(kind, &start, coarse_end..finest + 1) {
-                    if distance(&run.fixed_to_moving, &final_run.fixed_to_moving) <= AGREE_MM {
-                        consistent = true;
-                        agrees[i] = true;
+                match self.optimize(kind, &start, coarse_end..finest + 1) {
+                    Ok(run) => {
+                        if distance(&run.fixed_to_moving, &final_run.fixed_to_moving) <= AGREE_MM {
+                            consistent = true;
+                            agrees[i] = true;
+                        }
+                        refined_other = Some((i, run));
                     }
-                    refined_other = Some((i, run));
+                    Err(RegistrationError::Cancelled) => return Err(RegistrationError::Cancelled),
+                    Err(_) => {}
                 }
             }
         }
@@ -2318,7 +2447,7 @@ impl RigidContext<'_> {
             initialization,
             converged: run.converged && run.stop_reason == StopReason::Converged,
             stop_reason: run.stop_reason,
-            timing_ms: self.started.elapsed().as_secs_f64() * 1000.0,
+            timing_ms: self.budget.monitor.elapsed().as_secs_f64() * 1000.0,
             working_bytes: self.working_bytes(),
             body_metric: masked,
             body_overlap_fraction: share,
@@ -2954,6 +3083,7 @@ pub fn estimate_translation(
             "minOverlapFraction must be in (0, 1]".into(),
         ));
     }
+    #[cfg(not(target_arch = "wasm32"))]
     let started = Instant::now();
     let fixed_class = parse_modality(&options.fixed_modality, fixed);
     let moving_class = parse_modality(&options.moving_modality, moving);
@@ -2962,7 +3092,7 @@ pub fn estimate_translation(
         ct: same && fixed_class == ModalityClass::Ct,
         intensity: same && fixed_class != ModalityClass::Ct,
     };
-    let (f, m) = rayon::join(
+    let (f, m) = join(
         || estimate_volume(fixed, fixed_class, channels.intensity, channels.ct),
         || estimate_volume(moving, moving_class, channels.intensity, channels.ct),
     );
@@ -3120,7 +3250,10 @@ pub fn estimate_translation(
         second_peak_correlation: second,
         overlap_mm: scores[best].overlap_bins as f64 * PROFILE_BIN_MM,
         profiles: names,
+        #[cfg(not(target_arch = "wasm32"))]
         timing_ms: started.elapsed().as_secs_f64() * 1000.0,
+        #[cfg(target_arch = "wasm32")]
+        timing_ms: 0.0,
         channel_agreement: agreement,
         xy_correlation: xy_score,
         min_overlap_mm,

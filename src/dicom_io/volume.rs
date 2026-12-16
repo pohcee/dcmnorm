@@ -837,6 +837,39 @@ pub(crate) struct FileHeader {
     study_instance_uid: Option<String>,
 }
 
+impl FileHeader {
+    /// The header of slices whose geometry is already known, one frame per position.
+    pub(crate) fn from_positions(
+        (rows, cols): (u16, u16),
+        (row_vector, col_vector): (Vec3, Vec3),
+        positions: &[Vec3],
+        (row_spacing_mm, col_spacing_mm): (f64, f64),
+    ) -> Self {
+        let (row_vector, col_vector) = (normalize3(row_vector), normalize3(col_vector));
+        Self {
+            frames: positions
+                .iter()
+                .enumerate()
+                .map(|(frame, &position)| FrameSource {
+                    file: 0,
+                    frame,
+                    row_vector,
+                    col_vector,
+                    position,
+                    row_spacing_mm,
+                    col_spacing_mm,
+                })
+                .collect(),
+            rows,
+            cols,
+            modality: None,
+            frame_of_reference_uid: None,
+            series_instance_uid: None,
+            study_instance_uid: None,
+        }
+    }
+}
+
 pub(crate) fn extract_file_header(
     object: &DefaultDicomObject,
     file: usize,
