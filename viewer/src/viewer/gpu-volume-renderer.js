@@ -503,7 +503,7 @@ class GpuVolumeRenderer {
    * Uploads a single-frame ("1-slice volume") texture (see studies.imageTexture) into a WebGL2 2D
    * texture. Same upload discipline as uploadVolumeTexture; call drawFrame afterward.
    */
-  async uploadFrameTexture(meta, rawBytes, { onDecoded, keyed, isWanted } = {}) {
+  async uploadFrameTexture(meta, rawBytes, { onDecoded, keyed, isWanted, textureKey } = {}) {
     this._assertLive();
     const epoch = this._contextEpoch();
     const gl = this.gl;
@@ -515,19 +515,7 @@ class GpuVolumeRenderer {
     }
     if (onDecoded && !decodeWasFree) onDecoded(samples, effectiveIntercept);
     if (this._frameUnwanted(isWanted, keyed)) return null;
-
-    const texture = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, texture);
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 2);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16UI, meta.width, meta.height, 0, gl.RED_INTEGER, gl.UNSIGNED_SHORT, samples);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.bindTexture(gl.TEXTURE_2D, null);
-
-    this._forgetLastDraw("drawFrame");
-    this._holdFrame(texture, {
+    const frameMeta = {
       width: meta.width,
       height: meta.height,
       rescaleSlope: meta.rescaleSlope,
@@ -540,7 +528,22 @@ class GpuVolumeRenderer {
       defaultWindowWidth: meta.defaultWindowWidth != null ? meta.defaultWindowWidth : null,
       defaultWindowFromRange: meta.defaultWindowFromRange === true, // absent from a host on an older dcmnorm
       invert: !!meta.invert,
-    }, meta.width * meta.height * 2, keyed);
+    };
+    frameMeta.frameId = gpuFrameId(textureKey, frameMeta, samples);
+    if (!keyed && this._slotHoldsFrame(frameMeta.frameId)) return this.frameMeta;
+
+    const texture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 2);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16UI, meta.width, meta.height, 0, gl.RED_INTEGER, gl.UNSIGNED_SHORT, samples);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+
+    this._forgetLastDraw("drawFrame");
+    this._holdFrame(texture, frameMeta, meta.width * meta.height * 2, keyed);
     return this.frameMeta;
   }
 
@@ -550,6 +553,11 @@ class GpuVolumeRenderer {
     if (!isWanted || isWanted()) return false;
     if (keyed) keyed.fail();
     return true;
+  }
+
+  // Whether the frame slot already has this very picture (gpuFrameId), put there by another load of it: nothing to upload.
+  _slotHoldsFrame(frameId) {
+    return frameId != null && !!this.frameTexture && !!this.frameMeta && this.frameMeta.frameId === frameId;
   }
 
   // The frame slot's new texture: registered under the keyed upload's pending entry, or this renderer's own.
@@ -567,7 +575,7 @@ class GpuVolumeRenderer {
    * isColor` is what drawFrame branches on to pick the right shader program. No window/level or
    * invert concept for color (see this class's own doc on the passthrough-vs-GPU-texture split).
    */
-  async uploadFrameTextureRgb(meta, rawBytes, { keyed, isWanted } = {}) {
+  async uploadFrameTextureRgb(meta, rawBytes, { keyed, isWanted, textureKey } = {}) {
     this._assertLive();
     const epoch = this._contextEpoch();
     const gl = this.gl;
@@ -579,6 +587,17 @@ class GpuVolumeRenderer {
       throw new Error(`Frame texture RGB byte count (${rgb.length}) does not match declared dims (${expected} expected)`);
     }
     if (this._frameUnwanted(isWanted, keyed)) return null;
+    const frameMeta = {
+      width: meta.width,
+      height: meta.height,
+      isColor: true,
+      lossless: meta.lossless,
+      downsampled: meta.downsampled,
+      nativeWidth: meta.nativeWidth,
+      nativeHeight: meta.nativeHeight,
+    };
+    frameMeta.frameId = gpuFrameId(textureKey, frameMeta, rgb);
+    if (!keyed && this._slotHoldsFrame(frameMeta.frameId)) return this.frameMeta;
 
     const texture = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, texture);
@@ -594,15 +613,7 @@ class GpuVolumeRenderer {
     gl.bindTexture(gl.TEXTURE_2D, null);
 
     this._forgetLastDraw("drawFrame");
-    this._holdFrame(texture, {
-      width: meta.width,
-      height: meta.height,
-      isColor: true,
-      lossless: meta.lossless,
-      downsampled: meta.downsampled,
-      nativeWidth: meta.nativeWidth,
-      nativeHeight: meta.nativeHeight,
-    }, meta.width * meta.height * color.bytes, keyed);
+    this._holdFrame(texture, frameMeta, meta.width * meta.height * color.bytes, keyed);
     return this.frameMeta;
   }
 
@@ -617,14 +628,15 @@ class GpuVolumeRenderer {
    */
   // `options.textureKey` (getGpuFrameCacheKey) shares the frame and `options.isWanted` (asked after the wait and again
   // after the decode, right before the texture takes the frame slot) guards it, both like uploadVolumeTexture's: not
-  // wanted any more -> null, and the slot keeps the frame it had.
+  // wanted any more -> null, and the slot keeps the frame it had. With a textureKey the returned meta carries `frameId`
+  // (gpuFrameId): several loads of one picture, each with a meta of its own, are told from another picture's by it.
   async uploadFrameTextureAuto(meta, rawBytes, options = {}) {
     this._assertLive();
     const keyed = await this._beginKeyedUpload("frame", options.textureKey, options.isWanted);
     if (keyed && keyed.unwanted) return null;
     if (keyed && keyed.meta) return keyed.meta;
     try {
-      if (gpuIsColorSampleFormat(meta.sampleFormat)) return await this.uploadFrameTextureRgb(meta, rawBytes, { keyed, isWanted: options.isWanted });
+      if (gpuIsColorSampleFormat(meta.sampleFormat)) return await this.uploadFrameTextureRgb(meta, rawBytes, { keyed, isWanted: options.isWanted, textureKey: options.textureKey });
       return await this.uploadFrameTexture(meta, rawBytes, { ...options, keyed });
     } catch (error) {
       if (keyed) keyed.fail();
@@ -2027,6 +2039,31 @@ async function gpuGunzipBytes(bytes) {
   const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
   const arrayBuffer = await new Response(stream).arrayBuffer();
   return new Uint8Array(arrayBuffer);
+}
+
+// What a frame texture shows, as one string: its cache key (study, series, instance, frame - which says nothing about the
+// version), everything its picture depends on besides the pixels (size and native size, so a reduced one differs; rescale;
+// default window; invert; colour) and a checksum of the decoded pixels, so an image edited in place differs too. The raw
+// and the decoded cached form of one texture give the same string. null without a key.
+function gpuFrameId(textureKey, frameMeta, pixels) {
+  return textureKey ? `${textureKey}|${gpuPixelChecksum(pixels)}|${JSON.stringify(frameMeta)}` : null;
+}
+
+// 32-bit checksum of a typed array's bytes (MurmurHash3's body, word by word): any single changed word changes it.
+function gpuPixelChecksum(pixels) {
+  let bytes = new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength);
+  if (bytes.byteOffset % 4 !== 0) bytes = bytes.slice();
+  const words = new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength >> 2);
+  let h = bytes.byteLength | 0;
+  const mix = (word) => {
+    let k = Math.imul(word, 0xcc9e2d51);
+    k = Math.imul((k << 15) | (k >>> 17), 0x1b873593);
+    h ^= k;
+    h = (Math.imul((h << 13) | (h >>> 19), 5) + 0xe6546b64) | 0;
+  };
+  for (let i = 0; i < words.length; i++) mix(words[i]);
+  for (let i = words.length * 4; i < bytes.length; i++) mix(bytes[i]);
+  return h >>> 0;
 }
 
 // The grayscale sample conversion of a texture payload already out of gzip (GpuVolumeRenderer._decodeSamples, and
@@ -3654,7 +3691,7 @@ if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     GpuVolumeRenderer, GpuStackLayerSchedule, gpuRunChunkedLayerUpload, GpuBlobLayerReader, gpuStackTextureRangeReadable,
     gpuFloatToHalfBits, gpuHalfBitsToFloat, gpuHalfSortKey, gpuHalfSortKeyToBits, gpuConvertSamplesToHalf,
-    gpuRebiasedLayerRescale, gpuVolumeConversionPlan, gpuAutoWindowFromHistogram, gpuGraySamplesFromBytes, gpuGunzipBytes,
+    gpuRebiasedLayerRescale, gpuVolumeConversionPlan, gpuAutoWindowFromHistogram, gpuGraySamplesFromBytes, gpuGunzipBytes, gpuFrameId, gpuPixelChecksum,
     GpuSlabLayerReader, gpuIsSlabSource, gpuConvertGraySlab, gpuConvertRgbSlab, gpuColorFormat, gpuIsColorSampleFormat,
     GpuTextureRegistry, GpuSharedContext, gpuParseSharedSwitch, gpuScaledSize, gpuWindowWidth, VOLUME_RENDER_FS, VOLUME_RENDER_MODE_CODES, gpuSharedContextEnabled, gpuPaneContextsShared, GPU_CONTEXT_STATS,
     _resetGpuSharedSwitchForTests: () => { gpuSharedSwitchMemo = null; },

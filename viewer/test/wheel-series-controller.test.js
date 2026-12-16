@@ -5,8 +5,11 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const { GpuTextureRegistry, GpuVolumeRenderer } = require("../src/viewer/gpu-volume-renderer.js");
+const { MemoryCacheManager } = require("../src/viewer/lib/cache-manager.js");
+const { StudyStore } = require("../src/viewer/study-store.js");
 
-function load() {
+function load(globals = {}) {
   const context = vm.createContext({
     DVPrivateTags: require("../src/viewer/private-tags.js"),
     DVViewState: require("../src/viewer/view-state.js"),
@@ -25,6 +28,7 @@ function load() {
     setStatusText() {},
     opfsCache: { get: async () => null, set: async () => {} },
     MprController: { isSeriesEligible: () => false },
+    ...globals,
   });
   context.window = context;
   for (const file of ["../src/viewer/study-store.js", "../src/viewer/viewport-controller.js"]) {
@@ -326,3 +330,132 @@ test("two loads of one pane that are both wanted when they resume: each draws on
   for (const [sop, slot] of landed) assert.equal(slot, sop);
   assert.equal(pane._gpuFrameTextureKey, `${renderer.slot}:0`);
 });
+
+// Several loads of one image at once (a window drag renders on every mouse move), over the real renderer uploads, fetch
+// deduplication and browser cache; only GL is faked: it keeps each texture's samples. `registry`: the window's panes
+// share textures; without it (?gpuShared=0) every load has only its own pane's slot.
+async function realLoads({ registry }) {
+  const cache = new MemoryCacheManager(64);
+  await cache.init();
+  const VC = load({ opfsVolumeCache: cache });
+  const live = new Set();
+  let bound = null;
+  const gl = new Proxy({
+    createTexture: () => { const t = {}; live.add(t); return t; },
+    deleteTexture: (t) => live.delete(t),
+    bindTexture: (target, t) => { if (t) bound = t; },
+    texImage2D: (...args) => { counts.uploads += 1; bound.samples = [...args.at(-1)]; },
+  }, { get: (target, name) => (name in target ? target[name] : /^[A-Z_0-9]+$/.test(String(name)) ? 1 : () => ({})) });
+  const counts = { uploads: 0, fetches: 0 };
+  const renderer = Object.create(GpuVolumeRenderer.prototype);
+  Object.assign(renderer, {
+    gl, _lastDraw: null, frameTexture: null, frameMeta: null, drawn: [],
+    _registry: registry ? new GpuTextureRegistry({ destroy: (t) => live.delete(t) }) : null,
+    _slotEntries: { volume: null, frame: null, stack: null },
+    resize() {},
+    drawFrame() { renderer.drawn.push(renderer.frameTexture.samples[0] - 32768); },
+  });
+  const state = { sop: "a" };
+  const pane = slotPane(VC, renderer, state);
+  for (const own of ["_getCachedGpuFrameTexture", "_cacheDecodedGpuFrameTexture"]) delete pane[own];
+  pane._gpuFrameTextureKey = null;
+  pane._gpuFrameCacheKey = (selected) => `1/s/${selected.sopInstanceUID}/0`;
+  pane._whenMainThreadIdle = (fn) => setImmediate(fn);
+  pane.studyStore = new StudyStore({}, { headless: true });
+  pane.studyStore.markInstanceFrameLosslessCached = () => {};
+  // An image's samples are all its number: a = 1, b = 2.
+  pane._fetchGpuFrameTexture = async (selected) => {
+    counts.fetches += 1;
+    await task();
+    const value = { a: 1, b: 2 }[selected.sopInstanceUID];
+    return { texture: frameTexture(), dataBytes: new Uint8Array(new Int16Array(4).fill(value).buffer) };
+  };
+  return { pane, renderer, state, counts, live };
+}
+const frameTexture = (more) => ({ width: 2, height: 2, sampleFormat: "int16", rescaleSlope: 1, rescaleIntercept: 0, lossless: true, ...more });
+
+const LOADERS = {
+  "the stored image": (pane, sop) => pane._renderStoredImage(frameArgs(sop).selected, 0),
+  "?render=client": (pane, sop) => pane._renderCurrentSeriesImageViaGpu(frameArgs(sop)),
+};
+for (const registry of [false, true]) {
+  for (const [name, render] of Object.entries(LOADERS)) {
+    const how = `${name}, ${registry ? "with" : "without"} shared textures`;
+    for (const n of [4, 6]) {
+      test(`${n} loads of one image at once (${how}): each draws it, from one fetch and one texture`, async () => {
+        const { pane, renderer, counts, live } = await realLoads({ registry });
+        const results = await Promise.all(Array.from({ length: n }, () => render(pane, "a")));
+        assert.deepEqual(results, Array(n).fill(true));
+        assert.deepEqual(counts, { uploads: 1, fetches: 1 });
+        assert.deepEqual(renderer.drawn, Array(n).fill(1));
+        assert.equal(live.size, 1, "no texture left behind");
+        assert.equal(pane._gpuFrameTextureKey, "a:0");
+        // Again from the browser's cache, which by now keeps the decoded form of the same image.
+        await task();
+        await task();
+        pane._gpuFrameTextureKey = null;
+        assert.deepEqual(await Promise.all(Array.from({ length: n }, () => render(pane, "a"))), Array(n).fill(true));
+        assert.deepEqual(counts, { uploads: 1, fetches: 1 });
+        assert.equal(live.size, 1);
+      });
+    }
+
+    test(`three loads of the wanted image and two of the one left behind in one task (${how})`, async () => {
+      const { pane, renderer, state, counts, live } = await realLoads({ registry });
+      state.sop = "b";
+      let open;
+      const gate = new Promise((resolve) => { open = resolve; });
+      const decode = renderer._decodeSamples;
+      let decoding = 0;
+      renderer._decodeSamples = async (...args) => { decoding += 1; await gate; return decode.apply(renderer, args); };
+      const stale = [render(pane, "b"), render(pane, "b")];
+      for (let i = 0; i < 5; i += 1) await task(); // up to the decode
+      assert.ok(decoding > 0);
+      state.sop = "a";
+      const wanted = [render(pane, "a"), render(pane, "a"), render(pane, "a")];
+      for (let i = 0; i < 5; i += 1) await task();
+      open();
+      const superseded = name === "the stored image" ? null : false;
+      assert.deepEqual(await Promise.all(stale), [superseded, superseded]);
+      assert.deepEqual(await Promise.all(wanted), [true, true, true]);
+      assert.deepEqual(counts, { uploads: 1, fetches: 2 });
+      assert.deepEqual(renderer.drawn, [1, 1, 1]);
+      assert.equal(live.size, 1);
+      assert.equal(pane._gpuFrameTextureKey, "a:0");
+    });
+  }
+}
+
+// A load that finds its own frame in the slot under another load's upload, and one that finds another version of it.
+for (const [what, version, uploads] of [
+  ["the same frame", {}, 2],
+  ["the frame at a reduced resolution", { texture: { downsampled: true, nativeWidth: 4, nativeHeight: 4 } }, 3],
+  ["the frame with another rescale", { texture: { rescaleSlope: 2 } }, 3],
+  ["the frame with other pixels", { value: 7 }, 3],
+]) {
+  test(`${what} takes the slot before the load resumes: ${uploads === 2 ? "held, drawn as it is" : "not this frame, loaded again"}`, async () => {
+    const { pane, renderer, counts, live } = await realLoads({ registry: false });
+    const upload = renderer.uploadFrameTextureAuto;
+    let first = true;
+    let loads = 0;
+    renderer.uploadFrameTextureAuto = async (...args) => {
+      loads += 1;
+      const meta = await upload.apply(renderer, args);
+      if (!first) return meta;
+      first = false;
+      // Another load's, into a slot that another frame had meanwhile.
+      renderer._releaseTexture("frame");
+      renderer.frameMeta = null;
+      await upload.call(renderer, frameTexture(version.texture), new Uint8Array(new Int16Array(4).fill(version.value || 1).buffer), { textureKey: "1/s/a/0" });
+      return meta;
+    };
+    assert.equal(await LOADERS["the stored image"](pane, "a"), true);
+    assert.equal(loads, uploads - 1, "the load itself, again only if it lost the slot");
+    assert.equal(counts.uploads, uploads);
+    assert.equal(counts.fetches, 1);
+    assert.deepEqual(renderer.drawn, [1]);
+    assert.equal(renderer.frameMeta.rescaleSlope, 1);
+    assert.equal(!!renderer.frameMeta.downsampled, false);
+    assert.equal(live.size, 1);
+  });
+}

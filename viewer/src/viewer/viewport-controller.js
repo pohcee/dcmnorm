@@ -510,6 +510,12 @@ const TEXTURE_FIRST_WAIT_MS = 1200;
 // (_renderCurrentSeriesImageViaGpu).
 const GPU_FRAME_LOAD_ATTEMPTS = 3;
 
+// Whether the renderer's frame slot (its frameMeta) holds the picture a load got `loaded` for: the same meta, or that of
+// another load of the same picture (frameId: image, frame, version and pixels, gpu-volume-renderer.js gpuFrameId).
+function gpuSlotHoldsFrame(slotMeta, loaded) {
+  return slotMeta === loaded || (!!slotMeta && loaded.frameId != null && slotMeta.frameId === loaded.frameId);
+}
+
 // Vertical pixels of click-drag movement, in Scroll tool mode, that equal one wheel "tick" -
 // see ViewportController._wireEvents' "scroll" dragState handling. Tuned to feel similar to a
 // single mouse-wheel notch rather than 1:1 with pixels, which would blow through an entire
@@ -5060,8 +5066,9 @@ class ViewportController {
       // _gpuFrameTextureKey names the frame the renderer's frame slot holds and must never disagree with it, on any
       // return. A load that isn't wanted any more never takes the slot (isWanted), so the frame there stays with its
       // key. A load can still lose the slot, between the renderer filling it and this code resuming, to another load
-      // wanted at that moment; the renderer's own frame identity tells. If this frame is the wanted one all the same,
-      // it loads again, GPU_FRAME_LOAD_ATTEMPTS times at most.
+      // wanted at that moment; what the slot itself holds tells. Another load of this same picture (a window drag
+      // starts several) is no loss: it is drawn from the slot. If another picture is there and this frame is the
+      // wanted one all the same, it loads again, GPU_FRAME_LOAD_ATTEMPTS times at most.
       for (let attempt = 1, held = false; !held; attempt += 1) {
         if (attempt > GPU_FRAME_LOAD_ATTEMPTS) {
           if (cacheOnly) return false;
@@ -5069,7 +5076,7 @@ class ViewportController {
         }
         const loaded = await this._loadGpuFrameTexture(renderer, selected, requestFrameIndex, { isWanted: () => !stale(), cacheOnly });
         if (loaded) {
-          held = renderer.frameMeta === loaded;
+          held = gpuSlotHoldsFrame(renderer.frameMeta, loaded);
           this._gpuFrameTextureKey = held ? frameKey : null;
         }
         // One more check after the upload, same as after every other async step, so a selection that moved on DURING it

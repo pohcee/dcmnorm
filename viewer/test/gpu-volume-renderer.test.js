@@ -1,7 +1,7 @@
 // The GPU volume renderer's upload bookkeeping, on a stubbed GL context (no WebGL in node).
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { GpuTextureRegistry, GpuVolumeRenderer, gpuWindowWidth } = require("../src/viewer/gpu-volume-renderer.js");
+const { GpuTextureRegistry, GpuVolumeRenderer, gpuFrameId, gpuPixelChecksum, gpuWindowWidth } = require("../src/viewer/gpu-volume-renderer.js");
 
 // A GL stand-in: every call is a no-op and every constant a number.
 function fakeGl() {
@@ -82,6 +82,65 @@ for (const sampleFormat of ["uint16", "rgb8"]) {
     });
   }
 }
+
+// Without shared textures: the slot is asked what it holds, by the cache key, the version and the pixels.
+for (const sampleFormat of ["uint16", "rgb8"]) {
+  test(`a frame the slot already holds is not uploaded again, any other version of it is (${sampleFormat})`, async () => {
+    const r = stubRenderer(null);
+    let made = 0;
+    const deleted = [];
+    Object.assign(r.gl, { createTexture: () => ({ n: (made += 1) }), deleteTexture: (t) => deleted.push(t.n) });
+    Object.assign(r, { _registry: null, frameTexture: null, frameMeta: null });
+    for (const own of ["_decodeSamples", "_holdTexture"]) delete r[own];
+    const color = sampleFormat === "rgb8";
+    const base = { width: 2, height: 2, sampleFormat, rescaleSlope: 1, rescaleIntercept: 0, lossless: true, defaultWindowCenter: 5, defaultWindowWidth: 9 };
+    const upload = (more = {}, fill = 1, textureKey = "k") =>
+      r.uploadFrameTextureAuto({ ...base, ...more }, color ? new Uint8Array(12).fill(fill) : new Uint8Array(new Uint16Array(4).fill(fill).buffer), { textureKey });
+    const first = await upload();
+    assert.equal(await upload(), first, "the slot's own");
+    assert.equal(made, 1);
+    const versions = [[{ downsampled: true, nativeWidth: 4, nativeHeight: 4 }], [{ lossless: false }], [{}, 2], [{}, 1, "another frame"],
+      ...(color ? [] : [[{ rescaleSlope: 2 }], [{ rescaleIntercept: -1024 }], [{ defaultWindowCenter: 6 }], [{ invert: true }]])];
+    for (const version of versions) {
+      await upload();
+      const before = made;
+      const meta = await upload(...version);
+      assert.equal(made, before + 1, JSON.stringify(version));
+      assert.notEqual(meta.frameId, first.frameId);
+      assert.equal(r.frameMeta, meta);
+    }
+    assert.equal(made - deleted.length, 1, "only the slot's texture is left");
+    // With shared textures the upload goes through, so that the panes waiting for it get it.
+    await upload();
+    Object.assign(r, { _registry: new GpuTextureRegistry(), _slotEntries: { volume: null, frame: null, stack: null } });
+    await upload();
+    assert.equal(r._registry.get("k").state, "ready");
+    assert.equal(r._registry.get("k").meta, r.frameMeta);
+    r._registry = null;
+    r._slotEntries = null;
+    // Without a key nothing says which image it is.
+    assert.equal((await upload({}, 1, null)).frameId, null);
+    const before = made;
+    await upload({}, 1, null);
+    assert.equal(made, before + 1);
+  });
+}
+
+test("the pixel checksum: the same for the same bytes wherever they lie, another for any changed byte", () => {
+  const bytes = Uint8Array.from({ length: 23 }, (_, i) => i * 11);
+  const shifted = new Uint8Array(30);
+  shifted.set(bytes, 2);
+  const sum = gpuPixelChecksum(bytes);
+  assert.equal(gpuPixelChecksum(shifted.subarray(2, 25)), sum);
+  for (let i = 0; i < bytes.length; i += 1) {
+    for (const bit of [1, 128]) {
+      const changed = bytes.slice();
+      changed[i] ^= bit;
+      assert.notEqual(gpuPixelChecksum(changed), sum, `byte ${i}`);
+    }
+  }
+  assert.equal(gpuFrameId(null, {}, bytes), null);
+});
 
 // A range below 1 has no linear window: exact, a negative uWindowWidth. A window of the file is never turned into one.
 test("gpuWindowWidth: exact only below 1 on an image without a window", () => {
