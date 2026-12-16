@@ -1275,6 +1275,31 @@ fn lopsided(scale: f64) -> Volume {
     Grid::axial(24, 8, 16, [1.0, 1.0, 1.0]).build("PT", move |p| ball(p) * scale / 1000.0)
 }
 
+/// The views of a turn in `steps`.
+fn turn(volume: &Volume, opts: &VolumeRenderOptions, steps: u32) -> Vec<VolumeRenderParams> {
+    let params = resolve_turntable_volume_render_params(volume, opts).unwrap();
+    let view = |step: u32| {
+        let degrees = 360.0 * f64::from(step) / f64::from(steps);
+        let (row_dir, col_dir) = orbit_basis(params.row_dir, params.col_dir, degrees);
+        VolumeRenderParams {
+            row_dir,
+            col_dir,
+            ..params.clone()
+        }
+    };
+    (0..steps).map(view).collect()
+}
+
+fn views_as_bytes(volume: &Volume, views: &[VolumeRenderParams]) -> Vec<Vec<u8>> {
+    let mut frames = Vec::new();
+    render_volume_views(volume, views, RenderOutputFormat::Raw, 90, &mut |frame| {
+        frames.push(frame.bytes);
+        Ok(())
+    })
+    .unwrap();
+    frames
+}
+
 #[test]
 fn the_views_of_a_turn_without_a_window_share_one() {
     for (scale, mode) in [
@@ -1283,18 +1308,7 @@ fn the_views_of_a_turn_without_a_window_share_one() {
         (0.2, "average"), // such as SUV: the whole range is below 1
     ] {
         let volume = lopsided(scale);
-        let params = resolve_turntable_volume_render_params(&volume, &options(mode)).unwrap();
-        let views: Vec<VolumeRenderParams> = (0..4)
-            .map(|quarter| {
-                let degrees = 90.0 * f64::from(quarter);
-                let (row_dir, col_dir) = orbit_basis(params.row_dir, params.col_dir, degrees);
-                VolumeRenderParams {
-                    row_dir,
-                    col_dir,
-                    ..params.clone()
-                }
-            })
-            .collect();
+        let views = turn(&volume, &options(mode), 4);
         let values: Vec<Vec<f32>> = views
             .iter()
             .map(|view| render_volume_values(&volume, view).unwrap())
@@ -1303,12 +1317,7 @@ fn the_views_of_a_turn_without_a_window_share_one() {
         let low = all().fold(f64::INFINITY, f64::min);
         let high = all().fold(f64::NEG_INFINITY, f64::max);
 
-        let mut frames = Vec::new();
-        render_volume_views(&volume, &views, RenderOutputFormat::Raw, 90, &mut |frame| {
-            frames.push(frame.bytes);
-            Ok(())
-        })
-        .unwrap();
+        let frames = views_as_bytes(&volume, &views);
         assert_eq!(frames.len(), 4);
         for (view, (frame, values)) in frames.iter().zip(&values).enumerate() {
             for (&shown, &value) in frame.iter().zip(values) {
@@ -1322,25 +1331,91 @@ fn the_views_of_a_turn_without_a_window_share_one() {
     }
 }
 
+/// A cylinder of 300 in air, with a ball of 1500 in it.
+fn cylinder_in_air() -> Volume {
+    Grid::axial(64, 64, 40, [1.0, 1.0, 1.0]).build("CT", |p| {
+        let ball = sub(p, [8.0, 0.0, 0.0]);
+        if dot(ball, ball) < 36.0 {
+            1500.0
+        } else if p[0].hypot(p[1]) < 25.0 {
+            300.0
+        } else {
+            -1000.0
+        }
+    })
+}
+
+fn cropped(mode: &str, crop: [f64; 6]) -> VolumeRenderOptions {
+    VolumeRenderOptions {
+        crop_voxels: Some(crop),
+        ..options(mode)
+    }
+}
+
+const OFF_CENTRE_CROP: [f64; 6] = [22.0, 56.0, 24.0, 40.0, 5.0, 35.0];
+
 #[test]
-fn views_with_a_window_and_composite_ones_are_what_each_is_alone() {
+fn outside_the_volume_is_black_in_every_view_of_a_turn() {
+    let volume = cylinder_in_air();
+    for mode in ["mip", "average", "minip"] {
+        let views = turn(&volume, &cropped(mode, OFF_CENTRE_CROP), 12);
+        let frames = views_as_bytes(&volume, &views);
+        let corners: Vec<u8> = frames.iter().map(|frame| frame[0]).collect();
+        assert_eq!(corners, [0; 12], "{mode}");
+        let brightest = frames.iter().flatten().max();
+        assert!(brightest >= Some(&254), "{mode}: {brightest:?}");
+    }
+}
+
+#[test]
+fn a_view_that_shows_nothing_does_not_change_the_others() {
+    // All values are far from 0, which is what a view without any hit has for a value.
     let volume = lopsided(1000.0);
-    for opts in [
-        VolumeRenderOptions {
-            window_center: Some(300.0),
-            window_width: Some(200.0),
-            ..options("mip")
-        },
-        options("composite"),
+    let volume = Volume {
+        samples: volume.samples.iter().map(|value| value + 5000.0).collect(),
+        ..volume
+    };
+    let views = turn(&volume, &options("average"), 4);
+    let mut away = views[0].clone();
+    away.center = [5000.0, 0.0, 0.0];
+    let alone = views_as_bytes(&volume, &views);
+    let with_it = [&[away.clone()], &views[..]].concat();
+    let frames = views_as_bytes(&volume, &with_it);
+    assert!(frames[0].iter().all(|&shown| shown == 0));
+    assert!(frames[1..] == alone);
+
+    let nothing = views_as_bytes(&volume, &[away.clone(), away]);
+    assert!(nothing.iter().flatten().all(|&shown| shown == 0));
+}
+
+#[test]
+fn a_turn_of_a_constant_volume_is_black() {
+    let volume = Grid::axial(24, 8, 16, [1.0, 1.0, 1.0]).build("CT", |_| 700.0);
+    for mode in ["mip", "minip"] {
+        let frames = views_as_bytes(&volume, &turn(&volume, &options(mode), 4));
+        assert!(frames.iter().flatten().all(|&shown| shown == 0), "{mode}");
+    }
+}
+
+#[test]
+fn views_with_a_window_composite_ones_and_a_single_one_are_what_each_is_alone() {
+    let volume = cylinder_in_air();
+    let windowed = VolumeRenderOptions {
+        window_center: Some(300.0),
+        window_width: Some(3000.0),
+        ..cropped("mip", OFF_CENTRE_CROP)
+    };
+    for (opts, steps) in [
+        (windowed, 12),
+        (cropped("composite", OFF_CENTRE_CROP), 4),
+        (cropped("average", OFF_CENTRE_CROP), 1),
     ] {
-        let params = resolve_volume_render_params(&volume, &opts).unwrap();
-        let alone = render_volume(&volume, &params, RenderOutputFormat::Raw, 90).unwrap();
-        let mut frames = Vec::new();
-        render_volume_views(&volume, &[params], RenderOutputFormat::Raw, 90, &mut |f| {
-            frames.push(f.bytes);
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(frames, [alone.bytes]);
+        let views = turn(&volume, &opts, steps);
+        let alone = views.iter().map(|view| {
+            let frame = render_volume(&volume, view, RenderOutputFormat::Raw, 90);
+            frame.unwrap().bytes
+        });
+        let alone: Vec<Vec<u8>> = alone.collect();
+        assert!(views_as_bytes(&volume, &views) == alone, "{:?}", opts.mode);
     }
 }

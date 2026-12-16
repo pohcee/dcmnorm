@@ -1687,6 +1687,17 @@ pub fn render_volume_values(
     volume: &Volume,
     params: &VolumeRenderParams,
 ) -> Result<Vec<f32>, VolumeRenderError> {
+    let mut values = projected_values(volume, params)?;
+    let [low, _] = range_of_hits(&values).unwrap_or_default();
+    fill_misses(&mut values, low);
+    Ok(values)
+}
+
+/// [`render_volume_values`] with NaN for the rays that miss the volume.
+fn projected_values(
+    volume: &Volume,
+    params: &VolumeRenderParams,
+) -> Result<Vec<f32>, VolumeRenderError> {
     validate_params(params)?;
     if params.mode == VolumeRenderMode::Composite {
         return Err(invalid(
@@ -1695,7 +1706,7 @@ pub fn render_volume_values(
     }
     let caster = Caster::new(volume, params)?;
     let blocks = BlockGrid::new(&caster.geometry);
-    let values: Vec<f32> = for_each_pixel(
+    Ok(for_each_pixel(
         params.output_width as usize,
         params.output_height as usize,
         1,
@@ -1705,21 +1716,22 @@ pub fn render_volume_values(
                 .and_then(|ray| cast_projection(&caster, &blocks, &ray))
                 .unwrap_or(f32::NAN);
         },
-    );
-    let background = values
-        .iter()
-        .copied()
-        .filter(|value| !value.is_nan())
-        .fold(f32::INFINITY, f32::min);
-    let background = if background.is_finite() {
-        background
-    } else {
-        0.0
-    };
-    Ok(values
-        .into_iter()
-        .map(|value| if value.is_nan() { background } else { value })
-        .collect())
+    ))
+}
+
+/// The smallest and largest of `values` without NaN, or None if there is nothing else.
+fn range_of_hits(values: &[f32]) -> Option<[f32; 2]> {
+    let hits = values.iter().copied().filter(|value| !value.is_nan());
+    hits.fold(None, |range, value| {
+        let [low, high] = range.unwrap_or([value; 2]);
+        Some([low.min(value), high.max(value)])
+    })
+}
+
+fn fill_misses(values: &mut [f32], background: f32) {
+    for value in values.iter_mut().filter(|value| value.is_nan()) {
+        *value = background;
+    }
 }
 
 /// A rendered image: 8-bit grayscale (`samples_per_pixel == 1`, the projection modes, windowed)
@@ -1844,8 +1856,9 @@ pub fn render_volume(
 
 /// Renders several views of one volume, such as the steps of a turntable, and passes them on in
 /// order. Grayscale views without a window share one, the range of the values of all of them:
-/// with a range for each, the brightness would change as the volume turns. That takes a second
-/// pass, as a long turn's values are too many to keep.
+/// with a range for each, the brightness would change as the volume turns. Rays that miss the
+/// volume take the smallest value of that range, so they are black in all of those views. That takes
+/// a second pass, as a long turn's values are too many to keep.
 pub fn render_volume_views(
     volume: &Volume,
     views: &[VolumeRenderParams],
@@ -1857,19 +1870,23 @@ pub fn render_volume_views(
         view.mode != VolumeRenderMode::Composite
             && (view.window_center.is_none() || view.window_width.is_none())
     };
-    let mut range = [f64::INFINITY, f64::NEG_INFINITY];
-    for view in views.iter().filter(|view| needs_range(view)) {
-        for value in render_volume_values(volume, view)? {
-            range[0] = range[0].min(f64::from(value));
-            range[1] = range[1].max(f64::from(value));
-        }
+    let mut range: Option<[f32; 2]> = None;
+    let shared = views.iter().filter(|view| needs_range(view)).count() > 1;
+    for view in views.iter().filter(|view| shared && needs_range(view)) {
+        let hits = range_of_hits(&projected_values(volume, view)?);
+        range = match (range, hits) {
+            (Some(a), Some(b)) => Some([a[0].min(b[0]), a[1].max(b[1])]),
+            (range, hits) => range.or(hits),
+        };
     }
+    let range = range.unwrap_or_default();
     for view in views {
-        let rendered = if needs_range(view) {
-            let values = render_volume_values(volume, view)?;
-            let mut values: Vec<f64> = values.into_iter().map(f64::from).collect();
+        let rendered = if shared && needs_range(view) {
+            let mut values = projected_values(volume, view)?;
+            fill_misses(&mut values, range[0]);
             // With both ends of the range among them, the values are spread over it.
             values.extend(range);
+            let values: Vec<f64> = values.into_iter().map(f64::from).collect();
             let mut pixels = apply_explicit_window(&values, None, None);
             pixels.truncate(pixels.len() - range.len());
             VolumeRenderPixels {
