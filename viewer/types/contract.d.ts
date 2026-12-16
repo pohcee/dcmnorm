@@ -385,7 +385,10 @@ export interface ExtensionCommand {
   /** Whether it can be used now. Asked often: it has to answer from what is known. */
   when?(): boolean;
   /** What it throws switches the extension off: an error that is expected (a server out of reach) is caught in it. */
-  run(): void | Promise<void>;
+  run(asked: {
+    /** Where the reader asked for it: the viewer's page or another screen's window. Only its open() isn't blocked. */
+    readonly window: Window;
+  }): void | Promise<void>;
 }
 
 export interface ExtensionPanel {

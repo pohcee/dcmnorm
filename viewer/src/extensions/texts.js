@@ -14,6 +14,7 @@ const EDGE = 6;
 // What of the viewer's can be on a pane, its corners too. What isn't shown has no size.
 const MARKS = [
   ".viewport-hud",
+  ".hud-patient",
   ".viewport-orientation-cube",
   ".fusion-colorbar",
   ".tile-label",

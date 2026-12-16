@@ -1,6 +1,6 @@
 const { test, expect } = require("./fixtures");
 const { hostPage, expectImage } = require("./host-page");
-const { openSecondaryScreen } = require("./write-helpers");
+const { stationPage, openOn, surfacePage, showsImage } = require("./station");
 
 // The patient's name and ID say whose images are on screen: they can be read at every width, beside any tools. The tools
 // give way first (More tools), then the patient's other fields.
@@ -176,22 +176,20 @@ for (const { what, style } of [
 }
 
 test("another screen's bar shows the name and the ID at its own width", async ({ page, context }) => {
-  await open(page);
-  await page.unrouteAll(); // the host's page is there; with a route, the other window's stylesheet never comes
-  const popup = await openSecondaryScreen(page, context);
-  // The look of the viewer there, as a station's screens get it.
-  await page.evaluate(() => {
-    const { doc } = window.__dvTestMirror;
-    globalThis.DV.SurfaceManager.prototype._copyStyles.call({}, doc);
-    doc.body.style.height = "400px";
-  });
-  await expect(popup.locator("#patient-info-bar")).toHaveCSS("display", "flex");
+  await stationPage(page, { screens: ["2"] });
+  await openOn(page, "A");
+  const popup = await surfacePage(context, "2");
+  await showsImage(popup);
   for (const given of [{ name: SHORT }, { name: LONG }, { name: LONG, id: LONG_ID }]) {
     await patient(page, given);
     await expect(popup.locator("[data-meta=name] .meta-value")).toHaveText(given.name);
     for (const width of [700, 1024, 1280, 1920]) {
       await popup.setViewportSize({ width, height: 500 });
-      expectPatient(`another screen, ${width} px`, await look(popup), given);
+      const bar = await look(popup);
+      expectPatient(`another screen, ${width} px`, bar, given);
+      // What the toolbar doesn't show in full the window says in a line of its own.
+      const whole = ["name", "id", "dob"].every((field) => bar.seen[field] && bar.seen[field].all);
+      await expect(popup.locator(".surface-patient")).toBeVisible({ visible: !whole });
     }
   }
 });

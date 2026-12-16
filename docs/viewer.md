@@ -668,7 +668,7 @@ and open `examples/extension/`.
 
 | | |
 | --- | --- |
-| `commands.register({ id, title, icon?, shortcut?, when?, run })` | A command of the extension's. `icon` is the name of a Glyphicon of Bootstrap 3 (`"pencil"`). While `when()` isn't true it is shown disabled and its key does nothing. |
+| `commands.register({ id, title, icon?, shortcut?, when?, run })` | A command of the extension's. `icon` is the name of a Glyphicon of Bootstrap 3 (`"pencil"`). While `when()` isn't true it is shown disabled and its key does nothing. `run({ window })` gets the window it was asked in. |
 | `toolbar.add({ command, group, order? })` | A button for it, after the viewer's own; those of the same `group` are together. A title without an icon is cut at 160 px, the whole is in its tooltip. Where there is no room beside the patient's details, all of the extensions' buttons go into "More tools". |
 | `paneMenu.add({ command, order? })` | An entry at the end of a pane's menu. |
 | `panels.add({ id, title, side, mount(el), unmount(), resizable? })` | A place at the `"left"`, `"right"` or `"top"` of the images, which get smaller by it. |
@@ -705,6 +705,20 @@ A panel is clipped: nothing in it is drawn outside, however it is placed. A menu
 larger `ctx.session` has nothing. What the browser has works: a `<dialog>` in the panel, opened with `showModal()`, and an
 element with `popover` are drawn above the page. Open one only when the reader asked for it, as it lies over the images.
 
+**On other screens** ([More than one screen](#more-than-one-screen)) lines and badges are in the panes there too, by the
+same rules, and a pane's number counts on from window to window. Each window's toolbar has the extensions' buttons, with its
+own "More tools", and makes room for the patient's details first. One that is pressed there acts on a pane of that window:
+it makes one the active pane, if none of them is, as the viewer's own tools do. Whether it is shown disabled is, in every
+window, what `when()` says now. What it leads to:
+
+- A window that `run` opens: use `run({ window })` and `window.open(...)`, before anything is waited for. A browser lets
+  only the window that was clicked open another, and blocks it from any other.
+- Panels, the badges of studies and series, and "Switched off: ..." are on the viewer's own page only.
+- The question before closing is on the viewer's own page too, whichever window it was asked from. While it stands the
+  shortcuts do nothing in any window; the images on the other screens can be used with the mouse.
+
+A window that shows nothing any more (the viewer was closed, another one took the window) has none of their text left.
+
 **Shortcuts** are written as in `config.shortcuts`. One that the viewer has, by itself or by the config, or that another
 extension has, is left out with a line on the console that names both; the command stays, without a key. So are the
 browser's copy, cut, paste and select all. When
@@ -716,7 +730,7 @@ all, it answers false.
 
 **Closing.** `session.close()` asks the extensions first and resolves with false when the reader stays. "Open..." asks only
 what is there for `"change-study"`: an extension with something to lose needs both. The question is above every other
-dialog, the page's too, and while it stands only it can be used. `session.close({ ask: false })` asks nobody, and takes a
+dialog, the page's too, and while it stands only it can be used on that page. `session.close({ ask: false })` asks nobody, and takes a
 question that stands away: for signing out. Neither is anybody asked when the browser closes the page; for that the page
 has `beforeunload`. Before anything else of the viewer goes, `unmount()` is called for each panel and
 `ctx.signal` is aborted. What an extension has running of its own (timers, requests, listeners on the page) it ends then.

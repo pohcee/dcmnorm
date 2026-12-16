@@ -327,9 +327,20 @@ test.describe("rule 4: every window shows which patient it is", () => {
     const line = two.locator(".surface-patient");
     await two.setViewportSize({ width: 1900, height: 800 });
     await expect(line).toBeHidden();
-    await two.setViewportSize({ width: 1000, height: 800 });
+    // The tools make room for a name, but not for any.
+    const long = `SYNTHETIC^ALPHA ${"LONGNAMED ".repeat(5)}`.trim();
+    const rename = (name) =>
+      page.evaluate((PatientName) => {
+        const { studyStore, getStudyUid } = globalThis.DV;
+        Object.assign(studyStore.getEntry(getStudyUid()).metadata, { PatientName });
+        window.__host.session.configure({ patientBar: null });
+        document.dispatchEvent(new CustomEvent("dv:study-metadata-changed", { detail: { studyInstanceUID: getStudyUid() } }));
+      }, name);
+    await rename(long);
+    await two.setViewportSize({ width: 700, height: 800 });
     await expect(line).toBeVisible();
-    await expect(line).toContainText("ALPHA");
+    await expect(line).toContainText(long);
+    await rename("SYNTHETIC^ALPHA");
     await two.setViewportSize({ width: 1900, height: 800 });
     await expect(line).toBeHidden();
     await page.evaluate(() => {

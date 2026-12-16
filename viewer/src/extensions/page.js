@@ -51,10 +51,11 @@ const keyOf = (command) => {
   return bound ? viewerConfig.keyText(bound[0]) : "";
 };
 
-function run(command) {
+// from: the window it was asked in. A browser lets only that one open another.
+function run(command, from = window) {
   const mine = session;
   if (!mine) return;
-  mine.registry.run(command).then(() => session === mine && refresh());
+  mine.registry.run(command, from).then(() => session === mine && refresh());
   refresh();
 }
 
@@ -74,7 +75,7 @@ function paintToolbar() {
           icon.setAttribute("aria-hidden", "true");
           button.append(" ", make(document, "span", "btn-label", command.title));
         } else button.append(make(document, "span", "dv-ext-label", command.title));
-        button.addEventListener("click", () => run(command));
+        button.addEventListener("click", () => run(command, DV.clickedWindow || window)); // its copy in another window
         if (!groups.has(group)) groups.set(group, make(document, "div", "btn-group dv-ext-group"));
         groups.get(group).append(button);
         return [item, button];
@@ -412,7 +413,8 @@ const api = {
     const inControl = target && target.matches && (target.matches(CONTROLS) || target.tabIndex >= 0);
     if (inControl && CONTROL_KEYS.test(key)) return false;
     event.preventDefault();
-    if (!event.repeat) run(command);
+    const doc = target && (target.ownerDocument || target);
+    if (!event.repeat) run(command, (doc && doc.defaultView) || window);
     return true;
   },
 

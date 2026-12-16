@@ -19,7 +19,8 @@
 //   registry.start(extensions)      activates them, each with a ctx of its own
 //   registry.list(kind)             "command", "toolbar", "menu", "panel", "badge", "overlay", "before"; by `order`
 //   registry.call(item, what, fn)   runs a function of the item's extension -> { ok, value }
-//   registry.text(item, ref), enabled(command), run(command)
+//   registry.text(item, ref), enabled(command)
+//   registry.run(command, window)   `window`: where the reader asked for it
 //   registry.pass(which, fn)        the texts and `when`s that fn asks for are one pass, timed together; `which` is an
 //                                   object, the same one for the passes that ask for the same things
 //   registry.keys, registry.rebind()   key -> command; rebind when the viewer's own keys have changed
@@ -259,7 +260,7 @@ export function createRegistry({
           need(!noKey, `command "${id}": shortcut must be text`);
           const there = items.some((item) => item.kind === "command" && item.owner === owner && item.id === id);
           need(!there, `command "${id}" is there already`);
-          const own = { when: when && (() => given.when()), run: () => given.run() };
+          const own = { when: when && (() => given.when()), run: (from) => given.run(from) };
           add(owner, "command", { id, key: `${owner.id}/${id}`, title, icon, shortcut, ...own });
         }),
       },
@@ -384,9 +385,9 @@ export function createRegistry({
     pass,
     enabled,
     /** -> Promise, kept when the command is done or has failed. */
-    run(command) {
+    run(command, from) {
       if (!enabled(command)) return Promise.resolve();
-      const { value } = call(command, `command "${command.id}"`, () => command.run());
+      const { value } = call(command, `command "${command.id}"`, () => command.run(Object.freeze({ window: from })));
       return Promise.resolve(value).then(nothing, nothing);
     },
     /** The text of a badge or an overlay for `ref`; "" for none. */

@@ -128,7 +128,8 @@ export const extension: ViewerExtension = {
   activate({ session, signal }) {
     signal.throwIfAborted();
     const { commands, toolbar, paneMenu, panels, badges, overlay, view, annotations, keyImages, before } = session;
-    const run = async () => {
+    const run = async ({ window: from }: { window: Window }) => {
+      from.focus();
       const state = view.state();
       if (state && (await view.open(state))) await view.capture(state.pane);
       await view.open({ measurement: annotations.list()[0]?.id });
