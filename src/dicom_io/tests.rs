@@ -2368,7 +2368,7 @@ fn mono_sample_value(
     match bits_allocated {
         1 => {
             let byte = *bytes.get(index / 8)?;
-            let bit = 7 - (index % 8);
+            let bit = index % 8;
             Some(u16::from((byte >> bit) & 1))
         }
         8 => {

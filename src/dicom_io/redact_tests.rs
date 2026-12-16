@@ -958,3 +958,69 @@ fn the_refusal_of_compressed_pixel_data_elsewhere_says_what_to_do() {
         redact(&object, &left_half());
     }
 }
+
+#[test]
+fn a_box_covers_the_same_pixels_of_one_bit() {
+    let layout = layout("MONOCHROME2", 1, 0, 1);
+    // Sixty pixels: the second frame begins in the middle of a byte.
+    assert_painted(&layout, boxed(0, 2, 10, 3), |_, y| (2..5).contains(&y));
+    assert_painted(&layout, boxed(3, 1, 4, 3), |x, y| {
+        (3..7).contains(&x) && (1..4).contains(&y)
+    });
+}
+
+#[test]
+fn a_one_bit_image_shows_the_lowest_bit_first() {
+    let layout = layout("MONOCHROME2", 1, 0, 1);
+    let data = noise(layout.frame_bits() * FRAMES);
+    let object = layout.image(&data, vec![]);
+    let mut sources = vec![object.clone()];
+    for syntax in [DEFLATED_FRAMES, ENCAPSULATED_UNCOMPRESSED] {
+        let mut encoded = super::transcode_dcmnorm_object(&object, syntax).unwrap();
+        let encoded = read_dicom_bytes(write_dicom_bytes(&mut encoded).unwrap()).unwrap();
+        let back = super::transcode_dcmnorm_object(&encoded, EXPLICIT).unwrap();
+        for index in 0..PIXELS * FRAMES {
+            assert_eq!(bit(&pixels(&back), index), bit(&data, index), "{syntax}");
+        }
+        sources.push(encoded);
+    }
+    for source in &sources {
+        for frame in 0..FRAMES {
+            let options = RenderPipelineOptions {
+                frame_index: frame,
+                ..Default::default()
+            };
+            let wanted: Vec<bool> = (0..PIXELS)
+                .map(|pixel| bit(&data, frame * PIXELS + pixel))
+                .collect();
+            let seen = render_dicom_frame_pixels(source, &options).unwrap();
+            let seen: Vec<bool> = seen.bytes.iter().map(|value| *value == 255).collect();
+            assert_eq!(seen, wanted);
+            // A frame on its own begins with the first bit.
+            let raw = render_dicom_frame(source, RenderOutputFormat::Raw, &options).unwrap();
+            assert_eq!(raw.bytes.len(), PIXELS.div_ceil(8));
+            let raw: Vec<bool> = (0..PIXELS).map(|pixel| bit(&raw.bytes, pixel)).collect();
+            assert_eq!(raw, wanted);
+        }
+    }
+}
+
+/// Also the frames of an overlay follow each other without a gap.
+#[test]
+fn every_frame_of_an_overlay_is_drawn() {
+    let layout = layout("MONOCHROME2", 1, 0, 8);
+    // Bit 35 + 8 is the second row and column of the second frame.
+    let mut data = vec![0u8; 10];
+    data[43 / 8] |= 1 << (43 % 8);
+    let object = layout.image(&[0; PIXELS * FRAMES], overlay(0x6000, [1, 1], 2, data));
+    for (frame, wanted) in [(0, None), (1, Some(COLUMNS + 1))] {
+        let options = RenderPipelineOptions {
+            frame_index: frame,
+            overlay_color: [255; 3],
+            ..Default::default()
+        };
+        let seen = render_dicom_frame_pixels(&object, &options).unwrap();
+        let drawn = seen.bytes.iter().position(|value| *value == 255);
+        assert_eq!(drawn, wanted);
+    }
+}

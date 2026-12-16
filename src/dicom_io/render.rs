@@ -7,7 +7,7 @@ use dcmnorm_core::{DataElement, PrimitiveValue, Tag, VR};
 use dcmnorm_dictionary::{tags, uids};
 use dcmnorm_encoding::transfer_syntax::{Codec, TransferSyntaxIndex};
 use dcmnorm_object::DefaultDicomObject;
-use dcmnorm_transcode::TransferSyntaxRegistry;
+use dcmnorm_transcode::{one_bit, TransferSyntaxRegistry};
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
 use image::{ColorType, GrayImage, ImageEncoder, RgbImage};
@@ -742,6 +742,11 @@ pub fn redact_dicom_pixels_to_transfer_syntax(
         redacted_pixel_data.extend_from_slice(&frame_bytes);
     }
 
+    if metadata.bits_allocated == 1 {
+        let pixels = frame_layout(&metadata)?.0;
+        redacted_pixel_data = one_bit::join(redacted_pixel_data.chunks(frame_len.max(1)), pixels);
+    }
+
     let pixel_vr = if metadata.bits_allocated > 8 {
         VR::OW
     } else {
@@ -1008,7 +1013,7 @@ fn scale_u8_to_bits_stored(value: u8, bits_stored: u16) -> u16 {
 
 fn set_bit_sample(bytes: &mut [u8], pixel_index: usize, value: bool) {
     let byte_index = pixel_index / 8;
-    let bit = 7 - (pixel_index % 8);
+    let bit = pixel_index % 8;
     if value {
         bytes[byte_index] |= 1 << bit;
     } else {
@@ -1885,6 +1890,20 @@ fn get_frame_bytes(
         .map_err(|_| RenderError::MissingImageAttribute("PixelData"))?;
 
     let (samples_per_frame, frame_len) = frame_layout(metadata)?;
+    if metadata.bits_allocated == 1 {
+        let data = pixel_data
+            .to_bytes()
+            .map_err(|_| RenderError::MissingImageAttribute("PixelData"))?;
+        return frame_index
+            .checked_mul(samples_per_frame)
+            .and_then(|start| one_bit::frame(&data, start, samples_per_frame))
+            .ok_or_else(|| RenderError::InvalidPixelDataLength {
+                expected: samples_per_frame
+                    .saturating_mul(frame_index.saturating_add(1))
+                    .div_ceil(8),
+                actual: data.len(),
+            });
+    }
     let expected = frame_index
         .checked_add(1)
         .and_then(|frames| frames.checked_mul(frame_len))
@@ -1895,7 +1914,7 @@ fn get_frame_bytes(
     let start = expected - frame_len;
 
     match (metadata.bits_allocated, pixel_data.value()) {
-        (1 | 8, Value::Primitive(PrimitiveValue::U8(values))) => {
+        (8, Value::Primitive(PrimitiveValue::U8(values))) => {
             let bytes = values.as_ref();
             if bytes.len() < expected {
                 return Err(RenderError::InvalidPixelDataLength {
@@ -1964,8 +1983,9 @@ fn decode_grayscale_values(
         1 => {
             let mut values = Vec::with_capacity(pixel_count);
             for pixel_index in 0..pixel_count {
+                // The first pixel is in the least significant bit (PS3.5 8.1.1).
                 let byte = frame_bytes[pixel_index / 8];
-                let bit = 7 - (pixel_index % 8);
+                let bit = pixel_index % 8;
                 let value = (byte >> bit) & 1;
                 values.push(f64::from(value));
             }
@@ -2827,8 +2847,7 @@ fn decode_embedded_overlay_bits(
 
 /// Current-standard overlay encoding: a distinct `OverlayData` element, 1 bit per pixel, packed
 /// **LSB-first** (pixel `p` is byte `p/8`, bit `p%8`) - confirmed empirically against
-/// `overlay.dcm`'s bundled dose-report text overlay (LSB-first decodes to legible text; the
-/// MSB-first order this crate's *pixel data* 1-bpp path uses elsewhere produces garbled output).
+/// `overlay.dcm`'s bundled dose-report text overlay. One-bit pixel data has the same order.
 ///
 /// Returns `Ok(None)` when there's no `OverlayData` element, or when a multi-frame overlay
 /// (`NumberOfFramesInOverlay` > 1) doesn't cover `original_frame_index`.
@@ -2847,7 +2866,6 @@ fn decode_overlay_data_bits(
     };
 
     let pixel_count = rows * columns;
-    let plane_len = pixel_count.div_ceil(8);
 
     let number_of_frames_in_overlay = object
         .get(Tag(overlay.group, NUMBER_OF_FRAMES_IN_OVERLAY_OFFSET))
@@ -2875,21 +2893,20 @@ fn decode_overlay_data_bits(
         0
     };
 
-    let offset = sub_frame * plane_len;
-    if data.len() < offset + plane_len {
+    let frame_bits =
+        redact::overlay_frame_bits(data.len(), pixel_count, number_of_frames_in_overlay);
+    let first = sub_frame * frame_bits;
+    let expected = (first + pixel_count).div_ceil(8);
+    if data.len() < expected {
         return Err(RenderError::InvalidPixelDataLength {
-            expected: offset + plane_len,
+            expected,
             actual: data.len(),
         });
     }
 
-    let plane_bytes = &data[offset..offset + plane_len];
-    let mut bits = Vec::with_capacity(pixel_count);
-    for pixel_index in 0..pixel_count {
-        let byte = plane_bytes[pixel_index / 8];
-        let bit = pixel_index % 8;
-        bits.push(((byte >> bit) & 1) != 0);
-    }
+    let bits = (first..first + pixel_count)
+        .map(|bit| (data[bit / 8] >> (bit % 8)) & 1 != 0)
+        .collect();
     Ok(Some(bits))
 }
 

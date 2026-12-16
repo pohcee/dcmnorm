@@ -12,6 +12,8 @@ use dcmnorm_encoding::{
     snafu::OptionExt,
 };
 
+use crate::one_bit;
+
 /// Adapter for [Encapsulated Uncompressed Explicit VR Little Endian][1]
 /// [1]: https://dicom.nema.org/medical/dicom/2023c/output/chtml/part05/sect_A.4.11.html
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -23,7 +25,8 @@ fn without_padding<'a>(src: &dyn PixelDataObject, frame: &'a [u8]) -> &'a [u8] {
         usize::from(src.rows()?)
             .checked_mul(usize::from(src.cols()?))?
             .checked_mul(usize::from(src.samples_per_pixel()?))?
-            .checked_mul(usize::from(src.bits_allocated()? / 8))
+            .checked_mul(usize::from(src.bits_allocated()?))
+            .map(|bits| bits.div_ceil(8))
     };
     match length() {
         Some(length) if length % 2 == 1 && frame.len() == length + 1 => &frame[..length],
@@ -103,9 +106,18 @@ impl PixelDataWriter for UncompressedAdapter {
             .fragment(0)
             .context(encode_error::MissingAttributeSnafu { name: "Pixel Data" })?;
 
-        let frame_data = pixeldata_uncompressed
-            .get(frame_size * frame as usize..frame_size * (frame as usize + 1))
-            .whatever_context("Frame index out of bounds")?;
+        let one_bit_frame;
+        let frame_data = if bits_allocated == 1 {
+            let pixels = cols as usize * rows as usize * samples_per_pixel as usize;
+            one_bit_frame =
+                one_bit::frame(&pixeldata_uncompressed, pixels * frame as usize, pixels)
+                    .whatever_context("Frame index out of bounds")?;
+            one_bit_frame.as_slice()
+        } else {
+            pixeldata_uncompressed
+                .get(frame_size * frame as usize..frame_size * (frame as usize + 1))
+                .whatever_context("Frame index out of bounds")?
+        };
 
         // Copy the data to the output
         dst.extend_from_slice(frame_data);

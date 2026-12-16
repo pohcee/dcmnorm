@@ -20,7 +20,7 @@ use dcmnorm_object::{
     DefaultDicomObject, DeferredValues, FileMetaTableBuilder, InMemDicomObject, InMemElement,
     OpenFileOptions,
 };
-use dcmnorm_transcode::TransferSyntaxRegistry;
+use dcmnorm_transcode::{one_bit, TransferSyntaxRegistry};
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
 
@@ -2422,6 +2422,11 @@ fn replace_with_native_pixel_data(
             length: decoded.len(),
         });
     }
+    let decoded = if bits_allocated == 1 {
+        join_one_bit_frames(object, decoded)
+    } else {
+        decoded
+    };
     // Drop the old encapsulated fragments before allocating the converted native word buffer
     // so both do not coexist in memory at peak.
     object.remove_element(tags::PIXEL_DATA);
@@ -2431,6 +2436,19 @@ fn replace_with_native_pixel_data(
     remove_encapsulation_sidecar_attributes(object);
     object.put(DataElement::new(tags::PIXEL_DATA, vr, value));
     Ok(())
+}
+
+/// Decoded frames of one bit per pixel each begin with a byte, but native ones follow each other
+/// without a gap.
+fn join_one_bit_frames(object: &DefaultDicomObject, decoded: Vec<u8>) -> Vec<u8> {
+    let number = |tag| object.get(tag)?.uint16().ok().map(usize::from);
+    let bits = number(tags::ROWS).unwrap_or(0)
+        * number(tags::COLUMNS).unwrap_or(0)
+        * number(tags::SAMPLES_PER_PIXEL).unwrap_or(1);
+    if bits % 8 == 0 {
+        return decoded;
+    }
+    one_bit::join(decoded.chunks(bits.div_ceil(8)), bits)
 }
 
 /// Odd-length fragments get the trailing NULL byte that PS3.5 A.4 requires.
