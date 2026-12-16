@@ -700,8 +700,8 @@ test("which images failed, and why, is read by keyboard too, and the counts are 
   await expect(page.locator("#viewer .hud-arrival[role=status]")).toHaveCount(0);
 });
 
-test("in the smallest panes the other patient's name is seen, and that it isn't the open study's", async ({ page }) => {
-  await page.setViewportSize({ width: 700, height: 560 });
+for (const [what, width] of [["smallest", 700], ["narrowest", 560]]) test(`in the ${what} panes the other patient's name is seen, and that it isn't the open study's`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 560 });
   await storagePage(page);
   await whole(page);
   await withPrior(page, { name: "OTHERPERSON^WITH A^VERY LONG^NAME^OF^MANY PARTS", id: "ZZ-123456789-LONG", birthDate: "19550505", sex: "O" });
@@ -717,7 +717,7 @@ test("in the smallest panes the other patient's name is seen, and that it isn't 
   const seen = await page.evaluate(() => {
     const el = window.__s.pane(4).querySelector(".hud-patient");
     const pane = window.__s.pane(4).getBoundingClientRect();
-    return [["name", "OTHERPERSON"], ["differs", "Not as in the open study"]].filter(([, words]) => {
+    return [["name", "OTHERPERSON"], ["differs", "Not as in the open study"], ["what differs", "Patient ID, birth date, name"]].filter(([, words]) => {
       const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
       for (let node = walk.nextNode(); node; node = walk.nextNode()) {
         const at = node.data.indexOf(words);
@@ -735,7 +735,7 @@ test("in the smallest panes the other patient's name is seen, and that it isn't 
       return false;
     }).map(([what]) => what);
   });
-  expect(seen).toEqual(["name", "differs"]);
+  expect(seen).toEqual(["name", "differs", "what differs"]);
   await expect(whose(page, 4)).toHaveAttribute("title", /VERY LONG.*ZZ-123456789-LONG[^]*Patient ID, birth date, name/);
 });
 

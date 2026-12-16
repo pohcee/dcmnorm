@@ -1099,6 +1099,7 @@ class ViewportGrid {
         $line[0].replaceChildren(...line.split("\n").map((words, i) => {
           const row = doc.createElement("span");
           row.textContent = i ? `\n${words}` : words;
+          if (words.startsWith(ViewportGrid.DIFFERS)) row.className = "hud-patient-differs";
           return row;
         }));
         $line.attr("title", line);
@@ -1106,6 +1107,8 @@ class ViewportGrid {
       $line.toggleClass("hidden", !line);
     });
   }
+
+  static DIFFERS = "Not as in the open study: ";
 
   // study: a StudyEntry, or {studyInstanceUID, summary} for one that isn't loaded -> its own patient, and what differs from
   // the open study's; "" where nothing does.
@@ -1120,7 +1123,7 @@ class ViewportGrid {
     const differs = DV.otherDetails(this.source, current, { studyInstanceUID: study.studyInstanceUID, metadata });
     if (!differs) return "";
     const issuer = /issuer/.test(differs) ? `   Issuer: ${metadata.IssuerOfPatientID}` : "";
-    return `${DV.SurfaceManager.patientLine(metadata, (date) => DVDateFormat.format(date))}${issuer}\nNot as in the open study: ${differs}`;
+    return `${DV.SurfaceManager.patientLine(metadata, (date) => DVDateFormat.format(date))}${issuer}\n${ViewportGrid.DIFFERS}${differs}`;
   }
 
   // "PRIOR 2024-03-05" for a study dated before the opened one's date; "2024-03-05" for one dated

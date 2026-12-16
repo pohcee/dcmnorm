@@ -476,7 +476,7 @@ are shown. Where a prior's Patient ID, its issuer, the birth date or the name is
 stand in its pane (also where it is overlaid, and on another screen), in the list of studies and in the documents
 window, with what differs. A name that differs only in case, spaces or carets at its end is the same, and a detail that
 one of the two studies doesn't say isn't called different. In a pane too low for every line this one comes first, a row
-for the patient and a row for what differs, and is whole in its tooltip.
+for the patient and a row for what differs (which wraps where the pane is narrow), and is whole in its tooltip.
 
 What the viewer doesn't take from a host:
 - `open()` that hasn't answered in 30 seconds: `opened` is rejected with a code; for a prior its pane says so and it is
