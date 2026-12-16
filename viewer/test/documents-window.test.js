@@ -215,13 +215,28 @@ test("init builds the page's window and the page's pagehide closes it", () => {
   }
 });
 
-test("samePatient: ID and birth date, names only without an ID", () => {
-  assert.equal(DVDocumentsWindow.samePatient(patientA, { ...patientA, PatientName: "OTHER^SPELLING" }), true);
-  assert.equal(DVDocumentsWindow.samePatient(patientA, patientB), false);
-  assert.equal(DVDocumentsWindow.samePatient(patientA, { ...patientA, PatientBirthDate: "19700102" }), false);
-  assert.equal(DVDocumentsWindow.samePatient({ PatientName: "X" }, { PatientName: "X" }), true);
-  assert.equal(DVDocumentsWindow.samePatient({ PatientName: "X" }, { PatientName: "Y" }), false);
-  assert.equal(DVDocumentsWindow.samePatient(null, patientA), false);
+test("another study's documents: only as provably the same patient's, as in a pane", () => {
+  const button = (change, current = {}) => {
+    const h = harness({
+      studies: [twoDocsStudy("1.1", { ...patientA, ...change }), entry("1.2", { ...patientA, ...current }, [])],
+      active: "1.1", current: "1.2",
+    });
+    h.api.update();
+    return !h.button.hidden;
+  };
+  assert.equal(button({}), true);
+  assert.equal(button({ PatientName: "OTHER^SPELLING" }), true);
+  assert.equal(button({ PatientBirthDate: "19700102" }), false);
+  assert.equal(button({ PatientBirthDate: "" }, { PatientBirthDate: "" }), false);
+  assert.equal(button({ PatientID: "" }, { PatientID: "" }), false);
+  assert.equal(button({ IssuerOfPatientID: "X" }, { IssuerOfPatientID: "Y" }), false);
+  assert.equal(button({ IssuerOfPatientID: "X" }), true);
+});
+
+test("the open study's own documents are there whatever its header lacks", () => {
+  const h = harness({ studies: [twoDocsStudy("1.1", {})], active: "1.1", current: "1.1" });
+  h.api.update();
+  assert.equal(h.button.hidden, false);
 });
 
 // ---- the fix round: teardown, stale loads, styles, frames, a document that joins -------------------------------------

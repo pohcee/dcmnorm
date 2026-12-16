@@ -113,6 +113,51 @@ test.describe("two living owners of one window", () => {
     });
   }
 
+  // Every page of the host hears that a monitor comes or goes, in whatever order.
+  for (const [how, first] of [["first", 0], ["last", 1]]) {
+    test(`a monitor comes and goes, the earlier one hears of it ${how}: its windows stay where they are`, async ({
+      page, context,
+    }) => {
+      const { two } = await threeScreens(page, context);
+      const tab = await secondTab(page);
+      await openOn(tab, "B");
+      await showsPatient(two, "B");
+      const strangers = await watchStrangers(two, tab);
+      const hears = async (screens) => {
+        for (const p of first ? [tab, page] : [page, tab]) {
+          await p.evaluate((ids) => window.__station.set(ids), screens);
+          await p.waitForTimeout(700);
+        }
+      };
+      const isB = async (screens) => {
+        for (const id of screens) await showsPatient(await surfacePage(context, id), "B");
+        expect(await list(tab)).toEqual(screens.map((screenId) => ({ screenId, state: "open" })));
+        expect(await list(page)).toEqual(screens.map((screenId) => ({ screenId, state: "closed" })));
+      };
+      const focused = await page.evaluate(() => window.__station.focused);
+      await hears(["2", "3", "4"]);
+      await isB(["2", "3", "4"]);
+      await hears(["2"]);
+      await isB(["2"]);
+      await hears(["2", "3"]);
+      await isB(["2", "3"]);
+      expect(await strangers()).toEqual([]);
+      expect(await page.evaluate(() => window.__station.focused)).toBe(focused);
+
+      // The reader takes them back.
+      await expect(bar(page)).toContainText("Screen 2 and Screen 3 are used by another viewer.");
+      await bar(page).locator(".surface-bar-open").click();
+      await showsImage(two);
+      expect(await list(page)).toEqual([{ screenId: "2", state: "open" }, { screenId: "3", state: "open" }]);
+      await expect(bar(tab)).toContainText("used by another viewer");
+      // From then on it is the other one that leaves them alone.
+      await hears(["2"]);
+      await hears(["2", "3"]);
+      await showsImage(two);
+      await showsImage(await surfacePage(context, "3"));
+    });
+  }
+
   test("closeAll() of a closed session leaves the windows the next one has", async ({ page, context }) => {
     const { two } = await threeScreens(page, context);
     await page.evaluate(async () => {
@@ -408,6 +453,57 @@ test.describe("what is left out for patient safety says so", () => {
     });
     await reload(page, A2);
     await expect.poll(async () => (await second(page)).map((p) => p.study)).toContain(A2);
+  });
+
+  const saysRefused = (window) =>
+    window.locator(".viewer-placeholder", { hasText: "Not shown: this may be a different patient" });
+  const correctedTwice = async (page, said) => {
+    await setChange(page, (m, uid) => {
+      if (uid.endsWith(".2")) m.PatientID = "";
+    });
+    await reload(page, A2);
+    await expect(said).toContainText("no Patient ID to compare");
+    await setChange(page, (m, uid) => {
+      if (uid.endsWith(".2")) m.PatientBirthDate = "";
+    });
+    await reload(page, A2);
+    await expect(said).toContainText("no birth date to compare");
+    await setChange(page, () => {});
+    await reload(page, A2);
+    await expect(said).toHaveCount(0);
+  };
+
+  test("corrected back: a prior that the reader put in a pane is there again, and the reader's", async ({
+    page, context,
+  }) => {
+    await changedHeaders(page, () => {}, { screens: ["2"] });
+    await expectImage(page);
+    const two = await surfacePage(context, "2");
+    await showsPatient(two, "A");
+    await page.evaluate((uid) => {
+      const { viewportGrid: grid } = globalThis.DV;
+      return grid.activateSeriesInPane(grid.controllers.findIndex((c) => c.surfaceId !== "main"), uid, 0);
+    }, A2);
+    await correctedTwice(page, saysRefused(two));
+    await expect.poll(async () => (await second(page))[0]).toMatchObject({ study: A2, state: "ready" });
+    const readers = () => globalThis.DV.viewportGrid.controllers.find((c) => c.surfaceId !== "main").userAssigned;
+    expect(await page.evaluate(readers)).toBe(true);
+  });
+
+  test("corrected back: a pane that never showed the prior is empty again", async ({ page }) => {
+    await changedHeaders(page, (m, uid) => {
+      if (uid.endsWith(".2")) m.PatientID = "";
+    }, { screens: ["2"] });
+    await expectImage(page);
+    await page.evaluate(async (uid) => {
+      const { viewportGrid: grid } = globalThis.DV;
+      grid.setLayout("1x2", { autoFill: false });
+      await grid.activateSeriesInPane(1, uid, 0).catch(() => {});
+    }, A2);
+    const said = saysRefused(page.locator("#viewer .viewport-pane").nth(1));
+    await expect(said).toContainText("no Patient ID to compare");
+    await correctedTwice(page, said);
+    expect((await main(page)).panes[1]).toEqual({ view: "stack", state: "empty" });
   });
 
   test("no name and no ID: the window's own line says so, whatever else the toolbar has", async ({ page, context }) => {

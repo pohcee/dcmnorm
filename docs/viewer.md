@@ -163,7 +163,10 @@ session.windows.closeAll();  // closes them; after session.close(), those that n
   window is opened anew, and nothing can be blocked.
 - **Two viewers and one window.** A viewer on another page of the host (a second tab) finds the same windows by their
   names, and takes them: they go blank, the first viewer stops drawing there at once and says in its bar that another
-  viewer uses the screen. Its "Open screen" takes the window back. A viewer only ever closes windows that are its own.
+  viewer uses the screen. Only its "Open screen" takes the window back, never a change of the screens: until then a
+  viewer that another one took windows from doesn't open any either, also not on a screen that is new. A window that is
+  taken back gets what the hanging protocol has for it, not the layout that the reader had made there. A viewer only
+  ever closes windows that are its own.
 - **Screens that don't show.** Without a window (blocked, failed, closed by the reader) the study is on the others, and
   a bar in the viewer says which screen is missing, with a button that opens it. A window that the reader closes doesn't
   lay the others out again until the next hanging. A screen that the hanging has nothing for stays empty, with the
@@ -185,7 +188,8 @@ session.windows.closeAll();  // closes them; after session.close(), those that n
    with surfaces, also in the page's own window. This is checked whenever a study goes in a pane or over one, and four
    times a second for what is on screen, so a header that is corrected counts. A pane that such a study was for says
    so: "Not shown: this may be a different patient (no birth date to compare)". The list of studies says it too, and
-   has no pictures of that study.
+   has no pictures of that study. When the header is corrected, the message goes, and a series that the reader had put
+   in the pane is there again.
 2. A surface blanks itself within a second when its owner is gone, or has another study open than the surface shows. It
    looks five times a second, by itself; it doesn't depend on the owner telling it.
 3. All surfaces are blank before anything of the next study is drawn in any window. A window that can't show within a
@@ -243,6 +247,9 @@ const off = session.on("layout-changed", (state) => {});
   that holds it, or 3x3. `view` can ask for a stack, `"axial"`, `"coronal"`, `"sagittal"` and `"3d"`. Without a `study`
   a series is of the open one. A pane that can't show what was asked (a series that isn't there, another patient's
   study) is `"failed"`. `set` resolves when every pane has its series; the pictures come after it.
+- `set` for a screen without a window, as one that another viewer has, resolves without an error and the state that it
+  gives doesn't have that screen. No protocol is in force after it, so when the window comes (back) it is empty, with the
+  patient's details.
 - `set` and `applyProtocol` wait for a study that is being opened, and reject with an `AbortError` once the session is
   closed. `applyProtocol` rejects for an id that there isn't.
 - `layout-changed` comes after the layout, what a pane shows (scrolling too) or the active pane has changed, at most ten
@@ -1052,8 +1059,8 @@ list's order, titled by the document's own title, else its series description.
 
 - Its title and name carry the patient and the study: `Documents - SYNTHETIC ALPHA - CT CHEST, 2026-11-01`.
 - It follows the active pane's study. Another study in the active pane, another opened study, or a patient other than the opened
-  study's closes it in the same turn, before the new study's first image is drawn. It shows nothing of another patient (same
-  PatientID and PatientBirthDate as the opened study).
+  study's closes it in the same turn, before the new study's first image is drawn. It shows nothing of another patient: the rule is
+  that of the panes ("More than one screen", patient safety, rule 1).
 - It closes with the viewer (`DVDocumentsWindow.destroy()` when the session closes, which also removes the button and every listener
   the viewer added, and the page's `pagehide`), and releases what it drew. A window the user closed is forgotten. A read that
   finishes after the window closed, the study changed or the session ended draws nothing and makes no blob URL.

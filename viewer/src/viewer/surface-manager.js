@@ -182,6 +182,7 @@ class SurfaceManager {
     this._known = false; // there was an answer
     this._token = {}; // this session, in `holders`
     this._left = null; // LeftWindows, after close()
+    this._yielded = false; // another viewer took a window; until the reader takes them back, this one opens none
     this._out = false; // the viewer's element isn't on the page
     this._said = "";
     this._stopped = false;
@@ -245,6 +246,7 @@ class SurfaceManager {
   }
 
   // These are the screens now. A window of a screen that stays keeps what it shows; one whose screen is gone goes.
+  // Every viewer of the host hears of it: one that another viewer took windows from leaves those and the new ones to it.
   async _take({ primary, viewers }) {
     const before = this.surfaces;
     this.primary = primary;
@@ -264,7 +266,7 @@ class SurfaceManager {
     this._changed();
     await this._bounded(this._openAll());
     if (this._stopped) return;
-    if (this.surfaces.length || before.length) this.station.focus();
+    if (!this._yielded && (this.surfaces.length || before.length)) this.station.focus();
     this._relay();
   }
 
@@ -277,7 +279,7 @@ class SurfaceManager {
       screen,
       id: `${SurfaceManager.SURFACE_PREFIX}${this._next++}`,
       section: 0,
-      state: "opening",
+      state: this._yielded ? "taken" : "opening",
       window: null,
       handle: null,
       doc: null,
@@ -294,7 +296,9 @@ class SurfaceManager {
   // ---- the windows ----
 
   // Opens a window for every screen without one. Resolves when all have been tried and none shows an earlier study.
+  // Nobody asked for it: the windows that another viewer has stay its own (openScreens() takes them back).
   _openAll() {
+    if (this._yielded) return Promise.resolve();
     return Promise.all(this.surfaces.filter((s) => s.state !== "ready").map((surface) => this._open(surface)));
   }
 
@@ -405,6 +409,7 @@ class SurfaceManager {
     this._release(surface);
     this._forgetWindow(surface);
     surface.state = "taken";
+    this._yielded = true;
     if (filled) this._windowGone();
     else this._sectionsLate();
   }
@@ -606,6 +611,7 @@ class SurfaceManager {
         this._release(surface);
         this._forgetWindow(surface);
         surface.state = state;
+        if (state === "taken") this._yielded = true;
         this._windowGone();
       } else if (!this._sameDocument(surface)) {
         this._release(surface);
@@ -636,8 +642,10 @@ class SurfaceManager {
   _audit() {
     if (!this.grid.studyGuard || !this.entry) return;
     for (const controller of this.grid.controllers) {
-      const refusal = controller.studyEntry && this._refusal(controller.studyEntry);
-      if (refusal) controller.showInstead(refusal);
+      const { studyEntry } = controller;
+      const refusal = studyEntry && this._refusal(studyEntry);
+      if (refusal) controller.refuseShown(refusal);
+      else if (!studyEntry && controller.refused) this._askAgain(controller);
       const overlay = controller._fusion && controller._fusion.overlay;
       const why = overlay && this._refusal(overlay.studyEntry);
       if (why) {
@@ -646,6 +654,26 @@ class SurfaceManager {
       }
     }
     this.onChecked();
+  }
+
+  // A pane that says why a study isn't in it: the reason goes when the study may be shown, and what the reader had there
+  // comes back. What a protocol had there is the protocol's to fill (HangingController.metadataChanged).
+  _askAgain(controller) {
+    const { refused } = controller;
+    const refusal = this._refusal(refused.entry);
+    if (refusal) {
+      controller.updateRefusal(refusal);
+      return;
+    }
+    controller.endRefusal();
+    if (!refused.series) return;
+    const { studyInstanceUID, seriesList } = refused.entry;
+    const same = seriesList.findIndex((s) => s.seriesInstanceUID === refused.series.seriesInstanceUID);
+    const index = seriesList.includes(refused.series) ? seriesList.indexOf(refused.series) : same;
+    if (index < 0) return;
+    this.grid.activateSeriesInPane(this.grid.controllers.indexOf(controller), studyInstanceUID, index).catch((error) => {
+      console.warn("[screens] a series was not shown again:", reason(error));
+    });
   }
 
   // The study over the screens there are now, once it is hung at all.
@@ -815,6 +843,7 @@ class SurfaceManager {
   // the bar stays for the rest.
   openScreens() {
     const missing = this.surfaces.filter((s) => ["blocked", "failed", "closed", "taken"].includes(s.state));
+    this._yielded = false;
     const outside = missing.some((s) => !s.section);
     const opened = Promise.all(missing.map((s) => this._open(s)));
     // A screen that the study was not hung on is part of it now.

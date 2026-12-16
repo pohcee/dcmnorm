@@ -6,14 +6,13 @@
  * own, so a viewer of local files has it as well. It
  *   - follows the active pane's study: another study in the active pane, another opened study, or a patient other than
  *     the opened study's closes it, in the same turn as the change, before the new study's first image is drawn;
- *   - lists nothing of another patient (same PatientID and PatientBirthDate as the opened study; names only when both
- *     have no ID);
+ *   - lists nothing of another study than the opened one that a pane couldn't show beside it either (hanging-protocol.js
+ *     patientProblem: the same PatientID and PatientBirthDate, and no other issuer);
  *   - closes with the viewer (DVDocumentsWindow.close(), the page's pagehide) and releases what it drew;
  *   - when the browser blocks the popup, says so through setStatus and goes on.
  * The button is hidden while the study has no documents. N is the number of rows the window lists.
  *
  *   listDocuments(entry) -> [{ key, kind: "pdf" | "sc", title, studyInstanceUID, seriesInstanceUID, sopInstanceUID, frames }]
- *   samePatient(metadataA, metadataB) -> boolean
  *   windowTitle(metadata) -> "Documents - PATIENT - study description, date"
  *   windowName(studyUid) -> a window name (one window per study, re-used by a second click)
  *   create({ win, grid, studyStore, source, button, setStatus, events }) -> { update, open, close, destroy, isOpen, count, list }
@@ -83,12 +82,8 @@
     return out;
   }
 
-  function samePatient(a, b) {
-    if (!a || !b) return false;
-    const id = (m) => text(m.PatientID);
-    if (id(a) !== id(b) || text(a.PatientBirthDate) !== text(b.PatientBirthDate)) return false;
-    return id(a) !== "" || text(a.PatientName) === text(b.PatientName);
-  }
+  // hanging-protocol.js is loaded after this file.
+  const rules = () => (typeof DV.patientProblem === "function" ? DV : require("./hanging-protocol.js"));
 
   function windowTitle(metadata) {
     const m = metadata || {};
@@ -146,7 +141,8 @@
       const entry = effectiveEntry();
       const current = currentEntry();
       if (!entry || !entry.metadata || !current || !current.metadata) return { entry: null, list: [] };
-      if (!samePatient(entry.metadata, current.metadata)) return { entry: null, list: [] };
+      const own = entry.studyInstanceUID === current.studyInstanceUID;
+      if (!own && rules().patientProblem(current.metadata, entry.metadata)) return { entry: null, list: [] };
       return { entry, list: listDocuments(entry) };
     }
 
@@ -443,5 +439,5 @@
     if (page) page.close();
   }
 
-  return { listDocuments, samePatient, windowTitle, windowName, create, init, close: closePage, destroy: destroyPage };
+  return { listDocuments, windowTitle, windowName, create, init, close: closePage, destroy: destroyPage };
 });

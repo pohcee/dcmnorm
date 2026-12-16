@@ -246,7 +246,7 @@ class LayoutState {
       const uid = String(wanted.study || this.hanging.entry.studyInstanceUID);
       const shown =
         entry && series && entry.studyInstanceUID === uid && series.seriesInstanceUID === String(wanted.series);
-      if (!shown) controller.showInstead(error.message);
+      if (!shown) controller.showInstead(error.message, error.studyEntry);
     }
   }
 

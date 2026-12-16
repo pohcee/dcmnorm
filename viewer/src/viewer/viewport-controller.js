@@ -896,6 +896,7 @@ class ViewportController {
   _clearLoadFailure() {
     if (!this._loadFailureShown) return;
     this._loadFailureShown = false;
+    this.refused = null;
     this.$root.find(".viewer-placeholder").text(this._defaultPlaceholderText);
     if (this._loadFailureStatus != null && typeof DV.clearStatusTextOf === "function") DV.clearStatusTextOf(this._loadFailureToken);
     else if ($("#status-text").text() === this._loadFailureMessage) this.setStatusText("");
@@ -906,6 +907,7 @@ class ViewportController {
   // placeholder, until the next series loads here. statusText: also written to the status bar, and cleared with the message.
   showLoadFailure(message, statusText = null) {
     if (this.destroyed) return;
+    this.refused = null;
     this._loadFailureShown = true;
     this._loadFailureMessage = String(message == null ? "" : message);
     this._loadFailureStatus = statusText == null ? null : String(statusText);
@@ -914,11 +916,34 @@ class ViewportController {
     if (this._loadFailureStatus != null) this.setStatusText(this._loadFailureStatus, this._loadFailureToken);
   }
 
-  // Empties the pane, whatever it shows, and says why.
-  showInstead(message) {
+  // Empties the pane, whatever it shows, and says why. `entry`: the study that isn't shown for its patient's sake
+  // (ViewportGrid.checkStudy); `refused` says so for as long as the message is there.
+  showInstead(message, entry = null) {
     this.showReserved("");
     this.clearReserved();
     this.showLoadFailure(message);
+    this.refused = entry && { entry, series: null };
+  }
+
+  // The study that the pane shows may not be shown any more. A pane that the reader filled stays theirs, and `refused`
+  // keeps the series, for when it may again (SurfaceManager).
+  refuseShown(message) {
+    const { studyEntry, selectedSeries, userAssigned } = this;
+    this.showInstead(message, studyEntry);
+    if (!userAssigned) return;
+    this.refused.series = selectedSeries;
+    this.userAssigned = true;
+  }
+
+  updateRefusal(message) {
+    if (message === this._loadFailureMessage) return;
+    const { refused } = this;
+    this.showLoadFailure(message);
+    this.refused = refused;
+  }
+
+  endRefusal() {
+    this._clearLoadFailure();
   }
 
   // Whether the pane shows its series: a picture, a plane or a document, and not the message that one is to come.

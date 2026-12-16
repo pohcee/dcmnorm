@@ -1226,21 +1226,21 @@ class ViewportGrid {
     } catch (error) {
       if (claim && claim.attempt === controller._readerAttempt && !controller.destroyed) {
         if (claim.reservedMessage != null && !controller.studyEntry) controller.showReserved(claim.reservedMessage);
-        else if (error.refused && !controller.studyEntry) controller.showInstead(error.message);
+        else if (error.refused && !controller.studyEntry) controller.showInstead(error.message, error.studyEntry);
         controller.userAssigned = claim.userAssigned;
       }
       throw error;
     }
   }
 
-  // Patient safety: throws when `entry` may not go in this pane (studyGuard), an error that is `refused`. Every load of
-  // a pane asks (ViewportController.loadStudySeries), and so does an overlay (PaneFusion).
+  // Patient safety: throws when `entry` may not go in this pane (studyGuard), an error that is `refused` and has the
+  // `studyEntry`. Every load of a pane asks (ViewportController.loadStudySeries), and so does an overlay (PaneFusion).
   checkStudy(controller, entry) {
     const main = (controller.surfaceId || ViewportGrid.MAIN_SURFACE) === ViewportGrid.MAIN_SURFACE;
     const lost = !main && (!this.studyGuard || !this.surfaces.has(controller.surfaceId));
     let refusal = this.studyGuard ? this.studyGuard(entry) : "";
     if (lost) refusal = "Not shown: this window is not the viewer's any more";
-    if (refusal) throw Object.assign(new Error(refusal), { refused: true });
+    if (refusal) throw Object.assign(new Error(refusal), { refused: true, studyEntry: entry });
   }
 
   // ---- Display rules across panes (docs/hanging-screens.md section 7) ----
