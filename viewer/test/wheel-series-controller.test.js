@@ -117,23 +117,48 @@ test("a 2D slice that loaded while the pane went into MPR or 3D is not drawn ove
   assert.deepEqual(drawn, ["resize", "drawFrame"]);
 });
 
-// A frame slot that holds one frame at a time, as the renderer's does; adoptSharedTexture waits on `hold`.
+// A frame slot that holds one frame at a time, as the renderer's does: adoptSharedTexture waits on `hold`, an upload on
+// `gates[key]` (its decode); isWanted is asked after the wait, and a load that isn't wanted leaves the slot and returns null.
+// `taken` lists the frames the slot got. With `steals` > 0, another frame takes the slot before the caller resumes, or
+// `stealLater` microtasks later.
 function slotRenderer() {
   const r = {
     slot: "a",
     frameMeta: { lossless: true },
     hold: null,
+    gates: {},
+    shared: true, // adoptSharedTexture finds every frame
+    steals: 0,
+    stealLater: 0,
+    taken: [],
     drawn: [],
+    take(key) {
+      r.taken.push(key);
+      r.slot = key;
+      const meta = (r.frameMeta = { lossless: true, key });
+      if (r.steals > 0) {
+        r.steals -= 1;
+        const steal = (later) => {
+          if (later > 0) return void Promise.resolve().then(() => steal(later - 1));
+          r.slot = "thief";
+          r.frameMeta = { lossless: true, key: "thief" };
+        };
+        steal(r.stealLater);
+      }
+      return meta;
+    },
     async adoptSharedTexture(kind, key, { isWanted } = {}) {
+      if (!r.shared) return null;
       if (r.hold) await r.hold;
       if (isWanted && !isWanted()) return null;
-      r.slot = key;
-      return (r.frameMeta = { lossless: true, key });
+      return r.take(key);
     },
-    async uploadFrameTextureAuto(meta) {
-      r.slot = meta.key;
+    async uploadFrameTextureAuto(meta, bytes, { isWanted } = {}) {
+      await r.gates[meta.key];
+      if (isWanted && !isWanted()) return null;
+      const taken = r.take(meta.key);
       if (r.failUpload) throw new Error("upload failed");
-      return (r.frameMeta = { lossless: true, key: meta.key });
+      return taken;
     },
     resize() {},
     drawFrame() { r.drawn.push(r.slot); },
@@ -193,7 +218,7 @@ test("an upload that replaces the slot and then ends late or fails never leaves 
     renderer.uploadFrameTextureAuto = async (meta, ...rest) => {
       try { return await original(meta, ...rest); } finally { state.sop = "a"; }
     };
-    renderer.adoptSharedTexture = async () => null;
+    renderer.shared = false;
     await pane._renderCurrentSeriesImageViaGpu(frameArgs("b")).catch(() => {});
     const key = pane._gpuFrameTextureKey;
     assert.ok(key === null || key === `${renderer.slot}:0`, `key ${key} with slot ${renderer.slot} (fail ${failUpload})`);
@@ -204,25 +229,100 @@ test("an upload that replaces the slot and then ends late or fails never leaves 
   }
 });
 
-test("two loads of one pane whose uploads finish in one task: the one that lost the slot draws nothing and never names its frame", async () => {
+// The three ways a frame gets into the slot: another pane's texture, this browser's cache, the source.
+const FRAME_ORIGINS = ["shared", "cached", "fetched"];
+
+// Frame `sop` of `pane` comes from `origin`, every other one from the cache.
+function comesFrom(pane, renderer, sop, origin) {
+  const adopt = renderer.adoptSharedTexture;
+  renderer.adoptSharedTexture = async (kind, key, options) => (key === sop && origin === "shared" ? adopt(kind, key, options) : null);
+  pane._getCachedGpuFrameTexture = async (key) => (key === sop && origin === "fetched" ? null : { meta: { key }, dataBytes: new Uint8Array(0) });
+  pane.studyStore.dedupedGpuFetch = (key, fetch) => fetch();
+  pane._fetchGpuFrameTexture = async (selected) => ({ texture: { key: selected.sopInstanceUID }, dataBytes: new Uint8Array(0) });
+}
+
+// Records what the slot held when a load of `sop` had drawn: [sop, slot].
+const landing = (landed, renderer, sop) => ({ ...frameArgs(sop), finishRenderUi: () => landed.push([sop, renderer.slot]) });
+const task = () => new Promise((resolve) => setImmediate(resolve));
+
+for (const origin of FRAME_ORIGINS) {
+  test(`two loads of one pane finish in one task, the stale one last: the wanted frame (${origin}) keeps the slot and is drawn`, async () => {
+    const VC = load();
+    const renderer = slotRenderer();
+    const state = { sop: "b" };
+    const pane = slotPane(VC, renderer, state);
+    pane._gpuFrameTextureKey = null;
+    comesFrom(pane, renderer, "a", origin);
+    let open;
+    const gate = new Promise((resolve) => { open = resolve; });
+    Object.assign(renderer, { hold: gate, gates: { a: gate, b: gate.then(() => {}) } }); // b after a, in the same task
+    const stale = pane._renderStoredImage(frameArgs("b").selected, 0);
+    await task();
+    state.sop = "a"; // the reader steps back
+    const wanted = pane._renderStoredImage(frameArgs("a").selected, 0);
+    await task();
+    open();
+    assert.deepEqual(await Promise.all([stale, wanted]), [null, true]);
+    assert.deepEqual(renderer.taken, ["a"], "the stale frame never takes the slot");
+    assert.deepEqual(renderer.drawn, ["a"]);
+    assert.equal(pane._gpuFrameTextureKey, "a:0", "the stale load leaves the key of the frame in the slot");
+  });
+
+  test(`a load that lost the slot while its frame (${origin}) is still the wanted one loads again and never draws the other frame`, async () => {
+    const VC = load();
+    const renderer = slotRenderer();
+    const pane = slotPane(VC, renderer, { sop: "x" });
+    comesFrom(pane, renderer, "x", origin);
+    renderer.steals = 1;
+    const landed = [];
+    assert.equal(await pane._renderCurrentSeriesImageViaGpu(landing(landed, renderer, "x")), true);
+    assert.deepEqual(landed, [["x", "x"]]);
+    assert.deepEqual(renderer.drawn, ["x"], "the frame that took the slot is not drawn as this one");
+    assert.equal(pane._gpuFrameTextureKey, "x:0");
+  });
+
+  test(`whenever another frame takes the slot, a load (${origin}) draws its own frame only`, async () => {
+    const VC = load();
+    for (let stealLater = 0; stealLater < 10; stealLater += 1) {
+      const renderer = slotRenderer();
+      const pane = slotPane(VC, renderer, { sop: "x" });
+      comesFrom(pane, renderer, "x", origin);
+      Object.assign(renderer, { steals: 1, stealLater });
+      assert.equal(await pane._renderCurrentSeriesImageViaGpu(frameArgs("x")), true);
+      assert.deepEqual(renderer.drawn, ["x"], `taken ${stealLater} microtasks later`);
+    }
+  });
+
+  test(`a load (${origin}) that loses the slot every time gives up: the image is rendered instead, and no key names another frame`, async () => {
+    const VC = load();
+    const renderer = slotRenderer();
+    const pane = slotPane(VC, renderer, { sop: "x" });
+    comesFrom(pane, renderer, "x", origin);
+    renderer.steals = 50;
+    assert.equal(await pane._renderStoredImage(frameArgs("x").selected, 0), false, "false: render it instead");
+    assert.equal(renderer.taken.length, 3);
+    assert.deepEqual(renderer.drawn, []);
+    assert.equal(pane._gpuFrameTextureKey, null);
+    // A look in the browser's caches only is a miss then, not a failure.
+    if (origin !== "fetched") assert.equal(await pane._renderCurrentSeriesImageViaGpu({ ...frameArgs("x"), cacheOnly: true }), false);
+  });
+}
+
+test("two loads of one pane that are both wanted when they resume: each draws only its own frame", async () => {
   const VC = load();
   const renderer = slotRenderer();
-  renderer.adoptSharedTexture = async () => null;
+  renderer.shared = false;
   let open;
   const gate = new Promise((resolve) => { open = resolve; });
-  renderer.uploadFrameTextureAuto = async (meta) => {
-    await gate;
-    renderer.slot = meta.key;
-    return (renderer.frameMeta = { lossless: true, key: meta.key });
-  };
+  renderer.gates = { x: gate, y: gate };
   const pane = slotPane(VC, renderer, { sop: "a" });
-  pane.isCurrentImageSelection = () => true; // both are current when they resume (a stepped back and forth)
-  const loadA = pane._renderCurrentSeriesImageViaGpu(frameArgs("x"));
-  const loadB = pane._renderCurrentSeriesImageViaGpu(frameArgs("y"));
-  await new Promise((resolve) => setImmediate(resolve));
+  pane.isCurrentImageSelection = () => true; // the reader stepped back and forth
+  const landed = [];
+  const loads = [pane._renderCurrentSeriesImageViaGpu(landing(landed, renderer, "x")), pane._renderCurrentSeriesImageViaGpu(landing(landed, renderer, "y"))];
+  await task();
   open();
-  const results = await Promise.all([loadA, loadB]);
-  assert.deepEqual(results, [false, true]);
-  assert.deepEqual(renderer.drawn, ["y"], "only the frame the slot holds is drawn");
-  assert.equal(pane._gpuFrameTextureKey, "y:0");
+  assert.deepEqual(await Promise.all(loads), [true, true]);
+  assert.equal(landed.length, 2);
+  for (const [sop, slot] of landed) assert.equal(slot, sop);
+  assert.equal(pane._gpuFrameTextureKey, `${renderer.slot}:0`);
 });

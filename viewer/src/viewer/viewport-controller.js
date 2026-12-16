@@ -506,6 +506,9 @@ const GPU_UPGRADE_SETTLE_MS = 400;
 // image was 1.0 s p50 against 0.6 s local-warm.
 const TEXTURE_FIRST_MAX_BYTES = 24 * 1024 * 1024;
 const TEXTURE_FIRST_WAIT_MS = 1200;
+// How often one render loads its frame's texture when another load keeps taking the renderer's frame slot
+// (_renderCurrentSeriesImageViaGpu).
+const GPU_FRAME_LOAD_ATTEMPTS = 3;
 
 // Vertical pixels of click-drag movement, in Scroll tool mode, that equal one wheel "tick" -
 // see ViewportController._wireEvents' "scroll" dragState handling. Tuned to feel similar to a
@@ -4344,7 +4347,8 @@ class ViewportController {
       const drawn = await this._renderCurrentSeriesImageViaGpu({
         selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, finishRenderUi: () => {}, sourceTransferSyntaxUid,
       });
-      // false only when the selection moved on meanwhile.
+      // false only when the selection moved on, or the pane went into MPR or 3D, meanwhile: a load that lost the frame
+      // slot while its image was still the wanted one loaded again, or threw.
       return drawn ? true : null;
     } catch (error) {
       if (this.destroyed || (error && error.rendererDisposed)) throw error;
@@ -4998,6 +5002,38 @@ class ViewportController {
     return this.source.wsRequest("studies.imageTexture", payload);
   }
 
+  // Puts one frame's texture into the renderer's frame slot: another pane's, the browser's cached one, or the source's
+  // (not with `cacheOnly`). -> the renderer's meta of it, which the caller compares with the slot's once it resumes;
+  // null: not wanted any more, the slot keeps what it has; undefined: `cacheOnly` and not in a cache.
+  async _loadGpuFrameTexture(renderer, selected, requestFrameIndex, { isWanted, cacheOnly }) {
+    const cacheKey = this._gpuFrameCacheKey(selected, requestFrameIndex);
+    const upload = (meta, dataBytes) => {
+      this._gpuFrameTextureKey = null; // an upload can replace the slot and then fail
+      return renderer.uploadFrameTextureAuto(meta, dataBytes, {
+        textureKey: cacheKey,
+        isWanted,
+        onDecoded: (samples, effectiveIntercept) => this._cacheDecodedGpuFrameTexture(cacheKey, meta, samples, effectiveIntercept),
+      });
+    };
+    // The same frame in another pane of this window: taken as it is, no read, decode or upload.
+    const adopted = await renderer.adoptSharedTexture("frame", cacheKey, { isWanted });
+    if (adopted) return adopted;
+    const cached = await this._getCachedGpuFrameTexture(cacheKey, selected, requestFrameIndex);
+    if (!isWanted()) return null;
+    if (cached) return upload(cached.meta, cached.dataBytes);
+    if (cacheOnly) return undefined;
+    // Deduped against StudyStore's own background lossless-prefetch queue possibly
+    // fetching this SAME frame concurrently - see study-store.js's dedupedGpuFetch for why
+    // the cache write is passed in here rather than called separately afterward.
+    const response = await this.studyStore.dedupedGpuFetch(
+      cacheKey,
+      () => this._fetchGpuFrameTexture(selected, requestFrameIndex),
+      (fetched) => this._cacheGpuFrameTexture(cacheKey, fetched),
+    );
+    if (!isWanted()) return null;
+    return upload(response.texture, response.dataBytes);
+  }
+
   // GPU counterpart to the studies.render branch above - fetches a lossless texture instead of a
   // lossy JPEG, but ONLY when `_gpuFrameTextureKey` doesn't already match this exact instance/
   // frame. That single check is what makes a window/level drag on an already-displayed image
@@ -5009,7 +5045,8 @@ class ViewportController {
   // way this is the single-frame tier's own final step, analogous to mpr-controller.js's
   // _applyGpuVolumeTexture for the volume tier.
   // Returns true once it actually draws, false whenever it bails for any reason (stale
-  // selection, or - with cacheOnly - no local cache hit) - see _performFrameStackUpgrade's own
+  // selection, MPR or 3D, or - with cacheOnly - no local cache hit); throws when the texture fails,
+  // or lost the slot every time while its frame was still the wanted one - see _performFrameStackUpgrade's own
   // doc on why the return value exists (renderCurrentSeriesImage's own early cache-only attempt,
   // renderCurrentSeriesImage's cache-only early-render block (the `gpuUpgradeEligible && this._freshSeriesSelection` check), uses it to decide whether to fall through to the lossy path).
   async _renderCurrentSeriesImageViaGpu({ selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, finishRenderUi, sourceTransferSyntaxUid, cacheOnly }) {
@@ -5018,62 +5055,27 @@ class ViewportController {
     const stale = () => this.mprController.active || !this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex);
     const renderer = this.mprController.ensureGpuRenderer();
     const frameKey = `${selected.sopInstanceUID}:${requestFrameIndex}`;
-    let frameMeta = renderer.frameMeta;
 
     if (this._gpuFrameTextureKey !== frameKey) {
-      const cacheKey = this._gpuFrameCacheKey(selected, requestFrameIndex);
       // _gpuFrameTextureKey names the frame the renderer's frame slot holds and must never disagree with it, on any
-      // return: it is set as soon as the slot holds this frame (before any check of the selection) and cleared before
-      // a call that can replace the slot and then fail or return late.
-      // The same frame in another pane of this window: taken as it is, no read, decode or upload. If the wait for that
-      // pane's upload outlasts the selection, the slot is left as it was.
-      const adopted = await renderer.adoptSharedTexture("frame", cacheKey, { isWanted: () => !stale() });
-      // The renderer's own frame identity decides: another load of this pane may have put its frame in the slot between
-      // the renderer setting it for this one and this code resuming.
-      const holds = (meta) => renderer.frameMeta === meta;
-      if (adopted) this._gpuFrameTextureKey = holds(adopted) ? frameKey : null;
-      const cached = adopted ? null : await this._getCachedGpuFrameTexture(cacheKey, selected, requestFrameIndex);
-      if (stale()) {
-        return false;
-      }
-
-      if (adopted) {
-        frameMeta = adopted;
-      } else if (cached) {
-        this._gpuFrameTextureKey = null;
-        frameMeta = await renderer.uploadFrameTextureAuto(cached.meta, cached.dataBytes, {
-          textureKey: cacheKey,
-          onDecoded: (samples, effectiveIntercept) => this._cacheDecodedGpuFrameTexture(cacheKey, cached.meta, samples, effectiveIntercept),
-        });
-        this._gpuFrameTextureKey = holds(frameMeta) ? frameKey : null;
-      } else {
-        if (cacheOnly) return false;
-        // Deduped against StudyStore's own background lossless-prefetch queue possibly
-        // fetching this SAME frame concurrently - see study-store.js's dedupedGpuFetch for why
-        // the cache write is passed in here rather than called separately afterward.
-        const fullResponse = await this.studyStore.dedupedGpuFetch(
-          cacheKey,
-          () => this._fetchGpuFrameTexture(selected, requestFrameIndex),
-          (response) => this._cacheGpuFrameTexture(cacheKey, response),
-        );
-        if (stale()) {
-          return false;
+      // return. A load that isn't wanted any more never takes the slot (isWanted), so the frame there stays with its
+      // key. A load can still lose the slot, between the renderer filling it and this code resuming, to another load
+      // wanted at that moment; the renderer's own frame identity tells. If this frame is the wanted one all the same,
+      // it loads again, GPU_FRAME_LOAD_ATTEMPTS times at most.
+      for (let attempt = 1, held = false; !held; attempt += 1) {
+        if (attempt > GPU_FRAME_LOAD_ATTEMPTS) {
+          if (cacheOnly) return false;
+          throw new Error("The image's texture was replaced by another one each time it loaded");
         }
-        this._gpuFrameTextureKey = null;
-        frameMeta = await renderer.uploadFrameTextureAuto(fullResponse.texture, fullResponse.dataBytes, {
-          textureKey: cacheKey,
-          onDecoded: (samples, effectiveIntercept) => this._cacheDecodedGpuFrameTexture(cacheKey, fullResponse.texture, samples, effectiveIntercept),
-        });
-        this._gpuFrameTextureKey = holds(frameMeta) ? frameKey : null;
+        const loaded = await this._loadGpuFrameTexture(renderer, selected, requestFrameIndex, { isWanted: () => !stale(), cacheOnly });
+        if (loaded) {
+          held = renderer.frameMeta === loaded;
+          this._gpuFrameTextureKey = held ? frameKey : null;
+        }
+        // One more check after the upload, same as after every other async step, so a selection that moved on DURING it
+        // doesn't get this (now stale) frame drawn into it.
+        if (stale() || loaded === undefined) return false;
       }
-      // uploadFrameTexture itself is async (gzip decompress + GPU upload) - one more check after
-      // it resolves, same as every other async step above, so a selection that moved on DURING
-      // the upload doesn't get this (now stale) frame drawn into it.
-      if (stale()) {
-        return false;
-      }
-      // Another load of this pane took the slot meanwhile: it draws its own frame, this one must not draw that one's.
-      if (!holds(frameMeta)) return false;
       // markInstanceFrameLosslessCached (not markInstanceLosslessCached directly) - this tier
       // fetches one frame at a time, so for a multiframe instance reached via the per-frame
       // fallback (see _performGpuUpgrade's "instance" branch, on a GPU_VOLUME_TOO_LARGE stack
@@ -5081,6 +5083,8 @@ class ViewportController {
       // method's own doc. A genuinely single-frame instance keeps the same one-shot behavior.
       this.studyStore.markInstanceFrameLosslessCached(selected, requestFrameIndex);
     }
+    // The slot holds this frame: nothing has waited since that was checked.
+    const frameMeta = renderer.frameMeta;
 
     if (stale()) return false;
     // The window asked for at the moment this actually lands, not when the upgrade was scheduled (the reader may have

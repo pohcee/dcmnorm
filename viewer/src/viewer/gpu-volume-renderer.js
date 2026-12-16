@@ -503,7 +503,7 @@ class GpuVolumeRenderer {
    * Uploads a single-frame ("1-slice volume") texture (see studies.imageTexture) into a WebGL2 2D
    * texture. Same upload discipline as uploadVolumeTexture; call drawFrame afterward.
    */
-  async uploadFrameTexture(meta, rawBytes, { onDecoded, keyed } = {}) {
+  async uploadFrameTexture(meta, rawBytes, { onDecoded, keyed, isWanted } = {}) {
     this._assertLive();
     const epoch = this._contextEpoch();
     const gl = this.gl;
@@ -514,6 +514,7 @@ class GpuVolumeRenderer {
       throw new Error(`Frame texture sample count (${samples.length}) does not match declared dims (${expected} expected)`);
     }
     if (onDecoded && !decodeWasFree) onDecoded(samples, effectiveIntercept);
+    if (this._frameUnwanted(isWanted, keyed)) return null;
 
     const texture = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, texture);
@@ -543,6 +544,14 @@ class GpuVolumeRenderer {
     return this.frameMeta;
   }
 
+  // Asked once a frame is decoded; from here to _holdFrame nothing waits, so the answer still holds when the texture
+  // takes the slot. Another pane waiting on the key uploads its own.
+  _frameUnwanted(isWanted, keyed) {
+    if (!isWanted || isWanted()) return false;
+    if (keyed) keyed.fail();
+    return true;
+  }
+
   // The frame slot's new texture: registered under the keyed upload's pending entry, or this renderer's own.
   _holdFrame(texture, frameMeta, bytes, keyed) {
     if (keyed) keyed.finish(texture, frameMeta, bytes);
@@ -558,7 +567,7 @@ class GpuVolumeRenderer {
    * isColor` is what drawFrame branches on to pick the right shader program. No window/level or
    * invert concept for color (see this class's own doc on the passthrough-vs-GPU-texture split).
    */
-  async uploadFrameTextureRgb(meta, rawBytes, { keyed } = {}) {
+  async uploadFrameTextureRgb(meta, rawBytes, { keyed, isWanted } = {}) {
     this._assertLive();
     const epoch = this._contextEpoch();
     const gl = this.gl;
@@ -569,6 +578,7 @@ class GpuVolumeRenderer {
     if (rgb.length !== expected) {
       throw new Error(`Frame texture RGB byte count (${rgb.length}) does not match declared dims (${expected} expected)`);
     }
+    if (this._frameUnwanted(isWanted, keyed)) return null;
 
     const texture = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, texture);
@@ -605,13 +615,16 @@ class GpuVolumeRenderer {
    * gunzip itself, which OPFS already caches as the compressed payload; there's no separate
    * rebias step worth persisting a second copy for, so `onDecoded` is silently ignored for color.
    */
-  // `options.textureKey` (getGpuFrameCacheKey) shares the frame like uploadVolumeTexture's.
+  // `options.textureKey` (getGpuFrameCacheKey) shares the frame and `options.isWanted` (asked after the wait and again
+  // after the decode, right before the texture takes the frame slot) guards it, both like uploadVolumeTexture's: not
+  // wanted any more -> null, and the slot keeps the frame it had.
   async uploadFrameTextureAuto(meta, rawBytes, options = {}) {
     this._assertLive();
-    const keyed = await this._beginKeyedUpload("frame", options.textureKey);
+    const keyed = await this._beginKeyedUpload("frame", options.textureKey, options.isWanted);
+    if (keyed && keyed.unwanted) return null;
     if (keyed && keyed.meta) return keyed.meta;
     try {
-      if (gpuIsColorSampleFormat(meta.sampleFormat)) return await this.uploadFrameTextureRgb(meta, rawBytes, { keyed });
+      if (gpuIsColorSampleFormat(meta.sampleFormat)) return await this.uploadFrameTextureRgb(meta, rawBytes, { keyed, isWanted: options.isWanted });
       return await this.uploadFrameTexture(meta, rawBytes, { ...options, keyed });
     } catch (error) {
       if (keyed) keyed.fail();
