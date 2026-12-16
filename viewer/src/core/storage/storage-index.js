@@ -108,9 +108,9 @@ export class StudyCatalog {
   }
 
   // {added, joined (added to a list that was complete), exchanged (another content), header, replaced, more, failed, removed,
-  // moved: [entry], listing, summary: boolean, any: boolean}
+  // again (no longer failed), moved: [entry], listing, summary: boolean, any: boolean}
   _apply(revision, { instances, listing, summary }) {
-    const diff = { added: [], joined: [], exchanged: [], header: [], replaced: [], more: [], failed: [], removed: [], moved: [], listing: false, summary: false };
+    const diff = { added: [], joined: [], exchanged: [], header: [], replaced: [], more: [], failed: [], removed: [], again: [], moved: [], listing: false, summary: false };
     this.revision = revision;
     for (const given of Array.isArray(instances) ? instances : []) if (given && given.sop) this._instance(normalized(given), diff);
     if ((listing === "complete" || listing === "partial") && listing !== this.listing) {
@@ -169,6 +169,7 @@ export class StudyCatalog {
     if (state.bytes !== prev.bytes || JSON.stringify(state.error) !== JSON.stringify(prev.error)) {
       if (state.bytes === "failed") diff.failed.push(entry);
       if (state.bytes === "removed") diff.removed.push(entry);
+      if (prev.bytes === "failed" && state.bytes !== "failed" && state.bytes !== "removed") diff.again.push(entry);
     }
     if (HELD.has(state.bytes) && (prev.bytes !== state.bytes || prev.available !== state.available || differ)) diff.more.push(entry);
   }

@@ -335,8 +335,10 @@ class StudyLink {
       news.replaced.add(entry.sop); // whatever is shown of it goes at once: pictures, values, its header's words
       news.urgent = true;
     }
+    // The host tries again: nothing says any more that it failed.
+    for (const entry of diff.again) news.failed.add(entry.sop);
     // One that failed before its header came gets a place in its series that says so (_stand).
-    if (diff.added.length || diff.moved.length || diff.removed.length || diff.listing || diff.failed.some((e) => !e.record)) news.layout = true;
+    if (diff.added.length || diff.moved.length || diff.removed.length || diff.listing || [...diff.failed, ...diff.again].some((e) => !e.record)) news.layout = true;
     if (diff.replaced.length) news.urgent = true;
     if (diff.summary) {
       news.summary = true;
@@ -344,7 +346,7 @@ class StudyLink {
     }
     for (const entry of diff.joined) news.added.add(entry.sop);
     for (const entry of diff.exchanged) if (!news.added.has(entry.sop)) news.exchanged.add(entry.sop);
-    if (diff.failed.length || diff.removed.length || diff.summary) source._forget(this);
+    if (diff.failed.length || diff.again.length || diff.removed.length || diff.summary) source._forget(this);
     news.any = true;
     this._tell();
     this.wake();

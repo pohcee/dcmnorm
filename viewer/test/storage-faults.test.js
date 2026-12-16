@@ -773,3 +773,19 @@ test("a host's header isn't kept once its file was read with it, and is asked fo
   await K.until(() => source.studyState(studyUid).done);
   assert.deepEqual([...new Set(rowsOf(await K.metadata(source, studyUid)).map((i) => i.PatientName))], ["SYNTHETIC^BETA"]);
 });
+
+test("an object that failed for good and is fetched again after all: told at once, and no longer failed", async () => {
+  const { storage, study, studyUid, objects, single } = K.listedStudy();
+  for (const object of objects) await study.arrive(object.sop);
+  const source = openSource(storage, studyUid);
+  await source.ready;
+  await K.until(() => source.studyState(studyUid).done);
+  study.fail(single.sop, { message: "the archive refused it" });
+  await K.until(() => source.instanceState(studyUid, single.sop).state === "failed");
+  await K.tick(50);
+  const told = [];
+  source.on("studychanged", ({ failed }) => told.push([failed.has(single.sop), source.instanceState(studyUid, single.sop).state]));
+  study.withdraw(single.sop); // no bytes of it, and no error
+  await K.until(() => told.length, "the news");
+  assert.deepEqual(told[0], [true, "arriving"]);
+});
