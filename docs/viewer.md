@@ -633,6 +633,31 @@ ignored.
 - `mprReformat`;
 - `movie` (see [Save Movie](#save-movie)).
 
+## Dates and the documents window
+
+**Dates.** Every date the viewer writes (the patient bar's birth date, the series list, a prior's label such as `PRIOR 2024-03-05`,
+the documents window, the study picker) goes through `DVDateFormat` (`src/viewer/date-format.js`):
+
+- `DVDateFormat.set("YYYYMMDD" | "YYYY-MM-DD" | "MM/DD/YYYY")` sets the format and returns whether it was taken: an unknown one is
+  named on the console and ignored. The default is `YYYY-MM-DD`, as before. `get()` returns it, `onChange(fn)` calls `fn` after a
+  change (what is on the screen is written again at the next draw; a host repaints with its own `configure`).
+- `DVDateFormat.format(da)` writes a whole, real calendar date (eight digits, month 1 to 12, day 1 to 31) in the format. Anything else
+  is shown **as stored**: a year only, `2026.12.01`, month 13, text. A missing date is empty.
+
+**Documents.** The patient bar shows **Documents (N)** when the study of the active pane holds Encapsulated PDFs or Secondary Capture
+images (`src/viewer/documents-window.js`). The button opens a window of its own: an empty same-origin popup that the viewer fills and
+drives, so it also exists in a viewer of local files. N is the number of rows the window lists: one per PDF or SC image, in the series
+list's order, titled by the document's own title, else its series description.
+
+- Its title and name carry the patient and the study: `Documents - SYNTHETIC ALPHA - CT CHEST, 2026-11-01`.
+- It follows the active pane's study. Another study in the active pane, another opened study, or a patient other than the opened
+  study's closes it in the same turn, before the new study's first image is drawn. It shows nothing of another patient (same
+  PatientID and PatientBirthDate as the opened study).
+- It closes with the viewer (`DVDocumentsWindow.close()` when the viewer is torn down, and the page's `pagehide`), and releases what
+  it drew. A window the user closed is forgotten.
+- A browser that blocks the popup gets the status line "The documents window was blocked by the browser. Allow pop-ups for this page
+  and try again."; the viewer goes on.
+
 ## The window of an image that has none
 
 A grey image without a window in its file (or with an invalid one: a `WindowWidth` of 0 or less), and without one set by the

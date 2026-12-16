@@ -68,7 +68,7 @@
   }
 
   function formatDate(d) {
-    return d && d.length === 8 ? d.slice(0, 4) + "-" + d.slice(4, 6) + "-" + d.slice(6, 8) : d || "";
+    return root.DVDateFormat ? root.DVDateFormat.format(d) : d || "";
   }
 
   function personName(pn) {
@@ -143,7 +143,7 @@
   function discHolds(content) {
     return (content.studies || []).map(function (s) {
       var what = (s && typeof s.description === "string" && s.description.trim()) || (s && Array.isArray(s.modalities) && s.modalities.join("/")) || "Study";
-      return [what, s && s.date].filter(Boolean).join(", ");
+      return [what, formatDate(s && s.date)].filter(Boolean).join(", ");
     }).join("; ");
   }
 

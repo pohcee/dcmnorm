@@ -1,0 +1,58 @@
+"use strict";
+// The date format (src/viewer/date-format.js): one place every date the viewer shows goes through.
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const DVDateFormat = require("../src/viewer/date-format.js");
+
+test.beforeEach(() => DVDateFormat.set("YYYY-MM-DD"));
+
+test("the default is YYYY-MM-DD, as before", () => {
+  assert.equal(DVDateFormat.get(), "YYYY-MM-DD");
+  assert.equal(DVDateFormat.format("20261201"), "2026-12-01");
+});
+
+test("each format writes the same date its own way", () => {
+  assert.equal(DVDateFormat.set("YYYYMMDD"), true);
+  assert.equal(DVDateFormat.format("20261201"), "20261201");
+  assert.equal(DVDateFormat.set("MM/DD/YYYY"), true);
+  assert.equal(DVDateFormat.format("20261201"), "12/01/2026");
+  assert.equal(DVDateFormat.get(), "MM/DD/YYYY");
+});
+
+test("partial and malformed dates are shown as stored", () => {
+  for (const stored of ["2026", "202612", "2026-12-01", "2026.12.01", "20261301", "20261232", "20260001", "20260100", "2026120a", "202612011", " 20261201", "junk"]) {
+    for (const f of ["YYYYMMDD", "YYYY-MM-DD", "MM/DD/YYYY"]) {
+      DVDateFormat.set(f);
+      assert.equal(DVDateFormat.format(stored), stored, `${stored} as ${f}`);
+    }
+  }
+});
+
+test("a missing date is an empty string; a number is stored text", () => {
+  assert.equal(DVDateFormat.format(undefined), "");
+  assert.equal(DVDateFormat.format(null), "");
+  assert.equal(DVDateFormat.format(20261201), "2026-12-01");
+});
+
+test("an unknown format is refused and the current one stays", () => {
+  const warned = [];
+  const was = console.warn;
+  console.warn = (m) => warned.push(String(m));
+  try {
+    assert.equal(DVDateFormat.set("DD.MM.YYYY"), false);
+  } finally {
+    console.warn = was;
+  }
+  assert.equal(DVDateFormat.get(), "YYYY-MM-DD");
+  assert.match(warned.join(), /DD\.MM\.YYYY/);
+});
+
+test("onChange runs when the format changes, not when it is set to what it is", () => {
+  const seen = [];
+  const off = DVDateFormat.onChange((f) => seen.push(f));
+  DVDateFormat.set("YYYY-MM-DD");
+  DVDateFormat.set("MM/DD/YYYY");
+  off();
+  DVDateFormat.set("YYYYMMDD");
+  assert.deepEqual(seen, ["MM/DD/YYYY"]);
+});

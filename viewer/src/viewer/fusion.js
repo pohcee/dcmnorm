@@ -783,7 +783,7 @@ class PaneFusion {
   _studyDateLabel(entry) {
     const md = entry.metadata || {};
     const d = String(md.StudyDate || "");
-    return /^\d{8}$/.test(d) ? `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}` : "other study";
+    return /^\d{8}$/.test(d) ? DVDateFormat.format(d) : "other study";
   }
 
   _refuse(message) {
