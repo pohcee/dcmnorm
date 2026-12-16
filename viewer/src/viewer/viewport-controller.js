@@ -4207,7 +4207,8 @@ class ViewportController {
       // A study that changes while it is open: the pane says which image isn't shown and why, and shows no other.
       if (asked && this.source && typeof this.source.instanceState === "function" && !this._loadAbandoned(error)) {
         console.warn("[viewer] the image could not be drawn", error);
-        if (this.mprController.active || this.getSelectedImageInstance() !== asked || this.selectedFrameIndex !== askedFrame) return;
+        if (this.mprController.active || (this.tileMode && this.tileMode.active)) return;
+        if (this.getSelectedImageInstance() !== asked || this.selectedFrameIndex !== askedFrame) return;
         this._showNotHere(asked, askedFrame, error);
         return;
       }
@@ -6743,6 +6744,7 @@ class ViewportController {
     }
     const selected = this.getSelectedImageInstance();
     if (!selected) return;
+    this._hideNotHere(); // said of the 1x1 view's image: a tile whose image isn't here is an empty one
     this.shownSopInstanceUID = selected.sopInstanceUID;
     if (DV.studyArrival) DV.studyArrival.viewChanged();
     this._refreshWindowLevelPresets(selected);
