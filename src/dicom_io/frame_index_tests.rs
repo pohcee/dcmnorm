@@ -6,8 +6,8 @@ use std::io::{Cursor, Read, Seek, SeekFrom};
 
 use super::frame_index::{index_frames, FrameIndex, FrameIndexMethod, IndexFramesOptions};
 use super::test_support::{
-    encapsulated_part10, encapsulated_part10_ts, native_part10, write_synthetic_enhanced, BotMode,
-    SyntheticStack,
+    encapsulated_part10, encapsulated_part10_ts, native_part10, native_part10_ts,
+    write_synthetic_enhanced, BotMode, SyntheticStack,
 };
 
 fn index(bytes: &[u8], options: &IndexFramesOptions) -> FrameIndex {
@@ -817,4 +817,384 @@ fn preamble_starting_with_dicm_indexes_as_part10() {
     assert_eq!(index.pixel_data_offset, plain.pixel_data_offset);
     assert_eq!(index.spans, plain.spans);
     assert!(index.spans.is_some());
+}
+
+// ---- A prefix of the source (`IndexFramesOptions::available`) ----
+
+/// The whole source, failing any read that touches a byte at or past `available`.
+struct PrefixSource<'a> {
+    inner: Cursor<&'a [u8]>,
+    available: u64,
+}
+
+impl Read for PrefixSource<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let end = self.inner.position() + buf.len() as u64;
+        assert!(
+            buf.is_empty() || end <= self.available,
+            "read to {end} with {} bytes there",
+            self.available
+        );
+        self.inner.read(buf)
+    }
+}
+
+impl Seek for PrefixSource<'_> {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        self.inner.seek(pos)
+    }
+}
+
+/// Every field, as text: absent window values are NaN, which is not equal to itself.
+fn text(index: &FrameIndex) -> String {
+    format!("{index:?}")
+}
+
+fn try_prefix(
+    bytes: &[u8],
+    available: usize,
+    use_offset_tables: bool,
+) -> Result<FrameIndex, super::types::ReadError> {
+    let mut source = PrefixSource {
+        inner: Cursor::new(bytes),
+        available: available as u64,
+    };
+    let options = IndexFramesOptions {
+        available: Some(available as u64),
+        use_offset_tables,
+        ..IndexFramesOptions::default()
+    };
+    index_frames(&mut source, &options)
+}
+
+/// Indexes every prefix of `bytes` and checks each is the beginning of the whole index. Returns
+/// how many frames each prefix length gave.
+fn check_every_prefix(name: &str, bytes: &[u8], use_offset_tables: bool) -> Vec<usize> {
+    let whole = index(
+        bytes,
+        &IndexFramesOptions {
+            use_offset_tables,
+            ..IndexFramesOptions::default()
+        },
+    );
+    let whole_spans = whole.spans.clone().unwrap();
+    let size = bytes.len();
+    let prefixes: Vec<FrameIndex> = (0..=size)
+        .map(|n| {
+            try_prefix(bytes, n, use_offset_tables)
+                .unwrap_or_else(|error| panic!("{name}: {n} of {size} bytes: {error}"))
+        })
+        .collect();
+    assert!(text(&prefixes[size]) == text(&whole), "{name}: all of it");
+    let counts: Vec<usize> = prefixes
+        .iter()
+        .map(|index| index.spans.as_ref().map_or(0, Vec::len))
+        .collect();
+    for (n, index) in prefixes.iter().enumerate() {
+        let at = format!("{name}: {n} of {size} bytes");
+        if index.complete {
+            assert!(text(index) == text(&whole), "{at}");
+            continue;
+        }
+        assert_eq!(index.unsupported, None, "{at}");
+        let need = index.need_bytes.unwrap() as usize;
+        assert!(need > n && need <= size, "{at}: needs {need}");
+        // No prefix shorter than `need` gives more.
+        for more in n..need {
+            assert_eq!(counts[more], counts[n], "{at}: needs {need}, not {more}");
+            assert_eq!(prefixes[more].pixel, index.pixel, "{at}, {more}");
+        }
+        assert!(n == 0 || counts[n] >= counts[n - 1], "{at}");
+        if index.pixel.is_none() {
+            // The header isn't all there.
+            assert_eq!(index.spans, None, "{at}");
+            assert_eq!(index.pixel_data_offset, None, "{at}");
+            assert!(index.header.is_empty(), "{at}");
+            assert!(n < whole.value_offset as usize, "{at}");
+            continue;
+        }
+        assert!(n >= whole.value_offset as usize, "{at}");
+        assert_eq!(index.pixel, whole.pixel, "{at}");
+        assert_eq!(index.header, whole.header, "{at}");
+        assert_eq!(index.pixel_data_offset, whole.pixel_data_offset, "{at}");
+        assert_eq!(index.value_offset, whole.value_offset, "{at}");
+        assert_eq!(
+            index.values.as_ref().map(|v| &v.slope),
+            whole.values.as_ref().map(|v| &v.slope)
+        );
+        let spans = index.spans.as_ref().unwrap();
+        assert_eq!(spans[..], whole_spans[..spans.len()], "{at}");
+        for &(offset, length) in spans {
+            assert!(offset + length <= n as u64, "{at}");
+        }
+    }
+    counts
+}
+
+/// RLE-like fragments: an RLE header of one segment, then filler.
+fn rle_frames(frames: usize) -> Vec<Vec<Vec<u8>>> {
+    (0..frames)
+        .map(|f| {
+            let mut value = vec![f as u8 + 1; 80 + 2 * f];
+            value[..8].copy_from_slice(&[1, 0, 0, 0, 64, 0, 0, 0]);
+            vec![value]
+        })
+        .collect()
+}
+
+const RLE: &str = "1.2.840.10008.1.2.5";
+
+/// Frame `i` of a file of known fragments is given once the next frame's start is seen (its
+/// item header and first 8 bytes), the last once the delimiter is.
+fn expected_counts(bytes: &[u8], whole: &[(u64, u64)]) -> Vec<usize> {
+    (0..=bytes.len() as u64)
+        .map(|n| {
+            let seen = whole.iter().skip(1).filter(|span| span.0 + 16 <= n).count();
+            let (offset, length) = whole[whole.len() - 1];
+            seen + usize::from(offset + length + 8 <= n)
+        })
+        .collect()
+}
+
+#[test]
+fn prefix_native() {
+    let big_endian = native_part10_ts(super::test_support::EXPLICIT_VR_BIG_ENDIAN, 6, 5, 16, 3);
+    let implicit = native_part10_ts("1.2.840.10008.1.2", 6, 5, 16, 3);
+    for (name, bytes) in [
+        ("16 bit", native_part10(6, 5, 16, 4)),
+        ("8 bit, padded", native_part10(5, 5, 8, 3)),
+        ("one frame", native_part10(6, 5, 16, 1)),
+        ("big endian", big_endian),
+        ("implicit", implicit),
+    ] {
+        let counts = check_every_prefix(name, &bytes, true);
+        for (n, &count) in counts.iter().enumerate() {
+            let spans = index_default(&bytes).spans.unwrap();
+            let whole = spans.iter().filter(|s| s.0 + s.1 <= n as u64).count();
+            assert_eq!(count, whole, "{name}: {n}");
+        }
+    }
+}
+
+#[test]
+fn prefix_encapsulated() {
+    for (name, frames, bot, eot) in [
+        ("BOT", jpeg_frames(5, 1), BotMode::Correct, false),
+        (
+            "BOT, 3 fragments",
+            jpeg_frames(4, 3),
+            BotMode::Correct,
+            false,
+        ),
+        ("EOT", jpeg_frames(5, 1), BotMode::Empty, true),
+        ("EOT, 3 fragments", jpeg_frames(4, 3), BotMode::Empty, true),
+        ("both", jpeg_frames(3, 2), BotMode::Correct, true),
+        ("no table", jpeg_frames(5, 1), BotMode::Empty, false),
+        ("one frame, BOT", jpeg_frames(1, 3), BotMode::Correct, false),
+        ("one frame", jpeg_frames(1, 3), BotMode::Empty, false),
+    ] {
+        let bytes = encapsulated_part10(&frames, bot, eot);
+        let counts = check_every_prefix(name, &bytes, true);
+        let spans = index_default(&bytes).spans.unwrap();
+        assert_eq!(counts, expected_counts(&bytes, &spans), "{name}");
+        check_every_prefix(name, &bytes, false);
+    }
+    let rle = encapsulated_part10_ts(RLE, &rle_frames(4), BotMode::Empty, false);
+    let spans = index_default(&rle).spans.unwrap();
+    assert_eq!(
+        check_every_prefix("RLE, no table", &rle, true),
+        expected_counts(&rle, &spans)
+    );
+    let rle = encapsulated_part10_ts(RLE, &rle_frames(4), BotMode::Correct, false);
+    let last = check_every_prefix("RLE, BOT", &rle, true);
+    assert!(last[rle.len() - 9] == 3);
+}
+
+/// Without a table, several fragments per frame can't be told from one (a frame that lost its
+/// start marker) until there are more fragments than frames: nothing is guessed before that.
+#[test]
+fn prefix_fragments_without_table_are_not_guessed() {
+    let bytes = encapsulated_part10(&jpeg_frames(4, 3), BotMode::Empty, false);
+    let counts = check_every_prefix("no table, 3 fragments", &bytes, true);
+    let spans = index_default(&bytes).spans.unwrap();
+    // Fragment 5 is the second of frame 1.
+    let fifth = (spans[1].0 + 8 + 26) as usize;
+    assert_eq!(&bytes[fifth..fifth + 4], &[0xFE, 0xFF, 0x00, 0xE0]);
+    assert_eq!((counts[fifth + 15], counts[fifth + 16]), (0, 1));
+    assert_eq!(counts[spans[3].0 as usize + 16], 3);
+
+    // One fragment per frame, frame 2 without its marker: what comes before it is given, what
+    // comes after it only when every fragment has been counted.
+    let mut frames = jpeg_frames(5, 1);
+    frames[2][0][0] = 0;
+    let bytes = encapsulated_part10(&frames, BotMode::Empty, false);
+    let counts = check_every_prefix("frame without marker", &bytes, true);
+    assert_eq!((counts[bytes.len() - 1], counts[bytes.len()]), (1, 5));
+}
+
+#[test]
+fn prefix_defined_length_and_no_preamble() {
+    for (bot, per_frame) in [(BotMode::Correct, 2), (BotMode::Empty, 1)] {
+        let original = encapsulated_part10(&jpeg_frames(3, per_frame), bot, false);
+        let (bytes, value_length) = defined_length_encapsulated(&original);
+        let counts = check_every_prefix("defined length", &bytes, true);
+        // Whole once the value is, whatever follows it.
+        let end = (index_default(&bytes).value_offset + value_length) as usize;
+        assert!(end < bytes.len());
+        assert_eq!((counts[end - 1], counts[end]), (2, 3));
+        assert!(try_prefix(&bytes, end, true).unwrap().complete);
+    }
+    for bytes in [
+        native_part10(6, 5, 16, 3),
+        encapsulated_part10(&jpeg_frames(3, 2), BotMode::Empty, true),
+    ] {
+        check_every_prefix("no preamble", &bytes[128..], true);
+    }
+}
+
+/// A table the whole file's index rejects never gives a wrong frame while the file arrives.
+#[test]
+fn prefix_with_a_wrong_table() {
+    let frames = jpeg_frames(5, 2);
+    for shift in [-30, 2, 28] {
+        let bytes = encapsulated_part10(&frames, BotMode::Shifted(shift), false);
+        check_every_prefix("shifted", &bytes, true);
+    }
+    // Frame `wrong`'s start moved to its second fragment.
+    for wrong in 1..5 {
+        let mut bytes = encapsulated_part10(&frames, BotMode::Correct, false);
+        let correct = index_default(&bytes);
+        let at = correct.value_offset as usize + 8 + 4 * wrong;
+        let entry = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        let moved = entry + 8 + frames[wrong][0].len() as u32;
+        bytes[at..at + 4].copy_from_slice(&moved.to_le_bytes());
+        for n in 0..bytes.len() {
+            let index = try_prefix(&bytes, n, true).unwrap();
+            // Only a start the whole file's check skips too can be off, and then only until
+            // the bytes there show it.
+            if index.method == Some(FrameIndexMethod::Scan) {
+                let spans = index.spans.unwrap();
+                assert_eq!(spans[..], correct.spans.as_ref().unwrap()[..spans.len()]);
+            }
+        }
+        let bad = correct.spans.as_ref().unwrap()[wrong].0 as usize;
+        let index = try_prefix(&bytes, bad + 70, true).unwrap();
+        assert_eq!(index.method, Some(FrameIndexMethod::Scan), "{wrong}");
+    }
+}
+
+/// Damage inside the prefix is what it is in the whole file; before it's reached it isn't there.
+#[test]
+fn prefix_with_damage() {
+    let outcome = |result: Result<FrameIndex, super::types::ReadError>| match result {
+        Ok(index) => Ok(text(&index)),
+        Err(error) => Err(error.to_string()),
+    };
+    // A fragment's item tag overwritten: the index ends there, as the whole file's does.
+    for (bot, use_tables) in [(BotMode::Empty, true), (BotMode::Correct, false)] {
+        let mut bytes = encapsulated_part10(&jpeg_frames(5, 1), bot, false);
+        let spans = index_default(&bytes).spans.unwrap();
+        let bad = spans[3].0 as usize;
+        bytes[bad..bad + 4].copy_from_slice(&[1, 2, 3, 4]);
+        let whole = try_prefix(&bytes, bytes.len(), use_tables).unwrap();
+        assert_eq!(whole.unsupported, Some("fragments_ambiguous"));
+        for n in 0..=bytes.len() {
+            let index = try_prefix(&bytes, n, use_tables).unwrap();
+            if n >= bad + 8 {
+                assert!(text(&index) == text(&whole), "{n}");
+            } else {
+                assert!(index.need_bytes.is_some(), "{n}");
+                let found = index.spans.unwrap_or_default();
+                assert_eq!(found[..], spans[..found.len()], "{n}");
+            }
+        }
+    }
+    // A header that can't be read, or that lies: an error as soon as the bytes that make it one
+    // are there, and pending before.
+    let native = native_part10(6, 5, 16, 3);
+    let mut not_dicom = native.clone();
+    not_dicom[128] = b'X';
+    let mut bad_group = native.clone();
+    bad_group[136] = b'X';
+    let mut bad_syntax = native.clone();
+    let at = native
+        .windows(19)
+        .position(|w| w == b"1.2.840.10008.1.2.1")
+        .unwrap();
+    bad_syntax[at] = b'9';
+    let frames = with_header(&native, |object| set_number_of_frames(object, "4000"));
+    let header_end = frames.len() - 180;
+    let deflated = super::test_support::deflated_part10();
+    for (name, bytes, known) in [
+        ("not DICOM", not_dicom, 132),
+        ("meta group", bad_group, 140),
+        ("transfer syntax", bad_syntax, 600),
+        ("number of frames", frames, header_end),
+        ("deflated", deflated.clone(), deflated.len() - 1),
+    ] {
+        let whole = outcome(try_prefix(&bytes, bytes.len(), true));
+        assert!(whole.is_err(), "{name}");
+        let first = (0..=bytes.len())
+            .find(|&n| try_prefix(&bytes, n, true).is_err())
+            .unwrap();
+        assert!(first <= known, "{name}: known at {first}, not {known}");
+        for n in 0..bytes.len() {
+            let result = outcome(try_prefix(&bytes, n, true));
+            if n >= first {
+                assert_eq!(result, whole, "{name}: {n}");
+            } else {
+                assert!(result.unwrap().contains("need_bytes: Some"), "{name}: {n}");
+            }
+        }
+    }
+}
+
+/// A source that really is cut short gives, whole, what it gives today; and no pixel data is
+/// only known at the end.
+#[test]
+fn prefix_of_cut_short_and_pixelless_sources() {
+    for bytes in [
+        encapsulated_part10(&jpeg_frames(4, 1), BotMode::Correct, false),
+        encapsulated_part10(&jpeg_frames(4, 1), BotMode::Empty, false),
+        native_part10(6, 5, 16, 3),
+    ] {
+        for cut in [1, 9, 20] {
+            let bytes = &bytes[..bytes.len() - cut];
+            let whole = index_default(bytes);
+            assert_eq!(whole.need_bytes, None);
+            assert!(text(&try_prefix(bytes, bytes.len(), true).unwrap()) == text(&whole));
+            let spans = whole.spans.unwrap();
+            for n in 0..bytes.len() {
+                let index = try_prefix(bytes, n, true).unwrap();
+                assert!(!index.complete);
+                let need = index.need_bytes.unwrap() as usize;
+                assert!(need > n && need <= bytes.len(), "{n}: needs {need}");
+                let found = index.spans.unwrap_or_default();
+                assert_eq!(found[..], spans[..found.len()], "{n}");
+            }
+        }
+    }
+    let native = native_part10(6, 5, 16, 1);
+    let header = &native[..index_default(&native).pixel_data_offset.unwrap() as usize];
+    let whole = index_default(header);
+    assert_eq!(whole.unsupported, Some("no_pixel_data"));
+    for n in 0..header.len() {
+        let index = try_prefix(header, n, true).unwrap();
+        assert_eq!((index.unsupported, index.complete), (None, false), "{n}");
+        assert!(index.need_bytes.is_some());
+    }
+    assert!(text(&try_prefix(header, header.len(), true).unwrap()) == text(&whole));
+}
+
+/// A prefix that ends inside a long header value asks for the end of that value.
+#[test]
+fn prefix_inside_a_long_header_value() {
+    let frames: Vec<Vec<Vec<u8>>> = (0..6000).map(|_| vec![fragment(true, 10, 1)]).collect();
+    let bytes = encapsulated_part10(&frames, BotMode::Empty, true);
+    let marker = [0xE0, 0x7F, 0x01, 0x00, b'O', b'V'];
+    let value = bytes.windows(6).position(|w| w == marker).unwrap() + 12;
+    for n in [value, value + 1, value + 20_000, value + 47_999] {
+        let index = try_prefix(&bytes, n, true).unwrap();
+        assert_eq!(index.need_bytes, Some(value as u64 + 48_000), "{n}");
+    }
 }
