@@ -1,6 +1,7 @@
 // Drafts in localStorage: unsaved annotation work, per study. Only a UID of digits and dots makes a key.
 // Errors carry a `code`: DV_DRAFT_TOO_LARGE (over MAX_DRAFT_CHARS), DV_DRAFT_QUOTA (the browser's storage is full),
-// DV_DRAFTS_UNAVAILABLE (storage is blocked or missing, or the study's UID makes no key). loadDraft never rejects: it gives
+// DV_DRAFTS_UNAVAILABLE (storage is blocked or missing, or the study's UID makes no key), DV_DRAFT_NEWER (a newer viewer's
+// draft is there: it is neither replaced nor removed). loadDraft never rejects: it gives
 // null when it cannot read.
 
 // Per-user drafts ({v: 2, users}) have their own key, so an older viewer tab (which reads and writes only v1 drafts, and
@@ -10,6 +11,18 @@
 export const DRAFT_PREFIX = "dv-draft-v2:";
 export const DRAFT_PREFIX_V1 = "dv-draft-v1:";
 export const MAX_DRAFT_CHARS = 2000000;
+export const DRAFT_VERSION = 2;
+
+// Whether a stored draft is one of a later version than this viewer writes.
+function isNewer(storage, key) {
+  try {
+    const raw = storage.getItem(key);
+    if (!raw || raw.startsWith(`{"v":${DRAFT_VERSION},`)) return false;
+    return JSON.parse(raw).v > DRAFT_VERSION;
+  } catch {
+    return false; // no draft, or none that can be read: the write says what is wrong
+  }
+}
 
 // A draft's key is a localStorage key, not a path: the UID rule it has always had (digits and dots, 1-64 characters, not "."
 // or ".."), so a draft written under it stays readable. Path segments have the stricter rule (path.js safeUidSegment).
@@ -46,11 +59,13 @@ export function localDrafts(storage) {
       const s = resolve(storage);
       if (!s) throw fail("DV_DRAFTS_UNAVAILABLE", "drafts are unavailable: browser storage is blocked");
       try {
+        if (isNewer(s, key)) throw fail("DV_DRAFT_NEWER", "the draft is of a newer version of the viewer");
         if (json === null) s.removeItem(key);
         else s.setItem(key, json);
         const v1 = s.getItem(keyV1);
         if (v1 !== null && v1 !== undefined && v1 === v1Read.get(uid)) s.removeItem(keyV1);
       } catch (e) {
+        if (e && e.code === "DV_DRAFT_NEWER") throw e;
         if (isQuota(e)) throw fail("DV_DRAFT_QUOTA", "browser storage is full; the draft was not kept");
         throw fail("DV_DRAFTS_UNAVAILABLE", "drafts are unavailable: browser storage is blocked");
       }
@@ -81,7 +96,7 @@ export function localDrafts(storage) {
         if (!old) return draft;
         if (!draft) return old;
         const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
-        if (!isObj(draft.users) || old.v !== 1 || !isObj(old.parts)) return draft;
+        if (draft.v > DRAFT_VERSION || !isObj(draft.users) || old.v !== 1 || !isObj(old.parts)) return draft;
         const user = typeof old.user === "string" ? old.user.toLowerCase() : "";
         if (draft.users[user]) return { ...draft, legacy: old }; // merged into that user's entry by the viewer
         return { ...draft, users: { ...draft.users, [user]: { parts: old.parts, ...(old.downloaded ? { downloaded: true } : {}) } } };
