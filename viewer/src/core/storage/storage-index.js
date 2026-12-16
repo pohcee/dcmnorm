@@ -5,8 +5,9 @@
 // much of the file the source has read its header and frame index from), damage, trouble and headerTrouble (its file,
 // its header could not be had), undecoded (its pixels don't decode), correctedAt (the revision of its header's last
 // correction, 0: none), lateHeader (the revision at which the host's first header came after its file was read without
-// one), strange (the header taken for it has another patient ID than the summary has now), ...what the source keeps of
-// it}. `version` goes up when what may have been decoded from the instance is no longer its content: every cache key
+// one), strange (the header taken for it has another patient ID than the summary has now), local (the bytes of an object
+// that the viewer saved, until the host has it whole itself), listed (the host knows it: false only while it is local),
+// ...what the source keeps of it}. `version` goes up when what may have been decoded from the instance is no longer its content: every cache key
 // made from one has the version in it, so nothing decoded before can be taken for what is there now.
 //
 // The states a reader sees (stateOf, studyState) come from here alone, and err to one side: an instance is "complete" only when
@@ -92,7 +93,8 @@ export class StudyCatalog {
     if (!Number.isFinite(revision) || revision < this.revision) return null;
     const instances = Array.isArray(snapshot.instances) ? snapshot.instances : [];
     const there = new Set(instances.map((i) => text(i && i.sop)));
-    const gone = [...this.entries.values()].filter((e) => !there.has(e.sop) && e.state.bytes !== "removed").map((e) => ({ ...e.state, bytes: "removed" }));
+    // What the viewer saved and the host never listed was not removed by it.
+    const gone = [...this.entries.values()].filter((e) => !there.has(e.sop) && e.listed && e.state.bytes !== "removed").map((e) => ({ ...e.state, bytes: "removed" }));
     this.expected = { instances: count(snapshot.expected && snapshot.expected.instances), bytes: count(snapshot.expected && snapshot.expected.bytes) };
     return this._apply(revision, { instances: [...instances, ...gone], listing: snapshot.listing, summary: snapshot.summary });
   }
@@ -128,12 +130,51 @@ export class StudyCatalog {
     return diff;
   }
 
+  _add(state, more = {}) {
+    const entry = { sop: state.sop, state, version: 0, dropped: null, record: null, read: "none", damage: null, trouble: null, headerTrouble: null, undecoded: null, correctedAt: 0, lateHeader: 0, strange: false, local: null, listed: true, ...more };
+    this.entries.set(state.sop, entry);
+    this._touchSeries(state.series);
+    return entry;
+  }
+
+  /**
+   * An object that the viewer saved, which the host doesn't list: {sop, series, sopClass?, transferSyntax?, bytes}. It is in the
+   * study whole, from these bytes, until the host has it (_instance) -> the difference.
+   */
+  addLocal({ bytes, ...given }) {
+    const was = this.entries.get(given.sop);
+    const state = normalized({ ...given, bytes: "complete", size: bytes.length });
+    const entry = this._add(state, { local: bytes, listed: false, version: was ? was.version + 1 : 0 });
+    return { added: [entry], header: [], replaced: [], more: [], failed: [], removed: [], moved: [], listing: false, summary: false, any: true };
+  }
+
+  /** A local one that can't be read is no part of the study. */
+  dropLocal(entry) {
+    this.entries.delete(entry.sop);
+    this._touchSeries(entry.state.series);
+  }
+
+  // What the host says of an object that the viewer has its own bytes of -> whether that is all there is to do. Until the host
+  // has it whole too, the viewer's bytes stand in for the host's: nothing that is shown goes. Then they are read again from
+  // the host, and what is shown stays meanwhile, unless they are others.
+  _aboutLocal(entry, state) {
+    entry.listed = entry.listed || state.bytes !== "failed";
+    if (state.bytes !== "complete" && state.bytes !== "removed") return true;
+    const held = entry.state;
+    const size = held.size;
+    entry.local = null;
+    entry.state = { ...held, size: state.size, content: state.content, transferSyntax: state.transferSyntax || held.transferSyntax };
+    if (state.bytes === "removed") return false;
+    if (state.size !== undefined && state.size !== size) entry.state.size = size;
+    else if (entry.read === "complete") entry.read = "partial";
+    return false;
+  }
+
   _instance(state, diff) {
     let entry = this.entries.get(state.sop);
+    if (entry && entry.local && this._aboutLocal(entry, state)) return;
     if (!entry) {
-      entry = { sop: state.sop, state, version: 0, dropped: null, record: null, read: "none", damage: null, trouble: null, headerTrouble: null, undecoded: null, correctedAt: 0, lateHeader: 0, strange: false };
-      this.entries.set(state.sop, entry);
-      this._touchSeries(state.series);
+      entry = this._add(state);
       diff.added.push(entry);
       if (state.bytes === "failed") diff.failed.push(entry);
       return;

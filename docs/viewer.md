@@ -359,7 +359,11 @@ plugin the viewer keeps the name the user types in localStorage (`dv-identity-na
 **The source after a save.** The viewer hands what it stored to the source through `source.addObjects(storedObjects)`
 when `source.can("addObjects")` (the built-in local source does), then re-reads the study's metadata, so the new objects
 show at once. `addObjects` resolves to `{added: [sop], skipped: [{sopInstanceUid, reason}], failed: [{sopInstanceUid,
-reason}]}`; a stored object it skips as `other_study` is named on the status line. A host source without it shows the
+reason}]}`; a stored object it skips as `other_study` is named on the status line. Over a host's `storage` the source asks for
+the study's changes first; an object that the storage doesn't list yet is shown from the viewer's own copy until the storage
+reports the same SOP Instance UID. The storage's file then takes the copy's place: the object is never there twice, and it
+isn't gone in between. Only the object's own study gets it, and it goes with the study when that is closed or taken back. A
+host source without `addObjects` shows the
 objects the next time the study is opened. Saving still works meanwhile: the viewer remembers what it stored in the
 session, so the Save button settles after a save and the next save supersedes the previous one.
 
