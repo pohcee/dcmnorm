@@ -1605,7 +1605,9 @@ dcmnorm --write-registration spec.json prior-to-current.dcm
   study, ...
 
 The bindings expose the same functions: Node's `registerVolumes`, `estimateTranslation`,
-`readSpatialRegistration` and `writeSpatialRegistration` (see `bindings/node/README.md`), Python's
+`readSpatialRegistration` and `writeSpatialRegistration` (see `bindings/node/README.md`), the wasm
+package's `registerVolumes`, `estimateTranslation` and `writeSpatialRegistration` (see
+`bindings/wasm/README.md`), Python's
 `write_spatial_registration` and `read_spatial_registration`, Java's `Dcmnorm.writeSpatialRegistration`
 and `Dcmnorm.readSpatialRegistration`, and
 `dcmnorm::dicom_io::{register_rigid, estimate_translation, read_spatial_registration,

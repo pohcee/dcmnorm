@@ -189,6 +189,10 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
 - GPU texture export (as the Node binding's): `exportFrameTexture`, `exportFrameTextureRgb`,
   `exportFrameStackTexture`, `exportFrameStackTextureRgb`, `exportVolumeTexture`. See below.
 - DICOMDIR (as the Node binding's): `buildDicomdir`, `assignFileIds`. See below.
+- `estimateTranslation(fixed, moving, options?): TranslationEstimate` and
+  `registerVolumes(fixed, moving, options?, onProgress?): RegistrationResult`: the Node binding's
+  registration over samples the page already holds, with the same results. See
+  [Registration](#registration).
 - `writeSpatialRegistration(specJson: string, copyFrom?: Uint8Array, date?: string, time?: string): WrittenSpatialRegistration` —
   builds a Spatial Registration instance (PS3.3 A.39) from the Node binding's
   `writeSpatialRegistration` spec, dated `date` (`YYYYMMDD`) and `time` (`HHMMSS`) when given (the
@@ -220,6 +224,42 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
   string[]` returns each candidate that matches a C-FIND Identifier (PS3.4 C.2.2.2), pruned to
   the keys it asked for. Both are standard DICOM JSON. Useful to filter a worklist or study list
   kept in the browser the way a DICOM archive would.
+
+## Registration
+
+```ts
+// In a worker of its own: both calls are synchronous.
+const fixed = { ...planVolume(headers), samples, rescaleSlope, rescaleIntercept, modality: "CT" };
+const result = registerVolumes(fixed, moving, { levelsMm: [8, 4, 2] }, ({ level, levels }) => {
+  postMessage({ level, levels });
+  return Atomics.load(stop, 0) === 0; // false cancels
+});
+if (result.qualityLabel !== "poor") show(result.matrix); // moving -> fixed, row-major, LPS mm
+```
+
+A volume is `samples` (an `Int16Array` or `Uint16Array`, slice after slice), `width`, `height`,
+`depth`, `rowSpacingMm`, `colSpacingMm`, `rowDir`, `colDir`, the slices' places (`positions`, or
+`origin` and `sliceSpacingMm`), `rescaleSlope` and `rescaleIntercept` (one, or one per slice) and
+`modality`. These are the names `planVolume` and the texture exports use, so their results can be
+spread into it. Slices may come in any order. A sheared stack (gantry tilt, from `positions`) is
+straightened as `buildVolume` does.
+
+Options and results are the Node binding's (see its README, "Registration");
+`test/registration-parity.mjs` checks that both give the same transform. Differences:
+
+- `onProgress` takes the place of the cancel token. It is called before the first level, at each
+  level and every 10 metric evaluations with `{ level, levels, spacingMm, evaluations, elapsedMs }`.
+  A worker receives no messages while it runs, so to cancel let it return `false` from a flag in a
+  `SharedArrayBuffer`, or terminate the worker.
+- `timeLimitMs` (30 seconds unless given) counts from after the samples are copied. A slow machine
+  can reach it: check `stopReason`.
+- It runs on one thread, and holds both volumes as 32-bit floats: 512x512x300 against the same size
+  took 2 seconds and 710 MiB on a desktop. wasm memory never shrinks, so end the worker when done.
+
+Errors have the native library's message and a `code`: `DV_REGISTRATION_ARGUMENT` (options, or
+samples that don't fit their dimensions), `DV_REGISTRATION_GEOMETRY` (one slice, sheared beyond a
+gantry tilt, NaN, ...), `DV_REGISTRATION_MEMORY`, `DV_REGISTRATION_EMPTY` (no body in a volume),
+`DV_REGISTRATION_NO_OVERLAP` and `DV_REGISTRATION_CANCELLED`.
 
 ## Video in segments
 

@@ -929,6 +929,7 @@ jobs:
           node bindings/wasm/test/video-parity.mjs
           node bindings/wasm/test/movie-parity.mjs
           node bindings/wasm/test/find-matches-parity.mjs
+          node bindings/wasm/test/registration-parity.mjs
 
       - name: Install the independent DICOMDIR readers (pydicom, dcmtk)
         run: |
