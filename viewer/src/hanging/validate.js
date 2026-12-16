@@ -115,6 +115,7 @@ export function validate(protocol) {
 const quoted = (words) => words.map((word) => `"${word}"`).join(" or ");
 
 function describePane(pane) {
+  if (!isObject(pane)) return "nothing";
   const prior = pane.study === "prior";
   if (Number.isInteger(pane.sameAsPane))
     return prior ? `the prior's series like pane ${pane.sameAsPane + 1}` : `the stack of pane ${pane.sameAsPane + 1}`;
@@ -128,6 +129,7 @@ function describePane(pane) {
 
 /** A protocol in one line: its studies, its layout (one per screen) and what each pane shows. No patient data. */
 export function describe(protocol) {
+  if (!isObject(protocol)) return "Not a protocol";
   const { match, panes, link } = protocol;
   const { modalities = [], bodyParts = [], descriptions = [] } = match || {};
   const studies =

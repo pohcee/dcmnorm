@@ -247,9 +247,10 @@ On a coded failure the page also shows the message, and the pickers stay hidden.
 
 The prior a hanging protocol shows is the most recent earlier study of the same kind of modality and body region. Spine
 studies also have levels: cervical, thoracic, lumbar (with the sacrum and coccyx), or all of them for a whole spine or
-scoliosis study. They are read from the study description and Body Part Examined. When two studies share only the spine
-and both name a level, the levels must overlap: a lumbar spine is never hung beside a cervical one. An earlier spine
-study that names no level is used only when there is none of the same level.
+scoliosis study. They are read from the study description and Body Part Examined, with compound names in any spelling
+(CERVICOTHORACIC, CERVICO-THORACIC, THORACO LUMBAR); "spine complete" is the whole spine only where no level is named.
+When two studies share only the spine and both name a level, the levels must overlap: a lumbar spine is never hung
+beside a cervical one. An earlier spine study that names no level is used only when there is none of the same level.
 
 ## Preparing a study without a viewer
 
@@ -266,17 +267,22 @@ const { priors, order, priorOrder } = planOpen({
   priorHeaders: { [studyUid]: headers },   // of the candidates whose headers you have
   protocols,                               // the organisation's and the reader's; the built-in ones are always there
   station: { screens: [{ role: "primary" }, { role: "viewer" }] },
+  complete: [studyUid],                    // studies whose every instance is among the headers given; may be left out
 });
 ```
 
-- A summary is `{ studyInstanceUID, studyDate, studyTime, studyDescription, modalities, bodyParts? }`. A study without
-  `studyDate` is never a prior.
+- A summary is `StudySummary` of the [host contract](viewer-host-contract.md) (3.1). The rules read `studyInstanceUID`,
+  `studyDate`, `studyTime`, `studyDescription`, `modalities` and `bodyParts`. A study without `studyDate` is never a
+  prior.
+- Once you give headers of the current study, they choose its protocol and prior, as in the viewer; its summary is used
+  only while there are none. So keep the study-level attributes (Study Date, Study Description) in the headers.
 - `priors`: the studies that will be hung, at most one today. Empty when the protocol for the study shows no prior, when
   no candidate fits, or when the prior's headers don't have the same Patient ID and birth date.
 - `order`: the current study's images, the one needed first at the top. `priorOrder[uid]` is the prior's, empty until
   you give its headers. An item is `{ sop?, series?, frames?: [first, count], priority }`.
 
-**The order** is the list's. `priority` says what an item is for:
+**The order** is the list's. Fetch in that order, not by `priority`, which only says how the viewer would ask for the
+item:
 1. One image of each series: those on screen, pane by pane (`interactive`), then the others (`thumbnail`). A multi-frame
    image gives its first frame.
 2. The rest of the series on screen (`visible`), of the series a reader opens next (`next`), and of the others, nearest
@@ -288,7 +294,9 @@ headers.
 
 **Headers.** One per series is enough. Include Number of Series Related Instances (0020,1209) when you have it: the
 largest stack is hung first, and only the count says which that is. An image whose header you gave is listed by `sop`; the
-ones you gave no header for are listed together, as their `series`. The same input always gives the same output.
+ones you gave no header for are listed together, as their `series`. With every header given, name the study in
+`complete` (or give the count in each header), and nothing is listed by `series`. The same input always gives the same
+output.
 
 `selectProtocol(study, protocols)` gives the protocol for `{ modalities, bodyParts, description }`.
 `selectPrior(current, related)` gives the prior's summary, or `null` (see [Prior studies](#prior-studies)).

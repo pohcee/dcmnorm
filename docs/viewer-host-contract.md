@@ -115,6 +115,18 @@ interface StudySnapshot {
   instances: InstanceState[];
 }
 
+interface StudySummary {
+  studyInstanceUID: string;
+  studyDate?: string; studyTime?: string;                     // DICOM DA and TM
+  studyDescription?: string;
+  accessionNumber?: string;
+  modalities: string[];             // Modality, one of each
+  bodyParts?: string[];             // BodyPartExamined, one of each
+  patientName?: string; patientId?: string;
+  patientBirthDate?: string;        // DICOM DA
+  patientSex?: string;
+}
+
 interface InstanceState {
   sop: string; series: string; sopClass: string;
   transferSyntax?: string; frames?: number; size?: number;    // size: of the whole Part 10 file
@@ -298,12 +310,22 @@ planOpen({
   candidates: StudySummary[],                    // possible priors
   priorHeaders?: Record<string, DicomJson[]>,
   protocols, station: StationSummary,
+  complete?: string[];                           // studies whose every instance is in the headers given
 }): {
   priors: string[];                              // studies that will be hung, best first
   order: DemandItem[];                           // current study first image to last; same shape as §4
   priorOrder: Record<string, DemandItem[]>;
 }
+
+interface StationSummary {
+  screens: { role: string }[];                   // "primary" and "viewer" screens show images; others are not counted
+}
 ```
+
+The list is in fetch order. A host follows the list, not `priority`, which only says how the viewer would ask for the item.
+
+`StudySummary` is the type of §3.1. Once there are headers of the current study, they decide, as they do in the viewer;
+its summary is used only while there are none.
 
 It MUST be the same code the viewer runs when it opens, and be deterministic. It SHOULD take well under 10 ms per study.
 

@@ -34,7 +34,7 @@ const REGION_KEYWORDS = {
   cardiac: /\b(CARDIAC|HEART|CORONARY|ECHO|MYOCARDIAL)\b/,
   abdomen: /\b(ABD|ABDOMEN|ABDOMINAL|LIVER|HEPATIC|KIDNEYS?|RENAL|PANCREAS|GALLBLADDER|BILIARY|SPLEEN|BOWEL|KUB)\b/,
   pelvis: /\b(PELVIS|PELVIC|PROSTATE|UTERUS|UTERINE|OVARIAN|BLADDER|TRANSVAGINAL|TV)\b/,
-  spine: /\b([CTL]-?SPINE|SPINE|SPINAL|(CERVICO)?THORACIC|CERVICAL|(THORACO)?LUMBAR|(LUMBO)?SACRAL|SACRUM|COCCYX|SCOLIOSIS)\b/,
+  spine: /\b(SPINE|SPINAL|LUMBAR|THORACIC|CERVICAL|SACRUM|SACRAL|COCCYX|SCOLIOSIS|C-?SPINE|L-?SPINE|T-?SPINE)\b/,
   breast: /\b(BREAST|BREASTS|MAMMO|MAMMOGRAM|MAMMOGRAPHY)\b/,
   extremity: /\b(KNEE|SHOULDER|HIP|ANKLE|FOOT|FEET|HAND|WRIST|ELBOW|FEMUR|TIBIA|FIBULA|HUMERUS|FOREARM|EXTREMITY|ARM|LEG|CLAVICLE|SCAPULA)\b/,
 };
@@ -50,11 +50,18 @@ const BODYPART_CODE_REGION = {
 // ---- Spine levels: cervical, thoracic, lumbar (with the sacrum and coccyx). A whole spine is all three. ----
 
 const SPINE_LEVEL_KEYWORDS = {
-  cervical: /\b(CERVICAL|CERVICOTHORACIC)\b/,
-  thoracic: /\b(THORACIC|CERVICOTHORACIC|THORACOLUMBAR|DORSAL)\b/,
-  lumbar: /\b(LUMBAR|THORACOLUMBAR|LUMBOSACRAL|SACRUM|SACRAL|COCCYX)\b/,
+  cervical: /\bCERVICAL\b/,
+  thoracic: /\b(THORACIC|DORSAL)\b/,
+  lumbar: /\b(LUMBAR|SACRUM|SACRAL|COCCYX)\b/,
 };
+// "CERVICOTHORACIC", "CERVICO-THORACIC", "THORACO LUMBAR", "THORACO/LUMBO/SACRAL": one or more stems and the word that
+// ends them, joined, or with a space, hyphen or slash between.
+const SPINE_COMPOUND = /\b((?:CERVIC|THORAC|DORS|LUMB|SACR)O[ /-]*)+(?=(?:THORACIC|DORSAL|LUMBAR|SACRAL|COCCYGEAL)\b)/g;
+const SPINE_STEM = /(CERVIC|THORAC|DORS|LUMB|SACR)O[ /-]*/g;
+const SPINE_STEM_WORD = { CERVIC: "CERVICAL ", THORAC: "THORACIC ", DORS: "DORSAL ", LUMB: "LUMBAR ", SACR: "SACRAL " };
 const SPINE_WHOLE = /\b(SCOLIOSIS|(WHOLE|ENTIRE|FULL|TOTAL)[ -]?(LENGTH )?SPINE)\b/;
+// The whole spine only in a study that names no level: "LUMBAR SPINE COMPLETE" is every view of the lumbar spine.
+const SPINE_WHOLE_IF_UNNAMED = /\b(COMPLETE[ -]*SPINE|SPINE[ -]*(COMPLETE|WHOLE|ENTIRE|FULL|TOTAL))\b/;
 // "C-SPINE", "T/L SPINE", "C AND T SPINE", "CTL SPINE": single letters before SPINE, or the run-together forms.
 // "CT SPINE" and "CT L SPINE" begin with a modality: CT alone is never read as two levels.
 const SPINE_LETTERS = /\b([CTL](?:(?: AND |[ /-]+)[CTLS])*|CTLS?|TLS?|LS)[ /-]*SPINE\b/g;
@@ -285,6 +292,11 @@ function hpMatchSpecificity(match, study) {
   return score;
 }
 
+// A protocol the viewer can hang: a damaged one (no panes, a pane that isn't an object) is never chosen nor listed.
+const hpIsObject = (value) => !!value && typeof value === "object" && !Array.isArray(value);
+const hpHangable = (protocol) => hpIsObject(protocol) && Array.isArray(protocol.panes) && protocol.panes.length > 0
+  && protocol.panes.every(hpIsObject);
+
 const hpScopeOrder = (protocol) => (protocol.scope === "personal" ? 0 : protocol.scope === "org" ? 1 : 2);
 
 function hpProtocolTime(protocol) {
@@ -318,7 +330,7 @@ const hpCompareCandidates = (a, b) => hpScopeOrder(a.protocol) - hpScopeOrder(b.
 // scope the most specific match (description, then body part, then modality), then the order the list is set in.
 function selectProtocol(study, protocols) {
   const candidates = [...(protocols || []), ...BUILTIN_PROTOCOLS]
-    .filter((protocol) => protocol && hpAppliesAutomatically(protocol))
+    .filter((protocol) => hpHangable(protocol) && hpAppliesAutomatically(protocol))
     .map((protocol) => ({ protocol, score: hpMatchSpecificity(protocol.match, study || {}) }))
     .filter((candidate) => candidate.score >= 0);
   candidates.sort(hpCompareCandidates);
@@ -333,7 +345,8 @@ const hpManualBuiltin = (protocol) => protocol.scope === "builtin" && protocol.a
 // are the two generic manual built-ins (Compare to prior, MPR quad: their own menu items). A manual built-in with match
 // rules (the mammography reading steps) is a step for its own studies: listed when it fits, never under others.
 function protocolCandidates(study, protocols) {
-  const usable = [...(protocols || []), ...BUILTIN_PROTOCOLS].filter((protocol) => protocol && protocol.enabled !== false
+  const usable = [...(protocols || []), ...BUILTIN_PROTOCOLS].filter((protocol) => hpHangable(protocol)
+    && protocol.enabled !== false
     && !(hpManualBuiltin(protocol) && !hpHasMatchRule(protocol.match)));
   const scored = usable.map((protocol) => ({ protocol, score: hpMatchSpecificity(protocol.match, study || {}) }));
   return {
@@ -564,7 +577,11 @@ function sectionAssignments(fit, plan) {
 
 // ---- selectPrior ----
 
-const hpNormText = (value) => String(value || "").toUpperCase().replace(/[^A-Z0-9/ -]+/g, " ").replace(/\s+/g, " ").trim();
+// Upper case, plain separators, and each word of a compound spine name on its own: "CERVICO-THORACIC" is "CERVICAL
+// THORACIC".
+const hpNormText = (value) => String(value || "").toUpperCase()
+  .replace(/[^A-Z0-9/ -]+/g, " ").replace(/\s+/g, " ").trim()
+  .replace(SPINE_COMPOUND, (stems) => stems.replace(SPINE_STEM, (_, stem) => SPINE_STEM_WORD[stem]));
 
 function hpKeywordHits(table, text) {
   const normalized = hpNormText(text);
@@ -590,10 +607,13 @@ function hpStudyRegions(study) {
 // The spine levels a study names in its description and BodyPartExamined, as a Set; empty when it names none.
 function spineLevels(study) {
   const levels = new Set();
+  const addAll = () => Object.keys(SPINE_LEVEL_KEYWORDS).forEach((level) => levels.add(level));
+  let wholeIfUnnamed = false;
   const read = (text) => {
     const normalized = hpNormText(text);
+    if (SPINE_WHOLE_IF_UNNAMED.test(normalized)) wholeIfUnnamed = true;
     hpKeywordHits(SPINE_LEVEL_KEYWORDS, normalized).forEach((level) => levels.add(level));
-    if (SPINE_WHOLE.test(normalized)) Object.keys(SPINE_LEVEL_KEYWORDS).forEach((level) => levels.add(level));
+    if (SPINE_WHOLE.test(normalized)) addAll();
     for (const match of normalized.matchAll(SPINE_LETTERS)) {
       for (const letter of match[1].replace(/ AND /g, " ")) {
         if (SPINE_LETTER_LEVEL[letter]) levels.add(SPINE_LETTER_LEVEL[letter]);
@@ -606,6 +626,7 @@ function spineLevels(study) {
     if (coded) coded.forEach((level) => levels.add(level));
     else read(part);
   }
+  if (!levels.size && wholeIfUnnamed) addAll();
   return levels;
 }
 
@@ -1058,14 +1079,17 @@ function buildProtocolFromPanes({ name, study, panes, layout, link, scope, scree
   return protocol;
 }
 
-// The rules as one object: module.exports in node; DVHangingRules for the headless module, which loads this file as an
-// ES module (src/hanging/rules.js). The viewer's page uses the plain globals.
-const HP_RULES = {
-  classifySeries, isForProcessing: hpIsForProcessing, hpPlaneFromOrientation, rankDiagnosticSeries, selectProtocol,
-  protocolCandidates, studySummary, spineLevels, selectPrior, planHanging, buildProtocolFromPanes,
-  protocolScreens, paneScreen, paneDisplay, fitToStation, sectionAssignments, planSections, protocolHangsPrior,
-  isSamePatient, BUILTIN_PROTOCOLS, hpStationPaneLimit, hpDirections, hpLayoutCells, HP_LAYOUT_SHAPES,
-  HP_DISPLAY_SIZES, HP_MAX_PANES, HP_MAX_TOTAL_PANES, HP_MAX_PANES_PER_PANE_CONTEXTS,
-};
-if (typeof module !== "undefined" && module.exports) module.exports = HP_RULES;
-else globalThis.DVHangingRules = HP_RULES;
+// The rules as one object, in a block so that the viewer's page, which uses the plain globals, gets no other:
+// module.exports in node; DVHangingRules for the headless module (src/hanging/rules.js), which loads this file as an ES
+// module, where `this` is undefined.
+{
+  const rules = {
+    classifySeries, isForProcessing: hpIsForProcessing, hpPlaneFromOrientation, rankDiagnosticSeries, selectProtocol,
+    protocolCandidates, studySummary, spineLevels, selectPrior, planHanging, buildProtocolFromPanes,
+    protocolScreens, paneScreen, paneDisplay, fitToStation, sectionAssignments, planSections, protocolHangsPrior,
+    isSamePatient, BUILTIN_PROTOCOLS, hpStationPaneLimit, hpDirections, hpLayoutCells, HP_LAYOUT_SHAPES,
+    HP_DISPLAY_SIZES, HP_MAX_PANES, HP_MAX_TOTAL_PANES, HP_MAX_PANES_PER_PANE_CONTEXTS,
+  };
+  if (typeof module !== "undefined" && module.exports) module.exports = rules;
+  else if (this === undefined) globalThis.DVHangingRules = rules;
+}

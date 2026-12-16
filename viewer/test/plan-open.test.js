@@ -197,9 +197,9 @@ const STUDIES = {
 
 // ---- the running viewer ----
 
-// What the viewer asks for when it opens CUR by `protocol`, with PRI as the patient's other study when given: every
+// What the viewer asks for when it opens CUR with `protocols`, and PRI as the patient's other study when given: every
 // request, in order, as { action, study, series, sop }.
-async function runViewer({ protocol, current, prior }) {
+async function runViewer({ protocols, current, prior }) {
   const asked = [];
   let picturesDone;
   const pictures = new Promise((resolve) => {
@@ -293,7 +293,7 @@ async function runViewer({ protocol, current, prior }) {
       controllers: [],
       activeIndex: 0,
       seriesPanel: null,
-      paneLink: { enabled: protocol.link, resetPaneLinks() {}, refreshOverlays() {} },
+      paneLink: { enabled: false, resetPaneLinks() {}, refreshOverlays() {} },
       onActiveControllerChanged() {},
       onPanesChanged: null,
       _updatePriorLabels() {},
@@ -307,7 +307,7 @@ async function runViewer({ protocol, current, prior }) {
     const controller = new HangingController({
       grid,
       studyStore: store,
-      store: { load: async () => [protocol], list: () => [protocol], on() {} },
+      store: { load: async () => protocols, list: () => protocols, on() {} },
     });
 
     // viewer-main.js loadCurrentStudyAndRelated, in its order.
@@ -366,7 +366,7 @@ for (const builtin of HP.BUILTIN_PROTOCOLS) {
     test(`the order of the running viewer: ${key}, ${withPrior ? "with" : "without"} a prior`, async () => {
       const current = STUDIES[key](CUR, "20260601");
       const prior = withPrior ? STUDIES[key](PRI, "20250601") : null;
-      const viewer = await runViewer({ protocol, current, prior });
+      const viewer = await runViewer({ protocols: [protocol], current, prior });
       assert.equal(viewer.protocol.id, protocol.id);
 
       const plan = H.planOpen({
@@ -407,6 +407,116 @@ for (const builtin of HP.BUILTIN_PROTOCOLS) {
     });
   }
 }
+
+test("the study's headers choose the protocol and the prior, as in the viewer, not its summary", async () => {
+  // No BodyPartExamined and no region in the description; the host's summary knows more.
+  const current = flatRows(CUR, "20260601", "CT FOLLOW UP", [ct(1, 2), ct(2, 5), ct(3, 3)]);
+  const prior = flatRows(PRI, "20250601", "CT KNEE", [ct(1, 2), ct(2, 4)]);
+  const mine = (name, match, panes) => ({
+    id: `personal:${name}`,
+    name,
+    scope: "personal",
+    enabled: true,
+    auto: true,
+    match,
+    layout: "1x2",
+    link: false,
+    panes,
+  });
+  const protocols = [
+    mine("chest", { bodyParts: ["CHEST"] }, [{ study: "current", rank: 1 }, { study: "current" }]),
+    mine("pet", { modalities: ["PT"] }, [{ study: "current", rank: 2 }, { study: "current" }]),
+    mine("any", {}, [{ study: "current" }, { study: "prior", sameAsPane: 0 }]),
+  ];
+  const viewer = await runViewer({ protocols, current, prior });
+  assert.equal(viewer.protocol.name, "any");
+  assert.ok(viewer.plan.some((a) => a.study === "prior"));
+  const summary = { ...summaryOf(current), modalities: ["CT", "PT"], bodyParts: ["CHEST"] };
+  const input = { candidates: [summaryOf(prior)], priorHeaders: { [PRI]: prior.map(dicomJson) }, protocols };
+  const plan = H.planOpen({ ...input, current: { summary, headers: current.map(dicomJson) } });
+  assert.deepEqual(plan.priors, [PRI]);
+  assert.equal(seriesOf(plan.order, current)[0], viewer.asked.find((a) => a.study === CUR).series);
+  assert.deepEqual(
+    plan,
+    H.planOpen({ ...input, current: { summary: summaryOf(current), headers: current.map(dicomJson) } }),
+  );
+  // Without headers the summary is all there is.
+  assert.deepEqual(H.planOpen({ ...input, current: { summary, headers: [] } }).priors, []);
+});
+
+test("a study listed as complete is named by its instances only, and one image is a whole series", () => {
+  const current = ctStudy(CUR, "20260601");
+  const prior = ctStudy(PRI, "20250601");
+  const input = {
+    current: { summary: summaryOf(current), headers: current.map(dicomJson) },
+    candidates: [summaryOf(prior)],
+    priorHeaders: { [PRI]: prior.map(dicomJson) },
+    protocols: [],
+  };
+  const named = (items) => items.filter((i) => i.series).length;
+  const open = H.planOpen(input);
+  assert.ok(named(open.order) > 0 && named(open.priorOrder[PRI]) > 0);
+  const complete = H.planOpen({ ...input, complete: [CUR, PRI] });
+  assert.deepEqual(
+    complete.order,
+    open.order.filter((i) => i.sop),
+  );
+  assert.deepEqual(
+    complete.priorOrder[PRI],
+    open.priorOrder[PRI].filter((i) => i.sop),
+  );
+  assert.equal(complete.order.length, current.length);
+  assert.equal(named(H.planOpen({ ...input, complete: [PRI] }).order), named(open.order));
+  const single = onePerSeries(current, false);
+  assert.equal(
+    H.planOpen({ ...input, current: { ...input.current, headers: single.map(dicomJson) }, complete: [CUR] }).order
+      .length,
+    single.length,
+  );
+});
+
+test("headers, panes, protocols and studies that aren't objects are passed over", () => {
+  const current = ctStudy(CUR, "20260601");
+  const prior = ctStudy(PRI, "20250601");
+  const input = {
+    current: { summary: summaryOf(current), headers: current.map(dicomJson) },
+    candidates: [summaryOf(prior)],
+    priorHeaders: { [PRI]: prior.map(dicomJson) },
+    protocols: [],
+  };
+  const good = H.planOpen(input);
+  const junk = [null, undefined, "x", 7, []];
+  const broken = (panes) => ({
+    name: "B",
+    scope: "personal",
+    enabled: true,
+    auto: true,
+    match: {},
+    layout: "1x2",
+    panes,
+  });
+  const worse = {
+    current: { ...input.current, headers: [...junk, ...input.current.headers] },
+    candidates: [null, ...input.candidates],
+    priorHeaders: { [PRI]: [...junk, ...input.priorHeaders[PRI]] },
+    protocols: [...junk, ...junk.map((pane) => broken([{ study: "current" }, pane])), broken([]), broken(null)],
+    station: { screens: [null, { role: "primary" }] },
+  };
+  assert.deepEqual(H.planOpen(worse), good);
+  assert.deepEqual(
+    H.planOpen({ ...input, current: { ...input.current, headers: junk } }),
+    H.planOpen({ ...input, current: { ...input.current, headers: [] } }),
+  );
+  assert.deepEqual(H.planOpen({ ...input, priorHeaders: { [PRI]: junk } }).priorOrder, { [PRI]: [] });
+  assert.doesNotThrow(() => H.planOpen({ ...input, current: { ...input.current, headers: [{}] } }));
+  assert.doesNotThrow(() => H.planOpen({ current: { headers: [{ "0020000E": null, 52009229: { Value: [null] } }] } }));
+  assert.doesNotThrow(() => H.planOpen({ current: null, candidates: null, priorHeaders: null, protocols: null }));
+  for (const value of junk) {
+    assert.equal(H.validate(broken([{ study: "current" }, value])).valid, false);
+    assert.equal(typeof H.describe(broken([{ study: "current" }, value])), "string");
+    assert.equal(typeof H.describe(value), "string");
+  }
+});
 
 test("every raw image comes after everything else, and one image of each series before the rest of any", () => {
   const current = mgStudy(CUR, "20260601");

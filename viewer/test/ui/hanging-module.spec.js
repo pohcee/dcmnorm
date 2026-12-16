@@ -1,7 +1,7 @@
 const { test, expect } = require("./fixtures");
 
-// The headless hanging module (docs/viewer.md "Preparing a study without a viewer") in a module worker, where there is no
-// DOM and the viewer's plain scripts run as strict ES modules. Node runs the same vectors (test/plan-open.test.js,
+// The headless hanging module (docs/viewer.md "Preparing a study without a viewer") in a module worker, where there is
+// no DOM and the viewer's plain scripts run as strict ES modules. Node runs the same vectors (test/plan-open.test.js,
 // test/hanging-spine.test.js).
 
 const inWorker = (page) =>
@@ -44,4 +44,13 @@ test("the headless hanging module answers its vectors in a worker, without a DOM
   expect(result.dom).toBe("undefined");
   expect(result.ran).toBeGreaterThan(15);
   expect(result.wrong).toEqual([]);
+});
+
+test("the viewer's own page gets no global of the headless module", async ({ page }) => {
+  await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
+  const names = ["DVStudyStoreApi", "DVHangingRules", "STUDY_STORE_API", "HP_RULES"];
+  // Indirect eval: a script's top-level const is no property of window.
+  const found = await page.evaluate((list) => list.filter((n) => (0, eval)(`typeof ${n}`) !== "undefined"), names);
+  expect(found).toEqual([]);
+  expect(await page.evaluate(() => (0, eval)("typeof planSections"))).toBe("function");
 });

@@ -15,17 +15,21 @@ import { flatHeader, seriesInstances } from "./header.js";
 import { hanging, series as seriesRules } from "./rules.js";
 
 const PANE_ROLES = new Set(["primary", "viewer"]);
+const isObject = (value) => !!value && typeof value === "object" && !Array.isArray(value);
 const isRaw = (value) => hanging.isForProcessing({ presentationIntent: value });
 
 // A study as the viewer holds it once loaded: { studyInstanceUID, metadata, seriesList }, with `known`
 // (SeriesInstanceUID -> whether every instance is among the headers) and `rawSops`. null without headers.
-function loadStudy(studyUid, headers) {
-  if (!Array.isArray(headers) || headers.length === 0) return null;
-  const rows = headers.map((dicom) => ({ metadata: flatHeader(dicom), count: seriesInstances(dicom) }));
+// isComplete(uid): whether the host says that every instance of the study is among them.
+function loadStudy(studyUid, headers, isComplete) {
+  const usable = (Array.isArray(headers) ? headers : []).filter(isObject);
+  if (usable.length === 0) return null;
+  const rows = usable.map((dicom) => ({ metadata: flatHeader(dicom), count: seriesInstances(dicom) }));
   // The viewer's row order, whatever order the host gives them in.
   rows.sort((a, b) => (`${a.metadata.SOPInstanceUID}.dcm` < `${b.metadata.SOPInstanceUID}.dcm` ? -1 : 1));
   const metadata = VC.buildStudyMetadata(studyUid || rows[0].metadata.StudyInstanceUID, rows);
   const seriesList = seriesRules.buildSeriesList(metadata);
+  const complete = isComplete(metadata.StudyInstanceUID);
 
   const given = new Map(); // SeriesInstanceUID -> { headers, count }
   for (const { metadata: row, count } of rows) {
@@ -34,7 +38,7 @@ function loadStudy(studyUid, headers) {
     given.set(uid, { headers: seen.headers + 1, count: Math.max(seen.count || 0, count || 0) || null });
   }
   // One header for each series: a sample of each, not the study. Then one slice of a CT stands for a stack.
-  const sampled = [...given.values()].every((s) => s.headers === 1);
+  const sampled = !complete && [...given.values()].every((s) => s.headers === 1);
   for (const series of seriesList) {
     const { headers: have, count } = given.get(String(series.seriesInstanceUID)) || {};
     if (
@@ -45,7 +49,7 @@ function loadStudy(studyUid, headers) {
       series.imageCount === 0
     )
       continue;
-    const more = count ? count > have : sampled;
+    const more = !complete && (count ? count > have : sampled);
     if (!more) continue;
     if (count) series.imageCount = count;
     if (have === 1 && seriesRules.getFrameCountForInstance(series.instances[0]) === 1)
@@ -55,7 +59,7 @@ function loadStudy(studyUid, headers) {
     studyInstanceUID: metadata.StudyInstanceUID,
     metadata,
     seriesList,
-    known: new Map([...given].map(([uid, s]) => [uid, s.count != null && s.headers >= s.count])),
+    known: new Map([...given].map(([uid, s]) => [uid, complete || (s.count != null && s.headers >= s.count)])),
     rawSops: new Set(
       rows.filter((row) => isRaw(row.metadata.PresentationIntentType)).map((row) => row.metadata.SOPInstanceUID),
     ),
@@ -66,25 +70,6 @@ function hasSliceGeometry(metadata, series) {
   const row = metadata.series.find((s) => s.SeriesInstanceUID === series.seriesInstanceUID).instances[0];
   const numbers = (value) => seriesRules.splitDicomMultiValue(value).length;
   return numbers(row.ImageOrientationPatient) >= 6 && numbers(row.ImagePositionPatient) >= 3;
-}
-
-// The summary as the rules take it. With headers it's the viewer's own (studySummary), and the host's fills what they
-// lack.
-function summaryOf(summary, entry) {
-  const given = summary || {};
-  if (!entry) return { ...given, description: given.studyDescription };
-  const own = hanging.studySummary(entry);
-  const both = (key) => [...new Set([...own[key], ...[].concat(given[key] || []).map(String)])];
-  return {
-    ...given,
-    studyInstanceUID: entry.studyInstanceUID,
-    studyDate: own.studyDate || given.studyDate || "",
-    studyTime: own.studyTime || given.studyTime || "",
-    studyDescription: own.studyDescription || given.studyDescription || "",
-    description: own.description || given.studyDescription || "",
-    modalities: both("modalities"),
-    bodyParts: both("bodyParts"),
-  };
 }
 
 // What has to be read to show a series, the instance it opens on first: its images, or its PDFs.
@@ -156,20 +141,23 @@ function studyOrder(entry, { shown, lead, withNext, whole }) {
  * current: { summary, headers }: DICOM JSON, one per series is enough.
  * candidates: summaries of the patient's other studies.
  * priorHeaders: study UID -> headers. protocols: the organisation's and the reader's (the built-ins are always there).
+ * complete: UIDs of the studies whose every instance is among the headers given; their items are all instances.
  * station: { screens: [{ role }] }, the ones that show images being "primary" and "viewer"; none is one screen.
  * -> { priors, order, priorOrder }
  */
-export function planOpen({ current, candidates, priorHeaders, protocols, station } = {}) {
+export function planOpen({ current, candidates, priorHeaders, protocols, station, complete } = {}) {
   const { summary: given, headers } = current || {};
-  const entry = loadStudy(given && given.studyInstanceUID, headers);
-  const summary = summaryOf(given, entry);
+  const isComplete = (uid) => Array.isArray(complete) && complete.includes(uid);
+  const entry = loadStudy(given && given.studyInstanceUID, headers, isComplete);
+  // With headers, the viewer's own summary of them and nothing else: it knows no other when it opens the study.
+  const summary = entry ? hanging.studySummary(entry) : { ...given, description: given && given.studyDescription };
   const nothing = { priors: [], order: [], priorOrder: {} };
   if (entry && entry.seriesList.length === 0) return nothing;
 
   const protocol = hanging.selectProtocol(summary, protocols);
   const row = hanging.selectPrior(summary, candidates);
   const priorUid = row ? row.studyInstanceUID : null;
-  let prior = priorUid ? loadStudy(priorUid, (priorHeaders || {})[priorUid]) : null;
+  let prior = priorUid ? loadStudy(priorUid, (priorHeaders || {})[priorUid], isComplete) : null;
   const priorKnown = !!prior;
   // As the viewer does once it has the prior's metadata: only as provably the same patient.
   if (prior && entry && (prior.seriesList.length === 0 || !hanging.isSamePatient(entry.metadata, prior.metadata)))
