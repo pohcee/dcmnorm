@@ -1,0 +1,522 @@
+//! Every output that takes `--redact-box`, for every layout of pixels: nothing of what the boxes
+//! cover may come out.
+//!
+//! Two files differ in covered pixels only, and in what else holds these pixels. If their outputs
+//! are the same byte for byte, the outputs can't tell anything about them. That also holds for
+//! lossy output, where no pixel can be looked for.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use dcmnorm::dicom_io::write_dataset_as_dicom_file;
+use dcmnorm_core::value::DataSetSequence;
+use dcmnorm_core::{DataElement, PrimitiveValue, Tag, VR};
+use dcmnorm_dictionary::tags;
+use dcmnorm_object::InMemDicomObject;
+
+const EXPLICIT: &str = "1.2.840.10008.1.2.1";
+
+// With this size a frame of one-bit pixels ends inside a byte.
+const COLUMNS: usize = 36;
+const ROWS: usize = 21;
+const FRAMES: usize = 2;
+const PIXELS: usize = COLUMNS * ROWS;
+
+/// One box begins at an odd column, the other one counts from the right and bottom edge.
+const BOXES: [&str; 4] = ["--redact-box", "5,3,13,9", "--redact-box", "-7,-6,4,25%"];
+
+/// A part of the image to crop to before the boxes are placed.
+const REGION: [usize; 4] = [2, 1, 30, 17];
+
+/// Transfer syntaxes to write that give back the same pixels.
+const LOSSLESS: [&str; 10] = [
+    "1.2.840.10008.1.2",
+    EXPLICIT,
+    "1.2.840.10008.1.2.1.98",
+    "1.2.840.10008.1.2.1.99",
+    "1.2.840.10008.1.2.2",
+    "1.2.840.10008.1.2.4.80",
+    "1.2.840.10008.1.2.4.90",
+    "1.2.840.10008.1.2.4.110",
+    "1.2.840.10008.1.2.4.201",
+    "1.2.840.10008.1.2.8.1",
+];
+const LOSSY: [&str; 6] = [
+    "1.2.840.10008.1.2.4.50",
+    "1.2.840.10008.1.2.4.81",
+    "1.2.840.10008.1.2.4.91",
+    "1.2.840.10008.1.2.4.100",
+    "1.2.840.10008.1.2.4.101",
+    "1.2.840.10008.1.2.4.203",
+];
+
+struct Layout {
+    name: &'static str,
+    photometric: &'static str,
+    bits: usize,
+    samples: usize,
+    planar: bool,
+    /// Two pixels share their color samples.
+    pairs: bool,
+}
+
+const LAYOUTS: [Layout; 9] = [
+    layout("one bit", "MONOCHROME2", 1, 1),
+    layout("8 bits", "MONOCHROME2", 8, 1),
+    layout("16 bits", "MONOCHROME1", 16, 1),
+    layout("palette", "PALETTE COLOR", 8, 1),
+    layout("RGB", "RGB", 8, 3),
+    Layout {
+        planar: true,
+        ..layout("RGB planes", "RGB", 8, 3)
+    },
+    layout("YBR", "YBR_FULL", 8, 3),
+    Layout {
+        planar: true,
+        ..layout("YBR planes", "YBR_FULL", 8, 3)
+    },
+    Layout {
+        pairs: true,
+        ..layout("YBR pairs", "YBR_FULL_422", 8, 3)
+    },
+];
+
+const fn layout(
+    name: &'static str,
+    photometric: &'static str,
+    bits: usize,
+    samples: usize,
+) -> Layout {
+    Layout {
+        name,
+        photometric,
+        bits,
+        samples,
+        planar: false,
+        pairs: false,
+    }
+}
+
+impl Layout {
+    /// The bits of the pixel data that belong to a pixel of a frame.
+    fn bits_of(&self, frame: usize, column: usize, row: usize) -> Vec<usize> {
+        let at = row * COLUMNS + column;
+        let samples: Vec<usize> = if self.pairs {
+            // Y Y Cb Cr for every two pixels.
+            let pair = at / 2 * 4;
+            vec![pair + at % 2, pair + 2, pair + 3]
+        } else if self.planar {
+            (0..self.samples).map(|plane| plane * PIXELS + at).collect()
+        } else {
+            (0..self.samples)
+                .map(|sample| at * self.samples + sample)
+                .collect()
+        };
+        let before = frame * self.samples_of_a_frame();
+        samples
+            .into_iter()
+            .flat_map(|sample| (before + sample) * self.bits..(before + sample + 1) * self.bits)
+            .collect()
+    }
+
+    fn samples_of_a_frame(&self) -> usize {
+        PIXELS * if self.pairs { 2 } else { self.samples }
+    }
+}
+
+/// The pixels of the two boxes in an image of this size that begins at `left` and `top`.
+fn covered(left: usize, top: usize, columns: usize, rows: usize) -> BTreeSet<(usize, usize)> {
+    let quarter = rows / 4;
+    let boxes = [(5, 3, 13, 9), (columns - 7, rows - 6, 4, quarter)];
+    boxes
+        .into_iter()
+        .flat_map(|(x, y, width, height)| {
+            (y..(y + height).min(rows))
+                .flat_map(move |row| (x..x + width).map(move |column| (left + column, top + row)))
+        })
+        .collect()
+}
+
+/// Bytes without a pattern that could hide a pixel taken for another one.
+fn noise(length: usize, seed: u32) -> Vec<u8> {
+    let mut state = seed;
+    (0..length)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            (state >> 11) as u8
+        })
+        .collect()
+}
+
+fn set_bit(data: &mut [u8], at: usize, value: bool) {
+    data[at / 8] = data[at / 8] & !(1 << (at % 8)) | u8::from(value) << (at % 8);
+}
+
+/// An image of noise. `other` changes every covered pixel, and all other things that hold them.
+/// Color that a covered pixel shares with one beside the box stays as it is: in a rendered image
+/// it is the color of that pixel.
+fn source(layout: &Layout, covered: &BTreeSet<(usize, usize)>, other: bool) -> InMemDicomObject {
+    let length = (layout.samples_of_a_frame() * layout.bits * FRAMES).div_ceil(8);
+    let mut data = noise(length.next_multiple_of(2), 0x2545_F491);
+    let unchanged = data.clone();
+    let mut overlay = noise((PIXELS * FRAMES).div_ceil(16) * 2, 0x1234_5677);
+    let beside: BTreeSet<usize> = (0..PIXELS * FRAMES)
+        .map(|at| (at / PIXELS, at % COLUMNS, at % PIXELS / COLUMNS))
+        .filter(|(_, column, row)| !covered.contains(&(*column, *row)))
+        .flat_map(|(frame, column, row)| layout.bits_of(frame, column, row))
+        .collect();
+    for frame in 0..FRAMES {
+        // Outside the boxes are the darkest and the brightest pixel, so that the window is the
+        // same for both images.
+        for (column, value) in [(0, false), (COLUMNS - 1, true)] {
+            for bit in layout.bits_of(frame, column, 0) {
+                set_bit(&mut data, bit, value);
+            }
+        }
+        for (column, row) in covered.iter().filter(|_| other) {
+            for bit in layout.bits_of(frame, *column, *row) {
+                if beside.contains(&bit) {
+                    continue;
+                }
+                // Two covered pixels may share a sample, so this must not turn it back.
+                let old = unchanged[bit / 8] >> (bit % 8) & 1;
+                set_bit(&mut data, bit, old == 0);
+            }
+            let bit = frame * PIXELS + row * COLUMNS + column;
+            let old = overlay[bit / 8] >> (bit % 8) & 1;
+            set_bit(&mut overlay, bit, old == 0);
+        }
+    }
+
+    let number =
+        |tag, value: usize| DataElement::new(tag, VR::US, PrimitiveValue::from(value as u16));
+    let text = |tag, vr, value: &str| DataElement::new(tag, vr, PrimitiveValue::from(value));
+    let sequence = |tag, item: InMemDicomObject| {
+        DataElement::new(tag, VR::SQ, DataSetSequence::from(vec![item]))
+    };
+    let pixel_data = || {
+        let value = if layout.bits == 16 {
+            let words = data.chunks_exact(2);
+            PrimitiveValue::U16(
+                words
+                    .map(|word| u16::from_le_bytes([word[0], word[1]]))
+                    .collect(),
+            )
+        } else {
+            PrimitiveValue::from(data.clone())
+        };
+        let vr = if layout.bits == 16 { VR::OW } else { VR::OB };
+        DataElement::new(tags::PIXEL_DATA, vr, value)
+    };
+    let mut object = InMemDicomObject::from_element_iter([
+        text(tags::SOP_CLASS_UID, VR::UI, "1.2.840.10008.5.1.4.1.1.7.4"),
+        text(tags::SOP_INSTANCE_UID, VR::UI, "2.25.1"),
+        number(tags::SAMPLES_PER_PIXEL, layout.samples),
+        text(tags::PHOTOMETRIC_INTERPRETATION, VR::CS, layout.photometric),
+        text(tags::NUMBER_OF_FRAMES, VR::IS, &FRAMES.to_string()),
+        number(tags::ROWS, ROWS),
+        number(tags::COLUMNS, COLUMNS),
+        number(tags::BITS_ALLOCATED, layout.bits),
+        number(tags::BITS_STORED, layout.bits),
+        number(tags::HIGH_BIT, layout.bits - 1),
+        number(tags::PIXEL_REPRESENTATION, 0),
+    ]);
+    if layout.samples > 1 {
+        object.put(number(
+            tags::PLANAR_CONFIGURATION,
+            usize::from(layout.planar),
+        ));
+    }
+    if layout.photometric == "PALETTE COLOR" {
+        for (tags, seed) in [
+            ((0x1101, 0x1201), 77),
+            ((0x1102, 0x1202), 78),
+            ((0x1103, 0x1203), 79),
+        ] {
+            let descriptor = PrimitiveValue::U16([256, 0, 16].into_iter().collect());
+            let colors = noise(256, seed)
+                .iter()
+                .map(|c| u16::from(*c) << 8)
+                .collect();
+            object.put(DataElement::new(Tag(0x0028, tags.0), VR::US, descriptor));
+            object.put(DataElement::new(
+                Tag(0x0028, tags.1),
+                VR::OW,
+                PrimitiveValue::U16(colors),
+            ));
+        }
+    }
+
+    // What else holds the pixels.
+    object.put(sequence(
+        tags::ICON_IMAGE_SEQUENCE,
+        InMemDicomObject::from_element_iter([pixel_data()]),
+    ));
+    let former = InMemDicomObject::from_element_iter([pixel_data()]);
+    let former =
+        InMemDicomObject::from_element_iter([sequence(tags::MODIFIED_ATTRIBUTES_SEQUENCE, former)]);
+    object.put(sequence(tags::ORIGINAL_ATTRIBUTES_SEQUENCE, former));
+    object.put(text(Tag(0x0029, 0x0010), VR::LO, "DCMNORM TEST"));
+    let mut unknown = vec![0xFE, 0xFF, 0x00, 0xE0, 0xFF, 0xFF, 0xFF, 0xFF];
+    unknown.extend([0x88, 0, 0, 2, 0xFF, 0xFF, 0xFF, 0xFF]);
+    unknown.extend([0xFE, 0xFF, 0x00, 0xE0, 0xFF, 0xFF, 0xFF, 0xFF]);
+    unknown.extend([0xE0, 0x7F, 0x10, 0x00]);
+    unknown.extend((data.len() as u32).to_le_bytes());
+    unknown.extend(&data);
+    unknown.extend([0xFE, 0xFF, 0x0D, 0xE0, 0, 0, 0, 0]);
+    unknown.extend([0xFE, 0xFF, 0xDD, 0xE0, 0, 0, 0, 0]);
+    unknown.extend([0xFE, 0xFF, 0x0D, 0xE0, 0, 0, 0, 0]);
+    object.put(DataElement::new(
+        Tag(0x0029, 0x1010),
+        VR::UN,
+        PrimitiveValue::from(unknown),
+    ));
+    object.put(number(Tag(0x6000, 0x0010), ROWS));
+    object.put(number(Tag(0x6000, 0x0011), COLUMNS));
+    object.put(text(Tag(0x6000, 0x0015), VR::IS, &FRAMES.to_string()));
+    object.put(text(Tag(0x6000, 0x0040), VR::CS, "G"));
+    object.put(DataElement::new(
+        Tag(0x6000, 0x0050),
+        VR::SS,
+        PrimitiveValue::I16([1, 1].into_iter().collect()),
+    ));
+    object.put(number(Tag(0x6000, 0x0051), 1));
+    object.put(number(Tag(0x6000, 0x0100), 1));
+    object.put(number(Tag(0x6000, 0x0102), 0));
+    object.put(DataElement::new(
+        Tag(0x6000, 0x3000),
+        VR::OB,
+        PrimitiveValue::from(overlay),
+    ));
+    object.put(DataElement::new(
+        Tag(0xFFFC, 0xFFFC),
+        VR::OB,
+        PrimitiveValue::from(data.clone()),
+    ));
+    object.put(pixel_data());
+    object
+}
+
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(name: &str) -> Self {
+        let name = format!("dcmnorm-redact-outputs-{name}-{}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        Dir(dir)
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+
+    /// The two sources that differ in what the boxes cover.
+    fn sources(&self, layout: &Layout, covered: &BTreeSet<(usize, usize)>) -> [PathBuf; 2] {
+        [false, true].map(|other| {
+            let path = self.path(&format!("{}-{other}.dcm", layout.name));
+            write_dataset_as_dicom_file(source(layout, covered, other), &path, EXPLICIT).unwrap();
+            path
+        })
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn dcmnorm(args: &[&str], files: &[&Path]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_dcmnorm"))
+        .args(args)
+        .args(files)
+        .output()
+        .unwrap()
+}
+
+/// What the command writes, or `None` if it refuses. Then it must not leave a file.
+fn run(args: &[&str], source: &Path, output: &Path) -> Option<Vec<u8>> {
+    let said = dcmnorm(args, &[source, output]);
+    let bytes = std::fs::read(output).ok();
+    let _ = std::fs::remove_file(output);
+    assert_eq!(said.status.success(), bytes.is_some(), "{args:?}: {said:?}");
+    bytes
+}
+
+/// The output for both sources, which must be the same, or `None` if it is refused.
+fn same_for_both(
+    what: &str,
+    args: &[&str],
+    sources: &[PathBuf; 2],
+    output: &Path,
+) -> Option<Vec<u8>> {
+    let [one, other] = [0, 1].map(|at| run(args, &sources[at], output));
+    assert!(one == other, "{what}: the output depends on covered pixels");
+    one
+}
+
+/// The test is worth something only if the covered pixels show without the boxes.
+fn assert_sources_differ(what: &str, args: &[&str], sources: &[PathBuf; 2], output: &Path) {
+    let [one, other] = [0, 1].map(|at| run(args, &sources[at], output));
+    assert!(one.is_some() && one != other, "{what}: nothing is covered");
+}
+
+/// Three planes of a frame each, as pixels of three samples.
+fn samples_together(planes: &[u8]) -> Vec<u8> {
+    planes
+        .chunks_exact(3 * PIXELS)
+        .flat_map(|frame| (0..3 * PIXELS).map(|at| frame[at % 3 * PIXELS + at / 3]))
+        .collect()
+}
+
+/// In raw output every covered pixel has the same value, and the others have their own.
+#[test]
+fn raw_output_changes_covered_pixels_only() {
+    let dir = Dir::new("raw");
+    let covered = covered(0, 0, COLUMNS, ROWS);
+    // Raw frames of one bit each begin with a byte, so they have their own test.
+    for layout in LAYOUTS.iter().filter(|layout| layout.bits > 1) {
+        let mut covered = covered.clone();
+        if layout.pairs {
+            // The two pixels of a pair are covered together.
+            covered.extend(
+                covered
+                    .clone()
+                    .iter()
+                    .map(|(column, row)| (column ^ 1, *row)),
+            );
+        }
+        let [source, _] = dir.sources(layout, &covered);
+        let output = dir.path("output.raw");
+        let whole = run(&["--render-all-frames"], &source, &output).unwrap();
+        let args = [&BOXES[..], &["--render-all-frames"]].concat();
+        let redacted = run(&args, &source, &output).unwrap();
+        assert_eq!(whole.len(), redacted.len(), "{}", layout.name);
+        let bit = |data: &[u8], at: usize| data[at / 8] >> (at % 8) & 1;
+        let mut covered_bits = BTreeSet::new();
+        let mut values = BTreeSet::new();
+        for (frame, (column, row)) in
+            (0..FRAMES).flat_map(|frame| covered.iter().map(move |pixel| (frame, pixel)))
+        {
+            let bits = layout.bits_of(frame, *column, *row);
+            values.insert(
+                bits.iter()
+                    .map(|at| bit(&redacted, *at))
+                    .collect::<Vec<_>>(),
+            );
+            covered_bits.extend(bits);
+        }
+        assert_eq!(values.len(), 1, "{}", layout.name);
+        for at in (0..whole.len() * 8).filter(|at| !covered_bits.contains(at)) {
+            assert_eq!(bit(&redacted, at), bit(&whole, at), "{} {at}", layout.name);
+        }
+    }
+}
+
+#[test]
+fn no_dicom_output_depends_on_covered_pixels() {
+    let dir = Dir::new("dicom");
+    let output = dir.path("output.dcm");
+    let mut refused = Vec::new();
+    for layout in &LAYOUTS {
+        let sources = dir.sources(layout, &covered(0, 0, COLUMNS, ROWS));
+        let raw = dir.path("output.raw");
+        let wanted = run(
+            &[&BOXES[..], &["--render-all-frames"]].concat(),
+            &sources[0],
+            &raw,
+        );
+        for syntax in LOSSLESS.iter().chain(&LOSSY) {
+            let what = format!("{} in {syntax}", layout.name);
+            let args = [&BOXES[..], &["--transfer-syntax", syntax]].concat();
+            let Some(redacted) = same_for_both(&what, &args, &sources, &output) else {
+                refused.push(what);
+                continue;
+            };
+            if LOSSLESS.contains(syntax) {
+                // All other pixels are still there.
+                let file = dir.path("redacted.dcm");
+                std::fs::write(&file, redacted).unwrap();
+                let found = run(&["--render-all-frames"], &file, &raw);
+                // The codecs take the samples of a pixel together.
+                let same = found == wanted
+                    || layout.planar && found == wanted.as_deref().map(samples_together);
+                assert!(same, "{what}: the pixels differ from raw output");
+            }
+        }
+        // In place, and in the transfer syntax the file has.
+        let what = format!("{} in place", layout.name);
+        let [one, other] = [0, 1].map(|at| {
+            std::fs::copy(&sources[at], &output).unwrap();
+            let said = dcmnorm(&[&BOXES[..], &["--overwrite"]].concat(), &[&output]);
+            assert!(said.status.success(), "{what}: {said:?}");
+            std::fs::read(&output).unwrap()
+        });
+        assert!(one == other, "{what}");
+    }
+    // What has no encoder for these pixels is refused, with boxes or without.
+    let refuses = |layout: &Layout, syntax: &str| {
+        let video = syntax.ends_with(".4.100") || syntax.ends_with(".4.101");
+        let native = syntax.matches('.').count() < 7 || syntax.ends_with(".1.99");
+        match layout.name {
+            // Our frames are too small for high level.
+            _ if syntax.ends_with(".4.101") => true,
+            "one bit" => syntax.contains(".1.2.4."),
+            "16 bits" | "palette" => video,
+            "YBR pairs" => !native && !video,
+            _ => false,
+        }
+    };
+    let expected: Vec<String> = LAYOUTS
+        .iter()
+        .flat_map(|layout| {
+            let syntaxes = LOSSLESS.iter().chain(&LOSSY);
+            syntaxes
+                .filter(|syntax| refuses(layout, syntax))
+                .map(|syntax| format!("{} in {syntax}", layout.name))
+        })
+        .collect();
+    assert_eq!(refused, expected);
+}
+
+#[test]
+fn no_rendered_output_depends_on_covered_pixels() {
+    let dir = Dir::new("rendered");
+    let region = REGION.map(|number| number.to_string()).join(",");
+    let region = ["--region", &region];
+    let with_ffmpeg = Command::new("ffmpeg").arg("-version").output().is_ok();
+    for layout in &LAYOUTS {
+        for (part, at) in [(&[][..], [0, 0, COLUMNS, ROWS]), (&region[..], REGION)] {
+            let covered = covered(at[0], at[1], at[2], at[3]);
+            let sources = dir.sources(layout, &covered);
+            for (name, args) in [
+                ("output.png", &["--render-frame", "1"][..]),
+                ("output.png", &["--no-overlays"]),
+                ("output.jpg", &["--render-frame", "1"]),
+                ("output.raw", &["--render-frame", "1"]),
+                ("output.raw", &["--render-all-frames"]),
+                ("output.mp4", &[]),
+            ] {
+                if name == "output.mp4" && !with_ffmpeg {
+                    continue;
+                }
+                let what = format!("{} {part:?} {args:?} to {name}", layout.name);
+                let args = [part, args].concat();
+                // What has no whole bytes for each pixel is not cropped in raw output.
+                let whole_bytes = layout.bits > 1 && !layout.pairs;
+                if name == "output.raw" && !whole_bytes && !part.is_empty() {
+                    assert_eq!(run(&args, &sources[0], &dir.path(name)), None, "{what}");
+                    continue;
+                }
+                assert_sources_differ(&what, &args, &sources, &dir.path(name));
+                let args = [&BOXES[..], &args].concat();
+                let found = same_for_both(&what, &args, &sources, &dir.path(name));
+                assert!(found.is_some(), "{what}: refused");
+            }
+        }
+    }
+}

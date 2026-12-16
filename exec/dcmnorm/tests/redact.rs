@@ -232,3 +232,43 @@ fn a_file_that_is_not_redacted_keeps_its_icon_images() {
         assert_eq!(icons_in(&read_dicom_file(&output).unwrap()), 3, "{name}");
     }
 }
+
+/// What may hold covered pixels but can't be read is not passed on in silence.
+#[test]
+fn the_command_says_what_it_could_not_clean() {
+    let dir = Dir::new("warnings");
+    let (source, output) = (dir.path("source.dcm"), dir.path("output.dcm"));
+    let unknown = Tag(0x0029, 0x1020);
+    let overlay = Tag(0x6000, 0x3000);
+    let mut object = image(16, 16);
+    object.put(text(
+        tags::SOP_CLASS_UID,
+        VR::UI,
+        "1.2.840.10008.5.1.4.1.1.7",
+    ));
+    object.put(text(tags::SOP_INSTANCE_UID, VR::UI, "2.25.1"));
+    object.put(pixels(source_pixels()));
+    // The tag of the icon image, and then nothing that makes sense.
+    object.put(DataElement::new(
+        unknown,
+        VR::UN,
+        PrimitiveValue::from(vec![1u8, 2, 0x88, 0, 0, 2, 9, 9]),
+    ));
+    object.put(DataElement::new(
+        overlay,
+        VR::OB,
+        PrimitiveValue::from(vec![0xFFu8; 32]),
+    ));
+    write_dataset_as_dicom_file(object, &source, EXPLICIT).unwrap();
+
+    let said = dcmnorm(&["--redact-box", "0,0,8,16"], &[&source, &output]);
+    assert_success(&said, "redacting");
+    let redacted = read_dicom_file(&output).unwrap();
+    assert!(redacted.get(unknown).is_none());
+    assert!(redacted.get(overlay).is_some());
+    let said = String::from_utf8(said.stderr).unwrap();
+    for what in ["(0029,1020)", "the overlay in group 6000"] {
+        let warned = |line: &str| line.starts_with("warning: ") && line.contains(what);
+        assert!(said.lines().any(warned), "{what}: {said}");
+    }
+}
