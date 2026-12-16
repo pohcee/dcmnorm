@@ -1292,12 +1292,13 @@ class ViewportController {
     const eligible = resolveGpuRenderMode() && !vcHasOverlayPlane(instanceMetadata) && !vcColorPassthroughEligible(instanceMetadata);
     if (!eligible) return;
     const sourceTransferSyntaxUid = instanceMetadata && instanceMetadata.TransferSyntaxUID;
+    const asked = this.askedWindow(selected);
     this._performFrameStackUpgrade({
       kind: "instance",
       selected,
       requestFrameIndex: this.selectedFrameIndex,
-      effectiveWindowCenter: this.currentWindowCenter,
-      effectiveWindowWidth: this.currentWindowWidth,
+      effectiveWindowCenter: asked ? asked.center : null,
+      effectiveWindowWidth: asked ? asked.width : null,
       sourceTransferSyntaxUid,
     }).catch((error) => {
       console.warn("[viewer] cine frame-stack upgrade failed, staying on per-tick server render", error);
@@ -3329,9 +3330,11 @@ class ViewportController {
         viewportHeight: viewport.height,
         fps: this.playbackFps,
       };
-      if (this.currentWindowCenter != null && this.currentWindowWidth != null) {
-        payload.windowCenter = this.currentWindowCenter;
-        payload.windowWidth = this.currentWindowWidth;
+      // Only a window that was asked for: the shown frame's own is not the others'.
+      const asked = this.askedWindow(selected);
+      if (asked) {
+        payload.windowCenter = asked.center;
+        payload.windowWidth = asked.width;
       }
 
       const response = await this.source.wsRequest("studies.movie", payload);
@@ -3694,6 +3697,19 @@ class ViewportController {
     return null;
   }
 
+  // The window that the shown frame of `selected` is to have instead of its own, or null: the reader's for the series, the
+  // automatic one once it is known, a presentation state's. currentWindowCenter/Width is the window of the last draw, which
+  // may be that frame's own and then is not another frame's.
+  askedWindow(selected) {
+    const series = this.seriesWindowLevelOverride;
+    if (series && this.seriesWindowLevelOverrideSeriesUid === selected.seriesInstanceUID) return { center: series.center, width: series.width };
+    const auto = this.autoWindowLevelActive && this._autoWindowCache.get(this._autoWindowCacheKey(selected));
+    if (auto) return { center: auto.windowCenter, width: auto.windowWidth };
+    const planned = this.activePresentationStatePlan && this.activePresentationStatePlan.perImage.get(selected.sopInstanceUID);
+    if (planned && planned.windowCenter != null && planned.windowWidth != null) return { center: planned.windowCenter, width: planned.windowWidth };
+    return null;
+  }
+
   async _renderCurrentSeriesImage(overrideWindowCenter, overrideWindowWidth) {
     if (!this.selectedSeries) return;
     // Measures this call's own start-to-paint time (cache hit or cold WS round trip alike),
@@ -3730,33 +3746,9 @@ class ViewportController {
 
     this._refreshWindowLevelPresets(selected);
 
-    let effectiveWindowCenter = overrideWindowCenter;
-    let effectiveWindowWidth = overrideWindowWidth;
-    if (
-      effectiveWindowCenter == null &&
-      effectiveWindowWidth == null &&
-      this.seriesWindowLevelOverride &&
-      this.seriesWindowLevelOverrideSeriesUid === selected.seriesInstanceUID
-    ) {
-      effectiveWindowCenter = this.seriesWindowLevelOverride.center;
-      effectiveWindowWidth = this.seriesWindowLevelOverride.width;
-    }
-
-    if (effectiveWindowCenter == null && effectiveWindowWidth == null && this.autoWindowLevelActive) {
-      const autoWindow = this._autoWindowCache.get(this._autoWindowCacheKey(selected));
-      if (autoWindow) {
-        effectiveWindowCenter = autoWindow.windowCenter;
-        effectiveWindowWidth = autoWindow.windowWidth;
-      }
-    }
-
-    if (effectiveWindowCenter == null && effectiveWindowWidth == null && this.activePresentationStatePlan) {
-      const planEntry = this.activePresentationStatePlan.perImage.get(selected.sopInstanceUID);
-      if (planEntry && planEntry.windowCenter != null && planEntry.windowWidth != null) {
-        effectiveWindowCenter = planEntry.windowCenter;
-        effectiveWindowWidth = planEntry.windowWidth;
-      }
-    }
+    const asked = overrideWindowCenter == null && overrideWindowWidth == null ? this.askedWindow(selected) : null;
+    const effectiveWindowCenter = asked ? asked.center : overrideWindowCenter;
+    const effectiveWindowWidth = asked ? asked.width : overrideWindowWidth;
 
     const requestFrameIndex = this.selectedFrameIndex;
     const cacheKey = getFrameCacheKey(selected.sopInstanceUID, this.selectedFrameIndex, effectiveWindowCenter, effectiveWindowWidth);
@@ -3923,13 +3915,7 @@ class ViewportController {
     // W/L adjustment, even though the texture that redraw needs was already sitting right there.
     //
     // Deliberately inlined here (mirroring the volume/stack blocks above) rather than routed
-    // through _renderCurrentSeriesImageViaGpu: that function prefers this.currentWindowCenter/
-    // Width over its effectiveWindowCenter/Width parameters, which is correct for ITS caller (a
-    // settle-DELAYED background upgrade, where the closure's effectiveWindowCenter can be up to
-    // ~400ms stale and this.currentWindowCenter reflects whatever's landed more recently) but
-    // wrong here: this check runs SYNCHRONOUSLY, within the SAME renderCurrentSeriesImage call
-    // that just computed effectiveWindowCenter/Width fresh - at this point
-    // this.currentWindowCenter/Width still holds the PREVIOUS render's values, not this one's.
+    // through _renderCurrentSeriesImageViaGpu: nothing has to be fetched or waited for.
     if (gpuUpgradeEligible) {
       const frameKey = `${selected.sopInstanceUID}:${requestFrameIndex}`;
       const renderer = this.mprController.gpuRenderer;
@@ -4327,10 +4313,6 @@ class ViewportController {
         });
       }
     }
-    // This render's window, not the previous image's (_renderCurrentSeriesImageViaGpu prefers currentWindow*, which a
-    // lossy render would have set first): the one asked for, else the texture's default - as the resident paths draw.
-    this.currentWindowCenter = effectiveWindowCenter != null ? effectiveWindowCenter : null;
-    this.currentWindowWidth = effectiveWindowWidth != null ? effectiveWindowWidth : null;
     try {
       const drawn = await this._renderCurrentSeriesImageViaGpu({
         selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, finishRenderUi: () => {}, sourceTransferSyntaxUid,
@@ -4908,8 +4890,11 @@ class ViewportController {
     if (layer == null) return false;
     stackMeta = renderer.stackMeta;
 
-    const windowCenter = this.currentWindowCenter != null ? this.currentWindowCenter : effectiveWindowCenter;
-    const windowWidth = this.currentWindowWidth != null ? this.currentWindowWidth : effectiveWindowWidth;
+    // The window asked for now, else the layer's own: that of the last draw may be another frame's.
+    const asked = this.askedWindow(currentSelected);
+    const layerDefaults = renderer.stackLayerDefaults(layer);
+    const windowCenter = asked ? asked.center : layerDefaults.windowCenter;
+    const windowWidth = asked ? asked.width : layerDefaults.windowWidth;
     renderer.resize();
     renderer.drawStackFrame({ layer, zoom: this._gpuFrameFitZoom(renderer, stackMeta), windowCenter, windowWidth });
     this.showGpuCanvas();
@@ -5052,16 +5037,11 @@ class ViewportController {
       this.studyStore.markInstanceFrameLosslessCached(selected, requestFrameIndex);
     }
 
-    // Uses whatever window/level is CURRENT at the moment this actually lands, not whatever was
-    // in effect when the upgrade was scheduled - same discipline every other tier's landing
-    // point uses (see _performGpuUpgrade's volume branch / _performFrameStackUpgrade). Every
-    // server-side landing point in renderCurrentSeriesImage already sets currentWindowCenter/
-    // Width before scheduling this, so it reflects the CURRENT effective W/L even when this
-    // itself is stale-scheduled data.
-    const windowCenter = this.currentWindowCenter != null ? this.currentWindowCenter
-      : (effectiveWindowCenter != null ? effectiveWindowCenter : frameMeta.defaultWindowCenter);
-    const windowWidth = this.currentWindowWidth != null ? this.currentWindowWidth
-      : (effectiveWindowWidth != null ? effectiveWindowWidth : frameMeta.defaultWindowWidth);
+    // The window asked for at the moment this actually lands, not when the upgrade was scheduled (the reader may have
+    // adjusted it), else the frame's own. Never that of the last draw: it may be another frame's.
+    const asked = this.askedWindow(selected);
+    const windowCenter = asked ? asked.center : frameMeta.defaultWindowCenter;
+    const windowWidth = asked ? asked.width : frameMeta.defaultWindowWidth;
     renderer.resize();
     renderer.drawFrame({ zoom: this._gpuFrameFitZoom(renderer, frameMeta), windowCenter, windowWidth });
     // Draw first, reveal after - see ViewportController.getGpuCanvasElement's own doc for why

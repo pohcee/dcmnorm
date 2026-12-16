@@ -76,6 +76,8 @@ async function loadPane(source, { seriesNumber, mpr = false, gpu = true, statuse
   assert.ok(seriesIndex >= 0, `series ${seriesNumber}`);
   const context = vm.createContext({
     DVPrivateTags: require("../src/viewer/private-tags.js"),
+    plgFgItem: require("../src/viewer/pane-link-geometry.js").plgFgItem,
+    $: fakeRoot().find,
     console, setTimeout, clearTimeout, setImmediate, performance, Blob, Uint8Array, Float32Array,
     URL: { createObjectURL: () => "blob:frame", revokeObjectURL() {} },
     resolveGpuRenderMode: () => gpu,
@@ -161,6 +163,21 @@ async function loadPane(source, { seriesNumber, mpr = false, gpu = true, statuse
 async function settle(asked, until) {
   for (let i = 0; i < 200 && !until(asked()); i += 1) await tick();
 }
+
+test("Save Movie asks the host for a window only if one was set: the shown frame's own is not the others'", async () => {
+  const source = createFakeRemoteSource({ inner: await openWasm() });
+  const { pane } = await loadPane(source, { seriesNumber: 2 });
+  const asked = [];
+  source.wsRequest = async (action, payload) => {
+    asked.push([action, payload.windowCenter, payload.windowWidth]);
+    throw new Error("enough");
+  };
+  await pane.downloadCurrentMovie();
+  pane.seriesWindowLevelOverride = { center: 10, width: 20 };
+  pane.seriesWindowLevelOverrideSeriesUid = pane.selectedSeries.seriesInstanceUID;
+  await pane.downloadCurrentMovie();
+  assert.deepEqual(asked, [["studies.movie", undefined, undefined], ["studies.movie", 10, 20]]);
+});
 
 test("StudySource.register / create: a host registers a source kind; wasm is built in; an unknown kind throws", async () => {
   assert.equal(typeof DVStudySource.register, "function");

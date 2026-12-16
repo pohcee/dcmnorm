@@ -935,8 +935,9 @@ class MprController {
     this._axialOrigin = geometry.axialOriginHint;
     this._centerOrigin = geometry.centerOriginHint;
     this.extentHalfVectors = geometry.extentHalfVectors;
-    this.windowCenter = controller.currentWindowCenter;
-    this.windowWidth = controller.currentWindowWidth;
+    const window = this._startWindow();
+    this.windowCenter = window ? window.center : null;
+    this.windowWidth = window ? window.width : null;
     this.slabThicknessMm = 0;
     this.slabProjection = "mip";
 
@@ -1305,6 +1306,31 @@ class MprController {
     this._scheduleSettle();
   }
 
+  // The window that the planes start in: the one on screen if it was asked for or is the file's, else null for the
+  // volume's own (_takeVolumeWindow). A 2D frame without a window is drawn in its own range, which is not the volume's:
+  // the volume would look different for each frame it was opened from.
+  _startWindow() {
+    const c = this.controller;
+    const selected = c.getSelectedImageInstance();
+    const md = selected && c.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
+    if (!md) return null;
+    const groups = [plgFgItem(md.PerFrameFunctionalGroupsSequence, c.selectedFrameIndex || 0), plgFgItem(md.SharedFunctionalGroupsSequence)];
+    const own = [md, ...groups.map((group) => group && plgFgItem(group.FrameVOILUTSequence))]
+      .some((item) => item && splitDicomMultiValue(item.WindowCenter).length > 0 && splitDicomMultiValue(item.WindowWidth)[0] > 0);
+    return own || c.askedWindow(selected) ? { center: c.currentWindowCenter, width: c.currentWindowWidth } : null;
+  }
+
+  // The volume's window (the range of every slice, or the file's) where none was given.
+  _takeVolumeWindow() {
+    const meta = this.gpuRenderer && this.gpuRenderer.volumeMeta;
+    if (this.windowCenter != null || this.windowWidth != null || !meta || meta.defaultWindowCenter == null) return;
+    this.windowCenter = meta.defaultWindowCenter;
+    this.windowWidth = meta.defaultWindowWidth;
+    this.controller.currentWindowCenter = this.windowCenter;
+    this.controller.currentWindowWidth = this.windowWidth;
+    this.controller._updateHudReadouts(null);
+  }
+
   // Thick-slab MPR: samples multiple depths spanning `mm` (centered on the current plane) and
   // combines them per slabProjection, instead of an infinitely-thin single plane - e.g. a 20mm
   // MIP slab makes a thin vessel visible even when it only crosses the exact center plane at one
@@ -1644,6 +1670,7 @@ class MprController {
   _drawGpuPlane() {
     if (!this.gpuRenderer) return;
     if (!this._holdsSelectedVolume()) return this._reloadSelectedVolume();
+    this._takeVolumeWindow();
     if (this.isVolumeRendering()) {
       this._drawGpuVolume("full");
       return;
@@ -1783,12 +1810,7 @@ class MprController {
     // already set one. Harmless no-op for the plain-2D path (this.windowCenter/Width are only
     // ever touched by real MPR sessions), left unconditional rather than gating on this.active
     // to avoid yet another special case.
-    if (this.windowCenter == null && this.windowWidth == null && volumeMeta.defaultWindowCenter != null) {
-      this.windowCenter = volumeMeta.defaultWindowCenter;
-      this.windowWidth = volumeMeta.defaultWindowWidth;
-      controller.currentWindowCenter = this.windowCenter;
-      controller.currentWindowWidth = this.windowWidth;
-    }
+    this._takeVolumeWindow();
 
     (draw || (() => this._drawGpuPlane()))();
     if (this.active) {

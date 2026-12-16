@@ -741,8 +741,8 @@ class GpuVolumeRenderer {
 
   /**
    * One stack layer's own default window + invert, falling back to the stack-wide values. A
-   * multi-image series can mix value ranges (16-bit fluoro frames + an 8-bit dose sheet), so the
-   * stack-wide default (resolved from one representative layer) is wrong for the others.
+   * multi-image series can mix value ranges (16-bit fluoro frames + an 8-bit dose sheet), and a frame
+   * without a window has its own range, so the stack-wide default is wrong for the others.
    */
   stackLayerDefaults(layer) {
     const meta = this.stackMeta;

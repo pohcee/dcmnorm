@@ -571,6 +571,15 @@ ignored.
 - `mprReformat`;
 - movie.
 
+## The window of an image that has none
+
+A grey image without a window in its file, and without one set by the reader or a presentation state, is shown in the range of
+its own values. In a multi-frame image each frame has its own range, as `dcmnorm` renders it, so **the brightness can vary
+from frame to frame**, also while it plays. A frame looks the same however it was loaded. For one steady window in a loop, set
+one: it then applies to every frame. A window in the file applies as it is.
+
+MPR and 3D have one window for the whole volume. It is the reader's or the file's, else the range of all slices.
+
 ## Current limits
 
 - **Saving.** See [Saving](#saving) for what can't be saved (MPR and colour measurements, images of unknown class or
