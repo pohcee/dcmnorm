@@ -86,9 +86,9 @@ test("openReadable maps TypeError from createSyncAccessHandle to LOCAL_OPFS_UNSU
     assert.equal(e.message, "OPFS read-only access needs Chromium 121 or later");
     return true;
   });
-  // Any other failure (the file is gone, another tab holds a writer) is passed on as it is.
+  // Any other failure (the file is gone, another tab holds a writer) is the storage's, with its cause.
   const busy = { kind: "file", createSyncAccessHandle: async () => { throw Object.assign(new Error("locked"), { name: "NoModificationAllowedError" }); } };
-  await assert.rejects(WR.openReadable({ kind: "opfs", handle: busy }), { name: "NoModificationAllowedError", message: "locked" });
+  await assert.rejects(WR.openReadable({ kind: "opfs", handle: busy }), (e) => e.code === "DV_STORAGE_FAILED" && e.cause.name === "NoModificationAllowedError" && /locked/.test(e.message));
 });
 
 test("readRange (page side) reads a range of every kind", async () => {

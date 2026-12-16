@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 pub mod h264;
+pub mod hevc;
 
 use std::ops::Range;
 use std::path::PathBuf;

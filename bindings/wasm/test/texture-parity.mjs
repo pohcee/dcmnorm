@@ -2,10 +2,8 @@
 // exportFrameStackTexture, exportFrameStackTextureRgb, exportVolumeTexture) must return exactly
 // what the Node binding returns for the same files: the same metadata and the same payload bytes.
 //
-// Needs the built wasm package (../pkg, ./build.sh) and a Node addon built with the same codec
-// features as the wasm build (no FFmpeg, with the built-in video codecs):
-//   cargo build --release -p dcmnorm-node --no-default-features \
-//     --features jpeg-ls-codec,jpeg-xl-codec,jpeg2000-openjpeg-encode,video-codec,video-h264
+// Needs the built wasm package (../pkg, ./build.sh) and a Node addon:
+//   cargo build --release -p dcmnorm-node
 // The addon is DCMNORM_NODE_ADDON if set, else that build's output under target/release.
 
 import assert from "node:assert";
@@ -40,8 +38,7 @@ function loadNodeAddon() {
   if (!found) {
     throw new Error(
       `Node addon not found (tried ${candidates.join(", ")}): build it with ` +
-        "cargo build --release -p dcmnorm-node --no-default-features " +
-        "--features jpeg-ls-codec,jpeg-xl-codec,jpeg2000-openjpeg-encode,video-codec,video-h264, or set DCMNORM_NODE_ADDON",
+        "cargo build --release -p dcmnorm-node, or set DCMNORM_NODE_ADDON",
     );
   }
   const module = { exports: {} };

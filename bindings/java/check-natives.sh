@@ -7,9 +7,8 @@
 # <classifier> is the platform, e.g. linux-x86_64; its library must already be staged in
 # natives/target/natives/<classifier>/native/<classifier>/ (packaging/build-binding-linux.sh on
 # Linux, the release workflow on macOS and Windows). Runs NativeLoaderTest (the extraction cache),
-# LoadCheck (parse, an MPEG-2 round trip, and an HEVC decode with no `ffmpeg` command on PATH, which
-# needs FFmpeg linked in) and, given a dcmtalk
-# binary, the full Smoke test. Needs a JDK 11+ and Maven. Works under Git Bash on Windows.
+# LoadCheck (parse, an MPEG-2 round trip, and the decoding of H.264 and HEVC) and,
+# given a dcmtalk binary, the full Smoke test. Needs a JDK 11+ and Maven. Works under Git Bash on Windows.
 set -euo pipefail
 
 CLASSIFIER="${1:?usage: $0 <classifier> [<dcmtalk binary>]}"
@@ -38,7 +37,10 @@ for jar in "$API_JAR" "$NATIVES_JAR"; do
   echo "== $(basename "$jar")"
   jar tf "$jar" | grep -v '/$'
 done
-if jar tf "$API_JAR" | grep -q '^native/'; then
+for file in META-INF/LICENSE META-INF/NOTICE; do
+  jar tf "$NATIVES_JAR" | grep -x "$file" > /dev/null || { echo "the natives jar has no $file" >&2; exit 1; }
+done
+if jar tf "$API_JAR" | grep '^native/' > /dev/null; then
   echo "the API jar must not contain native libraries" >&2
   exit 1
 fi
@@ -53,19 +55,7 @@ CP="$API_JAR$SEP$(native_path "$DIR/target/test-classes")"
 java -cp "$CP" com.pohcee.dcmnorm.internal.NativeLoaderTest
 # A fresh cache directory, so the library really is extracted from this jar.
 CACHE="$(mktemp -d)"
-# LoadCheck decodes HEVC, which falls back to an `ffmpeg` command on PATH when FFmpeg is not linked
-# in (the Linux job installs one for Smoke). Run it with the directories that hold that command
-# taken off PATH, and java by its full path, so only the linked FFmpeg can pass. Only those
-# directories: on Windows an empty PATH can also hide DLLs a process needs.
-JAVA_BIN="$(command -v java)"
-PATH_NO_FFMPEG=""
-IFS=: read -r -a path_dirs <<< "$PATH"
-for dir in "${path_dirs[@]}"; do
-  # An empty entry is the current directory.
-  if [ -x "${dir:-.}/ffmpeg" ] || [ -x "${dir:-.}/ffmpeg.exe" ]; then continue; fi
-  PATH_NO_FFMPEG="${PATH_NO_FFMPEG:+$PATH_NO_FFMPEG:}$dir"
-done
-PATH="$PATH_NO_FFMPEG" "$JAVA_BIN" -Ddcmnorm.cache.dir="$(native_path "$CACHE")" -cp "$CP$SEP$NATIVES_JAR" com.pohcee.dcmnorm.LoadCheck "$FIXTURES"
+java -Ddcmnorm.cache.dir="$(native_path "$CACHE")" -cp "$CP$SEP$NATIVES_JAR" com.pohcee.dcmnorm.LoadCheck "$FIXTURES"
 if [ -n "$DCMTALK" ]; then
   java -Ddcmnorm.cache.dir="$(native_path "$CACHE")" -cp "$CP$SEP$NATIVES_JAR" com.pohcee.dcmnorm.Smoke "$FIXTURES" "$DCMTALK"
 fi

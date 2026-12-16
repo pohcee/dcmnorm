@@ -2,11 +2,11 @@ const fs = require("node:fs");
 const { test, expect } = require("./fixtures");
 const { repoFile, openFiles } = require("./write-helpers");
 
-// Videos in the local viewer (docs/viewer.md "Video"): MPEG-2 and H.264 clips of test/files/video, decoded in segments by the
+// Videos in the local viewer (docs/viewer.md "Video"): MPEG-2, H.264 and HEVC clips of test/files/video, decoded in segments by the
 // decode workers, played from the pane's frame stack. The fixtures file fails a test on any console error or any request
 // off the static origin.
 
-const clip = (name) => repoFile(`video/${name.startsWith("h264") ? "h264" : "mpeg2"}/${name}.dcm`);
+const clip = (name) => repoFile(`video/${/^(h264|hevc)_/.exec(name)?.[1] || "mpeg2"}/${name}.dcm`);
 const pane = (page) => page.locator("#viewport-grid .viewport-pane").first();
 const note = (page) => pane(page).locator(".viewer-video-note");
 
@@ -125,7 +125,7 @@ test.describe("video in the local viewer", () => {
 
   // B-frames and open groups of pictures, bare and in an MP4 file. The block of 16 pixels number b from the left, at the
   // top, is white where the frame's number has bit b.
-  for (const name of ["h264_open_gop", "h264_open_gop_mp4"]) {
+  for (const name of ["h264_open_gop", "h264_open_gop_mp4", "hevc_open_gop"]) {
     test(`${name}: plays, and any frame can be gone to`, async ({ page }) => {
       await openClip(page, name);
       await expect(page.locator("#multiframe-frame-label")).toHaveText("Frame 1/36");
@@ -168,15 +168,20 @@ test.describe("video in the local viewer", () => {
     await expect(note(page)).toHaveText(/^Frame 14 is damaged and can't be shown: .+\.$/);
   });
 
-  test("a stream that is refused says why in the pane", async ({ page, consoleErrors }, testInfo) => {
-    consoleErrors.allow(/LOCAL_UNSUPPORTED_VIDEO|is video \(|This series is a video, which/);
-    const { h264File } = await import("../fixtures.mjs");
-    const file = testInfo.outputPath("444.dcm");
-    fs.writeFileSync(file, h264File(fs.readFileSync(clip("h264_open_gop")), fs.readFileSync(repoFile("video/h264/upstream/unsupported_444.h264")), 64, 1));
-    await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
-    await openFiles(page, [file]);
-    await expect(pane(page).locator(".viewer-placeholder")).toHaveText(/which the dcmnorm Viewer can't play: .*4:4:4.*\. The rest of the study is shown\.$/, { timeout: 30000 });
-  });
+  for (const [codec, from, stream, why] of [
+    ["H.264", "h264_open_gop", "h264/upstream/unsupported_444.h264", "4:4:4"],
+    ["HEVC", "hevc_main", "hevc/upstream/unsupported_422_x265_64x64.h265", "4:2:2"],
+  ]) {
+    test(`a stream of ${codec} that is refused says why in the pane`, async ({ page, consoleErrors }, testInfo) => {
+      consoleErrors.allow(/LOCAL_UNSUPPORTED_VIDEO|is video \(|This series is a video, which/);
+      const { h264File } = await import("../fixtures.mjs");
+      const file = testInfo.outputPath("refused.dcm");
+      fs.writeFileSync(file, h264File(fs.readFileSync(clip(from)), fs.readFileSync(repoFile(`video/${stream}`)), 64, 1));
+      await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
+      await openFiles(page, [file]);
+      await expect(pane(page).locator(".viewer-placeholder")).toHaveText(new RegExp(`which the dcmnorm Viewer can't play: .*${why}.*\\. The rest of the study is shown\\.$`), { timeout: 30000 });
+    });
+  }
 
   test("a video that is cut short says so and plays what there is", async ({ page }, testInfo) => {
     const whole = fs.readFileSync(clip("real_us_phantom"));

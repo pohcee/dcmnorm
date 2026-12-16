@@ -1,7 +1,7 @@
 const { defineConfig } = require("@playwright/test");
 
 module.exports = defineConfig({
-  testDir: "./test/ui",
+  testDir: "./test",
   testMatch: /.*\.spec\.js/,
   globalSetup: require.resolve("./test/ui/server.js"),
   outputDir: "./test/ui/artifacts/test-results",

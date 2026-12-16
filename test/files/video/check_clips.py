@@ -8,7 +8,8 @@ NumberOfFrames and TransferSyntaxUID, PhotometricInterpretation (MONOCHROME2 if 
 YBR_PARTIAL_420) and PlanarConfiguration (0, only with three samples) are right, PixelData is one
 fragment holding the stream, every `real` clip is credited in SOURCES.md, a clip's damaged frames are
 sorted, in range and fewer than its frames, a list of hashes is as long as the clip has frames, and
-the directory takes at most 8 MB (the plan's bound after the H.264 stage; 15 MB is the final one).
+the directory takes at most 12 MB: branches that are written side by side may add 2 MB each to the
+8 MB that were the bound after the H.264 stage (15 MB is the final one).
 """
 
 import json
@@ -17,7 +18,7 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-LIMIT = 8 * 1024 * 1024
+LIMIT = 12 * 1024 * 1024
 FIELDS = [
     "file", "codec", "container", "transfer_syntax", "dicom", "width", "height", "frames", "fps",
     "interlaced", "grey", "bit_depth", "chroma", "markers", "damaged_frames", "kind", "decoded_sha256",
@@ -118,7 +119,7 @@ def main():
 
     total = sum(p.stat().st_size for p in HERE.rglob("*") if p.is_file())
     if total > LIMIT:
-        fail(f"directory is {total} bytes, over 8 MB")
+        fail(f"directory is {total} bytes, over 12 MB")
     clips = sum(p.stat().st_size for p in HERE.rglob("*") if p.is_file() and p.parent != HERE)
 
     for message in errors:

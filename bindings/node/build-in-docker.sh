@@ -43,26 +43,16 @@ docker run --rm -v "$SCRIPT_DIR/../..":/repo -w /repo/bindings/node \
     echo "Acquire::Check-Valid-Until false;" > /etc/apt/apt.conf.d/99snapshot
     echo "Acquire::Retries 5;" >> /etc/apt/apt.conf.d/99snapshot
     apt-get update -qq
-    apt-get install -y -qq curl ca-certificates build-essential clang pkg-config libclang-dev > /dev/null
+    # build-essential: the linker, and objdump for the checks below.
+    apt-get install -y -qq curl ca-certificates build-essential > /dev/null
 
     # NOTE: this whole heredoc is inside a single-quoted bash -c argument at the call site
     # below - never use an apostrophe/single-quote character anywhere in these comments. One
     # slipping in silently closes that outer quote, and everything after becomes literal
     # host-shell syntax instead of container script text.
-    #
-    # ffmpeg-codec (on by default) builds FFmpeg from source and links it statically
-    # (ffmpeg-next/ffmpeg-sys-next "build" feature) rather than dynamically linking whatever FFmpeg
-    # is on the build machine, whose SONAMEs (e.g. libavutil.so.57) only match another machine by
-    # coincidence. The source build needs git (shallow-clones FFmpeg) and nasm (x86 assembly;
-    # FFmpeg own ./configure fails without it on x86_64). There is deliberately no fallback to a
-    # build without FFmpeg: a missing package fails the build, as it does for the other bindings.
-    apt-get install -y -qq git nasm > /dev/null
 
     curl --proto "=https" --tlsv1.2 -sSf --retry 5 --retry-all-errors https://sh.rustup.rs | sh -s -- -y -q
     . "$HOME/.cargo/env"
-    # Compilers that drop -march=native: ffmpeg-sys-next would otherwise tune FFmpeg for the CPU
-    # of this build machine (packaging/portable-cc/cc-filter).
-    export PATH="/repo/packaging/portable-cc:$PATH"
     npm install --no-save --no-audit --no-fund @napi-rs/cli
     # Dedicated target dir: cargo fingerprints do not track the system glibc, so reusing a
     # target/ populated by host or bookworm builds could silently link objects built against
@@ -71,14 +61,9 @@ docker run --rm -v "$SCRIPT_DIR/../..":/repo -w /repo/bindings/node \
     npx napi build --platform --release
     # napi names the platform packages dcmnorm-<platform>; the loader requires @dcmnorm/<platform>.
     node prepare-npm.js --fix-loader
-    # FFmpeg must be in the addon: no libav*/libsw* shared-library dependency.
-    if objdump -p dcmnorm-node.linux-*-gnu.node | grep -E "NEEDED +lib(av|sw|postproc)"; then
-      echo "ERROR: addon links FFmpeg dynamically" >&2; exit 1
-    fi
 
     # Run the smoke test here, inside the container the addon was just built in, rather than on
-    # the host. FFmpeg is statically linked, so the only runtime requirement is glibc/libstdc++;
-    # load-check.js also decodes an HEVC file, which fails without FFmpeg linked in.
+    # the host. The only runtime requirement is glibc/libstdc++.
     node test/smoke.js
     node test/registration.js
     node test/frames.js

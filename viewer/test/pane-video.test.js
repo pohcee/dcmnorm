@@ -33,6 +33,10 @@ test("the note names the damaged frame on screen, else lists what is damaged or 
   const damaged = [{ frameIndex: 11, reason: "a slice is broken" }];
   assert.equal(V.note(status({ damagedFrames: damaged }), 11), "Frame 12 is damaged and can't be shown: a slice is broken.");
   assert.equal(V.note(status({ damagedFrames: damaged }), 3), "Frame 12 is damaged and can't be shown.");
+  // The reason counts frames from 0 and the pane from 1, and both are in one sentence.
+  const predicted = [{ frameIndex: 18, reason: "it is predicted from frame 17, which is damaged" }];
+  assert.equal(V.note(status({ damagedFrames: predicted }), 18), "Frame 19 is damaged and can't be shown: it is predicted from frame 18, which is damaged.");
+  assert.equal(V.damageOf(status({ damagedFrames: predicted }), 17), null);
   const many = [1, 2, 3, 4, 5, 6, 7].map((frameIndex) => ({ frameIndex, reason: "x" }));
   assert.equal(V.note(status({ damagedFrames: many }), 20), "7 frames are damaged and can't be shown: 2, 3, 4, 5, 6 and 2 more.");
   assert.equal(V.note(status({ incomplete: "its end is missing", declaredFrames: 40 }), 0), "This video is incomplete: its end is missing. The file says 40 frames, the video has 30.");

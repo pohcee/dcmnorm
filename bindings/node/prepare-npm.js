@@ -10,7 +10,7 @@
 // types, and lists one optionalDependency per platform package `@dcmnorm/<platform>`, each of
 // which holds only that platform's .node and declares os/cpu/libc, so npm installs just the one
 // that fits the machine. The platform package dirs are generated under npm/ (not committed) and
-// the repository LICENSE is copied into every package.
+// the repository LICENSE and NOTICE are copied into every package.
 //
 // napi generates index.js with platform packages named `<package name>-<platform>`
 // (`dcmnorm-linux-x64-gnu`) and has no setting for a scope of their own, so this rewrites those
@@ -83,7 +83,9 @@ function main() {
     return PLATFORMS[triple];
   });
   const binary = (p) => `${pkg.napi.binaryName}.${p.name}.node`;
-  const license = path.join(ROOT, "..", "..", "LICENSE");
+  const copyLicences = (dir) => {
+    for (const name of ["LICENSE", "NOTICE"]) fs.copyFileSync(path.join(ROOT, "..", "..", name), path.join(dir, name));
+  };
 
   fs.rmSync(NPM_DIR, { recursive: true, force: true });
   for (const p of platforms) {
@@ -99,7 +101,7 @@ function main() {
       repository: pkg.repository,
       bugs: pkg.bugs,
       main: binary(p),
-      files: [binary(p)],
+      files: [binary(p), "NOTICE"],
       os: [p.os],
       cpu: [p.cpu],
       ...(p.libc ? { libc: [p.libc] } : {}),
@@ -112,12 +114,12 @@ function main() {
       `${ICON}\n\n# \`${sub.name}\`\n\nThe ${p.name} native addon of [\`${pkg.name}\`](https://www.npmjs.com/package/${pkg.name}). ` +
         `Install \`${pkg.name}\`, which depends on this package on matching platforms.\n`,
     );
-    fs.copyFileSync(license, path.join(dir, "LICENSE"));
+    copyLicences(dir);
     const target = path.join(dir, binary(p));
     if (placeholder) fs.writeFileSync(target, "");
     else fs.copyFileSync(path.join(artifacts, binary(p)), target);
   }
-  fs.copyFileSync(license, path.join(ROOT, "LICENSE"));
+  copyLicences(ROOT);
 
   const expectedDeps = Object.fromEntries(platforms.map((p) => [`${SCOPE}/${p.name}`, pkg.version]));
   assert.deepStrictEqual(
@@ -130,13 +132,13 @@ function main() {
 
   assert.ok(fs.readFileSync(path.join(ROOT, "README.md"), "utf8").startsWith(ICON + "\n"), "README.md must start with the icon line");
   const main = packFiles(ROOT);
-  assert.deepStrictEqual(main.files, ["LICENSE", "README.md", "dcmnorm.d.ts", "dcmnorm.js", "dicom-constants.d.ts", "dicom-constants.js", "index.d.ts", "index.js", "package.json"], `${pkg.name} contents`);
+  assert.deepStrictEqual(main.files, ["LICENSE", "NOTICE", "README.md", "dcmnorm.d.ts", "dcmnorm.js", "dicom-constants.d.ts", "dicom-constants.js", "index.d.ts", "index.js", "package.json"], `${pkg.name} contents`);
   console.error(`${pkg.name}@${pkg.version}: ${main.files.join(", ")} (${main.size} bytes packed)`);
   for (const p of platforms) {
     const dir = path.join(NPM_DIR, p.name);
     const sub = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
     const packed = packFiles(dir);
-    assert.deepStrictEqual(packed.files, ["LICENSE", "README.md", binary(p), "package.json"], `${sub.name} contents`);
+    assert.deepStrictEqual(packed.files, ["LICENSE", "NOTICE", "README.md", binary(p), "package.json"], `${sub.name} contents`);
     if (!placeholder) assert.ok(fs.statSync(path.join(dir, binary(p))).size > 0, `${sub.name}: empty .node`);
     console.error(`${sub.name}@${sub.version} [${sub.os}/${sub.cpu}${sub.libc ? "/" + sub.libc : ""}]: ${packed.files.join(", ")} (${packed.size} bytes packed)`);
   }

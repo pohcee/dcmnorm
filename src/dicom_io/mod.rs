@@ -152,8 +152,8 @@ pub use movie::{
 #[cfg(all(feature = "video-codec", not(target_arch = "wasm32")))]
 pub use movie::{write_dicom_video, write_movie_file};
 pub use mpeg::{
-    prepare_video_for_rendering, video_conversion_note, video_frame_count_note,
-    video_redaction_note, VideoFrameClaim,
+    refuse_read_only, video_conversion_note, video_frame_count_note, video_redaction_note,
+    VideoFrameClaim,
 };
 pub use region::{plane_params_for_region, Region};
 #[cfg(not(target_arch = "wasm32"))]
