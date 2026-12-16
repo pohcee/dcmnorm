@@ -70,6 +70,44 @@ test("a series selected atEnd opens on its last image and that image's last fram
   assert.deepEqual(renders[1], [0, 0]);
 });
 
+test("a series the reader steps to makes the pane theirs, also when a thumbnail still loading then fails", async () => {
+  const VC = load();
+  const { ViewportGrid } = require("../src/viewer/viewport-grid.js");
+  const series = (uid) => ({ seriesInstanceUID: uid, modality: "CR", instances: [image(uid)] });
+  const pane = Object.create(VC.prototype);
+  Object.assign(pane, {
+    studyEntry: { seriesList: [series("1"), series("2"), series("3")] },
+    seriesIndex: 0,
+    userAssigned: false,
+    _paneWindowGone: () => false,
+    _clearLoadFailure() {},
+    clearReserved() {},
+    applyDefaultFrameRateForSelection() {},
+    _setDisplayRuleNow() {},
+    clearViewport() {},
+    isImageSelectionActive: () => true,
+    setViewerToolMode() {},
+    renderCurrentSeriesImage: async () => {},
+    onSelectionChanged() {},
+    paintToolbar() {},
+  });
+  await pane._selectSeriesIndex(1);
+  assert.equal(pane.userAssigned, false, "a selection of the viewer's own claims nothing");
+  pane.navigateSeries(5); // past the last series: no step
+  assert.equal(pane.userAssigned, false);
+
+  let fail;
+  const grid = Object.create(ViewportGrid.prototype);
+  const other = new Promise((resolve, reject) => { fail = reject; });
+  Object.assign(grid, { controllers: [pane], studyStore: { getEntry: () => null, getOrLoadStudy: () => other } });
+  const dropped = grid.activateSeriesInPane(0, "other", 0);
+  pane.navigateSeries(1);
+  assert.equal(pane.seriesIndex, 2);
+  fail(new Error("the study did not load"));
+  await assert.rejects(dropped);
+  assert.equal(pane.userAssigned, true);
+});
+
 test("a series list carries ConversionType on each instance record", () => {
   const ss = require("../src/viewer/study-store.js");
   const list = ss.buildSeriesList({

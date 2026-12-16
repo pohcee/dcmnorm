@@ -55,8 +55,8 @@ class PaneLinkController {
     // in, and that pane's plgPaneLinkDescriptor at the time (what decides who shares it).
     this.crosshairs = [];
     // Reference lines: only those of `lineSource`, the pane last scrolled or last clicked with the crosshair (null
-    // until there is one, and again when it leaves the link: the active pane's), unless `linesFromEveryPane` (the Link panel's choice). Panes of
-    // parallel planes draw nothing of each other.
+    // until there is one, and again when it leaves the link: the active pane's), unless `linesFromEveryPane` (the Link
+    // panel's choice). Panes of parallel planes draw nothing of each other.
     this.lineSource = null;
     this.linesFromEveryPane = false;
     // The frame graph and what fills it. PaneRegistration is absent in tests that load only
@@ -396,8 +396,8 @@ class PaneLinkController {
   // selections change (layout change, series switch, a pane becoming active) so overlays never
   // show a stale plane. Panes of parallel planes draw nothing of each other (no ring); the lines of crossing
   // planes and the crosshair's marker stay, the lines only from the pane last scrolled or clicked unless
-  // linesFromEveryPane (before the first scroll or click, those of the active pane). Each pane's color tag (setPaneLinkColor)
-  // says which pane a line or marker in that color belongs to.
+  // linesFromEveryPane (before the first scroll or click, those of the active pane). Each pane's color tag
+  // (setPaneLinkColor) says which pane a line or marker in that color belongs to.
   refreshOverlays() {
     this._refreshing = true;
     try {

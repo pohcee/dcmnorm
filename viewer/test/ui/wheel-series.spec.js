@@ -1,5 +1,7 @@
+const fs = require("node:fs");
+const path = require("node:path");
 const { test, expect } = require("./fixtures");
-const { openA1Series } = require("./write-helpers");
+const { openA1Series, openFolder } = require("./write-helpers");
 // The wheel across series (src/viewer/wheel-series.js) on the synthetic study A1: Series 3 is one RGB image.
 const where = (page) => page.evaluate(() => {
   const c = DV.viewportGrid.activeController;
@@ -79,4 +81,69 @@ test("a horizontal swipe does not zoom in the Zoom tool either", async ({ page }
   expect(await zoom()).toBe(before);
   await page.mouse.wheel(0, -120);
   await expect.poll(zoom).toBeGreaterThan(before);
+});
+
+// A host with a reading station of one screen, which may not see the screens until the reader allows it.
+async function stationHost(page) {
+  await page.addInitScript(() => {
+    window.name = "reading-primary";
+    let allowed = false;
+    window.DVReadingStation = {
+      PRIMARY_WINDOW: "reading-primary",
+      isChromeless: () => false,
+      isSupported: () => true,
+      permissionState: async () => (allowed ? "granted" : "prompt"),
+      getScreens: async ({ prompt }) => {
+        allowed = allowed || prompt;
+        return allowed ? { screens: [{}] } : null;
+      },
+      resolve: () => ({ primary: { name: "Main", mmPerPx: 0.25 }, secondaries: [] }),
+      load: () => ({ stations: {} }),
+      summary: () => "Main",
+    };
+  });
+}
+
+// Opens study A1 with two series of one image, as the protocol hangs it: nothing is clicked.
+async function openTwoImages(page, dir) {
+  const F = await import(path.join(__dirname, "../fixtures.mjs"));
+  const files = F.makeViewerFixtures(await F.loadWasm(), { patient: "A" });
+  fs.mkdirSync(dir, { recursive: true });
+  for (const [name, file] of [["CT", "A1S1/I1"], ["US", "A1S3/I1"]]) {
+    fs.writeFileSync(path.join(dir, name), files.find((f) => f.path.endsWith(file)).bytes);
+  }
+  await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
+  await openFolder(page, dir);
+  await expect(page.locator(".viewport-pane.active .hud-quality")).toHaveText(/lossless|lossy/i, { timeout: 30000 });
+}
+
+for (const how of ["the wheel", "the next and previous series buttons"]) {
+  test(`a series reached by ${how} stays when the reading station resolves later`, async ({ page }, testInfo) => {
+    await stationHost(page);
+    await openTwoImages(page, testInfo.outputPath("study"));
+    const hung = (await where(page)).index;
+    const step = hung === 0 ? 1 : -1;
+    if (how === "the wheel") {
+      await aim(page);
+      await page.mouse.wheel(0, 120 * step);
+    } else {
+      // dispatchEvent: the bar that offers "Allow window management" lies over the toolbar.
+      await page.locator(step > 0 ? "#btn-nav-series-next" : "#btn-nav-series-prev").dispatchEvent("click");
+    }
+    await expect.poll(() => where(page).then((w) => w.index)).toBe(hung + step);
+    await page.locator(".surface-bar-grant").click();
+    await expect(page.locator(".surface-bar")).toHaveCount(0);
+    expect(await page.evaluate(() => DV.viewportGrid.surfaceCalibration())).toBe(0.25); // it did resolve
+    await page.waitForTimeout(500);
+    expect((await where(page)).index).toBe(hung + step);
+  });
+}
+
+test("an untouched pane takes the protocol's series when the station resolves", async ({ page }, testInfo) => {
+  await stationHost(page);
+  await openTwoImages(page, testInfo.outputPath("study"));
+  const hung = (await where(page)).index;
+  await page.evaluate((index) => DV.viewportGrid.activeController._selectSeriesIndex(index), 1 - hung);
+  await page.locator(".surface-bar-grant").click();
+  await expect.poll(() => where(page).then((w) => w.index)).toBe(hung);
 });

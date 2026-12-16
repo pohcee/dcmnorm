@@ -5820,7 +5820,7 @@ class ViewportController {
     if (!this.studyEntry || this.seriesIndex < 0) return;
     const newIndex = this.seriesIndex + delta;
     if (newIndex < 0 || newIndex >= this.studyEntry.seriesList.length) return;
-    this._selectSeriesIndex(newIndex).catch((error) => {
+    this._selectSeriesIndex(newIndex, { byReader: true }).catch((error) => {
       console.error(error);
       this.setStatusText(error.message || "Series navigation failed");
     });
@@ -5891,11 +5891,17 @@ class ViewportController {
   // the public loadStudySeries() and by internal navigation (Presentation State activation,
   // SR/KOS image-reference jumps).
   // `atEnd`: the series opens on its last image and that image's last frame (the wheel going back across a series).
-  async _selectSeriesIndex(index, { atEnd = false } = {}) {
+  // `byReader`: the reader stepped here, so the pane is theirs (userAssigned): the hanging protocol doesn't fill it
+  // again by itself, also when a thumbnail still loading fails (ViewportGrid.activateSeriesInPane).
+  async _selectSeriesIndex(index, { atEnd = false, byReader = false } = {}) {
     const seriesList = this.studyEntry ? this.studyEntry.seriesList : [];
     if (index < 0 || index >= seriesList.length) return Promise.resolve();
     // A pane of a window that just closed (its surface is removed on the next poll): nothing can show there.
     if (this._paneWindowGone()) return Promise.resolve();
+    if (byReader) {
+      this.userAssigned = true;
+      this._readerAttempt = (this._readerAttempt || 0) + 1;
+    }
 
     if (this.selectedPresentationStateSopUid && this.activePresentationStateSeriesIndex !== index) {
       this._clearActivePresentationStateInternal();

@@ -2,13 +2,13 @@
  * Wheel across series. At the last image of a projection X-ray series (CR, DX, MG, IO, PX, RG) or of a series of one
  * image, the wheel goes on to the next series that has images; at the first image it goes back to the previous series'
  * last. Stacks (CT, MR, ...) and series of multi-frame images (tomosynthesis, multi-frame PX or RG) stop at their ends,
- * also while cine plays. Reports, key-image views, presentation states, documents and scanned paperwork are passed over:
- * modality DOC, and Secondary Capture objects of Conversion Type SD whatever the modality (saved images and reformats,
- * modality SC or OT, are landed on). One series per flick: after a crossing the pane ignores the wheel while the series
- * loads, and until both WS_LOCKOUT_MS have passed since it loaded and WS_QUIET_MS since the last wheel event (a flick's
- * momentum goes on for a second or more; a change of direction does not end it). A selection by anything else
- * (the series panel, a drop, a hanging) ends the wait at once, and a load that does not settle in WS_LOAD_TIMEOUT_MS no
- * longer holds the wheel. A Scroll drag is unchanged (it never calls this).
+ * also while cine plays. Reports, key-image views, presentation states, documents and scanned paperwork are passed
+ * over: modality DOC, and Secondary Capture objects of Conversion Type SD whatever the modality (saved images and
+ * reformats, modality SC or OT, are landed on). One series per flick: after a crossing the pane ignores the wheel while
+ * the series loads, and until both WS_LOCKOUT_MS have passed since it loaded and WS_QUIET_MS since the last wheel event
+ * (a flick's momentum goes on for a second or more; a change of direction does not end it). A selection by anything
+ * else (the series panel, a drop, a hanging) ends the wait at once, and a load that does not settle in
+ * WS_LOAD_TIMEOUT_MS no longer holds the wheel. A Scroll drag is unchanged (it never calls this).
  *
  * Classic script, loaded before viewport-controller.js, which calls DV.wsHandleWheel from its wheel listener;
  * module.exports under node for tests. State is per pane, kept here, not on the controller.
@@ -34,17 +34,30 @@ function wsModality(series) {
   return String((series && series.modality) || "").trim().toUpperCase();
 }
 
-const wsText = (value) => String(Array.isArray(value) ? value[0] : value && typeof value === "object" && "Value" in value ? wsText(value.Value) : value == null ? "" : value).trim().toUpperCase();
-const wsFrames = (instance) => Math.max(1, Math.floor(Number(Array.isArray(instance.numberOfFrames) ? instance.numberOfFrames[0] : instance.numberOfFrames)) || 1);
+// A value as study metadata has it: plain, the first of a list, or of a DICOM JSON element.
+function wsText(value) {
+  if (Array.isArray(value)) return String(value[0]).trim().toUpperCase();
+  if (value && typeof value === "object" && "Value" in value) return wsText(value.Value);
+  return String(value == null ? "" : value).trim().toUpperCase();
+}
 
-const wsIsSecondaryCapture = (uid) => { const text = String(uid || "").trim(); return text === WS_SC_SOP_CLASS || text.startsWith(`${WS_SC_SOP_CLASS}.`); };
+function wsFrames(instance) {
+  const count = Array.isArray(instance.numberOfFrames) ? instance.numberOfFrames[0] : instance.numberOfFrames;
+  return Math.max(1, Math.floor(Number(count)) || 1);
+}
+
+function wsIsSecondaryCapture(uid) {
+  const text = String(uid || "").trim();
+  return text === WS_SC_SOP_CLASS || text.startsWith(`${WS_SC_SOP_CLASS}.`);
+}
 
 // A scanned page or document: modality DOC, or images that are all Secondary Capture of Conversion Type SD (scanned
 // document), whatever the modality says.
 function wsIsPaperwork(series) {
   if (wsModality(series) === "DOC") return true;
   const images = wsImages(series);
-  return images.length > 0 && images.every((inst) => wsIsSecondaryCapture(inst.sopClassUID) && wsText(inst.conversionType) === "SD");
+  const isScan = (inst) => wsIsSecondaryCapture(inst.sopClassUID) && wsText(inst.conversionType) === "SD";
+  return images.length > 0 && images.every(isScan);
 }
 
 // Whether the wheel may land on this series.
@@ -76,7 +89,10 @@ function wsHandleWheel(controller, direction) {
   if (!direction) return false;
   const now = wsClock.now();
   let state = wsStates.get(controller);
-  if (!state) wsStates.set(controller, (state = { loading: false, locked: false, token: 0, loadingSince: 0, settledAt: 0, lastEvent: 0, count: 0 }));
+  if (!state) {
+    state = { loading: false, locked: false, token: 0, loadingSince: 0, settledAt: 0, lastEvent: 0, count: 0 };
+    wsStates.set(controller, state);
+  }
   if (state.loading || state.locked) {
     if (controller._seriesSelectionCount !== state.count) {
       // Someone else chose a series: this crossing is no longer the pane's business.
@@ -101,7 +117,8 @@ function wsHandleWheel(controller, direction) {
   }
   if (controller.stepImageSelection(direction)) return true;
   if (!controller.studyEntry || controller.seriesIndex < 0 || !controller.selectedSeries) return false;
-  if ((controller.tileMode && controller.tileMode.active) || (typeof controller._slideOwnsPane === "function" && controller._slideOwnsPane())) return false;
+  if (controller.tileMode && controller.tileMode.active) return false;
+  if (typeof controller._slideOwnsPane === "function" && controller._slideOwnsPane()) return false;
   if (!controller.isImageSelectionActive() || !wsMayLeave(controller.selectedSeries)) return false;
   const target = wsTargetIndex(controller.studyEntry.seriesList || [], controller.seriesIndex, direction);
   if (target < 0) return false;
@@ -113,7 +130,7 @@ function wsHandleWheel(controller, direction) {
   let pending;
   try {
     // Backwards the selection itself starts at the last image and frame: one render, nothing to follow up.
-    pending = controller._selectSeriesIndex(target, { atEnd: direction < 0 });
+    pending = controller._selectSeriesIndex(target, { atEnd: direction < 0, byReader: true });
   } catch (error) {
     pending = Promise.reject(error);
   }
@@ -134,7 +151,10 @@ function wsHandleWheel(controller, direction) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { WS_LOCKOUT_MS, WS_QUIET_MS, WS_LOAD_TIMEOUT_MS, wsClock, wsIsPaperwork, wsIsLanding, wsMayLeave, wsTargetIndex, wsHandleWheel };
+  module.exports = {
+    WS_LOCKOUT_MS, WS_QUIET_MS, WS_LOAD_TIMEOUT_MS, wsClock,
+    wsIsPaperwork, wsIsLanding, wsMayLeave, wsTargetIndex, wsHandleWheel,
+  };
 }
 
 // What other files use.
