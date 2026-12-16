@@ -7,7 +7,8 @@
 //   storage.opened                                      the handles open now
 //   storage.disk                                        disks.js
 //   storage.relate(uid, summaries)                      what related(uid) answers
-//   storage.clear(uid)                                  the study and its files are deleted; rejects while one of them is open
+//   storage.clear(uid)                                  the study and its files are deleted, and related() doesn't name it any more;
+//                                                       rejects while one of them is open
 
 import { memoryDisk } from "./disks.js";
 
@@ -279,7 +280,7 @@ class FakeHandle {
 
 export function createFakeStorage({ disk = memoryDisk(), contract = CONTRACT } = {}) {
   const studies = new Map();
-  const related = new Map();
+  const related = new Map(); // studyUid -> {summaries, cleared: the studies that were deleted since}
   const storage = {
     contract,
     disk,
@@ -290,17 +291,18 @@ export function createFakeStorage({ disk = memoryDisk(), contract = CONTRACT } =
       return studies.get(studyUid);
     },
     relate(studyUid, summaries) {
-      related.set(studyUid, summaries);
+      related.set(studyUid, { summaries, cleared: new Set() });
     },
     async clear(studyUid) {
       const study = studies.get(studyUid);
-      if (!study) return;
       let failed = null;
-      for (const name of [...study.written]) {
+      for (const name of study ? [...study.written] : []) {
         await disk.remove(name).then(() => study.written.delete(name), (error) => (failed = error));
       }
       if (failed) throw failed;
       studies.delete(studyUid);
+      related.delete(studyUid);
+      for (const { cleared } of related.values()) cleared.add(studyUid);
     },
     async open(studyUid, { signal } = {}) {
       const study = studies.get(studyUid);
@@ -314,7 +316,8 @@ export function createFakeStorage({ disk = memoryDisk(), contract = CONTRACT } =
       return handle;
     },
     async related(studyUid) {
-      return clone((await related.get(studyUid)) || []);
+      const { summaries, cleared } = related.get(studyUid) || { summaries: [], cleared: new Set() };
+      return clone((await summaries).filter((s) => !cleared.has(s.studyInstanceUID)));
     },
   };
   return storage;

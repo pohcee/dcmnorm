@@ -113,6 +113,28 @@ test("what an earlier run left is cleared first, and a clear() that rejects at t
   assert.match(kept.note, /clear\(\) .*the disk says no/);
 });
 
+test("a second run over the same storage passes like the first", async () => {
+  const { fakeHost, memoryDisk, runConformance } = await load();
+  const host = fakeHost({ disk: memoryDisk() });
+  for (const round of [1, 2]) {
+    const failed = (await runConformance({ host, timeout: 1500 })).filter((r) => r.ok === false);
+    assert.deepEqual(failed, [], `run ${round}`);
+  }
+});
+
+test("a file of a part that nobody could see is said to be not checked by `clear`, and so is a lock that can't be had", async () => {
+  const { RIGHT } = await load();
+  const [whole] = await run(RIGHT["an object is announced when all of it is there"].make, { only: ["clear"], timeout: 8000 });
+  assert.equal(whole.ok, true, whole.error);
+  assert.match(whole.note, /not checked: whether clear\(\) deletes the file of a part/);
+  const [unlocked] = await run((host) => {
+    const { write } = host.storage.disk;
+    host.storage.disk.write = async (...args) => Object.assign(await write(...args), { createSyncAccessHandle: async () => Promise.reject(new Error("no")) });
+  }, { only: ["clear"] });
+  assert.equal(unlocked.ok, true, unlocked.error);
+  assert.match(unlocked.note, /not checked: whether clear\(\) rejects while a file is open/);
+});
+
 test("a storage that is slow passes, and the result says how long it took", async () => {
   const [late] = await run((host) => {
     const { revoke } = host;
@@ -139,4 +161,20 @@ test("clear() of the fake storage deletes one study's files and leaves the other
   await assert.rejects(gone.getFile(), { name: "NotFoundError" });
   assert.equal((await stays.getFile()).size > 0, true);
   await assert.rejects(host.storage.open(one.studyUid), { code: "DV_STUDY_NOT_FOUND" });
+});
+
+test("related() of the fake storage doesn't name a study that was cleared", async () => {
+  const { createFakeStorage, summaryOf, syntheticStudy } = await load();
+  const storage = createFakeStorage();
+  const [one, near, far] = [1, 2, 3].map((n) => syntheticStudy(n));
+  const [a, b] = [near, far].map(({ studyUid, objects }) => summaryOf(studyUid, objects));
+  storage.study(near.studyUid).list(near.objects);
+  for (const named of [[a, b], Promise.resolve([a, b])]) {
+    storage.relate(one.studyUid, named);
+    assert.deepEqual((await storage.related(one.studyUid)).map((s) => s.studyInstanceUID), [near.studyUid, far.studyUid]);
+    await storage.clear(near.studyUid);
+    assert.deepEqual((await storage.related(one.studyUid)).map((s) => s.studyInstanceUID), [far.studyUid]);
+  }
+  await storage.clear(far.studyUid); // nothing of it was stored
+  assert.deepEqual(await storage.related(one.studyUid), []);
 });

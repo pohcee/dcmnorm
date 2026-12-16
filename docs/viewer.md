@@ -41,9 +41,9 @@ Tests:
 - `npm run test:ui`: the Playwright tests, in Chromium.
 - `DV_UITEST_SITE=dist/site npm run test:ui`: the Playwright tests against a built site.
 - `DV_CONFORMANCE=all npm run test:ui -- test/ui/conformance.spec.js`: the conformance suite over every right and every
-  faulty storage there is, each with every case (about 6 minutes). Without the variable a run has the right storages, each
-  with the cases that its habit can touch, and one fault for each case that looks at the viewer. No workflow sets it: run it
-  after a change to `src/testing` or to the storage source.
+  faulty storage there is, each with every case (6 to 9 minutes). Without the variable a run has the right storages, each
+  with the cases that its habit can touch, and each fault that the viewer is needed to find, with its own case. No workflow
+  sets it: run it after a change to `src/testing` or to the storage source.
 
 ## Browser requirements
 
@@ -349,10 +349,10 @@ your `headers()` gives it) and `bytes` (the whole Part 10 file). A method may re
 
 | Method | What has to have happened in the storage |
 | --- | --- |
-| `list(studyUid, objects, { summary, listing })` | The objects are known, with their headers and none of their bytes. Called again for the same study, it adds objects; `listing` is "partial" or "complete" from then on |
+| `list(studyUid, objects, { summary, listing })` | The objects are known, with their headers and none of their bytes. Called again for the same study, it adds objects; `listing` is "partial" or "complete" from then on. After `clear` it is a new study that the person may see, also where it was taken back before: the suite's UIDs are the same in every run |
 | `arrive(object, available)` | The first `available` bytes are there, counted from the start of the file, not from the last call; without the number, all of them. If you don't announce parts, do so when all have come |
-| `revoke(studyUid, reason)` | The person may not see the study any more: every open handle is told `revoked`, and `open` refuses it |
-| `clear(studyUid)` | The study is gone, with every file that was ever its own. Rejects while one of them is open |
+| `revoke(studyUid, reason)` | The person may not see the study any more: every open handle is told `revoked`, and `open` refuses it, with `DV_ACCESS_DENIED`, or with `DV_STUDY_NOT_FOUND` if you delete it |
+| `clear(studyUid)` | The study is gone, with every file that was ever its own: also those of parts, and of objects that were replaced or removed. Rejects while one of them is open |
 | `replace(object)` | Another file came for the same object. `arrive(object)` follows |
 | `correct(studyUid, objects, { summary })` | The objects' headers and the summary were corrected. The files are the old ones |
 | `fail(object, error)` | The object can't be fetched. `arrive(object)` follows: a later attempt succeeded |
@@ -429,10 +429,10 @@ later is noticed then.
 | `removal` | the viewer, `remove` | A removed object stays in the list, as `removed` |
 | `revocation` | | Every open handle is told that a study was taken back, and `open` refuses it from then on |
 | `studies` | | Two studies that are open at once each give their own instances, headers and bytes |
-| `other-patient` | | `related()` doesn't name another patient's study. The viewer doesn't compare the patients: nobody else finds this |
+| `other-patient` | | `related()` doesn't name another patient's study. The viewer doesn't compare the patients: nobody else finds this. Tried are a patient with another name, ID and birth date, and one with the same name and another ID and birth date |
 | `related`, `priors` | `priors`: `relate` | `related()` answers with an empty list where there is nothing, and names only what `open` opens, also a study of which nothing is stored yet |
 | `demand`, `close`, `unknown` | | `demand()` takes every list; `close()` ends the handle; a study that isn't there is refused with a code |
-| `clear` | | Your `clear()` deletes the study, replaced files too, and rejects while a file is open. 7 and 9 find a file that was left open only by that |
+| `clear` | | Your `clear()` deletes the study, with the files of parts and of replaced and removed objects, and rejects while a file is open. 7 and 9 find a file that was left open only by that |
 
 - The cases that don't need the viewer also run without `mount` and `element`, in a test that has no page to show.
 - `note` of a case that passed is for you to read: something took more than a second, a part couldn't be checked, or no event
@@ -445,6 +445,8 @@ later is noticed then.
   window, that a person gets access back, transfer syntaxes other than Explicit VR Little Endian, and studies of a real
   size. Cases 4 and 5 of the contract's list need prepared assets, 8 a second window, 10 and 11 parts of the contract that
   the viewer doesn't have yet.
+- `other-patient` doesn't try a `related()` that goes by birth date and sex alone, or by an ID that two institutions gave to
+  two patients: test yourself how your storage decides who is the same.
 
 The rest of the entry point is for a host's other tests. `createFakeStorage` is a `StudyStorage` that keeps to the contract
 while a test makes its studies late, partial, damaged, failed or revoked, with events lost, repeated or delayed: for a host

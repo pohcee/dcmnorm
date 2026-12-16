@@ -174,8 +174,9 @@ interface StudyChanges {
 - A `removed` instance stays in the list, in that state, while the handle is open.
 - On `revoked` the viewer MUST clear every window at once (pixels, patient details, textures), end its workers so that every file
   handle is released within 2 s, and emit `closed`. The host may delete everything from then on.
-- After `revoked` every open handle of that study has been told, and `open` refuses the study with `DV_ACCESS_DENIED` until the
-  person may see it again. A host that gives access back does so by allowing `open` again, not through the old handle.
+- After `revoked` every open handle of that study has been told. With the reason `access` or `signed-out`, `open` then refuses
+  the study until the person may see it again: with `DV_ACCESS_DENIED`, or with `DV_STUDY_NOT_FOUND` where the host has deleted
+  it. A host that gives access back does so by allowing `open` again, not through the old handle.
 
 ### 3.3 Headers
 

@@ -23,7 +23,10 @@ export interface TestObject {
 /** How the suite gets objects into the storage under test. A method may return a promise, which is awaited. */
 export interface ConformanceHost {
   storage: StudyStorage;
-  /** The objects are known, with their headers and no bytes. Called again for a study: these are added. */
+  /**
+   * The objects are known, with their headers and no bytes. Called again for a study: these are added. After
+   * `clear` the person may see the study, also where it was taken back before.
+   */
   list(
     studyUid: string,
     objects: TestObject[],
@@ -31,7 +34,10 @@ export interface ConformanceHost {
   ): unknown;
   /** The object's first `available` bytes are there; left out, all of it is. */
   arrive(object: TestObject, available?: number): unknown;
-  /** The study is taken back: every open handle is told `revoked`, and `open` refuses the study. */
+  /**
+   * The study is taken back: every open handle is told `revoked`, and `open` refuses the study
+   * (DV_ACCESS_DENIED, or DV_STUDY_NOT_FOUND where it is deleted).
+   */
   revoke(studyUid: string, reason: "access"): unknown;
   /**
    * The study is gone, with every file that was ever its own. Rejects while one of them is open: by that the suite finds a file
@@ -133,7 +139,7 @@ export interface FakeStorage extends StudyStorage {
   study(studyUid: string): FakeStudy;
   /** What `related(studyUid)` answers. */
   relate(studyUid: string, summaries: StudySummary[] | Promise<StudySummary[]>): void;
-  /** Deletes the study and its files. Rejects while one of them is open. */
+  /** Deletes the study and its files, and `related()` doesn't name it any more. Rejects while one of them is open. */
   clear(studyUid: string): Promise<void>;
 }
 

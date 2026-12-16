@@ -130,6 +130,49 @@ export const FAULTS = {
       };
     },
   },
+  "a study that was taken back is refused as a fault of the storage": {
+    fails: ["revocation"],
+    error: /rejects with the code "DV_STORAGE_FAILED"/,
+    contract: /DV_ACCESS_DENIED.*DV_STUDY_NOT_FOUND/,
+    break_(host) {
+      const { open } = host.storage;
+      host.storage.open = (uid, more) => open(uid, more).catch((error) => {
+        throw error.code === "DV_ACCESS_DENIED" ? Object.assign(new Error("no"), { code: "DV_STORAGE_FAILED" }) : error;
+      });
+    },
+  },
+  "a handle that is closed ends the events of the study's other handles": {
+    fails: ["revocation"],
+    error: /told 0 of 2 open handles/,
+    contract: /every open handle of that study has been told/,
+    break_: (host) =>
+      handles(host, (handle) => {
+        const { close } = handle;
+        return {
+          close() {
+            close.call(handle);
+            for (const other of host.storage.opened) if (other.studyUid === handle.studyUid) other._listeners.clear();
+          },
+        };
+      }),
+  },
+  "a header has the name and ID of the patient whose study is open too": {
+    fails: ["studies"],
+    error: /two studies were open at once, and the header of .* has "SYNTHETIC\^GAMMA" as \(0010,0010\), the object "SYNTHETIC\^ALPHA"/,
+    contract: /Opening a prior is `open`/,
+    break_: (host) =>
+      handles(host, (handle) => {
+        const { headers } = handle;
+        return {
+          async *headers(sops) {
+            const other = [...host.storage.opened].find((h) => h.studyUid !== handle.studyUid);
+            const [item] = other ? studyOf(host, other.studyUid).items.values() : [];
+            const { "00100010": name, "00100020": id } = item ? item.given : {};
+            for await (const { sop, dicom } of headers.call(handle, sops)) yield { sop, dicom: item ? { ...dicom, "00100010": name, "00100020": id } : dicom };
+          },
+        };
+      }),
+  },
   "every handle answers for the study that was opened last": {
     fails: ["studies"],
     error: /the handle of the study \S+ \(SYNTHETIC\^ALPHA\) gives .* of SYNTHETIC\^GAMMA/,
@@ -147,20 +190,17 @@ export const FAULTS = {
       };
     },
   },
+  "related() goes by the patient's name alone": {
+    fails: ["other-patient"],
+    error: /names the study \S+ of SYNTHETIC\^ALPHA \(ID SYN-78, born 1981/,
+    contract: /same patient only/,
+    break_: (host) => relatedBy(host, (one, other) => one.patientName === other.patientName),
+  },
   "related() names every study there is": {
     fails: ["other-patient"],
-    error: /related\(\) of SYNTHETIC\^ALPHA's study names the study \S+ of SYNTHETIC\^GAMMA, another patient: a reader would see/,
+    error: /related\(\) of the study of SYNTHETIC\^ALPHA .* names the study \S+ of SYNTHETIC\^GAMMA \(ID SYN-77, born .*\), another patient: a reader would see/,
     contract: /same patient only/,
-    break_(host) {
-      const all = new Map();
-      const { list, clear } = host;
-      host.list = (uid, objects, more) => (all.set(uid, more.summary), list(uid, objects, more));
-      host.clear = async (uid) => {
-        await clear(uid);
-        all.delete(uid);
-      };
-      host.storage.related = async (uid) => [...all].filter(([other]) => other !== uid).map(([, summary]) => summary);
-    },
+    break_: (host) => relatedBy(host, () => true),
   },
   "a study that was closed can't be opened again": {
     fails: [9],
@@ -172,7 +212,12 @@ export const FAULTS = {
         if (had.has(uid)) throw Object.assign(new Error("the study is in use"), { code: "DV_STORAGE_FAILED" });
         const handle = await open(uid, more);
         const { close } = handle;
-        return Object.assign(handle, { close: () => (had.add(uid), close.call(handle)) });
+        return Object.assign(handle, {
+          close() {
+            close.call(handle);
+            if (![...host.storage.opened].some((h) => h.studyUid === uid)) had.add(uid);
+          },
+        });
       };
     },
   },
@@ -517,6 +562,36 @@ export const FAULTS = {
       };
     },
   },
+  "the file of a part is forgotten when a whole file takes its place": {
+    fails: ["clear"],
+    error: /clear\(\) resolved, and 1 of \d+ files of the study are still there/,
+    break_(host) {
+      const { arrive } = host;
+      host.arrive = async (object, available) => {
+        const study = studyOf(host, object.study);
+        const item = study.items.get(object.sop);
+        const { parts } = item;
+        if (available !== undefined || !parts.length || item.state.bytes === "complete") return arrive(object, available);
+        const name = `${object.sop}-whole`;
+        const handle = await study._write(name, object.bytes);
+        parts.forEach((p) => study.written.delete(p.name));
+        item.parts = [{ at: 0, handle, offset: 0, length: object.bytes.length, name }];
+        study._bytes(item, object.bytes.length);
+      };
+    },
+  },
+  "clear() leaves the files of a removed object": {
+    fails: ["clear"],
+    error: /clear\(\) resolved, and 1 of \d+ files of the study are still there/,
+    break_(host) {
+      const { remove } = host;
+      host.remove = (object) => {
+        const study = studyOf(host, object.study);
+        for (const { name } of study.items.get(object.sop).parts) study.written.delete(name);
+        remove(object);
+      };
+    },
+  },
   "clear() deletes the files and leaves the study": {
     fails: ["clear"],
     error: /clear\(\) resolved, and the study can still be opened, as SYNTHETIC\^ALPHA's/,
@@ -559,6 +634,18 @@ export const FAULTS = {
     },
   },
 };
+
+// related() names each other study of which same(summary, the asked one's) is true.
+function relatedBy(host, same) {
+  const all = new Map();
+  const { list, clear } = host;
+  host.list = (uid, objects, more) => (all.set(uid, more.summary), list(uid, objects, more));
+  host.clear = async (uid) => {
+    await clear(uid);
+    all.delete(uid);
+  };
+  host.storage.related = async (uid) => [...all].filter(([other, summary]) => other !== uid && same(summary, all.get(uid))).map(([, summary]) => summary);
+}
 
 function header(host, change) {
   handles(host, (handle) => {
@@ -672,6 +759,17 @@ export const RIGHT = {
   "revoked comes after 700 ms": {
     about: [7, "revocation"],
     make: (host) => studies(host, (study) => (study.deliver = (event, send) => (event.type === "revoked" ? void setTimeout(() => send(event), 700) : send(event)))),
+  },
+  "a study that is taken back is deleted at once": {
+    about: [7],
+    make(host) {
+      const { revoke, clear } = host;
+      const gone = (uid) => clear(uid).catch(() => void setTimeout(() => gone(uid), 50)); // once the viewer has let its files go
+      host.revoke = (uid, reason) => {
+        revoke(uid, reason);
+        return gone(uid);
+      };
+    },
   },
   "the summary follows a correction 1.5 s later": {
     about: ["correction"],

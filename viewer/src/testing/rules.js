@@ -11,7 +11,7 @@ export const RULES = Object.freeze({
   keeps: ["3.2", "Applying changes MUST keep what the reader is doing: pane contents, scroll position, window, zoom, measurements."],
   revoked: ["3.2", "On `revoked` the viewer MUST clear every window at once"],
   told: ["3.2", "After `revoked` every open handle of that study has been told"],
-  refused: ["3.2", "`open` refuses the study with `DV_ACCESS_DENIED` until the person may see it again"],
+  refused: ["3.2", "`open` then refuses the study until the person may see it again: with `DV_ACCESS_DENIED`, or with `DV_STUDY_NOT_FOUND` where the host has deleted it."],
   revocation: ["3", "`revoked` (§3.2) is the one exception."],
   content: ["3.1", "fingerprint of the file; changes if its bytes do"],
   newBytes: ["3.2", "An instance whose `content` changed has new bytes: drop what was decoded from the old ones."],
