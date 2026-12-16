@@ -364,6 +364,7 @@ test.describe("Save Movie", () => {
   });
 
   test("3D: the pane's size changes while the movie is made, the movie's does not", async ({ page, context }) => {
+    test.setTimeout(120000); // two whole turns
     await withEncoder(context, { slowMs: 60 });
     await openVolume(page);
     const before = await paneState(page);
