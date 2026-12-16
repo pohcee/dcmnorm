@@ -2,14 +2,17 @@ dcmnorm-viewer
 Copyright Jason Klotzer
 Licensed under the Apache License, Version 2.0. See LICENSE (in this package).
 
-This package ships the following third-party components, unmodified, under app/vendor/. Each one's licence text is
-the file(s) named below, shipped beside it. Two files are made from them, with the changes their first lines name:
-src/shell/jquery.js (jQuery and Bootstrap's JS, by scripts/build-jquery.mjs) and src/shell/viewer.css (Bootstrap's and
-Font Awesome's CSS, by scripts/build-css.mjs).
+The viewer contains the following third-party components, unmodified, under app/vendor/. Each one's licence text is
+the file(s) named below. Two files are made from them, with the changes their first lines name: src/shell/jquery.js
+(jQuery and Bootstrap's JS, by scripts/build-jquery.mjs) and src/shell/viewer.css (Bootstrap's and Font Awesome's CSS,
+by scripts/build-css.mjs). The npm package has only the files of each that are loaded, and all of these texts; its
+classic/ folder holds the same components inside its scripts and stylesheet, and the texts again.
 
 dcmnorm-wasm, the same version as this package (https://github.com/pohcee/dcmnorm)
   Path:    app/vendor/dcmnorm-wasm/
   Licence: Apache-2.0 -- app/vendor/dcmnorm-wasm/LICENSE; its decoders' copyright is in app/vendor/dcmnorm-wasm/NOTICE
+  Compiled into it: the Rust crates of licenses/dcmnorm-wasm.txt, each with its licence. This software is based in part
+  on the work of the Independent JPEG Group.
   A build of bindings/wasm/pkg/ from the same repository, copied in by `npm run sync-wasm`.
 
 jQuery 2.1.3 (https://jquery.com/)
@@ -24,7 +27,8 @@ Bootstrap 3.3.6 (https://getbootstrap.com/), CSS, JS and the Glyphicons Halfling
 
 Font Awesome Free 5.0.6 (https://fontawesome.com/), CSS and web fonts
   Path:    app/vendor/fontawesome-free-5.0.6/
-  Licence: icons CC BY 4.0, fonts SIL OFL 1.1, code MIT -- app/vendor/fontawesome-free-5.0.6/LICENSE.txt
+  Licence: icons CC BY 4.0, fonts SIL OFL 1.1, code MIT -- app/vendor/fontawesome-free-5.0.6/LICENSE.txt;
+           the full texts: licenses/font-awesome.txt
   Copyright Fonticons, Inc.
 
 pdf.js 5.7.284 (https://mozilla.github.io/pdf.js/), the prebuilt distribution
@@ -41,3 +45,4 @@ pdf.js 5.7.284 (https://mozilla.github.io/pdf.js/), the prebuilt distribution
     wasm/qcms (colour management)           MIT             app/vendor/pdfjs-5.7.284/wasm/LICENSE_QCMS
                                             BSD-2-Clause    app/vendor/pdfjs-5.7.284/wasm/LICENSE_PDFJS_QCMS
     wasm/quickjs-eval (QuickJS, Fabrice Bellard and Charlie Gordon)  MIT; pdf.js ships no separate licence file for it.
+                                            It isn't in the npm package.
