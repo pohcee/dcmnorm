@@ -10,19 +10,19 @@ name = "dcmnorm"
 # crate itself; "cdylib" is what maturin actually loads as the Python extension module.
 crate-type = ["cdylib", "rlib"]
 
-# Forwarded like bindings/node and bindings/java: FFmpeg is linked in, so `import dcmnorm`
-# handles the video transfer syntaxes without an `ffmpeg` command at run time. ffmpeg-codec builds
-# FFmpeg from source (Linux, macOS); Windows builds swap it for ffmpeg-codec-linked with vcpkg's
-# static FFmpeg (.github/workflows/release.yml, the bindings' Windows builds).
+# dcmnorm's codec features, forwarded explicitly (as in bindings/node and bindings/java) rather
+# than inherited through a plain path dependency, so that a build can leave one out. The last two are
+# old names, kept so that builds that ask for them keep video.
 [features]
-default = ["ffmpeg-codec", "jpeg-ls-codec", "jpeg-xl-codec", "jpeg2000-openjpeg-encode", "video-codec", "video-h264"]
-ffmpeg-codec = ["dcmnorm/ffmpeg-codec"]
-ffmpeg-codec-linked = ["dcmnorm/ffmpeg-codec-linked"]
+default = ["jpeg-ls-codec", "jpeg-xl-codec", "jpeg2000-openjpeg-encode", "video-codec", "video-h264", "video-hevc"]
 jpeg-ls-codec = ["dcmnorm/jpeg-ls-codec"]
 jpeg-xl-codec = ["dcmnorm/jpeg-xl-codec"]
 jpeg2000-openjpeg-encode = ["dcmnorm/jpeg2000-openjpeg-encode"]
 video-codec = ["dcmnorm/video-codec"]
 video-h264 = ["dcmnorm/video-h264"]
+video-hevc = ["dcmnorm/video-hevc"]
+ffmpeg-codec = ["dcmnorm/ffmpeg-codec"]
+ffmpeg-codec-linked = ["dcmnorm/ffmpeg-codec-linked"]
 
 [dependencies]
 dcmnorm = { path = "../..", default-features = false }
@@ -32,3 +32,7 @@ dcmnorm-object = { path = "../../crates/dcmnorm-object" }
 # README/Packaging section), rather than needing one wheel per Python minor version.
 pyo3 = { version = "0.23", features = ["abi3-py39"] }
 serde_json = "1.0"
+
+# Left off here as in the root Cargo.toml, which says why.
+[lints.clippy]
+result_large_err = "allow"

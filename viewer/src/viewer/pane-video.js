@@ -9,6 +9,7 @@
  *   note(status, frameIndex)              the sentence about damage for the frame on screen, or null: a damaged frame is
  *                                         black, so that frame is named with its reason; on a good frame the others are
  *                                         listed, with a cut-short stream and a wrong NumberOfFrames
+ *   damageOf(status, frameIndex)          why that frame is damaged, or null, with its frame numbers as the pane counts
  *   PlaybackClock(frame, count, fps, now) which frame is due at a time. A frame that could not be drawn in time is
  *                                         skipped, so that a video keeps its speed. due(now, current, isReady) -> the frame
  *                                         to draw, or null; shown, skipped and waits count
@@ -43,10 +44,16 @@
     return numbers.length > LISTED ? `${shown} and ${numbers.length - LISTED} more` : shown;
   }
 
+  // The decoders count frames from 0, also in "it is predicted from frame 18, which is damaged", and the pane from 1.
+  function damageOf(status, frameIndex) {
+    const here = status.damagedFrames.find((f) => f.frameIndex === frameIndex);
+    return here ? here.reason.replace(/\bfrom frame (\d+)/, (_, n) => `from frame ${Number(n) + 1}`) : null;
+  }
+
   function note(status, frameIndex) {
     if (!status) return null;
-    const here = status.damagedFrames.find((f) => f.frameIndex === frameIndex);
-    if (here) return `Frame ${frameIndex + 1} is damaged and can't be shown: ${here.reason}.`;
+    const reason = damageOf(status, frameIndex);
+    if (reason !== null) return `Frame ${frameIndex + 1} is damaged and can't be shown: ${reason}.`;
     const parts = [];
     const damaged = status.damagedFrames.map((f) => f.frameIndex + 1);
     if (damaged.length) parts.push(damaged.length === 1 ? `Frame ${damaged[0]} is damaged and can't be shown.` : `${damaged.length} frames are damaged and can't be shown: ${list(damaged)}.`);
@@ -123,5 +130,5 @@
     }
   }
 
-  return Object.freeze({ isVideo, needsOpen, applyInfo, note, PlaybackClock });
+  return Object.freeze({ isVideo, needsOpen, applyInfo, note, damageOf, PlaybackClock });
 });

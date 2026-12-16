@@ -7,7 +7,7 @@ the file(s) named below, shipped beside it.
 
 dcmnorm-wasm, the same version as this package (https://github.com/pohcee/dcmnorm)
   Path:    app/vendor/dcmnorm-wasm/
-  Licence: Apache-2.0 -- app/vendor/dcmnorm-wasm/LICENSE
+  Licence: Apache-2.0 -- app/vendor/dcmnorm-wasm/LICENSE; its decoders' copyright is in app/vendor/dcmnorm-wasm/NOTICE
   A build of bindings/wasm/pkg/ from the same repository, copied in by `npm run sync-wasm`.
 
 jQuery 2.1.3 (https://jquery.com/)

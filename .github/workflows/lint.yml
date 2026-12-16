@@ -44,18 +44,16 @@ jobs:
       - name: Install native dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config
+          sudo apt-get install -y build-essential
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_LINT_TOOLCHAIN }}
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: clippy
-        # Same crate set as release.yml's Test job: the bindings link FFmpeg built from source.
-        run: >-
-          cargo clippy --release --locked --workspace --all-targets
-          --exclude dcmnorm-node --exclude dcmnorm-python --exclude dcmnorm-java
-          -- -D warnings
+        # With the bindings: the release workflow builds their packages only for a tag, so this is
+        # what compiles the Python and Java ones on a pull request.
+        run: cargo clippy --release --locked --workspace --all-targets -- -D warnings
 
   clippy-wasm:
     name: clippy (wasm32)

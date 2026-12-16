@@ -1594,10 +1594,6 @@ impl DicomInstance {
     /// rendered), that per-frame attributes describe another number, that only one view of a stereo
     /// video is read or each frame holds both, or that the video is incomplete. `undefined` if
     /// there is nothing to say, the instance is no video, or its video stream can't be read.
-    ///
-    /// Not for HEVC in WebAssembly: its frames can't be counted here yet (counting them takes
-    /// FFmpeg, which this build does not have), so `undefined` for HEVC does not mean that the
-    /// video is healthy. The native bindings decode it in full to count, which takes time.
     #[wasm_bindgen(js_name = videoFrameCountNote)]
     pub fn video_frame_count_note(&self) -> Option<String> {
         dcm_video_frame_count_note(&self.object)
@@ -1982,10 +1978,6 @@ pub fn render_frame(
 /// a stereo video is read or each frame holds both, or that the video is incomplete. `undefined` if
 /// there is nothing to say, the data is no video, or its video stream can't be read. Throws if
 /// `bytes` can't be read as DICOM.
-///
-/// Not for HEVC in WebAssembly: its frames can't be counted here yet (counting them takes FFmpeg,
-/// which this build does not have), so `undefined` for HEVC does not mean that the video is
-/// healthy. The native bindings decode it in full to count, which takes time.
 #[wasm_bindgen(js_name = videoFrameCountNote)]
 pub fn video_frame_count_note(bytes: &[u8]) -> Result<Option<String>, JsError> {
     let object = read_dicom_bytes(bytes).map_err(to_js_err)?;

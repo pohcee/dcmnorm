@@ -1,7 +1,7 @@
 //! Video pixel data through our own codecs (`dcmnorm-video`): from a DICOM object to its stream and
 //! frames, from native frames to a stream, and which videos a transfer syntax allows.
 //!
-//! `mpeg.rs` decides what comes here and what goes to FFmpeg.
+//! The rest of the library comes here through `mpeg.rs`.
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -99,13 +99,11 @@ impl From<OpenError> for String {
 }
 
 /// The text of an error, with what helps where the file is valid but uses something that isn't read.
-/// FFmpeg may read it. It isn't asked, because its answer would depend on the machine.
 pub(crate) fn explained(error: &VideoError) -> String {
     match error {
         VideoError::Unsupported(_) => format!(
-            "{error}. dcmnorm can't read this video, with or without FFmpeg. What helps is to \
-             convert it first, with another tool, to 8-bit H.264 with 4:2:0 chroma, one frame size \
-             and BT.709 colours"
+            "{error}. dcmnorm can't read this video. What helps is to convert it first, with \
+             another tool, to 8-bit H.264 with 4:2:0 chroma, one frame size and BT.709 colours"
         ),
         _ => error.to_string(),
     }
@@ -145,6 +143,9 @@ pub(crate) fn open_typed(object: &DefaultDicomObject) -> Result<DicomVideo<'_>, 
     let uid = object.meta().transfer_syntax();
     let codec =
         video_codec_of(uid).ok_or_else(|| format!("unsupported video transfer syntax: {uid}"))?;
+    if let Some(reason) = mpeg::missing_decoder(uid) {
+        return Err(reason.into());
+    }
     let shape = Shape::of(object)?;
     // Frames are scaled to Rows and Columns, which a small file can set to anything.
     let limits = Limits::default();

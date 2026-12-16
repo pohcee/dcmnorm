@@ -21,7 +21,8 @@ extended-description = """\
 A DIMSE (DICOM network) client/server covering the same ground as dcmtk's \
 echoscu/storescu/findscu/movescu/storescp, built on this repository's own DICOM Upper Layer \
 implementation."""
-depends = "$auto, ca-certificates, ffmpeg"
+depends = "$auto, ca-certificates"
+license-file = ["../../NOTICE", "0"]
 section = "utils"
 priority = "optional"
 

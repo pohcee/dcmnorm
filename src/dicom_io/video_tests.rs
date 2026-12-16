@@ -1,5 +1,4 @@
-//! DICOM video through our own codecs, which need no FFmpeg. Only what is about the codecs that do is
-//! skipped without it.
+//! DICOM video through our own codecs.
 
 use std::path::PathBuf;
 
@@ -31,6 +30,11 @@ use super::{video_conversion_note, video_frame_count_note};
 #[cfg(feature = "video-h264")]
 #[path = "video_h264_tests.rs"]
 mod h264;
+
+/// HEVC, too.
+#[cfg(feature = "video-hevc")]
+#[path = "video_hevc_tests.rs"]
+mod hevc;
 
 const EXPLICIT: &str = "1.2.840.10008.1.2.1";
 const MAIN: &str = "1.2.840.10008.1.2.4.100";
@@ -119,6 +123,63 @@ fn raw_frame(object: &DefaultDicomObject, frame: usize) -> Result<Vec<u8>, Rende
         ..Default::default()
     };
     render_dicom_frame(object, RenderOutputFormat::Raw, &options).map(|f| f.bytes)
+}
+
+/// The frame number in the blocks along the top of a clip's frame.
+#[cfg(any(feature = "video-h264", feature = "video-hevc"))]
+fn marker(frame: &[u8], width: usize, samples: usize) -> usize {
+    (0..16.min(width / 16)).fold(0, |marker, bit| {
+        let middle = 8 * width + bit * 16 + 8;
+        marker | usize::from(frame[middle * samples] > 126) << bit
+    })
+}
+
+/// Every clip of a codec that is whole: the size, the attributes and each frame in its place. That
+/// covers 10 bits and 4:2:2, fields, all containers and 1088 coded lines for 1080. Returns how many
+/// there are.
+#[cfg(any(feature = "video-h264", feature = "video-hevc"))]
+fn reads_every_clip_of(codec: &str) -> u32 {
+    let mut read_clips = 0;
+    for entry in manifest() {
+        let damaged = !entry["damaged_frames"].as_array().unwrap().is_empty();
+        if entry["codec"] != codec || damaged {
+            continue;
+        }
+        let name = entry["dicom"].as_str().unwrap();
+        let object = read(&format!("video/{name}"));
+        assert_eq!(video_frame_count_note(&object), None, "{name}");
+        let native = to(&object, EXPLICIT);
+        let size = |key: &str| entry[key].as_u64().unwrap() as usize;
+        let (width, height, frames) = (size("width"), size("height"), size("frames"));
+        let grey = entry["grey"].as_bool().unwrap();
+        let samples = if grey { 1 } else { 3 };
+        assert_eq!(
+            text(&native, tags::NUMBER_OF_FRAMES).unwrap(),
+            frames.to_string(),
+            "{name}"
+        );
+        let expected = if grey { "MONOCHROME2" } else { "RGB" };
+        assert_eq!(
+            text(&native, tags::PHOTOMETRIC_INTERPRETATION).unwrap(),
+            expected,
+            "{name}"
+        );
+        for (tag, value) in [
+            (tags::BITS_ALLOCATED, 8),
+            (tags::BITS_STORED, 8),
+            (tags::HIGH_BIT, 7),
+            (tags::PIXEL_REPRESENTATION, 0),
+        ] {
+            assert_eq!(number(&native, tag), Some(value), "{name} {tag}");
+        }
+        let all = pixels(&native);
+        assert_eq!(all.len(), width * height * samples * frames, "{name}");
+        for (n, frame) in all.chunks(all.len() / frames).enumerate() {
+            assert_eq!(marker(frame, width, samples), n, "{name}");
+        }
+        read_clips += 1;
+    }
+    read_clips
 }
 
 fn psnr(a: &[u8], b: &[u8]) -> f64 {
@@ -1181,7 +1242,7 @@ fn one_frame_is_not_the_whole_video() {
     assert!(counters::segments_decoded() > 1);
 }
 
-/// What differs from the attributes is scaled to them, as FFmpeg was told to.
+/// What differs from the attributes is scaled to them.
 #[test]
 fn frames_are_scaled_to_rows_and_columns() {
     let mut object = clip("ipb_closed");
@@ -1377,10 +1438,8 @@ fn transfer_syntax_support_says_what_is_built_in() {
         assert!(!can_encode_transfer_syntax(&uid), "{uid}");
         assert!(!mpeg::can_encode_video(&uid), "{uid}");
         let native = base < 102 || cfg!(feature = "video-h264");
-        assert!(entry(&uid).can_decode_pixel_data || !native, "{uid}");
-        if native {
-            assert_eq!(video_engine_name_for(&uid), Some("builtin"));
-        }
+        assert_eq!(entry(&uid).can_decode_pixel_data, native, "{uid}");
+        assert_eq!(video_engine_name_for(&uid), Some("builtin"));
     }
     for uid in [H264, H264_42] {
         assert!(entry(uid).can_encode_pixel_data);
@@ -1482,12 +1541,14 @@ fn frames_beyond_number_of_frames_are_not_dropped() {
                 object.remove_element(tags::NUMBER_OF_FRAMES);
             }
         }
-        let message = refusal(&object, MAIN);
-        assert!(
-            message.contains("4 frames") && message.contains("NumberOfFrames"),
-            "{message}"
-        );
-        assert!(message.contains(declared.unwrap_or("no ")), "{message}");
+        for uid in [MAIN, H264] {
+            let message = refusal(&object, uid);
+            assert!(
+                message.contains("4 frames") && message.contains("NumberOfFrames"),
+                "{message}"
+            );
+            assert!(message.contains(declared.unwrap_or("no ")), "{message}");
+        }
     }
 
     // Bytes after the last frame that make no whole frame are left out on purpose, also where they
@@ -1565,6 +1626,7 @@ fn one_frame_is_singular() {
 }
 
 /// An MP4 clip in a program stream whose last video packet claims more than there is.
+#[cfg(any(feature = "video-h264", feature = "video-hevc"))]
 fn that_lost_its_end(name: &str, codec: VideoCodec) -> DefaultDicomObject {
     let mut object = read(&format!("video/{name}.dcm"));
     let mp4 = fragments(&object).concat();
@@ -1581,75 +1643,6 @@ fn that_lost_its_end(name: &str, codec: VideoCodec) -> DefaultDicomObject {
     }
     set_fragments(&mut object, vec![], vec![stream]);
     object
-}
-
-/// As with MPEG-2: one frame can be had despite the loss, the whole cannot.
-#[test]
-fn hevc_with_a_loss_gives_single_frames_only() {
-    let object = that_lost_its_end("hevc/hevc_small", VideoCodec::Hevc);
-    let message = refusal(&object, EXPLICIT);
-    assert!(message.contains("incomplete"), "{message}");
-    let options = RenderPipelineOptions::default();
-    for result in [
-        render_all_dicom_frames(&object, RenderOutputFormat::Raw, &options),
-        render_all_dicom_video_frames(&object, &options),
-    ] {
-        let message = result.map(|_| ()).unwrap_err().to_string();
-        assert!(message.contains("incomplete"), "{message}");
-    }
-
-    if !mpeg_engine_works() {
-        eprintln!("skipping the rest: no ffmpeg on PATH");
-        return;
-    }
-    let intact = read("video/hevc/hevc_small.dcm");
-    for frame in [0, 4] {
-        assert!(raw_frame(&object, frame).unwrap() == raw_frame(&intact, frame).unwrap());
-    }
-    assert!(matches!(
-        raw_frame(&object, 5),
-        Err(RenderError::InvalidFrameIndex {
-            requested: 5,
-            number_of_frames: 5
-        })
-    ));
-    let itself = "the frame that is rendered may itself be wrong";
-    let note = video_frame_count_note(&object).expect("a note");
-    assert!(note.contains("incomplete"), "{note}");
-    assert!(note.contains(itself), "{note}");
-    // As the command does it, with one decoding.
-    let (native, note) = super::prepare_video_for_rendering(object.clone(), true).unwrap();
-    let note = note.unwrap();
-    assert!(note.contains("incomplete"), "{note}");
-    // FFmpeg's count may be right and the frame all wrong.
-    assert!(note.contains(itself), "{note}");
-    assert!(raw_frame(&native, 4).unwrap() == raw_frame(&intact, 4).unwrap());
-    assert!(super::prepare_video_for_rendering(object, false).is_err());
-}
-
-/// HEVC still goes through FFmpeg: out of its MP4, with the same checks of the frame count, and also
-/// in several fragments.
-#[test]
-fn hevc_in_mp4_is_read_by_ffmpeg() {
-    if !mpeg_engine_works() {
-        eprintln!("skipping: no ffmpeg on PATH");
-        return;
-    }
-    let object = read("video/hevc/hevc_small.dcm");
-    assert_eq!(video_frame_count_note(&object), None);
-    let expected = pixels(&to(&object, EXPLICIT));
-    assert_eq!(expected.len(), 5 * 64 * 64 * 3);
-
-    let mut wrong = object.clone();
-    put_text(&mut wrong, tags::NUMBER_OF_FRAMES, VR::IS, "9");
-    let whole = fragments(&wrong).concat();
-    let (first, second) = whole.split_at((whole.len() / 3) & !1);
-    set_fragments(&mut wrong, vec![], vec![first.to_vec(), second.to_vec()]);
-    let note = video_frame_count_note(&wrong).expect("a note");
-    assert!(note.contains('9') && note.contains("5 frames"), "{note}");
-    let native = to(&wrong, EXPLICIT);
-    assert_eq!(text(&native, tags::NUMBER_OF_FRAMES).unwrap(), "5");
-    assert_eq!(pixels(&native), expected);
 }
 
 /// What `--check-dicom-logic` says of the pixels: each finding's rule and whether it is an error.
@@ -1849,45 +1842,39 @@ fn decoding_neither_adds_nor_removes_lossy_marks() {
     assert_eq!(lossy(&to(&object, HTJ2K)), some(marks));
 }
 
-/// The video is marked whoever has encoded it: we ourselves, or FFmpeg for HEVC.
 #[test]
-fn h264_and_hevc_are_marked_as_lossy() {
-    for (uid, name) in [(H264, "ISO_14496_10"), (HEVC, "ISO_23008_2")] {
-        if !can_encode_transfer_syntax(uid) {
-            eprintln!("skipping {uid}: no encoder here");
-            continue;
-        }
+#[cfg_attr(not(feature = "video-h264"), ignore = "takes video-h264")]
+fn h264_is_marked_as_lossy() {
+    for uid in [H264, H264_42] {
         let native = cine(320, 240, 3, 3);
         let encoded = to(&native, uid);
         let [flag, written, method] = lossy(&encoded);
         assert_eq!(flag.as_deref(), Some("01"));
-        assert_eq!(method.as_deref(), Some(name));
+        assert_eq!(method.as_deref(), Some("ISO_14496_10"));
         let written: f64 = written.unwrap().parse().unwrap();
         assert!((written / ratio(&native, &encoded) - 1.0).abs() < 0.001);
         assert_eq!(logic(&encoded), []);
-        if mpeg_engine_works() {
-            assert_eq!(lossy(&to(&encoded, EXPLICIT)), lossy(&encoded));
-        }
+        assert_eq!(lossy(&to(&encoded, EXPLICIT)), lossy(&encoded));
     }
 }
 
 /// A target that is only read is refused before the video is decoded for it.
 #[test]
-fn a_fragmentable_target_is_refused_at_once() {
+fn a_target_that_is_only_read_is_refused_at_once() {
     for uid in [
         "1.2.840.10008.1.2.4.100.1",
         "1.2.840.10008.1.2.4.102.1",
         "1.2.840.10008.1.2.4.103",
+        "1.2.840.10008.1.2.4.105",
+        "1.2.840.10008.1.2.4.106",
+        HEVC,
+        "1.2.840.10008.1.2.4.108",
     ] {
         counters::reset();
         let message = refusal(&clip("ipb_closed"), uid);
         assert!(message.contains("does not write it"), "{message}");
         assert_eq!(counters::segments_decoded(), 0, "{uid}");
     }
-}
-
-fn mpeg_engine_works() -> bool {
-    cfg!(feature = "ffmpeg-codec-linked") || super::io::ffmpeg_available()
 }
 
 /// Bytes that are no MPEG-2, or valid MPEG-2 that is not read, are not silent in the logic check.
@@ -2161,6 +2148,7 @@ fn as_rgb(grey: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+#[cfg_attr(not(feature = "video-h264"), ignore = "takes video-h264")]
 fn h264_dicom_holds_the_frames_as_colour_in_mp4() {
     for (uid, samples) in [(H264, 1), (H264, 3), (H264_42, 1)] {
         let mut source = cine(320, 240, samples, 12);
@@ -2218,6 +2206,7 @@ fn h264_dicom_holds_the_frames_as_colour_in_mp4() {
 
 /// H.264 cannot show an odd number of columns or rows of colour video.
 #[test]
+#[cfg_attr(not(feature = "video-h264"), ignore = "takes video-h264")]
 fn h264_of_an_odd_size_gets_one_more() {
     let source = cine(321, 239, 1, 2);
     let encoded = to(&source, H264);
@@ -2235,6 +2224,7 @@ fn h264_of_an_odd_size_gets_one_more() {
 /// What our decoder reads from an H.264 DICOM file of ours is what the encoder had in mind, to the last
 /// bit, and neither of them minds how many threads there are.
 #[test]
+#[cfg_attr(not(feature = "video-h264"), ignore = "takes video-h264")]
 fn h264_of_ours_is_read_back_as_it_was_encoded() {
     use dcmnorm_video::h264::encode::{H264Config, H264Encoder, Level, DEFAULT_QUANTISER};
     use dcmnorm_video::{from_grey8, from_rgb8, to_rgb8};
@@ -2294,6 +2284,7 @@ fn h264_of_ours_is_read_back_as_it_was_encoded() {
 
 /// Colour has no window, so the grey is stored the way that it is to be shown.
 #[test]
+#[cfg_attr(not(feature = "video-h264"), ignore = "takes video-h264")]
 fn grey_becomes_colour_that_looks_like_it() {
     let source = cine(320, 240, 1, 2);
     let before = pixels(&source);
@@ -2383,6 +2374,7 @@ fn without_window(mut object: DefaultDicomObject) -> DefaultDicomObject {
 
 /// The renderer does not use a window that shows next to nothing, and here the result is for good.
 #[test]
+#[cfg_attr(not(feature = "video-h264"), ignore = "takes video-h264")]
 fn a_window_that_shows_next_to_nothing_is_ignored() {
     let mut source = without_window(read("us2.dcm"));
     let plain = h264_frames(&to(&source, H264));
@@ -2444,6 +2436,7 @@ fn even(frame: &[u8]) -> bool {
 /// One window is used for the whole video or not at all, so that the video does not change its look
 /// on the way. What counts is for how many frames it is good, not for how many pixels.
 #[test]
+#[cfg_attr(not(feature = "video-h264"), ignore = "takes video-h264")]
 fn one_window_is_ignored_if_it_blanks_more_than_half_of_the_frames() {
     use Scene::{Bright, Dark, Even};
     for (frames, blanked, pictures, used) in [
@@ -2501,6 +2494,7 @@ fn one_window_is_ignored_if_it_blanks_more_than_half_of_the_frames() {
 
 /// Then the look changes with the frames anyhow, and each can be judged alone.
 #[test]
+#[cfg_attr(not(feature = "video-h264"), ignore = "takes video-h264")]
 fn of_windows_for_each_frame_only_the_useless_are_ignored() {
     use Scene::{Bright, Dark};
     let ds = |tag, value: &str| DataElement::new(tag, VR::DS, PrimitiveValue::from(value));
@@ -2573,6 +2567,7 @@ fn in_spot(x: usize, y: usize) -> bool {
 
 /// A few bright pixels on black can be all that matters.
 #[test]
+#[cfg_attr(not(feature = "video-h264"), ignore = "takes video-h264")]
 fn something_small_is_a_picture() {
     let spot = |x, y| if in_spot(x, y) { 120 } else { 0 };
     let bright = |x: usize, _| 180 + (x / 8) as u8;
@@ -2615,6 +2610,7 @@ fn something_small_is_a_picture() {
 
 /// Noise is no picture, and neither is what is the same all over, whatever its value.
 #[test]
+#[cfg_attr(not(feature = "video-h264"), ignore = "takes video-h264")]
 fn noise_has_no_say() {
     let noise = |x: usize, y: usize| ((x * 7 + y * 13) % 11 % 3) as u8;
     let tissue = |x: usize, y: usize| {
@@ -2638,6 +2634,7 @@ fn noise_has_no_say() {
 /// How a window treats one frame: what is to be seen may be darker than its ground, and may have
 /// shades that are lost though its outline is not.
 #[test]
+#[cfg_attr(not(feature = "video-h264"), ignore = "takes video-h264")]
 fn what_stands_out_from_the_ground_decides() {
     let noise = |x: usize, y: usize| ((x * 7 + y * 13) % 11 % 3) as u8;
     let vessel = |x: usize, y: usize| {
@@ -2698,6 +2695,7 @@ fn what_stands_out_from_the_ground_decides() {
 
 /// Old files keep an overlay in the bits above BitsStored. Boxes must not bring it into the picture.
 #[test]
+#[cfg_attr(not(feature = "video-h264"), ignore = "takes video-h264")]
 fn redaction_leaves_bits_above_bits_stored_out() {
     let boxes = [crate::dicom_io::BoundingBox {
         x: 0,
@@ -2721,6 +2719,7 @@ fn redaction_leaves_bits_above_bits_stored_out() {
 /// Boxes may hide what the window was good for, or be all that it shows. What was decided before
 /// them, and said to the user, holds.
 #[test]
+#[cfg_attr(not(feature = "video-h264"), ignore = "takes video-h264")]
 fn redaction_does_not_change_the_look() {
     let boxes = [crate::dicom_io::BoundingBox {
         x: 0,
@@ -2771,6 +2770,7 @@ fn redaction_does_not_change_the_look() {
 
 /// Unlike a window it may be anything, also what shows nothing.
 #[test]
+#[cfg_attr(not(feature = "video-h264"), ignore = "takes video-h264")]
 fn a_voi_lut_is_used_unless_it_hides_the_video() {
     let source = without_window(cine(320, 240, 1, 2));
     let with_lut = |entry: &dyn Fn(u16) -> u16| {
@@ -2972,6 +2972,7 @@ fn nothing_is_left_that_speaks_of_the_grey_values() {
 
 /// Rendered pixels have the window in them, which a reader must not apply once more.
 #[test]
+#[cfg_attr(not(feature = "video-h264"), ignore = "takes video-h264")]
 fn rendered_pixels_go_back_without_their_window() {
     let mut source = cine(320, 240, 1, 1);
     put_text(&mut source, tags::WINDOW_CENTER, VR::DS, "120");

@@ -80,6 +80,7 @@ fn recorded(object: &DefaultDicomObject) -> Option<Rate> {
         .filter(|(rate, _)| rate.is_finite() && *rate > 0.0)
 }
 
+#[cfg(any(feature = "video-codec", test))]
 pub(super) fn recorded_frame_rate(object: &DefaultDicomObject) -> Option<f64> {
     recorded(object).map(|(rate, _)| rate)
 }
