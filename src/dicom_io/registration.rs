@@ -140,7 +140,7 @@ pub enum MaskMode {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Initialization {
-    /// `estimate_translation`, falling back to the mask centroids when its confidence is low.
+    /// `estimate_translation`, falling back to the mask centroids when its peak is a poor one.
     Translation,
     /// Align the body-mask centroids.
     Centroid,
@@ -330,10 +330,13 @@ pub struct TranslationEstimate {
     pub matrix: Mat4,
     pub translation_mm: Vec3,
     /// 0..1, calibrated so a wrong answer stays below 0.3: the z peak's height (overlap factor
-    /// included), its margin over the best other peak at least 20 mm away, the profile channels'
-    /// agreement and the in-plane correlation.
+    /// included), its margin over every answer more than 20 mm away, the profile channels'
+    /// agreement and the in-plane correlation. Two scans whose profiles change little with height
+    /// (often all there is to compare across modalities) have a low one even when the answer is
+    /// right: nothing in them says so.
     pub confidence: f64,
     pub peak_correlation: f64,
+    /// The best score more than 20 mm from the answer, on another peak or on the same one.
     pub second_peak_correlation: f64,
     pub overlap_mm: f64,
     /// The profiles that were correlated ("body", "lung", "bone", "intensity").
@@ -2262,7 +2265,7 @@ impl RigidContext<'_> {
                 options.initialization,
                 Initialization::Translation | Initialization::Multi
             ) {
-            estimate_translation(
+            estimate_start(
                 self.fixed,
                 self.moving,
                 &TranslationOptions {
@@ -2297,7 +2300,7 @@ impl RigidContext<'_> {
             }
         };
         if multi {
-            if let Some(e) = &estimate {
+            if let Some((e, _)) = &estimate {
                 starts.push(("translation".into(), e.matrix));
             }
             if let Some(c) = centroid(self) {
@@ -2310,7 +2313,7 @@ impl RigidContext<'_> {
             Initialization::None => starts.push(("none".into(), IDENTITY)),
             Initialization::Translation | Initialization::Centroid | Initialization::Multi => {
                 match estimate {
-                    Some(e) if e.confidence >= 0.3 => starts.push(("translation".into(), e.matrix)),
+                    Some((e, true)) => starts.push(("translation".into(), e.matrix)),
                     _ => match centroid(self) {
                         Some(c) => starts.push(("centroid".into(), c)),
                         None => starts.push(("none".into(), IDENTITY)),
@@ -2584,10 +2587,15 @@ fn name_to_initialization(name: &str) -> &'static str {
 //   intensity for the same modality, the body otherwise) over the matched z overlap, correlated
 //   over a grid of shifts within the intersection of the supports. Unlike the body-mask centroids
 //   this is not pulled by truncation: a cut-off flank is simply outside the comparison.
-// - Confidence combines the peak (after the overlap factor), its margin over the best other
-//   peak, and whether each profile channel on its own agrees with the combined answer; it was
-//   calibrated on public CT, PT and MR pairs with cropped, shifted, rotated and FOV-truncated
-//   versions (benchmarks/registration): no wrong answer scores 0.3 or more.
+//   Each voxel is spread over the cells its footprint covers. Counted into the cell of its centre
+//   instead, voxels not exactly a cell wide leave a pattern of empty or double cells (at 3.2 mm
+//   every 16th row and column is empty), and two scans alike in voxel size match best where those
+//   patterns meet: multiples of 48 mm apart, whatever the anatomy.
+// - Confidence combines the peak (after the overlap factor), its margin over the best score more
+//   than 20 mm away (on another peak, or on the same one when it is that broad), and whether each
+//   profile channel on its own agrees with the combined answer; it was calibrated on public CT, PT
+//   and MR pairs with cropped, shifted, rotated and FOV-truncated versions
+//   (benchmarks/registration).
 
 /// Working-grid spacing of the translation estimate, mm.
 const PROFILE_GRID_MM: f64 = 3.0;
@@ -2603,8 +2611,8 @@ const XY_LOCAL_MM: f64 = 30.0;
 /// One body voxel of an estimate volume.
 #[derive(Clone, Copy)]
 struct EstimateVoxel {
-    /// Absolute patient-xy cell (`floor(x / XY_CELL_MM)`, `floor(y / XY_CELL_MM)`).
-    cell: [i32; 2],
+    /// Patient x and y of the centre, in cells (`x / XY_CELL_MM`).
+    at: [f32; 2],
     z: f32,
     /// bit 0 lung, bit 1 bone (CT).
     flags: u8,
@@ -2632,6 +2640,13 @@ impl CellMap {
     }
 }
 
+impl EstimateVoxel {
+    /// The absolute patient-xy cell of the centre.
+    fn cell(&self) -> [i32; 2] {
+        self.at.map(|v| v.floor() as i32)
+    }
+}
+
 struct EstimateVolume {
     /// S-I (patient z) of bin 0, mm.
     z0: f64,
@@ -2640,6 +2655,8 @@ struct EstimateVolume {
     valid: Vec<bool>,
     /// Patient-z footprint of one working voxel, mm.
     extent: f64,
+    /// Patient-x and -y footprint of one working voxel, in cells.
+    footprint: [f32; 2],
     voxel_volume: f64,
     voxels: Vec<EstimateVoxel>,
     support: CellMap,
@@ -2668,6 +2685,12 @@ fn estimate_volume(
         .map(|a| image.axes[a][2].abs() * image.spacing[a])
         .sum::<f64>()
         .max(PROFILE_BIN_MM);
+    let footprint = [0, 1].map(|b| {
+        let mm: f64 = (0..3)
+            .map(|a| image.axes[a][b].abs() * image.spacing[a])
+            .sum();
+        (mm / XY_CELL_MM) as f32
+    });
     let voxel_volume = image.spacing[0] * image.spacing[1] * image.spacing[2];
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     for &k in &[0, nz - 1] {
@@ -2687,10 +2710,12 @@ fn estimate_volume(
     let mut coverage = vec![0.0f64; bins];
     // Sized once: growing by doubling would hold up to three times as much.
     let mut voxels = Vec::with_capacity(body.iter().filter(|&&m| m != 0).count());
-    let (cx0, cy0) = (cell_of(lo[0]) - 1, cell_of(lo[1]) - 1);
+    // The cells of every footprint, and one more around them.
+    let reach = footprint.map(|f| f64::from(f) * XY_CELL_MM / 2.0);
+    let (cx0, cy0) = (cell_of(lo[0] - reach[0]) - 1, cell_of(lo[1] - reach[1]) - 1);
     let (cnx, cny) = (
-        (cell_of(hi[0]) - cx0 + 2) as usize,
-        (cell_of(hi[1]) - cy0 + 2) as usize,
+        (cell_of(hi[0] + reach[0]) - cx0 + 2) as usize,
+        (cell_of(hi[1] + reach[1]) - cy0 + 2) as usize,
     );
     let mut union = vec![false; cnx * cny];
     for k in 0..nz {
@@ -2712,14 +2737,16 @@ fn estimate_volume(
                         flags |= 2;
                     }
                 }
-                let cell = [cell_of(p[0]), cell_of(p[1])];
-                union[(cell[1] - cy0) as usize * cnx + (cell[0] - cx0) as usize] = true;
-                voxels.push(EstimateVoxel {
-                    cell,
+                let voxel = EstimateVoxel {
+                    at: [(p[0] / XY_CELL_MM) as f32, (p[1] / XY_CELL_MM) as f32],
                     z: p[2] as f32,
                     flags,
                     intensity: normalized.as_ref().map_or(0.0, |n| n[index]),
+                };
+                over_cells(voxel.at, footprint, |x, y, _| {
+                    union[(y - cy0) as usize * cnx + (x - cx0) as usize] = true;
                 });
+                voxels.push(voxel);
             }
         }
     }
@@ -2747,6 +2774,7 @@ fn estimate_volume(
         bins,
         valid,
         extent,
+        footprint,
         voxel_volume,
         voxels,
         support: CellMap {
@@ -2771,6 +2799,30 @@ fn spread(z: f64, extent: f64, z0: f64, bins: usize, mut f: impl FnMut(usize, f6
         let overlap = (hi.min(b_lo + PROFILE_BIN_MM) - lo.max(b_lo)).max(0.0) / extent;
         if overlap > 0.0 {
             f(bin, overlap);
+        }
+    }
+}
+
+/// The cells a footprint of `size` cells around `at` covers: `f(x, y, share)`, the shares summing
+/// to 1.
+#[inline]
+fn over_cells(at: [f32; 2], size: [f32; 2], mut f: impl FnMut(i32, i32, f32)) {
+    let lo = [at[0] - size[0] / 2.0, at[1] - size[1] / 2.0];
+    let hi = [at[0] + size[0] / 2.0, at[1] + size[1] / 2.0];
+    let per_cell = [1.0 / size[0], 1.0 / size[1]];
+    let share = |axis: usize, cell: i32| {
+        (hi[axis].min((cell + 1) as f32) - lo[axis].max(cell as f32)) * per_cell[axis]
+    };
+    for y in lo[1].floor() as i32..=hi[1].floor() as i32 {
+        let wy = share(1, y);
+        if wy <= 0.0 {
+            continue;
+        }
+        for x in lo[0].floor() as i32..=hi[0].floor() as i32 {
+            let wx = share(0, x);
+            if wx > 0.0 {
+                f(x, y, wx * wy);
+            }
         }
     }
 }
@@ -2823,7 +2875,8 @@ fn channel_profiles(
     let mut out = vec![vec![0.0; volume.bins]; count];
     let scale = volume.voxel_volume / PROFILE_BIN_MM;
     for v in &volume.voxels {
-        if !other.get(v.cell[0] + shift[0], v.cell[1] + shift[1]) {
+        let cell = v.cell();
+        if !other.get(cell[0] + shift[0], cell[1] + shift[1]) {
             continue;
         }
         let w = channels.weights(v);
@@ -2982,11 +3035,13 @@ fn projections(volume: &EstimateVolume, channels: Channels, z_lo: f64, z_hi: f64
         if z < z_lo || z > z_hi {
             continue;
         }
-        let index = (v.cell[1] - s.y0) as usize * s.nx + (v.cell[0] - s.x0) as usize;
         let w = channels.weights(v);
-        for c in 0..count {
-            maps[c][index] += w[c];
-        }
+        over_cells(v.at, volume.footprint, |x, y, share| {
+            let index = (y - s.y0) as usize * s.nx + (x - s.x0) as usize;
+            for c in 0..count {
+                maps[c][index] += w[c] * f64::from(share);
+            }
+        });
     }
     // The intensity channel as a mean over the body (so it is not just the body count again).
     if channels.intensity {
@@ -3167,6 +3222,17 @@ pub fn estimate_translation(
     moving: &Volume,
     options: &TranslationOptions,
 ) -> Result<TranslationEstimate, RegistrationError> {
+    estimate_start(fixed, moving, options).map(|(estimate, _)| estimate)
+}
+
+/// [`estimate_translation`], and whether a rigid registration should start from it rather than
+/// from the body centroids: an answer on a broad peak has little confidence, but the registration
+/// climbs the rest of the way.
+fn estimate_start(
+    fixed: &Volume,
+    moving: &Volume,
+    options: &TranslationOptions,
+) -> Result<(TranslationEstimate, bool), RegistrationError> {
     if !(options.min_overlap_mm.is_finite() && options.min_overlap_mm > 0.0) {
         return Err(RegistrationError::InvalidOption(
             "minOverlapMm must be a positive number".into(),
@@ -3311,17 +3377,18 @@ pub fn estimate_translation(
     }
     let (scores, best, dz, xy_score) = result.expect("at least one pass");
     let peak = scores[best].score;
-    // The runner-up: the best score outside the peak's lobe and at least 20 mm away.
+    // The runner-up: the best score more than 20 mm away. On a broad top (a body about as wide at
+    // every height) that is the same peak's slope, and the answer is hardly better than one there.
     let (left, right) = lobe(&scores, best, |s| s.score);
-    let second = scores
-        .iter()
-        .enumerate()
-        .filter(|(i, s)| {
-            (*i < left || *i > right)
-                && ((s.offset - scores[best].offset).abs() as f64 * PROFILE_BIN_MM) > 20.0
-        })
-        .map(|(_, s)| s.score)
-        .fold(0.0, f64::max);
+    let (mut second, mut second_peak) = (0.0f64, 0.0f64);
+    for (i, s) in scores.iter().enumerate() {
+        if (s.offset - scores[best].offset).abs() as f64 * PROFILE_BIN_MM > 20.0 {
+            second = second.max(s.score);
+            if i < left || i > right {
+                second_peak = second_peak.max(s.score);
+            }
+        }
+    }
     // Each channel on its own: does its best shift agree with the combined one (within 10 mm)?
     let agreement = if names.len() > 1 {
         let mut agree = 0.0;
@@ -3338,8 +3405,10 @@ pub fn estimate_translation(
         1.0
     };
     let confidence = calibrated_confidence(peak, second, agreement, xy_score);
+    // A start only has to be on the right peak, not at its top.
+    let worth_starting_from = calibrated_confidence(peak, second_peak, agreement, xy_score) >= 0.3;
     let translation = [xy[0], xy[1], dz];
-    Ok(TranslationEstimate {
+    let estimate = TranslationEstimate {
         matrix: translation_matrix(translation),
         translation_mm: translation,
         confidence,
@@ -3354,7 +3423,8 @@ pub fn estimate_translation(
         channel_agreement: agreement,
         xy_correlation: xy_score,
         min_overlap_mm,
-    })
+    };
+    Ok((estimate, worth_starting_from))
 }
 
 /// Confidence in 0..1 from the z peak (overlap factor included), its margin over the runner-up,

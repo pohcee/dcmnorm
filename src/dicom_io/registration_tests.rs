@@ -1199,3 +1199,317 @@ fn implausible_rotations_are_flagged_poor() {
     )
     .is_err());
 }
+
+// ---------------------------------------------------------------------------------------------
+// The translation estimate over many pairs: voxel sizes, fields of view, scan ranges, positions
+// and noise drawn from a fixed seed.
+// ---------------------------------------------------------------------------------------------
+
+/// A fixed-seed sequence of numbers in 0..1.
+struct Draw(u64);
+
+impl Draw {
+    fn unit(&mut self) -> f64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut x = self.0;
+        x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        ((x ^ (x >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    fn between(&mut self, lo: f64, hi: f64) -> f64 {
+        lo + (hi - lo) * self.unit()
+    }
+
+    fn pick<T: Copy>(&mut self, from: &[T]) -> T {
+        from[(self.unit() * from.len() as f64) as usize]
+    }
+}
+
+/// Heights (phantom z, mm) of the phantom's ends.
+const PHANTOM_Z: [f64; 2] = [-230.0, 210.0];
+
+const PAIRINGS: [[Modality; 2]; 6] = [
+    [Modality::Ct, Modality::Ct],
+    [Modality::Mr, Modality::Mr],
+    [Modality::Pt, Modality::Pt],
+    [Modality::Ct, Modality::Pt],
+    [Modality::Ct, Modality::Mr],
+    [Modality::Mr, Modality::Pt],
+];
+
+/// Two scans of the phantom at drawn heights, positions, voxel sizes and fields of view.
+struct DrawnPair {
+    name: String,
+    fixed: Volume,
+    moving: Volume,
+    /// Moving -> fixed.
+    truth: Mat4,
+    /// The middle of what both scans show (or of the gap between them), moving patient mm.
+    middle: Vec3,
+}
+
+impl DrawnPair {
+    /// How far `matrix` is off in the middle of what both scans show: [x, y, z], mm.
+    fn error(&self, matrix: &Mat4) -> Vec3 {
+        let (a, b) = (
+            transform_point(matrix, self.middle),
+            transform_point(&self.truth, self.middle),
+        );
+        [0, 1, 2].map(|i| a[i] - b[i])
+    }
+}
+
+/// Where a scan of `range` (phantom z) puts the phantom: patient -> phantom. On half of them the
+/// table was set so that the scan's middle is near z = 0, so that two scans of different anatomy
+/// overlap as they are.
+fn drawn_place(draw: &mut Draw, range: [f64; 2], centred: bool, degrees: f64) -> Mat4 {
+    let z = if centred {
+        (range[0] + range[1]) / 2.0 + draw.between(-15.0, 15.0)
+    } else {
+        draw.between(-200.0, 200.0)
+    };
+    let angles = [0, 1, 2].map(|_| draw.between(-degrees, degrees).to_radians());
+    let shift = [draw.between(-30.0, 30.0), draw.between(-30.0, 30.0), z];
+    rigid_about(angles[0], angles[1], angles[2], shift, [0.0; 3])
+}
+
+/// A scan of the phantom over `range`, its grid a little off the phantom's axis (and an MR's
+/// often oblique).
+fn drawn_scan(
+    draw: &mut Draw,
+    modality: Modality,
+    range: [f64; 2],
+    spacing: f64,
+    to_phantom: &Mat4,
+    seed: u64,
+) -> Volume {
+    let step = draw.pick(&[2.0, 2.5, 3.0, 3.27, 4.0, 5.0]);
+    let cells = (draw.between(370.0, 480.0) / spacing) as u32;
+    let middle = [
+        draw.between(-12.0, 12.0),
+        draw.between(-5.0, 18.0),
+        (range[0] + range[1]) / 2.0,
+    ];
+    let center = transform_point(&mat_inverse(to_phantom).unwrap(), middle);
+    let slices = ((range[1] - range[0]) / step) as u32 + 1;
+    let mut grid = axial(cells, cells, slices, spacing, step, center);
+    let tilt = [0, 1, 2].map(|_| draw.between(-12.0, 12.0).to_radians());
+    if modality == Modality::Mr && draw.unit() < 0.5 {
+        let turn = rigid_about(tilt[0], tilt[1], tilt[2], [0.0; 3], center);
+        let direction = |v: Vec3| {
+            let (a, b) = (transform_point(&turn, v), transform_point(&turn, [0.0; 3]));
+            [0, 1, 2].map(|i| a[i] - b[i])
+        };
+        grid.origin = transform_point(&turn, grid.origin);
+        grid.row_vector = direction(grid.row_vector);
+        grid.col_vector = direction(grid.col_vector);
+    }
+    synthetic_volume(modality, &grid, to_phantom, seed)
+}
+
+/// `shared`: whether the scans have anatomy in common (100 mm or more) or none (40 mm between).
+fn drawn_pair(
+    seed: u64,
+    pairing: [Modality; 2],
+    spacings: Option<[f64; 2]>,
+    shared: bool,
+) -> DrawnPair {
+    let mut draw = Draw(seed);
+    let drawn_spacings = [0, 1].map(|_| draw.between(2.02, 4.4));
+    let spacings = spacings.unwrap_or(drawn_spacings);
+    let ranges = if shared {
+        let length = draw.between(140.0, 300.0);
+        let start = draw.between(PHANTOM_Z[0] - 10.0, PHANTOM_Z[1] + 10.0 - length);
+        let other = draw.between(140.0, 300.0);
+        let offset = draw.between(100.0 - other, length - 100.0);
+        [
+            [start, start + length],
+            [start + offset, start + offset + other],
+        ]
+    } else {
+        let gap = draw.between(-60.0, 10.0);
+        let below = [draw.between(-240.0, -200.0), gap - 20.0];
+        let above = [gap + 20.0, draw.between(180.0, 215.0)];
+        if draw.unit() < 0.5 {
+            [below, above]
+        } else {
+            [above, below]
+        }
+    };
+    let centred = draw.unit() < 0.5;
+    let fixed_to_phantom = drawn_place(&mut draw, ranges[0], centred, 0.0);
+    let moving_to_phantom = drawn_place(&mut draw, ranges[1], centred, 2.0);
+    let fixed = drawn_scan(
+        &mut draw,
+        pairing[0],
+        ranges[0],
+        spacings[0],
+        &fixed_to_phantom,
+        seed * 2,
+    );
+    let moving = drawn_scan(
+        &mut draw,
+        pairing[1],
+        ranges[1],
+        spacings[1],
+        &moving_to_phantom,
+        seed * 2 + 1,
+    );
+    let lo = ranges[0][0].max(ranges[1][0]).max(PHANTOM_Z[0]);
+    let hi = ranges[0][1].min(ranges[1][1]).min(PHANTOM_Z[1]);
+    DrawnPair {
+        name: format!(
+            "{}->{} seed {seed}, {:.2} and {:.2} mm, {:.0} mm in common{}",
+            pairing[1].code(),
+            pairing[0].code(),
+            spacings[1],
+            spacings[0],
+            hi - lo,
+            if centred { ", tables centred" } else { "" },
+        ),
+        fixed,
+        moving,
+        truth: mat_mul(&mat_inverse(&fixed_to_phantom).unwrap(), &moving_to_phantom),
+        middle: transform_point(
+            &mat_inverse(&moving_to_phantom).unwrap(),
+            [0.0, 0.0, (lo + hi) / 2.0],
+        ),
+    }
+}
+
+/// The estimate over drawn pairs, counted.
+#[derive(Default)]
+struct EstimateTally {
+    pairs: usize,
+    within_5_mm: usize,
+    off_20_mm: usize,
+    off_20_mm_sideways: usize,
+    confident: usize,
+    confident_and_wrong: usize,
+}
+
+impl EstimateTally {
+    fn add(&mut self, pair: &DrawnPair) {
+        let (error, confidence) =
+            match estimate_translation(&pair.fixed, &pair.moving, &TranslationOptions::default()) {
+                Ok(estimate) => (pair.error(&estimate.matrix), estimate.confidence),
+                Err(_) => ([f64::INFINITY; 3], 0.0),
+            };
+        let sideways = error[0].hypot(error[1]);
+        let off = sideways.hypot(error[2]);
+        self.pairs += 1;
+        self.within_5_mm += usize::from(off <= 5.0);
+        self.off_20_mm += usize::from(off > 20.0);
+        self.off_20_mm_sideways += usize::from(sideways > 20.0);
+        self.confident += usize::from(confidence >= 0.3);
+        if confidence >= 0.3 && off > 20.0 {
+            self.confident_and_wrong += 1;
+            eprintln!(
+                "  wrong, confidence {confidence:.2}: {error:.1?} {}",
+                pair.name
+            );
+        }
+    }
+
+    fn print(&self, what: &str) {
+        let percent = |n: usize| 100.0 * n as f64 / self.pairs as f64;
+        eprintln!(
+            "{what}: {} pairs, within 5 mm {:.1}%, off by 20 mm {:.1}% (sideways {:.1}%), confident {:.1}%, confident and wrong {:.1}%",
+            self.pairs,
+            percent(self.within_5_mm),
+            percent(self.off_20_mm),
+            percent(self.off_20_mm_sideways),
+            percent(self.confident),
+            percent(self.confident_and_wrong),
+        );
+    }
+}
+
+/// The estimate's accuracy per voxel size and per modality pair, as a table.
+/// `cargo test --release -p dcmnorm --lib estimate_accuracy_table -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn estimate_accuracy_table() {
+    for s in [
+        [2.1, 2.1],
+        [2.5, 2.5],
+        [3.0, 3.0],
+        [3.2, 3.2],
+        [3.4, 3.4],
+        [3.7, 3.7],
+        [4.0, 4.0],
+        [4.4, 4.4],
+        [2.5, 3.2],
+    ] {
+        let mut tally = EstimateTally::default();
+        for seed in 0..36 {
+            let pairing = PAIRINGS[seed as usize % 3];
+            tally.add(&drawn_pair(2000 + seed, pairing, Some(s), true));
+        }
+        tally.print(&format!("{s:?} mm"));
+    }
+    for shared in [true, false] {
+        let mut all = EstimateTally::default();
+        for pairing in PAIRINGS {
+            let mut tally = EstimateTally::default();
+            for seed in 0..60 {
+                let pair = drawn_pair(3000 + seed, pairing, None, shared);
+                tally.add(&pair);
+                all.add(&pair);
+            }
+            tally.print(&format!("{}-{}", pairing[0].code(), pairing[1].code()));
+        }
+        all.print(if shared { "all" } else { "nothing in common" });
+    }
+}
+
+#[test]
+fn translation_estimate_does_not_follow_the_voxel_grids() {
+    // Two scans with the same voxels, their grids half a pattern of voxels against cells apart.
+    for (spacing, apart) in [(3.2, 24.0), (3.4, 25.0), (4.4, 18.0), (2.5, 7.0)] {
+        let scan = |x: f64, seed: u64| {
+            synthetic_volume(
+                Modality::Mr,
+                &axial(
+                    (400.0 / spacing) as u32,
+                    (400.0 / spacing) as u32,
+                    60,
+                    spacing,
+                    3.0,
+                    [x, 0.0, 0.0],
+                ),
+                &translation_matrix([0.0; 3]),
+                seed,
+            )
+        };
+        let (fixed, moving) = (scan(0.0, 31), scan(apart, 32));
+        let estimate =
+            estimate_translation(&fixed, &moving, &TranslationOptions::default()).unwrap();
+        eprintln!(
+            "{spacing} mm voxels, grids {apart} mm apart: {:.2?}, confidence {:.2}, xy {:.2}",
+            estimate.translation_mm, estimate.confidence, estimate.xy_correlation
+        );
+        assert!(
+            estimate.translation_mm.iter().all(|t| t.abs() < 1.0),
+            "{spacing} mm: {:?}",
+            estimate.translation_mm
+        );
+        assert!(estimate.xy_correlation > 0.95);
+    }
+}
+
+#[test]
+fn translation_estimate_is_right_sideways_and_unsure_when_wrong() {
+    let mut tally = EstimateTally::default();
+    for pairing in PAIRINGS {
+        for (seed, spacing) in (3000..).zip([3.2, 3.4, 3.7, 4.4]) {
+            let spacings = Some([spacing; 2]);
+            tally.add(&drawn_pair(seed, pairing, spacings, true));
+        }
+    }
+    tally.print("equal voxels");
+    assert_eq!(tally.off_20_mm_sideways, 0);
+    assert_eq!(tally.confident_and_wrong, 0);
+    assert!(tally.confident >= 6, "{} confident", tally.confident);
+}

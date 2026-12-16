@@ -92,7 +92,7 @@ export interface EstimateTranslationOptions {
 /** The Node binding's `TranslationEstimate`. Matrices: 16 numbers, row-major, moving -> fixed. */
 export interface TranslationEstimate {
   matrix: number[]; translationMm: number[];
-  /** 0..1; below 0.3 the answer may be wrong. */
+  /** 0..1; below 0.3 the answer may be wrong (and across modalities it is often right all the same). */
   confidence: number;
   peakCorrelation: number; secondPeakCorrelation: number; overlapMm: number;
   profiles: string[]; timingMs: number; channelAgreement: number; xyCorrelation: number; minOverlapMm: number;

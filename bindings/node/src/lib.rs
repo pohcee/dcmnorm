@@ -3075,10 +3075,12 @@ pub struct TranslationEstimate {
     pub matrix: Vec<f64>,
     pub translation_mm: Vec<f64>,
     /// 0..1, calibrated on public CT, PT and MR pairs so a wrong answer stays below 0.3: the z
-    /// peak (overlap-weighted), its margin over the next peak 20+ mm away, the profile channels'
-    /// agreement and the in-plane correlation. Below 0.3, fall back to capture-on-link.
+    /// peak (overlap-weighted), its margin over every answer 20+ mm away, the profile channels'
+    /// agreement and the in-plane correlation. Below 0.3, fall back to capture-on-link. Often low
+    /// across modalities even when right: the body's outline alone may not tell one height from another.
     pub confidence: f64,
     pub peak_correlation: f64,
+    /// The best score more than 20 mm from the answer.
     pub second_peak_correlation: f64,
     pub overlap_mm: f64,
     /// The profiles correlated: 'body', 'lung', 'bone' (CT-CT), 'intensity' (MR-MR, PT-PT).

@@ -361,8 +361,9 @@ in [the CLI docs](../../docs/cli.md#register-two-volumes).
     `minOverlapFraction` (0.4: the smallest overlap is 40% of the shorter scan, 20 to
     `minOverlapMm`; when only `minOverlapMm` is given it is used exactly; 0 turns it off).
   - Result: `matrix`, `translationMm`, `confidence` (0..1, calibrated so wrong answers stay below
-    0.3; below that, fall back to capture-on-link), `peakCorrelation`, `secondPeakCorrelation`,
-    `overlapMm`, `profiles`, `channelAgreement`, `xyCorrelation`, `minOverlapMm`, `timingMs`.
+    0.3; below that, fall back to capture-on-link; often low across modalities even when right,
+    because the body's outline alone may not tell one height from another), `peakCorrelation`,
+    `secondPeakCorrelation` (the best score more than 20 mm from the answer), `overlapMm`, `profiles`, `channelAgreement`, `xyCorrelation`, `minOverlapMm`, `timingMs`.
 - `readSpatialRegistration(filePath): Promise<string>`
   - What it does: a Spatial Registration object (`.66.1`, or the pre/post matrices of a
     Deformable `.66.3`) as a JSON string.

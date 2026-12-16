@@ -1488,11 +1488,13 @@ export interface TranslationEstimate {
   translationMm: Array<number>
   /**
    * 0..1, calibrated on public CT, PT and MR pairs so a wrong answer stays below 0.3: the z
-   * peak (overlap-weighted), its margin over the next peak 20+ mm away, the profile channels'
-   * agreement and the in-plane correlation. Below 0.3, fall back to capture-on-link.
+   * peak (overlap-weighted), its margin over every answer 20+ mm away, the profile channels'
+   * agreement and the in-plane correlation. Below 0.3, fall back to capture-on-link. Often low
+   * across modalities even when right: the body's outline alone may not tell one height from another.
    */
   confidence: number
   peakCorrelation: number
+  /** The best score more than 20 mm from the answer. */
   secondPeakCorrelation: number
   overlapMm: number
   /** The profiles correlated: 'body', 'lung', 'bone' (CT-CT), 'intensity' (MR-MR, PT-PT). */

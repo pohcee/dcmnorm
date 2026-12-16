@@ -73,6 +73,10 @@ rotated 25 degrees, or upside down, to see what a divergent result scores.
 
 ## Results (2026-11-20, 22-core x86-64)
 
+Measured before two changes to the estimate, and not measured again since: voxels are spread over
+the x/y cells they cover, and the confidence counts the slope of a broad peak. Expect the same or
+smaller estimate errors and some lower confidences.
+
 The estimate, the default rigid registration, and the multi-start rigid registration
 (`Initialization::Multi`). Errors are in mm. The estimate shows confidence; the rigid shows the
 quality label.

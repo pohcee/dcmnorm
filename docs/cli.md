@@ -1569,8 +1569,10 @@ Before 0.18 this was `dcmnorm register FIXED MOVING [--reg PATH]` with the optio
   allowed is 40% of the shorter scan (20 to 60 mm), so short MR slabs still match. The in-plane
   shift comes from a masked correlation of the two scans' axial projections over the matched
   overlap, which truncation doesn't bias the way body centroids are biased. `confidence` combines
-  the peak, its margin over the next one, whether each profile on its own agrees, and the
-  in-plane fit. It is calibrated so that no wrong answer on the benchmark scores 0.3 or more.
+  the peak, its margin over every shift more than 20 mm away, whether each profile on its own
+  agrees, and the in-plane fit. It is calibrated so that a wrong answer scores under 0.3. Across
+  modalities only the body's outline can be compared, which may not tell one height from another:
+  the confidence is then low even when the answer is right.
 - A DICOM OUTPUT is written as a Spatial Registration object
   (`1.2.840.10008.5.1.4.1.1.66.1`) in the fixed study. The fixed and moving series and instances
   are referenced, and the patient and study modules are copied from the first fixed file.
