@@ -216,7 +216,7 @@ pub use volume_frames::{
 };
 pub use volume_render::{
     orbit_basis, orbit_basis_about, parse_on_off, render_volume, render_volume_pixels,
-    render_volume_values, resolve_turntable_volume_render_params,
+    render_volume_values, render_volume_views, resolve_turntable_volume_render_params,
     resolve_turntable_volume_render_params_about, resolve_volume_render_params,
     volume_render_preset_names, volume_render_view_basis, OrbitAxis, TransferFunction,
     TransferFunctionPoint, VolumeRenderError, VolumeRenderMode, VolumeRenderOptions,

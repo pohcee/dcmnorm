@@ -1061,7 +1061,9 @@ right side; `horizontal` turns its front up, so a quarter turn shows the patient
 
 Unless `--output-width`/`--output-height`/`--vr-spacing` are given, every frame shares one default
 framing that fits the volume at every angle about that axis, so a long or wide volume is not clipped
-as it turns:
+as it turns. The grayscale modes without `--window-center`/`--window-width` also share one window, the
+range of the values of all frames, so that the brightness does not change during the turn (finding it
+takes a second pass, about twice the time):
 
 ```bash
 dcmnorm --vr composite --vr-turntable 72 --render-fps 24 series_dir/*.dcm spin.mp4

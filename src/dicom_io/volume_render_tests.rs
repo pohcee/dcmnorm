@@ -20,9 +20,10 @@ use super::volume::{build_volume, Volume};
 use super::volume_export::generate_uid;
 use super::volume_render::{
     orbit_basis, orbit_basis_about, render_volume, render_volume_pixels, render_volume_values,
-    resolve_turntable_volume_render_params, resolve_turntable_volume_render_params_about,
-    resolve_volume_render_params, volume_render_preset_names, volume_render_view_basis, OrbitAxis,
-    TransferFunction, VolumeRenderError, VolumeRenderMode, VolumeRenderOptions, VolumeRenderParams,
+    render_volume_views, resolve_turntable_volume_render_params,
+    resolve_turntable_volume_render_params_about, resolve_volume_render_params,
+    volume_render_preset_names, volume_render_view_basis, OrbitAxis, TransferFunction,
+    VolumeRenderError, VolumeRenderMode, VolumeRenderOptions, VolumeRenderParams,
     VOLUME_RENDER_PRESETS,
 };
 
@@ -1266,4 +1267,80 @@ fn turntable_framing_fits_every_orbit_angle() {
     let params = resolve_turntable_volume_render_params(&volume, &opts).unwrap();
     assert_eq!((params.output_width, params.output_height), (40, 30));
     assert!((params.spacing_mm - 1.0).abs() < 1e-12);
+}
+
+/// A slab 24 mm wide and 8 mm deep, in which `scale` is the value of the ball at its front.
+fn lopsided(scale: f64) -> Volume {
+    let ball = ball([-6.0, -2.0, 0.0], 3.0);
+    Grid::axial(24, 8, 16, [1.0, 1.0, 1.0]).build("PT", move |p| ball(p) * scale / 1000.0)
+}
+
+#[test]
+fn the_views_of_a_turn_without_a_window_share_one() {
+    for (scale, mode) in [
+        (1000.0, "average"),
+        (1000.0, "mip"),
+        (0.2, "average"), // such as SUV: the whole range is below 1
+    ] {
+        let volume = lopsided(scale);
+        let params = resolve_turntable_volume_render_params(&volume, &options(mode)).unwrap();
+        let views: Vec<VolumeRenderParams> = (0..4)
+            .map(|quarter| {
+                let degrees = 90.0 * f64::from(quarter);
+                let (row_dir, col_dir) = orbit_basis(params.row_dir, params.col_dir, degrees);
+                VolumeRenderParams {
+                    row_dir,
+                    col_dir,
+                    ..params.clone()
+                }
+            })
+            .collect();
+        let values: Vec<Vec<f32>> = views
+            .iter()
+            .map(|view| render_volume_values(&volume, view).unwrap())
+            .collect();
+        let all = || values.iter().flatten().copied().map(f64::from);
+        let low = all().fold(f64::INFINITY, f64::min);
+        let high = all().fold(f64::NEG_INFINITY, f64::max);
+
+        let mut frames = Vec::new();
+        render_volume_views(&volume, &views, RenderOutputFormat::Raw, 90, &mut |frame| {
+            frames.push(frame.bytes);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(frames.len(), 4);
+        for (view, (frame, values)) in frames.iter().zip(&values).enumerate() {
+            for (&shown, &value) in frame.iter().zip(values) {
+                let expected = (f64::from(value) - low) / (high - low) * 255.0;
+                assert!(
+                    (f64::from(shown) - expected).abs() <= 1.0,
+                    "{mode} up to {scale}, view {view}: {value} is {shown}, not {expected}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn views_with_a_window_and_composite_ones_are_what_each_is_alone() {
+    let volume = lopsided(1000.0);
+    for opts in [
+        VolumeRenderOptions {
+            window_center: Some(300.0),
+            window_width: Some(200.0),
+            ..options("mip")
+        },
+        options("composite"),
+    ] {
+        let params = resolve_volume_render_params(&volume, &opts).unwrap();
+        let alone = render_volume(&volume, &params, RenderOutputFormat::Raw, 90).unwrap();
+        let mut frames = Vec::new();
+        render_volume_views(&volume, &[params], RenderOutputFormat::Raw, 90, &mut |f| {
+            frames.push(f.bytes);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(frames, [alone.bytes]);
+    }
 }

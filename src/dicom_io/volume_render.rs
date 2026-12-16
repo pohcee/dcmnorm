@@ -1839,6 +1839,59 @@ pub fn render_volume(
     jpeg_quality: u8,
 ) -> Result<RenderFrameOutput, VolumeRenderError> {
     let rendered = render_volume_pixels(volume, params)?;
+    encode_pixels(&rendered, params, output_format, jpeg_quality)
+}
+
+/// Renders several views of one volume, such as the steps of a turntable, and passes them on in
+/// order. Grayscale views without a window share one, the range of the values of all of them:
+/// with a range for each, the brightness would change as the volume turns. That takes a second
+/// pass, as a long turn's values are too many to keep.
+pub fn render_volume_views(
+    volume: &Volume,
+    views: &[VolumeRenderParams],
+    output_format: RenderOutputFormat,
+    jpeg_quality: u8,
+    sink: &mut dyn FnMut(RenderFrameOutput) -> Result<(), RenderError>,
+) -> Result<(), VolumeRenderError> {
+    let needs_range = |view: &VolumeRenderParams| {
+        view.mode != VolumeRenderMode::Composite
+            && (view.window_center.is_none() || view.window_width.is_none())
+    };
+    let mut range = [f64::INFINITY, f64::NEG_INFINITY];
+    for view in views.iter().filter(|view| needs_range(view)) {
+        for value in render_volume_values(volume, view)? {
+            range[0] = range[0].min(f64::from(value));
+            range[1] = range[1].max(f64::from(value));
+        }
+    }
+    for view in views {
+        let rendered = if needs_range(view) {
+            let values = render_volume_values(volume, view)?;
+            let mut values: Vec<f64> = values.into_iter().map(f64::from).collect();
+            // With both ends of the range among them, the values are spread over it.
+            values.extend(range);
+            let mut pixels = apply_explicit_window(&values, None, None);
+            pixels.truncate(pixels.len() - range.len());
+            VolumeRenderPixels {
+                width: view.output_width,
+                height: view.output_height,
+                samples_per_pixel: 1,
+                pixels,
+            }
+        } else {
+            render_volume_pixels(volume, view)?
+        };
+        sink(encode_pixels(&rendered, view, output_format, jpeg_quality)?)?;
+    }
+    Ok(())
+}
+
+fn encode_pixels(
+    rendered: &VolumeRenderPixels,
+    params: &VolumeRenderParams,
+    output_format: RenderOutputFormat,
+    jpeg_quality: u8,
+) -> Result<RenderFrameOutput, VolumeRenderError> {
     let (samples_per_pixel, bytes) = rendered.flatten(params.background);
     let frame = RenderedFramePixels {
         width: rendered.width as u16,
