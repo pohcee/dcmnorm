@@ -25,8 +25,8 @@
  *   wsReady, requestCount, lastRequestId, stackSlabBytes, stackSlabMinBytes, bytesReceived, pingLatencySamplesMs
  *                                    (read-only, live)
  *   kind                             "wasm" (local files; capabilities metadata, render, imageTexture, imageStackTexture,
- *                                    mprVolumeTexture, pdf, histogram, textureFirst, addObjects, wsi; also ready, selectPatient,
- *                                    studies, priors, close), or a registered kind such as "remote"
+ *                                    mprVolumeTexture, pdf, histogram, textureFirst, addObjects, wsi, register; also ready,
+ *                                    selectPatient, studies, priors, close), or a registered kind such as "remote"
  *   addObjects(objects)              optional, gated on can("addObjects") (the WasmSource has it): StoredObjects (src/core/
  *                                    objects) just saved join the open study -> Promise<{added, skipped, failed}>: added [sop]; skipped [{sopInstanceUid,
  *                                    reason: "present" | "other_study" | "duplicate"}] (a SOP already there, or an object of another patient or
@@ -45,6 +45,14 @@
  * `movie`: a remote source with it answers studies.movie { studyInstanceUID, seriesInstanceUID, sopInstanceUID, viewportWidth,
  * viewportHeight, fps, windowCenter?, windowWidth? } -> { dataBytes } (an MP4). Without it the viewer draws
  * the frames and encodes them with dcmnorm-wasm (movie-save.js), as for local files.
+ * `register`: one series registered to another of the same patient (registration-controller.js, its only caller):
+ *   studies.register { studyInstanceUID, fixed, moving: { studyInstanceUID, seriesInstanceUID }, mode: "estimate" | "rigid",
+ *                      initialMatrix?, priority? }
+ *       -> { matrix, ... }: 16 numbers, row-major, moving -> fixed patient mm. "estimate" adds { type: "rigid" |
+ *          "translation", confidence (below 0.3 the panes say "Not aligned"), engine, profiles, qualityLabel, consistent },
+ *          "rigid" { quality, qualityLabel: "good" | "fair" | "poor", qualityNote, metric, normalizedMetric, engine,
+ *          consistent }. Rejects with code REGISTRATION_NO_OVERLAP, REGISTRATION_TOO_FEW_SLICES, SINGLE_IMAGE or another.
+ *          The controller cancels one that it no longer wants (cancel([promise.requestId])).
  * `wsi`: the slide viewport's two actions (the slide viewport and tile layer read them only when can("wsi")):
  *   studies.wsiLayout { studyInstanceUID, seriesInstanceUID }
  *       -> { layout, sopByInputIndex }: layout is dcmnorm-wasm's describeWsiLayout (levels with their tile layouts, LABEL/OVERVIEW

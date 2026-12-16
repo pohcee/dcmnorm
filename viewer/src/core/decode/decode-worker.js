@@ -48,7 +48,7 @@ import { BROWSER_JPEG_TS, chooseRoute, codestreamOf } from "./frame-route.js";
 import { browserJpegAvailable, decodeJpegRgba } from "./browser-jpeg.js";
 import { image2dMeta, withStoredRange } from "./frame-texture.js";
 import { createVideoOps } from "./video-ops.js";
-import { DCMNORM_WASM_MODULE } from "./wasm-module.js";
+import { DCMNORM_WASM_MODULE, REGISTRATION_WORKER } from "./wasm-module.js";
 
 export { DCMNORM_WASM_MODULE };
 
@@ -469,7 +469,8 @@ export async function runJob(handler, msg) {
 function wireError(error) {
   const failure = readFailure(error);
   if (failure) return { code: failure.code, message: failure.message, ...(failure.needBytes !== undefined ? { needBytes: failure.needBytes } : {}) };
-  return { code: (error && error.code) || null, message: String((error && error.message) || error) };
+  const file = error && error.fileId !== undefined ? { fileId: error.fileId } : {};
+  return { code: (error && error.code) || null, message: String((error && error.message) || error), ...file };
 }
 
 /** A worker in this thread over a handler (the tests; same protocol as the module worker). */
@@ -503,10 +504,16 @@ export function createInProcessWorker(handler) {
 
 // ---- the module worker ----------------------------------------------------------------------------------------------
 
-const inWorker = typeof WorkerGlobalScope !== "undefined" && typeof self !== "undefined" && self instanceof WorkerGlobalScope; // eslint-disable-line no-undef
-// The patient disc's classic blob worker (disc-worker.js) bundles this file for createDecodeHandler and runs its own
-// message loop: its bundle sets self.DV_DISC_WORKER first, so this module worker's loop is not started there.
-if (inWorker && !self.DV_DISC_WORKER) {
+/** Whether this is a module worker of the viewer's own, by the name it was started with ("" for a decode worker). */
+export function isModuleWorker(name) {
+  const inWorker = typeof WorkerGlobalScope !== "undefined" && typeof self !== "undefined" && self instanceof WorkerGlobalScope; // eslint-disable-line no-undef
+  // The patient disc's classic blob worker (disc-worker.js) bundles this file for createDecodeHandler and runs its own
+  // message loop: its bundle sets self.DV_DISC_WORKER first, so no module worker's loop is started there.
+  return inWorker && !self.DV_DISC_WORKER && (self.name === REGISTRATION_WORKER ? REGISTRATION_WORKER : "") === name;
+}
+
+/** The message loop of a module worker over createHandler(env) (createDecodeHandler's env, with this worker's dcmnorm-wasm). */
+export function serveWorker(createHandler) {
   let ready = null;
   const post = (data, transfer) => self.postMessage(data, transfer || []);
   self.addEventListener("message", async (event) => {
@@ -520,7 +527,7 @@ if (inWorker && !self.DV_DISC_WORKER) {
         const wasm = await import(new URL(msg.wasmModuleUrl || DCMNORM_WASM_MODULE, import.meta.url).href);
         if (msg.wasmModule) wasm.initSync({ module: msg.wasmModule });
         else await wasm.default();
-        return createDecodeHandler({ wasm, syncSource: toSyncSource, readWhole: readAll });
+        return createHandler({ wasm, syncSource: toSyncSource, readWhole: readAll });
       })().catch((error) => {
         // Every job of this worker fails with this: it is the worker that is no good, not a file.
         throw coded("LOCAL_WORKER_FAILED", `the decode worker could not start: ${(error && error.message) || error}`);
@@ -537,3 +544,5 @@ if (inWorker && !self.DV_DISC_WORKER) {
     }
   });
 }
+
+if (isModuleWorker("")) serveWorker(createDecodeHandler);

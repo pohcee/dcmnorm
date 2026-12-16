@@ -9,6 +9,8 @@
 //   studies.mprVolumeTexture   {texture, dataBytes, seriesInstanceUID, volumeBuilt, volumeBuildMs}
 //   studies.histogram          {histograms: [dcmnorm FrameHistogram]}
 //   studies.videoInfo          {frames, declaredFrames, frameRate, codec, incomplete, damagedFrames}  (this source's own)
+//   studies.register           {mode, engine, type, matrix, ...}  (registration-match.js: one series registered to another, in a
+//                              worker of its own, registration-worker.js; offered when the source can start one)
 //   studies.cancel, ping       no-ops (cancel drops the named requests)
 // Which instance goes to which tier (colour passthrough, overlays, frame-stack limits, slabs, default window, texture size)
 // is viewer-core's rule (src/core/viewer-core, the same module render-server requires).
@@ -60,7 +62,8 @@ import { FileListProvider } from "../providers/index.js";
 import { indexFiles, summarize, studySummary, wholeReadLimit } from "../index/file-index.js";
 import { createFrameIndexCache, frameIndexKey, isCacheable, availableIndexedDB } from "../index/frame-index-cache.js";
 import { createDecodePool, liveWorkers } from "./decode-pool.js";
-import { moduleWorkerFactory } from "./module-worker.js";
+import { moduleWorkerFactory, registrationWorkerFactory } from "./module-worker.js";
+import { createRegistrar, registrationRequest, registrationSeries } from "./registration-jobs.js";
 import { createTextureLru } from "./texture-lru.js";
 import { chooseRoute } from "./frame-route.js";
 import { assembleStack, frameValuesAt, stackMeta, withAskedWindow } from "./frame-texture.js";
@@ -75,7 +78,7 @@ const VC = viewerCore;
 
 // textureFirst: the files are here, so the viewer draws each stored image from its texture first and only (no
 // lossy render before it, no lossy prefetch); a remote source never has it (study-source.js DV_LOCAL_ONLY_CAPABILITIES).
-export const LOCAL_CAPABILITIES = Object.freeze(["metadata", "render", "imageTexture", "imageStackTexture", "mprVolumeTexture", "pdf", "histogram", "textureFirst", "addObjects", "wsi"]);
+export const LOCAL_CAPABILITIES = Object.freeze(["metadata", "render", "imageTexture", "imageStackTexture", "mprVolumeTexture", "pdf", "histogram", "textureFirst", "addObjects", "wsi", "register"]);
 
 // The interactive actions (render-server's RenderSocket.INTERACTIVE_ACTIONS).
 const INTERACTIVE_ACTIONS = Object.freeze(["studies.render", "studies.pdf", "studies.histogram", "studies.mprReformat"]);
@@ -242,13 +245,16 @@ export class WasmStudySource {
    * FileSystemDirectoryHandle | one .zip/.tar/.tgz File, wrapped by providerFor) with paths? (a dropped folder's paths);
    * signal? (aborts the listing); workers?, wholeReadMaxBytes? (1 GiB; maxInMemoryBytes is its alias, wholeReadMaxBytes wins),
    * maxVolumeBytes? (1 GiB: a volume's stored samples at 2 bytes a voxel, 4 when it is finished as f32), textureCacheBytes?,
-   * compression? (accepted; textures here are never gzipped), createWorker? (tests), wasmModuleUrl? /
+   * compression? (accepted; textures here are never gzipped), createWorker? (tests), createRegistrationWorker? (a source with
+   * its own createWorker and none of these can't register), registrationIdleMs? (30 s), wasmModuleUrl? /
    * wasmModule? (the worker's dcmnorm-wasm), frameIndexCache? (a FrameIndexCache, or false; default createFrameIndexCache()
    * where IndexedDB exists, else false).
    */
   constructor(opts = {}) {
     this.kind = "wasm";
-    this.capabilities = LOCAL_CAPABILITIES;
+    const createRegistrationWorker = opts.createRegistrationWorker || (opts.createWorker ? null : registrationWorkerFactory(opts));
+    this._registrar = createRegistrationWorker ? createRegistrar({ createWorker: createRegistrationWorker, idleMs: opts.registrationIdleMs }) : null;
+    this.capabilities = this._registrar ? LOCAL_CAPABILITIES : Object.freeze(LOCAL_CAPABILITIES.filter((c) => c !== "register"));
     this.wsReady = true;
     this.requestCount = 0;
     this.lastRequestId = null;
@@ -484,6 +490,7 @@ export class WasmStudySource {
   close() {
     this._abort.abort();
     this._videos.close();
+    if (this._registrar) this._registrar.close();
     this._pool.terminate();
     this._lru.clear();
     this._loaded.clear();
@@ -510,6 +517,7 @@ export class WasmStudySource {
   selectPatient(patientKey) {
     const patient = this._requireIndex().patients.find((p) => p.patientKey === patientKey);
     if (!patient) throw coded("LOCAL_PATIENT_NOT_FOUND", "no such patient in the opened files");
+    if (this._patient && this._patient !== patient) this.cancel([...this._pending.values()].filter((e) => e.action === "studies.register").map((e) => e.id));
     this._patient = patient;
   }
 
@@ -760,6 +768,7 @@ export class WasmStudySource {
       if (!entry || entry.cancelled) continue;
       entry.cancelled = true;
       for (const jobId of entry.jobs) this._dropJob(entry, jobId);
+      if (entry.registration) entry.registration.cancel();
       entry.reject(cancelledError());
     }
   }
@@ -802,6 +811,7 @@ export class WasmStudySource {
       "studies.videoInfo": this._videoInfo,
       "studies.wsiLayout": this._wsiLayout,
       "studies.wsiTile": this._wsiTile,
+      "studies.register": this._registrar && this._register,
     }[action];
     if (!handler) throw coded("LOCAL_UNSUPPORTED_ACTION", `${action} is not available for local files`);
     await this.ready;
@@ -1114,6 +1124,33 @@ export class WasmStudySource {
     });
     const { volumeBuildMs, ...texture } = out;
     return { studyInstanceUID: studyUid, seriesInstanceUID: seriesUid, ...texture, volumeBuilt: true, volumeBuildMs: volumeBuildMs || 0 };
+  }
+
+  // One series registered to another of the same patient (registration-match.js), in the registration's own worker: the series'
+  // image records go there as they are, and their files are read and decoded there.
+  async _register(entry, payload) {
+    const { fixed, moving, mode, initialMatrix, priority } = registrationRequest(payload);
+    const recordsOf = ({ studyInstanceUID, seriesInstanceUID }) => {
+      const loaded = this._load(studyInstanceUID);
+      const series = (loaded.metadata.series || []).find((s) => String(s.SeriesInstanceUID) === seriesInstanceUID);
+      if (!series) throw new Error("Requested series is not present in study metadata");
+      const images = (series.instances || []).filter((instance) => VC.isRenderableImageInstance({ metadata: instance }));
+      return images.map((instance) => this._recordOf(this._file(loaded, instance.filePath).id));
+    };
+    const records = [recordsOf(fixed), recordsOf(moving)];
+    for (let attempt = 0; ; attempt += 1) {
+      if (entry.cancelled) throw cancelledError();
+      // The files a series is made of name it for the worker: a study can gain images.
+      const [a, b] = records.map((list) => registrationSeries(list, list.map((r) => r.id).join(" "), { isVideo }));
+      const used = new Map(records.flat().map((r) => [r.id, r.frameIndex]));
+      entry.registration = this._registrar.run({ fixed: a, moving: b, mode, initialMatrix, wholeReadMaxBytes: this.wholeReadMaxBytes }, { priority });
+      try {
+        return { mode, ...(await entry.registration.promise), fixed, moving };
+      } catch (error) {
+        const stale = error && error.code === "FRAME_SPAN_INVALID" && used.has(error.fileId);
+        if (!stale || attempt > 0 || !(await this._reindexOnce(this._recordOf(error.fileId), used.get(error.fileId)))) throw error;
+      }
+    }
   }
 
   // A slide series' layout (levels, tile layouts, LABEL/OVERVIEW, optical paths) from the compact headers of its instances

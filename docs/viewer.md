@@ -660,6 +660,31 @@ sopInstanceUID}` gives `{frames, declaredFrames, frameRate, codec, incomplete, d
 `videoStatus(studyUid, sopUid)` is the same at once, with the damage found since, or null before the video was opened.
 Error codes: `LOCAL_UNSUPPORTED_VIDEO` (with `reason` where there is one to give), `LOCAL_VIDEO_UNREADABLE`, `LOCAL_VIDEO_FRAME_DAMAGED` (a render of that frame).
 
+## Registering a prior
+
+With Link on, a CT, MR or PET series of another study (or frame of reference) of the same patient is registered to the
+current study, and the panes then scroll by anatomy. The line in the pane says what they are linked by.
+
+- **Registered: auto**: dcmnorm found one rigid transform (shift and rotation) from several independent starts.
+- **Not aligned**: it didn't, or it isn't sure. The panes are then linked at the positions they showed, which may be
+  other anatomy. Click the line to align by scrolling.
+- **Rigid registration (6-DOF)** in the line's menu runs it again from the present transform and shows a preview: Enter
+  accepts it, Esc rejects it. Enter doesn't accept a poor one.
+
+The viewer prefers "Not aligned" to an alignment that may be wrong. A result is only used when independent starts agree
+on it, the two series share at least a quarter of the body, the rotation is under 30 degrees, the shift to the side is
+under 100 mm, and two scans of one modality correlate. dcmnorm's quick estimate of the shift is never used alone. A
+series needs at least 5 slices and 25 mm. A registration stays a proposal: check it on the images.
+
+For local files this runs in a worker of its own, which reads both series from the files, so scrolling and decoding go
+on. It works on both series at about 2 mm: 512 x 512 x 300 becomes 171 x 171 x 150, and a pair of those takes about
+140 MB and some seconds, most of it the reading. Longer series are taken coarser, up to 8 mm, and refused beyond that.
+The run ends when one of the two series leaves the screen, Link is turned off, the reader does something else with the
+pair or the study is closed, and the worker ends 30 seconds after its last one. Nothing is stored or sent.
+
+A source of a host answers `studies.register` itself when it has the `register` capability (`src/viewer/study-source.js`).
+A page that gives the local source its own `createWorker` gives `createRegistrationWorker` too, or it has no registration.
+
 ## Save Movie
 
 Save Movie writes an MP4 file (H.264), which is downloaded. The viewer's own renderer draws the frames, and dcmnorm-wasm's

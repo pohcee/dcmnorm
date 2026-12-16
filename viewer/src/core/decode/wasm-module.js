@@ -8,3 +8,7 @@ export async function loadWasmModule() {
   await wasm.default();
   return wasm;
 }
+
+// The name of the registration's worker (module-worker.js). decode-worker.js runs its message loop in every other
+// module worker; registration-worker.js, which uses decode-worker.js for its frames, only in this one.
+export const REGISTRATION_WORKER = "dcmnorm-registration";

@@ -212,12 +212,12 @@ test.describe("local viewer", () => {
     await pdfThumb.click();
     await expect(page.locator(".viewer-pdf .viewer-pdf-page canvas").first()).toBeVisible({ timeout: 30000 });
 
-    // Server-only features are absent (reading bar, notes, reporting, registration), and a document has no Save Movie.
+    // Server-only features are absent (reading bar, notes, reporting), and a document has no Save Movie.
     await expect(page.locator("#reading-bar")).toHaveCount(0);
     await expect(page.locator("#study-notes")).toHaveCount(0);
     await expect(page.locator(".viewer-shell")).not.toHaveClass(/report-open|report-editor-on/);
     await expect(page.locator("#report-panel")).toHaveCount(0);
-    expect(await page.evaluate(() => [studySource.kind, studySource.can("movie"), studySource.can("register"), studySource.can("server")])).toEqual(["wasm", false, false, false]);
+    expect(await page.evaluate(() => [studySource.kind, studySource.can("movie"), studySource.can("register"), studySource.can("server")])).toEqual(["wasm", false, true, false]);
     await expect(page.locator("#btn-save-movie")).toBeHidden();
     await expect(page.locator(".hud-registration:visible")).toHaveCount(0);
     expectOnlySelf(requests);

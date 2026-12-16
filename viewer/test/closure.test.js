@@ -14,6 +14,7 @@ test("page closure is complete", async () => {
   assert.ok(files.every((f) => f.startsWith("app/") || f.startsWith("src/")), "the page loads only from app/ and src/");
   assert.ok(files.includes("app/vendor/dcmnorm-wasm/dcmnorm_wasm.js"), "the wasm module is in the closure");
   assert.ok(files.includes("src/core/decode/decode-worker.js"), "the decode worker is in the closure");
+  assert.ok(files.includes("src/core/decode/registration-worker.js"), "the registration worker is in the closure");
   assert.ok(files.includes("app/vendor/pdfjs-5.7.284/pdf.min.js"), "pdf.js is in the closure");
   assert.deepEqual(collectAppFiles(), files, "the defaults are viewer/ and app/index.html");
 });
