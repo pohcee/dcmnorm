@@ -76,6 +76,7 @@ async function loadPane(source, { seriesNumber, mpr = false, gpu = true, statuse
   assert.ok(seriesIndex >= 0, `series ${seriesNumber}`);
   const context = vm.createContext({
     DVPrivateTags: require("../src/viewer/private-tags.js"),
+    DVSeriesParts: require("../src/core/viewer-core/series-parts.js"),
     DVViewState: require("../src/viewer/view-state.js"),
     plgFgItem: require("../src/viewer/pane-link-geometry.js").plgFgItem,
     $: fakeRoot().find,

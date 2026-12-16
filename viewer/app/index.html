@@ -707,10 +707,12 @@
   <script src="../src/viewer/surface-manager.js"></script>
   <script src="../src/viewer/hanging-controller.js"></script>
 
-  <!-- The read seam's providers (an ES module; registers globalThis.DVProviders), the WasmSource (an ES module: its decode
+  <!-- What the scripts above share with the headless library (an ES module; registers globalThis.DVSeriesParts), the read
+       seam's providers (an ES module; registers globalThis.DVProviders), the WasmSource (an ES module: its decode
        workers are module workers; registers globalThis.DVWasmStudySource, which DVStudySource.wasm uses), the shell that
        opens the files, and DcmnormViewer.start (src/start.js), which starts on its own unless <html> or <body> has
        data-dv-autostart="false" (or window.DV_AUTOSTART = false). -->
+  <script type="module" src="../src/core/viewer-core/register.js"></script>
   <script type="module" src="../src/core/providers/index.js"></script>
   <script type="module" src="../src/core/decode/wasm-source.js"></script>
   <script type="module" src="../src/core/objects/index.js"></script>

@@ -52,24 +52,23 @@ function classifyInstanceKind(instance) {
   return "other";
 }
 
+// The rule of what a series' images are listed as, which the headless preparer uses too
+// (src/core/viewer-core/series-parts.js): the global that register.js leaves in the page; under node the module.
+let _seriesParts = null;
+function seriesParts() {
+  if (_seriesParts) return _seriesParts;
+  // eslint-disable-next-line no-undef
+  if (typeof DVSeriesParts !== "undefined") _seriesParts = DVSeriesParts;
+  else _seriesParts = require("../core/viewer-core/series-parts.js");
+  return _seriesParts;
+}
+
 function instanceOrderValue(instance, fallback) {
-  const numeric = Number(instance.InstanceNumber);
-  if (Number.isFinite(numeric)) return numeric;
-  return fallback;
+  return seriesParts().instanceOrderValue(instance, fallback);
 }
 
 function parseDicomNumeric(value) {
-  if (Array.isArray(value)) {
-    if (value.length === 0) return null;
-    return parseDicomNumeric(value[0]);
-  }
-  if (value != null && typeof value === "object") {
-    if (Object.prototype.hasOwnProperty.call(value, "Value")) {
-      return parseDicomNumeric(value.Value);
-    }
-  }
-  const numeric = Number(value);
-  return Number.isFinite(numeric) ? numeric : null;
+  return seriesParts().parseDicomNumeric(value);
 }
 
 // The frames per second that an instance's header gives, or null: what it recommends, else what it records, as dcmnorm's
@@ -88,59 +87,19 @@ function headerFrameRate({ recommendedDisplayFrameRateInFloat, recommendedDispla
 }
 
 function getFrameCountForInstance(instanceInfo) {
-  const count = Math.floor(parseDicomNumeric(instanceInfo && instanceInfo.numberOfFrames));
-  if (!Number.isFinite(count) || count <= 1) return 1;
-  return count;
+  return seriesParts().getFrameCountForInstance(instanceInfo);
 }
 
 const WSI_SOP_CLASS_UID = "1.2.840.10008.5.1.4.1.1.77.1.6";
 
-// Value 3 of a record's ImageType ("A\\B\\C" string or array): VOLUME, THUMBNAIL, LABEL, OVERVIEW, or "".
+// Value 3 of a record's ImageType: VOLUME, THUMBNAIL, LABEL, OVERVIEW, or "".
 function wsiImageTypeValue3(instance) {
-  const raw = instance ? instance.imageType : null;
-  const parts = Array.isArray(raw) ? raw : String(raw == null ? "" : raw).split("\\");
-  return String(parts[2] == null ? "" : parts[2]).trim().toUpperCase();
+  return seriesParts().wsiImageTypeValue3(instance);
 }
 
-// The slide an all-WSI series is, or null (no image, or any image that is not a whole slide image: a
-// mixed series stays a normal series). Levels are everything but LABEL and OVERVIEW, base first (largest
-// total pixel matrix columns, then rows; stable, so of two same-size instances the first given wins),
-// same-size duplicates dropped - the same order and tie-breaks as the core's pyramid_from. The per-axis
-// aspect filter is not here (slide-model). The thumbnail is the THUMBNAIL level, else the smallest level: never the
-// label, and never the OVERVIEW (a macro image of the whole glass, which often shows the label and so the patient's name;
-// it stays behind its button like the label). A series of only a LABEL and an OVERVIEW has none. Known limit: when it is
-// a multi-tile level, the thumbnail is its first tile.
+// The slide an all-WSI series is, or null (series-parts.js groupSlideSeries, over its images).
 function groupSlideSeries(instances) {
-  const images = (instances || []).filter((inst) => inst.kind === "image");
-  if (images.length === 0 || !images.every((inst) => inst.sopClassUID === WSI_SOP_CLASS_UID)) return null;
-  const size = (inst) => {
-    const cols = parseDicomNumeric(inst.totalPixelMatrixColumns);
-    const rows = parseDicomNumeric(inst.totalPixelMatrixRows);
-    return [cols != null ? cols : (parseDicomNumeric(inst.columns) || 0), rows != null ? rows : (parseDicomNumeric(inst.rows) || 0)];
-  };
-  let label = null;
-  let overview = null;
-  const candidates = [];
-  for (const inst of images) {
-    const type = wsiImageTypeValue3(inst);
-    if (type === "LABEL") { if (!label) label = inst; } else if (type === "OVERVIEW") { if (!overview) overview = inst; } else candidates.push(inst);
-  }
-  const sorted = candidates
-    .map((inst, order) => ({ inst, size: size(inst), order }))
-    .sort((a, b) => (b.size[0] - a.size[0]) || (b.size[1] - a.size[1]) || (a.order - b.order));
-  const levels = [];
-  let previous = null;
-  for (const entry of sorted) {
-    if (previous && previous[0] === entry.size[0] && previous[1] === entry.size[1]) continue;
-    previous = entry.size;
-    levels.push(entry.inst);
-  }
-  // A lone THUMBNAIL series makes the thumbnail its own base level. The THUMBNAIL is chosen before same-size
-  // levels are dropped, so one the size of a level is still the thumbnail.
-  const thumbnailLevel = sorted.map((entry) => entry.inst).filter((inst) => wsiImageTypeValue3(inst) === "THUMBNAIL").pop() || null;
-  const thumbnail = thumbnailLevel || (levels.length ? levels[levels.length - 1] : null);
-  // Every instance of the slide, a dropped same-size one included: a reference to any of them is to this slide.
-  return { levels, label, overview, thumbnail, members: images };
+  return seriesParts().groupSlideSeries((instances || []).filter((inst) => inst.kind === "image"));
 }
 
 // True when `sop` is any instance of the series entry's slide: a level (or a same-size instance left out of
@@ -455,31 +414,19 @@ function splitIntoVirtualSeries(instances) {
   const list = instances || [];
   const images = list.filter((inst) => inst.kind === "image");
   const pdfs = list.filter((inst) => inst.kind === "pdf");
-  const multiframes = images.filter((inst) => getFrameCountForInstance(inst) > 1);
+  // What of the images is apart, by the multiframe rule and the view rule (series-parts.js splitImages).
+  const { multiframes, views: viewGroups, splitViews } = seriesParts().splitImages(images);
   const keyObjects = list.filter((inst) => inst.kind === "kos" && !inst.rejectionNote);
   const presentationStates = list.filter((inst) => inst.kind === "pr");
   const prGroups = groupPresentationStateRecords(presentationStates);
   const splitPdfs = pdfs.length > 0 && list.length >= 2;
-  // The images of a whole slide series are one slide (groupSlideSeries): its tiled instances are not clips.
-  const isSlide = groupSlideSeries(list) !== null;
-  const splitMultiframes = !isSlide && multiframes.length > 0 && images.length >= 2;
+  const splitMultiframes = multiframes.length > 0;
   const splitKos = keyObjects.length >= 2;
   const splitPr = prGroups.length >= 2;
-  const splitViews = !isSlide && new Set(images.map(getImageViewLabel).filter(Boolean)).size >= 2;
   if (!splitPdfs && !splitMultiframes && !splitKos && !splitPr && !splitViews) return [{ instances: list, kind: null, label: null }];
 
-  // The view rule takes what the multiframe rule left, grouped by view (Map keeps first appearance).
-  const viewGroups = new Map();
-  if (splitViews) {
-    images.forEach((inst) => {
-      const label = getImageViewLabel(inst);
-      if (!label || (splitMultiframes && multiframes.includes(inst))) return;
-      if (!viewGroups.has(label)) viewGroups.set(label, []);
-      viewGroups.get(label).push(inst);
-    });
-  }
   const separated = new Set([
-    ...(splitPdfs ? pdfs : []), ...(splitMultiframes ? multiframes : []), ...[...viewGroups.values()].flat(),
+    ...(splitPdfs ? pdfs : []), ...multiframes, ...[...viewGroups.values()].flat(),
     ...(splitKos ? keyObjects : []), ...(splitPr ? presentationStates : []),
   ]);
   const remainder = list.filter((inst) => !separated.has(inst));
@@ -518,7 +465,7 @@ function splitIntoVirtualSeries(instances) {
 // "R CC", "L MLO", "R" or "CC" for an image record (its own laterality/viewPosition, which
 // buildSeriesList copies onto image records), "" with neither.
 function getImageViewLabel(inst) {
-  return [inst.laterality, inst.viewPosition].map((v) => dicomText(v).toUpperCase()).filter(Boolean).join(" ");
+  return seriesParts().getImageViewLabel(inst);
 }
 
 // Displayable PR records grouped by prGroup.key, in order of each group's first instance. A
@@ -649,13 +596,7 @@ function supersededSopUids(metadata) {
 const KOS_REJECTION_NOTE_CODES = new Set(["113001", "113037", "113038", "113039"]);
 
 function dicomText(value) {
-  if (Array.isArray(value)) return value.length > 0 ? dicomText(value[0]) : "";
-  if (value != null && typeof value === "object") {
-    if (Object.prototype.hasOwnProperty.call(value, "Alphabetic")) return dicomText(value.Alphabetic);
-    if (Object.prototype.hasOwnProperty.call(value, "Value")) return dicomText(value.Value);
-    return "";
-  }
-  return value == null ? "" : String(value).trim();
+  return seriesParts().dicomText(value);
 }
 
 function getKosDocumentTitle(kosMetadata) {
@@ -717,9 +658,7 @@ function formatDicomTimeShort(value) {
 function describeSplitFieldsForRecord(kind, inst, seriesLabelByUid) {
   if (kind === "image") {
     // The instance's own values only: series-level ones are one representative file's (see buildSeriesEntry).
-    const laterality = dicomText(inst.ImageLaterality) || dicomText(inst.Laterality);
-    const viewPosition = dicomText(inst.ViewPosition);
-    return { laterality: laterality || null, viewPosition: viewPosition || null };
+    return seriesParts().viewFields(inst);
   }
   if (kind === "kos") {
     return { kosTitle: getKosDocumentTitle(inst).meaning, rejectionNote: isKosRejectionNote(inst) };
