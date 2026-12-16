@@ -305,16 +305,28 @@ export interface ViewerStores {
     remove(id: string): Promise<unknown>;
     reorder(scope: ProtocolScope, ids: string[]): Promise<Protocol[] | void>;
   };
-  /** `false` refuses, as a rejection does. */
+  /**
+   * `false` refuses, as a rejection does. With `{ status: 409, registration }` as the rejection, the stored one is shown:
+   * it is newer than `version`, or there is one already where `put` has a new one.
+   */
   registrations?: {
-    list(studyUids: string[]): Promise<object[]>;
-    put(registration: object): Promise<object | void | false>;
-    remove(id: string): Promise<unknown>;
+    list(studyUids: string[]): Promise<StoredRegistration[]>;
+    /** Without a `version` it is a new record. The answer is the stored one, with its version. */
+    put(registration: StoredRegistration): Promise<Partial<StoredRegistration> | void | false>;
+    /** `version`: that of the record the reader saw, for a host that gives versions. */
+    remove(id: string, version?: number): Promise<unknown>;
     storeToStudy?(id: string): Promise<unknown>;
   };
   /** The reader's own settings. Never patient data. */
   preferences?: { load(): Promise<object | null | void>; save(partial: object): Promise<unknown> };
   identity?: { current(): Identity | null | Promise<Identity | null> };
+}
+
+/** The same `id` for the same pair of frames. A host that keeps versions gives each record its `version`. */
+export interface StoredRegistration {
+  id: string;
+  version?: number;
+  [member: string]: unknown;
 }
 
 /** Not used yet: `mount` has no `extensions` option. What `session` will give an extension isn't described here. */

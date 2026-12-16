@@ -231,26 +231,58 @@ function registrationStore(host, deps, deadlines) {
     if (record && record.id) known.set(record.id, record);
     return record;
   };
-  const ofPair = (record) => (r) =>
-    r.moving?.forUid === record.moving?.forUid && r.fixed?.forUid === record.fixed?.forUid;
-  const put = async (record) => {
-    const pair = [...known.values()].find(ofPair(record));
-    // The id and the version of a record of the page's own say nothing to the host.
-    const theirs = known.has(record.id);
-    const sent = { ...record, id: theirs ? record.id : pair ? pair.id : registrationId() };
-    if (!theirs) delete sent.version;
-    const res = await answer(
+  // One pair of frames, whichever of the two is the fixed one: the viewer shows one registration of it.
+  const ofPair = (record) => {
+    const pair = [record.moving?.forUid, record.fixed?.forUid].sort().join("|");
+    return (r) => [r.moving?.forUid, r.fixed?.forUid].sort().join("|") === pair;
+  };
+  const find = (records, record) => [...records.values()].find(ofPair(record)) || null;
+  const list = (studyUids) =>
+    answer(
+      "list",
+      () => host.list(studyUids),
+      (got) => {
+        if (!Array.isArray(got)) throw new Error("list() must give a list");
+        return { status: 200, body: { registrations: got.filter(isObject).map(remember) } };
+      },
+    );
+  // The host has the pair: what the page kept of it is done with.
+  const forget = (record) => {
+    for (const [id] of [...own].filter(([, r]) => ofPair(record)(r))) {
+      own.delete(id);
+      memory.remove(id);
+    }
+  };
+  // What the host has for a pair made on this page, read now: { status, record }, null for none.
+  const theirs = async (record) => {
+    const uids = [...new Set([record.fixed?.studyUid, record.moving?.studyUid].filter(Boolean))];
+    const res = await list(uids);
+    if (res.status !== 200) return res;
+    const found = res.body.registrations.find(ofPair(record)) || null;
+    if (!found) for (const [id] of [...known].filter(([, r]) => ofPair(record)(r))) known.delete(id);
+    return { status: 200, record: found };
+  };
+  // The version that the reader saw goes to the host. One without a version is a new record.
+  const put = (sent) =>
+    answer(
       "put",
       () => host.put(sent),
       (got) => ({ status: 200, body: remember({ ...sent, ...(isObject(got) ? got : {}) }) }),
     );
-    // The host has the pair now: what the page kept of it is done with.
-    if (res.status === 200) {
-      for (const [id] of [...own].filter(([, r]) => ofPair(record)(r))) {
-        own.delete(id);
-        memory.remove(id);
-      }
+  // A record made while the host's store was off. Its version is the page's own count. It is never written over one that
+  // the host has: the reader hasn't seen that one. null when the store was switched off meanwhile: nothing was sent.
+  const ANOTHER = "Another registration of these series is stored already: it is shown, yours was not saved.";
+  const putOwn = async (record) => {
+    const there = await theirs(record);
+    if (off()) return null;
+    if (there.status !== 200) return there;
+    if (there.record) {
+      forget(record);
+      return { status: 409, body: { registration: there.record }, reason: ANOTHER };
     }
+    const { version, ...made } = record;
+    const res = await put({ ...made, id: registrationId() });
+    if (res.status === 200 || res.body?.registration) forget(record);
     return res;
   };
   const NOT_STORED = "The registration was not saved to the study: ";
@@ -271,35 +303,38 @@ function registrationStore(host, deps, deadlines) {
     get listens() {
       return deps.allowed("registrationStore");
     },
-    list: (studyUids) =>
-      (off() || {}).list?.(studyUids) ??
-      answer(
-        "list",
-        () => host.list(studyUids),
-        (got) => {
-          if (!Array.isArray(got)) throw new Error("list() must give a list");
-          return { status: 200, body: { registrations: got.filter(isObject).map(remember) } };
-        },
-      ),
+    list: (studyUids) => (off() || { list }).list(studyUids),
     async save(record) {
-      const instead = off();
-      if (!instead) return put(record);
-      const res = await instead.save(record);
+      if (!off()) {
+        if (!find(own, record)) return put({ ...record, id: record.id || find(known, record)?.id || registrationId() });
+        const given = await putOwn(record);
+        if (given) return given;
+      }
+      const res = await off().save(record);
       if (res.status === 200 && res.body) own.set(res.body.id, res.body);
       return res;
     },
-    remove(id) {
+    // Afterwards the pair has no stored registration: one made while the host's store was off has the host's under it.
+    async remove(id) {
       const here = own.get(id);
       const instead = off();
-      if (here || instead) {
-        own.delete(id);
-        return (instead || memory).remove(id);
+      if (here) forget(here);
+      if (instead) return instead.remove(id);
+      let record = known.get(id) || { id };
+      if (here) {
+        record = find(known, here);
+        if (!record) {
+          const there = await theirs(here);
+          if (there.status !== 200) return there;
+          record = there.record;
+        }
+        if (!record || off()) return { status: 204, body: null };
       }
       return answer(
         "remove",
-        () => host.remove(id),
+        () => host.remove(record.id, record.version),
         () => {
-          known.delete(id);
+          known.delete(record.id);
           return { status: 204, body: null };
         },
       );
@@ -313,7 +348,8 @@ function registrationStore(host, deps, deadlines) {
       if (!record) {
         // Made while the host's store was off: it gets it first, and that one is stored.
         if (!own.has(id)) return { status: 404, body: null };
-        const given = await put(own.get(id));
+        const given = await putOwn(own.get(id));
+        if (!given) return switchedOff();
         if (given.status !== 200) return given;
         record = moved = given.body;
         const meanwhile = switchedOff();

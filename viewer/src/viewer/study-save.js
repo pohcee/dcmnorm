@@ -1418,8 +1418,9 @@
   // Asked again right before anything goes to the sink: the host may take saving away while a save waits for the name, the
   // study or the image. -> whether it has, with the status line saying so.
   const SWITCHED_OFF = "saving was switched off";
+  const allowed = (what) => !DV.viewerConfig || DV.viewerConfig.allowed(what.key);
   function stopped(c, what) {
-    if (offered() && (!what || !DV.viewerConfig || DV.viewerConfig.allowed(what.key))) return false;
+    if (offered() && (!what || allowed(what))) return false;
     setStatus(c, `Not saved: ${offered() ? what.off : SWITCHED_OFF}`);
     return true;
   }
@@ -2416,6 +2417,7 @@
 
   async function storeRegistrationNow(c, record, fixedInstances, movingInstances) {
     let who;
+    c.namingRegistration = true;
     try {
       who = await identityApi().ensure(c.identity, { doc: root.document });
     } catch (error) {
@@ -2425,6 +2427,8 @@
         return false;
       }
       throw error;
+    } finally {
+      c.namingRegistration = false;
     }
     if (ctx !== c) return false;
     await becomeUser(c, who.key);
@@ -2834,10 +2838,13 @@
       const was = ctx.offered;
       ctx.offered = offered();
       if (ctx.offered && !was) scheduleDraft();
-      if (!ctx.offered && was) {
-        // A save that waits for the name ends (and says so). Work that is not saved stays on the page.
+      // A save that waits for the name ends (and says so).
+      if ((!ctx.offered && was) || (ctx.namingRegistration && !allowed(REGISTRATIONS))) {
         const asking = identityApi();
         if (asking && typeof asking.dismiss === "function") asking.dismiss();
+      }
+      if (!ctx.offered && was) {
+        // Work that is not saved stays on the page.
         const n = [...parts.values()].reduce((sum, p) => sum + dirtyOf(p).savable + dirtyOf(p).unsavable, 0);
         if (n && !ctx.saving) setStatus(ctx, `Saving was switched off: ${plural(n, "change")} not saved ${n === 1 ? "stays" : "stay"} on this page`);
       }

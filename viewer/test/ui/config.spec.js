@@ -812,6 +812,23 @@ test.describe("config, put back", () => {
     await expect.poll(() => lines.join("\n")).toContain("theme.text");
   });
 
+  for (const token of ["text", "textMuted"]) {
+    test(`theme: a refused ${token} doesn't leave the viewer's own on a bar of its colour`, async ({ page }) => {
+      await open(page);
+      const colours = () =>
+        $(page, ".dv-viewer").first().evaluate((el, name) => {
+          const probe = el.appendChild(document.createElement("i"));
+          const of = (variable) => ((probe.style.color = `var(${variable})`), getComputedStyle(probe).color);
+          const found = { text: of(name), bar: of("--navbar-bg"), background: of("--bg-dark") };
+          probe.remove();
+          return found;
+        }, token === "text" ? "--text-light" : "--text-muted");
+      const own = await colours();
+      await configure(page, { theme: { [token]: own.background, bar: own.text } });
+      expect(await colours()).toEqual(own);
+    });
+  }
+
   test("a right drag that ends outside the pane doesn't take the next menu", async ({ page }) => {
     await open(page, { config: { tools: { mouse: { right: "zoom" } } } });
     // A system that asks for the menu at the release, which is not over the pane.
@@ -1146,6 +1163,53 @@ test.describe("the other stores", () => {
     expect(await calls()).toEqual([["store", id]]);
     await (await registrationEntry(page, "Reset registration")).click();
     await expect.poll(calls).toContainEqual(["remove", id]);
+  });
+
+  test("registrations: one made while switched off is not written over the host's: theirs is shown", async ({ page }) => {
+    await hostPage(page);
+    await page.evaluate((studyUid) => {
+      const db = (window.__db = new Map());
+      window.__calls = [];
+      const check = ({ id, version }) => {
+        const held = db.get(id);
+        if (held && held.version !== version) throw { status: 409, registration: held };
+      };
+      const registrations = {
+        list: async () => [...db.values()],
+        put: async (record) => {
+          window.__calls.push(["put", record.id, record.version]);
+          check(record);
+          const saved = { ...record, version: (record.version || 0) + 1 };
+          db.set(record.id, saved);
+          return saved;
+        },
+        remove: async (id, version) => {
+          window.__calls.push(["remove", id, version]);
+          check({ id, version });
+          db.delete(id);
+        },
+      };
+      return window.__host.open({ studyUid, stores: { registrations } });
+    }, FIRST);
+    await twoStudies(page);
+    const calls = () => page.evaluate(() => window.__calls.splice(0));
+    const resync = async () => (await registrationEntry(page, "Re-sync here")).click();
+    await resync();
+    let id;
+    await expect.poll(async () => ([[, id] = []] = await calls()) && !!id).toBe(true);
+    await resync();
+    await expect.poll(calls).toEqual([["put", id, 1]]);
+    await configure(page, { allow: { registrationStore: false } });
+    await resync();
+    await configure(page, { allow: { registrationStore: true } });
+    await resync();
+    await expect($(page, "#status-text")).toContainText("Another registration of these series is stored already");
+    expect(await calls()).toEqual([]);
+    await resync();
+    await expect.poll(calls).toEqual([["put", id, 2]]);
+    await (await registrationEntry(page, "Reset registration")).click();
+    await expect.poll(calls).toContainEqual(["remove", id, 3]);
+    expect(await page.evaluate(() => window.__db.size)).toBe(0);
   });
 
   test("registrations: the host's list is asked for when its store is switched on", async ({ page }) => {

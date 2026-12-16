@@ -551,14 +551,19 @@ class PaneRegistration {
         this._adoptRecord(res.body, { force: true });
         return res.body;
       }
-      if (res.status === 409 && res.body && res.body.registration) {
-        this._adoptRecord(res.body.registration, { force: true });
-        this.setStatus("This registration was changed by another reader: theirs is shown.");
-        return null;
-      }
+      if (this._showTheirs(res)) return null;
       this.setStatus(res.status === 0 ? "Could not reach the server: the registration was not saved." : "The registration could not be saved.");
       return null;
     });
+  }
+
+  // Another record of the pair is stored than the one the reader had: it is shown, with a line saying so.
+  _showTheirs(res) {
+    const theirs = res.status === 409 && res.body && res.body.registration;
+    if (!theirs) return false;
+    this._adoptRecord(theirs, { force: true });
+    this.setStatus(res.reason || "This registration was changed by another reader: theirs is shown.");
+    return true;
   }
 
   // The current user's own saved REG: its marker's user is the current user, asked each time (the name can change).
@@ -894,7 +899,7 @@ class PaneRegistration {
     const done = record && record.id ? this.api.remove(record.id) : Promise.resolve({ status: 204 });
     return done.then((res) => {
       if (this._closed) return;
-      if (res.status !== 204 && res.status !== 404) this.setStatus("The stored registration could not be removed.");
+      if (!this._showTheirs(res) && res.status !== 204 && res.status !== 404) this.setStatus("The stored registration could not be removed.");
       this.status.delete(pair.pairKey);
       this.link.refreshOverlays();
     });
@@ -930,6 +935,7 @@ class PaneRegistration {
     const seq = frStudySaveStatusSeq();
     const res = await this.api.store(record.id, { version: record.version, fixedInstances: instances(fixedPane), movingInstances: instances(pair.moving) });
     if (this._closed) return res;
+    if (this._showTheirs(res)) return res;
     // The host has the pair's record since, whatever came of the study: from now on that is the one.
     if (res.record) this._adoptRecord(res.record, { force: true });
     if (res.status === 200 && res.body) {

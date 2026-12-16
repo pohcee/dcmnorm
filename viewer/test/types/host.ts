@@ -4,7 +4,7 @@ import { mount, load, CONTRACT } from "dcmnorm-viewer";
 import type {
   AssetKey, DemandItem, HostStation, InstanceHeader, InstanceState, PreparedAsset, PreparedStore, StudyChanges,
   StudyEvent, StudyHandle, StudySink, StudySnapshot, StudyStorage, StudySummary, ViewerConfig, ViewerError,
-  ViewerExtension, ViewerStores, WorkerReadable,
+  StoredRegistration, ViewerExtension, ViewerStores, WorkerReadable,
 } from "dcmnorm-viewer";
 import { canDecode, createPreparer, WORKERS_UNAVAILABLE } from "dcmnorm-viewer/prepare";
 import { describe, planOpen, selectPrior, selectProtocol, validate } from "dcmnorm-viewer/hanging";
@@ -81,7 +81,28 @@ export const station: HostStation = {
   focus: () => window.focus(),
   onScreensChanged: () => () => {},
 };
+const registrations = new Map<string, StoredRegistration>();
+// What the host has is newer than the one the reader saw, or is there where a new one was made.
+function unlessNewer(id: string, version?: number): void {
+  const registration = registrations.get(id);
+  if (registration && registration.version !== version) {
+    throw Object.assign(new Error("another is stored"), { status: 409, registration });
+  }
+}
 export const stores: ViewerStores = {
+  registrations: {
+    list: async () => [...registrations.values()],
+    put: async (given) => {
+      unlessNewer(given.id, given.version);
+      const stored = { ...given, version: (given.version ?? 0) + 1 };
+      registrations.set(given.id, stored);
+      return stored;
+    },
+    remove: async (id, version) => {
+      unlessNewer(id, version);
+      registrations.delete(id);
+    },
+  },
   identity: { current: () => ({ name: "A Reader" }) },
   protocols: {
     list: async () => [],
@@ -171,6 +192,8 @@ export const noState: InstanceState = { ...instance, bytes: "loading" };
 export const noTool: ViewerConfig = { tools: { hide: ["brush"] } };
 // @ts-expect-error: no button of the mouse measures but the left one
 export const noMouse: ViewerConfig = { tools: { mouse: { right: "measure" } } };
+// @ts-expect-error: a registration has an id
+export const noId: StoredRegistration = { version: 1 };
 // @ts-expect-error: there is no such code
 export const noCode = (error: ViewerError) => error.code === "DV_SOMETHING";
 // @ts-expect-error: a part names its file

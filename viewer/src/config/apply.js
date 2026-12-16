@@ -219,13 +219,18 @@ function refuseUnseen(before, read) {
     paintTheme(mergeConfig(before, read));
   };
   paintTheme(mergeConfig(before, read));
-  for (const text of ["text", "textMuted"]) {
-    for (const on of ["bar", "background", "card"]) {
-      if (!unseen(text, on)) continue;
-      if (Object.hasOwn(read.theme, text)) refuse(text, `can't be seen on ${on}`);
-      if (unseen(text, on) && Object.hasOwn(read.theme, on)) refuse(on, `hides ${text}`);
+  // What comes back for a refused colour can be unseen on another one: until nothing more is refused.
+  let refused;
+  do {
+    refused = problems.length;
+    for (const text of ["text", "textMuted"]) {
+      for (const on of ["bar", "background", "card"]) {
+        if (!unseen(text, on)) continue;
+        if (Object.hasOwn(read.theme, text)) refuse(text, `can't be seen on ${on}`);
+        if (unseen(text, on) && Object.hasOwn(read.theme, on)) refuse(on, `hides ${text}`);
+      }
     }
-  }
+  } while (problems.length > refused);
   probe.remove();
   return problems;
 }

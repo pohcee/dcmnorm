@@ -591,6 +591,41 @@ test("registrations switched off while one waits for the name: not stored, and t
   }
 });
 
+test("registrations switched off with the name dialog open: the dialog ends; one for the study's own save stays", async () => {
+  for (const [what, ends] of [["registration", 1], ["study", 0]]) {
+    const host = switchable();
+    let dismissed = 0;
+    let give;
+    const identityApi = {
+      ...require("../src/viewer/identity.js"),
+      ensure: () => new Promise((resolve, reject) => {
+        give = resolve;
+        identityApi.dismiss = () => {
+          dismissed += 1;
+          reject(Object.assign(new Error("no name was given"), { name: "AbortError" }));
+        };
+      }),
+    };
+    const v = await viewer({ identity: host.identity, identityApi });
+    try {
+      v.sink.capabilities.add("reg");
+      v.add({ id: "m1", sop: SOP().ct1, series: SER().ct });
+      const done = what === "study" ? v.SS.save() : v.SS.storeRegistration(regRecord(5), regInstances());
+      await tick(5);
+      host.off.add("registrationStore");
+      v.SS.refresh();
+      assert.equal(dismissed, ends, what);
+      if (!ends) give({ name: "Ana", key: "ana" });
+      await done;
+      if (ends) assert.match(v.status.at(-1), /^Not saved: storing registrations was switched off/);
+      else assert.equal(v.sink.calls.length, 1);
+    } finally {
+      v.close();
+      delete globalThis.DV.viewerConfig;
+    }
+  }
+});
+
 // ---- storeRegistration (Save registration to study through the sink) ----------------------------------------------
 
 const regRecord = (dx, source = "manual") => ({

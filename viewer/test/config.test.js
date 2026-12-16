@@ -450,6 +450,159 @@ test("registrations: one made while the host's store was off is put there before
   assert.deepEqual(calls, []);
 });
 
+// The bodies PaneRegistration._persist makes: no id, and the version of the record the reader saw.
+const sides = { fixed: { studyUid: "1", forUid: "f" }, moving: { studyUid: "2", forUid: "m" } };
+// A host that keeps a version of each record, as a database does. `calls`: what it was asked.
+function versioned(records = []) {
+  const db = new Map(records.map((r) => [r.id, r]));
+  const calls = [];
+  const check = (id, version) => {
+    const held = db.get(id);
+    if (held && held.version !== version) throw Object.assign(new Error("changed"), { status: 409, registration: held });
+  };
+  return {
+    db,
+    calls,
+    list: async (uids) => (calls.push(["list", uids]), [...db.values()]),
+    put: async (record) => {
+      calls.push(["put", record]);
+      check(record.id, record.version);
+      const saved = { ...record, version: (record.version || 0) + 1 };
+      db.set(record.id, saved);
+      return saved;
+    },
+    remove: async (id, version) => {
+      calls.push(["remove", id, version]);
+      check(id, version);
+      db.delete(id);
+    },
+    storeToStudy: async (id) => void calls.push(["store", id]),
+  };
+}
+async function switchedStore(host) {
+  const { frCreateMemoryRegistrationStore } = require("../src/viewer/registration-controller.js");
+  const allow = { on: true };
+  const { plugins } = await adapt(
+    { registrations: host },
+    { allowed: () => allow.on, memoryRegistrations: frCreateMemoryRegistrationStore },
+  );
+  return { store: plugins.registrationStore, allow };
+}
+
+test("registrations: an edit of a listed record goes out with its id and the version the reader saw", async () => {
+  const host = versioned([{ ...sides, id: "H1", version: 3, matrix: [1] }]);
+  const { store } = await switchedStore(host);
+  await store.list(["1"]);
+  host.calls.length = 0;
+  const { body } = await store.save({ ...sides, matrix: [2], version: 3 });
+  assert.deepEqual(host.calls, [["put", { ...sides, id: "H1", version: 3, matrix: [2] }]]);
+  assert.equal(body.version, 4);
+  // Another reader's change meanwhile: refused by the host, theirs comes back, and is what the next edit starts from.
+  const theirs = { ...sides, id: "H1", version: 9, matrix: [5] };
+  host.db.set("H1", theirs);
+  assert.deepEqual(await store.save({ ...sides, matrix: [3], version: 4 }), { status: 409, body: { registration: theirs } });
+  assert.equal((await store.save({ ...sides, matrix: [3], version: 9 })).status, 200);
+  assert.equal(host.calls.at(-1)[1].version, 9);
+});
+
+test("registrations: a new one goes out without a version, what it became is edited with its own", async () => {
+  const host = versioned();
+  const { store } = await switchedStore(host);
+  const { body } = await store.save({ ...sides, matrix: [1] });
+  assert.equal("version" in host.calls[0][1], false);
+  await store.save({ ...sides, matrix: [2], version: body.version });
+  assert.deepEqual([host.calls[1][1].id, host.calls[1][1].version], [body.id, 1]);
+});
+
+for (const how of ["save", "store"]) {
+  test(`registrations: one made while switched off isn't written over the host's (${how})`, async () => {
+    const theirs = { ...sides, id: "H1", version: 3, matrix: [1] };
+    const host = versioned([theirs]);
+    const { store, allow } = await switchedStore(host);
+    await store.list(["1"]);
+    allow.on = false;
+    const { body: here } = await store.save({ ...sides, matrix: [7], version: 3 });
+    allow.on = true;
+    host.db.set("H1", { ...theirs, version: 4 }); // changed while nobody here was asking
+    host.calls.length = 0;
+    const edit = { ...sides, matrix: [8], version: here.version };
+    const res = await (how === "save" ? store.save(edit) : store.store(here.id, {}));
+    assert.equal(res.status, 409);
+    assert.deepEqual(res.body, { registration: { ...theirs, version: 4 } });
+    assert.match(res.reason, /another registration .* is stored/i);
+    assert.deepEqual(host.calls, [["list", ["1", "2"]]]);
+    // Saved on top of theirs, which the reader has seen now.
+    assert.equal((await store.save({ ...sides, matrix: [8], version: 4 })).status, 200);
+    assert.deepEqual(host.calls.at(-1), ["put", { ...sides, id: "H1", version: 4, matrix: [8] }]);
+  });
+}
+
+test("registrations: a pair is the same one whichever frame is the fixed one", async () => {
+  const host = versioned([{ ...sides, id: "H1", version: 3, matrix: [1] }]);
+  const { store } = await switchedStore(host);
+  await store.list(["1"]);
+  await store.save({ fixed: sides.moving, moving: sides.fixed, matrix: [2], version: 3 });
+  assert.deepEqual([host.calls.at(-1)[1].id, host.calls.at(-1)[1].version], ["H1", 3]);
+});
+
+test("registrations: one made while switched off isn't sent while the host can't say what it has", async () => {
+  const host = versioned();
+  const { store, allow } = await switchedStore(host);
+  allow.on = false;
+  const { body } = await store.save({ ...sides, matrix: [7] });
+  allow.on = true;
+  const { list } = host;
+  host.list = async () => {
+    throw new Error("no server");
+  };
+  assert.equal((await store.save({ ...sides, matrix: [8], version: body.version })).status, 500);
+  assert.equal((await store.store(body.id, {})).status, 500);
+  assert.deepEqual(host.calls, []);
+  host.list = list;
+  assert.equal((await store.store(body.id, {})).status, 200);
+});
+
+test("registrations: the store switched off while the host says what it has: nothing more is asked of it", async () => {
+  for (const act of ["save", "store", "remove"]) {
+    const host = versioned();
+    const { store, allow } = await switchedStore(host);
+    allow.on = false;
+    const { body: here } = await store.save({ ...sides, matrix: [7] });
+    allow.on = true;
+    const { list } = host;
+    host.list = async (uids) => {
+      allow.on = false;
+      await list(uids);
+      return [{ ...sides, id: "H1", version: 1, matrix: [1] }];
+    };
+    const edit = { ...sides, matrix: [8], version: here.version };
+    const res = await (act === "save" ? store.save(edit) : store[act](here.id, {}));
+    assert.deepEqual(host.calls.map(([name]) => name), ["list"], act);
+    assert.equal(res.status, { save: 200, store: 0, remove: 204 }[act]);
+    const kept = (await store.list(["1"])).body.registrations.map((r) => r.matrix);
+    assert.deepEqual(kept, { save: [[8]], store: [[7]], remove: [] }[act]);
+    if (act === "store") assert.match(res.reason, /storing registrations was switched off/);
+  }
+});
+
+test("registrations: removing leaves the pair without one: the host's goes too, with its version", async () => {
+  const host = versioned([{ ...sides, id: "H1", version: 3, matrix: [1] }]);
+  const { store, allow } = await switchedStore(host);
+  await store.list(["1"]);
+  allow.on = false;
+  const { body: here } = await store.save({ ...sides, matrix: [7], version: 3 });
+  allow.on = true;
+  assert.equal((await store.remove(here.id)).status, 204);
+  assert.deepEqual(host.calls.at(-1), ["remove", "H1", 3]);
+  assert.equal(host.db.size, 0);
+  // One that another reader changed since stays, and comes back as theirs.
+  const theirs = { ...sides, id: "H2", version: 1, matrix: [1] };
+  host.db.set("H2", theirs);
+  await store.list(["1"]);
+  host.db.set("H2", { ...theirs, version: 2 });
+  assert.deepEqual(await store.remove("H2"), { status: 409, body: { registration: { ...theirs, version: 2 } } });
+});
+
 test("registrations: two pages never make up the same id", async () => {
   const { frCreateMemoryRegistrationStore } = require("../src/viewer/registration-controller.js");
   const record = { fixed: { studyUid: "1", forUid: "1" }, moving: { studyUid: "1", forUid: "2" } };
@@ -542,18 +695,6 @@ test("null puts the viewer's own back, also inside a section", async () => {
     "patientBar",
     "windowPresets",
   ]);
-});
-
-test("theme: a text nobody can see is refused", async () => {
-  const { readConfig } = await schema();
-  const visible = (value) => value !== "transparent";
-  const { config, problems } = readConfig(
-    { theme: { text: "transparent", textMuted: "transparent", border: "transparent" } },
-    { visible },
-  );
-  assert.deepEqual(config.theme, { border: "transparent" });
-  assert.equal(problems.length, 2);
-  assert.match(problems[0], /theme\.text: "transparent" can't be seen/);
 });
 
 test("a store without its methods is named and not used", async () => {
