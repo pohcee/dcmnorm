@@ -127,8 +127,9 @@ const newHeader = await writeHeader(header.toBuilder().set(Tag.PatientID, VR.LO,
 - `editTags(filePath, options?: { outputPath?, set?: Record<string,string>, remove?: string[], removePrivateTags?: boolean }): Promise<void>`
   — set/remove attributes; writes back in place unless `outputPath` is given. A value is read by
   the VR of its attribute (`"512"` for `Rows`, several separated by backslashes); one that does not
-  fit, or a nested path (`"Seq[0].Attribute"`) that does not exist, is an error and nothing is
-  written.
+  fit, or a nested path (`"Seq[0].Attribute"`) to an item that does not exist, is an error and nothing is
+  written. A path without an index (`"Seq.Attribute"`) sets every item; when there is none, nothing is
+  set for it and nothing reports that (the CLI warns).
 - `transcode(filePath, outputPath, transferSyntaxUid): Promise<void>`.
   Converting a video corrects NumberOfFrames to the frames that are there, without a warning;
   ask `videoFrameCountNote` about the file first if you need to know about missing frames.

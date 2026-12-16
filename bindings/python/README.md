@@ -115,8 +115,9 @@ unless it's caught at the FFI boundary.
 - `edit_tags(file_path, output_path=None, set: dict[str,str]=None, remove: list[str]=None, remove_private_tags: bool=None) -> None`
   - set/remove attributes; writes back in place unless `output_path` is given. A value is read by
   the VR of its attribute (`"512"` for `Rows`, several separated by backslashes); one that does not
-  fit, or a nested path (`"Seq[0].Attribute"`) that does not exist, is an error and nothing is
-  written.
+  fit, or a nested path (`"Seq[0].Attribute"`) to an item that does not exist, is an error and nothing is
+  written. A path without an index (`"Seq.Attribute"`) sets every item; when there is none, nothing is
+  set for it and nothing reports that (the CLI warns).
 - `transcode(file_path, output_path, transfer_syntax_uid) -> None`.
   Converting a video corrects NumberOfFrames to the frames that are there, without a warning;
   ask `video_frame_count_note` about the file first if you need to know about missing frames.

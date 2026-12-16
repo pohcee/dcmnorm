@@ -333,21 +333,22 @@ fn signed_pixels(dataset: &InMemDicomObject) -> Option<bool> {
 ///   otherwise, as the reader does in implicit VR.
 /// - US or OW (LUTData): the one the element has, else US, which has a text form (as flat JSON).
 /// - OB or OW: the one the element has, else OW.
-/// - A tag the dictionary does not know (private): the VR of the element, else LO.
-fn vr_in_dataset(dataset: &InMemDicomObject, tag: Tag, signed: bool) -> VR {
+/// - A tag the dictionary does not know (private): the VR of the element. `None` when there is no
+///   element or its VR is not known either (UN).
+fn vr_in_dataset(dataset: &InMemDicomObject, tag: Tag, signed: bool) -> Option<VR> {
     let present = dataset.get(tag).map(|element| element.vr());
     let Some(entry) = StandardDataDictionary.by_tag(tag) else {
-        return present.filter(|vr| *vr != VR::UN).unwrap_or(VR::LO);
+        return present.filter(|vr| *vr != VR::UN);
     };
     let present_in = |vrs: &[VR]| present.filter(|vr| vrs.contains(vr));
-    match entry.vr() {
+    Some(match entry.vr() {
         VirtualVr::Xs => {
             present_in(&[VR::US, VR::SS]).unwrap_or(if signed { VR::SS } else { VR::US })
         }
         VirtualVr::Lt => present_in(&[VR::US, VR::SS, VR::OW]).unwrap_or(VR::US),
         VirtualVr::Ox | VirtualVr::Px => present_in(&[VR::OB, VR::OW]).unwrap_or(VR::OW),
         virtual_vr => virtual_vr.relaxed(),
-    }
+    })
 }
 
 /// An element to write: the sequence items that lead to its data set, and the element.
@@ -360,11 +361,21 @@ struct SetPlan<'a> {
     vr: Option<VR>,
     value: &'a str,
     elements: Vec<PlannedElement>,
-    /// The first step that was not there.
-    missing: Option<String>,
+    /// The first sequence that was not there, or had no items, where every item was asked for.
+    unmatched: Option<String>,
+    /// The first sequence item that was asked for by its index and was not there.
+    missing_item: Option<String>,
 }
 
 impl SetPlan<'_> {
+    fn not_there(&mut self, index: Option<usize>, problem: String) {
+        let first = match index {
+            Some(_) => &mut self.missing_item,
+            None => &mut self.unmatched,
+        };
+        first.get_or_insert(problem);
+    }
+
     fn add(
         &mut self,
         dataset: &InMemDicomObject,
@@ -375,10 +386,7 @@ impl SetPlan<'_> {
         let signed = signed_pixels(dataset).unwrap_or(signed);
         let (tag, index, rest) = match segments {
             [DicomPathSegment::Leaf(tag)] => {
-                let vr = self
-                    .vr
-                    .unwrap_or_else(|| vr_in_dataset(dataset, *tag, signed));
-                let value = text_to_primitive(vr, self.value).map_err(|problem| {
+                let refused = |problem: String| {
                     let name = attribute_name(*tag);
                     let path = if items.is_empty() {
                         String::new()
@@ -386,6 +394,29 @@ impl SetPlan<'_> {
                         format!(" in '{}'", self.key)
                     };
                     invalid_input(format!("cannot set {name}{path}: {problem}"))
+                };
+                let vr = self
+                    .vr
+                    .or_else(|| vr_in_dataset(dataset, *tag, signed))
+                    .ok_or_else(|| {
+                        refused("its VR is not known; use a standard DICOM attribute".to_owned())
+                    })?;
+                let value = text_to_primitive(vr, self.value).map_err(|mut problem| {
+                    // the value would do if the element did not have its VR already
+                    if vr == VR::US
+                        && self.vr.is_none()
+                        && StandardDataDictionary
+                            .by_tag(*tag)
+                            .is_some_and(|entry| entry.vr() == VirtualVr::Xs)
+                        && dataset.get(*tag).is_some()
+                        && text_to_primitive(VR::SS, self.value).is_ok()
+                    {
+                        problem.push_str(
+                            "; the element is US in the file: to make it SS, remove it first, in an \
+                             edit of its own, and set it with PixelRepresentation 1",
+                        );
+                    }
+                    refused(problem)
                 })?;
                 self.elements
                     .push((items.to_vec(), InMemElement::new(*tag, vr, value)));
@@ -403,8 +434,8 @@ impl SetPlan<'_> {
             .chain([path_step(tag)])
             .collect::<String>();
         let Some(element) = dataset.get(tag) else {
-            self.missing
-                .get_or_insert_with(|| format!("{step} is not in the data set"));
+            let problem = format!("{step} is not in the data set");
+            self.not_there(index, problem);
             return Ok(());
         };
         let found = match element.items() {
@@ -435,40 +466,43 @@ impl SetPlan<'_> {
             self.add(item, rest, &items, signed)?;
         }
         if !any {
-            self.missing.get_or_insert_with(|| match index {
+            let problem = match index {
                 Some(index) => format!(
                     "{step}[{index}] does not exist, the sequence has {} item(s)",
                     found.len()
                 ),
                 None => format!("{step} has no items"),
-            });
+            };
+            self.not_there(index, problem);
         }
         Ok(())
     }
 }
 
 /// Sets what `segments` select in the data set of `object`, or nothing at all on an error. `vr`
-/// is the VR to write, `None` for the one [`vr_in_dataset`] gives.
+/// is the VR to write, `None` for the one [`vr_in_dataset`] gives. Returns why nothing was set when
+/// a path that asks for every item matches none; an item asked for by its index must be there.
 fn set_segments(
     object: &mut DefaultDicomObject,
     key: &str,
     segments: &[DicomPathSegment],
     vr: Option<VR>,
     value: &str,
-) -> Result<(), io::Error> {
+) -> Result<Option<String>, io::Error> {
     let mut plan = SetPlan {
         key,
         vr,
         value,
         elements: Vec::new(),
-        missing: None,
+        unmatched: None,
+        missing_item: None,
     };
     plan.add(object, segments, &[], false)?;
     if plan.elements.is_empty() {
-        let missing = plan
-            .missing
-            .unwrap_or_else(|| "nothing matches the path".to_owned());
-        return Err(invalid_input(format!("cannot set '{key}': {missing}")));
+        return match plan.missing_item {
+            Some(missing) => Err(invalid_input(format!("cannot set '{key}': {missing}"))),
+            None => Ok(plan.unmatched),
+        };
     }
     for (items, element) in plan.elements {
         let mut dataset: &mut InMemDicomObject = object;
@@ -481,7 +515,7 @@ fn set_segments(
         }
         dataset.put(element);
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Removes a flat or nested sequence DICOM attribute (`PatientName`, `Seq.0.Tag`, `Seq[0].Tag`).
@@ -527,22 +561,53 @@ pub fn remove_attribute_path(
 ///
 /// The value is read by VR as in [`set_attribute`]: `vr_override` when given, else the VR of the
 /// dictionary or, where that depends on the data set, the one the element has or the one Pixel
-/// Representation asks for. A sequence or an item that does not exist is an error that names it.
-/// A path without an index (`Seq.Tag`, `Seq.*.Tag`) sets the attribute in every item that has the
-/// rest of the path, and is an error when none has. On an error nothing has been set.
+/// Representation asks for. An item that is asked for by its index (`Seq[0].Tag`) and does not
+/// exist is an error that names it. A path without an index (`Seq.Tag`, `Seq.*.Tag`) sets the
+/// attribute in every item that has the rest of the path, which may be none. Returns whether
+/// anything was set; on an error nothing was.
 pub fn set_attribute_path(
     object: &mut DefaultDicomObject,
     key: &str,
     vr_override: Option<VR>,
     value: String,
-) -> Result<(), io::Error> {
+) -> Result<bool, io::Error> {
+    Ok(set_path(object, key, vr_override, &value)?.is_none())
+}
+
+/// [`set_attribute_path`], returning why nothing was set.
+fn set_path(
+    object: &mut DefaultDicomObject,
+    key: &str,
+    vr_override: Option<VR>,
+    value: &str,
+) -> Result<Option<String>, io::Error> {
     let segments = parse_tag_path(key)?;
     if let [DicomPathSegment::Leaf(tag)] = segments[..] {
         if tag.group() == 0x0002 {
-            return set_meta_attribute(object.meta_mut(), tag, value);
+            set_meta_attribute(object.meta_mut(), tag, value.to_owned())?;
+            return Ok(None);
         }
     }
-    set_segments(object, key.trim(), &segments, vr_override, &value)
+    set_segments(object, key.trim(), &segments, vr_override, value)
+}
+
+/// A path of [`set_attributes`] that asks for every item (`Seq.Tag`) and found none, so that
+/// nothing was set for it. `Display` gives the sentence to warn with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnmatchedPath {
+    pub path: String,
+    /// The step that was not there.
+    pub missing: String,
+}
+
+impl std::fmt::Display for UnmatchedPath {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "nothing was set for '{}': {}",
+            self.path, self.missing
+        )
+    }
 }
 
 /// Applies `KEY=VALUE` assignments as `dcmnorm --set` does: KEY is a keyword, a tag or a nested
@@ -550,11 +615,12 @@ pub fn set_attribute_path(
 ///
 /// In order, except that Pixel Representation is set first, since it decides the VR of others
 /// ("US or SS"). Stops at the first error: that assignment has set nothing, the ones before it
-/// have.
+/// have. Returns the paths without an index that matched no item, for a warning.
 pub fn set_attributes<S: AsRef<str>>(
     object: &mut DefaultDicomObject,
     assignments: &[S],
-) -> Result<(), io::Error> {
+) -> Result<Vec<UnmatchedPath>, io::Error> {
+    let mut unmatched = Vec::new();
     let mut ordered: Vec<&str> = assignments.iter().map(AsRef::as_ref).collect();
     ordered.sort_by_key(|assignment| {
         let key = assignment.split('=').next().unwrap_or_default();
@@ -565,7 +631,12 @@ pub fn set_attributes<S: AsRef<str>>(
     for assignment in ordered {
         match assignment.split_once('=') {
             Some((key, value)) if key.contains(['.', '[']) => {
-                set_attribute_path(object, key, None, value.to_owned())?;
+                if let Some(missing) = set_path(object, key, None, value)? {
+                    unmatched.push(UnmatchedPath {
+                        path: key.trim().to_owned(),
+                        missing,
+                    });
+                }
             }
             _ => {
                 let (tag, vr, value) = parse_attribute_override(assignment)?;
@@ -573,7 +644,7 @@ pub fn set_attributes<S: AsRef<str>>(
             }
         }
     }
-    Ok(())
+    Ok(unmatched)
 }
 
 /// [`set_attributes`] for a map of KEY to VALUE, in the order of the keys (a map has none of its
@@ -581,7 +652,7 @@ pub fn set_attributes<S: AsRef<str>>(
 pub fn set_attributes_from_map(
     object: &mut DefaultDicomObject,
     values: &HashMap<String, String>,
-) -> Result<(), io::Error> {
+) -> Result<Vec<UnmatchedPath>, io::Error> {
     let mut assignments: Vec<String> = values
         .iter()
         .map(|(key, value)| format!("{key}={value}"))
@@ -698,6 +769,7 @@ pub fn set_attribute(
         (!from_dataset).then_some(vr),
         &value,
     )
+    .map(|_| ())
 }
 
 /// Sets a single File Meta Information (group 0002) element directly on the
@@ -932,15 +1004,11 @@ mod tests {
                 "ReferencedStudySequence",
             ),
             (
-                "ReferencedStudySequence.ReferencedSOPInstanceUID",
-                "ReferencedStudySequence",
-            ),
-            (
                 "RequestAttributesSequence[1].ScheduledProtocolCodeSequence[0].CodeValue",
                 "RequestAttributesSequence[1].ScheduledProtocolCodeSequence",
             ),
             (
-                "RequestAttributesSequence.ScheduledProtocolCodeSequence.CodeValue",
+                "RequestAttributesSequence.ScheduledProtocolCodeSequence[0].CodeValue",
                 "RequestAttributesSequence[0].ScheduledProtocolCodeSequence",
             ),
         ] {
@@ -1096,7 +1164,10 @@ mod tests {
         let mut object = empty_object();
         set(&mut object, "PixelPaddingValue=65000").unwrap();
         assert_eq!(padding(&object), (VR::US, 65000_u16.into()));
-        assert!(set(&mut object, "PixelPaddingValue=-1").is_err());
+        let error = set(&mut object, "PixelPaddingValue=-1").unwrap_err();
+        assert!(error.to_string().contains("remove it first"), "{error}");
+        let error = set(&mut object, "PixelPaddingValue=x").unwrap_err();
+        assert!(!error.to_string().contains("remove"), "{error}");
 
         // signed pixels
         let mut object = empty_object();
@@ -1209,19 +1280,87 @@ mod tests {
         for (key, problem) in [
             ("PatientName[0].CodeValue", "not a sequence"),
             ("PatientName.CodeValue", "not a sequence"),
-            ("IconImageSequence.Rows", "IconImageSequence has no items"),
         ] {
             let mut object = empty_object();
             object.put_str(tags::PATIENT_NAME, VR::PN, "A");
-            object.put(InMemElement::new(
-                tags::ICON_IMAGE_SEQUENCE,
-                VR::SQ,
-                DataSetSequence::from(Vec::<InMemDicomObject>::new()),
-            ));
             let error = set_attribute_path(&mut object, key, None, "1".to_owned());
             let error = error.unwrap_err().to_string();
             assert!(error.contains(problem), "{key}: {error}");
         }
+    }
+
+    #[test]
+    fn a_path_without_an_index_that_matches_nothing_is_returned_and_the_rest_is_set() {
+        let mut object = build_object_with_sequence();
+        object.put(InMemElement::new(
+            tags::ICON_IMAGE_SEQUENCE,
+            VR::SQ,
+            DataSetSequence::from(Vec::<InMemDicomObject>::new()),
+        ));
+        let unmatched = set_attributes(
+            &mut object,
+            &[
+                "ReferencedStudySequence.ReferencedSOPInstanceUID=1.2",
+                "IconImageSequence.Rows=1",
+                "RequestAttributesSequence.ScheduledProtocolCodeSequence.CodeValue=X",
+                "RequestAttributesSequence.ScheduledStationName=Y",
+                "PatientName=A",
+            ],
+        )
+        .unwrap();
+        let sentences: Vec<String> = unmatched.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            sentences,
+            [
+                "nothing was set for 'ReferencedStudySequence.ReferencedSOPInstanceUID': \
+                 ReferencedStudySequence is not in the data set",
+                "nothing was set for 'IconImageSequence.Rows': IconImageSequence has no items",
+                "nothing was set for \
+                 'RequestAttributesSequence.ScheduledProtocolCodeSequence.CodeValue': \
+                 RequestAttributesSequence[0].ScheduledProtocolCodeSequence is not in the data set",
+            ]
+        );
+        assert_eq!(
+            value_of(&object, tags::PATIENT_NAME).1,
+            PrimitiveValue::from("A")
+        );
+        let mut set = |key: &str| set_attribute_path(&mut object, key, None, "1".to_owned());
+        assert!(!set("IconImageSequence.Rows").unwrap());
+        assert!(set("RequestAttributesSequence.ScheduledStationName").unwrap());
+    }
+
+    #[test]
+    fn a_nested_private_attribute_needs_a_vr_the_file_gives() {
+        let (number, unknown) = (Tag(0x0009, 0x1001), Tag(0x0009, 0x1002));
+        let mut item = InMemDicomObject::new_empty();
+        item.put(InMemElement::new(
+            number,
+            VR::US,
+            PrimitiveValue::from(1_u16),
+        ));
+        item.put(InMemElement::new(
+            unknown,
+            VR::UN,
+            PrimitiveValue::from(vec![1_u8, 0]),
+        ));
+        let mut object = empty_object();
+        object.put(InMemElement::new(
+            tags::ICON_IMAGE_SEQUENCE,
+            VR::SQ,
+            DataSetSequence::from(vec![item]),
+        ));
+        let mut set = |tag: &str| {
+            let key = format!("IconImageSequence[0].{tag}");
+            set_attribute_path(&mut object, &key, None, "5".to_owned())
+        };
+        for tag in ["(0009,1002)", "(0009,1003)"] {
+            let error = set(tag).unwrap_err().to_string();
+            assert!(error.contains(tag) && error.contains("VR"), "{error}");
+        }
+        set("(0009,1001)").unwrap();
+        let item = &object.element(tags::ICON_IMAGE_SEQUENCE).unwrap();
+        let item = &item.items().unwrap()[0];
+        assert_eq!(value_of(item, number), (VR::US, 5_u16.into()));
     }
 
     /// Set in a file of each uncompressed syntax, written and read again.

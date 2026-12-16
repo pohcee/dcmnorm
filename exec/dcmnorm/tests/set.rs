@@ -74,6 +74,28 @@ fn a_number_is_written_as_a_number_in_every_byte_order() {
 }
 
 #[test]
+fn a_path_that_matches_no_item_is_a_warning_and_the_rest_is_written() {
+    let run = Run::new("unmatched");
+    let edited = run.path("edited.dcm");
+    let output = run.dcmnorm(&[
+        &fixture("mr.dcm"),
+        &edited,
+        "--set",
+        "IconImageSequence.Rows=1",
+        "--set",
+        "PatientName=A",
+    ]);
+    let message = stderr(&output);
+    assert!(output.status.success(), "{message}");
+    let warning = "'IconImageSequence.Rows': IconImageSequence is not in the data set";
+    assert!(message.contains(warning), "{message}");
+    assert!(message.contains("warning: ") && message.contains("mr.dcm"));
+    let object = read_dicom_file(&edited).unwrap();
+    let name = object.element(tags::PATIENT_NAME).unwrap();
+    assert_eq!(name.to_str().unwrap(), "A");
+}
+
+#[test]
 fn what_is_refused_is_reported_and_writes_nothing() {
     let run = Run::new("refused");
     let source = fixture("mr.dcm");

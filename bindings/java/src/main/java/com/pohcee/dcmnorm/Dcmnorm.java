@@ -109,7 +109,8 @@ public final class Dcmnorm {
      * --set KEY=VALUE --remove KEY --remove-private-tags}. Writes back to {@code filePath} in
      * place unless {@link EditTagsOptions#outputPath} is given. A value is read by the VR of its
      * attribute ({@code "512"} for Rows); one that does not fit, or a nested path
-     * ({@code "Seq[0].Attribute"}) that does not exist, is an error and nothing is written.
+     * ({@code "Seq[0].Attribute"}) to an item that does not exist, is an error and nothing is
+     * written. {@code "Seq.Attribute"} sets every item; when there is none, nothing reports that.
      */
     public static void editTags(String filePath, EditTagsOptions options) throws DcmnormException {
         nativeEditTags(filePath, options.toJson());

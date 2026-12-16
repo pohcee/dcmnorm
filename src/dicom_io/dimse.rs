@@ -1573,12 +1573,8 @@ fn put_query_attribute(
         .by_tag(tag)
         .map(|entry| entry.vr().relaxed())
         .ok_or_else(|| DimseError::InvalidQueryKey(key.to_owned()))?;
-    // a sequence as a return key is the empty element
-    let value = match vr {
-        VR::SQ if value.is_empty() => PrimitiveValue::Empty,
-        _ => super::dicom_edit::text_to_primitive(vr, value)
-            .map_err(|problem| DimseError::InvalidQueryValue(format!("{key}: {problem}")))?,
-    };
+    let value = super::find_matching::query_value(vr, value)
+        .map_err(|problem| DimseError::InvalidQueryValue(format!("{key}: {problem}")))?;
     identifier.put(DataElement::new(tag, vr, value));
     Ok(())
 }

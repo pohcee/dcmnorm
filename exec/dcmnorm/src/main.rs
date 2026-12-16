@@ -2340,7 +2340,7 @@ fn process_one(cli: &Cli, input_path: &Path) -> Result<(), Box<dyn std::error::E
             }
             Direction::DicomToRender => {
                 apply_filter_to_object(&mut object, &requests);
-                run_dicom_to_render_with_object(cli, object)
+                run_dicom_to_render_with_object(cli, input_path, object)
             }
             Direction::JsonToDicom => Err(io::Error::new(
                 ErrorKind::InvalidInput,
@@ -2406,7 +2406,7 @@ fn process_one(cli: &Cli, input_path: &Path) -> Result<(), Box<dyn std::error::E
         };
         return match direction {
             Direction::DicomToDicom => run_dicom_to_dicom_with_object(cli, input_path, object),
-            _ => run_dicom_to_render_with_object(cli, object),
+            _ => run_dicom_to_render_with_object(cli, input_path, object),
         };
     }
 
@@ -2416,8 +2416,8 @@ fn process_one(cli: &Cli, input_path: &Path) -> Result<(), Box<dyn std::error::E
     match direction {
         Direction::DicomToJson => run_dicom_to_json(cli, input_path, &input_bytes),
         Direction::DicomToDicom => run_dicom_to_dicom(cli, input_path, &input_bytes),
-        Direction::DicomToRender => run_dicom_to_render(cli, &input_bytes),
-        Direction::JsonToDicom => run_json_to_dicom(cli, &input_bytes),
+        Direction::DicomToRender => run_dicom_to_render(cli, input_path, &input_bytes),
+        Direction::JsonToDicom => run_json_to_dicom(cli, input_path, &input_bytes),
     }
 }
 
@@ -2636,7 +2636,7 @@ fn run_dicom_to_json_with_deferred(
         .into());
     }
 
-    apply_attribute_overrides(cli, &mut object)?;
+    apply_attribute_overrides(cli, input_path, &mut object)?;
     if cli.remove_private_tags {
         remove_private_tags_inplace(&mut object);
         verbose_log(cli, "Removed all private tags from DICOM object");
@@ -2888,7 +2888,7 @@ fn run_dicom_to_dicom_with_object(
     let output_path = validate_dicom_to_dicom_cli(cli, input_path)?;
     let target_transfer_syntax = cli.transfer_syntax.as_deref();
 
-    apply_attribute_overrides(cli, &mut object)?;
+    apply_attribute_overrides(cli, input_path, &mut object)?;
     if cli.remove_private_tags {
         remove_private_tags_inplace(&mut object);
         verbose_log(cli, "Removed all private tags from DICOM object");
@@ -2970,17 +2970,22 @@ fn run_dicom_to_dicom_with_object(
     Ok(())
 }
 
-fn run_dicom_to_render(cli: &Cli, input_bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+fn run_dicom_to_render(
+    cli: &Cli,
+    input_path: &Path,
+    input_bytes: &[u8],
+) -> Result<(), Box<dyn std::error::Error>> {
     let object = {
         let _parse_scope = perf::scope("cli.dicom_to_render.read_dicom_bytes");
         read_dicom_bytes(input_bytes)?
     };
 
-    run_dicom_to_render_with_object(cli, object)
+    run_dicom_to_render_with_object(cli, input_path, object)
 }
 
 fn run_dicom_to_render_with_object(
     cli: &Cli,
+    input_path: &Path,
     mut object: dcmnorm_object::DefaultDicomObject,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _scope = perf::scope("cli.run_dicom_to_render");
@@ -3046,7 +3051,7 @@ fn run_dicom_to_render_with_object(
             jpeg2000_codec_summary()
         ),
     );
-    apply_attribute_overrides(cli, &mut object)?;
+    apply_attribute_overrides(cli, input_path, &mut object)?;
     let format = resolve_render_format(cli, output_path)?;
     let single_frame = !cli.render_all_frames && format != RenderFormat::Mpeg4;
     let (object, note) = prepare_video_for_rendering(object, single_frame)?;
@@ -4498,7 +4503,11 @@ fn resolve_depths(
     }
 }
 
-fn run_json_to_dicom(cli: &Cli, input_bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+fn run_json_to_dicom(
+    cli: &Cli,
+    input_path: &Path,
+    input_bytes: &[u8],
+) -> Result<(), Box<dyn std::error::Error>> {
     let _scope = perf::scope("cli.run_json_to_dicom");
     validate_no_render_or_redaction_flags(cli)?;
 
@@ -4565,7 +4574,7 @@ fn run_json_to_dicom(cli: &Cli, input_bytes: &[u8]) -> Result<(), Box<dyn std::e
             },
         )?
     };
-    apply_attribute_overrides(cli, &mut object)?;
+    apply_attribute_overrides(cli, input_path, &mut object)?;
 
     verbose_log(
         cli,
@@ -4581,9 +4590,13 @@ fn run_json_to_dicom(cli: &Cli, input_bytes: &[u8]) -> Result<(), Box<dyn std::e
 
 fn apply_attribute_overrides(
     cli: &Cli,
+    input_path: &Path,
     object: &mut dcmnorm_object::DefaultDicomObject,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    set_attributes(object, &cli.set)?;
+    let unmatched = set_attributes(object, &cli.set)?;
+    for path in &unmatched {
+        eprintln!("warning: {}: {path}", input_path.display());
+    }
     for assignment in &cli.set {
         let Some((key, value)) = assignment.split_once('=') else {
             continue;
@@ -4599,6 +4612,7 @@ fn apply_attribute_overrides(
                     tag.element(),
                 ),
             ),
+            _ if unmatched.iter().any(|path| path.path == key) => {}
             _ => verbose_log(cli, format!("Set {key} to {value}")),
         }
     }
@@ -5920,7 +5934,7 @@ mod tests {
         cli.window_center = Some(40.0);
         cli.window_width = Some(400.0);
 
-        run_dicom_to_render_with_object(&cli, object).unwrap();
+        run_dicom_to_render_with_object(&cli, Path::new("in.dcm"), object).unwrap();
 
         let sidecar_path = {
             let mut name = output_path.as_os_str().to_owned();
@@ -5951,7 +5965,7 @@ mod tests {
         cli.output = Some(output_path.clone());
         cli.output_width = Some(256);
 
-        assert!(run_dicom_to_render_with_object(&cli, object).is_err());
+        assert!(run_dicom_to_render_with_object(&cli, Path::new("in.dcm"), object).is_err());
         assert!(!output_path.exists());
     }
 
@@ -7448,7 +7462,7 @@ mod tests {
         cli.output = Some(output_path.clone());
         cli.region = Some("100,200,200,100".to_string());
         cli.scale_max_size = Some(400);
-        run_dicom_to_render_with_object(&cli, object).unwrap();
+        run_dicom_to_render_with_object(&cli, Path::new("in.dcm"), object).unwrap();
         assert_eq!(png_size(&output_path), (400, 200));
         fs::remove_file(&output_path).ok();
 
@@ -7456,7 +7470,7 @@ mod tests {
         let mut cli = base_cli();
         cli.output = Some(output_path.clone());
         cli.region = Some("600,0,10,10".to_string());
-        let error = run_dicom_to_render_with_object(&cli, object)
+        let error = run_dicom_to_render_with_object(&cli, Path::new("in.dcm"), object)
             .unwrap_err()
             .to_string();
         assert!(error.contains("outside"), "{error}");
@@ -7502,7 +7516,7 @@ mod tests {
         let output_path = temp_output_path("wsi-stitch").with_extension("png");
         cli.output = Some(output_path.clone());
         let object = read_dicom_file(wsi_fixture("sparse_native.dcm")).unwrap();
-        run_dicom_to_render_with_object(&cli, object).unwrap();
+        run_dicom_to_render_with_object(&cli, Path::new("in.dcm"), object).unwrap();
         assert_eq!(png_size(&output_path), (520, 330));
         let stitched = image::open(&output_path).unwrap().to_rgb8();
         // Tile (1, 1) is missing: background white by default, or --wsi-background.
@@ -7512,7 +7526,7 @@ mod tests {
         cli.wsi_background = Some("1,2,3".to_string());
         cli.region = Some("128,128,10,10".to_string());
         let object = read_dicom_file(wsi_fixture("sparse_native.dcm")).unwrap();
-        run_dicom_to_render_with_object(&cli, object).unwrap();
+        run_dicom_to_render_with_object(&cli, Path::new("in.dcm"), object).unwrap();
         let roi = image::open(&output_path).unwrap().to_rgb8();
         assert_eq!(roi.dimensions(), (10, 10));
         assert_eq!(roi.get_pixel(0, 0).0, [1, 2, 3]);
@@ -7521,7 +7535,7 @@ mod tests {
         tiles.output = Some(output_path.clone());
         tiles.no_wsi_stitch = true;
         let object = read_dicom_file(wsi_fixture("sparse_native.dcm")).unwrap();
-        run_dicom_to_render_with_object(&tiles, object).unwrap();
+        run_dicom_to_render_with_object(&tiles, Path::new("in.dcm"), object).unwrap();
         assert_eq!(png_size(&output_path), (128, 128));
 
         // --wsi-* flags are rejected for non-WSI input.
@@ -7529,7 +7543,7 @@ mod tests {
         wrong.output = Some(output_path.clone());
         wrong.wsi_level = Some(1);
         let object = read_dicom_file(fixture_path("mr.dcm")).unwrap();
-        assert!(run_dicom_to_render_with_object(&wrong, object).is_err());
+        assert!(run_dicom_to_render_with_object(&wrong, Path::new("in.dcm"), object).is_err());
         fs::remove_file(&output_path).ok();
     }
 
