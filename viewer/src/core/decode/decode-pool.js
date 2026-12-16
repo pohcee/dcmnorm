@@ -2,20 +2,20 @@
 // min(hardwareConcurrency - 2, 8) workers (at least 1), each with its own dcmnorm-wasm (decode-worker.js). Jobs run in the
 // viewer's priority order (interactive first, then thumbnail, texture, prefetch, background: render-server's work-scheduler
 // ranks, RenderSocket's PRIORITY_RANK), oldest first within one. The viewer's jobs have no affinity (each reads only its
-// own span or header); a job with an `affinity` key runs on the same worker, as long as that one is there. Keys that are
-// whole numbers (>= 0) go around the workers in turn (a video's segments, video-source.js), any other key to the worker
-// that its hash names.
+// own span or header); a job with an `affinity` key runs on the same worker, as long as that one is there. Keys that
+// are whole numbers (>= 0) go around the workers in turn (a video's segments, video-source.js), any other key to the
+// worker that its hash names.
 //
 // A queued job's priority can be raised (raise): a request of higher priority that joins a job already queued (a shared
 // frame job) moves it up.
 //
 // Worker protocol: post {id, op, ...msg} -> {id, ok: true, result} | {id, ok: false, error: {code, message, needBytes?}}.
 //
-// A worker gets no job before it has answered that it is there: its first message asks what it can do, which needs no file.
-// A worker whose script, modules or dcmnorm-wasm don't load says nothing on its own, or only that, once: a job sent to it
-// would wait for ever. One that can't be started is ended and, after a short pause, started once more; the others do the
-// work meanwhile. When none is left the jobs that wait fail with DV_WORKERS_UNAVAILABLE, and the next job starts them all
-// again. A worker that breaks later is replaced in the same way, and only the job it was at fails.
+// A worker gets no job before it has answered that it is there: its first message asks what it can do, which needs no
+// file. A worker whose script, modules or dcmnorm-wasm don't load says nothing on its own, or only that, once: a job
+// sent to it would wait for ever. One that can't be started is ended and, after a short pause, started once more; the
+// others do the work meanwhile. When none is left the jobs that wait fail with DV_WORKERS_UNAVAILABLE, and the next job
+// starts them all again. A worker that breaks later is replaced in the same way, and only the job it was at fails.
 //
 // A worker is anything with postMessage, addEventListener("message" | "error") and terminate(): a module Worker in the
 // browser, decode-worker.js createInProcessWorker in the tests.
@@ -90,7 +90,8 @@ export function createDecodePool({ workers, createWorker, start = {} } = {}) {
   started.catch(() => {}); // the jobs say it too
 
   // state: "starting" | "ready" | "out" (it couldn't be started; since `outAt`).
-  const slots = Array.from({ length: count }, (_, index) => ({ index, worker: null, state: "out", outAt: 0, timer: null, queue: [], current: null }));
+  const newSlot = (index) => ({ index, worker: null, state: "out", outAt: 0, timer: null, queue: [], current: null });
+  const slots = Array.from({ length: count }, (_, index) => newSlot(index));
   for (const slot of slots) begin(slot, tries);
 
   function endWorker(slot) {
@@ -158,7 +159,8 @@ export function createDecodePool({ workers, createWorker, start = {} } = {}) {
     slot.state = "out";
     slot.outAt = Date.now();
     if (slots.some((s) => s.state !== "out")) return;
-    const unavailable = { code: WORKERS_UNAVAILABLE, message: `no decode worker could be started: ${why || "it failed"}` };
+    const message = `no decode worker could be started: ${why || "it failed"}`;
+    const unavailable = { code: WORKERS_UNAVAILABLE, message };
     sayNone(toError(unavailable));
     const waiting = [shared, ...slots.map((s) => s.queue)].flatMap((jobs) => jobs.splice(0));
     for (const job of waiting) settle(job, false, unavailable);

@@ -20,9 +20,10 @@
 //     count(), deleteOldest(n), salt(), which the cache falls back from when absent.
 //
 // A backend that fails (no IndexedDB, quota, private mode) makes the cache a miss: it logs one console.warn per cache and
-// never rejects. So does one that doesn't answer in ANSWER_MS: the open waits for the salt and the stored indexes. Hits refresh their record's last-used time (at most once a minute) and puts are written in the background
-// (the open never waits for them); above maxEntries the least recently used 10% (of maxEntries) are deleted, after the
-// write, through the usedAt index.
+// never rejects. So does one that doesn't answer in ANSWER_MS: the open waits for the salt and the stored indexes. Hits
+// refresh their record's last-used time (at most once a minute) and puts are written in the background (the open never
+// waits for them); above maxEntries the least recently used 10% (of maxEntries) are deleted, after the write, through
+// the usedAt index.
 
 export const FRAME_INDEX_DB = "dcmnorm-viewer";
 export const FRAME_INDEX_STORE = "frame-index";

@@ -1,5 +1,5 @@
-// The files of the viewer that come with an element of their own: its styles and its classic scripts. None is waited for
-// without end: one that can't be loaded, or a list of which nothing came for LIMIT_MS, is an Error with the code
+// The files of the viewer that come with an element of their own: its styles and its classic scripts. None is waited
+// for without end: one that can't be loaded, or a list of which nothing came for LIMIT_MS, is an Error with the code
 // DV_LOAD_FAILED. Nothing remembers it: the next call asks for the file again. Asked for under the same address, a file
 // that never came would share the request that is still open, and never come either: after one like that the addresses
 // have a query of their own.
@@ -14,8 +14,8 @@ const LIMIT_MS = 60 * 1000;
 let lost = 0; // how often nothing came
 const addressOf = (url) => (lost ? `${url}?again=${lost}` : url);
 
-// Waits until every one of `made` ([{what, element}]) is loaded or refused: null, or {index, isSilent, error} of the first
-// that isn't loaded. The limit counts from the last answer: many files may take long.
+// Waits until every one of `made` ([{what, element}]) is loaded or refused: null, or {index, isSilent, error} of the
+// first that isn't loaded. The limit counts from the last answer: many files may take long.
 function outcome(made) {
   return new Promise((resolve) => {
     const states = made.map(() => "waiting");

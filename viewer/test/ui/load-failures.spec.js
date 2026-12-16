@@ -4,7 +4,8 @@ const { openFiles, repoFile } = require("./write-helpers");
 
 // No opening waits for ever: a file of the viewer's own code that is refused or never comes (a change of network breaks
 // whatever is on its way) ends in an error with a code, which the page says, and opening again works without a reload.
-// A refusal is tried once more in silence. The minute after which a file counts as never coming is the page's fake clock's.
+// A refusal is tried once more in silence. The minute after which a file counts as never coming is the page's fake
+// clock's.
 
 const WORKER = "**/src/core/decode/decode-worker.js";
 const MINUTE = 61 * 1000;

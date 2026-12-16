@@ -31,8 +31,8 @@ const turns = async (n = 20) => {
 };
 
 // Workers that do what `kindOf(n)` says of the n-th made: "good"; "refused", whose script doesn't load (an error event,
-// once, whoever listens, and silence for ever after); "bad", which answers that its wasm module failed; "silent"; "none",
-// which can't be made.
+// once, whoever listens, and silence for ever after); "bad", which answers that its wasm module failed; "silent";
+// "none", which can't be made.
 function workers(kindOf) {
   const made = [];
   const createWorker = () => {

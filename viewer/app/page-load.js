@@ -1,6 +1,6 @@
-// Says so when page.js, or a module it imports, doesn't load: then nothing of the viewer runs. page.js can't import them
-// itself, with a catch: the page's load event, after which DcmnormViewer and the viewer's scripts are there, waits for
-// static imports only. An async script of its own, which holds nothing up and has no import.
+// Says so when page.js, or a module it imports, doesn't load: then nothing of the viewer runs. page.js can't import
+// them itself, with a catch: the page's load event, after which DcmnormViewer and the viewer's scripts are there, waits
+// for static imports only. An async script of its own, which holds nothing up and has no import.
 (() => {
   const PAUSE_MS = 500; // a change of network breaks whatever is on its way: asked for once more after this long
   const LIMIT_MS = 60 * 1000;
@@ -23,7 +23,8 @@
     document.getElementById("viewer").replaceChildren(text, button);
   }
 
-  // A file that never came is still being asked for, and a script asking again would wait for that request: a reload ends it.
+  // A file that never came is still being asked for, and a script asking again would wait for that request: a reload
+  // ends it.
   const limit = () =>
     setTimeout(() => {
       if (!isThere()) say(`its modules did not arrive in ${LIMIT_MS / 1000} s`, () => location.reload());

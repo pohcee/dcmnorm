@@ -4,12 +4,12 @@
 // so this file holds no rendering rule. A frame's pixels come from FrameDecoder or the browser's JPEG decoder (raw stored
 // values / RGBA8, frame-texture.js builds their TextureMeta), else from dcmnorm's texture export over that one frame.
 //
-// Protocol (decode-pool.js): {op: "init", wasmModuleUrl?, wasmModule?} first (no answer; a failure fails every later job, of
-// which the pool's `capabilities` is the first), then
-// {id, op, ...} -> {id, ok, result | error: {code, message, needBytes?}}. A file is {id, readable, size, frames}, `readable`
-// a WorkerReadable (spec section 5.1, src/core/providers/worker-readable.js). A job that needs bytes of a file that is still
-// arriving fails with DV_DATA_PENDING and needBytes, one whose storage fails with DV_STORAGE_FAILED. In the header op that is
-// the item's result, not the job's: {id, path, kind: "pending", needBytes} or {id, path, kind: "unreadable", reason: "storage"}.
+// Protocol (decode-pool.js): {op: "init", wasmModuleUrl?, wasmModule?} first (no answer; a failure fails every later
+// job, of which the pool's `capabilities` is the first), then {id, op, ...} -> {id, ok, result | error: {code, message,
+// needBytes?}}. A file is {id, readable, size, frames}, `readable` a WorkerReadable (spec section 5.1,
+// src/core/providers/worker-readable.js). A job that needs bytes of a file that is still arriving fails with
+// DV_DATA_PENDING and needBytes, one whose storage fails with DV_STORAGE_FAILED. In the header op that is the item's
+// result, not the job's: {id, path, kind: "pending", needBytes} or {id, path, kind: "unreadable", reason: "storage"}.
 //   header        {items: [{id, path, readable, size, lastModified, cachedIndex?, dicom? (the host's header, DICOM JSON,
 //                 merged into the file's)}], window?, useOffsetTables? (true),
 //                 ignoreCache?, wholeReadMaxBytes? (maxInMemoryBytes: its alias; wholeReadMaxBytes wins)}
