@@ -779,6 +779,8 @@
     if (action.click) {
       // The toolbar lives on the owner page, also for a menu opened on another screen.
       DV.$(action.click).trigger("click");
+    } else if (action.extension) {
+      DV.viewerExtensions.run(action.extension);
     } else if (action.measure) {
       // Like the measure panel's tool list: choose, never toggle off.
       if (controller.viewerToolMode !== `measure-${action.measure}`) controller.toggleMeasureTool(action.measure);
@@ -1076,6 +1078,9 @@
     const state = readState({ grid, controller, ownerDoc: root.document, tileCell, tileMiss });
     const all = only ? (ONLY[only] ? ONLY[only](state) : []) : buildItems(state);
     const items = DV.viewerConfig ? DV.viewerConfig.menuItems(all) : all;
+    const added = !only && DV.viewerExtensions ? DV.viewerExtensions.menuItems() : [];
+    if (added.length && items.length) items.push({ type: "separator" });
+    items.push(...added);
     if (!items.length) return false;
 
     const menu = renderMenu(doc, items);

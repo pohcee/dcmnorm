@@ -559,6 +559,8 @@ class ViewportGrid {
         pressed.preventDefault();
         return;
       }
+      // An extension's: none of the viewer's, which its registration was refused (src/extensions/registry.js).
+      if (DV.viewerExtensions && DV.viewerExtensions.key(pressed)) return;
       // From here on the keys are the commands' own: what the host's config gave a command stands for it.
       const event = DV.viewerConfig ? DV.viewerConfig.command(pressed) : pressed;
       if (!event) return;

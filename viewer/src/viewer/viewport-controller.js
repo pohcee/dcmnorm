@@ -969,6 +969,7 @@ class ViewportController {
     this._setImageLineMenu(null);
     this.$root.find(".hud-subtitle").text(subtitle || "");
     this.$root.find(".viewport-hud-top-left").toggleClass("has-content", !!(title || subtitle));
+    if (DV.viewerExtensions) DV.viewerExtensions.paneShows(this, !!(title || subtitle));
   }
 
   // Radiologist-facing lossy/lossless indicator (top-right corner, alongside the reset-view
@@ -1100,6 +1101,7 @@ class ViewportController {
     this._setImageLineMenu(line);
     this.$root.find(".hud-subtitle").text(subtitle);
     this.$root.find(".viewport-hud-top-left").toggleClass("has-content", !!(subtitle || this.selectedSeries));
+    if (DV.viewerExtensions) DV.viewerExtensions.paneShows(this, !!this.selectedSeries);
     // A new plane: measurements drawn on another plane hide, those on this one show.
     this._renderMeasurements();
   }

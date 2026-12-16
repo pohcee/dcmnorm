@@ -252,10 +252,86 @@ body.embedded-viewer nav.navbar {
 .viewer-card-viewport {
   grid-row: 3;
   grid-column: 2;
-  /* Anchor for #viewer-tool-settings, which floats over the grid instead of sitting in
-     flow above it (see that rule) - opening it must never resize this card. */
+  /* The panels of a host's extensions (src/extensions/page.js) around the images. */
+  display: grid;
+  grid-template: auto minmax(0, 1fr) / auto minmax(0, 1fr) auto;
   position: relative;
 }
+
+/* Anchor for #viewer-tool-settings, which floats over the grid instead of sitting in
+   flow above it (see that rule) - opening it must never resize the panes. */
+.viewport-stage {
+  grid-area: 2 / 2;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.dv-panels {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 280px;
+  max-width: 40cqw;
+  min-height: 0;
+  background: var(--card-bg);
+  border: 0 solid var(--border-color);
+}
+.dv-panels[hidden] { display: none; }
+.dv-panels[data-side="left"] { grid-area: 2 / 1; border-right-width: 1px; }
+.dv-panels[data-side="right"] { grid-area: 2 / 3; border-left-width: 1px; }
+.dv-panels[data-side="top"] {
+  grid-area: 1 / 1 / 2 / 4;
+  flex-direction: row;
+  width: auto;
+  max-width: none;
+  max-height: 40cqh;
+  border-bottom-width: 1px;
+}
+
+.dv-panel {
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.dv-panels[data-side="top"] .dv-panel { flex-basis: auto; }
+
+.dv-panel-title {
+  flex: none;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-color);
+  color: var(--text-muted);
+  font-size: 12px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.dv-panel-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.dv-panel-grip {
+  position: absolute;
+  z-index: 1;
+  touch-action: none;
+}
+.dv-panel-grip[hidden] { display: none; }
+.dv-panel-grip:hover,
+.dv-panel-grip:focus-visible {
+  background: var(--primary-color);
+  outline: none;
+}
+[data-side="left"] > .dv-panel-grip { top: 0; bottom: 0; right: 0; width: 5px; cursor: col-resize; }
+[data-side="right"] > .dv-panel-grip { top: 0; bottom: 0; left: 0; width: 5px; cursor: col-resize; }
+[data-side="top"] > .dv-panel-grip { left: 0; right: 0; bottom: 0; height: 5px; cursor: row-resize; }
 
 .viewer-card .card-header {
   padding: 8px 10px;
@@ -690,6 +766,12 @@ body.embedded-viewer nav.navbar {
   margin-left: auto;
   justify-content: flex-end;
 }
+
+#extension-tools {
+  display: flex;
+  gap: 6px;
+}
+#extension-tools:empty { display: none; }
 
 /* More tools (src/viewer/toolbar-overflow.js): a moved control stays where it is in the DOM, hidden while the
    menu is closed and positioned over the panel by its data-tb-slot while open; its position's containing block is
@@ -1582,6 +1664,54 @@ body.embedded-viewer nav.navbar {
 .viewport-hud .hud-field:empty {
   display: none;
 }
+
+/* What a host's extensions say of an image (src/extensions/page.js), under the viewer's own lines. */
+.viewport-hud .dv-ext-lines {
+  width: fit-content;
+  max-width: 100%;
+  background: rgba(0, 0, 0, 0.55);
+  padding: 1px 6px;
+  border-radius: 4px;
+  color: #cfd8e6;
+}
+.viewport-hud.has-content .dv-ext-lines,
+.viewport-hud[data-dv-text] .dv-ext-lines {
+  background: none;
+  padding: 0;
+}
+.viewport-hud-top-right .dv-ext-lines { margin: 2px 0 0 auto; }
+.viewport-hud-bottom-right .dv-ext-lines { margin-left: auto; }
+.viewport-hud .dv-ext-lines > span {
+  display: block;
+  max-height: 4lh;
+  overflow: hidden;
+  white-space: pre;
+  text-overflow: ellipsis;
+}
+
+/* Their badges: of the pane, of a study and of a series. */
+.dv-ext-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  min-width: 0;
+  max-width: 100%;
+}
+.dv-ext-badges > span {
+  max-width: 140px;
+  padding: 1px 4px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.65);
+  color: #c8d9fa;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.3;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.thumb-bottom-info .dv-ext-badges { justify-content: flex-end; margin-left: 4px; }
 
 .viewport-hud .hud-title {
   font-weight: 600;

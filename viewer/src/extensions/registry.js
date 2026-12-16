@@ -288,8 +288,11 @@ export function createRegistry({
     list,
     call,
     enabled,
+    /** -> Promise, kept when the command is done or has failed. */
     run(command) {
-      if (enabled(command)) call(command, `command "${command.id}"`, () => command.run());
+      if (!enabled(command)) return Promise.resolve();
+      const { value } = call(command, `command "${command.id}"`, () => command.run());
+      return Promise.resolve(value).then(nothing, nothing);
     },
     /** The text of a badge or an overlay for `ref`; "" for none. */
     text(item, ref) {

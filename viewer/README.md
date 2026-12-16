@@ -31,6 +31,8 @@ version in `../Cargo.toml`. The package version must also match the workspace ve
 - `src/core/`: the DOM-free ES modules (read-seam providers, the index pass, the decode pool and worker, the import
   engine, viewer-core).
 - `src/viewer/`: the viewer UI, classic scripts; `src/start.js`: `DcmnormViewer.start`, which `mount` calls.
+- `src/config/`: the host's config and stores. `src/extensions/`: its extensions; `registry.js` is what they added and what
+  happens when one fails, `page.js` draws it. `examples/extension/` is one, and the fixture of their UI tests.
 - `src/prepare/`, `src/hanging/`: the package's entry points without a viewer. `src/errors.js`: every error code of the
   host contract.
 - `src/classic/`: what the build for a page opened from disk has instead of ES modules and `fetch`.

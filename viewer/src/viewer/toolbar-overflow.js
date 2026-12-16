@@ -34,6 +34,7 @@ class ToolbarOverflow {
     { selector: "#study-notes-btn.study-notes-empty .meta-value", hide: true },
     { selector: "#btn-info-select" },
     { selector: "#multiframe-controls" },
+    { selector: "#extension-tools" },
     { selector: "#btn-tool-crosshair-group" },
     { selector: "#btn-mpr-select" },
     { selector: "#btn-link-select" },

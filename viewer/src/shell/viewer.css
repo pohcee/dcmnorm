@@ -2705,7 +2705,23 @@
 .dv-viewer:not(#_) .study-save-status .sss-text[data-kind="ok"] { color: #7ad27a; }
 .dv-viewer:not(#_) .study-save-status .sss-note { font-size: 11px; }
 .dv-viewer:not(#_) #btn-report-toggle .badge { margin-left: 4px; }
-.dv-viewer:not(#_) .viewer-card-viewport { grid-row: 3; grid-column: 2; position: relative; }
+.dv-viewer:not(#_) .viewer-card-viewport { grid-row: 3; grid-column: 2; display: grid; grid-template: auto minmax(0, 1fr) / auto minmax(0, 1fr) auto; position: relative; }
+.dv-viewer:not(#_) .viewport-stage { grid-area: 2 / 2; position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.dv-viewer:not(#_) .dv-panels { position: relative; display: flex; flex-direction: column; width: 280px; max-width: 40cqw; min-height: 0; background: var(--card-bg); border: 0 solid var(--border-color); }
+.dv-viewer:not(#_) .dv-panels[hidden] { display: none; }
+.dv-viewer:not(#_) .dv-panels[data-side="left"] { grid-area: 2 / 1; border-right-width: 1px; }
+.dv-viewer:not(#_) .dv-panels[data-side="right"] { grid-area: 2 / 3; border-left-width: 1px; }
+.dv-viewer:not(#_) .dv-panels[data-side="top"] { grid-area: 1 / 1 / 2 / 4; flex-direction: row; width: auto; max-width: none; max-height: 40cqh; border-bottom-width: 1px; }
+.dv-viewer:not(#_) .dv-panel { flex: 1 1 0; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.dv-viewer:not(#_) .dv-panels[data-side="top"] .dv-panel { flex-basis: auto; }
+.dv-viewer:not(#_) .dv-panel-title { flex: none; padding: 6px 8px; border-bottom: 1px solid var(--border-color); color: var(--text-muted); font-size: 12px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.dv-viewer:not(#_) .dv-panel-body { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.dv-viewer:not(#_) .dv-panel-grip { position: absolute; z-index: 1; touch-action: none; }
+.dv-viewer:not(#_) .dv-panel-grip[hidden] { display: none; }
+.dv-viewer:not(#_) .dv-panel-grip:hover, .dv-viewer:not(#_) .dv-panel-grip:focus-visible { background: var(--primary-color); outline: none; }
+.dv-viewer:not(#_) [data-side="left"] > .dv-panel-grip { top: 0; bottom: 0; right: 0; width: 5px; cursor: col-resize; }
+.dv-viewer:not(#_) [data-side="right"] > .dv-panel-grip { top: 0; bottom: 0; left: 0; width: 5px; cursor: col-resize; }
+.dv-viewer:not(#_) [data-side="top"] > .dv-panel-grip { left: 0; right: 0; bottom: 0; height: 5px; cursor: row-resize; }
 .dv-viewer:not(#_) .viewer-card .card-header { padding: 8px 10px; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
 .dv-viewer:not(#_) .viewer-toolbar-actions { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
 .dv-viewer:not(#_) .viewer-toolbar-actions-right { margin-left: auto; display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
@@ -2772,6 +2788,8 @@
 .dv-viewer:not(#_) .patient-info-bar [data-meta="name"] .meta-value { font-weight: 600; }
 .dv-viewer:not(#_) .patient-info-bar [data-meta="name"] .meta-label { display: none; }
 .dv-viewer:not(#_) .patient-info-toolbar { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; flex: 0 0 auto; margin-left: auto; justify-content: flex-end; }
+.dv-viewer:not(#_) #extension-tools { display: flex; gap: 6px; }
+.dv-viewer:not(#_) #extension-tools:empty { display: none; }
 .dv-viewer:not(#_) #toolbar-more[hidden], .dv-viewer:not(#_) #toolbar-more-panel[hidden] { display: none; }
 .dv-viewer:not(#_) #toolbar-more-panel { position: absolute; top: 100%; right: var(--tb-more-right, 0px); width: 290px; height: calc(var(--tb-more-rows, 1) * 44px + 10px); z-index: 22; background: var(--navbar-bg); border: 1px solid var(--border-color); border-top: none; border-radius: 0 0 6px 6px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); }
 .dv-viewer:not(#_) .patient-info-bar:not([data-tb-more-open]) [data-tb-over], .dv-viewer:not(#_) .patient-info-bar [data-tb-hide] { display: none !important; }
@@ -2923,6 +2941,14 @@
 .dv-viewer:not(#_) [data-dv-overlay] .viewport-hud-top-right > *, .dv-viewer:not(#_) [data-dv-overlay] .viewport-hud-bottom-right > * { margin-left: auto; }
 .dv-viewer:not(#_) .viewport-hud .hud-field { color: #cfd8e6; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .dv-viewer:not(#_) .viewport-hud .hud-field:empty { display: none; }
+.dv-viewer:not(#_) .viewport-hud .dv-ext-lines { width: fit-content; max-width: 100%; background: rgba(0, 0, 0, 0.55); padding: 1px 6px; border-radius: 4px; color: #cfd8e6; }
+.dv-viewer:not(#_) .viewport-hud.has-content .dv-ext-lines, .dv-viewer:not(#_) .viewport-hud[data-dv-text] .dv-ext-lines { background: none; padding: 0; }
+.dv-viewer:not(#_) .viewport-hud-top-right .dv-ext-lines { margin: 2px 0 0 auto; }
+.dv-viewer:not(#_) .viewport-hud-bottom-right .dv-ext-lines { margin-left: auto; }
+.dv-viewer:not(#_) .viewport-hud .dv-ext-lines > span { display: block; max-height: 4lh; overflow: hidden; white-space: pre; text-overflow: ellipsis; }
+.dv-viewer:not(#_) .dv-ext-badges { display: flex; flex-wrap: wrap; gap: 3px; min-width: 0; max-width: 100%; }
+.dv-viewer:not(#_) .dv-ext-badges > span { max-width: 140px; padding: 1px 4px; border: 1px solid rgba(255, 255, 255, 0.2); border-radius: 3px; background: rgba(0, 0, 0, 0.65); color: #c8d9fa; font-size: 10px; font-weight: 600; line-height: 1.3; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.dv-viewer:not(#_) .thumb-bottom-info .dv-ext-badges { justify-content: flex-end; margin-left: 4px; }
 .dv-viewer:not(#_) .viewport-hud .hud-title { font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .dv-viewer:not(#_) .viewport-hud .hud-subtitle { color: #cfd8e6; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .dv-viewer:not(#_) .viewport-hud .hud-value { pointer-events: auto; display: block; max-width: 100%; padding: 0; border: none; background: none; color: inherit; font: inherit; text-align: inherit; text-shadow: inherit; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; cursor: pointer; }
@@ -3287,3 +3313,4 @@
 .dv-viewer:not(#_) #patient-info-bar[data-tb-more-open] [data-tb-slot="18"] { top: calc(100% + 800px); }
 .dv-viewer:not(#_) #patient-info-bar[data-tb-more-open] [data-tb-slot="19"] { top: calc(100% + 844px); }
 .dv-viewer:not(#_) #patient-info-bar[data-tb-more-open] [data-tb-slot="20"] { top: calc(100% + 888px); }
+.dv-viewer:not(#_) #patient-info-bar[data-tb-more-open] [data-tb-slot="21"] { top: calc(100% + 932px); }

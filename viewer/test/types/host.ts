@@ -4,7 +4,7 @@ import { mount, load, CONTRACT } from "dcmnorm-viewer";
 import type {
   AssetKey, DemandItem, HostStation, InstanceHeader, InstanceState, PreparedAsset, PreparedStore, StudyChanges,
   StudyEvent, StudyHandle, StudySink, StudySnapshot, StudyStorage, StudySummary, ViewerConfig, ViewerError,
-  StoredRegistration, ViewerExtension, ViewerStores, WorkerReadable,
+  ExtensionSession, StoredRegistration, ViewerExtension, ViewerStores, WorkerReadable,
 } from "dcmnorm-viewer";
 import { canDecode, createPreparer, WORKERS_UNAVAILABLE } from "dcmnorm-viewer/prepare";
 import { describe, planOpen, selectPrior, selectProtocol, validate } from "dcmnorm-viewer/hanging";
@@ -123,7 +123,25 @@ export const config: ViewerConfig = {
   notice: null,
   allow: { save: false },
 };
-export const extension: ViewerExtension = { id: "host.panel", activate: ({ signal }) => signal.throwIfAborted() };
+export const extension: ViewerExtension = {
+  id: "host.panel",
+  activate({ session, signal }) {
+    signal.throwIfAborted();
+    const { commands, toolbar, paneMenu, panels, badges, overlay, view, annotations, keyImages, before } = session;
+    const run = async () => {
+      const state = view.state();
+      if (state && (await view.open(state))) await view.capture(state.pane);
+      await view.open({ measurement: annotations.list()[0]?.id });
+    };
+    commands.register({ id: "go", title: "Go", icon: "pencil", shortcut: "Shift+G", when: () => true, run });
+    toolbar.add({ command: "go", group: "host", order: 1 });
+    paneMenu.add({ command: "go" });
+    panels.add({ id: "p", title: "P", side: "right", mount: (el) => el.append("text"), unmount: () => {} });
+    badges.add({ target: "series", text: ({ series }) => (keyImages.list().some((k) => k.series === series) ? "Key" : null) });
+    overlay.add({ corner: "tr", text: ({ sop, frame }) => (sop ? `${sop} ${frame ?? ""}` : null) });
+    before("close", async () => "There is something left.");
+  },
+};
 
 const isCoded = (error: unknown): error is ViewerError => error instanceof Error && "code" in error;
 
@@ -143,11 +161,12 @@ export async function show(element: Element, storage: StudyStorage, files: File[
     frameIndexCache: false,
     config,
     stores,
+    extensions: [extension],
   });
   session.configure({ dateFormat: "MM/DD/YYYY", overlay: null, tools: { mouse: null } });
   if (!session.hanging.edit("p1")) await session.hanging.saveCurrentAs({ name: "Mine", match: { modalities: ["CT"] } });
   const { studyUid } = await session.opened;
-  await session.close();
+  if (!(await session.close())) await session.close({ ask: false });
   return `${studyUid} ${CONTRACT}`;
 }
 
@@ -194,6 +213,15 @@ export const noTool: ViewerConfig = { tools: { hide: ["brush"] } };
 export const noMouse: ViewerConfig = { tools: { mouse: { right: "measure" } } };
 // @ts-expect-error: a registration has an id
 export const noId: StoredRegistration = { version: 1 };
+const inSession = (session: ExtensionSession) => {
+  // @ts-expect-error: a series badge knows no image
+  session.badges.add({ target: "series", text: ({ sop }) => sop });
+  // @ts-expect-error: there is no such side
+  session.panels.add({ id: "p", title: "P", side: "bottom", mount: () => {}, unmount: () => {} });
+  // @ts-expect-error: a command does something
+  session.commands.register({ id: "c", title: "C" });
+};
+export const noExtension: ViewerExtension = { id: "host.none", activate: (ctx) => inSession(ctx.session) };
 // @ts-expect-error: there is no such code
 export const noCode = (error: ViewerError) => error.code === "DV_SOMETHING";
 // @ts-expect-error: a part names its file

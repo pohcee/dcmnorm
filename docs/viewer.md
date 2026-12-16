@@ -76,6 +76,7 @@ const session = await mount(document.querySelector("#viewer"), {
   plugins,       // { protocolStore?, registrationStore?, reporting?, identity? }
   config,        // what the viewer shows and how it behaves (see "Configuration" below)
   stores,        // where the host keeps protocols, registrations, preferences, and who reads (see "Stores" below)
+  extensions,    // what the host adds to the viewer: [{ id, activate(ctx) }] (see "Extensions" below)
   branding,      // { name?, logoUrl?, helpUrl?, homeUrl?, notice? }
   frameIndexCache,    // the built-in local source's frame-index cache: a FrameIndexCache, or false for none (default: IndexedDB)
   wholeReadMaxBytes,  // the largest file the built-in local source reads whole (default 1 GiB; see below)
@@ -83,7 +84,7 @@ const session = await mount(document.querySelector("#viewer"), {
 await session.opened;   // { studyUid } once a study is open
 session.contract        // "1.0": the host contract (major.minor) this viewer implements
 session.configure({ dateFormat: "MM/DD/YYYY" });   // changes the config while the viewer runs
-await session.close();  // closes the viewer (decode workers ended, listeners removed) and leaves the element empty
+await session.close();  // closes the viewer (decode workers ended, listeners removed) and leaves the element empty; -> true, or false when an extension objected and the reader stays (close({ ask: false }) asks nobody)
 ```
 
 `mount` builds the markup and loads the styles, the scripts, the workers, the wasm module, the fonts and the images, all
@@ -485,6 +486,87 @@ there is one. `session.hanging.saveCurrentAs({ name, scope, auto, match })` stor
 the protocol; only `name` is needed. It rejects when there is nothing on the screen, when `scope` is neither `"personal"` nor
 `"org"`, when a member of `match` (`modalities`, `bodyParts`, `descriptions`) is no list of texts, and for `"org"` without
 `stores.protocols` or while `allow.editOrgProtocols` is false.
+
+## Extensions
+
+`mount(element, { extensions })` adds a host's own commands, panels, badges and lines to the viewer. An extension is
+`{ id, activate(ctx) }`; `activate` is called once the study is open.
+
+```js
+const seen = {
+  id: "host.seen",
+  activate({ session, signal }) {
+    const images = new Set();
+    session.commands.register({
+      id: "mark",
+      title: "Mark as seen",
+      icon: "eye-open",
+      shortcut: "N",
+      when: () => !!session.view.state()?.sop,
+      run: () => images.add(session.view.state().sop),
+    });
+    session.toolbar.add({ command: "mark", group: "seen" });
+    session.paneMenu.add({ command: "mark" });
+    session.overlay.add({ corner: "bl", text: (pane) => (images.has(pane.sop) ? "Seen" : null) });
+    session.before("close", () => (images.size ? true : "No image was marked as seen."));
+    signal.addEventListener("abort", () => images.clear());
+  },
+};
+const session = await mount(element, { provider, extensions: [seen] });
+```
+
+`viewer/examples/extension/` is a whole one, notes about images, which uses everything below. To try it, serve `viewer/`
+and open `examples/extension/`.
+
+**What `ctx.session` has.** Nothing else of the viewer is handed out, and everything given is a copy.
+
+| | |
+| --- | --- |
+| `commands.register({ id, title, icon?, shortcut?, when?, run })` | A command of the extension's. `icon` is the name of a Glyphicon of Bootstrap 3 (`"pencil"`). While `when()` isn't true it is shown disabled and its key does nothing. |
+| `toolbar.add({ command, group, order? })` | A button for it, after the viewer's own; those of the same `group` are together. Where the toolbar is too narrow they go into "More tools". |
+| `paneMenu.add({ command, order? })` | An entry at the end of a pane's menu. |
+| `panels.add({ id, title, side, mount(el), unmount(), resizable? })` | A place at the `"left"`, `"right"` or `"top"` of the images, which get smaller by it. |
+| `badges.add({ target, text(ref) })` | A short text at a `"series"` (`{ study, series }`) or a `"study"` (`{ study }`) of the series list, or at a `"pane"`. `null`: none. |
+| `overlay.add({ corner, text(pane) })` | A line in a corner of every pane (`"tl"`, `"tr"`, `"bl"`, `"br"`). |
+| `view.state()` | What the active pane shows: `{ pane, study, series, sop, frame, window, layout }`. |
+| `view.open(reference)` | Shows it again in the active pane: any of `study`, `series`, `sop`, `frame`, `window`, or a `measurement` by its id. Resolves with whether it is shown. |
+| `view.capture(pane?)` | What a pane shows, as a PNG `Blob`, without the text in its corners; `null` for a pane without an image. |
+| `annotations.list()`, `keyImages.list()` | The measurements and the key images of the opened study. |
+| `before("close" \| "change-study", answer)` | Asked before the viewer closes, and before "Open..." leaves the study. `answer()` gives true, or `false` or a reason (or a promise of it): then the reader is asked, and can stay. |
+
+A pane is `{ pane, study, series, sop, frame }`: its number, and what is in it. `frame` counts from 1 and is null for an
+image that has one. `sop` is null where there is no one image: a plane, a volume, a grid of tiles. A line or a badge is
+taken away with the image it was about before the next one has its own. On a slide, and in the top right of a plane, the
+corners have the viewer's own parts in them: the lines are in the top left there.
+
+`text` and `when` are asked when something changes and once a second, so they have to answer at once, from what the
+extension knows already. A text is cut after 200 characters.
+
+**A panel's element** is in a shadow root. Neither the viewer's styles nor the page's reach it and its own don't get out:
+put them on the root (`el.getRootNode().adoptedStyleSheets = [sheet]`), or a `<link>` in the element. The colours and the
+font are those around it until the panel says otherwise. Keys typed in a field of it are no shortcuts.
+
+**Shortcuts** are written as in `config.shortcuts`. One that the viewer has, by itself or by the config, or that another
+extension has, is left out with a line on the console that names both; the command stays, without a key. When
+`session.configure` changes the viewer's keys this is looked at again.
+
+**What the config forbids stays forbidden**: without `allow.exportImage` `capture` gives null, without `allow.keyImages`
+the list is empty. `view.open` shows only studies that are in the series list: for any other, another patient's above
+all, it answers false.
+
+**Closing.** `session.close()` asks the extensions first and resolves with false when the reader stays.
+`session.close({ ask: false })` asks nobody: for signing out. Neither is anybody asked when the browser closes the page;
+for that the page has `beforeunload`. Before anything else of the viewer goes, `unmount()` is called for each panel and
+`ctx.signal` is aborted. What an extension has running of its own (timers, requests, listeners on the page) it ends then.
+
+**When one fails.** An error in any function of an extension that the viewer calls, also in a promise it gives back,
+switches that extension off: everything it added goes, its signal is aborted, and what it still calls does nothing. So
+does an answer to `before` that takes longer than 5 seconds. The reader sees "Switched off: host.seen" in the status bar,
+the console has the error. The images, the viewer's tools and the other extensions go on, and the viewer closes without
+it. What an extension's own timers or listeners throw is the page's: the viewer doesn't see it.
+
+An extension runs in the page, with the page's rights. This keeps its errors away from the images; it doesn't confine
+code the host doesn't trust.
 
 ## Prior studies
 
