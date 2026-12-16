@@ -112,6 +112,7 @@ export function validate(protocol) {
   return { valid: errors.length === 0, errors };
 }
 
+const listOf = (value) => (Array.isArray(value) ? value : []);
 const quoted = (words) => words.map((word) => `"${word}"`).join(" or ");
 
 function describePane(pane) {
@@ -120,7 +121,7 @@ function describePane(pane) {
   if (Number.isInteger(pane.sameAsPane))
     return prior ? `the prior's series like pane ${pane.sameAsPane + 1}` : `the stack of pane ${pane.sameAsPane + 1}`;
   const words = [pane.modality, pane.bodyPart, pane.laterality, pane.viewPosition, pane.plane].filter(Boolean);
-  if (pane.descriptions && pane.descriptions.length) words.push(quoted(pane.descriptions));
+  if (listOf(pane.descriptions).length) words.push(quoted(pane.descriptions));
   if (pane.view) words.push(pane.view === "3d" ? "3D" : `${pane.view} MPR`);
   if (pane.rank || !words.length) words.push(pane.rank ? `series ${pane.rank + 1}` : "the main series");
   if (pane.fuse) words.push(`fused with ${pane.fuse.modality}`);
@@ -131,12 +132,14 @@ function describePane(pane) {
 export function describe(protocol) {
   if (!isObject(protocol)) return "Not a protocol";
   const { match, panes, link } = protocol;
-  const { modalities = [], bodyParts = [], descriptions = [] } = match || {};
+  const [modalities, bodyParts, descriptions] = ["modalities", "bodyParts", "descriptions"].map((key) =>
+    listOf((match || {})[key]),
+  );
   const studies =
     [...modalities, ...bodyParts, ...(descriptions.length ? [quoted(descriptions)] : [])].join(", ") || "Any study";
   const layout = hanging
     .protocolScreens(protocol)
     .map((screen) => screen.layout)
     .join(" + ");
-  return `${studies}: ${layout}${link ? ", linked" : ""}; ${(panes || []).map(describePane).join(", ")}`;
+  return `${studies}: ${layout}${link ? ", linked" : ""}; ${listOf(panes).map(describePane).join(", ")}`;
 }

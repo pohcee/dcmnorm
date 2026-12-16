@@ -518,6 +518,38 @@ test("headers, panes, protocols and studies that aren't objects are passed over"
   }
 });
 
+test("panes and word lists of the wrong type don't throw, and such a protocol isn't chosen", () => {
+  const current = ctStudy(CUR, "20260601");
+  const input = (protocols) => ({
+    current: { summary: summaryOf(current), headers: current.map(dicomJson) },
+    candidates: [],
+    protocols,
+  });
+  const good = H.planOpen(input([]));
+  const base = { name: "B", scope: "personal", enabled: true, auto: true, match: {}, layout: "2x2" };
+  const pane = { study: "current" };
+  for (const wrong of ["lung", 7, true, { a: 1 }]) {
+    const broken = [
+      { ...base, panes: wrong },
+      { ...base, panes: [{ ...pane, descriptions: wrong }] },
+      ...["modalities", "bodyParts", "descriptions"].map((key) => ({
+        ...base,
+        match: { [key]: wrong },
+        panes: [pane],
+      })),
+    ];
+    for (const protocol of broken) {
+      const text = JSON.stringify(protocol);
+      assert.equal(typeof H.describe(protocol), "string", text);
+      assert.equal(H.validate(protocol).valid, false, text);
+      assert.deepEqual(H.planOpen(input([protocol])), good, text);
+    }
+    assert.deepEqual(H.planOpen(input(wrong)), good);
+    assert.deepEqual(H.planOpen({ ...input([]), candidates: wrong, station: { screens: wrong } }), good);
+  }
+  assert.doesNotThrow(() => H.describe({ ...base, match: "CT", panes: [{ ...pane, descriptions: [null, "lung"] }] }));
+});
+
 test("every raw image comes after everything else, and one image of each series before the rest of any", () => {
   const current = mgStudy(CUR, "20260601");
   const { order } = H.planOpen({

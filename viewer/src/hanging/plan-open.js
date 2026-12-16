@@ -16,13 +16,14 @@ import { hanging, series as seriesRules } from "./rules.js";
 
 const PANE_ROLES = new Set(["primary", "viewer"]);
 const isObject = (value) => !!value && typeof value === "object" && !Array.isArray(value);
+const listOf = (value) => (Array.isArray(value) ? value : []);
 const isRaw = (value) => hanging.isForProcessing({ presentationIntent: value });
 
 // A study as the viewer holds it once loaded: { studyInstanceUID, metadata, seriesList }, with `known`
 // (SeriesInstanceUID -> whether every instance is among the headers) and `rawSops`. null without headers.
 // isComplete(uid): whether the host says that every instance of the study is among them.
 function loadStudy(studyUid, headers, isComplete) {
-  const usable = (Array.isArray(headers) ? headers : []).filter(isObject);
+  const usable = listOf(headers).filter(isObject);
   if (usable.length === 0) return null;
   const rows = usable.map((dicom) => ({ metadata: flatHeader(dicom), count: seriesInstances(dicom) }));
   // The viewer's row order, whatever order the host gives them in.
@@ -147,15 +148,15 @@ function studyOrder(entry, { shown, lead, withNext, whole }) {
  */
 export function planOpen({ current, candidates, priorHeaders, protocols, station, complete } = {}) {
   const { summary: given, headers } = current || {};
-  const isComplete = (uid) => Array.isArray(complete) && complete.includes(uid);
+  const isComplete = (uid) => listOf(complete).includes(uid);
   const entry = loadStudy(given && given.studyInstanceUID, headers, isComplete);
   // With headers, the viewer's own summary of them and nothing else: it knows no other when it opens the study.
   const summary = entry ? hanging.studySummary(entry) : { ...given, description: given && given.studyDescription };
   const nothing = { priors: [], order: [], priorOrder: {} };
   if (entry && entry.seriesList.length === 0) return nothing;
 
-  const protocol = hanging.selectProtocol(summary, protocols);
-  const row = hanging.selectPrior(summary, candidates);
+  const protocol = hanging.selectProtocol(summary, listOf(protocols));
+  const row = hanging.selectPrior(summary, listOf(candidates));
   const priorUid = row ? row.studyInstanceUID : null;
   let prior = priorUid ? loadStudy(priorUid, (priorHeaders || {})[priorUid], isComplete) : null;
   const priorKnown = !!prior;
@@ -164,7 +165,7 @@ export function planOpen({ current, candidates, priorHeaders, protocols, station
     prior = null;
   const awaited = !!priorUid && (!priorKnown || !entry); // chosen by its summary; its series aren't known
 
-  const screens = ((station && station.screens) || []).filter((screen) => screen && PANE_ROLES.has(screen.role)).length;
+  const screens = listOf(station && station.screens).filter((screen) => screen && PANE_ROLES.has(screen.role)).length;
   const studyOf = (e) => ({ studyUid: e.studyInstanceUID, seriesList: e.seriesList });
   const { fit, sections } = hanging.planSections({
     protocol,

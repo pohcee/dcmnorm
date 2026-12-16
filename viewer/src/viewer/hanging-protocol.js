@@ -49,23 +49,39 @@ const BODYPART_CODE_REGION = {
 
 // ---- Spine levels: cervical, thoracic, lumbar (with the sacrum and coccyx). A whole spine is all three. ----
 
-const SPINE_LEVEL_KEYWORDS = {
-  cervical: /\bCERVICAL\b/,
-  thoracic: /\b(THORACIC|DORSAL)\b/,
-  lumbar: /\b(LUMBAR|SACRUM|SACRAL|COCCYX)\b/,
+const SPINE_LEVELS = ["cervical", "thoracic", "lumbar"];
+// A level by its full name; by a short one, which counts only beside another level ("CERV/THORACIC"); by letters, which
+// count before SPINE ("C-SPINE", "T/L SPINE", "CTL SPINE") or beside another level ("C/THORACIC").
+const SPINE_FULL_NAMES = {
+  CERVICAL: ["cervical"], THORACIC: ["thoracic"], DORSAL: ["thoracic"], LUMBAR: ["lumbar"], SACRUM: ["lumbar"],
+  SACRAL: ["lumbar"], COCCYX: ["lumbar"], COCCYGEAL: ["lumbar"],
 };
+const SPINE_SHORT_NAMES = {
+  CERV: ["cervical"], CERVICO: ["cervical"], THOR: ["thoracic"], THORACO: ["thoracic"], DORS: ["thoracic"],
+  DORSO: ["thoracic"], LUMB: ["lumbar"], LUMBO: ["lumbar"], SACRO: ["lumbar"],
+};
+const SPINE_LETTERS = {
+  C: ["cervical"], T: ["thoracic"], L: ["lumbar"], S: ["lumbar"], TL: ["thoracic", "lumbar"], LS: ["lumbar"],
+  TLS: ["thoracic", "lumbar"], CTL: SPINE_LEVELS, CTLS: SPINE_LEVELS,
+};
+// Words that may be joined to a level and say nothing about another one ("LUMBAR, WITHOUT CONTRAST"), besides numbers,
+// modalities and other regions. Any other word joined to a level may be one spelled in a way not known here.
+const SPINE_PLAIN_WORDS = new Set(`
+  SPINE SPINES SPINAL VERTEBRA VERTEBRAE VERTEBRAL COLUMN CORD CANAL DISC DISCS DISK JOINT JOINTS SI SACROILIAC ILIAC
+  FUSION MYELOGRAM MYELOGRAPHY W WO O WITH WITHOUT NO CON CONT CONTRAST ENHANCED GAD GADOLINIUM IV PRE POST AP PA LAT
+  LATERAL OBL OBLIQUE OBLIQUES FLEX FLEXION EXT EXTENSION BENDING VIEW VIEWS VW VWS V MIN MINIMUM MAX ONLY COMPLETE
+  LIMITED WHOLE ENTIRE FULL TOTAL LENGTH ROUTINE STANDARD STUDY EXAM SERIES SURVEY SCREENING FOLLOW FU PORTABLE
+  STANDING ERECT UPRIGHT SUPINE PRONE L R LT RT LEFT RIGHT BILAT BILATERAL SAG SAGITTAL AX AXIAL COR CORONAL T1 T2 T1W
+  T2W STIR FLAIR DWI TSE FSE SE GRE 3D 2D
+`.trim().split(/\s+/));
 // "CERVICOTHORACIC", "CERVICO-THORACIC", "THORACO LUMBAR", "THORACO/LUMBO/SACRAL": one or more stems and the word that
 // ends them, joined, or with a space, hyphen or slash between.
 const SPINE_COMPOUND = /\b((?:CERVIC|THORAC|DORS|LUMB|SACR)O[ /-]*)+(?=(?:THORACIC|DORSAL|LUMBAR|SACRAL|COCCYGEAL)\b)/g;
 const SPINE_STEM = /(CERVIC|THORAC|DORS|LUMB|SACR)O[ /-]*/g;
 const SPINE_STEM_WORD = { CERVIC: "CERVICAL ", THORAC: "THORACIC ", DORS: "DORSAL ", LUMB: "LUMBAR ", SACR: "SACRAL " };
 const SPINE_WHOLE = /\b(SCOLIOSIS|(WHOLE|ENTIRE|FULL|TOTAL)[ -]?(LENGTH )?SPINE)\b/;
-// The whole spine only in a study that names no level: "LUMBAR SPINE COMPLETE" is every view of the lumbar spine.
+// The whole spine only in a description that names no level: "LUMBAR SPINE COMPLETE" is every view of the lumbar spine.
 const SPINE_WHOLE_IF_UNNAMED = /\b(COMPLETE[ -]*SPINE|SPINE[ -]*(COMPLETE|WHOLE|ENTIRE|FULL|TOTAL))\b/;
-// "C-SPINE", "T/L SPINE", "C AND T SPINE", "CTL SPINE": single letters before SPINE, or the run-together forms.
-// "CT SPINE" and "CT L SPINE" begin with a modality: CT alone is never read as two levels.
-const SPINE_LETTERS = /\b([CTL](?:(?: AND |[ /-]+)[CTLS])*|CTLS?|TLS?|LS)[ /-]*SPINE\b/g;
-const SPINE_LETTER_LEVEL = { C: "cervical", T: "thoracic", L: "lumbar", S: "lumbar" };
 const BODYPART_CODE_SPINE_LEVELS = {
   CSPINE: ["cervical"], TSPINE: ["thoracic"], LSPINE: ["lumbar"], SSPINE: ["lumbar"], CTSPINE: ["cervical", "thoracic"],
   TLSPINE: ["thoracic", "lumbar"], LSSPINE: ["lumbar"], WHOLESPINE: ["cervical", "thoracic", "lumbar"],
@@ -292,10 +308,13 @@ function hpMatchSpecificity(match, study) {
   return score;
 }
 
-// A protocol the viewer can hang: a damaged one (no panes, a pane that isn't an object) is never chosen nor listed.
+// A protocol the viewer can hang: a damaged one (no panes, a pane that isn't an object, words that aren't a list) is
+// never chosen nor listed.
 const hpIsObject = (value) => !!value && typeof value === "object" && !Array.isArray(value);
+const hpIsWordList = (value) => value == null || Array.isArray(value);
 const hpHangable = (protocol) => hpIsObject(protocol) && Array.isArray(protocol.panes) && protocol.panes.length > 0
-  && protocol.panes.every(hpIsObject);
+  && protocol.panes.every((pane) => hpIsObject(pane) && hpIsWordList(pane.descriptions))
+  && ["modalities", "bodyParts", "descriptions"].every((key) => hpIsWordList((protocol.match || {})[key]));
 
 const hpScopeOrder = (protocol) => (protocol.scope === "personal" ? 0 : protocol.scope === "org" ? 1 : 2);
 
@@ -577,11 +596,13 @@ function sectionAssignments(fit, plan) {
 
 // ---- selectPrior ----
 
-// Upper case, plain separators, and each word of a compound spine name on its own: "CERVICO-THORACIC" is "CERVICAL
-// THORACIC".
-const hpNormText = (value) => String(value || "").toUpperCase()
-  .replace(/[^A-Z0-9/ -]+/g, " ").replace(/\s+/g, " ").trim()
+// Each word of a compound spine name on its own: "CERVICO-THORACIC" is "CERVICAL THORACIC".
+const hpSplitSpineNames = (text) => text
   .replace(SPINE_COMPOUND, (stems) => stems.replace(SPINE_STEM, (_, stem) => SPINE_STEM_WORD[stem]));
+
+// Upper case, plain separators, compound spine names split.
+const hpNormText = (value) => hpSplitSpineNames(String(value || "").toUpperCase()
+  .replace(/[^A-Z0-9/ -]+/g, " ").replace(/\s+/g, " ").trim());
 
 function hpKeywordHits(table, text) {
   const normalized = hpNormText(text);
@@ -604,30 +625,114 @@ function hpStudyRegions(study) {
   return regions;
 }
 
-// The spine levels a study names in its description and BodyPartExamined, as a Set; empty when it names none.
-function spineLevels(study) {
-  const levels = new Set();
-  const addAll = () => Object.keys(SPINE_LEVEL_KEYWORDS).forEach((level) => levels.add(level));
-  let wholeIfUnnamed = false;
-  const read = (text) => {
-    const normalized = hpNormText(text);
-    if (SPINE_WHOLE_IF_UNNAMED.test(normalized)) wholeIfUnnamed = true;
-    hpKeywordHits(SPINE_LEVEL_KEYWORDS, normalized).forEach((level) => levels.add(level));
-    if (SPINE_WHOLE.test(normalized)) addAll();
-    for (const match of normalized.matchAll(SPINE_LETTERS)) {
-      for (const letter of match[1].replace(/ AND /g, " ")) {
-        if (SPINE_LETTER_LEVEL[letter]) levels.add(SPINE_LETTER_LEVEL[letter]);
-      }
-    }
+// A text's words -> [{ word, sign }]: sign is what joins a word to the one before it, one of / & + , - or "" for a
+// space. AND is a sign. UPPER, MID and LOWER are left out: "CERVICAL AND UPPER THORACIC" joins the two levels.
+function hpSignedWords(text) {
+  const words = [];
+  let sign = "";
+  const plain = hpSplitSpineNames(String(text || "").toUpperCase().replace(/[\u2010-\u2015]/g, "-"))
+    .replace(/\b(C|T|L|LS|TL|TLS|CTL|CTLS)SPINE\b/g, "$1 SPINE").replace(/\bAND\b/g, "&")
+    .replace(/\b(UPPER|MID|MIDDLE|LOWER)\b/g, " ");
+  for (const part of plain.match(/[A-Z0-9]+|[/&+,-]/g) || []) {
+    if (/[A-Z0-9]/.test(part)) {
+      words.push({ word: part, sign });
+      sign = "";
+    } else sign = part;
+  }
+  return words;
+}
+
+// Whether a word that names no level is known for what it is.
+function hpIsKnownWord(word) {
+  return SPINE_PLAIN_WORDS.has(word) || /^\d/.test(word) || !!MODALITY_CODE_FAMILY[word]
+    || hpKeywordHits(MODALITY_FAMILIES, word).length > 0 || hpKeywordHits(REGION_KEYWORDS, word).length > 0;
+}
+
+// The spine levels one text names -> { levels, unsure }. unsure: a level is joined by a sign to a word that isn't known
+// ("CERVICAL/THRC SPINE"), which may be another level.
+function hpTextSpineLevels(text) {
+  const words = hpSignedWords(text);
+  const at = (i) => (words[i] ? words[i].word : "");
+  const isLetter = (i) => Object.hasOwn(SPINE_LETTERS, at(i));
+  const isName = (i) => Object.hasOwn(SPINE_FULL_NAMES, at(i)) || Object.hasOwn(SPINE_SHORT_NAMES, at(i));
+  // The word next to i on one side, seen through a SPINE between them ("CERVICAL SPINE/THOR SPINE"), or null.
+  const beside = (i, side) => {
+    const through = at(i + side) === "SPINE";
+    const j = i + (through ? 2 * side : side);
+    return words[j] ? { j, through, sign: words[Math.max(i, j)].sign } : null;
   };
-  read(study.studyDescription);
+
+  const counted = new Set();
+  words.forEach(({ word }, i) => {
+    if (Object.hasOwn(SPINE_FULL_NAMES, word)) counted.add(i);
+    if (word !== "SPINE") return;
+    let first = i;
+    while (isLetter(first - 1)) first -= 1;
+    while (at(first) === "S") first += 1; // "S/P", not a level on its own
+    for (let k = first; k < i; k += 1) counted.add(k);
+  });
+  // A letter beside a level, unless what it has on its other side makes it something else ("L SHOULDER", "S/P", "T 2").
+  // L is a side when only a space, a comma or a hyphen after SPINE joins it.
+  const letterCounts = (i, side) => {
+    const { j, through, sign } = beside(i, side) || {};
+    if (j === undefined || !(isName(j) || counted.has(j))) return false;
+    if (at(i) === "L" ? !sign || sign === "," || (through && sign === "-") : through && !sign) return false;
+    const other = at(i - side);
+    return !other || other === "SPINE" || isName(i - side) || isLetter(i - side) || SPINE_PLAIN_WORDS.has(other)
+      || !!MODALITY_CODE_FAMILY[other] || hpKeywordHits(MODALITY_FAMILIES, other).length > 0;
+  };
+  const nameCounts = (i, side) => {
+    const next = beside(i, side);
+    return !!next && (isName(next.j) || counted.has(next.j));
+  };
+  for (let before = -1; counted.size !== before;) {
+    before = counted.size;
+    words.forEach((_, i) => {
+      if (counted.has(i)) return;
+      const counts = isName(i) ? nameCounts : isLetter(i) ? letterCounts : null;
+      if (counts && (counts(i, -1) || counts(i, 1))) counted.add(i);
+    });
+  }
+
+  const levelsOf = (word) => SPINE_FULL_NAMES[word] || SPINE_SHORT_NAMES[word] || SPINE_LETTERS[word];
+  const isUnknown = (j, levels) => {
+    if (counted.has(j) || hpIsKnownWord(at(j))) return false;
+    const vertebra = /^([CTLS])\d+$/.exec(at(j)); // "LUMBAR/S1" adds nothing; "CERVICAL/T4" reaches another level
+    return !(vertebra && SPINE_LETTERS[vertebra[1]].every((level) => levels.includes(level)));
+  };
+  const unsure = [...counted].some((i) => [-1, 1].some((side) => {
+    const next = beside(i, side);
+    // Through a SPINE only a word with a SPINE of its own: "CERVICAL SPINE, PORTABLE" is no second spine name.
+    if (!next || !next.sign || (next.through && at(next.j + 1) !== "SPINE")) return false;
+    return isUnknown(next.j, levelsOf(at(i)));
+  }));
+  return { levels: [...new Set([...counted].flatMap((i) => levelsOf(at(i))))], unsure };
+}
+
+// The spine levels a study names in its description and BodyPartExamined, as a Set; empty when it names none, or none
+// for certain.
+function spineLevels(study) {
+  const normalized = hpNormText(study.studyDescription);
+  const described = hpTextSpineLevels(study.studyDescription);
+  const levels = new Set(described.levels);
+  let { unsure } = described;
+  let whole = SPINE_WHOLE.test(normalized);
   for (const part of hpValues(study.bodyParts)) {
     const coded = BODYPART_CODE_SPINE_LEVELS[part.toUpperCase().replace(/[^A-Z]/g, "")];
-    if (coded) coded.forEach((level) => levels.add(level));
-    else read(part);
+    const named = coded ? { levels: coded, unsure: false } : hpTextSpineLevels(part);
+    named.levels.forEach((level) => levels.add(level));
+    unsure = unsure || named.unsure;
+    whole = whole || SPINE_WHOLE.test(hpNormText(part));
   }
-  if (!levels.size && wholeIfUnnamed) addAll();
-  return levels;
+  if (!whole && !unsure && !described.levels.length && SPINE_WHOLE_IF_UNNAMED.test(normalized)) {
+    // "SPINE COMPLETE" with a level in BodyPartExamined: every view of it on radiographs, the whole spine in an MR or
+    // CT.
+    const families = hpStudyFamilies(study);
+    const crossSection = (families.has("MR") || families.has("CT")) && !families.has("XR") && !families.has("RF");
+    whole = !levels.size || crossSection;
+  }
+  if (whole) return new Set(SPINE_LEVELS);
+  return unsure ? new Set() : levels;
 }
 
 const hpIntersects = (a, b) => [...a].some((value) => b.has(value));
