@@ -1,7 +1,7 @@
 // The GPU volume renderer's upload bookkeeping, on a stubbed GL context (no WebGL in node).
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { GpuTextureRegistry, GpuVolumeRenderer, gpuFrameId, gpuPixelChecksum, gpuWindowWidth } = require("../src/viewer/gpu-volume-renderer.js");
+const { GpuTextureRegistry, GpuVolumeRenderer, gpuFrameId, gpuPixelChecksum, gpuPlaneSpacing, gpuWindowWidth } = require("../src/viewer/gpu-volume-renderer.js");
 
 // A GL stand-in: every call is a no-op and every constant a number.
 function fakeGl() {
@@ -155,4 +155,15 @@ test("a fused overlay without a window runs from its smallest to its largest val
   assert.deepEqual(window(1, 2, true), { low: 0, width: 1 }); // values 0 and 1
   assert.deepEqual(window(0.1, 0.2, true), { low: 0, width: 0.2 });
   assert.deepEqual(window(40, 400, false), { low: -160, width: 400 });
+});
+
+test("a plane fills the canvas as an image of its size would, whatever the canvas's pixels are", () => {
+  // 100 x 50 px of 2 mm in a canvas with two device pixels a px, then in one that is wider than the picture.
+  const picture = { spacingMm: 2, viewWidth: 100, viewHeight: 50 };
+  assert.deepEqual(gpuPlaneSpacing({ width: 200, height: 100 }, picture), [1, 1]);
+  assert.deepEqual(gpuPlaneSpacing({ width: 900, height: 200 }, picture), [0.5, 0.5]);
+  // Pixels that are twice as high as wide stay square on the canvas, as the image's other pictures are.
+  assert.deepEqual(gpuPlaneSpacing({ width: 200, height: 100 }, { ...picture, rowSpacingMm: 4 }), [1, 2]);
+  // Without a size nothing is drawn: the canvas's own pixels are not a place in the pane.
+  assert.throws(() => gpuPlaneSpacing({ width: 200, height: 100 }, { spacingMm: 2 }), /view/);
 });

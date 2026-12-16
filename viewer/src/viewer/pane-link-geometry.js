@@ -12,11 +12,14 @@
  * Every pane - whether showing a plain 2D instance or an active MPR reformat - is described the
  * same way: a "pane basis" { origin, rowDir, colDir, normal, width, height, mmPerPxRow,
  * mmPerPxCol } in patient/LPS millimeters, letting the rest of this module (and
- * pane-link-controller.js) treat 2D and MPR panes uniformly. `origin` is the position (in
- * patient mm) of pixel (0,0) for a 2D plane (DICOM's own ImagePositionPatient convention) but the
- * CENTER pixel for an MPR plane (matching MprController's own origin convention) - see
- * plgPatientPointFromPixel/plgPixelFromPatientPoint, the only two places that distinction
- * matters.
+ * pane-link-controller.js) treat 2D and MPR panes uniformly.
+ *
+ * Pixel coordinates are continuous and count from the image's CORNER, as the overlays' viewBox and the
+ * measurements' points do: (0,0) is the top-left corner of the first pixel, pixel i reaches from i to i + 1
+ * and its centre is i + 0.5. `origin` is, for a 2D plane, the CENTRE of the first pixel (DICOM's
+ * ImagePositionPatient), which is at (0.5, 0.5), and for an MPR plane the middle of the pane
+ * (MprController's origin), at (width / 2, height / 2): plgOriginPixel. Voxel coordinates (pixel-probe.js
+ * pxpVoxelFromPatientPoint, the shaders' texel positions) count from the first voxel's centre: voxel i's centre is i.
  *
  * Which pairs of panes may use that geometry at all (not across mammography views, or
  * other panes without a shared frame of reference) is plgPanesComparable, at the end. Across two
@@ -149,9 +152,15 @@ function plgResolvePaneBasis(controller) {
 
 // ---- Patient point <-> pane-local pixel coordinates (viewBox units for that pane's overlay) ----
 
+// Where a pane's basis.origin is, in its pixel coordinates (see the file's header).
+function plgOriginPixel(basis) {
+  return basis.mode === "mpr" ? { x: basis.width / 2, y: basis.height / 2 } : { x: 0.5, y: 0.5 };
+}
+
 function plgPatientPointFromPixel(basis, px, py) {
-  const u = basis.mode === "mpr" ? (px - basis.width / 2) * basis.mmPerPxCol : px * basis.mmPerPxCol;
-  const v = basis.mode === "mpr" ? (py - basis.height / 2) * basis.mmPerPxRow : py * basis.mmPerPxRow;
+  const at = plgOriginPixel(basis);
+  const u = (px - at.x) * basis.mmPerPxCol;
+  const v = (py - at.y) * basis.mmPerPxRow;
   return DV.mprAdd(basis.origin, DV.mprAdd(DV.mprScale(basis.rowDir, u), DV.mprScale(basis.colDir, v)));
 }
 
@@ -163,9 +172,8 @@ function plgPixelFromPatientPoint(basis, patientPoint) {
   const u = DV.mprDot(offset, basis.rowDir);
   const v = DV.mprDot(offset, basis.colDir);
   const depthMm = DV.mprDot(offset, basis.normal);
-  const px = basis.mode === "mpr" ? basis.width / 2 + u / basis.mmPerPxCol : u / basis.mmPerPxCol;
-  const py = basis.mode === "mpr" ? basis.height / 2 + v / basis.mmPerPxRow : v / basis.mmPerPxRow;
-  return { px, py, depthMm };
+  const at = plgOriginPixel(basis);
+  return { px: at.x + u / basis.mmPerPxCol, py: at.y + v / basis.mmPerPxRow, depthMm };
 }
 
 // ---- Screen <-> pane-local pixel, via the pane's own <svg class="viewport-crosshair-overlay">
