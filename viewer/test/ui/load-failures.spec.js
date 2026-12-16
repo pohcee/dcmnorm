@@ -477,7 +477,7 @@ test.describe("the viewer's own page", () => {
 
   test("none of the page's scripts comes: the page says that it takes long", async ({ page }) => {
     await fault(page, "**/app/page*.js", "refuse");
-    await page.goto(OWN_PAGE());
+    await page.goto(OWN_PAGE(), { waitUntil: "load" });
     const slow = page.locator("#viewer .page-slow");
     await expect(slow).toBeHidden();
     await expect(slow).toBeVisible({ timeout: 15000 });
