@@ -241,27 +241,24 @@ test("a name that is written from right to left: its beginning is seen, and noth
 async function expectReached(page, at) {
   const entries = page.locator("#patient-info-bar [data-tb-over]");
   const n = await entries.count();
+  const buttons = page.locator("#patient-info-bar [data-tb-over].btn:visible, #patient-info-bar [data-tb-over] .btn:visible");
+  const all = await buttons.count();
   const panel = await page.locator("#toolbar-more-panel").boundingBox();
   const missed = [];
   await page.mouse.move(panel.x + 100, panel.y + Math.min(30, panel.height / 2));
-  for (let i = 0; i < n; i += 1) {
+  for (let i = 0; i < all; i += 1) {
     const reached = () =>
-      entries.nth(i).evaluate((el) => {
-        const doc = el.ownerDocument;
+      buttons.nth(i).evaluate((el) => {
         const root = el.closest(".dv-viewer").getBoundingClientRect();
-        const buttons = el.matches(".btn") ? [el] : [...el.querySelectorAll(".btn")].filter((b) => b.offsetWidth);
-        return buttons.every((b) => {
-          const r = b.getBoundingClientRect();
-          const [x, y] = [(r.left + r.right) / 2, (r.top + r.bottom) / 2];
-          const seen = r.top >= root.top && r.bottom <= Math.min(root.bottom, doc.defaultView.innerHeight);
-          return seen && b.contains(doc.elementFromPoint(x, y));
-        });
+        const r = el.getBoundingClientRect();
+        const seen = r.top >= root.top && r.bottom <= Math.min(root.bottom, el.ownerDocument.defaultView.innerHeight);
+        return seen && el.contains(el.ownerDocument.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2));
       });
     for (let turns = 0; turns < 60 && !(await reached()); turns += 1) {
       await page.mouse.wheel(0, 20);
       await page.waitForTimeout(16);
     }
-    if (!(await reached())) missed.push(await entries.nth(i).getAttribute("id"));
+    if (!(await reached())) missed.push(await buttons.nth(i).evaluate((el) => el.id || el.title));
   }
   expect({ at, missed, open: await page.locator("#toolbar-more-panel").isVisible() }).toEqual({ at, missed: [], open: true });
   return n;
@@ -292,6 +289,51 @@ test("every tool in More tools can be reached with the mouse, however low the vi
   await page.setViewportSize({ width: 1280, height: 400 });
   await look(page);
   await expectReached(page, "lower while open");
+});
+
+test("five buttons of a host's in More tools, each on its own row, can all be reached in a low viewer", async ({ page }) => {
+  await hostPage(page);
+  await page.evaluate((studyUid) => {
+    window.__ran = [];
+    const titles = ["Send to the report", "Mark", "Show to a colleague", "Open the last report", "The last one"];
+    const activate = ({ session }) =>
+      titles.forEach((title, i) => {
+        session.commands.register({ id: `c${i}`, title, run: () => void window.__ran.push(i) });
+        session.toolbar.add({ command: `c${i}`, group: i < 2 ? "a" : "b" });
+      });
+    return window.__host.open({ studyUid, extensions: [{ id: "host.tools", activate }] });
+  }, FIRST);
+  await expectImage(page);
+  const buttons = page.locator("#viewer #extension-tools .btn");
+  await expect(buttons).toHaveCount(5);
+  const more = page.locator("#viewer #btn-toolbar-more");
+  for (const name of [SHORT, LONG]) {
+    await patient(page, { name });
+    for (const [width, height] of [[1280, 500], [1440, 600], [700, 300]]) {
+      const at = `${name.length} characters, ${width} x ${height}`;
+      await page.setViewportSize({ width, height });
+      await look(page);
+      await page.evaluate(() => window.__ran.splice(0));
+      await expect(page.locator("#viewer #extension-tools"), at).toHaveAttribute("data-tb-over", "");
+      await more.click();
+      await expectReached(page, at);
+      await page.keyboard.press("Escape");
+      await more.click();
+      // With the keyboard: the one with the focus is seen, also where the five don't fit in the menu together.
+      for (const i of [4, 0, 2, 4]) {
+        await buttons.nth(i).focus();
+        await look(page);
+        const seen = await buttons.nth(i).evaluate((el) => {
+          const { left, top, bottom } = el.getBoundingClientRect();
+          return [top + 2, bottom - 2].every((y) => el.contains(document.elementFromPoint(left + 20, y)));
+        });
+        expect({ at, i, seen }).toEqual({ at, i, seen: true });
+      }
+      await page.keyboard.press("Enter");
+      expect(await page.evaluate(() => window.__ran)).toEqual([4]);
+      await expect(page.locator("#viewer #toolbar-more-panel")).toBeHidden();
+    }
+  }
 });
 
 test("a tool in More tools that gets the focus is scrolled to, and its own menu is seen whole", async ({ page }) => {

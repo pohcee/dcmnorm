@@ -101,8 +101,7 @@ class ToolbarOverflow {
     this._onWheel = (event) => this._wheel(event);
     this._onTouch = (event) => this._touch(event);
     this._onFocus = (event) => {
-      const entry = this.isOpen() && event.target.closest("[data-tb-slot]");
-      if (entry) this._showEntry(entry);
+      if (this.isOpen() && event.target.closest("[data-tb-slot]")) this._show(event.target);
     };
     this.panel.addEventListener("scroll", this._onScroll);
     root.addEventListener("wheel", this._onWheel, { passive: false });
@@ -253,8 +252,14 @@ class ToolbarOverflow {
       && !!event.target.closest("[data-tb-over]") && !event.target.closest(".dropdown-menu");
   }
 
-  _showEntry(entry) {
-    const { top, height } = this._placeOf(entry);
+  // Scrolls the menu to an entry, or to a control in one: a host's buttons are one entry, which may be higher than the
+  // menu.
+  _show(el) {
+    const entry = el.closest("[data-tb-slot]");
+    if (el.closest(".dropdown-menu")) return;
+    let { top } = this._placeOf(entry);
+    for (let at = el; at && at !== entry; at = at.offsetParent) top += at.offsetTop;
+    const height = el.offsetHeight;
     const { scrollTop, clientHeight } = this.panel;
     const above = top - 8;
     const below = top + height + 8 - clientHeight;
@@ -309,7 +314,7 @@ class ToolbarOverflow {
     // A dropdown opens after this.
     this.win.requestAnimationFrame(() => {
       if (!this.isOpen() || !entry.classList.contains("open")) return;
-      this._showEntry(entry);
+      this._show(entry);
       this._placeDropdown();
     });
   }
