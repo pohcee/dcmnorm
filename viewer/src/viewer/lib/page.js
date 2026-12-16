@@ -1,21 +1,35 @@
 // Where the viewer is on the page: DV.root, the element mount() (src/index.js) made for it, or null while there is
 // none. Everything the viewer draws in the page's own window is in it, and it looks for its elements only there: the
-// page may have the same ids, so without a viewer nothing is found. A secondary screen's document is the viewer's
-// whole, so there the document itself is used.
+// page may have the same ids, so without a viewer nothing is found. In a window of another screen that is the element
+// its page made for this viewer (src/surface/index.js): when another viewer has the window, it has an element of its
+// own there, and this one's isn't on the page any more. Any other document is the viewer's whole.
 (function (DV) {
 if (!("root" in DV)) DV.root = null;
 
-// The element with `id`: in DV.root for the page's document (null while there is no viewer), in `doc` itself for
-// another.
-function byId(id, doc = document) {
-  if (doc !== document) return doc.getElementById(id);
-  return DV.root ? DV.root.querySelector(`[id="${id}"]`) : null;
+const layers = new WeakMap(); // the document of another screen's window -> the viewer's element in it
+
+// `root` is the viewer's element in `doc`, from now on and for as long as the document lives.
+function setLayer(doc, root) {
+  layers.set(doc, root);
 }
 
-// Where a dialog, a menu or a bar goes: DV.root, or the body of a secondary screen. Without a viewer, an element that
-// is not on the page.
+// The element with `id`: in DV.root for the page's document (null while there is no viewer), in the viewer's element of
+// another screen's, in `doc` itself for any other.
+function byId(id, doc = document) {
+  const root = doc === document ? DV.root : layers.get(doc);
+  if (root) return root.querySelector(`[id="${id}"]`);
+  return doc === document ? null : doc.getElementById(id);
+}
+
+// Where a dialog, a menu or a bar goes: DV.root, the viewer's element on another screen, or the body of another
+// document. Without a viewer, an element that is not on the page.
 function layerOf(doc = document) {
-  return doc === document ? DV.root || doc.createElement("div") : doc.body;
+  return doc === document ? DV.root || doc.createElement("div") : layers.get(doc) || doc.body;
+}
+
+// What to search for elements of the viewer in `doc`: its element there, or the document.
+function scopeOf(doc = document) {
+  return (doc === document ? DV.root : layers.get(doc)) || doc;
 }
 
 // ---- The viewer's own px ----
@@ -121,6 +135,7 @@ function isField(el) {
 
 // What other files use.
 Object.assign(DV, {
-  byId, layerOf, ownSpace, ownPoint, ownRect, isTurned, seenBox, placeAt, reveal, eventElement, isField,
+  setLayer, byId, layerOf, scopeOf,
+  ownSpace, ownPoint, ownRect, isTurned, seenBox, placeAt, reveal, eventElement, isField,
 });
 })((globalThis.DV = globalThis.DV || {}));

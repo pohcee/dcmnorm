@@ -535,6 +535,23 @@ test("a decoder that fails once isn't the image's damage; one that keeps stoppin
   assert.equal(source.studyState(studyUid).done, true);
 });
 
+test("decode workers that can't be started: the opening says so, and no image is called damaged for it", async () => {
+  const { storage, study, studyUid, objects, single } = K.listedStudy();
+  for (const object of objects) await study.arrive(object.sop);
+  const broken = openSource(storage, studyUid, { createWorker: () => { throw new Error("blocked"); } });
+  await assert.rejects(broken.ready, { code: "DV_WORKERS_UNAVAILABLE" });
+  broken.close();
+  assert.equal([...storage.opened].length, 0, "no handle is left open");
+
+  const source = openSource(storage, studyUid);
+  await source.ready;
+  await K.until(() => source.studyState(studyUid).done);
+  const { run } = source._pool;
+  source._pool.run = (op, ...rest) => (op === "frame" ? Promise.reject(Object.assign(new Error("none left"), { code: "DV_WORKERS_UNAVAILABLE" })) : run.call(source._pool, op, ...rest));
+  await assert.rejects(K.image(source, single), { code: "DV_WORKERS_UNAVAILABLE" });
+  assert.equal(source.studyState(studyUid).done, true);
+});
+
 // ---- tried again ------------------------------------------------------------------------------------------------------------
 
 test("events without end hold back no retry, and make one call at a time", async () => {

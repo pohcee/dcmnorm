@@ -143,11 +143,15 @@ function fsnWindowText(low, high, scale) {
 // state: { overlay: { modality, label, colormapLabel, opacity, hidden, state, transform, windowText, adjustOverlay,
 //          baseModality, message, notice } | null, base: { colormapLabel, windowText } | null, threeD, waits: what it
 //          waits for (PaneFusion.waitsFor), or "" }
-function fsnHudLine({ overlay = null, base = null, threeD = false, waits = "" } = {}) {
+// `plain`: the host's config hides the fusion tool: what the line says, without how to change it.
+function fsnHudLine({ overlay = null, base = null, threeD = false, waits = "", plain = false } = {}) {
   const join = (parts) => parts.filter(Boolean).join(" · ");
-  const keys = "Click: colour map, opacity, window, hide, remove · H hide/show · [ ] or the wheel here: opacity";
+  const keys = plain ? "" : "Click: colour map, opacity, window, hide, remove · H hide/show · [ ] or the wheel here: opacity";
   // Not a word of a fused image over one that isn't: without its overlay it would read as no uptake.
-  if (overlay && waits) return { key: waits, rest: "", title: `${overlay.modality} · ${overlay.label} is not drawn until the series is complete.\n${keys}`, tone: "warn" };
+  if (overlay && waits) {
+    const title = [`${overlay.modality} · ${overlay.label} is not drawn until the series is complete.`, keys].filter(Boolean).join("\n");
+    return { key: waits, rest: "", title, tone: "warn" };
+  }
   if (overlay) {
     const ov = overlay;
     const pct = `${Math.round((Number(ov.opacity) || 0) * 100)}%`;
@@ -166,17 +170,20 @@ function fsnHudLine({ overlay = null, base = null, threeD = false, waits = "" } 
       join([`Opacity ${pct}`, ov.colormapLabel, ov.windowText]),
       `Window/Level drag adjusts ${ov.adjustOverlay ? ov.modality : ov.baseModality || "the base"} (Shift+drag: the other layer)`,
       threeD ? "Fusion shows on planes and the stack, not in 3D" : "",
-      ov.hidden && !stateText.startsWith("hidden") ? "Overlay hidden (H shows it)" : "",
+      ov.hidden && !stateText.startsWith("hidden") ? `Overlay hidden${plain ? "" : " (H shows it)"}` : "",
       ov.message, ov.notice, keys,
     ].filter(Boolean).join("\n");
     return { key, rest, title, tone };
   }
   if (base) {
     const key = `Colour: ${base.colormapLabel}`;
-    return { key, rest: base.windowText || "", title: [join([`Colour map ${base.colormapLabel}`, base.windowText]), "Click: colour map, remove colour"].join("\n"), tone: "" };
+    return { key, rest: base.windowText || "", title: [join([`Colour map ${base.colormapLabel}`, base.windowText]), plain ? "" : "Click: colour map, remove colour"].filter(Boolean).join("\n"), tone: "" };
   }
   return null;
 }
+
+// The host's config hides the tool (src/config/apply.js): what is fused is still said.
+const fsnToolOff = () => !!DV.viewerConfig && DV.viewerConfig.toolOff("fusion");
 
 // Opacity after a step of `delta` (0.1 = 10 points), kept on the 5% grid and in 0-100%.
 function fsnStepOpacity(opacity, delta) {
@@ -357,6 +364,11 @@ class PaneFusion {
   // -> null, or why `seriesInfo` (of `entry`) cannot be fused over this pane's series: fsnOverlayRefusal with both
   // series' geometry. The pane's own reason (unavailableReason) is the caller's.
   static overlayRefusal(controller, entry, seriesInfo) {
+    try {
+      if (entry && controller && controller.checkStudy) controller.checkStudy(entry);
+    } catch {
+      return "not provably the same patient";
+    }
     const base = controller && controller.selectedSeries;
     const baseGeometry = base ? fsnCachedGeometry(base, (s, p) => controller.findInstanceMetadataBySop(s, p)) : null;
     const geometry = seriesInfo && entry ? fsnCachedGeometry(seriesInfo, (s, p) => DV.findInstanceMetadataInStudy(entry.metadata, s, p)) : null;
@@ -433,6 +445,19 @@ class PaneFusion {
     this._baseLut = this.baseColormap ? DV.cmBuildLookupTable(this.baseColormap) : null;
     this._sync();
     this.redraw();
+  }
+
+  // The reader's own choice of an overlay, or of none: no protocol hangs the pane again (ViewportController
+  // claimForReader). A refused overlay changes nothing, so it claims nothing.
+  fuseForReader(studyEntry, seriesInfo) {
+    const started = this.startOverlay(studyEntry, seriesInfo); // sets this.overlay before it waits for the volume
+    if (this.overlay && this.overlay.seriesInfo === seriesInfo) this.controller.claimForReader();
+    return started;
+  }
+
+  removeForReader() {
+    this.controller.claimForReader();
+    return this.removeOverlay();
   }
 
   async startOverlay(studyEntry, seriesInfo) {
@@ -848,8 +873,8 @@ class PaneFusion {
     const point = DV.plgScreenPointToPatient(this.controller, clientX, clientY);
     if (!point) return "";
     const meta = ov.renderer.volumeMeta;
-    const voxel = DV.pxpVoxelFromPatientPoint(meta, DV.frApplyPoint(ov.transform.inverse, point));
-    const raw = ov.renderer.readVolumeValue(Math.round(voxel.x), Math.round(voxel.y), Math.round(voxel.z));
+    const voxel = DV.pxpVoxelAt(meta, DV.frApplyPoint(ov.transform.inverse, point));
+    const raw = voxel && ov.renderer.readVolumeValue(voxel.x, voxel.y, voxel.z);
     if (raw == null) return "";
     const text = fsnFormatValue(raw * meta.rescaleSlope + meta.effectiveIntercept, { modality: ov.modality, suvFactor: ov.suv.factor, units: ov.units });
     return text ? ` · ${ov.modality} ${text}` : "";
@@ -946,7 +971,7 @@ class PaneFusion {
     if (id.startsWith("adjust:")) return fusion.setAdjustLayer(id.slice(7));
     if (id === "reset-window") return fusion.resetOverlayWindow();
     if (id === "toggle-hidden") return fusion.toggleHidden();
-    if (id === "remove") return fusion.removeOverlay();
+    if (id === "remove") return fusion.removeForReader();
     if (id === "colour") {
       if (fusion.baseColormap) return fusion.setBaseColormap(null);
       return fusion.setBaseColormap(fsnModality(controller.selectedSeries && controller.selectedSeries.modality) === "PT" ? "hot-iron" : "jet");
@@ -954,8 +979,8 @@ class PaneFusion {
     if (id.startsWith("fuse:")) {
       const cand = (fusion._menuCandidates || [])[Number(id.slice(5))];
       if (!cand) return null;
-      if (fusion.overlay && fusion.overlay.seriesInfo === cand.seriesInfo) return fusion.removeOverlay();
-      return fusion.startOverlay(cand.studyEntry, cand.seriesInfo);
+      if (fusion.overlay && fusion.overlay.seriesInfo === cand.seriesInfo) return fusion.removeForReader();
+      return fusion.fuseForReader(cand.studyEntry, cand.seriesInfo);
     }
     return null;
   }
@@ -988,7 +1013,7 @@ class PaneFusion {
       const types = event.dataTransfer && Array.from(event.dataTransfer.types || []);
       if (!types || !types.includes("application/json")) return;
       // The pane itself can't fuse (server tier, 3D, no volume): no zone, the whole pane replaces as before.
-      if (!depth && !PaneFusion.unavailableReason(controller, { overlay: true, geometry: false })) show();
+      if (!depth && !fsnToolOff() && !PaneFusion.unavailableReason(controller, { overlay: true, geometry: false })) show();
       depth++;
     });
     area.addEventListener("dragleave", () => { depth = Math.max(0, depth - 1); if (!depth) hide(); });
@@ -1017,7 +1042,7 @@ class PaneFusion {
       if (index >= 0) grid.setActiveIndex(index);
       Promise.resolve(grid.studyStore.getOrLoadStudy(payload.studyUid)).then((entry) => {
         const seriesInfo = entry && entry.seriesList && entry.seriesList[payload.seriesIndex];
-        if (seriesInfo && !controller.destroyed) return PaneFusion.for(controller).startOverlay(entry, seriesInfo);
+        if (seriesInfo && !controller.destroyed) return PaneFusion.for(controller).fuseForReader(entry, seriesInfo);
         return null;
       }).catch((error) => {
         console.error(error);
@@ -1066,7 +1091,7 @@ class PaneFusion {
     if (!node || node._fsnWheel) return;
     node._fsnWheel = true;
     node.addEventListener("wheel", (event) => {
-      if (!this.overlay) return; // a colour-only pane: the wheel scrolls as anywhere else
+      if (!this.overlay || fsnToolOff()) return; // a colour-only pane: the wheel scrolls as anywhere else
       event.preventDefault();
       event.stopPropagation();
       if (event.deltaY) this.stepOpacity(event.deltaY < 0 ? 0.05 : -0.05);
@@ -1122,6 +1147,7 @@ class PaneFusion {
       const s = this._overlayScale();
       return fsnHudLine({
         threeD, waits: this.waitsFor(),
+        plain: fsnToolOff(),
         overlay: {
           modality: ov.modality, label: ov.label, colormapLabel: (DV.cmFindColormap(ov.colormap) || {}).label || ov.colormap,
           opacity: ov.opacity, hidden: ov.hidden, state: ov.state, transform: ov.transform,
@@ -1132,7 +1158,7 @@ class PaneFusion {
       });
     }
     const s = this._baseScale();
-    return fsnHudLine({ threeD, base: { colormapLabel: (DV.cmFindColormap(this.baseColormap) || {}).label || this.baseColormap, windowText: s ? this._windowText(s.low, s.high, s.scale) : "" } });
+    return fsnHudLine({ threeD, plain: fsnToolOff(), base: { colormapLabel: (DV.cmFindColormap(this.baseColormap) || {}).label || this.baseColormap, windowText: s ? this._windowText(s.low, s.high, s.scale) : "" } });
   }
 
   // A message the old panel's status showed goes to the status bar once per change; a lost registration also toasts.
@@ -1144,6 +1170,10 @@ class PaneFusion {
     if (!text) return;
     this.controller.setStatusText(text);
     if (ov.message === "Registration lost: overlay hidden") this._toast(text);
+  }
+
+  configChanged() {
+    if (this.active) this._sync();
   }
 
   _sync() {
@@ -1176,7 +1206,7 @@ class PaneFusion {
         k.textContent = line.key;
         r.textContent = line.rest ? ` · ${line.rest}` : "";
         hud.title = line.title;
-        hud.setAttribute("aria-label", `${line.key}${line.rest ? ` · ${line.rest}` : ""}. Fusion menu`);
+        hud.setAttribute("aria-label", `${line.key}${line.rest ? ` · ${line.rest}` : ""}${fsnToolOff() ? "" : ". Fusion menu"}`);
         hud.setAttribute("data-tone", line.tone || "");
       }
       hud.classList.remove("hidden");
@@ -1206,7 +1236,8 @@ class PaneFusion {
     if (!s || this.waitsFor()) { bar.hidden = true; return; }
     const colormap = ov ? ov.colormap : this.baseColormap;
     const dim = !!(ov && (ov.hidden || ov.state !== "ready" || !ov.transform || ov.transform.unconfirmed));
-    const key = [colormap, s.low, s.high, s.scale.unit, s.reason, dim].join("|");
+    const plain = fsnToolOff();
+    const key = [colormap, s.low, s.high, s.scale.unit, s.reason, dim, plain].join("|");
     bar.hidden = false;
     if (key === this._lastBar) return;
     this._lastBar = key;
@@ -1216,8 +1247,9 @@ class PaneFusion {
     bar.querySelector(".fusion-colorbar-low").textContent = fsnScaleLabel(s.low, s.scale);
     bar.querySelector(".fusion-colorbar-unit").textContent = s.scale.unit;
     const range = `${s.scale.unit ? `${s.scale.unit} ` : ""}${fsnScaleLabel(s.low, s.scale)} to ${fsnScaleLabel(s.high, s.scale)}`;
-    bar.title = [s.reason || range, "Click: colour map, opacity, window, hide, remove"].join("\n");
-    bar.setAttribute("aria-label", `Colour scale ${s.reason || range}. Fusion menu`);
+    if (DV.viewerConfig) DV.viewerConfig.paintLine(bar, plain);
+    bar.title = `${s.reason || range}${plain ? "" : "\nClick: colour map, opacity, window, hide, remove"}`;
+    bar.setAttribute("aria-label", `Colour scale ${s.reason || range}${plain ? "" : ". Fusion menu"}`);
   }
 }
 

@@ -83,12 +83,14 @@ const SPINE_WHOLE = /\b(SCOLIOSIS|(WHOLE|ENTIRE|FULL|TOTAL)[ -]?(LENGTH )?SPINE)
 // The whole spine only in a description that names no level: "LUMBAR SPINE COMPLETE" is every view of the lumbar spine.
 const SPINE_WHOLE_IF_UNNAMED = /\b(COMPLETE[ -]*SPINE|SPINE[ -]*(COMPLETE|WHOLE|ENTIRE|FULL|TOTAL))\b/;
 // What else a vertebra's name can stand beside ("XR FINGERS D2-D5", "PICC LINE T4", "BODY COMPOSITION L3"). PORT alone
-// is a portable film, but an implanted port by what is done to it ("PORT CHECK T4"); the body of a vertebra is the
-// spine ("VERT BODY T10", "L3 BODY").
+// is a portable film, but an implanted port by what is done to it ("PORT CHECK T4"), not beside a lumbar or cervical
+// vertebra, where no such port is ("L3 PORT CHECK ALIGNMENT"), and not for words of spine surgery too ("T10 PORT
+// REVISION"); the body of a vertebra is the spine ("VERT BODY T10", "L3 BODY").
 const OTHER_BODY_PARTS = new RegExp("\\b(?:"
   + "(?:FINGER|TOE|THUMB|DIGIT|LINE|TUBE|LEAD|STENT|HAND|KNEE|HIP|WRIST|ELBOW|ANKLE|SHOULDER|LEG|ARM)S?\\b"
   + "|HALLUX|METACARP|METATARS|PHALAN|PICC|CATH|PACEMAKER|MUSCLE|SARCOPENIA"
-  + "|PORTS?[ -](?:PLACE|PLCM|CHECK|INSERT|REMOV|INJECT)|POWER[ -]?PORT|PORT[AO]CATH"
+  + "|(?<!\\b[CL]\\d.*)(?:PORTS?[ -](?:PLACE|PLCM|CHECK|INSERT|REMOV|INJECT)|PORT[AO]CATH"
+  + "|(?:POWER[ -]?|MEDI|CHEMO|INFUSA)PORTS?\\b)(?!.*\\b[CL]\\d)"
   + "|(?<!\\b(?:VERT[A-Z]*|[CTLS]\\d{1,2})[ -])BOD(?:Y|IES)\\b|BODY (?:COMP|FAT)|WHOLEBODY"
   + "|DEXA|DXA|AORT|ARTER|VEIN|VENOUS|ESOPHAG|TRACHE|AIRWAY|THIGH|CALF|HEEL|CALCAN|PATELL|TOOTH|TEETH|DENTAL|JAW|MANDIB"
   + "|EYE|EARS?\\b|SKIN|NODE|URETER|COLON|STOMACH)");
@@ -499,8 +501,10 @@ function hpFoldScreens(screens, fold, panes) {
 //     reaches takes the last screen's layout, all extra panes.
 //   - Over maxPanes panes: prior panes go first, from the last section backwards, then current ones; a section keeps one
 //     pane and takes the smallest layout holding what is left.
+// currentOnMain: a protocol that nobody chose (it was picked by itself) also has a pane of the open study on section 0,
+// if it hangs only priors there: in a cell left empty, else in one pane more (with no layout or room for one, the last).
 // Pure: the protocol (a frozen built-in, say) is never changed.
-function fitToStation({ protocol, sectionCount, maxPanes = HP_MAX_TOTAL_PANES } = {}) {
+function fitToStation({ protocol, sectionCount, maxPanes = HP_MAX_TOTAL_PANES, currentOnMain = false } = {}) {
   const source = protocol || {};
   const sectionTotal = Math.max(1, Math.floor(Number(sectionCount)) || 1);
   const limit = Math.max(1, Math.floor(Number(maxPanes)) || HP_MAX_TOTAL_PANES);
@@ -566,6 +570,21 @@ function fitToStation({ protocol, sectionCount, maxPanes = HP_MAX_TOTAL_PANES } 
       }
       if (kept.length < before) sections[s] = hpSectionInOrder(kept, panes);
     }
+  }
+
+  if (currentOnMain && filled(sections[0]).every((index) => hpIsPriorPane(panes[index]))) {
+    const { cells } = sections[0];
+    const total = sections.reduce((sum, section) => sum + filled(section).length, 0);
+    const lastFilled = cells.findLastIndex((index) => index != null);
+    const added = extra();
+    const free = cells.indexOf(null);
+    const larger = hpSmallestLayout(cells.length + 1);
+    if (total >= limit) cells[Math.max(0, lastFilled)] = added;
+    else if (free >= 0) cells[free] = added;
+    else if (hpLayoutCells(larger) > cells.length) {
+      const rest = Array(hpLayoutCells(larger) - cells.length - 1).fill(null);
+      sections[0] = { layout: larger, cells: [...cells, added, ...rest] };
+    } else cells[cells.length - 1] = added;
   }
 
   const order = [];
@@ -679,12 +698,29 @@ const HP_LEVEL = `(?:${HP_LETTER}|${HP_NAME})`;
 const HP_LOOSE = "(?=[\\s,/&~]|$)"; // a sign with no word right after it
 const HP_VERTEBRA = "(?:[CDLS]\\d|T(?:[3-9]|1[0-2]))"; // T1 and T2 aside
 const HP_NOT_A_LEVEL = `(?!\\s*(?:SPINE|[/&~+-]|${HP_LETTER}))`;
-const HP_LETTERS_TO_SPINE = `[\\s~-]*(?:${HP_LETTER}[\\s/&~+-]*)*SPINE`;
-const HP_LEVEL_WORD = `(?:C\\b|${HP_LETTER}`
-  + `|(?:${HP_SPINE_FULL}|COCCYX|COCCYGEAL|(?:${HP_SPINE_STEMS}|SACR)O?)\\b)`;
-const HP_DT_BEFORE_NAME = `(?<![/&+]\\s*)\\bD/T\\b(?!${HP_LETTERS_TO_SPINE})`
-  + `(?=[\\s,~-]*(?:${HP_LEVEL_WORD}[\\s,/&~+-]*)*SPINE)`;
+// D/T is the dorsal and thoracic spine at the start of a description or right after the modality, when levels and SPINE
+// follow ("XR D/T LUMBAR SPINE", "D/T, L SPINE", but not "XR D/T LUMBAR PAIN"), and as one more level of a list (see
+// hpDtInList). Elsewhere it is due to (HP_DUE_TO).
 const HP_MODALITY = "(?:MRI?|CT|XR|X-?RAY|CR|DX|DR|RF)";
+const HP_LEVEL_NAME = `(?:(?:${HP_SPINE_FULL}|COCCYX|COCCYGEAL|(?:${HP_SPINE_STEMS}|SACR)O?)\\b)`;
+const HP_LEVELS_TO_SPINE = `[\\s,~-]*(?:(?:C\\b|${HP_LETTER}|${HP_LEVEL_NAME})[\\s,/&~+-]*)*`
+  + `(?:C|${HP_LETTER.replace("\\b", "")})?(?:SPINES?|SPI?N\\b|SP\\b)`;
+const HP_DT_FIRST = `(?<=^\\W*(?:${HP_MODALITY}\\W+)*)D/T\\b(?=${HP_LEVELS_TO_SPINE})`;
+const HP_DT_AFTER_COMMA = "(?<=\\w\\s*,\\s*)D/T\\b"
+  + `(?=\\s*,${HP_LEVELS_TO_SPINE}|${HP_LEVELS_TO_SPINE}\\s*(?:$|[^A-Z\\s]|W(?:O|ITH|ITHOUT)?\\b|VIEW))`;
+// "C SPINE, D/T, L SPINE" and "C SPINE, D/T LUMBAR SPINE W/O CONTRAST" are lists: levels and no other body part before
+// the comma, other levels after it. "C SPINE, D/T LUMBAR SPINE PAIN", "KNEE, D/T LUMBAR SPINE" and "LUMBAR SPINE, D/T
+// LUMBAR SPINE" aren't.
+function hpDtInList(dt, at, text) {
+  const [before, after] = [text.slice(0, at), text.slice(at + dt.length)].map((part) => hpTextSpineLevels(part, false));
+  const isOther = OTHER_BODY_PARTS.test(hpNormText(text.slice(0, at)))
+    || hpKeywordHits(REGION_KEYWORDS, text.slice(0, at)).some((region) => region !== "spine");
+  const isList = before.levels.length && !isOther && !after.levels.some((level) => before.levels.includes(level));
+  return isList ? "THORACIC" : dt;
+}
+// But not "D/T SPINE", "D/T L SPINE", "C/D/T SPINE" and "D/T/L SPINE".
+const HP_DUE_TO = `(?<![/&+]\\s*)\\bD/T\\b(?!\\s*[/&+]\\s*(?:C\\b|[CTDLS]{1,3}SP|SPINE|${HP_LEVEL})`
+  + `|[\\s~-]*(?:${HP_LETTER}[\\s/&~+-]*)*SPINE)`;
 const HP_SPINE_CLEANING = [
   [/[\u2010-\u2015]/, "-"],
   [/\(([+-])\)/, "$1"], // "C(+)"
@@ -692,15 +728,12 @@ const HP_SPINE_CLEANING = [
   [/\bAND\b/, "&"],
   [/\b(?:TO|THRU|THROUGH)\b/, "~"],
   [/\b(?:S\/P|C\/O)\b/, " "], // status post, complains of
+  [HP_DT_FIRST, "THORACIC"],
+  [HP_DT_AFTER_COMMA, hpDtInList],
+  [HP_DUE_TO, " "],
   [`\\b(C|${HP_LETTER.replace("\\b", "")})SPINES?(?![A-Z])`, "$1 SPINE "], // "LSPINE2V"
   [/\b([CTDL])(?:SP|[ -]?SPI?N)(?![A-Z])/, "$1 SPINE "], // "CSP", "T-SPN"
   [/SPINES\b/, "SPINE"],
-  // D/T with a comma or a level's name between it and SPINE: the thoracic level where the study's name starts with it
-  // ("XR D/T LUMBAR SPINE", "D/T, L SPINE"), else that or due to, so left open ("KNEE D/T LUMBAR SPINE PAIN").
-  [`(?<=^\\W*(?:${HP_MODALITY}\\W+)*)${HP_DT_BEFORE_NAME}`, "THORACIC"],
-  [HP_DT_BEFORE_NAME, "THRC"],
-  // Due to, but not "D/T SPINE", "D/T L SPINE", "C/D/T SPINE" and "D/T/L SPINE".
-  [`(?<![/&+]\\s*)\\bD/T\\b(?!\\s*[/&+]|${HP_LETTERS_TO_SPINE})`, " "],
   [/(?<=\b(?:[CTDLS]\d{1,2})+)(?=[CTDLS]\d)/, "-"], // "L5S1"
   [/\b([CTDLS])(\d{1,2}[/-])(?=\d{1,2}\b)/, "$1$2$1"], // "C5/6"
   [/\b([234])[ -]D\b(?![-/&+])/, "$1D"], // "3 D"
@@ -817,7 +850,8 @@ function spineLevels(study) {
 const hpIntersects = (a, b) => [...a].some((value) => b.has(value));
 
 // The prior to hang next to `current`, or null. Rows: { studyInstanceUID, studyDate, studyTime, studyDescription,
-// modalities, accessionNumber } (optionally bodyParts). The date filter and order are SurfaceManager.pickPriors'.
+// modalities, accessionNumber } (optionally bodyParts). A prior is dated on or before the
+// current study (one without a date is none); the most recent comes first.
 // An unknown modality family on either side is no match: a knee hung beside a chest misleads.
 // Two studies that share only the spine have to share a level of it when both name theirs and no word could be one
 // more (a lumbar spine says nothing about a cervical one). With a level known for the current study, a spine prior
@@ -1115,8 +1149,11 @@ function planHanging({ protocol, current, prior, paneCount, priorsLast = false, 
 // is fitToStation's answer, sections[i] the assignments of screen i's cells. The viewer (HangingController) and
 // planOpen (src/hanging/plan-open.js) both hang by this.
 // prior: planHanging's, or a function of the fitted protocol that gives it: whether a prior is needed depends on the fit.
-function planSections({ protocol, sectionCount = 1, maxPanes, current, prior, activeSeriesIndex = null }) {
-  const fit = fitToStation({ protocol, sectionCount, maxPanes });
+// currentOnMain: fitToStation's.
+function planSections({
+  protocol, sectionCount = 1, maxPanes, current, prior, activeSeriesIndex = null, currentOnMain = false,
+}) {
+  const fit = fitToStation({ protocol, sectionCount, maxPanes, currentOnMain });
   const plan = planHanging({
     protocol: fit.protocol,
     current,
@@ -1155,8 +1192,8 @@ const isSamePatient = (a, b) => patientProblem(a, b) === "";
 const refusedText = (problem) => `Not shown: this may be a different patient (${problem})`;
 
 // Why the study `other` may not be shown beside the open one, "" when it may; both as the StudyStore has them
-// ({ studyInstanceUID, metadata }). Everything that shows a second study asks here: a protocol's prior,
-// the documents, the panes of other screens. A source that knows which studies are one patient's says so with
+// ({ studyInstanceUID, metadata }). Everything that shows a second study asks here: panes, overlays, a protocol's
+// prior, the list of studies, the documents. A source that knows which studies are one patient's says so with
 // samePatient(openStudyUid, studyUid), and what their headers say then doesn't count; without it patientProblem does.
 function studyRefusal(source, open, other) {
   if (open && other && open.studyInstanceUID === other.studyInstanceUID) return "";
@@ -1319,7 +1356,8 @@ const rules = {
   classifySeries, isForProcessing: hpIsForProcessing, hpPlaneFromOrientation, rankDiagnosticSeries, selectProtocol,
   protocolCandidates, studySummary, spineLevels, selectPrior, planHanging, buildProtocolFromPanes,
   protocolScreens, paneScreen, paneDisplay, fitToStation, sectionAssignments, planSections, protocolHangsPrior,
-  isSamePatient, patientProblem, refusedText, studyRefusal, otherDetails, BUILTIN_PROTOCOLS, hpStationPaneLimit, hpDirections, hpLayoutCells, HP_LAYOUT_SHAPES,
+  isSamePatient, patientProblem, refusedText, studyRefusal, otherDetails,
+  BUILTIN_PROTOCOLS, hpStationPaneLimit, hpDirections, hpLayoutCells, HP_LAYOUT_SHAPES,
   HP_DISPLAY_SIZES, HP_MAX_PANES, HP_MAX_TOTAL_PANES, HP_MAX_PANES_PER_PANE_CONTEXTS,
 };
 if (typeof module !== "undefined" && module.exports) module.exports = rules;

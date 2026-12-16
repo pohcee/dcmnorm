@@ -39,12 +39,14 @@ let session = null; // { live(), say(text, owner) }
 let studyStore = null;
 let seriesPanel = null;
 let viewportGrid = null;
-// Panes on a reading station's secondary screens - see src/viewer/surface-manager.js. Only with a station host.
+// The viewer's windows on other screens, with a host's station - see src/viewer/surface-manager.js.
 let surfaceManager = null;
 // What goes in which pane - see src/viewer/hanging-controller.js.
 let hangingController = null;
 // What a study that is still coming in changes and says - see src/viewer/study-arrival.js. Only with a source that tells.
 let studyArrival = null;
+// What is on the screens, for the host - see src/viewer/layout-state.js.
+let layoutState = null;
 let cacheProgressPinnedOpen = false;
 
 // owner: whoever wrote this status (any object), so it can take back only its own (clearStatusTextOf); any other write,
@@ -62,23 +64,33 @@ function clearStatusTextOf(owner) {
 // a study opens without the instances the source couldn't read (a truncated or corrupt file); this says how many
 // are left out, so a missing image is never mistaken for a complete study.
 const unreadableByStudy = new Map();
-// A saved object joined a study (StudyStore.reloadStudyMetadata): that study's thumbnails only.
+// A study's metadata was read again (StudyStore.reloadStudyMetadata): an object was saved to it, or its header was
+// corrected. Its patient first, in every window, then that study's thumbnails.
 function onStudyMetadataChanged(event) {
   if (!event.detail) return;
-  if (viewportGrid) viewportGrid.reindexStudySeries(event.detail.studyInstanceUID, event.detail.seriesRemap);
-  if (hangingController) hangingController.remapStudySeries(event.detail.studyInstanceUID, event.detail.seriesRemap);
-  if (surfaceManager) surfaceManager.remapStudySeries(event.detail.studyInstanceUID, event.detail.seriesRemap);
+  const uid = event.detail.studyInstanceUID;
+  const entry = studyStore && studyStore.getEntry(uid);
+  if (entry && entry.metadata && uid === openStudyUid) renderStudyMeta(entry.metadata);
+  if (viewportGrid) {
+    viewportGrid.reindexStudySeries(event.detail.studyInstanceUID, event.detail.seriesRemap);
+    viewportGrid.refreshStudyText();
+  }
+  if (hangingController) {
+    hangingController.remapStudySeries(uid, event.detail.seriesRemap);
+    hangingController.metadataChanged(uid);
+  }
+  if (surfaceManager) surfaceManager.metadataChanged();
   if (seriesPanel) seriesPanel.refreshStudy(event.detail.studyInstanceUID);
 }
 
-// A StudyArrival for the open session, or null. `decision`: the reading station's, for a study that had nothing to lay out.
-function watchArrival({ live, decision }) {
+// A StudyArrival for the open session, or null.
+function watchArrival({ live }) {
   if (typeof studySource.studyState !== "function") return null;
   const hanging = hangingController;
   return new DV.StudyArrival({
     source: studySource, studyStore, grid: viewportGrid, seriesPanel, hanging, studyUid: getStudyUid(),
     onFirstSeries: (entry) => {
-      hanging.open({ entry, protocols: hanging.store.load(), decision }).then(({ initial }) => {
+      hanging.open({ entry, protocols: hanging.store.load() }).then(({ initial }) => {
         if (live()) hanging.relatedKnown();
         return initial;
       }).catch((error) => console.warn("[hanging] the study could not be hung", error && error.message ? error.message : error));
@@ -155,16 +167,21 @@ const formatDate = (yyyymmdd) => DVDateFormat.format(yyyymmdd);
 // study date/description in this bar would be ambiguous about which study it refers to.
 // Patient identity (name/ID/sex/DOB) is the same across every related study, so it's the
 // only thing that still makes sense to show once, globally, here.
-function renderStudyMeta(metadata) {
-  const rows = [];
-  if (metadata.PatientName) rows.push(["name", "Patient", metadata.PatientName]);
-  if (metadata.PatientID) rows.push(["id", "ID", metadata.PatientID]);
-  if (metadata.PatientSex) rows.push(["sex", "Sex", metadata.PatientSex]);
-  if (metadata.PatientBirthDate) rows.push(["dob", "DOB", formatDate(metadata.PatientBirthDate)]);
-  if (metadata.AccessionNumber) rows.push(["accession", "Accession", metadata.AccessionNumber]);
+// Which ones, and their order, are the host's (config.patientBar, src/config/).
+const PATIENT_ROWS = {
+  name: (m) => ["name", "Patient", m.PatientName],
+  id: (m) => ["id", "ID", m.PatientID],
+  sex: (m) => ["sex", "Sex", m.PatientSex],
+  birthDate: (m) => ["dob", "DOB", formatDate(m.PatientBirthDate)],
+  accession: (m) => ["accession", "Accession", m.AccessionNumber],
+};
 
-  // The name's title is everything: sex and accession leave the row when space is short (ToolbarOverflow),
-  // the name may truncate; name, ID and DOB always show.
+function renderStudyMeta(metadata) {
+  const fields = DV.viewerConfig ? DV.viewerConfig.patientFields() : Object.keys(PATIENT_ROWS);
+  const rows = fields.map((field) => PATIENT_ROWS[field](metadata)).filter(([, , value]) => value);
+
+  // The name's title is everything: the name may truncate and the other fields leave the row when space is short
+  // (ToolbarOverflow); the name and the ID always show.
   const all = rows.map(([, label, value]) => `${label}: ${value}`).join("\n");
   const html = rows.map(([key, label, value]) => {
     const safeValue = DV.escapeHtml(value);
@@ -185,7 +202,9 @@ function getViewportSize() {
 // Loads the open study into the panes its hanging protocol says (src/viewer/hanging-controller.js), then lists the
 // related studies (the source's other studies of the patient) in the series accordion; the relevant one fills the panes
 // reserved for a prior.
-async function loadCurrentStudyAndRelated({ live, say, laidOut }) {
+// windowsReady: the other windows are there and show nothing of an earlier study (SurfaceManager.prepare). Until then
+// nothing of this one is drawn, in any window.
+async function loadCurrentStudyAndRelated({ live, say, laidOut }, windowsReady) {
   const studyUid = getStudyUid();
   if (!studyUid) {
     say("Ready");
@@ -195,27 +214,27 @@ async function loadCurrentStudyAndRelated({ live, say, laidOut }) {
   // pageNavigationStart is 0: performance.now() is already relative to this page's navigation start, so the study's Init
   // timing covers the whole page load.
   const pageNavigationStart = 0;
-  // Reading station: whether this is the station's primary window, and its sections. Only with a station host.
-  const stationDecision = viewerStationDecision();
   // Built-in protocols plus the user's own (src/viewer/hanging-protocol-client.js, localStorage); never rejects.
   const protocolsPromise = hangingController.store.load();
   console.time("[viewer] metadata fetch");
   // `coldstart` (benchmark runs): measure this open cold.
   const entry = await studyStore.getOrLoadStudy(studyUid, pageNavigationStart, { coldStart: "coldstart" in DV.getUrlParameters() });
   console.timeEnd("[viewer] metadata fetch");
+  await windowsReady;
   if (!live()) return;
 
+  surfaceManager.setStudy(entry);
   renderStudyMeta(entry.metadata);
   viewportGrid.setCurrentStudy(entry.studyInstanceUID);
   studyStore.initializeStudyPrefetchQueue(entry);
 
-  // The hanging protocol's layout and panes, fitted to the reading station's sections when there is one.
-  const decision = await stationDecision;
-  if (!live()) return;
-  studyArrival = watchArrival({ live, decision });
+  studyArrival = watchArrival({ live });
+  // The hanging protocol's layout and panes, fitted to the screens there are.
   console.log("[viewer] hanging the study");
-  const { initial: initialMainPromise } = await hangingController.open({ entry, protocols: protocolsPromise, decision });
+  const { initial: initialMainPromise } = await hangingController.open({ entry, protocols: protocolsPromise });
   if (!live()) return;
+  surfaceManager.start(hangingController.surfaceInput);
+  layoutState.open();
   if (studyArrival) studyArrival.refresh();
   laidOut.resolve();
 
@@ -248,18 +267,12 @@ async function loadCurrentStudyAndRelated({ live, say, laidOut }) {
   // The current study's own thumbnails right away; the panel is rendered again with the priors below.
   seriesPanel.render(studyUid, relatedStudies);
 
-  // Secondary screens: a no-op unless a station host made this window a reading station's primary viewer.
-  // What waits for the related studies below (a surface shows the relevant prior when there is one) is reserved.
-  let settleRelated = () => {};
-  startSurfaces(entry, new Promise((resolve) => { settleRelated = resolve; }), decision);
-
   const take = (related) => {
     if (related.length > 0) {
       relatedStudies = related;
       if (typeof studySource.related === "function") seriesPanel.addStudies(relatedStudies);
       else seriesPanel.render(studyUid, relatedStudies);
     }
-    settleRelated(relatedStudies);
     // The panes reserved for a prior. Not awaited: a cold prior can take a while, and nothing below needs it.
     hangingController.relatedSettled(relatedStudies);
   };
@@ -306,44 +319,6 @@ function sourceRelatedStudies(source) {
     seriesCount: 0,
     instanceCount: s.instanceCount || 0,
   }));
-}
-
-// A reading station host (window.DVReadingStation: not part of this viewer): SurfaceManager.decide for this
-// window, or null (no station, not the primary window, or it took longer than 2 s).
-function viewerStationDecision() {
-  const station = window.DVReadingStation;
-  if (typeof DV.SurfaceManager === "undefined" || !station || window.name !== station.PRIMARY_WINDOW) return Promise.resolve(null);
-  return Promise.race([
-    DV.SurfaceManager.decide(station, window).catch(() => null),
-    new Promise((resolve) => setTimeout(() => resolve(null), 2000)),
-  ]);
-}
-
-// Panes on the reading station's secondary screens (src/viewer/surface-manager.js): only with a station host.
-function startSurfaces(entry, related, decision) {
-  if (typeof DV.SurfaceManager === "undefined" || !window.DVReadingStation) return;
-  const hanging = hangingController;
-  try {
-    const manager = surfaceManager = new DV.SurfaceManager({
-      grid: viewportGrid,
-      studyStore,
-      source: studySource,
-      // The station resolved only after the open: the protocol is fitted to its sections now.
-      onResolved: (resolved) => hanging.stationResolved(resolved),
-      // A secondary window the user closed closes the set.
-      onStationClose: () => {
-        manager.closeAll();
-        window.close();
-      },
-      reporting: false,
-      onReportWindow: null,
-    });
-    manager.start({ entry, related, decision, hanging: hanging.surfaceInput }).catch((error) => {
-      console.warn("[viewer] secondary screens failed", error && error.message ? error.message : error);
-    });
-  } catch (error) {
-    console.warn("[viewer] secondary screens failed", error && error.message ? error.message : error);
-  }
 }
 
 // Wires what is there from the start, before a study is open (DcmnormViewer.start, src/start.js). Returns what takes it
@@ -429,6 +404,44 @@ function initStudyTools({ say }) {
   } catch (error) {
     console.error("Error initializing the report tab:", error);
   }
+  if (DV.viewerConfig) DV.viewerConfig.paint();
+}
+
+// The host changed its config (session.configure), or its preferences came: what is on screen is drawn by it again.
+function followConfig(mine, changed) {
+  if (!mine.live()) return;
+  initStudyTools(mine); // a feature that wasn't allowed until now
+  if (window.DVFindingsPanel) DVFindingsPanel.configChanged();
+  if (DV.KeyImages) DV.KeyImages.refresh();
+  // What is open and no longer offered ends. A menu shows what there was.
+  if (changed) {
+    if (DV.ViewportContextMenu) DV.ViewportContextMenu.close();
+    $(".kis-menu").remove();
+  }
+  if (window.DVStudySave) DVStudySave.refresh();
+  const movie = $("#movie-save-modal").data("bs.modal"); // not shown: it is closing, with the movie saved or given up
+  if (movie && movie.isShown && !DV.viewerConfig.allowed("exportMovie")) {
+    movie.hide(); // its own end: a movie being made goes with it
+    setStatusText("Not saved: saving movies was switched off");
+  }
+  DVHangingDialogs.configChanged();
+  DVDocumentsWindow.refresh();
+  viewportGrid.paneLink.registration.configChanged();
+  viewportGrid.paneLink.refreshOverlays();
+  for (const controller of viewportGrid.controllers) controller.configChanged();
+  viewportGrid.refreshStudyText();
+  const entry = studyStore.getEntry(getStudyUid());
+  if (entry && entry.metadata) renderStudyMeta(entry.metadata);
+}
+
+// Every date on screen again, in the format there is now.
+function followDateFormat(mine) {
+  if (!mine.live()) return;
+  const entry = studyStore.getEntry(getStudyUid());
+  if (entry && entry.metadata) renderStudyMeta(entry.metadata);
+  seriesPanel.refreshDates();
+  viewportGrid.refreshStudyText();
+  DVDocumentsWindow.refresh();
 }
 
 // A source without a connection: the status label says where the images come from. A host's storage needs none: what
@@ -441,7 +454,9 @@ function showLocalSourceStatus(storage) {
 // Builds the viewer over `source` (a StudySource: the WasmSource, or a host's) and opens `studyUid` (else the study
 // openStudyUid names). Returns teardown(), whose `laidOut` is a promise: series and panes are on screen. It closes the source (its decode pool) and removes the listeners this added.
 // Everything it made goes: the panes and their GPU textures, the caches, the parts' listeners and timers.
-function startViewer(source, studyUid) {
+// station: the host's HostStation (docs/viewer-host-contract.md section 7), if it has one. events: the session's
+// SessionEvents. teardown.layout is session.layout's LayoutState, teardown.surfaces session.windows' SurfaceManager.
+function startViewer(source, studyUid, { station = null, events = null } = {}) {
   if (studyUid) openStudyUid = studyUid;
   const laidOut = {};
   laidOut.promise = new Promise((resolve, reject) => Object.assign(laidOut, { resolve, reject }));
@@ -485,6 +500,8 @@ function startViewer(source, studyUid) {
   // Built-in protocols + the user's own: the host's protocolStore plugin, else localStorage.
   const plugins = DV.DcmnormViewer ? DV.DcmnormViewer.plugins() : {};
   const hangingStore = plugins.protocolStore || DVHangingProtocols.createStore();
+  const canOrg = () => (hangingStore.hasOrg || DV.hasPerm("viewer.protocols_org", clientConfig))
+    && (!DV.viewerConfig || DV.viewerConfig.allowed("editOrgProtocols"));
   hangingController = new DV.HangingController({
     grid: viewportGrid,
     studyStore,
@@ -499,11 +516,38 @@ function startViewer(source, studyUid) {
     onSave: () => DVHangingDialogs.openSave({
       store: hangingStore,
       controller: hangingController,
-      canOrg: DV.hasPerm("viewer.protocols_org", clientConfig),
+      canOrg,
       setStatus: mine.say,
     }),
-    onManage: () => DVHangingDialogs.openManage({ store: hangingStore }),
+    onManage: (id) => DVHangingDialogs.openManage({ store: hangingStore, canOrg, id }),
   });
+  surfaceManager = new DV.SurfaceManager({
+    grid: viewportGrid,
+    studyStore,
+    source: studySource,
+    station: station ? new DVHostStation.HostStation(station) : null,
+    onSections: (sections) => { if (mine.live()) hangingController.stationResolved(sections); },
+    onChanged: () => { if (mine.live()) layoutState.changed(); },
+    onWindowClosed: () => { if (mine.live()) hangingController.keepCurrent(); },
+    onChecked: () => { if (mine.live()) seriesPanel.recheck(); },
+  });
+  seriesPanel.refusalOf = (entry) => (viewportGrid && viewportGrid.studyGuard ? viewportGrid.studyGuard(entry) : "");
+  layoutState = new DV.LayoutState({
+    grid: viewportGrid,
+    hanging: hangingController,
+    surfaces: surfaceManager,
+    studyStore,
+    onChange: (state) => { if (events) events.emit("layout-changed", state); },
+  });
+  viewportGrid.onLayoutChosen = () => { if (mine.live()) hangingController.keepCurrent(); };
+  viewportGrid.onLayoutChanged = () => { if (mine.live()) layoutState.changed(); };
+  const windowsReady = surfaceManager.prepare().catch((error) => {
+    console.warn("[screens] the other screens are not used:", error && error.message ? error.message : error);
+  });
+  const unfollow = [
+    DV.viewerConfig && DV.viewerConfig.onChange((changed) => followConfig(mine, changed)),
+    DVDateFormat.onChange(() => followDateFormat(mine)),
+  ];
   initStudyTools(mine);
   DVDocumentsWindow.init({ grid: viewportGrid, studyStore, source: studySource, setStatus: mine.say });
 
@@ -530,29 +574,37 @@ function startViewer(source, studyUid) {
         studySource.connect({ attempts: 3 }),
       ]);
       if (!mine.live()) return;
-      await loadCurrentStudyAndRelated(mine);
+      await loadCurrentStudyAndRelated(mine, windowsReady);
       console.timeEnd("[viewer] total init");
     } catch (error) {
       // The window closing or navigating mid-load: leaving, not a failed load.
       if (pageLeaving || !mine.live()) return;
       console.error("Initialization error:", error);
       mine.say(error.message || "Failed to initialize viewer");
+      layoutState.fail(error);
       laidOut.reject(error);
     }
   })();
 
   let tornDown = false;
-  return Object.assign(teardown, { laidOut: laidOut.promise });
+  return Object.assign(teardown, { laidOut: laidOut.promise, layout: layoutState, surfaces: surfaceManager });
+  // -> { close() } of the windows on other screens, which are blank and stay for the next viewer. Never throws: what is
+  // called here is the host's too (its source, its protocol store, its plugins).
   function teardown() {
-    if (tornDown) return;
+    if (tornDown) return null;
     tornDown = true;
+    let windows = null;
     // A load still running is leaving, not failing.
     pageLeaving = true;
     session = null;
-    ofSession.release();
-    window.removeEventListener("beforeunload", onLeaving, { capture: true });
-    window.removeEventListener("pagehide", onLeaving);
     const closing = [
+      // First: every window is blank before anything else is done.
+      () => { windows = surfaceManager.close(); },
+      () => layoutState.close(),
+      ...unfollow.filter(Boolean),
+      () => ofSession.release(),
+      () => window.removeEventListener("beforeunload", onLeaving, { capture: true }),
+      () => window.removeEventListener("pagehide", onLeaving),
       () => window.DVMovieSave && DVMovieSave.close(),
       () => window.DVReportTab && DVReportTab.close(),
       () => window.DVDocumentsWindow && DVDocumentsWindow.destroy(),
@@ -562,7 +614,6 @@ function startViewer(source, studyUid) {
       () => window.DVMeasurementSave && DVMeasurementSave.close(),
       () => DV.ViewportContextMenu && DV.ViewportContextMenu.close(),
       () => studyArrival && studyArrival.close(),
-      () => surfaceManager && surfaceManager.close(),
       () => hangingController && hangingController.close(),
       () => DV.toolbarOverflow && DV.toolbarOverflow.destroy(),
       () => source && typeof source.close === "function" && source.close(),
@@ -582,8 +633,9 @@ function startViewer(source, studyUid) {
     }
     if (!configOfHost) clientConfig = VIEWER_CLIENT_CONFIG;
     openStudyUid = "";
-    studySource = studyStore = seriesPanel = viewportGrid = surfaceManager = hangingController = studyArrival = null;
+    studySource = studyStore = seriesPanel = viewportGrid = surfaceManager = hangingController = layoutState = studyArrival = null;
     DV.toolbarOverflow = null;
+    return windows;
   }
 }
 
@@ -624,9 +676,16 @@ if (DV.studyViews) {
     reread: ({ studyStore }) => studyStore.renderCacheProgressUi(),
   });
   DV.studyViews.register({
-    name: "the report window",
-    shows: ["window of surface-manager.js"],
-    reread: ({ entry, metadata }) => metadata && surfaceManager && surfaceManager.patientChanged(entry),
+    name: "the windows on other screens",
+    shows: [".surface-patient"], // in the window's own page; the toolbar's copy there follows the toolbar, panes are panes
+    reread: ({ metadata }) => metadata && surfaceManager && surfaceManager.metadataChanged(),
+  });
+  // The text of a panel is the host's own.
+  DV.studyViews.register({
+    name: "what extensions say of a study",
+    shows: [".dv-ext-corner", ".dv-ext-badges"],
+    reread: () => DV.viewerExtensions && DV.viewerExtensions.paint(),
+    replaced: ({ studyUid }) => DV.viewerExtensions && DV.viewerExtensions.studyReplaced(studyUid),
   });
   // Registered here: the dialog's own file knows nothing of studies that change. What it shows and would save is not the
   // image any more.
@@ -649,8 +708,32 @@ if (DV.studyViews) {
 
 if (typeof module !== "undefined" && module.exports) module.exports = { VIEWER_CLIENT_CONFIG, viewerClientConfig };
 
+// session.hanging (src/index.js): a protocol of the reader's or the organisation's shown in "Manage my
+// protocols" -> whether there is one to show.
+function editProtocol(id) {
+  if (!hangingController) return false;
+  const found = hangingController.store.list().some((p) => p.id === id && p.scope !== "builtin");
+  if (found) hangingController.onManage(id);
+  return found;
+}
+
+// ... and what is on screen saved as one: { name, scope, auto, match }, name required.
+async function saveProtocol(given) {
+  if (!hangingController) throw new Error("no study is open");
+  const controller = hangingController;
+  if (given.scope === "org" && !(DV.DcmnormViewer && DV.DcmnormViewer.plugins().protocolStore)) {
+    throw new Error("Only the host's protocol store keeps the organisation's protocols, and there is none.");
+  }
+  if (given.scope === "org" && DV.viewerConfig && !DV.viewerConfig.allowed("editOrgProtocols")) {
+    throw new Error("The organisation's protocols can't be made or changed here.");
+  }
+  const saved = await DVHangingDialogs.saveAs({ store: controller.store, controller, given });
+  if (!controller.closed) controller.markSaved(saved);
+  return saved;
+}
+
 // What other files use.
-Object.assign(DV, { setStatusText, clearStatusTextOf, getStudyUid, getViewportSize, wirePage, startViewer });
+Object.assign(DV, { setStatusText, clearStatusTextOf, getStudyUid, getViewportSize, wirePage, startViewer, editProtocol, saveProtocol });
 for (const [name, get] of Object.entries({
   studySource: () => studySource,
   studyStore: () => studyStore,

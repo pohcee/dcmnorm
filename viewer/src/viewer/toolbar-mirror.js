@@ -1,6 +1,6 @@
 /**
- * ToolbarMirror (docs/multi-monitor-viewer.md "Toolbar on every screen") - owned by the primary viewer
- * window (portal/viewer.html), one per secondary-screen surface. One viewer drives everything: the owner's
+ * ToolbarMirror (docs/viewer.md "More than one screen") - owned by the viewer's page, one per window of another
+ * screen (SurfaceManager, the page src/surface/index.js). One viewer drives everything: the owner's
  * toolbar row (#patient-info-bar: the patient details, the tools, the Layout menu, the Link panel) and its
  * floating tool panels (#viewer-tool-settings: zoom, window/level, MPR) are cloned into the surface page,
  * and the clone is a live mirror of them:
@@ -24,7 +24,8 @@
  *  - Layout acts on the surface's own panes (onLayout -> ViewportGrid.setSurfaceLayout via SurfaceManager),
  *    never on the main grid.
  *  - Before a control acts, onBeforeAction (SurfaceManager) makes a pane of this surface the active pane when
- *    the active pane is on another window: a toolbar on screen 2 acts on what screen 2 shows.
+ *    the active pane is on another window: a toolbar on screen 2 acts on what screen 2 shows. Not before Documents
+ *    (OF_ACTIVE_PANE): its button names the active pane's study's number of them, and opens those.
  *  - Not mirrored: an element whose id is in EXCLUDE_IDS (the primary's alone; none today): an empty, hidden placeholder
  *    keeps the element paths aligned.
  *  - More tools (src/viewer/toolbar-overflow.js) is per window: this creates a ToolbarOverflow for the clone, in
@@ -42,6 +43,7 @@ class ToolbarMirror {
     { id: "viewer-tool-settings", slot: "tools" },
   ];
   static EXCLUDE_IDS = [];
+  static OF_ACTIVE_PANE = ["btn-documents"];
   static VALUE_SYNC_MS = 400;
 
   // ---- pure ----
@@ -334,11 +336,17 @@ class ToolbarMirror {
     const target = this._ownerFor(el);
     if (!target) return;
     try {
-      this.onBeforeAction();
+      if (!ToolbarMirror.OF_ACTIVE_PANE.includes(target.id)) this.onBeforeAction();
     } catch (error) {
       console.warn("[mirror] activating a pane on this screen failed", error);
     }
-    target.click();
+    // A browser lets only the window that was clicked open another one (documents-window.js).
+    DV.clickedWindow = this.win;
+    try {
+      target.click();
+    } finally {
+      DV.clickedWindow = null;
+    }
     if (inMenu) this._closeMenus();
     this.schedule();
   }
@@ -383,5 +391,5 @@ class ToolbarMirror {
 if (typeof module !== "undefined" && module.exports) module.exports = { ToolbarMirror };
 
 // What other files use.
-Object.assign(DV, { ToolbarMirror });
+Object.assign(DV, { ToolbarMirror, clickedWindow: null });
 })((globalThis.DV = globalThis.DV || {}));

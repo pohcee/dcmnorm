@@ -304,7 +304,7 @@ async function runViewer({ protocols, current, prior }) {
     // viewer-main.js loadCurrentStudyAndRelated, in its order.
     const entry = await store.getOrLoadStudy(CUR);
     store.initializeStudyPrefetchQueue(entry);
-    const { initial } = await controller.open({ entry, protocols: controller.store.load(), decision: null });
+    const { initial } = await controller.open({ entry, protocols: controller.store.load() });
     store.runQueue();
     store.runLosslessQueue();
     const thumbnails = (e) =>

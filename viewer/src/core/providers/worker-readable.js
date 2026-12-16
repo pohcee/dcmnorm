@@ -17,6 +17,21 @@
 // not laid out so, a file that holds less than its part says, and a file ("opfs" too) that can't be opened or read throw
 // "DV_STORAGE_FAILED", with what the browser threw as `cause`.
 
+// A read can block its worker for as long as a slow disk or share takes. `say(true)` is called before each one that
+// goes to the file, `say(false)` after it, so that the page can tell that from a worker that is gone (decode-pool.js).
+let say = () => {};
+export function onReading(listener) {
+  say = listener;
+}
+function reading(read) {
+  say(true);
+  try {
+    return read();
+  } finally {
+    say(false);
+  }
+}
+
 // 256 KiB blocks: a header is read in a few hundred small calls (the import engine's cachedSource rule).
 const BLOCK_BYTES = 256 * 1024;
 
@@ -33,7 +48,7 @@ const storageFailed = (cause) => Object.assign(coded("DV_STORAGE_FAILED", `a sto
 function readAccess(access, out, at) {
   let n;
   try {
-    n = access.read(out, { at });
+    n = reading(() => access.read(out, { at }));
   } catch (error) {
     throw storageFailed(error);
   }
@@ -62,7 +77,8 @@ function blockCached(size, readAt, endFor = () => size) {
 /** A random-access source over a Blob or File (FileReaderSync, so workers only). */
 export function blobSource(blob) {
   const reader = new FileReaderSync(); // eslint-disable-line no-undef
-  return blockCached(blob.size, (offset, length) => new Uint8Array(reader.readAsArrayBuffer(blob.slice(offset, offset + length))));
+  const readAt = (offset, length) => reader.readAsArrayBuffer(blob.slice(offset, offset + length));
+  return blockCached(blob.size, (offset, length) => new Uint8Array(reading(() => readAt(offset, length))));
 }
 
 function bytesSource(bytes) {
@@ -187,7 +203,7 @@ export function toSyncSource(r) {
 /** The whole file (a copy only where the source has to read one). */
 export function readAll(r) {
   if (r && r.kind === "bytes") return r.bytes instanceof Uint8Array ? r.bytes : new Uint8Array(r.bytes);
-  if (r && r.kind === "file") return new Uint8Array(new FileReaderSync().readAsArrayBuffer(r.file)); // eslint-disable-line no-undef
+  if (r && r.kind === "file") return new Uint8Array(reading(() => new FileReaderSync().readAsArrayBuffer(r.file))); // eslint-disable-line no-undef
   const source = toSyncSource(r);
   return source.read(0, source.size);
 }
@@ -200,7 +216,8 @@ async function openAccess(handle) {
   try {
     // A handle without the method in a browser that has it is no file's: what is wrong is this one readable.
     if (typeof handle.createSyncAccessHandle !== "function" && hasAccessHandles()) throw new Error("its handle is not a file's");
-    access = await handle.createSyncAccessHandle({ mode: "read-only" });
+    say(true);
+    access = await handle.createSyncAccessHandle({ mode: "read-only" }).finally(() => say(false));
     // Chromium opens a handle of a removed file all the same: its size is then a negative error code, read as unsigned.
     if (!isCount(access.getSize())) throw new Error("it is not there");
     return access;

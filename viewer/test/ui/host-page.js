@@ -1,6 +1,6 @@
 // A host's page for the tests of mount() (src/index.js): one element, #viewer, which the page gives the window's size,
 // and a policy without 'unsafe-inline'.
-//   hostPage(page, {head, body, assets})  serves it as <static origin>/host/index.html, with `assets` ({name: text})
+//   hostPage(page, {head, body, assets, csp}) serves it as <static origin>/host/index.html, with `assets` ({name: text})
 //   beside
 //                                         it, opens it and puts window.__host there:
 //     .open(options)     mounts the viewer in #viewer over the synthetic study of patient A (options.patient: "B" that
@@ -121,7 +121,7 @@ function hostScript({ given, root }) {
   };
 }
 
-async function hostPage(page, { head = "", body = '<div id="viewer"></div>', assets = {} } = {}) {
+async function hostPage(page, { head = "", body = '<div id="viewer"></div>', assets = {}, csp = CSP } = {}) {
   const html =
     `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>A host</title>` +
     `<link rel="stylesheet" href="size.css">${head}</head><body>${body}</body></html>`;
@@ -132,7 +132,7 @@ async function hostPage(page, { head = "", body = '<div id="viewer"></div>', ass
     if (served[name] === undefined) return route.fulfill({ status: 404 });
     return route.fulfill({
       status: 200,
-      headers: { "content-type": type, "content-security-policy": CSP },
+      headers: { "content-type": type, "content-security-policy": csp },
       body: served[name],
     });
   });

@@ -44,10 +44,13 @@ class SeriesPanel {
     // on screen is expanded once, so the reader may collapse it again while it stays there.
     this._shownStudyUids = new Set();
 
-    // Set by viewer.html glue.
+    // Set by viewer-main.js.
     this.onThumbnailClick = null; // ({studyUid, seriesIndex}) => void
     // Set by StudyArrival (study-arrival.js): (studyUid) -> the StudySource's studyState, for a study that is still coming in.
     this.arrivalOf = null;
+    // (studyEntry) => why no pane may show that study, or "". Such a study has no pictures here either: the list gives
+    // the reason in their place (recheck).
+    this.refusalOf = () => "";
   }
 
   render(currentStudyUid, relatedStudies) {
@@ -64,6 +67,7 @@ class SeriesPanel {
 
     $("#study-count").text(String(relatedStudies.length));
     this.refreshArrival();
+    if (DV.viewerExtensions) DV.viewerExtensions.paint();
   }
 
   // Studies that were found after render(): each gets its panel, in the order of `relatedStudies`; the panels that are there
@@ -81,6 +85,7 @@ class SeriesPanel {
     }
     $("#study-count").text(String(this.panels.size));
     this.refreshArrival();
+    if (DV.viewerExtensions) DV.viewerExtensions.paint();
   }
 
   // ---- a study that is still coming in (study-arrival.js) ----
@@ -135,6 +140,13 @@ class SeriesPanel {
     });
   }
 
+  // The date format changed: the studies stay as they are, open or not.
+  refreshDates() {
+    this.panels.forEach(({ $panel, summary }) => {
+      $panel.find(".study-panel-date").text(seriesPanelFormatStudyDate(summary.studyDate) || "Unknown date");
+    });
+  }
+
   // A study's series list changed (StudyStore.reloadStudyMetadata): rebuilds that study's thumbnails only.
   refreshStudy(studyUid) {
     const record = this.panels.get(studyUid);
@@ -151,6 +163,35 @@ class SeriesPanel {
     const modalities = [...new Set(entry.seriesList.map((series) => series.modality).filter(Boolean))];
     if (modalities.length) record.$panel.find(".study-panel-modality").text(modalities.join(", "));
     this.refreshArrival();
+  }
+
+  // Asks again about every study that is loaded: what may be shown changes with the metadata and the windows.
+  recheck() {
+    for (const [uid, record] of this.panels) {
+      const entry = this.studyStore.getEntry(uid);
+      if (!entry || !entry.loaded || this._refused(entry) === record.refused) continue;
+      this._showRefusal(record, this._refused(entry));
+      if (!record.refused && record.$body.hasClass("in")) this._onExpand(record.summary, record);
+    }
+  }
+
+  _refused(entry) {
+    return this.refusalOf(entry) || "";
+  }
+
+  // `refused`: the reason, "" for none. The study's pictures go; without a reason they are built again when expanded.
+  _showRefusal(record, refused) {
+    record.refused = refused;
+    record.built = false;
+    record.$panel.find(".study-panel-refused").remove();
+    record.$body.find(".thumb-grid").empty();
+    if (!refused) return;
+    $("<div class='study-panel-refused'></div>").text(refused).insertBefore(record.$body);
+    const entry = this.studyStore.getEntry(record.summary.studyInstanceUID);
+    if (entry && entry.visibility === "expanded") {
+      this.studyStore.setStudyVisibility(record.summary.studyInstanceUID, "background");
+      this.studyStore.recomputeAllPriorities();
+    }
   }
 
   _buildPanel(summary, isCurrent) {
@@ -188,7 +229,7 @@ class SeriesPanel {
 
     const $body = $panel.find(".panel-collapse");
     const $triggers = $panel.find(".study-panel-header-link, .study-panel-toggle-row");
-    const record = { $panel, $body, built: false, summary };
+    const record = { $panel, $body, built: false, refused: "", summary };
     this.panels.set(summary.studyInstanceUID, record);
 
     // Two separate trigger elements now point at the same collapse target (the header block and
@@ -233,6 +274,11 @@ class SeriesPanel {
       return;
     }
 
+    const refused = this._refused(loadedEntry);
+    if (refused) {
+      this._showRefusal(record, refused);
+      return;
+    }
     if (loadedEntry.visibility !== "active") {
       this.studyStore.setStudyVisibility(summary.studyInstanceUID, "expanded");
     }
@@ -351,6 +397,7 @@ class SeriesPanel {
       else $grid.append($item);
       this._loadPicture(entry, seriesInfo, $item[0]);
     });
+    if (DV.viewerExtensions) DV.viewerExtensions.paint();
   }
 
   // The item's picture, or the icon of what it is. Of two that were asked for, the later one counts.

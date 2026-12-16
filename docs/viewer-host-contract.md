@@ -297,11 +297,14 @@ interface PreparedAsset {
 - **Patient, study and series attributes MUST NOT be stored in any asset but `index`**, and `index` MUST name `headerContent`. A
   corrected name must never be undone by an old asset.
 - `run` MAY be called for part of `produces`, to finish what an earlier run left.
-- `run` MUST be abandonable at any time, and a worker stuck for 60 s on one item is ended and the item failed
-  (`LOCAL_WORKER_FAILED`, also for a worker that died on it). An abandoned run rejects at once; a job of it that is still running
+- `run` MUST be abandonable at any time, and a worker that is silent for 60 s at one step of an item, while it isn't reading, is
+  ended and the item failed (`LOCAL_WORKER_FAILED`, also for a worker that died on it). The reads are the host's: one that never
+  ends is ended by abandoning the run. An abandoned run rejects at once; a job of it that is still running
   2 s later is ended with its worker, so no file stays open longer than that.
 - When no worker can be started (its script or the decoder doesn't load), `run` rejects with `DV_WORKERS_UNAVAILABLE`. That says
   nothing of the item: keep it, and try later. Each `run` tries to start workers again.
+- The import of the module doesn't fail when the decoder can't be loaded: `createPreparer` and `canDecode` throw `DV_LOAD_FAILED`
+  until `load()`, which tries again, has worked.
 - `run` rejects with `DV_UNSUPPORTED` where the browser can't read an `opfs` or `parts` readable (Chromium before 121).
 - Workers here and in the viewer page compete for the same cores. The host uses `setLimits` to make way while someone is reading.
 - `setLimits` ends nothing that has begun. With fewer `workers`, each one too many finishes the job it is at (a frame, a header, a
@@ -376,8 +379,9 @@ It MUST be the same code the viewer runs when it opens, and be deterministic. It
 ## 7. Windows
 
 One viewer page is the **owner**: it holds the session, storage handles, decode workers and toolbar, and draws into panes in
-other windows (**surfaces**), one per extra screen. Surfaces never touch storage. That's the model of the surface code the viewer
-already has. Needed: ship the surface page, and replace the implicit `window.DVReadingStation` with a defined interface.
+other windows (**surfaces**), one per extra screen. Surfaces never touch storage. The surface
+page comes with the viewer (`src/surface/index.html`); the host's side is `HostStation`, the `station` option of `mount`. How to
+use it, and what the rules below can't promise, is in `docs/viewer.md` "More than one screen".
 
 ```ts
 interface HostStation {
@@ -397,10 +401,17 @@ The host places windows and remembers the station. The viewer decides what is in
 **Patient safety. These are requirements on the viewer, whatever the host does:**
 
 1. Every window shows the same patient: the open study and that patient's priors, checked in code against the owner's study.
+   A study that can't be shown to be of that patient is refused, and its pane says so and why. With `storage` the host
+   says which studies are (§3 `related`), and a pane whose study has another ID, birth date or name than the open one
+   shows them; for files their Patient ID, its issuer and the birth date are compared.
 2. A surface blanks itself within 1 s when the owner is gone or shows another study.
 3. Changing the study blanks all surfaces **before** the next study's first image is drawn in any window.
-4. Every window shows which patient it is.
+4. Every window that the viewer opens shows which patient it is: name, ID and date of birth, whatever the host's settings. The
+   owner's own page always shows the name; a host whose `patientBar` (§9) leaves out the ID or the date of birth shows them
+   itself, beside the viewer.
 5. Closing the owner closes the surfaces.
+6. A surface has one owner. When another viewer takes it, nothing of the earlier one is left in it, and that one stops
+   drawing there at once.
 
 **Changing study without reloading the page:** `session.openStudy(studyUid): Promise<void>`. It MUST release the previous
 study's handles, textures and workers' memory, and obey rule 3. Until it exists the host reloads the owner page, and surfaces are
@@ -431,7 +442,7 @@ interface PaneState { study?: string; series?: string; sop?: string; frame?: num
 | `study-complete` | Every instance is readable, none failed | `study`, `instances` |
 | `study-incomplete` | Loading ended with failures | `study`, `failed[]` |
 | `study-changed` | Objects were added or replaced while open | `study`, `added`, `replaced` |
-| `layout-changed` | Layout, pane contents or active pane changed | `LayoutState` |
+| `layout-changed` | Layout, pane contents or active pane changed | `LayoutState` (as in `docs/viewer.md` "Layout") |
 | `closed` | The session ended | `reason` |
 
 - `first-image` and `layout-ready` mean drawn, after the frame was presented, not merely decoded.
@@ -452,7 +463,7 @@ interface ViewerConfig {
   shortcuts?: Record<CommandId, string | null>;               // null removes one
   windowPresets?: Record<Modality, { name: string; center: number; width: number }[]>;
   panels?:    { hide?: PanelId[]; open?: PanelId[] };
-  patientBar?: PatientField[];                                // which, in this order; the patient's name can't be left out
+  patientBar?: PatientField[];                                // which, in this order; always the name (§7 rule 4)
   overlay?:   { corner: "tl" | "tr" | "bl" | "br"; fields: OverlayField[] }[];
   dateFormat?: "YYYYMMDD" | "YYYY-MM-DD" | "MM/DD/YYYY";
   theme?:     Record<ThemeToken, string>;                     // published tokens (colours, font), not selectors
@@ -471,7 +482,7 @@ interface ViewerConfig {
 ```ts
 stores: {
   protocols?:     { list(): Promise<Protocol[]>; create(p); update(id, p, version); remove(id); reorder(scope, ids) },
-  registrations?: { list(studyUids: string[]); put(r); remove(id); storeToStudy?(id) },
+  registrations?: { list(studyUids: string[]); put(r); remove(id, version?); storeToStudy?(id) },
   preferences?:   { load(): Promise<object>; save(partial): Promise<void> },
   identity?:      { current(): { name: string; id?: string } | null },
 }
@@ -503,10 +514,16 @@ annotations.list(); keyImages.list();
 before("close" | "change-study", async () => boolean | string);   // false or a reason: ask the reader
 ```
 
-- A panel gets an element. The viewer keeps the layout and resizes panes round it. Panels also work in a surface window when the
-  station says so.
+- A panel gets an element. The viewer keeps the layout and resizes panes round it. Panels are in the owner's window only; a station
+  can't ask for them in a surface yet.
+- Commands, lines and pane badges are in the surfaces too. `run({ window })` gets the window it was asked in, which is the one a
+  browser lets open another.
 - A host shortcut that clashes with another is refused when it's registered, naming both.
-- An extension that throws is switched off and reported. It can't take the images with it.
+- An extension that throws is switched off and reported. It can't take the images with it. A rejected promise counts, and so does no
+  answer to `before` within 5 seconds, and its `text`s and `when`s taking more
+  than 50 ms together, three times running.
+- `view.capture(place)` is a picture of that place, or null when the pane doesn't show it any more.
+- `session.close()` resolves with false when the reader stays; `session.close({ ask: false })` asks nobody.
 
 ## 10. Saving and persistent objects
 
@@ -545,7 +562,7 @@ replaced or deleted by that application's own rules, the host leaves them out of
 
 ```
 dcmnorm-viewer            mount, types
-dcmnorm-viewer/prepare    headless: plan, prepare, canDecode (§5)
+dcmnorm-viewer/prepare    headless: plan, prepare, canDecode, load (§5)
 dcmnorm-viewer/hanging    headless: protocols and priors (§6, §9.2)
 dcmnorm-viewer/surface    the page for a second screen (§7)
 dcmnorm-viewer/testing    conformance kit
@@ -572,7 +589,8 @@ dcmnorm-viewer/testing    conformance kit
 | `DV_DATA_PENDING` | A read beyond `available`: wait, don't fail |
 | `DV_DATA_DAMAGED` | Complete, but can't be read as DICOM |
 | `DV_CODEC_UNSUPPORTED` | Readable, but no decoder for it; `detail` is the transfer syntax |
-| `DV_WORKERS_UNAVAILABLE` | No decode worker could be started (preparing, 5.1): not the item's fault, may be retried |
+| `DV_LOAD_FAILED` | A script, the styles or the decoder of the viewer could not be loaded: `mount` rejects, or the preparer's functions throw (5.1); may be retried |
+| `DV_WORKERS_UNAVAILABLE` | No decode worker could be started (opening; preparing, 5.1), or two failed at the same step of opening: not the host's storage's fault, may be retried |
 | `DV_PLAN_MISMATCH` | The files are not what their headers said when the item was planned (5.1): plan again |
 | `DV_ASSET_INVALID` | A prepared asset is cut short or damaged (5.1): drop it |
 

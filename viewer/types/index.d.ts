@@ -1,11 +1,15 @@
 // dcmnorm-viewer: the viewer in an element of a page (docs/viewer.md "Embedding: the host API").
 import type {
+  HostStation,
   Identity,
   Protocol,
   ProtocolScope,
   StoredObject,
   StudySink,
   StudyStorage,
+  ViewerConfig,
+  ViewerExtension,
+  ViewerStores,
   WorkerReadable,
 } from "./contract.js";
 
@@ -24,7 +28,7 @@ export function mount(element: Element, options?: MountOptions): Promise<ViewerS
 
 /**
  * Loads the viewer's scripts and draws nothing, for a host that uses one of the DV* globals below before `mount`.
- * `element` is where the script elements are while they load.
+ * `element`, of the page, is where the link and script elements are while they load.
  */
 export function load(element: Element): Promise<void>;
 
@@ -41,6 +45,11 @@ export interface MountOptions {
   /** `null`: none. Left out: a provider gets a folder or download sink, a source none. */
   sink?: StudySink | null;
   plugins?: ViewerPlugins;
+  /** The other screens, with a window for each (docs/viewer.md "More than one screen"). */
+  station?: HostStation;
+  config?: ViewerConfig;
+  stores?: ViewerStores;
+  extensions?: ViewerExtension[];
   branding?: Branding;
   /** `false`: none. Default: one in IndexedDB. */
   frameIndexCache?: FrameIndexCache | false;
@@ -55,10 +64,78 @@ export interface ViewerSession {
   readonly supported: boolean;
   /** Once a study is open (of a storage: laid out, images may still be missing). Rejects when it can't be opened, or with an AbortError when the session is closed first. */
   readonly opened: Promise<{ studyUid: string }>;
-  /** Closes the viewer and leaves the element empty. */
-  close(): Promise<void>;
   /** The session has ended and the element is empty. Returns what takes the listener off. */
   on(event: "closed", listener: (event: { reason: ClosedReason }) => void): () => void;
+  /** What is on the screens is another now, at most ten times a second. -> takes the listener off. */
+  on(event: "layout-changed", listener: (state: LayoutState) => void): () => void;
+  /** `set` and `applyProtocol` wait for a study that is being opened, and answer with what was applied. */
+  readonly layout: {
+    get(): LayoutState;
+    set(state: LayoutRequest): Promise<LayoutState>;
+    applyProtocol(id: string): Promise<LayoutState>;
+  };
+  /** The windows on the `station`'s other screens. */
+  readonly windows: {
+    list(): { screenId: string; state: "open" | "blank" | "closed" }[];
+    /** Closes them; after `close()` those that no later session has. */
+    closeAll(): void;
+  };
+  /** Changes the config: what `partial` names, the rest stays. `null` puts the viewer's own back (ViewerConfig). */
+  configure(partial: ViewerConfig): void;
+  readonly hanging: {
+    /** Shows a protocol in "Manage my protocols"; whether there is one. */
+    edit(id: string): boolean;
+    /** Stores what is on the screens as a protocol. */
+    saveCurrentAs(given: {
+      name: string;
+      scope?: "personal" | "org";
+      auto?: boolean;
+      match?: Protocol["match"];
+    }): Promise<Protocol>;
+  };
+  /**
+   * Closes the viewer and leaves the element empty. The windows on other screens stay open, blank. -> `false`: an
+   * extension objected and the reader stays; the viewer goes on. `ask: false` asks nobody (the reader signs out, the
+   * page is leaving).
+   */
+  close(options?: { ask?: boolean }): Promise<boolean>;
+}
+
+// ---- layout (docs/viewer.md "Layout") -------------------------------------------------------------------------------
+
+export interface LayoutState {
+  /** The viewer's own window first. */
+  screens: { screenId: string; rows: number; cols: number; panes: PaneState[] }[];
+  active: { screenId: string; pane: number };
+  /** The hanging protocol in force, if one is. */
+  protocol?: { id: string; name: string };
+}
+
+export interface PaneState {
+  study?: string;
+  series?: string;
+  sop?: string;
+  /** From 0, of a file with several frames. */
+  frame?: number;
+  view: ViewName;
+  state: "empty" | "waiting" | "ready" | "failed";
+}
+
+export type ViewName =
+  | "stack"
+  | "tiles"
+  | "slide"
+  | "document"
+  | "axial"
+  | "coronal"
+  | "sagittal"
+  | "oblique"
+  | "3d";
+
+/** The screens that are named are laid out; what a pane has beside `series` may be left out. */
+export interface LayoutRequest {
+  screens: { screenId: string; rows?: number; cols?: number; panes?: (Partial<PaneState> | null)[] }[];
+  active?: { screenId: string; pane: number };
 }
 
 /** "closed": by `close()`. Else why the storage took the study back (StudyEvent "revoked"). */
@@ -94,7 +171,8 @@ export interface FrameIndexCache {
   getMany(keys: (string | null)[]): Promise<(object | null)[]>;
   putMany(entries: [key: string, value: object][]): Promise<void> | void;
   delete(key: string): Promise<void> | void;
-  clear(): Promise<void>;
+  /** false: it could not be cleared, or that is not known yet. */
+  clear(): Promise<boolean | void>;
 }
 
 // ---- a source of the host's own -------------------------------------------------------------------------------------
@@ -120,6 +198,11 @@ export interface StudySource {
     skipped: { sopInstanceUid: string; reason: string }[];
     failed: { sopInstanceUid: string; reason: string }[];
   }>;
+  /**
+   * The source knows which studies are one patient's: whether `studyUid` may be shown beside the open study, whatever
+   * their headers say. Without it the viewer compares Patient ID, issuer and birth date.
+   */
+  samePatient?(openStudyUid: string, studyUid: string): boolean;
   close?(): void;
   [member: string]: unknown;
 }

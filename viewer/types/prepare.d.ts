@@ -63,7 +63,14 @@ export interface Preparer {
   close(): void;
 }
 
+/** Throws DV_LOAD_FAILED when the decoder could not be loaded with the module (`load`). */
 export function createPreparer(opts?: PreparerOptions): Preparer;
+
+/**
+ * Loads the decoder again. The module's import waits for it; when that fails, `createPreparer` and `canDecode` throw
+ * DV_LOAD_FAILED until this has worked. Rejects with the same code.
+ */
+export function load(): Promise<void>;
 
 /** Whether an object can be shown, from its header; `transferSyntax` is its InstanceState's. */
 export function canDecode(

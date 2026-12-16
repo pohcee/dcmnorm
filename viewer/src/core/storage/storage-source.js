@@ -97,7 +97,7 @@ const without = (from, keys) => Object.fromEntries(Object.entries(from).filter((
 const pick = (from, keys) => Object.fromEntries(keys.filter((key) => from[key] !== undefined).map((key) => [key, from[key]]));
 
 // What a failure to decode says of the request or of this page, not of the image.
-const NOT_THE_IMAGE = new Set([DATA_PENDING, STORAGE_FAILED, "CANCELLED", "LOCAL_SOURCE_CLOSED", "LOCAL_WORKER_FAILED", "LOCAL_FRAME_OUT_OF_RANGE"]);
+const NOT_THE_IMAGE = new Set([DATA_PENDING, STORAGE_FAILED, WORKERS_UNAVAILABLE, "CANCELLED", "LOCAL_SOURCE_CLOSED", "LOCAL_WORKER_FAILED", "LOCAL_FRAME_OUT_OF_RANGE"]);
 
 // A decoder that stopped (no memory, a trap): what the browser says of it.
 const STOPPED = /memory|unreachable|allocation|out of bounds|call stack/i;
@@ -660,7 +660,7 @@ class StudyLink {
     try {
       return await this.source._headerJob(items, priority);
     } catch (error) {
-      if (items.length === 1 || this.closed) return items.map(() => ({ error }));
+      if (items.length === 1 || this.closed || error.code === WORKERS_UNAVAILABLE) return items.map(() => ({ error }));
       return (await Promise.all(items.map((item) => this._headersOf([item], priority)))).flat();
     }
   }
@@ -779,7 +779,14 @@ export class StorageStudySource extends WasmStudySource {
       this._seen = () => document.visibilityState === "visible" && this._links.forEach(({ link }) => link.sync());
       document.addEventListener("visibilitychange", this._seen);
     }
-    await this._link(this.studyUid);
+    try {
+      // Nothing of the study is seen without a decode worker.
+      await Promise.all([this._link(this.studyUid), this._pool.started]);
+    } catch (error) {
+      for (const { link } of this._links.values()) link.close();
+      this._links.clear();
+      throw error;
+    }
     return { studyUid: this.studyUid };
   }
 
