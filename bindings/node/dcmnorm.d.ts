@@ -338,17 +338,30 @@ export interface WsiSlideLayout {
 export declare function describeWsiLayout(filePaths: string[]): Promise<WsiSlideLayout>;
 
 // ---------------------------------------------------------------------------------------------
-// Video: videoFrameCountNote (the addon's; typed here)
+// Video: videoFrameCountNote, videoConversionNote (the addon's; typed here)
 // ---------------------------------------------------------------------------------------------
 
 /**
  * What to know before relying on the frames of a video file: that NumberOfFrames is not the number
  * of frames the video stream holds (the number that counts when the video is converted or
- * rendered), that per-frame attributes describe another number, or that the video is incomplete.
- * Resolves to the text, or `null` if there is nothing to say, the file is no video, or its video
- * stream can't be read. An unreadable file rejects.
+ * rendered), that per-frame attributes describe another number, that only one view of a stereo
+ * video is read or each frame holds both, or that the video is incomplete. Resolves to the text, or
+ * `null` if there is nothing to say, the file is no video, or its video stream can't be read. An
+ * unreadable file rejects.
  *
- * H.264 and HEVC are decoded in full to count their frames with FFmpeg, so this can take time for
- * them; MPEG-2 is counted without decoding.
+ * HEVC is decoded in full to count its frames with FFmpeg, so this can take time for it; MPEG-2
+ * and H.264 are counted without decoding.
  */
 export declare function videoFrameCountNote(filePath: string): Promise<string | null>;
+
+/**
+ * What converting a file to `transferSyntaxUid` changes for good: H.264 (`.102`, `.104`) makes
+ * colour of grey video, with the file's window fixed in or, if it shows next to nothing, ignored,
+ * and an odd Rows or Columns grows by one. Also says if the SOP Class allows grey only, so that
+ * strict readers may refuse the result.
+ * Resolves to the text, or `null` if there is nothing of the kind to say; whether the conversion
+ * works is told by doing it. An unreadable file rejects.
+ *
+ * Only grey video with a window has to be decoded for this.
+ */
+export declare function videoConversionNote(filePath: string, transferSyntaxUid: string): Promise<string | null>;

@@ -428,21 +428,45 @@ pub fn volume_render_view_basis(
     }
 }
 
+/// What a turntable turns about: an axis of the screen, through the render center.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OrbitAxis {
+    /// The front of the volume turns to the image right.
+    #[default]
+    Vertical,
+    /// The front of the volume turns up.
+    Horizontal,
+}
+
 /// Orbits a camera basis by `degrees` about its own screen-vertical axis (`col_dir`), through
-/// the render center - one step of a turntable. Positive angles move the camera toward the image
-/// right.
+/// the render center - one step of a turntable. Positive angles turn the front of the volume to the
+/// image right.
 pub fn orbit_basis(row_dir: Vec3, col_dir: Vec3, degrees: f64) -> (Vec3, Vec3) {
+    orbit_basis_about(OrbitAxis::Vertical, row_dir, col_dir, degrees)
+}
+
+/// [`orbit_basis`] about either axis of the screen.
+pub fn orbit_basis_about(
+    axis: OrbitAxis,
+    row_dir: Vec3,
+    col_dir: Vec3,
+    degrees: f64,
+) -> (Vec3, Vec3) {
     if degrees.abs() < 1e-12 {
         return (row_dir, col_dir);
     }
-    let axis = normalize3(col_dir);
     let (sin, cos) = degrees.to_radians().sin_cos();
-    let v = row_dir;
-    let rotated = add3(
-        add3(scale3(v, cos), scale3(cross3(axis, v), sin)),
-        scale3(axis, dot3(axis, v) * (1.0 - cos)),
-    );
-    (normalize3(rotated), col_dir)
+    let turned = |axis: Vec3, v: Vec3| {
+        let axis = normalize3(axis);
+        normalize3(add3(
+            add3(scale3(v, cos), scale3(cross3(axis, v), sin)),
+            scale3(axis, dot3(axis, v) * (1.0 - cos)),
+        ))
+    };
+    match axis {
+        OrbitAxis::Vertical => (turned(col_dir, row_dir), col_dir),
+        OrbitAxis::Horizontal => (row_dir, turned(row_dir, col_dir)),
+    }
 }
 
 /// Fully resolved volume rendering parameters. Most callers build these with
@@ -558,7 +582,7 @@ pub fn resolve_volume_render_params(
     volume: &Volume,
     options: &VolumeRenderOptions,
 ) -> Result<VolumeRenderParams, VolumeRenderError> {
-    resolve_params(volume, options, false)
+    resolve_params(volume, options, None)
 }
 
 /// Like [`resolve_volume_render_params`], for a turntable: the default output size (and, under
@@ -570,13 +594,24 @@ pub fn resolve_turntable_volume_render_params(
     volume: &Volume,
     options: &VolumeRenderOptions,
 ) -> Result<VolumeRenderParams, VolumeRenderError> {
-    resolve_params(volume, options, true)
+    resolve_turntable_volume_render_params_about(OrbitAxis::Vertical, volume, options)
+}
+
+/// [`resolve_turntable_volume_render_params`] for an orbit about either axis of the screen. Render
+/// its frames with [`orbit_basis_about`].
+pub fn resolve_turntable_volume_render_params_about(
+    axis: OrbitAxis,
+    volume: &Volume,
+    options: &VolumeRenderOptions,
+) -> Result<VolumeRenderParams, VolumeRenderError> {
+    resolve_params(volume, options, Some(axis))
 }
 
 /// One framing point (a corner of the cropped volume) in camera coordinates around the render
 /// center: `u` along image right, `v` along image down, `depth` along the view direction
-/// (negative = toward the camera). For a turntable, `u` and `depth` change with the angle but
-/// `radius = hypot(u, depth)` (the distance from the orbit axis) does not.
+/// (negative = toward the camera). For a turntable about the vertical axis, `u` and `depth` change
+/// with the angle but `radius = hypot(u, depth)` (the distance from the orbit axis) does not; about
+/// the horizontal one the same goes for `v` and `depth`.
 struct FramingPoint {
     u: f64,
     v: f64,
@@ -590,13 +625,13 @@ struct Framing {
     points: Vec<FramingPoint>,
     /// `tan(fov / 2)` for a perspective camera.
     perspective_tan: Option<f64>,
-    orbit: bool,
+    orbit: Option<OrbitAxis>,
 }
 
 impl Framing {
     /// The point's nearest depth: as given, or over an orbit the nearest it ever comes.
     fn near_depth(&self, point: &FramingPoint) -> f64 {
-        if self.orbit {
+        if self.orbit.is_some() {
             -point.radius
         } else {
             point.depth
@@ -607,10 +642,23 @@ impl Framing {
         self.points
             .iter()
             .map(|point| {
-                if self.orbit {
+                if self.orbit == Some(OrbitAxis::Vertical) {
                     point.radius
                 } else {
                     point.u.abs()
+                }
+            })
+            .fold(0.0, f64::max)
+    }
+
+    fn orthographic_half_v(&self) -> f64 {
+        self.points
+            .iter()
+            .map(|point| {
+                if self.orbit == Some(OrbitAxis::Horizontal) {
+                    point.radius
+                } else {
+                    point.v.abs()
                 }
             })
             .fold(0.0, f64::max)
@@ -620,9 +668,8 @@ impl Framing {
     /// `half_height / tan`) sees every point within the vertical field of view - and stays
     /// outside the volume.
     fn half_v(&self) -> f64 {
-        let orthographic = self.points.iter().map(|p| p.v.abs()).fold(0.0, f64::max);
         let Some(tan) = self.perspective_tan else {
-            return orthographic;
+            return self.orthographic_half_v();
         };
         // |v| / (distance + near_depth) <= tan  <=>  distance >= |v| / tan - near_depth.
         let mut distance: f64 = 0.0;
@@ -630,7 +677,13 @@ impl Framing {
         let mut extent: f64 = 0.0;
         for point in &self.points {
             let near = self.near_depth(point);
-            distance = distance.max(point.v.abs() / tan - near);
+            distance = distance.max(if self.orbit == Some(OrbitAxis::Horizontal) {
+                // The circle that the point travels lies in the field of view once the tangent
+                // from the eye does: radius / distance <= sin(fov / 2).
+                point.radius * (1.0 + 1.0 / (tan * tan)).sqrt()
+            } else {
+                point.v.abs() / tan - near
+            });
             nearest = nearest.max(-near);
             extent = extent.max(point.radius).max(point.v.abs());
         }
@@ -652,12 +705,12 @@ impl Framing {
             if distance + self.near_depth(point) <= 1e-6 * distance.max(1.0) {
                 return None;
             }
-            let projected = if self.orbit {
+            let projected = if self.orbit == Some(OrbitAxis::Vertical) {
                 // The widest the point ever looks over the orbit: the tangent from the eye to
                 // the circle it travels, projected onto the center plane.
                 point.radius * distance / (distance * distance - point.radius * point.radius).sqrt()
             } else {
-                point.u.abs() * distance / (distance + point.depth)
+                point.u.abs() * distance / (distance + self.near_depth(point))
             };
             half = half.max(projected);
         }
@@ -668,7 +721,7 @@ impl Framing {
 fn resolve_params(
     volume: &Volume,
     options: &VolumeRenderOptions,
-    orbit_framing: bool,
+    orbit: Option<OrbitAxis>,
 ) -> Result<VolumeRenderParams, VolumeRenderError> {
     let mode = VolumeRenderMode::parse(options.mode.as_deref().unwrap_or("composite"))?;
     let composite = mode == VolumeRenderMode::Composite;
@@ -783,19 +836,24 @@ fn resolve_params(
             .iter()
             .map(|corner| {
                 let rel = sub3(*corner, center);
-                let (u, depth) = (dot3(rel, row_dir), dot3(rel, view_dir));
+                let (u, v) = (dot3(rel, row_dir), dot3(rel, col_dir));
+                let depth = dot3(rel, view_dir);
+                let radius = match orbit {
+                    Some(OrbitAxis::Horizontal) => v.hypot(depth),
+                    _ => u.hypot(depth),
+                };
                 FramingPoint {
                     u,
-                    v: dot3(rel, col_dir),
+                    v,
                     depth,
-                    radius: u.hypot(depth),
+                    radius,
                 }
             })
             .collect(),
         perspective_tan: options
             .perspective_fov_deg
             .map(|fov| (fov.to_radians() / 2.0).tan()),
-        orbit: orbit_framing,
+        orbit,
     };
     let half_v = framing.half_v();
 

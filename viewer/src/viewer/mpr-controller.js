@@ -666,11 +666,17 @@ class MprController {
     const renderer = this.gpuRenderer;
     if (!renderer || !renderer.volumeMeta || !this.vrPreset) return;
     if (!this._holdsSelectedVolume()) return this._reloadSelectedVolume();
+    renderer.drawVolume(this._volumeDraw(quality === "interactive"));
+    this.controller.showGpuCanvas();
+  }
+
+  // What the renderer needs to draw the volume as the pane has it now.
+  _volumeDraw(interactive) {
+    const renderer = this.gpuRenderer;
     const preset = this.vrPreset;
-    const interactive = quality === "interactive";
     const windowCenter = this.windowCenter != null ? this.windowCenter : renderer.volumeMeta.defaultWindowCenter;
     const windowWidth = this.windowWidth != null ? this.windowWidth : renderer.volumeMeta.defaultWindowWidth;
-    renderer.drawVolume({
+    return {
       origin: this.origin,
       rowDir: this.rowDir,
       colDir: this.colDir,
@@ -690,8 +696,39 @@ class MprController {
       cropMin: this.vrCrop.min,
       cropMax: this.vrCrop.max,
       clipPlane: this._volumeClipPlane(),
-    });
-    this.controller.showGpuCanvas();
+    };
+  }
+
+  // The volume as the pane shows it now, for Save Movie (movie-save.js), or null when there is none:
+  // {width, height, draw(axis, degrees) -> the canvas, restore()}. draw() turns that view about the screen's vertical or
+  // horizontal axis, at full quality and in the size of the canvas now, whatever the pane's view and size become since;
+  // it throws once the volume is gone. restore() draws the pane's own view again.
+  holdVolumeView() {
+    const renderer = this.gpuRenderer;
+    if (!this.isVolumeRendering() || !this.gpuMode || !this.vrPreset || !renderer || !renderer.volumeMeta || !this._holdsSelectedVolume()) return null;
+    this.settleVolume();
+    const view = { ...this._volumeDraw(false) };
+    const { canvas, volumeTexture } = renderer;
+    const { width, height } = canvas;
+    const held = () => !renderer.disposed && renderer.volumeTexture === volumeTexture;
+    return {
+      width,
+      height,
+      draw: (axis, degrees) => {
+        if (!held()) throw new Error("The volume is no longer shown, so no movie was saved.");
+        if (canvas.width !== width || canvas.height !== height) Object.assign(canvas, { width, height });
+        renderer.useCanvasSize();
+        const { rowDir, colDir } = view;
+        const turned = axis === "horizontal" ? { colDir: mprNormalize(mprRotateAboutAxis(colDir, rowDir, degrees)) } : { rowDir: mprNormalize(mprRotateAboutAxis(rowDir, colDir, degrees)) };
+        renderer.drawVolume({ ...view, ...turned });
+        return canvas;
+      },
+      restore: () => {
+        if (this.controller.destroyed || renderer !== this.gpuRenderer || !held()) return;
+        renderer.resize();
+        this._drawGpuVolume("full");
+      },
+    };
   }
 
   // ---- Availability ----

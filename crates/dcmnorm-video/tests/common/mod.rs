@@ -2,13 +2,16 @@
 //! numbers drawn in them; decoding, and cutting and changing MPEG-2 streams.
 #![allow(dead_code)]
 
+pub mod h264;
+
 use std::ops::Range;
 use std::path::PathBuf;
 
 use dcmnorm_video::{
-    decode_frames, decode_segment, index, Frame, FrameStatus, Limits, Samples, VideoCodec,
+    decode_frames, decode_segment, index, Frame, FrameStatus, Limits, Plane, Samples, VideoCodec,
     VideoError, VideoIndex,
 };
+use sha2::{Digest, Sha256};
 
 pub struct Clip {
     pub data: Vec<u8>,
@@ -37,10 +40,36 @@ pub fn clip(name: &str) -> Clip {
     Clip { data, entry }
 }
 
+pub fn sha256(data: &[u8]) -> String {
+    let digest = Sha256::digest(data);
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A frame's planes, one after another; samples above 8 bits as two bytes, the low one first.
+pub fn bytes(frame: &Frame) -> Vec<u8> {
+    let mut out = Vec::new();
+    for plane in &frame.planes {
+        match &plane.samples {
+            Samples::U8(samples) => out.extend(samples),
+            Samples::U16(samples) => out.extend(samples.iter().flat_map(|v| v.to_le_bytes())),
+        }
+    }
+    out
+}
+
+/// As scripts/video-reference.py takes it.
+pub fn hash(frame: &Frame) -> String {
+    sha256(&bytes(frame))
+}
+
 /// The frame number drawn in the top 16 rows (see make_clips.py): block `b` of 16x16 luma pixels
 /// from the left is white if bit `b` is set, else black. Panics when a block is neither.
 pub fn read_marker(frame: &Frame) -> u16 {
-    let y = &frame.planes[0];
+    read_marker_of(&frame.planes[0])
+}
+
+/// [`read_marker`] on the luma plane alone.
+pub fn read_marker_of(y: &Plane) -> u16 {
     let Samples::U8(samples) = &y.samples else {
         panic!("markers are only drawn in 8-bit clips");
     };
@@ -197,8 +226,14 @@ pub fn assert_good_means_good(what: &str, stream: &[u8], plain: &[Frame]) -> Vec
     frames.iter().map(is_damaged).collect()
 }
 
-/// Checks what must hold for the index of any stream, however damaged.
+/// Checks what must hold for the index of any MPEG-2 stream, however damaged.
 pub fn assert_index_holds(ix: &VideoIndex, stream_len: usize) {
+    assert_units_hold(ix, stream_len);
+    assert_references_inside(ix);
+}
+
+/// Checks what must hold for the index of any stream of any codec, however damaged.
+pub fn assert_units_hold(ix: &VideoIndex, stream_len: usize) {
     let mut seen = vec![false; ix.units.len()];
     for u in &ix.units {
         let shown = seen.get_mut(u.display_index as usize);
@@ -211,7 +246,6 @@ pub fn assert_index_holds(ix: &VideoIndex, stream_len: usize) {
     let last = ix.units.last().unwrap();
     assert!(last.offset + last.len <= stream_len);
     assert_frames_cover(ix);
-    assert_references_inside(ix);
 }
 
 pub fn assert_frames_cover(ix: &VideoIndex) {
@@ -230,7 +264,8 @@ pub fn assert_frames_cover(ix: &VideoIndex) {
 }
 
 /// Every frame of a segment has its units, and the references they predict from (the last
-/// reference before a P, the last two before a B), inside the segment's `units`.
+/// reference before a P, the last two before a B), inside the segment's `units`. Only for MPEG-2:
+/// in H.264 a picture behind an IDR picture may do with that one alone.
 pub fn assert_references_inside(ix: &VideoIndex) {
     for seg in &ix.segments {
         for u in seg.units.clone() {
@@ -288,4 +323,26 @@ pub fn with_sequence_matrix(data: &[u8], n: usize, value: u8) -> Vec<u8> {
         header.push(matrix[i] << 1 | next);
     }
     [&data[..at], &header, &data[at + 12..]].concat()
+}
+
+// ---- Random damage ---------------------------------------------------------------------------
+
+/// A small generator whose state depends on the seed and the mutation's number alone, so that one
+/// mutation can be repeated without those before it.
+pub struct Random(u64);
+
+impl Random {
+    pub fn new(seed: u64, number: u32) -> Self {
+        // Not the constant below, or each mutation would repeat the numbers of the one before.
+        Random(seed ^ u64::from(number).wrapping_mul(0xD6E8_FEB8_6659_FD93))
+    }
+
+    /// The next number below `limit` (SplitMix64).
+    pub fn below(&mut self, limit: usize) -> usize {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        ((z ^ (z >> 31)) % limit as u64) as usize
+    }
 }

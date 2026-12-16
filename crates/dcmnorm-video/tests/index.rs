@@ -210,14 +210,29 @@ fn no_video_is_an_error() {
 }
 
 #[test]
-fn h264_and_hevc_are_unsupported() {
+fn what_this_build_cannot_index_is_unsupported() {
     let (stream, _) = stream_of("mpeg2/ipb_closed.m2v");
-    for codec in [VideoCodec::H264, VideoCodec::Hevc] {
+    let refused = [
+        VideoCodec::Hevc,
+        #[cfg(not(feature = "video-h264"))]
+        VideoCodec::H264,
+    ];
+    for codec in refused {
         assert!(matches!(
             index(&stream, codec, &Limits::default()),
             Err(VideoError::Unsupported(_))
         ));
     }
+}
+
+#[cfg(feature = "video-h264")]
+#[test]
+fn mpeg2_is_no_h264() {
+    let (stream, _) = stream_of("mpeg2/ipb_closed.m2v");
+    assert!(matches!(
+        index(&stream, VideoCodec::H264, &Limits::default()),
+        Err(VideoError::Damaged { .. })
+    ));
 }
 
 // ---- header-only streams built here -----------------------------------------------------

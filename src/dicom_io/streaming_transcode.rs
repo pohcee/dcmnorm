@@ -1528,7 +1528,7 @@ fn swap_u16_bytes(bytes: &mut [u8]) {
 /// Temporary file created alongside `output_path` and atomically renamed into place on success.
 /// Removes itself automatically on drop if an error occurs before [`Self::persist`], and makes
 /// in-place `--overwrite` (`input_path == output_path`) completely safe.
-struct TempOutputFile {
+pub(super) struct TempOutputFile {
     path: PathBuf,
     file: Option<File>,
     persisted: bool,
@@ -1539,11 +1539,11 @@ impl TempOutputFile {
         self.file.as_ref().expect("temp file still open")
     }
 
-    fn file_mut(&mut self) -> &mut File {
+    pub(super) fn file_mut(&mut self) -> &mut File {
         self.file.as_mut().expect("temp file still open")
     }
 
-    fn create_next_to(output_path: &Path) -> Result<Self, WriteError> {
+    pub(super) fn create_next_to(output_path: &Path) -> Result<Self, WriteError> {
         #[cfg(windows)]
         {
             use std::os::windows::ffi::OsStrExt;
@@ -1599,7 +1599,7 @@ impl TempOutputFile {
         })
     }
 
-    fn persist(mut self, target: &Path) -> Result<(), WriteError> {
+    pub(super) fn persist(mut self, target: &Path) -> Result<(), WriteError> {
         // Close the file handle before renaming (required on Windows).
         let temp_path = self.path.clone();
         self.persisted = true;

@@ -1,7 +1,9 @@
 # Sources of the video test clips
 
 Synthetic clips are made by `make_clips.py` (see `make.sh`): numpy patterns, encoded by FFmpeg in
-the Docker image (two clips by our own writer, see the end), then wrapped as DICOM. They contain no patient data and carry no licence
+the Docker image (two clips by our own writer, see the end), then wrapped as DICOM. The image is
+pinned: the base image by digest, the packages from the Debian archive as of 2026-11-23 (FFmpeg
+7.1.5, x264 0.164, x265 4.1), so the same bytes come out whenever it is built. They contain no patient data and carry no licence
 restriction.
 
 ## Real clips
@@ -43,3 +45,59 @@ test-only encoder written from ISO/IEC 13818-2, codes the `endoscopy` pattern by
 
 The writer knows which pictures it meant; `make_clips.py` writes a clip only if FFmpeg decodes it
 without complaint to those pictures (within IDCT rounding).
+
+## H.264 and HEVC
+
+`h264/*` (except `h264_small`, made earlier) and `hevc/hevc_small` are synthetic too: the patterns of
+`make_clips.py` through libx264 (libx265 for HEVC), one thread, bitexact, 352x288 at 25 fps and 36
+frames unless the row says otherwise. Each row lists what the stream must hold (`expect`) and the
+script reads it back from the stream's headers, so no clip silently loses the feature it is for.
+
+- `h264_cabac`, `h264_cavlc`, `h264_open_gop`, `h264_one_keyframe`, `h264_intra`, `h264_slices`,
+  `h264_weighted` (a fade with explicit weights in P and implicit in B), `h264_mbaff`, `h264_hd`
+  (1920x1080 coded as 1088 lines, cropped), `h264_full_range_709` (full range and BT.709 signalled
+  in the VUI, samples as made) and the `.ts` and `.mp4` versions of `h264_open_gop` (encoded again
+  into the container, as FFmpeg cannot timestamp a raw stream with open GOPs).
+- `h264_grey` (4:0:0) and `h264_422_10bit` (4:2:2, 10 bits) are wrapped as transfer syntax `.102`
+  with the attributes of that syntax (8 bits, YBR_PARTIAL_420, or MONOCHROME2): mislabelled on
+  purpose, not valid DICOM.
+  `h264_grey` is full range (FFmpeg's `gray` format is, and x264 signals it), the
+  others apart from `h264_full_range_709` limited range.
+- Damaged: `h264_truncated` (`h264_cabac` cut at 60%), `h264_flipped` (three bytes changed in one
+  non-reference B picture), `h264_lost_slice` (the second slice of one non-reference B picture of
+  `h264_slices`) and `h264_lost_reference` (one P picture of `h264_cabac` removed). `damaged_frames`
+  are output positions: the picture hurt, and every picture whose reference lists hold a damaged
+  one, worked out from the clean stream by `h264_structure.py`. FFmpeg's output is no evidence of
+  what is sound, it hides damage; it only has to equal the clean decode at every frame not listed.
+- `decoded_sha256` of H.264 clips: see `make_clips.py`'s docstring (FFmpeg's frames; 16-bit
+  little-endian samples above 8 bits; luma only for 4:0:0; null for a damaged frame).
+- FFmpeg cannot write field pictures (PAFF). The only streams with them here are the `jm_field_*` of
+  the next section. The JVT conformance streams of `scripts/video-conformance.py` (downloaded, never
+  committed) cover field coding in full.
+- `hevc/hevc_small.mp4` (64x64, 5 frames) only proves that FFmpeg is linked into the test binaries.
+
+### `h264/upstream/`
+
+- Source: the `testdata` folder of rust_h264, https://github.com/roticv/rust_h264 , commit
+  64363352b2796624da4d86b7b4ee3ff2ba9f69e7 (version 0.6.1)
+- Author: roticv and contributors
+- Licence: MIT OR Apache-2.0, as the repository's; the texts are
+  `crates/dcmnorm-video/LICENSE-rust_h264-MIT` and `LICENSE-rust_h264-APACHE`.
+- Content: small synthetic patterns, no real pictures. Not in `manifest.json`, not wrapped as DICOM;
+  `crates/dcmnorm-video/tests/h264_upstream.rs` reads them and has the hashes of the pictures, which
+  are FFmpeg's.
+  - `jm_*`: made with JM, the reference encoder: field pictures (`jm_field_*`), long-term
+    references, explicit weights in B slices, I_PCM, picture order count types 1 and 2.
+    `jm_field_crop` is upstream's `crop_field.h264`.
+  - `unsupported_*`: 4:4:4, 9 bits and lossless, which we refuse.
+  - `fuzz/`: damaged streams that once made upstream's decoder panic. Those that upstream has with
+    length prefixes are converted to start codes here. One of 120 kB
+    (`bug15_cabac_ipcm_frame_overrun`) is left out.
+
+## Our own H.264 encoder
+
+- `encoder/*.h264`: streams that `dcmnorm-video` made of the patterns in
+  `crates/dcmnorm-video/tests/h264_encode.rs` (synthetic, no real pictures). That test makes them
+  again and compares. Not in `manifest.json`.
+- `encoder/decoded.sha256`: hashes of the frames that FFmpeg 7.1 decodes from them, checked again by
+  `scripts/video-h264-encode.py`. Nothing here came out of our own decoder.

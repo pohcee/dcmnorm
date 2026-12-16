@@ -66,6 +66,7 @@ class GpuVolumeRenderer {
     this._stackSchedule = null;
     // The current stack's layer reader when it comes in slabs (GpuSlabLayerReader), else null.
     this._stackReader = null;
+    this._stackPlaying = false; // setStackPlaying
     this._stackLayerWaiters = [];
     this._wakeUploadSlice = null;
     this._lastDraw = null; // { method, params } of the draw this canvas shows now - see redrawLast
@@ -847,11 +848,32 @@ class GpuVolumeRenderer {
   prioritizeStackLayer(layer) {
     if (!this._stackSchedule || this._stackSchedule.complete) return;
     this._stackSchedule.setCenter(layer);
+    this._releaseUnwantedLayerWaiters();
     if (this._stackReader && this._stackReader.wake) this._stackReader.wake();
   }
 
+  // Whether the pane plays a video: the current stack, and one to come, then read ahead of the layer on screen.
+  setStackPlaying(playing) {
+    this._stackPlaying = !!playing;
+    if (!this._stackSchedule) return;
+    this._stackSchedule.setPlaying(playing);
+    this._releaseUnwantedLayerWaiters();
+  }
+
+  // Only the window around the layer on screen goes up in a windowed stack: whoever waits for a layer that the reader has
+  // scrolled away from would wait for ever.
+  _releaseUnwantedLayerWaiters() {
+    const schedule = this._stackSchedule;
+    if (!schedule.windowed || this._stackLayerWaiters.length === 0) return;
+    const wanted = schedule.window();
+    const waiters = this._stackLayerWaiters;
+    this._stackLayerWaiters = waiters.filter((waiter) => wanted.has(waiter.layer));
+    for (const waiter of waiters) if (!wanted.has(waiter.layer)) waiter.resolve(false);
+  }
+
   // Resolves true as soon as `layer` of the current stack is uploaded (at once if it already is),
-  // false when that stack is cancelled, replaced or disposed first. Moves the layer to the front
+  // false when that stack is cancelled, replaced or disposed first, or the window of a windowed one moves away from the
+  // layer. Moves the layer to the front
   // of the upload and starts the next slice now rather than at the next animation frame.
   whenStackLayerUploaded(layer) {
     if (!this.stackTexture || !this.stackMeta) return Promise.resolve(false);
@@ -912,6 +934,7 @@ class GpuVolumeRenderer {
     const gl = this.gl;
     const texture = gl.createTexture();
     const schedule = new GpuStackLayerSchedule(meta.depth, firstLayer, { slots });
+    schedule.setPlaying(this._stackPlaying);
     const allocated = { ...meta, depth: schedule.slots };
     // Out of GPU memory is only reported through getError: clear what earlier calls left,
     // so what is read below belongs to this stack.
@@ -1044,6 +1067,11 @@ class GpuVolumeRenderer {
       this.canvas.height = displayHeight;
     }
     if (!this._shared) gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+  }
+
+  // Draws at the size that the canvas has, for one that is on no page (movie-save.js), instead of resize().
+  useCanvasSize() {
+    if (!this._shared) this.gl.viewport(0, 0, this.canvas.width, this.canvas.height);
   }
 
   // Shared mode: the shared canvas covers this pane's size and its viewport is set to it; false while the context is
@@ -2466,6 +2494,7 @@ class GpuStackLayerSchedule {
     this.slotOfLayer = this.windowed ? new Int32Array(this.depth).fill(-1) : null;
     this.layerInSlot = this.windowed ? new Int32Array(this.slots).fill(-1) : null;
     this.closed = false;
+    this.playing = false; // setPlaying
     this._workWaiters = [];
     this.center = 0;
     this.setCenter(center);
@@ -2484,6 +2513,23 @@ class GpuStackLayerSchedule {
     this._wake();
   }
 
+  // While the pane plays a video, the layers to come are wanted first, around the end to the first ones (it loops), and a
+  // quarter of the window stays behind the centre. Otherwise it is outward from the centre, the same on both sides.
+  setPlaying(playing) {
+    if (this.playing === !!playing) return;
+    this.playing = !!playing;
+    this._wake();
+  }
+
+  // The place of a layer in the order in which the layers are wanted, 0 for the centre.
+  rank(layer) {
+    const c = this.center;
+    if (!this.playing) return 2 * Math.abs(layer - c) + (layer < c ? 1 : 0);
+    const ahead = (layer - c + this.depth) % this.depth;
+    const kept = Math.ceil(this.slots * 0.75);
+    return ahead < kept ? ahead : kept + (this.depth - 1 - ahead);
+  }
+
   isUploaded(layer) {
     return layer >= 0 && layer < this.depth && this.uploaded[layer] === 1;
   }
@@ -2499,6 +2545,11 @@ class GpuStackLayerSchedule {
     const c = this.center;
     let count = 0;
     if (this.depth === 0 || limit <= 0) return;
+    if (this.playing) {
+      const kept = Math.ceil(this.slots * 0.75);
+      for (let n = 0; n < this.depth && n < limit; n++) yield n < kept ? (c + n) % this.depth : (c - 1 - (n - kept) + this.depth) % this.depth;
+      return;
+    }
     yield c;
     count++;
     for (let step = 1; step < this.depth && count < limit; step++) {
@@ -2511,6 +2562,11 @@ class GpuStackLayerSchedule {
         if (++count >= limit) return;
       }
     }
+  }
+
+  // The layers that belong on the GPU with this centre.
+  window() {
+    return new Set(this._outward(this.slots));
   }
 
   // -1 when every layer is in (windowed: every layer of the window).
@@ -2545,8 +2601,7 @@ class GpuStackLayerSchedule {
     }
     if (slot < 0) {
       // Farthest first; at equal distance the one before the centre (it comes after the one past it in upload order).
-      const rank = (l) => 2 * Math.abs(l - this.center) + (l < this.center ? 1 : 0);
-      for (let i = 0; i < this.slots; i++) if (slot < 0 || rank(this.layerInSlot[i]) > rank(this.layerInSlot[slot])) slot = i;
+      for (let i = 0; i < this.slots; i++) if (slot < 0 || this.rank(this.layerInSlot[i]) > this.rank(this.layerInSlot[slot])) slot = i;
       const evicted = this.layerInSlot[slot];
       this.slotOfLayer[evicted] = -1;
       if (this.uploaded[evicted]) {
@@ -2677,7 +2732,7 @@ function gpuConvertRgbSlab(meta, response, range, layerLength) {
 // let go once all its layers went up, or when more than maxHeld are held (the one farthest from the
 // layer on screen). A failed slab rejects the next prepare (error.slabFetchFailed).
 class GpuSlabLayerReader {
-  constructor(source, { schedule, convert, maxInFlight = 2, maxHeld = 3 }) {
+  constructor(source, { schedule, convert, maxInFlight = source.maxInFlight || 2, maxHeld = source.maxHeld || 3 }) {
     this.source = source;
     this.schedule = schedule;
     this.convert = convert;
@@ -2740,11 +2795,17 @@ class GpuSlabLayerReader {
       let far = null;
       for (const [index] of ready) {
         if (index === centerSlab) continue;
-        if (far == null || Math.abs(index - centerSlab) > Math.abs(far - centerSlab)) far = index;
+        if (far == null || this._distance(index, centerSlab) > this._distance(far, centerSlab)) far = index;
       }
       if (far == null) return;
       this.slabs.delete(far);
     }
+  }
+
+  _distance(index, centerSlab) {
+    if (!this.schedule.playing) return Math.abs(index - centerSlab);
+    const { start, count } = this.range(index);
+    return Math.min(this.schedule.rank(start), this.schedule.rank(start + count - 1));
   }
 
   isLocal(layer) {

@@ -14,8 +14,9 @@ hashes written here: one SHA-256 per frame, over its planes one after another.
 The bar is 50 dB PSNR on every plane of every frame. The standards define the inverse DCT exactly
 but let a decoder round it, and over a long run of P pictures such errors add up. So FFmpeg uses its
 floating-point transform here (`-idct faani`), the closest to the definition: its integer ones
-drift, also away from each other. A clip whose frame count or size differs fails too. Clips with
-damaged frames are left out, because FFmpeg hides damage and we report it.
+drift, also away from each other. H.264 leaves nothing to round, so there every sample must be the
+same. A clip whose frame count or size differs fails too. Clips with damaged frames are left out,
+because FFmpeg hides damage and we report it.
 
 Then our encoder gets the frames of every clip, and some made here: of odd sizes, at the finest and the
 coarsest quantiser, and noise that hits the bit rate limit. FFmpeg must decode its streams without a
@@ -39,8 +40,10 @@ CLIPS = REPO_ROOT / "test" / "files" / "video"
 MANIFEST = CLIPS / "manifest.json"
 IMAGE = "dcmnorm-video-clips"  # as in test/files/video/make.sh
 BAR = 50.0
-# The codecs our decoder handles so far. Every clip of theirs is 8-bit 4:2:0.
-CODECS = ["mpeg2"]
+# The codecs our decoder handles so far.
+CODECS = ["mpeg2", "h264"]
+# Those that have one right result.
+EXACT = ["h264"]
 # Those that we also encode.
 ENCODED = ["mpeg2"]
 # What FFmpeg can find wrong with a stream; one thread, or it warns about pictures of few slices.
@@ -72,26 +75,29 @@ def build() -> Path:
     return Path(next(path for path in built if path)).parent
 
 
-def ffmpeg_decode(clip: Path, folder: Path, *options: str) -> bytes:
-    """The samples FFmpeg decodes, planar 4:2:0, frame after frame. A warning is an error."""
+def ffmpeg_decode(clip: Path, folder: Path, *options: str, output: list[str] = []) -> bytes:
+    """The samples FFmpeg decodes, planar, in the format of the stream, frame after frame. A warning
+    is an error."""
     # Taken as 100 frames a second, because it warns when its output has under 1000 bits a second.
     run([
         "docker", "run", "--rm", "--network", "none", "-u", f"{os.getuid()}:{os.getgid()}",
         "-v", f"{clip.parent}:/clips:ro", "-v", f"{folder}:/out", IMAGE,
         "ffmpeg", *options, "-nostdin", "-y", "-idct", "faani", "-r", "100", "-i", f"/clips/{clip.name}",
-        "-f", "rawvideo", "-pix_fmt", "yuv420p", "-fps_mode", "passthrough", "/out/ffmpeg.yuv",
+        *output, "-f", "rawvideo", "-fps_mode", "passthrough", "/out/ffmpeg.yuv",
     ])
     return (folder / "ffmpeg.yuv").read_bytes()
 
 
 def decode(programs: Path, entry: dict, folder: Path) -> tuple[bytes, bytes]:
-    """The clip's samples from our decoder and from FFmpeg, planar 4:2:0, frame after frame."""
+    """The clip's samples from our decoder and from FFmpeg, planar, frame after frame."""
     ours = folder / "ours.yuv"
     said = run([str(programs / "video_frames"), str(CLIPS / entry["file"]), entry["codec"], "--planes", str(ours)])
     size = f"{entry['width']} {entry['height']} {entry['frames']}"
     if said.strip() != size:
         raise RuntimeError(f"we decode {said.strip()} (width height frames), the manifest says {size}")
-    return ours.read_bytes(), ffmpeg_decode(CLIPS / entry["file"], folder, "-v", "error")
+    # FFmpeg makes up chroma for grey streams.
+    output = ["-pix_fmt", "gray"] if entry["chroma"] == "400" else []
+    return ours.read_bytes(), ffmpeg_decode(CLIPS / entry["file"], folder, "-v", "error", output=output)
 
 
 def encode(programs: Path, entry: dict, frames: bytes, folder: Path) -> tuple[bytes, bytes]:
@@ -143,16 +149,19 @@ def patterns(clips: dict) -> list[tuple[dict, bytes]]:
 
 
 def psnr(ours: bytes, theirs: bytes) -> float:
-    if ours == theirs:
-        return math.inf
+    """Of planes that differ."""
     total = sum(map(SQUARES.__getitem__, map(sub, ours, theirs)))
     return 10 * math.log10(255 * 255 * len(ours) / total)
 
 
 def compare(entry: dict, ours: bytes, theirs: bytes) -> tuple[list[float], list[str]]:
-    """The lowest PSNR of each plane over all frames, and the hash of each of our frames."""
-    luma = entry["width"] * entry["height"]
-    chroma = ((entry["width"] + 1) // 2) * ((entry["height"] + 1) // 2)
+    """The lowest PSNR of each plane over all frames, and the hash of each of our frames. Planes that
+    differ of a codec in EXACT count as 0 dB."""
+    sample_bytes = 2 if entry.get("bit_depth", 8) > 8 else 1
+    luma = entry["width"] * entry["height"] * sample_bytes
+    half_width, half_height = (entry["width"] + 1) // 2, (entry["height"] + 1) // 2
+    rows = {"400": 0, "420": half_height, "422": entry["height"]}[entry.get("chroma", "420")]
+    chroma = half_width * rows * sample_bytes
     frame = luma + 2 * chroma
     if len(theirs) != frame * entry["frames"]:
         raise RuntimeError(f"FFmpeg decodes {len(theirs) / frame:g} frames of this size, not {entry['frames']}")
@@ -164,7 +173,9 @@ def compare(entry: dict, ours: bytes, theirs: bytes) -> tuple[list[float], list[
         hashes.append(hashlib.sha256(ours[start : start + frame]).hexdigest())
         ends = [start, start + luma, start + luma + chroma, start + frame]
         for plane, (a, b) in enumerate(zip(ends, ends[1:])):
-            lowest[plane] = min(lowest[plane], psnr(ours[a:b], theirs[a:b]))
+            if ours[a:b] != theirs[a:b]:
+                worse = 0.0 if entry.get("codec") in EXACT else psnr(ours[a:b], theirs[a:b])
+                lowest[plane] = min(lowest[plane], worse)
     return lowest, hashes
 
 

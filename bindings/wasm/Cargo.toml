@@ -8,7 +8,7 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-dcmnorm = { path = "../..", default-features = false, features = ["jpeg-ls-codec", "jpeg-xl-codec", "jpeg2000-openjpeg-encode", "video-codec"] }
+dcmnorm = { path = "../..", default-features = false, features = ["jpeg-ls-codec", "jpeg-xl-codec", "jpeg2000-openjpeg-encode", "video-codec", "video-h264"] }
 dcmnorm-core = { path = "../../crates/dcmnorm-core" }
 dcmnorm-dictionary = { path = "../../crates/dcmnorm-dictionary" }
 dcmnorm-object = { path = "../../crates/dcmnorm-object" }

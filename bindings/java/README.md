@@ -154,10 +154,16 @@ than crashing the JVM - every entry point runs the actual dcmnorm call through R
   ask `videoFrameCountNote` about the file first if you need to know about missing frames.
 - `Dcmnorm.videoFrameCountNote(filePath) -> String` - what to know before relying on the frames of
   a video: that NumberOfFrames is not the number the video stream holds (the one that counts when
-  converting or rendering), that per-frame attributes are for another number, or that the video is
-  incomplete. `null` if there is nothing to say, the file is no video, or its stream can't be
-  read; an unreadable file throws `DcmnormException`. H.264 and HEVC are decoded in full to count
-  their frames, so it can take time for them; MPEG-2 is counted without decoding.
+  converting or rendering), that per-frame attributes are for another number, that only one view of
+  a stereo video is read or each frame holds both, or that the video is incomplete. `null` if there
+  is nothing to say, the file is no video, or its stream can't be read; an unreadable file throws
+  `DcmnormException`. HEVC is decoded in full to count its frames, so it can take time for it;
+  MPEG-2 and H.264 are counted without decoding.
+- `Dcmnorm.videoConversionNote(filePath, transferSyntaxUid) -> String` - what converting to that transfer syntax changes
+  for good: H.264 (`.102`, `.104`) makes colour of grey video, with the file's window fixed in or, if
+  it shows next to nothing, ignored, and an odd Rows or Columns grows by one. Also says if the SOP
+  Class allows grey only, so that strict readers may refuse the result. `null` if there is nothing
+  of the kind to say; an unreadable file throws `DcmnormException`.
 - `Dcmnorm.checkDicom(filePath) -> boolean`.
 - `Dcmnorm.writeDicomdir(List<DicomdirEntry> entries, outputPath[, WriteDicomdirOptions]) -> WriteDicomdirResult`
   - writes a DICOMDIR (Media Storage Directory, Explicit VR Little Endian) for a File-set, the
@@ -210,7 +216,7 @@ options, not results" below for why only the options side of this binding leans 
   separate metadata call; `getSelectedOverlayIndex()` says which one (if any) is actually in
   `getData()`.
 - `Dcmnorm.renderMovie(filePath[, RenderMovieOptions]) -> RenderedMovie` - renders every frame of
-  a multiframe instance to an MP4 (requires `ffmpeg` on `PATH`). Does not currently support the
+  a multiframe instance to an H.264 MP4. Does not currently support the
   overlay options `renderFrame` does.
 - **Region of interest**: `RenderFrameOptions`, `RenderMovieOptions`, `RenderParams` (for
   `renderImage`/`renderPixels`) and `ReformatParams` all take `region(x, y, width, height)` (or
@@ -553,15 +559,15 @@ fallback to a smaller one; nothing native is committed):
   `packaging/macos-link.py` as the linker and `packaging/portable-cc` on `PATH`, staged by
   `stage-native.py`.
 - **Windows**: `cargo build -p dcmnorm-java --no-default-features --features
-  ffmpeg-codec-linked,jpeg-ls-codec,jpeg-xl-codec,jpeg2000-openjpeg-encode,video-codec` against vcpkg's static
+  ffmpeg-codec-linked,jpeg-ls-codec,jpeg-xl-codec,jpeg2000-openjpeg-encode,video-codec,video-h264` against vcpkg's static
   FFmpeg (`.github/actions/ffmpeg-vcpkg`); fails if the DLL imports an FFmpeg DLL.
 
 `check-natives.sh <classifier> [<dcmtalk>]` then packages the API jar and that classifier's natives
 jar and runs, with nothing on `java.library.path`, `NativeLoaderTest`, `LoadCheck` (a parse, an
-MPEG-2 round trip and an H.264 decode from the jar's library, run with the directories that hold
+MPEG-2 round trip and an HEVC decode from the jar's library, run with the directories that hold
 an `ffmpeg` command taken off `PATH`, so the decode proves FFmpeg is linked in) and, on Linux, the
 full `Smoke` test against `dcmtalk`.
-Locally, for Linux x86_64 (Docker, a JDK 11+ and Maven; `Smoke` also needs the `ffmpeg` command):
+Locally, for Linux x86_64 (Docker, a JDK 11+ and Maven):
 
 ```sh
 bindings/java/build-in-docker.sh

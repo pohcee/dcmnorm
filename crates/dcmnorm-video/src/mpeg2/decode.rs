@@ -15,11 +15,11 @@ use super::vlc::{
     coded_block_pattern, coefficient, dc_difference, first_coefficient, macroblock,
     macroblock_address_increment, macroblock_type, CoefficientTable, Syntax, TABLE_ONE, TABLE_ZERO,
 };
-use super::{check_repeat, color_of, HeadersInForce, Info, MatrixSource};
+use super::{check_repeat, color_of, HeadersInForce, Info, MatrixSource, StreamHeaders};
 use crate::bits::BitReader;
 use crate::{
-    AccessUnit, ChromaFormat, ColorInfo, Frame, FrameStatus, Plane, Samples, Segment, VideoError,
-    VideoIndex,
+    AccessUnit, ChromaFormat, ColorInfo, Frame, FrameStatus, Headers, Plane, Samples, Segment,
+    VideoError, VideoIndex,
 };
 
 /// The scan orders of 7.3: the place in a block (row by row) of each coefficient as it is sent.
@@ -158,6 +158,13 @@ impl<'a> SegmentDecoder<'a> {
         })
     }
 
+    /// Decodes its frames, and says how many pictures that took.
+    pub(crate) fn count_pictures(mut self) -> Result<usize, VideoError> {
+        let before = self.units.len();
+        self.by_ref().try_for_each(|frame| frame.map(drop))?;
+        Ok(before - self.units.len())
+    }
+
     fn next_frame(&mut self) -> Result<Frame, VideoError> {
         let next = self.frames.start;
         loop {
@@ -179,13 +186,22 @@ impl<'a> SegmentDecoder<'a> {
         }
     }
 
+    fn headers(&self) -> Result<&'a StreamHeaders, VideoError> {
+        match &self.index.headers {
+            Headers::Mpeg2(headers) => Ok(headers),
+            #[cfg(feature = "video-h264")]
+            Headers::H264(_) => Err(wrong_index()),
+        }
+    }
+
     fn decode_unit(&mut self, unit: &AccessUnit) -> Result<Decoded, VideoError> {
         let end = unit.offset.checked_add(unit.len);
         let bytes = end
             .and_then(|end| self.stream.get(unit.offset..end))
             .ok_or_else(wrong_index)?;
 
-        let color = color_of(&self.index.headers, self.stream, unit);
+        let headers = self.headers()?;
+        let color = color_of(&headers.in_force, self.stream, unit);
         let (mb_width, mb_height) = size_in_macroblocks(self.index);
         let unreadable = if unit.headless {
             Some("its picture header is lost or cannot be read")
@@ -216,6 +232,12 @@ impl<'a> SegmentDecoder<'a> {
         let mut lines = Lines::All;
         let mut before: Option<Lines> = None;
         let mut codes = StartCodes::new(bytes).peekable();
+        // Behind the last slice of the stream may be something that is no video. What looks like one
+        // more slice may be one, of a picture that lost its header.
+        let ends_stream = headers.last_unit == unit.offset;
+        let slices = StartCodes::new(bytes).filter(|_| ends_stream);
+        let slices = slices.filter(|&(_, code)| (FIRST_SLICE..=LAST_SLICE).contains(&code));
+        let last_slice = slices.last().map(|(pos, _)| pos);
         while let Some((pos, code)) = codes.next() {
             let end = codes.peek().map_or(bytes.len(), |&(p, _)| p);
             let body = bytes.get(pos + 4..end).unwrap_or(&[]);
@@ -263,7 +285,8 @@ impl<'a> SegmentDecoder<'a> {
                     };
                     let matrices = self.matrices_at(unit.offset + pos)?;
                     let references = self.references_of(unit, kind, before);
-                    let slice = Slice::new(body, coding, kind, lines, &matrices, &references);
+                    let mut slice = Slice::new(body, coding, kind, lines, &matrices, &references);
+                    slice.may_trail = last_slice == Some(pos);
                     picture.used = Used::default();
                     if let Err(reason) = slice.decode(code, &mut picture) {
                         damage.note(|| format!("slice {code}: {reason}"));
@@ -286,6 +309,9 @@ impl<'a> SegmentDecoder<'a> {
                         damage.note(|| {
                             format!("slice {code}: a motion vector points outside the picture")
                         });
+                    }
+                    if last_slice == Some(pos) && picture.is_complete() {
+                        break;
                     }
                 }
                 _ => {}
@@ -327,7 +353,7 @@ impl<'a> SegmentDecoder<'a> {
 
     /// The matrices in force for a slice at `at`.
     fn matrices_at(&mut self, at: usize) -> Result<QuantMatrices, VideoError> {
-        let headers = &self.index.headers;
+        let headers = &self.headers()?.in_force;
         let i = headers.partition_point(|h| h.at < at);
         let now = i.checked_sub(1).map(|i| headers[i]);
         let now = now.ok_or_else(wrong_index)?;
@@ -566,6 +592,11 @@ struct Picture {
 }
 
 impl Picture {
+    /// All of its macroblocks are decoded.
+    fn is_complete(&self) -> bool {
+        self.decoded.iter().all(|decoded| *decoded)
+    }
+
     /// All black until macroblocks arrive.
     fn new(index: &VideoIndex, pixels: bool) -> Self {
         let (mb_width, mb_height) = size_in_macroblocks(index);
@@ -635,6 +666,8 @@ enum Motion {
 /// Reads one slice.
 struct Slice<'a> {
     r: BitReader<'a>,
+    /// Anything may follow if the slice completes the picture.
+    may_trail: bool,
     coding: &'a PictureCoding,
     kind: PictureType,
     /// Those of the frame that this picture is.
@@ -663,6 +696,7 @@ impl<'a> Slice<'a> {
     ) -> Self {
         Slice {
             r: BitReader::new(body),
+            may_trail: false,
             coding,
             kind,
             lines,
@@ -734,6 +768,10 @@ impl<'a> Slice<'a> {
             next = column + 1;
             // Enough zeros for a start code end the slice; past the end of the data all is zero.
             if self.r.peek(23) == 0 {
+                return Ok(());
+            }
+            let may_trail = self.may_trail && next == picture.mb_width && picture.is_complete();
+            if may_trail && self.r.fills_with_zeros() {
                 return Ok(());
             }
         }
