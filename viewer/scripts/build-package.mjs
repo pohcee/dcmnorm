@@ -1,6 +1,6 @@
 // Builds the npm package: node scripts/build-package.mjs [--out dist/package]   (npm run build:package)
 //
-//   dist/package/{index,prepare,hanging}.js   the entry points (ENTRIES), one line each, with their types beside them
+//   dist/package/{index,prepare,hanging,surface}.js   the entry points (ENTRIES), one line each, with their types beside them
 //   dist/package/{src,app}/                   the files they load, as they are in the repository and where they are to
 //                                             each other: every address is relative to the module it's in. Of a
 //                                             vendored package only what is loaded, and its licence texts
@@ -24,6 +24,7 @@ const ENTRIES = [
   { name: "index", module: "src/index.js" },
   { name: "prepare", module: "src/prepare/index.js" },
   { name: "hanging", module: "src/hanging/index.js", data: ["src/hanging/vectors.json"] },
+  { name: "surface", module: "src/surface/index.js", data: ["src/surface/index.html"] },
 ];
 
 // What can't be read from the code. Of pdf.js: the folders it loads by name (its QuickJS is for a PDF's scripts, which

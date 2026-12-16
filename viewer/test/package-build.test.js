@@ -40,6 +40,8 @@ test("package.json: the repository's version, an address for every entry point, 
     "./prepare",
     "./hanging",
     "./hanging/vectors.json",
+    "./surface",
+    "./surface/index.html",
     "./package.json",
   ]);
   for (const [name, target] of Object.entries(pkg.exports))

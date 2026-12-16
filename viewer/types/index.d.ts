@@ -1,5 +1,6 @@
 // dcmnorm-viewer: the viewer in an element of a page (docs/viewer.md "Embedding: the host API").
 import type {
+  HostStation,
   Identity,
   Protocol,
   ProtocolScope,
@@ -41,6 +42,8 @@ export interface MountOptions {
   /** `null`: none. Left out: a provider gets a folder or download sink, a source none. */
   sink?: StudySink | null;
   plugins?: ViewerPlugins;
+  /** The other screens, with a window for each (docs/viewer.md "More than one screen"). */
+  station?: HostStation;
   branding?: Branding;
   /** `false`: none. Default: one in IndexedDB. */
   frameIndexCache?: FrameIndexCache | false;
@@ -55,8 +58,59 @@ export interface ViewerSession {
   readonly supported: boolean;
   /** Once a study is open. Rejects when it can't be opened, or with an AbortError when the session is closed first. */
   readonly opened: Promise<{ studyUid: string }>;
-  /** Closes the viewer and leaves the element empty. */
+  /** What is on the screens is another now, at most ten times a second. -> takes the listener off. */
+  on(event: "layout-changed", listener: (state: LayoutState) => void): () => void;
+  /** `set` and `applyProtocol` wait for a study that is being opened, and answer with what was applied. */
+  readonly layout: {
+    get(): LayoutState;
+    set(state: LayoutRequest): Promise<LayoutState>;
+    applyProtocol(id: string): Promise<LayoutState>;
+  };
+  /** The windows on the `station`'s other screens. */
+  readonly windows: {
+    list(): { screenId: string; state: "open" | "blank" | "closed" }[];
+    /** Closes them; after `close()` those that no later session has. */
+    closeAll(): void;
+  };
+  /** Closes the viewer and leaves the element empty. The windows on other screens stay open, blank. */
   close(): Promise<void>;
+}
+
+// ---- layout (docs/viewer.md "Layout") -------------------------------------------------------------------------------
+
+export interface LayoutState {
+  /** The viewer's own window first. */
+  screens: { screenId: string; rows: number; cols: number; panes: PaneState[] }[];
+  active: { screenId: string; pane: number };
+  /** The hanging protocol in force, if one is. */
+  protocol?: { id: string; name: string };
+}
+
+export interface PaneState {
+  study?: string;
+  series?: string;
+  sop?: string;
+  /** From 0, of a file with several frames. */
+  frame?: number;
+  view: ViewName;
+  state: "empty" | "waiting" | "ready" | "failed";
+}
+
+export type ViewName =
+  | "stack"
+  | "tiles"
+  | "slide"
+  | "document"
+  | "axial"
+  | "coronal"
+  | "sagittal"
+  | "oblique"
+  | "3d";
+
+/** The screens that are named are laid out; what a pane has beside `series` may be left out. */
+export interface LayoutRequest {
+  screens: { screenId: string; rows?: number; cols?: number; panes?: (Partial<PaneState> | null)[] }[];
+  active?: { screenId: string; pane: number };
 }
 
 export interface Branding {

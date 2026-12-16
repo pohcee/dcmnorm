@@ -122,6 +122,7 @@ const NOT_ASKED = [
   [/^src\/viewer\/package\.json$/, "for Node: these files are plain scripts"],
   [/^classic\//, "for a page opened from disk, tested below"],
   [/^src\/hanging\/vectors\.json$/, "the test vectors of a host's own tests"],
+  [/^surface\.js$/, "for a page of the host's own on a second screen"],
   [/^src\/core\/movie\/movie-(worker|writer)\.js$/, "the worker of Save movie (movie.spec.js)"],
   [/^app\/vendor\/pdfjs-[\d.]+\/(standard_fonts|iccs|wasm)\/[^/]+$/, "pdf.js asks for one when a PDF needs it"],
   [/^app\/vendor\/(bootstrap|fontawesome)[^/]+\/.+\.woff2$/, "a font is asked for with its first icon"],
@@ -164,6 +165,13 @@ test("the folder under any path, with the contract's policy: opens a study from 
       return same && Object.keys(FORMATS);
     }, root);
     expect(formats).toEqual(["index", "thumb", "frames", "volume"]);
+
+    // The page for a second screen: it waits for a viewer, under the same policy.
+    const surface = await context.newPage();
+    await surface.goto(`${root}/src/surface/index.html`);
+    await expect.poll(() => surface.evaluate(() => !!window.DVSurface && window.DVSurface.owned)).toBe(false);
+    await expect(surface.locator(".surface-cover")).toHaveText("Waiting for the viewer...");
+    await surface.close();
 
     // Another contract major: refused, and the element as it was.
     const refused = await page.evaluate(async (at) => {
