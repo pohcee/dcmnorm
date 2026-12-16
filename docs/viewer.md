@@ -311,26 +311,116 @@ and the next series. Prepared assets (`prepared`) are not asked for yet.
 
 ### Testing a host's storage
 
-`dcmnorm-viewer/testing` is for a host's tests, in a page (a browser driven by Playwright, for example):
+A storage can be wrong in ways that the viewer can't see: one that gives an object's new bytes under the old `content`
+leaves the old image on the screen. `dcmnorm-viewer/testing` has a suite that finds such faults before a reader does. It
+puts synthetic studies into your storage, asks it what the viewer asks, compares the answers with what went in, and mounts
+the viewer over it and looks at the page as a reader does. It belongs in the tests of every host that has a storage of its
+own, run again with each release of either side.
+
+It takes a few files. The suite needs to know how to make things happen in your storage, the `ConformanceHost` of
+`testing.d.ts`. `db` stands here for whatever your download code writes to:
 
 ```js
-import { mount } from "dcmnorm-viewer";
-import { runConformance } from "dcmnorm-viewer/testing";
+// conformance-host.js
+import { db, storage } from "./my-storage.js"; // storage: your StudyStorage
 
-const results = await runConformance({ mount, element, host });   // [{ id, title, ok, error? }]
+export const host = {
+  storage,
+  // These the suite can't do without.
+  list: (studyUid, objects, { summary, listing }) => db.addObjects(studyUid, objects, { summary, listing }),
+  arrive: (object, available = object.size) => db.write(object, object.bytes.subarray(0, available)),
+  revoke: (studyUid, reason) => db.takeBack(studyUid, reason),
+  clear: (studyUid) => db.deleteStudy(studyUid), // has to reject while one of the study's files is open
+  // These it can: without one, its case is skipped.
+  replace: (object) => db.replaceFile(object),
+  correct: (studyUid, objects, { summary }) => db.correctHeaders(studyUid, objects, summary),
+  fail: (object, error) => db.markFailed(object, error),
+  remove: (object) => db.removeObject(object),
+  relate: (studyUid, summaries) => db.setPriors(studyUid, summaries),
+};
 ```
 
-`host` is how the suite gets its synthetic studies into your storage: `storage`, `list`, `arrive`, `revoke` and `clear`
-(`ConformanceHost` in `testing.d.ts`). The suite mounts the viewer over it and looks at the page as a reader does: which
-image is shown, what is said to be missing, which files are still open. `id` is the case's number in the list of the
-[host contract](viewer-host-contract.md#conformance-kit): 1, 2, 3, 6, 7 and 9 are there. 4 and 5 need prepared assets, 8
-a second window, 10 and 11 parts of the contract that the viewer doesn't have yet. A case that waits for the viewer to
-ask without an event takes about 10 s.
+A page of your own origin, where the private file system is:
 
-`createFakeStorage` is a `StudyStorage` that keeps to the contract while a test makes its studies late, partial, damaged,
-failed or revoked, with events lost, repeated or delayed: for a host that tests its own page around the viewer.
-`syntheticStudy` makes the objects; `fakeHost()` is a `host` over the fake storage. `viewerPage(element)` reads what the
-viewer shows.
+```html
+<!-- conformance.html -->
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Storage conformance</title>
+<link rel="stylesheet" href="conformance.css"><!-- html, body, #viewer { height: 100%; margin: 0 } -->
+<div id="viewer"></div>
+<script type="module" src="conformance.js"></script>
+```
+
+```js
+// conformance.js
+import { mount } from "./vendor/dcmnorm-viewer/index.js";
+import { runConformance } from "./vendor/dcmnorm-viewer/testing.js";
+import { host } from "./conformance-host.js";
+
+const element = document.getElementById("viewer");
+window.runCase = async (id) => (await runConformance({ mount, element, host, only: [id] }))[0];
+```
+
+And a test for each case in your own runner, here Playwright. Any that drives Chromium 121 or later will do:
+
+```js
+// conformance.spec.js
+import { expect, test } from "@playwright/test";
+import { CASES } from "dcmnorm-viewer/testing";
+
+for (const { id, title } of CASES) {
+  test(`storage conformance, ${id}: ${title}`, async ({ page }) => {
+    test.setTimeout(60000);
+    await page.goto("/conformance.html");
+    const { ok, error, contract, skipped } = await page.evaluate((id) => window.runCase(id), id);
+    test.skip(ok === null, skipped);
+    expect(ok, `${error}\nThe contract, ${contract}`).toBe(true);
+  });
+}
+```
+
+`runConformance` without `only` runs all cases (about 25 s; the one that waits for the viewer to ask without an event takes
+10 of them), and `conformanceReport(results)` makes a text of what it gives. A case that fails says what is wrong, in
+`error`, and in `contract` the sentence of the [host contract](viewer-host-contract.md) that the storage breaks:
+
+```text
+FAILED      content: other bytes of an object have another `content`
+            the bytes of image 1 of series 1 (1.2.826...) were replaced, and its state has the same `content` ("a1") as before: ...
+            the contract, 3.1: "fingerprint of the file; changes if its bytes do"
+NOT CHECKED withdrawal: bytes that were taken back are no longer said to be there
+            the host has no withdraw(). Not checked: what the storage says of an object of which a damaged part was taken back
+```
+
+**A skipped case is not a pass.** Its `ok` is `null`, and `skipped` says what nobody has looked at. If your storage can do
+what the missing method stands for (objects are sent again, names are corrected), write the method.
+
+| Case | Needs | What it checks |
+| --- | --- | --- |
+| 1, 2, 3, 6, 7, 9 | the viewer | The cases of the [contract's list](viewer-host-contract.md#conformance-kit) under their numbers |
+| `revision`, `changes`, `events` | | The revision rises with every change; `changes()` tells all of it from any revision on; an event comes after its change is stored |
+| `bytes`, `headers`, `summary` | | File, header and summary are the object's own, whole, and agree with each other |
+| `content` | the viewer, `replace` | Other bytes have another `content` |
+| `correction` | the viewer, `correct` | A corrected name and ID reach header, `headerContent`, summary and page; a removed attribute is gone |
+| `withdrawal` | the viewer, `withdraw` | Bytes that were taken back are no longer said to be there |
+| `failure` | the viewer, `fail` | An object that can't be fetched is `failed`, with a message, until it comes |
+| `removal` | the viewer, `remove` | A removed object stays in the list, as `removed` |
+| `related`, `priors` | `priors`: `relate` | `related()` answers with an empty list where there is nothing, and names only what `open` opens, also a study of which nothing is stored yet |
+| `demand`, `close`, `unknown` | | `demand()` takes every list; `close()` ends the handle; a study that isn't there is refused with a code |
+| `clear` | | Your `clear()` deletes, and rejects while a file is open. 7 and 9 find a file that was left open only by that |
+
+- The cases that don't need the viewer also run without `mount` and `element`, in a test that has no page to show.
+- `note` of a case that passed: the viewer was told of a change by no event and found it when the page was looked at again.
+  The contract allows that an event is lost. One that never comes leaves the old state on the screen for up to a minute.
+- Not checked by any case: that nothing is evicted while its study is open, what happens when storage runs out, more than one
+  window, transfer syntaxes other than Explicit VR Little Endian, and studies of a real size. Cases 4 and 5 of the
+  contract's list need prepared assets, 8 a second window, 10 and 11 parts of the contract that the viewer doesn't have yet.
+
+The rest of the entry point is for a host's other tests. `createFakeStorage` is a `StudyStorage` that keeps to the contract
+while a test makes its studies late, partial, damaged, failed or revoked, with events lost, repeated or delayed: for a host
+that tests its own page around the viewer. `fakeHost()` is a `ConformanceHost` over it. `syntheticStudy`,
+`syntheticImage`, `withLevels` and `corrected` make objects, `uid` and `part10` are for objects of other kinds, and
+`viewerPage(element)` reads what the viewer shows. All of it is synthetic: never put a real study into a test.
 
 ### Frame indexes and large files
 
