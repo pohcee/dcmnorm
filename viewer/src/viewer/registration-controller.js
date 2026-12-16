@@ -14,6 +14,9 @@
  *      registration from several starts and returns that instead (type "rigid", rotation included) when it is good, or
  *      fair and consistent: on public CT/PT/MR pairs with partial overlap or different FOV truncation the estimate
  *      alone was 150-200 mm wrong.
+ *      Two series whose headers state different sides of the body (plgStatedSide) are never sent: "Not aligned · other
+ *      side". The edge is one for all the series of two frames, so it keeps which two series it was found on and the part
+ *      that both show (quality.checked): the HUD says when a pane's plane is outside that.
  *   4. capture on link: the two panes' current slice centres taken as the same anatomy - the fallback when the
  *      server finds no registration. It is UNCONFIRMED (quality.unconfirmed): often two unrelated levels (both panes on
  *      image 1), so the HUD says "Not aligned · click to align", the status bar says how, it is never a rigid seed and
@@ -74,6 +77,7 @@ const FR_FAILURE_NOTES = Object.freeze({
   REGISTRATION_NO_OVERLAP: "no overlap found",
   REGISTRATION_TIMEOUT: "took too long",
   DV_REGISTRATION_MEMORY: "series too large",
+  OTHER_SIDE: "other side",
 });
 
 // Where stored registrations are kept: this page's memory (a host's registrations API client is not part of
@@ -196,6 +200,16 @@ function frDescribeTransform(matrix, point) {
   return `Δ ${frShiftAt(matrix, point).map(frFormatMm).join(", ")} mm${angle > 0.05 ? ` · ${angle.toFixed(1)}°` : ""}`;
 }
 
+// What a result that isn't poor was checked on, where the source says it: how many mm of the body both series show, in which
+// part of the fixed frame (a box, patient mm), and the names of the two. The edge is for every series of the two frames.
+function frCheckedOn(result, fixed, moving) {
+  const { checkedPart, sharedMm } = result;
+  const corner = (p) => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite);
+  if (frRigidLabel(result) === "poor" || !checkedPart || !corner(checkedPart.from) || !corner(checkedPart.to)) return {};
+  const series = [fixed, moving].map((p) => getSeriesDisplayLabel(p.controller.selectedSeries)); // eslint-disable-line no-undef
+  return { checked: { mm: Math.round(sharedMm), from: checkedPart.from, to: checkedPart.to, series } };
+}
+
 // A captured fallback nobody confirmed.
 function frIsUnconfirmed(edge) {
   return !!(edge && edge.source === "captured" && edge.quality && edge.quality.unconfirmed);
@@ -240,7 +254,7 @@ class PaneRegistration {
     // cancelled at the source (_drop), and an answer that comes all the same is ignored.
     this._rigidRun = null;
     this._autoRuns = new Map(); // pairKey -> the automatic run
-    this._lastRun = null; // the last run asked for, over or not: the source may still hold its volumes
+    this._asked = new Map(); // pairKey -> its last run, over or not, in the order asked: the source may hold the last one's volumes
     this._regStudies = new Map(); // studyUid -> the metadata whose REG objects were read (a reload is read again)
     this._regSeen = new Set(); // REG SOP Instance UIDs already put into the graph
     this._edited = new Set(); // pairKeys the reader edited since their last save to the study
@@ -299,10 +313,26 @@ class PaneRegistration {
     [...this._autoRuns.values()].filter(gone).forEach((run) => this._dropAuto(run.pairKey));
     if (this._rigidRun && gone(this._rigidRun)) this._dropRigid();
     if (this.preview && gone(this.preview)) this.rejectRigid({ quiet: true });
-    if (!this._lastRun || !gone(this._lastRun)) return;
-    this._lastRun = null;
+    const last = [...this._asked.values()].pop();
+    [...this._asked.values()].filter(gone).forEach((run) => this._asked.delete(run.pairKey));
+    if (!last || !gone(last)) return;
     const source = this.grid && this.grid.source;
     if (source && typeof source.releaseRegistration === "function") source.releaseRegistration();
+  }
+
+  _remember(run) {
+    this._asked.delete(run.pairKey);
+    this._asked.set(run.pairKey, run);
+  }
+
+  // Whether two panes' series state one side of the body ("same") or the two ("other"); null when one of them doesn't say.
+  _sides(...panes) {
+    const [a, b] = panes.map(({ controller, descriptor }) => {
+      const study = (controller.studyEntry && controller.studyEntry.metadata) || {};
+      const series = (study.series || []).find((s) => plgText(s.SeriesInstanceUID) === descriptor.seriesInstanceUID);
+      return plgStatedSide(((series && series.instances) || []).filter((instance) => instance.Rows));
+    });
+    return a && b ? (a === b ? "same" : "other") : null;
   }
 
   // Whether the grid's StudySource can do `capability` (study-source.js); none, or one without can, can.
@@ -467,7 +497,8 @@ class PaneRegistration {
     return false;
   }
 
-  _adoptRecord(record, { force = false } = {}) {
+  // `checked`: what its transform was checked on (frCheckedOn), which isn't part of a record.
+  _adoptRecord(record, { force = false, checked = null } = {}) {
     if (!record || !record.fixed || !record.moving || !frIsMatrix(record.matrix)) return false;
     this.records.set(frPairKey(record.moving.forUid, record.fixed.forUid), record);
     return this.registry.setEdge({
@@ -476,7 +507,7 @@ class PaneRegistration {
       matrix: record.matrix,
       source: record.source === "scanner" ? "manual" : record.source,
       type: record.type,
-      quality: record.quality || null,
+      quality: checked ? { ...record.quality, checked } : record.quality || null,
       stored: true,
       meta: record,
     }, { force });
@@ -487,20 +518,22 @@ class PaneRegistration {
     this._dropAuto(pairKey);
     const run = { pairKey, movingKey: moving.key, fixedKey: fixed.key, requestId: null };
     this._autoRuns.set(pairKey, run);
-    this._lastRun = run;
+    this._remember(run);
     this.status.set(pairKey, { state: "pending", kind: "auto" });
     this._renderAll();
     // Slices: image instances, or the frames of an enhanced multi-frame object.
     const images = (p) => getSeriesImageInstances(p.controller.selectedSeries || { instances: [] })
       .reduce((sum, instance) => sum + (typeof getFrameCountForInstance === "function" ? getFrameCountForInstance(instance) : 1), 0);
-    const single = images(moving) < 2 || images(fixed) < 2;
-    const asked = single
-      ? Promise.reject(Object.assign(new Error("single image"), { code: "SINGLE_IMAGE" }))
+    const sides = this._sides(fixed, moving);
+    const refused = images(moving) < 2 || images(fixed) < 2 ? "SINGLE_IMAGE" : sides === "other" ? "OTHER_SIDE" : null;
+    const asked = refused
+      ? Promise.reject(Object.assign(new Error(FR_FAILURE_NOTES[refused]), { code: refused }))
       : this.request("studies.register", {
         studyInstanceUID: fixed.descriptor.studyInstanceUID,
         fixed: { studyInstanceUID: fixed.descriptor.studyInstanceUID, seriesInstanceUID: fixed.descriptor.seriesInstanceUID },
         moving: { studyInstanceUID: moving.descriptor.studyInstanceUID, seriesInstanceUID: moving.descriptor.seriesInstanceUID },
         mode: "estimate",
+        ...(sides === "same" ? { sameSide: true } : {}),
         priority: "texture",
       });
     run.requestId = (asked && asked.requestId) || null;
@@ -522,7 +555,7 @@ class PaneRegistration {
           confidence,
           engine: result.engine || null,
           profiles: result.profiles || null,
-          ...(rigid ? { label: result.qualityLabel || null, consistent: !!result.consistent, method: "rigid" } : {}),
+          ...(rigid ? { label: result.qualityLabel || null, consistent: !!result.consistent, method: "rigid", ...frCheckedOn(result, fixed, moving) } : {}),
         },
       }, { force });
       this.status.set(pairKey, { state: "done", kind: "auto" });
@@ -534,7 +567,10 @@ class PaneRegistration {
       const m = this._pane(moving.controller, panes);
       const f = this._pane(fixed.controller, panes);
       if (m && f && m.basis && f.basis && m.key === moving.key && f.key === fixed.key && this._capture(m, f, { note, force, unconfirmed: true })) {
-        this.setStatus("The prior could not be registered automatically: it is linked at the positions the panes showed, which may not be the same anatomy. Click its \"Not aligned\" line > Align by scrolling: scroll the prior to the current's anatomy, then Enter.");
+        const why = error && error.code === "OTHER_SIDE"
+          ? "The prior and the current series state different sides of the body, so they are not registered"
+          : "The prior could not be registered automatically";
+        this.setStatus(`${why}: it is linked at the positions the panes showed, which may not be the same anatomy. Click its "Not aligned" line > Align by scrolling: scroll the prior to the current's anatomy, then Enter.`);
       }
       this.status.set(pairKey, { state: "failed", kind: "auto", note });
     }).finally(() => {
@@ -579,7 +615,7 @@ class PaneRegistration {
     if (body.type === "translation") body.matrix = frTranslation(frTranslationOf(body.matrix));
     return this.api.save(body).then((res) => {
       if (res.status === 200 && res.body) {
-        this._adoptRecord(res.body, { force: true });
+        this._adoptRecord(res.body, { force: true, checked: edge.quality && edge.quality.checked });
         return res.body;
       }
       if (res.status === 409 && res.body && res.body.registration) {
@@ -810,12 +846,17 @@ class PaneRegistration {
     const panes = this._panes();
     const pair = this._pairFor(controller, panes);
     if (!pair) return Promise.resolve(null);
+    const sides = this._sides(pair.fixed, pair.moving);
+    if (sides === "other") {
+      this.setStatus("Rigid registration: the two series state different sides of the body, so they are not registered. To align them all the same: Registration > Adjust registration.");
+      return Promise.resolve(null);
+    }
     const readingKey = this._readingPane(panes).key;
     const current = this.registry.getEdge(pair.moving.key, readingKey);
     const seed = current && !frIsUnconfirmed(current.edge) && !current.edge.provisional ? current.matrix : null;
     const run = { pairKey: pair.pairKey, movingKey: pair.moving.key, fixedKey: readingKey, requestId: null };
     this._rigidRun = run;
-    this._lastRun = run;
+    this._remember(run);
     this.status.set(pair.pairKey, { state: "pending", kind: "rigid" });
     this._renderAll();
     this.setStatus("Rigid registration running…");
@@ -824,6 +865,7 @@ class PaneRegistration {
       fixed: { studyInstanceUID: pair.fixed.descriptor.studyInstanceUID, seriesInstanceUID: pair.fixed.descriptor.seriesInstanceUID },
       moving: { studyInstanceUID: pair.moving.descriptor.studyInstanceUID, seriesInstanceUID: pair.moving.descriptor.seriesInstanceUID },
       mode: "rigid",
+      ...(sides === "same" ? { sameSide: true } : {}),
       ...(seed ? { initialMatrix: seed } : {}),
       priority: "texture",
     });
@@ -844,7 +886,7 @@ class PaneRegistration {
         source: "rigid",
         type: "rigid",
         provisional: true,
-        quality: { quality: result.quality, label, metric: result.metric, normalizedMetric: result.normalizedMetric, engine: result.engine || "dcmnorm", consistent: !!result.consistent, ...(result.qualityNote ? { note: result.qualityNote } : {}) },
+        quality: { quality: result.quality, label, metric: result.metric, normalizedMetric: result.normalizedMetric, engine: result.engine || "dcmnorm", consistent: !!result.consistent, ...(result.qualityNote ? { note: result.qualityNote } : {}), ...frCheckedOn(result, pair.fixed, pair.moving) },
       }, { force: true });
       this.status.set(pair.pairKey, { state: "done", kind: "rigid" });
       const fixedPane = this._bestPaneOfFrame(this._panes(), readingKey, pair.moving) || pair.fixed;
@@ -884,7 +926,7 @@ class PaneRegistration {
     if (!preview) return null;
     this.preview = null;
     this._restore(preview.movingKey, preview.fixedKey, preview.before);
-    if (!quiet) this.setStatus("Rigid registration rejected.");
+    this.setStatus(quiet ? "The rigid result was not kept." : "Rigid registration rejected.");
     this._renderAll();
     return null;
   }
@@ -1017,12 +1059,26 @@ class PaneRegistration {
 
   // ---- HUD ----
 
+  // Whether a pane's plane passes by the part that its registration was checked on (frCheckedOn). The transform holds there;
+  // a small rotation adds up farther away.
+  _outsideChecked(p, readingKey, found) {
+    const edge = found.edges[0];
+    const checked = edge.quality && edge.quality.checked;
+    if (!checked || found.edges.length > 1) return false;
+    const toFixed = edge.fixed === readingKey;
+    const normal = toFixed ? frApplyDirection(found.matrix, p.basis.normal) : p.basis.normal;
+    const origin = toFixed ? frApplyPoint(found.matrix, p.basis.origin) : p.basis.origin;
+    const middle = checked.from.map((v, i) => (v + checked.to[i]) / 2);
+    const reach = checked.from.reduce((sum, v, i) => sum + (Math.abs(normal[i]) * (checked.to[i] - v)) / 2, 0);
+    return Math.abs(mprDot(mprSub(origin, middle), normal)) > reach + (p.basis.thicknessMm || 0) / 2;
+  }
+
   hudFor(controller, panes = this._panes()) {
     if (!this.link.enabled) return null;
     const p = this._pane(controller, panes);
     if (!this._volumetric(p)) return null;
     const reading = this._readingPane(panes);
-    const outside = controller._linkOutOfRange ? " · outside this series" : "";
+    let outside = controller._linkOutOfRange ? " · outside this series" : "";
     if (!reading || p.key === reading.key) return outside ? { text: outside.slice(3), title: "The linked position lies outside this series", tone: "warn" } : null;
     const differentStudy = p.descriptor.studyInstanceUID !== reading.descriptor.studyInstanceUID;
     if (this.registry.useScannerCoordinates && differentStudy) {
@@ -1041,6 +1097,8 @@ class PaneRegistration {
       const edge = found.edges[0];
       const q = edge.quality || {};
       const described = frDescribeTransform(found.matrix, at);
+      const unchecked = !outside && this._outsideChecked(p, reading.key, found);
+      if (unchecked) outside = " · outside the part that was checked";
       if (this.preview && this.preview.movingKey === p.key && edge.provisional && edge.source === "rigid") {
         const poor = this.preview.label === "poor";
         return {
@@ -1055,9 +1113,10 @@ class PaneRegistration {
         };
       }
       if (frIsUnconfirmed(edge)) {
+        const otherSide = q.note === FR_FAILURE_NOTES.OTHER_SIDE;
         return {
-          text: `Not aligned · click to align${outside}`,
-          title: `Not registered automatically (${q.note || "no confident match"}): linked at the positions the two panes showed, which may be different anatomy. Click here > Align by scrolling: scroll this pane until it shows the same anatomy as the current study, then Enter. If they already show the same anatomy: Re-sync here.`,
+          text: `Not aligned · ${otherSide ? "other side · " : ""}click to align${outside}`,
+          title: `Not registered automatically (${otherSide ? "the two series state different sides of the body" : q.note || "no confident match"}): linked at the positions the two panes showed, which may be different anatomy. Click here > Align by scrolling: scroll this pane until it shows the same anatomy as the current study, then Enter. If they already show the same anatomy: Re-sync here.`,
           tone: "warn",
         };
       }
@@ -1073,10 +1132,11 @@ class PaneRegistration {
       else if (edge.source === "auto" && q.method === "rigid") title.push(`Automatic rigid registration (${q.label || "fair"}${q.consistent ? ", the same result from independent starts" : ""}), not stored`);
       else if (edge.source === "auto") title.push(`Automatic estimate${q.confidence != null ? `, confidence ${Number(q.confidence).toFixed(2)}` : ""}${q.profiles ? ` (${[].concat(q.profiles).join("/")})` : ""}, not stored`);
       else if (edge.source === "captured") title.push("Captured: these positions were taken as the same anatomy");
+      if (q.checked) title.push(`Checked on ${q.checked.series.join(" and ")}: ${q.checked.mm} mm of the same anatomy in both${unchecked ? ". This plane is outside that part: compare the images" : ""}`);
       title.push("Δ: how far the prior is shifted at the current pane's level");
       if (edge.meta && edge.meta.store && edge.meta.store.state) title.push(`Saved to study: ${edge.meta.store.state}`);
       if (edge.provisional) title.push("Enter accepts, Esc rejects");
-      return { text: parts.join(" · ") + outside, title: title.join(". "), tone: edge.provisional ? "edit" : edge.source === "auto" || edge.source === "captured" ? "info" : "ok" };
+      return { text: parts.join(" · ") + outside, title: title.join(". "), tone: unchecked ? "warn" : edge.provisional ? "edit" : edge.source === "auto" || edge.source === "captured" ? "info" : "ok" };
     }
     if (frRegistrable(reading.descriptor, p.descriptor)) return { text: `Not registered${outside}`, title: "This series is in another frame of reference and is not registered: linked by stack position", tone: "warn" };
     return outside ? { text: outside.slice(3), title: "", tone: "warn" } : null;

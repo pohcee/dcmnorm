@@ -11,14 +11,14 @@ const GRID = { cols: 128, rows: 104, slices: 110, spacing: 3, step: 2.5, centre:
 const registrationWorkers = (page) => page.workers().filter((w) => w.url().endsWith("/registration-worker.js")).length;
 
 // The current study (2) and one prior (1) of one patient, in two panes side by side; -> the transform that aligns them.
-async function openPair(page, testInfo, { prior = {}, table = [0, 0, 0], degrees = [0, 0, 4], moved = [9, -7, 22], idleMs = null } = {}) {
+async function openPair(page, testInfo, { prior = {}, table = [0, 0, 0], degrees = [0, 0, 4], moved = [9, -7, 22], idleMs = null, sides = {} } = {}) {
   const F = await import("../fixtures.mjs");
   const R = await import("../registration-fixtures.mjs");
   const wasm = await F.loadWasm();
   const truth = R.transform(degrees, moved);
   const dir = testInfo.outputPath("studies");
   const write = (n, volume) => {
-    for (const f of R.bodyFiles(wasm, { volume, study: `${ORG}.${n}`, series: `${ORG}.${n}.1`, date: `2026110${n}`, seriesNumber: n })) {
+    for (const f of R.bodyFiles(wasm, { volume, study: `${ORG}.${n}`, series: `${ORG}.${n}.1`, date: `2026110${n}`, seriesNumber: n, more: sides[n] ? [{ tag: 0x00200060, vr: "CS", value: sides[n] }] : [] })) {
       const out = path.join(dir, String(n), f.path.replaceAll("/", "_"));
       fs.mkdirSync(path.dirname(out), { recursive: true });
       fs.writeFileSync(out, f.bytes);
@@ -91,6 +91,7 @@ test("a prior is aligned while the reader scrolls on; the rigid run is the reade
   expect(during.pictures).toBeGreaterThan(5);
 
   await expect(line(page)).toHaveText(/^Registered: auto/, { timeout: 60000 });
+  await expect(line(page)).toHaveAttribute("title", /Checked on Body CT and Body CT: \d+ mm of the same anatomy in both/);
   const auto = await edge(page);
   expect(auto.type).toBe("rigid");
   expect(R.errorMm(auto.matrix, truth)).toBeLessThan(3);
@@ -117,6 +118,16 @@ test("a prior of other anatomy, in the same place of the scanner, isn't aligned;
   await expect.poll(() => page.evaluate(() => !viewportGrid.paneLink.registration._rigidRun), { timeout: 60000 }).toBe(true);
   await page.keyboard.press("Enter");
   expect(await page.evaluate(() => [...viewportGrid.paneLink.registry.edges.values()].some((e) => e.source !== "captured" && !e.provisional))).toBe(false);
+});
+
+test("series that state different sides of the body aren't registered, by themselves or by the menu", async ({ page }, testInfo) => {
+  test.setTimeout(120000);
+  await openPair(page, testInfo, { sides: { 1: "L", 2: "R" } });
+  await link(page);
+  await expect(line(page)).toHaveText("Not aligned · other side · click to align");
+  await page.evaluate(() => viewportGrid.paneLink.registration.perform("rigid", viewportGrid.controllers[1]));
+  await expect(line(page)).toHaveText("Not aligned · other side · click to align");
+  expect(registrationWorkers(page)).toBe(0);
 });
 
 test("linking off, or the study closed, ends a run at once with its worker", async ({ page }, testInfo) => {

@@ -439,6 +439,38 @@ function plgPaneLinkDescriptor(controller) {
   return descriptor;
 }
 
+// Right, left and both, as SNOMED codes of a modifier of the anatomic region.
+const PLG_SIDE_CODES = { "G-A100": "R", 24028007: "R", "G-A101": "L", 7771000: "L", "G-A102": "B", 51440002: "B" };
+const PLG_LIMB = /\b(shoulder|humerus|arm|forearm|elbow|wrist|hand|finger|thumb|hip|femur|thigh|knee|leg|calf|ankle|foot|heel|toe)\b/i;
+
+function plgSideInText(value) {
+  const text = plgText(value);
+  if (!PLG_LIMB.test(text)) return "";
+  return `${/\bleft\b/i.test(text) ? "L" : ""}${/\bright\b/i.test(text) ? "R" : ""}`;
+}
+
+// The side of the body that the headers of a series' images state: "L" or "R", or null when one of them states none, both
+// or an unpaired part, or when they differ. It is in the laterality, or in what names the body part.
+function plgStatedSide(images) {
+  const sides = new Set();
+  for (const image of images) {
+    const groups = [...(image.SharedFunctionalGroupsSequence || []), ...(image.PerFrameFunctionalGroupsSequence || [])];
+    const frames = groups.flatMap((group) => (group && group.FrameAnatomySequence) || []);
+    const regions = [image, ...frames].flatMap((item) => item.AnatomicRegionSequence || []);
+    const stated = [
+      image.ImageLaterality,
+      image.Laterality,
+      ...frames.map((frame) => frame.FrameLaterality),
+      ...regions.flatMap((region) => region.AnatomicRegionModifierSequence || []).map((code) => PLG_SIDE_CODES[plgText(code.CodeValue)]),
+      ...[image.BodyPartExamined, ...regions.map((region) => region.CodeMeaning)].map(plgSideInText),
+    ].map((value) => plgText(value).toUpperCase()).filter(Boolean);
+    if (!stated.length) return null;
+    stated.forEach((side) => sides.add(side));
+  }
+  const [side] = sides;
+  return sides.size === 1 && (side === "L" || side === "R") ? side : null;
+}
+
 const PLG_LOCALIZER_DESCRIPTION = /(?<![a-z])(scout|topogram|localizer|localiser|locator|surview|scanogram)s?(?![a-z])/i;
 
 function plgIsBreastImage(descriptor) {
@@ -511,5 +543,5 @@ function plgCrosshairMarkerForTarget(patientPoint, targetBasis) {
 // splitDicomMultiValue is a browser global they call.
 if (typeof module !== "undefined" && module.exports) {
   if (typeof splitDicomMultiValue !== "function") globalThis.splitDicomMultiValue = require("./study-store.js").splitDicomMultiValue;
-  module.exports = { plgFgItem, plgFrameGeometry, plgFrameCount };
+  module.exports = { plgFgItem, plgFrameGeometry, plgFrameCount, plgStatedSide, plgText };
 }

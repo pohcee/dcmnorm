@@ -47,11 +47,14 @@
  * the frames and encodes them with dcmnorm-wasm (movie-save.js), as for local files.
  * `register`: one series registered to another of the same patient (registration-controller.js, its only caller):
  *   studies.register { studyInstanceUID, fixed, moving: { studyInstanceUID, seriesInstanceUID }, mode: "estimate" | "rigid",
- *                      initialMatrix?, priority? }
+ *                      initialMatrix?, sameSide?, priority? }
  *       -> { matrix, ... }: 16 numbers, row-major, moving -> fixed patient mm. "estimate" adds { type: "rigid" |
  *          "translation", confidence (below 0.3 the panes say "Not aligned"), engine, profiles, qualityLabel, consistent },
  *          "rigid" { quality, qualityLabel: "good" | "fair" | "poor", qualityNote, metric, normalizedMetric, engine,
- *          consistent }. Rejects with code REGISTRATION_NO_OVERLAP, REGISTRATION_TOO_FEW_SLICES, SINGLE_IMAGE or another.
+ *          consistent }. Both may add { sharedMm, checkedPart: { from, to } }: how many mm of the same anatomy the two series
+ *          show, and where, a box in the fixed series' patient mm; the line in the pane says when it shows another part.
+ *          sameSide: the headers of both state the same side of the body. Two that state different ones aren't asked about.
+ *          Rejects with code REGISTRATION_NO_OVERLAP, REGISTRATION_TOO_FEW_SLICES, SINGLE_IMAGE or another.
  *          The controller cancels one that it no longer wants (cancel([promise.requestId])), and calls the optional
  *          releaseRegistration() when the last pair it asked about has left the screen (the local source's worker ends).
  * `wsi`: the slide viewport's two actions (the slide viewport and tile layer read them only when can("wsi")):

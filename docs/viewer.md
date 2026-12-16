@@ -666,7 +666,11 @@ With Link on, a CT, MR or PET series of another study (or frame of reference) of
 current study, and the panes then scroll by anatomy. The line in the pane says what they are linked by.
 
 - **Registered: auto**: dcmnorm found one rigid transform (shift and rotation), and runs that began 40 mm above and below
-  it came back to it.
+  it came back to it. Its tooltip names the two series it was found on and how many mm of the same anatomy they show.
+- **outside the part that was checked**: the transform is for all the series of the two frames of reference, but this plane
+  doesn't pass through the part that those two have in common. A small rotation adds up there: compare the images.
+- **Not aligned · other side**: both series state a side of the body, and not the same one (Laterality, Image Laterality,
+  Frame Laterality, or a side with the anatomic region or the body part). They are never registered, not by the menu either.
 - **Not aligned**: it didn't, or it isn't sure. The panes are then linked at the positions they showed, which may be
   other anatomy. Click the line to align by scrolling.
 - **Rigid registration (6-DOF)** in the line's menu runs it again from the present transform and shows a preview: Enter
