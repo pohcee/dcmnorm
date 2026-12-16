@@ -496,6 +496,7 @@ test("what the host has all of, and what never comes, is not asked of it", async
   const images = stack.map(({ sop }) => ({ sop, frames: 1 }));
   const at = (image) => () => ({ panes: [{ studyUid, series: stack[0].series, images, shown: [{ image, frame: 0 }] }], next: { studyUid, series: stack[0].series } });
   const source = openSource(storage, studyUid);
+  await source.ready;
   // Before its files were read: they are the viewer's to read, first what is shown.
   source.demand(at(1));
   await K.until(() => source.studyState(studyUid).series.get(stack[0].series).complete === stack.length, "the series");
@@ -529,6 +530,7 @@ test("a frame that was shown out of a part of its object is the same frame once 
   await study.arrive(multiframe.sop, prefixOf(multiframe, 3) + 100);
   const source = openSource(storage, studyUid);
   await source.ready;
+  await K.until(() => source.arrived(studyUid, multiframe.sop, 2), "the first frames");
   for (let k = 0; k < 3; k += 1) await K.image(source, multiframe, k);
   await study.arrive(multiframe.sop);
   await K.until(() => source.instanceState(studyUid, multiframe.sop).state === "complete", "the rest");
