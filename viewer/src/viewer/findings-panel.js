@@ -308,7 +308,7 @@
   function showMeasurements() {
     showTab("findings");
     const el = DV.byId("findings-measurements");
-    if (el && typeof el.scrollIntoView === "function") el.scrollIntoView({ block: "start" });
+    if (el) DV.reveal(el, { block: "start" });
   }
 
   function init({ studyUid, grid, studyStore } = {}) {

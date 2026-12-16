@@ -711,10 +711,10 @@ class SurfaceManager {
     }
   }
 
-  // Once per surface document: the viewer's stylesheets (the ones in DV.root, not the page's own) the surface page does not
-  // already link, before the surface's own style node. Every rule of them is for what is in a .dv-viewer element
-  // (scripts/build-css.mjs), so a surface's body gets that class. Re-copied only when they differ (a new viewer version).
-  // The report window's page is the report's own: { anchorId: "report-style", panes: false }, and no class.
+  // Once per surface document: the viewer's stylesheets (the ones in DV.root, not the page's own) the surface page does
+  // not already link, before the surface's own style node. Every rule of them is for what is in a .dv-viewer element
+  // (scripts/build-css.mjs), so a surface's body gets that class. Re-copied only when they differ (a new viewer
+  // version). The report window's page is the report's own: { anchorId: "report-style", panes: false }, and no class.
   _copyStyles(doc, { anchorId = "surface-style", panes = true } = {}) {
     const nodes = Array.from(DV.root.querySelectorAll("link[rel=stylesheet]"));
     const signature = nodes.map((node) => node.href).join(" ");
@@ -732,7 +732,10 @@ class SurfaceManager {
       if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(copy, anchor);
       else doc.head.appendChild(copy);
     });
-    if (panes) doc.body.classList.add("dv-viewer");
+    if (panes) {
+      doc.body.classList.add("dv-viewer");
+      root.style.height = "100%"; // the body's, which is as large as what it is in (viewer.css)
+    }
     root.setAttribute("data-dv-owner-styles", signature);
   }
 

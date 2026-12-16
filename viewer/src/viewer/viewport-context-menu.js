@@ -932,15 +932,6 @@
     return menu;
   }
 
-  // Fixed at (x, y), moved back inside the window when it would run off an edge.
-  function place(menu, win, x, y) {
-    const rect = menu.getBoundingClientRect();
-    const maxX = Math.max(0, win.innerWidth - rect.width - 4);
-    const maxY = Math.max(0, win.innerHeight - rect.height - 4);
-    menu.style.left = `${Math.max(0, Math.min(x, maxX))}px`;
-    menu.style.top = `${Math.max(0, Math.min(y, maxY))}px`;
-  }
-
   // How deep `menu` is: 0 the menu itself, n the n-th open submenu, -1 not open.
   function menuLevel(menu) {
     if (!current) return -1;
@@ -985,8 +976,8 @@
     // To the right of the parent row, or to its left when there is no room on the right.
     const r = row.getBoundingClientRect();
     const w = sub.getBoundingClientRect().width;
-    const x = r.right + w + 4 > current.win.innerWidth ? r.left - w : r.right;
-    place(sub, current.win, x, r.top - 3);
+    const x = r.right + w + 4 > DV.seenBox(current.doc).right ? r.left - w : r.right;
+    DV.placeAt(sub, x, r.top - 3);
     if (focusFirst) { const first = enabledItems(sub)[0]; if (first) first.focus(); }
   }
 
@@ -1095,7 +1086,7 @@
     const size = menu.getBoundingClientRect();
     const x = alignRight && Number.isFinite(anchorRight) ? anchorRight - size.width : clientX;
     const y = anchor === "above" ? clientY - size.height : clientY;
-    place(menu, win, x, y);
+    DV.placeAt(menu, x, y);
 
     const listen = (target, type, fn, opts) => {
       target.addEventListener(type, fn, opts);

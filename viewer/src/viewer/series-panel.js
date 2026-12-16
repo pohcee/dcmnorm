@@ -337,7 +337,7 @@ class SeriesPanel {
     if (record.$body.hasClass("in")) {
       this._tryRevealPending(record);
     } else {
-      // scrollIntoView while the collapse animation is still running would measure a mid-
+      // Scrolling while the collapse animation is still running would measure a mid-
       // transition (wrong) position - wait for it to finish. Bootstrap fires this even for a
       // panel that's collapsing FROM already-open, but that's not a state .collapse("show")
       // (called right after) can produce, so this only ever fires for the expand we're causing.
@@ -356,7 +356,7 @@ class SeriesPanel {
     const $item = record.$body.find(`.thumb-item[data-index='${seriesIndex}']`);
     if (!$item.length) return;
     record._pendingRevealSeriesIndex = null;
-    $item[0].scrollIntoView({ block: "nearest", behavior: "smooth" });
+    DV.reveal($item[0], { behavior: "smooth" });
   }
 }
 

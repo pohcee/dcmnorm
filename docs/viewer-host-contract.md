@@ -69,7 +69,8 @@ session.contract             // "1.0"
 
 - `mount` builds all its own markup, loads its own styles, and puts both only under that element. Today a host has to copy
   `app/index.html` with its scripts in the right order; that copy would have to be redone with every release.
-- It expects the element to fill the page, with nothing else of weight on it. Being one small widget among others isn't a goal.
+- It takes the size of the element, which needs a height, and draws nothing outside it: a page can have a bar of its own
+  above. Being one small widget among others isn't a goal.
 - `provider` (local files) is accepted instead of `storage`, as today. Both go through `mount`.
 - `session.close()` leaves the element empty and the page usable: a second `mount` on it works.
 - `storage.contract` and `session.contract` are `major.minor`. A different major MUST fail with `DV_CONTRACT_MISMATCH` before

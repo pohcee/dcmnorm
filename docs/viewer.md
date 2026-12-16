@@ -54,8 +54,7 @@ and saves; the name you give lasts for the page, and unsaved work is not kept as
 
 ## Embedding: the host API
 
-A host has a page with one element, which the viewer fills (it should be the whole page, with nothing else of weight on
-it), and calls `mount` of `viewer/src/index.js`:
+A host has a page with one element, which the viewer fills, and calls `mount` of `viewer/src/index.js`:
 
 ```html
 <div id="viewer"></div>
@@ -84,46 +83,55 @@ await session.close();  // closes the viewer (decode workers ended, listeners re
 ```
 
 `mount` builds the markup and loads the styles, the scripts, the workers, the wasm module, the fonts and the images, all
-from addresses relative to `src/index.js`. No bundler is needed: serve `viewer/src/` and `viewer/app/` side by side, as they are here.
+from addresses relative to `src/index.js`. No bundler is needed: serve `viewer/src/` and `viewer/app/` side by side, as
+they are here.
 
 **What the page needs.**
-- A height for the element: `html, body { height: 100%; margin: 0 }` and `#viewer { height: 100% }`, for example.
+- A size for the element, its height above all: the viewer is as large as it, and without a height nothing is seen. The
+  whole window is `html, body, #viewer { height: 100%; margin: 0 }`; under a bar of the host's own, for example,
+  `body { display: flex; flex-direction: column }` and `#viewer { flex: 1; min-height: 0 }`.
 - A content security policy, if it has one, with `script-src 'self' 'wasm-unsafe-eval'`, `worker-src 'self' blob:`,
   `img-src 'self' blob: data:`, `font-src 'self' data:`, `media-src blob:`, `style-src 'self'` and
   `connect-src 'self'`. Neither `unsafe-inline` nor `unsafe-eval` is needed, for scripts or for styles.
 
-**What the page keeps.** Everything the viewer draws, its dialogs and menus included, is inside the element, and its styles
-apply only there. The page's own rules for elements, svg, pseudo-elements and class names such as `.btn` change nothing in
-the viewer; one with `!important`, or with more than one `#id` in its selector, can. Its jQuery and Bootstrap are its own:
-the page's `$`, `jQuery` and Bootstrap are neither used nor changed. On `window` it adds only names that start with `DV`
-(and `__dv`, for debugging). The page's title and icon are the page's. The viewer's shortcuts
-work while the focus is in the viewer or nowhere: a key typed in any other element of the page is the page's, and so are
-drops on one. Two things a browser keeps per document, not per element: the names of the viewer's fonts
-(all start with "DV "), and the fonts of a PDF that is shown.
+**The size.** The viewer follows its element, also when only that changes size, and lays itself out for its width (under
+900 px the series are above the images). Its bars, panels, menus and dialogs, and what dims the rest behind a dialog,
+stay inside. Over the edge go only what the browser draws itself: the list of a `<select>`, tooltips, and the file and
+folder pickers. A reading room wants all of the screen; below about 1000 x 600 the toolbar folds into its "More tools"
+menu.
 
-**One at a time.** A page has one viewer: `mount` rejects while one is there. After `session.close()` a second `mount`, on the
-same element or another, works. From the call of `close()` on, nothing of the closed session is drawn, in the page or in
-the next session, also when the source answers late: its requests are left without an answer, and the source's events are
-not heard any more.
+**What the page keeps.** Everything the viewer draws, its dialogs and menus included, is inside the element, and its
+styles apply only there. The page's own rules for elements, svg, pseudo-elements and class names such as `.btn` change
+nothing in the viewer; one with `!important`, or with more than one `#id` in its selector, can. Its jQuery and Bootstrap
+are its own: the page's `$`, `jQuery` and Bootstrap are neither used nor changed. On `window` it adds only names that
+start with `DV` (and `__dv`, for debugging). The page's title and icon are the page's. The viewer's shortcuts work while
+the focus is in the viewer or nowhere: a key typed in any other element of the page is the page's, and so are drops on
+one. Two things a browser keeps per document, not per element: the names of the viewer's fonts (all start with "DV "),
+and the fonts of a PDF that is shown.
+
+**One at a time.** A page has one viewer: `mount` rejects while one is there. After `session.close()` a second `mount`,
+on the same element or another, works. From the call of `close()` on, nothing of the closed session is drawn, in the
+page or in the next session, also when the source answers late: its requests are left without an answer, and the
+source's events are not heard any more.
 
 **Names before the first mount.** `DVStudySource.register`, `DVProviders`, `DVHooks` and the other `DV*` names below are
-there once the scripts are loaded. `mount` loads them; to use one earlier, `await load(element)` first (`load` is exported beside
-`mount`; it draws nothing).
+there once the scripts are loaded. `mount` loads them; to use one earlier, `await load(element)` first (`load` is
+exported beside `mount`; it draws nothing).
 
 `DcmnormViewer` below is the running viewer's own API: `DV.DcmnormViewer` on a host's page.
 
-**The viewer's own page**, `viewer/app/index.html`, is such a host: its `page.js` mounts the viewer with the open screen. There
-`window.DcmnormViewer` has the same API, with `start(options)`, which is `mount` on that page's element. To have that page
-wait for your `DcmnormViewer.start(options)`, set `data-dv-autostart="false"` on `<html>` or `<body>`, or
-`window.DV_AUTOSTART = false` before `page.js` runs.
+**The viewer's own page**, `viewer/app/index.html`, is such a host: its `page.js` mounts the viewer with the open
+screen. There `window.DcmnormViewer` has the same API, with `start(options)`, which is `mount` on that page's element.
+To have that page wait for your `DcmnormViewer.start(options)`, set `data-dv-autostart="false"` on `<html>` or `<body>`,
+or `window.DV_AUTOSTART = false` before `page.js` runs.
 
 **What to open.** Pass at most one of these:
 - `provider`: built-in providers are `DVProviders.FileListProvider(files)`, `DirectoryProvider(handle)` and
   `ZipProvider(file)`, or `DVProviders.providerFor(...)`. A host can write its own, with `list()` and `readable(id)`;
   see `viewer/src/core/providers/`.
 - `source`: replaces the built-in local-files source with the host's own, for example a remote one. Its optional
-  `ready` promise is awaited. Once passed to `mount()` the source belongs to the session: `close()` (or a failed open) calls
-  the source's own `close()`, so pass a fresh source to each `mount()` rather than reusing one across sessions.
+  `ready` promise is awaited. Once passed to `mount()` the source belongs to the session: `close()` (or a failed open)
+  calls the source's own `close()`, so pass a fresh source to each `mount()` rather than reusing one across sessions.
 - Neither: the open screen is shown, with the pickers, drag and drop, and files launched with the installed app.
 
 **Plugins.**

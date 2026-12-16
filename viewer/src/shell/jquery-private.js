@@ -1,12 +1,12 @@
-// The viewer's own jQuery and Bootstrap (jquery.js, made from the vendored files), confined to the viewer's element: what
-// they would look up, listen to or add in the whole page, they do under DV.root (src/viewer/lib/page.js). The page's own
-// jQuery and Bootstrap are separate copies and not touched.
+// The viewer's own jQuery and Bootstrap (jquery.js, made from the vendored files), confined to the viewer's element:
+// what they would look up, listen to or add in the whole page, they do under DV.root (src/viewer/lib/page.js). The
+// page's own jQuery and Bootstrap are separate copies and not touched.
 import { jQuery as $ } from "./jquery.js";
 
 const DV = (globalThis.DV = globalThis.DV || {});
 
-// $("#id") and $(".class"), the viewer's and Bootstrap's, look under DV.root and find nothing without one; "body" is that
-// element.
+// $("#id") and $(".class"), the viewer's and Bootstrap's, look under DV.root and find nothing without one; "body" is
+// that element.
 const Init = $.fn.init;
 $.fn.init = function (selector, context) {
   if (typeof selector === "string" && !context && !/^\s*</.test(selector)) {
@@ -41,8 +41,8 @@ $.fn.show = function (...how) {
   });
 };
 
-// A dialog's backdrop and the "modal-open" class go on DV.root. The page keeps its scrollbar, so nothing is made up for it.
-// A dialog of a viewer that is closed doesn't open.
+// A dialog's backdrop and the "modal-open" class go on DV.root. The page keeps its scrollbar, so nothing is made up for
+// it. A dialog of a viewer that is closed doesn't open.
 const Modal = $.fn.modal.Constructor;
 const showModal = Modal.prototype.show;
 Modal.prototype.show = function (related) {
@@ -52,18 +52,25 @@ Modal.prototype.show = function (related) {
 };
 // An open dialog takes the focus back from the rest of the viewer, not from the page's own fields.
 Modal.prototype.enforceFocus = function () {
-  $(document).off("focusin.bs.modal").on("focusin.bs.modal", (event) => {
-    const target = DV.eventElement(event);
-    if (target && target !== document && !this.$element[0].contains(target)) this.$element.trigger("focus");
-  });
+  $(document)
+    .off("focusin.bs.modal")
+    .on("focusin.bs.modal", (event) => {
+      const target = DV.eventElement(event);
+      if (target && target !== document && !this.$element[0].contains(target)) this.$element.trigger("focus");
+    });
 };
 Modal.prototype.checkScrollbar = function () {
   this.bodyIsOverflowing = false;
   this.scrollbarWidth = this.measureScrollbar();
 };
+// Whether a dialog is taller than what it is in: the viewer's element, not the window.
+Modal.prototype.adjustDialog = function () {
+  const scrolls = this.$element[0].scrollHeight > DV.root.clientHeight;
+  this.$element.css({ paddingLeft: scrolls ? this.scrollbarWidth : "", paddingRight: "" });
+};
 
-// Bootstrap binds its data-toggle handlers on the document as it loads, for the whole page. They are taken off, and while
-// the viewer is mounted bound for its element alone.
+// Bootstrap binds its data-toggle handlers on the document as it loads, for the whole page. They are taken off, and
+// while the viewer is mounted bound for its element alone.
 const dataApi = [];
 for (const [type, handlers] of Object.entries($._data(document, "events") || {})) {
   for (const { namespace, selector, handler } of handlers) dataApi.push({ type, namespace, selector, handler });
@@ -71,10 +78,15 @@ for (const [type, handlers] of Object.entries($._data(document, "events") || {})
 $(document).off();
 $(window).off();
 
-/** Binds Bootstrap's handlers for the viewer in DV.root. Returns what takes every jQuery listener off document and window. */
+/** Binds Bootstrap's handlers in DV.root. Returns what takes every jQuery listener off document and window. */
 export function bindPage() {
   for (const { type, namespace, selector, handler } of dataApi) {
-    const scoped = selector && selector.split(",").map((part) => `.dv-viewer ${part.trim()}`).join(",");
+    const scoped =
+      selector &&
+      selector
+        .split(",")
+        .map((part) => `.dv-viewer ${part.trim()}`)
+        .join(",");
     $(document).on(`${type}.${namespace}`, scoped || null, handler);
   }
   return () => {

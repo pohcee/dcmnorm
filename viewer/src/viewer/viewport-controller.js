@@ -1144,7 +1144,8 @@ class ViewportController {
       el.hide();
       return;
     }
-    el.text(text).css({ left: `${clientX}px`, top: `${clientY}px` }).show();
+    const origin = DV.layerOf(this.doc).getBoundingClientRect();
+    el.text(text).css({ left: `${clientX - origin.left}px`, top: `${clientY - origin.top}px` }).show();
   }
 
   _hidePixelProbe() {

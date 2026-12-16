@@ -5,10 +5,14 @@
 //   node scripts/build-css.mjs --check    exit 1 when it is not what the sources give (test/shell.test.js checks too)
 //
 // What it does to a rule:
-//   - the selector gets SCOPE in front; html, body and :root are that element itself. SCOPE counts as an id: a host's own
-//     rule for `button`, `.modal` or `.btn-group > .btn:not(:last-child)` then loses to the viewer's, whichever comes later;
-//   - @keyframes and @font-face names, which are the whole page's, get a "dv-" / "DV " prefix, wherever they're used too;
+//   - the selector gets SCOPE in front; html, body and :root are that element itself. SCOPE counts as an id: a host's
+//     own rule for `button`, `.modal` or `.btn-group > .btn:not(:last-child)` then loses to the viewer's, whichever
+//     comes later;
+//   - @keyframes and @font-face names, which are the whole page's, get a "dv-" / "DV " prefix, wherever they're used
+//     too;
 //   - rem becomes px (10 px, Bootstrap's root size): the root element is the host's;
+//   - vh and vw are of the viewer's element, not of the window (cqh, cqw; app/css/viewer.css makes the element a
+//     container), and so is a width an @media rule asks for (@container);
 //   - data-toggle is data-dv-toggle, as in the viewer's own Bootstrap (scripts/build-jquery.mjs);
 //   - @-ms-viewport, which is about the page, goes; comments go, but for licences (/*!).
 // RESET comes first: what a host's rules for plain elements, their pseudo-elements and svg would leave is undone.
@@ -30,15 +34,16 @@ export const SOURCES = [
 export const SCOPE = ".dv-viewer:not(#_)";
 const ROOT_FONT_PX = 10;
 
-// `all: revert` would also undo an svg's presentation attributes, `revert-layer` leaves them; what a host says of svg in
-// a cascade layer stays with it, so the usual ones are named.
+// `all: revert` would also undo an svg's presentation attributes, `revert-layer` leaves them; what a host says of svg
+// in a cascade layer stays with it, so the usual ones are named.
 const RESET = `${SCOPE} { all: initial; display: block; visibility: inherit; direction: ltr; unicode-bidi: isolate; }
 ${SCOPE} :where(:not(svg, svg *)) { all: revert; }
 ${SCOPE} :where(svg, svg *) { all: revert-layer; }
 ${SCOPE} :where(svg) { display: inline; vertical-align: baseline; margin: 0; max-width: none; }
 ${["::before", "::after"].map((name) => `${SCOPE}${name}, ${SCOPE} *${name}`).join(", ")} { all: revert; }
 ${["::placeholder", "::marker", "::selection", "::file-selector-button"]
-    .map((name) => `${SCOPE} *${name} { all: revert; }\n`).join("")}`;
+  .map((name) => `${SCOPE} *${name} { all: revert; }\n`)
+  .join("")}`;
 
 // [{ prelude, body, rules? }]: body is a declaration block's text, rules a nested list (@media, @supports, @container).
 function parse(css) {
@@ -106,7 +111,8 @@ function parse(css) {
         throw new Error(`build-css: ${prelude} is not supported`);
       }
       at++;
-      if (/^@(media|supports|container)/.test(prelude) || /^@[-a-z]*keyframes/.test(prelude)) rules.push({ prelude, rules: list(true) });
+      if (/^@(media|supports|container)/.test(prelude) || /^@[-a-z]*keyframes/.test(prelude))
+        rules.push({ prelude, rules: list(true) });
       else {
         rules.push({ prelude, body: until("}") });
         at++;
@@ -134,6 +140,13 @@ export function scopeSelector(selector) {
   const root = /^(?:html\s+body|html|body|:root)(?![\w-])/.exec(selector);
   if (root) return SCOPE + selector.slice(root[0].length);
   return (selector.startsWith("*") ? `${SCOPE}${selector.slice(1)}, ` : "") + `${SCOPE} ${selector}`;
+}
+
+// "(max-width: 900px)", alone or with others of its kind: about the element's width. Any other condition is the
+// device's.
+function scopeCondition(prelude) {
+  const widths = /^@media\s+(?:screen\s+and\s+)?((?:\(\s*(?:min|max)-width\s*:[^()]+\)(?:\s+and\s+)?)+)$/.exec(prelude);
+  return widths ? `@container dv-viewer ${widths[1]}` : prelude;
 }
 
 const isKeyframes = (prelude) => /^@[-a-z]*keyframes/.test(prelude || "");
@@ -165,9 +178,19 @@ export function scopeCss(css, { from, to = OUT, names } = {}) {
       const [, path, rest] = /^([^?#]*)(.*)$/.exec(ref);
       return `url(${posix.relative(posix.dirname(to), posix.join(posix.dirname(from), path))}${rest})`;
     });
-    out = out.replace(/(^|[;\s])((?:-webkit-|-o-)?animation(?:-name)?:)([^;]+)/g, (all, pre, name, value) =>
-      pre + name + value.split(/([\s,]+)/).map((word) => (frames.has(word) ? `dv-${word}` : word)).join(""));
-    for (const font of fonts) out = out.replaceAll(font, fontName(font)).replaceAll(`'${font.replace(/['"]/g, "")}'`, fontName(font));
+    out = out.replace(
+      /(^|[;\s])((?:-webkit-|-o-)?animation(?:-name)?:)([^;]+)/g,
+      (all, pre, name, value) =>
+        pre +
+        name +
+        value
+          .split(/([\s,]+)/)
+          .map((word) => (frames.has(word) ? `dv-${word}` : word))
+          .join(""),
+    );
+    for (const font of fonts)
+      out = out.replaceAll(font, fontName(font)).replaceAll(`'${font.replace(/['"]/g, "")}'`, fontName(font));
+    out = out.replace(/(\d)v([hw])\b/g, "$1cq$2");
     return out.replace(/(\d*\.?\d+)rem\b/g, (all, n) => `${Number((Number(n) * ROOT_FONT_PX).toFixed(4))}px`);
   };
   const print = (list, indent) =>
@@ -175,13 +198,19 @@ export function scopeCss(css, { from, to = OUT, names } = {}) {
       .map((rule) => {
         if (rule.licence) return `${indent}${rule.licence}\n`;
         if (isKeyframes(rule.prelude)) {
-          const steps = rule.rules.map((step) => `${indent}  ${step.prelude} { ${declarations(step.body)} }\n`).join("");
+          const steps = rule.rules
+            .map((step) => `${indent}  ${step.prelude} { ${declarations(step.body)} }\n`)
+            .join("");
           return `${indent}${rule.prelude.replace(/\s+(\S+)$/, " dv-$1")} {\n${steps}${indent}}\n`;
         }
-        if (rule.rules) return `${indent}${rule.prelude.replace(/\s+/g, " ")} {\n${print(rule.rules, indent + "  ")}${indent}}\n`;
+        if (rule.rules)
+          return `${indent}${scopeCondition(rule.prelude.replace(/\s+/g, " "))} {\n${print(rule.rules, indent + "  ")}${indent}}\n`;
         if (rule.prelude === "@-ms-viewport") return "";
-        if (rule.prelude.startsWith("@") && rule.prelude !== "@font-face") throw new Error(`build-css: ${rule.prelude} is not supported`);
-        const selector = rule.prelude.startsWith("@") ? rule.prelude : splitSelectors(rule.prelude).map(scopeSelector).join(", ");
+        if (rule.prelude.startsWith("@") && rule.prelude !== "@font-face")
+          throw new Error(`build-css: ${rule.prelude} is not supported`);
+        const selector = rule.prelude.startsWith("@")
+          ? rule.prelude
+          : splitSelectors(rule.prelude).map(scopeSelector).join(", ");
         return rule.body ? `${indent}${selector} { ${declarations(rule.body)} }\n` : "";
       })
       .join("");
@@ -189,7 +218,9 @@ export function scopeCss(css, { from, to = OUT, names } = {}) {
 }
 
 export function buildCss(root = ROOT) {
-  const sheets = SOURCES.map((file) => readFileSync(join(root, file), "utf8").replaceAll("data-toggle", "data-dv-toggle"));
+  const sheets = SOURCES.map((file) =>
+    readFileSync(join(root, file), "utf8").replaceAll("data-toggle", "data-dv-toggle"),
+  );
   const names = pageNames(sheets.map(parse));
   const parts = SOURCES.map((file, i) => `/* ${file} */\n${scopeCss(sheets[i], { from: file, names })}`);
   return `/* Made by scripts/build-css.mjs from the sheets named below: change those, then run \`npm run build:css\`. */\n${RESET}${parts.join("")}`;

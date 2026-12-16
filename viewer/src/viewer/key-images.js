@@ -496,18 +496,22 @@
     }
   }
 
+  function showMenu($menu, x, y) {
+    $(DV.layerOf()).append($menu);
+    DV.placeAt($menu[0], x, y);
+    $menu.find("button").trigger("focus");
+  }
+
   // The header's ... menu: Clear.
   function openMoreMenu(button) {
     closeMenu();
     const r = button.getBoundingClientRect();
     const $menu = $('<div class="kis-menu" role="menu"><button type="button" role="menuitem" class="kis-clear">Clear key images</button></div>');
-    $menu.css({ left: `${Math.max(4, r.right - 170)}px`, top: `${r.bottom + 2}px` });
     $menu.find(".kis-clear").on("click", () => {
       closeMenu();
       if (ctx) removeItems(ctx.store.items().map(refKey));
     });
-    $(DV.layerOf()).append($menu);
-    $menu.find("button").trigger("focus");
+    showMenu($menu, r.right - 170, r.bottom + 2);
   }
 
   function openItem(key) {
@@ -562,14 +566,12 @@
     closeMenu();
     const marked = ctx.store.has(ref);
     const $menu = $(`<div class="kis-menu" role="menu"><button type="button" role="menuitem">${marked ? "Remove from key images" : "Add to key images"}</button></div>`);
-    $menu.css({ left: `${event.clientX}px`, top: `${event.clientY}px` });
     $menu.find("button").on("click", () => {
       closeMenu();
       const img = item.querySelector(".series-thumb-media img");
       toggleRef(ref, { thumbUrl: img ? img.src : null });
     });
-    $(DV.layerOf()).append($menu);
-    $menu.find("button").trigger("focus");
+    showMenu($menu, event.clientX, event.clientY);
   }
 
   function list(studyUid) {
