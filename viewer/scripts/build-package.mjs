@@ -155,7 +155,7 @@ const CLASSIC_EDITS = [
   ],
   [
     "src/core/decode/module-worker.js",
-    `new Worker(new URL("./worker-start.js", import.meta.url), { type: "module" })`,
+    `new Worker(freeAddress(new URL("./worker-start.js", import.meta.url)), { type: "module" })`,
     `startWorker("decode-worker")`,
     "startWorker",
   ],

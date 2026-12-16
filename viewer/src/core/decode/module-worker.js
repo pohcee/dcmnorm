@@ -35,10 +35,35 @@ export function initialised(worker, { wasmModuleUrl, wasmModule, onWasmProgress 
   return worker;
 }
 
+// terminate() doesn't end the request of a worker whose script hasn't come, and the browser lets nobody else ask for that
+// address meanwhile (Chromium: for 20 s). After such a worker the next ones ask under another address.
+let unanswered = 0;
+function freeAddress(url) {
+  if (unanswered) url.searchParams.set("again", unanswered);
+  return url;
+}
+
+function countUnanswered(worker) {
+  const asked = unanswered;
+  let isAnswered = false;
+  const answered = () => {
+    isAnswered = true;
+  };
+  worker.addEventListener("message", answered, { once: true });
+  worker.addEventListener("error", answered, { once: true });
+  const terminate = worker.terminate.bind(worker);
+  worker.terminate = () => {
+    if (!isAnswered && asked === unanswered) unanswered += 1; // once for all that asked under this address
+    terminate();
+  };
+  return worker;
+}
+
 /**
  * createDecodePool's createWorker; opts: {wasmModuleUrl?, wasmModule?} (the worker's dcmnorm-wasm),
  * onWasmProgress?(bytes of it that have arrived).
  */
 export function moduleWorkerFactory(opts = {}) {
-  return () => initialised(new Worker(new URL("./worker-start.js", import.meta.url), { type: "module" }), opts);
+  const start = () => new Worker(freeAddress(new URL("./worker-start.js", import.meta.url)), { type: "module" });
+  return () => initialised(countUnanswered(start()), opts);
 }

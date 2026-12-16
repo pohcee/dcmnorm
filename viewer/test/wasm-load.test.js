@@ -36,8 +36,17 @@ function lineOf(t) {
   globalThis.Worker = class {
     said = [];
     isEnded = false;
+    heard = {};
+    constructor(url) {
+      this.url = String(url);
+    }
     postMessage = (message) => this.said.push(message);
-    addEventListener() {}
+    addEventListener(type, fn) {
+      (this.heard[type] = this.heard[type] || []).push(fn);
+    }
+    say(type, event) {
+      for (const fn of this.heard[type] || []) fn(event);
+    }
     terminate() {
       this.isEnded = true;
     }
@@ -146,4 +155,23 @@ test("only those that wait hear how far it is", async (t) => {
   asked[0].finish();
   await turns();
   assert.deepEqual(heard, { a: [4], b: [4, 8] });
+});
+
+test("workers ended before their script came: the next ones ask under another address", (t) => {
+  lineOf(t);
+  const start = moduleWorkerFactory({ wasmModuleUrl: anAddress() });
+  const [a, b] = [start(), start()];
+  assert.equal(a.url, b.url);
+  a.say("message", { data: { alive: true } });
+  a.terminate();
+  assert.equal(start().url, a.url, "its script had come");
+  b.terminate();
+  b.terminate();
+  const c = start();
+  assert.notEqual(c.url, b.url);
+  assert.equal(new URL(c.url).pathname, new URL(b.url).pathname);
+  assert.equal(moduleWorkerFactory({ wasmModuleUrl: anAddress() })().url, c.url, "whoever starts them");
+  c.say("error", {});
+  c.terminate();
+  assert.equal(start().url, c.url, "a refusal is an answer");
 });
