@@ -41,8 +41,8 @@
 //   `supported` is false when this browser can't run the viewer (no WebGL 2, module workers or WebAssembly: feature
 //   detection, never a UA check), in which case the start screen says so and nothing is started.
 //   One session at a time: start() while one runs rejects; close() it first.
-//   DcmnormViewer.clearFrameIndexCache() -> Promise<void>: forgets every stored frame index (the IndexedDB cache, and
-//   the running session's own frameIndexCache).
+//   DcmnormViewer.clearFrameIndexCache() -> Promise<boolean>: forgets every stored frame index (the IndexedDB cache,
+//   and the running session's own frameIndexCache). false: the storage refused, or did not answer in 5 s.
 //   DcmnormViewer.session: the running session, or null. DcmnormViewer.can(name) / plugins() / sink(): the running
 //   session's plugins and sink.
 //
@@ -214,14 +214,21 @@
   }
 
   // Clears the stored frame indexes: the default IndexedDB cache, and the running session's own frameIndexCache if the host
-  // gave one. Never rejects.
+  // gave one (whose clear() may say nothing: then it is cleared). -> whether all are. Never rejects.
   function clearFrameIndexCache() {
     var jobs = [];
     var cache = current && current.frameIndexCache;
     if (cache && typeof cache.clear === "function") jobs.push(cache.clear());
     var fic = root && root.DVFrameIndexCache;
     if (fic) jobs.push(fic.clearDefaultFrameIndexCache());
-    return Promise.all(jobs).then(function () {}, function () {});
+    return Promise.all(jobs).then(
+      function (cleared) {
+        return cleared.indexOf(false) < 0;
+      },
+      function () {
+        return false;
+      },
+    );
   }
 
   var api = {

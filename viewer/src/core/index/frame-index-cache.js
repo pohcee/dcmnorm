@@ -14,6 +14,7 @@
 //     salt() -> Promise<Uint8Array | null>
 //     get(key), getMany(keys) -> Promise<CachedFrameIndex | null> / Promise<(CachedFrameIndex | null)[]>  (one read)
 //     put(key, value), putMany([[key, value]]), delete(key), clear()   (writes: one transaction each call, chained)
+//       clear() -> Promise<boolean>: false when it failed or had no answer in ANSWER_MS
 //     idle() -> Promise: every write (and eviction) started so far is done. None of these reject.
 //   memoryBackend(), idbBackend({indexedDB?, dbName?: "dcmnorm-viewer", store?: "frame-index", metaStore?: "meta"}) -> Backend
 //     Backend: {get, put, delete, clear, keys} (Promises); optional batch/eviction methods getMany(keys), putMany(entries),
@@ -390,8 +391,9 @@ export function createFrameIndexCache({ backend, maxEntries = DEFAULT_MAX_ENTRIE
     clear() {
       saltPromise = null;
       // Also where the storage was stuck: it was asked for, and it may have come back.
-      writes = writes.then(() => inTime(() => store.clear()));
-      return writes;
+      const cleared = writes.then(() => inTime(async () => (await store.clear(), true), false));
+      writes = cleared;
+      return cleared;
     },
     idle() {
       return writes.then(() => undefined);
@@ -400,10 +402,17 @@ export function createFrameIndexCache({ backend, maxEntries = DEFAULT_MAX_ENTRIE
   return cache;
 }
 
-/** Clears the default (IndexedDB) frame-index cache: DcmnormViewer.clearFrameIndexCache. */
+/**
+ * Clears the default (IndexedDB) frame-index cache: DcmnormViewer.clearFrameIndexCache. -> whether it is empty now; a
+ * browser without IndexedDB has none.
+ */
 export async function clearDefaultFrameIndexCache() {
-  if (!availableIndexedDB()) return;
-  await createFrameIndexCache().clear();
+  try {
+    if (!globalThis.indexedDB) return true;
+  } catch {
+    return false;
+  }
+  return createFrameIndexCache().clear();
 }
 
 if (typeof globalThis !== "undefined") {

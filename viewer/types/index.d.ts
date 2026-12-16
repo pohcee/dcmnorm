@@ -89,7 +89,8 @@ export interface FrameIndexCache {
   getMany(keys: (string | null)[]): Promise<(object | null)[]>;
   putMany(entries: [key: string, value: object][]): Promise<void> | void;
   delete(key: string): Promise<void> | void;
-  clear(): Promise<void>;
+  /** false: it could not be cleared, or that is not known yet. */
+  clear(): Promise<boolean | void>;
 }
 
 // ---- a source of the host's own -------------------------------------------------------------------------------------

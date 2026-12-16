@@ -318,6 +318,7 @@ test("storage that never answers: writes are dropped, clear() and idle() end, an
   for (let n = 0; n < 60; n += 1) await turns();
   t.mock.timers.tick(5000);
   for (let n = 0; n < 20; n += 1) await turns();
+  assert.deepEqual(ended.at(-1), ["clear", false], "who asked knows that nothing was cleared");
   assert.equal(ended.length, 3 + 51, "what comes while it is stuck doesn't wait in line");
   assert.ok(asked.length - before <= 1, "and isn't asked");
   assert.equal(warnings.mock.callCount(), 1);
@@ -327,6 +328,8 @@ test("storage that never answers: writes are dropped, clear() and idle() end, an
   for (let n = 0; n < 5; n += 1) await turns();
   await cache.put("b", index(2));
   assert.equal((await cache.get("b")).pixelDataOffset, 776, "it is used again");
+  assert.equal(await cache.clear(), true);
+  assert.equal(await cache.get("b"), null);
 });
 
 test("the page's storage never answers: the next cache on the page doesn't wait for it again", async (t) => {
@@ -348,4 +351,21 @@ test("the page's storage never answers: the next cache on the page doesn't wait 
     .then((value) => (second = value));
   await turns();
   assert.equal(second, null);
+});
+
+test("clearing the page's own store says whether it happened", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  const before = Object.getOwnPropertyDescriptor(globalThis, "indexedDB");
+  t.after(() => (before ? Object.defineProperty(globalThis, "indexedDB", before) : delete globalThis.indexedDB));
+  const stored = (get) => Object.defineProperty(globalThis, "indexedDB", { configurable: true, get });
+  stored(() => undefined);
+  assert.equal(await C.clearDefaultFrameIndexCache(), true, "a browser without one keeps nothing");
+  const refuse = () => {
+    throw new Error("denied");
+  };
+  stored(refuse);
+  assert.equal(await C.clearDefaultFrameIndexCache(), false);
+  stored(() => ({ open: refuse }));
+  assert.equal(await C.clearDefaultFrameIndexCache(), false);
+  assert.equal(warn.mock.callCount(), 1);
 });

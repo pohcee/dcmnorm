@@ -29,7 +29,7 @@ window.DcmnormViewer = {
   clearFrameIndexCache: () =>
     load(element).then(
       () => api().clearFrameIndexCache(),
-      () => {},
+      () => false,
     ),
 };
 for (const name of ["can", "plugins", "sink", "identity", "missingFeatures"]) {
