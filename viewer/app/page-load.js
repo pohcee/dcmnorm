@@ -1,6 +1,7 @@
 // Says so when page.js, or a module it imports, doesn't load: then nothing of the viewer runs. page.js can't import
-// them itself, with a catch: the page's load event, after which DcmnormViewer and the viewer's scripts are there, waits
-// for static imports only. An async script of its own, which holds nothing up and has no import.
+// them itself, with a catch: window.DcmnormViewer is there by the page's load event, which waits for static imports only.
+// (The viewer's other scripts may come after that event: await start(), or mount() and load().) An async script of its
+// own, which holds nothing up and has no import.
 (() => {
   const PAUSE_MS = 500; // a change of network breaks whatever is on its way: asked for once more after this long
   // Only silence has a limit, each file that comes begins it again. In steps: after the computer slept only one is
