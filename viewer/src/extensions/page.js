@@ -393,10 +393,10 @@ const api = {
     const mine = session;
     if (!mine || !mine.started) return;
     safely(() => {
-      for (const controller of mine.grid.controllers) {
+      DV.eachPane(mine.grid.controllers, "what extensions said of an image", (controller) => {
         const place = mine.places.get(controller);
-        if (place && place.study === studyUid && !controller.destroyed) clearCorners(areaOf(controller));
-      }
+        if (place && place.study === studyUid) clearCorners(areaOf(controller));
+      });
       const record = mine.grid.seriesPanel.panels.get(studyUid);
       if (record) for (const el of record.$panel[0].querySelectorAll(".dv-ext-badges")) el.remove();
     });

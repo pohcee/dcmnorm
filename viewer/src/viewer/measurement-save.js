@@ -383,9 +383,7 @@
 
   function repaint() {
     const grid = ctx && ctx.grid;
-    for (const c of (grid && grid.controllers) || []) {
-      if (c && typeof c._renderMeasurements === "function") c._renderMeasurements();
-    }
+    DV.eachPane(grid && grid.controllers, "the measurements", (c) => typeof c._renderMeasurements === "function" && c._renderMeasurements());
   }
 
   const ownRecords = () => {

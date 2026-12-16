@@ -8,6 +8,7 @@ const path = require("node:path");
 
 globalThis.DVPrivateTags = require("../src/viewer/private-tags.js");
 (globalThis.DV = globalThis.DV || {}).supersededSopUids = require("../src/viewer/study-store.js").supersededSopUids;
+require("../src/viewer/study-views.js"); // DV.eachPane
 const Measurements = require("../src/viewer/measurements.js");
 globalThis.DVMeasurements = Measurements;
 const Hooks = require("../src/viewer/hooks.js");

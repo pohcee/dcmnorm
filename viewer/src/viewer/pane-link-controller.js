@@ -431,10 +431,11 @@ class PaneLinkController {
         descriptor: linked ? DV.plgPaneLinkDescriptor(controller) : null,
       };
     });
-    panes.forEach((target) => {
+    const each = (what, fn) => DV.eachPane(controllers, what, (controller, i) => fn(panes[i]));
+    each("its link group", (target) => {
       if (typeof target.controller.setLinkGroupHud === "function") target.controller.setLinkGroupHud(this.hudLinkFor(target.controller));
     });
-    panes.forEach((target) => {
+    each("the lines of the other panes", (target) => {
       if (typeof target.controller.setPaneLinkColor === "function") {
         target.controller.setPaneLinkColor(target.basis && target.descriptor ? target.controller.index : null);
       }

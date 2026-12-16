@@ -1043,7 +1043,8 @@ class ViewportGrid {
   _afterPanesChanged() {
     // An open pane menu describes the panes as they were.
     if (typeof DV.ViewportContextMenu !== "undefined") DV.ViewportContextMenu.close();
-    this.controllers.forEach((controller, i) => controller.setActive(i === this.activeIndex));
+    // Of every pane, also one whose window is gone: what it draws in the toolbar is asked of it until it is taken away.
+    DV.eachOne(this.controllers, "which pane is active", (controller, i) => controller.setActive(i === this.activeIndex));
     this._recomputeStudyVisibility();
     this._updateThumbnailHighlights();
     this._updatePriorLabels();
@@ -1074,7 +1075,7 @@ class ViewportGrid {
   _updatePriorLabels() {
     const current = this.currentStudyUid ? this.studyStore.getEntry(this.currentStudyUid) : null;
     const currentDate = current && current.metadata ? current.metadata.StudyDate : "";
-    this.controllers.forEach((controller) => {
+    DV.eachPane(this.controllers, "which study it shows", (controller) => {
       const entry = controller.studyEntry;
       const isOther = !!(entry && this.currentStudyUid && entry.studyInstanceUID !== this.currentStudyUid);
       const note = (isOther && this.priorNote && this.priorNote(entry)) || { text: "", title: "" };
@@ -1095,7 +1096,7 @@ class ViewportGrid {
   // has other details (hanging-protocol.js otherDetails): the window names the open study's patient only.
   _updatePatientLines() {
     if (!DV.otherDetails) return;
-    this.controllers.forEach((controller) => {
+    DV.eachPane(this.controllers, "whose study it shows", (controller) => {
       const overlay = controller._fusion && controller._fusion.overlay;
       const linesOf = (entry) => this.patientLinesOf(entry && entry.metadata ? entry : null);
       const over = overlay && overlay.studyEntry !== controller.studyEntry ? linesOf(overlay.studyEntry) : [];
@@ -1222,7 +1223,7 @@ class ViewportGrid {
         controller.autoFillSeriesIndex = Number.isInteger(filling) && filling >= 0 ? filling : null;
       });
     }
-    this.controllers.forEach((controller) => {
+    DV.eachOne(this.controllers, "the series after a change", (controller) => {
       if (!controller.studyEntry || controller.studyEntry.studyInstanceUID !== studyUid) return;
       const followed = !!this.source && typeof this.source.studyState === "function" && controller.followShownImage();
       if (controller.selectedSeries && !followed) {
@@ -1337,7 +1338,7 @@ class ViewportGrid {
     if ((this._surfaceCalibration.get(id) || null) === value) return;
     if (value) this._surfaceCalibration.set(id, value);
     else this._surfaceCalibration.delete(id);
-    this.controllers.forEach((controller) => {
+    DV.eachPane(this.controllers, "the size of the screen", (controller) => {
       if ((controller.surfaceId || ViewportGrid.MAIN_SURFACE) === id && typeof controller.onScreenCalibrationChanged === "function") {
         controller.onScreenCalibrationChanged();
       }
@@ -1372,7 +1373,7 @@ class ViewportGrid {
     const members = this.controllers.filter((c) => !c.destroyed && c.displayRule && c.displayRule.size === "group");
     const inputs = members.map((c) => (typeof c.getDisplayGroupInput === "function" ? c.getDisplayGroupInput() : null)).filter(Boolean);
     const scale = inputs.length && typeof DVDisplayGeometry !== "undefined" ? DVDisplayGeometry.groupScale(inputs) : null;
-    members.forEach((c) => {
+    DV.eachPane(members, "the group's scale", (c) => {
       if (typeof c.setDisplayGroupScale === "function") c.setDisplayGroupScale(scale);
     });
     this._updatePaneJoins();
@@ -1417,7 +1418,7 @@ class ViewportGrid {
     for (const surface of this.surfaces.values()) {
       const sides = surface.controllers.map((c) => (typeof c.getDisplayAlignedSides === "function" ? c.getDisplayAlignedSides() : []));
       const joins = ViewportGrid.paneJoins(surface.layout, sides);
-      surface.controllers.forEach((controller, i) => {
+      DV.eachPane(surface.controllers, "which panes meet", (controller, i) => {
         if (!controller.$root || typeof controller.$root.toggleClass !== "function") return;
         for (const side of ["left", "right", "top", "bottom"]) {
           controller.$root.toggleClass(`pane-join-${side}`, joins[i].includes(side));

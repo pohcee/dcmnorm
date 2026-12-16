@@ -356,8 +356,8 @@
   // The star on every pane's HUD (top right, above the reset button); filled when what the pane shows is marked.
   function refreshStars() {
     if (!ctx) return;
-    for (const c of ctx.grid.controllers || []) {
-      if (!c || !c.$root || !c.$root.length) continue;
+    DV.eachPane(ctx.grid.controllers, "the key image star", (c) => {
+      if (!c.$root || !c.$root.length) return;
       let $star = c.$root.find(".hud-key");
       if (!$star.length) {
         const doc = c.$root[0].ownerDocument;
@@ -382,7 +382,7 @@
         $star.attr("title", `${marked ? "Remove from key images" : "Add to key images"}${hint}`);
         $star.find(".glyphicon").toggleClass("glyphicon-star", marked).toggleClass("glyphicon-star-empty", !marked);
       }
-    }
+    });
   }
 
   // A picture for a key image: the pane's capture when it was marked here, else the series panel's thumbnail of its series

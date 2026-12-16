@@ -4,6 +4,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 (globalThis.DV = globalThis.DV || {}).$ = () => ({ length: 0 }); // the cache ring is not on this page
 const path = require("node:path");
+require("../src/viewer/study-views.js"); // DV.eachPane
 
 const LOCAL = path.join(__dirname, "../src/core/decode");
 let wasm, F, W, Worker, C, E, files, StudyStore;

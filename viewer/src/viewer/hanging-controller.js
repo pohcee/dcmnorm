@@ -379,7 +379,11 @@ class HangingController {
   // The panes that wait for a prior say why, in every window. "No prior" is said only when that is known.
   _sayReserved(message) {
     this._reservedMessage = this._withRefusals(message);
-    this.grid.controllers.forEach((controller) => controller.isReserved && controller.showReserved(this._reservedMessage));
+    this._showReserved();
+  }
+
+  _showReserved() {
+    DV.eachPane(this.grid.controllers, "why a pane waits", (controller) => controller.isReserved && controller.showReserved(this._reservedMessage));
   }
 
   // The prior to hang: one that the host refused only when there is no other.
@@ -463,7 +467,7 @@ class HangingController {
         }
         this.priorRow = next || this.priorRow; // none: the open study was corrected meanwhile, and is older than they are
         this._reservedMessage = this._refusals().join("\n");
-        this.grid.controllers.forEach((controller) => controller.isReserved && controller.showReserved(this._reservedMessage));
+        this._showReserved();
         return; // _priorLoading stays set: there is none to ask for
       }
       if (named && !this._closed) {

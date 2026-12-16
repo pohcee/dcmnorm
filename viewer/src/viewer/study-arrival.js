@@ -125,8 +125,12 @@ class StudyArrival {
 
   _reloaded(entry, reload, sops) {
     const studyUid = entry.studyInstanceUID;
-    if (reload && this.hanging.protocol) this.hanging.seriesArrived(entry);
-    else if (reload && studyUid === this.studyUid && entry.seriesList.length) this.onFirstSeries(entry);
+    try {
+      if (reload && this.hanging.protocol) this.hanging.seriesArrived(entry);
+      else if (reload && studyUid === this.studyUid && entry.seriesList.length) this.onFirstSeries(entry);
+    } catch (error) {
+      console.error("[viewer] what came could not be hung", error); // what shows the study is told all the same
+    }
     this.studyStore.enqueueArrived(studyUid, sops);
     this._tell("reread", { studyUid, sops, entry, metadata: reload });
     this.refresh();
@@ -186,7 +190,7 @@ class StudyArrival {
   }
 
   _labelPanes() {
-    for (const pane of this.grid.controllers) if (!pane.destroyed) this._say(pane.$root.find(".hud-arrival"), this.paneText(pane));
+    DV.eachPane(this.grid.controllers, "what is missing", (pane) => this._say(pane.$root.find(".hud-arrival"), this.paneText(pane)));
   }
 
   // Of a pane: its series where that isn't all here, else its study. An empty pane speaks for the opened study.

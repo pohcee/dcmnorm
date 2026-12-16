@@ -73,16 +73,15 @@ function onStudyMetadataChanged(event) {
   const uid = event.detail.studyInstanceUID;
   const entry = studyStore && studyStore.getEntry(uid);
   if (entry && entry.metadata && uid === openStudyUid) renderStudyMeta(entry.metadata);
-  if (viewportGrid) {
-    viewportGrid.reindexStudySeries(event.detail.studyInstanceUID, event.detail.seriesRemap);
-    viewportGrid.refreshStudyText();
-  }
-  if (hangingController) {
-    hangingController.remapStudySeries(uid, event.detail.seriesRemap);
-    hangingController.metadataChanged(uid);
-  }
-  if (surfaceManager) surfaceManager.metadataChanged();
-  if (seriesPanel) seriesPanel.refreshStudy(event.detail.studyInstanceUID);
+  const steps = [
+    () => viewportGrid && viewportGrid.reindexStudySeries(uid, event.detail.seriesRemap),
+    () => viewportGrid && viewportGrid.refreshStudyText(),
+    () => hangingController && hangingController.remapStudySeries(uid, event.detail.seriesRemap),
+    () => hangingController && hangingController.metadataChanged(uid),
+    () => surfaceManager && surfaceManager.metadataChanged(),
+    () => seriesPanel && seriesPanel.refreshStudy(uid),
+  ];
+  DV.eachOne(steps, "a study's metadata changed", (step) => step());
 }
 
 // A StudyArrival for the open session, or null.
@@ -432,7 +431,7 @@ function followConfig(mine, changed) {
   DVDocumentsWindow.refresh();
   viewportGrid.paneLink.registration.configChanged();
   viewportGrid.paneLink.refreshOverlays();
-  for (const controller of viewportGrid.controllers) controller.configChanged();
+  DV.eachPane(viewportGrid.controllers, "the host's config", (controller) => controller.configChanged());
   viewportGrid.refreshStudyText();
   const entry = studyStore.getEntry(getStudyUid());
   if (entry && entry.metadata) renderStudyMeta(entry.metadata);

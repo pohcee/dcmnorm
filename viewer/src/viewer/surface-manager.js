@@ -292,7 +292,7 @@ class SurfaceManager {
       () => window.removeEventListener("pageshow", onPageShow),
       DVDateFormat.onChange(() => this._showAll()),
     );
-    if (DV.viewerConfig) this._off.push(DV.viewerConfig.onChange(() => this.surfaces.forEach((s) => this._paint(s))));
+    if (DV.viewerConfig) this._off.push(DV.viewerConfig.onChange(() => DV.eachOne(this.surfaces, "the host's config", (s) => this._paint(s))));
     this._poll = setInterval(() => this._check(), SurfaceManager.POLL_MS);
     try {
       this._off.push(this.station.onChanged(() => this._ask()));
@@ -741,7 +741,7 @@ class SurfaceManager {
   }
 
   _showAll() {
-    for (const surface of this.filled()) this._show(surface);
+    DV.eachOne(this.filled(), "whose study a screen shows", (surface) => this._show(surface));
   }
 
   // The metadata of a study changed: who it is, in every window, and what may be shown beside it.
@@ -772,20 +772,20 @@ class SurfaceManager {
   // filled yet takes the plan then.
   hangingChanged({ reservedOnly = false, only = null, keepLayout = false } = {}) {
     if (this._stopped || !this.hanging) return Promise.resolve();
-    return Promise.all(
-      this.surfaces.map((surface) => {
-        if (!surface.filled || !this._live(surface)) return null;
-        const planned = this._planFor(surface);
-        if (!planned) return null;
-        const other = planned.layout !== surface.hungLayout;
-        if (other && keepLayout) return null;
-        if (other) {
-          this.grid.setSurfaceLayout(surface.id, planned.layout, { autoFill: false });
-          surface.hungLayout = planned.layout;
-        }
-        return this._applyPanes(surface, planned.assignments, other ? {} : { reservedOnly, only });
-      }),
-    );
+    const filling = [];
+    DV.eachOne(this.surfaces, "what hangs on a screen", (surface) => {
+      if (!surface.filled || !this._live(surface)) return;
+      const planned = this._planFor(surface);
+      if (!planned) return;
+      const other = planned.layout !== surface.hungLayout;
+      if (other && keepLayout) return;
+      if (other) {
+        this.grid.setSurfaceLayout(surface.id, planned.layout, { autoFill: false });
+        surface.hungLayout = planned.layout;
+      }
+      filling.push(this._applyPanes(surface, planned.assignments, other ? {} : { reservedOnly, only }));
+    });
+    return Promise.all(filling);
   }
 
   // ---- while it is open ----
@@ -803,10 +803,10 @@ class SurfaceManager {
       } else this._openAll().then(() => this._relay());
     }
     if (out) return;
-    for (const surface of this.surfaces) {
+    DV.eachOne(this.surfaces, "a screen that was looked at", (surface) => {
       if (this._isOthers(surface)) this._yield(surface);
       else if (this._isThereLate(surface)) this._takeLate(surface);
-      if (surface.state !== "ready") continue;
+      if (surface.state !== "ready") return;
       if (this._gone(surface.window) || !surface.handle.live) {
         const state = this._gone(surface.window) ? "closed" : "taken";
         this._release(surface);
@@ -822,7 +822,7 @@ class SurfaceManager {
         this._changed();
         this._adopt(surface, () => this._wants(surface, attempt));
       }
-    }
+    });
     this._audit();
   }
 
@@ -842,7 +842,7 @@ class SurfaceManager {
   // What is on screen, in every window, is asked about again: a study's metadata can change while it is open.
   _audit() {
     if (!this.grid.studyGuard || !this.entry) return;
-    for (const controller of this.grid.controllers) {
+    DV.eachPane(this.grid.controllers, "what may be shown", (controller) => {
       const { studyEntry } = controller;
       const refusal = studyEntry && this._refusal(studyEntry);
       if (refusal) controller.refuseShown(refusal);
@@ -853,7 +853,7 @@ class SurfaceManager {
         controller._fusion.removeOverlay();
         controller.setStatusText(why);
       }
-    }
+    });
     this.onChecked();
   }
 

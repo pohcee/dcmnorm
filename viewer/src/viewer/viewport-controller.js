@@ -7249,15 +7249,15 @@ function closeMetadataDialog() {
 }
 
 if (DV.studyViews) {
-  const panesOf = (grid, studyUid) => grid.controllers.filter((c) => !c.destroyed && c.studyEntry && c.studyEntry.studyInstanceUID === studyUid);
+  const panesOf = (grid, studyUid) => grid.controllers.filter((c) => c.studyEntry && c.studyEntry.studyInstanceUID === studyUid);
   DV.studyViews.register({
     name: "the panes",
     shows: [
       ".viewer-image", ".viewer-gpu-canvas", ".viewer-tile-canvas", ".tile-labels", ".viewer-pdf", ".viewer-sr", ".viewer-kos-caption", ".slide-hud",
       ".viewer-pr-annotations", ".viewport-crosshair-overlay", ".viewer-measurements", ".viewport-probe-value", ".viewport-orientation-cube", ".viewport-hud",
     ],
-    replaced: ({ grid, studyUid, sops }) => panesOf(grid, studyUid).forEach((pane) => pane.contentReplaced(sops)),
-    reread: ({ grid, studyUid, sops, metadata }) => panesOf(grid, studyUid).forEach((pane) => pane.arrivalChanged(metadata ? null : sops)),
+    replaced: ({ grid, studyUid, sops }) => DV.eachPane(panesOf(grid, studyUid), "objects were replaced", (pane) => pane.contentReplaced(sops)),
+    reread: ({ grid, studyUid, sops, metadata }) => DV.eachPane(panesOf(grid, studyUid), "the study changed", (pane) => pane.arrivalChanged(metadata ? null : sops)),
   });
   DV.studyViews.register({
     name: "the metadata dialog",

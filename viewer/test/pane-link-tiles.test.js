@@ -7,12 +7,14 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const { eachPane } = require("../src/viewer/study-views.js");
 
 function loadPaneLinkController(stubs = {}) {
   const src = fs.readFileSync(path.join(__dirname, "../src/viewer/pane-link-controller.js"), "utf8");
   const ctx = {
     console,
     DV: {
+      eachPane,
       FrameRegistry: class { onChange() {} },
       plgResolvePaneBasis: () => null,
       plgPaneLinkDescriptor: () => ({}),

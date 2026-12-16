@@ -1256,7 +1256,7 @@ class PaneFusion {
 }
 
 if (DV.studyViews) {
-  const each = (grid, fn) => grid.controllers.forEach((c) => !c.destroyed && c._fusion && fn(c._fusion, c));
+  const each = (grid, fn) => DV.eachPane(grid.controllers, "fusion after a change of a study", (c) => c._fusion && fn(c._fusion, c));
   DV.studyViews.register({
     name: "fusion",
     shows: [".hud-fusion", ".fusion-colorbar"],
