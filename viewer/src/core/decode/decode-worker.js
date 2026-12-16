@@ -9,7 +9,8 @@
 // a WorkerReadable (spec section 5.1, src/core/providers/worker-readable.js). A job that needs bytes of a file that is still
 // arriving fails with DV_DATA_PENDING and needBytes, one whose storage fails with DV_STORAGE_FAILED. In the header op that is
 // the item's result, not the job's: {id, path, kind: "pending", needBytes} or {id, path, kind: "unreadable", reason: "storage"}.
-//   header        {items: [{id, path, readable, size, lastModified, cachedIndex?}], window?, useOffsetTables? (true),
+//   header        {items: [{id, path, readable, size, lastModified, cachedIndex?, dicom? (the host's header, DICOM JSON,
+//                 merged into the file's)}], window?, useOffsetTables? (true),
 //                 ignoreCache?, wholeReadMaxBytes? (maxInMemoryBytes: its alias; wholeReadMaxBytes wins)}
 //                                                                      -> file-index.js readFileHeader results (with frameIndex)
 //   version       {}                                                   -> {wasmVersion} (the frame-index cache's key)
@@ -41,7 +42,7 @@
 //
 // createDecodeHandler is also what the Node tests run in-process (createInProcessWorker), over the same code.
 
-import { readFileHeader, wholeReadLimit } from "../index/file-index.js";
+import { readFileHeader, wholeReadLimit, withHostHeader } from "../index/file-index.js";
 import { toSyncSource, readAll, openReadable, closeReadable, openFiles, readFailure } from "../providers/worker-readable.js";
 import { BROWSER_JPEG_TS, chooseRoute, codestreamOf } from "./frame-route.js";
 import { browserJpegAvailable, decodeJpegRgba } from "./browser-jpeg.js";
@@ -319,8 +320,11 @@ export function createDecodeHandler(env) {
       // ignoreCache: the page sent no cachedIndex (and replaces its cache entry with this scan).
       const result = [];
       for (const item of msg.items || []) {
-        const { id, path } = item;
-        const read = (readable) => readFileHeader({ ...item, readable, ...(msg.ignoreCache ? { cachedIndex: undefined } : {}) }, env, opts);
+        const { id, path, dicom, ...file } = item;
+        const read = (readable) => {
+          const header = readFileHeader({ ...file, id, path, readable, ...(msg.ignoreCache ? { cachedIndex: undefined } : {}) }, env, opts);
+          return dicom ? withHostHeader(header, dicom, wasm) : header;
+        };
         try {
           result.push(await using(item.readable, null, read));
         } catch (error) {

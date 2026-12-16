@@ -436,3 +436,25 @@ test("headerResult: an index entry without its file, which indexFiles groups lik
 test("headerResult: a header without the UIDs is unreadable, not an entry", () => {
   assert.deepEqual(X.headerResult({ id: "1", path: "p" }, { PatientName: "A" }), { id: "1", path: "p", kind: "unreadable", reason: "missing_uids" });
 });
+
+test("the worker's header op takes an item's host header: the entry is the file's merged with it, in the same form", async () => {
+  const Worker = await import(path.join(__dirname, "../src/core/decode/decode-worker.js"));
+  const ct = F.makeLocalFixtures(wasm).find((f) => f.sop === `${F.STUDY_A1}.1.1`);
+  const handler = Worker.createDecodeHandler(F.memEnv(wasm));
+  const dicom = standardOf(ct.bytes);
+  dicom["00100010"] = { vr: "PN", Value: [{ Alphabetic: "SYNTHETIC^CORRECTED" }] };
+  dicom["00280010"] = { vr: "US", Value: [1] };
+  delete dicom["00081030"];
+  const item = { id: "0", path: "p", readable: { kind: "bytes", bytes: ct.bytes } };
+  const { result } = await handler.handle("header", { items: [item, { ...item, id: "1", dicom }, { ...item, id: "2", dicom, readable: { kind: "bytes", bytes: ct.bytes.subarray(0, 600) } }] });
+  const [plain, merged, cut] = result;
+  assert.equal(merged.metadata.PatientName, "SYNTHETIC^CORRECTED");
+  assert.equal(merged.facts.patientName, "SYNTHETIC^CORRECTED");
+  assert.ok(!("StudyDescription" in merged.metadata), "an attribute the host's header lacks was removed there");
+  assert.equal(merged.facts.studyDescription, "");
+  assert.equal(merged.metadata.Rows, plain.metadata.Rows, "what describes pixels is the file's");
+  assert.equal(merged.facts.ts, plain.facts.ts);
+  assert.deepEqual(merged.frameIndex, plain.frameIndex);
+  assert.deepEqual(Object.keys(merged), Object.keys(plain));
+  assert.equal(cut.kind, "unreadable");
+});

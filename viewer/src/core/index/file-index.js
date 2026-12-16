@@ -21,6 +21,7 @@ import { metaTransferSyntax, normPath, MEDIA_STORAGE_DIRECTORY } from "../import
 import { providerFor, memorySpool } from "../providers/index.js";
 import { readFailure } from "../providers/worker-readable.js";
 import { toCachedFrameIndex } from "./frame-index-cache.js";
+import { flatFromDicomJson, mergeHeader } from "./dicom-json.js";
 import { VIDEO_TRANSFER_SYNTAXES } from "../decode/video-ops.js";
 
 export { memorySpool };
@@ -479,4 +480,15 @@ export function headerResult(item, flat, transferSyntax) {
   if (!facts.study || !facts.series || !facts.sop) return { ...base, kind: "unreadable", reason: "missing_uids" };
   facts.ts = transferSyntax || (flat && typeof flat.TransferSyntaxUID === "string" ? facts.ts : "");
   return { ...base, kind: "dicom", size: item.size, facts: pick(facts, FACT_KEYS), metadata: flat, frameIndex: null, frameIndexFrom: null };
+}
+
+/**
+ * A readFileHeader result with the host's header (DICOM JSON) merged into it (mergeHeader: whose value it is decides);
+ * one that isn't "dicom" is returned as it is.
+ */
+export function withHostHeader(result, dicom, wasm) {
+  if (result.kind !== "dicom") return result;
+  const { flat, omittedKeys } = flatFromDicomJson(wasm, dicom);
+  const metadata = mergeHeader(wasm, flat, result.metadata, omittedKeys);
+  return { ...result, facts: pick(D.factsFromMetadata(metadata), FACT_KEYS), metadata };
 }
