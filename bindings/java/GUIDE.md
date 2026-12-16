@@ -282,8 +282,9 @@ Dcmnorm.write(fixed, outputPath, WriteOptions.transferSyntax(tsuid));   // or Wr
 `toBuilder()` copies; the original dataset doesn't change. `set` takes text for any VR (`set(Tag.Rows,
 VR.US, "512")`), or use `setInt`/`setLong`/`setDouble`/`setTags`/`setBytes`/`setSequence`/
 `addSequenceItem`/`removeSequenceItem`/`setNull`/`removePrivateTags`. Values are checked when
-written: a US value out of range or text that isn't a number for a binary VR fails with a
-`DcmnormException` of kind `INVALID_ARGUMENT`.
+written: a US value out of range, a fraction for an integer VR or text that isn't a number for a
+binary VR fails with a `DcmnormException` of kind `INVALID_ARGUMENT`. `AT` takes tags or keywords as
+text.
 
 `write` creates the File Meta Information the way `createFileMetaInformation(tsuid)` does:
 Media Storage SOP Class/Instance UID from the data set's SOP Class/Instance UID (so a new

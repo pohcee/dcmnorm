@@ -13,11 +13,11 @@ pub use registration::{write_spatial_registration_impl, WrittenRegistration};
 use dcmnorm::dicom_io::{
     apply_filter_to_object, build_volume_from_bytes, build_volume_from_objects,
     can_build_volume_from_object, canonical_view_basis, check_dicom_bytes, display_frame_rate,
-    frame_time_vector, list_transfer_syntax_support, parse_attribute_override,
-    parse_filter_requests, parse_tag_key, read_dcmnorm_bytes_for_filter, read_dicom_bytes,
-    read_dicom_json_with_options, reformat_plane as dcm_reformat_plane, reformat_plane_pixels,
-    remove_attribute, remove_private_tags_inplace, render_dicom_frame as dcm_render_dicom_frame,
-    render_dicom_frame_pixels, set_attribute, transcode_dicom_bytes,
+    frame_time_vector, list_transfer_syntax_support, parse_filter_requests, parse_tag_key,
+    read_dcmnorm_bytes_for_filter, read_dicom_bytes, read_dicom_json_with_options,
+    reformat_plane as dcm_reformat_plane, reformat_plane_pixels, remove_attribute,
+    remove_private_tags_inplace, render_dicom_frame as dcm_render_dicom_frame,
+    render_dicom_frame_pixels, set_attributes_from_map, transcode_dicom_bytes,
     video_conversion_note as dcm_video_conversion_note,
     video_frame_count_note as dcm_video_frame_count_note, write_dicom_bytes,
     write_dicom_json_with_options, BoundingBox, BoxLength, DicomJsonBulkDataMode, DicomJsonFormat,
@@ -1921,11 +1921,7 @@ pub fn edit_tags(bytes: &[u8], options: Option<JsEditTagsOptions>) -> Result<Uin
     let mut object = read_dicom_bytes(bytes).map_err(to_js_err)?;
 
     if let Some(sets) = opts.set {
-        for (key, value) in sets {
-            let assignment = format!("{key}={value}");
-            let (tag, vr, parsed) = parse_attribute_override(&assignment).map_err(to_js_err)?;
-            set_attribute(&mut object, tag, vr, parsed).map_err(to_js_err)?;
-        }
+        set_attributes_from_map(&mut object, &sets).map_err(to_js_err)?;
     }
 
     if let Some(removes) = opts.remove {

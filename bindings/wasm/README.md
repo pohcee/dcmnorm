@@ -107,7 +107,11 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
 - `readTags(bytes: Uint8Array, tags: string[]): string`
 - `readJson(bytes: Uint8Array, options?: ReadJsonOptions): string`
 - `writeJson(json: string, options?: WriteJsonOptions): Uint8Array`
-- `editTags(bytes: Uint8Array, options?: EditTagsOptions): Uint8Array`
+- `editTags(bytes: Uint8Array, options?: EditTagsOptions): Uint8Array` — a `set` value is read by
+  the VR of its attribute (`"512"` for `Rows`, several separated by backslashes); one that does not
+  fit, or a nested path (`"Seq[0].Attribute"`) to an item that does not exist, is an error and nothing is
+  returned. A path without an index (`"Seq.Attribute"`) sets every item; when there is none, nothing is
+  set for it and nothing reports that (the CLI warns).
 - `transcode(bytes: Uint8Array, transferSyntaxUid: string): Uint8Array` —
   converting a video corrects NumberOfFrames to the frames that are there, without a warning;
   ask `videoFrameCountNote` about the file first if you need to know about missing frames.

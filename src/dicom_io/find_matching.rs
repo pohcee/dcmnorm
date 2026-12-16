@@ -1011,6 +1011,16 @@ pub fn find_matches_json(
         .collect()
 }
 
+/// The value of a query key of VR `vr` given as text: empty for a return key, else read by VR as
+/// `--set` does (`Rows=512` is the US 512, not the text "512"), so a VR with no text form (OB, OW,
+/// ..., SQ) takes no matching value. The error does not name the key.
+pub(super) fn query_value(vr: VR, text: &str) -> Result<dcmnorm_core::PrimitiveValue, String> {
+    if text.is_empty() {
+        return Ok(dcmnorm_core::PrimitiveValue::Empty);
+    }
+    super::dicom_edit::text_to_primitive(vr, text)
+}
+
 /// Builds a C-FIND Identifier from `KEY[=VALUE]` query keys, the way `findscu -k` takes them: a bare
 /// `KEY` (or `KEY=`) is a return key, `KEY=VALUE` a matching key. A key may reach into a sequence,
 /// written `ScheduledProcedureStepSequence>Modality` or dcmtk's `(0040,0100)[0].(0008,0060)` (only
@@ -1097,11 +1107,8 @@ pub fn identifier_from_query_keys(keys: &[String]) -> Result<InMemDicomObject, S
             match node {
                 Node::Leaf(value) => {
                     let vr = vr_of(tag).unwrap_or(VR::UN);
-                    let primitive = if value.is_empty() {
-                        dcmnorm_core::PrimitiveValue::Empty
-                    } else {
-                        binary_key_value(tag, vr, &value)?
-                    };
+                    let primitive = query_value(vr, &value)
+                        .map_err(|problem| format!("query key {}: {problem}", tag_keyword(tag)))?;
                     object.put(DataElement::new(tag, vr, Value::Primitive(primitive)));
                 }
                 Node::Sequence(children) => {
@@ -1119,47 +1126,6 @@ pub fn identifier_from_query_keys(keys: &[String]) -> Result<InMemDicomObject, S
             }
         }
         Ok(object)
-    }
-
-    /// A matching value in its dictionary VR: numbers for the binary numeric VRs (`Rows=512` is
-    /// the US 512, not the text "512"), text for everything else. Other binary VRs (OB, OW, AT,
-    /// ...) take no value from a `KEY=VALUE` string.
-    fn binary_key_value(
-        tag: Tag,
-        vr: VR,
-        value: &str,
-    ) -> Result<dcmnorm_core::PrimitiveValue, String> {
-        use dcmnorm_core::PrimitiveValue as P;
-        fn numbers<T: std::str::FromStr>(tag: Tag, vr: VR, value: &str) -> Result<Vec<T>, String> {
-            value
-                .split('\\')
-                .map(|part| {
-                    part.trim().parse::<T>().map_err(|_| {
-                        format!(
-                            "query key {}: {value:?} is not a valid {vr:?} value",
-                            tag_keyword(tag)
-                        )
-                    })
-                })
-                .collect()
-        }
-        Ok(match vr {
-            VR::US => P::U16(numbers(tag, vr, value)?.into()),
-            VR::SS => P::I16(numbers(tag, vr, value)?.into()),
-            VR::UL => P::U32(numbers(tag, vr, value)?.into()),
-            VR::SL => P::I32(numbers(tag, vr, value)?.into()),
-            VR::UV => P::U64(numbers(tag, vr, value)?.into()),
-            VR::SV => P::I64(numbers(tag, vr, value)?.into()),
-            VR::FL => P::F32(numbers(tag, vr, value)?.into()),
-            VR::FD => P::F64(numbers(tag, vr, value)?.into()),
-            VR::OB | VR::OD | VR::OF | VR::OL | VR::OV | VR::OW | VR::UN | VR::AT => {
-                return Err(format!(
-                    "query key {}: a {vr:?} attribute cannot take a matching value",
-                    tag_keyword(tag)
-                ))
-            }
-            _ => P::from(value),
-        })
     }
 
     let mut tree = std::collections::BTreeMap::new();
