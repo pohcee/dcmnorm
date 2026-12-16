@@ -89,9 +89,9 @@ impl InMemDicomObject {
     }
 
     /// Insert or replace a text element by tag and VR, creating it if absent. A thin
-    /// convenience wrapper around [`Self::put`] for CLI-style attribute edits
-    /// (`--set KEY=VALUE`) and DIMSE command/identifier construction that only ever deal in
-    /// string values.
+    /// convenience wrapper around [`Self::put`] for DIMSE command/identifier construction and the
+    /// like. `vr` must be a text VR: the characters are stored as they are, so in a binary VR such
+    /// as `US` they would be read back as other numbers.
     pub fn put_str(&mut self, tag: Tag, vr: VR, value: impl Into<String>) {
         self.put(DataElement::new(
             tag,

@@ -105,6 +105,8 @@ pub enum DimseError {
     },
     NoFilesToSend,
     InvalidQueryKey(String),
+    /// A query value that is not one of its attribute's VR, such as text for `Rows`; says which.
+    InvalidQueryValue(String),
     /// A `move_scu` retrieve's level/UID options don't form a valid C-MOVE Identifier (an unknown
     /// `QueryRetrieveLevel`, a SERIES/IMAGE retrieve without its `SeriesInstanceUID`, an IMAGE
     /// retrieve without any `SOPInstanceUID`, or a UID that isn't one) - rejected before any
@@ -154,6 +156,7 @@ impl fmt::Display for DimseError {
             ),
             Self::NoFilesToSend => write!(formatter, "no valid DICOM files to send"),
             Self::InvalidQueryKey(key) => write!(formatter, "invalid query key '{key}'"),
+            Self::InvalidQueryValue(message) => write!(formatter, "invalid query value for {message}"),
             Self::InvalidMoveIdentifier(message) => write!(formatter, "invalid C-MOVE identifier: {message}"),
             Self::Protocol(message) => write!(formatter, "DIMSE protocol error: {message}"),
             Self::AbsoluteTimeout => write!(formatter, "operation exceeded its absolute timeout"),
@@ -186,6 +189,7 @@ impl StdError for DimseError {
             | Self::NoAcceptablePresentationContext { .. }
             | Self::NoFilesToSend
             | Self::InvalidQueryKey(_)
+            | Self::InvalidQueryValue(_)
             | Self::InvalidMoveIdentifier(_)
             | Self::Protocol(_)
             | Self::AbsoluteTimeout
@@ -1569,7 +1573,9 @@ fn put_query_attribute(
         .by_tag(tag)
         .map(|entry| entry.vr().relaxed())
         .ok_or_else(|| DimseError::InvalidQueryKey(key.to_owned()))?;
-    identifier.put_str(tag, vr, value.to_owned());
+    let value = super::find_matching::query_value(vr, value)
+        .map_err(|problem| DimseError::InvalidQueryValue(format!("{key}: {problem}")))?;
+    identifier.put(DataElement::new(tag, vr, value));
     Ok(())
 }
 
@@ -2342,6 +2348,34 @@ mod tests {
     const HTJ2K: &str = "1.2.840.10008.1.2.4.201";
     #[cfg(feature = "video-codec")]
     const HEVC: &str = "1.2.840.10008.1.2.4.107";
+
+    #[test]
+    fn a_query_value_is_read_by_vr() {
+        let query = |key: &str, value: &str| {
+            build_identifier(&HashMap::from([(key.to_owned(), value.to_owned())]))
+        };
+        let value = |object: &InMemDicomObject, tag| {
+            object
+                .element(tag)
+                .unwrap()
+                .value()
+                .primitive()
+                .unwrap()
+                .clone()
+        };
+        let rows = query("Rows", "512").unwrap();
+        assert_eq!(value(&rows, tags::ROWS), PrimitiveValue::from(512_u16));
+        let any = query("Rows", "").unwrap();
+        assert_eq!(value(&any, tags::ROWS), PrimitiveValue::Empty);
+        let name = query("PatientName", "A*").unwrap();
+        assert_eq!(value(&name, tags::PATIENT_NAME), PrimitiveValue::from("A*"));
+        assert!(query("ReferencedStudySequence", "").is_ok());
+        for (key, text) in [("Rows", "abc"), ("ReferencedStudySequence", "1")] {
+            let error = query(key, text).unwrap_err();
+            assert!(matches!(error, DimseError::InvalidQueryValue(_)), "{error}");
+            assert!(error.to_string().contains(key), "{error}");
+        }
+    }
 
     fn store_file(uid: &str) -> StoreFile {
         StoreFile {

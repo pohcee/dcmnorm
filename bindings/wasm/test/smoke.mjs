@@ -142,6 +142,10 @@ async function main() {
   assert.strictEqual(checkDicom(edited), true);
   const editedTags = JSON.parse(readTags(edited, ["PatientName"]));
   assert.strictEqual(editedTags["00100010"], "WASM^SMOKE");
+  const numbers = editTags(usBytes, { set: { SamplesPerPixel: "3" } });
+  assert.strictEqual(JSON.parse(readTags(numbers, ["SamplesPerPixel"]))["00280002"], 3);
+  assert.throws(() => editTags(usBytes, { set: { Rows: "abc" } }), /Rows \(0028,0010\).*"abc".*US/);
+  assert.throws(() => editTags(usBytes, { set: { "IconImageSequence[0].Rows": "1" } }), /IconImageSequence is not in/);
 
   // 7. transcode round-trips: Explicit VR LE, Deflated, JPEG Baseline, JPEG-LS, and JPEG-XL
   const transcodedLe = transcode(usBytes, "1.2.840.10008.1.2.1");

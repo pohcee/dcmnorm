@@ -122,6 +122,14 @@ const tagsJson = await binding.readTags(fixture, ["StudyInstanceUID", "SOPInstan
   });
   const editedTags = JSON.parse(await binding.readTags(edited, ["PatientName"]));
   assert.strictEqual(editedTags["00100010"], "SMOKE^TEST", "editTags should have set PatientName");
+  await binding.editTags(fixture, { outputPath: edited, set: { SamplesPerPixel: "3", FrameIncrementPointer: "(0018,1063)" } });
+  const editedNumbers = JSON.parse(await binding.readTags(edited, ["SamplesPerPixel", "FrameIncrementPointer"]));
+  assert.strictEqual(editedNumbers["00280002"], 3, "editTags should write a US value as a number");
+  assert.strictEqual(editedNumbers["00280009"], "(0018,1063)", "editTags should write an AT value as a tag");
+  const refused = path.join(tmpDir, "refused.dcm");
+  await assert.rejects(() => binding.editTags(fixture, { outputPath: refused, set: { Rows: "abc" } }), /Rows \(0028,0010\).*"abc".*US/);
+  await assert.rejects(() => binding.editTags(fixture, { outputPath: refused, set: { "IconImageSequence[0].Rows": "1" } }), /IconImageSequence is not in/);
+  assert.ok(!fs.existsSync(refused), "a refused edit should write nothing");
 
   const transcoded = path.join(tmpDir, "transcoded.dcm");
   await binding.transcode(fixture, transcoded, "1.2.840.10008.1.2.1");
