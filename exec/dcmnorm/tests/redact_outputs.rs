@@ -199,12 +199,8 @@ fn source(layout: &Layout, covered: &BTreeSet<(usize, usize)>, other: bool) -> I
     };
     let pixel_data = || {
         let value = if layout.bits == 16 {
-            let words = data.chunks_exact(2);
-            PrimitiveValue::U16(
-                words
-                    .map(|word| u16::from_le_bytes([word[0], word[1]]))
-                    .collect(),
-            )
+            let word = |at| u16::from_le_bytes([data[at], data[at + 1]]);
+            PrimitiveValue::U16((0..data.len()).step_by(2).map(word).collect())
         } else {
             PrimitiveValue::from(data.clone())
         };
@@ -367,9 +363,9 @@ fn assert_sources_differ(what: &str, args: &[&str], sources: &[PathBuf; 2], outp
 
 /// Three planes of a frame each, as pixels of three samples.
 fn samples_together(planes: &[u8]) -> Vec<u8> {
-    planes
-        .chunks_exact(3 * PIXELS)
-        .flat_map(|frame| (0..3 * PIXELS).map(|at| frame[at % 3 * PIXELS + at / 3]))
+    (0..planes.len())
+        .map(|at| (at / (3 * PIXELS) * 3 * PIXELS, at % (3 * PIXELS)))
+        .map(|(frame, at)| planes[frame + at % 3 * PIXELS + at / 3])
         .collect()
 }
 

@@ -4,11 +4,16 @@
 //! each other without a gap, so a frame may begin inside a byte (PS3.5 8.1.1). In an encapsulated
 //! transfer syntax every frame is on its own and begins with a byte.
 
+/// The bytes that this many bits take.
+pub(crate) fn bytes_for(bits: usize) -> usize {
+    (bits + 7) / 8
+}
+
 /// `count` bits of native pixel data from bit `start` on, as a frame of its own. The bits after
 /// its end are zero. `None` if the data is too short.
 pub fn frame(data: &[u8], start: usize, count: usize) -> Option<Vec<u8>> {
     let end = start.checked_add(count)?;
-    let bytes = data.get(start / 8..end.div_ceil(8))?;
+    let bytes = data.get(start / 8..bytes_for(end))?;
     let shift = start % 8;
     let mut frame: Vec<u8> = if shift == 0 {
         bytes.to_vec()
@@ -20,7 +25,7 @@ pub fn frame(data: &[u8], start: usize, count: usize) -> Option<Vec<u8>> {
             .map(|(byte, next)| byte >> shift | next << (8 - shift))
             .collect()
     };
-    frame.truncate(count.div_ceil(8));
+    frame.truncate(bytes_for(count));
     if let Some(last) = frame.last_mut().filter(|_| count % 8 != 0) {
         *last &= (1 << (count % 8)) - 1;
     }
@@ -45,14 +50,14 @@ pub fn join<'a>(frames: impl IntoIterator<Item = &'a [u8]>, count: usize) -> Vec
             }
         }
         length += count;
-        data.resize(length.div_ceil(8), 0);
+        data.resize(bytes_for(length), 0);
     }
     data
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{frame, join};
+    use super::{bytes_for, frame, join};
 
     #[test]
     fn frames_come_out_as_they_went_in() {
@@ -62,7 +67,7 @@ mod tests {
                 .map(|index| frame(&data, index * count, count).unwrap())
                 .collect();
             for (index, frame) in frames.iter().enumerate() {
-                assert_eq!(frame.len(), count.div_ceil(8));
+                assert_eq!(frame.len(), bytes_for(count));
                 for bit in 0..frame.len() * 8 {
                     let at = index * count + bit;
                     let wanted = bit < count && data[at / 8] >> (at % 8) & 1 == 1;

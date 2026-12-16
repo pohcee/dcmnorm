@@ -547,7 +547,7 @@ fn raw_output_is_redacted() {
 #[test]
 fn a_box_is_placed_on_the_region_in_raw_output() {
     let layout = layout("MONOCHROME2", 1, 0, 8);
-    let object = layout.image(&vec![200; PIXELS * FRAMES], vec![]);
+    let object = layout.image(&[200; PIXELS * FRAMES], vec![]);
     let options = RenderPipelineOptions {
         region: Some(super::Region::new(2, 1, 4, 3)),
         bounding_boxes: vec![boxed(-1, 0, 1, 2)],
@@ -564,7 +564,7 @@ fn a_box_is_placed_on_the_region_in_raw_output() {
 #[test]
 fn raw_output_takes_no_box_for_a_scaled_image() {
     let layout = layout("MONOCHROME2", 1, 0, 8);
-    let object = layout.image(&vec![200; PIXELS * FRAMES], vec![]);
+    let object = layout.image(&[200; PIXELS * FRAMES], vec![]);
     let scaled = RenderPipelineOptions {
         scale_max_size: Some(5),
         ..Default::default()
@@ -868,8 +868,8 @@ fn an_overlay_loses_what_lies_in_the_box() {
     // 5 x 7 is not a whole number of bytes, so the second frame begins inside one.
     let bits = noise(16 * 5);
     for (group, origin) in [(0x6000, [2, 3]), (0x6002, [-1, 8]), (0x601E, [1, 1])] {
-        for frames in [1, 2] {
-            let length = (35 * frames as usize).div_ceil(16) * 2;
+        for frames in [1, 2usize] {
+            let length = (35 * frames).div_ceil(16) * 2;
             let extra = overlay(group, origin, frames, bits[..length].to_vec());
             let redacted = redact(&layout.image(&data, extra), &[boxed(3, 1, 4, 3)]);
             let element = redacted.element(Tag(group, 0x3000)).unwrap();

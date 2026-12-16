@@ -26,7 +26,7 @@ fn without_padding<'a>(src: &dyn PixelDataObject, frame: &'a [u8]) -> &'a [u8] {
             .checked_mul(usize::from(src.cols()?))?
             .checked_mul(usize::from(src.samples_per_pixel()?))?
             .checked_mul(usize::from(src.bits_allocated()?))
-            .map(|bits| bits.div_ceil(8))
+            .map(one_bit::bytes_for)
     };
     match length() {
         Some(length) if length % 2 == 1 && frame.len() == length + 1 => &frame[..length],
