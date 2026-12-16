@@ -87,6 +87,7 @@ test("a horizontal swipe does not zoom in the Zoom tool either", async ({ page }
 // A host whose second screen ("right") comes while the study is open (allowScreens), in a window of its own. `blocked`:
 // it is there from the start, and the browser doesn't open its window.
 async function stationHost(page, { blocked = false } = {}) {
+  test.skip(!!process.env.DV_UITEST_SITE && !blocked, "src/surface is not a part of a built site");
   await page.addInitScript(
     ([url, isBlocked]) => {
       if (window.opener) return;
