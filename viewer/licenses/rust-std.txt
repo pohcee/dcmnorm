@@ -122,7 +122,6 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ------------------------------------------------------------------------------
 
-ght notices are retained in src/* files where relevant.
 
 This Rust library contains the following copyrights:
 
