@@ -3,7 +3,7 @@
 // after viewer-main.js; Node tests load it through the module.exports guard.
 //
 //   DcmnormViewer.start({ storage? | provider? | source?, studyUid?, sink?, plugins?, branding?, frameIndexCache?, wholeReadMaxBytes? })
-//       -> Promise<{ close(): Promise<void>, opened, supported }>
+//       -> Promise<{ close(): Promise<void>, opened, supported, on }>
 //     storage   a host's StudyStorage (docs/viewer-host-contract.md section 3; mount has checked it) with the studyUid to
 //               open: a source of the kind "storage" over it. `opened` resolves once the study is laid out, and rejects
 //               with what the storage's open() rejected with. onRevoked(reason) is called when the storage takes the
@@ -157,6 +157,12 @@
     }
     if (root.DVBranding && DV.root) root.DVBranding.applyBranding(DV.root, opts.branding);
 
+    var events = new DV.SessionEvents();
+    var askedAt = typeof opts.askedAt === "number" ? opts.askedAt : root.performance.now();
+    var tellOpening = function (studyUid) {
+      var none = opts.storage ? { prepared: 0, source: 0, waited: 0 } : {};
+      events.emit("study-opening", Object.assign({ study: studyUid }, none), { keep: true });
+    };
     var endOpening = null; // rejects `opened` of a storage that is still being laid out
     var shell = null;
     var teardown = null;
@@ -165,6 +171,9 @@
     var session = {
       supported: true,
       opened: null,
+      on: function (name, fn) {
+        return events.on(name, fn);
+      },
       close: function () {
         if (!closed) {
           closed = true;
@@ -172,6 +181,7 @@
           if (shell) shell.close();
           if (teardown) teardown();
           if (unwire) unwire();
+          events.close();
           shell = teardown = unwire = null;
           if (current && current.session === session) current = null;
         }
@@ -201,6 +211,7 @@
       current = null;
       return Promise.reject(new Error("DcmnormViewer.start needs src/viewer/open-shell.js and src/viewer/viewer-main.js loaded first"));
     }
+    if (opts.storage) tellOpening(opts.studyUid);
     unwire = DV.wirePage();
     shell = root.DVLocalShell.open({
       setStatus: setStatus,
@@ -222,7 +233,8 @@
       if (opts.sink === undefined && got.provider && root.DVSinks && current && current.session === session) {
         current.sink = root.DVSinks.defaultSinkFor(got.provider, root);
       }
-      teardown = DV.startViewer(got.source, got.studyUid);
+      if (!opts.storage) tellOpening(got.studyUid);
+      teardown = DV.startViewer(got.source, got.studyUid, { events: events, askedAt: askedAt });
       if (!opts.storage) return { studyUid: got.studyUid };
       return new Promise(function (resolve, reject) {
         endOpening = reject;

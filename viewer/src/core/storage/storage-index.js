@@ -52,6 +52,7 @@ export class StudyCatalog {
     this.summary = { studyInstanceUID: studyUid, modalities: [] };
     this.entries = new Map(); // sop -> entry
     this.members = new Map(); // series -> how often its list of instances, or one of them, changed
+    this.wasListed = false; // the list has been complete: what is named after that joined the study
   }
 
   /** Whether a snapshot has been applied. */
@@ -97,15 +98,18 @@ export class StudyCatalog {
     return this._apply(revision, changes);
   }
 
-  // {added, header, replaced, more, completed, failed, removed, moved: [entry], listing, summary: boolean, any: boolean}
+  // {added, joined (added to a list that was complete), exchanged (another content), header, replaced, more, failed, removed,
+  // moved: [entry], listing, summary: boolean, any: boolean}
   _apply(revision, { instances, listing, summary }) {
-    const diff = { added: [], header: [], replaced: [], more: [], failed: [], removed: [], moved: [], listing: false, summary: false };
+    const diff = { added: [], joined: [], exchanged: [], header: [], replaced: [], more: [], failed: [], removed: [], moved: [], listing: false, summary: false };
     this.revision = revision;
     for (const given of Array.isArray(instances) ? instances : []) if (given && given.sop) this._instance(normalized(given), diff);
     if ((listing === "complete" || listing === "partial") && listing !== this.listing) {
       this.listing = listing;
       diff.listing = true;
     }
+    if (this.wasListed) diff.joined = diff.added;
+    this.wasListed = this.wasListed || this.listing === "complete";
     if (summary && JSON.stringify(summary) !== JSON.stringify(this.summary)) {
       this.summary = { ...summary, studyInstanceUID: this.studyUid };
       diff.summary = true;
@@ -117,7 +121,7 @@ export class StudyCatalog {
   _instance(state, diff) {
     let entry = this.entries.get(state.sop);
     if (!entry) {
-      entry = { sop: state.sop, state, version: 0, dropped: null, record: null, read: "none", damage: null, trouble: null };
+      entry = { sop: state.sop, state, content: state.content, version: 0, dropped: null, record: null, read: "none", damage: null, trouble: null };
       this.entries.set(state.sop, entry);
       this._touchSeries(state.series);
       diff.added.push(entry);
@@ -127,6 +131,10 @@ export class StudyCatalog {
     const prev = entry.state;
     const differ = bytesDiffer(prev, state);
     entry.state = state;
+    if (state.content !== undefined && text(state.content) !== text(entry.content)) {
+      if (entry.content !== undefined) diff.exchanged.push(entry);
+      entry.content = state.content;
+    }
     if (prev.series !== state.series) {
       this._touchSeries(prev.series);
       this._touchSeries(state.series);

@@ -841,6 +841,36 @@ class ViewportController {
     return pane ? Math.min(pane.width / view.width, pane.height / view.height) : 1;
   }
 
+  // ---- What is on the screen (src/viewer/load-events.js) ----
+
+  // Not behind a maximized pane, and its window is there.
+  get isOnScreen() {
+    return !this._paneWindowGone() && this.$root[0].getClientRects().length > 0;
+  }
+
+  get loadFailed() {
+    return !!this._loadFailureShown;
+  }
+
+  // Whether the pane shows what it is to show: the selected image (in tile mode every one of the page), the plane, the volume
+  // at its own size, the slide or the document.
+  get showsItsContent() {
+    if (!this.studyEntry || !this.selectedSeries || this.waitsForImage || this._contentGone || this._loadFailureShown) return false;
+    if (this.tileMode && this.tileMode.active) return this.tileMode.isDrawn;
+    if (this._slideOwnsPane()) return !!this.slideViewport && this.slideViewport.isDrawn;
+    if (this.$root.hasClass("mpr-awaiting-plane") || this.mprController._coarseVolume) return false;
+    const picture = this.$root.find(".viewer-image")[0];
+    if (picture.style.display !== "none") {
+      if (picture.complete) return picture.naturalWidth > 0;
+      picture.addEventListener("load", () => this.onPainted && this.onPainted(), { once: true });
+      return false;
+    }
+    if (this.$root.find(".viewer-gpu-canvas, .viewer-pdf, .viewer-sr").toArray().some((el) => el.style.display !== "none")) return true;
+    // Nothing of such a series can be drawn: the message is what there is to see.
+    const of = this._containerInstanceKindAndList();
+    return !!of && of.kind === "other";
+  }
+
   // ---- A study that is still arriving (src/viewer/study-arrival.js) ----
 
   // The pane shows nothing of the image: nothing of another one is on the screen under its name.
@@ -1109,6 +1139,7 @@ class ViewportController {
   // paintSource ("server" | "memory" | "opfs"; GPU paints leave it unset) is only for viewer
   // metrics - where the image just painted came from.
   updateQualityHud(status, { paintSource } = {}) {
+    if (this.onPainted) this.onPainted();
     this._reportPaintToMetrics(status, paintSource);
     const el = this.$root.find(".hud-quality");
     const nextMode = status ? status.mode : null;
@@ -5382,6 +5413,7 @@ class ViewportController {
     box.removeClass("viewer-pdf-failed").show();
     try {
       await this._pdfView.open(bytes);
+      if (this.onPainted) this.onPainted();
     } catch (error) {
       box.addClass("viewer-pdf-failed").text("This PDF can't be shown" + (error && error.message ? `: ${error.message}` : "."));
       throw error;
@@ -5537,6 +5569,7 @@ class ViewportController {
       this.$root.find(".viewer-placeholder").text("Structured Report content unavailable.").show();
     } else {
       this.$root.find(".viewer-sr").html(vcRenderSrDocument(instanceMetadata)).show();
+      if (this.onPainted) this.onPainted();
     }
 
     const label = DV.getSeriesDisplayLabel(seriesInfo);
@@ -5864,6 +5897,7 @@ class ViewportController {
     } else {
       this.showMetadataOnlyToolbar();
     }
+    if (this.onPainted) this.onPainted();
   }
 
   // The series' ORIGINAL (as StudyStore built it) seriesList entry - unlike this.selectedSeries,
@@ -6238,6 +6272,7 @@ class ViewportController {
     if (this._slideWindowUnsubscribe) this._slideWindowUnsubscribe();
     let shownZoom = null;
     this._slideWindowUnsubscribe = this.slideViewport.onChange((sv) => {
+      if (this.onPainted) this.onPainted();
       this._syncSlideWindow();
       this.updateResetViewButton();
       // The zoom panel's 50% / 1x / 200% marks follow the slide's camera.
@@ -6387,6 +6422,7 @@ class ViewportController {
 
   // ... and after a draw, the window shown (the reader's, else the first cell's own) is the HUD's and a W/L drag's start.
   _onTileModeDrawn({ firstWindow }) {
+    if (this.onPainted) this.onPainted();
     const w = (this.tileMode && this.tileMode.window) || firstWindow;
     const center = w ? w.center : null;
     const width = w ? w.width : null;

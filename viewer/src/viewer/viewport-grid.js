@@ -56,6 +56,8 @@ class ViewportGrid {
     this.surfaceStudyGuard = null;
     // Optional hook called after any pane/selection change (layout, active pane, series switch).
     this.onPanesChanged = null;
+    // Something was drawn in a pane, or taken from it: (controller).
+    this.onPanePainted = null;
     // "studyUid|seriesIndex" of the active pane's series the last time _updateThumbnailHighlights
     // ran - lets it tell "the active pane's SERIES actually changed" (worth scrolling the series
     // panel to reveal) apart from "the active pane just stepped to a different frame/instance
@@ -888,6 +890,7 @@ class ViewportGrid {
     controller.displayTissueBoxes = this._tissueBoxes;
     controller.getScreenCalibration = () => this.surfaceCalibration(controller.surfaceId);
     controller.onDisplayChanged = () => this._scheduleDisplayRefresh();
+    controller.onPainted = () => this.onPanePainted && this.onPanePainted(controller);
 
     // Any pane is a drop target regardless of selection - dragstart payload format (JSON
     // {studyUid, seriesIndex} under "application/json") comes from series-panel.js's thumbnails.

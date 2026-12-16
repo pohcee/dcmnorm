@@ -298,6 +298,7 @@
     render() {
       if (!this.active) return;
       this._forgetErrorsOffScreen();
+      this.isDrawn = false; // every tile of the page is on the screen
       if (this._raf) return;
       this._raf = this.win.requestAnimationFrame(() => {
         this._raf = 0;
@@ -397,6 +398,7 @@
       // An off-screen cell's last render is kept only while the cache still holds it (it is shown again, meanwhile, if
       // the cell comes back at a new window): the map never outgrows the cache.
       for (const [key, cacheKey] of [...this._rendered]) if (!visible.has(key) && !this.cache.has(cacheKey)) this._rendered.delete(key);
+      this.isDrawn = !wanted.size && !this._errors.size;
       this._updateRequests(wanted);
       pinFor(this.cache, this, drawn);
       const w = this.window;

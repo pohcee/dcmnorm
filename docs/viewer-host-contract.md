@@ -428,19 +428,26 @@ interface PaneState { study?: string; series?: string; sop?: string; frame?: num
 | `session.on(...)` | When | With |
 | --- | --- | --- |
 | `study-opening` | A study was asked for | `study` |
-| `study-laid-out` | Series and panes are on screen, pixels may not be | `study`, `priors` |
-| `first-image` | The first pane shows its stored image | `study`, `ms` |
+| `study-laid-out` | Series and panes are on screen, pixels may not be | `study`, `priors[]`: those that have a pane by then |
+| `first-image` | The first pane shows its stored image | `study`, `ms` since `study-opening` |
 | `layout-ready` | Every visible pane shows its stored image, in all windows | `study`, `ms` |
 | `study-complete` | Every instance is readable, none failed | `study`, `instances` |
 | `study-incomplete` | Loading ended with failures | `study`, `failed[]` |
-| `study-changed` | Objects were added or replaced while open | `study`, `added`, `replaced` |
+| `study-changed` | Objects were added to a list that had been complete, or replaced, while open | `study`, `added`, `replaced`: how many |
 | `layout-changed` | Layout, pane contents or active pane changed | `LayoutState` |
 | `closed` | The session ended | `reason` |
 
 - `first-image` and `layout-ready` mean drawn, after the frame was presented, not merely decoded.
-- Each event also says where the data came from: `{ prepared, source, waited }`, as counts. That's how the host can tell whether
-  prefetching works.
-- Events and errors carry UIDs and counts only, never names, IDs or descriptions.
+- Each event of a study also says where the data came from: `{ prepared, source, waited }`, as counts. That's how the host can
+  tell whether prefetching works. They count the frames made ready to show since the study was opened, each once for each
+  `content`: `prepared` from a prepared asset, `source` decoded from the file, and `waited` those of either that were to be shown
+  or were asked for before their bytes were there.
+- `first-image` and `layout-ready` are told once for each opening; `layout-ready` not while a visible pane waits or can't show its
+  image. `study-complete` and `study-incomplete` are told again when that changes, and for priors too; a failure that is
+  `retrying` hasn't ended.
+- A listener runs by itself: one that throws or takes long changes nothing for the viewer or for other listeners. One that is
+  added late first hears the latest of each event that still holds, but for `study-changed` and `layout-changed`.
+- Events carry UIDs, counts and times only, errors UIDs and counts only, never names, IDs or descriptions.
 
 ## 9. Customising
 

@@ -45,6 +45,8 @@ let surfaceManager = null;
 let hangingController = null;
 // What a study that is still coming in changes and says - see src/viewer/study-arrival.js. Only with a source that tells.
 let studyArrival = null;
+// What the host is told of how far the study has come - see src/viewer/load-events.js.
+let loadEvents = null;
 let cacheProgressPinnedOpen = false;
 
 // owner: whoever wrote this status (any object), so it can take back only its own (clearStatusTextOf); any other write,
@@ -219,6 +221,7 @@ async function loadCurrentStudyAndRelated({ live, say, laidOut }) {
   if (!live()) return;
   if (studyArrival) studyArrival.refresh();
   laidOut.resolve();
+  if (loadEvents) loadEvents.laidOut(entry.metadata.series.reduce((n, series) => n + series.instances.length, 0));
 
   studyStore.runQueue().catch((error) => {
     console.warn("[viewer] prefetch queue failed", error && error.message ? error.message : error);
@@ -440,7 +443,8 @@ function showLocalSourceStatus(storage) {
 // Builds the viewer over `source` (a StudySource: the WasmSource, or a host's) and opens `studyUid` (else the study
 // openStudyUid names). Returns teardown(), whose `laidOut` is a promise: series and panes are on screen. It closes the source (its decode pool) and removes the listeners this added.
 // Everything it made goes: the panes and their GPU textures, the caches, the parts' listeners and timers.
-function startViewer(source, studyUid) {
+// events: the session's SessionEvents, with askedAt: performance.now() when the study was asked for.
+function startViewer(source, studyUid, { events = null, askedAt = 0 } = {}) {
   if (studyUid) openStudyUid = studyUid;
   const laidOut = {};
   laidOut.promise = new Promise((resolve, reject) => Object.assign(laidOut, { resolve, reject }));
@@ -481,6 +485,7 @@ function startViewer(source, studyUid) {
     source: studySource,
     seriesPanel,
   });
+  if (events) loadEvents = new DV.LoadEvents({ events, source: studySource, grid: viewportGrid, studyUid: getStudyUid(), askedAt });
   // Built-in protocols + the user's own: the host's protocolStore plugin, else localStorage.
   const plugins = DV.DcmnormViewer ? DV.DcmnormViewer.plugins() : {};
   const hangingStore = plugins.protocolStore || DVHangingProtocols.createStore();
@@ -562,6 +567,7 @@ function startViewer(source, studyUid) {
       () => window.DVMeasurementSave && DVMeasurementSave.close(),
       () => DV.ViewportContextMenu && DV.ViewportContextMenu.close(),
       () => studyArrival && studyArrival.close(),
+      () => loadEvents && loadEvents.close(),
       () => surfaceManager && surfaceManager.close(),
       () => hangingController && hangingController.close(),
       () => DV.toolbarOverflow && DV.toolbarOverflow.destroy(),
@@ -581,7 +587,7 @@ function startViewer(source, studyUid) {
     }
     if (!configOfHost) clientConfig = VIEWER_CLIENT_CONFIG;
     openStudyUid = "";
-    studySource = studyStore = seriesPanel = viewportGrid = surfaceManager = hangingController = studyArrival = null;
+    studySource = studyStore = seriesPanel = viewportGrid = surfaceManager = hangingController = studyArrival = loadEvents = null;
     DV.toolbarOverflow = null;
   }
 }

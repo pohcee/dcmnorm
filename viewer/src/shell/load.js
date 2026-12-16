@@ -70,6 +70,8 @@ const SCRIPTS = [
   "../viewer/toolbar-mirror.js",
   "../viewer/surface-manager.js",
   "../viewer/hanging-controller.js",
+  "../viewer/session-events.js",
+  "../viewer/load-events.js",
   "../viewer/branding.js",
   "../viewer/open-shell.js",
   "../viewer/viewer-main.js",

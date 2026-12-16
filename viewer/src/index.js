@@ -10,7 +10,8 @@
 //   session.contract  "1.0", the contract version (major.minor)
 //   session.opened    resolves with { studyUid } once the study is open (with a storage: once it is laid out)
 //   session.on(event, fn) -> off(). "closed": the session has ended and the element is empty; with { reason }: "closed"
-//                     (close() was called), or why the storage took the study back ("signed-out", "access", ...)
+//                     (close() was called), or why the storage took the study back ("signed-out", "access", ...). The
+//                     other events say how far the study has come (viewer/load-events.js, docs/viewer.md "Events")
 //   session.close()   closes the viewer and leaves the element empty; then mount works again, there or elsewhere
 // One viewer at a time on a page: mount rejects while one is there.
 // An error the host can act on has a `code`: DV_CONTRACT_MISMATCH (options.storage is of another contract major;
@@ -132,6 +133,7 @@ export async function mount(element, options = {}) {
   if (mounted) throw new Error("the viewer is already started on this page: close() the running session first");
   checkOptions(options);
   mounted = element;
+  const askedAt = performance.now();
   let root = build();
   let unbind = null;
   // Lets go of everything: a host may keep the closed session.
@@ -175,14 +177,16 @@ export async function mount(element, options = {}) {
     let revoked = null;
     session = await DV.DcmnormViewer.start({
       ...options,
+      askedAt,
       onRevoked: (reason) => (close ? end(reason) : (revoked = reason)),
     });
     root.style.visibility = "";
     close = session.close;
     session.contract = CONTRACT;
     session.close = () => end("closed");
+    const { on } = session;
     session.on = (event, fn) => {
-      if (event !== "closed") return () => {};
+      if (event !== "closed") return on(event, fn);
       if (ended) queueMicrotask(() => fn(ended));
       listeners.add(fn);
       return () => listeners.delete(fn);

@@ -461,3 +461,32 @@ test("what the viewer waits for goes to its study's handle, once for as long as 
   source.close();
   assert.deepEqual(study.demands, [list, []], "nothing is wanted once the viewer is closed");
 });
+
+test("what joined the study after its list was complete, and what was exchanged, is told", async () => {
+  const { storage, study, studyUid, stack, single } = K.listedStudy(1, { listing: "partial" });
+  const source = openSource(storage, studyUid);
+  await source.ready;
+  const told = (name) => source.news.flatMap((event) => [...(event[name] || [])]);
+  const { syntheticImage } = await import("../src/testing/synthetic.js");
+  const extra = (n) => syntheticImage({ study: studyUid, series: stack[0].series, sop: `${stack[0].series}.9${n}`, number: 90 + n, levels: [50] });
+  study.list([extra(1)]);
+  await K.until(() => source.instanceState(studyUid, extra(1).sop), "the image");
+  study.listed("complete");
+  await K.until(() => source.studyState(studyUid).listing === "complete", "the list");
+  for (const object of [...stack, single]) await study.arrive(object.sop);
+  await K.until(() => told("arrived").length >= stack.length, "the images");
+  assert.deepEqual([told("added"), told("exchanged")], [[], []], "a study that arrives isn't a study that is changed");
+  study.list([extra(2)]);
+  await K.until(() => told("added").length, "the second");
+  assert.deepEqual(told("added"), [extra(2).sop]);
+  study.withdraw(single.sop, 10);
+  await study.arrive(single.sop);
+  await K.until(() => source.instanceState(studyUid, single.sop).state === "complete", "the same again");
+  assert.deepEqual(told("exchanged"), []);
+  const other = syntheticImage({ ...stack[0], levels: [200], number: 1 });
+  study.replace(other);
+  await study.arrive(other.sop);
+  await K.until(() => source.instanceState(studyUid, other.sop).state === "complete", "the other one");
+  await K.until(() => told("exchanged").length, "what was exchanged");
+  assert.deepEqual(told("exchanged"), [other.sop], "once");
+});

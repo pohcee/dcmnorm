@@ -1,0 +1,83 @@
+/**
+ * SessionEvents - session.on(name, fn) of the viewer's session (docs/viewer-host-contract.md section 8).
+ *   on(name, fn) -> off    a name not in NAMES is named on the console: it never happens
+ *   emit(name, detail, { keep })
+ *       each listener is called with a copy of its own, in a task of its own and in order: what it does, throws or takes
+ *       long for is no part of what the viewer was doing. keep: the last one of each study is what a listener that comes
+ *       later hears first (mount() resolves after the study was asked for)
+ *   forget(name, study)    a kept one is so no more
+ *   close()                nothing is heard any more
+ * Events carry UIDs, counts and times only, never names, IDs or descriptions.
+ */
+(function (DV) {
+class SessionEvents {
+  static NAMES = ["study-opening", "study-laid-out", "first-image", "layout-ready", "study-complete", "study-incomplete", "study-changed"];
+
+  constructor() {
+    this._listeners = new Map(); // name -> Set({fn})
+    this._kept = new Map(); // name -> Map(study uid -> detail)
+    this._queue = []; // {own, set, name, detail}
+    this._timer = null;
+    this._closed = false;
+  }
+
+  on(name, fn) {
+    if (typeof fn !== "function") throw new TypeError("session.on needs a function");
+    if (!SessionEvents.NAMES.includes(name)) console.warn(`[viewer] there is no event "${name}"`);
+    if (this._closed) return () => {};
+    if (!this._listeners.has(name)) this._listeners.set(name, new Set());
+    const set = this._listeners.get(name);
+    const own = { fn };
+    set.add(own);
+    for (const detail of (this._kept.get(name) || new Map()).values()) this._send({ own, set, name, detail });
+    return () => {
+      set.delete(own);
+    };
+  }
+
+  emit(name, detail, { keep = false } = {}) {
+    if (this._closed) return;
+    if (keep) {
+      if (!this._kept.has(name)) this._kept.set(name, new Map());
+      this._kept.get(name).delete(detail.study); // the latest one last
+      this._kept.get(name).set(detail.study, detail);
+    }
+    const set = this._listeners.get(name) || new Set();
+    for (const own of set) this._send({ own, set, name, detail });
+  }
+
+  forget(name, study) {
+    if (this._kept.has(name)) this._kept.get(name).delete(study);
+  }
+
+  _send(call) {
+    this._queue.push(call);
+    if (this._timer === null) this._timer = setTimeout(() => this._next(), 0);
+  }
+
+  _next() {
+    const { own, set, name, detail } = this._queue.shift();
+    this._timer = this._queue.length ? setTimeout(() => this._next(), 0) : null;
+    if (!set.has(own)) return;
+    const failed = (error) => console.error(`[viewer] a listener of "${name}" failed:`, error);
+    try {
+      Promise.resolve(own.fn(structuredClone(detail))).catch(failed);
+    } catch (error) {
+      failed(error);
+    }
+  }
+
+  close() {
+    this._closed = true;
+    clearTimeout(this._timer);
+    this._queue = [];
+    this._listeners.clear();
+    this._kept.clear();
+  }
+}
+
+if (typeof module !== "undefined" && module.exports) module.exports = { SessionEvents };
+
+// What other files use.
+Object.assign(DV, { SessionEvents });
+})((globalThis.DV = globalThis.DV || {}));

@@ -59,6 +59,38 @@ export interface ViewerSession {
   close(): Promise<void>;
   /** The session has ended and the element is empty. Returns what takes the listener off. */
   on(event: "closed", listener: (event: { reason: ClosedReason }) => void): () => void;
+  /** How far a study has come (docs/viewer.md "Events"). A listener that comes late first hears what still holds. */
+  on<Name extends keyof LoadEventMap>(event: Name, listener: (event: LoadEventMap[Name]) => void): () => void;
+}
+
+/** With a storage: the frames made ready to show since the study was opened. Left out with other sources. */
+export interface LoadCounts {
+  /** From prepared assets. */
+  prepared?: number;
+  /** Decoded from their files. */
+  source?: number;
+  /** Those of either that were wanted before their bytes were there. */
+  waited?: number;
+}
+
+/** UIDs, counts and times only. */
+export interface LoadEvent extends LoadCounts {
+  /** Study Instance UID. */
+  study: string;
+}
+
+export interface LoadEventMap {
+  "study-opening": LoadEvent;
+  /** `priors`: the studies that have a pane by then. */
+  "study-laid-out": LoadEvent & { priors: string[] };
+  /** Presented on the screen. `ms`: since the study was asked for. */
+  "first-image": LoadEvent & { ms: number };
+  /** Every visible pane, in all windows. */
+  "layout-ready": LoadEvent & { ms: number };
+  "study-complete": LoadEvent & { instances: number };
+  /** `failed`: SOP Instance UIDs. */
+  "study-incomplete": LoadEvent & { failed: string[] };
+  "study-changed": LoadEvent & { added: number; replaced: number };
 }
 
 /** "closed": by `close()`. Else why the storage took the study back (StudyEvent "revoked"). */

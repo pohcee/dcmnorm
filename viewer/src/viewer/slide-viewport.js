@@ -179,6 +179,8 @@
 
     get active() { return this._active; }
     get loading() { return !!this._loading; }
+    // Every tile in view is on the screen.
+    get isDrawn() { return this._active && this._drawn && !this._queue.length && !this._inflight.size && !this._errors.size; }
     get pendingSeries() { return this._pendingSeries; }
     get slide() { return this._slide; }
     get camera() { return this._camera ? { ...this._camera } : null; }
@@ -275,6 +277,7 @@
       this._ensureLayer();
       this.canvas.classList.remove("hidden");
       this._active = true;
+      this._drawn = false;
       this._attach();
       const size = this._cssSize();
       this._camera = model().fitCamera(slide, size.width, size.height);
@@ -786,6 +789,7 @@
         background: BACKGROUND,
       });
       this._lastDrawWindow = drawWindow ? { ...drawWindow } : null;
+      this._drawn = true;
       // The measurements follow the camera: redrawn when it (or the pane) changed, or while there is something to draw.
       const overlay = this.controller && this.controller.measureOverlay;
       const camKey = `${JSON.stringify(this._camera)}|${size.width}x${size.height}`;

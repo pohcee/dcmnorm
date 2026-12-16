@@ -404,6 +404,44 @@ test("what had to be made without assets is put: the same as the preparer makes,
   }
 });
 
+test("an index that is put has the headers that it says it has, also when one is corrected while its file is read again", async () => {
+  const { decodeIndex } = await import("../src/prepare/assets.js");
+  const files = compressedStack();
+  const objects = files.map(K.objectOf);
+  const storage = K.createFakeStorage();
+  const study = storage.study(objects[0].study);
+  study.list(objects, { header: false, listing: "complete", summary: K.summaryOf(objects[0].study, objects) });
+  for (const { sop } of objects) await study.arrive(sop);
+  study.prepared.takes = true;
+  // Reading a header takes a while: longer than the viewer needs to think of the next thing to do.
+  const createWorker = () => {
+    const worker = K.inProcessWorker()();
+    return { postMessage: (msg, transfer) => setTimeout(() => worker.postMessage(msg, transfer), msg.op === "header" ? 50 : 0), addEventListener: (...args) => worker.addEventListener(...args), terminate: () => worker.terminate() };
+  };
+  const names = new Map(); // "sop headerContent" -> the patient's name in it
+  const note = () => study.states().forEach((s) => names.set(`${s.sop} ${s.headerContent}`, study._item(s.sop).given["00100010"].Value[0].Alphabetic));
+  note();
+  const source = openSource(storage, objects[0].study, { createWorker });
+  await source.ready;
+  for (let n = 0; n < objects.length; n += 1) {
+    await K.until(() => source.studyState(objects[0].study).done, "the study");
+    const { sop } = objects[n];
+    study.header(sop, { ...objects[n].header, "00100010": { vr: "PN", Value: [{ Alphabetic: `SYNTHETIC^N${n}` }] } });
+    note();
+    await K.tick(20);
+  }
+  await K.until(() => source.studyState(objects[0].study).done, "the study");
+  await K.until(() => study.prepared.offered.some((a) => a.key.kind === "index" && a.from.every((f) => f.headerContent === study.states().find((s) => s.sop === f.sop).headerContent)), "the index");
+  await K.tick(100);
+  for (const { from, meta, bytes } of study.prepared.offered.filter((a) => a.key.kind === "index")) {
+    const index = decodeIndex(meta, bytes);
+    for (const { sop, headerContent } of from) {
+      const { metadata } = index.instances.find((i) => i.id === sop);
+      assert.equal(metadata.PatientName, names.get(`${sop} ${headerContent}`), `${sop} ${headerContent}`);
+    }
+  }
+});
+
 test("declined, refused or never answered: a put is nobody's matter", async () => {
   const stored = await K.storedStudy(compressedStack());
   const { storage, study, studyUid } = stored;
@@ -432,4 +470,59 @@ test("a damaged asset is replaced by what was made in its place", async () => {
   await K.image(source, objects[0]);
   await K.until(() => study.prepared.offered.length === 1);
   F.assertBytesEqual(new Uint8Array(study.prepared.offered[0].bytes), new Uint8Array(spoilt.bytes), "the whole one");
+});
+
+test("what is shown is counted once: from an asset, from its file, and what had to be waited for", async () => {
+  const files = studies()["images of several series"];
+  const stored = await K.storedStudy(files, { arrive: false });
+  const { storage, study, studyUid, objects } = stored;
+  const [first, second, third, late] = objects;
+  for (const object of [first, second, third]) await study.arrive(object.sop);
+  const whole = await K.storedStudy(files);
+  const assets = (await K.preparedOf(whole)).filter((a) => a.key.kind === "frames" && a.key.uid === first.sop);
+  assert.equal(assets.length, 1);
+  study.prepared.add(...assets);
+  const source = openSource(storage, studyUid);
+  await source.ready;
+  assert.deepEqual(source.loadCounts(studyUid), { prepared: 0, source: 0, waited: 0 });
+  await K.image(source, first);
+  assert.deepEqual(source.loadCounts(studyUid), { prepared: 1, source: 0, waited: 0 });
+  await Promise.all([K.image(source, second), K.image(source, second), K.image(source, third)]);
+  await source.wsRequest("studies.histogram", { studyInstanceUID: studyUid, sopInstanceUID: second.sop, frameIndex: 0 });
+  assert.deepEqual(source.loadCounts(studyUid), { prepared: 1, source: 2, waited: 0 }, "an image that is asked for again is the same image");
+  const waiting = K.image(source, late);
+  assert.ok(await K.waits(waiting));
+  await study.arrive(late.sop);
+  await waiting;
+  assert.deepEqual(source.loadCounts(studyUid), { prepared: 1, source: 3, waited: 1 });
+  // One that a pane is to show, and that isn't asked for while it isn't here.
+  study.withdraw(third.sop);
+  await K.until(() => source.instanceState(studyUid, third.sop).state !== "complete", "the withdrawal");
+  source.demand(() => ({ panes: [{ studyUid, series: third.series, images: [{ sop: third.sop, frames: 1 }], shown: [{ image: 0, frame: 0 }] }], pictures: [], next: null }));
+  await K.until(() => study.demands.some((items) => items.some((i) => i.priority === "interactive")), "the demand");
+  await study.arrive(third.sop);
+  await K.image(source, third);
+  assert.deepEqual(source.loadCounts(studyUid), { prepared: 1, source: 4, waited: 2 });
+  // Other bytes: another image.
+  study.replace({ ...second, size: third.size, bytes: second.bytes });
+  await study.arrive(second.sop);
+  await K.until(() => source.studyState(studyUid).done, "the new one");
+  await K.image(source, second);
+  assert.deepEqual(source.loadCounts(studyUid), { prepared: 1, source: 5, waited: 2 });
+  assert.deepEqual(source.loadCounts("9.9.9"), { prepared: 0, source: 0, waited: 0 });
+});
+
+test("a volume counts its frames, and the pictures of the series list are no images that were shown", async () => {
+  for (const isPrepared of [true, false]) {
+    const stored = await K.storedStudy([F.enhancedVolume(K.wasm, { frames: 10, rows: 24, cols: 20, ts: HTJ2K, tilt: 20 }).bytes]);
+    const { storage, study, studyUid, objects } = stored;
+    if (isPrepared) study.prepared.add(...(await K.preparedOf(stored)));
+    const source = openSource(storage, studyUid);
+    await source.ready;
+    const of = { studyInstanceUID: studyUid, seriesInstanceUID: objects[0].series };
+    await source.wsRequest("studies.render", { ...of, sopInstanceUID: objects[0].sop, frameIndex: 0, viewportWidth: 220, viewportHeight: 120, format: "jpeg" });
+    assert.deepEqual(source.loadCounts(studyUid), { prepared: 0, source: 0, waited: 0 });
+    await source.wsRequest("studies.mprVolumeTexture", { ...of, targetMaxDim: 2048 });
+    assert.deepEqual(source.loadCounts(studyUid), { prepared: isPrepared ? 10 : 0, source: isPrepared ? 0 : 10, waited: 0 });
+  }
 });
