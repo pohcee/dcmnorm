@@ -1096,10 +1096,15 @@
     const inside = (target) => !!(target && target.closest && target.closest(".vp-ctx-menu"));
     listen(doc, "mousedown", (event) => { if (!inside(event.target)) close(); }, true);
     listen(doc, "wheel", (event) => { if (!inside(event.target)) close(); }, { capture: true, passive: true });
-    // Only what the pane is in: the menu stays where it is while the pane goes. The sidebar glides to the series of a
-    // pane that the right click has just made active.
+    // Only what the pane is in: that takes the pane from under the pointer. Not the sidebar, which glides to the series of
+    // a pane that the right click has just made active. The way up goes out of a web component the viewer is in.
     const pane = controller.$root && controller.$root[0];
-    listen(doc, "scroll", (event) => { if (!pane || event.target.contains(pane)) close(); }, true);
+    const isIn = (el) => {
+      let node = pane;
+      while (node && node !== el) node = node.parentNode || node.host;
+      return !!node;
+    };
+    listen(doc, "scroll", (event) => { if (!pane || isIn(event.target)) close(); }, true);
     listen(win, "resize", () => close());
     listen(win, "blur", () => close());
 
