@@ -2826,14 +2826,14 @@ body.surface-page {
   flex-direction: column;
 }
 
-/* On the bar's colour: text that can't be seen on that is refused (config.theme, src/config/apply.js). */
+/* On the bar's colour: text that can't be seen on that is refused (config.theme, src/config/apply.js). Always whole: it
+   wraps. */
 .surface-patient {
   background: var(--navbar-bg);
   padding: 4px 10px;
   font-weight: 600;
-  white-space: pre;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .surface-patient[hidden] {

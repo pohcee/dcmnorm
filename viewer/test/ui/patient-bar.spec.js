@@ -503,6 +503,8 @@ test("another screen's bar shows the name and the ID at its own width", async ({
       await expect(line).toBeVisible({ visible: !whole });
       if (whole) continue;
       await expect(line).toContainText(given.name);
+      const cut = await line.evaluate((el) => el.scrollWidth > el.clientWidth);
+      expect({ width, name: given.name, cut }).toEqual({ width, name: given.name, cut: false });
     }
   }
   await popup.setViewportSize({ width: 1024, height: 500 });
