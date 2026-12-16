@@ -56,7 +56,10 @@ export interface RegistrationVolume {
   origin?: number[];
   /** From slice to slice along `normalDir`. Not read when `positions` is given. */
   sliceSpacingMm?: number;
-  /** ImageOrientationPatient: along a row, and down a column. Unit vectors. */
+  /**
+   * ImageOrientationPatient: along a row, and down a column. Unit vectors at right angles, to
+   * 0.002 (three decimals are enough).
+   */
   rowDir: number[]; colDir: number[];
   /**
    * A unit vector at right angles to both, pointing from the first slice to the last. Default:
@@ -292,6 +295,7 @@ fn registration_error(error: &RegistrationError) -> JsValue {
         RegistrationError::EmptyMask(_) => "DV_REGISTRATION_EMPTY",
         RegistrationError::NoOverlap => "DV_REGISTRATION_NO_OVERLAP",
         RegistrationError::InvalidOption(_) => "DV_REGISTRATION_ARGUMENT",
+        RegistrationError::MemoryCap => "DV_REGISTRATION_MEMORY",
         RegistrationError::Cancelled => "DV_REGISTRATION_CANCELLED",
     };
     coded(code, &error.to_string())
@@ -497,7 +501,7 @@ impl Input {
     }
 }
 
-/// A volume's directions, unit length and at right angles to the normal.
+/// A volume's directions, exactly orthonormal.
 struct Directions {
     row: [f64; 3],
     col: [f64; 3],
@@ -511,12 +515,14 @@ fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
 }
 
 impl Directions {
-    /// What rounding to a few decimals can change in a unit vector.
-    const TOLERANCE: f64 = 1e-3;
+    /// How far a length may be from 1, and the cosine of a right angle from 0. Three decimals, as
+    /// some scanners write, change them by 0.0017 at most.
+    const TOLERANCE: f64 = 2e-3;
 
-    /// A direction's length would otherwise act as a scale on the slices' distances, and a normal
-    /// that leans as a shear, both with a result that looks good. An orientation that is no
-    /// direction at all (NaN, zero) is left to the plan and its message.
+    /// A direction's length would otherwise act as a scale on the slices' distances, and axes that
+    /// lean as a shear, both with a result that looks good. What is within the tolerance is made
+    /// exact. An orientation that is no direction at all (NaN, zero) is left to the plan and its
+    /// message.
     fn check(
         which: &str,
         row: [f64; 3],
@@ -540,7 +546,32 @@ impl Directions {
                 Ok(v)
             }
         };
-        let (row, col) = (direction("rowDir", row)?, direction("colDir", col)?);
+        let (mut row, mut col) = (direction("rowDir", row)?, direction("colDir", col)?);
+        if dot(row, col).abs() > Self::TOLERANCE {
+            return Err(geometry(format!(
+                "{which}.rowDir and colDir are not at right angles"
+            )));
+        }
+        let normal = normal
+            .map(|normal| {
+                let normal = unit("normalDir", normal)?;
+                if dot(normal, row).abs().max(dot(normal, col).abs()) > Self::TOLERANCE {
+                    return Err(geometry(format!(
+                        "{which}.normalDir is not at right angles to rowDir and colDir"
+                    )));
+                }
+                Ok(normal)
+            })
+            .transpose()?;
+        // Half the skew off each: what is left is its cube, so twice is exact.
+        for _ in 0..2 {
+            let half = dot(row, col) / 2.0;
+            let square = |v: [f64; 3], other: [f64; 3]| {
+                let v = [0, 1, 2].map(|a| v[a] - half * other[a]);
+                v.map(|x| x / dot(v, v).sqrt())
+            };
+            (row, col) = (square(row, col), square(col, row));
+        }
         let cross = [
             row[1] * col[2] - row[2] * col[1],
             row[2] * col[0] - row[0] * col[2],
@@ -554,12 +585,6 @@ impl Directions {
             given: normal.is_some(),
         };
         if let Some(normal) = normal {
-            let normal = unit("normalDir", normal)?;
-            if dot(normal, row).abs().max(dot(normal, col).abs()) > Self::TOLERANCE {
-                return Err(geometry(format!(
-                    "{which}.normalDir is not at right angles to rowDir and colDir"
-                )));
-            }
             if dot(normal, out.normal) < 0.0 {
                 out.normal = out.normal.map(|x| -x);
             }
@@ -725,8 +750,11 @@ fn registration_options(options: &JsValue) -> Result<RegistrationOptions, JsValu
             .map_or(defaults.histogram_bins, |bins| bins as usize),
         max_samples: whole(options, "maxSamples")?
             .map_or(defaults.max_samples, |samples| samples as usize),
-        max_memory_bytes: number(options, "maxMemoryBytes")?
-            .map_or(defaults.max_memory_bytes, |bytes| bytes.max(0.0) as u64),
+        max_memory_bytes: match number(options, "maxMemoryBytes")? {
+            None => defaults.max_memory_bytes,
+            Some(bytes) if bytes > 0.0 => bytes as u64,
+            Some(_) => return Err(argument("maxMemoryBytes must be a positive number")),
+        },
         starts,
         max_rotation_deg: match number(options, "maxRotationDeg")? {
             None => defaults.max_rotation_deg,

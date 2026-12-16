@@ -65,6 +65,31 @@ function main() {
   // Directions as a DS rounds them: normalized, not taken as a scale.
   const rounded = registerVolumes({ ...fixed, rowDir: [1.0005, 0, 0], colDir: [0, 0.9995, 0], normalDir: [0, 0, 1.0005] }, moving, options);
   assert.deepStrictEqual(rounded.matrix, once.matrix, "rounded directions");
+  // Rows and columns a little off a right angle are made exactly square: no shear is left.
+  const skewed = (by) => [by, Math.sqrt(1 - by * by), 0];
+  for (const by of [0.0015, -0.0015]) {
+    for (const change of [{ colDir: skewed(by) }, { colDir: skewed(by), normalDir: undefined }]) {
+      const result = registerVolumes({ ...fixed, ...change }, moving, UNTIMED);
+      const error = difference(result.matrix, TRUTH);
+      assert.ok(error.mm < 0.3, `a skew of ${by}: ${error.mm} mm from the truth`);
+    }
+  }
+  // An oblique stack as scanners that write three decimals give it.
+  const [a, b] = [0.31, 0.22];
+  const oblique = series("CT", "CT", {
+    ...CT_FIXED, orientation: [Math.cos(a), Math.sin(a), 0, -Math.sin(a) * Math.cos(b), Math.cos(a) * Math.cos(b), Math.sin(b)],
+  }).volume;
+  const three = (v) => v.map((x) => Math.round(x * 1000) / 1000);
+  const exact = registerVolumes(oblique, moving, UNTIMED);
+  assert.ok(difference(exact.matrix, TRUTH).mm < 0.5, "oblique");
+  for (const [what, change] of [
+    ["without a normal", { normalDir: undefined }],
+    ["with its normal", { normalDir: three(oblique.normalDir) }],
+  ]) {
+    const result = registerVolumes({ ...oblique, rowDir: three(oblique.rowDir), colDir: three(oblique.colDir), ...change }, moving, UNTIMED);
+    const error = difference(result.matrix, exact.matrix);
+    assert.ok(error.mm < 0.3, `three decimals, ${what}: ${error.mm} mm`);
+  }
 
   // -- The geometry planVolume and the texture exports give goes in as it is -----------------------------
   const plan = planVolume(ct[0].files());
@@ -139,18 +164,21 @@ function main() {
     ["negative spacing", { colSpacingMm: -1 }, missing("PixelSpacing")],
     ["NaN orientation", { rowDir: [NaN, 0, 0] }, missing("ImageOrientationPatient")],
     ["no orientation", { colDir: [0, 0, 0] }, missing("ImageOrientationPatient")],
-    ["skewed axes", { colDir: [0.6, 0.8, 0] }, /not at right angles/],
+    ["skewed axes", { colDir: [0.6, 0.8, 0] }, /rowDir and colDir are not at right angles/],
+    ["axes skewed by 0.005", { colDir: skewed(0.005) }, /rowDir and colDir are not at right angles/],
+    ["axes skewed by 0.0099, with positions", { colDir: skewed(0.0099), positions: along([0, 0, 4]) }, /rowDir and colDir are not at right angles/],
     ["a kilometre long", { sliceSpacingMm: 1e6 }, /mm from the origin/],
     // A direction's length is no scale: it would move the slices and still look like a good match.
     ["rowDir x1.2", { rowDir: scaled(fixed.rowDir, 1.2) }, /rowDir must be a unit vector/],
     ["rowDir x1.2, no normalDir", { rowDir: scaled(fixed.rowDir, 1.2), normalDir: undefined }, /rowDir must be a unit vector/],
-    ["rowDir x0.998", { rowDir: scaled(fixed.rowDir, 0.998) }, /rowDir must be a unit vector/],
+    ["rowDir x0.997", { rowDir: scaled(fixed.rowDir, 0.997) }, /rowDir must be a unit vector/],
     ["colDir x1.2", { colDir: scaled(fixed.colDir, 1.2) }, /colDir must be a unit vector/],
     ["colDir x1.2, with positions", { colDir: scaled(fixed.colDir, 1.2), positions: along([0, 0, 4]) }, /colDir must be a unit vector/],
     ["normalDir x1.2", { normalDir: scaled(normalDir, 1.2) }, /normalDir must be a unit vector/],
     ["normalDir x1.2, with positions", { normalDir: scaled(normalDir, 1.2), positions: along([0, 0, 4]) }, /normalDir must be a unit vector/],
     ["no length of normalDir", { normalDir: [0, 0, 0] }, /normalDir must be a unit vector/],
     ["NaN normalDir", { normalDir: [0, 0, NaN] }, /normalDir must be a unit vector/],
+    ["a normalDir leaning by 0.003", { normalDir: [0, 0.003, 1] }, /normalDir is not at right angles/],
     ["a leaning normalDir", { normalDir: [0, 0.6, 0.8] }, /normalDir is not at right angles/],
     ["a leaning normalDir, with positions", { normalDir: [0.6, 0, 0.8], positions: along([0, 0, 4]) }, /normalDir is not at right angles/],
     ["normalDir against the positions", { normalDir: scaled(normalDir, -1), positions: along([0, 0, 4]) }, /normalDir points the other way/],
@@ -182,6 +210,21 @@ function main() {
   for (const maxMemoryBytes of [4e9, 1e300, Infinity]) {
     assert.deepStrictEqual(registerVolumes(fixed, moving, { ...options, maxMemoryBytes }).matrix, once.matrix, `maxMemoryBytes ${maxMemoryBytes}`);
   }
+  for (const maxMemoryBytes of [NaN, 0, -1, -Infinity]) {
+    assertCoded(thrown(() => registerVolumes(fixed, moving, { ...options, maxMemoryBytes }), `maxMemoryBytes ${maxMemoryBytes}`),
+      "DV_REGISTRATION_ARGUMENT", "maxMemoryBytes must be a positive number");
+  }
+  // Too small for working images that could register: at 1e5 they would be so coarse that a result
+  // 7 mm off looked good. A cap that is only tight works, and a volume with no body says so.
+  const air = { ...fixed, samples: new Int16Array(fixed.samples.length) };
+  for (const maxMemoryBytes of [0.5, 1, 1000, 1e5, 5e5]) {
+    const what = `maxMemoryBytes ${maxMemoryBytes}`;
+    assertCoded(thrown(() => registerVolumes(fixed, moving, { ...options, maxMemoryBytes }), what),
+      "DV_REGISTRATION_MEMORY", "registration: maxMemoryBytes is too small for these volumes", what);
+  }
+  const tight = registerVolumes(fixed, moving, { ...options, maxMemoryBytes: 1e6 });
+  assert.ok(tight.levels[0].spacingMm > 8 && difference(tight.matrix, TRUTH).mm < 2, JSON.stringify(tight.levels));
+  assertCoded(thrown(() => registerVolumes(air, moving, { ...options, maxMemoryBytes: 1e6 }), "air"), "DV_REGISTRATION_EMPTY");
   // Never copied, so the zeros cost nothing.
   const large = (slices, tilt) => ({
     samples: new Int16Array(512 * 512 * slices), width: 512, height: 512, depth: slices, rowSpacingMm: 0.8, colSpacingMm: 0.8,

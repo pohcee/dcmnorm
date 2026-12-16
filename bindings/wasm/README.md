@@ -251,9 +251,12 @@ spread into it. A sheared stack (gantry tilt, from `positions`) is straightened 
 - The samples, `positions` and per-slice rescale values must be in the same order. It can be any
   order, but with a plan's `positions` it is the order of `plan.slices`: samples in the files' order
   would give a wrong volume and no error.
-- `rowDir`, `colDir` and `normalDir` must be unit vectors (to 0.001). `normalDir` must be at right
-  angles to the other two and point from the first slice to the last. Leave it out when the slices
-  come in another order.
+- `rowDir`, `colDir` and `normalDir` must be unit vectors, each at right angles to the other two:
+  lengths within 0.002 of 1, and the dot product of any two within 0.002 of 0. Values rounded to
+  three decimals pass, and are made exact before use. Anything further off is refused, as it would
+  scale or shear the volume. (`buildVolume` accepts a larger skew, for display.)
+- `normalDir` must point from the first slice to the last. Leave it out when the slices come in
+  another order.
 
 Options and results are the Node binding's (see its README, "Registration");
 `test/registration-parity.mjs` checks that both give the same transform. Differences:
@@ -275,7 +278,8 @@ also needs its straightened copy, which is larger than the stack) next to the wo
 is added up before anything is copied, and a pair that might not fit is refused with
 `DV_REGISTRATION_MEMORY`: about 1,600 slices of 512x512 each still fit, 800 when both are sheared.
 `maxMemoryBytes` (256 MiB unless given) is a cap on a level's working images, which get coarser to
-stay under it. It is not a reservation, so a large value is no reason for a refusal. What else the
+stay under it, up to 16 mm: a cap that would need more than that is refused with the same code. It is
+not a reservation, so a large value is no reason for a refusal. What else the
 instance holds isn't known to the check, so give registration a worker of its own, and end it when
 done: wasm memory never shrinks (707 MiB for the pair above).
 
@@ -284,7 +288,7 @@ again: end the worker and start a new one.
 
 Errors have the native library's message and a `code`: `DV_REGISTRATION_ARGUMENT` (options, or
 samples that don't fit their dimensions), `DV_REGISTRATION_GEOMETRY` (one slice, sheared beyond a
-gantry tilt, a direction that is no unit vector, NaN, ...), `DV_REGISTRATION_MEMORY`,
+gantry tilt, directions that aren't unit vectors at right angles, NaN, ...), `DV_REGISTRATION_MEMORY`,
 `DV_REGISTRATION_EMPTY` (no body in a volume), `DV_REGISTRATION_NO_OVERLAP` and
 `DV_REGISTRATION_CANCELLED`.
 

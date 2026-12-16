@@ -336,7 +336,7 @@ in [the CLI docs](../../docs/cli.md#register-two-volumes).
     - `mask` (`'auto'` | `'none'`)
     - `roiMinMm` / `roiMaxMm`: a box in fixed patient coordinates
     - `histogramBins` (32), `maxSamples` (100000), `maxMemoryBytes` (256 MiB; a level that would
-      exceed it is coarsened)
+      exceed it is coarsened, and one that would need more than 16 mm fails the call)
   - Result fields:
     - `matrix`, `rotationDeg` and `translationMm` (of the matrix), `centerMm`
     - `metric`, `metricValue`, `initialMetricValue`, `normalizedMetric`, `overlapFraction`

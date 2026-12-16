@@ -731,6 +731,26 @@ fn an_initial_matrix_is_used_and_invalid_options_are_rejected() {
             Err(RegistrationError::InvalidOption(_))
         ));
     }
+    // A cap may coarsen a level, but not until anything looks like a match.
+    // What was asked for as coarse and fits is not the cap's doing.
+    for (max_memory_bytes, level, refused) in [
+        (0, 8.0, true),
+        (100_000, 8.0, true),
+        (1, 1e-320, true),
+        (400_000, 30.0, false),
+    ] {
+        let capped = RegistrationOptions {
+            levels_mm: vec![level],
+            max_memory_bytes,
+            ..untimed()
+        };
+        let result = register_rigid(&f, &m, &capped);
+        assert_eq!(
+            matches!(result, Err(RegistrationError::MemoryCap)),
+            refused,
+            "{max_memory_bytes} bytes, {level} mm"
+        );
+    }
     assert!(register_rigid(
         &f,
         &m,

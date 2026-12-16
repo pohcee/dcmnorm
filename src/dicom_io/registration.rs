@@ -173,7 +173,8 @@ pub struct RegistrationOptions {
     pub roi: Option<(Vec3, Vec3)>,
     pub histogram_bins: usize,
     pub max_samples: usize,
-    /// Cap on the working images' memory; a level that would exceed it is coarsened.
+    /// Cap on the working images' memory; a level that would exceed it is coarsened, to 16 mm at
+    /// most (then [`RegistrationError::MemoryCap`]).
     pub max_memory_bytes: u64,
     /// Extra starting moving -> fixed transforms. Non-empty means a multi-start registration.
     pub starts: Vec<Mat4>,
@@ -353,6 +354,8 @@ pub enum RegistrationError {
     EmptyMask(&'static str),
     NoOverlap,
     InvalidOption(String),
+    /// `max_memory_bytes` would coarsen a level past where it can register.
+    MemoryCap,
     Cancelled,
 }
 
@@ -368,6 +371,10 @@ impl fmt::Display for RegistrationError {
                 "registration: fixed and moving volumes do not overlap"
             ),
             Self::InvalidOption(message) => write!(formatter, "registration: {message}"),
+            Self::MemoryCap => write!(
+                formatter,
+                "registration: maxMemoryBytes is too small for these volumes"
+            ),
             Self::Cancelled => write!(formatter, "registration cancelled"),
         }
     }
@@ -657,7 +664,10 @@ pub fn registration_memory_bytes(
     // Spacings that aren't positive numbers are refused before anything is built.
     let levels = options.levels_mm.iter();
     for &level in levels.filter(|s| s.is_finite() && **s > 0.0) {
-        let spacing = fit_spacing(fixed, moving, level, options.max_memory_bytes);
+        // A level the cap leaves no room for is refused before anything is built, too.
+        let Some(spacing) = fit_spacing(fixed, moving, level, options.max_memory_bytes) else {
+            continue;
+        };
         // Drawn at random: there can be a few more than `max_samples`.
         let samples = grid(fixed, spacing)
             .0
@@ -1774,16 +1784,22 @@ fn validate_options(options: &RegistrationOptions) -> Result<(), RegistrationErr
     Ok(())
 }
 
-/// Coarsens `spacing` until both working images fit in `budget` bytes.
-fn fit_spacing(fixed: &Volume, moving: &Volume, spacing: f64, budget: u64) -> f64 {
+/// A memory cap coarsens no level past this, mm: the body is then a few voxels wide, and an answer
+/// centimetres off can still look like a good match.
+const COARSEST_FIT_MM: f64 = 16.0;
+
+/// Coarsens `spacing` until both working images fit in `budget` bytes; `None` when they don't by
+/// [`COARSEST_FIT_MM`].
+fn fit_spacing(fixed: &Volume, moving: &Volume, spacing: f64, budget: u64) -> Option<f64> {
     let mut s = spacing;
-    for _ in 0..16 {
-        if work_image_bytes(fixed, s) + work_image_bytes(moving, s) <= budget {
-            break;
+    while work_image_bytes(fixed, s).saturating_add(work_image_bytes(moving, s)) > budget {
+        // A spacing too small to grow by a factor starts at a micrometre.
+        s = (s * 1.25).max(1e-3);
+        if s > COARSEST_FIT_MM {
+            return None;
         }
-        s *= 1.25;
     }
-    s
+    Some(s)
 }
 
 /// Two multi-start results agree when they move the corners of the fixed body's central box
@@ -1915,7 +1931,8 @@ pub fn register_rigid_monitored(
         .levels_mm
         .iter()
         .map(|&s| fit_spacing(fixed, moving, s, options.max_memory_bytes))
-        .collect();
+        .collect::<Option<_>>()
+        .ok_or(RegistrationError::MemoryCap)?;
     let mut levels: Vec<Option<Level>> = (0..spacings.len()).map(|_| None).collect();
     let mut context = RigidContext {
         fixed,
