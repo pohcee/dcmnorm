@@ -1,0 +1,9 @@
+// The viewer's own hanging rules and series list for the headless module: the same files the viewer's page loads as
+// plain scripts. Node gives their module.exports; a browser or a worker runs them as ES modules, where they leave their
+// functions on globalThis (DVPrivateTags, DVStudyStoreApi, DVHangingRules). None of them touches a DOM when it loads.
+import "../viewer/private-tags.js"; // before study-store.js, which takes DVPrivateTags as it loads
+import * as studyStore from "../viewer/study-store.js";
+import * as hangingProtocol from "../viewer/hanging-protocol.js";
+
+export const series = studyStore.default || globalThis.DVStudyStoreApi;
+export const hanging = hangingProtocol.default || globalThis.DVHangingRules;

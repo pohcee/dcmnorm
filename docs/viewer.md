@@ -251,6 +251,52 @@ scoliosis study. They are read from the study description and Body Part Examined
 and both name a level, the levels must overlap: a lumbar spine is never hung beside a cervical one. An earlier spine
 study that names no level is used only when there is none of the same level.
 
+## Preparing a study without a viewer
+
+`viewer/src/hanging/index.js` is an ES module with the viewer's hanging protocols and prior selection and nothing else:
+no DOM, no WebGL, no request. Load it in a page, a worker or Node to fetch a study before it is opened. It runs the
+viewer's own rules, so what it answers is what the viewer does when it opens the study.
+
+```js
+import { planOpen, selectPrior, selectProtocol, validate, describe } from "./src/hanging/index.js";
+
+const { priors, order, priorOrder } = planOpen({
+  current: { summary, headers },           // headers: DICOM JSON (PS3.18 F.2)
+  candidates: [otherStudySummary],         // the patient's other studies
+  priorHeaders: { [studyUid]: headers },   // of the candidates whose headers you have
+  protocols,                               // the organisation's and the reader's; the built-in ones are always there
+  station: { screens: [{ role: "primary" }, { role: "viewer" }] },
+});
+```
+
+- A summary is `{ studyInstanceUID, studyDate, studyTime, studyDescription, modalities, bodyParts? }`. A study without
+  `studyDate` is never a prior.
+- `priors`: the studies that will be hung, at most one today. Empty when the protocol for the study shows no prior, when
+  no candidate fits, or when the prior's headers don't have the same Patient ID and birth date.
+- `order`: the current study's images, the one needed first at the top. `priorOrder[uid]` is the prior's, empty until
+  you give its headers. An item is `{ sop?, series?, frames?: [first, count], priority }`.
+
+**The order** is the list's. `priority` says what an item is for:
+1. One image of each series: those on screen, pane by pane (`interactive`), then the others (`thumbnail`). A multi-frame
+   image gives its first frame.
+2. The rest of the series on screen (`visible`), of the series a reader opens next (`next`), and of the others, nearest
+   first (`background`). For a prior, only the series on screen.
+3. FOR PROCESSING images, unless they are on screen.
+
+Reports, key object selections, presentation states and registrations are not listed: the viewer reads them from their
+headers.
+
+**Headers.** One per series is enough. Include Number of Series Related Instances (0020,1209) when you have it: the
+largest stack is hung first, and only the count says which that is. An image whose header you gave is listed by `sop`; the
+ones you gave no header for are listed together, as their `series`. The same input always gives the same output.
+
+`selectProtocol(study, protocols)` gives the protocol for `{ modalities, bodyParts, description }`.
+`selectPrior(current, related)` gives the prior's summary, or `null` (see [Prior studies](#prior-studies)).
+`validate(protocol)` gives `{ valid, errors }`, and `describe(protocol)` one line of text.
+
+`viewer/src/hanging/vectors.json` has inputs with their expected answers (`spineLevels`, `priors`, `planOpen`), for a
+host that checks code of its own against these rules.
+
 ## Saving
 
 Everything the viewer saves is a standard DICOM object built in the browser. Any DICOM viewer shows it, and this viewer

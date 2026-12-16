@@ -1,0 +1,223 @@
+// planOpen (docs/viewer-host-contract.md section 6): what the viewer will need for a study, without a viewer. It hangs
+// with the viewer's own rules (planSections, as HangingController does) over the viewer's own series list
+// (buildSeriesList), and lists the series by the viewer's own loading order (withinStudyPriority and nextSeriesIndex,
+// as StudyStore does).
+// The order of a study, in three parts:
+//   1. one image of each series: the panes' in pane order ("interactive"), then the others as the series panel lists
+//      them ("thumbnail"). A multi-frame image gives its first frame.
+//   2. the rest: the panes' series ("visible"), the series a reader opens next ("next"), then the others, nearest to
+//      the one on screen first ("background"). Instances go by InstanceNumber.
+//   3. FOR PROCESSING images ("background"): not meant to be read, so after everything else, unless one is on screen.
+// `priority` is what the item is for; the list is the order. Objects drawn from their header alone (SR, KOS,
+// presentation states, registrations) aren't in it.
+import VC from "../core/viewer-core/index.js";
+import { flatHeader, seriesInstances } from "./header.js";
+import { hanging, series as seriesRules } from "./rules.js";
+
+const PANE_ROLES = new Set(["primary", "viewer"]);
+const isRaw = (value) => hanging.isForProcessing({ presentationIntent: value });
+
+// A study as the viewer holds it once loaded: { studyInstanceUID, metadata, seriesList }, with `known`
+// (SeriesInstanceUID -> whether every instance is among the headers) and `rawSops`. null without headers.
+function loadStudy(studyUid, headers) {
+  if (!Array.isArray(headers) || headers.length === 0) return null;
+  const rows = headers.map((dicom) => ({ metadata: flatHeader(dicom), count: seriesInstances(dicom) }));
+  // The viewer's row order, whatever order the host gives them in.
+  rows.sort((a, b) => (`${a.metadata.SOPInstanceUID}.dcm` < `${b.metadata.SOPInstanceUID}.dcm` ? -1 : 1));
+  const metadata = VC.buildStudyMetadata(studyUid || rows[0].metadata.StudyInstanceUID, rows);
+  const seriesList = seriesRules.buildSeriesList(metadata);
+
+  const given = new Map(); // SeriesInstanceUID -> { headers, count }
+  for (const { metadata: row, count } of rows) {
+    const uid = String(row.SeriesInstanceUID);
+    const seen = given.get(uid) || { headers: 0, count: null };
+    given.set(uid, { headers: seen.headers + 1, count: Math.max(seen.count || 0, count || 0) || null });
+  }
+  // One header for each series: a sample of each, not the study. Then one slice of a CT stands for a stack.
+  const sampled = [...given.values()].every((s) => s.headers === 1);
+  for (const series of seriesList) {
+    const { headers: have, count } = given.get(String(series.seriesInstanceUID)) || {};
+    if (
+      !have ||
+      series.virtual ||
+      series.slide ||
+      series.imageCount !== series.instances.length ||
+      series.imageCount === 0
+    )
+      continue;
+    const more = count ? count > have : sampled;
+    if (!more) continue;
+    if (count) series.imageCount = count;
+    if (have === 1 && seriesRules.getFrameCountForInstance(series.instances[0]) === 1)
+      series.parallelStack = hasSliceGeometry(metadata, series);
+  }
+  return {
+    studyInstanceUID: metadata.StudyInstanceUID,
+    metadata,
+    seriesList,
+    known: new Map([...given].map(([uid, s]) => [uid, s.count != null && s.headers >= s.count])),
+    rawSops: new Set(
+      rows.filter((row) => isRaw(row.metadata.PresentationIntentType)).map((row) => row.metadata.SOPInstanceUID),
+    ),
+  };
+}
+
+function hasSliceGeometry(metadata, series) {
+  const row = metadata.series.find((s) => s.SeriesInstanceUID === series.seriesInstanceUID).instances[0];
+  const numbers = (value) => seriesRules.splitDicomMultiValue(value).length;
+  return numbers(row.ImageOrientationPatient) >= 6 && numbers(row.ImagePositionPatient) >= 3;
+}
+
+// The summary as the rules take it. With headers it's the viewer's own (studySummary), and the host's fills what they
+// lack.
+function summaryOf(summary, entry) {
+  const given = summary || {};
+  if (!entry) return { ...given, description: given.studyDescription };
+  const own = hanging.studySummary(entry);
+  const both = (key) => [...new Set([...own[key], ...[].concat(given[key] || []).map(String)])];
+  return {
+    ...given,
+    studyInstanceUID: entry.studyInstanceUID,
+    studyDate: own.studyDate || given.studyDate || "",
+    studyTime: own.studyTime || given.studyTime || "",
+    studyDescription: own.studyDescription || given.studyDescription || "",
+    description: own.description || given.studyDescription || "",
+    modalities: both("modalities"),
+    bodyParts: both("bodyParts"),
+  };
+}
+
+// What has to be read to show a series, the instance it opens on first: its images, or its PDFs.
+function instancesToRead(series) {
+  const { slide } = series;
+  if (slide)
+    return [...new Set([slide.thumbnail, ...[...slide.levels].reverse(), slide.overview, slide.label].filter(Boolean))];
+  const images = seriesRules.getSeriesImageInstances(series);
+  return images.length ? images : seriesRules.getSeriesPdfInstances(series);
+}
+
+// The order of one study. shown: its series on screen, in the order their panes are filled. lead: the one the rest are
+// nearest to. withNext: its next series goes ahead of the others. whole: false leaves out the rest of what isn't on
+// screen.
+function studyOrder(entry, { shown, lead, withNext, whole }) {
+  const all = entry.seriesList
+    .map((series, index) => ({ series, index, read: instancesToRead(series) }))
+    .filter((s) => s.read.length);
+  const byIndex = new Map(all.map((s) => [s.index, s]));
+  const onScreen = new Set(shown);
+  const raw = all.filter((s) => !onScreen.has(s.index) && hanging.isForProcessing(s.series));
+  const rawIndexes = new Set(raw.map((s) => s.index));
+  const panes = shown.map((index) => byIndex.get(index)).filter(Boolean);
+  const others = all.filter((s) => !onScreen.has(s.index) && !rawIndexes.has(s.index));
+
+  const lastPart = new Map(all.map((s) => [s.series.seriesInstanceUID, s.series])); // a split series is several entries
+
+  const first = ({ series, read }, priority) => {
+    const frames = series.slide ? 1 : seriesRules.getFrameCountForInstance(read[0]);
+    return { sop: read[0].sopInstanceUID, ...(frames > 1 ? { frames: [0, 1] } : {}), priority };
+  };
+  const rawImages = []; // those of a series that isn't raw itself
+  const rest = ({ series, read }, priority) => {
+    const uid = series.seriesInstanceUID;
+    const multiFrame = !series.slide && seriesRules.getFrameCountForInstance(read[0]) > 1;
+    const items = (multiFrame ? read : read.slice(1)).map((instance) => ({ sop: instance.sopInstanceUID, priority }));
+    // Instances there was no header for can only be named by their series.
+    const remaining = !entry.known.get(String(uid)) && lastPart.get(uid) === series ? [{ series: uid, priority }] : [];
+    const isRawItem = (item) => entry.rawSops.has(item.sop);
+    if (hanging.isForProcessing(series) || !items.some(isRawItem)) return [...items, ...remaining];
+    rawImages.push(...[...items.filter(isRawItem), ...remaining].map((item) => ({ ...item, priority: "background" })));
+    return items.filter((item) => !isRawItem(item));
+  };
+
+  const order = [...panes.map((s) => first(s, "interactive")), ...others.map((s) => first(s, "thumbnail"))];
+  order.push(...panes.flatMap((s) => rest(s, "visible")));
+  if (whole) {
+    const next = withNext
+      ? seriesRules.nextSeriesIndex(entry.seriesList, lead, (index) => onScreen.has(index) || rawIndexes.has(index))
+      : -1;
+    const place = { selection: { seriesIndex: lead, imageIndex: 0, frameIndex: 0 }, visibleSeries: shown };
+    const priority = (s) =>
+      s.index === next
+        ? -1
+        : seriesRules.withinStudyPriority({ seriesIndex: s.index, imageIndex: 0, frameIndex: 0 }, place);
+    const sorted = others
+      .map((s) => [priority(s), s])
+      .sort((a, b) => a[0] - b[0])
+      .map(([, s]) => s);
+    order.push(...sorted.flatMap((s) => rest(s, s.index === next ? "next" : "background")));
+  }
+  order.push(...rawImages, ...raw.map((s) => first(s, "background")));
+  if (whole) order.push(...raw.flatMap((s) => rest(s, "background")));
+  return order;
+}
+
+/**
+ * What the viewer will show of a study and its priors, and in which order it needs it.
+ * current: { summary, headers }: DICOM JSON, one per series is enough.
+ * candidates: summaries of the patient's other studies.
+ * priorHeaders: study UID -> headers. protocols: the organisation's and the reader's (the built-ins are always there).
+ * station: { screens: [{ role }] }, the ones that show images being "primary" and "viewer"; none is one screen.
+ * -> { priors, order, priorOrder }
+ */
+export function planOpen({ current, candidates, priorHeaders, protocols, station } = {}) {
+  const { summary: given, headers } = current || {};
+  const entry = loadStudy(given && given.studyInstanceUID, headers);
+  const summary = summaryOf(given, entry);
+  const nothing = { priors: [], order: [], priorOrder: {} };
+  if (entry && entry.seriesList.length === 0) return nothing;
+
+  const protocol = hanging.selectProtocol(summary, protocols);
+  const row = hanging.selectPrior(summary, candidates);
+  const priorUid = row ? row.studyInstanceUID : null;
+  let prior = priorUid ? loadStudy(priorUid, (priorHeaders || {})[priorUid]) : null;
+  const priorKnown = !!prior;
+  // As the viewer does once it has the prior's metadata: only as provably the same patient.
+  if (prior && entry && (prior.seriesList.length === 0 || !hanging.isSamePatient(entry.metadata, prior.metadata)))
+    prior = null;
+  const awaited = !!priorUid && (!priorKnown || !entry); // chosen by its summary; its series aren't known
+
+  const screens = ((station && station.screens) || []).filter((screen) => screen && PANE_ROLES.has(screen.role)).length;
+  const studyOf = (e) => ({ studyUid: e.studyInstanceUID, seriesList: e.seriesList });
+  const { fit, sections } = hanging.planSections({
+    protocol,
+    sectionCount: Math.max(1, screens),
+    current: entry ? studyOf(entry) : { studyUid: summary.studyInstanceUID, seriesList: [] },
+    prior: awaited ? "pending" : prior && studyOf(prior),
+  });
+  const hangsPrior = hanging.protocolHangsPrior(fit.protocol);
+  const priors =
+    hangsPrior && (awaited || (prior && sections.flat().some((a) => a.study === "prior"))) ? [priorUid] : [];
+  const priorOrder = Object.fromEntries(priors.map((uid) => [uid, []]));
+  if (!entry) return { priors, order: [], priorOrder };
+
+  // Cells in pane order, the main screen's first, each with whether its pane is the protocol's prior one: those are
+  // filled last, once the prior is known (or known to be missing, when they take a series of the current study).
+  const cells = sections.flatMap((assignments, s) =>
+    assignments.map((assignment, i) => {
+      const pane = fit.protocol.panes[fit.sections[s].panes[i]];
+      return { assignment, late: !!pane && pane.study === "prior" };
+    }),
+  );
+  const shownOf = (study) => {
+    const mine = [...cells.filter((c) => !c.late), ...cells.filter((c) => c.late)]
+      .map((c) => c.assignment)
+      .filter((a) => a.study === study);
+    return [
+      ...new Set([...mine.map((a) => a.seriesIndex), ...mine.filter((a) => a.fuse).map((a) => a.fuse.seriesIndex)]),
+    ];
+  };
+  const leadOf = (study) =>
+    (cells.find((c) => c.assignment.study === study) || { assignment: { seriesIndex: -1 } }).assignment.seriesIndex;
+  // The first pane is the active one, and what comes next follows its study.
+  const leads = !cells.length || cells[0].assignment.study !== "prior";
+  const order = studyOrder(entry, { shown: shownOf("current"), lead: leadOf("current"), withNext: leads, whole: true });
+  if (priors.length && !awaited) {
+    priorOrder[priorUid] = studyOrder(prior, {
+      shown: shownOf("prior"),
+      lead: leadOf("prior"),
+      withNext: false,
+      whole: false,
+    });
+  }
+  return { priors, order, priorOrder };
+}
