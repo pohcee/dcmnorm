@@ -450,6 +450,9 @@ export class WasmStudySource {
     if (!gone.length) return;
     open.instances = open.instances.filter((inst) => !gone.includes(inst));
     for (const inst of gone) this._index.files.delete(inst.id);
+    const modalityOf = (inst) => inst.metadata && inst.metadata.Modality;
+    const left = new Set(open.instances.map(modalityOf));
+    for (const inst of gone) if (!left.has(modalityOf(inst))) open.modalities.delete(modalityOf(inst));
     this._loaded.delete(studyUid);
     this._forgetWsiLayouts(studyUid);
   }

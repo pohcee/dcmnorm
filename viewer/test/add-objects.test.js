@@ -96,6 +96,20 @@ test("an added object that is given up leaves the study, what was opened stays",
   source.close();
 });
 
+test("the last object of its modality that is given up takes the modality from the study's summary", async () => {
+  const source = await openAlpha();
+  const modalities = () => [...source.studies().find((s) => s.studyUid === F.STUDY_A1).modalities].sort();
+  const before = modalities();
+  const [one, two] = [gsps(factsOf(F.STUDY_A1)), gsps(factsOf(F.STUDY_A1))];
+  await source.addObjects([one.obj, two.obj]);
+  assert.deepEqual(modalities(), [...before, "PR"].sort());
+  source.dropObjects(F.STUDY_A1, [one.sop]);
+  assert.deepEqual(modalities(), [...before, "PR"].sort(), "there is another one");
+  source.dropObjects(F.STUDY_A1, [two.sop]);
+  assert.deepEqual(modalities(), before);
+  source.close();
+});
+
 test("no id collision with the open index", async () => {
   const source = await openAlpha();
   const texture = (sop, frameIndex = 0) => source.wsRequest("studies.imageTexture", { studyInstanceUID: F.STUDY_A1, sopInstanceUID: sop, frameIndex });
