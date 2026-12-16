@@ -8,7 +8,7 @@ const { PaneRegistration } = require("../src/viewer/registration-controller.js")
 
 Object.assign(globalThis, FR, {
   FR_REGISTRABLE_MODALITIES: new Set(["CT", "MR", "PT"]),
-  getSeriesImageInstances: (series) => series.instances,
+  getSeriesImageInstances: (series) => series.instances.filter((i) => !i.kind || i.kind === "image"),
   mprSub: (a, b) => a.map((v, i) => v - b[i]),
   mprDot: (a, b) => a.reduce((sum, v, i) => sum + v * b[i], 0),
   plgPaneLinkDescriptor: (controller) => controller.descriptor,
@@ -31,7 +31,9 @@ function pane(study, frame) {
 function rig() {
   const asked = [];
   const cancelled = [];
+  const released = [];
   const source = {
+    releaseRegistration: () => released.push(asked.length),
     can: (what) => what === "register",
     wsRequest(action, payload) {
       const job = { action, payload };
@@ -51,7 +53,7 @@ function rig() {
     const found = link.registry.getEdge(FR.frFrameKey(prior.descriptor), FR.frFrameKey(current.descriptor));
     return found && found.edge;
   };
-  return { link, registration: link.registration, grid, current, prior, asked, cancelled, status, edge, hud: () => (link.registration.hudFor(prior) || {}).text };
+  return { link, registration: link.registration, grid, current, prior, asked, cancelled, released, status, edge, hud: () => (link.registration.hudFor(prior) || {}).text };
 }
 
 const good = { matrix: MOVED, confidence: 0.9, type: "rigid", qualityLabel: "good", consistent: true, engine: "dcmnorm" };
@@ -69,6 +71,9 @@ test("the automatic run's answer links the panes; a pair without one says not al
     [{ ...good, type: "translation", confidence: 0.25 }, "no confident automatic match"],
     [{ code: "REGISTRATION_TOO_FEW_SLICES" }, "too few slices"],
     [{ code: "REGISTRATION_NO_OVERLAP" }, "no overlap found"],
+    [{ code: "DV_REGISTRATION_MEMORY" }, "series too large"],
+    [{ code: "REGISTRATION_TIMEOUT" }, "took too long"],
+    [{ ...good, type: "translation", confidence: 0.2, stopReason: "time-limit" }, "took too long"],
     [{ code: "VOLUME_UNSUPPORTED" }, "automatic registration unavailable"],
   ]) {
     const b = rig();
@@ -180,4 +185,84 @@ test("a rigid run the reader no longer waits for is cancelled; its answer makes 
   left.asked[1].resolve(elsewhere);
   await tick();
   assert.equal(left.registration.preview, null);
+});
+
+const document = { selectedSeries: { instances: [{ kind: "pdf" }] }, descriptor: null, basis: null };
+
+test("a document in another pane, or in the prior's, isn't a series that is still loading", async () => {
+  const r = rig();
+  r.registration.update();
+  r.grid.controllers.push({ ...document });
+  r.prior.descriptor = pane("2.25.3", 1).descriptor;
+  r.registration.update();
+  assert.deepEqual(r.cancelled, ["r1"]);
+
+  const q = rig();
+  q.registration.update();
+  q.asked[0].resolve(good);
+  await tick();
+  q.registration.perform("rigid", q.prior);
+  Object.assign(q.prior, document);
+  q.asked[1].resolve(good); // before the next update
+  await tick();
+  assert.equal(q.registration.preview, null);
+  assert.deepEqual(q.cancelled, ["r2"]);
+});
+
+test("a preview whose pane shows something else is rejected: Enter accepts nothing that can't be seen", async () => {
+  const r = rig();
+  r.registration.update();
+  r.asked[0].resolve(good);
+  await tick();
+  r.registration.perform("rigid", r.prior);
+  r.asked[1].resolve({ ...good, matrix: [1, 0, 0, 80, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] });
+  await tick();
+  assert.ok(r.registration.preview);
+  const was = { ...r.prior };
+  Object.assign(r.prior, document);
+  r.registration.update();
+  assert.equal(r.registration.preview, null);
+  assert.equal(r.registration.handleKey({ key: "Enter" }), false);
+  Object.assign(r.prior, was);
+  assert.deepEqual(r.edge().matrix, MOVED);
+});
+
+test("a rigid run that ends without an answer doesn't leave the status bar saying that it runs", async () => {
+  for (const end of ["left", "off"]) {
+    const r = rig();
+    r.registration.update();
+    r.asked[0].resolve(good);
+    await tick();
+    r.registration.perform("rigid", r.prior);
+    assert.match(r.status.at(-1), /running/);
+    if (end === "left") {
+      r.prior.descriptor = pane("2.25.3", 1).descriptor;
+      r.registration.update();
+    } else {
+      r.link.enabled = false;
+      r.registration.linkChanged(false);
+    }
+    assert.equal(r.status.at(-1), "Rigid registration stopped.", end);
+  }
+});
+
+test("the source may let a pair's volumes go when the pair leaves the screen or linking goes off, not before", async () => {
+  for (const end of ["left", "off"]) {
+    const r = rig();
+    r.registration.update();
+    r.asked[0].resolve(good);
+    await tick();
+    r.registration.update();
+    assert.deepEqual(r.released, []);
+    if (end === "left") {
+      Object.assign(r.prior, document);
+      r.registration.update();
+      r.registration.update();
+    } else {
+      r.link.enabled = false;
+      r.registration.linkChanged(false);
+      r.registration.update();
+    }
+    assert.deepEqual(r.released, [1], end);
+  }
 });

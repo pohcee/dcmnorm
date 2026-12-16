@@ -762,6 +762,11 @@ export class WasmStudySource {
     for (const fn of this._observers) this._call(fn, info);
   }
 
+  /** No pair that was registered is on screen any more: the registration's worker needn't keep its volumes. */
+  releaseRegistration() {
+    if (this._registrar) this._registrar.release();
+  }
+
   cancel(ids) {
     for (const id of (ids || []).filter(Boolean)) {
       const entry = this._pending.get(id);

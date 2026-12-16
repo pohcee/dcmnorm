@@ -680,7 +680,8 @@ For local files this runs in a worker of its own, which reads both series from t
 on. It works on both series at about 2 mm: 512 x 512 x 300 becomes 171 x 171 x 150, and a pair of those takes about
 140 MB and some seconds, most of it the reading. Longer series are taken coarser, up to 8 mm, and refused beyond that.
 The run ends when one of the two series leaves the screen, Link is turned off, the reader does something else with the
-pair or the study is closed, and the worker ends 30 seconds after its last one. Nothing is stored or sent.
+pair or the study is closed, and the worker ends with the pair, or 30 seconds after its last run. A run that takes over 20
+seconds isn't used. Nothing is stored or sent.
 
 A source of a host answers `studies.register` itself when it has the `register` capability (`src/viewer/study-source.js`).
 A page that gives the local source its own `createWorker` gives `createRegistrationWorker` too, or it has no registration.

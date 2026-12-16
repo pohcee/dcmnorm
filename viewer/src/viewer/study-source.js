@@ -52,7 +52,8 @@
  *          "translation", confidence (below 0.3 the panes say "Not aligned"), engine, profiles, qualityLabel, consistent },
  *          "rigid" { quality, qualityLabel: "good" | "fair" | "poor", qualityNote, metric, normalizedMetric, engine,
  *          consistent }. Rejects with code REGISTRATION_NO_OVERLAP, REGISTRATION_TOO_FEW_SLICES, SINGLE_IMAGE or another.
- *          The controller cancels one that it no longer wants (cancel([promise.requestId])).
+ *          The controller cancels one that it no longer wants (cancel([promise.requestId])), and calls the optional
+ *          releaseRegistration() when the last pair it asked about has left the screen (the local source's worker ends).
  * `wsi`: the slide viewport's two actions (the slide viewport and tile layer read them only when can("wsi")):
  *   studies.wsiLayout { studyInstanceUID, seriesInstanceUID }
  *       -> { layout, sopByInputIndex }: layout is dcmnorm-wasm's describeWsiLayout (levels with their tile layouts, LABEL/OVERVIEW

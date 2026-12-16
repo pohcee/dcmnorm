@@ -66,6 +66,15 @@
 const FR_AUTO_MIN_CONFIDENCE = 0.3;
 const FR_SOURCE_LABELS = Object.freeze({ "dicom-reg": "DICOM REG", manual: "manual", rigid: "rigid", captured: "captured", auto: "auto" });
 const FR_OWN_REG_LABEL = "saved REG";
+// Why a pair wasn't registered automatically, by the error's code.
+const FR_FAILURE_NOTES = Object.freeze({
+  LOW_CONFIDENCE: "no confident automatic match",
+  SINGLE_IMAGE: "single image",
+  REGISTRATION_TOO_FEW_SLICES: "too few slices",
+  REGISTRATION_NO_OVERLAP: "no overlap found",
+  REGISTRATION_TIMEOUT: "took too long",
+  DV_REGISTRATION_MEMORY: "series too large",
+});
 
 // Where stored registrations are kept: this page's memory (a host's registrations API client is not part of
 // this viewer). It answers as that API did, so the reader's actions read the same: list, save (PUT: one record per frame
@@ -231,6 +240,7 @@ class PaneRegistration {
     // cancelled at the source (_drop), and an answer that comes all the same is ignored.
     this._rigidRun = null;
     this._autoRuns = new Map(); // pairKey -> the automatic run
+    this._lastRun = null; // the last run asked for, over or not: the source may still hold its volumes
     this._regStudies = new Map(); // studyUid -> the metadata whose REG objects were read (a reload is read again)
     this._regSeen = new Set(); // REG SOP Instance UIDs already put into the graph
     this._edited = new Set(); // pairKeys the reader edited since their last save to the study
@@ -276,16 +286,23 @@ class PaneRegistration {
     if (!run) return;
     this._rigidRun = null;
     if (this.status.get(run.pairKey) && this.status.get(run.pairKey).kind === "rigid") this.status.delete(run.pairKey);
+    this.setStatus("Rigid registration stopped.");
     this._drop(run);
   }
 
-  // Every run that is no longer wanted: all of them, or with `panes` those of a pair that is no longer on screen. While a
-  // pane's series is still loading, what it will show isn't known.
+  // Every run that is no longer wanted: all of them, or with `panes` those of a pair that is no longer on screen, and a
+  // preview nobody sees. While a pane's images are still loading, what it will show isn't known; a document never says.
   _dropRuns(panes = null) {
-    if (panes && panes.some((p) => !p.key && p.controller.selectedSeries)) return;
-    const gone = (run) => !panes || ![run.movingKey, run.fixedKey].every((key) => panes.some((p) => p.key === key));
+    const loading = ({ key, controller }) => !key && controller.selectedSeries && getSeriesImageInstances(controller.selectedSeries).length > 0;
+    if (panes && panes.some(loading)) return;
+    const gone = (pair) => !panes || ![pair.movingKey, pair.fixedKey].every((key) => panes.some((p) => p.key === key));
     [...this._autoRuns.values()].filter(gone).forEach((run) => this._dropAuto(run.pairKey));
     if (this._rigidRun && gone(this._rigidRun)) this._dropRigid();
+    if (this.preview && gone(this.preview)) this.rejectRigid({ quiet: true });
+    if (!this._lastRun || !gone(this._lastRun)) return;
+    this._lastRun = null;
+    const source = this.grid && this.grid.source;
+    if (source && typeof source.releaseRegistration === "function") source.releaseRegistration();
   }
 
   // Whether the grid's StudySource can do `capability` (study-source.js); none, or one without can, can.
@@ -470,6 +487,7 @@ class PaneRegistration {
     this._dropAuto(pairKey);
     const run = { pairKey, movingKey: moving.key, fixedKey: fixed.key, requestId: null };
     this._autoRuns.set(pairKey, run);
+    this._lastRun = run;
     this.status.set(pairKey, { state: "pending", kind: "auto" });
     this._renderAll();
     // Slices: image instances, or the frames of an enhanced multi-frame object.
@@ -490,7 +508,8 @@ class PaneRegistration {
       if (this._autoRuns.get(pairKey) !== run) return; // dropped
       const confidence = Number(result && result.confidence);
       if (!result || !frIsMatrix(result.matrix) || !(confidence >= FR_AUTO_MIN_CONFIDENCE)) {
-        throw Object.assign(new Error("not confident"), { code: "LOW_CONFIDENCE", confidence });
+        const code = result && result.stopReason === "time-limit" ? "REGISTRATION_TIMEOUT" : "LOW_CONFIDENCE";
+        throw Object.assign(new Error("not confident"), { code, confidence });
       }
       const rigid = result.type === "rigid";
       this.registry.setEdge({
@@ -510,10 +529,7 @@ class PaneRegistration {
     }).catch((error) => {
       if (this._autoRuns.get(pairKey) !== run) return; // dropped
       // Fallback: capture on link, UNCONFIRMED: the HUD and the status bar say how to align it.
-      const note = error && error.code === "LOW_CONFIDENCE" ? "no confident automatic match"
-        : error && error.code === "SINGLE_IMAGE" ? "single image"
-          : error && error.code === "REGISTRATION_TOO_FEW_SLICES" ? "too few slices"
-            : error && error.code === "REGISTRATION_NO_OVERLAP" ? "no overlap found" : "automatic registration unavailable";
+      const note = FR_FAILURE_NOTES[error && error.code] || "automatic registration unavailable";
       const panes = this._panes();
       const m = this._pane(moving.controller, panes);
       const f = this._pane(fixed.controller, panes);
@@ -799,6 +815,7 @@ class PaneRegistration {
     const seed = current && !frIsUnconfirmed(current.edge) && !current.edge.provisional ? current.matrix : null;
     const run = { pairKey: pair.pairKey, movingKey: pair.moving.key, fixedKey: readingKey, requestId: null };
     this._rigidRun = run;
+    this._lastRun = run;
     this.status.set(pair.pairKey, { state: "pending", kind: "rigid" });
     this._renderAll();
     this.setStatus("Rigid registration running…");
@@ -812,6 +829,7 @@ class PaneRegistration {
     });
     run.requestId = (asked && asked.requestId) || null;
     return Promise.resolve(asked).then((result) => {
+      this._dropRuns(this._panes());
       if (this._rigidRun !== run) return; // superseded: the reader started something else meanwhile
       this._rigidRun = null;
       if (!result || !frIsMatrix(result.matrix)) throw new Error("no result");

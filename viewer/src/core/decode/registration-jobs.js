@@ -2,7 +2,7 @@
 // (registration-worker.js), and that worker's life. Nothing here knows where the files are: a source gives the instance
 // records (frame-jobs.js: {id, readable, size, frames, metadata, frameIndex}) of the two series, and any source can.
 //
-//   createRegistrar({createWorker, idleMs?, maxMs?}).run(message, {priority}) -> {promise, cancel()}, close()
+//   createRegistrar({createWorker, idleMs?, maxMs?}).run(message, {priority}) -> {promise, cancel()}, release(), close()
 //
 // One registration runs at a time, in a worker that is started for the first and ended when none was asked for in
 // idleMs, so that its memory goes back. What runs is synchronous in there: cancelling it ends the worker, and the next
@@ -132,6 +132,10 @@ export function createRegistrar({ createWorker, idleMs = IDLE_MS, maxMs = MAX_MS
       else queue.push(job);
       next();
       return { promise, cancel };
+    },
+    // Nobody needs the last pair's volumes any more: a worker with nothing to do ends now.
+    release() {
+      if (!running) endWorker();
     },
     close() {
       if (closed) return;
