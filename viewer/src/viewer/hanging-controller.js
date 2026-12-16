@@ -71,6 +71,7 @@ class HangingController {
     this.entry = null;
     this.summary = null;
     this.protocol = null; // what the panes were last hung by, for the menu's check mark
+    this.unlaid = false; // the opened study has nothing on the panes yet, by a protocol or by a host's layout (release())
     this.activeSeriesIndex = null; // Compare to prior's series, so a later plan keeps it
     this.station = null; // { sections: viewer sections (primary + secondaries), calibration: [mmPerPx or null per section] }
     this.relatedState = "searching"; // "searching" | "settled"
@@ -133,6 +134,7 @@ class HangingController {
   // promise would make the caller wait for the images.
   async open({ entry, protocols }) {
     const generation = ++this.generation;
+    this.unlaid = true;
     this.entry = entry;
     this.summary = DV.studySummary(entry);
     this._readStation();
@@ -254,6 +256,7 @@ class HangingController {
   // Lays out and fills every pane by `protocol`. -> the first load (rejects when that load does).
   _hang(protocol, generation) {
     this.protocol = protocol;
+    this.unlaid = false;
     // The crosshair point and the panes' link groups belong to the panes as they were hung: a new
     // hanging starts with every pane in one group.
     this.grid.paneLink.resetPaneLinks();
@@ -629,6 +632,7 @@ class HangingController {
   // way for one is shown.
   release() {
     this.generation++;
+    if (this.entry && this.entry.seriesList.length) this.unlaid = false;
     this.protocol = null;
     this.mainPlan = [];
     this.secondaryPlans = [];

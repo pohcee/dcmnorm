@@ -305,6 +305,11 @@ class MprController {
       return true;
     }
     const activationToken = this._activationToken;
+    const entry = (this._volumeEntry = {});
+    // Left for the stack or another series, or 3D was chosen again: that one goes on.
+    const isOver = () => activationToken !== this._activationToken || entry !== this._volumeEntry;
+    // A plane was chosen meanwhile. Without a server's planes it is drawn from the same volume, which is loaded on for it.
+    const isLeft = () => !this.isVolumeRendering() && this._sourceCanReformat();
     this.buildingVolume = true;
     this._showBuilding();
     // The stack frame (or the last plane) stays under the 3D camera's labels until the volume draws: hidden meanwhile.
@@ -312,23 +317,26 @@ class MprController {
     try {
       // Another pane's texture or the browser cache: as fast as resident (no network).
       let meta = await this._loadGpuVolume(seriesInfo, { cacheOnly: true });
-      if (activationToken !== this._activationToken || !this.isVolumeRendering()) return false;
+      if (isOver()) return null;
+      if (isLeft()) return false;
       if (meta) {
-        this._reportVolumeFrame("cache", true);
-        return true;
+        if (this.isVolumeRendering()) this._reportVolumeFrame("cache", true);
+        return this.isVolumeRendering();
       }
       // Cold: a downsampled volume first, the full one swapped in when it lands (same camera, preset, crop). Not
       // from local files: the downsampled volume decodes every slice as the full one does, so it would only
       // build the volume twice; the full one is the first frame.
       const storedVolumeFirst = typeof controller.drawsStoredImageDirectly === "function" && controller.drawsStoredImageDirectly();
-      if (!storedVolumeFirst && (await this._showDownsampledFirstFrame(seriesInfo, activationToken))) return true;
-      if (activationToken !== this._activationToken || !this.isVolumeRendering()) return false;
+      if (!storedVolumeFirst && this.isVolumeRendering() && (await this._showDownsampledFirstFrame(seriesInfo, activationToken))) return true;
+      if (isOver()) return null;
+      if (isLeft()) return false;
       meta = await this._loadGpuVolume(seriesInfo);
-      const shown = !!meta && activationToken === this._activationToken && this.isVolumeRendering();
+      if (isOver()) return null;
+      const shown = !!meta && this.isVolumeRendering();
       if (shown) this._reportVolumeFrame("full", true);
       return shown;
     } catch (error) {
-      if (activationToken !== this._activationToken) return false;
+      if (isOver()) return null;
       console.warn("[mpr] 3D: the GPU volume did not load", error);
       if (error && error.code === "VOLUME_UNSUPPORTED") {
         this._markVolumeUnsupported(seriesInfo);
@@ -339,7 +347,7 @@ class MprController {
       this._leaveVolumeRendering();
       return false;
     } finally {
-      if (activationToken === this._activationToken) {
+      if (!isOver()) {
         this.buildingVolume = false;
         controller.$root.find(".viewer-mpr-building").css("display", "none");
         this._setAwaitingPlane(false);
@@ -1046,6 +1054,7 @@ class MprController {
     if (view === MPR_VOLUME_VIEW) {
       const choice = this._viewChoices;
       const shown = await this._enterVolumeRendering();
+      if (shown === null) return this.active;
       // A plane that was chosen while the volume loaded stays.
       if (!shown && choice !== this._viewChoices && this.active && !this.isVolumeRendering() && this._canRedrawPlane()) return true;
       if (!shown && this.active && activationToken === this._activationToken) {
@@ -1275,6 +1284,7 @@ class MprController {
       const choice = ++this._viewChoices;
       // Resolves with whether 3D shows (applyViewState waits for it).
       const entering = this._enterVolumeRendering().then((shown) => {
+        if (shown === null) return false;
         if (!shown && this.active && !this.isVolumeRendering()) {
           // A plane can only come back from the GPU volume (still resident) or the server reformat; with neither
           // (the volume was refused), the pane goes back to the stack rather than label a plane it cannot draw.
@@ -1296,9 +1306,10 @@ class MprController {
     this._clearVolumeReloadBackoff(); // an explicit action: a failed volume reload may be tried again
     const wasVolume = this.isVolumeRendering();
     this._leaveVolumeRendering();
-    if (wasVolume && (!this.gpuMode || this._coarseVolume)) {
-      // The volume never landed (or the context was lost), or only the downsampled 3D first frame did: planes
-      // come from the server until the full volume lands (_applyGpuVolumeTexture turns GPU mode on then).
+    if (wasVolume && (!this.gpuMode || this._coarseVolume || !this._holdsSelectedVolume())) {
+      // The volume never landed (or the context was lost, or it is of images that have changed), or only the
+      // downsampled 3D first frame did: planes come from the server until the full volume lands
+      // (_applyGpuVolumeTexture turns GPU mode on then).
       this.gpuMode = false;
       // Without a server's plane the pane waits for the volume on, and says so.
       if (this._sourceCanReformat()) {
@@ -2249,7 +2260,7 @@ class MprController {
 
   // Whether a plane can be drawn now, without a new volume load: the volume is on the GPU, or the server reformats.
   _canRedrawPlane() {
-    return (this.gpuMode && !this._coarseVolume) || this._sourceCanReformat();
+    return (this.gpuMode && !this._coarseVolume && this._holdsSelectedVolume()) || this._sourceCanReformat();
   }
 
   // VOLUME_UNSUPPORTED: the series has no volume (StudyStore.markVolumeUnsupported: MPR / 3D no longer offered for it,

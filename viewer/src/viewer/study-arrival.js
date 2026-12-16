@@ -134,7 +134,7 @@ class StudyArrival {
     const studyUid = entry.studyInstanceUID;
     try {
       if (reload && this.hanging.protocol) this.hanging.seriesArrived(entry);
-      else if (reload && studyUid === this.studyUid && entry.seriesList.length) this.onFirstSeries(entry);
+      else if (reload && this.hanging.unlaid && studyUid === this.studyUid && entry.seriesList.length) this.onFirstSeries(entry);
     } catch (error) {
       console.error("[viewer] what came could not be hung", error); // what shows the study is told all the same
     }
