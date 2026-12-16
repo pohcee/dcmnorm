@@ -1,7 +1,7 @@
 // The GPU volume renderer's upload bookkeeping, on a stubbed GL context (no WebGL in node).
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { GpuVolumeRenderer } = require("../src/viewer/gpu-volume-renderer.js");
+const { GpuVolumeRenderer, gpuWindowWidth } = require("../src/viewer/gpu-volume-renderer.js");
 
 // A GL stand-in: every call is a no-op and every constant a number.
 function fakeGl() {
@@ -43,4 +43,18 @@ test("a taken volume upload forgets the old plane draw", async () => {
   const result = await r._uploadVolumeTexture(META, new Uint8Array(0), null, null, () => true);
   assert.ok(result);
   assert.equal(r._lastDraw, null);
+});
+
+// A range below 1 has no linear window: exact, a negative uWindowWidth. A window of the file is never turned into one.
+test("gpuWindowWidth: exact only below 1 on an image without a window", () => {
+  const cases = [[0.25, true, -0.25], [0.25, false, 0.25], [1, true, 1], [400, true, 400], [0, true, 0], [-5, false, 0], [null, true, 1], [0.25, undefined, 0.25]];
+  for (const [width, fromRange, expected] of cases) assert.equal(gpuWindowWidth(width, fromRange), expected);
+});
+
+test("a fused overlay without a window runs from its smallest to its largest value", () => {
+  const { fsnDefaultOverlayWindow } = require("../src/viewer/fusion.js");
+  const window = (center, width, fromRange) => fsnDefaultOverlayWindow({ modality: "MR", meta: { defaultWindowCenter: center, defaultWindowWidth: width, defaultWindowFromRange: fromRange } });
+  assert.deepEqual(window(1, 2, true), { low: 0, width: 1 }); // values 0 and 1
+  assert.deepEqual(window(0.1, 0.2, true), { low: 0, width: 0.2 });
+  assert.deepEqual(window(40, 400, false), { low: -160, width: 400 });
 });

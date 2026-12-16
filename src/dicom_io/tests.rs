@@ -5893,10 +5893,11 @@ fn pack_dicom_frame_stack_texture_gives_each_frame_without_a_window_its_own_rang
 
     let windows = |frames: &[usize]| {
         let sources: Vec<_> = frames.iter().map(|frame| (&object, *frame)).collect();
-        pack_dicom_frame_stack_texture(&sources, None, TextureCompression::None)
+        let meta = pack_dicom_frame_stack_texture(&sources, None, TextureCompression::None)
             .unwrap()
-            .meta
-            .layer_default_windows
+            .meta;
+        assert!(meta.layer_window_from_range.iter().all(|range| *range));
+        meta.layer_default_windows
     };
     assert_eq!(windows(&[0, 1]), alone);
     assert_eq!(windows(&[1]), [alone[1]]);
@@ -5915,6 +5916,7 @@ fn pack_dicom_frame_stack_texture_gives_each_frame_without_a_window_its_own_rang
     let sources = [(&object, 0usize), (&object, 1usize)];
     let packed = pack_dicom_frame_stack_texture(&sources, None, TextureCompression::None).unwrap();
     assert_eq!(packed.meta.layer_default_windows, [(40.0, 80.0); 2]);
+    assert_eq!(packed.meta.layer_window_from_range, [false, false]);
 }
 
 #[test]

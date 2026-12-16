@@ -74,6 +74,36 @@ for (const [name, opts] of [["the whole stack", {}], ["slabs of 3", { slab: 3 }]
   });
 }
 
+const ds = (tag, value) => ({ tag, vr: "DS", value });
+// The frames whose window is special: of one value, of a range below 1, and of a file whose window is invalid.
+for (const [name, loop] of [
+  ["a blank frame", { blank: [0, 3] }],
+  ["a blank frame of a MONOCHROME1 image", { blank: [0, 3], photometric: "MONOCHROME1" }],
+  ["ranges from 0.1 to 0.16", { tags: [ds(0x00281052, "0"), ds(0x00281053, "0.0001")] }],
+  ["ranges from 1 to 1.6", { tags: [ds(0x00281052, "-3"), ds(0x00281053, "0.001")] }],
+  ["WindowWidth 0 in the file", { tags: [ds(0x00281050, "40"), ds(0x00281051, "0")] }],
+]) {
+  test(`each frame is drawn as dcmnorm renders it, from its own texture and from the stack: ${name}`, async ({ page }, testInfo) => {
+    const F = await import("../fixtures.mjs");
+    const wasm = await F.loadWasm();
+    const file = F.untaggedLoop(wasm, { frames: 4, ...loop }).bytes;
+    const instance = new wasm.DicomInstance(file);
+    const own = [0, 1, 2, 3].map((k) => instance.renderFrameRgba({ frameIndex: k }).data[4 * (16 * 32 + 16)]);
+    await openLoop(page, testInfo, { late: 1500, file });
+    const stacked = () => page.evaluate(() => !!viewportGrid.controllers[0].mprController.gpuRenderer.stackTexture);
+    const seen = async () => {
+      const out = [];
+      for (const k of [0, 1, 2, 3]) out.push(await middle(page, k, 100));
+      return out;
+    };
+    const alone = await seen();
+    expect(await stacked()).toBe(false);
+    if (name === "ranges from 0.1 to 0.16") await expect(page.locator(".hud-windowlevel").first()).toHaveText("WL 0.08 / WW 0.16");
+    await expect.poll(stacked, { timeout: 10000 }).toBe(true);
+    for (const shown of [alone, await seen()]) shown.forEach((value, k) => expect(Math.abs(value - own[k]), `frame ${k + 1}: ${shown}, dcmnorm ${own}`).toBeLessThanOrEqual(1));
+  });
+}
+
 test("a stack that lands while another frame is selected draws that frame in its own window", async ({ page }, testInfo) => {
   const F = await import("../fixtures.mjs");
   const wasm = await F.loadWasm();
@@ -94,7 +124,7 @@ test("a stack that lands while another frame is selected draws that frame in its
     for (let i = 0; i < 100 && !draws.length; i += 1) await new Promise((done) => setTimeout(done, 50));
     return draws[0];
   });
-  expect(drawn).toEqual([5, 1000, 2000]);
+  expect(drawn).toEqual([5, 1000.5, 2001]);
 });
 
 test("a volume has one window for all its slices, whichever frame was shown when it was opened", async ({ page }, testInfo) => {

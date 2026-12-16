@@ -19,12 +19,14 @@ function frameValues(values, frameIndex) {
     intercept: finite(intercept) ? intercept : 0,
     windowCenter: at(values.windowCenter),
     windowWidth: at(values.windowWidth),
+    windowFromRange: values.windowFromRange === true, // a legacy layer's: its export's window, which may be its range
     invert: !!values.invert,
   };
 }
 
 const askedWindow = (window) => (window && finite(window.windowCenter) && finite(window.windowWidth) ? [window.windowCenter, window.windowWidth] : null);
-const voiWindow = (v) => (finite(v.windowCenter) && finite(v.windowWidth) ? [v.windowCenter, v.windowWidth] : null);
+// The file's window, if it is one (as render.rs resolve_default_window: not with a width of 0 or less).
+const voiWindow = (v) => (finite(v.windowCenter) && finite(v.windowWidth) && v.windowWidth > 0 ? [v.windowCenter, v.windowWidth] : null);
 
 const LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
 
@@ -82,10 +84,14 @@ function modalitySpan({ min, max }, slope, intercept) {
   return { min: Math.min(a, b), max: Math.max(a, b) };
 }
 
-// texture_export.rs window_from_stats.
+// texture_export.rs window_from_stats: the linear window whose ends are min and max; a constant image is below its window
+// (black); a range below 1 has no linear window, and keeps its middle and its width (defaultWindowFromRange).
 function windowFromStats({ min, max }) {
   if (!Number.isFinite(min) || !Number.isFinite(max)) return [0, 1];
-  return [(min + max) / 2, Math.max(max - min, 1)];
+  const middle = (min + max) / 2;
+  const range = max - min;
+  if (range <= 0) return [max + 1, 1];
+  return range < 1 ? [middle, range] : [middle + 0.5, range + 1];
 }
 
 const isColour = (sampleFormat) => sampleFormat === "rgba8" || sampleFormat === "rgb8";
@@ -108,9 +114,11 @@ function baseMeta(contentKind, { sampleFormat, width, height, depth, bytes }) {
     rowDir: [1, 0, 0],
     colDir: [0, 1, 0],
     normalDir: [0, 0, 1],
+    defaultWindowFromRange: false,
     invert: false,
     layerWindowCenters: [],
     layerWindowWidths: [],
+    layerWindowFromRange: [],
     layerInvert: [],
     nativeWidth: width,
     nativeHeight: height,
@@ -125,7 +133,7 @@ function baseMeta(contentKind, { sampleFormat, width, height, depth, bytes }) {
 function withWindow(meta, window) {
   const out = {};
   for (const [key, value] of Object.entries(meta)) {
-    if (key === "invert" && window) {
+    if (key === "defaultWindowFromRange" && window) {
       out.defaultWindowCenter = window[0];
       out.defaultWindowWidth = window[1];
     }
@@ -137,7 +145,9 @@ function withWindow(meta, window) {
 /**
  * TextureMeta (contentKind "image2d") for one raw frame result {width, height, sampleFormat, dataBytes}. Grey: the
  * frame's slope/intercept; window: `window` if asked, else the frame's VOI, else window_from_stats over the frame's
- * modality values (so the meta always carries one, as the export's does). Colour: no window, no rescale.
+ * modality values (so the meta always carries one, as the export's does). defaultWindowFromRange: the frame has no
+ * window, also with one that was asked for (a window below 1 drawn on it is exact, whether it came before the texture or
+ * after). Colour: no window, no rescale.
  */
 export function image2dMeta(result, { values, frameIndex = 0, window } = {}) {
   const meta = baseMeta("image2d", { sampleFormat: result.sampleFormat, width: result.width, height: result.height, depth: 1, bytes: result.dataBytes.byteLength });
@@ -146,8 +156,11 @@ export function image2dMeta(result, { values, frameIndex = 0, window } = {}) {
   meta.rescaleSlope = v.slope;
   meta.rescaleIntercept = v.intercept;
   meta.invert = v.invert;
-  const chosen = askedWindow(window) || voiWindow(v) || windowFromStats(modalitySpan(storedRange(result), v.slope, v.intercept));
-  return withWindow(meta, chosen);
+  const own = voiWindow(v);
+  const asked = askedWindow(window);
+  if (own) return withWindow(meta, asked || own);
+  meta.defaultWindowFromRange = true;
+  return withWindow(meta, asked || windowFromStats(modalitySpan(storedRange(result), v.slope, v.intercept)));
 }
 
 /**
@@ -226,14 +239,18 @@ export function stackMeta(results, { values, frameIndices, window, rescales, pac
   // Each layer's modality span, worked out only for the windows that need it (layers without their own VOI).
   const spans = new Array(results.length);
   const spanAt = (i) => spans[i] || (spans[i] = modalitySpan(storedRange(results[i]), perLayer[i].slope, perLayer[i].intercept));
-  const layerWindows = perLayer.map((v, i) => voiWindow(v) || windowFromStats(spanAt(i)));
+  const own = perLayer.map(voiWindow);
+  const layerWindows = own.map((w, i) => w || windowFromStats(spanAt(i)));
   meta.invert = perLayer[0].invert;
   meta.layerWindowCenters = layerWindows.map((w) => w[0]);
   meta.layerWindowWidths = layerWindows.map((w) => w[1]);
+  meta.layerWindowFromRange = own.map((w, i) => !w || perLayer[i].windowFromRange);
   meta.layerInvert = perLayer.map((v) => v.invert);
   const wholeSpan = () => results.map((_, i) => spanAt(i)).reduce((a, b) => ({ min: Math.min(a.min, b.min), max: Math.max(a.max, b.max) }));
-  const chosen = askedWindow(window) || voiWindow(perLayer[0]) || windowFromStats(wholeSpan());
-  return withWindow(meta, chosen);
+  const asked = askedWindow(window);
+  const given = asked || own[0];
+  meta.defaultWindowFromRange = !asked && meta.layerWindowFromRange[0];
+  return withWindow(meta, given || windowFromStats(wholeSpan()));
 }
 
 /** `meta` with a VolumePlan's (dcmnorm-wasm planVolume) geometry: spacing, origin and directions. */
@@ -268,5 +285,6 @@ export function volumeMeta(results, { plan, rescale, window } = {}) {
     const s = modalitySpan(storedRange(r), rescale.slope, rescale.intercept);
     return { min: Math.min(acc.min, s.min), max: Math.max(acc.max, s.max) };
   }, { min: Infinity, max: -Infinity });
+  meta.defaultWindowFromRange = true;
   return withWindow(meta, windowFromStats(span));
 }

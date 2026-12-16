@@ -186,6 +186,11 @@ pub struct TextureMeta {
     pub normal_dir: [f64; 3],
     pub default_window_center: Option<f64>,
     pub default_window_width: Option<f64>,
+    /// Whether the default window is the range of the values, because neither the object nor the
+    /// caller gave one. It is drawn like any window, except that one narrower than 1 is
+    /// `LINEAR_EXACT` (PS3.3 C.11.2.1.3.2: black at `center - width / 2`, white at `center + width
+    /// / 2`): the linear function has no window for a range below 1.
+    pub default_window_from_range: bool,
     /// Whether the client shader should display `1.0 - windowed_intensity` rather than
     /// `windowed_intensity` - the same single invert decision `render::resolve_grayscale_invert`
     /// makes for the classic JPEG/PNG path (PresentationLUTShape overriding PhotometricInterpretation's
@@ -202,6 +207,8 @@ pub struct TextureMeta {
     /// and the brightness can vary from frame to frame. The stack-wide window is then the span of
     /// the layers packed here, which depends on which ones those are.
     pub layer_default_windows: Vec<(f64, f64)>,
+    /// `default_window_from_range` for each of `layer_default_windows`.
+    pub layer_window_from_range: Vec<bool>,
     pub layer_invert: Vec<bool>,
     /// `(width, height, depth)` before any capability/progressive-driven downsampling.
     pub native_dims: (u32, u32, u32),
@@ -232,9 +239,11 @@ impl TextureMeta {
             "normalDir": self.normal_dir,
             "defaultWindowCenter": self.default_window_center,
             "defaultWindowWidth": self.default_window_width,
+            "defaultWindowFromRange": self.default_window_from_range,
             "invert": self.invert,
             "layerWindowCenters": self.layer_default_windows.iter().map(|(center, _)| *center).collect::<Vec<_>>(),
             "layerWindowWidths": self.layer_default_windows.iter().map(|(_, width)| *width).collect::<Vec<_>>(),
+            "layerWindowFromRange": self.layer_window_from_range,
             "layerInvert": self.layer_invert,
             "nativeDims": [self.native_dims.0, self.native_dims.1, self.native_dims.2],
             "downsampled": self.downsampled,
@@ -480,18 +489,37 @@ impl QuantizeRule {
     }
 }
 
-/// Falls back to a min/max-spanning window (`center = (min+max)/2`, `width = max(max-min, 1)`)
-/// when the caller didn't supply an explicit default window - the exact same span
-/// `normalize_to_u8` (`super::render`) uses for the old JPEG path's own last-resort fallback when
-/// an instance has neither a caller override nor its own `WindowCenter`/`WindowWidth` tags.
-/// Without this, `default_window_center`/`width` stay `None` and the GPU shader's own hardcoded
-/// default (`center=0, width=1`) clips nearly all real (non-zero-centered) pixel data to white.
+/// The window that draws the range of the values as `normalize_to_u8` (`super::render`) does for an
+/// image without a window: the minimum black, the maximum white, and a constant image black.
+///
+/// A range of 1 or more is a window of the linear function, whose ends are `center - 0.5 -+ (width -
+/// 1) / 2`; a constant image is one with every value below it. A range below 1 has no linear window:
+/// its center and width are exact ones (see `TextureMeta::default_window_from_range`).
 pub(crate) fn window_from_stats(stats: &SampleStats) -> (f64, f64) {
     let SampleStats { min, max, .. } = *stats;
     if !min.is_finite() || !max.is_finite() {
         return (0.0, 1.0);
     }
-    ((min + max) / 2.0, (max - min).max(1.0))
+    let (middle, range) = ((min + max) / 2.0, max - min);
+    if range <= 0.0 {
+        (max + 1.0, 1.0)
+    } else if range < 1.0 {
+        (middle, range)
+    } else {
+        (middle + 0.5, range + 1.0)
+    }
+}
+
+/// `given`, else the window of the values' range: never none, or the GPU shader's own default
+/// (`center=0, width=1`) clips nearly all real pixel data to white. With whether it is the range's.
+pub(crate) fn window_or_range(
+    given: Option<(f64, f64)>,
+    stats: &SampleStats,
+) -> ((f64, f64), bool) {
+    match given {
+        Some(window) => (window, false),
+        None => (window_from_stats(stats), true),
+    }
 }
 
 pub(crate) fn apply_compression(
@@ -570,7 +598,7 @@ pub fn pack_volume_texture(
     let stats = sample_stats(&raw);
     let (quantized, sample_format, rescale_slope, rescale_intercept, lossless) =
         quantize_with_stats(&raw, &stats);
-    let default_window = default_window.or_else(|| Some(window_from_stats(&stats)));
+    let (default_window, window_from_range) = window_or_range(default_window, &stats);
     let (payload, payload_bytes_raw) = apply_compression(quantized, compression)?;
     let payload_bytes_stored = payload.len() as u64;
 
@@ -609,13 +637,15 @@ pub fn pack_volume_texture(
         row_dir: volume.row_vector,
         col_dir: volume.col_vector,
         normal_dir: volume.slice_normal,
-        default_window_center: default_window.map(|(center, _)| center),
-        default_window_width: default_window.map(|(_, width)| width),
+        default_window_center: Some(default_window.0),
+        default_window_width: Some(default_window.1),
+        default_window_from_range: window_from_range,
         // See TextureMeta::invert's own doc: no source DICOM object is available here to resolve
         // PresentationLUTShape/PhotometricInterpretation from (deliberately - same reasoning as
         // the per-frame VOI/rescale fix that left this MPR volume path alone).
         invert: false,
         layer_default_windows: Vec::new(),
+        layer_window_from_range: Vec::new(),
         layer_invert: Vec::new(),
         native_dims,
         downsampled,
@@ -726,7 +756,7 @@ pub fn pack_frame_texture(
     let stats = sample_stats(&raw);
     let (quantized, sample_format, rescale_slope, rescale_intercept, lossless) =
         quantize_with_stats(&raw, &stats);
-    let default_window = default_window.or_else(|| Some(window_from_stats(&stats)));
+    let (default_window, window_from_range) = window_or_range(default_window, &stats);
     let (payload, payload_bytes_raw) = apply_compression(quantized, compression)?;
     let payload_bytes_stored = payload.len() as u64;
 
@@ -750,10 +780,12 @@ pub fn pack_frame_texture(
         row_dir: [1.0, 0.0, 0.0],
         col_dir: [0.0, 1.0, 0.0],
         normal_dir: [0.0, 0.0, 1.0],
-        default_window_center: default_window.map(|(center, _)| center),
-        default_window_width: default_window.map(|(_, width)| width),
+        default_window_center: Some(default_window.0),
+        default_window_width: Some(default_window.1),
+        default_window_from_range: window_from_range,
         invert,
         layer_default_windows: Vec::new(),
+        layer_window_from_range: Vec::new(),
         layer_invert: Vec::new(),
         native_dims,
         downsampled,
@@ -867,7 +899,7 @@ pub fn pack_frame_stack_texture(
     let stats = sample_stats_parts(&parts);
     let (quantized, sample_format, rescale_slope, rescale_intercept, lossless) =
         quantize_parts_with_stats(&parts, &stats);
-    let default_window = default_window.or_else(|| Some(window_from_stats(&stats)));
+    let (default_window, window_from_range) = window_or_range(default_window, &stats);
     let (payload, payload_bytes_raw) = apply_compression(quantized, compression)?;
     let payload_bytes_stored = payload.len() as u64;
 
@@ -890,10 +922,12 @@ pub fn pack_frame_stack_texture(
         row_dir: [1.0, 0.0, 0.0],
         col_dir: [0.0, 1.0, 0.0],
         normal_dir: [0.0, 0.0, 1.0],
-        default_window_center: default_window.map(|(center, _)| center),
-        default_window_width: default_window.map(|(_, width)| width),
+        default_window_center: Some(default_window.0),
+        default_window_width: Some(default_window.1),
+        default_window_from_range: window_from_range,
         invert,
         layer_default_windows: Vec::new(),
+        layer_window_from_range: Vec::new(),
         layer_invert: Vec::new(),
         native_dims,
         downsampled: false,
@@ -955,19 +989,21 @@ pub fn pack_dicom_frame_stack_texture(
     // its own min/max span, as `pack_dicom_frame_texture` and the CLI give that frame. Never a span
     // of several frames: which ones are packed together says nothing about the frame, and a frame
     // would change brightness with the request it came in.
-    let layer_default_windows = sources
+    let (layer_default_windows, layer_window_from_range) = sources
         .iter()
         .zip(&decoded)
         .map(|((object, frame_index), frame)| {
             let (center, width) = resolve_default_window(object, *frame_index);
-            center
-                .zip(width)
-                .unwrap_or_else(|| window_from_stats(&sample_stats(&frame.values)))
+            match center.zip(width) {
+                Some(window) => (window, false),
+                None => (window_from_stats(&sample_stats(&frame.values)), true),
+            }
         })
-        .collect();
+        .unzip();
 
     let mut packed = pack_frame_stack_texture(&decoded, default_window, compression, invert)?;
     packed.meta.layer_default_windows = layer_default_windows;
+    packed.meta.layer_window_from_range = layer_window_from_range;
     packed.meta.layer_invert = layer_invert;
     Ok(packed)
 }
@@ -1096,8 +1132,10 @@ pub fn pack_rgb_frame_texture(
         normal_dir: [0.0, 0.0, 1.0],
         default_window_center: None,
         default_window_width: None,
+        default_window_from_range: false,
         invert: false,
         layer_default_windows: Vec::new(),
+        layer_window_from_range: Vec::new(),
         layer_invert: Vec::new(),
         native_dims,
         downsampled,
@@ -1193,8 +1231,10 @@ pub fn pack_rgb_frame_stack_texture(
         normal_dir: [0.0, 0.0, 1.0],
         default_window_center: None,
         default_window_width: None,
+        default_window_from_range: false,
         invert: false,
         layer_default_windows: Vec::new(),
+        layer_window_from_range: Vec::new(),
         layer_invert: Vec::new(),
         native_dims,
         downsampled: false,
@@ -1499,8 +1539,48 @@ mod tests {
             true,
         )
         .unwrap();
-        assert_eq!(packed.meta.default_window_center, Some(7.5));
-        assert_eq!(packed.meta.default_window_width, Some(15.0));
+        assert_eq!(packed.meta.default_window_center, Some(8.0));
+        assert_eq!(packed.meta.default_window_width, Some(16.0));
+        assert!(packed.meta.default_window_from_range);
+    }
+
+    /// What the viewer's shader draws of `value` (gpu-volume-renderer.js VOI_WINDOW_GLSL): the linear
+    /// window, and the exact one for a window of a range that is narrower than 1.
+    fn drawn(value: f64, (center, width): (f64, f64)) -> u8 {
+        let mapped = if width < 1.0 {
+            (value - center) / width + 0.5
+        } else {
+            (value - (center - 0.5)) / (width - 1.0).max(1.0) + 0.5
+        };
+        (mapped.clamp(0.0, 1.0) * 255.0).round() as u8
+    }
+
+    #[test]
+    fn window_from_stats_draws_a_range_as_the_renderer_without_a_window_does() {
+        for values in [
+            vec![700.0f32; 4],
+            vec![-3.5; 4],
+            vec![0.0; 4],
+            vec![0.0, 1.0],
+            vec![0.0, 1.0, 2.0, 3.0],
+            vec![0.0, 0.127, 0.254],
+            vec![10.0, 10.01, 10.02],
+            vec![-0.4, 0.0, 0.5999],
+            vec![0.0, 0.5, 1.5],
+            vec![-1024.0, 0.0, 3071.0],
+        ] {
+            let window = window_from_stats(&sample_stats(&values));
+            assert!(window.1 > 0.0, "{values:?}: {window:?}");
+            let as_f64: Vec<f64> = values.iter().map(|value| *value as f64).collect();
+            let rendered = crate::dicom_io::render::normalize_to_u8(&as_f64);
+            for (value, expected) in as_f64.iter().zip(rendered) {
+                let got = drawn(*value, window);
+                assert!(
+                    got.abs_diff(expected) <= 1,
+                    "{values:?} in {window:?}: {value} is drawn {got}, rendered {expected}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1511,9 +1591,9 @@ mod tests {
         // 0..7), so min=-1024.0, max=-1017.0.
         assert_eq!(
             packed.meta.default_window_center,
-            Some((-1024.0 + -1017.0) / 2.0)
+            Some((-1024.0 + -1017.0) / 2.0 + 0.5)
         );
-        assert_eq!(packed.meta.default_window_width, Some(7.0));
+        assert_eq!(packed.meta.default_window_width, Some(8.0));
     }
 
     #[test]
@@ -1529,6 +1609,7 @@ mod tests {
         assert_eq!(json["width"], 2);
         assert_eq!(json["defaultWindowCenter"], 40.0);
         assert_eq!(json["defaultWindowWidth"], 400.0);
+        assert_eq!(json["defaultWindowFromRange"], false);
         assert_eq!(json["nativeDims"], serde_json::json!([2, 2, 2]));
     }
 
@@ -1629,8 +1710,8 @@ mod tests {
         ];
         let packed =
             pack_frame_stack_texture(&frames, None, TextureCompression::None, false).unwrap();
-        assert_eq!(packed.meta.default_window_center, Some((0.0 + 203.0) / 2.0));
-        assert_eq!(packed.meta.default_window_width, Some(203.0));
+        assert_eq!(packed.meta.default_window_center, Some(102.0));
+        assert_eq!(packed.meta.default_window_width, Some(204.0));
     }
 
     fn fixture(name: &str) -> std::path::PathBuf {

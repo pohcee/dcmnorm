@@ -1424,6 +1424,12 @@ export interface TextureExportResult {
   defaultWindowCenter?: number
   defaultWindowWidth?: number
   /**
+   * Whether the default window is the range of the values (neither the object nor the caller gave
+   * one). Such a window narrower than 1 is `LINEAR_EXACT`: black at center - width / 2, white at
+   * center + width / 2.
+   */
+  defaultWindowFromRange: boolean
+  /**
    * Whether the client shader should display `1.0 - windowedIntensity` rather than
    * `windowedIntensity` - the invert decision `dcmnorm::dicom_io::render::resolve_grayscale_invert`
    * makes (PresentationLUTShape overriding PhotometricInterpretation's MONOCHROME1/2-derived
@@ -1437,6 +1443,7 @@ export interface TextureExportResult {
    */
   layerWindowCenters: Array<number>
   layerWindowWidths: Array<number>
+  layerWindowFromRange: Array<boolean>
   layerInvert: Array<boolean>
   nativeWidth: number
   nativeHeight: number

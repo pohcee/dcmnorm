@@ -102,6 +102,12 @@ function vcColorPassthroughEligible(metadata) {
     && String((metadata && metadata.TransferSyntaxUID) || "").trim() === JPEG_BASELINE_TRANSFER_SYNTAX_UID;
 }
 
+// A window's center or width as text: whole, with decimals for a window narrower than 1 (an image of small values).
+function vcWindowNumber(value, width) {
+  if (!(width > 0 && width < 1)) return `${Math.round(value)}`;
+  return `${Number(Number(value).toFixed(Math.min(20, 2 - Math.floor(Math.log10(width)))))}`;
+}
+
 function vcGetWindowLevelPresets(instanceMetadata) {
   if (!instanceMetadata) return [];
   const centers = vcParseBackslashNumbers(instanceMetadata.WindowCenter);
@@ -110,6 +116,7 @@ function vcGetWindowLevelPresets(instanceMetadata) {
   const count = Math.min(centers.length, widths.length);
   const presets = [];
   for (let i = 0; i < count; i++) {
+    if (!(widths[i] > 0)) continue; // no window
     const label = (explanations[i] || "").trim();
     presets.push({
       center: centers[i],
@@ -1009,7 +1016,7 @@ class ViewportController {
 
     const hasWindowLevel = this.currentWindowCenter != null && this.currentWindowWidth != null;
     if (hasWindowLevel) {
-      this.$root.find(".hud-windowlevel").text(`WL ${Math.round(this.currentWindowCenter)} / WW ${Math.round(this.currentWindowWidth)}`);
+      this.$root.find(".hud-windowlevel").text(`WL ${vcWindowNumber(this.currentWindowCenter, this.currentWindowWidth)} / WW ${vcWindowNumber(this.currentWindowWidth, this.currentWindowWidth)}`);
     } else {
       this.$root.find(".hud-windowlevel").text("");
     }
@@ -2057,9 +2064,9 @@ class ViewportController {
       const bounds = this.getWindowLevelBounds();
       $("#viewer-window-range").attr("max", Math.ceil(bounds.widthMax)).val(this.currentWindowWidth);
       $("#viewer-level-range").attr({ min: Math.floor(bounds.centerMin), max: Math.ceil(bounds.centerMax) });
-      $("#viewer-window-value").text(`${Math.round(this.currentWindowWidth)}`);
+      $("#viewer-window-value").text(vcWindowNumber(this.currentWindowWidth, this.currentWindowWidth));
       $("#viewer-level-range").val(this.currentWindowCenter);
-      $("#viewer-level-value").text(`${Math.round(this.currentWindowCenter)}`);
+      $("#viewer-level-value").text(vcWindowNumber(this.currentWindowCenter, this.currentWindowWidth));
     } else {
       $("#viewer-window-range").val(100);
       $("#viewer-window-value").text("N/A");

@@ -210,7 +210,9 @@ is none), `invert`, the per-layer windows of a frame stack, ...) and the bytes a
   sources (`frameIndices` default `[0]`) as layers of one texture array, in order; each source is
   read in full. `layerWindowCenters`/`layerWindowWidths` are each frame's own window, as
   `exportFrameTexture` gives it: the file's, else that frame's range (so the brightness can vary
-  between the frames of a file without a window).
+  between the frames of a file without a window). `layerWindowFromRange` says which are a range,
+  and `defaultWindowFromRange` whether the default window is one: narrower than 1, it is
+  `LINEAR_EXACT`.
 - `exportVolumeTexture` builds the volume as `buildVolumeFromFiles` does and packs its native
   voxel lattice (`targetMaxDim` caps the longest axis, trilinear).
 

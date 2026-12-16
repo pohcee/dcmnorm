@@ -54,11 +54,15 @@ export interface TextureExportResult {
   /** Absent when there is none. */
   defaultWindowCenter?: number;
   defaultWindowWidth?: number;
+  /** Whether the default window is the range of the values (neither the object nor the caller gave one). Such a window
+   *  narrower than 1 is LINEAR_EXACT: black at center - width / 2, white at center + width / 2. */
+  defaultWindowFromRange: boolean;
   /** Display `1 - windowed` (MONOCHROME1, or Presentation LUT Shape INVERSE). */
   invert: boolean;
   /** 'framestack' only (empty otherwise): each layer's own default window and invert. */
   layerWindowCenters: number[];
   layerWindowWidths: number[];
+  layerWindowFromRange: boolean[];
   layerInvert: boolean[];
   nativeWidth: number;
   nativeHeight: number;
@@ -271,17 +275,24 @@ pub(crate) fn texture_result(packed: PackedTexture) -> JsTextureExportResult {
     if let Some(width) = meta.default_window_width {
         set(&object, "defaultWindowWidth", &width.into());
     }
+    set(
+        &object,
+        "defaultWindowFromRange",
+        &meta.default_window_from_range.into(),
+    );
     set(&object, "invert", &meta.invert.into());
     let centers: Vec<f64> = meta.layer_default_windows.iter().map(|w| w.0).collect();
     let widths: Vec<f64> = meta.layer_default_windows.iter().map(|w| w.1).collect();
     set(&object, "layerWindowCenters", &numbers(&centers));
     set(&object, "layerWindowWidths", &numbers(&widths));
-    let invert: Array = meta
-        .layer_invert
-        .iter()
-        .map(|v| JsValue::from_bool(*v))
-        .collect();
-    set(&object, "layerInvert", &invert.into());
+    let booleans =
+        |values: &[bool]| -> Array { values.iter().map(|v| JsValue::from_bool(*v)).collect() };
+    set(
+        &object,
+        "layerWindowFromRange",
+        &booleans(&meta.layer_window_from_range).into(),
+    );
+    set(&object, "layerInvert", &booleans(&meta.layer_invert).into());
     set(&object, "nativeWidth", &meta.native_dims.0.into());
     set(&object, "nativeHeight", &meta.native_dims.1.into());
     set(&object, "nativeDepth", &meta.native_dims.2.into());

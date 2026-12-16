@@ -2436,7 +2436,7 @@ fn map_window_strict(values: &[f64], center: f64, width: f64) -> Vec<u8> {
     rendered
 }
 
-fn normalize_to_u8(values: &[f64]) -> Vec<u8> {
+pub(super) fn normalize_to_u8(values: &[f64]) -> Vec<u8> {
     if values.is_empty() {
         return Vec::new();
     }

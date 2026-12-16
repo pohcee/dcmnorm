@@ -2193,6 +2193,10 @@ struct TextureExportResult {
     normal_dir: Vec<f64>,
     default_window_center: Option<f64>,
     default_window_width: Option<f64>,
+    /// Whether the default window is the range of the values (neither the object nor the caller gave
+    /// one). Such a window narrower than 1 is `LINEAR_EXACT`: black at center - width / 2, white at
+    /// center + width / 2.
+    default_window_from_range: bool,
     /// Whether the client shader should display `1.0 - windowed_intensity` rather than
     /// `windowed_intensity` - the invert decision `dcmnorm::dicom_io::render::resolve_grayscale_invert`
     /// makes (PresentationLUTShape overriding PhotometricInterpretation's MONOCHROME1/2-derived
@@ -2203,6 +2207,7 @@ struct TextureExportResult {
     /// the stack-wide `default_window_*`/`invert` whenever present.
     layer_window_centers: Vec<f64>,
     layer_window_widths: Vec<f64>,
+    layer_window_from_range: Vec<bool>,
     layer_invert: Vec<bool>,
     native_width: u32,
     native_height: u32,
@@ -2256,6 +2261,7 @@ fn texture_export_result(
         normal_dir: meta.normal_dir.to_vec(),
         default_window_center: meta.default_window_center,
         default_window_width: meta.default_window_width,
+        default_window_from_range: meta.default_window_from_range,
         invert: meta.invert,
         layer_window_centers: meta
             .layer_default_windows
@@ -2267,6 +2273,7 @@ fn texture_export_result(
             .iter()
             .map(|(_, width)| *width)
             .collect(),
+        layer_window_from_range: meta.layer_window_from_range.clone(),
         layer_invert: meta.layer_invert.clone(),
         native_width: meta.native_dims.0,
         native_height: meta.native_dims.1,

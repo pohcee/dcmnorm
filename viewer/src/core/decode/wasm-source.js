@@ -929,9 +929,8 @@ export class WasmStudySource {
     );
     let windowCenter = VC.parseOptionalFiniteNumber(payload.windowCenter);
     let windowWidth = VC.parseOptionalFiniteNumber(payload.windowWidth);
-    if (payload.autoLevel !== false && windowCenter == null && windowWidth == null && instance.metadata.WindowCenter != null && instance.metadata.WindowWidth != null) {
-      windowCenter = VC.parseOptionalFiniteNumber(instance.metadata.WindowCenter);
-      windowWidth = VC.parseOptionalFiniteNumber(instance.metadata.WindowWidth);
+    if (payload.autoLevel !== false && windowCenter == null && windowWidth == null) {
+      ({ windowCenter = null, windowWidth = null } = VC.resolveDefaultWindowOptions({}, instance.metadata));
     }
     const startedAt = Date.now();
     const options = { format, outputWidth: width, outputHeight: height, ...(windowCenter != null && windowWidth != null ? { windowCenter, windowWidth } : {}) };
@@ -1105,7 +1104,7 @@ export class WasmStudySource {
       const own = frameValuesAt(l.record.frameIndex && l.record.frameIndex.values, l.frameIndex);
       const texture = results[i] && results[i].route === "legacy" ? results[i].texture : null;
       if (own || !texture) return own;
-      return { slope: texture.rescaleSlope, intercept: texture.rescaleIntercept, windowCenter: texture.defaultWindowCenter, windowWidth: texture.defaultWindowWidth, invert: !!texture.invert };
+      return { slope: texture.rescaleSlope, intercept: texture.rescaleIntercept, windowCenter: texture.defaultWindowCenter, windowWidth: texture.defaultWindowWidth, windowFromRange: texture.defaultWindowFromRange, invert: !!texture.invert };
     });
   }
 

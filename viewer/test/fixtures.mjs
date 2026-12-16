@@ -906,10 +906,15 @@ export function overlayCtStack(wasm, { count = 2 } = {}) {
  * 15x15 square of 500 in the middle and one pixel of 1000 + 200 * frame in the corner. So the square's brightness says
  * which frames the automatic window was made from. -> {path, bytes, sop}
  */
-export function untaggedLoop(wasm, { frames = 12 } = {}) {
+// `blank`: the frames that hold one value; `tags`: elements added to the file's.
+export function untaggedLoop(wasm, { frames = 12, blank = [], photometric = "MONOCHROME2", tags = [] } = {}) {
   const size = 32;
   const px = new Uint16Array(frames * size * size);
   for (let k = 0; k < frames; k += 1) {
+    if (blank.includes(k)) {
+      px.fill(700, k * size * size, (k + 1) * size * size);
+      continue;
+    }
     px[k * size * size] = 1000 + 200 * k;
     for (let r = 9; r < 24; r += 1) px.fill(500, (k * size + r) * size + 9, (k * size + r) * size + 24);
   }
@@ -918,7 +923,7 @@ export function untaggedLoop(wasm, { frames = 12 } = {}) {
   const document = doc([
     ...common({ ...ALPHA, study: STUDY_MIXED, series, sop, sopClass: "1.2.840.10008.5.1.4.1.1.4", modality: "MR", number: 1, seriesNumber: 1, date: "20261102", description: "MR SYNTHETIC" }),
     el(0x00280002, "US", 1),
-    el(0x00280004, "CS", "MONOCHROME2"),
+    el(0x00280004, "CS", photometric),
     el(0x00280008, "IS", String(frames)),
     el(0x00280010, "US", size),
     el(0x00280011, "US", size),
@@ -926,6 +931,7 @@ export function untaggedLoop(wasm, { frames = 12 } = {}) {
     el(0x00280101, "US", 12),
     el(0x00280102, "US", 11),
     el(0x00280103, "US", 0),
+    ...tags,
     el(0x7fe00010, "OW", new Uint8Array(px.buffer)),
   ]);
   return { path: "LOOP/I1", bytes: wasm.datasetWrite(document, {}), sop };
