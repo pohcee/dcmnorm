@@ -670,3 +670,175 @@ fn trailing_padding_goes() {
         .get(tags::DATA_SET_TRAILING_PADDING)
         .is_some());
 }
+
+/// An element in Implicit VR Little Endian, as a value of unknown VR has them inside.
+fn implicit(tag: Tag, value: &[u8]) -> Vec<u8> {
+    let mut out = header(tag, value.len() as u32);
+    out.extend_from_slice(value);
+    out
+}
+
+fn header(tag: Tag, length: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&tag.0.to_le_bytes());
+    out.extend_from_slice(&tag.1.to_le_bytes());
+    out.extend_from_slice(&length.to_le_bytes());
+    out
+}
+
+const ITEM: Tag = Tag(0xFFFE, 0xE000);
+const ITEM_END: Tag = Tag(0xFFFE, 0xE00D);
+const SEQUENCE_END: Tag = Tag(0xFFFE, 0xE0DD);
+const UNDEFINED: u32 = u32::MAX;
+
+fn unknown_icon() -> Vec<u8> {
+    let pixels = implicit(tags::PIXEL_DATA, b"MARK");
+    implicit(tags::ICON_IMAGE_SEQUENCE, &implicit(ITEM, &pixels))
+}
+
+#[test]
+fn an_icon_in_a_sequence_of_unknown_vr_is_removed() {
+    let name = implicit(tags::SERIES_DESCRIPTION, b"caf\xE9");
+    let blob = implicit(Tag(0x0029, 0x1020), b"\xFE\xFF\x00\xE0\x99\x99\x99\x99");
+    let plain = implicit(ITEM, &[&name[..], &blob].concat());
+    let with_icon = implicit(ITEM, &[&name[..], &unknown_icon(), &blob].concat());
+    // Two levels down, and the length of each level has to be put right.
+    let deep = |inner: &[u8]| {
+        let middle = implicit(ITEM, &implicit(tags::REFERENCED_SERIES_SEQUENCE, inner));
+        implicit(ITEM, &implicit(Tag(0x0029, 0x1030), &middle))
+    };
+    // The same with lengths that are not given, and compressed pixel data that is not an icon.
+    let open = |icon: &[u8]| {
+        let fragments = [
+            header(tags::PIXEL_DATA, UNDEFINED),
+            implicit(ITEM, &[]),
+            implicit(ITEM, b"DATA"),
+            header(SEQUENCE_END, 0),
+        ]
+        .concat();
+        [
+            header(ITEM, UNDEFINED),
+            header(tags::REFERENCED_SERIES_SEQUENCE, UNDEFINED),
+            header(ITEM, UNDEFINED),
+            icon.to_vec(),
+            header(ITEM_END, 0),
+            header(SEQUENCE_END, 0),
+            fragments,
+            header(ITEM_END, 0),
+        ]
+        .concat()
+    };
+    let open_icon = [
+        header(tags::ICON_IMAGE_SEQUENCE, UNDEFINED),
+        header(ITEM, UNDEFINED),
+        implicit(tags::PIXEL_DATA, b"MARK"),
+        header(ITEM_END, 0),
+        header(SEQUENCE_END, 0),
+    ]
+    .concat();
+    for (value, cleaned) in [
+        (with_icon.clone(), plain.clone()),
+        (deep(&with_icon), deep(&plain)),
+        (open(&open_icon), open(&[])),
+        (open(&unknown_icon()), open(&[])),
+        (plain.clone(), plain),
+        (blob.clone(), blob),
+    ] {
+        for tag in [Tag(0x0029, 0x1010), tags::REFERENCED_STUDY_SEQUENCE] {
+            let unknown = || bytes(tag, VR::UN, value.clone());
+            // At the top level, and in an item that is read as a sequence.
+            for (nested, extra) in [
+                (false, unknown()),
+                (
+                    true,
+                    sequence(tags::REFERENCED_IMAGE_SEQUENCE, vec![unknown()]),
+                ),
+            ] {
+                let mut redacted = redact(&image(vec![extra.clone()]), &left_half());
+                let holder = match nested {
+                    true => {
+                        let outer = redacted.element(tags::REFERENCED_IMAGE_SEQUENCE).unwrap();
+                        outer.items().unwrap()[0].element(tag).unwrap().clone()
+                    }
+                    false => redacted.element(tag).unwrap().clone(),
+                };
+                assert_eq!(holder.vr(), VR::UN);
+                assert_eq!(holder.to_bytes().unwrap(), cleaned, "{tag} nested {nested}");
+                assert!(!holds(&mut redacted, b"MARK"));
+                let untouched = redact(&image(vec![extra]), &[]);
+                assert_eq!(count(&untouched, tag), 1);
+            }
+        }
+    }
+}
+
+#[test]
+fn an_unreadable_value_with_an_icon_goes_as_a_whole() {
+    let tag = Tag(0x0029, 0x1010);
+    let cut = implicit(ITEM, &unknown_icon());
+    let cut = &cut[..cut.len() - 2];
+    let mut redacted = redact(&image(vec![bytes(tag, VR::UN, cut.to_vec())]), &left_half());
+    assert!(redacted.get(tag).is_none());
+    assert!(!holds(&mut redacted, b"MARK"));
+    // Deep inside only the innermost unreadable value goes.
+    let id = implicit(tags::PATIENT_ID, b"KEPT");
+    let inner = implicit(Tag(0x0029, 0x1020), cut);
+    let value = implicit(ITEM, &[&id[..], &inner].concat());
+    let redacted = redact(&image(vec![bytes(tag, VR::UN, value)]), &left_half());
+    let kept = redacted
+        .element(tag)
+        .unwrap()
+        .to_bytes()
+        .unwrap()
+        .into_owned();
+    assert_eq!(kept, implicit(ITEM, &id));
+    // Items within items without end must not use up the stack.
+    let mut deep = unknown_icon();
+    for _ in 0..20_000 {
+        deep = implicit(Tag(0x0029, 0x1020), &implicit(ITEM, &deep));
+    }
+    let mut redacted = redact(
+        &image(vec![bytes(tag, VR::UN, implicit(ITEM, &deep))]),
+        &left_half(),
+    );
+    assert!(!holds(&mut redacted, b"MARK"));
+}
+
+#[test]
+fn former_pixel_data_goes_from_a_value_of_unknown_vr() {
+    let id = implicit(tags::PATIENT_ID, b"KEPT");
+    let value = |former: &[u8]| {
+        let modified = implicit(ITEM, &[&id[..], former].concat());
+        implicit(
+            ITEM,
+            &implicit(tags::MODIFIED_ATTRIBUTES_SEQUENCE, &modified),
+        )
+    };
+    let former = [
+        implicit(tags::FLOAT_PIXEL_DATA, b"MARK"),
+        implicit(tags::PIXEL_DATA, b"MARK"),
+    ]
+    .concat();
+    let tag = tags::ORIGINAL_ATTRIBUTES_SEQUENCE;
+    let redacted = redact(
+        &image(vec![bytes(tag, VR::UN, value(&former))]),
+        &left_half(),
+    );
+    let kept = redacted
+        .element(tag)
+        .unwrap()
+        .to_bytes()
+        .unwrap()
+        .into_owned();
+    assert_eq!(kept, value(&[]));
+}
+
+#[test]
+fn an_icon_goes_from_a_nonconforming_sequence() {
+    let icon = implicit(ITEM, &unknown_icon());
+    let object = image(vec![sequence(
+        tags::NONCONFORMING_MODIFIED_ATTRIBUTES_SEQUENCE,
+        vec![bytes(tags::NONCONFORMING_DATA_ELEMENT_VALUE, VR::OB, icon)],
+    )]);
+    assert!(!holds(&mut redact(&object, &left_half()), b"MARK"));
+}
