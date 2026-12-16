@@ -49,7 +49,7 @@ export interface Preparer {
     headers: Iterable<InstanceHeader> | Map<string, DicomJson> | Record<string, DicomJson>,
     listing?: "partial" | "complete",
   ): PrepareItem[];
-  /** Rejects with a ViewerError, or with the signal's reason. */
+  /** Rejects with a ViewerError, with the signal's reason, or with what the handle threw. */
   run(
     item: PrepareItem,
     opts: {

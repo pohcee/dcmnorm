@@ -16,7 +16,7 @@ import {
 import { moduleWorkerFactory } from "../core/decode/module-worker.js";
 import { DEFAULT_MAX_VOLUME_BYTES, checkVolumeImages, volumeTexture } from "../core/decode/volume-texture.js";
 import { loadWasmModule } from "../core/decode/wasm-module.js";
-import { DATA_DAMAGED, DATA_PENDING, PLAN_MISMATCH, STORAGE_FAILED } from "../errors.js";
+import { DATA_DAMAGED, DATA_PENDING, PLAN_MISMATCH, STORAGE_FAILED, UNSUPPORTED } from "../errors.js";
 import { encodeFrames, encodeIndex, encodeThumb, encodeVolume } from "./assets.js";
 import { canDecodeWith } from "./can-decode.js";
 import { FORMATS, THUMB_VIEWPORT, slabOf } from "./formats.js";
@@ -89,6 +89,17 @@ function headerFailure(result) {
 function decodeFailure(sop, error) {
   if (!error || /^(DV_(?!FRAME)|LOCAL_|VOLUME_|CANCELLED)/.test(error.code || "")) return error;
   return Object.assign(damaged(sop, error.message), { cause: error });
+}
+
+// What the viewer's own parts refuse, by the contract's codes; `cause` is the original.
+function refusal(error) {
+  const code = error && error.code;
+  // The plan was for a volume, so its files are others than their headers said.
+  if (code === "VOLUME_UNSUPPORTED") return Object.assign(mismatch(error.message), { cause: error });
+  if (code === "LOCAL_OPFS_UNSUPPORTED") {
+    return coded(UNSUPPORTED, error.message, { detail: "OPFS read-only access", cause: error });
+  }
+  return error;
 }
 
 const positive = (value, fallback) => (Number(value) > 0 ? Number(value) : fallback);
@@ -387,6 +398,8 @@ export function createPreparer(opts = {}) {
       if (signal) signal.addEventListener("abort", abort, { once: true });
       try {
         return await Promise.race([admitted.then(() => make(task, item, { handle })), task.ended]);
+      } catch (error) {
+        throw refusal(error);
       } finally {
         if (signal) signal.removeEventListener("abort", abort);
         task.leave(coded("CANCELLED", "the item is over"));
