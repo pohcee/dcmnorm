@@ -1157,7 +1157,9 @@ export class WasmStudySource {
     if (!series) throw new Error("Requested series is not present in study metadata");
     const instances = series.instances || [];
     const records = instances.map((instance) => this._recordOf(this._file(loaded, instance.filePath).id));
-    const run = this._job(entry, "wsiLayout", { files: headerFiles(records), wholeReadMaxBytes: this.wholeReadMaxBytes });
+    const { wholeReadMaxBytes } = this;
+    const message = { files: headerFiles(records), seriesInstanceUid: seriesUid, wholeReadMaxBytes };
+    const run = this._job(entry, "wsiLayout", message);
     job.jobId = run.jobId;
     const { wholeRead, wholeReads, ...layout } = await run;
     const answer = { layout, sopByInputIndex: instances.map((instance) => String(instance.SOPInstanceUID)) };

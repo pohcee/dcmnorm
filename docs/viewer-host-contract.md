@@ -230,7 +230,7 @@ A separate entry point (`dcmnorm-viewer/prepare`), with no DOM, WebGL or global 
 const preparer = createPreparer({ workers?: number, maxMemoryBytes?: number });
 
 preparer.formats();                                           // { index: "index/1", thumb: "thumb/1", ... }
-preparer.plan(instances, headers): PrepareItem[];             // what is worth preparing, with estimates
+preparer.plan(instances, headers, listing?): PrepareItem[];   // what is worth preparing, with estimates
 preparer.run(item, { handle, priority, signal }): Promise<PreparedAsset[]>;
 preparer.setLimits({ workers, maxMemoryBytes });              // may be called while working
 preparer.close();
@@ -239,6 +239,8 @@ interface PrepareItem {
   produces: { key: AssetKey; bytes: number }[];               // everything run() will return, so the host knows what is done
   needs: string[];                  // SOPs whose bytes must be complete
   savesMs: number;                  // work it saves at open
+  memoryBytes?: number;             // what making it takes, when that isn't a small multiple of what it produces
+  size?: { width: number; height: number; depth: number };           // a volume's, which run() checks
   from: PreparedAsset["from"];      // what its assets will name, as of the plan; run() uses it
 }
 interface AssetKey { kind: "index" | "thumb" | "frames" | "volume" | "video"; uid: string; params?: string }
@@ -258,6 +260,18 @@ interface PreparedAsset {
   as fast as reading a copy.
 - `headers` are `{ sop, dicom }` as `handle.headers` gives them. `plan` leaves out what it can't judge yet: an instance without a
   header, and the `index` of a series that lacks the header or `headerContent` of any instance. Plan again when there are more.
+- `listing` is the study's (`StudySnapshot.listing`). An `index` and a `volume` are of a whole series, so they are planned from a
+  `"complete"` listing only; left out, it counts as not complete. `thumb` and `frames` are planned from a partial one too.
+- A `failed` or `removed` instance is left out of the plan, and out of `from`. When it arrives later, the plan has the same keys
+  again with a longer `from`: the asset made without it no longer stands (next point), and is made again.
+- **An asset stands for an item only when its `from` equals the item's `from` as a whole**: the same instances, no more and no
+  fewer, each with the same `content` (and `headerContent`). Entry by entry isn't enough: every entry of an asset of half a series
+  still matches.
+- `run` gives exactly what was planned, or fails: files that turn out to be other than their headers said reject with
+  `DV_PLAN_MISMATCH` (another size, other bytes; an `index` may be larger than planned). The series is the host's, whatever the
+  files say.
+- The functions that read an asset check it against its `meta` and throw `DV_ASSET_INVALID` for one that is cut short or damaged.
+  The viewer then does without it, as if there were none.
 - `bytes` and `savesMs` are what let the host choose within a budget. Within a factor of two is enough.
 - The viewer page and the preparer MUST run the same code, and opening from prepared assets MUST draw the same pixels as opening
   from source. The conformance kit checks it byte for byte.
@@ -266,6 +280,10 @@ interface PreparedAsset {
 - `run` MAY be called for part of `produces`, to finish what an earlier run left.
 - `run` MUST be abandonable at any time, and a worker stuck for 60 s on one item is ended and the item failed.
 - Workers here and in the viewer page compete for the same cores. The host uses `setLimits` to make way while someone is reading.
+- `setLimits` ends nothing that has begun. With fewer `workers`, each one too many finishes the job it is at (a frame, a header, a
+  volume's last step) and then ends; the items that run go on with the rest, so they may still finish first, and wait at
+  `workers: 0` until there are some again. With less `maxMemoryBytes`, the items that run stay and no other starts until there is
+  room. To stop an item at once, abandon it by its `signal`.
 
 ### 5.2 Kinds
 
@@ -294,7 +312,9 @@ interface PreparedStore {
 
 - `null` is always a legal answer and `declined` is never an error: the viewer MUST be fully correct with an empty prepared store,
   only slower.
-- The host returns an asset only if its format is in the list and every `content` and `headerContent` in `from` still matches. Other ones it drops.
+- The host returns an asset only if its format is in the list and its `from` is, as a whole, what the plan says now (5.1): every
+  `content` and `headerContent` matches, and for an `index` or a `volume` the instances are all those of the series, no more and no
+  fewer, not only each entry by itself. Other ones it drops.
 - The viewer SHOULD `put` what it had to make itself for a study it opened unprepared.
 
 ## 6. What will be needed, without a viewer

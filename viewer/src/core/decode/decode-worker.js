@@ -352,11 +352,12 @@ export function createDecodeHandler(env) {
     },
     // A slide's levels, tile layouts, LABEL/OVERVIEW images and optical paths from each file's compact header (the same
     // `files` as volumePlan; wasm.describeWsiLayout). The layout's inputIndex is the file's place in `files`.
+    // `seriesInstanceUid`: the series they are all of, whatever a file that a correction hasn't reached says.
     async wsiLayout(msg, using) {
       const { headers, wholeReads } = await headersOf(msg, using);
       let layout;
       try {
-        layout = wasm.describeWsiLayout(headers);
+        layout = wasm.describeWsiLayout(headers, msg.seriesInstanceUid);
       } catch (error) {
         // dcmnorm refuses a series it can't describe (several series, no instances): permanent for these files. A
         // thrown value that isn't an object can't carry a code: it becomes an Error with its text.
@@ -520,7 +521,10 @@ if (inWorker && !self.DV_DISC_WORKER) {
         if (msg.wasmModule) wasm.initSync({ module: msg.wasmModule });
         else await wasm.default();
         return createDecodeHandler({ wasm, syncSource: toSyncSource, readWhole: readAll });
-      })();
+      })().catch((error) => {
+        // Every job of this worker fails with this: it is the worker that is no good, not a file.
+        throw coded("LOCAL_WORKER_FAILED", `the decode worker could not start: ${(error && error.message) || error}`);
+      });
       return;
     }
     try {

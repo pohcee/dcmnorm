@@ -1,6 +1,7 @@
-// The headless preparer (src/prepare/) in a page that shows nothing, with its own module workers over the browser's private
-// file system (OPFS): every asset is, byte for byte, what the viewer's own source makes of the plain file in this browser;
-// no global is left behind, and no file stays locked after the jobs, after an abandoned run or after close.
+// The headless preparer (src/prepare/) in a page that shows nothing, with its own module workers over the browser's
+// private file system (OPFS): every asset is, byte for byte, what the viewer's own source makes of the plain file in
+// this browser; no global is left behind; no file stays locked after the jobs, after an abandoned run or after close; and a
+// worker whose module doesn't load is replaced.
 const { test, expect } = require("@playwright/test");
 
 const HTJ2K = "1.2.840.10008.1.2.4.201";
@@ -22,8 +23,16 @@ test.beforeAll(async () => {
     const dicom = JSON.parse(wasm.readJson(bytes, { format: "standard", keyStyle: "hex" }));
     for (const tag of Object.keys(dicom)) if (tag.startsWith("0002") || tag === "7FE00010") delete dicom[tag];
     const state = {
-      sop: flat.SOPInstanceUID, series: flat.SeriesInstanceUID, sopClass: flat.SOPClassUID, transferSyntax: flat.TransferSyntaxUID,
-      frames: Number(flat.NumberOfFrames) || 1, size: bytes.length, header: "ready", bytes: "complete", content: name, headerContent: "h",
+      sop: flat.SOPInstanceUID,
+      series: flat.SeriesInstanceUID,
+      sopClass: flat.SOPClassUID,
+      transferSyntax: flat.TransferSyntaxUID,
+      frames: Number(flat.NumberOfFrames) || 1,
+      size: bytes.length,
+      header: "ready",
+      bytes: "complete",
+      content: name,
+      headerContent: "h",
     };
     return { name, state, dicom, study: flat.StudyInstanceUID, base64: Buffer.from(bytes).toString("base64") };
   });
@@ -34,7 +43,10 @@ test.beforeEach(async ({ page }) => {
   await page.goto(`${process.env.DV_UITEST_WEB}/package.json`);
   await page.evaluate(
     async ({ studies, origin }) => {
-      const kit = { origin, studies: studies.map((s) => ({ ...s, bytes: Uint8Array.from(atob(s.base64), (c) => c.charCodeAt(0)) })) };
+      const bytesOf = (base64) => Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+      const kit = { origin, studies: studies.map((s) => ({ ...s, bytes: bytesOf(s.base64) })) };
+      kit.plan = (preparer, { state, dicom }) =>
+        preparer.plan([state], [{ sop: state.sop, dicom }], "complete");
       kit.root = await navigator.storage.getDirectory();
       const before = new Set(Object.getOwnPropertyNames(window));
       const ended = { workers: 0, terminated: 0 };
@@ -59,19 +71,22 @@ test.beforeEach(async ({ page }) => {
         await out.close();
         const half = Math.floor(bytes.length / 2);
         const part = (at, end) => ({ at, handle, offset: at, length: end - at });
+        const parts = [part(0, half), part(half, bytes.length)];
         return {
           snapshot: async () => ({ revision: 1, listing: "complete", instances: [state] }),
           async *headers() {
             yield { sop: state.sop, dicom };
           },
-          readable: async () => ({ kind: "parts", size: bytes.length, parts: [part(0, half), part(half, bytes.length)] }),
+          readable: async () => ({ kind: "parts", size: bytes.length, parts }),
         };
       };
       kit.removeAll = async () => {
         const locked = [];
         const names = [];
         for await (const name of kit.root.keys()) names.push(name);
-        for (const name of names) await kit.root.removeEntry(name).catch((error) => locked.push(`${name}: ${error.name}`));
+        for (const name of names) {
+          await kit.root.removeEntry(name).catch((error) => locked.push(`${name}: ${error.name}`));
+        }
         return locked;
       };
       kit.newGlobals = () => Object.getOwnPropertyNames(window).filter((name) => !before.has(name) && name !== "kit");
@@ -89,7 +104,7 @@ test("every asset is what the viewer's source makes of the plain file", async ({
     const made = [];
     for (const study of kit.studies) {
       const handle = await kit.handleOf(study);
-      const items = preparer.plan([study.state], [{ sop: study.state.sop, dicom: study.dicom }]);
+      const items = kit.plan(preparer, study);
       const assets = await Promise.all(items.map((item) => preparer.run(item, { handle })));
       made.push({ study, items, assets: assets.flat() });
     }
@@ -101,29 +116,40 @@ test("every asset is what the viewer's source makes of the plain file", async ({
     for (const { study, items, assets } of made) {
       const { sop, series } = study.state;
       const planned = items.flatMap((i) => i.produces);
-      out.sizes.push(planned.every((p, i) => p.bytes === assets[i].bytes.byteLength && JSON.stringify(p.key) === JSON.stringify(assets[i].key)));
+      const isPlanned = ({ key, bytes }, asset) =>
+        bytes === asset.bytes.byteLength && JSON.stringify(key) === JSON.stringify(asset.key);
+      out.sizes.push(planned.every((p, i) => isPlanned(p, assets[i])));
       out.kinds[study.name] = assets.map((a) => a.key.kind).sort();
       const source = createWasmSource({ files: [new File([study.bytes], "f")], workers: 1, frameIndexCache: false });
       const { patients } = await source.ready;
       source.selectPatient(patients[0].patientKey);
-      const ask = (action, more) => source.wsRequest(action, { studyInstanceUID: study.study, seriesInstanceUID: series, sopInstanceUID: sop, ...more });
+      const of = { studyInstanceUID: study.study, seriesInstanceUID: series, sopInstanceUID: sop };
+      const ask = async (action, more) => (await source.wsRequest(action, { ...of, ...more })).dataBytes;
+      const asBytes = (v) => new Uint8Array(v.buffer || v, v.byteOffset || 0, v.byteLength);
       const compare = (what, a, b) => {
-        const [x, y] = [a, b].map((v) => (v instanceof Uint8Array ? v : new Uint8Array(v.buffer || v, v.byteOffset || 0, v.byteLength)));
+        const [x, y] = [a, b].map(asBytes);
         if (x.length !== y.length || x.some((v, i) => v !== y[i])) out.differ.push(`${study.name}: ${what}`);
       };
       const index = P.decodeIndex(...assets.filter((a) => a.key.kind === "index").flatMap((a) => [a.meta, a.bytes]));
       for (const asset of assets) {
         const { kind } = asset.key;
-        if (kind === "thumb") compare("thumb", P.decodeThumb(asset.meta, asset.bytes).dataBytes, (await ask("studies.render", { frameIndex: 0, format: "jpeg", viewportWidth: 220, viewportHeight: 120 })).dataBytes);
-        if (kind === "volume") compare("volume", P.decodeVolume(asset.meta, asset.bytes).dataBytes, (await ask("studies.mprVolumeTexture", { targetMaxDim: 2048 })).dataBytes);
+        if (kind === "thumb") {
+          const picture = { frameIndex: 0, format: "jpeg", viewportWidth: 220, viewportHeight: 120 };
+          compare(kind, P.decodeThumb(asset.meta, asset.bytes).dataBytes, await ask("studies.render", picture));
+        }
+        if (kind === "volume") {
+          const asked = await ask("studies.mprVolumeTexture", { targetMaxDim: 2048 });
+          compare(kind, P.decodeVolume(asset.meta, asset.bytes).dataBytes, asked);
+        }
         for (let k = asset.meta.first; kind === "frames" && k < asset.meta.first + asset.meta.count; k += 1) {
           const [offset, length] = P.frameRange(asset.meta, k);
-          const frame = P.decodeFrame(asset.meta, k, asset.bytes.slice(offset, offset + length), { values: index.instances[0].frameIndex.values });
-          const asked = await ask("studies.imageTexture", { frameIndex: k });
+          const { values } = index.instances[0].frameIndex;
+          const frame = P.decodeFrame(asset.meta, k, asset.bytes.slice(offset, offset + length), { values });
           // The source gives a colour frame as it decodes; a texture of it has an alpha of 255.
-          const given = new Uint8Array(asked.dataBytes.buffer || asked.dataBytes, asked.dataBytes.byteOffset || 0, asked.dataBytes.byteLength);
-          const rgba = given.length * 4 === frame.dataBytes.length * 3 ? Uint8Array.from(frame.dataBytes, (_, i) => (i % 4 === 3 ? 255 : given[(i >> 2) * 3 + (i % 4)])) : given;
-          compare(`frame ${k}`, frame.dataBytes, rgba);
+          const given = asBytes(await ask("studies.imageTexture", { frameIndex: k }));
+          const isRgb = given.length * 4 === frame.dataBytes.length * 3;
+          const rgbaAt = (_, i) => (i % 4 === 3 ? 255 : given[(i >> 2) * 3 + (i % 4)]);
+          compare(`frame ${k}`, frame.dataBytes, isRgb ? Uint8Array.from(frame.dataBytes, rgbaAt) : given);
         }
       }
       source.close();
@@ -150,11 +176,12 @@ test("an abandoned run rejects at once, and it and close leave no file locked", 
     const preparer = kit.prepare.createPreparer({ workers: 2 });
     const study = kit.studies.find((s) => s.name === "tilted");
     const handle = await kit.handleOf(study);
-    const items = preparer.plan([study.state], { [study.state.sop]: study.dicom });
+    const items = kit.plan(preparer, study);
     const codes = [];
     for (const wait of [0, 20, 60, 120]) {
       const controller = new AbortController();
-      const runs = items.map((item) => preparer.run(item, { handle, signal: controller.signal }).then(() => "made", (e) => e.name));
+      const { signal } = controller;
+      const runs = items.map((item) => preparer.run(item, { handle, signal }).then(() => "made", (e) => e.name));
       await new Promise((r) => setTimeout(r, wait));
       controller.abort();
       codes.push(...(await Promise.all(runs)));
@@ -169,11 +196,45 @@ test("an abandoned run rejects at once, and it and close leave no file locked", 
       await new Promise((r) => setTimeout(r, 50));
       locked = await kit.removeAll();
     }
-    return { codes: [...new Set(codes)].filter((c) => c !== "made"), again: again.flat().length, items: items.flatMap((i) => i.produces).length, closed, locked, ended: kit.ended };
+    return {
+      codes: [...new Set(codes)].filter((c) => c !== "made"),
+      again: again.flat().length,
+      items: items.flatMap((i) => i.produces).length,
+      closed,
+      locked,
+      ended: kit.ended,
+    };
   });
   expect(result.codes).toEqual(["AbortError"]);
   expect(result.again).toBe(result.items);
   expect(result.closed).toBe("LOCAL_SOURCE_CLOSED");
   expect(result.locked).toEqual([]);
   expect(result.ended.terminated).toBe(result.ended.workers);
+});
+
+test("a worker whose dcmnorm-wasm doesn't load fails its item as that; the next item has another", async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const { kit } = window;
+    const { moduleWorkerFactory } = await import(`${kit.origin}/src/core/decode/module-worker.js`);
+    const broken = moduleWorkerFactory({ wasmModuleUrl: `${kit.origin}/not-there.js` });
+    const working = moduleWorkerFactory();
+    let isBroken = true;
+    const createWorker = () => (isBroken ? broken : working)();
+    const preparer = kit.prepare.createPreparer({ workers: 2, createWorker });
+    const study = kit.studies.find((s) => s.name === "tilted");
+    const handle = await kit.handleOf(study);
+    const items = kit.plan(preparer, study);
+    const run = (item) => preparer.run(item, { handle }).then(() => "made", (e) => e.code);
+    const codes = [];
+    for (const item of items) codes.push(await run(item));
+    const workers = kit.ended.workers;
+    isBroken = false;
+    const made = [];
+    for (const item of items) made.push(await run(item));
+    preparer.close();
+    return { codes: [...new Set(codes)], made: [...new Set(made)], workers, items: items.length };
+  });
+  expect(result.codes).toEqual(["LOCAL_WORKER_FAILED"]);
+  expect(result.made).toEqual(["made"]);
+  expect(result.workers).toBeLessThanOrEqual(2 * result.items);
 });

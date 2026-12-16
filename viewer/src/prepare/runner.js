@@ -1,15 +1,16 @@
-// The preparer's workers: as many lanes as it may use, each one decode worker (a decode-pool of one), started when there is
-// something for it to do. A lane whose worker fails, or is at one job for longer than `stuckMs`, is ended with that job and
-// another one takes its place; how many there are can change at any time. Jobs run by their task's priority, then in order.
+// The preparer's workers: as many lanes as it may use, each one decode worker (a decode-pool of one), started when
+// there is something for it to do. A lane whose worker fails (its module may not even have loaded), or is at one job
+// for longer than `stuckMs`, is ended with that job and its item, and the next job starts another; how many there are
+// can change at any time. Jobs run by their task's priority, then in order.
 //
-// A task is one item's jobs. No more tasks are let in than `maxMemoryBytes` has room for by their own estimates; one is always
-// let in.
+// A task is one item's jobs. No more tasks are let in than `maxMemoryBytes` has room for by their own estimates; one is
+// always let in.
 
 import { createDecodePool } from "../core/decode/decode-pool.js";
 import { coded } from "../core/decode/frame-jobs.js";
 
-// The ops that leave a worker's memory as large as a volume (wasm memory never shrinks), or that are too long to be left to
-// finish when nobody wants them any more.
+// The ops that leave a worker's memory as large as a volume (wasm memory never shrinks), or that are too long to be
+// left to finish when nobody wants them any more.
 const HEAVY_OPS = new Set(["volumeFinish", "stackPack"]);
 // What a wasm module that has trapped says: its memory can't be trusted after that.
 const TRAP_RE = /\bunreachable\b|out of (bounds|memory)|allocation failed/i;
@@ -44,7 +45,8 @@ export function createRunner({ workers, maxMemoryBytes, createWorker, clock, stu
     if (lane.job !== job) return;
     clock.clearTimeout(lane.timer);
     lane.job = null;
-    const trapped = how === "reject" && value && !value.code && TRAP_RE.test(value.message);
+    // A header job answers for each file: without a code of its own, its failure is the worker's too.
+    const trapped = how === "reject" && value && !value.code && (TRAP_RE.test(value.message) || job.op === "header");
     const broken = trapped || (how === "reject" && value && value.code === "LOCAL_WORKER_FAILED");
     if (broken) value.code = "LOCAL_WORKER_FAILED";
     if (broken || lanes.size > limit || HEAVY_OPS.has(job.op)) endLane(lane);
@@ -67,21 +69,32 @@ export function createRunner({ workers, maxMemoryBytes, createWorker, clock, stu
     );
   }
 
+  function addLane() {
+    const lane = { pool: createDecodePool({ workers: 1, createWorker }), job: null, timer: null };
+    lanes.add(lane);
+    return lane;
+  }
+
   function pump() {
     if (closed) return;
     for (const lane of [...lanes]) if (!lane.job && lanes.size > limit) endLane(lane);
     while (queue.length) {
-      let lane = [...lanes].find((l) => !l.job);
-      if (!lane) {
-        if (lanes.size >= limit) return;
-        lane = { pool: createDecodePool({ workers: 1, createWorker }), job: null, timer: null };
-        lanes.add(lane);
+      const idle = [...lanes].find((lane) => !lane.job);
+      if (!idle && lanes.size >= limit) return;
+      const job = takeFirst(queue);
+      try {
+        start(idle || addLane(), job);
+      } catch (error) {
+        const why = (error && error.message) || error;
+        const failure = coded("LOCAL_WORKER_FAILED", `no worker could be started: ${why}`);
+        job.reject(failure);
+        leave(job.task, failure);
       }
-      start(lane, takeFirst(queue));
     }
   }
 
   function admit() {
+    if (closed) return;
     while (waiting.length) {
       const used = [...tasks].reduce((n, task) => n + task.bytes, 0);
       const next = waiting.reduce((best, entry) => (best && before(best, entry) < 0 ? best : entry), null);
@@ -128,7 +141,7 @@ export function createRunner({ workers, maxMemoryBytes, createWorker, clock, stu
   }
 
   return {
-    /** A task for work of about `bytes` -> Promise, when there is room for it. `task` is known before that, to leave it. */
+    /** {task, admitted}: a task for work of about `bytes`, and the Promise that there is room for it. */
     open(rank, bytes) {
       const task = createTask(rank, bytes);
       const admitted = new Promise((resolve, reject) => {

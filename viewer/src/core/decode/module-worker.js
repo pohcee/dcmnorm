@@ -4,7 +4,10 @@
 export function moduleWorkerFactory(opts = {}) {
   return () => {
     const worker = new Worker(new URL("./decode-worker.js", import.meta.url), { type: "module" });
-    worker.postMessage({ op: "init", ...(opts.wasmModuleUrl ? { wasmModuleUrl: opts.wasmModuleUrl } : {}), ...(opts.wasmModule ? { wasmModule: opts.wasmModule } : {}) });
+    const init = { op: "init" };
+    if (opts.wasmModuleUrl) init.wasmModuleUrl = opts.wasmModuleUrl;
+    if (opts.wasmModule) init.wasmModule = opts.wasmModule;
+    worker.postMessage(init);
     return worker;
   };
 }

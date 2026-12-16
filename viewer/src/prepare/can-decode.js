@@ -20,14 +20,15 @@ export function valueOf(dicom, tag) {
 
 const uid = (value) => String(value == null ? "" : value).replace(/\0+$/, "").trim();
 
-/** The transfer syntax of an object: what is known of it apart from the header, else what the header says; "" if neither. */
+/** An object's transfer syntax: what is known of it apart from the header, else what the header says; "" if neither. */
 export const transferSyntaxOf = (dicom, known) =>
   uid(known) || uid(valueOf(dicom, TRANSFER_SYNTAX)) || uid(valueOf(dicom, AVAILABLE_TRANSFER_SYNTAX));
 
 /**
- * canDecode(header, transferSyntax?) over a loaded dcmnorm-wasm -> true | {code: "DV_CODEC_UNSUPPORTED", detail: the transfer
- * syntax}. `header`: the object's DICOM JSON, which has no File Meta as a rule: `transferSyntax` (an InstanceState's) says it
- * then. An object without pixels only has to be readable. True too when nothing says what the transfer syntax is.
+ * canDecode(header, transferSyntax?) over a loaded dcmnorm-wasm -> true | {code: "DV_CODEC_UNSUPPORTED", detail: the
+ * transfer syntax}. `header`: the object's DICOM JSON, which has no File Meta as a rule: `transferSyntax` (an
+ * InstanceState's) says it then. An object without pixels only has to be readable. True too when nothing says what the
+ * transfer syntax is.
  */
 export function canDecodeWith(wasm) {
   const known = new Map(wasm.listTransferSyntaxes().map((ts) => [ts.uid, ts]));

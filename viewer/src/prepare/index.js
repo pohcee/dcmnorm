@@ -1,11 +1,13 @@
-// The headless half of the viewer (docs/viewer-host-contract.md 5.1 and 12; docs/viewer.md "Preparing without a viewer"):
-// what a study needs is worked out and made before anyone opens it, in a page that shows nothing, for the host to store.
-// It decodes with the viewer's own workers, messages and assembly (src/core/decode/), so an asset holds what the viewer
-// would have made from the file. No DOM, no WebGL, no globals, no network connection but for its own code.
+// The headless half of the viewer (docs/viewer-host-contract.md 5.1 and 12; docs/viewer.md "Preparing without a
+// viewer"): what a study needs is worked out and made before anyone opens it, in a page that shows nothing, for the
+// host to store. It decodes with the viewer's own workers, messages and assembly (src/core/decode/), so an asset holds
+// what the viewer would have made from the file. No DOM, no WebGL, no globals, no network connection but for its own
+// code.
 //
 // The module is ready when its import is: dcmnorm-wasm is loaded on the page too, where plan() and canDecode() ask it.
 
 import viewerCore from "../core/viewer-core/index.js";
+import { WSI_SOP_CLASS_UID } from "../core/viewer-core/series-parts.js";
 import { defaultWorkerCount } from "../core/decode/decode-pool.js";
 import { VIDEO_TRANSFER_SYNTAXES } from "../core/decode/video-ops.js";
 import {
@@ -17,7 +19,7 @@ import { loadWasmModule } from "../core/decode/wasm-module.js";
 import { encodeFrames, encodeIndex, encodeThumb, encodeVolume } from "./assets.js";
 import { canDecodeWith } from "./can-decode.js";
 import { FORMATS, THUMB_VIEWPORT, slabOf } from "./formats.js";
-import { WSI_SOP_CLASS, createPlanner } from "./plan.js";
+import { createPlanner } from "./plan.js";
 import { createRunner } from "./runner.js";
 
 export * from "./formats.js";
@@ -26,7 +28,7 @@ export { decodeFrame, decodeIndex, decodeThumb, decodeVolume, frameRange } from 
 const VC = viewerCore;
 const wasm = await loadWasmModule();
 
-/** canDecode(header, transferSyntax?) -> true | {code: "DV_CODEC_UNSUPPORTED", detail: transfer syntax} (can-decode.js). */
+/** canDecode(header, transferSyntax?) -> true | {code: "DV_CODEC_UNSUPPORTED", detail: its syntax} (can-decode.js). */
 export const canDecode = canDecodeWith(wasm);
 
 const STUCK_MS = 60 * 1000;
@@ -42,9 +44,11 @@ const KEPT_HEADERS = 1000;
 const PRIORITIES = ["interactive", "visible", "thumbnail", "next", "background"];
 
 const isVideo = (metadata) => VIDEO_TRANSFER_SYNTAXES.has(metadata && metadata.TransferSyntaxUID);
+const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const damaged = (sop, why) => coded("DV_DATA_DAMAGED", `${sop} can't be read: ${why}`);
+const mismatch = (why) => coded("DV_PLAN_MISMATCH", `the files are not what their headers said: ${why}`);
 
-// `fn` over `list`, `limit` at a time: the results in order. The first failure is the whole's, and nothing more is started.
+// `fn` over `list`, `limit` at a time: the results in order. The first failure is the whole's; nothing more is started.
 async function eachOf(list, limit, fn) {
   const out = new Array(list.length);
   let next = 0;
@@ -68,14 +72,14 @@ async function eachOf(list, limit, fn) {
 const chunks = (list, size) =>
   Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, (i + 1) * size));
 
-// A worker's answer to a header that isn't one: the bytes are still arriving, the storage fails, or the file is no good.
+// A worker's answer to a header that isn't one, when another try may end otherwise: the bytes are still arriving or the
+// storage fails.
 function headerFailure(result) {
   if (result.kind === "pending") {
     const { id, needBytes } = result;
     return coded("DV_DATA_PENDING", `${needBytes} bytes of ${id} are needed`, { needBytes });
   }
   if (result.reason === "storage") return coded("DV_STORAGE_FAILED", `the stored file of ${result.id} can't be read`);
-  if (result.reason === "too_big") return coded("LOCAL_FILE_TOO_LARGE", `${result.id} is too large to be read whole`);
   return null;
 }
 
@@ -90,9 +94,9 @@ const count = (value, fallback) =>
   value != null && Number.isFinite(Number(value)) ? Math.max(0, Math.floor(Number(value))) : fallback;
 
 /**
- * A preparer (docs/viewer-host-contract.md 5.1). opts: workers? (default: the cores less two, at most 8), maxMemoryBytes?
- * (what the running items may take together, by estimate; 512 MiB), maxVolumeBytes? (1 GiB, as the viewer's source). For
- * tests: createWorker? (decode-pool.js), clock? ({setTimeout, clearTimeout}).
+ * A preparer (docs/viewer-host-contract.md 5.1). opts: workers? (default: the cores less two, at most 8),
+ * maxMemoryBytes? (what the running items may take together, by estimate; 512 MiB), maxVolumeBytes? (1 GiB, as the
+ * viewer's source). For tests: createWorker? (decode-pool.js), clock? ({setTimeout, clearTimeout}).
  */
 export function createPreparer(opts = {}) {
   const maxVolumeBytes = positive(opts.maxVolumeBytes, DEFAULT_MAX_VOLUME_BYTES);
@@ -106,7 +110,7 @@ export function createPreparer(opts = {}) {
   });
   const plan = createPlanner(wasm, { maxVolumeBytes });
 
-  // ---- a file's header and frame index, shared by the items that need it ------------------------------------------------
+  // ---- a file's header and frame index, shared by the items that need it --------------------------------------------
 
   const kept = new Map(); // "<sop> <content>" -> header result, the one used last at the end
   const reading = new Map(); // the same key -> {promise, task, users}
@@ -120,8 +124,9 @@ export function createPreparer(opts = {}) {
   async function readHeader(job, sop, readable, more = {}) {
     const items = [{ id: sop, path: sop, readable }];
     const [result] = await job("header", { items, wholeReadMaxBytes: WHOLE_READ_MAX_BYTES, ...more });
-    if (result.kind !== "dicom") throw headerFailure(result) || damaged(sop, result.reason || result.kind);
-    return result;
+    if (result.kind === "dicom") return result;
+    if (result.reason === "too_big") throw coded("LOCAL_FILE_TOO_LARGE", `${sop} is too large to be read whole`);
+    throw headerFailure(result) || damaged(sop, result.reason || result.kind);
   }
 
   // An instance as the decode jobs take it: {id, readable, size, metadata, frameIndex, key}.
@@ -174,9 +179,9 @@ export function createPreparer(opts = {}) {
   const FRAME = { output: "pixels", icc: "apply", wholeReadMaxBytes: WHOLE_READ_MAX_BYTES };
   const frameOf = (task, record, k) => decoded(task, record, "frame", () => frameMessage(record, k, FRAME));
 
-  // ---- the kinds --------------------------------------------------------------------------------------------------------
+  // ---- the kinds ----------------------------------------------------------------------------------------------------
 
-  async function makeFrames(task, handle, produces, from) {
+  async function makeFrames(task, handle, { produces }, from) {
     const record = await recordOf(task, handle, from[0]);
     const out = [];
     for (const { key } of produces) {
@@ -187,7 +192,7 @@ export function createPreparer(opts = {}) {
     return out;
   }
 
-  async function makeThumb(task, handle, [{ key, bytes }], from) {
+  async function makeThumb(task, handle, { produces: [{ key, bytes }] }, from) {
     const record = await recordOf(task, handle, from[0]);
     const { metadata } = record;
     const size = fitDimensionsToViewport(metadata.Columns, metadata.Rows, THUMB_VIEWPORT.width, THUMB_VIEWPORT.height);
@@ -197,12 +202,16 @@ export function createPreparer(opts = {}) {
     return [{ key, ...encodeThumb(rendered, bytes) }];
   }
 
-  // The series as the viewer's source has it: buildStudyMetadata over its rows, its images in that order.
-  function seriesOf(records) {
-    const [series] = VC.buildStudyMetadata("", records.map((r) => ({ filePath: r.id, metadata: r.metadata }))).series;
+  // The series `uid` as the viewer's source has it: buildStudyMetadata over its rows, its images in that order. The
+  // series is the host's: the files of one whose UID was corrected may still name another, or several.
+  function seriesOf(records, uid) {
+    const sorted = [...records].sort((a, b) => bySopFile(a.id, b.id));
+    const rows = sorted.map((r) => ({ filePath: r.id, metadata: { ...r.metadata, SeriesInstanceUID: uid } }));
+    const [series] = VC.buildStudyMetadata("", rows).series;
     const byId = new Map(records.map((r) => [r.id, r]));
+    const recordOfRow = (metadata) => byId.get(metadata.filePath);
     const images = series.instances.filter((metadata) => VC.isRenderableImageInstance({ metadata }));
-    return { series, images, records: images.map((metadata) => byId.get(metadata.filePath)) };
+    return { series, images, records: images.map(recordOfRow), members: series.instances.map(recordOfRow) };
   }
 
   const planJob = (task, records) =>
@@ -210,27 +219,38 @@ export function createPreparer(opts = {}) {
       throw decodeFailure(records[0].id, error);
     });
 
-  async function makeVolume(task, handle, [{ key }], from) {
+  // The volume's size has to be the one planned: what else comes out was made of other slices than the host was told.
+  function checkVolumeSize(volumePlan, targetMaxDim, { size, produces: [{ bytes }] }) {
+    const made = wasm.finishedVolumeSize(volumePlan, targetMaxDim);
+    const sides = ({ width, height, depth }) => `${width}x${height}x${depth}`;
+    if (size && sides(size) !== sides(made)) throw mismatch(`a volume of ${sides(made)}, planned ${sides(size)}`);
+    const made16 = made.width * made.height * made.depth * 2;
+    if (made16 !== bytes) throw mismatch(`a volume of ${made16} bytes, planned ${bytes}`);
+  }
+
+  async function makeVolume(task, handle, item, from) {
+    const [{ key }] = item.produces;
     const all = await eachOf(from, JOBS_AT_ONCE, (source) => recordOf(task, handle, source));
-    const { series, images, records } = seriesOf(all);
+    const { series, images, records } = seriesOf(all, key.uid);
     checkVolumeImages(images, { isVideo, maxBytes: maxVolumeBytes });
+    const targetMaxDim = key.params === undefined ? undefined : Number(key.params);
     const volumePlan = await planJob(task, records);
+    checkVolumeSize(volumePlan, targetMaxDim, item);
     const layers = volumePlan.slices.map(({ file, frame }) => ({ record: records[file], frameIndex: frame }));
     const results = await eachOf(layers, JOBS_AT_ONCE, (layer) => frameOf(task, layer.record, layer.frameIndex));
     const window = VC.resolveDefaultWindowOptions({}, series.instances[0]);
-    const targetMaxDim = key.params === undefined ? undefined : Number(key.params);
     const finish = { window, targetMaxDim, maxBytes: maxVolumeBytes, job: task.job };
     return [{ key, ...encodeVolume(await volumeTexture(volumePlan, layers, results, finish)) }];
   }
 
-  // Each instance's header with the host's merged into it: unlike recordOf's, which is the file's and goes into no asset.
+  // Each instance's header with the host's merged into it: recordOf's is the file's alone, and goes into no asset.
   async function mergedHeaders(task, handle, from) {
     const dicom = new Map();
     for await (const header of handle.headers(from.map((f) => f.sop))) {
       dicom.set(header.sop, header.dicom);
       if (task.over) throw task.over;
     }
-    const missing = from.find((f) => !dicom.get(f.sop));
+    const missing = from.find((f) => !isObject(dicom.get(f.sop)));
     if (missing) throw coded("DV_DATA_PENDING", `there is no header of ${missing.sop} yet`);
     const results = await eachOf(chunks(from, HEADERS_PER_JOB), JOBS_AT_ONCE, async (chunk) => {
       const items = await Promise.all(chunk.map(async ({ sop, content }) => {
@@ -253,13 +273,13 @@ export function createPreparer(opts = {}) {
       throw error;
     });
 
-  async function makeIndex(task, handle, [{ key, bytes }], from) {
+  async function makeIndex(task, handle, { produces: [{ key, bytes }] }, from) {
     const headers = (await mergedHeaders(task, handle, from)).sort((a, b) => bySopFile(a.id, b.id));
     const readable = headers.filter((h) => h.kind === "dicom");
     const instances = headers.map(({ id, kind, reason, size, metadata, frameIndex }) =>
       kind === "dicom" ? { sop: id, size, metadata, frameIndex } : { sop: id, unreadable: reason || kind });
-    const none = { series: null, images: [], records: [] };
-    const { series, images, records } = readable.length ? seriesOf(readable) : none;
+    const none = { images: [], records: [], members: [] };
+    const { images, records, members } = readable.length ? seriesOf(readable, key.uid) : none;
     let volumePlan = null;
     let makesVolume = true;
     try {
@@ -272,9 +292,9 @@ export function createPreparer(opts = {}) {
       if (planned) volumePlan = { sops: records.map((r) => r.id), plan: planned };
     }
     let slide = null;
-    if (images.length && images.every((m) => m.SOPClassUID === WSI_SOP_CLASS)) {
-      const members = series.instances.map((m) => readable.find((h) => h.id === m.filePath));
-      const message = { files: headerFiles(members), wholeReadMaxBytes: WHOLE_READ_MAX_BYTES };
+    if (images.length && images.every((m) => m.SOPClassUID === WSI_SOP_CLASS_UID)) {
+      const files = headerFiles(members);
+      const message = { files, seriesInstanceUid: key.uid, wholeReadMaxBytes: WHOLE_READ_MAX_BYTES };
       const layout = await unlessRefused(task.job("wsiLayout", message));
       if (layout) slide = { layout, sopByInputIndex: members.map((h) => h.id) };
     }
@@ -282,9 +302,8 @@ export function createPreparer(opts = {}) {
   }
 
   const MAKERS = { index: makeIndex, thumb: makeThumb, frames: makeFrames, volume: makeVolume };
-  // What an item takes while it runs, as a multiple of what it produces.
-  const MEMORY = { index: 4, thumb: 1, frames: 2, volume: 5 };
-  const THUMB_MEMORY = 32 * 1024 * 1024; // the frame behind it
+  // What an item that doesn't say takes while it runs, as a multiple of what it produces.
+  const MEMORY = { index: 4, thumb: 1000, frames: 2, volume: 5 };
 
   function sourcesOf(item, snapshot) {
     const listed = new Map((item.from || []).map((f) => [f.sop, f]));
@@ -305,7 +324,13 @@ export function createPreparer(opts = {}) {
     if (unnamed) throw coded("DV_DATA_PENDING", `there is no header of ${unnamed.sop} yet`);
     const named = from.map(({ sop, content, headerContent }) =>
       kind === "index" ? { sop, content, headerContent } : { sop, content });
-    const made = await MAKERS[kind](task, handle, item.produces, named);
+    const made = await MAKERS[kind](task, handle, item, named);
+    made.forEach(({ key, bytes }, i) => {
+      const planned = item.produces[i].bytes;
+      // An index is as long as it has to be.
+      if (bytes.byteLength === planned || (kind === "index" && bytes.byteLength > planned)) return;
+      throw mismatch(`${bytes.byteLength} bytes for ${kind} ${key.params || key.uid}, planned ${planned}`);
+    });
     return made.map(({ key, meta, bytes }) => ({ key, format: FORMATS[kind], from: named, meta, bytes }));
   }
 
@@ -324,13 +349,16 @@ export function createPreparer(opts = {}) {
     /** The formats this build makes, by kind. A kind that isn't in it isn't made. */
     formats: () => ({ ...FORMATS }),
 
-    /** What is worth preparing (plan.js). `headers`: an iterable of {sop, dicom}, or the DICOM JSON by SOP Instance UID. */
+    /**
+     * What is worth preparing (plan.js). `headers`: an iterable of {sop, dicom}, or the DICOM JSON by SOP Instance UID.
+     * `listing`: the study's, as its state says it: an index and a volume are planned from a "complete" one only.
+     */
     plan,
 
     /**
-     * Makes what `item` (plan's, or with part of its `produces`) says -> its assets, in that order. opts: handle (the study's
-     * StudyHandle: readable, for an index headers, and snapshot for an instance planned without a `content`), priority? (a
-     * demand's; "background"), signal? (rejects with its reason, at once).
+     * Makes what `item` (plan's, or with part of its `produces`) says -> its assets, in that order. opts: handle (the
+     * study's StudyHandle: readable, for an index headers, and snapshot for an instance planned without a `content`),
+     * priority? (a demand's; "background"), signal? (rejects with its reason, at once).
      */
     async run(item, { handle, priority = "background", signal } = {}) {
       check(item);
@@ -338,7 +366,7 @@ export function createPreparer(opts = {}) {
       const bytes = item.produces.reduce((n, p) => n + p.bytes, 0);
       const { kind } = item.produces[0].key;
       const rank = PRIORITIES.includes(priority) ? PRIORITIES.indexOf(priority) : PRIORITIES.length - 1;
-      const { task, admitted } = runner.open(rank, bytes * MEMORY[kind] + (kind === "thumb" ? THUMB_MEMORY : 0));
+      const { task, admitted } = runner.open(rank, positive(item.memoryBytes, bytes * MEMORY[kind]));
       let abort;
       // Rejects when the task is left from outside: what waits for the host or for shared work ends with it.
       task.ended = new Promise((_, reject) => {
@@ -359,7 +387,7 @@ export function createPreparer(opts = {}) {
       }
     },
 
-    /** {workers?, maxMemoryBytes?}, also while it works: fewer workers finish what they are at first; 0 workers: a pause. */
+    /** {workers?, maxMemoryBytes?}, also while it works: fewer workers finish what they are at; 0 workers: a pause. */
     setLimits({ workers, maxMemoryBytes } = {}) {
       runner.setLimits({ workers: count(workers), maxMemoryBytes: positive(maxMemoryBytes) });
     },

@@ -254,7 +254,9 @@ or WebGL and sets no global. It is an ES module that loads dcmnorm-wasm as it is
 import { createPreparer, canDecode } from "./src/prepare/index.js";
 
 const preparer = createPreparer({ workers: 2, maxMemoryBytes: 512 * 1024 * 1024 });
-for (const item of preparer.plan(instances, headers)) {   // InstanceState[], and [{sop, dicom}], a Map or an object by SOP
+const { listing, instances } = await handle.snapshot();
+// headers: [{sop, dicom}], a Map or an object by SOP
+for (const item of preparer.plan(instances, headers, listing)) {
   const assets = await preparer.run(item, { handle, signal }); // [{key, format, from, meta, bytes}]
 }
 preparer.setLimits({ workers: 1 }); // at any time; 0 is a pause
@@ -267,12 +269,19 @@ preparer.close();
 | `maxMemoryBytes` | 512 MiB | What the items that run may take together, by estimate. One item always runs. |
 | `maxVolumeBytes` | 1 GiB | A larger volume is not planned. |
 
-An item is `{produces: [{key, bytes}], needs, savesMs, from}`. `run` gives exactly `produces`, in that order; take entries out
-of `produces` to make only the rest of it. `bytes` is exact, but for an `index` whose headers are far larger than the host's
-JSON says (it is then as large as it has to be). The handle needs `readable(sop)`, `headers(sops)` for an index, and
+An item is `{produces: [{key, bytes}], needs, savesMs, memoryBytes?, size?, from}`. `run` gives exactly `produces`, in
+that order; take entries out of `produces` to make only the rest of it. `bytes` is exact, but for an `index` whose headers are far
+larger than the host's JSON says (it is then as large as it has to be). The handle needs `readable(sop)`, `headers(sops)` for an index, and
 `snapshot()` for an item planned when an instance's `content` was not known. `priority` is a demand's (`"background"` by
 default). Plan again when more headers are there: an instance without one is left out, and an `index` needs the header and
-the `headerContent` of every instance of its series.
+the `headerContent` of every instance of its series. An `index` and a `volume` are planned only when `listing` is
+`"complete"`, the study's own word for it; without that argument they are not.
+
+An instance that failed is left out of `from`. When it arrives later, the same keys are planned with another `from`: a
+stored asset stands for an item only when the two are the same as a whole. The series of an instance is its
+`InstanceState`'s, also when the files name another one. An instance whose header can't be true (more frames than its file
+can hold, no possible size) has no frames planned, and the rest of the study is planned as ever. A file too large to be
+read whole is an unreadable instance in its series' index.
 
 | Kind | Key | Holds | Read with |
 | --- | --- | --- | --- |
@@ -281,16 +290,19 @@ the `headerContent` of every instance of its series.
 | `frames/1` | SOP, `params`: `"<first frame>+<count>"` | decoded samples (uint16 or int16 stored values, RGBA8 for colour) of at most 16 MiB of frames, one after the other with a fixed stride | `frameRange(meta, k)` gives the [offset, length] of frame `k`; `decodeFrame(meta, k, thoseBytes, {values})` |
 | `volume/1` | series, `params`: `"2048"` if downsampled to that | the finished volume, where it isn't the frames in order: tilted, unevenly spaced, or larger than 2048 on a side | `decodeVolume(meta, bytes)` |
 
-`values` is the instance's `frameIndex.values` from its index. Patient, study and series attributes are in no asset but the
-index.
+`values` is the instance's `frameIndex.values` from its index; a grey frame can't be read without them. Each of these
+functions checks the asset against its `meta` and throws `DV_ASSET_INVALID` for one that is cut short or damaged.
+`frameRange(meta, k, size)` also checks the size of the whole stored asset, before any of it is read. Patient, study and
+series attributes are in no asset but the index.
 
 Not planned, so these are still decoded from the file when a study opens: frames that decode about as fast as a copy is read
 (uncompressed, deflated, RLE, 8-bit and 12-bit JPEG), images with an overlay plane, colour JPEG baseline, the tiles of a whole
 slide image, and videos. `formats()` has no `video`.
 
 `run` rejects with `DV_DATA_PENDING` (bytes or a header that aren't there yet; `needBytes` where it is known),
-`DV_STORAGE_FAILED`, `DV_DATA_DAMAGED`, `LOCAL_WORKER_FAILED` (the worker crashed, or was at one job for 60 s; it is replaced),
-`LOCAL_SOURCE_CLOSED` (after `close()`), or the signal's reason.
+`DV_STORAGE_FAILED`, `DV_DATA_DAMAGED`, `DV_PLAN_MISMATCH` (the files are not what their headers said: plan again),
+`LOCAL_FILE_TOO_LARGE`, `LOCAL_WORKER_FAILED` (the worker didn't start, crashed, or was at one job for 60 s; the next item
+gets another), `LOCAL_SOURCE_CLOSED` (after `close()`), or the signal's reason.
 
 `canDecode(header, transferSyntax?)` says from the header alone whether an object can be shown: `true`, or
 `{code: "DV_CODEC_UNSUPPORTED", detail: <transfer syntax>}`. A DICOM JSON header has no File Meta as a rule, so pass the
@@ -669,7 +681,8 @@ A host source with the `movie` capability makes a multi-frame image's movie itse
 unless the pane is inverted. From a source without it, and in 3D, the browser encodes.
 
 A host page with its own markup needs the two scripts of `viewer/app/index.html`, `src/viewer/movie-save.js` and
-`src/core/movie/movie-encoder.js`: without the first there is no Save Movie, also not for a source with `movie`.
+`src/core/movie/movie-encoder.js`: without the first there is no Save Movie, also not for a source with `movie`. It needs
+the module script `src/core/viewer-core/register.js` in any case: the series list is built with it.
 
 The encoder is behind `viewer/src/core/movie/movie-writer.js`, the only file that knows `MovieWriter`.
 
