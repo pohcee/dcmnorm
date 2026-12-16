@@ -684,7 +684,9 @@ document that is the only instance of its series.
   the wheel. An event with no vertical movement (a horizontal swipe, Shift+wheel) does nothing, in any tool (Zoom, MPR and 3D too). A Scroll drag is
   unchanged. A series the reader chose (the wheel, the next and previous series buttons, a thumbnail, a report's image
   reference, a key image, a measurement of the Findings tab) stays in its pane when a host's reading station resolves
-  later and the protocol is fitted again. `src/viewer/wheel-series.js`.
+  later and the protocol is fitted again, as long as that pane exists: a layout with fewer panes removes the others
+  with what they show. The same goes for MPR or 3D the reader opened in a pane the protocol hung without it, and for
+  an overlay the reader fused or removed. `src/viewer/wheel-series.js`.
 - **Reference lines.** Linked panes draw only the reference line of the pane last scrolled, or last clicked with the
   crosshair, and that pane draws none. Until a pane is scrolled or clicked, and again when that pane leaves the link, the
   source is the active pane. "Lines from every pane" in the Link panel (off) draws every pane's line in every other.
