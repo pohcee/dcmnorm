@@ -981,3 +981,26 @@ fn more_frames_than_the_pixel_data_holds_are_refused() {
 fn source_of(layout: &Layout) -> InMemDicomObject {
     source(layout, &BTreeSet::new(), false)
 }
+
+/// Where the frames of such a file lie on the matrix can't be told.
+#[test]
+fn an_image_with_a_matrix_that_says_it_is_not_tiled_is_refused() {
+    let dir = Dir::new("not-tiled");
+    let source = dir.path("source.dcm");
+    for organization in ["3D", "3D_TEMPORAL"] {
+        let object = small_frames(4, Some(16), Some(organization));
+        write_dataset_as_dicom_file(object, &source, EXPLICIT).unwrap();
+        assert_refused(&dir, &source, organization);
+    }
+    // Each frame is all of the matrix, or nothing says that the file is not tiled.
+    for (matrix, organization, covered) in [(8, Some("3D"), 4), (16, None, 1)] {
+        let object = small_frames(4, Some(matrix), organization);
+        write_dataset_as_dicom_file(object, &source, EXPLICIT).unwrap();
+        let output = dir.path("output.dcm");
+        let file = run(&["--redact-box", "2,2,3,3"], &source, &output);
+        std::fs::write(&output, file.unwrap()).unwrap();
+        let pixels = Slide::pixels(&read_dicom_file(&output).unwrap());
+        let painted = pixels.chunks(64).filter(|frame| frame.contains(&0));
+        assert_eq!(painted.count(), covered);
+    }
+}

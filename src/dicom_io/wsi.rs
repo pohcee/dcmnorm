@@ -1223,6 +1223,13 @@ pub(super) fn tile_places(object: &DefaultDicomObject) -> Result<Option<TilePlac
             "it has no TotalPixelMatrixColumns or no TotalPixelMatrixRows",
         ));
     }
+    let has_tiles = level.total_columns > level.tile_columns || level.total_rows > level.tile_rows;
+    if has_tiles && !matches!(declared.as_str(), "" | "TILED_FULL" | "TILED_SPARSE") {
+        return Err(unknown(&format!(
+            "its total pixel matrix is larger than a frame, but its DimensionOrganizationType is \
+             {declared}"
+        )));
+    }
 
     let per_frame = items(object, tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE);
     let shared =
