@@ -335,8 +335,8 @@ replace the whole-file `frameTexture`, `stackTexture` and `volumeTexture`), and 
 | A `storage` made for another major version of the [host contract](viewer-host-contract.md) | `mount()` rejects with `code: "DV_CONTRACT_MISMATCH"`, before anything is drawn. |
 | Any other `storage`: this version can't open a study from one yet | `mount()` rejects with `code: "DV_UNSUPPORTED"`. |
 | The element is shown turned, skewed, mirrored or in perspective | `mount()` rejects with `code: "DV_UNSUPPORTED"`. |
-| A script or the styles of the viewer can't be loaded, or don't arrive within a minute | `mount()` rejects with `code: "DV_LOAD_FAILED"`, and the element says so until the next `mount`. |
-| No decode worker can be started: its script, its modules or the wasm file can't be loaded, or it doesn't answer within a minute | `opened` rejects with `code: "DV_WORKERS_UNAVAILABLE"`. |
+| A script or the styles of the viewer can't be loaded, or none of them arrives for a minute | `mount()` rejects with `code: "DV_LOAD_FAILED"`, and the element says so until the next `mount`. |
+| No decode worker can be started: its script, its modules or the wasm file can't be loaded, or nothing of them arrives for a minute. Or two workers in a row fail, or are silent, at the same step of opening | `opened` rejects with `code: "DV_WORKERS_UNAVAILABLE"`; `cause` says which. |
 | No study in the provider or source could be opened | `opened` rejects with `code: "DV_NO_STUDIES"`. |
 | The provider's `list()`/`readable()` threw, reading failed, the source's factory threw, or its `ready` rejected | `opened` rejects with `code: "DV_PROVIDER_FAILED"`; `cause` is the original error. |
 | `close()` before a study opened | `opened` rejects with an `AbortError`. |
@@ -348,7 +348,14 @@ until `close()`.
 `DV_LOAD_FAILED` and `DV_WORKERS_UNAVAILABLE` are the connection's fault, not the study's. What was refused has been asked
 for twice by then, half a second apart. Call `mount` again (after `close()`, if there is a session): nothing remembers the
 failure, and the page needs no reload. While some of the decode workers start, the study opens with those. An `import()` of
-`src/index.js` itself that fails is the page's to catch and repeat.
+`src/index.js` itself that fails is the page's to catch and repeat. In one case the message asks for a reload: when the
+browser lets go of scripts that had arrived and can't get them again while they run.
+
+Only silence has a limit. A slow line that keeps delivering opens the study however long it takes, and the page says so
+meanwhile ("Loading the viewer...", with the megabytes of the wasm file). A read of the study's files has no limit either:
+a provider whose `readable()` or stream never ends is the host's to end. The page loads and compiles the wasm file once and
+gives it to its workers. Where its policy has no `connect-src` or `wasm-unsafe-eval` for that, each worker loads it, under
+the policy of its own script.
 
 ## Prior studies
 
@@ -423,7 +430,8 @@ of one spine level (`spineNames`), for a host that checks code of its own agains
 
 `dcmnorm-viewer/prepare` (`viewer/src/prepare/index.js`) does the work of opening a study before anyone opens it, in a page that
 shows nothing, and gives the results to the host to store. It uses the viewer's own decode workers and assembly, has no DOM
-or WebGL and sets no global. It is an ES module that loads dcmnorm-wasm as it is imported. The contract is
+or WebGL and sets no global. It is an ES module that loads dcmnorm-wasm as it is imported. When that fails, the import works
+all the same, and `createPreparer` and `canDecode` throw `DV_LOAD_FAILED` until `await load()` has worked. The contract is
 [viewer-host-contract.md](viewer-host-contract.md) 5.1, 5.2 and 12.
 
 ```js
@@ -477,8 +485,8 @@ slide image, and videos. `formats()` has no `video`.
 
 `run` rejects with `DV_DATA_PENDING` (bytes or a header that aren't there yet; `needBytes` where it is known),
 `DV_STORAGE_FAILED`, `DV_DATA_DAMAGED`, `DV_PLAN_MISMATCH` (the files are not what their headers said: plan again),
-`LOCAL_FILE_TOO_LARGE`, `LOCAL_WORKER_FAILED` (the worker crashed on the item, or was at one job for 60 s; the next item
-gets another), `DV_WORKERS_UNAVAILABLE` (no worker could be started, which says nothing of the item; the next `run` tries
+`LOCAL_FILE_TOO_LARGE`, `LOCAL_WORKER_FAILED` (the worker crashed on the item, or was silent at one job for 60 s, not counting
+a read of the files; the next item gets another), `DV_WORKERS_UNAVAILABLE` (no worker could be started, which says nothing of the item; the next `run` tries
 again; exported as `WORKERS_UNAVAILABLE`), `LOCAL_SOURCE_CLOSED` (after `close()`), or the signal's reason.
 
 Idle workers stay for the next item. `setLimits({ workers: 0 })` ends them at once, and a busy one after its job; `close()`
