@@ -434,7 +434,7 @@ async function partialMultiframe(kit) {
   if (!whole) page.open(1);
   await kit.shows(levels[whole], "the next frame, once all of the object is there");
   await kit.whole();
-  if (!whole) kit.untested(`the storage doesn't say that a part of an object is there (${given} of ${size} bytes were: it says "${state.bytes}"${state.available ? `, ${state.available} bytes` : ""}). It may; a large object is then shown only when all of it has come`);
+  if (!whole) kit.untested(`the storage didn't say within ${EVENT_MS / 1000} s that a part of an object is there (${given} of ${size} bytes were: it says "${state.bytes}"${state.available ? `, ${state.available} bytes` : ""}). It may; a large object is then shown only when all of it has come`);
 }
 
 async function objectsAdded(kit) {
