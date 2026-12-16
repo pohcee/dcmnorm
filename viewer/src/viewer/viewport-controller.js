@@ -2479,7 +2479,7 @@ class ViewportController {
     const metadata = selected && this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
     if (!metadata) return null;
     const frameIndex = this.selectedFrameIndex || 0;
-    return { selected, metadata, frameIndex, imageKey: `${selected.sopInstanceUID}:${frameIndex}` };
+    return { selected, metadata, frameIndex, imageKey: `${selected.sopInstanceUID}:${frameIndex}${this._contentMark(selected)}` };
   }
 
   _tissueBoxFor(imageKey) {
@@ -2596,7 +2596,7 @@ class ViewportController {
   // above the background), else this render's OPFS copy. Null when there is none yet (a GPU-only paint): the next
   // server paint of the image tries again.
   async _serverRenderForTissueBox(selected, frameIndex) {
-    const prefix = `${selected.sopInstanceUID}:f${frameIndex}`;
+    const prefix = DV.getFrameCacheKey(selected.sopInstanceUID, frameIndex, null, null);
     const cache = (this.studyStore && this.studyStore.seriesImageCache) || {};
     const key = cache[prefix] ? prefix : Object.keys(cache).find((k) => k === prefix || k.startsWith(`${prefix}:`));
     if (key && cache[key] && cache[key].imageSrc) return { url: cache[key].imageSrc };

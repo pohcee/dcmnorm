@@ -88,7 +88,10 @@ class StudyArrival {
   _changed({ studyUid, layout, summary, replaced, reread, arrived, failed }) {
     if (this.closed) return;
     this._states.delete(studyUid);
-    if (replaced.size) this._tell("replaced", { studyUid, sops: replaced });
+    if (replaced.size) {
+      this._tell("replaced", { studyUid, sops: replaced });
+      this.studyStore.dropReplacedPictures(replaced);
+    }
     this.refresh();
     const waiting = this._waiting.get(studyUid) || { reload: false, sops: new Set() };
     waiting.reload = waiting.reload || layout || summary || replaced.size > 0 || reread.size > 0;
