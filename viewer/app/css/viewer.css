@@ -2042,7 +2042,7 @@ body {
 }
 
 /* What differs is the end of its row: that one wraps where the pane is too narrow for it. */
-.pane-low .viewport-hud .hud-patient > .patient-differs {
+.pane-low .viewport-hud .hud-patient > :is(.patient-differs, .patient-unsaid) {
   white-space: normal;
 }
 
