@@ -2995,6 +2995,7 @@
 .dv-viewer:not(#_) .viewport-hud .hud-link[data-group="C"] { color: var(--link-group-C); }
 .dv-viewer:not(#_) .viewport-hud .hud-link[data-group="none"] { color: #8b949e; font-weight: 400; border-style: dashed; }
 .dv-viewer:not(#_) .viewport-hud .hud-prior { color: #ffb547; font-weight: 600; letter-spacing: 0.02em; }
+.dv-viewer:not(#_) .viewport-hud .hud-prior[title] { pointer-events: auto; }
 .dv-viewer:not(#_) .viewport-hud .hud-patient { color: #ffb547; font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
 .dv-viewer:not(#_) .pane-low .viewport-hud-top-left:has(> .hud-patient:not(.hidden)) { display: flex; flex-direction: column; max-width: calc(100% - 12px); }
 .dv-viewer:not(#_) .pane-low .viewport-hud .hud-patient { order: -1; pointer-events: auto; }

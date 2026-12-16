@@ -466,13 +466,80 @@ for (const refusal of ["DV_ACCESS_DENIED", "DV_STUDY_NOT_FOUND"]) {
     }, refusal);
     await open(page);
     await near(page, 40);
-    await expect(pane(page, 1)).toContainText("The prior study can't be shown: the host's words");
+    await expect(pane(page, 1)).toContainText(/The prior study of \S+ can't be shown: the host's words/);
     await page.waitForTimeout(500);
     expect(await page.evaluate(() => window.__s.prior.opens)).toBe(1);
     await expect(page.locator("#viewer")).not.toContainText("Trying again");
     await expect(page.locator("#viewer")).not.toContainText("No prior study to compare");
   });
 }
+
+// A third study, older than withPrior()'s, named beside it.
+const withOlder = (page, { date = "20230105", list = true } = {}) =>
+  page.evaluate(async ([studyDate, isListed]) => {
+    const s = window.__s;
+    const made = s.synthetic.syntheticStudy(3, { date: studyDate });
+    const study = s.storage.study(made.studyUid);
+    const summary = s.synthetic.summaryOf(made.studyUid, made.objects);
+    study.describe(summary);
+    s.older = { made, study, summary };
+    s.older.arrive = () => {
+      study.list(made.objects, { listing: "complete", summary });
+      return study.arriveTogether(made.objects.map((o) => o.sop));
+    };
+    if (isListed) await s.older.arrive();
+    s.storage.relate(s.made.studyUid, [s.prior.summary, summary]);
+  }, [date, list]);
+const refuse = (page, which, words) =>
+  page.evaluate(([name, said]) => {
+    const of = window.__s[name];
+    of.opens = 0;
+    of.study.before = async (call) => {
+      if (call !== "open") return;
+      of.opens += 1;
+      throw Object.assign(new Error(said), { code: "DV_ACCESS_DENIED" });
+    };
+  }, [which, words]);
+
+test("a prior that the host refuses: the next older one is hung, and its pane says that there is a newer one", async ({ page }) => {
+  await storagePage(page);
+  await whole(page);
+  await withPrior(page, undefined);
+  await withOlder(page, { list: false });
+  await refuse(page, "prior", "not for you");
+  await open(page);
+  await near(page, 40);
+  // While the older one has yet to come too.
+  await expect(pane(page, 1)).toContainText("The prior study has not arrived yet");
+  await expect(pane(page, 1)).toContainText(/The prior study of \S+ can't be shown: not for you/);
+  await page.evaluate(() => window.__s.older.arrive());
+  await near(page, 40, 1);
+  const label = pane(page, 1).locator(".hud-prior");
+  await expect(label).toHaveText(/^PRIOR \S*2023\S* \(a newer one can't be shown\)$/);
+  await expect(label).toHaveAttribute("title", /^The prior study of \S*2024\S* can't be shown: not for you$/);
+  expect(await page.evaluate(() => window.__s.prior.opens)).toBe(1);
+  // Hung anew it is the same.
+  await page.evaluate(() => window.__s.session.layout.applyProtocol("builtin:compare"));
+  await near(page, 40, 1);
+  await expect(label).toContainText("(a newer one can't be shown)");
+  expect(await page.evaluate(() => window.__s.prior.opens)).toBe(1);
+});
+
+test("priors that the host refuses one after the other: the pane says each, and none is asked for again", async ({ page }) => {
+  await storagePage(page);
+  await whole(page);
+  await withPrior(page, undefined);
+  await withOlder(page);
+  await refuse(page, "prior", "not for you");
+  await refuse(page, "older", "nor this one");
+  await open(page);
+  await near(page, 40);
+  await expect(pane(page, 1)).toContainText(/2024\S* can't be shown: not for you\s+The prior study of \S*2023\S* can't be shown: nor this one/);
+  await page.evaluate(() => window.__s.session.layout.applyProtocol("builtin:compare"));
+  await expect(pane(page, 1)).toContainText("nor this one");
+  await expect(page.locator("#viewer")).not.toContainText("No prior study to compare");
+  expect(await page.evaluate(() => [window.__s.prior.opens, window.__s.older.opens])).toEqual([1, 1]);
+});
 
 test("a prior without images says so, and takes its pane when one comes", async ({ page }) => {
   await storagePage(page);

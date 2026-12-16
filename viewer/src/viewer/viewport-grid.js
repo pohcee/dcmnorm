@@ -55,6 +55,8 @@ class ViewportGrid {
     // SurfaceManager installs when there is more than one window (every window shows the same patient). Without it the
     // main grid takes any study, and another window's panes none.
     this.studyGuard = null;
+    // (studyEntry) => { text, title } to say beside the date of a prior, or null (HangingController).
+    this.priorNote = null;
     // Optional hook called after any pane/selection change (layout, active pane, series switch).
     this.onPanesChanged = null;
     // The same for session.layout (layout-state.js), which also hears of every picture and message of a pane.
@@ -1066,9 +1068,12 @@ class ViewportGrid {
     this.controllers.forEach((controller) => {
       const entry = controller.studyEntry;
       const isOther = !!(entry && this.currentStudyUid && entry.studyInstanceUID !== this.currentStudyUid);
-      const label = isOther ? ViewportGrid.priorLabel(entry.metadata && entry.metadata.StudyDate, currentDate) : "";
+      const note = (isOther && this.priorNote && this.priorNote(entry)) || { text: "", title: "" };
+      const date = isOther ? ViewportGrid.priorLabel(entry.metadata && entry.metadata.StudyDate, currentDate) : "";
+      const label = note.text ? `${date} ${note.text}` : date;
       const $label = controller.$root.find(".hud-prior");
       if ($label.text() !== label) $label.text(label);
+      if (($label.attr("title") || "") !== note.title) $label.attr("title", note.title || null);
       $label.toggleClass("hidden", !label);
       if (DV.viewerConfig) DV.viewerConfig.paintPane(controller.$root[0], entry && entry.metadata);
     });

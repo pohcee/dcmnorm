@@ -468,7 +468,9 @@ What a reader sees while a study is arriving:
 
 The prior studies are those that `related()` names, whenever it answers. A call that failed is made again, and so is
 opening a prior that failed (not one that the host refuses): until then the pane that waits for the prior says what
-failed, never that there is none. A prior that has nothing stored yet, or no images, keeps its pane and says so until
+failed, never that there is none. When the host refuses a prior (`DV_ACCESS_DENIED`, `DV_STUDY_NOT_FOUND`), the next one
+that fits is hung in its place, and its pane says so beside the date: "PRIOR 2023-03-05 (a newer one can't be shown)",
+with the host's words in the tooltip; with no other to hang, the pane says them itself. A prior that has nothing stored yet, or no images, keeps its pane and says so until
 its first series comes. The host decides who is the same patient: only the open study and what `related()` named for it
 are shown. Where a prior's Patient ID, its issuer, the birth date or the name isn't the open study's, the prior's own
 stand in its pane (also where it is overlaid, and on another screen), in the list of studies and in the documents

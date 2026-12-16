@@ -18,6 +18,7 @@
  *  - A prior from the related search goes on screen only as the same patient (studyRefusal; with a source that has
  *    samePatient the host says who that is), on the main grid too. One that is refused says so in the panes that were for
  *    it, with the reason; a corrected header is asked about again (metadataChanged).
+ *  - A prior that the host refuses (PRIOR_REFUSED) gives way to the next one, whose pane says that there is another.
  *  - Of a source that says so (studyState) a study may have nothing to show yet: its panes stay reserved until the prior's
  *    first series comes, and seriesArrived fills what the protocol left empty.
  *  - A protocol that the viewer picks by itself has the open study on the main window (planSections' currentOnMain); one
@@ -77,6 +78,8 @@ class HangingController {
     this.priorStudy = null; // { studyUid, seriesList } once loaded
     this.priorEntry = null;
     this.priorRefused = ""; // why the prior of priorRow isn't shown, as the reader is told
+    this._hostRefused = new Map(); // studyInstanceUID -> { row, why } of the priors that the host doesn't open
+    grid.priorNote = (entry) => this.priorNote(entry);
     this.automatic = true; // whether nobody asked for this.protocol
     this._priorLoading = false;
     this._linkFromProtocol = false;
@@ -196,7 +199,7 @@ class HangingController {
     this.fit = fit;
     // The panes of a prior that is refused say so; nothing is coming for them.
     if (this.priorRefused) {
-      const refused = { empty: true, refused: this.priorRefused };
+      const refused = { empty: true, refused: this._withRefusals(this.priorRefused) };
       for (const cells of sections) cells.forEach((cell, i) => { if (cell.pending) cells[i] = refused; });
     }
     this.mainPlan = sections[0] || [];
@@ -375,8 +378,33 @@ class HangingController {
 
   // The panes that wait for a prior say why, in every window. "No prior" is said only when that is known.
   _sayReserved(message) {
-    this._reservedMessage = message;
-    this.grid.controllers.forEach((controller) => controller.isReserved && controller.showReserved(message));
+    this._reservedMessage = this._withRefusals(message);
+    this.grid.controllers.forEach((controller) => controller.isReserved && controller.showReserved(this._reservedMessage));
+  }
+
+  // The prior to hang: one that the host refused only when there is no other.
+  _choosePrior() {
+    const related = this._related || [];
+    return DV.selectPrior(this.summary, related.filter((row) => !this._hostRefused.has(row.studyInstanceUID))) || DV.selectPrior(this.summary, related);
+  }
+
+  // A line for each prior that the host refused, the newest first. -> [] while there is none.
+  _refusals() {
+    return [...this._hostRefused.values()]
+      .sort((a, b) => String(b.row.studyDate).localeCompare(String(a.row.studyDate)))
+      .map(({ row, why }) => `The prior study of ${DVDateFormat.format(row.studyDate)} can't be shown: ${why}`);
+  }
+
+  // `message`, with what the host refused before the prior that it is about.
+  _withRefusals(message) {
+    return [message, ...this._refusals()].join("\n");
+  }
+
+  // What a pane with the study `entry` says beside its date when a better prior was refused: { text, title }, or null.
+  priorNote(entry) {
+    if (!this._hostRefused.size || !this.priorStudy || entry.studyInstanceUID !== this.priorStudy.studyUid) return null;
+    const newer = [...this._hostRefused.values()].some(({ row }) => String(row.studyDate) > String(this.priorRow.studyDate));
+    return { text: `(${newer ? "a newer" : "another"} one can't be shown)`, title: this._refusals().join("\n") };
   }
 
   // The related studies could not be looked up, and are looked up again (relatedSettled).
@@ -391,7 +419,8 @@ class HangingController {
     this._related = related;
     this._reservedMessage = HangingController.RESERVED_MESSAGE;
     if (!this.entry || this._closed) return;
-    this.priorRow = DV.selectPrior(this.summary, related);
+    this.priorRow = this._choosePrior();
+    if (this.priorRow && this._hostRefused.has(this.priorRow.studyInstanceUID)) this._reservedMessage = this._refusals().join("\n");
     this._fillReserved();
   }
 
@@ -422,8 +451,20 @@ class HangingController {
     } catch (error) {
       console.warn("[hanging] prior study failed to load", error && error.message ? error.message : error);
       if (named && !this._closed && PRIOR_REFUSED.has(error && error.code)) {
-        this._sayReserved(`The prior study can't be shown: ${error.message || "it may not be opened"}`);
-        return; // _priorLoading stays set: the host's last word, it isn't asked for again
+        // The host's last word: it isn't asked for again, and the next one is hung in its place.
+        this._hostRefused.set(this.priorRow.studyInstanceUID, { row: this.priorRow, why: error.message || "it may not be opened" });
+        const next = this._choosePrior();
+        if (!this._hostRefused.has(next.studyInstanceUID)) {
+          this.priorRow = next;
+          this._sayReserved(HangingController.RESERVED_MESSAGE);
+          this._priorLoading = false;
+          this._loadPrior();
+          return;
+        }
+        this.priorRow = next;
+        this._reservedMessage = this._refusals().join("\n");
+        this.grid.controllers.forEach((controller) => controller.isReserved && controller.showReserved(this._reservedMessage));
+        return; // _priorLoading stays set: there is none to ask for
       }
       if (named && !this._closed) {
         this._sayReserved(`The prior study could not be opened: ${(error && error.message) || "it failed"}. Trying again.`);
