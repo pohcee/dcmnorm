@@ -1324,8 +1324,9 @@ class ViewportController {
   }
 
   // What is in the pane, for something that was asked of it and is done later (the pane's menu, a save): `series` is
-  // another value once the pane has another study, series or overlay, the planes of a volume instead of its images, or
-  // another patient (a corrected header); `image` once it is at another image, frame, page or plane of the same.
+  // another value once the pane has another study, series (or part of a split one) or overlay, the planes of a volume
+  // instead of its images, or another patient (a corrected header); `image` once it is at another image, frame, page or
+  // plane of the same.
   shownContent() {
     const { studyEntry, selectedSeries, mprController: mpr } = this;
     const patient = (studyEntry && studyEntry.metadata) || {};
@@ -1336,8 +1337,10 @@ class ViewportController {
       series: JSON.stringify([
         studyEntry && studyEntry.studyInstanceUID,
         patient.PatientID, patient.PatientName, patient.PatientBirthDate,
-        this.seriesIndex, selectedSeries && selectedSeries.seriesInstanceUID, this.selectedPresentationStateSopUid,
-        overlay && [overlay.studyEntry.studyInstanceUID, overlay.seriesInfo.seriesInstanceUID],
+        // By id, not by place: the list is sorted anew when the study is read again. The slide of a key object has the
+        // id of the slide's own series.
+        selectedSeries && [selectedSeries.id, selectedSeries.kosSlideOf], this.selectedPresentationStateSopUid,
+        overlay && [overlay.studyEntry.studyInstanceUID, overlay.seriesInfo.id],
         planes && (this._isVolumeRendering() ? "3d" : "mpr"),
       ]),
       image: JSON.stringify([

@@ -1083,9 +1083,13 @@
       const row = event.target.closest(".vp-ctx-item");
       if (row) activate(row);
     });
-    menu.addEventListener("mouseover", (event) => {
+    // mousemove, not mouseover: the browser sends that one for a mouse at rest too, as soon as something else is under
+    // it. On a touch screen it would close the submenu that a tap has just opened.
+    menu.addEventListener("mousemove", (event) => {
       const row = event.target.closest(".vp-ctx-item");
-      if (!row || !current) return;
+      if (!current || current.hovered === row) return;
+      current.hovered = row;
+      if (!row) return;
       if (row.getAttribute("aria-disabled") !== "true") focusRow(row);
       // A submenu row opens its submenu; any other row closes what this menu's rows opened.
       if (row._vpItem && row._vpItem.type === "submenu") openSubmenu(row);

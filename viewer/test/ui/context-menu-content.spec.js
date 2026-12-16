@@ -186,3 +186,67 @@ test("on another screen: a study that comes into its pane closes the menu there"
   }, FIRST);
   await expect(menus(two)).toHaveCount(0);
 });
+
+test("the list of series is only sorted anew: the menu stays, and its entries work", async ({ page }) => {
+  await open(page);
+  const index = () => page.evaluate(() => globalThis.DV.viewportGrid.activeController.seriesIndex);
+  // The study is read without its first series, then, with the menu open, as it is.
+  await page.evaluate(async (uid) => {
+    const { studyStore } = globalThis.DV;
+    const { source } = studyStore;
+    const first = studyStore.getEntry(uid).seriesList[0].seriesInstanceUID;
+    const ask = source.wsRequest;
+    source.wsRequest = async function (type, ...rest) {
+      const answer = await ask.call(this, type, ...rest);
+      if (type !== "studies.metadata") return answer;
+      const series = answer.metadata.series.filter((one) => one.SeriesInstanceUID !== first);
+      return { ...answer, metadata: { ...answer.metadata, series } };
+    };
+    await studyStore.reloadStudyMetadata(uid);
+    source.wsRequest = ask;
+  }, FIRST);
+  await expect.poll(index).toBe(STACK - 1);
+  await openMenu(page);
+  await page.evaluate((uid) => globalThis.DV.studyStore.reloadStudyMetadata(uid), FIRST);
+  await expect.poll(index).toBe(STACK);
+  await page.waitForTimeout(100); // some frames, in which the menu looks at the pane
+  await expect(menus(page)).toHaveCount(2);
+  await entry(page, "Mark key image").click();
+  expect(await marked(page)).toBe(1);
+});
+
+test("the other part of a split series is something else, though its series UID is the same", async ({ page }) => {
+  await open(page);
+  await page.evaluate(([uid, at]) => {
+    const { studyStore, viewportGrid } = globalThis.DV;
+    const list = studyStore.getEntry(uid).seriesList;
+    const whole = list[at];
+    list.splice(at, 1, { ...whole, id: `${whole.id}#1` }, { ...whole, id: `${whole.id}#2` });
+    return viewportGrid.activateSeriesInPane(0, uid, at);
+  }, [FIRST, STACK]);
+  await expectImage(page);
+  await openMenu(page);
+  await page.evaluate(([uid, at]) => {
+    const { studyStore, viewportGrid } = globalThis.DV;
+    void viewportGrid.activeController.loadStudySeries(studyStore.getEntry(uid), at + 1);
+  }, [FIRST, STACK]);
+  await expect(menus(page)).toHaveCount(0);
+});
+
+test.describe("a touch screen and a mouse", () => {
+  test.use({ hasTouch: true });
+
+  test("a tap opens a submenu that the mouse resting on another entry leaves open until it is moved", async ({ page }) => {
+    await open(page);
+    await rightClick(page);
+    const resting = await entry(page, "Mark key image").boundingBox();
+    const at = [resting.x + 20, resting.y + resting.height / 2];
+    await page.mouse.move(...at);
+    await entry(page, "Transform").tap();
+    await expect(menus(page)).toHaveCount(2);
+    await page.waitForTimeout(500); // the browser has told the page what is under the mouse now
+    await expect(menus(page)).toHaveCount(2);
+    await page.mouse.move(at[0] + 3, at[1]);
+    await expect(menus(page)).toHaveCount(1);
+  });
+});
