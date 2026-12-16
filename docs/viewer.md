@@ -505,7 +505,10 @@ what differs (which wraps where the pane is narrow), and is whole in its tooltip
 
 What the viewer doesn't take from a host:
 - `open()` that hasn't answered in 30 seconds: `opened` is rejected with a code; for a prior its pane says so and it is
-  asked for again. Other calls that fail are made again, and one that stays silent holds up no other image.
+  asked for again. Other calls that fail are made again. One that stays silent is given up after 30 seconds. A file that
+  is being read holds up no other image meanwhile, but headers are asked for by one call at a time: one that became ready,
+  or was corrected, waits until a silent `headers()` is given up, up to 30 seconds, and as long again each time that call
+  is made again and stays silent.
 - A header or a file of another object or study, or of another patient ID than the summary's: the image is failed and says
   why. A file is compared where the host gives no header for it. While a correction is under way (one of header and
   summary has the new ID already) the other is waited for; meanwhile the study isn't whole, and nothing says the old
@@ -556,8 +559,9 @@ offers with `put`, when it has nothing else to do. A store that has nothing (`ge
 
 `first-image` and `layout-ready` come once, after the frame with the image was presented. The image is the stored one; a
 source of the host's own that gives a rendered picture first (`render`) is told for that picture. A pane without a
-series doesn't count, nor does one in a window that can't be seen (minimized, or a tab in the background); with one that waits for a prior or can't show its image the layout isn't ready. `study-complete`
-and `study-incomplete` are also told of priors, and again when a study changed.
+series doesn't count, nor does one in a window that can't be seen (minimized, or a tab in the background); with one that
+waits for a prior or can't show its image the layout isn't ready. `study-complete` and `study-incomplete` are also told
+of priors, and again when a study changed.
 
 With a storage each event also has `prepared`, `source` and `waited`: how many frames came from prepared assets and from
 their files so far, and how many of them had to be waited for. With prefetching at work `waited` stays 0, and with
