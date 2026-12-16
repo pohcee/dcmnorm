@@ -331,14 +331,19 @@ pub struct TranslationEstimate {
     /// Moving patient -> fixed patient (a pure translation), row-major.
     pub matrix: Mat4,
     pub translation_mm: Vec3,
-    /// 0..1, calibrated so a wrong answer stays below 0.3: the z peak's height (overlap factor
-    /// included), its margin over every answer more than 20 mm away, the profile channels'
-    /// agreement and the in-plane correlation. Two scans whose profiles change little with height
-    /// (often all there is to compare across modalities) have a low one even when the answer is
-    /// right: nothing in them says so.
+    /// 0..1, below 0.3 for most wrong answers: the z peak's height (overlap factor included), its
+    /// margin over every answer more than 20 mm away, the profile channels' agreement and the
+    /// in-plane correlation. A wrong answer rarely has 0.3 or more, but it happens, above all with
+    /// short scans (about 100 mm or less) that have less than about two thirds of their height in
+    /// common, and when `max_shift_mm` left out the right answer. Always under 0.3 when the search
+    /// was too narrow to tell: no shift tried more than 20 mm from the answer, or the answer within
+    /// 10 mm of the last one tried (`max_shift_mm`, or the smallest overlap). Two scans whose
+    /// profiles change little with height (often all there is to compare across modalities) have a
+    /// low one even when the answer is right: nothing in them says so.
     pub confidence: f64,
     pub peak_correlation: f64,
-    /// The best score more than 20 mm from the answer, on another peak or on the same one.
+    /// The best score more than 20 mm from the answer, on another peak or on the same one (0 when
+    /// no shift that far was tried, or none scored above 0).
     pub second_peak_correlation: f64,
     pub overlap_mm: f64,
     /// The profiles that were correlated ("body", "lung", "bone", "intensity").
@@ -2637,9 +2642,10 @@ fn name_to_initialization(name: &str) -> &'static str {
 //   patterns meet: multiples of 48 mm apart, whatever the anatomy.
 // - Confidence combines the peak (after the overlap factor), its margin over the best score more
 //   than 20 mm away (on another peak, or on the same one when it is that broad), and whether each
-//   profile channel on its own agrees with the combined answer; it was calibrated on public CT, PT
+//   profile channel on its own agrees with the combined answer; its scale was set on public CT, PT
 //   and MR pairs with cropped, shifted, rotated and FOV-truncated versions
-//   (benchmarks/registration).
+//   (benchmarks/registration), before the margin counted the peak's own slope. An answer whose
+//   surroundings weren't searched stays under 0.3.
 
 /// Working-grid spacing of the translation estimate, mm.
 const PROFILE_GRID_MM: f64 = 3.0;
@@ -2651,12 +2657,19 @@ const XY_CELL_MM: f64 = 3.0;
 const XY_SEARCH_MM: f64 = 150.0;
 /// The refining x/y searches look this far around the previous answer, mm.
 const XY_LOCAL_MM: f64 = 30.0;
+/// The z peak's exact position is looked for this far around the best score, mm.
+const PEAK_WINDOW_MM: f64 = 10.0;
+/// The most confidence (under the 0.3 callers ask for) in an answer whose surroundings the search
+/// didn't cover.
+const UNSEEN_CONFIDENCE: f64 = 0.29;
 
 /// One body voxel of an estimate volume.
 #[derive(Clone, Copy)]
 struct EstimateVoxel {
-    /// Patient x and y of the centre, in cells (`x / XY_CELL_MM`).
+    /// The centre's x and y in cells, from the corner of the volume's support map: an f32 of the
+    /// patient position itself loses the fraction of a cell far from the patient origin.
     at: [f32; 2],
+    /// The centre's height above the volume's `z0`, mm.
     z: f32,
     /// bit 0 lung, bit 1 bone (CT).
     flags: u8,
@@ -2681,13 +2694,6 @@ impl CellMap {
             && (i as usize) < self.nx
             && (j as usize) < self.ny
             && self.on[j as usize * self.nx + i as usize]
-    }
-}
-
-impl EstimateVoxel {
-    /// The absolute patient-xy cell of the centre.
-    fn cell(&self) -> [i32; 2] {
-        self.at.map(|v| v.floor() as i32)
     }
 }
 
@@ -2761,6 +2767,7 @@ fn estimate_volume(
         (cell_of(hi[0] + reach[0]) - cx0 + 2) as usize,
         (cell_of(hi[1] + reach[1]) - cy0 + 2) as usize,
     );
+    let corner = [f64::from(cx0), f64::from(cy0)];
     let mut union = vec![false; cnx * cny];
     for k in 0..nz {
         for j in 0..ny {
@@ -2782,14 +2789,12 @@ fn estimate_volume(
                     }
                 }
                 let voxel = EstimateVoxel {
-                    at: [(p[0] / XY_CELL_MM) as f32, (p[1] / XY_CELL_MM) as f32],
-                    z: p[2] as f32,
+                    at: [0, 1].map(|a| (p[a] / XY_CELL_MM - corner[a]) as f32),
+                    z: (p[2] - z0) as f32,
                     flags,
                     intensity: normalized.as_ref().map_or(0.0, |n| n[index]),
                 };
-                over_cells(voxel.at, footprint, |x, y, _| {
-                    union[(y - cy0) as usize * cnx + (x - cx0) as usize] = true;
-                });
+                over_cells(voxel.at, footprint, |x, y, _| union[y * cnx + x] = true);
                 voxels.push(voxel);
             }
         }
@@ -2850,7 +2855,7 @@ fn spread(z: f64, extent: f64, z0: f64, bins: usize, mut f: impl FnMut(usize, f6
 /// The cells a footprint of `size` cells around `at` covers: `f(x, y, share)`, the shares summing
 /// to 1.
 #[inline]
-fn over_cells(at: [f32; 2], size: [f32; 2], mut f: impl FnMut(i32, i32, f32)) {
+fn over_cells(at: [f32; 2], size: [f32; 2], mut f: impl FnMut(usize, usize, f32)) {
     let lo = [at[0] - size[0] / 2.0, at[1] - size[1] / 2.0];
     let hi = [at[0] + size[0] / 2.0, at[1] + size[1] / 2.0];
     let per_cell = [1.0 / size[0], 1.0 / size[1]];
@@ -2865,7 +2870,7 @@ fn over_cells(at: [f32; 2], size: [f32; 2], mut f: impl FnMut(i32, i32, f32)) {
         for x in lo[0].floor() as i32..=hi[0].floor() as i32 {
             let wx = share(0, x);
             if wx > 0.0 {
-                f(x, y, wx * wy);
+                f(x as usize, y as usize, wx * wy);
             }
         }
     }
@@ -2918,16 +2923,18 @@ fn channel_profiles(
     let count = channels.names().len();
     let mut out = vec![vec![0.0; volume.bins]; count];
     let scale = volume.voxel_volume / PROFILE_BIN_MM;
+    let own = &volume.support;
     for v in &volume.voxels {
-        let cell = v.cell();
-        if !other.get(cell[0] + shift[0], cell[1] + shift[1]) {
+        let x = own.x0 + v.at[0] as i32 + shift[0];
+        let y = own.y0 + v.at[1] as i32 + shift[1];
+        if !other.get(x, y) {
             continue;
         }
         let w = channels.weights(v);
         spread(
             f64::from(v.z),
             volume.extent,
-            volume.z0,
+            0.0,
             volume.bins,
             |bin, share| {
                 for c in 0..count {
@@ -3075,13 +3082,13 @@ fn projections(volume: &EstimateVolume, channels: Channels, z_lo: f64, z_hi: f64
     let s = &volume.support;
     let mut maps = vec![vec![0.0; s.nx * s.ny]; count];
     for v in &volume.voxels {
-        let z = f64::from(v.z);
+        let z = volume.z0 + f64::from(v.z);
         if z < z_lo || z > z_hi {
             continue;
         }
         let w = channels.weights(v);
         over_cells(v.at, volume.footprint, |x, y, share| {
-            let index = (y - s.y0) as usize * s.nx + (x - s.x0) as usize;
+            let index = y * s.nx + x;
             for c in 0..count {
                 maps[c][index] += w[c] * f64::from(share);
             }
@@ -3365,7 +3372,7 @@ fn estimate_start(
         };
         // The overlap factor picks the peak; its exact position is the raw correlation's local
         // maximum near it.
-        let window = (10.0 / PROFILE_BIN_MM) as i64;
+        let window = (PEAK_WINDOW_MM / PROFILE_BIN_MM) as i64;
         let best = (0..scores.len())
             .filter(|&i| (scores[i].offset - scores[chosen].offset).abs() <= window)
             .max_by(|&a, &b| scores[a].raw.total_cmp(&scores[b].raw).then(b.cmp(&a)))
@@ -3448,7 +3455,15 @@ fn estimate_start(
     } else {
         1.0
     };
-    let confidence = calibrated_confidence(peak, second, agreement, xy_score);
+    let mut confidence = calibrated_confidence(peak, second, agreement, xy_score);
+    // What was never looked at can't be ruled out: the answer is at the end of the shifts searched
+    // (nearer than the peak is told apart), or they all lie within 20 mm of it.
+    let reach_mm =
+        |i: usize| (scores[i].offset - scores[best].offset).abs() as f64 * PROFILE_BIN_MM;
+    let (below, above) = (reach_mm(0), reach_mm(scores.len() - 1));
+    if below.min(above) <= PEAK_WINDOW_MM || below.max(above) <= 20.0 {
+        confidence = confidence.min(UNSEEN_CONFIDENCE);
+    }
     // A start only has to be on the right peak, not at its top.
     let worth_starting_from = calibrated_confidence(peak, second_peak, agreement, xy_score) >= 0.3;
     let translation = [xy[0], xy[1], dz];

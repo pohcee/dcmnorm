@@ -362,10 +362,15 @@ in [the CLI docs](../../docs/cli.md#register-two-volumes).
   - `options`: `fixedModality`, `movingModality`, `minOverlapMm` (60), `maxShiftMm`,
     `minOverlapFraction` (0.4: the smallest overlap is 40% of the shorter scan, 20 to
     `minOverlapMm`; when only `minOverlapMm` is given it is used exactly; 0 turns it off).
-  - Result: `matrix`, `translationMm`, `confidence` (0..1, calibrated so wrong answers stay below
-    0.3; below that, fall back to capture-on-link; often low across modalities even when right,
-    because the body's outline alone may not tell one height from another), `peakCorrelation`,
-    `secondPeakCorrelation` (the best score more than 20 mm from the answer), `overlapMm`, `profiles`, `channelAgreement`, `xyCorrelation`, `minOverlapMm`, `timingMs`.
+  - Result: `matrix`, `translationMm`, `confidence`, `peakCorrelation`, `secondPeakCorrelation`
+    (the best score more than 20 mm from the answer, 0 when there is none), `overlapMm`,
+    `profiles`, `channelAgreement`, `xyCorrelation`, `minOverlapMm`, `timingMs`.
+  - `confidence` is 0..1. Below 0.3, fall back to capture-on-link. A wrong answer rarely has more,
+    but it can, above all between short scans (about 100 mm or less) with less than about two thirds
+    of their height in common, and when a small `maxShiftMm` left out the right answer. It always
+    stays below 0.3 when the search was too narrow to tell: no shift more than 20 mm from the answer
+    was tried, or the answer is within 10 mm of the last one tried. Often low across modalities even
+    when right, because the body's outline alone may not tell one height from another.
 - `readSpatialRegistration(filePath): Promise<string>`
   - What it does: a Spatial Registration object (`.66.1`, or the pre/post matrices of a
     Deformable `.66.3`) as a JSON string.

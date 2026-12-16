@@ -1572,9 +1572,13 @@ Before 0.18 this was `dcmnorm register FIXED MOVING [--reg PATH]` with the optio
   shift comes from a masked correlation of the two scans' axial projections over the matched
   overlap, which truncation doesn't bias the way body centroids are biased. `confidence` combines
   the peak, its margin over every shift more than 20 mm away, whether each profile on its own
-  agrees, and the in-plane fit. It is calibrated so that a wrong answer scores under 0.3. Across
-  modalities only the body's outline can be compared, which may not tell one height from another:
-  the confidence is then low even when the answer is right.
+  agrees, and the in-plane fit. A wrong answer rarely scores 0.3 or more, but it can, above all
+  between short scans (about 100 mm or less) with less than about two thirds of their height in
+  common, and when the search left out the right answer (a small `maxShiftMm` in the bindings). It
+  always stays under 0.3 when the search was too narrow to tell: no shift more than 20 mm from the
+  answer was tried, or the answer is within 10 mm of the last one tried. Across modalities only the
+  body's outline can be compared, which may not tell one height from another: the confidence is then
+  low even when the answer is right.
 - A DICOM OUTPUT is written as a Spatial Registration object
   (`1.2.840.10008.5.1.4.1.1.66.1`) in the fixed study. The fixed and moving series and instances
   are referenced, and the patient and study modules are copied from the first fixed file.

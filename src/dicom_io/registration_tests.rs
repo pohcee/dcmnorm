@@ -1274,24 +1274,30 @@ fn drawn_place(draw: &mut Draw, range: [f64; 2], centred: bool, degrees: f64) ->
     rigid_about(angles[0], angles[1], angles[2], shift, [0.0; 3])
 }
 
-/// A scan of the phantom over `range`, its grid a little off the phantom's axis (and an MR's
-/// often oblique).
+/// Slice distances to draw from, mm.
+const STEPS_MM: [f64; 6] = [2.0, 2.5, 3.0, 3.27, 4.0, 5.0];
+
+/// A scan of the phantom, `size` times as large as a torso, over `range`, its grid a little off
+/// the phantom's axis (and an MR's often oblique).
+#[allow(clippy::too_many_arguments)]
 fn drawn_scan(
     draw: &mut Draw,
     modality: Modality,
     range: [f64; 2],
     spacing: f64,
-    to_phantom: &Mat4,
+    size: f64,
+    steps: &[f64],
+    place: &Mat4,
     seed: u64,
 ) -> Volume {
-    let step = draw.pick(&[2.0, 2.5, 3.0, 3.27, 4.0, 5.0]);
-    let cells = (draw.between(370.0, 480.0) / spacing) as u32;
+    let step = draw.pick(steps);
+    let cells = (size * draw.between(370.0, 480.0) / spacing) as u32;
     let middle = [
-        draw.between(-12.0, 12.0),
-        draw.between(-5.0, 18.0),
+        size * draw.between(-12.0, 12.0),
+        size * draw.between(-5.0, 18.0),
         (range[0] + range[1]) / 2.0,
     ];
-    let center = transform_point(&mat_inverse(to_phantom).unwrap(), middle);
+    let center = transform_point(&mat_inverse(place).unwrap(), middle);
     let slices = ((range[1] - range[0]) / step) as u32 + 1;
     let mut grid = axial(cells, cells, slices, spacing, step, center);
     let tilt = [0, 1, 2].map(|_| draw.between(-12.0, 12.0).to_radians());
@@ -1305,7 +1311,9 @@ fn drawn_scan(
         grid.row_vector = direction(grid.row_vector);
         grid.col_vector = direction(grid.col_vector);
     }
-    synthetic_volume(modality, &grid, to_phantom, seed)
+    let mut to_phantom = *place;
+    to_phantom[..12].iter_mut().for_each(|v| *v /= size);
+    synthetic_volume(modality, &grid, &to_phantom, seed)
 }
 
 /// `shared`: whether the scans have anatomy in common (100 mm or more) or none (40 mm between).
@@ -1337,30 +1345,101 @@ fn drawn_pair(
             [above, below]
         }
     };
+    let name = format!("seed {seed}");
+    scanned_pair(
+        draw, name, seed, pairing, ranges, spacings, 1.0, &STEPS_MM, 2.0,
+    )
+}
+
+/// What is scanned, and how much of it.
+struct Site {
+    name: &'static str,
+    /// Against the torso.
+    size: f64,
+    /// Heights of the fixed and of the moving scan, mm (either may be the one or the other).
+    heights: [f64; 2],
+    steps: &'static [f64],
+}
+
+impl Site {
+    /// Two scans of this site: with 70 % or more of the lower one in common, turned by up to 4
+    /// degrees, or with nothing in common (15 mm or more between them). `None` when it isn't high
+    /// enough for that.
+    fn pair(&self, seed: u64, pairing: [Modality; 2], shared: bool) -> Option<DrawnPair> {
+        let mut draw = Draw(seed);
+        let spacings = [0, 1].map(|_| draw.between(2.02, 4.4) * self.size.max(0.5));
+        let ends = PHANTOM_Z.map(|z| z * self.size);
+        let mut heights = self.heights;
+        if draw.unit() < 0.5 {
+            heights.swap(0, 1);
+        }
+        let [a, b] = heights;
+        let ranges = if shared {
+            let least = 0.7 * a.min(b);
+            let start = draw.between(ends[0], ends[1] - a);
+            let other = draw.between(
+                (start + least - b).max(ends[0]),
+                (start + a - least).min(ends[1] - b),
+            );
+            [[start, start + a], [other, other + b]]
+        } else {
+            let room = ends[1] - ends[0] - a - b - 15.0;
+            if room < 0.0 {
+                return None;
+            }
+            // The fixed scan below the moving one, or above it.
+            let fixed_low = draw.unit() < 0.5;
+            let [lower, upper] = if fixed_low { [a, b] } else { [b, a] };
+            let low = ends[0] + draw.between(0.0, room);
+            let high = draw.between(low + lower + 15.0, ends[1] - upper);
+            let (low, high) = ([low, low + lower], [high, high + upper]);
+            if fixed_low {
+                [low, high]
+            } else {
+                [high, low]
+            }
+        };
+        let name = format!("{} seed {seed}", self.name);
+        let (size, steps) = (self.size, self.steps);
+        Some(scanned_pair(
+            draw, name, seed, pairing, ranges, spacings, size, steps, 4.0,
+        ))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scanned_pair(
+    mut draw: Draw,
+    name: String,
+    seed: u64,
+    pairing: [Modality; 2],
+    ranges: [[f64; 2]; 2],
+    spacings: [f64; 2],
+    size: f64,
+    steps: &[f64],
+    degrees: f64,
+) -> DrawnPair {
     let centred = draw.unit() < 0.5;
-    let fixed_to_phantom = drawn_place(&mut draw, ranges[0], centred, 0.0);
-    let moving_to_phantom = drawn_place(&mut draw, ranges[1], centred, 2.0);
-    let fixed = drawn_scan(
-        &mut draw,
-        pairing[0],
-        ranges[0],
-        spacings[0],
-        &fixed_to_phantom,
-        seed * 2,
-    );
-    let moving = drawn_scan(
-        &mut draw,
-        pairing[1],
-        ranges[1],
-        spacings[1],
-        &moving_to_phantom,
-        seed * 2 + 1,
-    );
-    let lo = ranges[0][0].max(ranges[1][0]).max(PHANTOM_Z[0]);
-    let hi = ranges[0][1].min(ranges[1][1]).min(PHANTOM_Z[1]);
+    let fixed_place = drawn_place(&mut draw, ranges[0], centred, 0.0);
+    let moving_place = drawn_place(&mut draw, ranges[1], centred, degrees);
+    let mut scan = |i: usize, place: &Mat4| {
+        drawn_scan(
+            &mut draw,
+            pairing[i],
+            ranges[i],
+            spacings[i],
+            size,
+            steps,
+            place,
+            seed * 2 + i as u64,
+        )
+    };
+    let (fixed, moving) = (scan(0, &fixed_place), scan(1, &moving_place));
+    let lo = ranges[0][0].max(ranges[1][0]).max(PHANTOM_Z[0] * size);
+    let hi = ranges[0][1].min(ranges[1][1]).min(PHANTOM_Z[1] * size);
     DrawnPair {
         name: format!(
-            "{}->{} seed {seed}, {:.2} and {:.2} mm, {:.0} mm in common{}",
+            "{}->{} {name}, {:.2} and {:.2} mm, {:.0} mm in common{}",
             pairing[1].code(),
             pairing[0].code(),
             spacings[1],
@@ -1370,9 +1449,9 @@ fn drawn_pair(
         ),
         fixed,
         moving,
-        truth: mat_mul(&mat_inverse(&fixed_to_phantom).unwrap(), &moving_to_phantom),
+        truth: mat_mul(&mat_inverse(&fixed_place).unwrap(), &moving_place),
         middle: transform_point(
-            &mat_inverse(&moving_to_phantom).unwrap(),
+            &mat_inverse(&moving_place).unwrap(),
             [0.0, 0.0, (lo + hi) / 2.0],
         ),
     }
@@ -1391,11 +1470,18 @@ struct EstimateTally {
 
 impl EstimateTally {
     fn add(&mut self, pair: &DrawnPair) {
-        let (error, confidence) =
-            match estimate_translation(&pair.fixed, &pair.moving, &TranslationOptions::default()) {
-                Ok(estimate) => (pair.error(&estimate.matrix), estimate.confidence),
-                Err(_) => ([f64::INFINITY; 3], 0.0),
-            };
+        self.add_within(pair, None);
+    }
+
+    fn add_within(&mut self, pair: &DrawnPair, max_shift_mm: Option<f64>) {
+        let options = TranslationOptions {
+            max_shift_mm,
+            ..TranslationOptions::default()
+        };
+        let (error, confidence) = match estimate_translation(&pair.fixed, &pair.moving, &options) {
+            Ok(estimate) => (pair.error(&estimate.matrix), estimate.confidence),
+            Err(_) => ([f64::INFINITY; 3], 0.0),
+        };
         let sideways = error[0].hypot(error[1]);
         let off = sideways.hypot(error[2]);
         self.pairs += 1;
@@ -1464,6 +1550,111 @@ fn estimate_accuracy_table() {
     }
 }
 
+/// Parts and slabs for `multi_start_table`: none of them was looked at when the limits were set.
+const SITES: [Site; 6] = [
+    Site {
+        name: "torso, 35 mm",
+        size: 1.0,
+        heights: [35.0, 35.0],
+        steps: &[2.0, 3.0],
+    },
+    Site {
+        name: "torso, 75 mm",
+        size: 1.0,
+        heights: [75.0, 75.0],
+        steps: &STEPS_MM,
+    },
+    Site {
+        name: "torso, 55 mm in 180",
+        size: 1.0,
+        heights: [55.0, 180.0],
+        steps: &STEPS_MM,
+    },
+    Site {
+        name: "0.8 torso, 130 mm",
+        size: 0.8,
+        heights: [130.0, 130.0],
+        steps: &STEPS_MM,
+    },
+    Site {
+        name: "0.45 torso, 85 mm",
+        size: 0.45,
+        heights: [85.0, 85.0],
+        steps: &[2.0, 3.0],
+    },
+    Site {
+        name: "0.35 torso, 70 mm",
+        size: 0.35,
+        heights: [70.0, 70.0],
+        steps: &[1.5, 2.0, 3.0],
+    },
+];
+
+/// The estimate's confidence where there is little to compare: thin slabs, small parts and narrow
+/// searches.
+/// `cargo test --release -p dcmnorm --lib short_scan_confidence_table -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn short_scan_confidence_table() {
+    let pairings = || (0u64..).zip(PAIRINGS);
+    for height in [25.0, 35.0, 40.0, 45.0, 60.0, 90.0] {
+        let site = Site {
+            name: "slab",
+            size: 1.0,
+            heights: [height; 2],
+            steps: &STEPS_MM,
+        };
+        let mut overlapping = EstimateTally::default();
+        let mut apart = EstimateTally::default();
+        let mut apart_ct = EstimateTally::default();
+        for (p, pairing) in pairings() {
+            for seed in 0..15 {
+                let seed = 70000 + 1000 * p + 10 * height as u64 + seed;
+                overlapping.add(&site.pair(seed, pairing, true).unwrap());
+                // 30 to 70 mm from the one to the other.
+                let mut draw = Draw(seed);
+                let spacings = [0, 1].map(|_| draw.between(2.02, 4.4));
+                let between = draw.between(30.0, 70.0);
+                let low = draw.between(PHANTOM_Z[0], PHANTOM_Z[1] - height - between);
+                let mut ranges = [low, low + between].map(|z| [z, z + height]);
+                if draw.unit() < 0.5 {
+                    ranges.swap(0, 1);
+                }
+                let name = format!("{height} mm slabs {between:.0} mm apart, seed {seed}");
+                let pair = scanned_pair(
+                    draw, name, seed, pairing, ranges, spacings, 1.0, &STEPS_MM, 2.0,
+                );
+                apart.add(&pair);
+                if pairing == [Modality::Ct; 2] {
+                    apart_ct.add(&pair);
+                }
+            }
+        }
+        overlapping.print(&format!("{height} mm slabs, 70% or more in common"));
+        apart.print(&format!("{height} mm slabs, 30 to 70 mm apart"));
+        apart_ct.print("  the CT-CT ones of these");
+    }
+    for site in &SITES {
+        let mut tally = EstimateTally::default();
+        for (p, pairing) in pairings() {
+            for seed in 0..10 {
+                tally.add(&site.pair(77000 + 100 * p + seed, pairing, true).unwrap());
+            }
+        }
+        tally.print(site.name);
+    }
+    for max_shift_mm in [None, Some(15.0), Some(30.0), Some(60.0)] {
+        let mut tally = EstimateTally::default();
+        for (p, pairing) in pairings() {
+            for seed in 0..15 {
+                let pair = drawn_pair(78000 + 100 * p + seed, pairing, None, true);
+                tally.add_within(&pair, max_shift_mm);
+            }
+        }
+        tally.print(&format!("torso, shifts up to {max_shift_mm:?} mm"));
+    }
+}
+
 #[test]
 fn translation_estimate_does_not_follow_the_voxel_grids() {
     // Two scans with the same voxels, their grids half a pattern of voxels against cells apart.
@@ -1512,6 +1703,81 @@ fn translation_estimate_is_right_sideways_and_unsure_when_wrong() {
     assert_eq!(tally.off_20_mm_sideways, 0);
     assert_eq!(tally.confident_and_wrong, 0);
     assert!(tally.confident >= 6, "{} confident", tally.confident);
+}
+
+#[test]
+fn translation_estimate_is_unsure_when_the_search_is_too_narrow_to_tell() {
+    // No shift farther than 20 mm from the answer to compare it with, or the truth out of reach.
+    for pairing in PAIRINGS {
+        let pair = drawn_pair(3000, pairing, None, true);
+        for max_shift_mm in [5.0, 10.0] {
+            let options = TranslationOptions {
+                max_shift_mm: Some(max_shift_mm),
+                ..Default::default()
+            };
+            if let Ok(estimate) = estimate_translation(&pair.fixed, &pair.moving, &options) {
+                assert!(estimate.confidence < 0.3, "{}", pair.name);
+                assert_eq!(estimate.second_peak_correlation, 0.0);
+            }
+        }
+    }
+    // CT slabs of 30 mm, 30 to 70 mm apart: the smallest overlap allowed is 20 mm, so the search
+    // can't reach the truth.
+    for seed in 0..12 {
+        let mut draw = Draw(700 + seed);
+        let (low, apart) = (draw.between(-200.0, 100.0), draw.between(30.0, 70.0));
+        let ranges = [[low, low + 30.0], [low + apart, low + apart + 30.0]];
+        let name = format!("slabs, seed {seed}");
+        let spacings = [3.2, 2.6];
+        let pair = scanned_pair(
+            draw,
+            name,
+            seed,
+            PAIRINGS[0],
+            ranges,
+            spacings,
+            1.0,
+            &STEPS_MM,
+            2.0,
+        );
+        let options = TranslationOptions::default();
+        let estimate = estimate_translation(&pair.fixed, &pair.moving, &options).unwrap();
+        let confidence = estimate.confidence;
+        assert!(confidence < 0.3, "{confidence:.2}: {}", pair.name);
+    }
+}
+
+#[test]
+fn translation_estimate_works_far_from_the_patient_origin() {
+    let pair = drawn_pair(3001, PAIRINGS[0], None, true);
+    let options = TranslationOptions::default();
+    let near = estimate_translation(&pair.fixed, &pair.moving, &options).unwrap();
+    for far in [1e7, 1e8] {
+        let mut moved = drawn_pair(3001, PAIRINGS[0], None, true);
+        for volume in [&mut moved.fixed, &mut moved.moving] {
+            // A whole number of cells: the same voxels in the same cells.
+            volume.origin[0] += 3.0 * far;
+            volume.origin[1] -= 3.0 * far;
+        }
+        let estimate = estimate_translation(&moved.fixed, &moved.moving, &options).unwrap();
+        for a in 0..3 {
+            let off = estimate.translation_mm[a] - near.translation_mm[a];
+            assert!(off.abs() < 0.1, "{far}: {off} mm off along {a}");
+        }
+        assert!((estimate.confidence - near.confidence).abs() < 0.01);
+    }
+}
+
+#[test]
+fn a_rigid_registration_starts_from_an_unsure_estimate_on_the_right_peak() {
+    // PT against CT: the body's outline alone gives a broad peak, so little confidence.
+    let pair = drawn_pair(3005, PAIRINGS[3], None, true);
+    let options = TranslationOptions::default();
+    let estimate = estimate_translation(&pair.fixed, &pair.moving, &options).unwrap();
+    assert!(estimate.confidence < 0.3, "{}", estimate.confidence);
+    let result = register_rigid(&pair.fixed, &pair.moving, &untimed()).unwrap();
+    assert_eq!(result.initialization, "translation");
+    assert!(pair.error(&result.matrix).iter().all(|e| e.abs() < 5.0));
 }
 
 fn register_from_several(pair: &DrawnPair) -> RegistrationResult {

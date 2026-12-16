@@ -3074,13 +3074,16 @@ pub struct TranslationEstimate {
     /// Moving -> fixed patient (a pure translation), row-major 4x4.
     pub matrix: Vec<f64>,
     pub translation_mm: Vec<f64>,
-    /// 0..1, calibrated on public CT, PT and MR pairs so a wrong answer stays below 0.3: the z
-    /// peak (overlap-weighted), its margin over every answer 20+ mm away, the profile channels'
-    /// agreement and the in-plane correlation. Below 0.3, fall back to capture-on-link. Often low
-    /// across modalities even when right: the body's outline alone may not tell one height from another.
+    /// 0..1: the z peak (overlap-weighted), its margin over every answer 20+ mm away, the profile
+    /// channels' agreement and the in-plane correlation. Below 0.3, fall back to capture-on-link. A
+    /// wrong answer rarely has more, but it can, above all between short scans (about 100 mm or less)
+    /// with little of their height in common, and when a small `maxShiftMm` left out the right answer.
+    /// Always below 0.3 when the search was too narrow to tell: nothing tried 20 mm from the answer,
+    /// or the answer within 10 mm of the last shift tried. Often low across modalities even when
+    /// right: the body's outline alone may not tell one height from another.
     pub confidence: f64,
     pub peak_correlation: f64,
-    /// The best score more than 20 mm from the answer.
+    /// The best score more than 20 mm from the answer (0 when there is none).
     pub second_peak_correlation: f64,
     pub overlap_mm: f64,
     /// The profiles correlated: 'body', 'lung', 'bone' (CT-CT), 'intensity' (MR-MR, PT-PT).
