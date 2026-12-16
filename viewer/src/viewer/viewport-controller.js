@@ -500,13 +500,6 @@ function vcCollectSrTextItems(nodes, out) {
 // differ (a single-frame texture fetch vs. a whole-volume one).
 const GPU_UPGRADE_SETTLE_MS = 400;
 
-// Texture-first: a freshly opened series whose lossless texture render-server already holds
-// (studies.metadata's heldTextures) is drawn from it, skipping the lossy JPEG first paint - but only
-// a texture small enough to arrive about as fast as that JPEG would, and if it hasn't landed after
-// TEXTURE_FIRST_WAIT_MS the JPEG paints after all while the texture keeps coming. Server-warm first
-// image was 1.0 s p50 against 0.6 s local-warm.
-const TEXTURE_FIRST_MAX_BYTES = 24 * 1024 * 1024;
-const TEXTURE_FIRST_WAIT_MS = 1200;
 // How often one render loads its frame's texture when another load keeps taking the renderer's frame slot
 // (_renderCurrentSeriesImageViaGpu).
 const GPU_FRAME_LOAD_ATTEMPTS = 3;
@@ -657,9 +650,6 @@ class ViewportController {
     // that a whole-series volume/stack upgrade benefits every image in it equally (see
     // isCurrentSeriesSelection), not just whichever one happened to be selected when it fired.
     this._freshSeriesSelection = false;
-    // A texture-first load (_renderTextureFirst) still in flight after its wait ran out:
-    // {key: "<sop>:<frame>", promise -> drawn}. The lossy render's upgrade waits for it.
-    this._textureFirstAttempt = null;
     // stackKey of a frame-stack fetch/upload CURRENTLY in flight, or null - see
     // _performFrameStackUpgrade's own comment on why this is a separate guard from
     // _stackTextureKey (which only reflects "already landed", not "already being fetched").
@@ -4222,17 +4212,6 @@ class ViewportController {
         finishRenderUi();
         return;
       }
-      // Not in the browser, but render-server holds it: fetch it now instead of a lossy JPEG
-      // first. Any failure, or a texture still coming after the wait, paints the JPEG below as before.
-      if (this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex) && this._serverHeldTextureFor(selected, requestFrameIndex)) {
-        const drawn = await this._renderTextureFirst(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid);
-        if (drawn) {
-          this._freshSeriesSelection = false;
-          finishRenderUi();
-          return;
-        }
-        if (!this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex)) return;
-      }
     }
     if (
       gpuUpgradeEligible &&
@@ -4424,17 +4403,6 @@ class ViewportController {
   // render in the SAME series (scrolling, W/L drags) goes back through the normal debounced
   // path. Called from each of the three server-side landing points in renderCurrentSeriesImage.
   _dispatchGpuUpgrade(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid) {
-    // The texture-first load for this image is still coming: it is the upgrade; another
-    // only if it didn't draw.
-    const textureFirst = this._textureFirstAttempt;
-    this._textureFirstAttempt = null;
-    if (textureFirst && this._freshSeriesSelection && textureFirst.key === `${selected.sopInstanceUID}:${requestFrameIndex}`) {
-      this._freshSeriesSelection = false;
-      textureFirst.promise.then((drawn) => {
-        if (!drawn) this._scheduleGpuUpgrade(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid);
-      });
-      return;
-    }
     if (this._freshSeriesSelection) {
       this._freshSeriesSelection = false;
       this._performGpuUpgrade(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid).catch((error) => {
@@ -4483,60 +4451,6 @@ class ViewportController {
   // out. Returns a boolean ONLY meaningful when cacheOnly is true (true = drew from cache, false
   // = nothing local to draw, caller should fall through to the lossy path); ignored by every
   // other (silent, network-fetch-eligible) caller of this method.
-  // The texture render-server holds (StudyStore.serverHeldTexture) for the tier
-  // _performGpuUpgrade would use for this image - volume, the instance's or the series' stack, or
-  // the image's own - or null: not held, too large to beat a JPEG (TEXTURE_FIRST_MAX_BYTES), or an
-  // older server. Reads the same eligibility state as _performGpuUpgrade without changing any.
-  _serverHeldTextureFor(selected, requestFrameIndex) {
-    const entry = this.studyEntry;
-    if (!entry || !entry.heldTextures || entry.heldTextures.size === 0) return null;
-    const store = this.studyStore;
-    const seriesInfo = this._resolveGpuTierSeriesInfo(selected);
-    let descriptor;
-    if (seriesInfo && DV.MprController.isSeriesEligible(seriesInfo)) {
-      // The pane asks with its max3DTextureSize as targetMaxDim; render-server caps it at 4096.
-      const max3d = Number(DV.probeGpuTextureCapabilities().max3DTextureSize);
-      if (!(max3d > 0)) return null;
-      descriptor = { kind: "volume", seriesInstanceUID: seriesInfo.seriesInstanceUID, maxDim: Math.round(Math.min(max3d, 4096)) };
-    } else {
-      const images = seriesInfo ? DV.getSeriesImageInstances(seriesInfo) : [];
-      const instanceStackKey = this._gpuStackCacheKey("instance", selected, seriesInfo);
-      const seriesStackKey = seriesInfo ? this._gpuStackCacheKey("series", selected, seriesInfo) : null;
-      if (DV.getFrameCountForInstance(selected) > 1 && !store.losslessUnavailableKeys.has(instanceStackKey)) {
-        descriptor = { kind: "stack", sopInstanceUID: selected.sopInstanceUID };
-      } else if (images.length > 1 && seriesInfo.stackEligible !== false && !store.losslessUnavailableKeys.has(seriesStackKey)) {
-        descriptor = {
-          kind: "stack", seriesInstanceUID: seriesInfo.seriesInstanceUID, sopCount: images.length,
-          firstSopInstanceUID: images[0].sopInstanceUID, lastSopInstanceUID: images[images.length - 1].sopInstanceUID,
-        };
-      } else {
-        descriptor = { kind: "image", sopInstanceUID: selected.sopInstanceUID, frameIndex: requestFrameIndex };
-      }
-    }
-    const held = store.serverHeldTexture(entry, descriptor);
-    if (!held || (held.bytes != null && held.bytes > TEXTURE_FIRST_MAX_BYTES)) return null;
-    return held;
-  }
-
-  // Texture-first load: the ordinary network upgrade, awaited as the first paint for up to
-  // TEXTURE_FIRST_WAIT_MS. True once it drew; false when it failed, bailed or is still coming (then
-  // _textureFirstAttempt keeps it, and the lossy render's _dispatchGpuUpgrade defers to it).
-  async _renderTextureFirst(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid) {
-    const attempt = this._performGpuUpgrade(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid)
-      .then((drawn) => drawn === true)
-      .catch((error) => {
-        if (this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex)) {
-          console.warn("[viewer] texture-first load failed, painting the server render", error);
-        }
-        return false;
-      });
-    let timer = null;
-    const outcome = await Promise.race([attempt, new Promise((resolve) => { timer = this.win.setTimeout(() => resolve(null), TEXTURE_FIRST_WAIT_MS); })]);
-    this.win.clearTimeout(timer);
-    if (outcome === null) this._textureFirstAttempt = { key: `${selected.sopInstanceUID}:${requestFrameIndex}`, promise: attempt };
-    return outcome === true;
-  }
-
   // The stored image drawn directly (a `textureFirst` source: the local viewer). The first render of a series
   // starts its shared texture (volume, or the instance's / series' frame stack) in the background, as the cloud
   // viewer's upgrade does; that draws the image current when it lands, and every later image is drawn from it by the

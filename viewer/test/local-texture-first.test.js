@@ -87,7 +87,6 @@ async function loadPane({ kind = "textureFirst", mprEligible = true, overlay = f
     destroyed: false,
     viewerToolMode: "scroll",
     _freshSeriesSelection: true,
-    _textureFirstAttempt: null,
     _autoWindowCache: new Map(),
     _gpuFrameTextureKey: null,
     _stackTextureKey: null,

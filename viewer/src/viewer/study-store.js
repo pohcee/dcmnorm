@@ -1488,42 +1488,6 @@ async function rebiasGpuStackTextureResponse(response) {
   return { ...response, texture: { ...meta, sampleFormat: "uint16", rescaleIntercept: meta.rescaleIntercept - 32768 * meta.rescaleSlope } };
 }
 
-// ---- Textures render-server already holds ----
-// studies.metadata's optional heldTextures (render-server StudyService.heldTextures): the finished
-// lossless textures of the study in its texture cache. A pane whose texture is there asks for it
-// straight away instead of painting a lossy JPEG first. Keyed the way the pane names what it would
-// fetch (heldTextureKey): a volume by series and size cap, a stack by instance or by series + its
-// SOP list's length and ends, an image by instance, frame and size cap.
-
-function heldTextureKey(held) {
-  if (!held || typeof held !== "object") return null;
-  const part = (value) => (value == null ? "" : String(value));
-  if (held.kind === "volume" && held.seriesInstanceUID) return `volume|${held.seriesInstanceUID}|${part(held.maxDim)}`;
-  if (held.kind === "stack" && held.sopInstanceUID) return `stack|sop|${held.sopInstanceUID}`;
-  if (held.kind === "stack" && held.seriesInstanceUID) {
-    return `stack|series|${held.seriesInstanceUID}|${part(held.sopCount)}|${part(held.firstSopInstanceUID)}|${part(held.lastSopInstanceUID)}`;
-  }
-  if (held.kind === "image" && held.sopInstanceUID) return `image|${held.sopInstanceUID}|${part(held.frameIndex || 0)}|${part(held.maxDim)}`;
-  return null;
-}
-
-// key -> {bytes, expiresAt (performance.now() clock, null = no expiry)}. An older render-server
-// sends nothing: an empty map, and every pane paints as before.
-function indexHeldTextures(list, now) {
-  const held = new Map();
-  if (!Array.isArray(list)) return held;
-  for (const item of list) {
-    const key = heldTextureKey(item);
-    if (!key) continue;
-    const expiresInMs = Number(item.expiresInMs);
-    held.set(key, {
-      bytes: Number.isFinite(Number(item.bytes)) ? Number(item.bytes) : null,
-      expiresAt: Number.isFinite(expiresInMs) ? now + expiresInMs : null,
-    });
-  }
-  return held;
-}
-
 // The study and series a GPU texture cache key names (getGpuVolumeCacheKey / getGpuFrameCacheKey /
 // getGpuStackCacheKey: "<study>/<series or series#part>/..."), or null.
 function gpuCacheKeySeries(cacheKey) {
@@ -2004,8 +1968,6 @@ class StudyStore {
         entry.joinedLoad = response.joinedLoad || null;
         // instances render-server couldn't read ({sopInstanceUID, reason}); the study opened without them.
         entry.unreadable = Array.isArray(response.unreadable) ? response.unreadable : [];
-        // lossless textures render-server already holds for this study (serverHeldTexture).
-        entry.heldTextures = indexHeldTextures(response.heldTextures, performance.now());
         if (entry.unreadable.length > 0 && typeof document !== "undefined" && typeof CustomEvent === "function") {
           document.dispatchEvent(new CustomEvent("sb:study-unreadable", { detail: { studyInstanceUID, unreadable: entry.unreadable } }));
         }
@@ -2092,21 +2054,6 @@ class StudyStore {
       document.dispatchEvent(new CustomEvent("dv:study-metadata-changed", { detail: { studyInstanceUID, seriesRemap: remap } }));
     }
     return entry;
-  }
-
-  // The held texture (indexHeldTextures) for `descriptor` (heldTextureKey's shape), or null:
-  // not held, expired, or an older server that doesn't say.
-  serverHeldTexture(entry, descriptor) {
-    const held = entry && entry.heldTextures;
-    if (!held || held.size === 0) return null;
-    const key = heldTextureKey(descriptor);
-    const hit = key ? held.get(key) : null;
-    if (!hit) return null;
-    if (hit.expiresAt != null && hit.expiresAt <= performance.now()) {
-      held.delete(key);
-      return null;
-    }
-    return hit;
   }
 
   setStudyVisibility(studyInstanceUID, visibility) {
@@ -4026,7 +3973,7 @@ const api = {
   buildSeriesList, groupSlideSeries, slideOwnsSop, findSlideSeriesForSop, wsiImageTypeValue3, isSlideSeries, WSI_SOP_CLASS_UID, supersededSopUids, splitIntoVirtualSeries, getSeriesDisplayLabel, findSeriesIndexForInstance,
   findContributingSeriesForReferences, findImageInstanceInStudy, getGpuStackCacheKey, decodeGpuStackTextureResponse, losslessTextureCached,
   planFrameStackSlabs, stackColorBytesPerPixel, stackSlabRange, getGpuStackSlabCacheKey, stackSlabSettings, readCachedGpuTexture, SLAB_STACK_PERMANENT_CODES,
-  getGpuVolumeCacheKey, getGpuFrameCacheKey, gpuCacheKeySeries, losslessTaskSeriesKey, getSeriesImageInstances, heldTextureKey, indexHeldTextures, FRAME_STACK_DEFAULT_BYTES, FRAME_STACK_CEILING_BYTES, frameStackExceedsLimit, isFrameStackEligible,
+  getGpuVolumeCacheKey, getGpuFrameCacheKey, gpuCacheKeySeries, losslessTaskSeriesKey, getSeriesImageInstances, FRAME_STACK_DEFAULT_BYTES, FRAME_STACK_CEILING_BYTES, frameStackExceedsLimit, isFrameStackEligible,
   classifyGpuRenderer, gpuMaxStackBytes, lowerGpuMaxStackBytes, resetGpuMaxStackBytes, getSeriesPdfInstances, getFrameCountForInstance, StudyStore,
   getPresentationStateGroupKey, getDisplayablePresentationStateInstances, resolvePresentationStateForSeries,
   resolveThumbnailReferenceForSeries, mergePresentationStatePlans, collectKeyImageReferences, prEllipsePolygon, buildPresentationStatePlan,

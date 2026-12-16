@@ -135,7 +135,6 @@ async function loadPane(source, { seriesNumber, mpr = false, gpu = true, statuse
     orientationCube: null,
     $root: fakeRoot(),
     _freshSeriesSelection: true,
-    _textureFirstAttempt: null,
     _autoWindowCache: new Map(),
     _gpuFrameTextureKey: null,
     _stackTextureKey: null,
