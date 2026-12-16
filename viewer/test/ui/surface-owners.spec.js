@@ -60,7 +60,10 @@ test.describe("two living owners of one window", () => {
       await showsPatient(two, "B");
       const strangers = await watchStrangers(two, tab);
       const toolbar = await two.locator("#patient-info-bar").count();
-      const [series] = await page.evaluate((uid) => globalThis.DV.studyStore.getEntry(uid).seriesList.map((s) => s.seriesInstanceUID), A1);
+      const series = await page.evaluate(
+        (uid) => globalThis.DV.studyStore.getEntry(uid).seriesList[0].seriesInstanceUID,
+        A1,
+      );
 
       await page.evaluate(
         async ([study, uid, owned]) => {
@@ -85,9 +88,11 @@ test.describe("two living owners of one window", () => {
       for (const surface of [two, three]) expect(await shownIn(surface)).toMatchObject({ patient: "B", covered: false });
       expect(await two.locator("#patient-info-bar").count()).toBe(toolbar);
       expect(toolbar).toBe(1);
-      expect(await two.evaluate(() => getComputedStyle(document.querySelector(".viewport-pane").parentElement).display)).toBe("grid");
+      const display = () => getComputedStyle(document.querySelector(".viewport-pane").parentElement).display;
+      expect(await two.evaluate(display)).toBe("grid");
       const firstB = seen().find((s) => s.patient.includes("B"));
-      expect(seen().filter((s) => ["2", "3"].includes(s.window) && s.t > firstB.t && s.patient.includes("A"))).toEqual([]);
+      const after = seen().filter((s) => ["2", "3"].includes(s.window) && s.t > firstB.t);
+      expect(after.filter((s) => s.patient.includes("A"))).toEqual([]);
 
       // Keys typed there are the new owner's alone.
       const tool = (p) => p.evaluate(() => globalThis.DV.viewportGrid.activeController.viewerToolMode);
@@ -325,7 +330,7 @@ test.describe("what is left out for patient safety says so", () => {
   // The policy of the host's page has no 'unsafe-eval': what the tests hand over as text needs it.
   test.use({ bypassCSP: true });
 
-  test("a prior that is another patient's: in its pane, on its screen; its thumbnails aren't shown", async ({ page, context }) => {
+  test("a prior that is another patient's: in its pane, and no thumbnails", async ({ page, context }) => {
     await changedHeaders(page, otherId, { screens: ["2"] });
     await expectImage(page);
     const two = await surfacePage(context, "2");
@@ -360,7 +365,7 @@ test.describe("what is left out for patient safety says so", () => {
     await expect(panel).toContainText("no birth date to compare");
   });
 
-  test("a corrected name and ID of the open study are in every window, and its prior is asked about again", async ({ page, context }) => {
+  test("a corrected name and ID are in every window, and the prior is asked about again", async ({ page, context }) => {
     await changedHeaders(page, () => {}, { screens: ["2"] });
     await expectImage(page);
     const two = await surfacePage(context, "2");
@@ -407,7 +412,11 @@ test.describe("what is left out for patient safety says so", () => {
     const two = await surfacePage(context, "2");
     await showsImage(two);
     const applied = await page.evaluate(
-      (study) => window.__host.session.layout.set({ screens: ["desk", "2"].map((screenId) => ({ screenId, rows: 1, cols: 1, panes: [{ study, series: `${study}.1`, view: "stack" }] })) }),
+      (study) => {
+        const panes = [{ study, series: `${study}.1`, view: "stack" }];
+        const screens = ["desk", "2"].map((screenId) => ({ screenId, rows: 1, cols: 1, panes }));
+        return window.__host.session.layout.set({ screens });
+      },
       B1,
     );
     for (const screen of applied.screens) {

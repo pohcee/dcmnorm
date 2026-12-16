@@ -78,18 +78,21 @@ test("an ID of two issuers is two IDs, where both studies name the issuer", () =
   const of = (IssuerOfPatientID) => ({ PatientID: "SYN-A", PatientBirthDate: "19700101", IssuerOfPatientID });
   assert.equal(patientProblem(of("X"), of("Y")), "another issuer of the Patient ID");
   assert.equal(isSamePatient(of("X"), of("Y")), false);
-  for (const pair of [["X", "X "], ["X", ""], ["", "Y"], [undefined, "Y"]]) assert.equal(patientProblem(...pair.map(of)), "");
+  for (const pair of [["X", "X "], ["X", ""], ["", "Y"], [undefined, "Y"]])
+    assert.equal(patientProblem(...pair.map(of)), "");
 });
 
-test("a protocol picked by itself has the open study on the first screen; one that was asked for hangs what it says", () => {
+test("a protocol picked by itself has the open study on the first screen; one asked for hangs what it says", () => {
   const { planSections, fitToStation } = require("../src/viewer/hanging-protocol.js");
   const list = (uid) => [1, 2].map((n) => ({
-    seriesInstanceUID: `${uid}.${n}`, modality: "CT", seriesNumber: n, imageCount: 20, instances: [{}], parallelStack: true,
+    seriesInstanceUID: `${uid}.${n}`, modality: "CT", seriesNumber: n, imageCount: 20, instances: [{}],
+    parallelStack: true,
   }));
   const study = (uid) => ({ studyUid: uid, seriesList: list(uid) });
   const prior = { study: "prior", match: { modalities: ["CT"] } };
   const plan = (protocol, options) =>
-    planSections({ protocol, current: study("1"), prior: study("9"), ...options }).sections.map((cells) => cells.map((c) => c.studyUid || "-"));
+    planSections({ protocol, current: study("1"), prior: study("9"), ...options })
+      .sections.map((cells) => cells.map((c) => c.studyUid || "-"));
   const only = { layout: "1x1", panes: [prior] };
   assert.deepEqual(plan(only, {}), [["9"]]);
   assert.deepEqual(plan(only, { currentOnMain: true }), [["9", "1"]]);
@@ -97,7 +100,8 @@ test("a protocol picked by itself has the open study on the first screen; one th
   assert.deepEqual(plan({ layout: "1x2", panes: [prior] }, { currentOnMain: true }), [["9", "1"]], "in the empty cell");
   // No room for one more: it takes a prior's place.
   const full = fitToStation({ protocol: { layout: "3x3", panes: Array(9).fill(prior) }, currentOnMain: true });
-  assert.deepEqual([full.sections[0].layout, full.protocol.panes.map((p) => p.study === "prior")], ["3x3", [...Array(8).fill(true), false]]);
+  assert.equal(full.sections[0].layout, "3x3");
+  assert.deepEqual(full.protocol.panes.map((p) => p.study), [...Array(8).fill("prior"), "current"]);
   const limited = fitToStation({ protocol: only, maxPanes: 1, currentOnMain: true });
   assert.deepEqual([limited.sections[0].layout, limited.protocol.panes.map((p) => p.study)], ["1x1", ["current"]]);
   // One that has the open study there already is as it was.

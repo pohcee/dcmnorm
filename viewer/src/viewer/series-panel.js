@@ -46,8 +46,8 @@ class SeriesPanel {
 
     // Set by viewer-main.js.
     this.onThumbnailClick = null; // ({studyUid, seriesIndex}) => void
-    // (studyEntry) => why no pane may show that study, or "". Such a study has no pictures here either: the list gives the
-    // reason in their place (recheck).
+    // (studyEntry) => why no pane may show that study, or "". Such a study has no pictures here either: the list gives
+    // the reason in their place (recheck).
     this.refusalOf = () => "";
   }
 

@@ -1319,7 +1319,8 @@ const rules = {
   classifySeries, isForProcessing: hpIsForProcessing, hpPlaneFromOrientation, rankDiagnosticSeries, selectProtocol,
   protocolCandidates, studySummary, spineLevels, selectPrior, planHanging, buildProtocolFromPanes,
   protocolScreens, paneScreen, paneDisplay, fitToStation, sectionAssignments, planSections, protocolHangsPrior,
-  isSamePatient, patientProblem, refusedText, BUILTIN_PROTOCOLS, hpStationPaneLimit, hpDirections, hpLayoutCells, HP_LAYOUT_SHAPES,
+  isSamePatient, patientProblem, refusedText,
+  BUILTIN_PROTOCOLS, hpStationPaneLimit, hpDirections, hpLayoutCells, HP_LAYOUT_SHAPES,
   HP_DISPLAY_SIZES, HP_MAX_PANES, HP_MAX_TOTAL_PANES, HP_MAX_PANES_PER_PANE_CONTEXTS,
 };
 if (typeof module !== "undefined" && module.exports) module.exports = rules;

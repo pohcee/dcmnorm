@@ -397,8 +397,8 @@ The host places windows and remembers the station. The viewer decides what is in
 3. Changing the study blanks all surfaces **before** the next study's first image is drawn in any window.
 4. Every window shows which patient it is: name, ID and date of birth, whatever the host's settings.
 5. Closing the owner closes the surfaces.
-6. A surface has one owner. When another viewer takes it, nothing of the earlier one is left in it, and that one stops drawing
-   there at once.
+6. A surface has one owner. When another viewer takes it, nothing of the earlier one is left in it, and that one stops
+   drawing there at once.
 
 **Changing study without reloading the page:** `session.openStudy(studyUid): Promise<void>`. It MUST release the previous
 study's handles, textures and workers' memory, and obey rule 3. Until it exists the host reloads the owner page, and surfaces are

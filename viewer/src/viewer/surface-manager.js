@@ -168,8 +168,8 @@ class SurfaceManager {
     this.onWindowClosed = onWindowClosed || (() => {});
     this.onChecked = onChecked || (() => {});
     this.primary = DVHostStation.MAIN;
-    // { screen, id (the grid's), section, state, window, handle, doc, lease, mirror, filled, hungLayout, attempt, flight,
-    //   loading }
+    // { screen, id (the grid's), section, state, window, handle, doc, lease, mirror, filled, hungLayout, attempt,
+    //   flight, loading }
     // state: "opening" | "ready" | "blocked" | "failed" | "closed" | "taken"
     // attempt: counts its openings; what comes back for an earlier one isn't wanted any more (_wants). flight: the
     // promise of the one under way, until the window is there and blank; loading: its page is waited for.
@@ -556,7 +556,8 @@ class SurfaceManager {
     return Promise.all(
       this.grid.surfaceControllers(surface.id).map((controller, i) => {
         const assignment = assignments[i] || { empty: true };
-        if (controller.userAssigned || (reservedOnly && !controller.isReserved) || (only && !only(assignment))) return null;
+        if (controller.userAssigned || (reservedOnly && !controller.isReserved)) return null;
+        if (only && !only(assignment)) return null;
         return this.hanging.apply(controller, assignment).catch((error) => {
           console.warn("[screens] a series was not shown on screen", surface.screen.id, reason(error));
         });

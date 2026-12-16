@@ -1238,7 +1238,8 @@ class ViewportGrid {
   checkStudy(controller, entry) {
     const main = (controller.surfaceId || ViewportGrid.MAIN_SURFACE) === ViewportGrid.MAIN_SURFACE;
     const lost = !main && (!this.studyGuard || !this.surfaces.has(controller.surfaceId));
-    const refusal = lost ? "Not shown: this window is not the viewer's any more" : this.studyGuard ? this.studyGuard(entry) : "";
+    let refusal = this.studyGuard ? this.studyGuard(entry) : "";
+    if (lost) refusal = "Not shown: this window is not the viewer's any more";
     if (refusal) throw Object.assign(new Error(refusal), { refused: true });
   }
 

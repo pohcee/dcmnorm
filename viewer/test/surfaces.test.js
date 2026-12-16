@@ -133,7 +133,10 @@ test("support reads what became of the screens, and no name of them", () => {
   assert.equal(line([], false), "no other screens: the host gives no station");
   assert.equal(line([]), "no other screens: the host has none");
   assert.equal(line(["ready"]), "1 other screen: 1 in use");
-  assert.equal(line(["taken", "ready", "blocked", "ready"]), "4 other screens: 2 in use, 1 blocked by the browser, 1 used by another viewer");
+  assert.equal(
+    line(["taken", "ready", "blocked", "ready"]),
+    "4 other screens: 2 in use, 1 blocked by the browser, 1 used by another viewer",
+  );
 });
 
 test("a pane takes no study that the guard refuses, and without one only the page's own panes take any", () => {

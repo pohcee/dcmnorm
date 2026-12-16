@@ -135,6 +135,7 @@ function isField(el) {
 
 // What other files use.
 Object.assign(DV, {
-  setLayer, byId, layerOf, scopeOf, ownSpace, ownPoint, ownRect, isTurned, seenBox, placeAt, reveal, eventElement, isField,
+  setLayer, byId, layerOf, scopeOf,
+  ownSpace, ownPoint, ownRect, isTurned, seenBox, placeAt, reveal, eventElement, isField,
 });
 })((globalThis.DV = globalThis.DV || {}));

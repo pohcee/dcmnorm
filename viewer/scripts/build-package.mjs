@@ -1,6 +1,6 @@
 // Builds the npm package: node scripts/build-package.mjs [--out dist/package]   (npm run build:package)
 //
-//   dist/package/{index,prepare,hanging,surface}.js   the entry points (ENTRIES), one line each, with their types beside them
+//   dist/package/{index,prepare,hanging,surface}.js   the entry points (ENTRIES), one line each, with their types beside
 //   dist/package/{src,app}/                   the files they load, as they are in the repository and where they are to
 //                                             each other: every address is relative to the module it's in. Of a
 //                                             vendored package only what is loaded, and its licence texts

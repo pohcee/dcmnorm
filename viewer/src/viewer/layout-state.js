@@ -244,7 +244,8 @@ class LayoutState {
       // What the pane showed before isn't what was asked for, and may be another patient's.
       const { studyEntry: entry, selectedSeries: series } = controller;
       const uid = String(wanted.study || this.hanging.entry.studyInstanceUID);
-      const shown = entry && series && entry.studyInstanceUID === uid && series.seriesInstanceUID === String(wanted.series);
+      const shown =
+        entry && series && entry.studyInstanceUID === uid && series.seriesInstanceUID === String(wanted.series);
       if (!shown) controller.showInstead(error.message);
     }
   }
