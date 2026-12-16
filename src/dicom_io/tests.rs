@@ -307,18 +307,19 @@ use super::{
     read_dicom_bytes, read_dicom_file, read_dicom_file_deferring_bulk_data,
     read_dicom_file_for_frame, read_dicom_json, read_dicom_json_full,
     read_dicom_json_full_with_source, read_dicom_json_with_options, read_dicom_json_with_source,
-    read_dicom_reader_for_frame, redact_dicom_pixels_to_transfer_syntax, reformat_plane,
-    remove_attribute, render_all_dicom_video_frames, render_dicom_frame, set_attribute, start_scp,
-    store_scu, transcode_dcmnorm_object, transcode_dicom_bytes, write_dataset_as_dicom_file,
+    read_dicom_reader_for_frame, redact_dicom_pixels_to_transfer_syntax, remove_attribute,
+    render_all_dicom_video_frames, render_dicom_frame, set_attribute, start_scp, store_scu,
+    transcode_dcmnorm_object, transcode_dicom_bytes, write_dataset_as_dicom_file,
     write_dicom_bytes, write_dicom_file, write_dicom_json, write_dicom_json_full,
     write_dicom_json_full_with_source, write_dicom_json_with_options, write_dicom_json_with_source,
     BoundingBox, BoxLength, CancelMode, CancelSignal, ContentKind, DicomJsonBulkDataMode,
     DicomJsonFormat, DicomJsonKeyStyle, DicomJsonReadOptions, DicomJsonWriteOptions, DicomScp,
-    DimseError, DimseLogger, EchoScuOptions, FindScuOptions, Interpolation, Jpeg2000Backend,
-    MoveScuOptions, PlaneParams, QueryRetrieveLevel, RenderError, RenderOutputFormat,
-    RenderPipelineOptions, ScpHandlers, ScpOptions, SlabProjection, StoreScuOptions,
-    TextureCompression, TextureExportError, VolumeError,
+    DimseError, DimseLogger, EchoScuOptions, FindScuOptions, Jpeg2000Backend, MoveScuOptions,
+    QueryRetrieveLevel, RenderError, RenderOutputFormat, RenderPipelineOptions, ScpHandlers,
+    ScpOptions, StoreScuOptions, TextureCompression, TextureExportError, VolumeError,
 };
+#[cfg(feature = "render")]
+use super::{reformat_plane, Interpolation, PlaneParams, SlabProjection};
 
 #[test]
 fn set_attribute_writes_media_storage_sop_class_uid_to_meta_not_dataset() {
@@ -462,6 +463,7 @@ fn transcodes_rle_ybr_full_preserving_photometric_interpretation() {
     assert_eq!(planar, 0);
 }
 
+#[cfg(feature = "render")]
 #[test]
 fn renders_rle_ybr_full_without_pink_cast() {
     let Some(path) = optional_repo_fixture_path("test.dcm") else {
@@ -1486,6 +1488,7 @@ fn falls_back_to_openjpeg_when_kakadu_not_in_search_path() {
     fs::remove_dir(base).unwrap();
 }
 
+#[cfg(feature = "render")]
 #[test]
 fn renders_dx_frame_to_png() {
     let object = read_dicom_file(fixture_path("dx.dcm")).unwrap();
@@ -1507,6 +1510,7 @@ fn renders_dx_frame_to_png() {
     );
 }
 
+#[cfg(feature = "render")]
 #[test]
 fn renders_frame_when_bits_stored_is_missing() {
     // Some non-conformant encoders (seen from Hologic Cenova R2 CAD
@@ -1526,6 +1530,7 @@ fn renders_frame_when_bits_stored_is_missing() {
     assert_eq!(&rendered.bytes[..8], b"\x89PNG\r\n\x1a\n");
 }
 
+#[cfg(feature = "render")]
 #[test]
 fn renders_dx_frame_to_jpeg() {
     let object = read_dicom_file(fixture_path("dx.dcm")).unwrap();
@@ -1545,6 +1550,7 @@ fn renders_dx_frame_to_jpeg() {
 // derived from any real study, so it carries no PHI. It's a tiny 8x8 MONOCHROME2 image (all
 // pixels black) with one overlay plane (group 0x6000, distinct `OverlayData`): a diagonal line,
 // pixel (r, r) set for r in 0..8, packed LSB-first per DICOM PS3.5 (byte[r] = 1 << r).
+#[cfg(feature = "render")]
 #[test]
 fn renders_first_overlay_by_default() {
     let object = read_dicom_file(fixture_path("overlay.dcm")).unwrap();
@@ -1569,6 +1575,7 @@ fn renders_first_overlay_by_default() {
     assert_eq!(image.get_pixel(1, 0).0[0], 0);
 }
 
+#[cfg(feature = "render")]
 #[test]
 fn overlay_can_be_disabled() {
     let object = read_dicom_file(fixture_path("overlay.dcm")).unwrap();
@@ -1593,6 +1600,7 @@ fn overlay_can_be_disabled() {
     );
 }
 
+#[cfg(feature = "render")]
 #[test]
 fn overlay_color_is_configurable() {
     let object = read_dicom_file(fixture_path("overlay.dcm")).unwrap();
@@ -1629,6 +1637,7 @@ fn out_of_range_overlay_index_is_rejected() {
 // from a real study): an 8x8 MONOCHROME2 image with two overlay planes, both distinct
 // `OverlayData` - group 0x6000 "Diagonal" (pixel (r, r) set) and group 0x6002 "Anti-diagonal"
 // (pixel (r, 7-r) set), so the two are trivially distinguishable by pixel content.
+#[cfg(feature = "render")]
 #[test]
 fn selects_among_multiple_overlays_by_index() {
     let object = read_dicom_file(fixture_path("overlay_multi.dcm")).unwrap();
@@ -1679,6 +1688,7 @@ fn selects_among_multiple_overlays_by_index() {
 // the same diagonal pattern, but encoded the legacy way - embedded in the unused high bit 15 of
 // PixelData itself (OverlayBitsAllocated == image BitsAllocated, OverlayBitPosition=15) rather
 // than a distinct OverlayData element.
+#[cfg(feature = "render")]
 #[test]
 fn renders_overlay_embedded_in_pixel_data_high_bit() {
     let object = read_dicom_file(fixture_path("overlay_embedded.dcm")).unwrap();
@@ -1942,6 +1952,7 @@ fn resolve_grayscale_invert_prefers_presentation_lut_shape_over_photometric_inte
     assert!(!resolve_grayscale_invert(&object, "MONOCHROME2"));
 }
 
+#[cfg(feature = "render")]
 #[test]
 fn render_dicom_frame_honors_presentation_lut_shape_override_when_it_disagrees_with_photometric_interpretation(
 ) {
@@ -2112,6 +2123,7 @@ fn renders_single_frame_with_stale_ybr_rct_after_decode() {
     assert_eq!(&rendered.bytes[..2], b"\xFF\xD8");
 }
 
+#[cfg(feature = "render")]
 #[test]
 fn renders_jpeg_baseline_frame_mislabeled_ybr_full_422_without_pink_cast() {
     // Real-world JPEG-baseline secondary-capture images are frequently tagged
@@ -2176,6 +2188,7 @@ fn renders_jpeg_baseline_frame_mislabeled_ybr_full_422_without_pink_cast() {
     }
 }
 
+#[cfg(feature = "render")]
 #[test]
 fn renders_wsi_fixture_without_green_seam() {
     let Some(path) = optional_fixture_path("wsi.dcm") else {
@@ -2185,6 +2198,7 @@ fn renders_wsi_fixture_without_green_seam() {
     assert_rendered_wsi_has_no_green_seam(&path);
 }
 
+#[cfg(feature = "render")]
 #[test]
 fn renders_ybr_wsi_fixture_without_green_seam() {
     let Some(path) = optional_fixture_path("wsi_ybr.dcm") else {
@@ -2194,6 +2208,7 @@ fn renders_ybr_wsi_fixture_without_green_seam() {
     assert_rendered_wsi_has_no_green_seam(&path);
 }
 
+#[cfg(feature = "render")]
 fn assert_rendered_wsi_has_no_green_seam(path: &Path) {
     let source = read_dicom_file(path).unwrap();
     let rendered = render_dicom_frame(
@@ -2234,6 +2249,7 @@ fn assert_rendered_wsi_has_no_green_seam(path: &Path) {
     );
 }
 
+#[cfg(feature = "render")]
 fn average_row_rgb(image: &image::RgbImage, row: usize) -> (f64, f64, f64) {
     let y = u32::try_from(row).expect("row index must fit u32");
     let width = image.width();
@@ -5641,6 +5657,7 @@ fn write_synthetic_ct_series(count: usize, spacing_mm: f64) -> Vec<PathBuf> {
     paths
 }
 
+#[cfg(feature = "render")]
 #[test]
 fn build_volume_sorts_slices_spatially_and_reformats_the_native_axial_plane() {
     let paths = write_synthetic_ct_series(5, 1.0);
@@ -5969,6 +5986,7 @@ fn assert_single_frame_read_matches_full_read(path: &Path, frame_index: usize) {
     }
 }
 
+#[cfg(feature = "render")]
 #[test]
 fn read_dicom_file_for_frame_renders_identically_to_full_read_for_native_multi_frame() {
     let us2 = fixture_path("us2.dcm");
@@ -6046,6 +6064,7 @@ fn read_dicom_reader_for_frame_matches_the_file_read_and_reads_only_one_frame() 
         .is_none());
 }
 
+#[cfg(feature = "render")]
 #[test]
 fn read_dicom_file_for_frame_decodes_16_bit_ow_frames_in_each_native_byte_order() {
     const ROWS: u16 = 4;
@@ -6570,6 +6589,7 @@ fn transcoding_a_multi_frame_object_to_jpeg_baseline_writes_a_correct_basic_offs
     assert_eq!(pixels.len(), 227 * rows * cols);
 }
 
+#[cfg(feature = "render")]
 #[test]
 fn transcoding_rgb_to_jpeg_baseline_labels_it_ybr_and_round_trips_the_colors() {
     // JPEG Baseline stores YCbCr, so an RGB source must come out labeled YBR_FULL_422 (chroma is
@@ -8936,6 +8956,7 @@ fn issue_29_jpeg2000_decode_corrects_bits_stored_to_codestream_precision() {
 /// decode encapsulated pixel data from 1.2.840.10008.1.2.4.90 (JPEG 2000): the JPEG 2000
 /// codestream has 24-bit samples, more than BitsAllocated 8", and the decoy COD's MCT 0 would
 /// have left the decoded YBR_RCT samples unconverted.
+#[cfg(feature = "render")]
 #[test]
 fn jp2_wrapped_ybr_rct_fixture_with_marker_like_icc_bytes_renders_and_decodes() {
     let expected: [u8; 12] = [255, 0, 0, 0, 255, 0, 0, 0, 255, 17, 128, 250];
@@ -9025,6 +9046,7 @@ fn issue_jp2_with_marker_like_icc(codestream: &[u8], components: u16) -> Vec<u8>
 /// decode and render: the main header is read from the jp2c box's codestream (SIZ right after
 /// SOC), not from the first `FF51` in the fragment. Before, an `FF51` inside the colr box's ICC profile was read as SIZ:
 /// "the JPEG 2000 codestream has 24-bit samples, more than BitsAllocated 8" on 8-bit RGB.
+#[cfg(feature = "render")]
 #[test]
 fn jp2_wrapped_jpeg2000_fragment_with_icc_profile_decodes_and_renders() {
     use dcmnorm_core::value::PixelFragmentSequence;

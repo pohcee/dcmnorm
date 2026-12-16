@@ -7,18 +7,22 @@ use std::path::PathBuf;
 
 use super::io::read_dicom_file;
 use super::region::{plane_params_for_region, Region};
+#[cfg(feature = "render")]
+use super::render::{render_all_dicom_frames, render_all_dicom_video_frames};
 use super::render::{
-    render_all_dicom_frames, render_all_dicom_video_frames, render_dicom_frame,
-    render_dicom_frame_pixels, RenderFrameOutput, RenderOutputFormat, RenderPipelineOptions,
+    render_dicom_frame, render_dicom_frame_pixels, RenderFrameOutput, RenderOutputFormat,
+    RenderPipelineOptions,
 };
 use super::test_support::{remove_stack, write_synthetic_stack, SyntheticStack};
 use super::types::RenderError;
 use super::volume::{
     build_volume, reformat_plane_pixels, Interpolation, PlaneParams, SlabProjection,
 };
+#[cfg(feature = "render")]
+use super::wsi::render_wsi_files;
 use super::wsi::{
     describe_wsi, describe_wsi_files, is_whole_slide_file, is_whole_slide_object, render_wsi,
-    render_wsi_files, WsiDimensionOrganization, WsiRenderOptions,
+    WsiDimensionOrganization, WsiRenderOptions,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -136,6 +140,7 @@ fn region_crops_a_2d_render_to_exactly_the_source_pixels() {
     }
 }
 
+#[cfg(feature = "render")]
 #[test]
 fn region_is_applied_before_output_scaling_and_padding() {
     let object = read_dicom_file(fixture("mr.dcm")).unwrap();
@@ -275,6 +280,7 @@ fn region_crop_rejects_a_rendered_buffer_shorter_than_its_dimensions() {
     assert_eq!(cropped.bytes, vec![6, 7, 8]);
 }
 
+#[cfg(feature = "render")]
 #[test]
 fn region_applies_to_one_frame_of_a_multi_frame_image_and_to_every_frame() {
     // wsi.dcm: 96 JPEG Baseline frames of 240x240.
@@ -600,6 +606,7 @@ fn wsi_tiled_full_jpeg_level_places_markers_across_tile_boundaries() {
     );
 }
 
+#[cfg(feature = "render")]
 #[test]
 fn wsi_tiles_are_identical_to_their_frames_in_a_real_slide() {
     // wsi.dcm (CPTAC, TILED_FULL JPEG): 3610x1367 in 240px tiles, 16 per row - the last column
@@ -651,6 +658,7 @@ fn wsi_tiles_are_identical_to_their_frames_in_a_real_slide() {
     assert_eq!(pixel(&quad.frame, 19, 19), pixel(&frame_pixels(17), 9, 9));
 }
 
+#[cfg(feature = "render")]
 #[test]
 fn wsi_pyramid_levels_are_ordered_and_chosen_by_output_size() {
     let levels = describe_wsi_files(&pyramid_paths()).unwrap();
@@ -725,6 +733,7 @@ fn wsi_pyramid_levels_are_ordered_and_chosen_by_output_size() {
     assert_eq!((forced.frame.width, forced.frame.height), (100, 75));
 }
 
+#[cfg(feature = "render")]
 #[test]
 fn wsi_levels_agree_on_the_same_region() {
     let objects: Vec<_> = pyramid_paths()
@@ -765,6 +774,7 @@ fn wsi_levels_agree_on_the_same_region() {
     }
 }
 
+#[cfg(feature = "render")]
 #[test]
 fn wsi_whole_slide_downsample_from_a_single_level_box_averages_tiles() {
     let object = read_dicom_file(synth("sparse_native.dcm")).unwrap();
@@ -824,6 +834,7 @@ fn wsi_whole_slide_downsample_from_a_single_level_box_averages_tiles() {
     assert!(image::load_from_memory(&thumbnail.frame.bytes).is_ok());
 }
 
+#[cfg(feature = "render")]
 #[test]
 fn wsi_output_size_is_capped() {
     let object = read_dicom_file(synth("sparse_native.dcm")).unwrap();
@@ -940,6 +951,7 @@ fn wsi_huge_mostly_background_bins_do_not_overflow_the_box_average() {
     }
 }
 
+#[cfg(feature = "render")]
 #[test]
 fn wsi_applies_the_optical_path_icc_profile_and_falls_back_to_top_level() {
     use dcmnorm_core::{DataElement, PrimitiveValue, VR};
@@ -1121,6 +1133,7 @@ fn wsi_tiled_full_region_keeps_frame_order_and_decodes_only_intersecting_tiles()
     }
 }
 
+#[cfg(feature = "render")]
 #[test]
 fn wsi_output_size_cap_includes_square_padding() {
     let object = read_dicom_file(synth("sparse_native.dcm")).unwrap();

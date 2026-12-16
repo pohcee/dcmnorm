@@ -1921,7 +1921,7 @@ fn render_planned(
         output_height: Some(plan.output.1),
         ..Default::default()
     };
-    let mut frame = maybe_resize_frame(stitched, &resize_options);
+    let mut frame = maybe_resize_frame(stitched, &resize_options)?;
     let boxes = &options.render.bounding_boxes;
     warn_of_boxes_beside(boxes, u32::from(frame.width), u32::from(frame.height));
     draw_bounding_boxes(&mut frame, boxes, options.render.bounding_box_color);

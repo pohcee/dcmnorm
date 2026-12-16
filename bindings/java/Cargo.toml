@@ -14,7 +14,8 @@ crate-type = ["cdylib"]
 # than inherited through a plain path dependency, so that a build can leave one out. The last two are
 # old names, kept so that builds that ask for them keep video.
 [features]
-default = ["jpeg-ls-codec", "jpeg-xl-codec", "jpeg2000-openjpeg-encode", "video-codec", "video-h264", "video-hevc"]
+default = ["render", "jpeg-ls-codec", "jpeg-xl-codec", "jpeg2000-openjpeg-encode", "video-codec", "video-h264", "video-hevc"]
+render = ["dcmnorm/render"]
 jpeg-ls-codec = ["dcmnorm/jpeg-ls-codec"]
 jpeg-xl-codec = ["dcmnorm/jpeg-xl-codec"]
 jpeg2000-openjpeg-encode = ["dcmnorm/jpeg2000-openjpeg-encode"]
