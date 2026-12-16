@@ -7,8 +7,8 @@
 // Protocol (decode-pool.js): {op: "init", wasmModuleUrl?, wasmModule?} first (no answer; a failure fails every later job), then
 // {id, op, ...} -> {id, ok, result | error: {code, message, needBytes?}}. A file is {id, readable, size, frames}, `readable`
 // a WorkerReadable (spec section 5.1, src/core/providers/worker-readable.js). A job that needs bytes of a file that is still
-// arriving fails with DV_DATA_PENDING and needBytes (of the header op: that item's result is {id, path, kind: "pending",
-// needBytes}).
+// arriving fails with DV_DATA_PENDING and needBytes, one whose storage fails with DV_STORAGE_FAILED. In the header op that is
+// the item's result, not the job's: {id, path, kind: "pending", needBytes} or {id, path, kind: "unreadable", reason: "storage"}.
 //   header        {items: [{id, path, readable, size, lastModified, cachedIndex?}], window?, useOffsetTables? (true),
 //                 ignoreCache?, wholeReadMaxBytes? (maxInMemoryBytes: its alias; wholeReadMaxBytes wins)}
 //                                                                      -> file-index.js readFileHeader results (with frameIndex)
@@ -42,7 +42,7 @@
 // createDecodeHandler is also what the Node tests run in-process (createInProcessWorker), over the same code.
 
 import { readFileHeader, wholeReadLimit } from "../index/file-index.js";
-import { toSyncSource, readAll, openReadable, closeReadable, openFiles, pendingRead } from "../providers/worker-readable.js";
+import { toSyncSource, readAll, openReadable, closeReadable, openFiles, readFailure } from "../providers/worker-readable.js";
 import { BROWSER_JPEG_TS, chooseRoute, codestreamOf } from "./frame-route.js";
 import { browserJpegAvailable, decodeJpegRgba } from "./browser-jpeg.js";
 import { image2dMeta, withStoredRange } from "./frame-texture.js";
@@ -317,17 +317,18 @@ export function createDecodeHandler(env) {
     async header(msg, using) {
       const opts = { wholeReadMaxBytes: wholeReadLimit(msg), window: msg.window, useOffsetTables: msg.useOffsetTables !== false };
       // ignoreCache: the page sent no cachedIndex (and replaces its cache entry with this scan).
-      const read = (item) => (readable) => {
-        try {
-          return readFileHeader({ ...item, readable, ...(msg.ignoreCache ? { cachedIndex: undefined } : {}) }, env, opts);
-        } catch (error) {
-          const pending = pendingRead(error);
-          if (!pending) throw error;
-          return { id: item.id, path: item.path, kind: "pending", needBytes: pending.needBytes };
-        }
-      };
       const result = [];
-      for (const item of msg.items || []) result.push(await using(item.readable, null, read(item)));
+      for (const item of msg.items || []) {
+        const { id, path } = item;
+        const read = (readable) => readFileHeader({ ...item, readable, ...(msg.ignoreCache ? { cachedIndex: undefined } : {}) }, env, opts);
+        try {
+          result.push(await using(item.readable, null, read));
+        } catch (error) {
+          const failure = readFailure(error);
+          if (!failure) throw error;
+          result.push(failure.code === "DV_DATA_PENDING" ? { id, path, kind: "pending", needBytes: failure.needBytes } : { id, path, kind: "unreadable", reason: "storage" });
+        }
+      }
       return { result };
     },
     version() {
@@ -461,8 +462,8 @@ export async function runJob(handler, msg) {
 
 // An error as the protocol sends it.
 function wireError(error) {
-  const pending = pendingRead(error);
-  if (pending) return { code: pending.code, message: pending.message, needBytes: pending.needBytes };
+  const failure = readFailure(error);
+  if (failure) return { code: failure.code, message: failure.message, ...(failure.needBytes !== undefined ? { needBytes: failure.needBytes } : {}) };
   return { code: (error && error.code) || null, message: String((error && error.message) || error) };
 }
 

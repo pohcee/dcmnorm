@@ -36,19 +36,26 @@ function memoryDisk() {
     name: entry.name,
     entry,
     isSameEntry: async (other) => other.entry === entry,
-    getFile: async () => new Blob([entry.bytes]),
+    getFile: async () => {
+      if (entry.missing || entry.missingOnPage) throw Object.assign(new Error("not found"), { name: "NotFoundError" });
+      return new Blob([entry.bytes]);
+    },
     createSyncAccessHandle: async (options) => {
       assert.deepEqual(options, { mode: "read-only" });
+      if (entry.missing) throw Object.assign(new Error("not found"), { name: "NotFoundError" });
+      // Chromium opens a removed file all the same: its size and reads are then negative error codes read as unsigned.
+      const { removed } = entry;
       if (entry.fails) throw Object.assign(new Error("locked"), { name: "NoModificationAllowedError" });
       disk.opened.push(entry.name);
       disk.live += 1;
       disk.most = Math.max(disk.most, disk.live);
       let open = true;
       return {
-        getSize: () => entry.bytes.length,
+        getSize: () => (removed ? 2 ** 64 : entry.bytes.length),
         read(out, { at }) {
           assert.ok(open, "read of a closed handle");
           disk.reads += 1;
+          if (removed || entry.breaks) return 2 ** 32 - 4;
           const from = entry.bytes.subarray(at, at + out.length);
           out.set(from);
           return from.length;
@@ -215,7 +222,7 @@ test("one handle per file, however many parts and handle objects; all closed, al
 
   const broken = overFiles(disk, "b", bytes, 3);
   broken.parts[2].handle.entry.fails = true;
-  await assert.rejects(WR.openReadable(broken), { name: "NoModificationAllowedError" });
+  await assert.rejects(WR.openReadable(broken), (e) => e.code === "DV_STORAGE_FAILED" && e.cause.name === "NoModificationAllowedError");
   assert.equal(disk.live, 0);
 
   const opfs = await WR.openReadable({ kind: "opfs", handle: file.handle() });
@@ -335,7 +342,10 @@ test("a multi-frame object that is still arriving: the frames that are there dra
   assert.equal(disk.live, 0);
 });
 
-test("a wrong frame index of a file that is still arriving is kept until the file can be read again", async () => {
+for (const [what, refused, expected] of [
+  ["is still arriving", { kind: "pending", needBytes: 99 }, { code: "DV_DATA_PENDING", needBytes: 99 }],
+  ["storage fails to give", { kind: "unreadable", reason: "storage" }, { code: "DV_STORAGE_FAILED" }],
+]) test(`a wrong frame index of a file that ${what} is kept until the file can be read again`, async () => {
   const bytes = files.find((f) => f.sop === `${F.STUDY_A1}.2.1`).bytes;
   const headers = [];
   const createWorker = () => {
@@ -345,7 +355,7 @@ test("a wrong frame index of a file that is still arriving is kept until the fil
         if (op === "frame" && headers.length < 3) throw Object.assign(new Error("bad frame span"), { code: "FRAME_SPAN_INVALID" });
         if (op !== "header" || !msg.items.length) return handler.handle(op, msg, using);
         headers.push(msg);
-        return headers.length === 2 ? { result: msg.items.map(({ id, path: p }) => ({ id, path: p, kind: "pending", needBytes: 99 })) } : handler.handle(op, msg, using);
+        return headers.length === 2 ? { result: msg.items.map(({ id, path: p }) => ({ id, path: p, ...refused })) } : handler.handle(op, msg, using);
       },
     });
   };
@@ -353,7 +363,7 @@ test("a wrong frame index of a file that is still arriving is kept until the fil
   const { patients } = await source.ready;
   source.selectPatient(patients[0].patientKey);
   const ids = { studyInstanceUID: F.STUDY_A1, sopInstanceUID: `${F.STUDY_A1}.2.1`, frameIndex: 1 };
-  await assert.rejects(source.wsRequest("studies.imageTexture", ids), pending(99));
+  await assert.rejects(source.wsRequest("studies.imageTexture", ids), expected);
   const got = await source.wsRequest("studies.imageTexture", ids);
   const want = wasm.exportFrameTexture(bytes, { frameIndex: 1, compression: "none" });
   F.assertBytesEqual(got.dataBytes, want.payload || want.data);
@@ -401,6 +411,94 @@ test("a video that is still arriving is pending and can be asked for again", asy
   assert.equal(index.frames, 36);
   pool.terminate();
   assert.equal(disk.live, 0);
+});
+
+function removedFiles(disk, bytes) {
+  const parts = overFiles(disk, "removed", bytes, 3);
+  const opfs = disk.file("removed", bytes);
+  const broken = disk.file("broken", bytes);
+  for (const entry of [parts.parts[2].handle.entry, opfs.entry]) entry.removed = entry.missingOnPage = true;
+  broken.entry.breaks = broken.entry.missingOnPage = true;
+  return { "a removed file": parts, "a removed opfs file": { kind: "opfs", handle: opfs.handle() }, "an opfs file that doesn't read": { kind: "opfs", handle: broken.handle() } };
+}
+
+// Readables of `bytes` whose storage fails: {what: readable}.
+function failing(disk, bytes) {
+  const hole = overFiles(disk, "hole", bytes, 3);
+  hole.parts.splice(1, 1);
+  const missing = overFiles(disk, "missing", bytes, 3);
+  missing.parts[2].handle.entry.missing = true;
+  const short = overFiles(disk, "short", bytes, 3);
+  short.parts[2].handle.entry.bytes = short.parts[2].handle.entry.bytes.slice(0, 20);
+  const gone = disk.file("gone", bytes);
+  gone.entry.missing = true;
+  return { "a bad layout": hole, "a missing file": missing, "a short file": short, "a missing opfs file": { kind: "opfs", handle: gone.handle() }, ...removedFiles(disk, bytes) };
+}
+
+test("an instance whose storage fails is listed for that; the one beside it opens", async () => {
+  const good = files.find((f) => f.sop === `${F.STUDY_A1}.1.1`).bytes;
+  const multi = files.find((f) => f.sop === `${F.STUDY_A1}.2.1`).bytes;
+  // As a native file, one that is scanned, one without Pixel Data and one read whole.
+  const kinds = { native: multi, encapsulated: F.transcodedMultiframe(wasm, "1.2.840.10008.1.2.4.201"), pdf: files.find((f) => f.pdf).bytes, raw: F.stripMeta(multi), DICOMDIR: files.find((f) => f.kind === "dicomdir").bytes };
+  const disk = memoryDisk();
+  const pool = Pool.createDecodePool({ workers: 1, createWorker: workerOf });
+  for (const [kind, bytes] of Object.entries(kinds)) {
+    for (const [what, bad] of Object.entries(failing(disk, bytes))) {
+      const items = [{ id: "0", path: kind, readable: bad }, { id: "1", path: "good", readable: overFiles(disk, "good", good, 2) }];
+      const [first, second] = await pool.run("header", { items });
+      assert.deepEqual(first, { id: "0", path: kind, kind: "unreadable", reason: "storage" }, `${kind}, ${what}`);
+      assert.equal(second.kind, "dicom", `${kind}, ${what}`);
+    }
+  }
+  pool.terminate();
+
+  const bad = Object.values(failing(disk, multi));
+  const entries = [...bad.map((readable, i) => ({ path: `bad${i}`, readable })), { path: "good", readable: overFiles(disk, "good", good, 2) }];
+  const { source, ready } = await openSource(entries);
+  assert.deepEqual(ready.unreadable, bad.map((_, i) => ({ path: `bad${i}`, reason: "storage" })));
+  const image = await source.wsRequest("studies.imageTexture", { studyInstanceUID: F.STUDY_A1, sopInstanceUID: `${F.STUDY_A1}.1.1` });
+  assert.ok(image.dataBytes.length);
+  source.close();
+  assert.equal(disk.live, 0);
+});
+
+test("a frame, a render, a volume and the page's read of an instance whose storage fails say so by code", async () => {
+  const bytes = files.find((f) => f.sop === `${F.STUDY_A1}.2.1`).bytes;
+  const index = wasm.indexFrames(bytes, {});
+  const disk = memoryDisk();
+  const pool = Pool.createDecodePool({ workers: 1, createWorker: workerOf });
+  const at = { frameIndex: 2, span: [index.spans[4], index.spans[5]], pixel: index.pixel, pixelDataOffset: index.pixelDataOffset };
+  const jobs = {
+    frame: ["frame", { ...at, values: null, output: "pixels" }],
+    "frame without an index": ["frame", { frameIndex: 2 }],
+    render: ["render", { ...at, options: {} }],
+    "render without an index": ["render", { frameIndex: 2, options: {} }],
+    videoIndex: ["videoIndex", {}],
+  };
+  for (const [what, readable] of Object.entries(failing(disk, bytes))) {
+    for (const [job, [op, msg]] of Object.entries(jobs)) {
+      await assert.rejects(pool.run(op, { ...msg, file: { id: "a", readable, size: bytes.length, frames: 3 } }), { code: "DV_STORAGE_FAILED" }, `${job}, ${what}`);
+    }
+    await assert.rejects(pool.run("volumePlan", { files: [{ id: "a", readable, pixelDataOffset: null }] }), { code: "DV_STORAGE_FAILED" }, `volumePlan, ${what}`);
+    await assert.rejects(WR.readRange(readable, 0, bytes.length), { code: "DV_STORAGE_FAILED" }, `readRange, ${what}`);
+    await assert.rejects(WR.toBytesReadable(readable), { code: "DV_STORAGE_FAILED" }, `toBytesReadable, ${what}`);
+  }
+  pool.terminate();
+  assert.equal(disk.live, 0);
+});
+
+test("a header scan opens all files of its one instance, each once, and releases them all", async () => {
+  const ct = files.find((f) => f.sop === `${F.STUDY_A1}.1.1`).bytes;
+  const disk = memoryDisk();
+  const handler = Worker.createDecodeHandler({ wasm, syncSource: WR.toSyncSource, readWhole: WR.readAll });
+  const items = [0, 1].map((i) => ({ id: String(i), path: `i${i}`, readable: overFiles(disk, `i${i}`, ct, 60) }));
+  const { result } = await Worker.runJob(handler, { op: "header", items });
+  assert.deepEqual(result.map((r) => r.kind), ["dicom", "dicom"]);
+  assert.equal(disk.live, 0, "released when the job ends, the worker lives on");
+  assert.equal(disk.opened.length, 120);
+  assert.equal(new Set(disk.opened).size, 120, "each opened once");
+  assert.ok(disk.most >= 60 && disk.most <= 64, `${disk.most}: one instance's files and at most four idle ones`);
+  handler.dispose();
 });
 
 test("a job opens the files it reads, and few at a time", async () => {

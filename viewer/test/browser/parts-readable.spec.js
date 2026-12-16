@@ -140,6 +140,33 @@ test("what has not arrived is pending in a real worker, with the bytes it needs,
   expect(result.files).toEqual({ removed: 3, locked: [] });
 });
 
+test("an instance whose files are gone fails alone, with its code", async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const { kit } = window;
+    const [good, bad] = kit.files;
+    const parts = await kit.overThree("bad", bad.bytes);
+    const opfs = { kind: "opfs", handle: await kit.write("gone", bad.bytes) };
+    for (const name of ["bad-1", "gone"]) await kit.root.removeEntry(name);
+    const pool = kit.newPool();
+    const readables = [parts, opfs, await kit.overThree("good", good.bytes)];
+    const headers = await pool.run("header", { items: readables.map((readable, i) => ({ id: String(i), path: String(i), readable })) });
+    const codeOf = (promise) => promise.then(() => null, (e) => e.code);
+    const codes = [];
+    for (const readable of [parts, opfs]) {
+      for (const op of ["frame", "render"]) codes.push(await codeOf(pool.run(op, { file: { id: "0", readable }, options: {} })));
+      codes.push(await codeOf(kit.readable.readRange(readable, 0, bad.bytes.length)));
+    }
+    const files = await kit.removeAll();
+    pool.terminate();
+    return { headers: headers.map((h) => [h.kind, h.reason]), codes, files };
+  });
+  expect(result).toEqual({
+    headers: [["unreadable", "storage"], ["unreadable", "storage"], ["dicom", undefined]],
+    codes: Array(6).fill("DV_STORAGE_FAILED"),
+    files: { removed: 5, locked: [] },
+  });
+});
+
 test("an open readable locks its files; closeReadable and the worker's end let go of them", async ({ page }) => {
   const result = await page.evaluate(async () => {
     const { kit } = window;

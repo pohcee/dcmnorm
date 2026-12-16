@@ -14,7 +14,8 @@
 // Parts: bytes [at, at + length) of the file are at `offset` in the file behind `handle`. They cover [0, available) in order
 // and without holes; `size` is the whole file's, so a file that is still arriving has available < size. A read that goes
 // beyond what is there throws an Error with code "DV_DATA_PENDING" and `needBytes`, the `available` it needs. Parts that are
-// not laid out so, or a file that holds less than its part says, throw "DV_STORAGE_FAILED".
+// not laid out so, a file that holds less than its part says, and a file ("opfs" too) that can't be opened or read throw
+// "DV_STORAGE_FAILED", with what the browser threw as `cause`.
 
 // 256 KiB blocks: a header is read in a few hundred small calls (the import engine's cachedSource rule).
 const BLOCK_BYTES = 256 * 1024;
@@ -23,6 +24,21 @@ function coded(code, message) {
   const error = new Error(message);
   error.code = code;
   return error;
+}
+
+const storageFailed = (cause) => Object.assign(coded("DV_STORAGE_FAILED", `a stored file can't be read: ${(cause && cause.message) || cause}`), { cause });
+
+// access.read, whose failure is the storage's. Chromium returns some failures as a count beyond the buffer (a negative error
+// code, read as unsigned).
+function readAccess(access, out, at) {
+  let n;
+  try {
+    n = access.read(out, { at });
+  } catch (error) {
+    throw storageFailed(error);
+  }
+  if (!(n >= 0 && n <= out.length)) throw storageFailed(new Error(`its read returned ${n}`));
+  return n;
 }
 
 // `endFor(end)`: how far a block for a read up to `end` may go.
@@ -64,7 +80,7 @@ function accessSource(access) {
   const size = access.getSize();
   return blockCached(size, (offset, length) => {
     const out = new Uint8Array(length);
-    const n = access.read(out, { at: offset });
+    const n = readAccess(access, out, offset);
     return n === length ? out : out.subarray(0, n);
   });
 }
@@ -98,9 +114,12 @@ function presentLength(size, available, offset, length) {
   throw error;
 }
 
-/** The DV_DATA_PENDING error that `error` is, or that caused it (dcmnorm-wasm wraps what a source's read throws), or null. */
-export function pendingRead(error) {
-  for (let e = error, depth = 0; e && depth < 8; e = e.cause, depth += 1) if (e.code === "DV_DATA_PENDING") return e;
+/**
+ * The DV_DATA_PENDING or DV_STORAGE_FAILED error that `error` is, or that caused it (dcmnorm-wasm wraps what a source's read
+ * throws), or null: what went wrong is then not the DICOM file's fault.
+ */
+export function readFailure(error) {
+  for (let e = error, depth = 0; e && depth < 8; e = e.cause, depth += 1) if (e.code === "DV_DATA_PENDING" || e.code === "DV_STORAGE_FAILED") return e;
   return null;
 }
 
@@ -132,7 +151,7 @@ function partsSource(r) {
     const out = new Uint8Array(length);
     for (const [i, from, n, to] of piecesOf(parts, offset, length)) {
       if (!files[i]) throw new Error(`part ${i} was not opened: it is outside the ranges given to openReadable`);
-      if (files[i].access.read(out.subarray(to, to + n), { at: parts[i].offset + from }) !== n) throw shortPart(i, parts[i]);
+      if (readAccess(files[i].access, out.subarray(to, to + n), parts[i].offset + from) !== n) throw shortPart(i, parts[i]);
     }
     return out;
   };
@@ -174,8 +193,12 @@ export function readAll(r) {
 }
 
 async function openAccess(handle) {
+  let access = null;
   try {
-    return await handle.createSyncAccessHandle({ mode: "read-only" });
+    access = await handle.createSyncAccessHandle({ mode: "read-only" });
+    // Chromium opens a handle of a removed file all the same: its size is then a negative error code, read as unsigned.
+    if (!isCount(access.getSize())) throw new Error("it is not there");
+    return access;
   } catch (error) {
     // createSyncAccessHandle's options ({mode: "read-only"}, which lets several workers read one file at once) came in
     // Chromium 121; an older one throws a TypeError for them. Without "read-only" a second worker's handle on the same
@@ -185,7 +208,8 @@ async function openAccess(handle) {
       unsupported.cause = error;
       throw unsupported;
     }
-    throw error;
+    if (access) access.close();
+    throw storageFailed(error);
   }
 }
 
@@ -207,7 +231,7 @@ export function openFiles(keep = 0) {
   async function find(handle) {
     const same = files.find((f) => f.handle === handle);
     if (same) return same;
-    for (const f of files) if (f.handle.name === handle.name && typeof handle.isSameEntry === "function" && (await handle.isSameEntry(f.handle))) return f;
+    for (const f of files) if (f.handle.name === handle.name && typeof handle.isSameEntry === "function" && (await handle.isSameEntry(f.handle).catch(() => false))) return f;
     return null;
   }
   return {
@@ -234,7 +258,8 @@ export function openFiles(keep = 0) {
  * Opens what an "opfs" or "parts" readable needs to be read synchronously (workers only); any other readable, and one that
  * is open, is returned as is. `ranges` ([[offset, length], ...]): all that will be read, so that only the files of those
  * parts are opened; `shared`: the openFiles() to take them from.
- * Rejects with {code: "LOCAL_OPFS_UNSUPPORTED"} where the browser can't open a read-only access handle.
+ * Rejects with {code: "LOCAL_OPFS_UNSUPPORTED"} where the browser can't open a read-only access handle, and with
+ * {code: "DV_STORAGE_FAILED"} for a bad layout or a file that doesn't open.
  */
 export async function openReadable(r, { ranges = null, shared = openFiles() } = {}) {
   if (!r || (r.kind !== "opfs" && r.kind !== "parts") || r.opened) return r;
@@ -256,9 +281,20 @@ export function closeReadable(r) {
   for (const file of r.opened.files.splice(0)) if (file) r.opened.shared.give(file);
 }
 
+const fileOf = (handle) => handle.getFile().catch((error) => Promise.reject(storageFailed(error)));
+
+// A blob's bytes; a failure is the storage's where the blob is a stored file's (`stored`).
+async function bytesOfBlob(blob, stored) {
+  try {
+    return new Uint8Array(await blob.arrayBuffer());
+  } catch (error) {
+    throw stored ? storageFailed(error) : error;
+  }
+}
+
 async function blobOf(r) {
   if (r.kind === "file") return r.file;
-  if (r.kind === "opfs") return r.handle.getFile();
+  if (r.kind === "opfs") return fileOf(r.handle);
   throw new Error(`unknown WorkerReadable kind: ${r && r.kind}`);
 }
 
@@ -268,8 +304,8 @@ async function readParts(r, offset, length) {
   const blobs = new Map(); // handle -> File
   for (const [i, from, count, to] of n ? piecesOf(r.parts, offset, n) : []) {
     const { handle, offset: start } = r.parts[i];
-    if (!blobs.has(handle)) blobs.set(handle, await handle.getFile());
-    const bytes = new Uint8Array(await blobs.get(handle).slice(start + from, start + from + count).arrayBuffer());
+    if (!blobs.has(handle)) blobs.set(handle, await fileOf(handle));
+    const bytes = await bytesOfBlob(blobs.get(handle).slice(start + from, start + from + count), true);
     if (bytes.length !== count) throw shortPart(i, r.parts[i]);
     out.set(bytes, to);
   }
@@ -281,12 +317,12 @@ export async function readRange(r, offset, length) {
   if (r && r.kind === "bytes") return bytesSource(r.bytes).read(offset, length).slice();
   if (r && r.kind === "parts") return readParts(r, offset, length);
   const blob = await blobOf(r);
-  return new Uint8Array(await blob.slice(offset, offset + Math.max(0, length)).arrayBuffer());
+  return bytesOfBlob(blob.slice(offset, offset + Math.max(0, length)), r.kind === "opfs");
 }
 
 /** The same file as a "bytes" readable (reads it whole: for small files, tests, and hosts without workers). */
 export async function toBytesReadable(r) {
   if (r && r.kind === "bytes") return r;
   if (r && r.kind === "parts") return { kind: "bytes", bytes: await readRange(r, 0, r.size) };
-  return { kind: "bytes", bytes: new Uint8Array(await (await blobOf(r)).arrayBuffer()) };
+  return { kind: "bytes", bytes: await bytesOfBlob(await blobOf(r), r.kind === "opfs") };
 }
