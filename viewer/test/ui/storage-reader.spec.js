@@ -517,3 +517,126 @@ test("a prior without images says so, and takes its pane when one comes", async 
   });
   await near(page, 40, 1);
 });
+
+// ---- tiles ------------------------------------------------------------------------------------------------------------------------
+
+const tile = (page, n) => pane(page).locator(".tile-label").nth(n);
+const tileLevel = (page, n) =>
+  page.evaluate(async (i) => {
+    const tiles = window.DV.viewportGrid.controllers[0].tileMode;
+    await tiles._idleForTest();
+    const r = tiles._cellRectsForTest()[i];
+    return tiles._readPixelForTest([r.x + r.w / 2, r.y + r.h / 2])[0];
+  }, n);
+const tiled = async (page) => {
+  await page.evaluate(() => window.DV.viewportGrid.controllers[0].setTileGrid("2x2"));
+  await expect(tile(page, 0)).toHaveText("1");
+};
+const place = (page) => page.evaluate(() => {
+  const c = window.DV.viewportGrid.controllers[0];
+  return { grid: c.tileMode && c.tileMode.grid, first: c.selectedSeriesImageIndex, zoom: c.viewerImageState.zoom };
+});
+
+test("tiles stay as they are when an image of their series is replaced: only its own tile waits for it", async ({ page }) => {
+  await openWhole(page);
+  await tiled(page);
+  await page.evaluate(() => {
+    const c = window.DV.viewportGrid.controllers[0];
+    c.tileMode.setFirst(1);
+    c.viewerImageState.zoom = 1.5;
+    c.applyViewerImageState();
+  });
+  const was = { grid: "2x2", first: 1, zoom: 1.5 };
+  expect(await place(page)).toEqual(was);
+  expect(await tileLevel(page, 2)).toBe(64);
+  // Off the screen.
+  await page.evaluate(() => window.__s.study.withdraw(window.__s.made.stack[0].sop));
+  await expect(label(page)).toHaveText("Series incomplete: 4 of 5 images");
+  expect(await place(page)).toEqual(was);
+  // On it: gone in the event, the others stay.
+  await page.evaluate(() => {
+    const s = window.__s;
+    const old = s.made.stack[3];
+    s.study.replace((s.other = s.synthetic.syntheticImage({ study: old.study, series: old.series, sop: old.sop, number: 4, levels: [200] })));
+  });
+  await expect(tile(page, 2)).toHaveText("Image 4 has not arrived yet");
+  expect(await tileLevel(page, 2)).toBeLessThan(40);
+  expect(await tileLevel(page, 1)).toBe(56);
+  await page.evaluate(() => window.__s.study.fail(window.__s.other.sop, { message: "the archive refused it" }));
+  await expect(tile(page, 2)).toHaveText("Image 4 could not be loaded: the archive refused it");
+  await page.evaluate(() => window.__s.arrive(window.__s.other.sop));
+  await expect(tile(page, 2)).toHaveText("4");
+  await expect.poll(() => tileLevel(page, 2)).toBe(200);
+  expect(await place(page)).toEqual(was);
+});
+
+test("a tile of an image that doesn't decode says so, and shows the one that replaces it", async ({ page }) => {
+  await storagePage(page);
+  await page.evaluate(async () => {
+    const s = window.__s;
+    s.study.replace(s.undecodable(s.made.stack[2]));
+    await s.arrive(s.made.objects.map((o) => o.sop));
+    await s.open();
+  });
+  await near(page, 40);
+  await tiled(page);
+  await expect(tile(page, 2)).toHaveText("Image 3 could not be shown: its pixel data can't be decoded");
+  await page.evaluate(() => {
+    const s = window.__s;
+    s.study.replace(s.made.stack[2]);
+    return s.arrive(s.made.stack[2].sop);
+  });
+  await expect(tile(page, 2)).toHaveText("3");
+  await expect.poll(() => tileLevel(page, 2)).toBe(56);
+});
+
+// ---- what is said of it --------------------------------------------------------------------------------------------------------------
+
+test("which images failed, and why, is read by keyboard too, and the counts are announced once", async ({ page }) => {
+  await storagePage(page);
+  await page.evaluate(async () => {
+    const s = window.__s;
+    await s.arrive(s.made.objects.filter((o) => o !== s.made.stack[1]).map((o) => o.sop));
+    s.study.fail(s.made.stack[1].sop, { message: "the archive refused it", retrying: true });
+    await s.open();
+  });
+  await near(page, 40);
+  const button = page.locator("#viewer #arrival-status");
+  const details = page.locator("#viewer #arrival-details");
+  await expect(button).toHaveText("Study incomplete: 6 of 7 images, 1 failed");
+  await expect(details).toBeHidden();
+  await button.focus();
+  await page.keyboard.press("Enter");
+  await expect(details).toBeVisible();
+  await expect(details).toContainText("Image 2: the archive refused it (trying again)");
+  await expect(details).toContainText("Not all images are here.");
+  await page.keyboard.press("Escape");
+  await expect(details).toBeHidden();
+  await button.click();
+  await expect(details).toBeVisible();
+  await page.evaluate(() => window.__s.arrive(window.__s.made.stack[1].sop));
+  await expect(button).toBeHidden();
+  await expect(details).toBeHidden();
+  await expect(page.locator("#viewer .hud-arrival[role=status]")).toHaveCount(0);
+});
+
+test("in a low pane what is missing is over the window values", async ({ page }) => {
+  await storagePage(page);
+  await page.evaluate(async () => {
+    const s = window.__s;
+    await s.arrive(s.made.stack[0].sop);
+    await s.open();
+  });
+  await near(page, 40);
+  await page.evaluate(() => {
+    const el = window.__s.pane(0);
+    Object.assign(el.style, { height: "62px", flex: "none", alignSelf: "start" });
+  });
+  await frames(page);
+  const on = await page.evaluate(() => {
+    const el = window.__s.pane(0).querySelector(".hud-arrival");
+    const r = el.getBoundingClientRect();
+    return [0.1, 0.5, 0.9].map((x) => el.contains(document.elementFromPoint(r.x + r.width * x, r.y + r.height / 2)));
+  });
+  expect(on).toEqual([true, true, true]);
+});

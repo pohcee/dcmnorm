@@ -552,7 +552,7 @@ export const MARKUP = `
           <div class="hud-prior hidden"></div>
           <div class="hud-patient hidden"></div>
           <!-- What of the study or the series has not arrived, or failed (src/viewer/study-arrival.js). -->
-          <div class="hud-arrival" role="status" hidden></div>
+          <div class="hud-arrival" hidden></div>
           <div class="hud-display-note hidden"></div>
           <!-- Registration of this pane's frame to the current study (registration-controller.js hudFor); a click opens its menu. -->
           <button type="button" class="hud-registration hidden" aria-label="Registration"></button>
@@ -711,7 +711,9 @@ export const MARKUP = `
   <div class="viewer-statusbar">
     <div class="status-left">
       <span id="ws-status" class="label label-warning">disconnected</span>
-      <span id="arrival-status" class="label label-warning" role="status" hidden></span>
+      <span class="arrival-status-shell" role="status"><button type="button" id="arrival-status" class="label label-warning"
+        aria-expanded="false" aria-controls="arrival-details" hidden></button></span>
+      <div id="arrival-details" hidden></div>
       <span id="unreadable-status" class="label label-danger" hidden></span>
       <span id="local-files-status" class="label label-warning" hidden></span>
     </div>

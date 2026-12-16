@@ -899,6 +899,11 @@ class ViewportController {
     const selected = this.getSelectedImageInstance();
     const plain = !!selected && !this.mprController.active && !(this.tileMode && this.tileMode.active) && !this._slideOwnsPane();
     if (plain ? !replaced.has(selected.sopInstanceUID) : !shows) return;
+    if (this.tileMode && this.tileMode.active) {
+      this.tileMode.contentReplaced(replaced);
+      this._renderMeasurements();
+      return;
+    }
     if (plain) {
       if (this.studyStore.imageArrived(selected, this.selectedFrameIndex)) this._blankPicture();
       else this._showNotHere(selected, this.selectedFrameIndex);
@@ -913,6 +918,15 @@ class ViewportController {
     }
     this.clearViewport({ resetImageCache: false });
     this._contentGone = true;
+  }
+
+  // tile-mode.js: why a tile's frame isn't here.
+  _tileMissing(what, instance, frameIndex) {
+    if (!this.source || typeof this.source.instanceState !== "function") return null;
+    const state = this.source.instanceState(instance.studyInstanceUID, instance.sopInstanceUID);
+    const undecoded = !!(state && state.error && state.error.frameIndex === frameIndex);
+    if (!undecoded && this.studyStore.imageArrived(instance, frameIndex)) return null;
+    return { text: DV.missingText(what, state), failed: !!state && state.state === "failed" };
   }
 
   // Over a plane that went with an image of its volume: what it waits for.
@@ -949,9 +963,14 @@ class ViewportController {
       this._selectSeriesIndex(this.seriesIndex);
       return;
     }
+    if (this.tileMode && this.tileMode.active) {
+      this.tileMode.arrivalChanged(changed);
+      this._renderMeasurements();
+      return;
+    }
     const selected = this.getSelectedImageInstance();
     if (this._shownWasRemoved) this.renderCurrentSeriesImage();
-    if (!selected || (this.tileMode && this.tileMode.active) || this._slideOwnsPane()) return;
+    if (!selected || this._slideOwnsPane()) return;
     const draw = !changed || changed.has(selected.sopInstanceUID) || this.waitsForImage || this.shownSopInstanceUID !== selected.sopInstanceUID;
     const drawn = draw ? this.renderCurrentSeriesImage() : Promise.resolve();
     drawn.catch((error) => {
@@ -997,8 +1016,8 @@ class ViewportController {
     if (!sop) return;
     const at = DV.getSeriesImageInstances(this.selectedSeries).findIndex((inst) => inst.sopInstanceUID === sop);
     if (at >= 0) this.selectedSeriesImageIndex = at;
-    // No other image takes its place by itself: the reader goes on from between its neighbours.
-    else if (DV.getSeriesImageInstances(this.selectedSeries).length) this._shownWasRemoved = true;
+    // No other image takes its place by itself: the reader goes on from between its neighbours. (A grid closes up.)
+    else if (!(this.tileMode && this.tileMode.active) && DV.getSeriesImageInstances(this.selectedSeries).length) this._shownWasRemoved = true;
   }
 
   // Points this pane at a (possibly different) study and shows one of its series. The
@@ -6465,6 +6484,8 @@ class ViewportController {
     }
     const selected = this.getSelectedImageInstance();
     if (!selected) return;
+    this.shownSopInstanceUID = selected.sopInstanceUID;
+    if (DV.studyArrival) DV.studyArrival.imageSelected();
     this._refreshWindowLevelPresets(selected);
     if (this.studyEntry && this.isActivePane) {
       this.studyStore.slidePrefetchWindow(this.studyEntry.studyInstanceUID, this.seriesIndex, this.selectedSeriesImageIndex, this.selectedFrameIndex);

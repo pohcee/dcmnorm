@@ -174,7 +174,7 @@ test("frames of a multi-frame object are shown while it is partial", async ({ pa
   });
   await click(page, 1);
   await near(page, 120);
-  await expect(label(page)).toHaveText("Series incomplete: 0 of 1 image");
+  await expect(label(page)).toHaveText("Series incomplete: 2 of 8 frames");
   await controller(page, (c) => c.stepImageSelection(1));
   await near(page, 128);
   await controller(page, (c) => c.goToImageEdge("last"));

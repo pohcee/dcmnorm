@@ -102,9 +102,8 @@ class SeriesPanel {
       if (!state || !entry) return;
       record.$body.find(".thumb-item").each((index, el) => {
         const info = entry.seriesList[index];
-        const of = info && state.series.get(info.seriesInstanceUID);
-        const text = of && (of.complete < of.total || of.failed) ? DV.arrivalText("Series", of) : null;
-        $(el).find(".thumb-arrival").text(text ? `${of.complete} of ${of.total}${of.failed ? `, ${of.failed} failed` : ""}` : "")
+        const text = info ? this.seriesTextOf(studyUid, info) : null;
+        $(el).find(".thumb-arrival").text(text ? text.text.replace("Series incomplete: ", "").replace(/ images?| frames?/, "") : "")
           .attr("title", text ? text.title : "").attr("data-failed", text && text.failed ? "true" : null).prop("hidden", !text);
       });
     });

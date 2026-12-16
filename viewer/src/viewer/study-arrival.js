@@ -16,26 +16,25 @@
 const DEMAND_MS = 100;
 const FAILURES_NAMED = 8;
 
-const images = (n) => `${n} image${n === 1 ? "" : "s"}`;
-
 // One line per failure, for a title.
-function failureLines(failures) {
-  const lines = failures.slice(0, FAILURES_NAMED).map((f) => {
+function failureLines(failures, named = FAILURES_NAMED) {
+  const lines = failures.slice(0, named).map((f) => {
     const which = f.number !== undefined && f.number !== null && f.number !== "" ? `Image ${f.number}` : `Object ${f.sop}`;
     return `${which}: ${f.message || "it failed"}${f.retrying ? " (trying again)" : ""}`;
   });
-  if (failures.length > FAILURES_NAMED) lines.push(`and ${failures.length - FAILURES_NAMED} more`);
+  if (failures.length > named) lines.push(`and ${failures.length - named} more`);
   return lines.join("\n");
 }
 
 // What a state (StudySource.studyState's, or one of its series) is called -> {text, title, failed}, or null when all of it is
-// here. what: "Study" | "Series". A study whose list isn't complete is incomplete whatever has come.
-function arrivalText(what, state) {
+// here. what: "Study" | "Series"; of: what is counted. A study whose list isn't complete is incomplete whatever has come.
+function arrivalText(what, state, of = "image") {
   if (!state) return { text: `${what} incomplete`, title: "", failed: 0 };
   if (state.done) return null;
   const failed = state.failed ? `, ${state.failed} failed` : "";
+  const images = (n) => `${n} ${of}${n === 1 ? "" : "s"}`;
   const counted = state.complete < state.total || state.failed ? `${state.complete} of ${images(state.total)}${failed}` : `${images(state.complete)} so far`;
-  const title = [state.failed ? failureLines(state.failures) : "", "Not all images are here."].filter(Boolean).join("\n");
+  const title = [state.failed ? failureLines(state.failures) : "", `Not all ${of}s are here.`].filter(Boolean).join("\n");
   return { text: `${what} incomplete: ${counted}`, title, failed: state.failed };
 }
 
@@ -61,6 +60,12 @@ class StudyArrival {
     this._demandTimer = null;
     this._demandedAt = -Infinity;
     source.on("studychanged", (event) => this._changed(event));
+    this._onDetails = (event) => {
+      if (event.type === "keydown" && event.key !== "Escape") return;
+      this._showDetails(event.type === "click" && $("#arrival-details").prop("hidden"));
+    };
+    $("#arrival-status").on("click keydown", this._onDetails);
+    seriesPanel.seriesTextOf = (uid, series) => this.seriesText(uid, series);
     seriesPanel.arrivalOf = (uid) => this.stateOf(uid);
     seriesPanel.patientLineOf = (study) => grid.patientLineOf(study);
     const previous = grid.onPanesChanged;
@@ -150,9 +155,33 @@ class StudyArrival {
     const text = arrivalText("Study", this.stateOf(this.studyUid));
     this._say($("#arrival-status"), text);
     $("#arrival-status").toggleClass("label-danger", !!(text && text.failed)).toggleClass("label-warning", !(text && text.failed));
+    this._showDetails(!!text && !$("#arrival-details").prop("hidden"));
     this._labelPanes();
     this.seriesPanel.refreshArrival();
     this._demandSoon();
+  }
+
+  // Every failure of the opened study, under the status bar's button.
+  _showDetails(open) {
+    const state = open ? this.stateOf(this.studyUid) : null;
+    const text = state ? arrivalText("Study", state) : null;
+    const lines = text ? [state.failed ? failureLines(state.failures, Infinity) : "", "Not all images are here."].filter(Boolean).join("\n") : "";
+    $("#arrival-details").text(lines).prop("hidden", !lines);
+    $("#arrival-status").attr("aria-expanded", String(!!lines));
+  }
+
+  // Of one series: {text, title, failed}, or null when it is all here (the study may not be). One object of many frames is
+  // counted in frames: they can be seen before the object is whole.
+  seriesText(studyUid, series) {
+    const state = this.stateOf(studyUid);
+    const of = state && series ? state.series.get(series.seriesInstanceUID) : null;
+    if (!of || !(of.complete < of.total || of.failed)) return null;
+    const image = of.total === 1 && !of.failed ? DV.getSeriesImageInstances(series)[0] : null;
+    const frames = image ? DV.getFrameCountForInstance(image) : 1;
+    if (frames <= 1) return arrivalText("Series", of);
+    let here = 0;
+    for (let i = 0; i < frames; i += 1) if (this.studyStore.imageArrived(image, i)) here += 1;
+    return arrivalText("Series", { ...of, complete: Math.min(here, frames - 1), total: frames }, "frame");
   }
 
   _labelPanes() {
@@ -161,10 +190,8 @@ class StudyArrival {
 
   // Of a pane: its series where that isn't all here, else its study. An empty pane speaks for the opened study.
   paneText(pane) {
-    const state = this.stateOf(pane.studyEntry ? pane.studyEntry.studyInstanceUID : this.studyUid);
-    const series = state && pane.selectedSeries ? state.series.get(pane.selectedSeries.seriesInstanceUID) : null;
-    const ofSeries = series && (series.complete < series.total || series.failed) ? arrivalText("Series", series) : null;
-    return ofSeries || arrivalText("Study", state);
+    const uid = pane.studyEntry ? pane.studyEntry.studyInstanceUID : this.studyUid;
+    return this.seriesText(uid, pane.selectedSeries) || arrivalText("Study", this.stateOf(uid));
   }
 
   _say($label, text) {
@@ -212,7 +239,11 @@ class StudyArrival {
     for (const pane of panes) {
       const uid = pane.studyEntry.studyInstanceUID;
       const image = pane.getSelectedImageInstance();
-      if (pane.mprController.active || pane.mprController.buildingVolume || !image) addSeries(uid, pane.selectedSeries, "interactive");
+      const tiles = pane.tileMode && pane.tileMode.active ? pane.tileMode : null;
+      if (tiles) {
+        const images = DV.getSeriesImageInstances(pane.selectedSeries);
+        for (let i = 0, at; (at = tiles.cellPosition(i)); i += 1) addImage(images[at.imageIndex], at.frameIndex, "interactive");
+      } else if (pane.mprController.active || pane.mprController.buildingVolume || !image) addSeries(uid, pane.selectedSeries, "interactive");
       else addImage(image, pane.selectedFrameIndex || 0, "interactive");
     }
     for (const pane of panes) addSeries(pane.studyEntry.studyInstanceUID, pane.selectedSeries, "visible");
@@ -237,6 +268,7 @@ class StudyArrival {
   close() {
     this.closed = true;
     clearTimeout(this._demandTimer);
+    $("#arrival-status").off("click keydown", this._onDetails);
     this._states.clear();
     this._waiting.clear();
   }
