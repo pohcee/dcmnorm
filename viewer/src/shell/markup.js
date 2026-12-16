@@ -558,6 +558,7 @@ export const MARKUP = `
               class="glyphicon glyphicon-link" aria-hidden="true"></span><span class="hud-link-text"></span></button>
           </div>
           <div class="hud-prior hidden"></div>
+          <div class="hud-patient hidden"></div>
           <div class="hud-display-note hidden"></div>
           <!-- Registration of this pane's frame to the current study (registration-controller.js hudFor); a click opens its menu. -->
           <button type="button" class="hud-registration hidden" aria-label="Registration"></button>

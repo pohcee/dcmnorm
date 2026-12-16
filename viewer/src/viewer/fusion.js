@@ -358,6 +358,11 @@ class PaneFusion {
   // -> null, or why `seriesInfo` (of `entry`) cannot be fused over this pane's series: fsnOverlayRefusal with both
   // series' geometry. The pane's own reason (unavailableReason) is the caller's.
   static overlayRefusal(controller, entry, seriesInfo) {
+    try {
+      if (entry && controller && controller.checkStudy) controller.checkStudy(entry);
+    } catch {
+      return "not provably the same patient";
+    }
     const base = controller && controller.selectedSeries;
     const baseGeometry = base ? fsnCachedGeometry(base, (s, p) => controller.findInstanceMetadataBySop(s, p)) : null;
     const geometry = seriesInfo && entry ? fsnCachedGeometry(seriesInfo, (s, p) => DV.findInstanceMetadataInStudy(entry.metadata, s, p)) : null;
@@ -1123,6 +1128,7 @@ class PaneFusion {
   }
 
   _sync() {
+    if (this.controller.onOverlayChanged) this.controller.onOverlayChanged();
     const area = this._area();
     if (!area) return;
     const hud = this._hudButton();

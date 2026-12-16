@@ -370,8 +370,9 @@ It MUST be the same code the viewer runs when it opens, and be deterministic. It
 ## 7. Windows
 
 One viewer page is the **owner**: it holds the session, storage handles, decode workers and toolbar, and draws into panes in
-other windows (**surfaces**), one per extra screen. Surfaces never touch storage. That's the model of the surface code the viewer
-already has. Needed: ship the surface page, and replace the implicit `window.DVReadingStation` with a defined interface.
+other windows (**surfaces**), one per extra screen. Surfaces never touch storage. The surface
+page comes with the viewer (`src/surface/index.html`); the host's side is `HostStation`, the `station` option of `mount`. How to
+use it, and what the rules below can't promise, is in `docs/viewer.md` "More than one screen".
 
 ```ts
 interface HostStation {
@@ -391,10 +392,17 @@ The host places windows and remembers the station. The viewer decides what is in
 **Patient safety. These are requirements on the viewer, whatever the host does:**
 
 1. Every window shows the same patient: the open study and that patient's priors, checked in code against the owner's study.
+   A study that can't be shown to be of that patient is refused, and its pane says so and why. With `storage` the host
+   says which studies are (§3 `related`), and a pane whose study has another ID, birth date or name than the open one
+   shows them; for files their Patient ID, its issuer and the birth date are compared.
 2. A surface blanks itself within 1 s when the owner is gone or shows another study.
 3. Changing the study blanks all surfaces **before** the next study's first image is drawn in any window.
-4. Every window shows which patient it is.
+4. Every window that the viewer opens shows which patient it is: name, ID and date of birth, whatever the host's settings. The
+   owner's own page always shows the name; a host whose `patientBar` (§9) leaves out the ID or the date of birth shows them
+   itself, beside the viewer.
 5. Closing the owner closes the surfaces.
+6. A surface has one owner. When another viewer takes it, nothing of the earlier one is left in it, and that one stops
+   drawing there at once.
 
 **Changing study without reloading the page:** `session.openStudy(studyUid): Promise<void>`. It MUST release the previous
 study's handles, textures and workers' memory, and obey rule 3. Until it exists the host reloads the owner page, and surfaces are
@@ -425,7 +433,7 @@ interface PaneState { study?: string; series?: string; sop?: string; frame?: num
 | `study-complete` | Every instance is readable, none failed | `study`, `instances` |
 | `study-incomplete` | Loading ended with failures | `study`, `failed[]` |
 | `study-changed` | Objects were added or replaced while open | `study`, `added`, `replaced` |
-| `layout-changed` | Layout, pane contents or active pane changed | `LayoutState` |
+| `layout-changed` | Layout, pane contents or active pane changed | `LayoutState` (as in `docs/viewer.md` "Layout") |
 | `closed` | The session ended | `reason` |
 
 - `first-image` and `layout-ready` mean drawn, after the frame was presented, not merely decoded.
@@ -446,7 +454,7 @@ interface ViewerConfig {
   shortcuts?: Record<CommandId, string | null>;               // null removes one
   windowPresets?: Record<Modality, { name: string; center: number; width: number }[]>;
   panels?:    { hide?: PanelId[]; open?: PanelId[] };
-  patientBar?: PatientField[];                                // which, in this order; the patient's name can't be left out
+  patientBar?: PatientField[];                                // which, in this order; always the name (§7 rule 4)
   overlay?:   { corner: "tl" | "tr" | "bl" | "br"; fields: OverlayField[] }[];
   dateFormat?: "YYYYMMDD" | "YYYY-MM-DD" | "MM/DD/YYYY";
   theme?:     Record<ThemeToken, string>;                     // published tokens (colours, font), not selectors
