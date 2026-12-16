@@ -330,7 +330,7 @@ function kindOfSet(set) {
 }
 
 function superseded(metadata) {
-  const fn = globalThis.supersededSopUids;
+  const fn = globalThis.DV && globalThis.DV.supersededSopUids;
   if (typeof fn !== "function") throw new Error("supersededSopUids is not loaded");
   return fn(metadata);
 }

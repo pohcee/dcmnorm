@@ -47,12 +47,10 @@ check_apt_build_deps() {
         return 0
     fi
 
-    # The default build needs only a C/C++ toolchain; FFmpeg is not built or
-    # linked (HEVC uses the ffmpeg command at run time, see the README).
+    # The default build needs only a linker: every codec is Rust.
     local -a required_packages=(
         build-essential
         ca-certificates
-        pkg-config
     )
     local -a missing_packages=()
     local pkg
@@ -139,10 +137,6 @@ use_kakadu_ffi=0
 
 check_apt_build_deps
 require_command cargo "Install Rust and Cargo before running this script."
-if ! command -v ffmpeg >/dev/null 2>&1; then
-    echo "Note: no ffmpeg command found. Everything works without it except HEVC video in DICOM files;"
-    echo "install FFmpeg for that."
-fi
 
 if kakadu_include_dir="$(find_kakadu_include_dir)" && kakadu_lib_dir="$(find_kakadu_lib_dir)"; then
     use_kakadu_ffi=1

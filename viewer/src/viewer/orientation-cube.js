@@ -8,6 +8,7 @@
  * mprNormalize/mprAdd/mprScale - plain globals, same classic-<script> cross-file reuse as that
  * file's own reuse of viewport-controller.js's vc* helpers).
  */
+(function (DV) {
 class OrientationCube {
   constructor(canvasEl) {
     this.canvas = canvasEl;
@@ -153,14 +154,14 @@ class OrientationCube {
 
     if (!rowDir || !colDir) return;
 
-    const normal = mprNormalize(mprCross(rowDir, colDir));
-    const planeCenter = mprScale(normal, typeof depthFraction === "number" ? depthFraction : 0);
+    const normal = DV.mprNormalize(DV.mprCross(rowDir, colDir));
+    const planeCenter = DV.mprScale(normal, typeof depthFraction === "number" ? depthFraction : 0);
     const size = 1.2;
     const quadCorners = [
-      mprAdd(planeCenter, mprAdd(mprScale(rowDir, -size), mprScale(colDir, -size))),
-      mprAdd(planeCenter, mprAdd(mprScale(rowDir, size), mprScale(colDir, -size))),
-      mprAdd(planeCenter, mprAdd(mprScale(rowDir, size), mprScale(colDir, size))),
-      mprAdd(planeCenter, mprAdd(mprScale(rowDir, -size), mprScale(colDir, size))),
+      DV.mprAdd(planeCenter, DV.mprAdd(DV.mprScale(rowDir, -size), DV.mprScale(colDir, -size))),
+      DV.mprAdd(planeCenter, DV.mprAdd(DV.mprScale(rowDir, size), DV.mprScale(colDir, -size))),
+      DV.mprAdd(planeCenter, DV.mprAdd(DV.mprScale(rowDir, size), DV.mprScale(colDir, size))),
+      DV.mprAdd(planeCenter, DV.mprAdd(DV.mprScale(rowDir, -size), DV.mprScale(colDir, size))),
     ].map(project);
 
     ctx.beginPath();
@@ -176,7 +177,7 @@ class OrientationCube {
     ctx.stroke();
 
     const centerProjected = project(planeCenter);
-    const tipProjected = project(mprAdd(planeCenter, mprScale(normal, 0.5)));
+    const tipProjected = project(DV.mprAdd(planeCenter, DV.mprScale(normal, 0.5)));
     ctx.strokeStyle = "rgba(255, 210, 90, 0.9)";
     ctx.lineWidth = 1.5;
     ctx.beginPath();
@@ -185,3 +186,7 @@ class OrientationCube {
     ctx.stroke();
   }
 }
+
+// What other files use.
+Object.assign(DV, { OrientationCube });
+})((globalThis.DV = globalThis.DV || {}));

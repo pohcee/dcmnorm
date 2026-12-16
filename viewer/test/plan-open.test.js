@@ -4,6 +4,8 @@
 // source that records what it is asked.
 const test = require("node:test");
 const assert = require("node:assert/strict");
+// The viewer's scripts take $ from DV when they load: there is no page here.
+(globalThis.DV = globalThis.DV || {}).$ = () => ({ length: 0, trigger() {} });
 const { StudyStore } = require("../src/viewer/study-store.js");
 const HP = require("../src/viewer/hanging-protocol.js");
 const { HangingController } = require("../src/viewer/hanging-controller.js");
@@ -236,21 +238,10 @@ async function runViewer({ protocols, current, prior }) {
       return { texture: { compression: "none" }, dataBytes: new Uint8Array(4), mimeType: "image/jpeg" };
     },
   };
-  const saved = {};
-  const page = {
-    ...HP,
-    hpIsForProcessing: HP.isForProcessing,
-    HangingController,
-    ViewportGrid,
-    SurfaceManager,
-    document: { dispatchEvent() {} },
-    $: () => ({ length: 0, trigger() {} }),
-    resolveGpuRenderMode: () => true,
-  };
-  for (const [key, value] of Object.entries(page)) {
-    saved[key] = Object.getOwnPropertyDescriptor(globalThis, key);
-    globalThis[key] = value;
-  }
+  const { DV } = globalThis;
+  const before = { document: globalThis.document, gpu: DV.resolveGpuRenderMode };
+  globalThis.document = { dispatchEvent() {} };
+  DV.resolveGpuRenderMode = () => true;
   const idle = [StudyStore.LOSSLESS_IDLE_MS, StudyStore.LOSSLESS_IDLE_POLL_MS];
   [StudyStore.LOSSLESS_IDLE_MS, StudyStore.LOSSLESS_IDLE_POLL_MS] = [5, 1];
   try {
@@ -334,10 +325,8 @@ async function runViewer({ protocols, current, prior }) {
     return { asked, protocol: controller.protocol, plan: controller.mainPlan };
   } finally {
     [StudyStore.LOSSLESS_IDLE_MS, StudyStore.LOSSLESS_IDLE_POLL_MS] = idle;
-    for (const key of Object.keys(page)) {
-      if (saved[key]) Object.defineProperty(globalThis, key, saved[key]);
-      else delete globalThis[key];
-    }
+    globalThis.document = before.document;
+    DV.resolveGpuRenderMode = before.gpu;
   }
 }
 

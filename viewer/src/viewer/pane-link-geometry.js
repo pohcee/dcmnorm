@@ -29,6 +29,7 @@
  * functional groups: plgFrameGeometry reads it (per frame, else shared, else top level), the basis is
  * the displayed frame's, and nearest-by-position picks an instance AND a frame.
  */
+(function (DV) {
 
 // ---- Per-frame geometry ----
 
@@ -49,10 +50,10 @@ function plgFrameGeometry(metadata, frameIndex = 0) {
   const pick = (sequenceKey, key) => {
     for (const group of [perFrame, shared]) {
       const item = group && plgFgItem(group[sequenceKey]);
-      const values = item ? splitDicomMultiValue(item[key]) : [];
+      const values = item ? DV.splitDicomMultiValue(item[key]) : [];
       if (values.length) return values;
     }
-    return splitDicomMultiValue(metadata[key]);
+    return DV.splitDicomMultiValue(metadata[key]);
   };
   const thickness = pick("PixelMeasuresSequence", "SliceThickness");
   const between = pick("PixelMeasuresSequence", "SpacingBetweenSlices");
@@ -66,20 +67,20 @@ function plgFrameGeometry(metadata, frameIndex = 0) {
 
 // How many frames an instance's metadata says it has (1 for a plain image).
 function plgFrameCount(metadata) {
-  const n = Math.floor(Number(splitDicomMultiValue(metadata && metadata.NumberOfFrames)[0]));
+  const n = Math.floor(Number(DV.splitDicomMultiValue(metadata && metadata.NumberOfFrames)[0]));
   return Number.isFinite(n) && n > 1 ? n : 1;
 }
 
 // A basis (pane-link-geometry's own shape) moved into another frame by `matrix` (source frame ->
 // target frame): origin as a point, the directions by the rotation part. Identity/null -> as is.
 function plgTransformBasis(basis, matrix) {
-  if (!basis || !matrix || frIsIdentity(matrix)) return basis;
+  if (!basis || !matrix || DV.frIsIdentity(matrix)) return basis;
   return {
     ...basis,
-    origin: frApplyPoint(matrix, basis.origin),
-    rowDir: frApplyDirection(matrix, basis.rowDir),
-    colDir: frApplyDirection(matrix, basis.colDir),
-    normal: frApplyDirection(matrix, basis.normal),
+    origin: DV.frApplyPoint(matrix, basis.origin),
+    rowDir: DV.frApplyDirection(matrix, basis.rowDir),
+    colDir: DV.frApplyDirection(matrix, basis.colDir),
+    normal: DV.frApplyDirection(matrix, basis.normal),
   };
 }
 
@@ -99,7 +100,7 @@ function plgResolvePaneBasis(controller) {
       origin: mpr.origin,
       rowDir: mpr.rowDir,
       colDir: mpr.colDir,
-      normal: mprNormalize(mprCross(mpr.rowDir, mpr.colDir)),
+      normal: DV.mprNormalize(DV.mprCross(mpr.rowDir, mpr.colDir)),
       width: viewport.width,
       height: viewport.height,
       mmPerPxCol: mpr.spacingMm,
@@ -124,14 +125,14 @@ function plgResolvePaneBasis(controller) {
     || !(columns > 0) || !(rows > 0)) {
     return null;
   }
-  const rowDir = mprNormalize(iop.slice(0, 3));
-  const colDir = mprNormalize(iop.slice(3, 6));
+  const rowDir = DV.mprNormalize(iop.slice(0, 3));
+  const colDir = DV.mprNormalize(iop.slice(3, 6));
   return {
     mode: "2d",
     origin: ipp,
     rowDir,
     colDir,
-    normal: mprNormalize(mprCross(rowDir, colDir)),
+    normal: DV.mprNormalize(DV.mprCross(rowDir, colDir)),
     width: columns,
     height: rows,
     // DICOM PixelSpacing is [row spacing, column spacing] - row spacing is the step along colDir
@@ -151,17 +152,17 @@ function plgResolvePaneBasis(controller) {
 function plgPatientPointFromPixel(basis, px, py) {
   const u = basis.mode === "mpr" ? (px - basis.width / 2) * basis.mmPerPxCol : px * basis.mmPerPxCol;
   const v = basis.mode === "mpr" ? (py - basis.height / 2) * basis.mmPerPxRow : py * basis.mmPerPxRow;
-  return mprAdd(basis.origin, mprAdd(mprScale(basis.rowDir, u), mprScale(basis.colDir, v)));
+  return DV.mprAdd(basis.origin, DV.mprAdd(DV.mprScale(basis.rowDir, u), DV.mprScale(basis.colDir, v)));
 }
 
 // Returns pixel coords plus depthMm (signed distance off this pane's own plane, along its
 // normal) - callers use depthMm to decide whether a projected point is close enough to the
 // currently displayed slice/plane to draw a marker there at all (see PaneLinkController).
 function plgPixelFromPatientPoint(basis, patientPoint) {
-  const offset = mprSub(patientPoint, basis.origin);
-  const u = mprDot(offset, basis.rowDir);
-  const v = mprDot(offset, basis.colDir);
-  const depthMm = mprDot(offset, basis.normal);
+  const offset = DV.mprSub(patientPoint, basis.origin);
+  const u = DV.mprDot(offset, basis.rowDir);
+  const v = DV.mprDot(offset, basis.colDir);
+  const depthMm = DV.mprDot(offset, basis.normal);
   const px = basis.mode === "mpr" ? basis.width / 2 + u / basis.mmPerPxCol : u / basis.mmPerPxCol;
   const py = basis.mode === "mpr" ? basis.height / 2 + v / basis.mmPerPxRow : v / basis.mmPerPxRow;
   return { px, py, depthMm };
@@ -242,11 +243,11 @@ function plgComputeRecenterPan(controller, patientPoint) {
 // image (CR/DX/US frame) with no "stack" to speak of at all.
 function plgNearestInstanceByPosition(controller, patientPoint) {
   if (!controller.selectedSeries) return null;
-  const images = getSeriesImageInstances(controller.selectedSeries);
+  const images = DV.getSeriesImageInstances(controller.selectedSeries);
   if (images.length === 0) return null;
 
   const geometry = images.length > 1 && controller.mprController ? controller.mprController.checkGeometry(controller.selectedSeries) : null;
-  const sharedNormal = geometry ? mprNormalize(mprCross(geometry.rowDir, geometry.colDir)) : null;
+  const sharedNormal = geometry ? DV.mprNormalize(DV.mprCross(geometry.rowDir, geometry.colDir)) : null;
 
   // Every candidate slice: each image instance, and each frame of an enhanced multi-frame one.
   let bestIndex = -1;
@@ -264,11 +265,11 @@ function plgNearestInstanceByPosition(controller, patientPoint) {
       let normal = sharedNormal;
       if (!normal) {
         if (g.iop.length < 6) continue;
-        normal = mprNormalize(mprCross(g.iop.slice(0, 3), g.iop.slice(3, 6)));
+        normal = DV.mprNormalize(DV.mprCross(g.iop.slice(0, 3), g.iop.slice(3, 6)));
       }
       if (!normalUsed) normalUsed = normal;
-      const signed = mprDot(mprSub(patientPoint, g.ipp), normal);
-      depths.push(mprDot(g.ipp, normalUsed));
+      const signed = DV.mprDot(DV.mprSub(patientPoint, g.ipp), normal);
+      depths.push(DV.mprDot(g.ipp, normalUsed));
       const distanceMm = Math.abs(signed);
       if (distanceMm < bestDistanceMm) {
         bestDistanceMm = distanceMm;
@@ -285,7 +286,7 @@ function plgNearestInstanceByPosition(controller, patientPoint) {
   if (depths.length > 1 && normalUsed) {
     depths.sort((x, y) => x - y);
     const step = (depths[depths.length - 1] - depths[0]) / (depths.length - 1);
-    const at = mprDot(patientPoint, normalUsed);
+    const at = DV.mprDot(patientPoint, normalUsed);
     outside = at < depths[0] - Math.max(step, 0.5) - 1e-6 || at > depths[depths.length - 1] + Math.max(step, 0.5) + 1e-6;
   }
   return {
@@ -306,15 +307,15 @@ function plgNearestInstanceByPosition(controller, patientPoint) {
 function plgPlaneIntersectionLine(basisA, basisB) {
   const n1 = basisA.normal;
   const n2 = basisB.normal;
-  const k = mprDot(n1, n2);
+  const k = DV.mprDot(n1, n2);
   const denom = 1 - k * k;
   if (Math.abs(denom) < 1e-6) return null;
-  const d1 = mprDot(n1, basisA.origin);
-  const d2 = mprDot(n2, basisB.origin);
+  const d1 = DV.mprDot(n1, basisA.origin);
+  const d2 = DV.mprDot(n2, basisB.origin);
   const a = (d1 - k * d2) / denom;
   const b = (d2 - k * d1) / denom;
-  const point = mprAdd(mprScale(n1, a), mprScale(n2, b));
-  const direction = mprNormalize(mprCross(n1, n2));
+  const point = DV.mprAdd(DV.mprScale(n1, a), DV.mprScale(n2, b));
+  const direction = DV.mprNormalize(DV.mprCross(n1, n2));
   return { point, direction };
 }
 
@@ -351,7 +352,7 @@ const PLG_FAR_MM = 100000; // comfortably larger than any real patient/volume ex
 // intersection line - e.g. two panes on the same series/orientation, or two plain 2D stacks).
 function plgComputeReferenceGeometryForTarget(sourceBasis, targetBasis) {
   if (!sourceBasis || !targetBasis) return null;
-  const alignment = Math.abs(mprDot(sourceBasis.normal, targetBasis.normal));
+  const alignment = Math.abs(DV.mprDot(sourceBasis.normal, targetBasis.normal));
   if (alignment > 0.999) {
     const centerPatientPoint = sourceBasis.mode === "mpr"
       ? sourceBasis.origin
@@ -362,8 +363,8 @@ function plgComputeReferenceGeometryForTarget(sourceBasis, targetBasis) {
 
   const line = plgPlaneIntersectionLine(sourceBasis, targetBasis);
   if (!line) return null;
-  const p1 = mprAdd(line.point, mprScale(line.direction, -PLG_FAR_MM));
-  const p2 = mprAdd(line.point, mprScale(line.direction, PLG_FAR_MM));
+  const p1 = DV.mprAdd(line.point, DV.mprScale(line.direction, -PLG_FAR_MM));
+  const p2 = DV.mprAdd(line.point, DV.mprScale(line.direction, PLG_FAR_MM));
   const px1 = plgPixelFromPatientPoint(targetBasis, p1);
   const px2 = plgPixelFromPatientPoint(targetBasis, p2);
   const clipped = plgClipSegmentToRect(px1.px, px1.py, px2.px, px2.py, targetBasis.width, targetBasis.height);
@@ -454,7 +455,7 @@ function plgIsBreastImage(descriptor) {
 // `registry` (a FrameRegistry) is optional: without one, no two frames are linked.
 function plgPanesComparable(a, b, registry = null) {
   if (!a || !b) return { mode: "none", reason: "no-image" };
-  const identity = frIdentity();
+  const identity = DV.frIdentity();
   const sameFrame = !!(a.frameOfReferenceUID && a.frameOfReferenceUID === b.frameOfReferenceUID);
   if (plgIsBreastImage(a) || plgIsBreastImage(b)) {
     if (a.laterality && b.laterality && a.laterality !== b.laterality) return { mode: "fraction", reason: "laterality" };
@@ -470,14 +471,14 @@ function plgPanesComparable(a, b, registry = null) {
   if (a.patientId && b.patientId && a.patientId !== b.patientId) return { mode: "fraction", reason: "patient" };
   const differentStudy = !!(a.studyInstanceUID && b.studyInstanceUID && a.studyInstanceUID !== b.studyInstanceUID);
   const registrable = PLG_CROSS_SECTIONAL_MODALITIES.has(a.modality) && PLG_CROSS_SECTIONAL_MODALITIES.has(b.modality)
-    && !!frFrameKey(a) && !!frFrameKey(b);
+    && !!DV.frFrameKey(a) && !!DV.frFrameKey(b);
   if (registrable && registry) {
     // The reader's explicit choice: raw scanner coordinates across studies, as before .
     if (registry.useScannerCoordinates && differentStudy) return { mode: "position", reason: "scanner", matrix: identity };
-    const found = registry.transform(frFrameKey(a), frFrameKey(b));
+    const found = registry.transform(DV.frFrameKey(a), DV.frFrameKey(b));
     if (found) return { mode: "position", reason: "registered", matrix: found.matrix, edges: found.edges };
   }
-  if (registrable && (differentStudy || frRegistrable(a, b))) return { mode: "fraction", reason: "unregistered" };
+  if (registrable && (differentStudy || DV.frRegistrable(a, b))) return { mode: "fraction", reason: "unregistered" };
   if (differentStudy) return { mode: "fraction", reason: "modality" };
   return { mode: "fraction", reason: "frame-of-reference" };
 }
@@ -487,8 +488,8 @@ function plgPanesComparable(a, b, registry = null) {
 // `patientPoint` moved along this pane's normal onto its displayed plane: the in-plane position is
 // kept, the depth becomes this pane's - what scrolling a pane does to the crosshair point.
 function plgProjectPointOntoPlane(basis, patientPoint) {
-  const depthMm = mprDot(mprSub(patientPoint, basis.origin), basis.normal);
-  return mprSub(patientPoint, mprScale(basis.normal, depthMm));
+  const depthMm = DV.mprDot(DV.mprSub(patientPoint, basis.origin), basis.normal);
+  return DV.mprSub(patientPoint, DV.mprScale(basis.normal, depthMm));
 }
 
 // The crosshair marker for `patientPoint` in a pane (pane-local pixel/viewBox units). `onPlane`
@@ -510,6 +511,14 @@ function plgCrosshairMarkerForTarget(patientPoint, targetBasis) {
 // Node (test/fusion.test.js, through fusion.js's drop rules): the per-frame geometry readers. study-store.js's
 // splitDicomMultiValue is a browser global they call.
 if (typeof module !== "undefined" && module.exports) {
-  if (typeof splitDicomMultiValue !== "function") globalThis.splitDicomMultiValue = require("./study-store.js").splitDicomMultiValue;
+  if (typeof DV.splitDicomMultiValue !== "function") DV.splitDicomMultiValue = require("./study-store.js").splitDicomMultiValue;
   module.exports = { plgFgItem, plgFrameGeometry, plgFrameCount };
 }
+
+// What other files use.
+Object.assign(DV, { plgFgItem, plgFrameGeometry, plgFrameCount, plgTransformBasis, plgResolvePaneBasis,
+  plgPatientPointFromPixel, plgPixelFromPatientPoint, plgSyncOverlayViewBox, plgScreenPointToPixel,
+  plgScreenPointToPatient,
+  plgComputeRecenterPan, plgNearestInstanceByPosition, plgComputeReferenceGeometryForTarget, plgText,
+  plgPaneLinkDescriptor, plgPanesComparable, plgProjectPointOntoPlane, plgCrosshairMarkerForTarget });
+})((globalThis.DV = globalThis.DV || {}));

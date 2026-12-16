@@ -49,9 +49,10 @@
  * Pure helpers are static (pickPriors, isSamePatient, planSurfaces, pollVerdict, barModel; decide with a station
  * object) for node tests (test/surface-manager.test.js).
  */
-// hanging-protocol.js's plain global in the page; under node its module.
+(function (DV, $) {
+// hanging-protocol.js's in the page; under node its module.
 const smIsSamePatient =
-  typeof isSamePatient === "function" ? isSamePatient : require("./hanging-protocol.js").isSamePatient;
+  typeof DV.isSamePatient === "function" ? DV.isSamePatient : require("./hanging-protocol.js").isSamePatient;
 
 class SurfaceManager {
   static SURFACE_PREFIX = "surface-";
@@ -420,7 +421,7 @@ class SurfaceManager {
       studyDate: m.StudyDate || "",
       studyTime: m.StudyTime || "",
     });
-    const main = this.grid.surfaceControllers(ViewportGrid.MAIN_SURFACE);
+    const main = this.grid.surfaceControllers(DV.ViewportGrid.MAIN_SURFACE);
     let next = main.length;
     main.forEach((c) => {
       if (c.studyEntry === this.currentEntry && c.seriesIndex >= 0) next = Math.max(next, c.seriesIndex + 1);
@@ -500,7 +501,7 @@ class SurfaceManager {
   _hungPlanFor(surface) {
     const planned = this.hanging && typeof this.hanging.screen === "function" ? this.hanging.screen(surface.n) : null;
     if (!planned || !Array.isArray(planned.assignments)) return null;
-    return { layout: ViewportGrid.PANE_COUNT_BY_LAYOUT[planned.layout] ? planned.layout : "1x1", assignments: planned.assignments };
+    return { layout: DV.ViewportGrid.PANE_COUNT_BY_LAYOUT[planned.layout] ? planned.layout : "1x1", assignments: planned.assignments };
   }
 
   // The plan's assignments once they may go on this screen, or null when it went away meanwhile. Every study a prior
@@ -646,9 +647,9 @@ class SurfaceManager {
     if (surface.mirror) surface.mirror.destroy();
     surface.mirror = null;
     const api = surface.api;
-    if (typeof ToolbarMirror === "undefined" || !api || !api.toolbar || !api.tools) return;
+    if (typeof DV.ToolbarMirror === "undefined" || !api || !api.toolbar || !api.tools) return;
     try {
-      surface.mirror = new ToolbarMirror({
+      surface.mirror = new DV.ToolbarMirror({
         ownerDoc: this.doc,
         surfaceWin: surface.window,
         slots: { toolbar: api.toolbar, tools: api.tools },
@@ -678,7 +679,7 @@ class SurfaceManager {
   // adds follow what its first pane shows, by the main grid's rule (ViewportGrid.nextSeriesForNewPane).
   setScreenLayout(n, layout) {
     const surface = this.surfaces.get(n);
-    if (!surface || surface.state !== "ready" || !ViewportGrid.PANE_COUNT_BY_LAYOUT[layout]) return;
+    if (!surface || surface.state !== "ready" || !DV.ViewportGrid.PANE_COUNT_BY_LAYOUT[layout]) return;
     const before = this.grid.surfaceControllers(surface.id);
     this.grid.setSurfaceLayout(surface.id, layout);
     const panes = this.grid.surfaceControllers(surface.id);
@@ -688,7 +689,7 @@ class SurfaceManager {
     const occupied = this.grid.seriesOnPanes(this.grid.controllers, first.studyEntry);
     panes.forEach((controller) => {
       if (before.includes(controller) || controller.studyEntry) return;
-      const seriesIndex = ViewportGrid.nextSeriesForNewPane(first.studyEntry.seriesList, first.seriesIndex, occupied);
+      const seriesIndex = DV.ViewportGrid.nextSeriesForNewPane(first.studyEntry.seriesList, first.seriesIndex, occupied);
       if (seriesIndex < 0) return;
       occupied.add(seriesIndex);
       this.grid.activateSeriesInPane(this.grid.controllers.indexOf(controller), first.studyEntry.studyInstanceUID, seriesIndex, undefined, { source: "protocol" }).catch((error) => {
@@ -709,34 +710,31 @@ class SurfaceManager {
     }
   }
 
-  // Once per surface document: the viewer's pane styles (inline <style> in viewer.html) and any
-  // stylesheet the surface page does not already link, before the surface's own style node so its
-  // page rules win. Re-copied only when this page's styles differ (a new viewer version).
-  // The report window takes only the stylesheets this page links (the editor's), not the viewer's
-  // inline pane styles: { anchorId: "report-style", linksOnly: true }.
-  _copyStyles(doc, { anchorId = "surface-style", linksOnly = false } = {}) {
-    const nodes = Array.from(this.doc.querySelectorAll(linksOnly ? "link[rel=stylesheet]" : "style, link[rel=stylesheet]"));
-    const signature = `${nodes.length}:${nodes.reduce((n, node) => n + (node.tagName === "LINK" ? node.href.length : node.textContent.length), 0)}`;
+  // Once per surface document: the viewer's stylesheets (the ones in DV.root, not the page's own) the surface page does
+  // not already link, before the surface's own style node. Every rule of them is for what is in a .dv-viewer element
+  // (scripts/build-css.mjs), so a surface's body gets that class. Re-copied only when they differ (a new viewer
+  // version). The report window's page is the report's own: { anchorId: "report-style", panes: false }, and no class.
+  _copyStyles(doc, { anchorId = "surface-style", panes = true } = {}) {
+    const nodes = Array.from(DV.root.querySelectorAll("link[rel=stylesheet]"));
+    const signature = nodes.map((node) => node.href).join(" ");
     const root = doc.documentElement;
     if (root.getAttribute("data-dv-owner-styles") === signature) return;
     doc.querySelectorAll("[data-dv-owner-style]").forEach((node) => node.remove());
     const anchor = doc.getElementById(anchorId);
     const linked = new Set(Array.from(doc.querySelectorAll("link[rel=stylesheet]")).map((l) => l.href));
     nodes.forEach((node) => {
-      let copy;
-      if (node.tagName === "LINK") {
-        if (linked.has(node.href)) return;
-        copy = doc.createElement("link");
-        copy.rel = "stylesheet";
-        copy.href = node.href;
-      } else {
-        copy = doc.createElement("style");
-        copy.textContent = node.textContent;
-      }
+      if (linked.has(node.href)) return;
+      const copy = doc.createElement("link");
+      copy.rel = "stylesheet";
+      copy.href = node.href;
       copy.setAttribute("data-dv-owner-style", "");
       if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(copy, anchor);
       else doc.head.appendChild(copy);
     });
+    if (panes) {
+      doc.body.classList.add("dv-viewer");
+      root.style.height = "100%"; // the body's, which is as large as what it is in (viewer.css)
+    }
     root.setAttribute("data-dv-owner-styles", signature);
   }
 
@@ -871,7 +869,7 @@ class SurfaceManager {
       // Blank first: nothing of a previous study shows while it is prepared.
       api.blank("Loading...");
       if (api.adopt) api.adopt(this.win);
-      this._copyStyles(w.document, { anchorId: "report-style", linksOnly: true });
+      this._copyStyles(w.document, { anchorId: "report-style", panes: false });
       api.setOwnerStudy(this.currentEntry.studyInstanceUID, SurfaceManager.patientOf(this.currentEntry.metadata));
       api.unblank();
     } catch (error) {
@@ -948,6 +946,13 @@ class SurfaceManager {
     this._renderBar();
   }
 
+  // The viewer closes on a page that goes on: stop, and no longer come back with the page.
+  close() {
+    this.stop();
+    this.win.removeEventListener("pagehide", this._onPageHide);
+    this.win.removeEventListener("pageshow", this._onPageShow);
+  }
+
   // Close every surface window this page holds, then stop: the main window ends the session (logout,
   // org switch), or a window of the set was closed. The surfaces also hear the dv-station broadcast.
   closeAll() {
@@ -1020,7 +1025,7 @@ class SurfaceManager {
       this._bar = this.doc.createElement("div");
       this._bar.className = "surface-bar";
       this._bar.setAttribute("role", "alert");
-      this.doc.body.appendChild(this._bar);
+      DV.layerOf(this.doc).appendChild(this._bar);
     }
     const bar = this._bar;
     bar.setAttribute("data-kind", model.kind);
@@ -1067,3 +1072,7 @@ class SurfaceManager {
 }
 
 if (typeof module !== "undefined" && module.exports) module.exports = { SurfaceManager };
+
+// What other files use.
+Object.assign(DV, { SurfaceManager });
+})((globalThis.DV = globalThis.DV || {}), globalThis.DV.$);

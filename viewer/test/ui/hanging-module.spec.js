@@ -1,8 +1,9 @@
 const { test, expect } = require("./fixtures");
 const { repoFile, openFiles } = require("./write-helpers");
+const { hostPage, expectImage } = require("./host-page");
 
-// The headless hanging module (docs/viewer.md "Preparing a study without a viewer") in a module worker, where there is
-// no DOM and the viewer's plain scripts run as strict ES modules. Node runs the same vectors (test/plan-open.test.js,
+// The headless hanging module (docs/viewer.md "What to fetch first, without a viewer") in a module worker, where there
+// is no DOM and the viewer's plain scripts run as strict ES modules. Node runs the same vectors (test/plan-open.test.js,
 // test/hanging-spine.test.js).
 
 const inWorker = (page) =>
@@ -49,12 +50,119 @@ test("the headless hanging module answers its vectors in a worker, without a DOM
 
 test("the viewer's own page gets no global of the headless module", async ({ page }) => {
   await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
-  const names = ["DVStudyStoreApi", "DVHangingRules", "STUDY_STORE_API", "HP_RULES"];
+  await expect.poll(() => page.evaluate(() => typeof (globalThis.DV || {}).planSections)).toBe("function");
+  const names = ["DVStudyStoreApi", "DVHangingRules", "planSections"];
   // Indirect eval: a script's top-level const is no property of window.
   const found = await page.evaluate((list) => list.filter((n) => (0, eval)(`typeof ${n}`) !== "undefined"), names);
   expect(found).toEqual([]);
-  expect(await page.evaluate(() => (0, eval)("typeof planSections"))).toBe("function");
 });
+
+test("the headless module on a page with an open viewer: both work, the viewer keeps its own names", async ({
+  page,
+}) => {
+  await hostPage(page);
+  await page.evaluate(() => window.__host.open());
+  await expectImage(page);
+  const result = await page.evaluate(async () => {
+    const { DV, __host } = window;
+    const before = { ...DV };
+    const root = __host.module.replace(/index\.js$/, "hanging/");
+    const hanging = await import(`${root}index.js`);
+    const vectors = await (await fetch(`${root}vectors.json`)).json();
+    return {
+      ran: vectors.planOpen.length,
+      wrong: vectors.planOpen.filter((v) => JSON.stringify(hanging.planOpen(v.input)) !== JSON.stringify(v.output))
+        .length,
+      known: typeof DV.StudyStore,
+      changed: [...new Set([...Object.keys(before), ...Object.keys(DV)])].filter((name) => DV[name] !== before[name]),
+    };
+  });
+  expect(result.ran).toBeGreaterThan(3);
+  expect(result).toMatchObject({ wrong: 0, known: "function", changed: [] });
+});
+
+// A host's protocol store, whose answers come when the test says so.
+const ownStore = (page) =>
+  page.evaluate(() => {
+    window.__answers = [];
+    const protocol = {
+      id: "p1",
+      name: "FIRST READER",
+      match: { modalities: ["CT"] },
+      scope: "personal",
+      enabled: true,
+      auto: false,
+      layout: "1x1",
+      panes: [{ study: "current" }],
+      version: 1,
+    };
+    const later = (value) => new Promise((resolve) => window.__answers.push(() => resolve(value)));
+    window.__protocolStore = {
+      load: async () => [protocol],
+      list: () => [protocol],
+      on: () => () => {},
+      refresh: async () => {},
+      save: (given) => later({ ...given, id: "p2" }),
+      update: () => later(protocol),
+    };
+    return window.__host.open({ plugins: { protocolStore: window.__protocolStore } });
+  });
+
+async function chooseInMenu(page, text) {
+  await page.locator("#viewer #btn-protocol-select button").first().click();
+  await page.locator("#viewer #protocol-select-menu").getByText(text).click();
+}
+
+for (const [what, ask] of [
+  [
+    "saving a protocol",
+    async (page) => {
+      await chooseInMenu(page, "Save current layout as my protocol");
+      await page.locator("#hp-save-name").fill("FIRST READER");
+      await page.locator(".hp-save-ok").click();
+    },
+  ],
+  [
+    "changing one in Manage my protocols",
+    async (page) => {
+      await chooseInMenu(page, "Manage my protocols");
+      await page.locator(".hp-manage-auto input").check();
+    },
+  ],
+]) {
+  test(`closed while the host's store is still ${what}: nothing of it in the next session`, async ({ page }) => {
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await hostPage(page);
+    await ownStore(page);
+    await expectImage(page);
+    await ask(page);
+    await expect.poll(() => page.evaluate(() => window.__answers.length)).toBe(1);
+    await page.evaluate(async () => {
+      await window.__host.session.close();
+      await window.__host.open({ patient: "B" });
+    });
+    await expectImage(page);
+    await page.evaluate(() => {
+      window.__records = [];
+      // The next session's elements of these names, and the page outside of the viewer.
+      const watch = (el, options) =>
+        new MutationObserver((records) => window.__records.push(...records.map((r) => r.target.id || "page"))).observe(
+          el,
+          { childList: true, ...options },
+        );
+      const deep = { subtree: true, attributes: true, characterData: true };
+      watch(document.querySelector("#viewer #protocol-select-menu"), deep);
+      watch(document.querySelector("#viewer #status-text"), deep);
+      watch(document.body, {});
+      window.__answers.forEach((answer) => answer());
+    });
+    await page.waitForTimeout(500);
+    expect(await page.evaluate(() => window.__records)).toEqual([]);
+    await expect(page.locator("#viewer")).not.toContainText("FIRST READER");
+    expect(errors).toEqual([]);
+  });
+}
 
 test("a damaged protocol isn't in the Protocol menu, and Manage my protocols shows it to be deleted", async ({
   page,

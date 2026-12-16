@@ -5,9 +5,12 @@
 // values / RGBA8, frame-texture.js builds their TextureMeta), else from dcmnorm's texture export over that one frame.
 //
 // Protocol (decode-pool.js): {op: "init", wasmModuleUrl?, wasmModule?} first (no answer; a failure fails every later job), then
-// {id, op, ...} -> {id, ok, result | error: {code, message}}. A file is {id, readable, size, frames}, `readable` a
-// WorkerReadable (spec section 5.1, src/core/providers/worker-readable.js).
-//   header        {items: [{id, path, readable, size, lastModified, cachedIndex?}], window?, useOffsetTables? (true),
+// {id, op, ...} -> {id, ok, result | error: {code, message, needBytes?}}. A file is {id, readable, size, frames}, `readable`
+// a WorkerReadable (spec section 5.1, src/core/providers/worker-readable.js). A job that needs bytes of a file that is still
+// arriving fails with DV_DATA_PENDING and needBytes, one whose storage fails with DV_STORAGE_FAILED. In the header op that is
+// the item's result, not the job's: {id, path, kind: "pending", needBytes} or {id, path, kind: "unreadable", reason: "storage"}.
+//   header        {items: [{id, path, readable, size, lastModified, cachedIndex?, dicom? (the host's header, DICOM JSON,
+//                 merged into the file's)}], window?, useOffsetTables? (true),
 //                 ignoreCache?, wholeReadMaxBytes? (maxInMemoryBytes: its alias; wholeReadMaxBytes wins)}
 //                                                                      -> file-index.js readFileHeader results (with frameIndex)
 //   version       {}                                                   -> {wasmVersion} (the frame-index cache's key)
@@ -39,23 +42,26 @@
 //
 // createDecodeHandler is also what the Node tests run in-process (createInProcessWorker), over the same code.
 
-import { readFileHeader, wholeReadLimit } from "../index/file-index.js";
-import { toSyncSource, readAll, openReadable, closeReadable } from "../providers/worker-readable.js";
+import { readFileHeader, wholeReadLimit, withHostHeader } from "../index/file-index.js";
+import { toSyncSource, readAll, openReadable, closeReadable, openFiles, readFailure } from "../providers/worker-readable.js";
 import { BROWSER_JPEG_TS, chooseRoute, codestreamOf } from "./frame-route.js";
 import { browserJpegAvailable, decodeJpegRgba } from "./browser-jpeg.js";
 import { image2dMeta, withStoredRange } from "./frame-texture.js";
 import { createVideoOps } from "./video-ops.js";
+import { DCMNORM_WASM_MODULE } from "./wasm-module.js";
 
-// The one place the worker's dcmnorm-wasm is named: a bump is this line (or `wasmModuleUrl` in the init message).
-export const DCMNORM_WASM_MODULE = "../../../app/vendor/dcmnorm-wasm/dcmnorm_wasm.js";
+export { DCMNORM_WASM_MODULE };
 
-// dcmnorm's RGB decode refusing a frame that isn't colour (render-server study-service.js GRAYSCALE_IN_COLOR_PATH_RE).
+// dcmnorm's RGB decode refusing a frame that isn't colour: it is then decoded as grayscale.
 export const GRAYSCALE_IN_COLOR_PATH_RE = /unsupported SamplesPerPixel value for rendering: 1\b/;
-// dcmnorm's volume errors that are for good (render-server study-service.js PERMANENT_VOLUME_ERROR_RE): VOLUME_UNSUPPORTED.
+// dcmnorm's volume errors that are for good, trying again won't help: VOLUME_UNSUPPORTED.
 export const PERMANENT_VOLUME_ERROR_RE = /^(no files given to build a volume|not enough slices to build a volume|missing or unparseable .* MPR requires full slice geometry|inconsistent slice geometry|slices in this series do not all share the same Rows\/Columns|unsupported PhotometricInterpretation for volume building)/i;
 
 // FrameDecoders kept per worker, keyed by their pixel facts; the oldest is freed past this many.
 export const FRAME_DECODER_CACHE_MAX = 32;
+
+// Files of finished items that a job keeps open for its next ones (instances that share a file).
+const IDLE_FILES = 4;
 
 const now = () => (typeof performance !== "undefined" && performance.now ? performance.now() : Date.now());
 const isUnsupported = (error) => /^unsupported:/.test(String((error && error.code) || ""));
@@ -75,7 +81,8 @@ export function toTextureResponse(exported) {
 /**
  * The worker's logic. env: {wasm (loaded dcmnorm-wasm), syncSource(readable) -> {size, read}, readWhole(readable) ->
  * Uint8Array}.
- * Returns {handle(op, msg) -> Promise<{result, transfer?}>, cachedBytes}.
+ * Returns {handle(op, msg, using?) -> Promise<{result, transfer?}>, cachedBytes}. The readables of msg.file and msg.stream are
+ * open; `using(readable, ranges | null, fn)` opens one of msg.items or msg.files for fn(opened) (runJob's).
  */
 export function createDecodeHandler(env) {
   const { wasm } = env;
@@ -281,21 +288,25 @@ export function createDecodeHandler(env) {
 
   // The header bytes of msg.files (volumePlan, wsiLayout): the bytes before Pixel Data of a file with a frame index; a file
   // with none (pixelDataOffset null) is read whole, bounded by wholeReadMaxBytes.
-  function headersOf(msg) {
+  async function headersOf(msg, using) {
     const limit = wholeReadLimit(msg);
     let wholeReads = 0;
-    const headers = (msg.files || []).map((file) => {
-      const offset = file.pixelDataOffset;
-      const source = env.syncSource(file.readable);
-      if (Number.isFinite(offset) && offset > 0) {
+    const headerOf = (offset) => (readable) => {
+      const source = env.syncSource(readable);
+      if (offset) {
         const header = source.read(0, offset);
         if (header.length !== offset) throw coded("FRAME_SPAN_INVALID", `bad header: ${header.length} of ${offset} bytes (the file is shorter)`);
         return header;
       }
       if (source.size > limit) throw coded("LOCAL_FILE_TOO_LARGE", `a ${source.size}-byte file is too large to open here (limit ${limit} bytes)`);
       wholeReads += 1;
-      return env.readWhole(file.readable);
-    });
+      return env.readWhole(readable);
+    };
+    const headers = [];
+    for (const file of msg.files || []) {
+      const offset = Number.isFinite(file.pixelDataOffset) && file.pixelDataOffset > 0 ? file.pixelDataOffset : null;
+      headers.push(await using(file.readable, offset && [[0, offset]], headerOf(offset)));
+    }
     return { headers, wholeReads };
   }
 
@@ -304,18 +315,33 @@ export function createDecodeHandler(env) {
   const ops = {
     ...video.ops,
     frame: frameOp,
-    header(msg) {
+    async header(msg, using) {
       const opts = { wholeReadMaxBytes: wholeReadLimit(msg), window: msg.window, useOffsetTables: msg.useOffsetTables !== false };
       // ignoreCache: the page sent no cachedIndex (and replaces its cache entry with this scan).
-      return { result: (msg.items || []).map((item) => readFileHeader(msg.ignoreCache ? { ...item, cachedIndex: undefined } : item, env, opts)) };
+      const result = [];
+      for (const item of msg.items || []) {
+        const { id, path, dicom, ...file } = item;
+        const read = (readable) => {
+          const header = readFileHeader({ ...file, id, path, readable, ...(msg.ignoreCache ? { cachedIndex: undefined } : {}) }, env, opts);
+          return dicom ? withHostHeader(header, dicom, wasm) : header;
+        };
+        try {
+          result.push(await using(item.readable, null, read));
+        } catch (error) {
+          const failure = readFailure(error);
+          if (!failure) throw error;
+          result.push(failure.code === "DV_DATA_PENDING" ? { id, path, kind: "pending", needBytes: failure.needBytes } : { id, path, kind: "unreadable", reason: "storage" });
+        }
+      }
+      return { result };
     },
     version() {
       return { result: { wasmVersion: wasm.version() } };
     },
     // A volume's slice order and geometry from each file's compact header (the bytes before Pixel Data); a file with no
     // frame index (pixelDataOffset null) is read whole for it, bounded by wholeReadMaxBytes.
-    volumePlan(msg) {
-      const { headers, wholeReads } = headersOf(msg);
+    async volumePlan(msg, using) {
+      const { headers, wholeReads } = await headersOf(msg, using);
       let plan;
       try {
         plan = wasm.planVolume(headers);
@@ -326,11 +352,12 @@ export function createDecodeHandler(env) {
     },
     // A slide's levels, tile layouts, LABEL/OVERVIEW images and optical paths from each file's compact header (the same
     // `files` as volumePlan; wasm.describeWsiLayout). The layout's inputIndex is the file's place in `files`.
-    wsiLayout(msg) {
-      const { headers, wholeReads } = headersOf(msg);
+    // `seriesInstanceUid`: the series they are all of, whatever a file that a correction hasn't reached says.
+    async wsiLayout(msg, using) {
+      const { headers, wholeReads } = await headersOf(msg, using);
       let layout;
       try {
-        layout = wasm.describeWsiLayout(headers);
+        layout = wasm.describeWsiLayout(headers, msg.seriesInstanceUid);
       } catch (error) {
         // dcmnorm refuses a series it can't describe (several series, no instances): permanent for these files. A
         // thrown value that isn't an object can't carry a code: it becomes an Error with its text.
@@ -395,12 +422,54 @@ export function createDecodeHandler(env) {
       decoders.clear();
       video.dispose();
     },
-    async handle(op, msg) {
+    async handle(op, msg, using = (readable, ranges, fn) => fn(readable)) {
       const fn = ops[op];
       if (!fn) throw coded("LOCAL_UNSUPPORTED_ACTION", `decode worker: unknown op ${op}`);
-      return fn(msg);
+      return fn(msg, using);
     },
   };
+}
+
+// What a job reads of msg.file, where its message says so: a frame's or a video segment's spans, and the header. null: any of it.
+function fileRanges(msg) {
+  const header = [0, msg.pixelDataOffset || 0];
+  if (msg.segment) {
+    const { spans } = msg.segment;
+    return [header, ...(msg.stream ? [] : Array.from({ length: spans.length / 2 }, (_, i) => [spans[2 * i], spans[2 * i + 1]]))];
+  }
+  return msg.span && msg.pixel ? [header, msg.span] : null;
+}
+
+/**
+ * One job of a worker: handler.handle(msg.op, msg) with the access handles that its readables need. The file and stream of
+ * the job are open all through it, its items and files one at a time. Every handle is closed when it ends.
+ */
+export async function runJob(handler, msg) {
+  const shared = openFiles(IDLE_FILES);
+  const using = async (readable, ranges, fn) => {
+    const opened = await openReadable(readable, { ranges, shared });
+    try {
+      return await fn(opened);
+    } finally {
+      closeReadable(opened);
+    }
+  };
+  const open = async (file, ranges) => (file && file.readable ? { ...file, readable: await openReadable(file.readable, { ranges, shared }) } : file);
+  try {
+    const job = { ...msg };
+    if (msg.file) job.file = await open(msg.file, fileRanges(msg));
+    if (msg.stream) job.stream = await open(msg.stream, null);
+    return await handler.handle(msg.op, job, using);
+  } finally {
+    shared.close();
+  }
+}
+
+// An error as the protocol sends it.
+function wireError(error) {
+  const failure = readFailure(error);
+  if (failure) return { code: failure.code, message: failure.message, ...(failure.needBytes !== undefined ? { needBytes: failure.needBytes } : {}) };
+  return { code: (error && error.code) || null, message: String((error && error.message) || error) };
 }
 
 /** A worker in this thread over a handler (the tests; same protocol as the module worker). */
@@ -413,10 +482,10 @@ export function createInProcessWorker(handler) {
         if (closed) return;
         let data;
         try {
-          const out = await handler.handle(msg.op, msg);
+          const out = await runJob(handler, msg);
           data = { id: msg.id, ok: true, result: out.result };
         } catch (error) {
-          data = { id: msg.id, ok: false, error: { code: (error && error.code) || null, message: String((error && error.message) || error) } };
+          data = { id: msg.id, ok: false, error: wireError(error) };
         }
         if (!closed) listeners.message.forEach((fn) => fn({ data }));
       }, 0);
@@ -433,27 +502,6 @@ export function createInProcessWorker(handler) {
 }
 
 // ---- the module worker ----------------------------------------------------------------------------------------------
-
-// Every WorkerReadable a job names: header items, a file, a video's stream, a volume plan's files.
-function readablesOf(msg) {
-  const files = [...(msg.items || []), ...(msg.file ? [msg.file] : []), ...(msg.stream ? [msg.stream] : []), ...(msg.files || [])];
-  return files.filter((f) => f && f.readable);
-}
-
-// An "opfs" readable needs its access handle opened before the (synchronous) job, and closed after it.
-async function withOpenReadables(msg, run) {
-  const holders = readablesOf(msg).filter((f) => f.readable.kind === "opfs");
-  const opened = [];
-  try {
-    for (const holder of holders) {
-      holder.readable = await openReadable(holder.readable);
-      opened.push(holder.readable);
-    }
-    return await run();
-  } finally {
-    opened.forEach(closeReadable);
-  }
-}
 
 const inWorker = typeof WorkerGlobalScope !== "undefined" && typeof self !== "undefined" && self instanceof WorkerGlobalScope; // eslint-disable-line no-undef
 // The patient disc's classic blob worker (disc-worker.js) bundles this file for createDecodeHandler and runs its own
@@ -473,16 +521,19 @@ if (inWorker && !self.DV_DISC_WORKER) {
         if (msg.wasmModule) wasm.initSync({ module: msg.wasmModule });
         else await wasm.default();
         return createDecodeHandler({ wasm, syncSource: toSyncSource, readWhole: readAll });
-      })();
+      })().catch((error) => {
+        // Every job of this worker fails with this: it is the worker that is no good, not a file.
+        throw coded("LOCAL_WORKER_FAILED", `the decode worker could not start: ${(error && error.message) || error}`);
+      });
       return;
     }
     try {
       if (!ready) throw coded("LOCAL_WORKER_FAILED", "decode worker not initialised");
       const handler = await ready;
-      const out = await withOpenReadables(msg, () => handler.handle(msg.op, msg));
+      const out = await runJob(handler, msg);
       post({ id: msg.id, ok: true, result: out.result }, out.transfer);
     } catch (error) {
-      post({ id: msg.id, ok: false, error: { code: (error && error.code) || null, message: String((error && error.message) || error) } });
+      post({ id: msg.id, ok: false, error: wireError(error) });
     }
   });
 }

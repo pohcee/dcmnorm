@@ -43,11 +43,36 @@
     return typeof root.DV_PDFJS_LOADER === "function" ? null : BASE_URL;
   }
 
+  // pdf.js names itself on the window as it loads: what the page had under these names (or nothing) is put back.
+  function importQuietly(url) {
+    var names = ["pdfjsLib", "_pdfjsTestingUtils"];
+    var before = names.map(function (name) { return Object.getOwnPropertyDescriptor(root, name); });
+    return import(url).then(function (lib) {
+      names.forEach(function (name, i) {
+        delete root[name];
+        if (before[i]) Object.defineProperty(root, name, before[i]);
+      });
+      return lib;
+    });
+  }
+
+  // The document pdf.js makes its elements with; what it adds to the body (an SVG filter, for a page with a transfer
+  // function) goes into the PDF's own box.
+  function documentFor(doc, box) {
+    return new Proxy(doc, {
+      get: function (target, key) {
+        if (key === "body") return box;
+        var value = target[key];
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+  }
+
   function loadLibrary() {
     var loader = typeof root.DV_PDFJS_LOADER === "function" ? root.DV_PDFJS_LOADER : null;
     if (!loader && !BASE_URL) return Promise.reject(new Error("pdf.js location unknown"));
     if (!libraryPromise) {
-      libraryPromise = (loader ? Promise.resolve().then(loader) : import(BASE_URL + "pdf.min.js").then(function (lib) {
+      libraryPromise = (loader ? Promise.resolve().then(loader) : importQuietly(BASE_URL + "pdf.min.js").then(function (lib) {
         lib.GlobalWorkerOptions.workerSrc = BASE_URL + "pdf.worker.min.js";
         return lib;
       })).catch(function (error) {
@@ -98,7 +123,7 @@
       // pdf.js may transfer the buffer to its worker: give it a copy, the caller (OPFS cache, study store) keeps its own.
       self.loadingTask = lib.getDocument({
         data: bytes.slice(),
-        ownerDocument: self.doc,
+        ownerDocument: documentFor(self.doc, self.container),
         standardFontDataUrl: assetBase() ? assetBase() + "standard_fonts/" : undefined,
         wasmUrl: assetBase() ? assetBase() + "wasm/" : undefined,
         iccUrl: assetBase() ? assetBase() + "iccs/" : undefined,

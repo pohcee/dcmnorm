@@ -29,13 +29,13 @@ async function openLoop(page, testInfo, { slab = 0, gpuMb = null, late = 0, file
   });
   await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
   await openFiles(page, [path]);
-  await page.waitForFunction(() => typeof viewportGrid !== "undefined" && viewportGrid && viewportGrid.controllers[0]?._currentDisplayMode, null, { timeout: 30000 });
+  await page.waitForFunction(() => typeof DV.viewportGrid !== "undefined" && DV.viewportGrid && DV.viewportGrid.controllers[0]?._currentDisplayMode, null, { timeout: 30000 });
 }
 
 // What the middle of the pane shows for frame k, right after its render and `settle` ms later.
 const middle = (page, k, settle = 0) =>
   page.evaluate(async ([k, settle]) => {
-    const c = viewportGrid.controllers[0];
+    const c = DV.viewportGrid.controllers[0];
     c.selectedFrameIndex = k;
     await c.renderCurrentSeriesImage();
     if (settle) await new Promise((r) => setTimeout(r, settle));
@@ -64,12 +64,12 @@ for (const [name, opts] of [["the whole stack", {}], ["slabs of 3", { slab: 3 }]
       const k = (seed >> 16) % FRAMES;
       seen[k].add(await middle(page, k, [0, 0, 30, 300][(seed >> 24) % 4]));
     }
-    expect(await page.evaluate(() => !!viewportGrid.controllers[0].mprController.gpuRenderer.stackTexture)).toBe(true);
+    expect(await page.evaluate(() => !!DV.viewportGrid.controllers[0].mprController.gpuRenderer.stackTexture)).toBe(true);
     seen.forEach((values, k) => {
       for (const value of values) expect(Math.abs(value - own[k]), `frame ${k + 1}: ${[...values]}, dcmnorm ${own[k]}`).toBeLessThanOrEqual(1);
     });
     // The reader's window is every frame's.
-    await page.evaluate(() => viewportGrid.controllers[0].updateWindowLevel(500, 1000));
+    await page.evaluate(() => DV.viewportGrid.controllers[0].updateWindowLevel(500, 1000));
     for (const k of [0, 5, 11]) expect(Math.abs((await middle(page, k, 30)) - 128)).toBeLessThanOrEqual(1);
   });
 }
@@ -90,7 +90,7 @@ for (const [name, loop] of [
     const instance = new wasm.DicomInstance(file);
     const own = [0, 1, 2, 3].map((k) => instance.renderFrameRgba({ frameIndex: k }).data[4 * (16 * 32 + 16)]);
     await openLoop(page, testInfo, { late: 1500, file });
-    const stacked = () => page.evaluate(() => !!viewportGrid.controllers[0].mprController.gpuRenderer.stackTexture);
+    const stacked = () => page.evaluate(() => !!DV.viewportGrid.controllers[0].mprController.gpuRenderer.stackTexture);
     const seen = async () => {
       const out = [];
       for (const k of [0, 1, 2, 3]) out.push(await middle(page, k, 100));
@@ -110,7 +110,7 @@ test("a stack that lands while another frame is selected draws that frame in its
   await openLoop(page, testInfo, { late: 600, file: F.untaggedLoop(wasm, { frames: FRAMES }).bytes });
   // Frame 6 is selected while the stack is waited for, and not rendered yet: the last draw was frame 1's.
   const drawn = await page.evaluate(async () => {
-    const c = viewportGrid.controllers[0];
+    const c = DV.viewportGrid.controllers[0];
     const r = c.mprController.ensureGpuRenderer();
     const draws = [];
     const uploaded = r.whenStackLayerUploaded.bind(r);
@@ -134,13 +134,13 @@ test("a volume has one window for all its slices, whichever frame was shown when
   const frames = 24;
   const file = F.enhancedVolume(wasm, { frames, rows: 48, cols: 48 }).bytes;
   await openLoop(page, testInfo, { file });
-  expect(await page.evaluate(() => viewportGrid.controllers[0].isMprAvailable())).toBe(true);
+  expect(await page.evaluate(() => DV.viewportGrid.controllers[0].isMprAvailable())).toBe(true);
   const planes = [];
   const shown = [];
   for (const k of [0, 12, 23]) {
     await middle(page, k, 100);
     const state = await page.evaluate(async () => {
-      const c = viewportGrid.controllers[0];
+      const c = DV.viewportGrid.controllers[0];
       const own = [c.currentWindowCenter, c.currentWindowWidth];
       const m = c.mprController;
       const taken = [];
@@ -178,7 +178,7 @@ test("a volume has one window for all its slices, whichever frame was shown when
   }
   // A window that the reader set goes with the pane.
   const set = await page.evaluate(async () => {
-    const c = viewportGrid.controllers[0];
+    const c = DV.viewportGrid.controllers[0];
     await c.updateWindowLevel(100, 300);
     await c.activateMpr("coronal");
     return [c.mprController.windowCenter, c.mprController.windowWidth];

@@ -13,6 +13,8 @@
   else root.DVHangingDialogs = factory();
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
+  const DV = (globalThis.DV = globalThis.DV || {});
+  const $ = DV.$;
 
   // "ct, Mr ,, " -> ["ct", "Mr"], once each.
   function splitWords(text) {
@@ -29,9 +31,8 @@
     return [modalities.join("/"), layout].filter(Boolean).join(" ") || "My protocol";
   }
 
-  // eslint-disable-next-line no-undef -- buildProtocolFromPanes is hanging-protocol.js's plain global
   const protocolFrom = (screen, form) => {
-    const protocol = buildProtocolFromPanes({
+    const protocol = DV.buildProtocolFromPanes({
       name: form.name,
       study: screen.study,
       panes: screen.panes,
@@ -52,7 +53,7 @@
       <div class="modal-header"><button type="button" class="close" data-dismiss="modal" aria-label="Close">&times;</button><h4 class="modal-title"></h4></div>
       <div class="modal-body"></div><div class="modal-footer">${footer}</div></div></div></div>`);
     $m.find(".modal-title").text(title);
-    $("body").append($m);
+    $(DV.layerOf()).append($m);
     $m.on("hidden.bs.modal", () => $m.remove());
     $m.on("keydown", (event) => event.stopPropagation());
     return $m;
@@ -69,7 +70,7 @@
       if (setStatus) setStatus("No series on screen to save");
       return;
     }
-    const proposed = buildProtocolFromPanes({ name: "x", study: screen.study, panes: screen.panes, layout: screen.layout, screens: screen.screens }); // eslint-disable-line no-undef
+    const proposed = DV.buildProtocolFromPanes({ name: "x", study: screen.study, panes: screen.panes, layout: screen.layout, screens: screen.screens });
     // Every window with panes is one screen of the protocol.
     const screens = screen.screens || null;
     const $m = modal("hp-save-modal", "Save current layout as my protocol",
@@ -107,6 +108,7 @@
         descriptions: splitWords($body.find("#hp-save-descriptions").val()),
       });
       store.save(protocol).then((saved) => {
+        if (controller.closed) return; // saved all the same; the page may show another study by now
         controller.markSaved(saved);
         if (setStatus) setStatus(`Saved protocol: ${saved.name}`);
         $m.modal("hide");
@@ -132,6 +134,7 @@
     const fail = (error) => $error.text(DVHangingProtocols.errorMessage(error)).prop("hidden", false); // eslint-disable-line no-undef
 
     const draw = () => {
+      if (!$m[0].isConnected) return; // the dialog or the viewer has closed meanwhile
       // In the store's order: the order that breaks ties.
       const mine = store.list().filter((p) => p && p.scope === "personal");
       $list.empty();
@@ -162,7 +165,7 @@
       const $row = $("<li class='list-group-item hp-manage-row'></li>").attr("data-protocol-id", protocol.id);
       const match = protocol.match || {};
       // A damaged one is in no other list: here it can be deleted.
-      const detail = hpHangable(protocol) // eslint-disable-line no-undef -- hanging-protocol.js's plain global
+      const detail = DV.hpHangable(protocol)
         ? [match.modalities, match.bodyParts, match.descriptions].flatMap((list) => list || []).join(", ") || "Any study"
         : "Damaged, never used";
       const $name = $("<div class='hp-manage-name'></div>").text(protocol.name);

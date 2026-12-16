@@ -33,7 +33,7 @@ locally in your browser, with nothing uploaded. Not for diagnostic use. See [doc
 | CLIs (`dcmnorm`, `dcmtalk`) | `uv tool install dcmnorm` or `pipx install dcmnorm`; [`.deb` for Debian/Ubuntu](docs/install.md#debian--ubuntu-deb); [install script](docs/install.md#pre-built-release-binaries) (Linux, macOS); [release archives](https://github.com/pohcee/dcmnorm/releases/latest); `cargo install dcmnorm-cli dcmtalk` (builds from source) |
 | Python | `pip install dcmnorm` (CPython 3.9+ for `import dcmnorm`; the wheel also carries the CLIs) |
 | Node.js | `npm install dcmnorm` (Node 18+) |
-| WebAssembly | `npm install dcmnorm-wasm` (browsers, Vite/Webpack/esbuild, Node 18+; pure-Rust codecs including MPEG-2 and H.264 video and MP4 movies, no FFmpeg) |
+| WebAssembly | `npm install dcmnorm-wasm` (browsers, Vite/Webpack/esbuild, Node 18+; pure-Rust codecs including MPEG-2, H.264 and HEVC video and MP4 movies) |
 | Java | `com.pohcee:dcmnorm` plus `com.pohcee:dcmnorm-natives` for your platform (Java 11+), below |
 | Rust | `cargo add dcmnorm` ([crates.io](https://crates.io/crates/dcmnorm)) |
 
@@ -175,13 +175,13 @@ common workflow to its dcm4che idiom.
 - [`bindings/node`](bindings/node/): Node.js bindings (`npm i dcmnorm`) that call the library in-process via napi-rs — see that package's own README for its API
 - [`bindings/python`](bindings/python/): Python bindings (`import dcmnorm`, in the `dcmnorm` PyPI package) that call the library in-process via PyO3 — see that package's own README for its API
 - [`bindings/java`](bindings/java/): Java bindings (`com.pohcee:dcmnorm` + `com.pohcee:dcmnorm-natives` on Maven Central; `dcmnorm-java` / `dcmnorm-java-natives` up to 0.13.x, now relocated) that call the library in-process via the [jni](https://docs.rs/jni) crate — see that package's own README for its API
-- [`bindings/wasm`](bindings/wasm/): WebAssembly bindings (`npm i dcmnorm-wasm`) compiled with `wasm-bindgen --target web` using pure-Rust transfer syntax codecs (Uncompressed, Deflated, JPEG, JPEG-LS, RLE, JPEG 2000/HTJ2K via `j2k`, JPEG-XL, MPEG-2 and H.264 video, and MP4 movies) and pure-Rust ICC profiles (`moxcms`) with no FFmpeg
+- [`bindings/wasm`](bindings/wasm/): WebAssembly bindings (`npm i dcmnorm-wasm`) compiled with `wasm-bindgen --target web` using pure-Rust transfer syntax codecs (Uncompressed, Deflated, JPEG, JPEG-LS, RLE, JPEG 2000/HTJ2K via `j2k`, JPEG-XL, MPEG-2, H.264 and HEVC video, and MP4 movies) and pure-Rust ICC profiles (`moxcms`)
   - [`bindings/wasm/demo`](bindings/wasm/demo/): zero-build static interactive demo site deployed automatically to [GitHub Pages](https://pohcee.com/dcmnorm/) on release tags
 - [`viewer`](viewer/): the dcmnorm Viewer, a browser DICOM viewer for whole studies built on `dcmnorm-wasm`, deployed with the demo site to [pohcee.com/dcmnorm/viewer](https://pohcee.com/dcmnorm/viewer/) on release tags ([docs](docs/viewer.md))
 
 ## Documentation
 
-- [Installing](docs/install.md): PyPI, the agent plugin, FFmpeg for HEVC video, Cargo, release
+- [Installing](docs/install.md): PyPI, the agent plugin, Cargo, release
   binaries and `.deb` packages, Docker
 - [dcmnorm CLI](docs/cli.md): every option - JSON conversion, filtering, bulk data, validation,
   histograms, editing, rendering, texture export, MPR and volume export, overlays, batch mode,

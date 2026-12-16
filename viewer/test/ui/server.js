@@ -53,6 +53,9 @@ module.exports = async function globalSetup() {
   const server = http.createServer(handler);
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   process.env.DV_UITEST_PAGE = process.env.DV_UITEST_SITE ? "index.html" : "app/index.html";
+  // Where the viewer's app/ and src/ are on it: the root, or a built site's app-<hash>/.
+  const built = process.env.DV_UITEST_SITE && fs.readdirSync(APP).find((name) => /^app-[0-9a-f]+$/.test(name));
+  process.env.DV_UITEST_BASE = built ? `/${built}` : "";
   process.env.DV_UITEST_WEB = `http://127.0.0.1:${server.address().port}`;
   return async () => {
     await new Promise((resolve) => server.close(resolve));

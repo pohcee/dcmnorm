@@ -1,7 +1,7 @@
 /**
  * Hanging protocols - which protocol, which prior and which series go in which pane.
  *
- * Pure: no DOM, no globals read, nothing kept between calls. A script in the browser (plain globals, like
+ * Pure: no DOM, no globals read, nothing kept between calls. A script in the browser (names on DV, like
  * study-store.js), a module in node, and loaded as a module by the headless hanging module (src/hanging/rules.js).
  *
  * Series are StudyStore seriesList entries (buildSeriesEntry, src/viewer/study-store.js). The tags this
@@ -10,6 +10,7 @@
  *
  * A protocol holds rules, never UIDs, dates or patient data, so it is safe to cache and works on any study.
  */
+(function (DV, isModule) {
 
 // ---- Modality families and prior-matching helpers ----
 
@@ -1244,17 +1245,20 @@ function buildProtocolFromPanes({ name, study, panes, layout, link, scope, scree
   return protocol;
 }
 
-// The rules as one object, in a block so that the viewer's page, which uses the plain globals, gets no other:
-// module.exports in node; DVHangingRules for the headless module (src/hanging/rules.js), which loads this file as an ES
-// module, where `this` is undefined.
-{
-  const rules = {
-    classifySeries, isForProcessing: hpIsForProcessing, hpPlaneFromOrientation, rankDiagnosticSeries, selectProtocol,
-    protocolCandidates, studySummary, spineLevels, selectPrior, planHanging, buildProtocolFromPanes,
-    protocolScreens, paneScreen, paneDisplay, fitToStation, sectionAssignments, planSections, protocolHangsPrior,
-    isSamePatient, BUILTIN_PROTOCOLS, hpStationPaneLimit, hpDirections, hpLayoutCells, HP_LAYOUT_SHAPES,
-    HP_DISPLAY_SIZES, HP_MAX_PANES, HP_MAX_TOTAL_PANES, HP_MAX_PANES_PER_PANE_CONTEXTS,
-  };
-  if (typeof module !== "undefined" && module.exports) module.exports = rules;
-  else if (this === undefined) globalThis.DVHangingRules = rules;
-}
+// The rules as one object: module.exports in node; DVHangingRules for the headless module (src/hanging/rules.js), which
+// loads this file as an ES module. A viewer on the same page keeps its own on DV then.
+const rules = {
+  classifySeries, isForProcessing: hpIsForProcessing, hpPlaneFromOrientation, rankDiagnosticSeries, selectProtocol,
+  protocolCandidates, studySummary, spineLevels, selectPrior, planHanging, buildProtocolFromPanes,
+  protocolScreens, paneScreen, paneDisplay, fitToStation, sectionAssignments, planSections, protocolHangsPrior,
+  isSamePatient, BUILTIN_PROTOCOLS, hpStationPaneLimit, hpDirections, hpLayoutCells, HP_LAYOUT_SHAPES,
+  HP_DISPLAY_SIZES, HP_MAX_PANES, HP_MAX_TOTAL_PANES, HP_MAX_PANES_PER_PANE_CONTEXTS,
+};
+if (typeof module !== "undefined" && module.exports) module.exports = rules;
+if (isModule) globalThis.DVHangingRules = rules;
+// What other files use.
+else Object.assign(DV, { BUILTIN_PROTOCOLS, hpStationPaneLimit, classifySeries, hpIsForProcessing, selectProtocol,
+  protocolCandidates, studySummary, planSections, protocolHangsPrior, selectPrior, buildProtocolFromPanes, hpHangable,
+  isSamePatient, hpPlaneFromOrientation });
+// At a file's top level `this` is undefined only in an ES module (a bundler keeps to that too).
+})((globalThis.DV = globalThis.DV || {}), this === undefined);

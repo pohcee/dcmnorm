@@ -25,28 +25,30 @@ variable once its one-time setup below is done; until then a tag publishes every
 | `macos-x86_64` | `macos-15-intel` | `cargo build`, deployment target 10.15 | `.tar.gz`, CLI wheel `macosx_10_15_x86_64` |
 | `windows-x86_64` | `windows-2025` | `cargo build` (MSVC) | `.zip`, CLI wheel `win_amd64` |
 
-The CLI build needs only a C/C++ toolchain: FFmpeg is not built or linked; HEVC
-uses the `ffmpeg` command at run time (see the top-level README, "Video
-transfer syntaxes"). Release builds are stripped (`CARGO_PROFILE_RELEASE_STRIP=symbols`).
+The CLI build needs only Rust and a linker. Release builds are stripped (`CARGO_PROFILE_RELEASE_STRIP=symbols`).
 
 ## Binding builds
 
-Each binding is built for the same five platforms, with FFmpeg linked in statically and the same
-codec set everywhere (the crates' default features, `video-codec` and `video-h264` for MPEG-2, H.264 and movies among them; on Windows
-`ffmpeg-codec-linked` with vcpkg's static FFmpeg in place of the FFmpeg source build). A codec that fails to build fails the release.
+Each binding is built for the same five platforms with the same codecs everywhere: the crates'
+default features, `video-codec`, `video-h264` and `video-hevc` for video and movies among them. Like
+the CLIs, they need only Rust and a linker.
 
 | Platform | Node (`build-node`) | Python (`build-python`) | Java (`build-java`) |
 |---|---|---|---|
 | Linux x86_64 / aarch64 (`ubuntu-24.04` / `-arm`) | `bindings/node/build-in-docker.sh`, node:22-bullseye-slim, glibc 2.31 | `bindings/python/build-in-docker.sh`, manylinux_2_28 | `bindings/java/build-in-docker.sh`, manylinux_2_28 |
 | macOS arm64 / x86_64 (`macos-15` / `-intel`; arm64: all three in the `macos` job) | `napi build` | `maturin build` | `cargo build -p dcmnorm-java` |
-| Windows x64 (`windows-latest`) | `napi build`, vcpkg FFmpeg | `maturin build`, vcpkg FFmpeg | `cargo build`, vcpkg FFmpeg |
+| Windows x64 (`windows-latest`) | `napi build` | `maturin build` | `cargo build -p dcmnorm-java` |
 
-Each build checks that no FFmpeg shared library is linked (`objdump`/manylinux policy, `otool -L`,
-`check-windows-deps.ps1`) and loads the result: Node `load-check.js` (and `test/smoke.js` on
-Linux), Python `smoke_test.py`, Java `check-natives.sh` (`LoadCheck`, plus `Smoke` on Linux). Each
-does a parse, an MPEG-2 round trip (built in) and an HEVC decode, run with the directories that
-hold an `ffmpeg` command taken off `PATH`: the decode fails unless FFmpeg is linked in. Nothing native is committed to
-the repository; the builds' outputs are `.gitignore`d.
+Each build loads the result: Node `load-check.js` (and `test/smoke.js` on Linux), Python
+`smoke_test.py`, Java `check-natives.sh` (`LoadCheck`, plus `Smoke` on Linux). Each does a parse, an
+MPEG-2 round trip and the decoding of an H.264 and an HEVC file. These codecs are features, so a
+package built without one would still load. The Linux builds also check which glibc and shared
+libraries they need. Nothing native is committed to the repository; the builds' outputs are
+`.gitignore`d.
+
+Pull requests don't build the bindings' packages. `lint.yml` compiles the three for Linux; macOS and
+Windows are only built on a tag or by a manual run, so start one by hand for a change that could
+break them there.
 
 ## macOS runners
 
@@ -75,28 +77,17 @@ same commit; don't cut a new tag for it.
   than 2.28 or links a shared library outside the manylinux policy. Needs Docker that runs the
   image natively.
 - `build-binding-linux.sh <python|java> [x86_64|aarch64]` builds the Python wheel or the Java
-  library in the same image, with FFmpeg from source (shared target dir
-  `target/manylinux_2_28-<arch>-bindings`), and applies the same glibc/policy checks. The
+  library in the same image (shared target dir `target/manylinux_2_28-<arch>-bindings`), and applies the same glibc/policy checks. The
   bindings' `build-in-docker.sh` scripts call it.
 - `package.py --platform <platform> --bin-dir <dir> --out-dir dist` writes the release archives
   (versioned and "latest" names, each with a `.sha256`) and the CLI-only wheel. The version comes
   from `exec/dcmnorm/Cargo.toml` and must match the tag when run for one.
 - `stage_cli.py <CLI wheel>` copies the CLI wheel's binaries into `bindings/python/data/scripts/`
-  (and the LICENSE next to `pyproject.toml`) for the abi3 wheel.
+  (and LICENSE and NOTICE next to `pyproject.toml`) for the abi3 wheel.
 - `smoke_test.py <wheel> [--same-cli-as <CLI wheel>]` installs a wheel into a fresh virtual
   environment and runs both CLIs from it (version, DICOM to JSON, DICOM to PNG); for the abi3
-  wheel also `import dcmnorm` with an in-process MPEG-2 round trip and an HEVC decode (which proves FFmpeg is linked in; the
-  `ffmpeg` command is taken off `PATH` for it), and, with `--same-cli-as`,
-  checks its CLI binaries are byte-identical to the CLI wheel's.
-- `macos-link.py` is the linker for the macOS binding builds: it drops the GNU-only
-  `-Wl,--no-as-needed` and the `-framework` arguments for frameworks the SDK no longer has that
-  ffmpeg-sys-next 8.1 emits, then runs `cc`.
-- `portable-cc/` holds compiler wrappers (`gcc`, `cc`, `clang`, ...) that drop `-march=native`.
-  The Linux and macOS binding builds put it first on `PATH`: when not cross-compiling,
-  ffmpeg-sys-next configures FFmpeg with `-march=native -mtune=native`, which tunes FFmpeg's C
-  code for the CI runner's CPU and can crash (SIGILL) on older CPUs. FFmpeg's assembly picks its
-  SIMD level at run time either way.
-- `check-windows-deps.ps1 <file>` fails if a Windows binary imports an FFmpeg DLL.
+  wheel also `import dcmnorm` with an in-process MPEG-2 round trip and the decoding of H.264 and HEVC,
+  and, with `--same-cli-as`, checks its CLI binaries are byte-identical to the CLI wheel's.
 - `publish-crates.sh [--dry-run]` publishes every workspace crate whose version crates.io lacks
   (the `crates-io` job); `--dry-run` packages and builds every one of them from its `.crate` file instead
   (the `crates` job). Needs a clean, committed tree.
@@ -107,20 +98,18 @@ same commit; don't cut a new tag for it.
   the WASM demo site's favicon (`bindings/wasm/demo/favicon.png`), and
   `docs/images/social-preview.png`, which is uploaded by hand as the repository's GitHub social preview
   (Settings > General > Social preview). Edit the drawing there, not the PNGs.
-- `../.github/actions/ffmpeg-vcpkg` installs the pinned, static, LGPL-only vcpkg FFmpeg for the
-  Windows binding builds (cached).
 
 ## What each registry gets
 
 All packages carry the release version (`scripts/release-tag.sh` sets it through
-`scripts/check-versions.py --set`; CI fails if one drifts). Sizes are from the v0.11.2 Linux
-x86_64 build.
+`scripts/check-versions.py --set`; CI fails if one drifts). Sizes are from a Linux x86_64
+build after v0.30.2.
 
 ### crates.io: `dcmnorm`, `dcmnorm-cli`, `dcmtalk` + the `dcmnorm-*` library crates
 
 | Crate | What it is |
 |---|---|
-| `dcmnorm` | the library (default features: pure-Rust JPEG-LS, JPEG XL, JPEG 2000/HTJ2K via `j2k`, MPEG-2, H.264 and MP4 movies via `dcmnorm-video`, ICC via `moxcms`; `ffmpeg-codec` / `ffmpeg-codec-linked` link FFmpeg in) |
+| `dcmnorm` | the library (default features: pure-Rust JPEG-LS, JPEG XL, JPEG 2000/HTJ2K via `j2k`, MPEG-2, H.264, HEVC and MP4 movies via `dcmnorm-video`, ICC via `moxcms`) |
 | `dcmnorm-cli` | the `dcmnorm` binary: `cargo install dcmnorm-cli` |
 | `dcmtalk` | the `dcmtalk` binary: `cargo install dcmtalk` |
 | `dcmnorm-core`, `-dictionary`, `-encoding`, `-parser`, `-object`, `-transcode`, `-jpeg`, `-jpeg2000`, `-jpegls`, `-video`, `-dimse` | the crates `dcmnorm` is built from (the dicom-rs, jpeg-decoder and pure_jpegls forks keep their MIT OR Apache-2.0 licence and authors) |
@@ -141,8 +130,8 @@ Two wheels per platform, same name and version:
 
 | Wheel | Contents | Size (linux-x86_64) |
 |---|---|---|
-| `dcmnorm-<v>-cp39-abi3-<plat>.whl` (maturin, `bindings/python`) | `dcmnorm/` extension module + `dcmnorm-<v>.data/scripts/{dcmnorm,dcmtalk}` | 21.7 MB (module 31.7 MB unpacked) |
-| `dcmnorm-<v>-py3-none-<plat>.whl` (`package.py`) | `dcmnorm-<v>.data/scripts/{dcmnorm,dcmtalk}` | 7.7 MB |
+| `dcmnorm-<v>-cp39-abi3-<plat>.whl` (maturin, `bindings/python`) | `dcmnorm/` extension module + `dcmnorm-<v>.data/scripts/{dcmnorm,dcmtalk}` | 22.6 MB (module 20.4 MB unpacked) |
+| `dcmnorm-<v>-py3-none-<plat>.whl` (`package.py`) | `dcmnorm-<v>.data/scripts/{dcmnorm,dcmtalk}` | 14.3 MB |
 
 `<plat>`: `manylinux_2_28_x86_64`, `manylinux_2_28_aarch64`, `macosx_11_0_arm64`,
 `macosx_10_15_x86_64`, `win_amd64`. pip, uv and pipx install the abi3 wheel on CPython 3.9+
@@ -158,19 +147,19 @@ CPython 3.9+. The binaries in both wheels are the same files (the CLI build's). 
 
 | Package | Contents | Size (packed) |
 |---|---|---|
-| `dcmnorm` | `index.js` (loader), `index.d.ts`, README, LICENSE; `optionalDependencies` on the five below | 27 kB |
-| `@dcmnorm/linux-x64-gnu` (`os` linux, `cpu` x64, `libc` glibc) | `dcmnorm-node.linux-x64-gnu.node`, README, LICENSE | 12 MB (31 MB unpacked) |
+| `dcmnorm` | `index.js` (loader), `index.d.ts`, README, LICENSE, NOTICE; `optionalDependencies` on the five below | 27 kB |
+| `@dcmnorm/linux-x64-gnu` (`os` linux, `cpu` x64, `libc` glibc) | `dcmnorm-node.linux-x64-gnu.node`, README, LICENSE, NOTICE | 8.7 MB (25.9 MB unpacked) |
 | `@dcmnorm/linux-arm64-gnu` (linux, arm64, glibc) | `dcmnorm-node.linux-arm64-gnu.node`, ... | |
 | `@dcmnorm/darwin-arm64` (darwin, arm64) | `dcmnorm-node.darwin-arm64.node`, ... | |
 | `@dcmnorm/darwin-x64` (darwin, x64) | `dcmnorm-node.darwin-x64.node`, ... | |
 | `@dcmnorm/win32-x64-msvc` (win32, x64) | `dcmnorm-node.win32-x64-msvc.node`, ... | |
-| `dcmnorm-wasm` | `pkg/{dcmnorm_wasm.js,dcmnorm_wasm.d.ts,dcmnorm_wasm_bg.wasm}`, README, LICENSE | ~2.0 MB |
+| `dcmnorm-wasm` | `pkg/{dcmnorm_wasm.js,dcmnorm_wasm.d.ts,dcmnorm_wasm_bg.wasm}`, README, LICENSE, NOTICE | 3.3 MB |
 
 `npm i dcmnorm` downloads only the platform package that matches. The platform packages are
 published first, then `dcmnorm`, then `dcmnorm-wasm`; a version already on npm is skipped (so a re-run finishes a
 partial publish); prerelease versions get the `next` dist-tag. `bindings/node/prepare-npm.js`
 generates and checks the layout (see `bindings/node/README.md`, "Packaging"). `dcmnorm-wasm` is
-built in `build-wasm` (`wasm-bindgen --target web` + `wasm-opt -Os`, no FFmpeg) and its static demo
+built in `build-wasm` (`wasm-bindgen --target web` + `wasm-opt -O3 --converge`) and its static demo
 site (`bindings/wasm/demo/`) is deployed to GitHub Pages (`deploy-wasm-demo`).
 
 ### Maven Central: `com.pohcee:dcmnorm` + `com.pohcee:dcmnorm-natives`
@@ -179,7 +168,7 @@ site (`bindings/wasm/demo/`) is deployed to GitHub Pages (`deploy-wasm-demo`).
 |---|---|---|
 | `dcmnorm-<v>.jar` | the API classes (no native code), plus `-sources.jar` and `-javadoc.jar` | 43 kB |
 | `dcmnorm-natives-<v>.pom` (packaging `pom`) | metadata only | |
-| `dcmnorm-natives-<v>-<classifier>.jar` | `native/<classifier>/<library>` + `.sha256` | 13 MB for `linux-x86_64` |
+| `dcmnorm-natives-<v>-<classifier>.jar` | `native/<classifier>/<library>` + `.sha256` | 7.6 MB for `linux-x86_64` |
 | `dcmnorm-java-<v>.pom`, `dcmnorm-java-natives-<v>.pom` (packaging `pom`) | relocation POMs only | |
 
 Up to 0.13.x the two artifacts were `com.pohcee:dcmnorm-java` and `com.pohcee:dcmnorm-java-natives`

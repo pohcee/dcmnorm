@@ -29,6 +29,7 @@
  * pane's normal series-selection path (_selectSeriesIndex) is what activates it;
  * see resolvePresentationStateForSeries (study-store.js) and renderFirstSeriesPr.
  */
+(function (DV, $) {
 
 // ---- Pure helpers (no DOM, no instance state) ----
 
@@ -99,7 +100,7 @@ function vcIsColorImage(metadata) {
 // check at every call site below, so it isn't duplicated here.
 function vcColorPassthroughEligible(metadata) {
   return vcIsColorImage(metadata)
-    && String((metadata && metadata.TransferSyntaxUID) || "").trim() === JPEG_BASELINE_TRANSFER_SYNTAX_UID;
+    && String((metadata && metadata.TransferSyntaxUID) || "").trim() === DV.JPEG_BASELINE_TRANSFER_SYNTAX_UID;
 }
 
 // A window's center or width as text: whole, with decimals for a window narrower than 1 (an image of small values).
@@ -211,7 +212,7 @@ function vcOrientationLabelForVector(vector) {
 // naive un-transformed axis-aligned lookup would produce. Returns null when the instance carries
 // no ImageOrientationPatient (common for CR/DX/secondary-capture, not just CT/MR).
 function vcComputeOrientationLabels(imageOrientationPatient, rotationDeg, flipH, flipV) {
-  const values = splitDicomMultiValue(imageOrientationPatient);
+  const values = DV.splitDicomMultiValue(imageOrientationPatient);
   if (values.length < 6) return null;
   const rowVector = values.slice(0, 3); // direction of increasing column index (moving right)
   const colVector = values.slice(3, 6); // direction of increasing row index (moving down)
@@ -431,7 +432,7 @@ function vcRenderSrNodeHtml(node, depth) {
   if (node.ValueType === "CONTAINER") {
     return `
       <div class="sr-node sr-node-container">
-        <div class="sr-node-title">${escapeHtml(label || "Section")}</div>
+        <div class="sr-node-title">${DV.escapeHtml(label || "Section")}</div>
         <div class="sr-node-children">${childrenHtml}</div>
       </div>
     `;
@@ -439,16 +440,16 @@ function vcRenderSrNodeHtml(node, depth) {
 
   const value = vcFormatSrNodeValue(node);
   let valueHtml = value != null
-    ? escapeHtml(value)
+    ? DV.escapeHtml(value)
     : `<span class="sr-node-empty">&mdash;</span>`;
 
   if (node.ValueType === "IMAGE" && value) {
-    valueHtml = `<a href="#" class="sr-image-link" data-sop-instance-uid="${escapeHtml(value)}">${escapeHtml(value)}</a>`;
+    valueHtml = `<a href="#" class="sr-image-link" data-sop-instance-uid="${DV.escapeHtml(value)}">${DV.escapeHtml(value)}</a>`;
   }
 
   return `
     <div class="sr-node sr-node-leaf">
-      ${label ? `<span class="sr-node-label">${escapeHtml(label)}:</span> ` : ""}<span class="sr-node-value">${valueHtml}</span>
+      ${label ? `<span class="sr-node-label">${DV.escapeHtml(label)}:</span> ` : ""}<span class="sr-node-value">${valueHtml}</span>
       ${childrenHtml ? `<div class="sr-node-children">${childrenHtml}</div>` : ""}
     </div>
   `;
@@ -468,8 +469,8 @@ function vcRenderSrDocument(instance) {
 
   return `
     <div class="sr-report">
-      <div class="sr-report-title">${escapeHtml(title)}</div>
-      ${metaParts.length ? `<div class="sr-report-meta">${escapeHtml(metaParts.join(" · "))}</div>` : ""}
+      <div class="sr-report-title">${DV.escapeHtml(title)}</div>
+      ${metaParts.length ? `<div class="sr-report-meta">${DV.escapeHtml(metaParts.join(" · "))}</div>` : ""}
       <div class="sr-report-body">${bodyHtml}</div>
     </div>
   `;
@@ -679,8 +680,8 @@ class ViewportController {
     // header comment. The orientation-cube widget is purely visual/interactive and only ever
     // relevant while mprController.active, but is created unconditionally here (hidden by
     // default) like every other per-pane HUD element.
-    this.mprController = new MprController(this);
-    this.orientationCube = new OrientationCube(this.$root.find(".viewport-orientation-cube")[0]);
+    this.mprController = new DV.MprController(this);
+    this.orientationCube = new DV.OrientationCube(this.$root.find(".viewport-orientation-cube")[0]);
     this.orientationCube.onDragRotate = (deltaX, deltaY) => this.mprController.handleDragMove(deltaX, deltaY);
 
     // Measurements and annotations (src/viewer/measurements.js): an SVG overlay in pane pixels, records in
@@ -739,17 +740,17 @@ class ViewportController {
   // and the context menu follow), and a tool mode whose control is hidden falls back (toolFallback). The toolbar is the
   // owner page's, also for a pane on another screen.
   _applyToolbarKind() {
-    if (!this.isActivePane || typeof ViewportKinds === "undefined") return;
-    const kind = ViewportKinds.viewportKindOf(this);
-    ViewportKinds.applyToolbarKind(document, kind, ViewportKinds.kindOptionsOf(this));
+    if (!this.isActivePane || typeof DV.ViewportKinds === "undefined") return;
+    const kind = DV.ViewportKinds.viewportKindOf(this);
+    DV.ViewportKinds.applyToolbarKind(document, kind, DV.ViewportKinds.kindOptionsOf(this));
     this._applyToolFallback();
   }
 
   // A tool mode this pane's kind can't use becomes that kind's fallback (ViewportKinds.toolFallback). Active or not: a
   // pane's tool decides what its first drag does, before a press makes it active.
   _applyToolFallback() {
-    if (typeof ViewportKinds === "undefined") return;
-    const mode = ViewportKinds.toolFallback(ViewportKinds.viewportKindOf(this), this.viewerToolMode, ViewportKinds.kindOptionsOf(this));
+    if (typeof DV.ViewportKinds === "undefined") return;
+    const mode = DV.ViewportKinds.toolFallback(DV.ViewportKinds.viewportKindOf(this), this.viewerToolMode, DV.ViewportKinds.kindOptionsOf(this));
     if (mode !== this.viewerToolMode) this.setViewerToolMode(mode);
   }
 
@@ -774,7 +775,7 @@ class ViewportController {
     let instanceIndex = -1;
     let instanceCount = 0;
     if (this.isImageSelectionActive() && !isReferencePseudoSeries) {
-      instanceCount = getSeriesImageInstances(this.selectedSeries).length;
+      instanceCount = DV.getSeriesImageInstances(this.selectedSeries).length;
       instanceIndex = this.selectedSeriesImageIndex;
     } else {
       const info = this._containerInstanceKindAndList();
@@ -877,8 +878,8 @@ class ViewportController {
     if (!this._loadFailureShown) return;
     this._loadFailureShown = false;
     this.$root.find(".viewer-placeholder").text(this._defaultPlaceholderText);
-    if (this._loadFailureStatus != null && typeof clearStatusTextOf === "function") clearStatusTextOf(this._loadFailureToken);
-    else if (typeof setStatusText === "function" && $("#status-text").text() === this._loadFailureMessage) setStatusText("");
+    if (this._loadFailureStatus != null && typeof DV.clearStatusTextOf === "function") DV.clearStatusTextOf(this._loadFailureToken);
+    else if ($("#status-text").text() === this._loadFailureMessage) this.setStatusText("");
     this._loadFailureStatus = null;
   }
 
@@ -891,7 +892,7 @@ class ViewportController {
     this._loadFailureStatus = statusText == null ? null : String(statusText);
     this.$root.find(".viewer-placeholder").text(this._loadFailureMessage).show();
     this._loadFailureToken = {}; // this failure's own status (clearStatusTextOf), not any later one
-    if (this._loadFailureStatus != null) setStatusText(this._loadFailureStatus, this._loadFailureToken);
+    if (this._loadFailureStatus != null) this.setStatusText(this._loadFailureStatus, this._loadFailureToken);
   }
 
   get isReserved() {
@@ -926,6 +927,12 @@ class ViewportController {
     $(this.win).off(this._eventNamespace);
     if (this.orientationCube) this.orientationCube.destroy();
     this.$root.remove();
+    this.isActivePane = false; // the toolbar is another pane's now, or another session's
+  }
+
+  // The page's status line (viewer-main.js setStatusText). A pane that is gone says nothing more there.
+  setStatusText(text, owner) {
+    if (!this.destroyed) DV.setStatusText(text, owner);
   }
 
   // ---- Per-pane HUD (corner/edge overlay identifying what this pane is showing) ----
@@ -997,7 +1004,7 @@ class ViewportController {
       if (!this.autoWindowLevelActive) return;
       this.renderCurrentSeriesImage().catch((error) => {
         console.error(error);
-        setStatusText(error.message || "Auto Window/Level failed");
+        this.setStatusText(error.message || "Auto Window/Level failed");
       });
     });
   }
@@ -1057,15 +1064,15 @@ class ViewportController {
   _updateMprDepthHud() {
     if (!this.mprController || !this.mprController.active) return;
     let line = null;
-    if (typeof ViewportContextMenu !== "undefined") {
-      line = ViewportContextMenu.mprHudLine(ViewportContextMenu.readMpr(this));
+    if (typeof DV.ViewportContextMenu !== "undefined") {
+      line = DV.ViewportContextMenu.mprHudLine(DV.ViewportContextMenu.readMpr(this));
     } else {
       const m = this.mprController;
       const viewLabel = { axial: "Axial", coronal: "Coronal", sagittal: "Sagittal", oblique: "Oblique", "3d": "3D" }[typeof m.labelView === "function" ? m.labelView() : m.currentView] || "";
       line = { text: viewLabel, title: "" };
     }
     const subtitle = line ? line.text : "";
-    this.$root.find(".hud-title").text(this.selectedSeries ? getSeriesDisplayLabel(this.selectedSeries) : "");
+    this.$root.find(".hud-title").text(this.selectedSeries ? DV.getSeriesDisplayLabel(this.selectedSeries) : "");
     this._setImageLineMenu(line);
     this.$root.find(".hud-subtitle").text(subtitle);
     this.$root.find(".viewport-hud-top-left").toggleClass("has-content", !!(subtitle || this.selectedSeries));
@@ -1128,7 +1135,7 @@ class ViewportController {
     const selected = this.getSelectedImageInstance();
     const metadata = selected && this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
     const modality = (selected && selected.modality) || (metadata && metadata.Modality) || "";
-    const baseText = pxpProbeAtScreenPoint(this, clientX, clientY, modality, metadata);
+    const baseText = DV.pxpProbeAtScreenPoint(this, clientX, clientY, modality, metadata);
     // A fused overlay's value too: "40 HU · PT SUVbw 3.21".
     const overlayText = this._fusion ? this._fusion.probeSuffix(clientX, clientY) : "";
     const text = baseText == null && !overlayText ? null : `${baseText == null ? "" : baseText}${baseText == null ? overlayText.slice(3) : overlayText}`;
@@ -1137,7 +1144,8 @@ class ViewportController {
       el.hide();
       return;
     }
-    el.text(text).css({ left: `${clientX}px`, top: `${clientY}px` }).show();
+    const origin = DV.layerOf(this.doc).getBoundingClientRect();
+    el.text(text).css({ left: `${clientX - origin.left}px`, top: `${clientY - origin.top}px` }).show();
   }
 
   _hidePixelProbe() {
@@ -1211,7 +1219,7 @@ class ViewportController {
   // The rate that an instance's header or its video stream gives, or null.
   ownFrameRate(instanceInfo) {
     const streamRate = Number(instanceInfo && instanceInfo.videoFrameRate);
-    return headerFrameRate(instanceInfo || {}) || (streamRate > 0 ? streamRate : null);
+    return DV.headerFrameRate(instanceInfo || {}) || (streamRate > 0 ? streamRate : null);
   }
 
   getDefaultFrameRateForInstance(instanceInfo) {
@@ -1220,13 +1228,13 @@ class ViewportController {
 
   getSelectedImageInstance() {
     if (!this.selectedSeries) return null;
-    const images = getSeriesImageInstances(this.selectedSeries);
+    const images = DV.getSeriesImageInstances(this.selectedSeries);
     if (this.selectedSeriesImageIndex < 0 || this.selectedSeriesImageIndex >= images.length) return null;
     return images[this.selectedSeriesImageIndex] || null;
   }
 
   getSelectedImageFrameCount() {
-    return getFrameCountForInstance(this.getSelectedImageInstance());
+    return DV.getFrameCountForInstance(this.getSelectedImageInstance());
   }
 
   _playbackFpsText() {
@@ -1248,13 +1256,13 @@ class ViewportController {
   // The source holds the study's files (`textureFirst`: the local viewer's WasmSource): draw the stored image
   // from its texture first and only, no lossy render before it. Never assumed: a source without can() says no.
   drawsStoredImageDirectly() {
-    return studySourceDrawsStoredImage(this.source);
+    return DV.studySourceDrawsStoredImage(this.source);
   }
 
   updateMultiframeControls() {
     if (!this.isActivePane) return;
     const selected = this.getSelectedImageInstance();
-    const frameCount = getFrameCountForInstance(selected);
+    const frameCount = DV.getFrameCountForInstance(selected);
     const isMultiframe = frameCount > 1;
     $("#multiframe-controls").toggle(isMultiframe);
     this._updateSaveMovieButton();
@@ -1294,7 +1302,7 @@ class ViewportController {
     if (!selected) return;
     if (this._stackTextureKey === `instance:${selected.sopInstanceUID}`) return; // already resident/in flight
     const instanceMetadata = this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
-    const eligible = resolveGpuRenderMode() && !vcHasOverlayPlane(instanceMetadata) && !vcColorPassthroughEligible(instanceMetadata);
+    const eligible = DV.resolveGpuRenderMode() && !vcHasOverlayPlane(instanceMetadata) && !vcColorPassthroughEligible(instanceMetadata);
     if (!eligible) return;
     const sourceTransferSyntaxUid = instanceMetadata && instanceMetadata.TransferSyntaxUID;
     const asked = this.askedWindow(selected);
@@ -1324,7 +1332,7 @@ class ViewportController {
     const selected = this.getSelectedImageInstance();
     const clock = this._isLocalVideo(selected) ? new DVPaneVideo.PlaybackClock(this.selectedFrameIndex, frameCount, fps, performance.now()) : null;
     this.playbackClock = clock;
-    if (clock && resolveGpuRenderMode()) this.mprController.ensureGpuRenderer().setStackPlaying(true);
+    if (clock && DV.resolveGpuRenderMode()) this.mprController.ensureGpuRenderer().setStackPlaying(true);
     const intervalMs = clock ? Math.max(4, 500 / fps) : Math.max(16, Math.round(1000 / fps));
     this.playbackTimer = this.win.setInterval(() => {
       if (this.playbackRenderInFlight) return;
@@ -1336,7 +1344,7 @@ class ViewportController {
         .catch((error) => {
           console.error(error);
           this.stopMultiframePlayback();
-          setStatusText(error.message || "Multiframe playback failed");
+          this.setStatusText(error.message || "Multiframe playback failed");
         })
         .finally(() => {
           this.playbackRenderInFlight = false;
@@ -1381,7 +1389,7 @@ class ViewportController {
   }
 
   isImageSelectionActive() {
-    return !!this.selectedSeries && getSeriesImageInstances(this.selectedSeries).length > 0;
+    return !!this.selectedSeries && DV.getSeriesImageInstances(this.selectedSeries).length > 0;
   }
 
   // Scroll is only useful when there's actually more than one instance or frame to move between,
@@ -1389,12 +1397,12 @@ class ViewportController {
   isScrollToolAvailable() {
     if (!this.selectedSeries) return false;
     if (this.isImageSelectionActive()) {
-      if (getSeriesImageInstances(this.selectedSeries).length > 1) return true;
+      if (DV.getSeriesImageInstances(this.selectedSeries).length > 1) return true;
       return this.getSelectedImageFrameCount() > 1;
     }
-    if (getSeriesPdfInstances(this.selectedSeries).length > 0) return false;
-    if (getSeriesSrInstances(this.selectedSeries).length > 1) return true;
-    return getSeriesOtherInstances(this.selectedSeries).length > 1;
+    if (DV.getSeriesPdfInstances(this.selectedSeries).length > 0) return false;
+    if (DV.getSeriesSrInstances(this.selectedSeries).length > 1) return true;
+    return DV.getSeriesOtherInstances(this.selectedSeries).length > 1;
   }
 
   // Cheap gate for showing the MPR toolbar button - see MprController.isSeriesEligible for what
@@ -1402,7 +1410,7 @@ class ViewportController {
   // activateMpr(), not on every toolbar repaint.
   isMprAvailable() {
     if (this.selectedSeries && this.selectedSeries.slide) return false;
-    return MprController.isMprAvailable(this.selectedSeries, (series, sop) => this.findInstanceMetadataBySop(series, sop));
+    return DV.MprController.isMprAvailable(this.selectedSeries, (series, sop) => this.findInstanceMetadataBySop(series, sop));
   }
 
   // Window/Level only means something for grayscale pixel data - a true-color (RGB/YBR) or
@@ -1455,7 +1463,7 @@ class ViewportController {
   // click into; unavailable for PDF/SR/KOS panes or an instance missing ImageOrientationPatient/
   // ImagePositionPatient (some CR/DX/secondary-capture).
   isCrosshairToolAvailable() {
-    return !!plgResolvePaneBasis(this);
+    return !!DV.plgResolvePaneBasis(this);
   }
 
   // Two independent reasons Crosshair might not work right now - the pane's own content (no
@@ -1507,7 +1515,7 @@ class ViewportController {
       return;
     }
     if (!this.isImageSelectionActive()) return;
-    const nearest = plgNearestInstanceByPosition(this, patientPoint);
+    const nearest = DV.plgNearestInstanceByPosition(this, patientPoint);
     if (!nearest) return;
     this._setLinkOutOfRange(!!nearest.outside);
     if (nearest.outside) return;
@@ -1518,7 +1526,7 @@ class ViewportController {
     this.selectedFrameIndex = nearest.frameIndex || 0;
     this.renderCurrentSeriesImage().catch((error) => {
       console.error(error);
-      setStatusText(error.message || "Linked navigation failed");
+      this.setStatusText(error.message || "Linked navigation failed");
     });
   }
 
@@ -1590,7 +1598,7 @@ class ViewportController {
       this.applyViewerImageState();
     }
     if (!patientPoint) return;
-    const recenter = plgComputeRecenterPan(this, patientPoint);
+    const recenter = DV.plgComputeRecenterPan(this, patientPoint);
     if (!recenter) return;
     const sides = this.getDisplayAlignedSides();
     this.noteReaderView();
@@ -1611,9 +1619,9 @@ class ViewportController {
       return depth ? depth.percent / 100 : null;
     }
     if (!this.isImageSelectionActive()) return null;
-    const images = getSeriesImageInstances(this.selectedSeries);
+    const images = DV.getSeriesImageInstances(this.selectedSeries);
     if (images.length === 1) {
-      const frameCount = getFrameCountForInstance(images[0]);
+      const frameCount = DV.getFrameCountForInstance(images[0]);
       return frameCount > 1 ? this.selectedFrameIndex / (frameCount - 1) : null;
     }
     if (images.length <= 1) return null;
@@ -1633,16 +1641,16 @@ class ViewportController {
       return;
     }
     if (!this.isImageSelectionActive()) return;
-    const images = getSeriesImageInstances(this.selectedSeries);
+    const images = DV.getSeriesImageInstances(this.selectedSeries);
     if (images.length === 1) {
-      const frameCount = getFrameCountForInstance(images[0]);
+      const frameCount = DV.getFrameCountForInstance(images[0]);
       const frameIndex = Math.round(Math.max(0, Math.min(1, fraction)) * (frameCount - 1));
       if (frameCount <= 1 || frameIndex === this.selectedFrameIndex) return;
       if (this._applyLinkedTileFirst(0, frameIndex)) return;
       this.selectedFrameIndex = frameIndex;
       this.renderCurrentSeriesImage().catch((error) => {
         console.error(error);
-        setStatusText(error.message || "Linked navigation failed");
+        this.setStatusText(error.message || "Linked navigation failed");
       });
       this.paintToolbar();
       return;
@@ -1655,7 +1663,7 @@ class ViewportController {
     this.selectedFrameIndex = 0;
     this.renderCurrentSeriesImage().catch((error) => {
       console.error(error);
-      setStatusText(error.message || "Linked navigation failed");
+      this.setStatusText(error.message || "Linked navigation failed");
     });
   }
 
@@ -1669,7 +1677,7 @@ class ViewportController {
   setCrosshairOverlay(items, basis) {
     const svg = this.$root.find(".viewport-crosshair-overlay")[0];
     if (!svg) return;
-    if (basis) plgSyncOverlayViewBox(this, basis);
+    if (basis) DV.plgSyncOverlayViewBox(this, basis);
     while (svg.firstChild) svg.removeChild(svg.firstChild);
     (items || []).forEach((item) => {
       const colorClass = `pane-link-color-${(item.colorIndex || 0) % 4}`;
@@ -1737,7 +1745,7 @@ class ViewportController {
 
   // 3D needs an MPR-eligible series and the GPU tier.
   isVolumeRenderingAvailable() {
-    return this.isMprAvailable() && typeof MprController !== "undefined" && MprController.isVolumeRenderingAvailable();
+    return this.isMprAvailable() && typeof DV.MprController !== "undefined" && DV.MprController.isVolumeRenderingAvailable();
   }
 
   // The 3D toolbar button: into 3D (from 2D or an MPR plane), or out of it back to the series.
@@ -1852,7 +1860,7 @@ class ViewportController {
   // Object Selection reference into another series) can omit seriesInstanceUID.
   findInstanceMetadataBySop(seriesInstanceUID, sopInstanceUID) {
     if (!this.studyEntry) return null;
-    return findInstanceMetadataInStudy(this.studyEntry.metadata, seriesInstanceUID, sopInstanceUID);
+    return DV.findInstanceMetadataInStudy(this.studyEntry.metadata, seriesInstanceUID, sopInstanceUID);
   }
 
   // The DICOM JSON of what the pane shows: for an image series the selected IMAGE (selectedSeriesImageIndex indexes
@@ -2382,8 +2390,8 @@ class ViewportController {
     const cache = (this.studyStore && this.studyStore.seriesImageCache) || {};
     const key = cache[prefix] ? prefix : Object.keys(cache).find((k) => k === prefix || k.startsWith(`${prefix}:`));
     if (key && cache[key] && cache[key].imageSrc) return { url: cache[key].imageSrc };
-    if (typeof opfsCache === "undefined" || !opfsCache || typeof opfsCache.get !== "function") return null;
-    const cached = await opfsCache.get(selected.studyInstanceUID, selected.seriesInstanceUID, selected.sopInstanceUID, frameIndex);
+    if (typeof DV.opfsCache === "undefined" || !DV.opfsCache || typeof DV.opfsCache.get !== "function") return null;
+    const cached = await DV.opfsCache.get(selected.studyInstanceUID, selected.seriesInstanceUID, selected.sopInstanceUID, frameIndex);
     if (!cached || !(cached.dataBytes instanceof Uint8Array) || !cached.dataBytes.length) return null;
     return { blob: new Blob([cached.dataBytes], { type: cached.mimeType || "image/jpeg" }) };
   }
@@ -2553,7 +2561,7 @@ class ViewportController {
       select.val(mpr.vrPreset ? mpr.vrPreset.id : "");
       const composite = !!(mpr.vrPreset && mpr.vrPreset.mode === "composite");
       $("#vr-shading-toggle").prop("checked", composite && mpr.vrShading).prop("disabled", !composite);
-      if (typeof paintVolumePanel === "function") paintVolumePanel(mpr); // views, crop, clip
+      if (typeof DV.paintVolumePanel === "function") DV.paintVolumePanel(mpr); // views, crop, clip
     }
     $("#mpr-thickness-range").val(mpr.slabThicknessMm);
     $("#mpr-thickness-value").text(`${Math.round(mpr.slabThicknessMm)}mm`);
@@ -2615,7 +2623,7 @@ class ViewportController {
     if (!this.isActivePane) return;
     // The content paint below decides from the page's own state, not from what the last kind hid; the kind is applied
     // again right after, in the same task (nothing is drawn in between).
-    if (typeof ViewportKinds !== "undefined") ViewportKinds.clearToolbarKind(document);
+    if (typeof DV.ViewportKinds !== "undefined") DV.ViewportKinds.clearToolbarKind(document);
     this._paintToolModeToolbar();
     this._applyToolbarKind();
   }
@@ -2703,10 +2711,10 @@ class ViewportController {
     // sourceIsLossy before its own mode==="server" branch for exactly this reason). The GPU paths
     // set their own status directly (see mpr-controller.js's _applyGpuVolumeTexture and this
     // file's own _renderCurrentSeriesImageViaGpu).
-    this.updateQualityHud(classifyDisplayQuality({
+    this.updateQualityHud(DV.classifyDisplayQuality({
       mode: "server",
       sourceTransferSyntaxUid,
-      sourceIsLossy: isLossyTransferSyntax(sourceTransferSyntaxUid),
+      sourceIsLossy: DV.isLossyTransferSyntax(sourceTransferSyntaxUid),
       passthrough: !!passthrough,
     }), { paintSource });
   }
@@ -2850,7 +2858,7 @@ class ViewportController {
       return;
     }
 
-    const seriesLabel = this.selectedSeries ? getSeriesDisplayLabel(this.selectedSeries) : "Series";
+    const seriesLabel = this.selectedSeries ? DV.getSeriesDisplayLabel(this.selectedSeries) : "Series";
     const sopUid = String(instance.SOPInstanceUID || "").trim();
     const modalInstance = { ...instance };
     delete modalInstance.filePath;
@@ -3001,7 +3009,7 @@ class ViewportController {
   // The real (non-pseudo) seriesList entry holding `inst`, for its SeriesNumber.
   _seriesEntryForInstance(inst) {
     if (!this.studyEntry || !inst) return null;
-    const index = findSeriesIndexForInstance(this.studyEntry.seriesList, inst.seriesInstanceUID, inst.sopInstanceUID);
+    const index = DV.findSeriesIndexForInstance(this.studyEntry.seriesList, inst.seriesInstanceUID, inst.sopInstanceUID);
     return index >= 0 ? this.studyEntry.seriesList[index] : null;
   }
 
@@ -3071,7 +3079,7 @@ class ViewportController {
       }
       return DVViewState.buildReference({
         id, label, studyUid, seriesUid: inst.seriesInstanceUID, sopUid: inst.sopInstanceUID, sopClass: inst.sopClassUID,
-        frameIndex: this.selectedFrameIndex, frameCount: getFrameCountForInstance(inst),
+        frameIndex: this.selectedFrameIndex, frameCount: DV.getFrameCountForInstance(inst),
         seriesNumber, instanceNumber: inst.InstanceNumber, view,
       });
     }
@@ -3115,7 +3123,7 @@ class ViewportController {
     const inst = this.isImageSelectionActive() && !(this.mprController && this.mprController.active) ? this.getSelectedImageInstance() : null;
     if (inst && inst.sopInstanceUID) {
       ref = { series: inst.seriesInstanceUID, sop: inst.sopInstanceUID, sopClass: inst.sopClassUID };
-      if (getFrameCountForInstance(inst) > 1) ref.frame = this.selectedFrameIndex + 1;
+      if (DV.getFrameCountForInstance(inst) > 1) ref.frame = this.selectedFrameIndex + 1;
     }
     return { rgb, width, height, ref };
   }
@@ -3154,9 +3162,9 @@ class ViewportController {
     // By the base SOP when the pane's series is not in the list (a slide opened from a KOS is a copy of its entry).
     const list = this.studyEntry ? this.studyEntry.seriesList : [];
     let index = list.indexOf(this.selectedSeries);
-    if (index < 0) index = list.findIndex((s) => slideOwnsSop(s, base.sop));
+    if (index < 0) index = list.findIndex((s) => DV.slideOwnsSop(s, base.sop));
     const uid = this.studyEntry ? this.studyEntry.studyInstanceUID : "";
-    const img = index < 0 ? null : document.querySelector(`#studies-accordion .thumb-item[data-study-uid="${String(uid).replace(/["\\]/g, "")}"][data-index="${index}"] .series-thumb-media img`);
+    const img = index < 0 ? null : DV.root.querySelector(`#studies-accordion .thumb-item[data-study-uid="${String(uid).replace(/["\\]/g, "")}"][data-index="${index}"] .series-thumb-media img`);
     if (!img || !img.complete || !img.naturalWidth) return null;
     const k = Math.min(limit / img.naturalWidth, limit / img.naturalHeight, 1);
     const out = document.createElement("canvas");
@@ -3171,8 +3179,8 @@ class ViewportController {
   _locatePresentationState(prSop) {
     const seriesList = this.studyEntry ? this.studyEntry.seriesList : [];
     for (let index = 0; index < seriesList.length; index++) {
-      if (!getSeriesPrInstances(seriesList[index]).some((inst) => inst.sopInstanceUID === prSop)) continue;
-      const groups = getDisplayablePresentationStateInstances(seriesList[index], this.studyEntry);
+      if (!DV.getSeriesPrInstances(seriesList[index]).some((inst) => inst.sopInstanceUID === prSop)) continue;
+      const groups = DV.getDisplayablePresentationStateInstances(seriesList[index], this.studyEntry);
       const displayableIndex = groups.findIndex((g) => g.sopInstanceUID === prSop
         || (g.prMetadataList || []).some((md) => md && md.SOPInstanceUID === prSop));
       if (displayableIndex >= 0) return { index, displayableIndex };
@@ -3200,20 +3208,20 @@ class ViewportController {
         this._activatePresentationStateForSeriesIndex(seriesIndex, { displayableIndex: prLocation.displayableIndex });
       } else if (ref.sop) {
         const located = this.findSeriesAndImageIndexForSop(ref.sop);
-        seriesIndex = located ? located.seriesIndex : findSeriesIndexForInstance(seriesList, ref.series, ref.sop);
+        seriesIndex = located ? located.seriesIndex : DV.findSeriesIndexForInstance(seriesList, ref.series, ref.sop);
         if (seriesIndex < 0 || !(seriesList[seriesIndex].instances || []).some((inst) => inst.sopInstanceUID === ref.sop)) {
           seriesIndex = seriesList.findIndex((s) => (s.instances || []).some((inst) => inst.sopInstanceUID === ref.sop));
         }
         // Another level, THUMBNAIL, OVERVIEW or LABEL of a slide (a KOS from elsewhere): the slide is the series entry
         // that owns it, and it opens fitted (or at its slideView). The extra is never shown or fetched for the ref.
-        if (seriesIndex < 0) seriesIndex = seriesList.findIndex((s) => slideOwnsSop(s, ref.sop));
+        if (seriesIndex < 0) seriesIndex = seriesList.findIndex((s) => DV.slideOwnsSop(s, ref.sop));
       } else if (ref.series || (target.mpr && target.mpr.seriesUid)) {
         const uid = ref.series || target.mpr.seriesUid;
-        seriesIndex = seriesList.findIndex((s) => s.seriesInstanceUID === uid && getSeriesImageInstances(s).length > 0);
-        if (seriesIndex < 0) seriesIndex = findSeriesIndexForInstance(seriesList, uid, null);
+        seriesIndex = seriesList.findIndex((s) => s.seriesInstanceUID === uid && DV.getSeriesImageInstances(s).length > 0);
+        if (seriesIndex < 0) seriesIndex = DV.findSeriesIndexForInstance(seriesList, uid, null);
       }
       if (seriesIndex < 0) {
-        setStatusText("Referenced image was not found in this study.");
+        this.setStatusText("Referenced image was not found in this study.");
         return false;
       }
       // The slide this pane already shows is not reopened: that would close it, and its measurements (never saved)
@@ -3221,7 +3229,7 @@ class ViewportController {
       const targetSlide = seriesList[seriesIndex] && seriesList[seriesIndex].slide;
       const openSv = this.slideViewport;
       const sameSlide = !!(targetSlide && targetSlide.levels.length && this.selectedSeries && this.selectedSeries.slide
-        && openSv && openSv.active && openSv.slide && openSv.slide.base && slideOwnsSop(seriesList[seriesIndex], openSv.slide.base.sop));
+        && openSv && openSv.active && openSv.slide && openSv.slide.base && DV.slideOwnsSop(seriesList[seriesIndex], openSv.slide.base.sop));
       if (!sameSlide) {
         const selecting = this._selectSeriesIndex(seriesIndex);
         const attempt = this._seriesSelectionCount;
@@ -3237,10 +3245,10 @@ class ViewportController {
 
       // Instance and frame within what the series (or PR group) now shows.
       if (ref.sop) {
-        const images = getSeriesImageInstances(this.selectedSeries);
+        const images = DV.getSeriesImageInstances(this.selectedSeries);
         const imageIndex = images.findIndex((inst) => inst.sopInstanceUID === ref.sop);
         if (imageIndex >= 0) {
-          const frameCount = getFrameCountForInstance(images[imageIndex]);
+          const frameCount = DV.getFrameCountForInstance(images[imageIndex]);
           const frameIndex = Number.isInteger(ref.frame) ? Math.max(0, Math.min(frameCount - 1, ref.frame - 1)) : 0;
           if (imageIndex !== this.selectedSeriesImageIndex || frameIndex !== this.selectedFrameIndex) {
             this.selectedSeriesImageIndex = imageIndex;
@@ -3330,18 +3338,16 @@ class ViewportController {
     button.prop("disabled", true);
     try {
       const blob = await this.composeViewportImageBlob();
-      if (!blob) return;
+      if (!blob || this.destroyed) return;
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement("a");
       anchor.href = url;
       anchor.download = `${(this.selectedSeries && this.selectedSeries.seriesDescription) || "viewer-image"}.png`;
-      document.body.appendChild(anchor);
       anchor.click();
-      anchor.remove();
       URL.revokeObjectURL(url);
     } catch (error) {
       console.error(error);
-      setStatusText(error.message || "Image export failed");
+      this.setStatusText(error.message || "Image export failed");
     } finally {
       button.prop("disabled", false);
     }
@@ -3370,7 +3376,7 @@ class ViewportController {
   // other series.
   getActiveSeriesInstanceUIDForOverride() {
     if (!this.selectedSeries) return null;
-    const images = getSeriesImageInstances(this.selectedSeries);
+    const images = DV.getSeriesImageInstances(this.selectedSeries);
     if (images.length === 0) return null;
     const activeImageIndex = Math.max(0, Math.min(this.selectedSeriesImageIndex, images.length - 1));
     return images[activeImageIndex].seriesInstanceUID;
@@ -3384,10 +3390,10 @@ class ViewportController {
   // sibling part, and within a KOS/PR wrapper the UID scope is the long-standing behaviour.
   getActiveSeriesIdForOverride() {
     if (!this.selectedSeries || !this.studyEntry) return null;
-    const images = getSeriesImageInstances(this.selectedSeries);
+    const images = DV.getSeriesImageInstances(this.selectedSeries);
     if (images.length === 0) return null;
     const active = images[Math.max(0, Math.min(this.selectedSeriesImageIndex, images.length - 1))];
-    const index = findSeriesIndexForInstance(this.studyEntry.seriesList, active.seriesInstanceUID, active.sopInstanceUID);
+    const index = DV.findSeriesIndexForInstance(this.studyEntry.seriesList, active.seriesInstanceUID, active.sopInstanceUID);
     return index >= 0 ? this.studyEntry.seriesList[index].id : null;
   }
 
@@ -3416,7 +3422,7 @@ class ViewportController {
     // Returned (settles once the re-render has landed) for applyViewState; other callers ignore it.
     return this.renderCurrentSeriesImage(newWindowCenter, newWindowWidth).catch((error) => {
       console.error(error);
-      setStatusText(error.message || "Window/Level adjustment failed");
+      this.setStatusText(error.message || "Window/Level adjustment failed");
     });
   }
 
@@ -3451,7 +3457,7 @@ class ViewportController {
         // Recompute from scratch - picking Auto again is how a user asks for a fresh window.
         this._autoWindowCache.clear();
         // (A slide's Auto is its first tile's window, below: it waits for no full-quality image.)
-        if (!this._openSlideViewport() && !this._resolveGpuProbeSource()) setStatusText("Auto Window/Level applies once the full-quality image has loaded");
+        if (!this._openSlideViewport() && !this._resolveGpuProbeSource()) this.setStatusText("Auto Window/Level applies once the full-quality image has loaded");
       }
       this.windowLevelPresetActiveIndex = index;
       this.updateWindowLevelPresetToolbar();
@@ -3468,7 +3474,7 @@ class ViewportController {
       }
       this.renderCurrentSeriesImage().catch((error) => {
         console.error(error);
-        setStatusText(error.message || "Window/Level selection failed");
+        this.setStatusText(error.message || "Window/Level selection failed");
       });
       return;
     }
@@ -3503,7 +3509,7 @@ class ViewportController {
         : (index >= 0 && index <= 8 ? String(index + 1) : null);
       const item = $("<li></li>");
       const link = $("<a href='#'></a>")
-        .append(`<span class="glyphicon glyphicon-ok" style="visibility:${isActive ? "visible" : "hidden"};"></span> `)
+        .append($('<span class="glyphicon glyphicon-ok"></span>').css("visibility", isActive ? "visible" : "hidden"), " ")
         .append(document.createTextNode(hotkeyDigit ? `${label} (${hotkeyDigit})` : label))
         .on("click", (event) => {
           event.preventDefault();
@@ -3544,14 +3550,14 @@ class ViewportController {
       const isActive = index === activeIndex;
       const item = $("<li></li>");
       const link = $("<a href='#'></a>")
-        .append(`<span class="glyphicon glyphicon-ok" style="visibility:${isActive ? "visible" : "hidden"};"></span> `)
+        .append($('<span class="glyphicon glyphicon-ok"></span>').css("visibility", isActive ? "visible" : "hidden"), " ")
         .append(document.createTextNode(label))
         .on("click", (event) => {
           event.preventDefault();
           this.overlayIndexOverride = index;
           this.renderCurrentSeriesImage().catch((error) => {
             console.error(error);
-            setStatusText(error.message || "Overlay selection failed");
+            this.setStatusText(error.message || "Overlay selection failed");
           });
         });
       item.append(link);
@@ -3716,9 +3722,9 @@ class ViewportController {
     if (this.askedWindow(selected)) return true;
     const md = this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
     if (!md) return false;
-    const groups = [plgFgItem(md.PerFrameFunctionalGroupsSequence, this.selectedFrameIndex || 0), plgFgItem(md.SharedFunctionalGroupsSequence)];
-    return [md, ...groups.map((group) => group && plgFgItem(group.FrameVOILUTSequence))]
-      .some((item) => item && splitDicomMultiValue(item.WindowCenter).length > 0 && splitDicomMultiValue(item.WindowWidth)[0] > 0);
+    const groups = [DV.plgFgItem(md.PerFrameFunctionalGroupsSequence, this.selectedFrameIndex || 0), DV.plgFgItem(md.SharedFunctionalGroupsSequence)];
+    return [md, ...groups.map((group) => group && DV.plgFgItem(group.FrameVOILUTSequence))]
+      .some((item) => item && DV.splitDicomMultiValue(item.WindowCenter).length > 0 && DV.splitDicomMultiValue(item.WindowWidth)[0] > 0);
   }
 
   async _renderCurrentSeriesImage(overrideWindowCenter, overrideWindowWidth) {
@@ -3728,7 +3734,7 @@ class ViewportController {
     // - see StudyStore.recordImageRenderTiming. Every render updates it (initial view, scroll,
     // window/level drag), same spirit as the per-instance lastRenderMs/lastWaitMs tooltip.
     const imageRenderStartedAt = performance.now();
-    const images = getSeriesImageInstances(this.selectedSeries);
+    const images = DV.getSeriesImageInstances(this.selectedSeries);
     if (images.length === 0) {
       return;
     }
@@ -3740,14 +3746,14 @@ class ViewportController {
     if (this._isLocalVideo(selected) && DVPaneVideo.needsOpen(this.source, selected.studyInstanceUID, selected)) {
       // Its frames are only known once its stream has been read.
       const series = this.selectedSeries;
-      const declared = getFrameCountForInstance(selected);
+      const declared = DV.getFrameCountForInstance(selected);
       await this.studyStore.openVideo(this.studyEntry, selected);
       if (this.destroyed || this.selectedSeries !== series || this.getSelectedImageInstance() !== selected) return;
       // Stepping back from the next instance goes to the last frame, which is another one now.
-      if (declared > 1 && this.selectedFrameIndex === declared - 1) this.selectedFrameIndex = getFrameCountForInstance(selected) - 1;
+      if (declared > 1 && this.selectedFrameIndex === declared - 1) this.selectedFrameIndex = DV.getFrameCountForInstance(selected) - 1;
       this.applyDefaultFrameRateForSelection();
     }
-    const frameCount = getFrameCountForInstance(selected);
+    const frameCount = DV.getFrameCountForInstance(selected);
     if (this.selectedFrameIndex < 0 || this.selectedFrameIndex >= frameCount) {
       this.selectedFrameIndex = 0;
     }
@@ -3772,14 +3778,14 @@ class ViewportController {
     const effectiveWindowWidth = asked ? asked.width : overrideWindowWidth;
 
     const requestFrameIndex = this.selectedFrameIndex;
-    const cacheKey = getFrameCacheKey(selected.sopInstanceUID, this.selectedFrameIndex, effectiveWindowCenter, effectiveWindowWidth);
+    const cacheKey = DV.getFrameCacheKey(selected.sopInstanceUID, this.selectedFrameIndex, effectiveWindowCenter, effectiveWindowWidth);
     const hasWindowOverride = effectiveWindowCenter != null && effectiveWindowWidth != null;
     const hasOverlayOverride = this.overlayIndexOverride !== undefined;
     const canUseMemoryCache = !hasOverlayOverride;
     const canUseOpfsCache = !hasWindowOverride && !hasOverlayOverride;
 
     const finishRenderUi = () => {
-      const seriesLabel = getSeriesDisplayLabel(this.selectedSeries);
+      const seriesLabel = DV.getSeriesDisplayLabel(this.selectedSeries);
       const subtitleParts = [
         this.getSeriesSubtitleKindLabel() || `Series ${this.selectedSeries.seriesNumber || this.seriesIndex + 1}`,
         `${this.getSeriesSubtitleImageLabel()} ${this.selectedSeriesImageIndex + 1}/${images.length}`,
@@ -3820,7 +3826,7 @@ class ViewportController {
     // vcColorPassthroughEligible's own doc). Every OTHER color instance IS GPU-eligible.
     const instanceMetadataForGpuCheck = this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
     const gpuUpgradeEligible =
-      resolveGpuRenderMode() &&
+      DV.resolveGpuRenderMode() &&
       !hasOverlayOverride &&
       !vcHasOverlayPlane(instanceMetadataForGpuCheck) &&
       !vcColorPassthroughEligible(instanceMetadataForGpuCheck);
@@ -3829,7 +3835,7 @@ class ViewportController {
     // ?render=client: QA escape hatch - skip the server-first paint entirely and go straight to
     // the GPU path, same as this whole function used to unconditionally do, and the same meaning
     // MprController.activate() now gives the same override.
-    if (gpuUpgradeEligible && getGpuRenderModeOverride() === true) {
+    if (gpuUpgradeEligible && DV.getGpuRenderModeOverride() === true) {
       return this._renderCurrentSeriesImageViaGpu({
         selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, finishRenderUi,
         sourceTransferSyntaxUid,
@@ -3857,11 +3863,11 @@ class ViewportController {
         this.currentWindowCenter = applied.windowCenter;
         this.currentWindowWidth = applied.windowWidth;
         this.updateOverlayToolbar([], null);
-        this.updateQualityHud(classifyDisplayQuality({
+        this.updateQualityHud(DV.classifyDisplayQuality({
           mode: "client",
           lossless: applied.lossless,
           downsampled: applied.downsampled,
-          sourceIsLossy: isLossyTransferSyntax(sourceTransferSyntaxUid),
+          sourceIsLossy: DV.isLossyTransferSyntax(sourceTransferSyntaxUid),
           sourceTransferSyntaxUid,
         }));
         finishRenderUi();
@@ -3910,11 +3916,11 @@ class ViewportController {
         this.currentWindowCenter = windowCenter != null ? windowCenter : null;
         this.currentWindowWidth = windowWidth != null ? windowWidth : null;
         this.updateOverlayToolbar([], null);
-        this.updateQualityHud(classifyDisplayQuality({
+        this.updateQualityHud(DV.classifyDisplayQuality({
           mode: "client",
           lossless: stackMeta.lossless,
           downsampled: stackMeta.downsampled,
-          sourceIsLossy: isLossyTransferSyntax(sourceTransferSyntaxUid),
+          sourceIsLossy: DV.isLossyTransferSyntax(sourceTransferSyntaxUid),
           sourceTransferSyntaxUid,
         }));
         finishRenderUi();
@@ -3953,11 +3959,11 @@ class ViewportController {
         this.currentWindowCenter = windowCenter != null ? windowCenter : null;
         this.currentWindowWidth = windowWidth != null ? windowWidth : null;
         this.updateOverlayToolbar([], null);
-        this.updateQualityHud(classifyDisplayQuality({
+        this.updateQualityHud(DV.classifyDisplayQuality({
           mode: "client",
           lossless: frameMeta.lossless,
           downsampled: frameMeta.downsampled,
-          sourceIsLossy: isLossyTransferSyntax(sourceTransferSyntaxUid),
+          sourceIsLossy: DV.isLossyTransferSyntax(sourceTransferSyntaxUid),
           sourceTransferSyntaxUid,
         }));
         finishRenderUi();
@@ -4016,8 +4022,8 @@ class ViewportController {
     if (
       gpuUpgradeEligible &&
       !this._freshSeriesSelection &&
-      getFrameCountForInstance(selected) <= 1 &&
-      !(residentCheckSeriesInfo && MprController.isSeriesEligible(residentCheckSeriesInfo))
+      DV.getFrameCountForInstance(selected) <= 1 &&
+      !(residentCheckSeriesInfo && DV.MprController.isSeriesEligible(residentCheckSeriesInfo))
     ) {
       const handledFromCache = await this._performGpuUpgrade(
         selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid, { cacheOnly: true }
@@ -4058,7 +4064,7 @@ class ViewportController {
 
     if (canUseOpfsCache) {
       this.studyStore.setInstanceFrameInFlight(selected, requestFrameIndex, true);
-      const cachedFrame = await opfsCache.get(
+      const cachedFrame = await DV.opfsCache.get(
         selected.studyInstanceUID,
         selected.seriesInstanceUID,
         selected.sopInstanceUID,
@@ -4175,7 +4181,7 @@ class ViewportController {
 
     // Persist without holding up the paint - the frame is already in the memory cache above.
     if (canUseOpfsCache) {
-      opfsCache.set(
+      DV.opfsCache.set(
         selected.studyInstanceUID,
         selected.seriesInstanceUID,
         selected.sopInstanceUID,
@@ -4272,16 +4278,16 @@ class ViewportController {
     const store = this.studyStore;
     const seriesInfo = this._resolveGpuTierSeriesInfo(selected);
     let descriptor;
-    if (seriesInfo && MprController.isSeriesEligible(seriesInfo)) {
+    if (seriesInfo && DV.MprController.isSeriesEligible(seriesInfo)) {
       // The pane asks with its max3DTextureSize as targetMaxDim; render-server caps it at 4096.
-      const max3d = Number(probeGpuTextureCapabilities().max3DTextureSize);
+      const max3d = Number(DV.probeGpuTextureCapabilities().max3DTextureSize);
       if (!(max3d > 0)) return null;
       descriptor = { kind: "volume", seriesInstanceUID: seriesInfo.seriesInstanceUID, maxDim: Math.round(Math.min(max3d, 4096)) };
     } else {
-      const images = seriesInfo ? getSeriesImageInstances(seriesInfo) : [];
+      const images = seriesInfo ? DV.getSeriesImageInstances(seriesInfo) : [];
       const instanceStackKey = this._gpuStackCacheKey("instance", selected, seriesInfo);
       const seriesStackKey = seriesInfo ? this._gpuStackCacheKey("series", selected, seriesInfo) : null;
-      if (getFrameCountForInstance(selected) > 1 && !store.losslessUnavailableKeys.has(instanceStackKey)) {
+      if (DV.getFrameCountForInstance(selected) > 1 && !store.losslessUnavailableKeys.has(instanceStackKey)) {
         descriptor = { kind: "stack", sopInstanceUID: selected.sopInstanceUID };
       } else if (images.length > 1 && seriesInfo.stackEligible !== false && !store.losslessUnavailableKeys.has(seriesStackKey)) {
         descriptor = {
@@ -4353,9 +4359,9 @@ class ViewportController {
   _hasSeriesTexture(selected) {
     const seriesInfo = this._resolveGpuTierSeriesInfo(selected);
     if (!seriesInfo) return false;
-    if (MprController.isSeriesEligible(seriesInfo)) return true;
-    if (getFrameCountForInstance(selected) > 1) return true;
-    return getSeriesImageInstances(seriesInfo).length > 1 && seriesInfo.stackEligible !== false;
+    if (DV.MprController.isSeriesEligible(seriesInfo)) return true;
+    if (DV.getFrameCountForInstance(selected) > 1) return true;
+    return DV.getSeriesImageInstances(seriesInfo).length > 1 && seriesInfo.stackEligible !== false;
   }
 
   // Resolves the REAL home series `selected` belongs to - identical to `this.selectedSeries` for
@@ -4375,7 +4381,7 @@ class ViewportController {
   _resolveGpuTierSeriesInfo(selected) {
     if (!selected || !this.studyEntry) return null;
     const seriesList = this.studyEntry.seriesList || [];
-    const index = findSeriesIndexForInstance(seriesList, selected.seriesInstanceUID, selected.sopInstanceUID);
+    const index = DV.findSeriesIndexForInstance(seriesList, selected.seriesInstanceUID, selected.sopInstanceUID);
     return index >= 0 ? seriesList[index] : null;
   }
 
@@ -4387,7 +4393,7 @@ class ViewportController {
     // opening a series here first and later entering real MPR (or vice versa) never double-
     // builds. gpuCaps must be set before _loadGpuVolume can fetch - normally seeded by
     // activate(), which never ran for this pane if the user hasn't entered MPR this session.
-    this.mprController.gpuCaps = probeGpuTextureCapabilities();
+    this.mprController.gpuCaps = DV.probeGpuTextureCapabilities();
     const volumeMeta = await this.mprController._loadGpuVolume(seriesInfo, {
       // Series-scoped, not image/frame-scoped: every image in an MPR-eligible series shares
       // the SAME resident volume, so scrolling to a different image within it (while this
@@ -4432,7 +4438,7 @@ class ViewportController {
     // marks the series non-volumetric and falls through to the frame-stack tier below in the same
     // attempt, instead of leaving the pane lossy.
     let volumeRejected = false;
-    if (seriesInfo && MprController.isSeriesEligible(seriesInfo)) {
+    if (seriesInfo && DV.MprController.isSeriesEligible(seriesInfo)) {
       try {
         return await this._performVolumeUpgrade(seriesInfo, effectiveWindowCenter, effectiveWindowWidth, cacheOnly);
       } catch (error) {
@@ -4450,7 +4456,7 @@ class ViewportController {
     // that's the axis the user is actually scrubbing when frameCount > 1 (see
     // _performFrameStackUpgrade's own doc for why "instance" vs "series" produce different
     // stacks and layer orderings).
-    const frameCount = getFrameCountForInstance(selected);
+    const frameCount = DV.getFrameCountForInstance(selected);
     if (frameCount > 1) {
       // Same permanent-failure handling as the "series" kind just below (GPU_VOLUME_TOO_LARGE -
       // see study-service.js's MAX_FRAME_STACK_BYTES - instead of that kind's own
@@ -4482,7 +4488,7 @@ class ViewportController {
         }
       }
     }
-    const seriesImages = seriesInfo ? getSeriesImageInstances(seriesInfo) : [];
+    const seriesImages = seriesInfo ? DV.getSeriesImageInstances(seriesInfo) : [];
     // Over this workstation's limit by metadata, which may have dropped since the series was built
     // (a GPU out-of-memory): stackEligible = false without asking.
     if (seriesInfo && this.studyEntry && this.studyStore.markSeriesStackUnavailableIfOversized(this.studyEntry, seriesInfo)) {
@@ -4518,7 +4524,7 @@ class ViewportController {
         } catch (error) {
           // GPU_VOLUME_TOO_LARGE too: a tomosynthesis series of 70-100 full-field slices
           // is over the server's stack ceiling for good, the same as the instance branch above.
-          if (!error || !(STACK_UNSUPPORTED_CODES.has(error.code) || error.code === "GPU_VOLUME_TOO_LARGE")) throw error;
+          if (!error || !(DV.STACK_UNSUPPORTED_CODES.has(error.code) || error.code === "GPU_VOLUME_TOO_LARGE")) throw error;
           this.studyStore.losslessUnavailableKeys.add(stackCacheKey);
           // stackEligible = false (later renders skip this branch) and the background queue
           // fetches every image's own texture, nearest this one first.
@@ -4564,12 +4570,12 @@ class ViewportController {
 
   _resolveStackLayer(selected, requestFrameIndex, seriesInfo) {
     if (!this._stackTextureKey) return null;
-    const frameCount = getFrameCountForInstance(selected);
+    const frameCount = DV.getFrameCountForInstance(selected);
     if (frameCount > 1) {
       return this._stackTextureKey === `instance:${selected.sopInstanceUID}` ? requestFrameIndex : null;
     }
     if (seriesInfo && this._stackTextureKey === `series:${seriesInfo.id}`) {
-      const images = getSeriesImageInstances(seriesInfo);
+      const images = DV.getSeriesImageInstances(seriesInfo);
       const layer = images.findIndex((image) => image.sopInstanceUID === selected.sopInstanceUID);
       return layer >= 0 ? layer : null;
     }
@@ -4581,24 +4587,24 @@ class ViewportController {
   // _gpuVolumeCacheKey), a distinct string shape ("/stack" suffix) so there's no collision risk.
   _gpuStackCacheKey(kind, selected, seriesInfo) {
     if (kind === "instance") {
-      return getGpuStackCacheKey("instance", selected.studyInstanceUID, selected.seriesInstanceUID, selected.sopInstanceUID);
+      return DV.getGpuStackCacheKey("instance", selected.studyInstanceUID, selected.seriesInstanceUID, selected.sopInstanceUID);
     }
-    return getGpuStackCacheKey("series", selected.studyInstanceUID, seriesInfo.id, null);
+    return DV.getGpuStackCacheKey("series", selected.studyInstanceUID, seriesInfo.id, null);
   }
 
   // -> { meta, dataBytes } or, for an uncompressed entry, { meta, file }: the renderer reads its layers by byte
   // range, the one on screen first, instead of this reading the whole 300-800 MB stack before anything shows. A gzip
   // entry (written before stacks were stored decoded) is read whole and decoded as before.
   async _getCachedGpuStackTexture(cacheKey, kind, selected, seriesInfo) {
-    if (typeof opfsVolumeCache === "undefined") return null;
+    if (typeof DV.opfsVolumeCache === "undefined") return null;
     try {
-      if (opfsVolumeCache.getEntryFile && typeof gpuStackTextureRangeReadable === "function") {
-        const entry = await opfsVolumeCache.getEntryFile(cacheKey);
+      if (DV.opfsVolumeCache.getEntryFile && typeof DV.gpuStackTextureRangeReadable === "function") {
+        const entry = await DV.opfsVolumeCache.getEntryFile(cacheKey);
         if (!entry) return null;
-        if (gpuStackTextureRangeReadable(entry.meta, entry.file.size)) return { meta: entry.meta, file: entry.file };
+        if (DV.gpuStackTextureRangeReadable(entry.meta, entry.file.size)) return { meta: entry.meta, file: entry.file };
         return { meta: entry.meta, dataBytes: new Uint8Array(await entry.file.arrayBuffer()) };
       }
-      return opfsVolumeCache.getEntry ? await opfsVolumeCache.getEntry(cacheKey) : null;
+      return DV.opfsVolumeCache.getEntry ? await DV.opfsVolumeCache.getEntry(cacheKey) : null;
     } catch (error) {
       return null;
     }
@@ -4607,8 +4613,8 @@ class ViewportController {
   // Passed as dedupedGpuFetch's own cacheFn (see study-store.js's doc on why the cache write
   // lives INSIDE that deduped unit, not as a separate fire-and-forget step here).
   _cacheGpuStackTexture(cacheKey, response) {
-    if (typeof opfsVolumeCache === "undefined" || !opfsVolumeCache.setEntry) return Promise.resolve();
-    return opfsVolumeCache.setEntry(cacheKey, response.dataBytes, response.texture);
+    if (typeof DV.opfsVolumeCache === "undefined" || !DV.opfsVolumeCache.setEntry) return Promise.resolve();
+    return DV.opfsVolumeCache.setEntry(cacheKey, response.dataBytes, response.texture);
   }
 
   // Overwrites the cached entry's COMPRESSED bytes with its DECODED form once uploadStackTexture's
@@ -4619,11 +4625,12 @@ class ViewportController {
   // Deferred to an idle main thread (_whenMainThreadIdle); the renderer calls this only
   // once the stack's upload is complete.
   _cacheDecodedGpuStackTexture(cacheKey, originalMeta, samples, effectiveIntercept) {
-    if (typeof opfsVolumeCache === "undefined" || !opfsVolumeCache.setEntry) return;
+    if (typeof DV.opfsVolumeCache === "undefined" || !DV.opfsVolumeCache.setEntry) return;
     const decodedMeta = { ...originalMeta, compression: "none", sampleFormat: "uint16", rescaleIntercept: effectiveIntercept };
     const bytes = new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength);
     this._whenMainThreadIdle(() => {
-      opfsVolumeCache.setEntry(cacheKey, bytes, decodedMeta, { overwrite: true }).catch((error) => {
+      if (this.destroyed) return;
+      DV.opfsVolumeCache.setEntry(cacheKey, bytes, decodedMeta, { overwrite: true }).catch((error) => {
         console.warn("[viewport] failed to cache decoded stack texture", error);
       });
     });
@@ -4659,30 +4666,30 @@ class ViewportController {
         // stackState's own doc in study-store.js).
         if (kind === "instance") {
           this.studyStore.markInstanceLosslessCached(selected);
-          purgeLossyFramesForInstance(selected);
+          DV.purgeLossyFramesForInstance(selected);
         } else {
           this.studyStore.setSeriesStackBuilt(seriesInfo, null);
-          purgeLossyFramesForSeries(seriesInfo);
+          DV.purgeLossyFramesForSeries(seriesInfo);
         }
       }, (error) => {
         // The renderer dropped the stack: nothing of it is resident any more.
         if (resident && this._stackTextureKey === stackKey) this._stackTextureKey = null;
         // The cached file could not be read part way (evicted or rewritten under the ranged reads): drop the
         // entry, so the next render fetches the stack again instead of failing on the same file.
-        if (error && error.cacheReadFailed && typeof opfsVolumeCache !== "undefined" && opfsVolumeCache.deleteEntry) {
-          opfsVolumeCache.deleteEntry(cacheKey).catch(() => {});
+        if (error && error.cacheReadFailed && typeof DV.opfsVolumeCache !== "undefined" && DV.opfsVolumeCache.deleteEntry) {
+          DV.opfsVolumeCache.deleteEntry(cacheKey).catch(() => {});
         }
         // The GPU ran out of memory: later stacks this size go per-image without trying.
         // Before the stack was current the caller's GPU_VOLUME_TOO_LARGE fallback takes it from
         // the rejection; after, this marks it the same way for the next render.
         if (error && error.gpuOutOfMemory) {
-          lowerGpuMaxStackBytes(error.stackBytes);
+          DV.lowerGpuMaxStackBytes(error.stackBytes);
           // A slab stack is planned again with the lower limit (a smaller window), unless its window was one slab.
           const replannable = source.slabs && source.slabs.slots && source.slabs.slots > source.slabs.slabFrames;
           if (resident && !replannable) this._markStackUnavailableAfterOutOfMemory(kind, selected, seriesInfo);
         }
         // A slab refused for good or one that doesn't fit the stack: per frame / per image from now on.
-        if (resident && source.slabs && error && typeof SLAB_STACK_PERMANENT_CODES !== "undefined" && (SLAB_STACK_PERMANENT_CODES.has(error.code) || STACK_UNSUPPORTED_CODES.has(error.code))) {
+        if (resident && source.slabs && error && typeof DV.SLAB_STACK_PERMANENT_CODES !== "undefined" && (DV.SLAB_STACK_PERMANENT_CODES.has(error.code) || DV.STACK_UNSUPPORTED_CODES.has(error.code))) {
           this._markSlabStackUnavailable(kind, selected, seriesInfo);
         }
         const quiet = !!(error && (error.uploadCancelled || error.rendererDisposed));
@@ -4710,7 +4717,7 @@ class ViewportController {
     try {
       first = await fetchSlab(firstIndex, { cacheOnly });
     } catch (error) {
-      if (!error || !(SLAB_STACK_PERMANENT_CODES.has(error.code) || STACK_UNSUPPORTED_CODES.has(error.code))) throw error;
+      if (!error || !(DV.SLAB_STACK_PERMANENT_CODES.has(error.code) || DV.STACK_UNSUPPORTED_CODES.has(error.code))) throw error;
       this._markSlabStackUnavailable(kind, selected, seriesInfo);
       const refused = new Error(`frame stack slab refused: ${error.message}`);
       refused.code = "GPU_VOLUME_TOO_LARGE";
@@ -4735,13 +4742,13 @@ class ViewportController {
         return fetchSlab(index);
       },
     };
-    return { meta: { ...first.texture, depth: plan.totalFrames, frameStart: stackSlabRange(plan, firstIndex).start }, slabs };
+    return { meta: { ...first.texture, depth: plan.totalFrames, frameStart: DV.stackSlabRange(plan, firstIndex).start }, slabs };
   }
 
   _markSlabStackUnavailable(kind, selected, seriesInfo) {
     if (!this.studyEntry) return;
     const seriesIndex = (this.studyEntry.seriesList || []).indexOf(seriesInfo);
-    const imageIndex = seriesInfo ? getSeriesImageInstances(seriesInfo).findIndex((image) => image.sopInstanceUID === selected.sopInstanceUID) : 0;
+    const imageIndex = seriesInfo ? DV.getSeriesImageInstances(seriesInfo).findIndex((image) => image.sopInstanceUID === selected.sopInstanceUID) : 0;
     this.studyStore._markSlabStackUnavailable(this.studyEntry, kind, kind === "instance" ? selected : null, seriesInfo, seriesIndex, Math.max(0, imageIndex));
   }
 
@@ -4753,7 +4760,7 @@ class ViewportController {
     if (kind === "instance") {
       this.studyStore.losslessUnavailableKeys.add(this._gpuStackCacheKey("instance", selected, seriesInfo));
       const seriesIndex = (this.studyEntry.seriesList || []).indexOf(seriesInfo);
-      const imageIndex = seriesInfo ? getSeriesImageInstances(seriesInfo).findIndex((image) => image.sopInstanceUID === selected.sopInstanceUID) : 0;
+      const imageIndex = seriesInfo ? DV.getSeriesImageInstances(seriesInfo).findIndex((image) => image.sopInstanceUID === selected.sopInstanceUID) : 0;
       this.studyStore._enqueuePerFrameLosslessFallbackForInstance(this.studyEntry, seriesInfo, seriesIndex, Math.max(0, imageIndex), selected);
     } else if (seriesInfo) {
       this.studyStore.markSeriesStackUnavailable(this.studyEntry, seriesInfo, (this.studyEntry.seriesList || []).indexOf(seriesInfo));
@@ -4766,7 +4773,7 @@ class ViewportController {
     if (kind === "instance") return this.selectedFrameIndex || 0;
     const current = this.getSelectedImageInstance();
     if (!current || !seriesInfo) return 0;
-    const layer = getSeriesImageInstances(seriesInfo).findIndex((image) => image.sopInstanceUID === current.sopInstanceUID);
+    const layer = DV.getSeriesImageInstances(seriesInfo).findIndex((image) => image.sopInstanceUID === current.sopInstanceUID);
     return layer >= 0 ? layer : 0;
   }
 
@@ -4788,16 +4795,16 @@ class ViewportController {
       return this.source.wsRequest("studies.imageStackTexture", {
         studyInstanceUID: selected.studyInstanceUID,
         sopInstanceUID: selected.sopInstanceUID,
-        maxStackBytes: gpuMaxStackBytes(),
+        maxStackBytes: DV.gpuMaxStackBytes(),
       });
     }
-    const images = getSeriesImageInstances(seriesInfo);
+    const images = DV.getSeriesImageInstances(seriesInfo);
     return this.source.wsRequest("studies.imageStackTexture", {
       studyInstanceUID: selected.studyInstanceUID,
       seriesInstanceUID: seriesInfo.seriesInstanceUID,
       sopInstanceUIDs: images.map((image) => image.sopInstanceUID),
       // This workstation's limit (study-store.js's gpuMaxStackBytes).
-      maxStackBytes: gpuMaxStackBytes(),
+      maxStackBytes: DV.gpuMaxStackBytes(),
     });
   }
 
@@ -4879,7 +4886,7 @@ class ViewportController {
             const fullResponse = await this.studyStore.dedupedGpuFetch(
               cacheKey,
               // Decoded before it is cached and uploaded (study-store.js decodeGpuStackTextureResponse).
-              () => this._fetchGpuStackTexture(kind, selected, seriesInfo).then((response) => (typeof decodeGpuStackTextureResponse === "function" ? decodeGpuStackTextureResponse(response) : response)),
+              () => this._fetchGpuStackTexture(kind, selected, seriesInfo).then((response) => (typeof DV.decodeGpuStackTextureResponse === "function" ? DV.decodeGpuStackTextureResponse(response) : response)),
               (response) => this._cacheGpuStackTexture(cacheKey, response),
             );
             if (!stillRelevant()) return false;
@@ -4929,11 +4936,11 @@ class ViewportController {
     this.currentWindowCenter = windowCenter != null ? windowCenter : null;
     this.currentWindowWidth = windowWidth != null ? windowWidth : null;
     this.updateOverlayToolbar([], null);
-    this.updateQualityHud(classifyDisplayQuality({
+    this.updateQualityHud(DV.classifyDisplayQuality({
       mode: "client",
       lossless: stackMeta.lossless,
       downsampled: stackMeta.downsampled,
-      sourceIsLossy: isLossyTransferSyntax(sourceTransferSyntaxUid),
+      sourceIsLossy: DV.isLossyTransferSyntax(sourceTransferSyntaxUid),
       sourceTransferSyntaxUid,
     }));
     return true;
@@ -4947,13 +4954,13 @@ class ViewportController {
   // resembling getFrameCacheKey's is not a collision risk. Caches only the full-resolution pass,
   // same reasoning as mpr-controller.js's _gpuVolumeCacheKey.
   _gpuFrameCacheKey(selected, requestFrameIndex) {
-    return getGpuFrameCacheKey(selected.studyInstanceUID, selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex);
+    return DV.getGpuFrameCacheKey(selected.studyInstanceUID, selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex);
   }
 
   async _getCachedGpuFrameTexture(cacheKey, selected, requestFrameIndex) {
-    if (typeof opfsVolumeCache !== "undefined" && opfsVolumeCache.getEntry) {
+    if (typeof DV.opfsVolumeCache !== "undefined" && DV.opfsVolumeCache.getEntry) {
       try {
-        return await opfsVolumeCache.getEntry(cacheKey);
+        return await DV.opfsVolumeCache.getEntry(cacheKey);
       } catch (error) {
         return null;
       }
@@ -4964,19 +4971,20 @@ class ViewportController {
   // Passed as dedupedGpuFetch's own cacheFn (see study-store.js's doc on why the cache write
   // lives INSIDE that deduped unit, not as a separate fire-and-forget step here).
   _cacheGpuFrameTexture(cacheKey, response) {
-    if (typeof opfsVolumeCache === "undefined" || !opfsVolumeCache.setEntry) return Promise.resolve();
-    return opfsVolumeCache.setEntry(cacheKey, response.dataBytes, response.texture);
+    if (typeof DV.opfsVolumeCache === "undefined" || !DV.opfsVolumeCache.setEntry) return Promise.resolve();
+    return DV.opfsVolumeCache.setEntry(cacheKey, response.dataBytes, response.texture);
   }
 
   // Same decoded-form overwrite as _cacheDecodedGpuStackTexture, for the single-frame tier - see
   // mpr-controller.js's _cacheDecodedGpuVolumeTexture for the full reasoning.
   _cacheDecodedGpuFrameTexture(cacheKey, originalMeta, samples, effectiveIntercept) {
-    if (typeof opfsVolumeCache === "undefined" || !opfsVolumeCache.setEntry) return;
+    if (typeof DV.opfsVolumeCache === "undefined" || !DV.opfsVolumeCache.setEntry) return;
     const decodedMeta = { ...originalMeta, compression: "none", sampleFormat: "uint16", rescaleIntercept: effectiveIntercept };
     const bytes = new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength);
     // Idle too: a tomosynthesis series on the per-image tier decodes one ~9 MB slice per scroll step.
     this._whenMainThreadIdle(() => {
-      opfsVolumeCache.setEntry(cacheKey, bytes, decodedMeta, { overwrite: true }).catch((error) => {
+      if (this.destroyed) return;
+      DV.opfsVolumeCache.setEntry(cacheKey, bytes, decodedMeta, { overwrite: true }).catch((error) => {
         console.warn("[viewport] failed to cache decoded frame texture", error);
       });
     });
@@ -5100,11 +5108,11 @@ class ViewportController {
     // The texture pipeline has no overlay compositing (see vcHasOverlayPlane's own guard at the
     // call site) - always "no overlay" here, never stale data from a previous JPEG render.
     this.updateOverlayToolbar([], null);
-    this.updateQualityHud(classifyDisplayQuality({
+    this.updateQualityHud(DV.classifyDisplayQuality({
       mode: "client",
       lossless: shownMeta.lossless,
       downsampled: shownMeta.downsampled,
-      sourceIsLossy: isLossyTransferSyntax(sourceTransferSyntaxUid),
+      sourceIsLossy: DV.isLossyTransferSyntax(sourceTransferSyntaxUid),
       sourceTransferSyntaxUid,
     }));
     finishRenderUi();
@@ -5151,7 +5159,7 @@ class ViewportController {
   async renderFirstSeriesPdf() {
     const seriesInfo = this._originalSeriesInfo();
     if (!seriesInfo) return;
-    const pdfInstances = getSeriesPdfInstances(seriesInfo);
+    const pdfInstances = DV.getSeriesPdfInstances(seriesInfo);
     if (pdfInstances.length === 0) {
       return;
     }
@@ -5163,18 +5171,18 @@ class ViewportController {
     const request = {};
     this._pdfRequest = request;
     let cachedPdf = null;
-    if (typeof opfsCache !== 'undefined' && opfsCache.get) {
-      this.studyStore.setInstanceFrameInFlight(selected, StudyStore.PDF_CACHE_FRAME_INDEX, true);
-      cachedPdf = await opfsCache.get(
+    if (typeof DV.opfsCache !== 'undefined' && DV.opfsCache.get) {
+      this.studyStore.setInstanceFrameInFlight(selected, DV.StudyStore.PDF_CACHE_FRAME_INDEX, true);
+      cachedPdf = await DV.opfsCache.get(
         selected.studyInstanceUID,
         selected.seriesInstanceUID,
         selected.sopInstanceUID,
-        StudyStore.PDF_CACHE_FRAME_INDEX
+        DV.StudyStore.PDF_CACHE_FRAME_INDEX
       );
     }
     let response = null;
     if (cachedPdf && cachedPdf.dataBytes instanceof Uint8Array && cachedPdf.dataBytes.length > 0) {
-      this.studyStore.markInstanceFrameCached(selected, StudyStore.PDF_CACHE_FRAME_INDEX);
+      this.studyStore.markInstanceFrameCached(selected, DV.StudyStore.PDF_CACHE_FRAME_INDEX);
       response = {
         dataBytes: cachedPdf.dataBytes,
         mimeType: cachedPdf.mimeType || "application/pdf"
@@ -5187,31 +5195,31 @@ class ViewportController {
           sopInstanceUID: selected.sopInstanceUID,
         });
       } catch (error) {
-        this.studyStore.markInstanceFrameFailed(selected, StudyStore.PDF_CACHE_FRAME_INDEX);
+        this.studyStore.markInstanceFrameFailed(selected, DV.StudyStore.PDF_CACHE_FRAME_INDEX);
         throw error;
       }
-      if (typeof opfsCache !== 'undefined' && opfsCache.set) {
-        await opfsCache.set(
+      if (typeof DV.opfsCache !== 'undefined' && DV.opfsCache.set) {
+        await DV.opfsCache.set(
           selected.studyInstanceUID,
           selected.seriesInstanceUID,
           selected.sopInstanceUID,
-          StudyStore.PDF_CACHE_FRAME_INDEX,
+          DV.StudyStore.PDF_CACHE_FRAME_INDEX,
           response
         );
       }
-      this.studyStore.markInstanceFrameCached(selected, StudyStore.PDF_CACHE_FRAME_INDEX);
+      this.studyStore.markInstanceFrameCached(selected, DV.StudyStore.PDF_CACHE_FRAME_INDEX);
     }
 
     const bytes = response.dataBytes;
     if (!(bytes instanceof Uint8Array) || bytes.length === 0) {
-      this.studyStore.markInstanceFrameFailed(selected, StudyStore.PDF_CACHE_FRAME_INDEX);
+      this.studyStore.markInstanceFrameFailed(selected, DV.StudyStore.PDF_CACHE_FRAME_INDEX);
       throw new Error("PDF payload is missing binary data");
     }
     if (this._pdfRequest !== request) return;
     this.$root.find(".viewer-image").hide();
     this.$root.find(".viewer-sr").hide().empty();
     this.$root.find(".viewer-placeholder").hide();
-    const pdfSeriesLabel = getSeriesDisplayLabel(seriesInfo);
+    const pdfSeriesLabel = DV.getSeriesDisplayLabel(seriesInfo);
     const pdfSubtitle = pdfInstances.length > 1 ? `PDF ${pdfIndex + 1}/${pdfInstances.length}` : "PDF";
     this._setHud(pdfSeriesLabel, pdfSubtitle);
     this.stopMultiframePlayback();
@@ -5229,7 +5237,7 @@ class ViewportController {
     if (!target) return null;
     const seriesList = this.studyEntry ? this.studyEntry.seriesList : [];
     for (let seriesIndex = 0; seriesIndex < seriesList.length; seriesIndex++) {
-      const images = getSeriesImageInstances(seriesList[seriesIndex]);
+      const images = DV.getSeriesImageInstances(seriesList[seriesIndex]);
       const imageIndex = images.findIndex((inst) => String(inst.sopInstanceUID || "").trim() === target);
       if (imageIndex >= 0) {
         return { seriesIndex, imageIndex };
@@ -5241,14 +5249,14 @@ class ViewportController {
   resolveImageInstanceForSop(sopInstanceUID) {
     const location = this.findSeriesAndImageIndexForSop(sopInstanceUID);
     if (!location) return null;
-    const images = getSeriesImageInstances(this.studyEntry.seriesList[location.seriesIndex]);
+    const images = DV.getSeriesImageInstances(this.studyEntry.seriesList[location.seriesIndex]);
     return images[location.imageIndex] || null;
   }
 
   navigateToSopInstance(sopInstanceUID) {
     const location = this.findSeriesAndImageIndexForSop(sopInstanceUID);
     if (!location) {
-      setStatusText("Referenced image was not found in this study.");
+      this.setStatusText("Referenced image was not found in this study.");
       return;
     }
     this._selectSeriesIndex(location.seriesIndex)
@@ -5260,14 +5268,14 @@ class ViewportController {
       })
       .catch((error) => {
         console.error(error);
-        setStatusText(error.message || "Failed to open referenced image");
+        this.setStatusText(error.message || "Failed to open referenced image");
       });
   }
 
   async renderFirstSeriesSr() {
     const seriesInfo = this._originalSeriesInfo();
     if (!seriesInfo) return;
-    const srInstances = getSeriesSrInstances(seriesInfo);
+    const srInstances = DV.getSeriesSrInstances(seriesInfo);
     if (srInstances.length === 0) {
       return;
     }
@@ -5280,7 +5288,7 @@ class ViewportController {
     this._hidePdfDocument();
     this.$root.find(".viewer-placeholder").hide();
 
-    const instanceMetadata = findInstanceMetadataInStudy(this.studyEntry.metadata, seriesInfo.seriesInstanceUID, selected.sopInstanceUID);
+    const instanceMetadata = DV.findInstanceMetadataInStudy(this.studyEntry.metadata, seriesInfo.seriesInstanceUID, selected.sopInstanceUID);
     if (!instanceMetadata) {
       this.$root.find(".viewer-sr").hide().empty();
       this.$root.find(".viewer-placeholder").text("Structured Report content unavailable.").show();
@@ -5288,7 +5296,7 @@ class ViewportController {
       this.$root.find(".viewer-sr").html(vcRenderSrDocument(instanceMetadata)).show();
     }
 
-    const label = getSeriesDisplayLabel(seriesInfo);
+    const label = DV.getSeriesDisplayLabel(seriesInfo);
     const subtitleParts = ["Structured Report"];
     if (srInstances.length > 1) {
       subtitleParts.push(`Instance ${srIndex + 1}/${srInstances.length}`);
@@ -5420,10 +5428,10 @@ class ViewportController {
       return;
     }
     const parts = [];
-    if (title) parts.push(`<div class="kos-caption-title">${escapeHtml(title)}</div>`);
+    if (title) parts.push(`<div class="kos-caption-title">${DV.escapeHtml(title)}</div>`);
     (textItems || []).forEach((item) => {
-      const label = item.label ? `<span class="kos-caption-label">${escapeHtml(item.label)}:</span> ` : "";
-      parts.push(`<div class="kos-caption-item">${label}${escapeHtml(item.value)}</div>`);
+      const label = item.label ? `<span class="kos-caption-label">${DV.escapeHtml(item.label)}:</span> ` : "";
+      parts.push(`<div class="kos-caption-item">${label}${DV.escapeHtml(item.value)}</div>`);
     });
     host.html(parts.join("")).show();
   }
@@ -5431,7 +5439,7 @@ class ViewportController {
   async renderFirstSeriesKos() {
     const kosSeriesInfo = this._originalSeriesInfo();
     if (!kosSeriesInfo) return;
-    const kosInstances = getSeriesKosInstances(kosSeriesInfo);
+    const kosInstances = DV.getSeriesKosInstances(kosSeriesInfo);
     if (kosInstances.length === 0) return;
 
     const kosIndex = Math.min(Math.max(this.activeContainerInstanceIndex, 0), kosInstances.length - 1);
@@ -5439,11 +5447,11 @@ class ViewportController {
     const selected = kosInstances[kosIndex];
     const instanceSuffix = kosInstances.length > 1 ? ` ${kosIndex + 1}/${kosInstances.length}` : "";
 
-    const kosMetadata = findInstanceMetadataInStudy(this.studyEntry.metadata, kosSeriesInfo.seriesInstanceUID, selected.sopInstanceUID);
+    const kosMetadata = DV.findInstanceMetadataInStudy(this.studyEntry.metadata, kosSeriesInfo.seriesInstanceUID, selected.sopInstanceUID);
 
     const referencedRefs = [];
     if (kosMetadata) {
-      collectSrImageReferences(kosMetadata.ContentSequence, referencedRefs);
+      DV.collectSrImageReferences(kosMetadata.ContentSequence, referencedRefs);
     }
     const seenKeys = new Set();
     const resolvedImages = [];
@@ -5451,7 +5459,7 @@ class ViewportController {
     // never one base-level tile as a 1x1 image (and never the LABEL).
     const slides = [];
     referencedRefs.forEach((ref) => {
-      const slideSeries = findSlideSeriesForSop(this.studyEntry, ref.sopInstanceUID);
+      const slideSeries = DV.findSlideSeriesForSop(this.studyEntry, ref.sopInstanceUID);
       if (slideSeries) {
         if (!slides.includes(slideSeries)) slides.push(slideSeries);
         return;
@@ -5488,7 +5496,7 @@ class ViewportController {
       this.selectedSeries = { ...slides[0], kosSlideOf: kosSeriesInfo.seriesInstanceUID };
       this.selectedSeriesImageIndex = 0;
       this.selectedFrameIndex = 0;
-      if (slides.length > 1) setStatusText(`This key object selection references ${slides.length} slides: the first is shown, the others open from their own series.`);
+      if (slides.length > 1) this.setStatusText(`This key object selection references ${slides.length} slides: the first is shown, the others open from their own series.`);
       try {
         await this._openSlide();
       } catch (error) {
@@ -5498,14 +5506,14 @@ class ViewportController {
       }
       return;
     }
-    if (slides.length > 0) setStatusText("This key object selection also references a slide: it opens from its own series.");
+    if (slides.length > 0) this.setStatusText("This key object selection also references a slide: it opens from its own series.");
 
     if (resolvedImages.length === 0) {
       this.$root.find(".viewer-image").hide();
       this.$root.find(".viewer-placeholder")
         .text("Key Object Selection references image(s) not available in this study.")
         .show();
-      const label = getSeriesDisplayLabel(kosSeriesInfo);
+      const label = DV.getSeriesDisplayLabel(kosSeriesInfo);
       this._setHud(label, `Key Object Selection${instanceSuffix}`);
       if (this.isActivePane) $("#viewer-tool-settings").removeClass("visible");
       this.showMetadataOnlyToolbar();
@@ -5540,7 +5548,7 @@ class ViewportController {
       return;
     }
 
-    const displayLabel = this.activePresentationStateLabel || getSeriesDisplayLabel(prSeriesInfo);
+    const displayLabel = this.activePresentationStateLabel || DV.getSeriesDisplayLabel(prSeriesInfo);
 
     const seenSops = new Set();
     const resolvedImages = [];
@@ -5551,7 +5559,7 @@ class ViewportController {
       seenSops.add(sop);
       resolvedImages.push(image);
     });
-    resolvedImages.sort((a, b) => instanceOrderValue(a, 0) - instanceOrderValue(b, 0));
+    resolvedImages.sort((a, b) => DV.instanceOrderValue(a, 0) - DV.instanceOrderValue(b, 0));
 
     this.stopMultiframePlayback();
     this._hidePdfDocument();
@@ -5586,7 +5594,7 @@ class ViewportController {
   renderFirstSeriesMetadataOnly() {
     const seriesInfo = this._originalSeriesInfo();
     if (!seriesInfo) return;
-    const otherInstances = getSeriesOtherInstances(seriesInfo);
+    const otherInstances = DV.getSeriesOtherInstances(seriesInfo);
     if (otherInstances.length === 0) {
       return;
     }
@@ -5601,7 +5609,7 @@ class ViewportController {
       .text("Metadata-only DICOM instance selected. Use Metadata to inspect details.")
       .show();
 
-    const label = getSeriesDisplayLabel(seriesInfo);
+    const label = DV.getSeriesDisplayLabel(seriesInfo);
     const subtitleParts = ["Metadata-only instance"];
     if (otherInstances.length > 1) {
       subtitleParts.push(`Instance ${otherIndex + 1}/${otherInstances.length}`);
@@ -5632,12 +5640,12 @@ class ViewportController {
   // those) or one with nothing to page between at this level.
   _containerInstanceKindAndList() {
     const seriesInfo = this._originalSeriesInfo();
-    if (!seriesInfo || getSeriesImageInstances(seriesInfo).length > 0) return null;
-    const pdfInstances = getSeriesPdfInstances(seriesInfo);
+    if (!seriesInfo || DV.getSeriesImageInstances(seriesInfo).length > 0) return null;
+    const pdfInstances = DV.getSeriesPdfInstances(seriesInfo);
     if (pdfInstances.length > 0) return { kind: "pdf", instances: pdfInstances };
-    const srInstances = getSeriesSrInstances(seriesInfo);
+    const srInstances = DV.getSeriesSrInstances(seriesInfo);
     if (srInstances.length > 0) return { kind: "sr", instances: srInstances };
-    const kosInstances = getSeriesKosInstances(seriesInfo);
+    const kosInstances = DV.getSeriesKosInstances(seriesInfo);
     if (kosInstances.length > 0) return { kind: "kos", instances: kosInstances };
     // One entry per presentation group that actually resolves to something (see
     // getDisplayablePresentationStateInstances' own doc) - not raw getSeriesPrInstances - so
@@ -5645,9 +5653,9 @@ class ViewportController {
     // try to land on a non-displayable "meta" PR.
     // Deliberately computed last (real work: a full plan build per candidate), only once pdf/sr/
     // kos have already ruled themselves out - matches _selectSeriesIndex's own dispatch priority.
-    const prInstances = getDisplayablePresentationStateInstances(seriesInfo, this.studyEntry);
+    const prInstances = DV.getDisplayablePresentationStateInstances(seriesInfo, this.studyEntry);
     if (prInstances.length > 0) return { kind: "pr", instances: prInstances };
-    const otherInstances = getSeriesOtherInstances(seriesInfo);
+    const otherInstances = DV.getSeriesOtherInstances(seriesInfo);
     if (otherInstances.length > 0) return { kind: "other", instances: otherInstances };
     return null;
   }
@@ -5664,17 +5672,17 @@ class ViewportController {
     if (!this.selectedSeries) return false;
     // Tile mode: a row (cols images) per step.
     if (this.tileMode && this.tileMode.active) return this.tileMode.stepRows(Math.sign(delta));
-    const images = getSeriesImageInstances(this.selectedSeries);
+    const images = DV.getSeriesImageInstances(this.selectedSeries);
     if (images.length <= 1) return false;
     const newIndex = this.selectedSeriesImageIndex + delta;
     if (newIndex < 0 || newIndex >= images.length) return false;
     this.stopMultiframePlayback();
     this.selectedSeriesImageIndex = newIndex;
-    this.selectedFrameIndex = delta < 0 ? Math.max(0, getFrameCountForInstance(images[newIndex]) - 1) : 0;
+    this.selectedFrameIndex = delta < 0 ? Math.max(0, DV.getFrameCountForInstance(images[newIndex]) - 1) : 0;
     this.applyDefaultFrameRateForSelection();
     this.renderCurrentSeriesImage().catch((error) => {
       console.error(error);
-      setStatusText(error.message || "Image navigation failed");
+      this.setStatusText(error.message || "Image navigation failed");
     });
     this.paintToolbar();
     return true;
@@ -5700,7 +5708,7 @@ class ViewportController {
     this.selectedFrameIndex = newIndex;
     this.renderCurrentSeriesImage().catch((error) => {
       console.error(error);
-      setStatusText(error.message || "Frame navigation failed");
+      this.setStatusText(error.message || "Frame navigation failed");
     });
     this.paintToolbar();
     return true;
@@ -5729,7 +5737,7 @@ class ViewportController {
       this.stopMultiframePlayback();
       this.renderFirstSeriesPr().catch((error) => {
         console.error(error);
-        setStatusText(error.message || "Presentation State load failed");
+        this.setStatusText(error.message || "Presentation State load failed");
       });
       this.paintToolbar();
       return true;
@@ -5743,7 +5751,7 @@ class ViewportController {
       || (() => this.renderFirstSeriesMetadataOnly());
     Promise.resolve(render()).catch((error) => {
       console.error(error);
-      setStatusText(error.message || "Instance navigation failed");
+      this.setStatusText(error.message || "Instance navigation failed");
     });
     this.paintToolbar();
     return true;
@@ -5777,7 +5785,7 @@ class ViewportController {
     if (newIndex < 0 || newIndex >= this.studyEntry.seriesList.length) return;
     this._selectSeriesIndex(newIndex).catch((error) => {
       console.error(error);
-      setStatusText(error.message || "Series navigation failed");
+      this.setStatusText(error.message || "Series navigation failed");
     });
   }
 
@@ -5791,10 +5799,10 @@ class ViewportController {
   // Home/End. Links like a scroll. -> whether it moved.
   goToImageEdge(edge) {
     if (!this.isImageSelectionActive() || this._slideOwnsPane() || (this.mprController && this.mprController.active)) return false;
-    const images = getSeriesImageInstances(this.selectedSeries);
+    const images = DV.getSeriesImageInstances(this.selectedSeries);
     const last = edge === "last";
     const imageIndex = last ? images.length - 1 : 0;
-    const frameIndex = last ? Math.max(0, getFrameCountForInstance(images[imageIndex]) - 1) : 0;
+    const frameIndex = last ? Math.max(0, DV.getFrameCountForInstance(images[imageIndex]) - 1) : 0;
     if (imageIndex === this.selectedSeriesImageIndex && frameIndex === (this.selectedFrameIndex || 0)) return false;
     this.stopMultiframePlayback();
     this.selectedSeriesImageIndex = imageIndex;
@@ -5802,7 +5810,7 @@ class ViewportController {
     this.applyDefaultFrameRateForSelection();
     this.renderCurrentSeriesImage().catch((error) => {
       console.error(error);
-      setStatusText(error.message || "Image navigation failed");
+      this.setStatusText(error.message || "Image navigation failed");
     });
     this.paintToolbar();
     this._notifyLinkInteraction("scroll");
@@ -5820,7 +5828,7 @@ class ViewportController {
     if (this.isImageSelectionActive()) {
       if (this.navigateSelectedImageFrames(direction)) {
         // A stack of frames (an enhanced tomosynthesis) links like a stack of images.
-        if (getSeriesImageInstances(this.selectedSeries).length === 1) this._notifyLinkInteraction("scroll");
+        if (DV.getSeriesImageInstances(this.selectedSeries).length === 1) this._notifyLinkInteraction("scroll");
         return true;
       }
       if (this.navigateSeriesImages(direction)) {
@@ -5875,11 +5883,11 @@ class ViewportController {
       this.setViewerToolMode("scroll");
     }
 
-    const imageCount = getSeriesImageInstances(this.selectedSeries).length;
-    const pdfCount = getSeriesPdfInstances(this.selectedSeries).length;
-    const srCount = getSeriesSrInstances(this.selectedSeries).length;
-    const kosCount = getSeriesKosInstances(this.selectedSeries).length;
-    const prCount = getSeriesPrInstances(this.selectedSeries).length;
+    const imageCount = DV.getSeriesImageInstances(this.selectedSeries).length;
+    const pdfCount = DV.getSeriesPdfInstances(this.selectedSeries).length;
+    const srCount = DV.getSeriesSrInstances(this.selectedSeries).length;
+    const kosCount = DV.getSeriesKosInstances(this.selectedSeries).length;
+    const prCount = DV.getSeriesPrInstances(this.selectedSeries).length;
     let renderPromise = Promise.resolve();
     if (this.selectedSeries.slide && this.selectedSeries.slide.levels.length) {
       renderPromise = this._openSlide().catch((error) => {
@@ -5893,25 +5901,25 @@ class ViewportController {
         // A local file the viewer can't show is said in the pane and the status bar: not a fault of the page.
         if (error && error.localLoadFailure) console.warn("[viewer]", error.message, error.cause && error.cause.message);
         else console.error(error);
-        setStatusText(error.message || "Render failed");
+        this.setStatusText(error.message || "Render failed");
       });
     } else if (pdfCount > 0) {
       renderPromise = this.renderFirstSeriesPdf().catch((error) => {
         if (this._loadAbandoned(error)) return; // its window closed, or the page is being left: nothing to report there
         console.error(error);
-        setStatusText(error.message || "PDF load failed");
+        this.setStatusText(error.message || "PDF load failed");
       });
     } else if (srCount > 0) {
       renderPromise = Promise.resolve().then(() => this.renderFirstSeriesSr()).catch((error) => {
         if (this._loadAbandoned(error)) return; // its window closed, or the page is being left: nothing to report there
         console.error(error);
-        setStatusText(error.message || "Structured Report load failed");
+        this.setStatusText(error.message || "Structured Report load failed");
       });
     } else if (kosCount > 0) {
       renderPromise = this.renderFirstSeriesKos().catch((error) => {
         if (this._loadAbandoned(error)) return; // its window closed, or the page is being left: nothing to report there
         console.error(error);
-        setStatusText(error.message || "Key Object Selection load failed");
+        this.setStatusText(error.message || "Key Object Selection load failed");
       });
     } else if (prCount > 0) {
       // A PR thumbnail is just another series thumbnail (see series-panel.js) - clicking/
@@ -5926,9 +5934,9 @@ class ViewportController {
       renderPromise = this.renderFirstSeriesPr().catch((error) => {
         if (this._loadAbandoned(error)) return; // its window closed, or the page is being left: nothing to report there
         console.error(error);
-        setStatusText(error.message || "Presentation State load failed");
+        this.setStatusText(error.message || "Presentation State load failed");
       });
-    } else if (this.selectedSeries.slide && !this.selectedSeries.slide.levels.length && getSeriesOtherInstances(this.selectedSeries).length === 0) {
+    } else if (this.selectedSeries.slide && !this.selectedSeries.slide.levels.length && DV.getSeriesOtherInstances(this.selectedSeries).length === 0) {
       // (A LABEL/OVERVIEW series with other, non-image instances shows the metadata-only message below instead.)
       // Only a LABEL and/or OVERVIEW: nothing to open, and the label is never shown. clearViewport above already
       // stopped playback and hid the PDF, SR and image panes; only the message is set here.
@@ -5951,7 +5959,7 @@ class ViewportController {
     const series = this.selectedSeries;
     this._closeTileMode(); // a slide is never tiled
     this._updateHudReadouts(null); // the previous image's zoom readout goes (a slide has none)
-    if (!dvSourceCan(this.source, "wsi")) {
+    if (!DV.dvSourceCan(this.source, "wsi")) {
       this.showLoadFailure("This source can't show whole slide images");
       return;
     }
@@ -5971,7 +5979,7 @@ class ViewportController {
     this.$root.find(".viewer-placeholder").hide();
     // The W/L presets are the slide's (Default, Auto and its base level's own windows), not the previous series'; its
     // readout and the W/L menu follow the slide's window.
-    const base = getSeriesImageInstances(series)[0];
+    const base = DV.getSeriesImageInstances(series)[0];
     if (base) this._refreshWindowLevelPresets(base);
     if (this._slideWindowUnsubscribe) this._slideWindowUnsubscribe();
     let shownZoom = null;
@@ -5989,7 +5997,7 @@ class ViewportController {
       studyUid: this.studyEntry && this.studyEntry.studyInstanceUID, seriesUid: series.seriesInstanceUID,
     });
     // No image line: a slide has no stack to move through, and its level line is the overlay's (slide-hud.js).
-    this._setHud(getSeriesDisplayLabel(series), "");
+    this._setHud(DV.getSeriesDisplayLabel(series), "");
     // A tool a slide can't use (scroll, crosshair, W/L on a colour slide, ...) becomes Pan (ViewportKinds.toolFallback),
     // also in a pane that is not active: its first drag pans.
     this._applyToolFallback();
@@ -6040,7 +6048,7 @@ class ViewportController {
     } catch (error) {
       console.warn("[viewer] tile mode could not start", error);
       this.tileMode.close();
-      setStatusText("Tile mode needs WebGL2, which is not available here");
+      this.setStatusText("Tile mode needs WebGL2, which is not available here");
       return false;
     }
     // The 1x1 view's canvas, image and overlays hide while the tiles show (viewer.css .tile-mode-on).
@@ -6087,7 +6095,7 @@ class ViewportController {
   _afterTileModeChange() {
     this.renderCurrentSeriesImage().catch((error) => {
       console.error(error);
-      setStatusText(error.message || "Render failed");
+      this.setStatusText(error.message || "Render failed");
     });
     this.paintToolbar();
     this._renderMeasurements();
@@ -6109,7 +6117,7 @@ class ViewportController {
     this.selectedFrameIndex = position.frameIndex;
     this.renderCurrentSeriesImage().catch((error) => {
       console.error(error);
-      setStatusText(error.message || "Image navigation failed");
+      this.setStatusText(error.message || "Image navigation failed");
     });
     this.updateNavToolbar();
   }
@@ -6119,7 +6127,7 @@ class ViewportController {
   // windowed (rendered at the grid's window) unless it is colour; else { render: false } (studies.imageTexture) ...
   _tileSource(instance) {
     const metadata = this.findInstanceMetadataBySop(instance.seriesInstanceUID, instance.sopInstanceUID);
-    const render = !resolveGpuRenderMode() || vcHasOverlayPlane(metadata) || vcColorPassthroughEligible(metadata);
+    const render = !DV.resolveGpuRenderMode() || vcHasOverlayPlane(metadata) || vcColorPassthroughEligible(metadata);
     return { render, windowed: render && !vcIsColorImage(metadata) };
   }
 
@@ -6138,7 +6146,7 @@ class ViewportController {
   // reader's for this series, else each image's own), the cells drawn, and the image line's range.
   _renderTileMode(overrideWindowCenter, overrideWindowWidth) {
     if (!this.selectedSeries) return;
-    const images = getSeriesImageInstances(this.selectedSeries);
+    const images = DV.getSeriesImageInstances(this.selectedSeries);
     if (!images.length) return;
     const tiles = this.tileMode;
     const positions = tiles.positions;
@@ -6166,7 +6174,7 @@ class ViewportController {
     const frames = DVTileGrid.isFrames(this.selectedSeries, selected);
     const range = DVTileGrid.rangeLabel(first, positions.length, DVTileGrid.GRIDS[tiles.grid], frames ? "Frames" : "Images");
     const kind = this.getSeriesSubtitleKindLabel() || `Series ${this.selectedSeries.seriesNumber || this.seriesIndex + 1}`;
-    this._setHud(getSeriesDisplayLabel(this.selectedSeries), `${kind} · ${range}`);
+    this._setHud(DV.getSeriesDisplayLabel(this.selectedSeries), `${kind} · ${range}`);
     const metadata = this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
     const transferSyntax = metadata && metadata.TransferSyntaxUID;
     // A cell drawn from the source's windowed JPEG render (an overlay plane, a colour passthrough, no GPU) is 8-bit, as
@@ -6177,8 +6185,8 @@ class ViewportController {
       const p = tiles.cellPosition(i);
       if (p && images[p.imageIndex] && this._tileSource(images[p.imageIndex]).render) rendered = true;
     }
-    const quality = classifyDisplayQuality({
-      mode: rendered ? "server" : "client", lossless: true, downsampled: false, sourceIsLossy: isLossyTransferSyntax(transferSyntax), sourceTransferSyntaxUid: transferSyntax,
+    const quality = DV.classifyDisplayQuality({
+      mode: rendered ? "server" : "client", lossless: true, downsampled: false, sourceIsLossy: DV.isLossyTransferSyntax(transferSyntax), sourceTransferSyntaxUid: transferSyntax,
     });
     this.updateQualityHud({ ...quality, mode: "client" });
     this._updateOrientationHud();
@@ -6206,12 +6214,12 @@ class ViewportController {
   getTileCellReference(cellIndex, { layout } = {}) {
     if (!this.tileMode || !this.tileMode.active || !this.studyEntry) return null;
     const position = this.tileMode.cellPosition(cellIndex);
-    const inst = position && getSeriesImageInstances(this.selectedSeries)[position.imageIndex];
+    const inst = position && DV.getSeriesImageInstances(this.selectedSeries)[position.imageIndex];
     if (!inst) return null;
     const home = this._seriesEntryForInstance(inst);
     return DVViewState.buildReference({
       studyUid: this.studyEntry.studyInstanceUID, seriesUid: inst.seriesInstanceUID, sopUid: inst.sopInstanceUID, sopClass: inst.sopClassUID,
-      frameIndex: position.frameIndex, frameCount: getFrameCountForInstance(inst),
+      frameIndex: position.frameIndex, frameCount: DV.getFrameCountForInstance(inst),
       seriesNumber: home ? home.seriesNumber : this.selectedSeries.seriesNumber, instanceNumber: inst.InstanceNumber, view: this._tileCellView(layout),
     });
   }
@@ -6267,7 +6275,7 @@ class ViewportController {
   // whatever it was before this call).
   _activatePresentationStateForSeriesIndex(index, { displayableIndex = 0 } = {}) {
     const seriesInfo = this.studyEntry.seriesList[index];
-    const resolved = resolvePresentationStateForSeries(seriesInfo, this.studyEntry, displayableIndex);
+    const resolved = DV.resolvePresentationStateForSeries(seriesInfo, this.studyEntry, displayableIndex);
     if (!resolved) return false;
 
     this.selectedPresentationStateSopUid = resolved.sopInstanceUID;
@@ -6287,7 +6295,7 @@ class ViewportController {
   }
 
   scheduleViewportRender() {
-    if (!this.selectedSeries || getSeriesImageInstances(this.selectedSeries).length === 0) return;
+    if (!this.selectedSeries || DV.getSeriesImageInstances(this.selectedSeries).length === 0) return;
     if (this._resizeTimer) this.win.clearTimeout(this._resizeTimer);
     this._resizeTimer = this.win.setTimeout(() => {
       this._resizeTimer = null;
@@ -6301,7 +6309,7 @@ class ViewportController {
       }
       this.renderCurrentSeriesImage().catch((error) => {
         console.error(error);
-        setStatusText(error.message || "Render failed");
+        this.setStatusText(error.message || "Render failed");
       });
     }, 150);
   }
@@ -6383,7 +6391,7 @@ class ViewportController {
       // one update per animation frame).
       if (this.viewerToolMode === "crosshair") {
         if (!this.isCrosshairToolAvailable()) return;
-        const point = plgScreenPointToPatient(this, event.clientX, event.clientY);
+        const point = DV.plgScreenPointToPatient(this, event.clientX, event.clientY);
         if (point) this._notifyLinkInteraction("crosshair-click", { point });
         this.dragState = { mode: "crosshair", startX: event.clientX, startY: event.clientY, pending: null };
         event.preventDefault();
@@ -6457,7 +6465,7 @@ class ViewportController {
         this.win.requestAnimationFrame(() => {
           drag.rafPending = false;
           if (this.dragState !== drag || !drag.pending) return;
-          const point = plgScreenPointToPatient(this, drag.pending.clientX, drag.pending.clientY);
+          const point = DV.plgScreenPointToPatient(this, drag.pending.clientX, drag.pending.clientY);
           drag.pending = null;
           if (point) this._notifyLinkInteraction("crosshair-click", { point });
         });
@@ -6520,7 +6528,7 @@ class ViewportController {
       // 3D: the full-quality frame right on release.
       if (drag && this._isVolumeRendering()) this.mprController.settleVolume();
       if (drag && drag.mode === "crosshair" && drag.pending) {
-        const point = plgScreenPointToPatient(this, drag.pending.clientX, drag.pending.clientY);
+        const point = DV.plgScreenPointToPatient(this, drag.pending.clientX, drag.pending.clientY);
         if (point) this._notifyLinkInteraction("crosshair-click", { point });
       }
     });
@@ -6576,12 +6584,17 @@ function copyInstanceMetadataJson() {
   textarea.value = text;
   textarea.style.position = "fixed";
   textarea.style.opacity = "0";
-  document.body.appendChild(textarea);
+  DV.layerOf().appendChild(textarea);
   textarea.select();
   try {
     document.execCommand("copy") ? onCopied() : onFailed();
   } catch (error) {
     onFailed();
   }
-  document.body.removeChild(textarea);
+  textarea.remove();
 }
+
+// What other files use.
+Object.assign(DV, { vcHasOverlayPlane, vcIsColorImage, vcColorPassthroughEligible, VC_WINDOW_LEVEL_DEFAULT_INDEX,
+  VC_WINDOW_LEVEL_AUTO_INDEX, vcOrientationLabelForVector, ViewportController, copyInstanceMetadataJson });
+})((globalThis.DV = globalThis.DV || {}), globalThis.DV.$);

@@ -21,6 +21,7 @@
  * The overlay is read from `renderer` at draw time (volumeTexture / volumeMeta), so a released or lost overlay just
  * draws the base, and redrawLast (Save Image) repeats the same layers.
  */
+(function (DV) {
 const FUSION_PLANE_UNIFORM_NAMES = [
   "uVolume", "uVolumeDims", "uValueScale", "uNearest", "uCanvasSize",
   "uOrigin", "uRowVector", "uColVector", "uSliceNormal", "uRowSpacingMm", "uColSpacingMm", "uSliceSpacingMm",
@@ -175,17 +176,17 @@ void main() {
 
 // The fusion program, compiled on first use and kept with the context's programs like the ray caster (one per window
 // on the shared context; a restored context has a new programs object and compiles it again).
-GpuVolumeRenderer.prototype._ensureFusionProgram = function () {
+DV.GpuVolumeRenderer.prototype._ensureFusionProgram = function () {
   const holder = this._shared ? this._shared.programs : this;
   if (!holder.fusionPlaneProgram) {
-    const program = gpuCompileProgram(this.gl, FULLSCREEN_TRIANGLE_VS, FUSION_PLANE_FS);
-    holder.fusionPlaneProgram = { program, uniforms: gpuCollectUniformLocations(this.gl, program, FUSION_PLANE_UNIFORM_NAMES) };
+    const program = DV.gpuCompileProgram(this.gl, DV.FULLSCREEN_TRIANGLE_VS, FUSION_PLANE_FS);
+    holder.fusionPlaneProgram = { program, uniforms: DV.gpuCollectUniformLocations(this.gl, program, FUSION_PLANE_UNIFORM_NAMES) };
   }
   return holder.fusionPlaneProgram;
 };
 
 // A layer's lookup texture (RGBA8 N x 1, LINEAR), uploaded again when its key changes or the context was lost since.
-GpuVolumeRenderer.prototype._ensureFusionLut = function (slot, table, key) {
+DV.GpuVolumeRenderer.prototype._ensureFusionLut = function (slot, table, key) {
   const gl = this.gl;
   if (!this._fusionLuts) this._fusionLuts = {};
   const epoch = this._contextEpoch();
@@ -207,7 +208,7 @@ GpuVolumeRenderer.prototype._ensureFusionLut = function (slot, table, key) {
 };
 
 // Frees the lookup textures (PaneFusion.stop, and before dispose): 2 x 1 KB per pane, but a pane may fuse many times.
-GpuVolumeRenderer.prototype.releaseFusionResources = function () {
+DV.GpuVolumeRenderer.prototype.releaseFusionResources = function () {
   const luts = this._fusionLuts;
   this._fusionLuts = null;
   if (!luts || !this.gl || (this._shared && this._shared.lost)) return;
@@ -223,7 +224,7 @@ function gpuFusionOverlayVolume(renderer, overlay) {
   return { texture: source.volumeTexture, meta: source.volumeMeta };
 }
 
-GpuVolumeRenderer.prototype._drawFusedPlane = function (params) {
+DV.GpuVolumeRenderer.prototype._drawFusedPlane = function (params) {
   const gl = this.gl;
   if (!this.volumeTexture || !this.volumeMeta) throw new Error("drawPlane called before uploadVolumeTexture");
   if (!this._beginDraw()) return;
@@ -248,13 +249,13 @@ GpuVolumeRenderer.prototype._drawFusedPlane = function (params) {
   gl.uniform1f(u.uColSpacingMm, meta.colSpacingMm);
   gl.uniform1f(u.uSliceSpacingMm, meta.sliceSpacingMm);
   gl.uniform3fv(u.uPlaneOrigin, params.origin);
-  gl.uniform3fv(u.uPlaneRowDir, normalize3(params.rowDir));
-  gl.uniform3fv(u.uPlaneColDir, normalize3(params.colDir));
+  gl.uniform3fv(u.uPlaneRowDir, DV.normalize3(params.rowDir));
+  gl.uniform3fv(u.uPlaneColDir, DV.normalize3(params.colDir));
   gl.uniform1f(u.uPlaneSpacingMm, params.spacingMm);
   const windowCenter = params.windowCenter != null ? params.windowCenter : meta.defaultWindowCenter;
   const windowWidth = params.windowWidth != null ? params.windowWidth : meta.defaultWindowWidth;
   gl.uniform1f(u.uWindowCenter, windowCenter != null ? windowCenter : 0);
-  gl.uniform1f(u.uWindowWidth, gpuWindowWidth(windowWidth, meta.defaultWindowFromRange));
+  gl.uniform1f(u.uWindowWidth, DV.gpuWindowWidth(windowWidth, meta.defaultWindowFromRange));
   gl.uniform1i(u.uInvert, meta.invert ? 1 : 0);
 
   const slabThicknessMm = params.slabThicknessMm > 0 ? params.slabThicknessMm : 0;
@@ -267,7 +268,7 @@ GpuVolumeRenderer.prototype._drawFusedPlane = function (params) {
   }
   gl.uniform1i(u.uSlabSamples, slabSamples);
   gl.uniform1f(u.uSlabStepMm, slabStepMm);
-  gl.uniform1i(u.uSlabProjection, SLAB_PROJECTION_CODES[params.slabProjection] ?? SLAB_PROJECTION_CODES.mip);
+  gl.uniform1i(u.uSlabProjection, DV.SLAB_PROJECTION_CODES[params.slabProjection] ?? DV.SLAB_PROJECTION_CODES.mip);
 
   const base = fusion.base || {};
   gl.activeTexture(gl.TEXTURE1);
@@ -312,3 +313,4 @@ GpuVolumeRenderer.prototype._drawFusedPlane = function (params) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = { FUSION_PLANE_FS, FUSION_PLANE_UNIFORM_NAMES, gpuFusionOverlayVolume };
 }
+})((globalThis.DV = globalThis.DV || {}));
