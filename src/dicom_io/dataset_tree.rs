@@ -15,6 +15,7 @@ use dcmnorm_core::{DataElement, Length, PrimitiveValue, Tag, VR};
 use dcmnorm_object::{DeferredValueLocation, DeferredValues, InMemDicomObject};
 
 use super::api_error::ApiError;
+use super::dicom_edit::text_to_primitive;
 
 /// A data set as plain values: elements in ascending tag order.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -679,55 +680,15 @@ fn tree_value_to_primitive(
     value: &TreeValue,
 ) -> Result<PrimitiveValue, ApiError> {
     let out_of_range = |value: &dyn std::fmt::Display| {
-        ApiError::invalid_argument(format!("value {value} is out of range for {tag} ({vr})"))
+        ApiError::invalid_argument(format!("value {value} is not a valid {vr} value for {tag}"))
     };
     Ok(match value {
         TreeValue::Empty => PrimitiveValue::Empty,
         TreeValue::Strings(strings) => match vr {
             VR::SS | VR::US | VR::SL | VR::UL | VR::SV | VR::UV | VR::FL | VR::FD | VR::AT => {
-                let ints = || -> Result<Vec<i64>, ApiError> {
-                    strings
-                        .iter()
-                        .map(|s| {
-                            s.trim().parse::<i64>().map_err(|_| {
-                                ApiError::invalid_argument(format!(
-                                    "'{s}' is not a number for {tag} ({vr})"
-                                ))
-                            })
-                        })
-                        .collect()
-                };
-                match vr {
-                    VR::FL | VR::FD => {
-                        let doubles = strings
-                            .iter()
-                            .map(|s| {
-                                s.trim().parse::<f64>().map_err(|_| {
-                                    ApiError::invalid_argument(format!(
-                                        "'{s}' is not a number for {tag} ({vr})"
-                                    ))
-                                })
-                            })
-                            .collect::<Result<Vec<_>, _>>()?;
-                        return tree_value_to_primitive(tag, vr, &TreeValue::Doubles(doubles));
-                    }
-                    VR::AT => {
-                        let tags = strings
-                            .iter()
-                            .map(|s| {
-                                let hex: String =
-                                    s.chars().filter(|c| c.is_ascii_hexdigit()).collect();
-                                u32::from_str_radix(&hex, 16).map_err(|_| {
-                                    ApiError::invalid_argument(format!(
-                                        "'{s}' is not a tag for {tag} (AT)"
-                                    ))
-                                })
-                            })
-                            .collect::<Result<Vec<_>, _>>()?;
-                        return tree_value_to_primitive(tag, vr, &TreeValue::Tags(tags));
-                    }
-                    _ => return tree_value_to_primitive(tag, vr, &TreeValue::Ints(ints()?)),
-                }
+                text_to_primitive(vr, &strings.join("\\")).map_err(|problem| {
+                    ApiError::invalid_argument(format!("cannot write {tag}: {problem}"))
+                })?
             }
             _ if strings.len() == 1 => PrimitiveValue::Str(strings[0].clone()),
             _ => PrimitiveValue::Strs(strings.iter().cloned().collect()),
@@ -781,19 +742,38 @@ fn tree_value_to_primitive(
             _ => strings_primitive(ints.iter().map(|v| v.to_string()).collect()),
         },
         TreeValue::Doubles(doubles) => match vr {
-            VR::FL => PrimitiveValue::F32(doubles.iter().map(|v| *v as f32).collect()),
+            VR::FL => PrimitiveValue::F32(
+                doubles
+                    .iter()
+                    .map(|v| match *v as f32 {
+                        // infinity itself is a value of a file; a number that becomes it is not
+                        single if single.is_infinite() && v.is_finite() => Err(out_of_range(v)),
+                        single => Ok(single),
+                    })
+                    .collect::<Result<_, _>>()?,
+            ),
             VR::FD => PrimitiveValue::F64(doubles.iter().copied().collect()),
             VR::SS | VR::US | VR::SL | VR::UL | VR::SV | VR::UV => {
-                return tree_value_to_primitive(
-                    tag,
-                    vr,
-                    &TreeValue::Ints(doubles.iter().map(|v| *v as i64).collect()),
-                )
+                let ints = doubles
+                    .iter()
+                    .map(|v| double_to_int(vr, *v).ok_or_else(|| out_of_range(v)))
+                    .collect::<Result<_, _>>()?;
+                return tree_value_to_primitive(tag, vr, &TreeValue::Ints(ints));
+            }
+            VR::AT => {
+                return Err(ApiError::invalid_argument(format!(
+                    "{tag}: a floating point number cannot be a tag (AT)"
+                )))
             }
             _ => strings_primitive(doubles.iter().map(|v| format_double(*v)).collect()),
         },
         TreeValue::Tags(tags) => match vr {
             VR::AT => PrimitiveValue::Tags(tags.iter().map(|tag| tag_from_u32(*tag)).collect()),
+            VR::SS | VR::US | VR::SL | VR::UL | VR::SV | VR::UV | VR::FL | VR::FD => {
+                return Err(ApiError::invalid_argument(format!(
+                    "{tag}: a tag is not a {vr} value"
+                )))
+            }
             _ => strings_primitive(tags.iter().map(|tag| format!("{tag:08X}")).collect()),
         },
         TreeValue::Bytes(bytes) => binary_to_primitive(vr, bytes.clone(), false),
@@ -803,6 +783,22 @@ fn tree_value_to_primitive(
             )))
         }
     })
+}
+
+/// A whole number as the tree holds it: an i64, with UV as the bit pattern of its u64. `None` for a
+/// fraction, for what is not finite and for what the 64 bits of `vr` do not hold.
+fn double_to_int(vr: VR, value: f64) -> Option<i64> {
+    const TWO_63: f64 = 9_223_372_036_854_775_808.0;
+    if value.fract() != 0.0 {
+        return None; // NaN and the infinities too: their fraction is NaN
+    }
+    if vr == VR::UV {
+        (0.0..2.0 * TWO_63)
+            .contains(&value)
+            .then_some(value as u64 as i64)
+    } else {
+        (-TWO_63..TWO_63).contains(&value).then_some(value as i64)
+    }
 }
 
 fn strings_primitive(strings: Vec<String>) -> PrimitiveValue {
@@ -1099,4 +1095,83 @@ pub fn decode_document(bytes: &[u8]) -> Result<DatasetDocument, ApiError> {
         dataset,
         pixel_data_element_offset: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(vr: VR, value: TreeValue) -> Result<PrimitiveValue, String> {
+        tree_value_to_primitive(Tag(0x0028, 0x0010), vr, &value).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn text_for_a_binary_vr_is_read_as_set_reads_it() {
+        let text = |vr, values: &[&str]| {
+            write(
+                vr,
+                TreeValue::Strings(values.iter().map(|v| (*v).to_owned()).collect()),
+            )
+        };
+        let time = Tag(0x0018, 0x1063);
+        for keyword in ["FrameTime", "(0018,1063)", "00181063"] {
+            assert_eq!(text(VR::AT, &[keyword]), Ok(PrimitiveValue::from(time)));
+        }
+        assert_eq!(
+            text(VR::UV, &["18446744073709551615", "1"]),
+            Ok(PrimitiveValue::U64(vec![u64::MAX, 1].into()))
+        );
+        assert_eq!(text(VR::US, &[""]), Ok(PrimitiveValue::Empty));
+        for (vr, value) in [
+            (VR::US, "70000"),
+            (VR::US, "1.5"),
+            (VR::AT, "Nothing"),
+            (VR::FL, "1e39"),
+        ] {
+            let error = text(vr, &[value]).unwrap_err();
+            assert!(error.contains(value) && error.contains("0028"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_double_that_is_not_of_the_vr_is_refused() {
+        let number = |vr, value| write(vr, TreeValue::Doubles(vec![value]));
+        assert_eq!(number(VR::US, 512.0), Ok(PrimitiveValue::from(512_u16)));
+        assert_eq!(number(VR::SS, -2.0), Ok(PrimitiveValue::from(-2_i16)));
+        assert_eq!(
+            number(VR::UV, 2_f64.powi(63)),
+            Ok(PrimitiveValue::from(1_u64 << 63))
+        );
+        assert_eq!(
+            number(VR::SV, -(2_f64.powi(63))),
+            Ok(PrimitiveValue::from(i64::MIN))
+        );
+        assert_eq!(number(VR::FL, 0.5), Ok(PrimitiveValue::from(0.5_f32)));
+        // what a file can hold is still written
+        assert!(number(VR::FL, f64::INFINITY).is_ok() && number(VR::FD, f64::NAN).is_ok());
+        for (vr, value) in [
+            (VR::US, 1.5),
+            (VR::US, -1.0),
+            (VR::US, 65536.0),
+            (VR::SL, f64::NAN),
+            (VR::SL, f64::INFINITY),
+            (VR::SV, 2_f64.powi(63)),
+            (VR::UV, 2_f64.powi(64)),
+            (VR::UV, -1.0),
+            (VR::FL, 1e39),
+            (VR::AT, 1.0),
+        ] {
+            assert!(number(vr, value).is_err(), "{vr} {value}");
+        }
+        assert!(write(VR::US, TreeValue::Tags(vec![1])).is_err());
+    }
+
+    /// The tree holds a UV as the i64 of the same 64 bits.
+    #[test]
+    fn a_large_uv_goes_through_the_tree() {
+        let value = PrimitiveValue::from(u64::MAX);
+        let tree = primitive_to_tree(VR::UV, &value);
+        assert_eq!(tree, TreeValue::Ints(vec![-1]));
+        assert_eq!(write(VR::UV, tree), Ok(value));
+    }
 }

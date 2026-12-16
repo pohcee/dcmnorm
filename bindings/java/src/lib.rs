@@ -32,11 +32,11 @@ use dcmnorm::dicom_io::{
     find_scu as dcm_find_scu, find_scu_dataset as dcm_find_scu_dataset, move_scu as dcm_move_scu,
     pack_dicom_frame_stack_texture as dcm_pack_dicom_frame_stack_texture,
     pack_dicom_frame_texture as dcm_pack_dicom_frame_texture,
-    pack_volume_texture as dcm_pack_volume_texture, parse_attribute_override,
-    parse_filter_requests, parse_tag_key, probe_dicom_file_for_sop_class_uid,
-    read_dcmnorm_object_for_filter, read_dicom_file, read_dicom_json_with_options,
-    reformat_plane as dcm_reformat_plane, remove_attribute, remove_private_tags_inplace,
-    render_dicom_frame as dcm_render_dicom_frame, set_attribute, store_scu as dcm_store_scu,
+    pack_volume_texture as dcm_pack_volume_texture, parse_filter_requests, parse_tag_key,
+    probe_dicom_file_for_sop_class_uid, read_dcmnorm_object_for_filter, read_dicom_file,
+    read_dicom_json_with_options, reformat_plane as dcm_reformat_plane, remove_attribute,
+    remove_private_tags_inplace, render_dicom_frame as dcm_render_dicom_frame,
+    set_attributes_from_map, store_scu as dcm_store_scu,
     video_conversion_note as dcm_video_conversion_note,
     video_frame_count_note as dcm_video_frame_count_note, write_dicom_file,
     write_dicom_json_with_options, write_dicomdir as dcm_write_dicomdir,
@@ -696,12 +696,7 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeEditTags<'local>(
         let mut object =
             read_dicom_file(PathBuf::from(&file_path)).map_err(|error| error.to_string())?;
 
-        for (key, value) in &sets {
-            let assignment = format!("{key}={value}");
-            let (tag, vr, value) =
-                parse_attribute_override(&assignment).map_err(|error| error.to_string())?;
-            set_attribute(&mut object, tag, vr, value).map_err(|error| error.to_string())?;
-        }
+        set_attributes_from_map(&mut object, &sets).map_err(|error| error.to_string())?;
 
         for key in &removes {
             let tag = parse_tag_key(key).map_err(|error| error.to_string())?;
