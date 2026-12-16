@@ -7,8 +7,8 @@
 // against its meta (assets.js); and what it shows against the instance's own header, a volume against its plan. `from`
 // again once its bytes have been read: the study may have changed meanwhile. What the viewer shows is of one version of an instance
 // (storage-source.js), so an asset used a moment before its instance is replaced goes with everything else that was drawn.
-// What is held of an instance that was replaced, taken back or removed goes as well (letGo): the host may call the next bytes
-// by the same content as the bad ones before.
+// What is held of an instance that was replaced, taken back or removed goes as well (letGo), whatever content the next bytes
+// come with.
 //
 // What isn't there is asked for again after `again` ms: the host may be making it. A store that doesn't give a frame or a
 // thumbnail, found and read, within `prepared` ms holds nothing up: the file is taken, and nothing is asked of the store
@@ -35,6 +35,7 @@ const VOLUME_PIECE_BYTES = 16 * 1024 * 1024;
 const LATE_TIMER_MS = 50;
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+const isAbout = (from, sops) => from.some((f) => !!f && sops.has(f.sop));
 const nameOf = ({ kind, uid, params }) => [kind, uid, params === undefined ? "" : params].join("\n");
 
 /**
@@ -99,7 +100,7 @@ export class PreparedAssets {
     this.closed = false;
     /** used: by kind; refused: assets that were there and not fit to use; put: offered; stored: of those, taken. */
     this.stats = { index: 0, thumb: 0, frames: 0, volume: 0, refused: 0, put: 0, stored: 0 };
-    this._known = new Map(); // name -> {promise, at (when it was answered), asset}
+    this._known = new Map(); // name -> {promise, at (when it was answered), asset, without (sops: about these it is no answer)}
     this._quietUntil = 0;
     this._slabs = new Map(); // name -> a slab whose frames are being collected
     this._queue = []; // {key, name, from, bytes, make}
@@ -117,7 +118,7 @@ export class PreparedAssets {
   // ---- asking ------------------------------------------------------------------------------------------------------------
 
   _ask(key, name) {
-    const known = { at: null, asset: null, promise: null };
+    const known = { at: null, asset: null, promise: null, without: new Set() };
     const answer = async () => {
       const given = await this.store.get(key, [FORMATS[key.kind]]);
       if (!isObject(given) || given.format !== FORMATS[key.kind] || !isObject(given.meta) || !isObject(given.readable)) return null;
@@ -127,7 +128,8 @@ export class PreparedAssets {
       }
       return { name, meta: given.meta, from: given.from, readable: given.readable, size: await sizeOf(given.readable) };
     };
-    known.promise = Promise.resolve().then(answer).catch(() => null).then((asset) => {
+    known.promise = Promise.resolve().then(answer).catch(() => null).then((given) => {
+      const asset = given && !isAbout(given.from, known.without) ? given : null;
       Object.assign(known, { asset, at: Date.now() });
       return asset;
     });
@@ -194,7 +196,7 @@ export class PreparedAssets {
       this.stats.refused += 1;
       return null;
     }
-    if (this.closed || !sameFrom(asset.from, now())) return null;
+    if (this.closed || asset.isBad || !sameFrom(asset.from, now())) return null;
     this._done.set(asset.name, JSON.stringify(now()));
     this.stats[key.kind] += 1;
     return out;
@@ -250,7 +252,7 @@ export class PreparedAssets {
       for (let at = 0; at < size; at += VOLUME_PIECE_BYTES) {
         const length = Math.min(VOLUME_PIECE_BYTES, size - at);
         bytes.set(await inTurn(() => this._bytes(asset, this.timing.prepared, at, length)), at);
-        if (this.closed || !sameFrom(asset.from, now())) return null;
+        if (this.closed || asset.isBad || !sameFrom(asset.from, now())) return null;
       }
       return decodeVolume(meta, bytes);
     }, { inTurn });
@@ -356,8 +358,14 @@ export class PreparedAssets {
    * gave for them, and what was made of them and hasn't been offered yet, is let go.
    */
   letGo(sops) {
-    const isOf = (from) => from.some((f) => !!f && sops.has(f.sop));
-    for (const [name, { asset }] of this._known) if (asset && isOf(asset.from)) this._known.delete(name);
+    const isOf = (from) => isAbout(from, sops);
+    // An answer that is still on its way is none if it turns out to be about one of these (_ask); who comes later asks anew.
+    for (const [name, known] of this._known) {
+      if (known.at !== null && !(known.asset && isOf(known.asset.from))) continue;
+      if (known.at === null) for (const sop of sops) known.without.add(sop);
+      else known.asset.isBad = true;
+      this._known.delete(name);
+    }
     for (const [name, from] of this._done) if (isOf(JSON.parse(from))) this._done.delete(name);
     for (const [name, { from }] of this._slabs) if (isOf(from)) this._dropSlab(name);
     if (this._making && isOf(this._making.from)) this._making.isLetGo = true;

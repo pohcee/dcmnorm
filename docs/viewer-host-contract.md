@@ -169,6 +169,8 @@ interface StudyChanges {
   existing `reloadStudyMetadata` path, with its series remap.
 - An instance whose `content` changed has new bytes: drop what was decoded from the old ones. One whose `headerContent` changed has
   corrected attributes: read its header again, and update the patient details in every window.
+- Bytes that were once called `complete` under a `content` never differ. A host that finds complete bytes wrong gives the right
+  ones another `content`, or drops every prepared asset that names the instance (5.3).
 - What was decoded from a `partial` instance is decoded again, or dropped, once the instance is `complete`: a damaged part may have
   been withdrawn and replaced in between, with the two events merged into one.
 - A `removed` instance stays in the list, in that state, while the handle is open.

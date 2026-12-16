@@ -1160,6 +1160,72 @@ test("a volume that was being built when the host took its bytes back isn't offe
   assert.equal(got.texture.depth, expected.meta.texture.depth);
 });
 
+test("an answer of the store that was on its way when the host took the bytes back isn't taken for the new image", async () => {
+  const stored = await K.storedStudy([await clip({ levels: [10, 20, 30, 40] })]);
+  const { storage, study, studyUid, objects: [object] } = stored;
+  study.prepared.add(...(await K.preparedOf(stored)).filter((a) => a.key.kind === "frames"));
+  study.prepared.careless = true; // what it has begun to give it goes on giving
+  const source = openSource(storage, studyUid, { timing: { prepared: 5000 } });
+  await source.ready;
+  await K.until(() => source.studyState(studyUid).done, "the study");
+  let answer;
+  let gets = 0;
+  const { store } = study.prepared;
+  const { get } = store;
+  store.get = async (key, formats) => {
+    if (key.kind !== "frames") return get(key, formats);
+    const given = await get(key, formats);
+    gets += 1;
+    if (gets === 1) await new Promise((go) => (answer = go));
+    return given;
+  };
+  const old = K.image(source, object);
+  await K.until(() => answer, "the store is asked");
+  const right = K.objectOf(await clip({ levels: [50, 60, 70, 80] }));
+  study._item(object.sop).object = right;
+  study.prepared.assets.clear();
+  study.withdraw(object.sop);
+  await K.until(() => source.instanceState(studyUid, object.sop).state === "arriving", "the withdrawal");
+  await study.arrive(object.sop);
+  await K.until(() => source.studyState(studyUid).done, "the right bytes");
+  const now = K.image(source, right);
+  await K.tick(30);
+  answer();
+  assert.deepEqual([K.middle(await now), K.middle(await old)], [50, 50]);
+  // And it isn't said to have them: they are offered.
+  for (const k of [1, 2, 3]) await K.image(source, right, k);
+  await K.until(() => study.prepared.offered.some((a) => a.key.kind === "frames"), "the right frames are offered");
+});
+
+test("the same of an index: one that names an image that was taken back meanwhile isn't used, one of other images is", async () => {
+  const stored = await K.storedStudy([await clip({ levels: [10, 20, 30, 40] }), await clip({ levels: [1, 2, 3, 4], number: 2 })]);
+  const { storage, study, studyUid, objects: [object, other] } = stored;
+  study.prepared.add(...(await K.preparedOf(stored)).filter((a) => a.key.kind === "index"));
+  study.prepared.careless = true;
+  const given = [];
+  const { store } = study.prepared;
+  const { get } = store;
+  store.get = async (key, formats) => {
+    const asset = await get(key, formats);
+    if (key.kind === "index") await new Promise((go) => given.push(go));
+    return asset;
+  };
+  const source = openSource(storage, studyUid, { timing: { prepared: 5000, answer: 5000 } });
+  await source.ready;
+  await K.until(() => given.length === 2, "the store is asked for both");
+  study._item(object.sop).object = K.objectOf(await clip({ levels: [50, 60, 70, 80] }));
+  study.prepared.assets.clear();
+  study.withdraw(object.sop);
+  await study.arrive(object.sop);
+  await K.tick(30);
+  given.forEach((go) => go());
+  await K.until(() => source.studyState(studyUid).done, "the study");
+  const { link } = source._links.get(studyUid);
+  assert.equal(link.indexOf(object.series), null);
+  assert.ok(link.indexOf(other.series));
+  assert.equal(K.middle(await K.image(source, object)), 50);
+});
+
 test("an image that is replaced or removed: nothing that was prepared from it is kept, offered or asked of the host", async () => {
   for (const what of ["replaced", "removed", "failed"]) {
     const stored = await K.storedStudy(compressedStack());
