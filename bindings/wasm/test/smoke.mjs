@@ -194,6 +194,14 @@ async function main() {
   assert.strictEqual(ctRaw.mimeType, "application/octet-stream");
   assert.ok(ctRaw.data.length > 0);
 
+  // Raw output is redacted too: the top row is black, and the rest is as it was.
+  const box = { x: 0, y: 0, width: "100%", height: 1 };
+  const ctBoxed = renderFrame(ctBytes, { format: "raw", boundingBoxes: [box] });
+  const ctRow = ctRaw.width * 2;
+  const isBlack = (data) => new Set(new Uint16Array(data.slice(0, ctRow).buffer)).size === 1;
+  assert.ok(!isBlack(ctRaw.data) && isBlack(ctBoxed.data));
+  assert.deepStrictEqual(ctBoxed.data.slice(ctRow), ctRaw.data.slice(ctRow));
+
   for (const j2kName of ["wsi.dcm", "wsi_ybr.dcm"]) {
     const j2kBytes = readFixture(j2kName);
     const j2kPng = renderFrame(j2kBytes, { format: "png", scaleMaxSize: 256 });
