@@ -137,7 +137,7 @@ export async function mount(element, options = {}) {
     element.replaceChildren(root);
     await Promise.all([loadStyles(root), loadScripts(root)]);
     DV.root = root;
-    if (DV.isTurned()) throw coded("DV_UNSUPPORTED", TURNED);
+    if (DV.isTurned()) throw coded(UNSUPPORTED, TURNED);
     takePresses(root);
     unbind = bindPage();
     const session = await DV.DcmnormViewer.start(options);
