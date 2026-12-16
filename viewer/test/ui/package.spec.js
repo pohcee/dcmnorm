@@ -83,12 +83,14 @@ async function openStudy(page, given) {
   });
 }
 
+const seriesOf = (page, n) =>
+  page.locator(".thumb-item", { has: page.locator(".thumb-title", { hasText: new RegExp(`^Series ${n}$`) }) });
+
 // An image in full quality, a volume built in the workers and drawn, and a PDF.
 async function useStudy(page) {
   const pane = page.locator("#viewer .viewport-pane").first();
   await expect(pane.locator(".hud-quality")).toHaveText(/lossless/i, { timeout: 30000 });
-  const series = (n) =>
-    page.locator(".thumb-item", { has: page.locator(".thumb-title", { hasText: new RegExp(`^Series ${n}$`) }) });
+  const series = (n) => seriesOf(page, n);
   await expect
     .poll(() => series(6).locator(".series-thumb-media img").evaluate((el) => el.naturalWidth), { timeout: 30000 })
     .toBeGreaterThan(0);
@@ -196,16 +198,21 @@ test("the folder under any path, with the contract's policy: opens a study from 
   }
 });
 
+// classic/ alone beside a page, in a path with a space and a "#", as a disc or a download has it. -> its file: address
+function makeDisc() {
+  const disc = path.join(fs.mkdtempSync(path.join(tmp, "disc-")), "study #1");
+  fs.cpSync(path.join(built, "classic"), path.join(disc, "viewer"), { recursive: true });
+  const script = '<script src="viewer/dcmnorm-viewer.js"></script>';
+  fs.writeFileSync(path.join(disc, "index.html"), PAGE(`<style>${STYLE}</style>${script}`));
+  return pathToFileURL(disc).href;
+}
+
 test("the build without ES modules: a page opened from disk opens a study and requests nothing", async ({
   page,
   context,
 }) => {
   test.setTimeout(150000);
-  // The folder alone, in a path with a space and a "#", as a disc or a download has it.
-  const disc = path.join(fs.mkdtempSync(path.join(tmp, "disc-")), "study #1");
-  fs.cpSync(path.join(built, "classic"), path.join(disc, "viewer"), { recursive: true });
-  const script = '<script src="viewer/dcmnorm-viewer.js"></script>';
-  fs.writeFileSync(path.join(disc, "index.html"), PAGE(`<style>${STYLE}</style>${script}`));
+  const at = makeDisc();
   // What a page of this origin can't do: fetch, module scripts and workers, a worker from a file.
   await page.addInitScript(() => {
     window.forbidden = [];
@@ -225,7 +232,6 @@ test("the build without ES modules: a page opened from disk opens a study and re
     };
   });
   const seen = watch(context, page);
-  const at = pathToFileURL(disc).href;
   await page.goto(`${at}/index.html`);
 
   const api = await page.evaluate(() => {
@@ -252,9 +258,64 @@ test("the build without ES modules: a page opened from disk opens a study and re
   expect(seen.errors).toEqual([]);
   // Nothing but the scripts and the stylesheet beside the page.
   const asked = [...new Set(seen.requests.filter((url) => !/^(blob|data):/.test(url)))].sort();
-  expect(asked).toEqual(
-    ["index.html", "viewer/dcmnorm-viewer.css", "viewer/dcmnorm-viewer.js", "viewer/dcmnorm-wasm.js", "viewer/pdf.js"].map(
-      (file) => `${at}/${file}`,
-    ),
-  );
+  const files = ["dcmnorm-viewer.css", "dcmnorm-viewer.js", "dcmnorm-wasm.js", "pdf.js"];
+  expect(asked).toEqual(["index.html", ...files.map((file) => `viewer/${file}`)].map((file) => `${at}/${file}`));
+});
+
+test("the build without ES modules: one PDF after the other, and several at once", async ({ page, context }) => {
+  test.setTimeout(150000);
+  await page.addInitScript(() => {
+    window.running = new Set();
+    const { Worker } = window;
+    window.Worker = class extends Worker {
+      constructor(...args) {
+        super(...args);
+        window.running.add(this);
+      }
+      terminate() {
+        window.running.delete(this);
+        super.terminate();
+      }
+    };
+  });
+  const seen = watch(context, page);
+  await page.goto(`${makeDisc()}/index.html`);
+  const F = await import(path.join(__dirname, "../fixtures.mjs"));
+  const second = F.secondPdf(await F.loadWasm());
+  const base64 = Buffer.from(second.bytes).toString("base64");
+  const files = [...(await studyFiles()).A, { path: second.path, base64 }];
+  await page.evaluate(() => {
+    window.viewerApi = window.DcmnormViewer;
+  });
+  await openStudy(page, files);
+  await expect(page.locator("#viewer .hud-quality").first()).toHaveText(/lossless/i, { timeout: 30000 });
+  const workers = await page.evaluate(() => window.running.size);
+
+  const canvas = page.locator("#viewer .viewer-pdf-page canvas");
+  const picture = (where) => where.evaluate((el) => el.toDataURL());
+  const drawn = {};
+  // Each is drawn, and as itself, however often the two take turns.
+  for (const n of [5, 7, 5, 7, 5, 7]) {
+    await seriesOf(page, n).click();
+    await expect(page.locator("#viewer .viewport-pane .hud-title").first()).toHaveText(`Series ${n}`);
+    await expect(canvas).toHaveCount(1, { timeout: 30000 });
+    await expect(page.locator(".viewer-pdf-failed")).toHaveCount(0);
+    if (!drawn[n]) drawn[n] = await picture(canvas);
+    else await expect.poll(() => picture(canvas)).toBe(drawn[n]);
+  }
+  expect(drawn[5]).not.toBe(drawn[7]);
+  await expect.poll(() => page.evaluate(() => window.running.size)).toBe(workers + 1);
+
+  // The documents window shows both while the pane shows one, and keeps them when the pane goes to the other.
+  const [popup] = await Promise.all([page.waitForEvent("popup"), page.locator("#btn-documents").click()]);
+  await expect(popup.locator("section[data-kind=pdf] canvas")).toHaveCount(2, { timeout: 30000 });
+  await seriesOf(page, 5).click();
+  await expect.poll(() => canvas.count().then((n) => n === 1 && picture(canvas)), { timeout: 30000 }).toBe(drawn[5]);
+  await expect(popup.locator("section[data-kind=pdf] canvas")).toHaveCount(2);
+  await expect(popup.locator(".doc-pdf-failed")).toHaveCount(0);
+
+  // Each document's worker ends with it.
+  await page.evaluate(() => window.session.close());
+  await expect.poll(() => page.evaluate(() => window.running.size)).toBe(0);
+  expect(seen.errors).toEqual([]);
 });

@@ -33,8 +33,9 @@ async function compileWasm(base64) {
   return WebAssembly.compile(await new Response(inflated).arrayBuffer());
 }
 
-// pdf-document.js's DV_PDFJS_LOADER: pdf.js with its worker from this same script. It has no files of its own here
-// (the standard fonts, its own JBIG2 and JPEG 2000 decoders, ICC profiles).
+// pdf-document.js's DV_PDFJS_LOADER: pdf.js's getDocument, with a worker from this same script for each document, which
+// ends with it (pdf.js's one GlobalWorkerOptions.workerPort takes no document while another is on its way out). It has
+// no files of its own here (the standard fonts, its own JBIG2 and JPEG 2000 decoders, ICC profiles).
 async function loadPdf() {
   const { library, worker } = await loadPart("pdf", DV.root);
   // pdf.js names itself on the window: what the page had there is put back.
@@ -46,8 +47,21 @@ async function loadPdf() {
     if (before[i]) Object.defineProperty(globalThis, name, before[i]);
   });
   const url = URL.createObjectURL(new Blob([worker], { type: "text/javascript" }));
-  pdf.GlobalWorkerOptions.workerPort = new Worker(url);
-  return pdf;
+  return {
+    getDocument(options) {
+      const port = new Worker(url);
+      const ours = new pdf.PDFWorker({ port });
+      const task = pdf.getDocument({ ...options, worker: ours });
+      const destroy = task.destroy.bind(task);
+      // The document's own destroy() calls this one too.
+      task.destroy = () =>
+        destroy().finally(() => {
+          ours.destroy();
+          port.terminate();
+        });
+      return task;
+    },
+  };
 }
 
 let loading = null;
