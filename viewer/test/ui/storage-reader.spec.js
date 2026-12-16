@@ -632,8 +632,10 @@ test("in the smallest panes the other patient's name is seen, and that it isn't 
         range.setStart(node, at);
         range.setEnd(node, at + words.length);
         return [...range.getClientRects()].every((r) => {
-          const box = el.getBoundingClientRect();
-          return r.top >= pane.top && r.bottom <= pane.bottom - 14 && r.left >= pane.left && r.right <= pane.right + 1 && r.bottom <= box.bottom + 1;
+          // The row's own box: what is past it is cut off, the last of it by the dots.
+          const box = node.parentElement.getBoundingClientRect();
+          const cut = node.parentElement.scrollWidth > node.parentElement.clientWidth ? 12 : 0;
+          return r.top >= pane.top && r.bottom <= pane.bottom - 14 && r.left >= pane.left && r.right <= box.right - cut && box.right <= pane.right && r.bottom <= box.bottom + 1;
         });
       }
       return false;

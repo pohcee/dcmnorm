@@ -1722,6 +1722,8 @@ body.embedded-viewer nav.navbar {
 .pane-low .viewport-hud-top-left:has(> .hud-patient:not(.hidden)) {
   display: flex;
   flex-direction: column;
+  /* Over the other corners: the pane's whole width. */
+  max-width: calc(100% - 12px);
 }
 
 .pane-low .viewport-hud .hud-patient {

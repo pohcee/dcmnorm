@@ -360,7 +360,7 @@ async function vcComputeTissueBox(source, columns, rows, alignEdge) {
 // What the documents a pane shows are called where one isn't there (_documentNotHere).
 const VC_DOCUMENT_NAMES = { pdf: "document", sr: "report", kos: "key object selection", pr: "presentation state", other: "object" };
 // A pane lower than this has no room for every line of its HUD.
-const VC_LOW_PANE_PX = 130;
+const VC_LOW_PANE_PX = 220;
 const VC_SVG_NS = "http://www.w3.org/2000/svg";
 
 // --- DICOM Structured Report (SR) pure rendering helpers ---
