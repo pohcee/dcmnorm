@@ -2,8 +2,9 @@
 // min(hardwareConcurrency - 2, 8) workers (at least 1), each with its own dcmnorm-wasm (decode-worker.js). Jobs run in the
 // viewer's priority order (interactive first, then thumbnail, texture, prefetch, background: render-server's work-scheduler
 // ranks, RenderSocket's PRIORITY_RANK), oldest first within one. The viewer's jobs have no affinity (each reads only its
-// own span or header); a job with an `affinity` key always runs on the same worker. Keys that are whole numbers (>= 0) go
-// around the workers in turn (a video's segments, video-source.js), any other key to the worker that its hash names.
+// own span or header); a job with an `affinity` key runs on the same worker, as long as that one is there. Keys that are
+// whole numbers (>= 0) go around the workers in turn (a video's segments, video-source.js), any other key to the worker
+// that its hash names.
 //
 // A queued job's priority can be raised (raise): a request of higher priority that joins a job already queued (a shared
 // frame job) moves it up.
@@ -156,15 +157,11 @@ export function createDecodePool({ workers, createWorker, start = {} } = {}) {
     }
     slot.state = "out";
     slot.outAt = Date.now();
-    // Its own jobs may run anywhere: the affinity only saves work.
-    shared.push(...slot.queue.splice(0));
-    if (slots.some((s) => s.state !== "out")) {
-      dispatch();
-      return;
-    }
+    if (slots.some((s) => s.state !== "out")) return;
     const unavailable = { code: WORKERS_UNAVAILABLE, message: `no decode worker could be started: ${why || "it failed"}` };
     sayNone(toError(unavailable));
-    for (const job of shared.splice(0)) settle(job, false, unavailable);
+    const waiting = [shared, ...slots.map((s) => s.queue)].flatMap((jobs) => jobs.splice(0));
+    for (const job of waiting) settle(job, false, unavailable);
   }
 
   // A worker that was at work says that it failed: it may be gone, and then it never answers again.
@@ -212,11 +209,11 @@ export function createDecodePool({ workers, createWorker, start = {} } = {}) {
     if (terminated) return;
     for (const slot of slots) {
       if (slot.current || slot.state !== "ready") continue;
-      const own = best(slot.queue);
-      const any = best(shared);
-      const job = own && (!any || better(own, any)) ? own : any;
+      // Those bound to a worker that isn't there are anyone's: the affinity only saves work.
+      const lists = [shared, slot.queue, ...slots.filter((s) => s.state !== "ready").map((s) => s.queue)];
+      const job = best(lists.map(best).filter(Boolean));
       if (!job) continue;
-      const list = job === own ? slot.queue : shared;
+      const list = lists.find((jobs) => jobs.includes(job));
       list.splice(list.indexOf(job), 1);
       slot.current = job;
       try {
@@ -248,8 +245,7 @@ export function createDecodePool({ workers, createWorker, start = {} } = {}) {
       const rank = Object.hasOwn(PRIORITY_RANK, priority) ? PRIORITY_RANK[priority] : PRIORITY_RANK.texture;
       const job = { id, op, msg, transfer, rank, seq: id, resolve, reject, cancelled: false, priority: priority || "texture" };
       jobs.set(id, job);
-      const own = affinity != null ? slots[(Number.isSafeInteger(affinity) ? affinity : hash(affinity)) % count] : null;
-      if (own && own.state !== "out") own.queue.push(job);
+      if (affinity != null) slots[(Number.isSafeInteger(affinity) ? affinity : hash(affinity)) % count].queue.push(job);
       else shared.push(job);
       revive();
       dispatch();

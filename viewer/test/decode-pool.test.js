@@ -110,12 +110,11 @@ test("silent: given up after a minute, without another try", async (t) => {
 test("one worker doesn't start: the others do its jobs, those bound to it too", async (t) => {
   for (const kind of ["refused", "silent"]) {
     const { pool, made, clock } = poolOf(t, 2, (n) => (n === 1 ? "good" : kind));
-    const bound = pool.run("a", {}, { affinity: 0 });
-    assert.equal(await pool.run("b"), "b", kind);
+    const jobs = Promise.all([pool.run("a", {}, { affinity: 0 }), pool.run("b")]);
+    assert.deepEqual(await jobs, ["a", "b"], `${kind}: they don't wait until it is given up`);
     clock.advance(kind === "silent" ? Pool.WORKER_START.limitMs : Pool.WORKER_START.pauseMs);
-    assert.equal(await bound, "a", kind);
     assert.equal(await pool.run("c", {}, { affinity: 0 }), "c", kind);
-    assert.deepEqual(made[1].jobs, ["b", "a", "c"], kind);
+    assert.deepEqual(made[1].jobs, ["a", "b", "c"], kind);
   }
 });
 
