@@ -442,6 +442,18 @@ export class WasmStudySource {
     return added;
   }
 
+  /** Objects of addObjects that the reader gave up: out of the study. What was opened stays. */
+  dropObjects(studyUid, sops) {
+    const open = this._requireIndex().studies.get(studyUid);
+    const given = new Set(sops || []);
+    const gone = open ? open.instances.filter((inst) => given.has(inst.sop) && /^added-/.test(String(inst.id))) : [];
+    if (!gone.length) return;
+    open.instances = open.instances.filter((inst) => !gone.includes(inst));
+    for (const inst of gone) this._index.files.delete(inst.id);
+    this._loaded.delete(studyUid);
+    this._forgetWsiLayouts(studyUid);
+  }
+
   // ---- the StudySource surface ----------------------------------------------------------------------------------------
 
   can(capability) {
