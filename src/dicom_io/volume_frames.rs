@@ -7,7 +7,8 @@
 //! - [`pack_stored_layers`]: same-sized layers of stored values, each with its own rescale, packed
 //!   with the exact quantization rule of `pack_frame_stack_texture` / `pack_volume_texture`;
 //! - [`finish_volume`]: the f32 `Volume` built from stored layers, desheared and/or downsampled,
-//!   then `pack_volume_texture` - what `build_volume_from_bytes` + `pack_volume_texture` give.
+//!   then `pack_volume_texture` - what `build_volume_from_bytes` + `pack_volume_texture` give;
+//! - [`finished_volume_size`]: how large that texture is, before any frame is decoded.
 //!
 //! A layer's modality value is `stored * slope + intercept` rounded to f32, exactly as
 //! `decode_frame_grayscale_values` (then `as f32`) gives it, so the textures are byte-equal.
@@ -19,8 +20,8 @@ use dcmnorm_dictionary::tags;
 
 use super::io::read_dicom_bytes;
 use super::texture_export::{
-    pack_volume_texture, window_or_range, ContentKind, PackedTexture, QuantizeRule, SampleStats,
-    TextureCompression, TextureExportError, TextureMeta,
+    downsampled_dims, pack_volume_texture, window_or_range, ContentKind, PackedTexture,
+    QuantizeRule, SampleStats, TextureCompression, TextureExportError, TextureMeta,
 };
 use super::volume::{
     deshear_grid, deshear_if_needed, dot3, extract_file_header, plan_volume_from_headers, Volume,
@@ -307,6 +308,23 @@ pub fn pack_stored_layers(
         payload_bytes_stored: bytes,
     };
     Ok(PackedTexture { meta, payload })
+}
+
+/// The size (columns, rows, slices) of the texture [`finish_volume`] gives for `plan`, without its
+/// samples.
+pub fn finished_volume_size(
+    plan: &VolumeFramePlan,
+    target_max_dim: Option<u32>,
+) -> Result<(u32, u32, u32), VolumeError> {
+    if plan.positions.is_empty() {
+        return Err(VolumeError::Empty);
+    }
+    let grid = deshear_grid(&plan.volume(Vec::new()), &plan.positions)?;
+    let (cols, rows) = grid.map_or((plan.width, plan.height), |grid| {
+        (grid.new_cols as u32, grid.new_rows as u32)
+    });
+    let native = (cols, rows, plan.depth);
+    Ok(downsampled_dims(native, target_max_dim).unwrap_or(native))
 }
 
 /// The volume texture of `plan`'s slices from their stored layers (in plan order): the f32

@@ -3,9 +3,10 @@
 //! (one frame's span straight to stored u16/i16 samples or RGBA8) and `singleFrameObject` (one
 //! frame as its own Part 10 object, for the legacy render route). Volumes and stacks of such
 //! frames: `planVolume` (slice order and geometry from compact headers), `packStoredLayers`
-//! (stored layers with per-layer rescale, as one texture) and `finishVolume` (deshear and/or
-//! downsample, as `exportVolumeTexture`). Their errors are plain `Error`s with the library's
-//! message (the volume messages `exportVolumeTexture` throws).
+//! (stored layers with per-layer rescale, as one texture), `finishVolume` (deshear and/or
+//! downsample, as `exportVolumeTexture`) and `finishedVolumeSize` (how large that texture is).
+//! Their errors are plain `Error`s with the library's message (the volume messages
+//! `exportVolumeTexture` throws).
 //!
 //! Every error is a JS `Error` with the library's message and a stable machine-readable `code`:
 //!
@@ -21,7 +22,7 @@
 //! | `codec` | `new FrameDecoder`, `decodeInto` | the codec failed: terminal, no legacy retry |
 
 use dcmnorm::dicom_io::{
-    finish_volume, frame_decoder_support, index_frames, pack_stored_layers,
+    finish_volume, finished_volume_size, frame_decoder_support, index_frames, pack_stored_layers,
     plan_volume_from_headers_bytes, single_frame_part10, ContentKind, FrameDecodeError,
     FrameDecoder, FrameIndex, FrameIndexMethod, FrameSampleFormat, IndexFramesOptions, PixelFacts,
     ReadError, StoredLayers, VolumeFramePlan,
@@ -701,6 +702,23 @@ pub fn pack_stored_layers_js(
     let packed =
         pack_stored_layers(samples, &layers, kind, default_window).map_err(library_error)?;
     Ok(texture_result(packed))
+}
+
+/// The size of the texture `finishVolume` gives for `plan` and `targetMaxDim`, before any frame is
+/// decoded: `{width, height, depth}`.
+#[wasm_bindgen(js_name = finishedVolumeSize, unchecked_return_type = "{ width: number; height: number; depth: number }")]
+pub fn finished_volume_size_js(
+    plan: JsVolumePlan,
+    target_max_dim: Option<u32>,
+) -> Result<JsValue, JsValue> {
+    let plan = plan_from_js(&plan.into())?;
+    let (width, height, depth) =
+        finished_volume_size(&plan, target_max_dim).map_err(library_error)?;
+    let size = Object::new();
+    set(&size, "width", width);
+    set(&size, "height", height);
+    set(&size, "depth", depth);
+    Ok(size.into())
 }
 
 /// The volume texture of `plan`'s slices from their stored layers (`samples` in plan order):

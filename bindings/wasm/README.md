@@ -203,10 +203,12 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
   bounded windowed reads), `new FrameDecoder(pixelFacts)` (`decodeInto(span, out)`: one frame's
   span to stored `uint16`/`int16` grey or `rgba8`), `frameDecoderSupport(pixelFacts)` and
   `singleFrameObject(header, frameIndex, span, pixelFacts)`; for volumes of such frames
-  `planVolume`, `packStoredLayers` and `finishVolume`. The Node, Python and Java bindings have
-  the same index and decoder (see their READMEs, "Frames"); `test/frames-parity.mjs` checks the
-  Node binding returns the same index and decoded bytes, and `test/frames/expected.json` (kept by
-  it) is what the Python and Java tests and the CLI's `--index-frames` are checked against. Errors carry a `code` (the
+  `planVolume`, `packStoredLayers` and `finishVolume`, and `finishedVolumeSize(plan, targetMaxDim?)`:
+  the `{width, height, depth}` of `finishVolume`'s texture before any frame is decoded. The Node,
+  Python and Java bindings have the same index and decoder (see their READMEs, "Frames");
+  `test/frames-parity.mjs` checks the Node binding returns the same index and decoded bytes, and
+  `test/frames/expected.json` (kept by it) is what the Python and Java tests and the CLI's
+  `--index-frames` are checked against. Errors carry a `code` (the
   table in `src/frames.rs`).
 - Video, for a page that decodes in pieces: `indexVideo(source)` reads a file once and returns
   its frames, rate, segments, what is lost around the stream and which frames are unreadable.

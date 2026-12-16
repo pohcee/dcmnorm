@@ -19,8 +19,8 @@ use super::texture_export::{
 };
 use super::volume::build_volume_from_bytes;
 use super::volume_frames::{
-    finish_volume, pack_stored_layers, plan_volume_from_headers_bytes, StoredLayers,
-    VolumeFramePlan,
+    finish_volume, finished_volume_size, pack_stored_layers, plan_volume_from_headers_bytes,
+    StoredLayers, VolumeFramePlan,
 };
 
 /// The message `PERMANENT_VOLUME_ERROR_RE` (decode-worker.js) maps to VOLUME_UNSUPPORTED.
@@ -334,6 +334,28 @@ fn finish_volume_matches_deshear_and_downsample() {
     .unwrap();
     assert_same_texture("enhanced, target 16", &packed, &expected);
     assert!(packed.meta.downsampled);
+}
+
+#[test]
+fn the_finished_size_is_known_before_any_frame_is_decoded() {
+    for tilt in [0.0, 20.0] {
+        let files = read_all(&write_synthetic_stack(&stack(24, 20, 30, tilt), phantom));
+        let plan = plan_of(&files);
+        let (samples, layers) = layers_for(&files, &plan);
+        for target in [None, Some(16), Some(29), Some(4096)] {
+            let meta = finish_volume(&samples, &plan, &layers, target, None)
+                .unwrap()
+                .meta;
+            assert_eq!(
+                finished_volume_size(&plan, target).unwrap(),
+                (meta.width, meta.height, meta.depth),
+                "tilt {tilt}, target {target:?}"
+            );
+        }
+        let mut none = plan.clone();
+        none.positions.clear();
+        assert!(finished_volume_size(&none, None).is_err());
+    }
 }
 
 #[test]

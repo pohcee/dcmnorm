@@ -1286,8 +1286,8 @@ pub(crate) struct DeshearGrid {
     gantry_tilt_deg: f64,
     start_u: f64,
     start_v: f64,
-    new_cols: usize,
-    new_rows: usize,
+    pub(crate) new_cols: usize,
+    pub(crate) new_rows: usize,
 }
 
 /// `deshear_if_needed`'s grid, from the geometry alone (`volume.samples` is not read): `None`
