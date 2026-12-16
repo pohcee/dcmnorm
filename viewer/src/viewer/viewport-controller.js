@@ -834,6 +834,13 @@ class ViewportController {
     };
   }
 
+  // CSS px of the pane per px of that size, which is fitted into it: under 1 in a pane under 256 px.
+  getViewScale() {
+    const view = this.getViewportSize();
+    const pane = this._paneCssSize();
+    return pane ? Math.min(pane.width / view.width, pane.height / view.height) : 1;
+  }
+
   // Points this pane at a (possibly different) study and shows one of its series. The
   // StudyEntry itself is owned by StudyStore and shared with the series accordion / other
   // panes - nothing here re-fetches or rebuilds series data.
@@ -1993,7 +2000,7 @@ class ViewportController {
     // the analogous figure for coronal/sagittal/oblique).
     if (this.mprController && this.mprController.active) {
       const nativeInfo = this.mprController.getNativeResolutionEquivalent();
-      const box = this.getViewportSize();
+      const box = this._paneCssSize() || this.getViewportSize();
       if (!nativeInfo || !(box.width > 0) || !(box.height > 0)) return null;
       const fitScale = Math.min(box.width / nativeInfo.nativeColumns, box.height / nativeInfo.nativeRows);
       if (!(fitScale > 0)) return null;
@@ -2004,7 +2011,7 @@ class ViewportController {
     const nativeColumns = instanceMetadata ? Number(instanceMetadata.Columns) : NaN;
     const nativeRows = instanceMetadata ? Number(instanceMetadata.Rows) : NaN;
     if (!(nativeColumns > 0) || !(nativeRows > 0)) return null;
-    const box = this.getViewportSize();
+    const box = this._paneCssSize() || this.getViewportSize();
     if (!(box.width > 0) || !(box.height > 0)) return null;
     const fitScale = Math.min(box.width / nativeColumns, box.height / nativeRows);
     if (!(fitScale > 0)) return null;

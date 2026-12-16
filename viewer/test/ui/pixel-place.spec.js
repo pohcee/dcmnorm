@@ -336,6 +336,11 @@ const to3d = (page) =>
     mpr._drawGpuVolume("full");
   });
 
+const resizePane = async (page, width, height) => {
+  await page.evaluate(([w, h]) => Object.assign(globalThis.DV.viewportGrid.controllers[0].$root.find(".viewport-area")[0].style, { width: `${w}px`, height: `${h}px`, flex: "none" }), [width, height]);
+  await page.waitForTimeout(700);
+};
+
 const FULL = { value: () => 1000 };
 
 test("every draw of an image's own texture puts it in one place: the first, one of another image, one of another window", async ({ page }, testInfo) => {
@@ -455,6 +460,48 @@ test("a plane on the very edge of an oblique volume is whole, whatever the round
       expect(dark, `dark px on side ${end} across axis ${across}`).toBe(0);
     }
   }
+});
+
+test("3D in a pane under 256 px follows the pointer, and its zoom is the one on screen", async ({ page }, testInfo) => {
+  await openGrid(page, testInfo, FULL);
+  for (const [width, height] of [[300, 128], [210, 170], [420, 400]]) {
+    await resizePane(page, width, height);
+    if (!(await page.evaluate(() => globalThis.DV.viewportGrid.controllers[0]._isVolumeRendering()))) await to3d(page);
+    await page.evaluate(() => {
+      const c = globalThis.DV.viewportGrid.controllers[0];
+      const m = c.mprController;
+      m.resetVolumeView();
+      m.setWindowLevel(0, 20);
+      m.zoomVolumeBy(0.6);
+      c.setViewerToolMode("pan");
+    });
+    await page.waitForTimeout(400);
+    const area = await pane(page);
+    const before = await litBox(page);
+    // 16 columns of 3 mm: as acquired, one px each.
+    const percent = parseInt(await page.locator(".viewport-pane").first().locator(".hud-zoom").textContent(), 10);
+    expect(Math.abs((percent / 100) * 16 - (before.right - before.left)), `${width} x ${height}: ${percent}%`).toBeLessThan(1.6);
+    const [x, y] = [Math.round(area.x + area.width / 2), Math.round(area.y + area.height / 2)];
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 20, y - 5, { steps: 4 });
+    await page.mouse.move(x + 20, y - 12, { steps: 4 });
+    await page.mouse.up();
+    await page.waitForTimeout(400);
+    const after = await litBox(page);
+    expect(Math.abs(after.left - before.left - 20), `${width} x ${height}: ${after.left - before.left} to the right`).toBeLessThan(1.1);
+    expect(Math.abs(after.top - before.top + 12), `${width} x ${height}: ${after.top - before.top} down`).toBeLessThan(1.1);
+  }
+});
+
+test("the zoom shown in a pane under 256 px is the one on screen, in 2D and in MPR", async ({ page }, testInfo) => {
+  await openGrid(page, testInfo, FULL);
+  await resizePane(page, 300, 128);
+  const percent = async () => parseInt(await page.locator(".viewport-pane").first().locator(".hud-zoom").textContent(), 10);
+  // 12 rows of one px each in 128 px.
+  await expect.poll(percent).toBe(Math.round((128 / 12) * 100));
+  await toMpr(page, "axial");
+  await expect.poll(percent).toBe(Math.round((128 / 12) * 100));
 });
 
 test.describe("at 1.5 device pixels per px", () => {

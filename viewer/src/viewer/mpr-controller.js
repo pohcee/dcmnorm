@@ -626,10 +626,11 @@ class MprController {
     this._scheduleSettle();
   }
 
-  // Camera pan: the volume follows the pointer by (deltaX, deltaY) pane pixels.
+  // Camera pan: the volume follows the pointer by (deltaX, deltaY) CSS px of the pane.
   panVolume(deltaX, deltaY) {
     if (!this.isVolumeRendering() || this.buildingVolume) return;
-    const shift = mprAdd(mprScale(this.rowDir, -deltaX * this.spacingMm), mprScale(this.colDir, -deltaY * this.spacingMm));
+    const mmPerPx = this.spacingMm / this.controller.getViewScale();
+    const shift = mprAdd(mprScale(this.rowDir, -deltaX * mmPerPx), mprScale(this.colDir, -deltaY * mmPerPx));
     this.origin = mprAdd(this.origin, shift);
     this._redrawOrRequest({ interpolation: "nearest" });
     this._scheduleSettle();
