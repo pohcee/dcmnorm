@@ -233,15 +233,17 @@ fn clean_unknown_value<'a>(
     unreadable: &mut Vec<Tag>,
 ) -> Option<Cow<'a, [u8]>> {
     const ICON: [u8; 4] = [0x88, 0x00, 0x00, 0x02];
-    if !value.starts_with(&[0xFE, 0xFF, 0x00, 0xE0]) {
+    if value.starts_with(&[0xFE, 0xFF, 0x00, 0xE0]) {
+        let known = unreadable.len();
+        let mut rest = value;
+        if let Some(cleaned) = clean_items(&mut rest, false, former, depth, unreadable) {
+            return Some(Cow::Owned(cleaned));
+        }
+        unreadable.truncate(known);
+    } else if depth > 0 {
+        // Most elements inside are no sequences, and pixels may have the bytes of the tag.
         return Some(Cow::Borrowed(value));
     }
-    let known = unreadable.len();
-    let mut rest = value;
-    if let Some(cleaned) = clean_items(&mut rest, false, former, depth, unreadable) {
-        return Some(Cow::Owned(cleaned));
-    }
-    unreadable.truncate(known);
     let has_icon = value.windows(ICON.len()).any(|bytes| bytes == ICON);
     (!has_icon).then_some(Cow::Borrowed(value))
 }
