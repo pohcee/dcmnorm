@@ -337,6 +337,8 @@ test("requests for tiles scrolled away are cancelled", async ({ page }) => {
       // Only the tile mode's own requests: the study's lossless prefetch (it sends a priority) can still be
       // fetching the series on a slow machine.
       if (action !== "studies.imageTexture" || payload.priority != null) return request;
+      // Cancelled while it is still being decoded, it rejects before the gate opens: the viewer hears of it through `held`.
+      request.catch(() => {});
       const held = new Promise((resolve, reject) => { window.__gate.then(() => request.then(resolve, reject)); });
       held.requestId = request.requestId;
       window.__idsBySop[payload.sopInstanceUID] = request.requestId;

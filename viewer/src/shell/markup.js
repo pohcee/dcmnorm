@@ -548,7 +548,7 @@ export const MARKUP = `
     <div class="viewport-pane">
       <div class="viewport-area">
         <div class="viewport-hud viewport-hud-top-left">
-          <div class="hud-title"></div>
+          <div class="hud-title" dir="auto"></div>
           <!-- The image line and the pane's link group chip: each a button that opens its own menu
                (ViewportGrid._createController, ViewportContextMenu "navigation" / "link"). -->
           <div class="hud-nav-row">

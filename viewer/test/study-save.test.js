@@ -472,6 +472,28 @@ test("saveImage stores the shown image as a Secondary Capture, once while it run
   v.close();
 });
 
+test("saveImage: the picture is the one of the click; with another series in the pane by the time of the save, none", async () => {
+  for (const [then, stored] of [[{ series: "CT", image: "2" }, 1], [{ series: "MR", image: "1" }, 0]]) {
+    const v = await viewer();
+    let shown = { series: "CT", image: "1" };
+    const taken = [];
+    const captureRgb = async () => {
+      taken.push(shown.image);
+      return shot();
+    };
+    const saved = v.SS.saveImage({ shownContent: () => shown, captureRgb });
+    await Promise.resolve();
+    shown = then; // while the name is asked for and the study is waited for
+    const res = await saved;
+    assert.deepEqual(taken, ["1"]);
+    assert.equal(res.stored.length, stored);
+    assert.equal(v.sink.calls.length, stored);
+    if (!stored) assert.match(v.status.at(-1), /Not saved: the pane shows something else now/);
+    assert.equal(v.SS.state().saving, false);
+    v.close();
+  }
+});
+
 test("saveImage: no sc in the sink, nothing shown, and a refused capture store nothing", async () => {
   const sink = fakeSink();
   sink.capabilities = new Set(["gsps"]);

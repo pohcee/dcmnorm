@@ -997,7 +997,9 @@ class ViewportGrid {
       if (paneIndex < 0) return;
       this.setActiveIndex(paneIndex);
       const { clientX, clientY } = event;
-      const open = () => DV.ViewportContextMenu.open({ grid: this, controller, clientX, clientY });
+      // Of a press that may turn into a drag, the menu comes when it is over: it is for what was pressed on.
+      const content = controller.shownContent();
+      const open = () => DV.ViewportContextMenu.open({ grid: this, controller, clientX, clientY, content });
       if (!controller.deferMenu(open)) open();
     });
 

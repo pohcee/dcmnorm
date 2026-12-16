@@ -106,14 +106,20 @@ they are here, or the folder of [the package](#the-package), where that module i
 900 px the series are above the images). Its bars, panels, menus and dialogs, and what dims the rest behind a dialog,
 stay inside. Over the edge go only what the browser draws itself: the list of a `<select>`, tooltips, and the file and
 folder pickers. A reading room wants all of the screen. Tools that don't fit beside the patient's details go into the "More
-tools" menu; the patient's name (at least its first 20 characters, the rest is in its tooltip) and ID stay at every width
-from 700 px.
+tools" menu, which scrolls in a low viewer. The patient's name and ID stay at every width: a long name is cut at its end, to 20
+characters at least while the viewer has room for that many, and an ID only when it is longer than a whole line. A cut value ends in
+"..." and has all of it in its tooltip. The end is that of the direction it is written in: of a right-to-left value that
+ends in a long run of Latin letters or digits, the beginning of that run is what is cut.
 
 The page may draw the element larger or smaller, with CSS `zoom` or `transform: scale()` on it or on an element around
 it: pointing, measuring, menus and drags stay right, and "True size" is that of the screen. Images are drawn at the
 element's own size and scaled by the browser, so a scaled element is less sharp than a larger one, and 1:1 is one image
 pixel per pixel of the element's own. An element that is turned, skewed, mirrored or tilted in perspective is refused:
 `mount` rejects. One that gets so while the viewer is open takes no press on an image, and says why.
+
+A pane's menu is for what the pane shows when it is opened. It closes when another study, series or overlay comes into the
+pane, however that happens. At another image of the same series it stays, but "Mark key image", "Metadata", "Save image",
+"Save as DICOM", a registration and an extension's entry then do nothing, and the status line says so.
 
 **What the page keeps.** Everything the viewer draws, its dialogs and menus included, is inside the element, and its
 styles apply only there. The page's own rules for elements, svg, pseudo-elements and class names such as `.btn` change
@@ -571,7 +577,8 @@ config: {
   a window of its own, which a browser only opens on a click.
 - **`patientBar`**: `name`, `id`, `sex`, `birthDate`, `accession`, in this order. The name is put first when it is left out.
   The tools make room for these fields. Where the bar is too narrow for that the fields have a row of their own, and when that
-  is too short too, `accession`, `sex` and `birthDate` leave it, in this order; the name's tooltip has them all.
+  is too short too, `accession`, `sex` and `birthDate` leave it, in this order. The name's tooltip has them all, and so has **Info > Metadata** (the
+  attributes of the image on screen), which can be opened by touch and from the keyboard too.
 - **`overlay`** replaces the text of all four corners (`tl`, `tr`, `bl`, `br`): `series`, `image`, `quality`, `window`,
   `zoom` (a click on them still opens their menu), `patientName`, `patientId`, `patientBirthDate`, `studyDate`,
   `studyDescription`, `accession`. A prior's date, the registration, the link group and the fusion note always stay, and so
