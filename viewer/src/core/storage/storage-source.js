@@ -1233,10 +1233,12 @@ export class StorageStudySource extends WasmStudySource {
   }
 
   // A record out of a prepared index gets its file. It is the object that the index describes: what the host says after it
-  // gave the file is asked for, and another content is another record.
+  // gave the file is asked for, and another content is another record. One without a file whose entry is being looked at again
+  // (another request couldn't get it) can't be read now: whoever asks tries again after that (_run).
   async _openFile(record) {
-    if (!record.owner || record.readable || !record.owner.entry.indexed) return;
+    if (!record.owner || record.readable) return;
     const { link, entry } = record.owner;
+    if (!entry.indexed) throw link.closed ? closedError() : coded(STORAGE_FAILED, "its file could not be read");
     const open = async () => {
       let readable = null;
       try {

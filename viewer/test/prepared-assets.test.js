@@ -335,6 +335,41 @@ test("a file that can't be had after its index was used: the image says so, and 
   assert.equal(source.instanceState(studyUid, objects[0].sop).state, "complete");
 });
 
+test("a file that can't be had for a moment fails no other request for the image, whatever each of them waits for", async () => {
+  const stored = await K.storedStudy(compressedStack());
+  const { storage, study, studyUid, objects: [first] } = stored;
+  study.prepared.add(...(await K.preparedOf(stored)).filter((a) => a.key.kind === "index"));
+  const source = openSource(storage, studyUid);
+  await source.ready;
+  await K.until(() => source.studyState(studyUid).done, "the study");
+  let asks = 0;
+  study.before = async (call) => {
+    if (call !== "readable") return;
+    asks += 1;
+    if (asks === 1) throw new Error("busy");
+    await K.tick(100); // the next look at the file takes its time
+  };
+  // The image waits for the store, until the picture's file has failed and is to be looked at again.
+  let answer;
+  study.prepared.before = (call, key) => (call === "get" && key.kind === "frames" && !answer ? new Promise((go) => (answer = go)) : undefined);
+  const entry = source._links.get(studyUid).link.catalog.entries.get(first.sop);
+  const image = K.image(source, first);
+  await K.until(() => answer, "the store is asked for the image");
+  let sawLost = false;
+  const run = source._askHeaderAgain;
+  source._askHeaderAgain = function (e) {
+    run.call(this, e);
+    if (e !== entry || sawLost || e.indexed) return;
+    sawLost = true;
+    answer();
+  };
+  const picture = source.wsRequest("studies.render", { studyInstanceUID: studyUid, seriesInstanceUID: first.series, sopInstanceUID: first.sop, frameIndex: 0, viewportWidth: 220, viewportHeight: 120, format: "jpeg" });
+  const all = await Promise.allSettled([image, picture]);
+  assert.ok(sawLost);
+  assert.deepEqual(all.map((r) => r.reason && `${r.reason.code}: ${r.reason.message}`), [undefined, undefined]);
+  assert.equal(source.instanceState(studyUid, first.sop).state, "complete");
+});
+
 test("assets that come while the study is open are used for what hasn't been decoded", async () => {
   const stored = await K.storedStudy(compressedStack());
   const { storage, study, studyUid, objects } = stored;

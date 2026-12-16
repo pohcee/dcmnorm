@@ -182,3 +182,37 @@ test("assets that come while the study is open: what is shown stays, and what is
   const asked = await page.evaluate(() => window.__s.study.prepared.asked);
   expect(asked.filter((key) => key.kind === "frames").map((key) => key.uid)).toContain(moved[0].sop);
 });
+
+for (const times of [1, 8]) {
+  test(`an image whose file can't be had ${times === 1 ? "once" : `${times} times`} after its index was used: the pane shows it by itself`, async ({ page }) => {
+    test.setTimeout(90000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    page.on("console", (message) => message.type() === "error" && errors.push(message.text()));
+    const { "a grey stack": grey } = await studies();
+    await store(page, grey.objects);
+    await page.evaluate(async (times) => {
+      const s = window.__s;
+      s.study.prepared.add(...(await s.prepare()).filter((a) => a.key.kind === "index"));
+      // The pane's images wait for the store until the file has been refused to the series list's picture, and then go on at
+      // once, while the file is looked at again.
+      s.refused = 0;
+      s.study.prepared.before = async (call, key) => {
+        for (let i = 0; call === "get" && key.kind === "frames" && !s.refused && i < 100; i += 1) await new Promise((resolve) => setTimeout(resolve, 2));
+      };
+      s.study.before = async (call) => {
+        if (call !== "readable") return;
+        if (s.refused < times) {
+          s.refused += 1;
+          throw new Error("busy");
+        }
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      };
+      await s.open();
+    }, times);
+    await expect(page.locator("#viewer .hud-quality").first()).toHaveText(/lossless/i, { timeout: 45000 });
+    await expect.poll(() => page.evaluate(() => globalThis.DV.viewportGrid.controllers[0].showsItsContent), { timeout: 15000 }).toBe(true);
+    expect(await page.evaluate(() => [window.__s.refused, window.__s.study.prepared.asked.some((key) => key.kind === "index"), window.__s.level() !== null])).toEqual([times, true, true]);
+    expect(errors.filter((text) => /WorkerReadable/.test(text))).toEqual([]);
+  });
+}
