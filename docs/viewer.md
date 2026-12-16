@@ -250,11 +250,11 @@ On a coded failure the page also shows the message, and the pickers stay hidden.
 The prior a hanging protocol shows is the most recent earlier study of the same kind of modality and body region.
 
 Spine studies also have levels: cervical, thoracic, lumbar (with the sacrum and coccyx), or all of them for a whole
-spine or scoliosis study. The level comes from the study description and Body Part Examined, and counts only when every
-word of the description is known: levels, their short forms (CERV, THOR, C/T SPINE) and the usual words of study names,
-such as contrast, views and sides. Two spine studies whose levels are both known have to share one, so a lumbar spine is
-never hung beside a cervical one; a study whose level isn't certain is never refused for it, but comes after an earlier
-study of the same level.
+spine or scoliosis study. Two spine studies that both name a level, in the study description or Body Part Examined, by
+name, abbreviation or vertebra, have to share one: a lumbar spine is never hung beside a cervical one. A word that
+could be a level written short or wrongly ("CERVICAL SPINE/THRC") leaves the study's level open: it's never refused
+for it, but comes after an earlier study of the same level. Any other word, or a Body Part Examined that isn't a spine
+level, makes no difference.
 
 "Spine complete" is the whole spine where the description names no level; on radiographs, a level in Body Part Examined
 wins over it.
@@ -309,8 +309,8 @@ output.
 `selectPrior(current, related)` gives the prior's summary, or `null` (see [Prior studies](#prior-studies)).
 `validate(protocol)` gives `{ valid, errors }`, and `describe(protocol)` one line of text.
 
-`viewer/src/hanging/vectors.json` has inputs with their expected answers (`spineLevels`, `priors`, `planOpen`), for a
-host that checks code of its own against these rules.
+`viewer/src/hanging/vectors.json` has inputs with their expected answers (`spineLevels`, `priors`, `planOpen`) and names
+of one spine level (`spineNames`), for a host that checks code of its own against these rules.
 
 ## Saving
 
