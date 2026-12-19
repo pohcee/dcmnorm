@@ -71,3 +71,32 @@ test("the metadata that is being read again is waited for, for a while", async (
   }
   picture.end();
 });
+
+test("what reading the file adds to the host's header isn't a correction; what the host corrects is", async (t) => {
+  let version = "h1";
+  studyViews.headerVersion = () => version;
+  t.after(() => (studyViews.headerVersion = () => ""));
+  const controller = pane();
+  const { metadata } = controller.studyEntry;
+  const header = { PatientID: "P1", StudyDescription: "CHEST", RedPaletteColorLookupTableData: { vr: "OW", BulkDataURI: "x" } };
+  const withB = (b) => ({ ...metadata, instances: { ...metadata.instances, b } });
+  controller.studyEntry.metadata = withB(header);
+  const picture = watchPicture(controller);
+  const read = { ...header, FileMetaInformationVersion: "AAE=", MediaStorageSOPInstanceUID: "b", ImplementationClassUID: "1.2", PixelData: { vr: "OW" }, RedPaletteColorLookupTableData: { vr: "OW", InlineBinary: "AAA=" }, BurnedInAnnotation: "NO" };
+  controller.studyEntry.metadata = withB(read);
+  assert.equal(await picture.outdated(), "");
+  controller.studyEntry.metadata = withB({ ...read, StudyDescription: "HEAD" });
+  assert.equal(await picture.outdated(), CORRECTED, "a value that is another");
+  controller.studyEntry.metadata = withB(without(read, "StudyDescription"));
+  assert.equal(await picture.outdated(), CORRECTED, "a value that was removed");
+  version = "h2";
+  controller.studyEntry.metadata = withB({ ...header, BodyPartExamined: "HEAD" });
+  assert.equal(await picture.outdated(), CORRECTED, "another header that says more");
+  controller.studyEntry.metadata = withB(header);
+  assert.equal(await picture.outdated(), "", "another header that says the same");
+  picture.end();
+});
+
+function without(object, ...names) {
+  return Object.fromEntries(Object.entries(object).filter(([name]) => !names.includes(name)));
+}

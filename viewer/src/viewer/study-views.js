@@ -36,10 +36,13 @@
     },
     list: () => [...views.values()],
     /**
-     * (studyUid, sops) -> {done: Promise, isKnown} while the study's metadata doesn't have the host's latest word on these
-     * instances, else null (StudyArrival sets it; isKnown: there is another word, it isn't only being asked for).
+     * (studyUid, sops, asked) -> {done: Promise, isKnown, isUntold} while the study's metadata doesn't have the host's latest word on
+     * these instances, else null (StudyArrival sets it; isKnown: there is another word, it isn't only being asked for; isUntold:
+     * the host told that there is one, and hasn't said it). asked: {}, the same one for each question about one picture.
      */
     rereading: () => null,
+    /** (studyUid, sop) -> which version of the host's header the instance's metadata is of; "" without one (StudyArrival). */
+    headerVersion: () => "",
     /** what: "replaced" | "reread". One that throws keeps none of the others from being told. */
     tell(what, change) {
       if (what === "replaced" && DV.picturesReplaced) DV.picturesReplaced(change.sops); // pictures that are on their way

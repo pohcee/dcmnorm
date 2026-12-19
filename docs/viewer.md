@@ -1251,7 +1251,9 @@ re-opens it as editable work.
 A picture that is saved (Save as DICOM, Save Image, Save Movie) is of the images as they are when it is stored. Over a host's
 storage one of them can be replaced, withdrawn or corrected while you give your name or the picture is made, or before
 "Download instead". Nothing is stored or downloaded then, and the status line says "Not saved" and why; save it again from
-what the pane shows now.
+what the pane shows now. The same when the host has told of a change in the study and doesn't say within 5 s what it is:
+"Not saved: the storage told of a change in this study and hasn't said yet what changed". Try again in a moment; once the host
+answers, saving works again. Details that only the file has, read after the host's header, are no correction.
 
 **Where the files go.**
 - **DirectorySink** (Chromium, a folder opened through the folder picker or dropped as a folder): each object is written to

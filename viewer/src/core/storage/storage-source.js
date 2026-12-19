@@ -27,7 +27,7 @@
 //   studyState(studyUid)       storage-index.js studyState(), or null for a study that isn't open
 //   instanceState(studyUid, sop)   storage-index.js stateOf(), and `headed`: its row is made of its current header, not only
 //                              of what the storage says (what a report says is in its header alone)
-//   changing(studyUid, sops)   whether the host's latest word on these instances is yet to be applied, and when
+//   changing(studyUid, sops, asked)   whether the host's latest word on these instances is yet to be applied, and when
 //   contentVersion(studyUid, seriesUid, sop?)  a text that changes when what was decoded from the instance is no longer its
 //                              content ("" until then; without studyUid: in whichever study it is); without sop: from the series, or when its list of instances changes
 //   arrived(studyUid, sop, frameIndex?)        whether a request for that frame (without one: the whole object) needs no waiting
@@ -66,6 +66,7 @@ export const STORAGE_CAPABILITIES = Object.freeze(["textureFirst", "metadata", "
 
 const TIMING = Object.freeze({
   poll: 5000, // changes() without an event, while something is still to come
+  retry: 1000, // changes() again after it failed, while a picture that is being saved waits for it
   idle: 60000, // and when nothing is
   answer: 30000, // a call of the host that takes longer is taken for lost
   gather: 400, // between two "studychanged" that are not urgent
@@ -169,6 +170,9 @@ class StudyLink {
     this.catalog = new StudyCatalog(studyUid);
     this.waiters = new Set();
     this.hinted = -1; // the highest revision an event told of
+    this._unnumbered = { heard: 0, answered: 0 }; // events that named no revision
+    this._answers = 0; // calls of changes() that answered or failed
+    this._onAnswer = new Set(); // what waits for the next one
     this.lost = false;
     this._syncing = null;
     this._again = false;
@@ -281,6 +285,7 @@ class StudyLink {
     if (event.type !== "changed") return;
     const revision = Number(event.revision);
     if (revision > this.hinted) this.hinted = revision;
+    if (!Number.isFinite(revision)) this._unnumbered.heard += 1;
     // An event of something that is applied already is an old one. During a call it is only noted: however many come, the
     // next call is one.
     if (!Number.isFinite(revision) || (this.hinted > this.catalog.revision && !this._syncing)) this.sync();
@@ -298,9 +303,16 @@ class StudyLink {
       do {
         this._again = false;
         since = this.catalog.revision;
-        const changes = await this._ask(() => this.handle.changes(since));
+        const { heard } = this._unnumbered;
+        let changes;
+        try {
+          changes = await this._ask(() => this.handle.changes(since));
+        } finally {
+          this._answered();
+        }
         if (this.closed) return;
         this._applied(this.catalog.applyChanges(changes));
+        this._unnumbered.answered = heard;
       } while (!this.closed && (this._again || (this.hinted > this.catalog.revision && this.catalog.revision > since)));
     };
     this._syncing = run()
@@ -402,11 +414,32 @@ class StudyLink {
     this.source._emit("studychanged", { studyUid: this.studyUid, ...told });
   }
 
-  changing(sops) {
+  _answered() {
+    this._answers += 1;
+    for (const resolve of this._onAnswer) resolve();
+    this._onAnswer.clear();
+  }
+
+  // The next answer of changes() (or failure), asked for again soon after one that failed. While events come one after the other
+  // a sync() goes on calling: what waits doesn't wait for its end.
+  _answer() {
+    if (this._syncing) return new Promise((resolve) => this._onAnswer.add(resolve));
+    this._soon = this._soon || new Promise((resolve) => setTimeout(resolve, this.source.timing.retry)).then(() => {
+      this._soon = null;
+      this.sync();
+      return this._syncing ? this._answer() : undefined;
+    });
+    return this._soon;
+  }
+
+  changing(sops, asked) {
     if (this.closed) return null;
+    const of = asked[this.studyUid] = asked[this.studyUid] || { revision: this.hinted, events: this._unnumbered.heard, answers: this._answers };
     const isStale = (entry) => !!entry && (entry.headerStale || (!!entry.dicom && (entry.laying || entry.reading)));
     if (sops.some((sop) => isStale(this.catalog.entries.get(String(sop))))) return { done: this.next({}), isKnown: true };
-    if (this._syncing) return { done: this._syncing, isKnown: false };
+    if (of.revision > this.catalog.revision || of.events > this._unnumbered.answered) return { done: this._answer(), isKnown: true, isUntold: true };
+    // A call that runs is only waited for until it answers.
+    if (this._syncing && this._answers === of.answers) return { done: this._answer(), isKnown: false };
     if (!this._news.any) return null;
     this._send();
     return { done: Promise.resolve(), isKnown: true };
@@ -901,6 +934,7 @@ class StudyLink {
       console.error("[storage-source] the storage's close threw", error);
     }
     this.handle = null;
+    this._answered();
     this.wake();
     this.waiters.clear();
     this.prepared.close();
@@ -1733,11 +1767,20 @@ export class StorageStudySource extends WasmStudySource {
 
   /**
    * For what must not be given away with an older word of the host on the instances `sops`: null when the latest one that was
-   * told of is applied, else {done: a Promise of the next step towards it, isKnown: whether there is another word}.
+   * told of is applied, else {done: a Promise of the next step towards it, isKnown: whether there is another word, isUntold:
+   * whether the host has only told that there is one}. `asked`: an object that the caller gives with each question about one
+   * picture, {} at first: what the host tells of after the first one isn't waited for, a study that arrives has always more.
    */
-  changing(studyUid, sops) {
+  changing(studyUid, sops, asked = {}) {
     const link = this._openLink(studyUid);
-    return link ? link.changing([...sops]) : null;
+    return link ? link.changing([...sops], asked) : null;
+  }
+
+  /** Which of the host's headers the metadata of the instance is made of: its headerContent, "" without one. */
+  headerVersion(studyUid, sop) {
+    const link = this._openLink(studyUid);
+    const entry = link && link.catalog.entries.get(String(sop || ""));
+    return (entry && entry.headerOf) || "";
   }
 
   /** Whether a header of the study is here: what it says of the patient is known then. */

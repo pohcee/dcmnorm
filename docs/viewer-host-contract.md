@@ -182,6 +182,11 @@ interface StudyChanges {
 - `changes` MAY throw three codes. `DV_ACCESS_DENIED` and `DV_STUDY_NOT_FOUND` are the host's last word: the viewer ends the
   session at once, as on `revoked` with the reason `access`, whichever study of the session they are about (the open one or a
   prior). Everything that may pass MUST be `DV_STORAGE_FAILED`; the viewer keeps what it shows and asks again.
+- A picture of the study's images does not leave the viewer while it knows of a change that it hasn't applied: an event told of
+  a later revision than it has, and `changes` hasn't answered with it. This holds for Save as DICOM, Save Image, Save Movie,
+  "Download instead", a key image's picture and `view.capture`. The viewer asks again after a `changes` that failed and waits up to
+  5 s, then gives nothing (`capture`: null) and tells the reader why. Saving measurements, key images and reports is not held up:
+  they carry no pixels. What a later event tells of is not waited for, so a study that keeps arriving doesn't hold a picture up.
 - A host that cleared its storage MUST send `revoked` with the reason `storage-cleared`. If that event was lost, all that the
   viewer learns is that `changes` refuses the study, and it can't tell its reader more than `access`.
 
@@ -559,7 +564,8 @@ before("close" | "change-study", async () => boolean | string);   // false or a 
 - An extension that throws is switched off and reported. It can't take the images with it. A rejected promise counts, and so does no
   answer to `before` within 5 seconds, and its `text`s and `when`s taking more
   than 50 ms together, three times running.
-- `view.capture(place)` is a picture of that place, or null when the pane doesn't show it any more.
+- `view.capture(place)` is a picture of that place, or null when the pane doesn't show it any more, or when one of its images
+  changes, or may have changed, while it is made (3.2).
 - `session.close()` resolves with false when the reader stays; `session.close({ ask: false })` asks nobody.
 
 ## 10. Saving and persistent objects
