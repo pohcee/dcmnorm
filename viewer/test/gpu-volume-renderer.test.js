@@ -167,3 +167,31 @@ test("a plane fills the canvas as an image of its size would, whatever the canva
   // Without a size nothing is drawn: the canvas's own pixels are not a place in the pane.
   assert.throws(() => gpuPlaneSpacing({ width: 200, height: 100 }, { spacingMm: 2 }), /view/);
 });
+
+test("the window's context for the next study: every texture of the one before is deleted, its drawing buffer and uploads go", () => {
+  const { GpuSharedContext } = require("../src/viewer/gpu-volume-renderer.js");
+  const deleted = [];
+  const shared = Object.create(GpuSharedContext.prototype);
+  const gl = new Proxy({ deleteTexture: (texture) => deleted.push(texture) }, { get: (target, name) => (name in target ? target[name] : () => ({})) });
+  Object.assign(shared, { gl, lost: false, epoch: 3, renderers: new Set(), canvas: { width: 1024, height: 768 } });
+  shared.registry = new GpuTextureRegistry({ destroy: (texture) => gl.deleteTexture(texture) });
+  const pane = {};
+  shared.registry.insert("a", { kind: "frame", texture: "ta", meta: {} }, pane);
+  shared.registry.insert(null, { kind: "stack", texture: "tb", meta: {} }, pane);
+  const pending = shared.registry.beginPending("c", "frame", pane);
+  let waited = "waiting";
+  pending.ready.then((value) => (waited = value));
+  assert.equal(shared.renew(), true);
+  assert.deepEqual(deleted.sort(), ["ta", "tb"]);
+  assert.equal(shared.registry.get("a"), null);
+  assert.deepEqual([shared.canvas.width, shared.canvas.height, shared.epoch], [1, 1, 4]);
+  return Promise.resolve().then(() => assert.equal(waited, null));
+});
+
+test("a context that is lost, or still drawn into, is not kept for the next study", () => {
+  const { GpuSharedContext } = require("../src/viewer/gpu-volume-renderer.js");
+  for (const [lost, renderers] of [[true, new Set()], [false, new Set([{}])]]) {
+    const shared = Object.assign(Object.create(GpuSharedContext.prototype), { lost, renderers, epoch: 0, canvas: { width: 8, height: 8 }, registry: new GpuTextureRegistry() });
+    assert.equal(shared.renew(), false);
+  }
+});

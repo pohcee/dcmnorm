@@ -2416,6 +2416,27 @@ class GpuSharedContext {
     GPU_CONTEXT_STATS.released++;
   }
 
+  // The viewer goes on with another study: the document's context and its programs stay, nothing of the study before
+  // does (renew). One that can't be renewed goes, as with release.
+  static renew(doc) {
+    const shared = GPU_SHARED_CONTEXTS && GPU_SHARED_CONTEXTS.get(doc);
+    if (shared && !shared.renew()) GpuSharedContext.release(doc);
+  }
+
+  // Every texture is deleted, an upload on its way stops (epoch), and the drawing buffer is a new, empty one. -> false
+  // when the context is lost, or a pane still draws into it: then it can't be.
+  renew() {
+    if (this.lost || this.renderers.size) return false;
+    this.epoch++;
+    for (const entry of [...this.registry._keyed.values(), ...this.registry._unkeyed]) {
+      if (entry.texture) this.gl.deleteTexture(entry.texture);
+    }
+    this.registry.clear();
+    this.canvas.width = 1;
+    this.canvas.height = 1;
+    return true;
+  }
+
   constructor(doc) {
     this.document = doc;
     this.canvas = doc.createElement("canvas");
