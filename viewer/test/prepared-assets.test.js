@@ -1405,7 +1405,9 @@ for (const [what, createWorker] of [["can't be started", none], ["never come", s
     assert.equal(state().state, "arriving");
     if (createWorker === silent) return; // given up after a minute
     const { state: now, error } = await K.until(() => state().error && state(), "what is missing");
-    assert.deepEqual([now, error.retrying], ["failed", true]);
+    assert.deepEqual([now, error.retrying, error.code], ["failed", true, "DV_WORKERS_UNAVAILABLE"]);
     assert.match(error.message, /^no decode worker could be started/);
+    const { failures } = source.studyState(studyUid);
+    assert.deepEqual(failures.map((f) => f.code), ["DV_WORKERS_UNAVAILABLE"]);
   });
 }

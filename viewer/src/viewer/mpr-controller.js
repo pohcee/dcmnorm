@@ -116,6 +116,8 @@ const MPR_VOLUME_VIEW = "3d";
 // How long a failed reload of the selected series' GPU volume waits before a draw tries it again (ms).
 const MPR_VOLUME_RELOAD_BACKOFF_MS = 5000;
 // The standard planes a pane can show (MprController.setView), besides "oblique" (a rotated plane) and "3d".
+// Why a volume could not be had when the viewer's decode workers aren't there (as a pane says of an image).
+const NO_DECODER = "the viewer's own files are missing. Check the connection, then choose the view again";
 const MPR_PLANE_VIEWS = Object.freeze(["axial", "coronal", "sagittal"]);
 // The uncropped box (volume-view.js vrFullCrop; here too so a page without that module can construct the controller).
 const mprFullCrop = () => ({ min: [0, 0, 0], max: [1, 1, 1] });
@@ -342,7 +344,8 @@ class MprController {
         this._markVolumeUnsupported(seriesInfo);
         this.controller.setStatusText(`3D is not available for this series: ${error.message || "its volume cannot be built"}`);
       } else {
-        this.controller.setStatusText("3D could not load this series' volume");
+        const reason = this._failureReason(seriesInfo, error);
+        this.controller.setStatusText(`3D could not load this series' volume${reason ? `: ${reason}` : ""}`);
       }
       this._leaveVolumeRendering();
       return false;
@@ -2300,6 +2303,8 @@ class MprController {
   // them failed; what a decoder said is in the console.
   _failureReason(seriesInfo, error) {
     const { source, studyEntry } = this.controller;
+    // The viewer's decoder isn't there: nothing is wrong with the images.
+    if (error && error.code === "DV_WORKERS_UNAVAILABLE") return NO_DECODER;
     if (!source || typeof source.studyState !== "function") return (error && error.message) || "";
     if (!seriesInfo || !studyEntry) return "";
     const study = source.studyState(studyEntry.studyInstanceUID);

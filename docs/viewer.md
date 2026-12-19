@@ -819,7 +819,9 @@ browser lets go of scripts that had arrived and can't get them again while they 
 
 With a storage that has the prepared index of a series, the study opens without waiting for a decode worker, and what is
 prepared is drawn. The workers start meanwhile. An image that needs one when none can be started says so in its pane, and
-is asked for again when it is next shown.
+is asked for again when it is next shown. An instance that can't be read for want of one is failed with
+`DV_WORKERS_UNAVAILABLE`, not the storage's code, and is tried again; a plane or 3D that can't be built for that reason goes
+back to the stack and the status line says why.
 
 Only silence has a limit. A slow line that keeps delivering opens the study however long it takes, and the page says so
 meanwhile ("Loading the viewer...", with the megabytes of the wasm file). A read of the study's files has no limit either:

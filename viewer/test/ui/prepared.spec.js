@@ -410,3 +410,14 @@ test("one image isn't prepared and the workers are refused: the study opens, tha
   await shows(page);
   expect(await page.evaluate(() => globalThis.DV.viewportGrid.controllers[0].selectedSeriesImageIndex)).toBe(1);
 });
+
+for (const view of ["coronal", "3d"]) {
+  test(`one image isn't prepared and the workers are refused: ${view} goes back to the stack and says why`, async ({ page, consoleErrors }) => {
+    consoleErrors.allow(/Failed to load resource|mpr/);
+    const workers = await openWithoutWorkers(page, "refuse", (kind, at) => kind === "volume" || (kind === "frames" && at === 1));
+    expect(workers.opened).toBe("opened");
+    await shows(page);
+    await page.evaluate((v) => globalThis.DV.viewportGrid.controllers[0].setMprView(v), view);
+    await expect(page.locator("#viewer #status-text")).toHaveText(/could not load this series' volume: the viewer's own files are missing/, { timeout: 8000 });
+  });
+}

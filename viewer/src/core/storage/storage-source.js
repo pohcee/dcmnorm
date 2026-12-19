@@ -629,8 +629,9 @@ class StudyLink {
     for (const part of [rest.slice(middle), rest.slice(0, middle)]) if (!this.closed && !round.down) await this._askThese(asked, part, round);
   }
 
-  _headerTroubled(entry, message) {
-    this.source._troubled(this, entry, { code: STORAGE_FAILED, message, retrying: true }, "headerTrouble");
+  // `code`: DV_STORAGE_FAILED, or DV_WORKERS_UNAVAILABLE where the viewer could not read it for want of a decode worker.
+  _headerTroubled(entry, message, code = STORAGE_FAILED) {
+    this.source._troubled(this, entry, { code, message, retrying: true }, "headerTrouble");
   }
 
   // Takes `dicom` as the entry's header if it is this instance's of this study, of the summary's patient. Nothing is made from
@@ -712,7 +713,9 @@ class StudyLink {
         this.source._laid(this, entry, result.metadata);
       } else {
         entry.headerStale = true;
-        this._headerTroubled(entry, (result.error && result.error.message) || "its header names no study, series or instance");
+        const { error } = result;
+        const code = error && error.code === WORKERS_UNAVAILABLE ? WORKERS_UNAVAILABLE : STORAGE_FAILED;
+        this._headerTroubled(entry, (error && error.message) || "its header names no study, series or instance", code);
       }
     });
     this._after();
