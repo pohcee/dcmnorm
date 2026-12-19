@@ -1192,7 +1192,8 @@ export class WasmStudySource {
       } finally {
         unwatch();
       }
-      // Not what the two series are any more (an image of them came, went or was replaced): run again on what they are now.
+      // Not what the two series are any more (an image of them came, went or was replaced, or a header says another side):
+      // run again on what they are now.
     }
   }
 
