@@ -13,7 +13,7 @@
 // the host says that all its bytes are there and the viewer has read its header out of them, and a study only when its
 // listing is complete and every instance is complete (or was removed).
 
-import { DATA_DAMAGED, STORAGE_FAILED } from "../../errors.js";
+import { DATA_DAMAGED, STORAGE_FAILED, WORKERS_UNAVAILABLE } from "../../errors.js";
 
 const BYTES = new Set(["none", "partial", "complete", "failed", "removed"]);
 const HELD = new Set(["partial", "complete"]);
@@ -200,20 +200,34 @@ export class StudyCatalog {
     return entry.undecoded && !of.error && of.state !== "removed" ? { state: "failed", error: entry.undecoded.error } : of;
   }
 
+  /**
+   * Whether trying again can help now, for a failed entry: the viewer itself could not read or decode it. What the host
+   * calls failed is the host's to bring, a damaged object stays that, and another patient's header has to be corrected.
+   */
+  canTry(entry) {
+    const { state, damage, trouble, headerTrouble, undecoded } = entry;
+    if (state.bytes === "removed" || state.bytes === "failed" || (state.bytes === "complete" && damage)) return false;
+    if (trouble || headerTrouble) return !entry.filePatient && !entry.strange && !entry.heldDicom && (trouble || headerTrouble).retrying;
+    return !!undecoded && undecoded.error.code === WORKERS_UNAVAILABLE;
+  }
+
   _tally(entries) {
-    const out = { total: 0, complete: 0, arriving: 0, failed: 0, removed: 0, failures: [] };
+    const out = { total: 0, complete: 0, arriving: 0, renewing: 0, failed: 0, removed: 0, failures: [] };
     for (const entry of entries) {
       const { state, error } = this.stateOf(entry);
       out[state] += 1;
+      if (state === "arriving" && entry.state.bytes === "complete" && entry.read === "complete") out.renewing += 1;
       if (state !== "removed") out.total += 1;
-      if (state === "failed") out.failures.push({ sop: entry.sop, series: entry.state.series, number: entry.record ? entry.record.metadata.InstanceNumber : undefined, ...error });
+      if (state === "failed") out.failures.push({ sop: entry.sop, series: entry.state.series, number: entry.record ? entry.record.metadata.InstanceNumber : undefined, ...error, ...(this.canTry(entry) ? { again: true } : {}) });
     }
     return out;
   }
 
   /**
    * {complete: boolean, listing, total, complete count..., failures, series: Map(series -> the same)}. `done` is true only for
-   * a study that the reader has all of. `total` is at least what the host expects.
+   * a study that the reader has all of. `total` is at least what the host expects. `renewing`: how many of `arriving`
+   * are here and only have their header read again. A failure with `again` is one that StorageSource.tryAgain can do
+   * something about.
    */
   studyState() {
     const bySeries = new Map();

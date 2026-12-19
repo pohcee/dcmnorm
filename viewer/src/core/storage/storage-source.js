@@ -31,6 +31,7 @@
 //   contentVersion(studyUid, seriesUid, sop?)  a text that changes when what was decoded from the instance is no longer its
 //                              content ("" until then; without studyUid: in whichever study it is); without sop: from the series, or when its list of instances changes
 //   arrived(studyUid, sop, frameIndex?)        whether a request for that frame (without one: the whole object) needs no waiting
+//   tryAgain(studyUid, seriesUid?)  the reader's "Try again": what the viewer failed on is asked for now -> how many
 //   demand(view)               what the panes show (demand.js), for the handles' demand() (section 4)
 //   loadCounts(studyUid)       {prepared, source, waited}: the frames that were made ready to show since the study was opened, each
 //                              one of each content once: out of a prepared asset, out of the file, and how many of them
@@ -445,6 +446,27 @@ class StudyLink {
     this._askLater = false;
     this._after();
     this.sync();
+  }
+
+  // The reader's "Try again", of a series or of the whole study: what the viewer failed on is asked for now and not
+  // with the next poll, and is on its way until it fails again. -> how many.
+  tryAgain(series) {
+    const { catalog } = this;
+    const failed = [...catalog.entries.values()].filter((e) => (!series || e.state.series === series) && catalog.stateOf(e).state === "failed" && catalog.canTry(e));
+    if (!failed.length) return 0;
+    for (const entry of failed) {
+      Object.assign(entry, { trouble: null, undecoded: null, retry: true, lookAgain: 0 });
+      if (entry.headerTrouble) Object.assign(entry, { headerTrouble: null, headerRetry: true, headerMisses: HEADER_MISSES });
+      if (!entry.dicom && !entry.headerIn && !this._asking) entry.dicomAsked = false;
+      this._news.failed.add(entry.sop);
+      if (!entry.record) this._news.layout = true;
+    }
+    this.source._forget(this);
+    this._news.any = this._news.urgent = true;
+    this._askLater = false;
+    this._after();
+    this.sync();
+    return failed.length;
   }
 
   // ---- prepared indexes ----------------------------------------------------------------------------------------------------
@@ -1764,6 +1786,12 @@ export class StorageStudySource extends WasmStudySource {
     if (!entry || link.catalog.reachable(entry).error) return false;
     const video = entry.record && isVideo(entry.record.metadata);
     return this._frames(entry, frameIndex == null || video ? null : [Math.max(0, Number(frameIndex) || 0)]);
+  }
+
+  /** Tries again what the viewer itself failed on, of one series or of the study -> how many images that are. */
+  tryAgain(studyUid, seriesUid = "") {
+    const link = this._openLink(studyUid);
+    return link ? link.tryAgain(String(seriesUid || "").split("#")[0]) : 0;
   }
 
   /** view() -> what the panes show (demand.js demandOf's): asked for when the host is told what is waited for. */
