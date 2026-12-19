@@ -280,6 +280,7 @@ const off = session.on("layout-changed", (state) => {});
   a prior), `"ready"` (a picture is shown, of whatever quality) or `"failed"` (the pane says what can't be shown). Of
   tiles it is of the whole page: `"failed"` with one that failed, else `"waiting"` with one that isn't here. A plane or
   a volume is `"waiting"` until it is drawn, with the `view` that was chosen last; it has no quality badge until then.
+  A pane that fails to follow a change of its images is blank and `"failed"` until the study has been read again.
   `"partial"` is not given yet.
 - `set(state)` lays out the screens it names and leaves the others. It ends the protocol, and the panes count as the
   reader's choice. Layouts are 1x1, 1x2, 1x3, 1x4, 2x2, 2x4 and 3x3 (rows x columns): anything else gets the smallest
@@ -1017,7 +1018,7 @@ and open `examples/extension/`.
 | `overlay.add({ corner, text(pane) })` | Text in a corner of every pane (`"tl"`, `"tr"`, `"bl"`, `"br"`), past the viewer's own there; `\n` starts another line. |
 | `view.state()` | What the active pane shows: `{ pane, study, series, sop, frame, window, layout }`. |
 | `view.open(reference)` | Shows it again in the active pane: any of `study`, `series`, `sop`, `frame`, `window`, or a `measurement` by its id. Resolves with whether it is shown. |
-| `view.capture(pane?)` | What a pane shows, as a PNG `Blob`, without the text in its corners: the active one, the one with that number, or a place as `view.state()` or `text` gave it. `null` without an image, when the pane doesn't show that image any more, and when the image or the patient's details were replaced, corrected or withdrawn before the picture was made. |
+| `view.capture(pane?)` | What a pane shows, as a PNG `Blob`, without the text in its corners: the active one, the one with that number, or a place as `view.state()` or `text` gave it. `null` without an image, when the pane doesn't show that image any more, and when the image or the patient's details were replaced, corrected or withdrawn before the picture was made, or may have been (the host told of a change and didn't say within 5 s what it is). |
 | `annotations.list()`, `keyImages.list()` | The measurements and the key images of the opened study. |
 | `before("close" \| "change-study", answer)` | Asked before the viewer closes, and before "Open..." leaves the study. `answer()` gives true, or `false` or a reason (or a promise of it): then the reader is asked, and can stay. |
 

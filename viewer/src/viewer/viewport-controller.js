@@ -972,6 +972,31 @@ class ViewportController {
     this._contentGone = true;
   }
 
+  // contentReplaced. One that fails leaves nothing of the old content on the screen as if it were current: the pane is blank,
+  // says so, and is drawn anew once the study is read again (arrivalChanged).
+  followReplaced(replaced) {
+    try {
+      this.contentReplaced(replaced);
+    } catch (error) {
+      this._contentGone = true;
+      const steps = [
+        () => this.mprController.active && this.mprController._handleGpuContextLost(),
+        () => this._blankPicture(),
+        () => this._document && this._blankDocument(),
+      ];
+      for (const step of steps) {
+        try {
+          step();
+        } catch (also) {
+          console.error("[viewer] a pane could not be emptied", also);
+        }
+      }
+      const text = "This view could not follow a change of its images. It is shown again once they are read again; or choose the series again.";
+      this._sayNotHere(text, "failed");
+      throw error;
+    }
+  }
+
   // tile-mode.js: why a tile's frame isn't here.
   _tileMissing(what, instance, frameIndex) {
     if (!this.source || typeof this.source.instanceState !== "function") return null;
@@ -7272,7 +7297,7 @@ if (DV.studyViews) {
       ".viewer-image", ".viewer-gpu-canvas", ".viewer-tile-canvas", ".tile-labels", ".viewer-pdf", ".viewer-sr", ".viewer-kos-caption", ".slide-hud",
       ".viewer-pr-annotations", ".viewport-crosshair-overlay", ".viewer-measurements", ".viewport-probe-value", ".viewport-orientation-cube", ".viewport-hud",
     ],
-    replaced: ({ grid, studyUid, sops }) => DV.eachPane(panesOf(grid, studyUid), "objects were replaced", (pane) => pane.contentReplaced(sops)),
+    replaced: ({ grid, studyUid, sops }) => DV.eachPane(panesOf(grid, studyUid), "objects were replaced", (pane) => pane.followReplaced(sops)),
     reread: ({ grid, studyUid, sops, metadata }) => DV.eachPane(panesOf(grid, studyUid), "the study changed", (pane) => pane.arrivalChanged(metadata ? null : sops)),
   });
   DV.studyViews.register({

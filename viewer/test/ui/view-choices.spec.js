@@ -203,3 +203,30 @@ test("an image that failed for good is fetched again after all: the pane says th
   await expect.poll(note).toBe("Image 1 of 5 has not arrived yet");
   expect(await seen(page)).toMatchObject({ view: "stack", ...AWAITED });
 });
+
+// A pane that fails to follow a replacement doesn't keep the old picture as if it were current.
+for (const view of ["coronal", "stack"]) {
+  test(`a ${view} pane that throws when its image is replaced shows nothing of the old one, and the new one once it is here`, async ({ page, consoleErrors }) => {
+    consoleErrors.allow(/a fault of this test|objects were replaced/);
+    await open(page);
+    await page.evaluate((v) => window.__s.choose(v), view);
+    await expect.poll(() => seen(page)).toEqual({ view, ...SHOWN });
+    const sop = await page.evaluate((v) => {
+      const s = window.__s;
+      const pane = window.DV.viewportGrid.controllers[0];
+      pane.contentReplaced = () => {
+        delete pane.contentReplaced;
+        throw new Error("a fault of this test");
+      };
+      const object = v === "stack" ? s.made.stack[0] : s.made.stack[2];
+      s.study.replace(s.synthetic.syntheticImage({ study: object.study, series: object.series, sop: object.sop, number: object.number || 1, levels: [220] }));
+      return object.sop;
+    }, view);
+    await page.waitForTimeout(500);
+    const meanwhile = await seen(page);
+    expect(meanwhile.state === "ready" && meanwhile.level, JSON.stringify(meanwhile)).toBe(false);
+    await page.evaluate((one) => window.__s.arrive(one), sop);
+    await expect.poll(() => seen(page)).toEqual({ view, ...SHOWN });
+    if (view === "stack") await expect.poll(() => page.evaluate(() => window.__s.level(0))).toBe(220);
+  });
+}
