@@ -1736,7 +1736,7 @@ Such a range is not a window that anybody set: a saved measurement or view of th
 - **Multi-window.** The viewer's own page has one window; more need a host
   (see [More than one screen](#more-than-one-screen)). Dialogs (metadata, saving, the histogram) and the status line are
   in the page's own window, also for a pane on another screen. `session.layout` doesn't set oblique planes, tiles or
-  zoom and window.
+  zoom and window; a pane with tiles that it sets to `"stack"` shows one image again.
 - **Thumbnails.** When a series' thumbnail is replaced while the page is open (a reload adds a THUMBNAIL level, a
   key image's picture changes), the earlier picture's object URL is not revoked: an image on the page may still show
   it. Each is one small JPEG, held until the page closes.

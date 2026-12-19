@@ -238,7 +238,11 @@ class LayoutState {
       onSelected();
       if (this._closed || controller.destroyed || controller.seriesIndex !== index) return;
       if (plane) await controller.setMprView(plane);
-      else if (wanted.sop) await this._showInstance(controller, wanted);
+      else {
+        // A stack is no page of tiles; tiles are the reader's to open.
+        if (wanted.view === "stack" && controller.tileMode && controller.tileMode.active) controller.setTileGrid("1x1");
+        if (wanted.sop) await this._showInstance(controller, wanted);
+      }
     } catch (error) {
       if (this._closed || controller.destroyed || error.name === "AbortError") return;
       console.warn("[layout] a pane could not show what was asked:", error.message);

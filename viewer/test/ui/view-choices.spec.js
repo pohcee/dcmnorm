@@ -258,3 +258,16 @@ for (const when of ["while the plane is shown", "before the plane is chosen"]) {
     expect((await probe(page)).source).toBe(true);
   });
 }
+
+test("layout.set() with a stack over a pane with tiles: the stack", async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => window.__s.choose("2x2"));
+  await expect.poll(() => seen(page)).toMatchObject({ view: "tiles" });
+  const state = await page.evaluate(async () => {
+    const { layout } = window.__s.session;
+    const now = layout.get();
+    return layout.set({ ...now, screens: now.screens.map((screen) => ({ ...screen, panes: screen.panes.map((pane) => ({ ...pane, view: "stack" })) })) });
+  });
+  expect(state.screens[0].panes[0].view).toBe("stack");
+  await expect.poll(() => seen(page)).toEqual({ view: "stack", ...SHOWN });
+});
