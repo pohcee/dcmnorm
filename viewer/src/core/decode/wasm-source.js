@@ -245,7 +245,8 @@ export class WasmStudySource {
    * maxVolumeBytes? (1 GiB: a volume's stored samples at 2 bytes a voxel, 4 when it is finished as f32), textureCacheBytes?,
    * compression? (accepted; textures here are never gzipped), createWorker? (tests), wasmModuleUrl? /
    * wasmModule? (the worker's dcmnorm-wasm), frameIndexCache? (a FrameIndexCache, or false; default createFrameIndexCache()
-   * where IndexedDB exists, else false).
+   * where IndexedDB exists, else false), pool? (createWorkers: workers that the source has for as long as it is open,
+   * in place of its own).
    */
   constructor(opts = {}) {
     this.kind = "wasm";
@@ -302,7 +303,8 @@ export class WasmStudySource {
       this._emit("progress", { phase: "load", bytes });
     };
     const createWorker = opts.createWorker || moduleWorkerFactory({ ...opts, onWasmProgress });
-    this._pool = createDecodePool({ workers: opts.workers, createWorker });
+    // opts.pool: workers that are the host session's (createWorkers), lent to this source.
+    this._pool = opts.pool ? opts.pool.lend(onWasmProgress) : createDecodePool({ workers: opts.workers, createWorker });
     this._pool.started.then(() => isLoading && this._emit("progress", { phase: "load", isDone: true }), () => {});
     this._videos = new LocalVideos({ pool: this._pool, createWorker, blobOf: opts.blobOf, wireFile, stats: this.stats, limit: () => this.wholeReadMaxBytes });
     this.ready = this._build(opts);
@@ -1246,6 +1248,26 @@ export class WasmStudySource {
   }
 }
 
+/**
+ * Decode workers that one source after the other can have (opts.pool): {lend(onWasmProgress?) -> the pool of one
+ * source, started, terminate()}. They load dcmnorm-wasm once; what a source leaves of its work ends with it
+ * (decode-pool.js lend). opts: workers?, createWorker?, wasmModuleUrl?, wasmModule?.
+ */
+export function createWorkers(opts = {}) {
+  let hear = null; // the progress of loading the module, for the source that has them now
+  const onWasmProgress = (bytes) => hear && hear(bytes);
+  const createWorker = opts.createWorker || moduleWorkerFactory({ ...opts, onWasmProgress });
+  const pool = createDecodePool({ workers: opts.workers, createWorker });
+  return {
+    started: pool.started,
+    lend(onWasmProgress = null) {
+      hear = onWasmProgress;
+      return pool.lend();
+    },
+    terminate: () => pool.terminate(),
+  };
+}
+
 /** A WasmSource over `opts.files` (see the constructor). `ready` resolves with the patients when the index pass is done. */
 export function createWasmSource(opts) {
   return new WasmStudySource(opts);
@@ -1263,4 +1285,4 @@ if (typeof globalThis !== "undefined" && !globalThis.__dvDecodePool) {
   });
 }
 
-if (typeof globalThis !== "undefined") globalThis.DVWasmStudySource = Object.freeze({ createWasmSource, WasmStudySource, LOCAL_CAPABILITIES, VIDEO_TRANSFER_SYNTAXES });
+if (typeof globalThis !== "undefined") globalThis.DVWasmStudySource = Object.freeze({ createWasmSource, createWorkers, WasmStudySource, LOCAL_CAPABILITIES, VIDEO_TRANSFER_SYNTAXES });

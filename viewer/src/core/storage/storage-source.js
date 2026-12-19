@@ -914,8 +914,8 @@ class StudyLink {
 
 export class StorageStudySource extends WasmStudySource {
   /**
-   * opts: storage (a StudyStorage), studyUid, timing? (TIMING, for tests), and WasmSource's workers?, createWorker?,
-   * wholeReadMaxBytes?, maxVolumeBytes?, textureCacheBytes?, wasmModuleUrl?, wasmModule?.
+   * opts: storage (a StudyStorage), studyUid, timing? (TIMING, for tests), and WasmSource's pool?, workers?,
+   * createWorker?, wholeReadMaxBytes?, maxVolumeBytes?, textureCacheBytes?, wasmModuleUrl?, wasmModule?.
    */
   constructor(opts = {}) {
     super({ ...opts, frameIndexCache: false });

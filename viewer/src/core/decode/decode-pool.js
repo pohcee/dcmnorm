@@ -83,11 +83,12 @@ function toError(payload) {
 
 /**
  * {run(op, msg, {priority, affinity, transfer}) -> Promise (with .jobId), cancel(jobId) -> boolean,
- * raise(jobId, priority) -> boolean, pendingCount(), size, started, terminate()}. `createWorker(index)` makes one worker
- * (called `workers` times, up front, and for a worker that has to be replaced). `started`: a Promise, resolved by the first
- * worker that is there, rejected (DV_WORKERS_UNAVAILABLE) when there is none. start: WORKER_START's fields, and clock
- * ({setTimeout, clearTimeout}). limitOf(op): how long a worker may say nothing at a job, in ms. onBroken(): the owner
- * sees to a worker that broke: it isn't replaced, and its job fails at once.
+ * raise(jobId, priority) -> boolean, pendingCount(), size, started, terminate(), lend() -> the same over one owner's
+ * jobs}. `createWorker(index)` makes one worker (called `workers` times, up front, and for a worker that has to be
+ * replaced). `started`: a Promise, resolved by the first worker that is there, rejected (DV_WORKERS_UNAVAILABLE) when
+ * there is none. start: WORKER_START's fields, and clock ({setTimeout, clearTimeout}). limitOf(op): how long a worker
+ * may say nothing at a job, in ms. onBroken(): the owner sees to a worker that broke: it isn't replaced, and its job
+ * fails at once.
  */
 export function createDecodePool({ workers, createWorker, start = {}, limitOf = limitOfOp, onBroken = null } = {}) {
   const { tries, pauseMs, limitMs, clock } = { ...WORKER_START, clock: CLOCK, ...start };
@@ -300,9 +301,61 @@ export function createDecodePool({ workers, createWorker, start = {}, limitOf = 
     }
   }
 
-  return {
+  const closed = () => toError({ code: "LOCAL_SOURCE_CLOSED", message: "the local source is closed" });
+
+  // A view of the pool for one owner (a study): the same functions, over its own jobs. Its terminate() ends those jobs
+  // alone; a worker that is at one of them is ended and started anew, the others stay, with their module loaded.
+  function lend() {
+    const own = new Set(); // job ids
+    let ended = false;
+    const view = {
+      size: count,
+      started,
+      run(op, msg, opts) {
+        if (ended) {
+          const refused = Promise.reject(closed());
+          refused.jobId = 0;
+          return refused;
+        }
+        const promise = pool.run(op, msg, opts);
+        own.add(promise.jobId);
+        const forget = () => own.delete(promise.jobId);
+        promise.then(forget, forget);
+        return promise;
+      },
+      cancel: (id) => own.has(id) && pool.cancel(id),
+      raise: (id, priority) => own.has(id) && pool.raise(id, priority),
+      pendingCount: (predicate = () => true) => pool.pendingCount((job) => own.has(job.id) && predicate(job)),
+      terminate() {
+        if (ended) return;
+        ended = true;
+        for (const id of own) {
+          const job = jobs.get(id);
+          if (!job) continue;
+          jobs.delete(id);
+          for (const list of [shared, ...slots.map((s) => s.queue)]) {
+            const at = list.indexOf(job);
+            if (at >= 0) list.splice(at, 1);
+          }
+          const slot = slots.find((s) => s.current === job);
+          if (!job.cancelled) job.reject(closed());
+          job.cancelled = true;
+          if (!slot || terminated) continue;
+          slot.current = null;
+          endWorker(slot);
+          begin(slot, tries);
+        }
+        own.clear();
+        dispatch();
+      },
+    };
+    return view;
+  }
+
+  const pool = {
     size: count,
     started,
+    lend,
     run(op, msg = {}, { priority, affinity, transfer } = {}) {
       seq += 1;
       const id = seq;
@@ -364,4 +417,5 @@ export function createDecodePool({ workers, createWorker, start = {}, limitOf = 
       sayNone(toError({ code: "LOCAL_SOURCE_CLOSED", message: "the local source is closed" }));
     },
   };
+  return pool;
 }
