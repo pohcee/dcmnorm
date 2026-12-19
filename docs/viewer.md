@@ -1651,6 +1651,12 @@ corrected; Enter no longer accepts it then, and where the two state different si
 - **Rigid registration (6-DOF)** in the line's menu runs it again from the present transform and shows a preview: Enter
   accepts it, Esc rejects it. Enter doesn't accept a poor one.
 
+Over a host's storage every image of the two series is read first; those that aren't there yet are asked for, and the line says
+**Registering** meanwhile. When an image of either series comes, goes or is replaced while a run is on, or a header is corrected
+so that what it says of the side is another, the run ends and starts again on the series as they are then. A source that
+can't register (one with its own decode workers and no registration worker) offers neither "Register automatically" nor
+"Rigid registration"; Adjust registration and Re-sync are still there.
+
 The viewer prefers "Not aligned" to an alignment that may be wrong. dcmnorm registers from a few starts of its own, but
 these can begin in nearly the same place, when both scans have their middle at the scanner's zero, so that they agree says
 little. The viewer therefore runs it again from 40, 80 and 120 mm above and below the result, and twice the other way round

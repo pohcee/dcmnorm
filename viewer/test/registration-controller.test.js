@@ -921,3 +921,17 @@ test("a source that says whose studies these are is believed, whatever their hea
     if (!same) assert.match(r.hud(), /patient not confirmed/);
   }
 });
+
+test("a source that can't register: neither Register automatically nor Rigid registration is offered, and nothing is asked", async () => {
+  const r = rig();
+  r.grid.source.can = () => false;
+  r.registration.update();
+  await tick();
+  const items = r.registration.menuState(r.prior).items;
+  for (const id of ["auto", "rigid"]) assert.equal(items.find((item) => item.id === id).disabled, true, id);
+  assert.equal(items.find((item) => item.id === "adjust").disabled, false);
+  r.registration.perform("rigid", r.prior);
+  r.registration.perform("auto", r.prior);
+  await tick();
+  assert.equal(r.asked.length, 0);
+});

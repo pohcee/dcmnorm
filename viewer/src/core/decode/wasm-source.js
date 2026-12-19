@@ -1169,6 +1169,36 @@ export class WasmStudySource {
   // image records go there as they are, and their files are read and decoded there.
   async _register(entry, payload) {
     const { fixed, moving, mode, initialMatrix, sameSide, midline, priority } = registrationRequest(payload);
+    for (let attempt = 0; ; ) {
+      if (entry.cancelled) throw cancelledError();
+      const { records, isNow, watch } = await this._registrationSides(entry, [fixed, moving]);
+      // The files a series is made of name it for the worker: a study can gain images.
+      const [a, b] = records.map((list) => registrationSeries(list, list.map((r) => r.id).join(" "), { isVideo }));
+      checkSide(a, b, { mode, sameSide, midline }); // before anything is read
+      const used = new Map(records.flat().map((r) => [r.id, r.frameIndex]));
+      const message = { fixed: a, moving: b, mode, initialMatrix, sameSide, midline, wholeReadMaxBytes: this.wholeReadMaxBytes };
+      const run = this._registrar.run(message, { priority });
+      entry.registration = run;
+      const unwatch = watch(() => run.cancel());
+      try {
+        const result = await run.promise;
+        if (isNow()) return { mode, ...result, fixed, moving };
+      } catch (error) {
+        if (entry.cancelled || isNow()) {
+          const stale = error && error.code === "FRAME_SPAN_INVALID" && used.has(error.fileId);
+          if (!stale || attempt > 0 || !(await this._reindexOnce(this._recordOf(error.fileId), used.get(error.fileId)))) throw error;
+          attempt += 1;
+        }
+      } finally {
+        unwatch();
+      }
+      // Not what the two series are any more (an image of them came, went or was replaced): run again on what they are now.
+    }
+  }
+
+  // The image records of the two sides, {studyInstanceUID, seriesInstanceUID} each -> {records: [[...], [...]], isNow() (they
+  // are still what the series are), watch(changed) -> unwatch (changed() when they may not be)}. Local files don't change.
+  async _registrationSides(entry, sides) {
     const recordsOf = ({ studyInstanceUID, seriesInstanceUID }) => {
       const loaded = this._load(studyInstanceUID);
       const series = (loaded.metadata.series || []).find((s) => String(s.SeriesInstanceUID) === seriesInstanceUID);
@@ -1176,22 +1206,7 @@ export class WasmStudySource {
       const images = (series.instances || []).filter((instance) => VC.isRenderableImageInstance({ metadata: instance }));
       return images.map((instance) => this._recordOf(this._file(loaded, instance.filePath).id));
     };
-    const records = [recordsOf(fixed), recordsOf(moving)];
-    for (let attempt = 0; ; attempt += 1) {
-      if (entry.cancelled) throw cancelledError();
-      // The files a series is made of name it for the worker: a study can gain images.
-      const [a, b] = records.map((list) => registrationSeries(list, list.map((r) => r.id).join(" "), { isVideo }));
-      checkSide(a, b, { mode, sameSide, midline }); // before anything is read
-      const used = new Map(records.flat().map((r) => [r.id, r.frameIndex]));
-      const message = { fixed: a, moving: b, mode, initialMatrix, sameSide, midline, wholeReadMaxBytes: this.wholeReadMaxBytes };
-      entry.registration = this._registrar.run(message, { priority });
-      try {
-        return { mode, ...(await entry.registration.promise), fixed, moving };
-      } catch (error) {
-        const stale = error && error.code === "FRAME_SPAN_INVALID" && used.has(error.fileId);
-        if (!stale || attempt > 0 || !(await this._reindexOnce(this._recordOf(error.fileId), used.get(error.fileId)))) throw error;
-      }
-    }
+    return { records: sides.map(recordsOf), isNow: () => true, watch: () => () => {} };
   }
 
   // A slide series' layout (levels, tile layouts, LABEL/OVERVIEW, optical paths) from the compact headers of its instances

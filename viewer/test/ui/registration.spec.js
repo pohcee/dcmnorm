@@ -5,6 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { test, expect } = require("./fixtures");
 const { openFolder } = require("./write-helpers");
+const { hostPage } = require("./host-page");
 
 const ORG = "1.2.826.0.1.3680043.10.1512.78";
 const GRID = { cols: 128, rows: 104, slices: 110, spacing: 3, step: 2.5, centre: [0, 10, 60] };
@@ -187,6 +188,56 @@ test("linking off, or the study closed, ends a run at once with its worker", asy
   await expect.poll(() => registrationWorkers(page)).toBe(1);
   await page.evaluate(() => DV.studySource.close());
   await expect.poll(() => registrationWorkers(page)).toBe(0);
+});
+
+test("over a host's storage: the prior's images are asked for and read, and it is aligned", async ({ page }) => {
+  test.setTimeout(120000);
+  test.skip(!!process.env.DV_UITEST_SITE, "src/testing is not a part of a built site");
+  const K = await import("../storage-kit.mjs");
+  const R = await import("../registration-fixtures.mjs");
+  const truth = R.transform([0, 0, 4], [9, -7, 22]);
+  const grid = { ...GRID, cols: 96, rows: 78, slices: 80 };
+  const studies = [[2, R.bodyVolume("CT", grid)], [1, R.bodyVolume("CT", grid, truth)]].map(([n, volume]) =>
+    R.bodyFiles(K.wasm, { volume, study: `${ORG}.${n}`, series: `${ORG}.${n}.1`, date: `2026110${n}`, seriesNumber: n })
+      .map((f) => K.objectOf(f.bytes))
+      .map(({ bytes, ...object }) => ({ ...object, base64: Buffer.from(bytes).toString("base64") })));
+  await hostPage(page);
+  await page.evaluate(async ({ root, studies }) => {
+    const { createFakeStorage } = await import(`${root}/src/testing/fake-storage.js`);
+    const { opfsDisk } = await import(`${root}/src/testing/disks.js`);
+    const { summaryOf } = await import(`${root}/src/testing/synthetic.js`);
+    const storage = createFakeStorage({ disk: opfsDisk() });
+    const [current, prior] = studies.map((list) => list.map(({ base64, ...object }) => ({ ...object, bytes: Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)) })));
+    const [one, other] = [current, prior].map((list) => storage.study(list[0].study));
+    one.list(current, { listing: "complete", summary: summaryOf(current[0].study, current) });
+    other.list(prior, { listing: "complete", summary: summaryOf(prior[0].study, prior) });
+    for (const { sop } of current) await one.arrive(sop);
+    storage.relate(current[0].study, [summaryOf(prior[0].study, prior)]);
+    window.__s = { storage, prior, other };
+    const { mount } = await import(`${root}/src/index.js`);
+    window.__s.session = await mount(document.getElementById("viewer"), { storage, studyUid: current[0].study });
+    await window.__s.session.opened;
+  }, { root: process.env.DV_UITEST_BASE, studies });
+  await page.evaluate(() => { DV.viewportGrid.setLinkEnabled(false); DV.viewportGrid.setLayout("1x2"); });
+  for (const [i, n] of [[0, 2], [1, 1]]) {
+    await page.evaluate((index) => DV.viewportGrid.setActiveIndex(index), i);
+    const thumb = page.locator(`.thumb-item[data-study-uid="${ORG}.${n}"]`).first();
+    await expect(thumb).toBeVisible({ timeout: 30000 });
+    await thumb.click();
+    await expect.poll(() => page.evaluate((index) => DV.viewportGrid.controllers[index].studyEntry?.studyInstanceUID, i), { timeout: 30000 }).toBe(`${ORG}.${n}`);
+  }
+  await page.evaluate(() => DV.viewportGrid.setActiveIndex(0));
+  // The prior's bytes are not there yet: linking asks for them, and the registration waits.
+  await link(page);
+  await expect(line(page)).toHaveText("Registering…", { timeout: 30000 });
+  await page.evaluate(async () => {
+    for (const { sop } of window.__s.prior) await window.__s.other.arrive(sop);
+  });
+  await expect(line(page)).toHaveText(/^Registered: auto/, { timeout: 60000 });
+  const auto = await edge(page);
+  expect(auto.type).toBe("rigid");
+  expect(R.errorMm(auto.matrix, truth)).toBeLessThan(3);
+  await page.evaluate(() => window.__s.session.close());
 });
 
 test.describe("without a service worker", () => {

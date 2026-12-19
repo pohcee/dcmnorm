@@ -48,6 +48,7 @@
 import { ACCESS_DENIED, CODEC_UNSUPPORTED, DATA_DAMAGED, DATA_PENDING, STORAGE_FAILED, STUDY_NOT_FOUND, UNSUPPORTED, WORKERS_UNAVAILABLE } from "../../errors.js";
 import { bySopFile, coded, fitDimensionsToViewport, frameCountOf, renderOptions } from "../decode/frame-jobs.js";
 import { withAskedWindow } from "../decode/frame-texture.js";
+import { registrationSeries } from "../decode/registration-jobs.js";
 import { isVideo } from "../decode/video-source.js";
 import { WasmStudySource } from "../decode/wasm-source.js";
 import { studySummary } from "../index/file-index.js";
@@ -63,7 +64,7 @@ const VC = viewerCore;
 
 // No `render`: a pane draws the stored image or nothing. (studies.render still answers: the series list's small pictures and
 // the colour images that the browser draws itself come from it.)
-export const STORAGE_CAPABILITIES = Object.freeze(["textureFirst", "metadata", "imageTexture", "imageStackTexture", "mprVolumeTexture", "pdf", "histogram", "addObjects", "wsi"]);
+export const STORAGE_CAPABILITIES = Object.freeze(["textureFirst", "metadata", "imageTexture", "imageStackTexture", "mprVolumeTexture", "pdf", "histogram", "addObjects", "wsi", "register"]);
 
 const TIMING = Object.freeze({
   poll: 5000, // changes() without an event, while something is still to come
@@ -958,7 +959,7 @@ export class StorageStudySource extends WasmStudySource {
   constructor(opts = {}) {
     super({ ...opts, frameIndexCache: false });
     this.kind = "storage";
-    this.capabilities = STORAGE_CAPABILITIES;
+    this.capabilities = this._registrar ? STORAGE_CAPABILITIES : Object.freeze(STORAGE_CAPABILITIES.filter((c) => c !== "register"));
   }
 
   // Called by WasmSource's constructor.
@@ -1717,6 +1718,50 @@ export class StorageStudySource extends WasmStudySource {
     const built = await super._buildVolume(entry, volume);
     if (from && link.catalog.seriesStamp(seriesUid) === stamp && JSON.stringify(own) === JSON.stringify(window) && JSON.stringify(now()) === JSON.stringify(from)) link.prepared.offerVolume(seriesUid, stored.targetMaxDim, built, from);
     return built;
+  }
+
+  // The two series of a registration as they are now, every byte of their images here (what isn't is asked for first). A
+  // removed image isn't one of them; an image that came, went or was replaced since, or a header corrected so that the worker
+  // would be told something else, makes them not what was read (isNow false); watch's changed() is called when that may be so.
+  async _registrationSides(entry, sides) {
+    for (;;) {
+      if (this.closed) throw closedError();
+      if (entry.cancelled) throw cancelledError();
+      const links = await Promise.all(sides.map((side) => this._link(side.studyInstanceUID)));
+      const needs = links.map((link, i) => this._needs(link, "studies.mprVolumeTexture", sides[i]));
+      const waiting = links.findIndex((link, i) => !this._here(link, needs[i]));
+      if (waiting >= 0) {
+        entry.late = this._late(needs[waiting]);
+        await this._wait(links[waiting], entry, needs[waiting]);
+        continue;
+      }
+      const records = needs.map(({ entries }) => entries.map((e) => e.entry.record).filter((r) => VC.isRenderableImageInstance({ metadata: r.metadata })));
+      if (records.some((list) => !list.length)) throw new Error("Requested series is not present in study metadata");
+      // What the worker is told of them: which files, of which content, and what their headers say of the side (the
+      // series' modality, a CT's scale) for checkSide.
+      const said = () => needs.map((need) => {
+        const list = need.entries.map((e) => e.entry.record).filter((r) => r && VC.isRenderableImageInstance({ metadata: r.metadata }));
+        let told = null;
+        try {
+          const { modality, showsSide } = registrationSeries(list, "", { isVideo });
+          told = { modality, showsSide };
+        } catch (error) {
+          told = error.code || "refused";
+        }
+        return JSON.stringify([need.stamp(), list.map((r) => r.id), told]);
+      }).join("\n");
+      const was = said();
+      const isNow = () => !this.closed && links.every((link) => !link.closed) && needs.every((need, i) => this._needs(links[i], "studies.mprVolumeTexture", sides[i]).stamp() === need.stamp()) && said() === was;
+      await Promise.all(records.flat().map((r) => this._openFile(r)));
+      if (entry.cancelled) throw cancelledError();
+      if (!isNow()) continue;
+      const watch = (changed) => {
+        const waiter = { sops: null, wake: () => !isNow() && changed() };
+        for (const link of links) link.waiters.add(waiter);
+        return () => links.forEach((link) => link.waiters.delete(waiter));
+      };
+      return { records, isNow, watch };
+    }
   }
 
   _seriesMetadata(link, seriesUid) {

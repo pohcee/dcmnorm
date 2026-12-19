@@ -879,8 +879,10 @@ class PaneRegistration {
     items.push({ id: "capture", label: "Re-sync here (these positions match)", disabled: !pair });
     if (!unconfirmed) items.push(adjustItem);
     if (adjustingHere) items.push({ id: "cancel-adjust", label: "Cancel adjustment (Esc)", disabled: false });
-    items.push({ id: "auto", label: "Register automatically", disabled: !pair || busy || !this._samePatient(pair.fixed, pair.moving) });
-    items.push({ id: "rigid", label: "Rigid registration (6-DOF)", disabled: !pair || busy });
+    // A source without `register` (a host's storage) registers nothing: Adjust and Re-sync are what is left.
+    const registers = this._sourceCan("register");
+    items.push({ id: "auto", label: "Register automatically", disabled: !pair || busy || !registers || !this._samePatient(pair.fixed, pair.moving) });
+    items.push({ id: "rigid", label: "Rigid registration (6-DOF)", disabled: !pair || busy || !registers });
     if (isPreview) {
       const concern = this._previewConcern();
       const against = [...(this.preview.label === "poor" ? ["not recommended"] : []), ...this._previewNotes(concern)];
@@ -927,6 +929,10 @@ class PaneRegistration {
       return this.matchPlane(controller);
     }
     if (id === "save") return this.saveToStudy(controller);
+    if ((id === "auto" || id === "rigid") && !this._sourceCan("register")) {
+      this.setStatus("These studies can't be registered here. Use Adjust registration, or Re-sync here.");
+      return null;
+    }
     if (id === "auto" && !this._samePatient(pair.fixed, pair.moving)) {
       this.setStatus("The two studies aren't provably of the same patient (Patient ID and birth date): nothing registers them automatically. Use Rigid registration or Adjust registration.");
       return null;
