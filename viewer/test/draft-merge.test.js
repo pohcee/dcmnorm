@@ -36,7 +36,9 @@ test("measurements: the later version, or both with an id each; merging again ad
   assert.deepEqual(shown(both), [2, 3]);
   const ids = both.parts.measurements.records.map((r) => r.id);
   assert.deepEqual(ids, ["m", V.versionId("m", token(3))]);
-  for (const again of [merge(a, both), merge(both, b), merge(merge(b, a), both)]) assert.deepEqual(shown(again), [2, 3]);
+  for (const again of [merge(a, both), merge(both, b), merge(merge(b, a), both)]) {
+    assert.deepEqual(shown(again), [2, 3]);
+  }
   // A later change of one of them replaces that one, whatever its id.
   assert.deepEqual(shown(merge(both, entry(marks({ x: [9], [ids[1]]: [1, 3, 4] })))), [2, 4, 9]);
   // The same made in two places is one.
@@ -69,13 +71,15 @@ test("a draft without histories shows too much rather than too little", () => {
   const old = (x) => entry({ records: [mark("m", x)], changedAt: { m: 5 } });
   assert.deepEqual(shown(merge(old(1), old(2))), [1, 2]);
   assert.deepEqual(shown(merge(old(1), old(1))), [1]);
-  const images = (...sops) => ({ parts: { keyImages: { items: sops.map((sop) => ({ sop, frame: null })) } }, changedAt: 1 });
+  const items = (sops) => sops.map((sop) => ({ sop, frame: null }));
+  const images = (...sops) => ({ parts: { keyImages: { items: items(sops) } }, changedAt: 1 });
   assert.deepEqual(merge(images("1"), images("2")).parts.keyImages.items.map((i) => i.sop), ["1", "2"]);
 });
 
 test("key images: the union, without those whose deletion one side names", () => {
   const part = (sops, hist) => ({ items: sops.map((sop) => ({ sop, frame: null })), hist });
-  const a = { parts: { keyImages: part(["1"], {}) }, changedAt: 2, gone: { keyImages: { "2:0": [{ h: ["k", "-k"], at: 1 }] } } };
+  const gone = { keyImages: { "2:0": [{ h: ["k", "-k"], at: 1 }] } };
+  const a = { parts: { keyImages: part(["1"], {}) }, changedAt: 2, gone };
   const b = { parts: { keyImages: part(["1", "2", "3"], {}) }, changedAt: 1 };
   assert.deepEqual(merge(a, b).parts.keyImages.items.map((i) => i.sop), ["1", "3"]);
   assert.deepEqual(merge(b, a).parts.keyImages.items.map((i) => i.sop), ["1", "3"]);
@@ -83,8 +87,11 @@ test("key images: the union, without those whose deletion one side names", () =>
   assert.deepEqual(merge(a, again).parts.keyImages.items.map((i) => i.sop), ["1", "2"], "marked again");
 });
 
-test("report: a text that the other one was made from goes; of two others the later one is shown and the other one kept", () => {
-  const text = (findings, hist, changedAt) => ({ parts: { report: { findings, impression: "", hist, changedAt } }, changedAt });
+test("report: a text the other was made from goes; of two others the later is shown, the other kept", () => {
+  const text = (findings, hist, changedAt) => ({
+    parts: { report: { findings, impression: "", hist, changedAt } },
+    changedAt,
+  });
   const t = (findings) => V.reportToken({ findings, impression: "", measurementIds: null });
   const one = merge(text("one", [t("one")], 9), text("one two", [t("one"), t("one two")], 5));
   assert.equal(one.parts.report.findings, "one two", "by what it was made from, not by a clock");

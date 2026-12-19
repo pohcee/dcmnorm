@@ -570,14 +570,19 @@ test.describe("write path: report", () => {
 
   // Two windows of one browser write two texts of one report that don't know of each other: nothing is saved before the
   // reader has seen both and chosen.
-  test("two texts of the report from two windows: the save waits, the tab shows the other one, Join both, then it saves", async ({ page, context, consoleErrors }) => {
+  // The save waits, the tab shows the other one, Join both, then it saves.
+  test("two texts of the report from two windows: Join both, it saves", async ({ page, context, consoleErrors }) => {
     const second = await context.newPage();
     for (const tab of [page, second]) {
       await open(tab, tab === page ? consoleErrors : { allow() {} });
       await startOnOpfs(tab, FOLDER);
     }
     for (const tab of [page, second]) await reportTab(tab).click();
-    const drafted = (text) => page.evaluate((t) => Object.keys(localStorage).some((k) => k.startsWith("dv-draft-v2:") && localStorage.getItem(k).includes(t)), text);
+    const drafted = (text) =>
+      page.evaluate((t) => {
+        const drafts = Object.keys(localStorage).filter((k) => k.startsWith("dv-draft-v2:"));
+        return drafts.some((k) => localStorage.getItem(k).includes(t));
+      }, text);
     await page.bringToFront();
     await page.locator("#dv-report-findings").fill("Left lobe clear.");
     await expect.poll(() => drafted("Left lobe clear.")).toBe(true);
@@ -590,7 +595,8 @@ test.describe("write path: report", () => {
     await expect(other).toHaveCount(1);
     await expect(other).toContainText("Another unsaved text of your report, from a draft");
     await expect(other).toContainText("Left lobe clear.");
-    if (process.env.DV_UITEST_SHOT) await second.locator("#sidebar-pane-report").screenshot({ path: process.env.DV_UITEST_SHOT });
+    const shot = process.env.DV_UITEST_SHOT;
+    if (shot) await second.locator("#sidebar-pane-report").screenshot({ path: shot });
     await other.getByRole("button", { name: "Join both" }).click();
     await expect(second.locator("#dv-report-others")).toBeHidden();
     await expect(second.locator("#dv-report-findings")).toHaveValue(/Right lobe nodule\.[\s\S]*Left lobe clear\./);

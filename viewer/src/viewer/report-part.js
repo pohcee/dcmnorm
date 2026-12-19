@@ -435,7 +435,8 @@
         }
         const found = lineage(host.currentMetadata());
         const base = baseline(found.heads);
-        // (Also one that failed after it was sent: it is in the draft, and the reader saves it, here or where it was written.)
+        // (Also one that failed after it was sent: it is in the draft, and the reader saves it, here or where it was
+        // written.)
         if (touched || (only && only.includes("report")) || !needsSr(found, base)) return "";
         return (
           "The unsaved report wasn't changed in this window, so it isn't saved with the rest; " +
