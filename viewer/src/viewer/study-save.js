@@ -44,6 +44,7 @@
  *   changeName() -> Promise<{name, key} | null>   the name modal again (the Save menu's Change...); the previous user's records go
  *     read-only, the new user's become editable; null when cancelled or the identity can't be set. A name confirmed while a
  *     save runs (one started through the API while the modal was open) takes effect when that save is done.
+ *   unsavedText({onlyLost?}) -> string   what leaving the study would leave unsaved, for the question before it ("": nothing)
  *   register(part) | part(name) | changed() (a part's own change: rewrite the draft, redraw the badge) | flushDraft() | close()
  *   reportPart(view) -> the "report" part over the Report tab (src/viewer/report-tab.js registers it): one Comprehensive SR
  *     (DVObjects.buildReportSr) per save, superseding the user's previous report SR (marker set "sr") and naming it as the
@@ -1630,6 +1631,7 @@
   // The held parts' work as their owners' entries: owner key -> {name, entry, parts: [part]}.
   function heldEntries(c) {
     const out = new Map();
+    if (ctx !== c) return out; // the parts are another study's by now
     for (const p of parts.values()) {
       const hold = heldOf(p);
       // No frozen copy (it could not be made): nothing to write, and the hold stays until its owner is back or Discard.
@@ -1727,7 +1729,12 @@
       if (!quiet) draftProblem(c, error, !snap.entry);
       return false;
     }
-    if (c.entriesUnread) {
+    if (c.entriesUnread && ctx !== c) {
+      // Closed meanwhile: the parts are another study's by now, or nobody's. What is stored there and was never read here
+      // is merged into, not brought in.
+      c.entriesUnread = false;
+      for (const k of Object.keys(entries)) c.untouched.add(k);
+    } else if (c.entriesUnread) {
       // The first read that works since the one at open failed. The current user's own entry is brought into the
       // session once, as the open would have done, and replaced from then on (merging it into every write would bring
       // back what they removed or saved since). The other entries were never read here: merged into, never replaced.
@@ -2820,10 +2827,36 @@
     };
   }
 
+  // What leaving the study would leave unsaved, for the question before it; "" when there is nothing. With `onlyLost`: ""
+  // too when all of it is kept as a draft.
+  function unsavedText({ onlyLost = false } = {}) {
+    const c = ctx;
+    if (!c || !c.offered) return "";
+    const { dirty, saving } = state();
+    const n = dirty.measurements + (dirty.keyImages ? 1 : 0) + (dirty.report ? 1 : 0);
+    const lost = !canDraft(c) || c.unavailableShown || !!(c.lastError && c.lastError.kind === "draft");
+    const said = [];
+    if (saving) said.push("Your work is being saved.");
+    else if (n && (lost || !onlyLost)) {
+      const one = n === 1;
+      const kept = `A draft keeps ${one ? "it" : "them"} for the next time the study is opened.`;
+      const gone = `Leaving loses ${one ? "it" : "them"}: no draft can be kept.`;
+      said.push(`${plural(n, "change")} ${one ? "isn't" : "aren't"} saved. ${lost ? gone : kept}`);
+    }
+    const held = heldText([...parts.values()]);
+    if (held) said.push(`${held}.`);
+    return said.join(" ");
+  }
+
   function close() {
     const c = ctx;
     if (!c) return;
-    if (c.draftTimer) cancel(c.draftTimer);
+    // What changed in the last moment is written too: the work as it is now, after this returns.
+    if (c.draftTimer) {
+      cancel(c.draftTimer);
+      c.draftTimer = null;
+      if (canDraft(c) && !c.restoring) queueDraft(c, draftSnapshot(c));
+    }
     for (const off of c.offs) {
       try {
         off();
@@ -2868,6 +2901,7 @@
     },
     reportPart,
     discardHeld,
+    unsavedText,
     flushDraft: () => writeDraft(),
     close,
     // The host's config changed: what may be saved now is offered, and what changed meanwhile is kept as a draft.

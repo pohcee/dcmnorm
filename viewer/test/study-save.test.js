@@ -1269,6 +1269,67 @@ test("close() during a save: the parts and the study are not touched afterwards"
   v.source.close();
 });
 
+test("closed right after a change: the draft is written all the same, for the study that was left", async () => {
+  const v = await viewer();
+  await tick(20);
+  const { saveDraft } = v.sink;
+  const uids = [];
+  v.sink.saveDraft = (uid, draft) => (uids.push(uid), saveDraft(uid, draft));
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  v.close(); // before the pause that a draft waits for
+  v.store.remove("a"); // what happens to the parts then is not the study's any more
+  await tick(30);
+  assert.deepEqual(uids, [F.STUDY_A1]);
+  assert.deepEqual(entryOf(v.sink.draft).parts.measurements.records.map((r) => r.id), ["a"]);
+});
+
+test("closed before its stored draft could be read: what is stored there is merged into, never brought into the next study", async () => {
+  const sink = fakeSink({ draft: { v: 2, users: { ana: { parts: { keyImages: { items: [kiRef(SOP().ct1, SER().ct)] } }, changedAt: 1 } } } });
+  const load = sink.loadDraft;
+  let failing = true;
+  sink.loadDraft = async (uid) => {
+    if (failing) throw new Error("read failed");
+    return load(uid);
+  };
+  const KI = fakeKeyImages();
+  const v = await viewer({ sink, keyImages: KI });
+  await tick(20);
+  v.add({ id: "b", sop: SOP().ct1, series: SER().ct });
+  failing = false;
+  v.close();
+  await tick(30);
+  assert.deepEqual(KI.items(), [], "the key images are another study's by now");
+  const { parts } = entryOf(v.sink.draft);
+  assert.deepEqual(parts.measurements.records.map((r) => r.id), ["b"]);
+  assert.deepEqual(kiSops(parts.keyImages.items), [SOP().ct1]);
+});
+
+test("unsavedText: what leaving would leave unsaved, and whether a draft keeps it", async () => {
+  const v = await viewer();
+  assert.equal(v.SS.unsavedText(), "");
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  assert.equal(v.SS.unsavedText(), "1 change isn't saved. A draft keeps it for the next time the study is opened.");
+  assert.equal(v.SS.unsavedText({ onlyLost: true }), "");
+  let open;
+  v.sink.gate = new Promise((resolve) => (open = resolve));
+  const run = v.SS.save();
+  await tick(20);
+  assert.match(v.SS.unsavedText({ onlyLost: true }), /being saved/);
+  open();
+  await run;
+  assert.equal(v.SS.unsavedText(), "");
+  v.close();
+  assert.equal(v.SS.unsavedText(), "");
+
+  const none = fakeSink();
+  delete none.saveDraft;
+  const w = await viewer({ sink: none });
+  w.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  w.add({ id: "b", sop: SOP().ct2, series: SER().ct });
+  assert.equal(w.SS.unsavedText({ onlyLost: true }), "2 changes aren't saved. Leaving loses them: no draft can be kept.");
+  w.close();
+});
+
 test("the follow-up save covers every waiting request's parts", async () => {
   let release;
   const gate = new Promise((r) => (release = r));
