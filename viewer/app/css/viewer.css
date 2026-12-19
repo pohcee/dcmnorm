@@ -184,6 +184,36 @@ body {
   display: none;
 }
 
+/* The reader's other texts of the report, to choose from. */
+.report-tab-others {
+  margin: 4px 0;
+}
+
+.report-tab-others[hidden] {
+  display: none;
+}
+
+.report-tab-other {
+  margin: 0 0 6px;
+  padding: 6px 8px;
+  border: 1px solid #ffb547;
+  border-radius: 3px;
+}
+
+.report-tab-other-text {
+  max-height: 180px;
+  margin: 2px 0 6px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.report-tab-other-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .report-tab-actions {
   display: flex;
   align-items: center;

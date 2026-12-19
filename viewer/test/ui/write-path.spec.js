@@ -568,6 +568,38 @@ test.describe("write path: report", () => {
     await expect(srThumbs(page)).toHaveCount(1);
   });
 
+  // Two windows of one browser write two texts of one report that don't know of each other: nothing is saved before the
+  // reader has seen both and chosen.
+  test("two texts of the report from two windows: the save waits, the tab shows the other one, Join both, then it saves", async ({ page, context, consoleErrors }) => {
+    const second = await context.newPage();
+    for (const tab of [page, second]) {
+      await open(tab, tab === page ? consoleErrors : { allow() {} });
+      await startOnOpfs(tab, FOLDER);
+    }
+    for (const tab of [page, second]) await reportTab(tab).click();
+    const drafted = (text) => page.evaluate((t) => Object.keys(localStorage).some((k) => k.startsWith("dv-draft-v2:") && localStorage.getItem(k).includes(t)), text);
+    await page.bringToFront();
+    await page.locator("#dv-report-findings").fill("Left lobe clear.");
+    await expect.poll(() => drafted("Left lobe clear.")).toBe(true);
+    await second.bringToFront();
+    await second.locator("#dv-report-findings").fill("Right lobe nodule.");
+    await second.locator("#dv-report-save").click();
+    await expect(second.locator("#status-text")).toContainText("The report isn't saved: there is another text of it");
+    expect(await opfsFiles(second, FOLDER)).toHaveLength(0);
+    const other = second.locator("#dv-report-others .report-tab-other");
+    await expect(other).toHaveCount(1);
+    await expect(other).toContainText("Another unsaved text of your report, from a draft");
+    await expect(other).toContainText("Left lobe clear.");
+    if (process.env.DV_UITEST_SHOT) await second.locator("#sidebar-pane-report").screenshot({ path: process.env.DV_UITEST_SHOT });
+    await other.getByRole("button", { name: "Join both" }).click();
+    await expect(second.locator("#dv-report-others")).toBeHidden();
+    await expect(second.locator("#dv-report-findings")).toHaveValue(/Right lobe nodule\.[\s\S]*Left lobe clear\./);
+    await second.locator("#dv-report-save").click();
+    await expect(second.locator("#status-text")).toContainText("Saved 1 object");
+    expect(await opfsFiles(second, FOLDER)).toHaveLength(1);
+    await second.close();
+  });
+
   // CodeRabbit 4903411864 (owner ruling): a list over 200 key images keeps every item and the panel says so.
   test("a key image list over 200 is kept whole and the panel says a save is refused until it has at most 200", async ({ page, consoleErrors }) => {
     await open(page, consoleErrors);

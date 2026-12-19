@@ -2693,6 +2693,11 @@
 .dv-viewer:not(#_) .report-tab-mwhere, .dv-viewer:not(#_) .report-tab-hint, .dv-viewer:not(#_) .report-tab-state { color: var(--text-muted); font-size: 11px; }
 .dv-viewer:not(#_) .report-tab-check { display: flex; align-items: center; gap: 5px; margin: 8px 0 0; font-weight: normal; }
 .dv-viewer:not(#_) .report-tab-check[hidden] { display: none; }
+.dv-viewer:not(#_) .report-tab-others { margin: 4px 0; }
+.dv-viewer:not(#_) .report-tab-others[hidden] { display: none; }
+.dv-viewer:not(#_) .report-tab-other { margin: 0 0 6px; padding: 6px 8px; border: 1px solid #ffb547; border-radius: 3px; }
+.dv-viewer:not(#_) .report-tab-other-text { max-height: 180px; margin: 2px 0 6px; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dv-viewer:not(#_) .report-tab-other-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .dv-viewer:not(#_) .report-tab-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .dv-viewer:not(#_) #btn-save-study .badge { margin-left: 4px; font-size: 10px; padding: 1px 5px; }
 .dv-viewer:not(#_) #btn-save-study .badge:empty { display: none; }
