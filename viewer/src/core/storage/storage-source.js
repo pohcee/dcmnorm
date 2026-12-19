@@ -26,7 +26,8 @@
 //   samePatient(openStudyUid, studyUid)  whether the host named that study for the open one (src/viewer/study-source.js)
 //   studyState(studyUid)       storage-index.js studyState(), or null for a study that isn't open
 //   instanceState(studyUid, sop)   storage-index.js stateOf(), and `headed`: its row is made of its current header, not only
-//                              of what the storage says (what a report says is in its header alone)
+//                              of what the storage says (what a report says is in its header alone); `replaced` (only
+//                              when true): it has other bytes now, still to come (else what is to come was withdrawn or never came)
 //   changing(studyUid, sops, asked)   whether the host's latest word on these instances is yet to be applied, and when
 //   contentVersion(studyUid, seriesUid, sop?)  a text that changes when what was decoded from the instance is no longer its
 //                              content ("" until then; without studyUid: in whichever study it is); without sop: from the series, or when its list of instances changes
@@ -1765,7 +1766,7 @@ export class StorageStudySource extends WasmStudySource {
   instanceState(studyUid, sop) {
     const link = this._openLink(studyUid);
     const entry = link && link.catalog.entries.get(String(sop || ""));
-    return entry ? { ...link.catalog.stateOf(entry), headed: !!entry.record && !entry.record.standIn } : null;
+    return entry ? { ...link.catalog.stateOf(entry), headed: !!entry.record && !entry.record.standIn, ...(entry.exchanged ? { replaced: true } : {}) } : null;
   }
 
   /**

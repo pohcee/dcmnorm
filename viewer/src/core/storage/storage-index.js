@@ -147,8 +147,10 @@ export class StudyCatalog {
     entry.state = state;
     if (state.content !== undefined && text(state.content) !== text(entry.content)) {
       if (entry.content !== undefined) diff.exchanged.push(entry);
+      if (entry.content !== undefined) entry.exchanged = true; // until its new bytes are all here
       entry.content = state.content;
     }
+    if (state.bytes === "complete") entry.exchanged = false;
     if (prev.series !== state.series) {
       this._touchSeries(prev.series);
       this._touchSeries(state.series);

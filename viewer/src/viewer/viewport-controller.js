@@ -1011,9 +1011,11 @@ class ViewportController {
     const study = this.source.studyState(this.studyEntry.studyInstanceUID);
     const series = study && study.series.get(this.selectedSeries.seriesInstanceUID);
     const failure = series && series.failures[0];
+    const states = (this.selectedSeries.instances || []).map((one) => this.source.instanceState(this.studyEntry.studyInstanceUID, one.sopInstanceUID));
+    const isReplaced = states.some((state) => state && state.replaced && state.state !== "complete");
     const what = failure
       ? DV.missingText(failure.number ? `Image ${failure.number}` : "An image of this series", { state: "failed", error: failure }).replace(/\.$/, "")
-      : "An image of this series was replaced";
+      : `An image of this series was ${isReplaced ? "replaced" : "withdrawn"}`;
     this._sayNotHere(`${what}. The view comes back when the series is complete.`, failure ? "failed" : "arriving");
   }
 

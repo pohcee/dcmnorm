@@ -319,7 +319,7 @@ test("MPR comes back after an image of its series was removed", async ({ page })
   await mpr(page);
   await expect.poll(() => page.evaluate(() => window.DV.viewportGrid.controllers[0].mprController._holdsSelectedVolume())).toBe(true);
   await page.evaluate(() => window.__s.study.withdraw(window.__s.made.stack[4].sop));
-  await expect(note(page)).toHaveText("An image of this series was replaced. The view comes back when the series is complete.");
+  await expect(note(page)).toHaveText("An image of this series was withdrawn. The view comes back when the series is complete.");
   await page.evaluate(() => window.__s.study.fail(window.__s.made.stack[4].sop, { message: "the archive refused it" }));
   await expect(note(page)).toHaveText("Image 5 could not be loaded: the archive refused it. The view comes back when the series is complete.");
   expect(await level(page)).toBe(null);
@@ -780,4 +780,19 @@ test("in a low pane what is missing is over the window values", async ({ page })
     return [0.1, 0.5, 0.9].map((x) => el.contains(document.elementFromPoint(r.x + r.width * x, r.y + r.height / 2)));
   });
   expect(on).toEqual([true, true, true]);
+});
+
+test("MPR over an image that is replaced says so, and comes back with the new one", async ({ page }) => {
+  await openWhole(page);
+  await mpr(page);
+  await expect.poll(() => page.evaluate(() => window.DV.viewportGrid.controllers[0].mprController._holdsSelectedVolume())).toBe(true);
+  await page.evaluate(() => {
+    const s = window.__s;
+    const one = s.made.stack[4];
+    s.study.replace(s.synthetic.syntheticImage({ study: one.study, series: one.series, sop: one.sop, number: 5, levels: [200] }));
+  });
+  await expect(note(page)).toHaveText("An image of this series was replaced. The view comes back when the series is complete.");
+  await page.evaluate(() => window.__s.arrive(window.__s.made.stack[4].sop));
+  await expect(note(page)).toBeHidden();
+  await expect.poll(() => level(page)).not.toBe(null);
 });
