@@ -157,3 +157,7 @@ export async function loadWasmModule() {
     throw Object.assign(new Error(error.message, { cause: error }), { code: LOAD_FAILED });
   }
 }
+
+// The name of the registration's worker (module-worker.js, worker-start.js). decode-worker.js runs its message loop in every other
+// module worker; registration-worker.js, which uses decode-worker.js for its frames, only in this one.
+export const REGISTRATION_WORKER = "registration-worker";

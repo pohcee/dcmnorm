@@ -124,6 +124,7 @@ const NOT_ASKED = [
   [/^src\/hanging\/vectors\.json$/, "the test vectors of a host's own tests"],
   [/^surface\.js$/, "for a page of the host's own on a second screen"],
   [/^src\/core\/movie\/movie-(worker|writer)\.js$/, "the worker of Save movie (movie.spec.js)"],
+  [/^src\/core\/decode\/registration-(worker|match|volume)\.js$/, "the worker that registers a prior (registration.spec.js)"],
   [/^app\/vendor\/pdfjs-[\d.]+\/(standard_fonts|iccs|wasm)\/[^/]+$/, "pdf.js asks for one when a PDF needs it"],
   [/^app\/vendor\/(bootstrap|fontawesome)[^/]+\/.+\.woff2$/, "a font is asked for with its first icon"],
 ];
@@ -308,6 +309,35 @@ test("the build without ES modules: its wasm script refused once opens; refused 
   });
   expect(rest, "nothing of it is left").toEqual([0, 0]);
   expect(await open(A)).toEqual({ studyUid: STUDY, contract: "1.0" });
+});
+
+test("the build without ES modules: a prior is registered in its own worker", async ({ page, context }) => {
+  test.setTimeout(120000);
+  const seen = watch(context, page);
+  await page.goto(`${makeDisc()}/index.html`);
+  const F = await import(path.join(__dirname, "../fixtures.mjs"));
+  const R = await import(path.join(__dirname, "../registration-fixtures.mjs"));
+  const wasm = await F.loadWasm();
+  const org = "1.2.826.0.1.3680043.10.1512.79";
+  const truth = R.transform([0, 0, 4], [9, -7, 22]);
+  const study = (n, seen) => {
+    const grid = { cols: 64, rows: 52, slices: 48, spacing: 6, step: 5, centre: [0, 10, 60] };
+    const given = { volume: R.bodyVolume("CT", grid, seen), study: `${org}.${n}`, series: `${org}.${n}.1` };
+    return R.bodyFiles(wasm, given).map((f) => ({ path: f.path, base64: Buffer.from(f.bytes).toString("base64") }));
+  };
+  await page.evaluate(() => {
+    window.viewerApi = window.DcmnormViewer;
+  });
+  await openStudy(page, [...study(1), ...study(2, truth)]);
+  const answer = await page.evaluate(async (id) => {
+    const side = (n) => ({ studyInstanceUID: `${id}.${n}`, seriesInstanceUID: `${id}.${n}.1` });
+    const asked = { studyInstanceUID: side(1).studyInstanceUID, fixed: side(1), moving: side(2), mode: "estimate" };
+    return window.DV.studySource.wsRequest("studies.register", asked);
+  }, org);
+  expect(answer.type).toBe("rigid");
+  expect(R.errorMm(answer.matrix, truth)).toBeLessThan(4);
+  await page.evaluate(() => window.session.close());
+  expect(seen.errors).toEqual([]);
 });
 
 test("the build without ES modules: one PDF after the other, and several at once", async ({ page, context }) => {

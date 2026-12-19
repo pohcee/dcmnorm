@@ -31,8 +31,8 @@
  *                                    (src/viewer/study-arrival.js). instanceState: {state, error?,
  *                                    headed}; headed false: what its metadata says isn't its current header
  *   kind                             "storage" (docs/viewer-host-contract.md section 2), "wasm" (local files; capabilities metadata, render, imageTexture, imageStackTexture,
- *                                    mprVolumeTexture, pdf, histogram, textureFirst, addObjects, wsi; also ready, selectPatient,
- *                                    studies, priors, close), or a registered kind such as "remote"
+ *                                    mprVolumeTexture, pdf, histogram, textureFirst, addObjects, wsi, register; also ready,
+ *                                    selectPatient, studies, priors, close), or a registered kind such as "remote"
  *   addObjects(objects)              optional, gated on can("addObjects") (the WasmSource has it): StoredObjects (src/core/
  *                                    objects) just saved join the open study -> Promise<{added, skipped, failed}>: added [sop]; skipped [{sopInstanceUid,
  *                                    reason: "present" | "other_study" | "duplicate"}] (a SOP already there, or an object of another patient or
@@ -60,6 +60,23 @@
  * `movie`: a remote source with it answers studies.movie { studyInstanceUID, seriesInstanceUID, sopInstanceUID, viewportWidth,
  * viewportHeight, fps, windowCenter?, windowWidth? } -> { dataBytes } (an MP4). Without it the viewer draws
  * the frames and encodes them with dcmnorm-wasm (movie-save.js), as for local files.
+ * `register`: one series registered to another of the same patient (registration-controller.js, its only caller):
+ *   studies.register { studyInstanceUID, fixed, moving: { studyInstanceUID, seriesInstanceUID }, mode: "estimate" | "rigid",
+ *                      initialMatrix?, sameSide?, midline?, priority? }
+ *       -> { matrix, ... }: 16 numbers, row-major, moving -> fixed patient mm. "estimate" adds { type: "rigid" |
+ *          "translation", confidence (from 0.3 up it is used as it is, so a source confirms an estimate by a rigid
+ *          registration and keeps a bare one below: the panes then say "Not aligned"), qualityNote (why), engine, profiles,
+ *          qualityLabel, consistent }, "rigid" { quality, qualityLabel: "good" | "fair" | "poor", qualityNote, sideNote
+ *          (why nothing says that both are of one side, also when qualityNote says something else: the preview's line shows it;
+ *          null when that is settled), metric, normalizedMetric, engine, consistent }. Both may add { sharedMm, checkedPart: { from, to } }: how many mm of the
+ *          same anatomy the two series show, and where, a box in the fixed series' patient mm; the line in the pane says when
+ *          it shows another part. sameSide: the headers of both state the same side of the body. midline: they name a part in
+ *          the midline (a head, a spine). Without either, a source refuses a result that it can't tell from one to the other
+ *          side, as a left knee to a right one: an MR always, and a CT that isn't in HU (code REGISTRATION_SIDE_UNKNOWN). Two that state different sides
+ *          aren't asked about, nor are, by themselves, two studies that aren't provably of one patient.
+ *          Rejects with code REGISTRATION_NO_OVERLAP, REGISTRATION_TOO_FEW_SLICES, REGISTRATION_SIDE_UNKNOWN, SINGLE_IMAGE or another.
+ *          The controller cancels one that it no longer wants (cancel([promise.requestId])), and calls the optional
+ *          releaseRegistration() when the last pair it asked about has left the screen (the local source's worker ends).
  * `wsi`: the slide viewport's two actions (the slide viewport and tile layer read them only when can("wsi")):
  *   studies.wsiLayout { studyInstanceUID, seriesInstanceUID }
  *       -> { layout, sopByInputIndex }: layout is dcmnorm-wasm's describeWsiLayout (levels with their tile layouts, LABEL/OVERVIEW

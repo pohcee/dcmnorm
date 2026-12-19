@@ -9,7 +9,7 @@ const ROOT = path.join(__dirname, "..");
 // Of files opened from disk, not in the contract (docs/viewer.md "Errors").
 const LOCAL_CODES = ["DV_NO_STUDIES", "DV_PROVIDER_FAILED"];
 // Between the viewer's own parts: no host gets them.
-const INTERNAL = /^DV_(DRAFTS?|VIDEO|FRAMES?)_/;
+const INTERNAL = /^DV_(DRAFTS?|VIDEO|FRAMES?|REGISTRATION)_/;
 
 const errors = () => import("../src/errors.js");
 

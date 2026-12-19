@@ -92,7 +92,12 @@ export interface EstimateTranslationOptions {
 /** The Node binding's `TranslationEstimate`. Matrices: 16 numbers, row-major, moving -> fixed. */
 export interface TranslationEstimate {
   matrix: number[]; translationMm: number[];
-  /** 0..1; below 0.3 the answer may be wrong. */
+  /**
+   * 0..1; below 0.3 the answer may be wrong (and across modalities it is often right all the same).
+   * Above, most are right, but not for short scans taken at different heights (about 50 to 110 mm
+   * long, sharing little or nothing): there more than half can be wrong, some with 1.0. Don't use
+   * the estimate alone there.
+   */
   confidence: number;
   peakCorrelation: number; secondPeakCorrelation: number; overlapMm: number;
   profiles: string[]; timingMs: number; channelAgreement: number; xyCorrelation: number; minOverlapMm: number;
@@ -136,7 +141,13 @@ export interface RegistrationResult {
   initialization: string; converged: boolean; stopReason: 'converged' | 'max-iterations' | 'time-limit';
   timingMs: number; workingBytes: number; bodyMetric: number; bodyOverlapFraction: number;
   rotationAngleDeg: number; plausible: boolean;
-  /** Several starts only. */
+  /**
+   * Several starts only: reached by a start from 40 mm away or more, or, when only nearer ones
+   * agree or no other gave a result, found again from just 12 to 25 mm off (up to 45 mm in z).
+   * False when other starts ran and none of them agrees. Often false for short scans and small
+   * parts even when right, and false when the time limit ended the test. No proof: two scans with
+   * no anatomy in common can pass, above all PET.
+   */
   consistent?: boolean;
   starts: RegistrationStart[];
 }

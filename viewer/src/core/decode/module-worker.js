@@ -1,6 +1,6 @@
-// The decode workers of a page: module workers over decode-worker.js, each with its own instance of dcmnorm-wasm, whose
-// compiled module the page gives them (wasm-module.js).
-import { glueUrl, wasmFile } from "./wasm-module.js";
+// The workers of a page: module workers over decode-worker.js, and the registration's own over registration-worker.js, each with
+// its own instance of dcmnorm-wasm, whose compiled module the page gives them (wasm-module.js).
+import { REGISTRATION_WORKER, glueUrl, wasmFile } from "./wasm-module.js";
 
 /**
  * Gives a worker that was just started what it needs (decode-worker.js serveWorker): the module, once the page has it,
@@ -59,11 +59,15 @@ function countUnanswered(worker) {
   return worker;
 }
 
+// The script loads registration-worker.js in the worker of that name, and decode-worker.js in any other.
+const started = (opts, name) =>
+  initialised(countUnanswered(new Worker(freeAddress(new URL("./worker-start.js", import.meta.url)), { type: "module", name })), opts);
+
 /**
  * createDecodePool's createWorker; opts: {wasmModuleUrl?, wasmModule?} (the worker's dcmnorm-wasm),
  * onWasmProgress?(bytes of it that have arrived).
  */
-export function moduleWorkerFactory(opts = {}) {
-  const start = () => new Worker(freeAddress(new URL("./worker-start.js", import.meta.url)), { type: "module" });
-  return () => initialised(countUnanswered(start()), opts);
-}
+export const moduleWorkerFactory = (opts = {}) => () => started(opts);
+
+/** createRegistrar's createWorker (registration-jobs.js); opts as moduleWorkerFactory's. */
+export const registrationWorkerFactory = (opts = {}) => () => started(opts, REGISTRATION_WORKER);

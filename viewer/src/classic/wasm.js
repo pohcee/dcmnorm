@@ -27,7 +27,7 @@ export async function importWasm() {
 export function startWorker(name) {
   const { workers, urls } = dvClassic;
   urls[name] = urls[name] || URL.createObjectURL(new Blob([workers[name]], { type: "text/javascript" }));
-  const worker = new Worker(urls[name]);
+  const worker = new Worker(urls[name], { name });
   worker.postMessage({ dvWasmModule: module });
   return worker;
 }

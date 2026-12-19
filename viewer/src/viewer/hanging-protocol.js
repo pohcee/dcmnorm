@@ -1169,7 +1169,8 @@ const protocolHangsPrior = (protocol) => ((protocol && protocol.panes) || []).so
 // Same patient by study metadata: PatientID and PatientBirthDate, both present and equal, and no other issuer of the
 // ID where both studies name one. Anything less is "not provably the same patient" and is refused. -> "" for the same
 // patient, else what speaks against it, for a person to read. Values that stand for "unknown" ("0", 19000101) are
-// compared as they are.
+// compared as they are: a study that is shown has its patient beside it. The automatic registration takes them for no
+// proof (registration-controller.js _onePatient).
 function patientProblem(a, b) {
   const text = (study, name) => {
     const value = study && study[name];

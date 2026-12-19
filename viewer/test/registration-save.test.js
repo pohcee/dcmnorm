@@ -7,12 +7,12 @@ const assert = require("node:assert/strict");
 const { PaneRegistration, frCreateMemoryRegistrationStore } = require("../src/viewer/registration-controller.js");
 
 function menuIds(registration) {
-  const pane = { key: "moving" };
+  const pane = { key: "moving", controller: {}, descriptor: { studyInstanceUID: "1" } };
   Object.assign(registration, {
     _panes: () => [pane],
     _pane: () => pane,
     _volumetric: () => true,
-    _pairFor: () => ({ moving: pane, pairKey: "moving|fixed" }),
+    _pairFor: () => ({ fixed: { key: "fixed", controller: pane.controller, descriptor: pane.descriptor }, moving: pane, pairKey: "moving|fixed" }),
     _readingPane: () => ({ key: "fixed" }),
   });
   return registration.menuState({}).items.filter((i) => i.id).map((i) => i.id);

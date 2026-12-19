@@ -3074,11 +3074,18 @@ pub struct TranslationEstimate {
     /// Moving -> fixed patient (a pure translation), row-major 4x4.
     pub matrix: Vec<f64>,
     pub translation_mm: Vec<f64>,
-    /// 0..1, calibrated on public CT, PT and MR pairs so a wrong answer stays below 0.3: the z
-    /// peak (overlap-weighted), its margin over the next peak 20+ mm away, the profile channels'
-    /// agreement and the in-plane correlation. Below 0.3, fall back to capture-on-link.
+    /// 0..1: the z peak (overlap-weighted), its margin over every answer 20+ mm away, the profile
+    /// channels' agreement and the in-plane correlation. Below 0.3, fall back to capture-on-link.
+    /// Most wrong answers stay below, but not for short scans taken at different heights (about 50
+    /// to 110 mm long, sharing little or nothing): there more than half of the answers with 0.3 or
+    /// more can be wrong, some with 1.0, so don't use the estimate alone. A wrong answer can also
+    /// have more when a small `maxShiftMm` left out the right one. Always below 0.3 when the
+    /// search was too narrow to tell: nothing tried 20 mm from the answer, or the answer within 10
+    /// mm of the last shift tried. Often low across modalities even when right: the body's outline
+    /// alone may not tell one height from another.
     pub confidence: f64,
     pub peak_correlation: f64,
+    /// The best score more than 20 mm from the answer (0 when there is none).
     pub second_peak_correlation: f64,
     pub overlap_mm: f64,
     /// The profiles correlated: 'body', 'lung', 'bone' (CT-CT), 'intensity' (MR-MR, PT-PT).
@@ -3259,8 +3266,14 @@ pub struct RegistrationResult {
     pub rotation_angle_deg: f64,
     /// False when the rotation is above `maxRotationDeg` (the label is then 'poor').
     pub plausible: bool,
-    /// Multi-start only: whether another start converged to the same result (within 3 mm,
-    /// mean over the fixed body's central box). Absent (undefined) for a single start.
+    /// Multi-start only: true when a start that began 40 mm or more from the best one converged to
+    /// the same result (within 3 mm, mean over the fixed body's central box), false when other
+    /// starts ran and none of them agrees. When only nearer ones agree, or no other start gave a
+    /// result, and no start ended elsewhere with a metric within a fifth of the best one's: whether
+    /// the result was found again from a little way off (12 to 25 mm, up to 45 mm in z). Often false
+    /// for short scans and small parts even when right, and false when the time limit ended the test.
+    /// True is no proof: two scans with no anatomy in common can pass, above all two PET scans.
+    /// Absent (undefined) for a single start.
     pub consistent: Option<bool>,
     /// Multi-start only: every start, the returned one first.
     pub starts: Vec<RegistrationStart>,

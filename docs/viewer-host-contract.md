@@ -76,8 +76,8 @@ session.contract             // "1.0"
 - `storage.contract` and `session.contract` are `major.minor`. A different major MUST fail with `DV_CONTRACT_MISMATCH` before
   anything is drawn. A minor only adds optional things.
 - With `storage` the source's capabilities are: `textureFirst` (the stored image is drawn first and only, never a lossy stand-in),
-  `metadata`, `imageTexture`, `imageStackTexture`, `mprVolumeTexture`, `pdf`, `histogram`, `addObjects`, `wsi`, and `register` once
-  it exists (§12). Never `server`, and not `movie` or `mprReformat`: the viewer does those itself.
+  `metadata`, `imageTexture`, `imageStackTexture`, `mprVolumeTexture`, `pdf`, `histogram`, `addObjects`, `wsi` and `register`
+  (§12). Never `server`, and not `movie` or `mprReformat`: the viewer does those itself.
 - `session.opened` resolves when the first snapshot has been laid out, not when pixels have arrived.
 
 ## 3. Storage

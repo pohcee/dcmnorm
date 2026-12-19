@@ -1620,6 +1620,103 @@ sopInstanceUID}` gives `{frames, declaredFrames, frameRate, codec, incomplete, d
 `videoStatus(studyUid, sopUid)` is the same at once, with the damage found since, or null before the video was opened.
 Error codes: `LOCAL_UNSUPPORTED_VIDEO` (with `reason` where there is one to give), `LOCAL_VIDEO_UNREADABLE`, `LOCAL_VIDEO_FRAME_DAMAGED` (a render of that frame).
 
+## Registering a prior
+
+With Link on, a CT, MR or PET series of another study (or frame of reference) of the same patient is registered to the
+current study, and the panes then scroll by anatomy. The line in the pane says what they are linked by.
+
+This runs by itself only when both studies are provably of the same patient: Patient ID and birth date are there in both, and
+equal, and neither only stands for "unknown" (UNKNOWN, NONE, N/A, ANONYMOUS, zeros or one repeated character; a birth date of
+1900 or before). A source that says whose studies they are (`samePatient`) is believed instead. Otherwise nothing runs by
+itself and the line says **patient not confirmed**. The reader can still start the rigid registration, or align by hand; the
+line keeps saying it. Studies with two different Patient IDs are never registered. When the patient or the side is corrected
+while a run is on, or after it, so that it wouldn't have been started, the run ends and the automatic registration goes. One
+that the reader accepted, or saved to the study, stays. The preview of a rigid registration stays open and says what was
+corrected; Enter no longer accepts it then, and where the two state different sides by now nothing does.
+
+- **Registered: auto**: dcmnorm found one rigid transform (shift and rotation), and runs that began 40 mm above and below
+  it came back to it. Its tooltip names the two series it was found on and how many mm both of them cover.
+- **outside the part that was checked**: the transform is for all the series of the two frames of reference, but this image
+  has nothing of the part that those two have in common, or its series states the other side of the body. A small rotation adds
+  up there: compare the images.
+- **Not aligned · other side**: both series state a side of the body, and not the same one (Laterality, Image Laterality,
+  Frame Laterality, a side with the anatomic region or the body part, or with a limb or breast in the series' or the study's
+  description). They are never registered, not by the menu either.
+- **Not aligned · the files don't say which side**: one of the two is an MR, a PET without attenuation correction or a CT
+  that isn't in HU, and their headers neither state one side nor a part in the midline (below). Rigid registration in the line's
+  menu runs all the same; its result is called poor, so check the side and take **Accept anyway**, or align by scrolling. The preview, **Accept
+  anyway** and the accepted registration say that nothing says the side, also when the result is poor for another reason.
+- **Not aligned**: it didn't, or it isn't sure. The panes are then linked at the positions they showed, which may be
+  other anatomy. Click the line to align by scrolling.
+- **Rigid registration (6-DOF)** in the line's menu runs it again from the present transform and shows a preview: Enter
+  accepts it, Esc rejects it. Enter doesn't accept a poor one.
+
+The viewer prefers "Not aligned" to an alignment that may be wrong. dcmnorm registers from a few starts of its own, but
+these can begin in nearly the same place, when both scans have their middle at the scanner's zero, so that they agree says
+little. The viewer therefore runs it again from 40, 80 and 120 mm above and below the result, and twice the other way round
+(the current series to the prior). The result is used only when
+
+- both runs from 40 mm away and the two the other way round come back to it (within 3 mm), and no run, dcmnorm's own starts
+  included, finds another place that fits nearly as well,
+- both series show at least 40 mm of the same anatomy along their slices, and a quarter of the current one's body is in the
+  other,
+- the two match well enough, and two scans of one modality correlate,
+- the rotation is under 30 degrees,
+- what the two have in common isn't of the other side, as far as the images tell (below).
+
+How far apart the two scanners' tables were doesn't count.
+
+dcmnorm's quick estimate of the shift is never used alone, and the reader's own alignment is one more start, which confirms
+nothing. A series needs at least 5 slices and 25 mm.
+
+One knee looks much like the other, and the scanner's coordinates don't say which one it was. Two things can:
+
+- **The files**: the headers of both series state the same side, or name a part in the midline and nothing else (head, brain,
+  neck, spine). A body part that is missing, unknown or not the same kind says nothing, and a side in a description never allows
+  a registration: it can only refuse one. Any word or code for left or right (LT, RT) takes "midline" away.
+- **The images**, but only of a CT in HU and of a PET whose attenuation is corrected for: there the
+  brightness says what is in the place, and not where in the scanner the place is. An MR is brighter near the coil, in the left
+  knee and in the right one alike, and that can look like a side. So an MR is never registered by itself without a word of the
+  files. Every image of the series has to say it. A CT has to be a CT Image (also Enhanced), without a Rescale Type other than HU
+  and without "cone beam" or "CBCT" in its Image Type, Acquisition Type, Scan Options, description, protocol or
+  model name. A PET has ATTN in Corrected Image or Attenuation Corrected = YES, and not NO. A series whose images state two modalities isn't believed.
+
+Where the images are asked, the viewer registers the prior's mirror image too, from five starts. The result is used only when the
+mirror image fits clearly worse, at a best place that two of these runs found, both over all that each of them covers and in the
+part that both cover. So what looks much the same on both sides stays "Not aligned" without a word of the files: most heads,
+necks and spines, and knees, hips and shoulders whose halves are alike. Whatever the files say, a mirror image that fits clearly
+better refuses the result. A side or a body part that is stated wrongly, an orientation that is wrong in the header (a patient
+who lay the other way round than it says), and a cone-beam scan stored as a CT in HU that doesn't say what it is, which
+can be darker towards one side, aren't recognised. Where both series show two legs, both legs have to fit.
+
+Measured on 2,000 synthetic pairs (CT, MR and PET; knees and other limbs, trunks, heads, spines; partial overlaps, nothing in
+common, both sides; not on patients):
+
+| | CT and PET | an MR in the pair |
+|---|---|---|
+| two sides of the body, registered | 0 of 260 | 0 of 218 |
+| nothing or under 40 mm in common, registered | 0 of 109 | 0 of 150 |
+| dcmnorm's result was right, with 40 mm or more in common | 472 | 443 |
+| of these registered, without a side in the files | 121 (26 %) | 0 |
+| of these registered, with a side or the midline in both files | 184 (39 %) | 217 (49 %) |
+
+Of the 405 that were registered, four were over 5 mm off and none over 15 mm (the worst 12 mm, round limbs in an MR). A further 80
+pairs were of two different people: five were registered, three of them over 15 mm off, so the images don't tell people apart; the
+check of the patient does. Half of the registrations took 1 to 4 seconds, the longest 10.
+
+For local files this runs in a worker of its own, which reads both series from the files, so scrolling and decoding go
+on. It works on both series at about 2 mm: 512 x 512 x 300 becomes 171 x 171 x 150, and a pair of those takes about
+190 MB and 5 to 9 seconds. Longer series are taken coarser, up to 8 mm, and refused beyond that.
+The run ends when one of the two series leaves the screen, Link is turned off, the reader does something else with the
+pair or the study is closed, and the worker ends with the pair, or 30 seconds after its last run. A run that takes over 20
+seconds isn't used; it can end about a second later than that. Nothing is stored or sent.
+
+A source of a host answers `studies.register` itself when it has the `register` capability (`src/viewer/study-source.js`). The
+viewer uses its answer to an automatic request from a `confidence` of 0.3 up, and doesn't check it again. So the host has to
+confirm its estimate by a rigid registration, keep the confidence of a bare estimate under 0.3, and refuse by itself what isn't
+settled between left and right (`REGISTRATION_SIDE_UNKNOWN`).
+A page that gives the local source its own `createWorker` gives `createRegistrationWorker` too, or it has no registration.
+
 ## Save Movie
 
 Save Movie writes an MP4 file (H.264), which is downloaded. The viewer's own renderer draws the frames, and dcmnorm-wasm's

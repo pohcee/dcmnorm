@@ -157,8 +157,8 @@ const CLASSIC_EDITS = [
   ],
   [
     "src/core/decode/module-worker.js",
-    `new Worker(freeAddress(new URL("./worker-start.js", import.meta.url)), { type: "module" })`,
-    `startWorker("decode-worker")`,
+    `new Worker(freeAddress(new URL("./worker-start.js", import.meta.url)), { type: "module", name })`,
+    `startWorker(name || "decode-worker")`,
     "startWorker",
   ],
   [
@@ -172,6 +172,7 @@ const CLASSIC_EDITS = [
 const WORKERS = {
   "decode-worker": "src/core/decode/decode-worker.js",
   "movie-worker": "src/core/movie/movie-worker.js",
+  "registration-worker": "src/core/decode/registration-worker.js",
 };
 const LOADER = "src/shell/load.js";
 

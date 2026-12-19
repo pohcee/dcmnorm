@@ -449,6 +449,101 @@ function plgPaneLinkDescriptor(controller) {
   return descriptor;
 }
 
+// Right, left and both, as SNOMED codes of a modifier of the anatomic region.
+const PLG_SIDE_CODES = { "G-A100": "R", 24028007: "R", "G-A101": "L", 7771000: "L", "G-A102": "B", 51440002: "B" };
+const PLG_LIMB = /\b(shoulder|humerus|arm|forearm|elbow|wrist|hand|finger|thumb|hip|femur|thigh|knee|leg|calf|ankle|foot|heel|toe)\b/i;
+
+function plgSideInText(value) {
+  const text = plgText(value);
+  if (!PLG_LIMB.test(text)) return "";
+  return `${/\bleft\b/i.test(text) ? "L" : ""}${/\bright\b/i.test(text) ? "R" : ""}`;
+}
+
+// Body parts in the midline, as BodyPartExamined and the anatomic region name them: the whole text has to be one.
+const PLG_MIDLINE = /^(head|brain|skull|neck|head ?(and )?neck|((cervical|thoracic|lumbar|sacral|lumbosacral|cervicothoracic|thoracolumbar|[ctls]|ct|tl|ls|cerv) ?)?spine|spinal column|vertebral column)$/i;
+// Body parts that come in twos and are scanned one at a time, as a description, BodyPartExamined or the anatomic region (DICOM
+// PS3.16 CID 4031 and Annex L) name them. Not those that a scan of the whole trunk names, where both are in the field: lung,
+// kidney, adrenal, ureter, ovary, rib, carotid.
+const PLG_PAIRED = new RegExp(`\\b(${[
+  "breasts?", "axillae?", "shoulders?", "rotator cuffs?", "clavicles?", "scapulae?", "(acromio|sterno)clavicular( ?joints?)?", "[as]c ?joints?", "brachial plexus",
+  "humerus", "humeri", "((upper|lower) ?|[ul])(arm|leg|extremity|extremities|limb)s?", "extremity", "extremities", "limbs?", "arms?", "elbows?", "olecranon", "forearms?", "radius( ?ulna)?", "ulna",
+  "wrists?", "hands?", "carpus", "carpals?", "carpal tunnels?", "scaphoid", "metacarp(us|als?)", "fingers?", "thumbs?",
+  "si ?joints?", "sacro ?iliac( ?joints?)?", "ilium", "acetabul(um|a)", "hemipelvis", "buttocks?", "groins?", "hips?", "femurs?", "femora", "femoral", "thighs?", "knees?", "patellae?", "popliteal( fossae?)?",
+  "legs?", "tibiae?", "fibulae?", "calf", "calves", "achilles", "ankles?", "feet", "foot", "heels?", "calcane(us|i)", "talus", "tars(us|als?)", "metatars(us|als?)", "toes?",
+  "ears?", "temporal ?bones?", "petrous( ?bones?)?", "mastoids?( ?bones?)?", "(internal |external )?auditory ?canals?", "iacs?", "eyes?", "eyelids?", "orbits?", "orbital", "optic ?(canal|nerve)s?", "lacrimal",
+  "tmjs?", "tm ?joints?", "temporo ?mandibular( ?joints?)?", "jaw joints?", "zygoma", "parotids?", "submandibular( ?glands?)?",
+].join("|")})\\b`, "i");
+
+// What the headers of one image name: its functional groups' frames, the anatomic regions, the body part.
+function plgAnatomyOf(image) {
+  const groups = [...(image.SharedFunctionalGroupsSequence || []), ...(image.PerFrameFunctionalGroupsSequence || [])];
+  const frames = groups.flatMap((group) => (group && group.FrameAnatomySequence) || []);
+  const regions = [image, ...frames].flatMap((item) => item.AnatomicRegionSequence || []);
+  const named = [image.BodyPartExamined, ...regions.map((region) => region.CodeMeaning)].map(plgText).filter(Boolean);
+  return { frames, regions, named };
+}
+
+// Every side that the headers of one image state, as they write it: in the laterality, or in what names the body part.
+function plgStatedOf(image) {
+  const { frames, regions, named } = plgAnatomyOf(image);
+  return [
+    image.ImageLaterality,
+    image.Laterality,
+    ...frames.map((frame) => frame.FrameLaterality),
+    ...regions.flatMap((region) => region.AnatomicRegionModifierSequence || []).map((code) => PLG_SIDE_CODES[plgText(code.CodeValue)]),
+    ...named.map(plgSideInText),
+  ].map((value) => plgText(value).toUpperCase()).filter(Boolean);
+}
+
+// The side of the body that the headers of a series' images state: "L" or "R", or null when one of them states none, both
+// or an unpaired part, or when they differ.
+function plgStatedSide(images) {
+  const sides = new Set();
+  for (const image of images) {
+    const stated = plgStatedOf(image);
+    if (!stated.length) return null;
+    stated.forEach((side) => sides.add(side));
+  }
+  const [side] = sides;
+  return sides.size === 1 && (side === "L" || side === "R") ? side : null;
+}
+
+// What the files of one series say of the side of the body that it shows, for plgSideRelation. texts: the series' description,
+// the study's.
+function plgSidesOf({ images, texts }) {
+  const anatomy = images.map((image) => plgAnatomyOf(image).named);
+  const described = texts.map((text) => plgText(text).replace(/[_^-]+/g, " "));
+  // A lone L in a header is a lumbar spine.
+  const headers = [...new Set(anatomy.flat())].join(" ").replace(/[_^-]+/g, " ").replace(/\b[lr]\b/gi, " ");
+  const all = [...described, headers].join(" ");
+  const paired = PLG_PAIRED.test(all);
+  const says = (text) => [[/\b(left|lt|l)\b/i, "L"], [/\b(right|rt|r)\b/i, "R"]].filter(([word]) => word.test(text)).map(([, side]) => side);
+  // The series' own description before the study's, which may name both.
+  const sides = paired ? [...described, headers].map(says).find((found) => found.length) || [] : [];
+  const stated = plgStatedSide(images);
+  // One image that names a side, in whatever way, isn't of the midline.
+  const oneSided = /\b(left|right|lt|rt)\b/i.test(all) || images.some((image) => plgStatedOf(image).some((side) => /^(L|R|LT|RT|LEFT|RIGHT|LR|RL)$/.test(side)));
+  const inMidline = (names) => names.length > 0 && names.every((name) => PLG_MIDLINE.test(name.replace(/[\s_-]+/g, " ")));
+  return {
+    stated,
+    claims: [...new Set([...(stated ? [stated] : []), ...(sides.length === 1 ? sides : [])])],
+    midline: !paired && !oneSided && anatomy.length > 0 && anatomy.every(inMidline),
+  };
+}
+
+// What two series' files (plgSidesOf) say together:
+//   "other"    they state different sides,
+//   "same"     the headers of both state the same one,
+//   "midline"  the headers of every image of both name a part in the midline (head, neck, spine), and nothing else,
+//   null       none of these.
+// Somebody typed a description: a side word in it can make "other" of a pair, and takes "same" away where it says something
+// else. "midline" goes with any word or code for left or right, and with a part that comes in twos. It never makes "same" or "midline".
+function plgSideRelation(a, b) {
+  if (a.claims.length && b.claims.length && !a.claims.some((side) => b.claims.includes(side))) return "other";
+  if (a.stated && a.stated === b.stated && a.claims.length === 1 && b.claims.length === 1) return "same";
+  return a.midline && b.midline ? "midline" : null;
+}
+
 const PLG_LOCALIZER_DESCRIPTION = /(?<![a-z])(scout|topogram|localizer|localiser|locator|surview|scanogram)s?(?![a-z])/i;
 
 function plgIsBreastImage(descriptor) {
@@ -521,7 +616,7 @@ function plgCrosshairMarkerForTarget(patientPoint, targetBasis) {
 // splitDicomMultiValue is a browser global they call.
 if (typeof module !== "undefined" && module.exports) {
   if (typeof DV.splitDicomMultiValue !== "function") DV.splitDicomMultiValue = require("./study-store.js").splitDicomMultiValue;
-  module.exports = { plgFgItem, plgFrameGeometry, plgFrameCount };
+  module.exports = { plgFgItem, plgFrameGeometry, plgFrameCount, plgSideRelation, plgSidesOf, plgStatedSide, plgText };
 }
 
 // What other files use.
@@ -529,5 +624,5 @@ Object.assign(DV, { plgFgItem, plgFrameGeometry, plgFrameCount, plgTransformBasi
   plgPatientPointFromPixel, plgPixelFromPatientPoint, plgSyncOverlayViewBox, plgScreenPointToPixel,
   plgScreenPointToPatient,
   plgComputeRecenterPan, plgNearestInstanceByPosition, plgComputeReferenceGeometryForTarget, plgText,
-  plgPaneLinkDescriptor, plgPanesComparable, plgProjectPointOntoPlane, plgCrosshairMarkerForTarget });
+  plgPaneLinkDescriptor, plgPanesComparable, plgProjectPointOntoPlane, plgCrosshairMarkerForTarget, plgSideRelation, plgSidesOf, plgStatedSide });
 })((globalThis.DV = globalThis.DV || {}));

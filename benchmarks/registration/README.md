@@ -73,6 +73,13 @@ rotated 25 degrees, or upside down, to see what a divergent result scores.
 
 ## Results (2026-11-20, 22-core x86-64)
 
+Measured before these changes, and not measured again since: the estimate spreads voxels over the
+x/y cells they cover, its confidence counts the slope of a broad peak and stays under 0.3 when the
+search was too narrow, and a multi-start result is `consistent` only when a start from 40 mm away or
+more agrees or, when only nearer ones do or no other start gave a result, when it is found again
+from just 12 to 25 mm off (up to 45 mm in z). Expect the same or smaller estimate errors, some lower
+confidences and fewer consistent results.
+
 The estimate, the default rigid registration, and the multi-start rigid registration
 (`Initialization::Multi`). Errors are in mm. The estimate shows confidence; the rigid shows the
 quality label.

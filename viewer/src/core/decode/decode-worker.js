@@ -60,7 +60,7 @@ import { browserJpegAvailable, decodeJpegRgba } from "./browser-jpeg.js";
 import { image2dMeta, withStoredRange } from "./frame-texture.js";
 import { createVideoOps } from "./video-ops.js";
 import { withFinishedSize } from "./volume-size.js";
-import { DCMNORM_WASM_MODULE, glueUrl, wasmFile } from "./wasm-module.js";
+import { DCMNORM_WASM_MODULE, REGISTRATION_WORKER, glueUrl, wasmFile } from "./wasm-module.js";
 
 export { DCMNORM_WASM_MODULE };
 
@@ -488,7 +488,8 @@ function wireError(error) {
   const failure = readFailure(error);
   if (failure) return { code: failure.code, message: failure.message, ...(failure.needBytes !== undefined ? { needBytes: failure.needBytes } : {}) };
   const silent = error && error.isSilent ? { isSilent: true } : {};
-  return { code: (error && error.code) || null, message: String((error && error.message) || error), ...silent };
+  const file = error && error.fileId !== undefined ? { fileId: error.fileId } : {};
+  return { code: (error && error.code) || null, message: String((error && error.message) || error), ...silent, ...file };
 }
 
 /** A worker in this thread over a handler (the tests; same protocol as the module worker). */
@@ -522,7 +523,14 @@ export function createInProcessWorker(handler) {
 
 // ---- the module worker ----------------------------------------------------------------------------------------------
 
-const inWorker = typeof WorkerGlobalScope !== "undefined" && typeof self !== "undefined" && self instanceof WorkerGlobalScope; // eslint-disable-line no-undef
+/** Whether this is a module worker of the viewer's own, by the name it was started with ("" for a decode worker). */
+export function isModuleWorker(name) {
+  const inWorker = typeof WorkerGlobalScope !== "undefined" && typeof self !== "undefined" && self instanceof WorkerGlobalScope; // eslint-disable-line no-undef
+  // The patient disc's classic blob worker (disc-worker.js) bundles this file for createDecodeHandler and runs its own
+  // message loop: its bundle sets self.DV_DISC_WORKER first, so no module worker's loop is started there.
+  return inWorker && !self.DV_DISC_WORKER && (self.name === REGISTRATION_WORKER ? REGISTRATION_WORKER : "") === name;
+}
+
 // How often a worker that waits for its first message says that it is there.
 const ALIVE_MS = 5000;
 
@@ -580,6 +588,4 @@ export function serveWorker(createHandler) {
   });
 }
 
-// The patient disc's classic blob worker (disc-worker.js) bundles this file for createDecodeHandler and runs its own
-// message loop: its bundle sets self.DV_DISC_WORKER first, so this module worker's loop is not started there.
-if (inWorker && !self.DV_DISC_WORKER) serveWorker(createDecodeHandler);
+if (isModuleWorker("")) serveWorker(createDecodeHandler);
