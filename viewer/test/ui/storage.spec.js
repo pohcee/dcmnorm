@@ -459,7 +459,7 @@ test("what was replaced is gone from pane and panel in the event itself", async 
   await expect(thumb(page, 0).locator(".thumb-arrival")).toHaveText("4 of 5");
 });
 
-test("MPR waits for the whole series, and a slice that is replaced is out of the volume", async ({ page }) => {
+test("MPR waits for the whole series, and a slice that is withdrawn or replaced is out of the volume", async ({ page }) => {
   await storagePage(page);
   await page.evaluate(async () => {
     const s = window.__s;
@@ -476,7 +476,7 @@ test("MPR waits for the whole series, and a slice that is replaced is out of the
   const before = await level(page);
   expect(before).toBeGreaterThan(40);
   await page.evaluate(() => window.__s.study.withdraw(window.__s.made.stack[2].sop));
-  await expect(note(page)).toContainText("was replaced");
+  await expect(note(page)).toContainText("was withdrawn");
   expect(await level(page)).toBe(null);
   await page.evaluate(async () => {
     const s = window.__s;
