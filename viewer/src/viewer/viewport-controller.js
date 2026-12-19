@@ -365,7 +365,7 @@ async function vcComputeTissueBox(source, columns, rows, alignEdge) {
 // What the documents a pane shows are called where one isn't there (_documentNotHere).
 const VC_DOCUMENT_NAMES = { pdf: "document", sr: "report", kos: "key object selection", pr: "presentation state", other: "object" };
 // What an image that needs a decode worker says when none can be started.
-const VC_NO_DECODER = "the viewer's own files are missing. Check the connection, then show the image again";
+const VC_NO_DECODER = "the viewer's own files are missing. Check the connection, then try again";
 // A pane lower than this has no room for every line of its HUD.
 const VC_LOW_PANE_PX = 220;
 const VC_SVG_NS = "http://www.w3.org/2000/svg";
@@ -670,7 +670,7 @@ class ViewportController {
     // classifyDisplayQuality call (src/viewer/lib/utils.js), tracked here (not re-derived) so
     // isWindowLevelToolAvailable() can gate on it without a display-text string match - see that
     // method's own doc for why server mode disables Window/Level. Kept in sync by
-    // updateQualityHud, the one place every quality-badge update already funnels through.
+    // updateQualityHud, which every paint goes through.
     this._currentDisplayMode = null;
     this._eventNamespace = `.vp${index}-${Math.random().toString(36).slice(2)}`;
     // The pane's own document/window: its container may live in another same-origin window
@@ -913,11 +913,13 @@ class ViewportController {
       ? `Frame ${frameIndex + 1} of ${frames}`
       : images.length > 1 ? `Image ${this.selectedSeriesImageIndex + 1} of ${images.length}` : "This image";
     let state = this.source.instanceState(selected.studyInstanceUID, selected.sopInstanceUID);
+    this.drawAgain = false;
     // All here as far as the source knows, and not drawn all the same.
     if (error && !(state && state.error)) {
       const isOurs = error.code === "DV_WORKERS_UNAVAILABLE"; // the viewer's decoder isn't there: nothing is wrong with the image
       const told = isOurs ? { code: error.code, message: VC_NO_DECODER } : { code: "DV_DATA_DAMAGED", message: "it can't be drawn" };
       state = { state: "failed", error: { ...told, detail: error.message } };
+      this.drawAgain = isOurs;
     }
     this._sayNotHere(DV.missingText(which, state), state ? state.state : "arriving", state && state.error ? state.error.detail : "");
   }
@@ -927,12 +929,27 @@ class ViewportController {
     this.waitsForImage = true;
     this.$root.find(".viewer-not-here").text(text).attr({ "data-state": state, title: detail || "" }).prop("hidden", false);
     if (this.onPainted) this.onPainted(); // perhaps another state (loadFailed)
+    if (DV.studyArrival) DV.studyArrival.labelFailure(this);
   }
 
   _hideNotHere() {
     if (!this.waitsForImage) return;
-    this.waitsForImage = false;
+    this.waitsForImage = this.drawAgain = false;
     this.$root.find(".viewer-not-here").prop("hidden", true).removeAttr("data-state").text("");
+    if (DV.studyArrival) DV.studyArrival.labelFailure(this);
+  }
+
+  // The reader's "Try again": what the viewer failed to read of the series is asked for again, and an image that only
+  // couldn't be drawn is drawn again.
+  tryAgain() {
+    if (this.destroyed || !this.selectedSeries || !this.studyEntry) return;
+    const isOurs = this.waitsForImage && this.drawAgain;
+    if (isOurs) {
+      this.drawAgain = false;
+      this._sayNotHere("Trying again...", "arriving");
+    }
+    if (typeof this.source.tryAgain === "function") this.source.tryAgain(this.studyEntry.studyInstanceUID, this.selectedSeries.seriesInstanceUID);
+    if (isOurs) this.renderCurrentSeriesImage().catch((error) => this.setStatusText(error.message || "Failed to render the image"));
   }
 
   // Content of this pane's study is no longer what it was (`replaced`: SOP Instance UIDs): what was made of it goes from the
@@ -1363,27 +1380,18 @@ class ViewportController {
     if (DV.viewerExtensions) DV.viewerExtensions.paneShows(this, !!(title || subtitle));
   }
 
-  // Radiologist-facing lossy/lossless indicator (top-right corner, alongside the reset-view
-  // button) - see src/viewer/lib/utils.js's classifyDisplayQuality for how `status` is derived. `null` hides
-  // it (non-image content - PDF/SR/placeholder - or a pane with nothing selected yet).
+  // Another picture is on the screen, or the same one in another quality: `status` is classifyDisplayQuality's
+  // (src/viewer/lib/utils.js), `null` without an image (a document, a placeholder, nothing selected yet). Nothing of it
+  // is written on the image; the pane says it with its attribute data-picture, for tests and who looks into the page.
   // paintSource ("server" | "memory" | "opfs"; GPU paints leave it unset) is only for viewer
   // metrics - where the image just painted came from.
   updateQualityHud(status, { paintSource } = {}) {
     if (this.onPainted) this.onPainted();
     this._reportPaintToMetrics(status, paintSource);
-    const el = this.$root.find(".hud-quality");
     const nextMode = status ? status.mode : null;
     const modeChanged = nextMode !== this._currentDisplayMode;
     this._currentDisplayMode = nextMode;
-    if (!status) {
-      el.hide();
-    } else {
-      el.text(status.text)
-        .attr("title", status.title || "")
-        .removeClass("hud-quality-lossless hud-quality-lossy")
-        .addClass(status.className)
-        .show();
-    }
+    this.$root.attr("data-picture", status ? status.picture : null);
     // Window/Level availability depends on display mode (see isWindowLevelToolAvailable) - a
     // silent background GPU upgrade landing (server -> client) must re-enable the button without
     // waiting for the next full render's own toolbar sync, since a background upgrade's own
@@ -3206,7 +3214,6 @@ class ViewportController {
     // file's own _renderCurrentSeriesImageViaGpu).
     this.updateQualityHud(DV.classifyDisplayQuality({
       mode: "server",
-      sourceTransferSyntaxUid,
       sourceIsLossy: DV.isLossyTransferSyntax(sourceTransferSyntaxUid),
       passthrough: !!passthrough,
     }), { paintSource });
@@ -4427,7 +4434,6 @@ class ViewportController {
           lossless: applied.lossless,
           downsampled: applied.downsampled,
           sourceIsLossy: DV.isLossyTransferSyntax(sourceTransferSyntaxUid),
-          sourceTransferSyntaxUid,
         }));
         finishRenderUi();
         return;
@@ -4481,7 +4487,6 @@ class ViewportController {
           lossless: stackMeta.lossless,
           downsampled: stackMeta.downsampled,
           sourceIsLossy: DV.isLossyTransferSyntax(sourceTransferSyntaxUid),
-          sourceTransferSyntaxUid,
         }));
         finishRenderUi();
         return;
@@ -4524,7 +4529,6 @@ class ViewportController {
           lossless: frameMeta.lossless,
           downsampled: frameMeta.downsampled,
           sourceIsLossy: DV.isLossyTransferSyntax(sourceTransferSyntaxUid),
-          sourceTransferSyntaxUid,
         }));
         finishRenderUi();
         return;
@@ -5467,7 +5471,6 @@ class ViewportController {
       lossless: stackMeta.lossless,
       downsampled: stackMeta.downsampled,
       sourceIsLossy: DV.isLossyTransferSyntax(sourceTransferSyntaxUid),
-      sourceTransferSyntaxUid,
     }));
     return true;
   }
@@ -5658,7 +5661,6 @@ class ViewportController {
       lossless: shownMeta.lossless,
       downsampled: shownMeta.downsampled,
       sourceIsLossy: DV.isLossyTransferSyntax(sourceTransferSyntaxUid),
-      sourceTransferSyntaxUid,
     }));
     finishRenderUi();
     return true;
@@ -6778,7 +6780,7 @@ class ViewportController {
     this._renderMeasurements();
   }
 
-  // The quality badge of the tiles; none while none of them has an image.
+  // What kind of picture the tiles are; none while none of them has an image.
   _updateTileQuality() {
     const tiles = this.tileMode;
     const selected = this.getSelectedImageInstance();
@@ -6790,7 +6792,7 @@ class ViewportController {
     const metadata = this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
     const transferSyntax = metadata && metadata.TransferSyntaxUID;
     // A cell drawn from the source's windowed JPEG render (an overlay plane, a colour passthrough, no GPU) is 8-bit, as
-    // the 1x1 view says of it; full-resolution textures are lossless. The W/L drag stays the tiles' own (mode client).
+    // in the 1x1 view; full-resolution textures are the stored values. The W/L drag stays the tiles' own (mode client).
     const [gridRows, gridCols] = DVTileGrid.GRIDS[tiles.grid] || [1, 1];
     let rendered = false;
     for (let i = 0; i < gridRows * gridCols && !rendered; i++) {
@@ -6798,7 +6800,7 @@ class ViewportController {
       if (p && images[p.imageIndex] && this._tileSource(images[p.imageIndex]).render) rendered = true;
     }
     const quality = DV.classifyDisplayQuality({
-      mode: rendered ? "server" : "client", lossless: true, downsampled: false, sourceIsLossy: DV.isLossyTransferSyntax(transferSyntax), sourceTransferSyntaxUid: transferSyntax,
+      mode: rendered ? "server" : "client", lossless: true, downsampled: false, sourceIsLossy: DV.isLossyTransferSyntax(transferSyntax),
     });
     this.updateQualityHud({ ...quality, mode: "client" });
   }

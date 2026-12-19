@@ -20,7 +20,7 @@ async function open(page, host) {
     await grid.activateSeriesInPane(0, study, 0);
     grid.setActiveIndex(0);
   }, FIRST);
-  await expect(page.locator("#viewer .viewport-pane").nth(1).locator(".hud-quality")).toHaveText(/lossless/i);
+  await expect(page.locator("#viewer .viewport-pane").nth(1)).toHaveAttribute("data-picture", /^(full|reduced)$/);
   // The sidebar is at the first series again, and still.
   await expect.poll(() => sidebar(page)).toBeLessThan(100);
   let last = -1;
@@ -118,7 +118,7 @@ test("a viewer in a web component: a scroll of what that is in closes the menu",
     document.getElementById("component").attachShadow({ mode: "open" }).append(inside);
     await mount(inside, { provider: await window.__host.provider(), studyUid });
   }, FIRST);
-  await expect(page.locator("#component .viewport-pane").first().locator(".hud-quality")).toHaveText(/lossless/i, {
+  await expect(page.locator("#component .viewport-pane").first()).toHaveAttribute("data-picture", /^(full|reduced)$/, {
     timeout: 30000,
   });
   await page.locator("#component .viewport-pane").first().locator(".viewport-area").click({ button: "right" });

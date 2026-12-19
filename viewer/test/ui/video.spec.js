@@ -27,7 +27,7 @@ async function openClip(page, name, { file = clip(name), stackMb, slabKb } = {})
     }, slabKb);
   }
   await openFiles(page, [file]);
-  await expect(pane(page).locator(".hud-quality")).toBeVisible({ timeout: 30000 });
+  await expect(pane(page)).toHaveAttribute("data-picture", /./, { timeout: 30000 });
 }
 
 // The clip with other values in its header ((group, element) as a number -> text) and, with `frames`, another NumberOfFrames.
@@ -203,7 +203,7 @@ test.describe("video in the local viewer", () => {
       });
       await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
       await openFiles(page, files);
-      await expect(pane(page).locator(".hud-quality")).toBeVisible({ timeout: 30000 });
+      await expect(pane(page)).toHaveAttribute("data-picture", /./, { timeout: 30000 });
       const opened = () =>
         page.evaluate(() => {
           const c = DV.viewportGrid.controllers[0];

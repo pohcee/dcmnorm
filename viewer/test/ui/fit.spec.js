@@ -111,7 +111,7 @@ test("bars, panels, menus and dialogs stay in the viewer's element", async ({ pa
     ["#btn-tool-measure-toggle", "#viewer-tool-settings"],
     ["#btn-tool-window-toggle", "#viewer-tool-settings"],
     ["#btn-toolbar-more", "#toolbar-more-panel"],
-    ["#cache-progress-trigger", ".cache-progress-details"],
+    ["#btn-info-select .dropdown-toggle", "#btn-info-select .dropdown-menu"],
   ]) {
     const control = page.locator(`#viewer ${button}`).first();
     if (!(await control.isVisible())) await page.locator("#viewer #btn-toolbar-more").click();

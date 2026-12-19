@@ -48,6 +48,10 @@
 //   viewer's decode workers could not be started (their script, its modules or the wasm file didn't load), and opening
 //   again may work. Without a provider, a failed pick only shows the message and the pickers
 //   again: `opened` waits for a pick that opens.
+//   Where opening again may go well (the workers, or a storage's DV_STORAGE_FAILED) the page has "Try again". With a
+//   storage or a provider it opens the study anew: session.opened is another promise, the new opening's, and of a
+//   storage "study-opening" is told again. onOpened() is called at the end of an opening that went well (mount starts
+//   the extensions then).
 //   `supported` is false when this browser can't run the viewer (no WebGL 2, module workers or WebAssembly: feature
 //   detection, never a UA check), in which case the start screen says so and nothing is started.
 //   on(name, fn) -> off: session events (src/viewer/session-events.js): how far the study has come (load-events.js), and
@@ -288,51 +292,73 @@
       return Promise.reject(new Error("DcmnormViewer.start needs src/viewer/open-shell.js and src/viewer/viewer-main.js loaded first"));
     }
     if (opts.storage) tellOpening(opts.studyUid);
-    unwire = DV.wirePage();
-    shell = root.DVLocalShell.open({
-      setStatus: setStatus,
-      provider: opts.provider,
-      source: opts.source,
-      keepsErrors: !!opts.storage,
-      studyUid: opts.studyUid,
-      frameIndexCache: opts.frameIndexCache,
-      wholeReadMaxBytes: opts.wholeReadMaxBytes,
-      onOpenAgain: function () {
-        var leave = function () {
-          session.close({ ask: false }).then(function () { root.location.reload(); });
-        };
-        var extensions = DV.viewerExtensions;
-        if (!extensions || !extensions.asks("change-study")) return leave();
-        return extensions.before("change-study").then(function (go) { if (go && !closed) leave(); });
-      },
-    });
-    session.opened = shell.opened.then(function (got) {
-      if (closed) {
-        if (typeof got.source.close === "function") got.source.close();
-        throw abortError();
-      }
-      if (opts.sink === undefined && got.provider && root.DVSinks && current && current.session === session) {
-        current.sink = root.DVSinks.defaultSinkFor(got.provider, root);
-      }
-      if (!opts.storage) tellOpening(got.studyUid);
-      teardown = DV.startViewer(got.source, got.studyUid, { station: opts.station || null, events: events, askedAt: askedAt });
-      if (!opts.storage) return { studyUid: got.studyUid };
-      return new Promise(function (resolve, reject) {
-        endOpening = reject;
-        teardown.laidOut.then(function () { resolve({ studyUid: got.studyUid }); }, reject);
-      });
-    });
-    begun = session.opened;
-    session.opened.catch(function (error) {
-      if (error && error.name === "AbortError") return;
-      // Of a storage: the error is the host's own, and the page says it.
-      if (opts.storage) return;
-      // A provider that could not be opened is the host's to handle (opened rejects); the page already says why.
-      if (error && OPEN_FAILURES.indexOf(error.code) >= 0) return;
-      if (root.console) root.console.error("The viewer failed to start:", error);
-      setStatus((error && error.message) || "Failed to open the files");
-    });
+    unwire = DV.wirePage({ isLocal: !opts.source });
+    openShell();
     return Promise.resolve(session);
+
+    // The start screen over what is to be opened, and `opened`: at first, and again when the reader tries again after a
+    // failure that may pass.
+    function openShell() {
+      shell = root.DVLocalShell.open({
+        setStatus: setStatus,
+        provider: opts.provider,
+        source: opts.source,
+        keepsErrors: !!opts.storage,
+        studyUid: opts.studyUid,
+        frameIndexCache: opts.frameIndexCache,
+        wholeReadMaxBytes: opts.wholeReadMaxBytes,
+        // A host's source that it made itself has ended with the failure.
+        onTryAgain: opts.storage || opts.provider ? tryAgain : null,
+        onOpenAgain: function () {
+          var leave = function () {
+            session.close({ ask: false }).then(function () { root.location.reload(); });
+          };
+          var extensions = DV.viewerExtensions;
+          if (!extensions || !extensions.asks("change-study")) return leave();
+          return extensions.before("change-study").then(function (go) { if (go && !closed) leave(); });
+        },
+      });
+      session.opened = shell.opened.then(function (got) {
+        if (closed) {
+          if (typeof got.source.close === "function") got.source.close();
+          throw abortError();
+        }
+        if (opts.sink === undefined && got.provider && root.DVSinks && current && current.session === session) {
+          current.sink = root.DVSinks.defaultSinkFor(got.provider, root);
+        }
+        if (!opts.storage) tellOpening(got.studyUid);
+        teardown = DV.startViewer(got.source, got.studyUid, { station: opts.station || null, events: events, askedAt: askedAt });
+        if (!opts.storage) return { studyUid: got.studyUid };
+        return new Promise(function (resolve, reject) {
+          endOpening = reject;
+          teardown.laidOut.then(function () { resolve({ studyUid: got.studyUid }); }, reject);
+        });
+      }).then(function (opened) {
+        if (typeof opts.onOpened === "function") opts.onOpened();
+        return opened;
+      });
+      begun = session.opened;
+      session.opened.catch(function (error) {
+        if (error && error.name === "AbortError") return;
+        // Of a storage: the error is the host's own, and the page says it.
+        if (opts.storage) return;
+        // A provider that could not be opened is the host's to handle (opened rejects); the page already says why.
+        if (error && OPEN_FAILURES.indexOf(error.code) >= 0) return;
+        if (root.console) root.console.error("The viewer failed to start:", error);
+        setStatus((error && error.message) || "Failed to open the files");
+      });
+    }
+
+    function tryAgain() {
+      if (closed || teardown) return;
+      shell.close();
+      if (opts.storage) {
+        opts.source = storageSource(opts);
+        askedAt = root.performance.now();
+        tellOpening(opts.studyUid);
+      }
+      openShell();
+    }
   }
 
   // Clears the stored frame indexes: the default IndexedDB cache, and the running session's own frameIndexCache if the host

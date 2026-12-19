@@ -430,7 +430,7 @@ test("the layout says ready of a plane and of tiles only while they are there to
   const withdraw = (from, to) => page.evaluate(([a, b]) => window.__s.made.stack.slice(a, b).forEach((o) => window.__s.study.withdraw(o.sop)), [from, to]);
   const arrive = () => page.evaluate(() => window.__s.arrive(window.__s.made.stack.map((o) => o.sop)));
   const tiles = otherPane(other);
-  const marks = async () => [await tiles.locator(".hud-quality").isVisible(), await tiles.locator(".hud-orientation-top").isVisible()];
+  const marks = async () => [await tiles.evaluate((el) => el.hasAttribute("data-picture")), await tiles.locator(".hud-orientation-top").isVisible()];
   await page.evaluate(() => {
     const { controllers } = window.DV.viewportGrid;
     controllers.find((c) => c.surfaceId !== "main").setTileGrid("2x2");
@@ -461,7 +461,7 @@ test("the layout says ready of a plane and of tiles only while they are there to
   expect(await marks()).toEqual([true, true]);
 });
 
-test("the layout says which plane or volume a pane waits for, and its badge is of nothing else", async ({ page }) => {
+test("the layout says which plane or volume a pane waits for, and its letters are of nothing else", async ({ page }) => {
   await ready(page);
   await page.evaluate(() => window.__s.begin());
   await near(page, 40, "main");
@@ -472,21 +472,21 @@ test("the layout says which plane or volume a pane waits for, and its badge is o
     s.session.on("layout-changed", (layout) => s.told.push(s.states(layout)));
     s.view = (name) => void window.DV.viewportGrid.controllers[0].setMprView(name);
   });
-  const badge = page.locator("#viewer .viewport-pane").first().locator(".hud-quality");
+  const letters = page.locator("#viewer .viewport-pane").first().locator(".hud-orientation-top");
   const building = page.locator("#viewer .viewport-pane").first().locator(".viewer-mpr-building");
-  await expect(badge).toBeVisible();
+  await expect(letters).toBeVisible();
   // An image of the volume that the pane doesn't show has gone: the pane's own is still there.
   await page.evaluate(() => window.__s.study.withdraw(window.__s.made.stack[3].sop));
   for (const view of ["axial", "coronal", "3d", "sagittal"]) {
     await page.waitForTimeout(300); // nothing else is left to tell
     await page.evaluate((name) => window.__s.view(name), view);
     await states(page, [[view, "waiting"]]);
-    await expect(badge).toBeHidden();
+    await expect(letters).toBeHidden();
     await expect(building, view).toBeVisible();
   }
   await page.evaluate(() => window.__s.arrive(window.__s.made.stack[3].sop));
   await states(page, [["sagittal", "ready"]]);
-  await expect(badge).toBeVisible();
+  await expect(letters).toBeVisible();
   // The same where the pane went straight to 3D.
   await page.evaluate(() => {
     const s = window.__s;
@@ -509,10 +509,10 @@ test("the layout says which plane or volume a pane waits for, and its badge is o
   // Back to the stack while a volume is awaited.
   await page.evaluate(() => window.__s.study.withdraw(window.__s.made.stack[3].sop));
   await states(page, [["oblique", "waiting"]]);
-  await expect(badge).toBeHidden();
+  await expect(letters).toBeHidden();
   await page.evaluate(() => window.DV.viewportGrid.controllers[0].exitMpr());
   await states(page, [["stack", "ready"]]);
-  await expect(badge).toBeVisible();
+  await expect(letters).toBeVisible();
 });
 
 // The open study's headers and summary with other details of the patient ("" for none); the host tells of both at once.

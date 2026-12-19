@@ -108,11 +108,10 @@ export const COMMAND_TOOL = Object.freeze({
 export const PANEL_IDS = frozen(["series", "findings", "report", "documents"]);
 export const PATIENT_FIELDS = frozen(["name", "id", "sex", "birthDate", "accession"]);
 export const CORNERS = frozen(["tl", "tr", "bl", "br"]);
-/** The overlay's values: the first five are the pane's own (a click opens their menu), the others are plain text. */
+/** The overlay's values: the first four are the pane's own (a click opens their menu), the others are plain text. */
 export const OVERLAY_FIELDS = frozen([
   "series",
   "image",
-  "quality",
   "window",
   "zoom",
   "patientName",

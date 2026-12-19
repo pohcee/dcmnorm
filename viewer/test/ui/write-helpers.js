@@ -19,7 +19,7 @@
 //                                         tiles: the 12-slice phantom in a 2x2 tile grid)
 //   openPhantom(page)                     the synthetic study A1 with its 12-slice CT phantom (Series 6) in the active pane
 //   openA1Series(page, n)                 the same study with its image Series n in the active pane (3: the RGB US); it waits
-//                                         for the quality label, so it refuses Series 5 (the PDF)
+//                                         for the picture, so it refuses Series 5 (the PDF)
 //   openSecondaryScreen(page, context)    a second window with a ToolbarMirror of the page's toolbar row and tool settings,
 //                                         as SurfaceManager gives each secondary screen (the local viewer has no reading
 //                                         station to open one); -> the window's Page. It stays until the test's context closes
@@ -255,7 +255,7 @@ async function openKind(page, kind, { panes = 1 } = {}) {
       await page.evaluate(() => DV.viewportGrid.setActiveIndex(1));
       await thumb(9).click();
       await expect.poll(() => page.evaluate(() => DV.viewportGrid.controllers.length === 2 && DV.ViewportKinds.viewportKindOf(DV.viewportGrid.controllers[1]) === "stack"), { timeout: 30000 }).toBe(true);
-      await expect(page.locator(".viewport-pane").nth(1).locator(".hud-quality")).toHaveText(/lossless|lossy/i, { timeout: 30000 });
+      await expect(page.locator(".viewport-pane").nth(1)).toHaveAttribute("data-picture", /./, { timeout: 30000 });
       await page.evaluate(() => DV.viewportGrid.setActiveIndex(0));
       return;
     }
@@ -265,7 +265,7 @@ async function openKind(page, kind, { panes = 1 } = {}) {
   await openFolder(page, await kindFixtureFolder());
   await expect(page.locator("#local-start")).toBeHidden({ timeout: 30000 });
   await expect(seriesThumb(page, 6)).toBeVisible({ timeout: 30000 });
-  await expect(page.locator(".hud-quality").first()).toHaveText(/lossless|lossy/i, { timeout: 30000 });
+  await expect(page.locator(".viewport-pane").first()).toHaveAttribute("data-picture", /./, { timeout: 30000 });
   if (panes === 2) {
     await page.evaluate(() => { DV.viewportGrid.setLayout("1x2"); DV.viewportGrid.setActiveIndex(1); });
     await seriesThumb(page, 1).click();
@@ -279,7 +279,7 @@ async function openKind(page, kind, { panes = 1 } = {}) {
   } else if (kind === "tiles") {
     await seriesThumb(page, 6).click();
     await expect(hud()).toHaveText("Series 6");
-    await expect(page.locator(".viewport-pane").first().locator(".hud-quality")).toHaveText(/lossless|lossy/i, { timeout: 30000 });
+    await expect(page.locator(".viewport-pane").first()).toHaveAttribute("data-picture", /./, { timeout: 30000 });
     expect(await page.evaluate(() => DV.viewportGrid.controllers[0].setTileGrid("2x2"))).toBe(true);
     await expect(page.locator(".viewport-pane").first().locator(".tile-labels .tile-label")).toHaveCount(4, { timeout: 30000 });
   } else if (kind === "document") {
@@ -312,13 +312,13 @@ async function openPhantomInTwoLinkedPanes(page) {
   await seriesThumb(page, 6).click();
   const second = page.locator(".viewport-pane").nth(1);
   await expect(second.locator(".hud-title")).toHaveText("Series 6", { timeout: 30000 });
-  await expect(second.locator(".hud-quality")).toHaveText(/lossless|lossy/i, { timeout: 30000 });
+  await expect(second).toHaveAttribute("data-picture", /./, { timeout: 30000 });
   await page.evaluate(() => { DV.viewportGrid.setLinkEnabled(true); DV.viewportGrid.setActiveIndex(0); });
   expect(await page.evaluate(() => DV.viewportGrid.controllers.map((c) => DV.viewportGrid.paneLink.groupOf(c)))).toEqual(["A", "A"]);
 }
 
 async function openA1Series(page, n) {
-  // It waits for an image's quality label, which a document never gets: an image series only (not 5, the PDF).
+  // It waits for an image, which a document isn't: an image series only (not 5, the PDF).
   if (n === 5) throw new Error("openA1Series opens image series only: Series 5 is a PDF (use openKind(page, \"document\"))");
   await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
   await openFolder(page, await kindFixtureFolder());
@@ -327,7 +327,7 @@ async function openA1Series(page, n) {
   await seriesThumb(page, n).click();
   const pane = page.locator(".viewport-pane.active");
   await expect(pane.locator(".hud-title")).toHaveText(`Series ${n}`);
-  await expect(pane.locator(".hud-quality")).toHaveText(/lossless|lossy/i, { timeout: 30000 });
+  await expect(pane).toHaveAttribute("data-picture", /./, { timeout: 30000 });
 }
 
 async function openSecondaryScreen(page, context) {

@@ -48,6 +48,9 @@ class SeriesPanel {
     this.onThumbnailClick = null; // ({studyUid, seriesIndex}) => void
     // Set by StudyArrival (study-arrival.js): (studyUid) -> the StudySource's studyState, for a study that is still coming in.
     this.arrivalOf = null;
+    // ... (studyUid) -> what its header says of that (DV.loadText's), and tries again what failed of a series.
+    this.loadTextOf = null;
+    this.tryAgain = null;
     // (studyEntry) => why no pane may show that study, or "". Such a study has no pictures here either: the list gives
     // the reason in their place (recheck).
     this.refusalOf = () => "";
@@ -96,8 +99,8 @@ class SeriesPanel {
     this.panels.forEach((record, studyUid) => {
       const state = this.arrivalOf(studyUid);
       // A study that isn't open has no state, and shows none of its images.
-      const study = state ? DV.arrivalText("Study", state) : null;
-      record.$panel.find(".study-panel-arrival").text(study ? study.text.replace("Study incomplete", "Incomplete") : "")
+      const study = state ? this.loadTextOf(studyUid) : null;
+      record.$panel.find(".study-panel-arrival").text(study ? study.text : "")
         .attr("title", study ? study.title : "").attr("data-failed", study && study.failed ? "true" : null).prop("hidden", !study);
       // Whose it is, where it isn't plainly the open study's patient.
       const loaded = this.studyStore.getEntry(studyUid);
@@ -108,11 +111,32 @@ class SeriesPanel {
       if (!state || !entry) return;
       record.$body.find(".thumb-item").each((index, el) => {
         const info = entry.seriesList[index];
-        const text = info ? this.seriesTextOf(studyUid, info) : null;
-        $(el).find(".thumb-arrival").text(text ? text.text.replace("Series incomplete: ", "").replace(/ images?| frames?/, "") : "")
-          .attr("title", text ? text.title : "").attr("data-failed", text && text.failed ? "true" : null).prop("hidden", !text);
+        this._showLoad(el, info ? this.seriesTextOf(studyUid, info) : null);
       });
     });
+  }
+
+  // On a thumbnail: a line while its series arrives; what is missing once nothing does; why something failed, with "Try
+  // again" where that can help. The line never goes back while it is there.
+  _showLoad(item, text) {
+    const load = text ? text.load : null;
+    const line = item.querySelector(".thumb-progress");
+    item.dvLoad = load ? Math.max(item.dvLoad || 0, load.here / load.total) : 0;
+    line.hidden = !load;
+    line.firstElementChild.style.width = `${100 * item.dvLoad}%`;
+    if (load) {
+      line.setAttribute("aria-valuemax", load.total);
+      line.setAttribute("aria-valuenow", load.here);
+      line.setAttribute("aria-valuetext", `${load.here} of ${load.total}`);
+      line.title = text.text;
+    }
+    const missing = text && (!load || text.failed) ? text.text.replace("Series incomplete: ", "").replace(/ images?| frames?/, "") : "";
+    $(item).find(".thumb-arrival").text(missing).attr("title", missing ? text.title : "").attr("data-failed", text && text.failed ? "true" : null).prop("hidden", !missing);
+    const failure = item.querySelector(".thumb-failure");
+    failure.hidden = !(text && text.failed);
+    failure.firstElementChild.textContent = failure.hidden ? "" : text.reason;
+    failure.firstElementChild.title = failure.hidden ? "" : text.title;
+    failure.querySelector("button").hidden = failure.hidden || !text.again;
   }
 
   // Objects that were replaced or withdrawn: a picture that may be one's goes now. refreshArrived asks for the new one.
@@ -364,8 +388,11 @@ class SeriesPanel {
               <div class='thumb-instance-count'>${instanceCount}</div>
               <div class='thumb-arrival' hidden></div>
             </div>
+            <div class='thumb-progress' role='progressbar' aria-label='${DV.escapeHtml(descLabel)}' aria-valuemin='0' hidden><div></div></div>
           </div>
           <strong class='thumb-title' dir='auto'>${DV.escapeHtml(descLabel)}</strong>
+          <div class='thumb-failure' hidden><span dir='auto'></span>
+            <button type='button' class='btn btn-xs btn-default try-again' aria-label='${DV.escapeHtml(`Try again: ${descLabel}`)}'>Try again</button></div>
         </div>`;
       const there = $grid.children()[index];
       if (there && there.dvHtml === html && there.dvSeries === seriesInfo.id) {
@@ -382,6 +409,11 @@ class SeriesPanel {
         if (this.onThumbnailClick) {
           this.onThumbnailClick({ studyUid: entry.studyInstanceUID, seriesIndex: index, viewRequestedAt: performance.now() });
         }
+      });
+
+      $item.find(".try-again").on("click", (event) => {
+        event.stopPropagation(); // not a choice of the series
+        this.tryAgain(entry.studyInstanceUID, seriesInfo);
       });
 
       $item.on("dragstart", (event) => {

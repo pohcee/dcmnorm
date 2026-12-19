@@ -62,7 +62,7 @@ async function withEncoder(context, { slowMs = 0 } = {}) {
 async function openClip(page, name) {
   await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
   await openFiles(page, [repoFile(`video/mpeg2/${name}.dcm`)]);
-  await expect(page.locator("#viewport-grid .viewport-pane .hud-quality").first()).toBeVisible({ timeout: 30000 });
+  await expect(page.locator("#viewport-grid .viewport-pane").first()).toHaveAttribute("data-picture", /./, { timeout: 30000 });
 }
 
 const dialog = (page) => page.locator("#movie-save-modal");
@@ -509,7 +509,7 @@ async function openMade(page, testInfo, make) {
   fs.writeFileSync(file, bytes);
   await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
   await openFiles(page, [file]);
-  await expect(page.locator("#viewport-grid .viewport-pane .hud-quality").first()).toBeVisible({ timeout: 30000 });
+  await expect(page.locator("#viewport-grid .viewport-pane").first()).toHaveAttribute("data-picture", /./, { timeout: 30000 });
   return F;
 }
 
@@ -537,7 +537,7 @@ async function openOwn(page, testInfo, opts = {}) {
   fs.writeFileSync(file, F.perFrameWindows(await F.loadWasm(), { ...OWN, ...opts }).bytes);
   await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
   await openFiles(page, [file]);
-  await expect(page.locator("#viewport-grid .viewport-pane .hud-quality").first()).toBeVisible({ timeout: 30000 });
+  await expect(page.locator("#viewport-grid .viewport-pane").first()).toHaveAttribute("data-picture", /./, { timeout: 30000 });
 }
 
 test.describe("Save Movie of frames that have a window and a rescale of their own", () => {

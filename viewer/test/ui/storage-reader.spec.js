@@ -223,7 +223,7 @@ test("an image that doesn't decode: the pane is blank, says which and why, and t
   await expect(pane(page).locator(".hud-series-subtitle, .viewport-hud-top-left")).toContainText(["Image 2/5"]);
   await expect(pane(page).locator(".viewer-measurements")).toBeHidden();
   await expect(label(page)).toHaveText("Series incomplete: 4 of 5 images, 1 failed");
-  await expect(page.locator("#viewer #arrival-status")).toHaveText("Study incomplete: 6 of 7 images, 1 failed");
+  await expect(page.locator("#viewer #arrival-status")).toHaveText("1 of 7 images failed");
   // The decoder's own words aren't for the reader.
   const detail = await note(page).getAttribute("title");
   await expect(page.locator("#viewer")).not.toContainText(detail);
@@ -705,7 +705,7 @@ test("which images failed, and why, is read by keyboard too, and the counts are 
   await near(page, 40);
   const button = page.locator("#viewer #arrival-status");
   const details = page.locator("#viewer #arrival-details");
-  await expect(button).toHaveText("Study incomplete: 6 of 7 images, 1 failed");
+  await expect(button).toHaveText("1 of 7 images failed");
   await expect(details).toBeHidden();
   await button.focus();
   await page.keyboard.press("Enter");

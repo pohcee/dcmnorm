@@ -69,7 +69,7 @@ test("MPR of a multi-frame volume does not show cine or Save Movie", async ({ pa
     await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
     await openFolder(page, dir);
     await expect(page.locator("#local-start")).toBeHidden({ timeout: 30000 });
-    await expect(page.locator(".hud-quality").first()).toHaveText(/lossless|lossy/i, { timeout: 30000 });
+    await expect(page.locator(".viewport-pane").first()).toHaveAttribute("data-picture", /./, { timeout: 30000 });
     const visible = (id) => page.evaluate((i) => { for (let el = document.getElementById(i); el; el = el.parentElement) if (el.style.display === "none") return false; return !!document.getElementById(i); }, id);
     await expect.poll(() => visible("multiframe-controls")).toBe(true); // the stack of this volume does show cine
     await page.evaluate(() => DV.viewportGrid.controllers[0].setMprView("coronal"));

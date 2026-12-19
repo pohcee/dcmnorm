@@ -279,7 +279,7 @@ const off = session.on("layout-changed", (state) => {});
 - `state` is `"empty"`, `"waiting"` (nothing to see yet, also of an image that was withdrawn or removed, or a pane kept for
   a prior), `"ready"` (a picture is shown, of whatever quality) or `"failed"` (the pane says what can't be shown). Of
   tiles it is of the whole page: `"failed"` with one that failed, else `"waiting"` with one that isn't here. A plane or
-  a volume is `"waiting"` until it is drawn, with the `view` that was chosen last; it has no quality badge until then.
+  a volume is `"waiting"` until it is drawn, with the `view` that was chosen last.
   `"partial"` is not given yet.
 - `set(state)` lays out the screens it names and leaves the others. It ends the protocol, and the panes count as the
   reader's choice. Layouts are 1x1, 1x2, 1x3, 1x4, 2x2, 2x4 and 3x3 (rows x columns): anything else gets the smallest
@@ -464,9 +464,17 @@ later, for read-only access to files that are still in use. The viewer opens no 
 nothing of it: no frame indexes, and drafts only if the host's `sink` does.
 
 What a reader sees while a study is arriving:
-- Until the host has listed everything and everything is there, every pane says "Study incomplete" or "Series incomplete"
-  with the numbers, and so do the status bar and the series panel. Only a study that is whole says nothing. The status
-  bar's label is a button: it lists the images that failed, and why.
+- Until the host has listed everything and everything is there, every pane says "Study incomplete" or "Series
+  incomplete" with the numbers. The status bar says "Loading 212 of 400", and in the series panel each series that is
+  arriving has a thin line that fills. Both are gone once all is here, the line also once nothing more is on its way.
+  The count doesn't go back while corrected details are read. Only a study that is whole says nothing.
+- With failures the status bar says how many ("Loading 212 of 400, 3 failed", then "3 of 400 images failed"). Its label
+  is a button: it lists the images that failed, and why.
+- While the browser says that it is offline: "Offline. 3 series not loaded.", as long as something is missing. A lost
+  connection that the browser doesn't know of shows in the reasons the host gives. A source that isn't a storage, and
+  says that its connection is gone, has "No connection to the images". A connection that works is never mentioned.
+- These are read aloud in a few words, politely and only once a state has lasted a second: that the study is loading,
+  that images failed, that the viewer is offline, that the study is loaded. The counts aren't.
 - An image that isn't there is named in its pane ("Image 3 of 40 has not arrived yet"); no other image is shown instead,
   nor the measurements of the one that is missing; a tile says it in its place, and the other tiles stay as they are. The
   frames of a multi-frame object are shown as soon as they are there. MPR, 3D and fusion wait for the whole series; a pane
@@ -475,6 +483,10 @@ What a reader sees while a study is arriving:
   are all here and that doesn't decode is failed as well, until the host replaces it: "Image 2 of 40 could not be shown:
   its pixel data can't be decoded". What the decoder said is in the tooltip and in the console,
   never in the status bar.
+- Pane and series say why ("the server did not answer"), with **Try again** where the viewer can do something: a header
+  or a file of the host's that it couldn't read is read again, by the series panel's button all of the series'. There is
+  no button for what only the host can bring: what it calls `failed` (it says itself whether it is `retrying`), or data
+  that is damaged.
 - An image that the host withdraws or replaces goes from the screen at once, with all that was made of it (volumes,
   thumbnails, measured values, an open histogram, the dialog of Save Movie), and is drawn again from its new bytes. A fused
   series has to be fused again.
@@ -489,6 +501,15 @@ What a reader sees while a study is arriving:
 - Images and series that are added take their places; the image on screen, its window, its zoom and the measurements stay.
   Panes that the hanging protocol left empty are filled when their series comes.
 - All of it holds for the windows on [other screens](#more-than-one-screen) too, at the same moment.
+
+Nothing on an image, in a menu or in the status bar says that a picture is compressed, reduced or not yet in full
+quality, also for files from disk. Nor are there settings for the viewer's caches.
+
+**Diagnostics.** For whoever looks into a slow study, **Info > Diagnostics** opens a row above the status bar: how long
+the start, the headers and the last image took, how many frames came out of prepared assets and how many out of files,
+and how much of each series can be shown at once. It is off until the reader turns it on, and off again in the next
+session. There is no option for a host to open it: a host has the [events](#events), with their `ms`. Where `tools.hide`
+has both `metadata` and `histogram` there is no Info menu, and so no Diagnostics.
 
 The prior studies are those that `related()` names, whenever it answers. A call that failed is made again, and so is
 opening a prior that failed (not one that the host refuses): until then the pane that waits for the prior says what
@@ -528,9 +549,9 @@ when a panel's `unmount()` is called. No extension is asked whether the reader m
 of it, so what a reader is told after `storage-cleared` (nobody was denied anything) is the host's to say. If the study
 is opened again, `open()` decides:
 
-- `DV_ACCESS_DENIED` or `DV_STUDY_NOT_FOUND`: `opened` is rejected with it and the page has the host's message and nothing
-  of the study. A prior's pane says "The prior study can't be shown: ..." with the host's message. Neither is asked for
-  again by itself.
+- `DV_ACCESS_DENIED` or `DV_STUDY_NOT_FOUND`: `opened` is rejected with it and the page has the host's message and
+  nothing of the study, nor "Try again". A prior's pane says "The prior study can't be shown: ..." with the host's
+  message. Neither is asked for again by itself.
 - `changes()` that throws one of the two ends the session as `revoked` with the reason `access` does: the event may have
   been lost.
 
@@ -810,6 +831,13 @@ A worker that never gets an `init` is silent, and is given up after a minute (`D
 On a coded failure of `opened` the page also shows the message, and the pickers stay hidden. The session stays current
 until `close()`.
 
+Where opening again may go well (`DV_WORKERS_UNAVAILABLE`, and a storage's `DV_STORAGE_FAILED` or an error of its
+`open()` without a code) the page has **Try again** beside the message. With a storage or a provider it opens the study
+anew in the same session: `session.opened` is then another promise, the new opening's (the one that was rejected stays
+so), and of a storage `study-opening` is told again. Extensions start once, after the opening that went well. Files that
+the reader picked are read again. A host's own `source` has no button: the host made it, and makes the next one. A host
+that closes the session on a failure takes the button away with it.
+
 `DV_LOAD_FAILED` and `DV_WORKERS_UNAVAILABLE` are the connection's fault, not the study's. What was refused has been asked
 for twice by then, half a second apart. Call `mount` again (after `close()`, if there is a session): nothing remembers the
 failure, and the page needs no reload. While some of the decode workers start, the study opens with those. An `import()` of
@@ -886,10 +914,10 @@ config: {
   The tools make room for these fields. Where the bar is too narrow for that the fields have a row of their own, and when that
   is too short too, `accession`, `sex` and `birthDate` leave it, in this order. The name's tooltip has them all, and so has **Info > Metadata** (the
   attributes of the image on screen), which can be opened by touch and from the keyboard too.
-- **`overlay`** replaces the text of all four corners (`tl`, `tr`, `bl`, `br`): `series`, `image`, `quality`, `window`,
-  `zoom` (a click on them still opens their menu), `patientName`, `patientId`, `patientBirthDate`, `studyDate`,
-  `studyDescription`, `accession`. A prior's date, the registration, the link group and the fusion note always stay, and so
-  does the quality of an image that has lost something.
+- **`overlay`** replaces the text of all four corners (`tl`, `tr`, `bl`, `br`): `series`, `image`, `window`, `zoom` (a
+  click on them still opens their menu), `patientName`, `patientId`, `patientBirthDate`, `studyDate`,
+  `studyDescription`, `accession`. A prior's date, the registration, the link group, the fusion note and what is missing
+  or failed always stay.
 - **`dateFormat`**: `YYYYMMDD`, `YYYY-MM-DD` (the default) or `MM/DD/YYYY`.
 - **`theme`**: the colours `primary`, `background`, `backgroundDeep`, `text`, `textMuted`, `border`, `card` and `bar`, and
   `font`, each a CSS value. A `text` or `textMuted` that can't be seen on `bar`, `background` or `card` is refused.

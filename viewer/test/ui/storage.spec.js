@@ -77,9 +77,9 @@ test("a study is laid out from its headers alone, says what is missing, and show
   await expect(page.locator("#viewer .thumb-item")).toHaveCount(3);
   await expect(note(page)).toHaveText("Image 1 of 5 has not arrived yet");
   await expect(label(page)).toHaveText("Series incomplete: 0 of 5 images");
-  await expect(page.locator("#viewer #arrival-status")).toHaveText("Study incomplete: 0 of 7 images");
-  await expect(page.locator("#viewer .study-panel-arrival").first()).toHaveText("Incomplete: 0 of 7 images");
-  await expect(thumb(page, 0).locator(".thumb-arrival")).toHaveText("0 of 5");
+  await expect(page.locator("#viewer #arrival-status")).toHaveText("Loading 0 of 7");
+  await expect(page.locator("#viewer .study-panel-arrival").first()).toHaveText("Loading 0 of 7");
+  await expect(thumb(page, 0).locator(".thumb-progress")).toHaveAttribute("aria-valuetext", "0 of 5");
   expect(await level(page)).toBe(null);
   // Another image of the series: the pane doesn't show it in the place of the one that is selected.
   await page.evaluate(() => window.__s.arrive(window.__s.made.stack[3].sop));
@@ -114,7 +114,7 @@ test("a study whose list isn't complete says so in every layout, whatever has co
     const count = await panes.count();
     for (let i = 0; i < count; i += 1) await expect(label(page, i)).toHaveText("Study incomplete: 7 images so far");
   }
-  await expect(page.locator("#viewer #arrival-status")).toHaveText("Study incomplete: 7 images so far");
+  await expect(page.locator("#viewer #arrival-status")).toHaveText("Loading. 7 images so far");
   await page.evaluate(() => window.__s.study.listed());
   await expect(page.locator("#viewer #arrival-status")).toBeHidden();
   for (let i = 0; i < 4; i += 1) await expect(label(page, i)).toBeHidden();
@@ -132,7 +132,7 @@ test("a failed image is named on its series, on the pane and in the status bar u
   await expect(label(page)).toHaveText("Series incomplete: 4 of 5 images, 1 failed");
   await expect(label(page)).toHaveAttribute("title", /Image 2: the archive refused it \(trying again\)/);
   await expect(thumb(page, 0).locator(".thumb-arrival")).toHaveText("4 of 5, 1 failed");
-  await expect(page.locator("#viewer #arrival-status")).toHaveText("Study incomplete: 6 of 7 images, 1 failed");
+  await expect(page.locator("#viewer #arrival-status")).toHaveText("1 of 7 images failed");
   await controller(page, (c) => c.stepImageSelection(1));
   await expect(note(page)).toHaveText("Image 2 of 5 could not be loaded: the archive refused it. Trying again.");
   expect(await level(page)).toBe(null);
@@ -286,7 +286,7 @@ test("a study of which nothing is known yet is hung when its first series comes"
     s.study.describe(s.summary);
     await s.open();
   });
-  await expect(page.locator("#viewer #arrival-status")).toHaveText(/^Study incomplete/);
+  await expect(page.locator("#viewer #arrival-status")).toHaveText("Loading the list of images");
   await expect(page.locator("#viewer #patient-info-meta")).toContainText("SYNTHETIC");
   await page.evaluate(async () => {
     const s = window.__s;
@@ -456,7 +456,7 @@ test("what was replaced is gone from pane and panel in the event itself", async 
       }),
   );
   expect(got).toEqual({ level: null, thumbs: 0 });
-  await expect(thumb(page, 0).locator(".thumb-arrival")).toHaveText("4 of 5");
+  await expect(thumb(page, 0).locator(".thumb-progress")).toHaveAttribute("aria-valuetext", "4 of 5");
 });
 
 test("MPR waits for the whole series, and a slice that is replaced is out of the volume", async ({ page }) => {

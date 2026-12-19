@@ -395,7 +395,7 @@ test("a tool in More tools that gets the focus is scrolled to, and its own menu 
     ),
   ).not.toContainEqual(expect.not.closeTo(0, 5));
 
-  for (const [group, items] of [["#btn-transform-select", 6], ["#btn-info-select", 2]]) {
+  for (const [group, items] of [["#btn-transform-select", 6], ["#btn-info-select", 3]]) {
     await page.locator(`#viewer ${group} .dropdown-toggle`).focus();
     await look(page);
     await page.locator(`#viewer ${group} .dropdown-toggle`).click();

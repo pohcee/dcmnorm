@@ -89,7 +89,7 @@ const seriesOf = (page, n) =>
 // An image in full quality, a volume built in the workers and drawn, and a PDF.
 async function useStudy(page) {
   const pane = page.locator("#viewer .viewport-pane").first();
-  await expect(pane.locator(".hud-quality")).toHaveText(/lossless/i, { timeout: 30000 });
+  await expect(pane).toHaveAttribute("data-picture", /^(full|reduced)$/, { timeout: 30000 });
   const series = (n) => seriesOf(page, n);
   await expect
     .poll(() => series(6).locator(".series-thumb-media img").evaluate((el) => el.naturalWidth), { timeout: 30000 })
@@ -336,7 +336,7 @@ test("the build without ES modules: one PDF after the other, and several at once
     window.viewerApi = window.DcmnormViewer;
   });
   await openStudy(page, files);
-  await expect(page.locator("#viewer .hud-quality").first()).toHaveText(/lossless/i, { timeout: 30000 });
+  await expect(page.locator("#viewer .viewport-pane").first()).toHaveAttribute("data-picture", /^(full|reduced)$/, { timeout: 30000 });
   const workers = await page.evaluate(() => window.running.size);
 
   const canvas = page.locator("#viewer .viewer-pdf-page canvas");

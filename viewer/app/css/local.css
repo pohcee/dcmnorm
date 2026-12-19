@@ -146,6 +146,10 @@
   text-align: left;
 }
 
+.local-start-again {
+  margin-top: 16px;
+}
+
 .local-start-message.error {
   color: #ff7b72;
 }

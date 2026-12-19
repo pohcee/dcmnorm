@@ -232,21 +232,19 @@ export async function mount(element, options = {}) {
       ...options,
       askedAt,
       plugins: { ...options.plugins, ...plugins },
+      onOpened: () => {
+        try {
+          if (!closing) viewerExtensions.start();
+        } catch (error) {
+          console.error("[viewer] the extensions could not be started:", error); // the study is open all the same
+        }
+      },
       // As close({ ask: false }): nobody is asked, and a question that is open goes.
       onRevoked: (reason) => (close ? shut(reason) : (revoked = reason)),
     });
     root.style.visibility = "";
     close = session.close;
     session.contract = CONTRACT;
-    session.opened = session.opened.then((opened) => {
-      try {
-        if (!closing) viewerExtensions.start();
-      } catch (error) {
-        console.error("[viewer] the extensions could not be started:", error); // the study is open all the same
-      }
-      return opened;
-    });
-    session.opened.catch(() => {}); // start() has said it
     const { on } = session;
     session.on = (name, fn) => {
       if (name !== "closed") return on(name, fn);

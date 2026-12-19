@@ -989,7 +989,11 @@ class ViewportGrid {
         anchor: below ? "below" : "above", alignRight: right, anchorRight: right && opener.classList.contains("fusion-colorbar") ? rect.left - 2 : rect.right,
       });
     });
-    viewportArea.on("mousedown pointerdown", HUD_MENUS, (event) => event.stopPropagation());
+    viewportArea.on("click", ".try-again", (event) => {
+      event.stopPropagation();
+      controller.tryAgain();
+    });
+    viewportArea.on("mousedown pointerdown", `${HUD_MENUS}, .try-again`, (event) => event.stopPropagation());
 
     // Right-click: the pane's tool menu (src/viewer/viewport-context-menu.js). Shift+right-click,
     // a form field (a text annotation being typed) and selected report text keep the browser's own menu.

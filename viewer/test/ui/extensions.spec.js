@@ -68,7 +68,7 @@ async function mount(page, options = {}) {
   await expect(subtitle(page)).toContainText("/12");
   await imageShown(page);
 }
-const imageShown = (page) => expect(pane(page).locator(".hud-quality")).toHaveText(/lossless/i, { timeout: 30000 });
+const imageShown = (page) => expect(pane(page)).toHaveAttribute("data-picture", /^(full|reduced)$/, { timeout: 30000 });
 
 const example = async () => {
   const { notes } = await import("/host/notes.js");
@@ -510,7 +510,7 @@ test.describe("a host's text", () => {
       {
         overlay: [
           { corner: "tl", fields: ["patientName", "series", "image"] },
-          { corner: "tr", fields: ["studyDate", "quality"] },
+          { corner: "tr", fields: ["studyDate"] },
           { corner: "br", fields: ["window", "zoom"] },
         ],
       },
@@ -530,7 +530,7 @@ test.describe("a host's text", () => {
         const other = [...viewportGrid.seriesPanel.panels.keys()].find((uid) => uid !== study);
         await viewportGrid.activateSeriesInPane(1, other, 0);
       }, [layout, FIRST]);
-      await expect(pane(page, 1).locator(".hud-quality")).toHaveText(/lossless/i);
+      await expect(pane(page, 1)).toHaveAttribute("data-picture", /^(full|reduced)$/);
       await expect(pane(page, 1).locator(".hud-prior")).toContainText("PRIOR");
       if (tiles) {
         await page.evaluate((grid) => globalThis.DV.viewportGrid.controllers[0].setTileGrid(grid), tiles);

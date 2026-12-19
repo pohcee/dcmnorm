@@ -24,7 +24,7 @@ const LONG_LINES = () => {
 
 const own = (page) =>
   page.evaluate(() => {
-    const marks = [".hud-title", ".hud-subtitle", ".hud-prior", ".hud-patient", ".hud-quality", ".hud-windowlevel", ".hud-zoom"];
+    const marks = [".hud-title", ".hud-subtitle", ".hud-prior", ".hud-patient", ".hud-windowlevel", ".hud-zoom"];
     marks.push(".hud-field", ".hud-key", ".btn-reset-view", ".viewport-hud-orientation", ".tile-label");
     return [...document.querySelectorAll(".viewport-pane")].flatMap((pane, i) =>
       [...pane.querySelectorAll(marks.join(", "))].flatMap((el) => {

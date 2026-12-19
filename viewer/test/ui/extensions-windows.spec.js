@@ -38,7 +38,7 @@ async function twoPanes(page, two) {
     for (const [i, uid] of studies.entries()) await grid.activateSeriesInPane(grid.controllers.length - 2 + i, uid, 0);
   }, [A1, A2]);
   await expect(two.locator(".viewport-pane")).toHaveCount(2);
-  for (const i of [0, 1]) await expect(two.locator(".viewport-pane").nth(i).locator(".hud-quality")).toHaveText(/lossless/i);
+  for (const i of [0, 1]) await expect(two.locator(".viewport-pane").nth(i)).toHaveAttribute("data-picture", /^(full|reduced)$/);
 }
 
 // That study has another name and ID from now on, which its pane says.

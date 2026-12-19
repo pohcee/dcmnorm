@@ -96,7 +96,7 @@ async function twoScreens(page, { prepared = false } = {}) {
             panes.push({ at, view: pane.view, series: pane.series });
             const level = read.level(0);
             const note = read.note(0);
-            const badge = !!root.querySelector(".hud-quality").getClientRects().length && root.ownerDocument.defaultView.getComputedStyle(root.querySelector(".hud-quality")).visibility !== "hidden";
+            const badge = root.matches("[data-picture]:not(.mpr-awaiting-plane)");
             if (!pane.series) {
               if (level !== null || badge) wrong.push(`${at}: an empty pane shows something`);
               return;

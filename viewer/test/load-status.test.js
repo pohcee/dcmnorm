@@ -1,0 +1,147 @@
+// What the page says of a study that is coming in (src/viewer/load-status.js): the words, the lines, and what is read aloud.
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { loadText, seriesLoad, failureReason, LoadStatus } = require("../src/viewer/load-status.js");
+
+// Timers that run when told to.
+function fakeClock() {
+  const timers = new Map();
+  let now = 0;
+  let last = 0;
+  const clock = {
+    now: () => now,
+    setTimeout: (fn, ms) => {
+      timers.set((last += 1), { fn, at: now + ms });
+      return last;
+    },
+    clearTimeout: (id) => timers.delete(id),
+  };
+  const run = (ms) => {
+    now += ms;
+    for (const [id, { fn, at }] of [...timers]) if (at <= now && timers.delete(id)) fn();
+  };
+  return { clock, run };
+}
+
+const tally = (more) => ({ total: 0, complete: 0, arriving: 0, renewing: 0, failed: 0, removed: 0, failures: [], listing: "complete", done: false, series: new Map(), ...more });
+const failure = (number, message = "the archive refused it", more = {}) => ({ sop: `1.2.${number}`, number, message, ...more });
+const text = (state, how) => (loadText(state, how) || { text: null }).text;
+
+test("a study that is coming in says how much of it is here, and nothing once it is", () => {
+  assert.equal(text(tally({ total: 400, complete: 212, arriving: 188 })), "Loading 212 of 400");
+  assert.equal(text(tally({ total: 400, complete: 212, arriving: 186, failed: 2 })), "Loading 212 of 400, 2 failed");
+  assert.equal(text(tally({ total: 400, complete: 400, done: true })), null);
+  assert.equal(text(null), null);
+});
+
+test("a list that is still growing is no 0 of 0, and an expected number counts", () => {
+  assert.equal(text(tally({ listing: "partial" })), "Loading the list of images");
+  assert.equal(text(tally({ listing: "partial", total: 7, complete: 7 })), "Loading. 7 images so far");
+  assert.equal(text(tally({ listing: "partial", total: 1, complete: 1 })), "Loading. 1 image so far");
+  assert.equal(text(tally({ listing: "partial", total: 400, complete: 3, arriving: 2 })), "Loading 3 of 400");
+  assert.equal(text(tally({ done: true })), null, "a study without images");
+});
+
+test("nothing more to come: what failed, and it isn't loading", () => {
+  const state = tally({ total: 7, complete: 5, failed: 2, failures: [failure(3), failure(4)] });
+  const said = loadText(state);
+  assert.deepEqual([said.text, said.kind, said.failed], ["2 of 7 images failed", "failed", 2]);
+  assert.match(said.title, /Image 3: the archive refused it/);
+  assert.equal(text(tally({ total: 1, failed: 1, failures: [failure(1)] })), "1 of 1 image failed");
+});
+
+test("an image that is only being corrected is here: no step back", () => {
+  assert.equal(text(tally({ total: 400, complete: 211, arriving: 189, renewing: 1 })), "Loading 212 of 400");
+  assert.equal(text(tally({ total: 400, complete: 0, arriving: 400, renewing: 400 })), "Reading corrected details");
+  assert.equal(text(tally({ total: 3, complete: 1, arriving: 1, renewing: 1, failed: 1, failures: [failure(1)] })), "1 of 3 images failed");
+});
+
+test("offline: the series that aren't loaded, and nothing when all is here", () => {
+  const isOffline = true;
+  const series = new Map([
+    ["a", tally({ total: 2, complete: 2, done: true })],
+    ["b", tally({ total: 2, complete: 1, arriving: 1 })],
+    ["c", tally({ total: 2, arriving: 2 })],
+    ["d", tally({ total: 2, complete: 1, failed: 1 })],
+  ]);
+  assert.equal(text(tally({ total: 8, complete: 4, arriving: 3, failed: 1, series }), { isOffline }), "Offline. 3 series not loaded.");
+  series.delete("b");
+  series.delete("d");
+  assert.equal(text(tally({ total: 4, complete: 2, arriving: 2, series }), { isOffline }), "Offline. 1 series not loaded.");
+  series.delete("c");
+  assert.equal(text(tally({ listing: "partial", total: 2, complete: 2, series }), { isOffline }), "Offline. The study is not complete.");
+  assert.equal(text(tally({ total: 2, complete: 2, done: true, series }), { isOffline }), null);
+  assert.equal(text(tally({ total: 2, complete: 1, arriving: 1, renewing: 1 }), { isOffline }), "Reading corrected details");
+});
+
+test("a series has a line while something of it arrives, not when it is done or only failed", () => {
+  assert.deepEqual(seriesLoad(tally({ total: 4, complete: 1, arriving: 3 })), { here: 1, total: 4 });
+  assert.deepEqual(seriesLoad(tally({ total: 4, complete: 1, arriving: 2, renewing: 1, failed: 1 })), { here: 2, total: 4 });
+  assert.equal(seriesLoad(tally({ total: 4, complete: 3, failed: 1 })), null);
+  assert.equal(seriesLoad(tally({ total: 4, complete: 4 })), null);
+  assert.equal(seriesLoad(tally({ total: 4, complete: 3, arriving: 1, renewing: 1 })), null, "a corrected header");
+  assert.equal(seriesLoad(null), null);
+});
+
+test("the reason of a series' failures, in one line", () => {
+  assert.equal(failureReason([failure(3)]), "the archive refused it");
+  assert.equal(failureReason([failure(3), failure(4)]), "the archive refused it");
+  assert.equal(failureReason([failure(3), failure(4, "the disk is full"), failure(5, "the disk is full")]), "the archive refused it, and other reasons");
+  assert.equal(failureReason([failure(3, "the disk is busy", { retrying: true })]), "the disk is busy. Trying again.");
+  assert.equal(failureReason([{ sop: "1" }]), "it failed");
+});
+
+test("what is read aloud: what begins, what is wrong and the end, not every image", () => {
+  const { clock, run } = fakeClock();
+  const said = [];
+  const win = new EventTarget();
+  win.navigator = { onLine: true };
+  const changes = [];
+  const status = new LoadStatus({ say: (words) => said.push(words), clock, win, onConnection: () => changes.push(status.isOffline) });
+  for (let here = 0; here < 50; here += 1) {
+    status.tell(tally({ total: 400, complete: here, arriving: 400 - here }));
+    run(100);
+  }
+  assert.deepEqual(said, ["Loading the study"]);
+  win.navigator.onLine = false;
+  win.dispatchEvent(new Event("offline"));
+  assert.deepEqual(changes, [true]);
+  const series = new Map([["a", tally({ total: 400, complete: 50, arriving: 350 })]]);
+  status.tell(tally({ total: 400, complete: 50, arriving: 350, series }));
+  run(6000);
+  win.navigator.onLine = true;
+  win.dispatchEvent(new Event("online"));
+  assert.deepEqual(changes, [true, false]);
+  for (let failed = 1; failed < 20; failed += 1) {
+    status.tell(tally({ total: 400, complete: 50, arriving: 350 - failed, failed, series }));
+    run(100);
+  }
+  run(6000);
+  status.tell(tally({ total: 400, complete: 381, failed: 19, series }));
+  run(6000);
+  status.tell(tally({ total: 400, complete: 400, done: true, series }));
+  run(6000);
+  assert.deepEqual(said, ["Loading the study", "Offline. 1 series not loaded.", "Loading the study. Some images failed.", "19 of 400 images failed", "The study is loaded"]);
+});
+
+test("a study that is here at once isn't talked about, and nothing is said once it is closed", () => {
+  const { clock, run } = fakeClock();
+  const said = [];
+  const win = new EventTarget();
+  win.navigator = { onLine: true };
+  let heard = 0;
+  const make = () => new LoadStatus({ say: (words) => said.push(words), clock, win, onConnection: () => { heard += 1; } });
+  const quick = make();
+  quick.tell(tally({ total: 2, arriving: 2 }));
+  run(200);
+  quick.tell(tally({ total: 2, complete: 2, done: true }));
+  run(20000);
+  assert.deepEqual(said, []);
+  quick.close();
+  const other = make();
+  other.tell(tally({ total: 2, arriving: 2 }));
+  other.close();
+  run(20000);
+  win.dispatchEvent(new Event("offline"));
+  assert.deepEqual([said, heard], [[], 0]);
+});

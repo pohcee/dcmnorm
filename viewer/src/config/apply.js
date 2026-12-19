@@ -28,8 +28,6 @@ const DV = (globalThis.DV = globalThis.DV || {});
 const OFF = "data-dv-off";
 // A pane's line that also says something, of a tool that is hidden: there as text, without its menu.
 const PLAIN = "data-dv-plain";
-// The quality while config.overlay leaves it out: hidden only as long as nothing is lost (app/css/viewer.css).
-const UNASKED = "data-dv-unasked";
 
 // What of the markup is a tool's. A pane's lines are in PANE_LINES.
 const TOOL_PARTS = {
@@ -248,7 +246,6 @@ const CORNER = { tl: "top-left", tr: "top-right", bl: "bottom-left", br: "bottom
 const VALUES = {
   series: ".hud-title",
   image: ".hud-subtitle",
-  quality: ".hud-quality",
   window: ".hud-windowlevel",
   zoom: ".hud-zoom",
 };
@@ -275,11 +272,9 @@ function paintOverlay(pane, metadata) {
     pane.removeAttribute("data-dv-overlay");
     for (const el of pane.querySelectorAll(".hud-field")) el.remove();
     for (const field of Object.keys(VALUES)) own(field).removeAttribute(OFF);
-    own("quality").removeAttribute(UNASKED);
     for (const id of Object.keys(CORNER)) corner(id).removeAttribute("data-dv-text");
     line.prepend(own("image"));
     corner("tl").prepend(own("series"), line);
-    corner("tr").querySelector(".btn-reset-view").before(own("quality")); // after the key image star, if there is one
     corner("bl").prepend(own("window"));
     corner("br").prepend(own("zoom"));
     return;
@@ -312,7 +307,7 @@ function paintOverlay(pane, metadata) {
     // Moved only when they aren't there: a move takes the keyboard from a value that has it.
     if (els.some((el, i) => box.children[i] !== el)) box.prepend(...els);
   }
-  for (const field of Object.keys(VALUES)) own(field).toggleAttribute(field === "quality" ? UNASKED : OFF, !placed.has(field));
+  for (const field of Object.keys(VALUES)) own(field).toggleAttribute(OFF, !placed.has(field));
   for (const el of pane.querySelectorAll(".hud-field")) if (!placed.has(el.dataset.field)) el.remove();
 }
 
