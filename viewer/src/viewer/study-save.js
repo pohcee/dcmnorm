@@ -2392,6 +2392,10 @@
     }
     await meetBeforeSave(c);
     if (ctx !== c) return emptyResult();
+    // A report is written over the newest one in the study: read it first, so that another window's is known (the
+    // same text is taken over, another one is shown to choose from).
+    if (buildable().some((p) => p.name === "report")) await showStudyAgain(c);
+    if (ctx !== c) return emptyResult();
     // The user may have changed (the host's identity), and another window may have: what is there to save, again.
     toBuild = buildable();
     if (!toBuild.length && !again().length) {

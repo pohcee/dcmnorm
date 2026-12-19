@@ -6001,6 +6001,52 @@ test("a report restored from a draft isn't saved with the rest; its own Save sav
   await b.leave();
 });
 
+// N2: Save report in a window that hasn't read the study since another window stored the report.
+for (const [name, play] of [
+  ["the same text", async (a) => a.saves({ only: ["report"] })],
+  // Not in the draft before it is saved: b keeps the older copy.
+  [
+    "an older copy of the text",
+    async (a) => ((a.view.findings = "Final words."), a.SS.changed(), a.saves({ only: ["report"] })),
+  ],
+]) {
+  test(`N2: Save report with ${name} as the study has: no second report, no later savedAt`, async () => {
+    const desk = oneDesk();
+    const a = await desk.open();
+    await a.write("Old words.");
+    const b = await desk.open({ drafts: true });
+    assert.equal(b.view.findings, "Old words.");
+    await play(a);
+    const made = await b.saves({ only: ["report"] });
+    assert.deepEqual(made.filter((o) => o.kind === "sr"), [], b.status.join(" | "));
+    assert.equal(b.view.findings, a.view.findings);
+    assert.equal(b.SS.state().dirty.report, false, b.status.join(" | "));
+    await desk.leaveAll();
+    const w = await desk.open({ drafts: false });
+    assert.equal(w.SS.state().dirty.report, false);
+    assert.ok(!w.status.some((t) => /saves of your report/.test(t)), w.status.join(" | "));
+    await w.leave();
+  });
+}
+
+test("N2: Save report with a text changed here, beside one another window stored: the choice first", async () => {
+  const desk = oneDesk();
+  const a = await desk.open();
+  await a.write("Old words.");
+  const b = await desk.open();
+  b.view.findings = "Old words, and more."; // not in the draft yet
+  b.SS.changed();
+  await a.write("Final words.");
+  await a.saves({ only: ["report"] });
+  const made = await b.saves({ only: ["report"] });
+  assert.deepEqual(made.map((o) => o.kind), [], b.status.join(" | "));
+  assert.match(b.status.at(-1), /another text of it/);
+  assert.deepEqual(b.report.others().map((o) => o.findings), ["Final words."]);
+  b.report.choose(b.report.others()[0].key, "join");
+  assert.deepEqual((await b.saves({ only: ["report"] })).map((o) => o.kind), ["sr"]);
+  await desk.leaveAll();
+});
+
 test("N3: a save that took over another window's saved change and changed it: one mark, no word of two", async () => {
   const desk = oneDesk();
   const a = await desk.open();
