@@ -662,3 +662,20 @@ test("which details of two studies differ, and which one doesn't say: each once 
   assert.deepEqual(details(open, null, hasAll), nothing, "not loaded: nothing is known of it");
   assert.deepEqual(details(null, open, hasAll), { ...nothing, isNews: true }, "not open yet");
 });
+
+test("until something of the study was made ready to show, what arrives is told at once; after that it is gathered", async () => {
+  const { storage, study, studyUid, stack } = K.listedStudy();
+  const source = openSource(storage, studyUid, { timing: { gather: 60000 } });
+  await source.ready;
+  const images = stack.map(({ sop }) => ({ sop, frames: 1 }));
+  source.demand(() => ({ panes: [{ studyUid, series: stack[0].series, images, shown: [{ image: 0, frame: 0 }] }] }));
+  const told = (sop) => source.news.some(({ arrived }) => arrived && arrived.has(sop));
+  await study.arrive(stack[0].sop);
+  await K.until(() => told(stack[0].sop), "the first image, at once");
+  await K.image(source, stack[0]);
+  assert.deepEqual(source.loadCounts(studyUid), { prepared: 0, source: 1, waited: 0 });
+  await study.arrive(stack[1].sop);
+  await K.until(() => source.studyState(studyUid).series.get(stack[0].series).complete === 2, "the second one read");
+  await K.tick(200);
+  assert.equal(told(stack[1].sop), false, "gathered, as before");
+});
