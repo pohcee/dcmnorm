@@ -1260,28 +1260,29 @@ overwritten:
   that another one was made from is replaced by it; two that were made from the same one are two versions (of a
   measurement: both are shown, marked, below); two that say the same are one. A deletion hides the version it names and
   those that one was made from, never another one, and nothing is ever taken for deleted because a copy lacks it. The
-  key image lists are combined in the same way. Of two report texts that don't know of each other, the one edited last is
-  in the fields and the other is kept in the draft as `previousReport`; the Report tab shows it above the fields, with
-  **Use this text**, **Keep mine** and **Join both** (see Reports from two places, below), and no report is saved before
-  the reader has chosen. When earlier unsaved work is brought in, the status line says how much; a Save that brings it
-  in stores nothing, so it can be checked first, and the next Save stores it. A draft of an earlier viewer, without
-  `hist`, is read so that it shows too much rather than too little: two copies that differ are two versions.
+  key image lists are combined in the same way. Of two report texts that don't know of each other, the one edited last
+  is in the fields and the other is kept in the draft as `previousReport`; the Report tab shows it above the fields,
+  with **Use this text**, **Keep mine** and **Join both** (see Reports from two places, below), and no report is saved
+  before the reader has chosen. When earlier unsaved work is brought in, the status line says how much; a Save that
+  brings it in stores nothing, so it can be checked first, and the next Save stores it. A draft of an earlier viewer,
+  without `hist`, is read so that it shows too much rather than too little: two copies that differ are two versions.
 - A merge never cuts the key image list. When two lists together come to more than 200 key images (the most one key
   image note holds), the draft keeps them all, the Key images section and the status line say how many there are, and
   saving the key images is refused until the list has at most 200. Marking a new key image past 200 is refused.
-- Two tabs of the same browser may have the study open. Each draft write reads the stored draft, merges and writes it under
-  an exclusive Web Lock (`navigator.locks`) named `dv-draft-v2:<StudyInstanceUID>`, so two writes never interleave. What
-  another tab wrote into your entry since this tab last wrote it is merged in record by record, as above: what one tab
-  deleted stays deleted, and another tab's copy of the version it deleted does not bring it back (a later version, made
-  there, is that tab's work and is kept). A tab whose copy is what another tab changed or deleted takes that over when it
-  next writes the draft and before it saves, and its status line says so; a tab that saves goes on from the versions it
-  took over, so a later save of either tab doesn't bring back what was changed or deleted. Without Web Locks, or when
-  the lock is refused or not granted within 10 seconds (another tab's write that never finishes), the draft is written as before, without a lock.
+- Two tabs of the same browser may have the study open. Each draft write reads the stored draft, merges and writes it
+  under an exclusive Web Lock (`navigator.locks`) named `dv-draft-v2:<StudyInstanceUID>`, so two writes never
+  interleave. What another tab wrote into your entry since this tab last wrote it is merged in record by record, as
+  above: what one tab deleted stays deleted, and another tab's copy of the version it deleted does not bring it back (a
+  later version, made there, is that tab's work and is kept). A tab whose copy is what another tab changed or deleted
+  takes that over when it next writes the draft and before it saves, and its status line says so; a tab that saves goes
+  on from the versions it took over, so a later save of either tab doesn't bring back what was changed or deleted.
+  Without Web Locks, or when the lock is refused or not granted within 10 seconds (another tab's write that never
+  finishes), the draft is written as before, without a lock.
 
 Deletions are remembered for 7 days, for a viewer that still has what was deleted, and so is the history of a saved
-version that the study alone can't tell (a state of it that was only ever in a draft). An entry may have nothing but those
-(`gone`, and `parts` empty): that is no unsaved work, nothing is said of it, and it goes when the study is next opened after
-the 7 days.
+version that the study alone can't tell (a state of it that was only ever in a draft). An entry may have nothing but
+those (`gone`, and `parts` empty): that is no unsaved work, nothing is said of it, and it goes when the study is next
+opened after the 7 days.
 
 A draft written before drafts were kept per user (`dv-draft-v1:<StudyInstanceUID>`) is still read, as the work of the
 user it names (or, naming nobody, of whoever opens the study next), and moves to the new key on the next write. If that user
@@ -1329,25 +1330,28 @@ old one. Only your own objects are superseded, never another user's.
 - **Measurements saved from two places.** Two computers that didn't know of each other each leave an object for the same
   series. All of them are in force, and all their marks are shown, to you and to others. You are told once ("Measurements of
   two saves are shown together"), they count as unsaved, and the next save replaces them all with one object. Opening the
-  study saves nothing. What you deleted on one computer is shown again if an object that doesn't know of the deletion still
-  has it.
-- **One measurement in two versions.** The same measurement in several of them is shown once if it is the same in all, or if
-  one was made from the other (changed in one save, unchanged in the other: the changed one). If it was changed in both, each
-  version is shown, marked "one of 2 versions" in the measurement's list, in Findings and in the Report tab. Delete one, or
-  keep both: a save keeps what is shown. Neither is ticked for the report by itself until you choose; a report with both
-  says by each that it is one of 2 versions of one measurement.
-- **Deleted, but another save has it.** A measurement or key image you deleted is shown again when an object that doesn't
-  know of the deletion still has it (two computers, one deleted it). The status line says so once, and the mark says it
-  too ("deleted, but another save has it"); deleting it again and saving ends it.
-- **Key images and registrations from two places.** The newest is shown. The status line says once that there is more than
-  one, and the next save replaces them all (Save is possible for that alone).
-- **Reports from two places.** A text of your report that the one in the fields doesn't know, saved from another computer or
-  in another window's draft, is shown above the fields with when it was saved; nothing is saved or superseded before you
-  have chosen: **Use this text** puts it in the fields, **Keep mine** keeps the fields as they are, **Join both** puts it
-  under what the fields have. Then the next save replaces both. A report is saved only when it was edited in this window:
-  Save in a window where the report wasn't touched (a draft restored, say) leaves the report out and the status line says
-  so; **Save report** in the Report tab saves it. The viewer's own report SRs are never signed (VerificationFlag
-  `UNVERIFIED`); a report it didn't write, signed or not, is never superseded, and one of yours only once you have seen it.
+  study saves nothing.
+- **One measurement in two versions.** The same measurement in several of them is shown once if it is the same in all,
+  or if one was made from the other (changed in one save, unchanged in the other: the changed one). If it was changed in
+  both, each version is shown, marked "one of 2 versions" in the measurement's list, in Findings and in the Report tab.
+  Delete one, or keep both: a save keeps what is shown. Neither is ticked for the report by itself until you choose; a
+  report with both says by each that it is one of 2 versions of one measurement.
+- **Deleted in one place, kept in another.** A measurement or key image whose deletion was saved stays deleted, also
+  where an object of another save that didn't know of the deletion still has it unchanged (two computers, one deleted
+  it): keeping a mark is no decision about it. One that the other save changed is a version the deletion doesn't name,
+  and is shown.
+- **Key images and registrations from two places.** The newest is shown. The status line says once that there is more
+  than one, and the next save replaces them all (Save is possible for that alone).
+- **Reports from two places.** A text of your report that the one in the fields doesn't know, saved from another
+  computer or in another window's draft, is shown above the fields with when it was saved; nothing is saved or
+  superseded before you have chosen: **Use this text** puts it in the fields, **Keep mine** keeps the fields as they
+  are, **Join both** puts it under what the fields have. Then the next save replaces both. **Save report** reads the
+  study first: a text the study has already (another window saved it) is taken over and not stored a second time, and a
+  different one is shown to choose from before anything is stored. A report is saved only when it was edited in this
+  window: Save in a window where the report wasn't touched (a draft restored, say) leaves the report out and the status
+  line says so; **Save report** in the Report tab saves it. The viewer's own report SRs are never signed
+  (VerificationFlag `UNVERIFIED`); a report it didn't write, signed or not, is never superseded, and one of yours only
+  once you have seen it.
 - A save of measurements, key images, a report or a registration never replaces one that you have not been shown or told
   of yet (it came in a moment ago).
 - A series whose images need different Modality LUTs is saved as one object per group. An old object is superseded only
@@ -1358,10 +1362,12 @@ old one. Only your own objects are superseded, never another user's.
   that object goes in the same call and the save is one download; it supersedes the old object only when every other
   group's object encoded. That relies on the download taking every object of the save, which holds for the viewer's own
   objects (see the sink's `kind` above).
-- While such a save is stored only in part, another reader (or another computer of yours) sees both: the parts that
-  arrived are in force beside the old object, so a changed mark shows as two versions and a mark deleted in that save is
-  shown again, until the rest is stored. The saved objects don't say how many parts their save has, so a reader can't
-  wait for all of them. You see your own state, with "Saved 1 object; 1 failed", and the next save sends the rest.
+- While such a save is stored only in part, another reader (or another computer of yours) sees the parts that arrived in
+  force beside the old object, until the rest is stored. **Every object of a save for a series carries all that the save
+  deleted of that series** (`deleted` in its records: the measurement's id and the version deleted), so a mark deleted
+  in that save stays deleted for every reader whichever part arrived, without knowing how many parts the save has. A
+  deletion counts as saved once one object of its series in that save is stored. You see your own state, with "Saved 1
+  object; 1 failed", and the next save sends the rest.
 - A REG you saved shows as the saved registration. Editing the pair again enables Save, and the next save stores a new REG
   that supersedes it. Reset on your own REG hides it for this session only: it comes back the next time the study opens
   (nothing deletes the file).
