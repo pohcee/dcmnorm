@@ -281,6 +281,7 @@ const off = session.on("layout-changed", (state) => {});
   tiles it is of the whole page: `"failed"` with one that failed, else `"waiting"` with one that isn't here. A plane or
   a volume is `"waiting"` until it is drawn, with the `view` that was chosen last; it has no quality badge until then.
   A pane that fails to follow a change of its images is blank and `"failed"` until the study has been read again.
+  While a plane waits, nothing is read from the volume it had: no value under the pointer, no ROI statistics.
   `"partial"` is not given yet.
 - `set(state)` lays out the screens it names and leaves the others. It ends the protocol, and the panes count as the
   reader's choice. Layouts are 1x1, 1x2, 1x3, 1x4, 2x2, 2x4 and 3x3 (rows x columns): anything else gets the smallest

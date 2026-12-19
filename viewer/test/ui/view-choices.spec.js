@@ -230,3 +230,31 @@ for (const view of ["coronal", "stack"]) {
     if (view === "stack") await expect.poll(() => page.evaluate(() => window.__s.level(0))).toBe(220);
   });
 }
+
+// What is read under the pointer, in an ROI or by an extension comes from the picture that the pane shows, or from nothing.
+async function probe(page) {
+  return page.evaluate(() => {
+    const pane = window.DV.viewportGrid.controllers[0];
+    const box = pane.$root[0].getBoundingClientRect();
+    const text = window.DV.pxpProbeAtScreenPoint(pane, box.left + box.width / 2, box.top + box.height / 2, "CT", null);
+    return { source: !!pane._resolveGpuProbeSource(), value: text || null };
+  });
+}
+for (const when of ["while the plane is shown", "before the plane is chosen"]) {
+  test(`an image of a plane's volume is withdrawn ${when}: nothing is read from the old volume until the plane is drawn again`, async ({ page }) => {
+    await open(page);
+    if (when === "while the plane is shown") {
+      await page.evaluate(() => window.__s.choose("coronal"));
+      await expect.poll(() => seen(page)).toEqual({ view: "coronal", ...SHOWN });
+      expect((await probe(page)).source).toBe(true);
+    }
+    await page.evaluate(() => window.__s.study.withdraw(window.__s.made.stack[2].sop));
+    await expect.poll(() => page.evaluate(() => window.__s.missing(0))).toContain("4 of 5");
+    if (when !== "while the plane is shown") await page.evaluate(() => window.__s.choose("coronal"));
+    await expect.poll(() => seen(page)).toEqual({ view: "coronal", ...AWAITED });
+    expect(await probe(page)).toEqual({ source: false, value: null });
+    await page.evaluate(() => window.__s.arrive(window.__s.made.stack[2].sop));
+    await expect.poll(() => seen(page)).toEqual({ view: "coronal", ...SHOWN });
+    expect((await probe(page)).source).toBe(true);
+  });
+}

@@ -1541,13 +1541,20 @@ class ViewportController {
   // lines ~2230-2333) - kept independent (not shared code) since those checks are entangled with
   // the surrounding render/upload flow in ways that would make a shared helper more confusing than
   // three short re-checks here.
+  // Whether the picture on the screen is of the resident volume as the series is now: a plane that waits for an image of
+  // its volume, or whose volume is of images that changed, has nothing to read values from.
+  _showsResidentVolume() {
+    const isWaiting = this._contentGone || this.waitsForImage || this.$root.hasClass("mpr-awaiting-plane");
+    return this.mprController._holdsSelectedVolume() && !isWaiting;
+  }
+
   _resolveGpuProbeSource() {
     const renderer = this.mprController && this.mprController.gpuRenderer;
     if (!renderer) return null;
     if (this.mprController.active) {
       // A 3D pixel is a whole ray, not a voxel: no probe.
       if (this._isVolumeRendering()) return null;
-      if (!renderer.volumeTexture || !renderer.volumeMeta) return null;
+      if (!renderer.volumeTexture || !renderer.volumeMeta || !this._showsResidentVolume()) return null;
       return { kind: "volume", renderer, meta: renderer.volumeMeta };
     }
     const selected = this.getSelectedImageInstance();
@@ -1563,7 +1570,8 @@ class ViewportController {
     }
     // The 2D slice drawn from the series' resident volume (drawInstanceAsPlaneFromVolume): the volume.
     const last = renderer._lastDraw;
-    if (this.mprController.isResidentVolumeFor(seriesInfo) && renderer.volumeTexture && renderer.volumeMeta && last && last.method === "drawPlane") {
+    const isDrawnFromVolume = renderer.volumeTexture && renderer.volumeMeta && last && last.method === "drawPlane";
+    if (this.mprController.isResidentVolumeFor(seriesInfo) && isDrawnFromVolume && this._showsResidentVolume()) {
       return { kind: "volume", renderer, meta: renderer.volumeMeta };
     }
     return null;
