@@ -632,7 +632,7 @@ class HangingController {
   // way for one is shown.
   release() {
     this.generation++;
-    if (this.entry && this.entry.seriesList.length) this.unlaid = false;
+    this.unlaid = false;
     this.protocol = null;
     this.mainPlan = [];
     this.secondaryPlans = [];

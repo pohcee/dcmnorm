@@ -231,6 +231,7 @@ async function loadCurrentStudyAndRelated({ live, say, laidOut }, windowsReady) 
   studyStore.initializeStudyPrefetchQueue(entry);
 
   studyArrival = watchArrival({ live });
+  if (studyArrival) studyArrival.onReloaded = () => { if (live()) layoutState.seriesCame(); };
   // The hanging protocol's layout and panes, fitted to the screens there are.
   console.log("[viewer] hanging the study");
   const { initial: initialMainPromise } = await hangingController.open({ entry, protocols: protocolsPromise });

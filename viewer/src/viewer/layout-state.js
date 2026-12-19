@@ -73,6 +73,7 @@ class LayoutState {
     this._timer = null;
     this._last = "";
     this._waiting = new Set();
+    this._later = new Map(); // pane -> {wanted, generation}: a series that set() asked for and the storage hasn't listed yet
     this._opened = new Promise((resolve, reject) => {
       this._settle = { resolve, reject };
     });
@@ -165,6 +166,7 @@ class LayoutState {
     const windows = this._windows();
     const at = (screenId) => windows.find((w) => w.screenId === String(screenId));
     this.hanging.release();
+    this._later.clear();
     const work = [];
     const selected = [];
     for (const screen of state.screens) {
@@ -223,6 +225,12 @@ class LayoutState {
       if (this._closed || controller.destroyed) return;
       const list = entry.seriesList;
       const index = DV.findSeriesIndexForInstance(list, String(wanted.series), wanted.sop ? String(wanted.sop) : null);
+      if (index < 0 && this._mayCome(entry)) {
+        controller.showReserved("Waiting for the series");
+        controller.userAssigned = true;
+        this._later.set(controller, { wanted, generation: this.hanging.generation });
+        return;
+      }
       if (index < 0) throw new Error("This series is not in the study");
       const mpr = controller.mprController;
       const plane = PLANES.includes(wanted.view) ? wanted.view : null;
@@ -252,6 +260,31 @@ class LayoutState {
       const shown =
         entry && series && entry.studyInstanceUID === uid && series.seriesInstanceUID === String(wanted.series);
       if (!shown) controller.showInstead(error.message, error.studyEntry);
+    }
+  }
+
+  // Whether a series that isn't in the study yet may still be listed: the storage is still listing it.
+  _mayCome(entry) {
+    const { source } = this.studyStore;
+    const state = source && typeof source.studyState === "function" ? source.studyState(entry.studyInstanceUID) : null;
+    return !!state && state.listing !== "complete";
+  }
+
+  // The study was read again: a pane that waits for a series which is here now shows it, unless the panes were laid out anew
+  // since (another set(), a protocol).
+  seriesCame() {
+    if (this._closed) return;
+    for (const [controller, { wanted, generation }] of [...this._later]) {
+      if (controller.destroyed || generation !== this.hanging.generation || !controller.isReserved) {
+        this._later.delete(controller);
+        continue;
+      }
+      const entry = this.studyStore.getEntry(String(wanted.study || this.hanging.entry.studyInstanceUID));
+      const isHere = !!entry && DV.findSeriesIndexForInstance(entry.seriesList, String(wanted.series), wanted.sop ? String(wanted.sop) : null) >= 0;
+      if (!isHere && entry && this._mayCome(entry)) continue;
+      this._later.delete(controller);
+      controller.clearReserved();
+      this._setPane(controller, wanted, () => this.changed()).finally(() => this.changed());
     }
   }
 

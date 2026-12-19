@@ -140,6 +140,7 @@ class StudyArrival {
     } catch (error) {
       console.error("[viewer] what came could not be hung", error); // what shows the study is told all the same
     }
+    if (reload && this.onReloaded) this.onReloaded(entry);
     this.studyStore.enqueueArrived(studyUid, sops);
     this._tell("reread", { studyUid, sops, entry, metadata: reload });
     this.refresh();

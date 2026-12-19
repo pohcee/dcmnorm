@@ -271,3 +271,31 @@ test("layout.set() with a stack over a pane with tiles: the stack", async ({ pag
   expect(state.screens[0].panes[0].view).toBe("stack");
   await expect.poll(() => seen(page)).toEqual({ view: "stack", ...SHOWN });
 });
+
+// A host may lay the panes out at once, before the storage has listed a series: what it set is what is shown when they come.
+for (const layout of ["two series", "nothing"]) {
+  test(`a layout of ${layout} set before any series is here is kept when the series come, and no protocol hangs the study`, async ({ page }) => {
+    await storagePage(page, { list: false });
+    const set = await page.evaluate(async (what) => {
+      const s = window.__s;
+      s.study.list([], { listing: "partial", summary: s.summary });
+      await s.open();
+      const { layout: l } = s.session;
+      const now = l.get();
+      const [stack, single] = [s.made.stack[2], s.made.single];
+      const panes = what === "nothing" ? [null, null] : [{ study: s.made.studyUid, series: single.series, view: "stack" }, { study: s.made.studyUid, series: stack.series, sop: stack.sop, view: "stack" }];
+      await l.set({ ...now, screens: [{ screenId: now.screens[0].screenId, rows: 1, cols: 2, panes }] });
+      s.study.list(s.made.objects, { listing: "complete", summary: s.summary });
+      await s.arrive(s.made.objects.map((o) => o.sop));
+      return panes.map((p) => p && [p.series, p.sop]);
+    }, layout);
+    const shown = () => page.evaluate(() => {
+      const state = window.__s.session.layout.get();
+      return { protocol: state.protocol || null, panes: state.screens[0].panes.map((p) => (p.series ? [p.series, p.sop] : null)) };
+    });
+    const want = { protocol: null, panes: set.map((p) => p && [p[0], p[1] || expect.any(String)]) };
+    await expect.poll(shown, { timeout: 8000 }).toEqual(want);
+    await page.waitForTimeout(800);
+    expect(await shown()).toEqual(want);
+  });
+}
