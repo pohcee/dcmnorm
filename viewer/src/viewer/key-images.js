@@ -473,14 +473,19 @@
         const label = shortLabel(r);
         // Held: another user's unsaved list, neither saved nor this user's (no tick, no dot, no remove).
         const stored = !held && !!ctx.stored[k];
-        const state = held ? ` (${held.name}'s held unsaved work)` : stored ? " (in the study)" : " (not in the study yet)";
+        const again = !held && ctx.again.has(k) ? ", shown again: you deleted it, and another save has it" : "";
+        const state = held
+          ? ` (${held.name}'s held unsaved work)`
+          : stored
+            ? ` (in the study${again})`
+            : " (not in the study yet)";
         return `<div class="kis-tile${stored ? " is-stored" : ""}${held ? " is-held" : ""}${thumb ? "" : " no-pic"}" role="button" tabindex="0" data-key="${esc(k)}" data-index="${i}"
           title="${esc(`Show ${r.label || label}${state}`)}">
           <div class="kis-pic">
             ${thumb ? "" : '<span class="glyphicon glyphicon-picture kis-placeholder" aria-hidden="true"></span>'}
             <span class="kis-mark" aria-hidden="true">${stored ? "&#10003;" : ""}</span>
           </div>
-          <span class="kis-label">${esc(label)}</span>
+          <span class="kis-label">${esc(label)}${again ? " (again)" : ""}</span>
           ${held ? "" : `<button type="button" class="kis-remove" data-key="${esc(k)}" aria-label="Remove ${esc(label)}" title="Remove">&times;</button>`}
         </div>`;
       })
@@ -588,7 +593,19 @@
     if (ctx || !studyUid || !grid || !studyStore) return !!ctx;
     const allowed = typeof DV.hasPerm === "function" && DV.hasPerm("study.key_images", config); // eslint-disable-line no-undef
     if (!allowed) return false;
-    ctx = { studyUid, grid, studyStore, store: createItemStore(), thumbs: new Map(), stored: {}, title: null, held: null, listeners: new Set(), missingThumbs: 0 };
+    ctx = {
+      studyUid,
+      grid,
+      studyStore,
+      store: createItemStore(),
+      thumbs: new Map(),
+      stored: {},
+      title: null,
+      held: null,
+      again: new Set(),
+      listeners: new Set(),
+      missingThumbs: 0,
+    };
     const $strip = $("#key-images-strip");
     $strip.addClass("key-images-strip");
     $strip.on("click", ".kis-discard-held", () => {
@@ -710,6 +727,11 @@
     setStored(map) {
       if (!ctx) return;
       ctx.stored = map || {};
+      renderStrip();
+    },
+    setAgain(keys) {
+      if (!ctx) return;
+      ctx.again = new Set(keys || []);
       renderStrip();
     },
     on(cb) {

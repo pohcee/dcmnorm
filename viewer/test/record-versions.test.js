@@ -1,89 +1,173 @@
-// Versions of one record from two places (src/viewer/record-versions.js).
+// Versions of one record from several places: which was made from which (src/viewer/record-versions.js).
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const V = require("../src/viewer/record-versions.js");
 
-const content = (r) => JSON.stringify(r.points);
-const of = (id, points, rev, more) => ({ id, record: { id, points }, ...(rev ? { rev } : {}), ...more });
-const merged = (a, b, gone) => V.mergeRecords(a, b, gone || {}, content);
-const brief = (list) => list.map((v) => [v.id, v.record.points]);
+const v = (h, more) => ({ root: "m", h, ...more });
+const states = (list) => list.map((x) => V.lastOf(x.h));
 
-test("order: by the counters alone; two that each lack something of the other are beside each other", () => {
-  const order = (a, b, ga, gb) => V.order({ id: "m", rev: a, gsps: ga }, { id: "m", rev: b, gsps: gb });
-  assert.equal(order({ a: 2 }, { a: 1 }), "after");
-  assert.equal(order({ a: 1 }, { a: 1, b: 1 }), "before");
-  assert.equal(order({ a: 2 }, { a: 1, b: 1 }), "beside");
-  assert.equal(order({ a: 1 }, { a: 1 }), "same");
-  // Made from what is in object G: later than it, however often that was changed before it was saved.
-  assert.equal(order({ G: 1, b: 1 }, { a: 5 }, null, "G"), "after");
-  assert.equal(order({ a: 5 }, { G: 1, b: 1 }, "G", null), "before");
-  assert.equal(order({ b: 1 }, { a: 5 }, null, "G"), "beside");
-  // What is saved in an object that the change knows nothing of (it counts what it was made from) is beside it, whoever asks first.
-  assert.equal(order({}, { G: 1, b: 1 }, "H", null), "beside");
-  assert.equal(order({ G: 1, b: 1 }, {}, null, "H"), "beside");
-  assert.equal(order({}, { G: 1, b: 1 }, "G", null), "before");
-  assert.equal(order({}, { time: 5 }, "G", null), "before");
-  // Without counters: the time, as it was.
-  assert.equal(V.order({ id: "m", at: 5 }, { id: "m", at: 3 }), "after");
-  assert.equal(V.order({ rev: { time: 3, a: 1 }, at: 1 }, { at: 3 }), "after");
+test("a token says what a measurement or a report says, and nothing else", () => {
+  const m = { id: "a", type: "length", points: [[1, 2], [3, 4.00001]], text: "", sop: "1.2", series: "1", frame: 1, cal: null };
+  const token = V.markToken(m);
+  assert.match(token, /^[0-9a-z]+$/);
+  assert.equal(V.markToken({ ...m, id: "b", at: 5, points: [[1, 2], [3, 4]] }), token, "not its id, its time or a rounding");
+  for (const other of [{ points: [[1, 2], [3, 5]] }, { text: "x" }, { sop: "1.3" }, { frame: 2 }, { type: "arrow" }]) {
+    assert.notEqual(V.markToken({ ...m, ...other }), token, JSON.stringify(other));
+  }
+  const report = V.reportToken({ findings: "a", impression: "", measurementIds: ["y", "x"] });
+  assert.equal(V.reportToken({ findings: "a", measurementIds: ["x", "y"] }), report);
+  assert.notEqual(V.reportToken({ findings: "a", measurementIds: null }), V.reportToken({ findings: "a", measurementIds: [] }));
+  assert.notEqual(V.reportToken({ findings: "", impression: "a" }), V.reportToken({ findings: "a", impression: "" }));
 });
 
-test("mergeRecords: the later version, or both with an id each and a word of it; merging again adds nothing", () => {
-  const p = [[1, 1]];
-  const q = [[2, 2]];
-  assert.deepEqual(brief(merged([of("m", p, { a: 1 })], [of("m", q, { a: 1, b: 1 })])), [["m", q]]);
-  const both = merged([of("m", p, { a: 2 })], [of("m", q, { a: 1, b: 1 })]);
-  assert.equal(both.length, 2);
-  assert.deepEqual(both[0].record, { id: "m", points: p });
-  assert.equal(both[1].record.versionOf, "m");
-  assert.equal(V.rootOf(both[1].id), "m");
-  assert.deepEqual(brief(merged(both, both)), brief(both));
-  assert.deepEqual(brief(merged([of("m", p, { a: 2 })], both)), brief(both));
-  const other = merged([of("m", q, { a: 1, b: 1 })], both);
-  assert.deepEqual(other.map((v) => v.record.points), [q, p], "the same two");
-  assert.equal(merged([of("m", p, { a: 2 })], other).length, 2);
-  // A later change of one of them replaces that one, whatever its id.
-  const on = merged([of("m", p, { a: 2 })], [of(both[1].id, [[3, 3]], { a: 1, b: 2 })]);
-  assert.deepEqual(merged(on, both).map((v) => v.record.points), [p, [[3, 3]]]);
-  // The same made in two places is one.
-  assert.deepEqual(merged([of("m", p, { a: 1 })], [of("m", p, { b: 1 })]).map((v) => [v.id, v.rev]), [["m", { a: 1, b: 1 }]]);
-  assert.equal(merged([of("m", p, { a: 1 })], [of("m", p, { a: 1 }, { gsps: "G" })])[0].gsps, "G");
+test("the id of a version beside another one is the same wherever it is made, and of the record however often it forks", () => {
+  assert.equal(V.versionId("m", "k2"), "m~vk2");
+  assert.equal(V.versionId("m~vk2", "k3"), "m~vk3");
+  assert.equal(V.rootOf("m~vk2"), "m");
+  assert.equal(V.rootOf("m~vk2~vk3"), "m");
+  assert.equal(V.rootOf("a-b~c"), "a-b~c");
 });
 
-test("mergeRecords: two versions that one list has are never taken for one another, saved or not", () => {
-  const [p, q, r] = [[[1, 1]], [[2, 2]], [[3, 3]]];
-  const fork = merged([of("m", p, { a: 2 })], [of("m", q, { a: 1, b: 1 })])[1].id;
-  const saved = [of("m", p, null, { gsps: "K" }), of(fork, q, null, { gsps: "K" })];
-  assert.deepEqual(brief(merged(saved, [])), brief(saved));
-  assert.deepEqual(brief(merged(saved, saved)), brief(saved));
-  // One of them changed since, in either list.
-  const changed = [of("m", r, { K: 1, "t/m": 1 }), saved[1]];
-  for (const lists of [[changed, saved], [saved, changed]]) assert.deepEqual(brief(merged(...lists)).sort(), brief(changed).sort());
-  assert.deepEqual(brief(merged([changed[0]], saved)).sort(), brief(changed).sort(), "not known there");
-  // One of them deleted since: the other one isn't.
-  const gone = { m: { rev: { [V.storedIn(fork, "K")]: 1, [`t/${fork}`]: 1 } } };
-  assert.deepEqual(brief(merged(saved, saved, gone)), [["m", p]]);
-  assert.deepEqual(brief(merged(changed, saved, gone)), [["m", r]]);
+test("relation: the later one knows the other's last state; two that don't know of each other are beside each other", () => {
+  assert.equal(V.relation(["a", "b"], ["a"]), "after");
+  assert.equal(V.relation(["a"], ["a", "b"]), "before");
+  assert.equal(V.relation(["a", "b"], ["a", "c"]), "beside");
+  assert.equal(V.relation(["a", "b"], ["c", "b"]), "same", "they say the same, wherever it comes from");
+  assert.equal(V.relation(["a", "-a"], ["a"]), "after");
+  assert.equal(V.relation(["a", "-a"], ["a", "b"]), "beside", "a deletion names the version that it deleted");
+  // Changed back, or made again after a deletion: another state than the first time.
+  assert.equal(V.relation(["a", "b", "a"], ["a", "b"]), "after");
+  assert.equal(V.relation(["a", "-a", "a"], ["a", "-a"]), "after");
+  assert.equal(V.relation(["a", "-a"], ["a", "-a", "a"]), "before");
+  assert.equal(V.relation([], ["a"]), "before");
 });
 
-test("mergeRecords: two saved versions of different objects are both kept, with the id the study gives them", () => {
-  const list = merged([of("m", [[1, 1]], null, { gsps: "G" })], [of("m", [[2, 2]], null, { gsps: "H" })]);
-  assert.deepEqual(list.map((v) => v.id), ["m", V.versionId("m", "H")]);
-  assert.equal(V.rootOf(list[1].id), list[1].id, "a record of its own");
+test("extend, deleted and join keep every state, and the last one last", () => {
+  assert.deepEqual(V.extend(["a"], "a"), ["a"]);
+  assert.deepEqual(V.extend(["a"], "b"), ["a", "b"]);
+  assert.deepEqual(V.deleted(["a"]), ["a", "-a"]);
+  assert.deepEqual(V.deleted(["a", "-a"]), ["a", "-a"]);
+  assert.deepEqual(V.deleted([]), []);
+  const joined = V.join(["a", "b"], ["a", "c"]);
+  assert.equal(V.lastOf(joined), "b");
+  assert.equal(V.relation(joined, ["a", "c"]), "after");
+  assert.deepEqual(V.join(["a"], ["a", "-a", "a"]), ["a", "-a", "a"]);
+  assert.deepEqual(V.join([], ["a"]), ["a"]);
+  let long = ["first"];
+  for (let i = 0; i < 1000; i += 1) long = V.extend(long, `t${i}`);
+  assert.ok(long.length <= 200 && V.lastOf(long) === "t999");
 });
 
-test("deletions: they take what they knew of, and nothing else", () => {
-  const gone = { m: { rev: { a: 2 }, at: 1 } };
-  const left = (v) => merged([], [v], gone).length;
-  assert.equal(left(of("m", [], { a: 1 })), 0);
-  assert.equal(left(of("m", [], { a: 2 })), 0);
-  assert.equal(left(of("m", [], { a: 1, b: 1 })), 1);
-  assert.equal(left(of("m", [], { a: 3 })), 1, "made again");
-  assert.equal(left(of("m", [], null, { gsps: "G" })), 1, "an object it didn't know");
-  assert.equal(merged([], [of("m", [], { x: 1 }, { gsps: "G" })], { m: { rev: { G: 1, a: 1 } } }).length, 0);
-  const two = merged([of("m", [[1, 1]], { a: 2 })], [of("m", [[2, 2]], { b: 1 })]);
-  assert.deepEqual(brief(merged([], two, { m: { rev: { a: 2, c: 1 } } })), [[two[1].id, [[2, 2]]]], "one of two versions");
-  assert.deepEqual(V.joinGone(gone, { m: { rev: { b: 1 }, at: 3 }, n: { rev: { b: 1 }, at: 1 } }), { m: { rev: { a: 2, b: 1 }, at: 3 }, n: { rev: { b: 1 }, at: 1 } });
-  assert.deepEqual(V.fresh({ m: { rev: {}, at: 1 }, n: { rev: {}, at: V.EXPIRE_MS } }, V.EXPIRE_MS + 2), { n: { rev: {}, at: V.EXPIRE_MS } });
+test("mergeVersions: the later one, both of two that don't know of each other, one of two that say the same", () => {
+  const merged = (...list) => V.mergeVersions(list, {});
+  assert.deepEqual(states(merged(v(["a"]), v(["a", "b"]))), ["b"]);
+  assert.deepEqual(states(merged(v(["a", "b"]), v(["a", "c"]))), ["b", "c"]);
+  const one = merged(v(["a", "b"], { n: 1 }), v(["c", "b"], { n: 2 }));
+  assert.equal(one.length, 1);
+  assert.equal(one[0].n, 1);
+  assert.equal(V.relation(one[0].h, ["c"]), "after", "it was made from both");
+  // One that was made from both replaces both; merging again adds nothing.
+  assert.deepEqual(states(merged(v(["a", "b"]), v(["a", "c"]), v(["a", "b", "c", "d"]))), ["d"]);
+  const both = merged(v(["a", "b"]), v(["a", "c"]));
+  assert.deepEqual(states(merged(...both, ...both)), ["b", "c"]);
+  // Two records have nothing to do with each other.
+  assert.equal(merged(v(["a"]), { root: "n", h: ["a", "b"] }).length, 2);
+});
+
+test("a deletion hides the version that it names and those that one was made from, and no other", () => {
+  const notes = { m: [{ h: ["a", "b", "-b"], at: 1 }] };
+  assert.equal(V.isOver(notes, v(["a"])), true);
+  assert.equal(V.isOver(notes, v(["a", "b"])), true);
+  assert.equal(V.isOver(notes, v(["a", "c"])), false);
+  assert.equal(V.isOver(notes, v(["a", "b", "c"])), false);
+  assert.equal(V.isOver(notes, { root: "n", h: ["a"] }), false);
+  assert.deepEqual(states(V.mergeVersions([v(["a", "b"]), v(["a", "c"])], notes)), ["c"]);
+  for (const bad of [null, undefined, { m: null }, { m: [null, {}, { h: [] }] }]) assert.equal(V.isOver(bad, v(["a"])), false);
+});
+
+test("notes: of two the one that knows more, both of two that don't; gone when a version is later, or after a week", () => {
+  const [a, b] = [{ m: [{ h: ["a", "-a"], at: 1 }] }, { m: [{ h: ["b", "-b"], at: 5, saved: true }] }];
+  assert.equal(V.mergeNotes(a, b).m.length, 2);
+  assert.deepEqual(V.mergeNotes(a, { m: [{ h: ["a", "-a"], at: 3, saved: true }] }), { m: [{ h: ["a", "-a"], at: 3, saved: true }] });
+  assert.deepEqual(V.mergeNotes(a, { m: [{ h: ["a", "-a", "a", "-a"], at: 2 }] }).m.map((n) => n.h.length), [4]);
+  assert.deepEqual(V.mergeNotes(null, a), a);
+  assert.deepEqual(V.notesLeft(a, [v(["a", "-a", "a"])]), {}, "made again");
+  assert.deepEqual(V.notesLeft(a, [v(["a"])]), a);
+  assert.deepEqual(V.fresh(V.mergeNotes(a, b), 3 + V.EXPIRE_MS), b);
+});
+
+// ---- stored objects ----
+
+const obj = (sop, tokens, supersedes = [], more = {}) =>
+  ({ sop, save: sop, supersedes, versions: tokens.map((token) => ({ root: "m", token })), ...more });
+const read = (objects, notes) => {
+  const l = V.lineage(objects, notes);
+  return { heads: states(l.heads), gone: l.gone.map((g) => V.lastOf(g.h)), inForce: l.inForce, l };
+};
+
+test("lineage: what is in force is told by the markers, and what a version was made from by what its save replaced", () => {
+  let r = read([obj("1", ["a"]), obj("2", ["b"], ["1"])]);
+  assert.deepEqual([r.heads, r.gone, r.inForce], [["b"], [], ["2"]]);
+  assert.deepEqual(r.l.heads[0].h, ["a", "b"]);
+  // Two that replaced the same one: two versions, whatever their order.
+  for (const list of [["2", "3"], ["3", "2"]]) {
+    r = read([obj("1", ["a"]), ...list.map((sop) => obj(sop, [sop === "2" ? "b" : "c"], ["1"]))]);
+    assert.deepEqual(r.heads.sort(), ["b", "c"]);
+  }
+  // Both stored in one object, and one of them deleted after that: the other stays.
+  r = read([obj("1", ["a"]), obj("2", ["b"], ["1"]), obj("3", ["c"], ["1"]), obj("4", ["b", "c"], ["2", "3"]), obj("5", ["c"], ["4"])]);
+  assert.deepEqual([r.heads, r.gone], [["c"], ["-b"]]);
+  // Unchanged in one save and changed in the other one: the changed one was made from it.
+  r = read([obj("1", ["a"]), obj("2", ["a"], ["1"]), obj("3", ["b"], ["1"])]);
+  assert.deepEqual(r.heads, ["b"]);
+  assert.deepEqual(read([]).heads, []);
+});
+
+test("lineage: deleted in a save and still in another one is shown, and marked; made again is not deleted", () => {
+  let r = read([obj("1", ["a"]), obj("2", [], ["1"]), obj("3", ["a"], ["1"])]);
+  assert.deepEqual([r.heads, r.gone, r.inForce], [["a"], ["-a"], ["2", "3"]]);
+  assert.equal(r.l.heads[0].again, true);
+  r = read([obj("1", ["a"]), obj("2", [], ["1"]), obj("3", ["a"], ["2"])]);
+  assert.deepEqual([r.heads, r.gone], [["a"], []]);
+  assert.equal(r.l.heads[0].again, false);
+  // The parts of one save that name each other are one step; one that names itself doesn't hang.
+  r = read([obj("1", ["a"], ["1"]), obj("2", ["b"], ["1", "3"], { save: "s" }), obj("3", [], ["2"], { save: "s" })]);
+  assert.deepEqual([r.heads, r.inForce], [["b"], ["2", "3"]]);
+  assert.deepEqual(read([obj("1", ["a"], ["2"]), obj("2", ["b"], ["1"])]).heads, [], "each names the other: neither is in force");
+});
+
+test("lineage: a version stored beside a later one, that says what that one was made from, was made again: both stay", () => {
+  const r = read([obj("1", ["a"]), obj("2", ["b"], ["1"]), obj("3", ["b", "a"], ["2"])]);
+  assert.deepEqual(r.heads.sort(), ["a", "b"]);
+  assert.equal(V.relation(r.l.heads.find((x) => V.lastOf(x.h) === "a").h, ["a", "-a", "a"]), "same");
+});
+
+test("lineage: notes tell what a stored version was made from where the study can't", () => {
+  const notes = { m: [{ h: ["a", "x", "b"], at: 1, saved: true }] };
+  const r = read([obj("1", ["a"]), obj("2", ["b"], ["1"])], notes);
+  assert.equal(V.relation(r.l.heads[0].h, ["a", "x"]), "after");
+});
+
+// ---- the notes of a part ----
+
+test("the ledger: the user's deletions are withdrawn when it is made again, and done when a save has them", () => {
+  const ledger = V.createLedger();
+  ledger.remove("m", ["a"], 1);
+  assert.equal(ledger.hides(v(["a"])), true);
+  assert.equal(ledger.hides(v(["a", "b"])), false, "another version than the one that was deleted");
+  ledger.settle([], [{ root: "m", h: ["a", "-a"] }]);
+  assert.equal(ledger.hides(v(["a"])), false, "a saved one hides nothing that is stored");
+  assert.equal(ledger.own().m[0].saved, true);
+  assert.equal(ledger.withdraw([v(["a", "-a", "a"])]), true);
+  assert.deepEqual(ledger.own(), {});
+  // Another window's deletion is told on, and is not this user's doing here; a draft that is opened is.
+  ledger.hear({ m: [{ h: ["a", "-a"], at: 1 }] });
+  assert.equal(ledger.hides(v(["a"])), false);
+  assert.deepEqual(ledger.laterNote(v(["a"])).h, ["a", "-a"]);
+  ledger.open({ m: [{ h: ["a", "-a"], at: 1 }] });
+  assert.equal(ledger.hides(v(["a"])), true);
+  assert.equal(ledger.hadDraft("m", "a"), true);
+  ledger.clear();
+  assert.deepEqual([ledger.notes(), ledger.hadDraft("m", "a")], [{}, false]);
 });

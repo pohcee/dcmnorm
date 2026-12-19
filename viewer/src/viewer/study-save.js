@@ -23,9 +23,10 @@
  *     A call while a save runs shares it, then runs once more only if a part still has savable dirt (records that can't
  *     be saved never make it run again). The order: DVIdentity.ensure (a cancelled name prompt stores nothing and leaves
  *     the draft as it is: {cancelled: true}) -> DVObjects.initObjects() once -> each selected part's build -> encode ->
- *     the objects into the draft (not for a download) -> sink.store(objects, {supersedes: the union of every object's marker supersedes in this call; a sink acting on it
- *     must apply it only to the objects it actually stored}) -> each part's onStored (only what was stored counts:
- *     a failed object leaves its records unsaved, and as the markers live inside the objects it supersedes nothing) ->
+ *     the objects into the draft (not for a download) -> sink.store(objects, {supersedes: the union of every object's
+ *     marker supersedes in this call; a sink acting on it must apply it only to the objects it actually stored}) ->
+ *     each part's onStored (only what was stored counts: a failed object leaves its records unsaved, and as the markers
+ *     live inside the objects it supersedes nothing) ->
  *     source.addObjects(stored) when the source can, then studyStore.reloadStudyMetadata -> the status line -> the
  *     draft: cleared when nothing is left (savable or not; a DV_DRAFTS_UNAVAILABLE there is silent) and nothing was
  *     downloaded, else rewritten with the parts still dirty (every part, after a download). The identity, once ensure()
@@ -60,33 +61,40 @@
  *     (DVObjects.renderReportPdf + buildEncapsulatedPdf, series "Report PDF"), superseding the user's previous one (set "pdf").
  *     Unticked, the SR supersedes the user's current report PDF instead (an older PDF would misrepresent the report).
  *   part = {name, dirty() -> {savable: boolean | number, unsavable?: number}, build(ctx) -> {objects, skipped, onStored(
- *     {stored: [sop], failed: [{sopInstanceUid, error}]})}, draft() -> unknown, restore(draft, {clean}: only as it was sent, so newer work in the study wins), skipped?() -> [{id, reason}]}
+ *     {stored: [sop], failed: [{sopInstanceUid, error}]})}, draft() -> unknown,
+ *     restore(draft, {gone: its notes, clean: only as it was sent, so newer work in the study wins}), skipped?() -> [{id, reason}]}
  *     ctx = {facts, metadata, user, by, now, saveId}; user is the identity key (the marker's user, and the GSPS records' `by`),
  *     by the display name (the report record's `by`, shown as "Saved ... by <name>").
- *     optional: sent(item) (an object of an earlier session that is on its way is the last one stored, and what the draft has as
- *     unsaved and is as it is in that object is saved), gone() -> Map(record id -> {rev, at, drafted}) (what the user deleted),
- *     several() -> {n, sops} (how many saves are in force beside each other), takeNewer(written, part, gone) (another tab's later
- *     version of what is unchanged here), onSent() (what is on its
- *     way changed), build's `kept` ({sop: what sent() needs of that object}), hydrate(metadata, {first}) (the study's metadata
- *     is loaded or changed; first: the first load) and onUser(key,
- *     previous) (the user became known or changed).
+ *     optional, for what is on its way: sent(item) (an object of an earlier session that is on its way is the last one
+ *     stored, and what the draft has as unsaved and is as it is in that object is saved), onSent() (what is on its way
+ *     changed), build's `kept` ({sop: what sent() needs of that object}).
+ *     optional, for versions (record-versions.js, draft-merge.js): gone() -> notes (what the draft can't show: the
+ *     user's deletions, and saved versions whose history the study can't tell), restoreGone(notes) (those of a draft),
+ *     settled() -> [{root, h}] (what is saved, or deleted: a draft's version that it is later than is done with),
+ *     meet(written, notes, previousReport) (what another window has written to the draft: where this one's is what that
+ *     was made from, it is taken over), several() -> {n, sops} (how many saves are in force beside each other), again()
+ *     (what the user deleted and another save still has), withheld(only) -> why the part isn't saved now ("": it is).
+ *     optional, for the study and the user: hydrate(metadata, {first}) (the study's metadata is loaded or changed;
+ *     first: the first load) and onUser(key, previous) (the user became known or changed).
  *     On a name change the previous user's unsaved work (measurements, key image list, report) goes to their own draft
  *     entry and leaves the session; the new user's stored work, and their own draft entry, come in.
  *     This file registers "measurements" and, when key images are active, "keyImages"; the Report tab registers reportPart.
  *
  * Drafts: DVHooks onMeasurementsChanged / onKeyImagesChanged and changed() debounce 500 ms into sink.saveDraft(studyUid,
- * {v: 2, users: {"<user key>": {parts: {name: part.draft()}, changedAt, gone?, downloaded?, outbox?, clean?}}}): one draft per study with each
- * user's work under their own key ("" for work made before any name was known), the current user's entry holding every
- * part that has dirt (none: their entry is removed; no entry left: saveDraft(uid, null)). A DV_DRAFT_TOO_LARGE or
- * DV_DRAFT_QUOTA rejection is put on the status line and in lastError (kind "draft"); the work stays in memory.
- * A draft of a newer version of the viewer (v > 2) is neither read nor written over.
+ * {v: 2, users: {"<user key>": {parts: {name: part.draft()}, changedAt, gone?: {name: notes}, previousReport?: [text],
+ * downloaded?, outbox?, clean?}}}): one draft per study with each user's work under their own key ("" for work made
+ * before any name was known), the current user's entry holding every part that has dirt (none: their entry is removed;
+ * no entry left: saveDraft(uid, null)). A DV_DRAFT_TOO_LARGE or DV_DRAFT_QUOTA rejection is put on the status line and
+ * in lastError (kind "draft"); the work stays in memory. A draft of a newer version of the viewer (v > 2) is neither
+ * read nor written over.
  * Unsaved work is never copied across users and never overwritten. At init the "" entry (and a v1 draft {v: 1, user?,
  * parts} without a user) is restored; once the user is known (at init, or named later) that work is theirs: it moves into
- * their entry, the "" entry goes, and their own entry is merged in (measurements per record: the later version by the counters in
- * the part's `rev`, record-versions.js, or both of two that don't know of each other; key images: the union of the lists; the report:
- * the later one by its counters, else by its changedAt, set by every edit, the differing loser kept in the entry's previousReport;
- * all without what the entry's `gone` says was deleted). In a draft without counters an unsaved edit beats a clean copy, and two
- * unsaved edits go by their changedAt. Another user's
+ * their entry, the "" entry goes, and their own entry is merged in (draft-merge.js). One rule for all of it: a version
+ * that another one was made from is replaced by it, two that don't know of each other are both kept, equal ones are
+ * one, and nothing is taken for deleted because it isn't there: a deletion is a note of its own, and names the version
+ * that it deleted. A version's history is in its part's `hist`; a draft without any (an earlier viewer's) shows too
+ * much rather than too little. Of two texts of the report the later one is in the fields and the other one in the
+ * entry's previousReport; the Report tab shows both. Another user's
  * entry is never restored, never saved under this user's name and never dropped. A name change writes the previous
  * user's entry and only once that write succeeded takes their work out of the session (their unsaved records are
  * removed, their stored ones go read-only); if it can't be written their work stays on the page, read-only, and a name
@@ -100,15 +108,18 @@
  * storeRegistration(), so the browser's prompt has the click's user activation; a refusal fails that save's objects and
  * the next save asks again.
  *
- * What is in force is said by the markers, never by a time: an object that another one of the same person names isn't. Two computers that
- * didn't know of each other leave several objects of a set in force (tellSeveral): measurements are shown together and count as
- * unsaved; of key images, reports and registrations the newest is shown. The next save supersedes all of them.
+ * What is in force is said by the markers, never by a time: an object that another one of the same person names isn't.
+ * Two computers that didn't know of each other leave several objects of a set in force (tellSeveral): measurements are
+ * shown together and count as unsaved; of key images, reports and registrations the newest is shown. The next save
+ * supersedes those that the reader has been shown or told of. Of reports the reader chooses first (report-part.js).
+ * Before a save the draft is read again for what other windows wrote (meetBeforeSave), and the study for what they
+ * saved. A report is saved only when it was edited in this window, or with the Report tab's own Save report.
  *
- * Measurements: planned by DVMeasurementSave.planSeriesSave against the user's own stored GSPS (DVObjects.ownInForce), built by DVObjects.planMeasurementGsps. A series whose measurements can
- * no longer have a GSPS (or have all been deleted) gets a tombstone over its old one; the records that can't be saved are
- * reported and stay in the draft. Hydration (DVMeasurementSave.hydrate) runs once the study's metadata is loaded and on
- * every dv:study-metadata-changed: the stored GSPS SOPs the user's work already knows (the draft's, then each save's)
- * are not brought back, so a delete stands.
+ * Measurements: planned by DVMeasurementSave.planSeriesSave against the user's own stored GSPS (DVObjects.ownInForce),
+ * built by DVObjects.planMeasurementGsps. A series whose measurements can no longer have a GSPS (or have all been
+ * deleted) gets a tombstone over its old one; the records that can't be saved are reported and stay in the draft.
+ * Hydration (measurement-part.js) runs once the study's metadata is loaded and on every
+ * dv:study-metadata-changed: a stored version is shown unless one here was made from it or the user deleted it here.
  */
 (function (root, factory) {
   const api = factory(root);
@@ -118,8 +129,14 @@
   "use strict";
   const DV = (globalThis.DV = globalThis.DV || {});
 
-  const Versions = typeof module === "object" && module.exports ? require("./record-versions.js") : root.DVRecordVersions;
-  const Outbox = typeof module === "object" && module.exports ? require("./study-outbox.js") : root.DVStudyOutbox;
+  const inNode = typeof module === "object" && module.exports;
+  const Versions = inNode ? require("./record-versions.js") : root.DVRecordVersions;
+  const DraftMerge = inNode ? require("./draft-merge.js") : root.DVDraftMerge;
+  const Outbox = inNode ? require("./study-outbox.js") : root.DVStudyOutbox;
+  const MeasurementPart = inNode ? require("./measurement-part.js") : root.DVMeasurementPart;
+  const KeyImagePart = inNode ? require("./key-image-part.js") : root.DVKeyImagePart;
+  const ReportPart = inNode ? require("./report-part.js") : root.DVReportPart;
+  const { hasWork } = DraftMerge;
 
   const DEBOUNCE_MS = 500;
   const LOAD_POLL_MS = 500;
@@ -233,12 +250,6 @@
     return `${now.getTime().toString(36)}-${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
   }
 
-  function newTabId() {
-    const bytes = new Uint8Array(6);
-    root.crypto.getRandomValues(bytes);
-    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-  }
-
   // The user key (identity id or name, lower-case) without asking: "" when nobody is known yet.
   async function currentUserKey(c) {
     try {
@@ -316,7 +327,7 @@
             if (root.console) root.console.warn(`[save] the ${n} part's held copy could not be made:`, error);
             draft = null;
           }
-          const held = { key: previous, name: prevName, draft };
+          const held = { key: previous, name: prevName, draft, gone: draft ? goneOf(parts.get(n)) : {} };
           // No copy: the report's ticks are still frozen (resolved now, while the records are still theirs).
           if (!draft && typeof parts.get(n).heldTicks === "function") {
             try {
@@ -397,7 +408,7 @@
         if (hold && hold.key === key && hold.draft) {
           c.restoring = true;
           try {
-            p.restore(JSON.parse(JSON.stringify(hold.draft)));
+            p.restore(JSON.parse(JSON.stringify(hold.draft)), { gone: hold.gone });
           } finally {
             c.restoring = false;
           }
@@ -407,14 +418,13 @@
       }
     }
     heldChanged(c);
-    if (MS && typeof MS.claimOwn === "function") for (const sop of MS.claimOwn(key)) c.knownSops.add(sop);
+    if (MS && typeof MS.claimOwn === "function") MS.claimOwn(key);
     // The user's own entry (from an earlier session, or written here before a name change): merged into the session's work.
     if (!c.sink || typeof c.sink.loadDraft !== "function") return {};
     await inTime(c, c.draftChain);
     const read = await readInTime(c);
     const entries = read || dict();
     if (ctx !== c || c.me !== key) return {};
-    c.untouched.delete(key);
     const sent = takeOutbox(c, entries[key], key);
     const clean = (entries[key] && entries[key].clean) || [];
     if (!entries[key]) {
@@ -439,7 +449,12 @@
     // What was being saved may be in the study meanwhile: said once that is known (start).
     if (text && sent && !c.started) c.sayOnceLoaded = text;
     else if (text) setStatus(c, text);
-    if (brought.reportKept) setStatus(c, "An earlier unsaved report version was kept in your draft; the newer one is on the page");
+    if (brought.reportKept)
+      setStatus(
+        c,
+        "Another unsaved text of your report is in your draft: " +
+          "the newer one is on the page, and the Report tab shows both",
+      );
     return { brought: said ? brought : null };
   }
 
@@ -554,163 +569,14 @@
     return api && typeof api.refKey === "function" ? api.refKey(r) : JSON.stringify([r && r.sop, r && r.frame]);
   };
 
-  const timeOf = (side, id) => (isObj(side.changedAt) && Number.isFinite(side.changedAt[id]) ? side.changedAt[id] : 0);
-  const partTime = (part) => (isObj(part) && Number.isFinite(part.changedAt) ? part.changedAt : 0);
-  const reportSig = (r) => JSON.stringify([String(r.findings || ""), String(r.impression || ""), r.chosen ? r.measurementIds || [] : null]);
-
-  // What makes two drafted measurements the same.
-  const draftContent = (r) => JSON.stringify([r.type, r.points, r.text || "", r.sop, r.series, r.frame || 1, r.cal || null, r.space || ""]);
   const nonEmpty = (v) => isObj(v) && Object.keys(v).length > 0;
-
-  // The measurements of two entries merged, record by record (`a` the session's, `b` the stored entry's; either may be missing): the
-  // later version of each, by the counters (record-versions.js), without those that were deleted (`gone`). Of two that don't know of
-  // each other both stay, as two versions of one measurement; an edit made from a stored object is later than what is in that object.
-  // Without counters (a draft of an older viewer) an unsaved edit beats a clean copy, and of two edits the last one, by their times,
-  // wins. -> {part, fromB: ids whose copy came from `b`}
-  function mergeMeasurements(a, b, gone) {
-    const listOf = (side) => (isObj(side) && Array.isArray(side.records) ? side.records : []).filter(isObj).map((r) => {
-      const id = String(r.id);
-      return { id, record: r, rev: isObj(side.rev) ? side.rev[id] : undefined, at: timeOf(side, id), gsps: (isObj(side.gsps) && side.gsps[id]) || null };
-    });
-    const records = [];
-    const gsps = {};
-    const changedAt = {};
-    const rev = {};
-    const fromB = [];
-    for (const v of Versions.mergeRecords(listOf(a), listOf(b), gone, draftContent)) {
-      records.push(v.record);
-      if (v.gsps) gsps[v.id] = v.gsps;
-      if (v.at) changedAt[v.id] = v.at;
-      if (nonEmpty(v.rev)) rev[v.id] = v.rev;
-      if (v.from === "b") fromB.push(v.id);
-    }
-    const carry = {};
-    const carryIds = {};
-    const sides = [b, a].filter(isObj);
-    for (const side of sides) {
-      if (isObj(side.carry)) {
-        for (const [series, sops] of Object.entries(side.carry)) if (Array.isArray(sops)) carry[series] = [...new Set([...(carry[series] || []), ...sops])];
-      }
-      if (isObj(side.carryIds)) {
-        for (const [sop, ids] of Object.entries(side.carryIds)) if (Array.isArray(ids)) carryIds[sop] = [...new Set([...(carryIds[sop] || []), ...ids.map(String)])];
-      }
-    }
-    const knownSops = [...new Set(sides.flatMap((side) => side.knownSops || []))];
-    const part = { records, gsps, knownSops, changedAt, ...(nonEmpty(rev) ? { rev } : {}), ...(nonEmpty(carry) ? { carry } : {}), ...(nonEmpty(carryIds) ? { carryIds } : {}) };
-    return { part, fromB };
-  }
-
-  // The key images of two entries: the union of the lists, without those that were deleted since; the title that was set last; the
-  // KOS that the list was last in step with, where one side knew the other's. -> {part, added: how many came from `b`}
-  function mergeKeyImages(a, b, gone, bNewer) {
-    const items = new Map(); // key -> {item, rev, at: from `a`}
-    for (const side of [a, b]) {
-      for (const item of isObj(side) && Array.isArray(side.items) ? side.items : []) {
-        const k = kiKey(item);
-        const rev = (isObj(side.rev) && side.rev[k]) || {};
-        if (Versions.isGone(gone, { id: k, rev })) continue;
-        if (items.has(k)) items.get(k).rev = Versions.join(items.get(k).rev, rev);
-        else items.set(k, { item, rev, fromB: side === b });
-      }
-    }
-    const rev = Object.fromEntries([...items].filter(([, v]) => nonEmpty(v.rev)).map(([k, v]) => [k, v.rev]));
-    const [x, y] = [isObj(a) ? a : {}, isObj(b) ? b : {}];
-    const byCount = nonEmpty(x.titleRev) || nonEmpty(y.titleRev) ? Versions.order({ rev: x.titleRev || {} }, { rev: y.titleRev || {} }) : "beside";
-    const titled = byCount === "after" || (byCount !== "before" && !bNewer) ? [x, y] : [y, x];
-    const knew = (side, sop) => !!sop && Array.isArray(side.known) && side.known.includes(sop);
-    const based = knew(y, x.base) && !knew(x, y.base) ? [y, x] : knew(x, y.base) && !knew(y, x.base) ? [x, y] : bNewer ? [y, x] : [x, y];
-    const known = [...new Set([x, y].flatMap((side) => (Array.isArray(side.known) ? side.known : [])))];
-    const titleRev = Versions.join(x.titleRev, y.titleRev);
-    const part = {
-      items: [...items.values()].map((v) => v.item), title: titled[0].title || titled[1].title, base: based[0].base || based[1].base || null,
-      ...(known.length ? { known } : {}), ...(nonEmpty(rev) ? { rev } : {}), ...(nonEmpty(titleRev) ? { titleRev } : {}),
-    };
-    return { part, added: [...items.values()].filter((v) => v.fromB).length };
-  }
-
-  // Deletions of two entries ({part name: {record id: {rev, at}}}) as one; those of records that were made again go.
-  function mergeGone(a, b, out) {
-    const gone = {};
-    for (const name of new Set([...Object.keys(a || {}), ...Object.keys(b || {})])) {
-      const revs = new Map(); // record -> the counters of what is left of it
-      for (const [id, rev] of Object.entries((out && isObj(out[name]) && out[name].rev) || {})) revs.set(Versions.rootOf(id), [...(revs.get(Versions.rootOf(id)) || []), rev]);
-      const left = Object.entries(Versions.joinGone((a || {})[name], (b || {})[name])).filter(([id, g]) => !(revs.get(id) || []).some((rev) => Versions.has(rev, g.rev)));
-      if (left.length) gone[name] = Object.fromEntries(left);
-    }
-    return gone;
-  }
-
-  // Whether an entry has work, and not only what is remembered of deletions.
-  const hasWork = (e) => isObj(e) && (nonEmpty(e.parts) || !!e.previousReport || !!e.downloaded || (Array.isArray(e.outbox) && e.outbox.length > 0));
-  // A copy of a stored entry, as this tab's own content of it: deletions stay whose they are.
-  const ownCopy = (e) => {
-    const { gone, ...rest } = JSON.parse(JSON.stringify(e)); // eslint-disable-line no-unused-vars
-    return rest;
+  // This viewer's copy of an entry (or the newer write) and the stored one, as one (draft-merge.js).
+  const mergeEntries = (a, b, opts) => DraftMerge.mergeEntries(a, b, { ...(opts || {}), keyOf: kiKey });
+  const plain = (merged) => {
+    delete merged._merge;
+    return merged;
   };
-
-  // Two entries merged (`a` the session's or the newer write, `b` the stored entry): measurements record by record, key
-  // images the union of the lists, both without what was deleted (`gone`); the report that was made from the other, or of two that
-  // don't know of each other the one edited last, the other kept in `previousReport` when the two texts differ (never dropped).
-  // -> entry with `_merge` {fromB, keyImages, report, reportKept}
-  function mergeEntries(a, b) {
-    const pa = (a && a.parts) || {};
-    const pb = (b && b.parts) || {};
-    const bNewer = entryTime(b) > entryTime(a);
-    const out = {};
-    const info = { fromB: [], keyImages: 0, report: false, reportKept: false };
-    // Each distinct earlier report version once (a conflict merged again on every write adds nothing new).
-    const previousReport = [];
-    const addVersion = (v) => {
-      if (!previousReport.some((y) => JSON.stringify(y) === JSON.stringify(v))) previousReport.push(v);
-    };
-    for (const v of [...(Array.isArray(a.previousReport) ? a.previousReport : []), ...(Array.isArray(b.previousReport) ? b.previousReport : [])]) addVersion(v);
-    const goneOf = (name) => Versions.joinGone(isObj(a.gone) ? a.gone[name] : null, isObj(b.gone) ? b.gone[name] : null);
-    for (const name of new Set([...Object.keys(pa), ...Object.keys(pb)])) {
-      const x = pa[name];
-      const y = pb[name];
-      const gone = goneOf(name);
-      if (name === "measurements" && (isObj(x) || isObj(y))) {
-        const m = mergeMeasurements(x, y, gone);
-        if (isObj(x) || m.part.records.length || m.part.carry) out[name] = m.part;
-        info.fromB = m.fromB;
-      } else if (name === "keyImages" && (isObj(x) || isObj(y))) {
-        const m = mergeKeyImages(x, y, gone, bNewer);
-        if (isObj(x) || m.part.items.length) out[name] = m.part;
-        info.keyImages = m.added;
-      } else if (!isObj(y)) out[name] = x;
-      else if (!isObj(x)) {
-        out[name] = y;
-        if (name === "report") info.report = true;
-      } else if (name === "report") {
-        const is = Versions.order({ rev: x.rev, at: partTime(x) }, { rev: y.rev, at: partTime(y) });
-        const counted = isObj(x.rev) && isObj(y.rev);
-        const useB = is === "before" || (is !== "after" && partTime(y) > partTime(x));
-        out[name] = useB ? y : x;
-        if (useB) info.report = true;
-        // One that was made from the other replaces it.
-        if (reportSig(x) !== reportSig(y) && !(counted && (is === "before" || is === "after"))) {
-          const other = useB ? x : y;
-          addVersion({ findings: String(other.findings || ""), impression: String(other.impression || ""), changedAt: partTime(other) });
-          info.reportKept = true;
-        }
-      } else {
-        out[name] = bNewer ? y : x;
-      }
-    }
-    const gone = mergeGone(a.gone, b.gone, out);
-    // Only as it was sent: in every side that has the part.
-    const asSent = (e, name) => !isObj(((e && e.parts) || {})[name]) || (Array.isArray(e.clean) && e.clean.includes(name));
-    const clean = Object.keys(out).filter((name) => asSent(a, name) && asSent(b, name));
-    return {
-      parts: out,
-      changedAt: Math.max(entryTime(a), entryTime(b)),
-      ...(clean.length ? { clean } : {}),
-      ...(previousReport.length ? { previousReport } : {}),
-      ...(nonEmpty(gone) ? { gone } : {}),
-      ...(a.downloaded || b.downloaded ? { downloaded: true } : {}),
-      _merge: info,
-    };
-  }
+  const copyOf = (v) => JSON.parse(JSON.stringify(v));
 
   // A stored entry of the user merged into the session's work: the parts it has are restored as merged.
   // -> {measurements, keyImages, report, reportKept}: what it brought in.
@@ -718,29 +584,27 @@
   function adoptEntry(c, stored, key, keepLive = new Set()) {
     // The session's side: its parts with dirt, and every record of its own (a stored one too: the restore keeps only the
     // records it lists).
-    const live = draftSnapshot(c).entry || { parts: {}, changedAt: c.changedAt || 0 };
+    const snap = draftSnapshot(c);
+    const live = snap.entry || { parts: {}, changedAt: c.changedAt || 0 };
     // Kept live only while the snapshot can't show the part (its draft still fails); else the merge decides.
     keepLive = new Set([...keepLive].filter((n) => live.parts[n] === undefined));
     const mp = parts.get("measurements");
     if (mp && live.parts.measurements === undefined) live.parts.measurements = mp.draft();
-    const merged = mergeEntries(live, stored);
+    const merged = mergeEntries(live, stored, { settled: snap.settled });
     const info = merged._merge;
-    delete merged._merge;
-    const MS = measurementSave();
-    // The records whose stored copy won and that the session has too: the session's copy goes first, so the restore
-    // brings the stored one.
-    const liveIds = new Set(((live.parts.measurements && live.parts.measurements.records) || []).filter(isObj).map((r) => String(r.id)));
-    const replace = new Set(info.fromB.filter((id) => liveIds.has(id)));
-    if (MS && replace.size) MS.applyRecords(MS.workspaceRecords().filter((w) => !replace.has(String(w.id))));
-    c.draft = { ...merged, user: key };
+    c.draft = { ...plain(merged), user: key };
     // All of the stored entry is in the session now: later changes to it are another tab's.
-    c.ownBase.set(key, ownCopy(stored));
+    c.ownBase.set(key, copyOf(stored));
     c.changedAt = merged.changedAt;
     c.downloaded = !!merged.downloaded;
     c.previousReport = Array.isArray(merged.previousReport) ? merged.previousReport : [];
     c.restoring = true;
     try {
-      for (const p of parts.values()) if (stored.parts && stored.parts[p.name] !== undefined && !heldOf(p) && !keepLive.has(p.name)) restorePart(p);
+      for (const p of parts.values()) {
+        if (heldOf(p) || keepLive.has(p.name)) continue;
+        if (stored.parts && stored.parts[p.name] !== undefined && merged.parts[p.name] !== undefined) restorePart(p);
+        else restoreGone(p);
+      }
     } finally {
       c.restoring = false;
     }
@@ -748,11 +612,17 @@
     // What is only on its way was not unsaved.
     const sent = new Set(Array.isArray(stored.clean) ? stored.clean : []);
     return {
-      measurements: sent.has("measurements") ? 0 : info.fromB.length,
+      measurements: sent.has("measurements") ? 0 : info.measurements,
       keyImages: keepLive.has("keyImages") || sent.has("keyImages") ? 0 : info.keyImages,
       report: keepLive.has("report") || sent.has("report") ? false : info.report,
       reportKept: keepLive.has("report") ? false : info.reportKept,
     };
+  }
+
+  // Only notes of what is gone came with the draft for this part.
+  function restoreGone(p) {
+    const notes = ctx.draft && ctx.draft.gone ? ctx.draft.gone[p.name] : null;
+    if (notes && typeof p.restoreGone === "function") p.restoreGone(notes);
   }
 
   function objectsReady(c) {
@@ -798,13 +668,6 @@
   }
 
   // ---- parts ----
-
-  // The counters of a record that this viewer changed once more; `from`: the stored object that it changed; `id`: the measurement, whose
-  // versions are counted each by itself (a change of one of them is none of another).
-  const bumped = (rev, from, id) => {
-    const who = id === undefined ? ctx.tab : `${ctx.tab}/${id}`;
-    return { ...(rev || {}), ...(from ? { [id === undefined ? from : Versions.storedIn(id, from)]: 1 } : {}), [who]: ((rev || {})[who] || 0) + 1 };
-  };
 
   // The user's objects of `set` in force: the study's, but for what the one that this session stored last (`here`: {sop, supersedes})
   // replaced, as a host's study needn't list that one.
@@ -860,342 +723,37 @@
     }
   }
 
-  // What a record looked like when it was built into an object: an edit during the save keeps it unsaved.
-  const recordSig = (r) => JSON.stringify([r.type, r.points, r.text, r.sopUid, r.seriesUid, r.frameIndex, r.cal, r.space]);
-
   // What the user's own objects in the study say they replace: Map(sop -> [the sops that name it]).
   function replacedIn(metadata, user) {
     const O = objectsApi();
     return metadata && user && O && typeof O.replacedOwn === "function" ? O.replacedOwn(metadata, user) : new Map();
   }
 
-  // The save that an object is of (several, for a series split into presentation groups).
-  const saveIdOf = (o) => (o.records && typeof o.records.saveId === "string" && o.records.saveId) || o.sop;
+  // What the parts of their own files are given (measurement-part.js, key-image-part.js, report-part.js).
+  const host = {
+    ctx: () => ctx,
+    objectsApi,
+    measurementSave,
+    keyImagesApi,
+    currentMetadata,
+    markerJson,
+    recordsJson,
+    replacedIn,
+    inForce,
+    savedAtOf,
+    newestOf,
+    laterSent,
+    keyOf: (r) => kiKey(r),
+    can: (capability) => can(capability),
+    mustBuildAgain: (sop) => mustBuildAgain(sop),
+    withHidden: (sops, each) => withHidden(sops, each),
+    sentSet: (user, set) => sentSet(user, set),
+    scheduleDraft: () => scheduleDraft(),
+    changed: () => partChanged(),
+    discardHeld: (names) => discardHeld(names),
+    kiOverText: (n) => kiOverText(n),
+  };
 
-  function measurementPart() {
-    // Each own record's counters (record-versions.js) and last change (ms), for the record-by-record draft merge: a change is found by
-    // comparing its signature with the last one seen (a stored record first seen is not a change; a new one is).
-    const recSigs = new Map();
-    const recTimes = new Map();
-    const revs = new Map();
-    const gone = new Map(); // record id -> {rev, at, drafted}: deleted in this session; drafted: a draft had it as unsaved
-    const drafted = new Set();
-    const stampRecords = (MS) => {
-      const now = Date.now();
-      for (const r of MS.ownRecords()) {
-        const id = String(r.id);
-        const sig = recordSig(r);
-        if (recSigs.get(id) === sig) continue;
-        if (recSigs.has(id) || !r.gsps) {
-          recTimes.set(id, now);
-          const root = Versions.rootOf(id);
-          revs.set(id, bumped(Versions.join(revs.get(id), (gone.get(root) || {}).rev), r.was, id));
-          gone.delete(root);
-        }
-        recSigs.set(id, sig);
-      }
-      for (const [given, { was }] of typeof MS.takeRemoved === "function" ? MS.takeRemoved() : []) {
-        const id = String(given);
-        const root = Versions.rootOf(id);
-        const before = gone.get(root);
-        gone.set(root, { rev: Versions.join(before && before.rev, bumped(revs.get(id), was, id)), at: now, drafted: drafted.has(id) || !!(before && before.drafted) });
-        for (const map of [recSigs, recTimes, revs]) map.delete(id);
-      }
-    };
-    // What this session stored, per user: Map(sop -> {sop, set, records}), and what that replaced. It counts as stored whether or not
-    // the study's metadata lists it (a host source without addObjects never does), until another object names it: so a save is clean
-    // afterwards, and the next one supersedes it.
-    const session = new Map(); // user -> {stored: Map(sop -> object), replaced: Set(sop)}
-    const sessionOf = (user) => {
-      if (!session.has(user)) session.set(user, { stored: new Map(), replaced: new Set() });
-      return session.get(user);
-    };
-    const carry = new Map(); // user -> Map(image series -> [old SOPs a failed group object left current])
-    // The record ids each carried old object holds (old SOP -> ids): a carried object whose records span groups stays
-    // spanning on the next save (superseded only once every group holding them is stored), not given to one group.
-    const carryIds = new Map(); // user -> Map(old SOP -> [record ids])
-    // The user's objects in force: the study's, and this session's that it doesn't list. One that the reader hasn't seen (just listed,
-    // and not read yet) is left out: no save replaces what was never shown.
-    function current(metadata, user) {
-      if (!user) return [];
-      const MS = measurementSave();
-      const mine = sessionOf(user);
-      const replaced = replacedIn(metadata, user);
-      const shown = new Map((typeof MS.studyRecords === "function" ? MS.studyRecords() : MS.ownRecords()).map((r) => [String(r.id), r.gsps]));
-      const seen = (o) => ctx.knownSops.has(o.sop) || mine.stored.has(o.sop) ||
-        ((o.records && o.records.measurements) || []).filter(isObj).every((m) => shown.get(String(m.id)) === o.sop || shown.get(Versions.versionId(m.id, o.sop)) === o.sop);
-      const listed = (metadata ? objectsApi().ownInForce(metadata, user, "gsps:") : []).filter((o) => !mine.replaced.has(o.sop) && seen(o));
-      const have = new Set(listed.map((o) => o.sop));
-      return [...listed, ...[...mine.stored.values()].filter((o) => !have.has(o.sop) && !mine.replaced.has(o.sop) && !replaced.has(o.sop))];
-    }
-    function planNow(metadata, user) {
-      const MS = measurementSave();
-      const O = objectsApi();
-      const index = MS.sopIndex(metadata);
-      const metadataFor = (sop) => index.get(sop) || null;
-      const latest = current(metadata, user);
-      const own = MS.ownRecords();
-      // One of two versions that the study had by one id has an id of its own here.
-      const byId = new Map(own.map((r) => [String(r.id), r]));
-      const idsIn = (o) => ({ ...o, ids: o.ids.map((id) => {
-        const version = byId.get(Versions.versionId(id, o.sop));
-        return version && version.gsps === o.sop ? String(version.id) : id;
-      }) });
-      // Old objects a partly failed save did not replace (their group's object failed): superseded by the next save.
-      const idsOf = carryIds.get(user) || new Map();
-      const carried = [...((carry.get(user) || new Map()).entries())].flatMap(([series, sops]) => sops.map((sop) => ({ sop, series, ids: idsOf.get(sop) || [], images: [] })));
-      const storedOwn = [...MS.storedOwnFrom(latest, { metadataFor }).map(idsIn), ...carried];
-      // A record of the user's own stored GSPS that is still read-only in the store (hydrated before the user was known)
-      // is the user's: it counts as present, so it is never dropped from a supersede nor taken for a delete.
-      const ownIds = new Set(byId.keys());
-      const storedIds = new Set(storedOwn.flatMap((o) => o.ids));
-      const misattributed = (typeof MS.studyRecords === "function" ? MS.studyRecords() : [])
-        .filter((r) => r.readOnly && storedIds.has(String(r.id)) && !ownIds.has(String(r.id)) && (!r.owner || String(r.owner).toLowerCase() === user))
-        .map((r) => ({ ...r, readOnly: false }));
-      const p = MS.planSeriesSave([...own, ...misattributed], storedOwn, { metadataFor, skip: O.measurementGspsSkip });
-      // Which records each old object holds: a series split into presentation groups supersedes per group (gsps.js).
-      for (const [series, entry] of Object.entries(p.plan)) {
-        entry.supersedesIds = {};
-        for (const o of storedOwn) if (o.series === series) entry.supersedesIds[o.sop] = [...new Set([...(entry.supersedesIds[o.sop] || []), ...o.ids])];
-        // All that is on its way for this series, whatever it was made from: a deletion, or an object that the study's newest one
-        // doesn't know.
-        for (const item of sentSet(user, `gsps:${series}`)) {
-          if (entry.supersedesSops.includes(item.sop)) continue;
-          entry.supersedesSops.push(item.sop);
-          entry.supersedesIds[item.sop] = item.ids;
-        }
-        // What an object on its way replaced, with the records of that one.
-        entry.supersedesSops = withHidden(entry.supersedesSops, (hidden, by) => {
-          entry.supersedesIds[hidden] = entry.supersedesIds[by] || [];
-        });
-      }
-      return p;
-    }
-    return {
-      name: "measurements",
-      dirty() {
-        const p = planNow(currentMetadata(), ctx.me);
-        return { savable: p.pending, unsavable: p.unsavable.length };
-      },
-      skipped() {
-        return planNow(currentMetadata(), ctx.me).unsavable;
-      },
-      build(c) {
-        const MS = measurementSave();
-        const p = planNow(c.metadata, c.user);
-        const built = objectsApi().planMeasurementGsps({ facts: c.facts, metadata: c.metadata, saveId: c.saveId, plan: p.plan, by: c.by, user: c.user, now: c.now });
-        const sigs = new Map(MS.ownRecords().map((r) => [String(r.id), recordSig(r)]));
-        const madeOf = (o) => {
-          const marker = markerJson(o) || {};
-          return { sop: o.sopInstanceUid, series: o.imageSeriesUid, ids: recordIds(o), records: recordsJson(o), empty: !!marker.empty, supersedes: Array.isArray(marker.supersedes) ? marker.supersedes : [] };
-        };
-        const made = built.objects.map(madeOf);
-        // Old objects a deferred group left current (their records' other groups were not all stored): carried.
-        const keptBySeries = new Map();
-        const later = Array.isArray(built.later) ? built.later : [];
-        const deferred = (stored) => later.map((fn) => {
-          const { object, kept } = fn(stored);
-          made.push(madeOf(object));
-          if (kept.length) keptBySeries.set(object.imageSeriesUid, kept);
-          return object;
-        });
-        return {
-          objects: built.objects,
-          skipped: [...p.unsavable, ...built.skipped],
-          // A series' group whose marker supersedes an old object spanning several groups: built once the others were
-          // stored (gsps.js planMeasurementGsps `later`), and stored in a second call; for a sink that stores all or
-          // nothing (a download), built once the others were encoded, and stored in the same call.
-          more: later.length ? deferred : undefined,
-          onStored(result) {
-            const stored = new Set(result.stored);
-            const seriesStored = new Set(made.filter((m) => stored.has(m.sop)).map((m) => m.series));
-            const own = new Map(MS.ownRecords().map((r) => [String(r.id), r]));
-            const map = {};
-            for (const [id, r] of own) map[id] = r.gsps || null;
-            for (const m of made) {
-              if (stored.has(m.sop) && ctx) ctx.knownSops.add(m.sop);
-              for (const id of m.ids) {
-                const r = own.get(id);
-                if (!r || recordSig(r) !== sigs.get(id)) continue; // deleted or edited meanwhile
-                if (stored.has(m.sop)) map[id] = m.sop;
-                // Failed while another object of its series was stored: that save is the series' newest, so the record is
-                // unsaved (kept in the draft); its old object is left current (not superseded) until the next save.
-                else if (seriesStored.has(m.series)) map[id] = null;
-              }
-            }
-            MS.applyStored(map, c.user);
-            // What this session stored and replaced, and the old objects a failed group left current.
-            if (!carry.has(c.user)) carry.set(c.user, new Map());
-            if (!carryIds.has(c.user)) carryIds.set(c.user, new Map());
-            const mine = sessionOf(c.user);
-            const left = carry.get(c.user);
-            const leftIds = carryIds.get(c.user);
-            for (const m of made) {
-              if (!stored.has(m.sop)) continue;
-              for (const sop of m.supersedes) mine.replaced.add(sop);
-              if (!m.empty) mine.stored.set(m.sop, { sop: m.sop, set: `gsps:${m.series}`, records: m.records });
-            }
-            for (const series of seriesStored) {
-              const replaced = new Set(made.filter((m) => m.series === series && stored.has(m.sop)).flatMap((m) => m.supersedes));
-              const current = [...made.filter((m) => m.series === series && !stored.has(m.sop)).flatMap((m) => m.supersedes), ...(keptBySeries.get(series) || [])].filter((sop) => !replaced.has(sop));
-              const idsBySop = (p.plan[series] && p.plan[series].supersedesIds) || {};
-              for (const sop of replaced) leftIds.delete(sop);
-              for (const sop of current) if (Array.isArray(idsBySop[sop]) && idsBySop[sop].length) leftIds.set(sop, idsBySop[sop].map(String));
-              if (current.length) left.set(series, [...new Set(current)]);
-              else left.delete(series);
-            }
-          },
-        };
-      },
-      draft() {
-        const MS = measurementSave();
-        stampRecords(MS);
-        const gsps = {};
-        const changedAt = {};
-        const rev = {};
-        for (const r of MS.ownRecords()) {
-          if (r.gsps) gsps[r.id] = r.gsps;
-          else drafted.add(String(r.id));
-          if (recTimes.has(String(r.id))) changedAt[r.id] = recTimes.get(String(r.id));
-          if (nonEmpty(revs.get(String(r.id)))) rev[r.id] = revs.get(String(r.id));
-        }
-        const known = new Set(ctx.knownSops);
-        for (const sop of Object.values(gsps)) known.add(sop);
-        const left = carry.get(ctx.me);
-        const leftIds = carryIds.get(ctx.me);
-        return {
-          records: MS.workspaceRecords(), gsps, knownSops: [...known], changedAt, ...(nonEmpty(rev) ? { rev } : {}),
-          ...(left && left.size ? { carry: Object.fromEntries(left) } : {}),
-          ...(left && left.size && leftIds && leftIds.size ? { carryIds: Object.fromEntries(leftIds) } : {}),
-        };
-      },
-      // What the user deleted in this session, for the draft: Map(record id -> {rev, at, drafted}).
-      gone() {
-        stampRecords(measurementSave());
-        return gone;
-      },
-      onUser(key, previous) {
-        if (!previous) return;
-        gone.clear();
-        drafted.clear();
-      },
-      // How many saves the user's measurements of one series are in, what an incomplete save left aside: {n, sops}.
-      several() {
-        const left = new Set([...(carry.get(ctx.me) || new Map()).values()].flat());
-        const bySeries = new Map();
-        for (const o of current(currentMetadata(), ctx.me)) if (!left.has(o.sop)) bySeries.set(o.set, [...(bySeries.get(o.set) || []), o]);
-        const beside = [...bySeries.values()].filter((list) => new Set(list.map(saveIdOf)).size > 1).flat();
-        return { n: new Set(beside.map(saveIdOf)).size, sops: beside.map((o) => o.sop) };
-      },
-      // Another tab's later version of what is as it was when this tab's draft was written, and what another tab deleted of it: taken
-      // over. written: this tab's own part of that draft; part, forgotten: what the draft has now. -> {changed, deleted}
-      takeNewer(written, part, forgotten) {
-        const MS = measurementSave();
-        const was = new Map((written.records || []).map((r) => [String(r.id), r]));
-        const now = new Map((isObj(part) && Array.isArray(part.records) ? part.records : []).map((r) => [String(r.id), r]));
-        const sigOf = (m) => {
-          const r = MS.recordFromWorkspace(m, ctx.studyUid);
-          return r ? recordSig(r) : "";
-        };
-        const out = { changed: 0, deleted: 0 };
-        const take = new Map();
-        stampRecords(MS);
-        for (const r of MS.ownRecords()) {
-          const id = String(r.id);
-          const rev = revs.get(id) || {};
-          if (r.gsps || !was.has(id) || JSON.stringify(rev) !== JSON.stringify((written.rev || {})[id] || {})) continue;
-          const other = now.get(id);
-          if (!other) {
-            if (!Versions.isGone(forgotten, { id, rev, at: recTimes.get(id) })) continue;
-            take.set(r.id, null);
-            for (const map of [recSigs, recTimes, revs]) map.delete(id);
-            out.deleted += 1;
-            continue;
-          }
-          const otherRev = (part.rev || {})[id];
-          if (sigOf(other) !== sigOf(was.get(id))) {
-            const { id: _, ...fields } = MS.recordFromWorkspace(other, ctx.studyUid); // eslint-disable-line no-unused-vars
-            take.set(r.id, { ...fields, gsps: (part.gsps || {})[id] || null });
-            out.changed += 1;
-          }
-          if (nonEmpty(otherRev)) revs.set(id, otherRev);
-          if (Number.isFinite((part.changedAt || {})[id])) recTimes.set(id, part.changedAt[id]);
-        }
-        MS.replaceOwn(take);
-        for (const r of MS.ownRecords()) if (take.get(r.id)) recSigs.set(String(r.id), recordSig(r));
-        return out;
-      },
-      // An object of an earlier session that is on its way counts as stored by this one. Records that are as they are in it are
-      // saved: the draft may have been written before the sink had answered.
-      sent(item) {
-        const mine = sessionOf(item.user);
-        for (const sop of item.supersedes) mine.replaced.add(sop);
-        if (!item.marker.empty) mine.stored.set(item.sop, { sop: item.sop, set: item.marker.set, records: item.records });
-        ctx.knownSops.add(item.sop);
-        const MS = measurementSave();
-        const sigOf = (m) => {
-          const r = m && MS.recordFromWorkspace(m, ctx.studyUid);
-          return r ? recordSig(r) : "";
-        };
-        const inIt = new Map((item.records && Array.isArray(item.records.measurements) ? item.records.measurements : []).filter(isObj).map((m) => [String(m.id), m]));
-        const own = MS.ownRecords();
-        const same = new Set(own.filter((r) => !r.gsps && inIt.has(String(r.id)) && sigOf(MS.toWorkspaceRecord(r)) === sigOf(inIt.get(String(r.id)))).map((r) => r.id));
-        if (same.size) MS.applyStored(Object.fromEntries(own.map((r) => [r.id, same.has(r.id) ? item.sop : r.gsps || null])), item.user);
-      },
-      // Saved records whose object the user replaced on another computer: as they are in the object that did; gone when that
-      // hasn't got them. What was changed here since isn't touched.
-      hydrate(metadata) {
-        const MS = measurementSave();
-        const replaced = replacedIn(metadata, ctx.me);
-        const stale = MS.ownRecords().filter((r) => r.gsps && replaced.has(r.gsps));
-        if (!metadata || !ctx.me || !stale.length) return;
-        const fresh = new Map(MS.storedRecords(metadata, ctx.me, (sop) => ctx.knownSops.has(sop)).filter((v) => v.record.owner === ctx.me).map((v) => [String(v.record.id), v.record]));
-        const take = new Map();
-        for (const r of stale) {
-          const id = String(r.id);
-          const here = [...sessionOf(ctx.me).stored.values()].find((o) => !sessionOf(ctx.me).replaced.has(o.sop) && !replaced.has(o.sop) && ((o.records || {}).measurements || []).some((m) => isObj(m) && String(m.id) === id));
-          take.set(r.id, fresh.get(id) || (here ? { gsps: here.sop } : null));
-          for (const map of [recSigs, recTimes, revs]) map.delete(id);
-        }
-        MS.replaceOwn(take);
-        for (const r of MS.ownRecords()) if (take.has(r.id)) recSigs.set(String(r.id), recordSig(r));
-        scheduleDraft();
-      },
-      restore(d) {
-        if (!isObj(d)) return;
-        const MS = measurementSave();
-        MS.applyRecords(Array.isArray(d.records) ? d.records : []);
-        if (isObj(d.gsps)) MS.applyStored(d.gsps);
-        // Each record's own change time, as the draft has it; what is restored now is not a change.
-        if (isObj(d.changedAt)) for (const [id, t] of Object.entries(d.changedAt)) if (Number.isFinite(t)) recTimes.set(String(id), t);
-        for (const r of MS.ownRecords()) {
-          const id = String(r.id);
-          recSigs.set(id, recordSig(r));
-          if (isObj(d.rev) && isObj(d.rev[id])) revs.set(id, d.rev[id]);
-          else if (!isObj(d.rev) && isObj(d.changedAt) && Number.isFinite(d.changedAt[id])) revs.set(id, { time: d.changedAt[id] });
-          if (!r.gsps) drafted.add(id);
-        }
-        for (const sop of Array.isArray(d.knownSops) ? d.knownSops : []) if (typeof sop === "string") ctx.knownSops.add(sop);
-        // The draft's user's old objects still to supersede.
-        const owner = String((ctx.draft && ctx.draft.user) || ctx.me || "").toLowerCase();
-        if (owner && isObj(d.carry)) {
-          const left = new Map();
-          for (const [series, sops] of Object.entries(d.carry)) if (Array.isArray(sops)) left.set(series, sops.filter((x) => typeof x === "string"));
-          carry.set(owner, left);
-          const ids = new Map();
-          if (isObj(d.carryIds)) for (const [sop, list] of Object.entries(d.carryIds)) if (Array.isArray(list)) ids.set(sop, list.map(String));
-          carryIds.set(owner, ids);
-        }
-      },
-    };
-  }
-
-  const KOS_CLASS = "1.2.840.10008.5.1.4.1.1.88.59";
-  const DEFAULT_KOS_TITLE = "113000";
-
-  // Key images as one KOS per save. Dirty: the key images that can be written (those the study has) or the title differ from
-  // the user's newest stored KOS (or from what this session stored last, until the study's metadata shows it). An empty set
-  // over an earlier own KOS is a change too: a tombstone replaces it. Only the user's own KOS is ever read or superseded.
   // "201 key images, more than 200: ..." when the list is over the KOS limit, else "".
   function kiOverText(n) {
     const KI = keyImagesApi();
@@ -1207,624 +765,7 @@
     return KI ? kiOverText(KI.items().length) : "";
   };
 
-  function keyImagesPart() {
-    let stored = null; // what this session stored last: {sop, savedAt, keys: Set, title, empty, supersedes}
-    let loaded = false; // the study's own key images were read (or a draft stands for them): an empty list then means "cleared"
-    // The title code that counts: one the Key images menu offers, else the default (a stored title outside it reads as the default
-    // on both sides, so it is no change).
-    const titleOf = (t) => {
-      const n = t && keyImagesApi().noteTitle(t.value);
-      return n ? n.value : DEFAULT_KOS_TITLE;
-    };
-    // Counters per key image and of the title (record-versions.js), and what was deleted in this session. settled: the list and the
-    // title as they were when last looked at: what is other since is the user's change.
-    const revs = new Map();
-    const gone = new Map(); // key -> {rev, at, drafted}
-    const drafted = new Set();
-    let titleRev = {};
-    let settled = { keys: new Set(), title: DEFAULT_KOS_TITLE };
-    const look = () => ({ keys: new Set(keyImagesApi().items().map(kiKey)), title: titleOf(keyImagesApi().title()) });
-    function note() {
-      const now = look();
-      for (const k of now.keys) {
-        if (settled.keys.has(k)) continue;
-        revs.set(k, bumped(Versions.join(revs.get(k), (gone.get(k) || {}).rev)));
-        gone.delete(k);
-      }
-      for (const k of settled.keys) {
-        if (now.keys.has(k)) continue;
-        gone.set(k, { rev: bumped(revs.get(k)), at: Date.now(), drafted: drafted.has(k) });
-        revs.delete(k);
-      }
-      if (now.title !== settled.title) titleRev = bumped(titleRev);
-      settled = now;
-    }
-    // The list was brought in step with something: no change of the user's. base: the KOS that it is from.
-    function settle(base) {
-      settled = look();
-      for (const k of [...revs.keys()]) if (!settled.keys.has(k)) revs.delete(k);
-      if (base && !base.empty) for (const k of settled.keys) if (base.keys.has(k) && !revs.has(k)) revs.set(k, { [base.sop]: 1 });
-    }
-    const known = new Set(); // the KOS that the list was in step with or that the reader was told of: the next save replaces them
-
-    // The newest own KOS this list was last in step with (its sop, and what it said), so that a KOS that turns up later, saved
-    // from another tab, is told from the user clearing the list. A restored draft names the KOS it was made against; the
-    // draft's list is the user's work, never "in step".
-    let knownSop = null;
-    let priorBase = null;
-    let draftPending = false;
-    let asSent = null; // what a draft had only as it was sent (listSig): until it is touched, the study's newer one counts
-    const listSig = () => JSON.stringify([keyImagesApi().items().map(kiKey), titleOf(keyImagesApi().title())]);
-    const live = (metadata, user) => (stored && !replacedIn(metadata, user).has(stored.sop) ? stored : null);
-    const keysOf = (groups) => new Set(groups.flatMap((g) => (g.frames.length ? g.frames.map((f) => `${g.sop}:${f}`) : [`${g.sop}:0`])));
-    const same = (a, b) => a.size === b.size && [...a].every((k) => b.has(k));
-
-    // The user's newest KOS in force as the baseline: the study's, or what this session stored last. That one cleared the list, and the
-    // study has another that it didn't name: that one counts.
-    const own = (metadata, user) => inForce(metadata, user, "kos", stored);
-    function baseline(metadata, user) {
-      const KI = keyImagesApi();
-      const newest = newestOf(own(metadata, user));
-      const found = newest ? KI.fromMetadata(metadata, user, { latestOwn: () => [newest] }) : null;
-      const fromStudy = found ? { sop: found.kosSop, savedAt: savedAtOf(newest), keys: new Set(found.items.map(KI.refKey)), title: titleOf(found.title), found } : null;
-      const here = live(metadata, user);
-      if (here && (!fromStudy || fromStudy.sop === here.sop || (!here.empty && here.savedAt > fromStudy.savedAt))) return here;
-      return fromStudy;
-    }
-
-    function resolve(metadata, items) {
-      return objectsApi().resolveKosReferences(metadata, items, { studyUid: ctx.studyUid });
-    }
-
-    function isDirty(metadata, user) {
-      const KI = keyImagesApi();
-      const items = KI.items();
-      if (!metadata || (!loaded && !items.length)) return items.length > 0;
-      const keys = keysOf(resolve(metadata, items).groups);
-      const base = baseline(metadata, user);
-      if (!keys.size) return !!base && !base.empty;
-      if (base && mustBuildAgain(base.sop)) return true;
-      return !base || base.empty || !same(keys, base.keys) || titleOf(KI.title()) !== base.title;
-    }
-
-    const listMatches = (base) => {
-      const KI = keyImagesApi();
-      const keys = keysOf(resolve(currentMetadata() || {}, KI.items()).groups);
-      return base ? !base.empty && same(keys, base.keys) && titleOf(KI.title()) === base.title : !keys.size;
-    };
-    const tick = (KI, found) => KI.setStored(Object.fromEntries(KI.items().filter((r) => found.keys.has(KI.refKey(r))).map((r) => [KI.refKey(r), found.sop])));
-
-    // Brings the list in step with the user's newest own KOS when that is one it did not know (the first read, a name given
-    // late, or another tab's save; drafts are per study and shared by every tab). An unchanged list is replaced by it; a list
-    // with changes of its own gets its key images added, so saving never supersedes or tombstones a KOS the list didn't know.
-    function sync(metadata, key) {
-      if (!metadata || !key) return;
-      const KI = keyImagesApi();
-      note();
-      const list = own(metadata, key);
-      const base = baseline(metadata, key);
-      const baseSop = base ? base.sop : null;
-      const here = live(metadata, key);
-      // Still in force, and the list has been in step with the other one too (a draft that two tabs wrote).
-      const passed = known.has(baseSop) && !!knownSop && (list.some((o) => o.sop === knownSop) || (!!here && here.sop === knownSop));
-      const news = baseSop !== knownSop && !passed;
-      const before = knownSop;
-      for (const o of list) known.add(o.sop);
-      if (!news) {
-        if (base && !base.empty) tick(KI, base);
-        draftPending = false;
-        return;
-      }
-      const clean = asSent !== null ? asSent === listSig() : !draftPending && listMatches(priorBase);
-      draftPending = false;
-      asSent = null;
-      const found = base && base.found;
-      // On its way, and the newer list doesn't know it: both.
-      const beside = !!found && !!before && ctx.out.has(before) && !replacedIn(metadata, key).has(before);
-      if (clean && !beside) {
-        KI.setItems(found ? found.items : []);
-        KI.setStored(found ? Object.fromEntries(found.items.map((r) => [KI.refKey(r), found.kosSop])) : {});
-        if (found && found.title) KI.setTitle(found.title);
-        titleRev = found ? { [found.kosSop]: 1 } : {};
-        revs.clear();
-      } else if (found) {
-        const have = new Set(found.items.map(KI.refKey));
-        KI.setItems([...found.items, ...KI.items().filter((r) => !have.has(KI.refKey(r)))]);
-        KI.setStored(Object.fromEntries(found.items.map((r) => [KI.refKey(r), found.kosSop])));
-        scheduleDraft();
-      }
-      settle(base);
-      knownSop = baseSop;
-      priorBase = base && !base.empty ? base : null;
-    }
-
-    return {
-      name: "keyImages",
-      dirty() {
-        const metadata = currentMetadata();
-        // The references that can't be written are reported, so the badge is never silently 0 for them.
-        const unsavable = metadata ? resolve(metadata, keyImagesApi().items()).skipped.length : 0;
-        return { savable: isDirty(metadata, ctx.me) ? 1 : 0, unsavable };
-      },
-      skipped() {
-        const metadata = currentMetadata();
-        return metadata ? resolve(metadata, keyImagesApi().items()).skipped : [];
-      },
-      build(c) {
-        const KI = keyImagesApi();
-        const O = objectsApi();
-        const items = KI.items();
-        // Over the limit (a merge kept every item): refused until the list is at most the limit, nothing dropped.
-        const over = kiOverText(items.length);
-        if (over) throw new Error(over);
-        const { groups, skipped } = resolve(c.metadata, items);
-        // Every one in force that the reader has seen or was told of.
-        const before = own(c.metadata, c.user).filter((o) => known.has(o.sop));
-        // This session's last KOS is superseded too, whether or not the study's metadata lists it (a host source without
-        // addObjects): else each save would leave another current KOS.
-        const last = stored && stored.sop ? stored : null;
-        const supersedes = withHidden([...before.map((o) => o.sop), ...(last ? [last.sop] : []), ...sentSet(c.user, "kos").map((item) => item.sop)]);
-        const title = KI.title();
-        const common = { facts: c.facts, metadata: c.metadata, title, by: c.by, user: c.user, supersedes, now: c.now };
-        const tombstoned = [...before.map((o) => ({ sop: o.sop, sopClass: KOS_CLASS })), ...(last && !last.empty && last.series && !before.some((o) => o.sop === last.sop) ? [{ sop: last.sop, sopClass: KOS_CLASS, series: last.series }] : [])];
-        let built = null;
-        if (groups.length) built = O.buildKos({ ...common, references: items });
-        else if (tombstoned.length) built = O.buildKos({ ...common, references: [], extraSeries: tombstoned });
-        if (!built) return { objects: [], skipped };
-        const inKos = new Set(groups.map((g) => g.sop));
-        const keys = keysOf(groups);
-        const tickKeys = items.filter((r) => inKos.has(r.sop)).map(KI.refKey);
-        return {
-          objects: [built],
-          skipped,
-          kept: { [built.sopInstanceUid]: { keys: [...keys], title: titleOf(title) } },
-          onStored(result) {
-            if (!result.stored.includes(built.sopInstanceUid)) return;
-            note();
-            knownSop = built.sopInstanceUid;
-            stored = { sop: built.sopInstanceUid, series: built.seriesInstanceUid, savedAt: c.now.toISOString(), keys, title: titleOf(title), empty: !groups.length, supersedes };
-            for (const k of keys) if (revs.has(k)) revs.set(k, { ...revs.get(k), [stored.sop]: 1 });
-            priorBase = stored.empty ? null : stored;
-            KI.setStored(Object.fromEntries(tickKeys.map((k) => [k, built.sopInstanceUid])));
-          },
-        };
-      },
-      // As measurements: the KOS of an earlier session that is on its way is the last one stored.
-      sent(item) {
-        if (!item.kept || !Array.isArray(item.kept.keys) || !laterSent(stored, item)) return;
-        const supersedes = [...new Set([...item.supersedes, ...((stored && stored.supersedes) || [])])];
-        stored = { sop: item.sop, series: item.series, savedAt: savedAtOf(item), keys: new Set(item.kept.keys), title: item.kept.title, empty: !!item.marker.empty, supersedes };
-        // The draft may have been written before the sink had answered.
-        if (knownSop === null || item.supersedes.includes(knownSop)) knownSop = item.sop;
-      },
-      gone() {
-        note();
-        return gone;
-      },
-      // How many are in force: {n, sops}. Only the newest is shown.
-      several() {
-        const here = live(currentMetadata(), ctx.me);
-        const sops = own(currentMetadata(), ctx.me).map((o) => o.sop);
-        if (here && !here.empty && !sops.includes(here.sop)) sops.push(here.sop);
-        return { n: sops.length, sops };
-      },
-      // As for measurements: key images of a draft that another tab has deleted.
-      takeNewer(written, part, forgotten) {
-        const KI = keyImagesApi();
-        note();
-        const was = new Set((written.items || []).map(kiKey));
-        const now = new Set((isObj(part) && Array.isArray(part.items) ? part.items : []).map(kiKey));
-        const base = baseline(currentMetadata(), ctx.me);
-        const dropped = new Set([...settled.keys].filter((k) => was.has(k) && !now.has(k) && !(base && !base.empty && base.keys.has(k)) && Versions.isGone(forgotten, { id: k, rev: revs.get(k) || {} })));
-        if (dropped.size) {
-          KI.setItems(KI.items().filter((r) => !dropped.has(kiKey(r))));
-          settle(null);
-        }
-        return { changed: 0, deleted: dropped.size };
-      },
-      draft() {
-        const KI = keyImagesApi();
-        const base = baseline(currentMetadata(), ctx.me);
-        note();
-        for (const k of settled.keys) if (!(base && !base.empty && base.keys.has(k))) drafted.add(k);
-        const rev = Object.fromEntries([...revs].filter(([k, r]) => settled.keys.has(k) && nonEmpty(r)));
-        return {
-          items: KI.items(), title: KI.title(), base: base ? base.sop : null,
-          ...(known.size ? { known: [...known] } : {}), ...(nonEmpty(rev) ? { rev } : {}), ...(nonEmpty(titleRev) ? { titleRev } : {}),
-        };
-      },
-      restore(d, { clean = false } = {}) {
-        if (!isObj(d)) return;
-        const KI = keyImagesApi();
-        loaded = true;
-        note(); // what the user deleted in this session stays so
-        knownSop = typeof d.base === "string" ? d.base : null;
-        for (const sop of Array.isArray(d.known) ? d.known : []) if (typeof sop === "string") known.add(sop);
-        if (knownSop) known.add(knownSop);
-        draftPending = true;
-        KI.setItems(Array.isArray(d.items) ? d.items : []);
-        if (isObj(d.title)) KI.setTitle(d.title);
-        asSent = clean ? listSig() : null;
-        settle(null);
-        for (const [k, rev] of Object.entries(isObj(d.rev) ? d.rev : {})) if (settled.keys.has(k) && isObj(rev)) revs.set(k, rev);
-        for (const k of settled.keys) drafted.add(k);
-        titleRev = isObj(d.titleRev) ? d.titleRev : {};
-      },
-      // The study's metadata is (re)loaded: the stored KOS is the user's key images, unless they have changes of their own.
-      hydrate(metadata) {
-        const KI = keyImagesApi();
-        if (!metadata) return;
-        loaded = true;
-        sync(metadata, ctx.me);
-        if (!KI.title()) KI.setTitle({ value: DEFAULT_KOS_TITLE });
-      },
-      // Held for another user (see becomeUser): the panel says whose they are and offers Discard held work.
-      onHeld(hold) {
-        const KI = keyImagesApi();
-        if (KI && typeof KI.setHeld === "function") KI.setHeld(hold ? { name: hold.name, discard: () => discardHeld(["keyImages"]) } : null);
-      },
-      // The user became known (or changed). Their own stored key images join the list, never another user's.
-      onUser(key, previous) {
-        const KI = keyImagesApi();
-        const metadata = currentMetadata();
-        if (previous) {
-          // The previous user's list (kept in their own draft entry) leaves: the new user's stored one comes in.
-          stored = null;
-          knownSop = null;
-          priorBase = null;
-          for (const kept of [revs, gone, drafted, known]) kept.clear();
-          titleRev = {};
-          KI.setItems([]);
-          KI.setStored({});
-          settle(null);
-          draftPending = false;
-          asSent = null;
-          if (!metadata) return;
-          sync(metadata, key);
-          return;
-        }
-        if (!metadata) return; // hydrate() reads them once the study is loaded
-        sync(metadata, key);
-        if (!KI.title()) KI.setTitle({ value: DEFAULT_KOS_TITLE });
-      },
-    };
-  }
-
-  // The report (the Report tab, src/viewer/report-tab.js) as one Comprehensive SR per save. `view` is the tab:
-  //   fields() -> {findings, impression, measurementIds: string[], chosen: boolean}   chosen: the ticked measurements were
-  //     chosen (by the user, a stored report or a draft), not the default (the user's own)
-  //   fill(record | null)   shows {findings, impression, measurementIds | null (the default)}; null: an empty report
-  //   measurements(ids, metadata) -> request measurements (DVObjects.buildReportSr)
-  //   refresh()   redraws the tab's saved state
-  //   wantsPdf() -> boolean   "Also save a PDF" is ticked (optional; the PDF is made only when the sink can store one)
-  //   setPdf(boolean)         ticks or unticks it (optional; a restored draft)
-  // Dirty: the text or the ticked measurements differ from the user's newest stored report (or from what this session
-  // stored last, until the study's metadata shows it); with none stored, any text or a chosen measurement. The fields are
-  // filled from the stored report when the study is (re)loaded, unless they hold changes of their own or a draft.
-  // PDF: with "Also save a PDF" ticked, the save also stores the report as an Encapsulated PDF (DVObjects.renderReportPdf,
-  // buildEncapsulatedPdf), superseding the user's previous report PDF (marker set "pdf") as the SR does the previous SR.
-  // Unticked, the SR's own marker supersedes the user's current report PDF (and this session's last one): a PDF older than
-  // the newest report would misrepresent it (the file stays; it is only hidden).
-  // The SR and its PDF go out in one sink.store (one download, one zip, for a DownloadSink), so their order can't be relied
-  // on: when the SR fails to store and the PDF is stored, that PDF names an SR that isn't there and has superseded the
-  // previous PDF. It is short-lived: the report stays dirty (its SR is still the old one) and the next save supersedes that
-  // PDF too (it is this session's last PDF), with or without a new one. Storing the PDF only after its SR would need a
-  // second store, so a second download.
-  // The box's state is kept in the draft (`pdf`).
-  // Ticked, the report is also dirty while the user's newest PDF is not of their newest report; a save then makes only the
-  // PDF (of the stored report) when the text and the ticks are unchanged.
-  function reportPart(view) {
-    let stored = null; // what this session stored last: {sop, series, savedAt, record, supersedes}
-    let storedPdf = null; // the PDF this session stored last: {sop, sr: the SR it was made from, savedAt, supersedes}
-    let rev = {}; // counters (record-versions.js): how often this report was changed, and which stored ones it was made from
-    const known = new Set(); // the reports that the reader has seen or was told of: the next save replaces them
-    let knownSop = null; // the newest own report the fields were last in step with
-    let priorBase = null;
-    let draftPending = false;
-    let asSent = null; // as for key images: the fields as a draft had them, only as they were sent
-    let editedAt = 0; // when the text, the ticks or the PDF choice last changed (ms), for the draft merge
-    let lastSig = reportSig({});
-    const pdfOf = () => typeof view.wantsPdf === "function" && !!view.wantsPdf();
-    // The edit's signature: the report and the PDF choice.
-    const editSig = () => JSON.stringify([reportSig(fields()), pdfOf()]);
-    lastSig = JSON.stringify([lastSig, false]);
-    const noteEdit = () => {
-      const sig = editSig();
-      if (sig !== lastSig) {
-        editedAt = Date.now();
-        rev = bumped(rev, knownSop);
-      }
-      lastSig = sig;
-    };
-    const str = (v) => (typeof v === "string" ? v : "");
-    const recordOf = (r) => (isObj(r) && r.kind === "report"
-      ? { findings: str(r.findings), impression: str(r.impression), measurementIds: (Array.isArray(r.measurementIds) ? r.measurementIds : []).map(String), savedAt: str(r.savedAt), by: str(r.by) }
-      : null);
-    const sameIds = (a, b) => a.length === b.length && a.every((x) => b.includes(x)) && b.every((x) => a.includes(x));
-    const ownReports = (metadata, user) => inForce(metadata, user, "sr", stored);
-    const ownPdfs = (metadata, user) => inForce(metadata, user, "pdf", storedPdf).filter((o) => !(stored && stored.supersedes.includes(o.sop)));
-    const wantsPdf = () => typeof view.wantsPdf === "function" && !!view.wantsPdf() && can("pdf");
-
-    // The SR the user's newest PDF was made from: the metadata's, unless this session stored a newer one.
-    function pdfSource(metadata, user) {
-      const own = newestOf(ownPdfs(metadata, user));
-      const fromStudy = own ? { sop: own.sop, sr: own.records && typeof own.records.sr === "string" ? own.records.sr : null, savedAt: String(own.marker.savedAt || "") } : null;
-      if (storedPdf && !replacedIn(metadata, user).has(storedPdf.sop) && (!fromStudy || fromStudy.sop === storedPdf.sop || storedPdf.savedAt > fromStudy.savedAt)) return storedPdf;
-      return fromStudy;
-    }
-    // Ticked, and the newest stored report has no PDF of its own yet.
-    function pdfStale(metadata, user, base) {
-      if (!base || !wantsPdf()) return false;
-      const pdf = pdfSource(metadata, user);
-      return !pdf || pdf.sr !== base.sop || mustBuildAgain(pdf.sop);
-    }
-
-    const pdfsBefore = (c, prior) => withHidden([...ownPdfs(c.metadata, c.user).map((o) => o.sop), ...(prior ? [prior.sop] : []), ...sentSet(c.user, "pdf").map((item) => item.sop)]);
-
-    // The report as a PDF, encapsulated: supersedes the user's previous report PDF(s).
-    function buildPdf(c, f, measurements, source) {
-      const O = objectsApi();
-      const prior = pdfSource(c.metadata, c.user);
-      const supersedes = pdfsBefore(c, prior);
-      const B = root.DVBranding;
-      const branding = B && typeof B.current === "function" ? B.current() : undefined;
-      const pdf = O.renderReportPdf({
-        facts: c.facts, report: { findings: f.findings, impression: f.impression }, measurements, by: c.by || c.user,
-        savedAt: c.now.toISOString(), branding, metadata: c.metadata,
-      });
-      return O.buildEncapsulatedPdf({ facts: c.facts, metadata: c.metadata, pdf, title: "Diagnostic Imaging Report", by: c.by, user: c.user, supersedes, source, now: c.now });
-    }
-
-    // The user's newest report: the metadata's, unless this session stored a newer one the metadata doesn't show.
-    function baseline(metadata, user) {
-      const own = newestOf(ownReports(metadata, user).filter((o) => recordOf(o.records)));
-      const record = own ? recordOf(own.records) : null;
-      const fromStudy = record ? { sop: own.sop, series: own.series, savedAt: String(own.marker.savedAt || ""), record } : null;
-      const here = live(metadata, user);
-      if (here && (!fromStudy || fromStudy.sop === here.sop || here.savedAt > fromStudy.savedAt)) return here;
-      return fromStudy;
-    }
-    const live = (metadata, user) => (stored && !replacedIn(metadata, user).has(stored.sop) ? stored : null);
-
-    function differs(f, base) {
-      if (!base) return !!(f.findings.trim() || f.impression.trim() || (f.chosen && f.measurementIds.length));
-      const r = base.record;
-      return f.findings !== r.findings || f.impression !== r.impression || !sameIds(f.measurementIds, r.measurementIds);
-    }
-
-    function fields() {
-      const f = view.fields() || {};
-      return { findings: str(f.findings), impression: str(f.impression), measurementIds: (Array.isArray(f.measurementIds) ? f.measurementIds : []).map(String), chosen: !!f.chosen };
-    }
-
-    const refresh = () => {
-      if (typeof view.refresh === "function") view.refresh();
-    };
-
-    // Brings the fields in step with the user's newest stored report when that is one they did not know (the first read, a
-    // name given late, another tab's save). Fields without changes of their own (and no draft) take it.
-    function sync(metadata, key) {
-      if (!metadata || !key) return;
-      noteEdit();
-      const before = knownSop;
-      const base = baseline(metadata, key);
-      const baseSop = base ? base.sop : null;
-      for (const o of ownReports(metadata, key)) known.add(o.sop);
-      if (baseSop === knownSop) {
-        draftPending = false;
-        return;
-      }
-      const clean = asSent !== null ? asSent === editSig() : !draftPending && !differs(fields(), priorBase);
-      draftPending = false;
-      asSent = null;
-      const beside = !!base && !!before && ctx.out.has(before) && !replacedIn(metadata, key).has(before);
-      knownSop = baseSop;
-      // On its way, and the newer report doesn't know it: the older text is kept beside it.
-      const f = fields();
-      if (clean && beside && (f.findings !== base.record.findings || f.impression !== base.record.impression)) {
-        ctx.previousReport = [...ctx.previousReport, { findings: f.findings, impression: f.impression, changedAt: editedAt }];
-        scheduleDraft();
-      }
-      if (clean) {
-        view.fill(base ? base.record : null);
-        lastSig = editSig(); // not an edit
-        rev = base ? { [base.sop]: 1 } : {};
-      }
-      priorBase = base;
-    }
-
-    return {
-      name: "report",
-      dirty() {
-        const metadata = currentMetadata();
-        const base = baseline(metadata, ctx.me);
-        return { savable: differs(fields(), base) || (base && mustBuildAgain(base.sop)) || pdfStale(metadata, ctx.me, base) ? 1 : 0 };
-      },
-      // The saved state the tab shows: {savedAt, by} of the user's newest report, or null.
-      stored() {
-        const base = baseline(currentMetadata(), ctx && ctx.me);
-        return base ? { savedAt: base.record.savedAt || base.savedAt, by: base.record.by } : null;
-      },
-      build(c) {
-        const O = objectsApi();
-        const f = fields();
-        const base = baseline(c.metadata, c.user);
-        const SR_CLASS = "1.2.840.10008.5.1.4.1.1.88.33";
-        // Only the PDF is missing: one of the stored report, nothing else.
-        if (!differs(f, base) && !(base && mustBuildAgain(base.sop)) && pdfStale(c.metadata, c.user, base)) {
-          const measurements = view.measurements(base.record.measurementIds, c.metadata) || [];
-          let pdfOnly;
-          try {
-            pdfOnly = buildPdf(c, base.record, measurements, { sop: base.sop, sopClass: SR_CLASS });
-          } catch (error) {
-            if (root.console) root.console.warn("[save] the report PDF could not be made:", error);
-            return { objects: [], skipped: [{ reason: "pdf_failed" }] };
-          }
-          return {
-            objects: [pdfOnly],
-            skipped: [],
-            onStored(result) {
-              if (result.stored.includes(pdfOnly.sopInstanceUid)) storedPdf = { sop: pdfOnly.sopInstanceUid, sr: base.sop, savedAt: c.now.toISOString(), supersedes: supersedesOf([pdfOnly]) };
-              refresh();
-            },
-          };
-        }
-        // Unticked: the user's current PDF is of an older report, so the SR hides it.
-        const onWay = (set) => sentSet(c.user, set).map((item) => item.sop);
-        const stalePdfs = wantsPdf() ? [] : [...ownPdfs(c.metadata, c.user).map((o) => o.sop), ...(storedPdf ? [storedPdf.sop] : []), ...onWay("pdf")];
-        const supersedes = withHidden([...ownReports(c.metadata, c.user).map((o) => o.sop).filter((sop) => known.has(sop)), ...(base ? [base.sop] : []), ...onWay("sr"), ...stalePdfs]);
-        const requested = view.measurements(f.measurementIds, c.metadata) || [];
-        const built = O.buildReportSr({
-          facts: c.facts, metadata: c.metadata, report: { findings: f.findings, impression: f.impression },
-          measurements: requested, by: c.by, user: c.user, supersedes,
-          predecessor: base ? { series: base.series, sop: base.sop } : undefined, now: c.now,
-        });
-        let record = null;
-        try {
-          record = recordOf(JSON.parse(built.dataset[RECORDS_TAG].Value[0]));
-        } catch (error) {
-          record = null;
-        }
-        // The PDF of this report (the measurements the SR holds), in the same store.
-        const skipped = [];
-        let pdf = null;
-        if (wantsPdf()) {
-          const inSr = new Set(record ? record.measurementIds : []);
-          try {
-            pdf = buildPdf(c, f, requested.filter((m) => m && inSr.has(String(m.id))), { sop: built.sopInstanceUid, sopClass: SR_CLASS });
-          } catch (error) {
-            if (root.console) root.console.warn("[save] the report PDF could not be made:", error);
-            skipped.push({ reason: "pdf_failed" });
-          }
-        }
-        return {
-          objects: pdf ? [built, pdf] : [built],
-          skipped,
-          onStored(result) {
-            if (pdf && result.stored.includes(pdf.sopInstanceUid)) storedPdf = { sop: pdf.sopInstanceUid, sr: built.sopInstanceUid, savedAt: c.now.toISOString(), supersedes: supersedesOf([pdf]) };
-            else if (!pdf && stalePdfs.length && result.stored.includes(built.sopInstanceUid)) storedPdf = null; // superseded by the SR
-            if (!result.stored.includes(built.sopInstanceUid) || !record) {
-              refresh();
-              return;
-            }
-            noteEdit();
-            stored = { sop: built.sopInstanceUid, series: built.seriesInstanceUid, savedAt: c.now.toISOString(), record, supersedes };
-            knownSop = stored.sop;
-            rev = { ...rev, [stored.sop]: 1 };
-            priorBase = stored;
-            // Unchanged since it was built: the ticks become what the report holds (a measurement it could not take is
-            // no longer ticked, so the report is not dirty for it).
-            const now = fields();
-            if (now.findings === f.findings && now.impression === f.impression && sameIds(now.measurementIds, f.measurementIds)) {
-              view.fill(record);
-              lastSig = editSig();
-            }
-            refresh();
-          },
-        };
-      },
-      // As measurements: the report, or its PDF, of an earlier session that is on its way.
-      sent(item) {
-        const savedAt = savedAtOf(item);
-        const supersedes = (last) => [...new Set([...item.supersedes, ...((last && last.supersedes) || [])])];
-        if (item.marker.set === "pdf") {
-          if (laterSent(storedPdf, item)) storedPdf = { sop: item.sop, sr: item.records && typeof item.records.sr === "string" ? item.records.sr : null, savedAt, supersedes: supersedes(storedPdf) };
-          return;
-        }
-        const record = recordOf(item.records);
-        if (!record || !laterSent(stored, item)) return;
-        stored = { sop: item.sop, series: item.series, savedAt, record, supersedes: supersedes(stored) };
-        if (knownSop === null || item.supersedes.includes(knownSop)) knownSop = item.sop;
-      },
-      several() {
-        const here = live(currentMetadata(), ctx.me);
-        const sops = ownReports(currentMetadata(), ctx.me).filter((o) => recordOf(o.records)).map((o) => o.sop);
-        if (here && !sops.includes(here.sop)) sops.push(here.sop);
-        return { n: sops.length, sops };
-      },
-      onSent: refresh,
-      draft() {
-        const f = fields();
-        noteEdit(); // a change the tab did not report through changed()
-        return { ...f, base: knownSop, pdf: pdfOf(), changedAt: editedAt, ...(nonEmpty(rev) ? { rev } : {}) };
-      },
-      restore(d, { clean = false } = {}) {
-        if (!isObj(d)) return;
-        knownSop = typeof d.base === "string" ? d.base : null;
-        draftPending = true;
-        if (typeof d.pdf === "boolean" && typeof view.setPdf === "function") view.setPdf(d.pdf);
-        view.fill({ findings: str(d.findings), impression: str(d.impression), measurementIds: d.chosen && Array.isArray(d.measurementIds) ? d.measurementIds.map(String) : null });
-        editedAt = Number.isFinite(d.changedAt) ? d.changedAt : 0;
-        if (knownSop) known.add(knownSop);
-        rev = isObj(d.rev) ? d.rev : editedAt ? { time: editedAt } : {};
-        lastSig = editSig();
-        asSent = clean ? lastSig : null;
-        refresh();
-      },
-      hydrate(metadata) {
-        sync(metadata, ctx.me);
-        refresh();
-      },
-      // Held for another user: the tab's state line says so (state().held) instead of this user's saved line.
-      // Held: the fields show the owner's frozen report, with the measurements she ticked (her default selection
-      // resolved when the hold began: her records are read-only now, so the default would be the next user's).
-      onHeld(hold) {
-        if (hold && hold.draft) {
-          const d = hold.draft;
-          view.fill({ findings: str(d.findings), impression: str(d.impression), measurementIds: Array.isArray(d.measurementIds) ? d.measurementIds.map(String) : [] });
-          lastSig = editSig(); // not an edit
-        } else if (hold && hold.ticks && Array.isArray(hold.ticks.ids)) {
-          // No copy: the text stays as it is; the ticks are the ones frozen when the hold began.
-          try {
-            const f = fields();
-            view.fill({ findings: str(f.findings), impression: str(f.impression), measurementIds: hold.ticks.ids.map(String) });
-            lastSig = editSig();
-          } catch (error) {
-            if (root.console) root.console.warn("[save] the held report's ticks could not be shown:", error);
-          }
-        }
-        refresh();
-      },
-      onChanged() {
-        noteEdit();
-      },
-      // The ticks as resolved now (the default selection included): frozen by a hold that has no copy of the report.
-      heldTicks() {
-        const f = fields();
-        return { ids: (f.measurementIds || []).map(String), chosen: !!f.chosen };
-      },
-      // Its owner is back after a hold with no copy: ticks that were her default selection are the default again.
-      heldTicksBack(ticks) {
-        if (!ticks || ticks.chosen) return;
-        try {
-          const f = fields();
-          view.fill({ findings: str(f.findings), impression: str(f.impression), measurementIds: null });
-          lastSig = editSig();
-        } catch (error) {
-          if (root.console) root.console.warn("[save] the report's default ticks could not be restored:", error);
-        }
-      },
-      // The user became known (or changed): their own stored report. Another user's report never fills the fields; the
-      // previous user's (kept in their own draft entry) leaves.
-      onUser(key, previous) {
-        const metadata = currentMetadata();
-        if (previous) {
-          stored = null;
-          knownSop = null;
-          priorBase = null;
-          draftPending = false;
-          asSent = null;
-          known.clear();
-          rev = {};
-          view.fill(null);
-          lastSig = editSig();
-        }
-        if (!metadata) return; // hydrate() reads it once the study is loaded
-        sync(metadata, key);
-        refresh();
-      },
-    };
-  }
+  const reportPart = (view) => ReportPart.create(host, view);
 
   function register(part) {
     if (!part || typeof part.name !== "string" || !part.name) throw new TypeError("a save part needs a name");
@@ -1833,7 +774,10 @@
     }
     parts.set(part.name, part);
     // The restored draft (the current user's own) reaches a part registered later too.
-    if (ctx && ctx.draft && !ctx.restored.has(part.name) && ctx.draft.parts[part.name] !== undefined) restorePart(part);
+    if (ctx && ctx.draft && !ctx.restored.has(part.name)) {
+      if (ctx.draft.parts[part.name] !== undefined) restorePart(part);
+      else restoreGone(part);
+    }
     // And so does what of it is on its way, and what the study has.
     if (ctx) for (const item of sentOf(ctx, ctx.me, [part.name])) tellSent(part, item);
     if (ctx && ctx.started) {
@@ -1846,7 +790,10 @@
   function restorePart(p) {
     ctx.restored.add(p.name);
     try {
-      p.restore(ctx.draft.parts[p.name], { clean: Array.isArray(ctx.draft.clean) && ctx.draft.clean.includes(p.name) });
+      p.restore(ctx.draft.parts[p.name], {
+        clean: Array.isArray(ctx.draft.clean) && ctx.draft.clean.includes(p.name),
+        gone: (ctx.draft.gone || {})[p.name] || {},
+      });
     } catch (error) {
       if (root.console) root.console.warn(`[save] the ${p.name} draft could not be restored:`, error);
     }
@@ -1922,9 +869,7 @@
         const key = typeof old.user === "string" ? old.user.toLowerCase() : "";
         const e = { parts: old.parts, ...(old.downloaded ? { downloaded: true } : {}) };
         if (out[key]) {
-          const merged = mergeEntries(out[key], e);
-          delete merged._merge;
-          out[key] = merged;
+          out[key] = plain(mergeEntries(out[key], e));
         } else out[key] = e;
       }
     }
@@ -1988,135 +933,48 @@
         if (root.console) root.console.warn(`[save] the ${p.name} draft could not be made:`, error);
       }
     }
-    // What was deleted: all of it beside the part it is missing from; else what a draft had as unsaved, as another tab may have it still.
+    const settled = {};
     for (const p of parts.values()) {
-      if (typeof p.gone !== "function" || heldOf(p) || stale.includes(p.name)) continue;
-      const list = [...p.gone()].filter(([, g]) => out[p.name] !== undefined || g.drafted).map(([id, { rev, at }]) => [id, { rev, at }]);
-      const left = Versions.fresh(Object.fromEntries(list), Date.now());
-      if (nonEmpty(left)) gone[p.name] = left;
+      if (heldOf(p)) {
+        const own = c.draft && c.draft.gone && c.draft.gone[p.name];
+        if (own) gone[p.name] = own;
+        continue;
+      }
+      if (stale.includes(p.name)) continue;
+      const notes = goneOf(p);
+      if (nonEmpty(notes)) gone[p.name] = notes;
+      settled[p.name] = settledOf(p);
     }
     const kept = Array.isArray(c.previousReport) && c.previousReport.length ? { previousReport: c.previousReport } : {};
-    const entry = any || c.downloaded || kept.previousReport || nonEmpty(gone) ? { parts: out, changedAt: c.changedAt || 0, ...kept, ...(nonEmpty(gone) ? { gone } : {}), ...(clean.length ? { clean } : {}), ...(c.downloaded ? { downloaded: true } : {}) } : null;
-    return { key: c.me || "", entry, stale };
+    const entry =
+      any || c.downloaded || kept.previousReport || nonEmpty(gone)
+        ? {
+            parts: out,
+            changedAt: c.changedAt || 0,
+            ...kept,
+            ...(nonEmpty(gone) ? { gone } : {}),
+            ...(clean.length ? { clean } : {}),
+            ...(c.downloaded ? { downloaded: true } : {}),
+          }
+        : null;
+    return { key: c.me || "", entry, stale, settled };
   }
 
-  // What another tab wrote into an entry since this tab last wrote or brought it in (`base`; none: all of it): the
-  // records, key images, deletions and other parts that base lacks or has otherwise. -> an entry, or null when there is nothing.
-  function foreignOf(stored, base, removed) {
-    if (!isObj(stored) || !isObj(stored.parts)) return null;
-    const gone = removed || { records: new Map(), items: new Map() };
-    const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
-    const bp = isObj(base) && isObj(base.parts) ? base.parts : {};
-    const out = {};
-    for (const [name, part] of Object.entries(stored.parts)) {
-      const b = bp[name];
-      if (b !== undefined && same(part, b)) continue;
-      if (name === "measurements" && isObj(part)) {
-        const bm = isObj(b) ? b : {};
-        const baseRecs = new Map((Array.isArray(bm.records) ? bm.records : []).filter(isObj).map((r) => [String(r.id), r]));
-        const at = (m, id) => (isObj(m) ? m[id] : undefined);
-        const records = (Array.isArray(part.records) ? part.records : []).filter(isObj).filter((r) => {
-          const id = String(r.id);
-          // An unchanged copy of a record this tab removed is stale: it stays removed.
-          if (gone.records.has(id) && gone.records.get(id) === draftRecordSig(part, r)) return false;
-          const o = baseRecs.get(id);
-          return !o || !same(o, r) || !same(at(bm.gsps, id), at(part.gsps, id)) || !same(at(bm.changedAt, id), at(part.changedAt, id)) || !same(at(bm.rev, id), at(part.rev, id));
-        });
-        if (!records.length) continue;
-        const ids = new Set(records.map((r) => String(r.id)));
-        const pick = (m) => (isObj(m) ? Object.fromEntries(Object.entries(m).filter(([id]) => ids.has(id))) : {});
-        out[name] = { ...part, records, gsps: pick(part.gsps), changedAt: pick(part.changedAt), rev: pick(part.rev) };
-      } else if (name === "keyImages" && isObj(part)) {
-        const have = new Set((isObj(b) && Array.isArray(b.items) ? b.items : []).map(kiKey));
-        const items = (Array.isArray(part.items) ? part.items : []).filter((r) => !have.has(kiKey(r)) && gone.items.get(kiKey(r)) !== itemRevSig(part, kiKey(r)));
-        if (!items.length) continue;
-        out[name] = { ...part, items };
-      } else out[name] = part;
+  // What isn't in a part to be seen (its deletions and saved versions, record-versions.js notes), and which of its
+  // versions are saved.
+  function goneOf(p) {
+    try {
+      return (typeof p.gone === "function" && p.gone()) || {};
+    } catch (error) {
+      return {};
     }
-    const basePrev = isObj(base) && Array.isArray(base.previousReport) ? base.previousReport : [];
-    const prev = (Array.isArray(stored.previousReport) ? stored.previousReport : []).filter((x) => !basePrev.some((y) => same(x, y)));
-    const forgotten = {};
-    for (const [name, list] of Object.entries(isObj(stored.gone) ? stored.gone : {})) {
-      const mine = (isObj(base) && isObj(base.gone) && base.gone[name]) || {};
-      const left = Object.entries(isObj(list) ? list : {}).filter(([id, g]) => !same(mine[id], g));
-      if (left.length) forgotten[name] = Object.fromEntries(left);
-    }
-    if (!Object.keys(out).length && !prev.length && !nonEmpty(forgotten)) return null;
-    const clean = (Array.isArray(stored.clean) ? stored.clean : []).filter((name) => out[name] !== undefined);
-    return {
-      parts: out,
-      changedAt: entryTime(stored),
-      ...(clean.length ? { clean } : {}),
-      ...(prev.length ? { previousReport: prev } : {}),
-      ...(nonEmpty(forgotten) ? { gone: forgotten } : {}),
-      ...(stored.downloaded && !(isObj(base) && base.downloaded) ? { downloaded: true } : {}),
-    };
   }
-
-  // A measurement record with what decides its merge (its GSPS and change time), as one comparable string.
-  function draftRecordSig(part, r) {
-    const id = String(r.id);
-    const at = (m) => (isObj(m) ? m[id] : undefined);
-    return JSON.stringify([r, at(part.gsps), at(part.changedAt), at(part.rev)]);
-  }
-
-  const itemRevSig = (part, k) => JSON.stringify((isObj(part.rev) && part.rev[k]) || {});
-
-  // What this tab removed from an entry between two of its writes (`prior` -> `next`, its own content), remembered for
-  // foreignOf; what it has again is forgotten.
-  function noteRemoved(c, key, prior, next) {
-    const r = c.ownRemoved.get(key) || { records: new Map(), items: new Map() };
-    const pm = prior && isObj(prior.parts) && isObj(prior.parts.measurements) ? prior.parts.measurements : null;
-    const nm = next && isObj(next.parts) && isObj(next.parts.measurements) ? next.parts.measurements : null;
-    const nextIds = new Set((nm && Array.isArray(nm.records) ? nm.records : []).filter(isObj).map((x) => String(x.id)));
-    for (const id of nextIds) r.records.delete(id);
-    for (const x of (pm && Array.isArray(pm.records) ? pm.records : []).filter(isObj)) {
-      if (!nextIds.has(String(x.id))) r.records.set(String(x.id), draftRecordSig(pm, x));
+  function settledOf(p) {
+    try {
+      return (typeof p.settled === "function" && p.settled()) || [];
+    } catch (error) {
+      return [];
     }
-    const pk = prior && isObj(prior.parts) && isObj(prior.parts.keyImages) ? prior.parts.keyImages : null;
-    const nk = next && isObj(next.parts) && isObj(next.parts.keyImages) ? next.parts.keyImages : null;
-    const nextKeys = new Set((nk && Array.isArray(nk.items) ? nk.items : []).map(kiKey));
-    for (const k of nextKeys) r.items.delete(k);
-    for (const x of pk && Array.isArray(pk.items) ? pk.items : []) if (!nextKeys.has(kiKey(x))) r.items.set(kiKey(x), itemRevSig(pk, kiKey(x)));
-    c.ownRemoved.set(key, r);
-  }
-
-  // `own` without what another tab removed from the stored entry since this tab's base, when this tab's copy is
-  // unchanged from that base (then it is not this tab's work, only its copy of what is gone).
-  function withoutRemovedElsewhere(own, base, stored) {
-    const op = isObj(own.parts) ? own.parts : {};
-    const bp = isObj(base.parts) ? base.parts : {};
-    const sp = isObj(stored.parts) ? stored.parts : {};
-    let parts = op;
-    const om = op.measurements;
-    const bm = bp.measurements;
-    if (isObj(om) && isObj(bm) && Array.isArray(om.records)) {
-      const storedIds = new Set((isObj(sp.measurements) && Array.isArray(sp.measurements.records) ? sp.measurements.records : []).filter(isObj).map((x) => String(x.id)));
-      const baseRecs = new Map((Array.isArray(bm.records) ? bm.records : []).filter(isObj).map((x) => [String(x.id), x]));
-      const gone = new Set(om.records.filter(isObj).filter((x) => {
-        const id = String(x.id);
-        const b = baseRecs.get(id);
-        // A part that is gone as a whole was saved: that is no removal of what it had saved.
-        if (!isObj(sp.measurements) && isObj(bm.gsps) && bm.gsps[id]) return false;
-        return b && !storedIds.has(id) && draftRecordSig(om, x) === draftRecordSig(bm, b);
-      }).map((x) => String(x.id)));
-      if (gone.size) {
-        const omit = (m) => (isObj(m) ? Object.fromEntries(Object.entries(m).filter(([id]) => !gone.has(id))) : m);
-        parts = { ...parts, measurements: { ...om, records: om.records.filter((x) => !(isObj(x) && gone.has(String(x.id)))), gsps: omit(om.gsps), changedAt: omit(om.changedAt), ...(om.rev ? { rev: omit(om.rev) } : {}) } };
-      }
-    }
-    const ok = op.keyImages;
-    const bk = bp.keyImages;
-    if (isObj(ok) && isObj(bk) && Array.isArray(ok.items)) {
-      const storedKeys = new Set((isObj(sp.keyImages) && Array.isArray(sp.keyImages.items) ? sp.keyImages.items : []).map(kiKey));
-      const baseItems = new Map((Array.isArray(bk.items) ? bk.items : []).map((x) => [kiKey(x), x]));
-      const items = ok.items.filter((x) => {
-        const b = baseItems.get(kiKey(x));
-        return !(b && !storedKeys.has(kiKey(x)) && JSON.stringify(b) === JSON.stringify(x));
-      });
-      if (items.length !== ok.items.length) parts = { ...parts, keyImages: { ...ok, items } };
-    }
-    return parts === op ? own : { ...own, parts };
   }
 
   // The held parts' work as their owners' entries: owner key -> {name, entry, parts: [part]}.
@@ -2129,6 +987,7 @@
       const part = JSON.parse(JSON.stringify(hold.draft)); // as it was when the hold began
       const h = out.get(hold.key) || { name: hold.name, hold, entry: { parts: {}, changedAt: Date.now() }, parts: [] };
       h.entry.parts[p.name] = part;
+      if (nonEmpty(hold.gone)) h.entry.gone = { ...(h.entry.gone || {}), [p.name]: hold.gone };
       h.parts.push(p);
       out.set(hold.key, h);
     }
@@ -2218,31 +1077,35 @@
     const entries = await readDraftEntries(c);
     if (!entries) {
       // The stored draft could not be read: writing would replace every other user's entry. The work stays in memory.
-      const error = c.newerDraft ? c.lastDraftReadError : Object.assign(new Error(`the stored draft could not be read (${msg(c.lastDraftReadError)})`), { code: "DV_DRAFT_READ" });
+      const error = c.newerDraft
+        ? c.lastDraftReadError
+        : Object.assign(new Error(`the stored draft could not be read (${msg(c.lastDraftReadError)})`), {
+            code: "DV_DRAFT_READ",
+          });
       c.lastDraftError = error;
       if (!quiet) draftProblem(c, error, !hasWork(snap.entry));
       return false;
     }
-    const outboxes = new Map(Object.entries(entries).map(([user, e]) => [user, Array.isArray(e.outbox) ? e.outbox.filter(isObj) : []]));
-    if (c.entriesUnread && ctx !== c) {
-      // Closed before the stored draft could be read: merged into, never replaced.
-      c.entriesUnread = false;
-      for (const k of Object.keys(entries)) c.untouched.add(k);
-    }
+    const outboxes = new Map(
+      Object.entries(entries).map(([user, e]) => [user, Array.isArray(e.outbox) ? e.outbox.filter(isObj) : []]),
+    );
+    // Closed before the stored draft could be read: merged into it.
+    if (c.entriesUnread && ctx !== c) c.entriesUnread = false;
     if (c.entriesUnread) {
       // The first read that works since the one at open failed. The current user's own entry is brought into the
       // session once, as the open would have done, and replaced from then on (merging it into every write would bring
       // back what they removed or saved since). The other entries were never read here: merged into, never replaced.
       c.entriesUnread = false;
-      for (const k of Object.keys(entries)) if (k !== "" && k !== c.me) c.untouched.add(k);
       if (c.me && entries[c.me] && !c.restoring) {
         takeOutbox(c, entries[c.me], c.me);
         const brought = adoptEntry(c, entries[c.me], c.me);
         adoptSent(c);
         reviewSent(c);
+        if (c.started) bringNewer([]);
         const said = broughtText(brought);
         const over = kiOverNow();
-        if (said || over) setStatus(c, [said && `Your earlier unsaved work was brought in: ${said}`, over].filter(Boolean).join("; "));
+        if (said || over)
+          setStatus(c, [said && `Your earlier unsaved work was brought in: ${said}`, over].filter(Boolean).join("; "));
         if (snap.key === c.me) snap = draftSnapshot(c);
       }
     }
@@ -2255,27 +1118,24 @@
       own = own ? { ...own, parts: { ...own.parts } } : { parts: {}, changedAt: entryTime(before) };
       if (own.parts[n] === undefined) own.parts[n] = before.parts[n];
     }
-    if (c.untouched.has(snap.key) && entries[snap.key]) {
-      if (own) entries[snap.key] = mergeEntries(own, entries[snap.key]);
-    } else {
-      // What another tab wrote into the entry since this one last wrote it is kept, merged record by record (an unsaved
-      // edit beats a clean copy, the newer edit wins); what this tab removed since stays removed.
-      const base0 = c.ownBase.get(snap.key);
-      const foreign = before ? foreignOf(before, base0, c.ownRemoved.get(snap.key)) : null;
-      // What another tab removed since this one last wrote, and this one still has unchanged, is not written back.
-      const mine = own && before && base0 ? withoutRemovedElsewhere(own, base0, before) : own;
-      if (mine && foreign) entries[snap.key] = mergeEntries(mine, foreign);
-      else if (mine || foreign) entries[snap.key] = mine || foreign;
+    // Work made before the name was known is the user's: what is left of that entry, another window's too, moves into
+    // theirs.
+    const moves = c.draftKey === "" && snap.key !== "" && !!entries[""];
+    const there = moves ? (before ? plain(mergeEntries(before, entries[""])) : entries[""]) : before;
+    if (there) {
+      // What another window has there is kept, by what each version was made from; what this one has saved, or deleted,
+      // is done with.
+      const base = c.ownBase.get(moves && !before ? "" : snap.key) || null;
+      const merged = plain(mergeEntries(own || { parts: {}, changedAt: 0 }, there, { settled: snap.settled, base }));
+      if (hasWork(merged) || nonEmpty(merged.gone)) entries[snap.key] = merged;
       else delete entries[snap.key];
-    }
-    if (entries[snap.key]) delete entries[snap.key]._merge;
-    if (c.draftKey === "" && snap.key !== "") delete entries[""];
+    } else if (own) entries[snap.key] = own;
+    else delete entries[snap.key];
+    if (moves) delete entries[""];
     // Work held for another user (their draft could not be written when the user changed) goes into their own entry now.
     const held = heldEntries(c);
     for (const [owner, h] of held) {
-      const merged = entries[owner] ? mergeEntries(h.entry, entries[owner]) : h.entry;
-      delete merged._merge;
-      entries[owner] = merged;
+      entries[owner] = entries[owner] ? plain(mergeEntries(h.entry, entries[owner])) : h.entry;
     }
     const elsewhere = putOutboxes(c, entries, outboxes);
     if (ctx === c && !offered()) {
@@ -2300,12 +1160,11 @@
         if (was === undefined) delete base.parts[n];
         else base.parts[n] = JSON.parse(JSON.stringify(was));
       }
-      noteRemoved(c, snap.key, prior, base);
       if (base) c.ownBase.set(snap.key, base);
       else c.ownBase.delete(snap.key);
       if (c.lastError && c.lastError.kind === "draft") c.lastError = null;
       if (held.size && ctx === c) heldWritten(c, held);
-      if (ctx === c && snap.key === c.me && !c.saving && !c.restoring) takeNewer(c, own, entries[snap.key]);
+      if (ctx === c && snap.key === c.me && !c.saving && !c.restoring) meetDraft(c, entries[snap.key]);
       return true;
     } catch (error) {
       c.lastDraftError = error;
@@ -2314,27 +1173,63 @@
     }
   }
 
-  // Another tab's later work in the entry just written (`now`), where this tab's (`own`, as written) is as it was: taken over, so that
-  // no save of this tab's brings back what was changed or deleted there.
-  function takeNewer(c, own, now) {
+  // Another window's later work, in the user's entry of the draft (`entry`; null: none): where this window's is what
+  // that was made from, it is taken over, so that no save of this one brings back what was changed or deleted there. ->
+  // whether the study has something that isn't on this page yet
+  function meetDraft(c, entry) {
     const said = { changed: 0, deleted: 0 };
+    let reload = false;
+    const e = entry || {};
     for (const p of parts.values()) {
-      const written = own && own.parts ? own.parts[p.name] : undefined;
-      if (typeof p.takeNewer !== "function" || !isObj(written) || heldOf(p)) continue;
+      if (typeof p.meet !== "function" || heldOf(p)) continue;
       c.restoring = true;
       try {
-        const took = p.takeNewer(written, now && now.parts ? now.parts[p.name] : null, (now && now.gone && now.gone[p.name]) || {});
+        const took = p.meet((e.parts || {})[p.name], (e.gone || {})[p.name] || {}, e.previousReport);
         for (const name of Object.keys(said)) said[name] += took[name];
+        reload = reload || !!took.reload;
       } catch (error) {
-        if (root.console) root.console.warn(`[save] the ${p.name} part could not take another tab's changes:`, error);
+        if (root.console)
+          root.console.warn(`[save] the ${p.name} part could not take another window's changes:`, error);
       } finally {
         c.restoring = false;
       }
     }
-    if (!said.changed && !said.deleted) return;
-    const what = [said.changed && `${said.changed} changed`, said.deleted && `${said.deleted} deleted`].filter(Boolean).join(" and ");
-    setStatus(c, `Unsaved work as another window of yours left it: ${what} there`);
-    scheduleDraft();
+    if (said.changed || said.deleted) {
+      const what = [said.changed && `${said.changed} changed`, said.deleted && `${said.deleted} deleted`]
+        .filter(Boolean)
+        .join(" and ");
+      setStatus(c, `Unsaved work as another window of yours left it: ${what} there`);
+      scheduleDraft();
+    }
+    if (reload && !c.saving) showStudyAgain(c);
+    return reload;
+  }
+
+  // The study's metadata read again, as another window has saved to it. (Once at a time; a host that never lists it
+  // isn't asked on and on.)
+  async function showStudyAgain(c) {
+    if (c.readingAgain || !c.studyStore || typeof c.studyStore.reloadStudyMetadata !== "function") return;
+    c.readingAgain = true;
+    try {
+      await unlessClosed(c, c.studyStore.reloadStudyMetadata(c.studyUid));
+      if (ctx !== c) return;
+      const O = objectsApi();
+      if (O && typeof O.forgetScan === "function") O.forgetScan(currentMetadata());
+      if (c.started) hydrateParts([...parts.values()], false);
+    } catch (error) {
+      if (root.console) root.console.warn("[save] the study could not be read again:", error);
+    } finally {
+      c.readingAgain = false;
+    }
+  }
+
+  // Before a save: what other windows have written since this one last looked. A save builds on that, and reads the
+  // study again when one of them saved something that isn't on this page.
+  async function meetBeforeSave(c) {
+    if (!canDraft(c) || c.newerDraft || c.entriesUnread) return;
+    const entries = await inTime(c, readDraftEntries(c), LATE);
+    if (entries === LATE || !entries || ctx !== c) return;
+    if (meetDraft(c, entries[c.me])) await showStudyAgain(c);
   }
 
   // Why a draft write failed, for a status line.
@@ -2436,15 +1331,6 @@
 
   // ---- hydration ----
 
-  function ownStoredSops(metadata, user) {
-    if (!metadata || !user) return [];
-    try {
-      return objectsApi().ownInForce(metadata, user, "gsps:").map((o) => o.sop);
-    } catch (error) {
-      return [];
-    }
-  }
-
   function hydrateParts(list, first) {
     for (const p of list) {
       if (typeof p.hydrate !== "function" || heldOf(p)) continue; // a held part is synced when its hold ends
@@ -2458,7 +1344,12 @@
 
   // After a draft came in while the study is open: its untouched copies (`clean`) give way to newer work in the study at once, and
   // not at its next change: a save may follow.
-  const bringNewer = (clean) => hydrateParts([...parts.values()].filter((p) => clean.includes(p.name) || p.name === "measurements"), false);
+  const FOLLOW = ["measurements", "keyImages"]; // their drafts needn't have what is saved
+  const bringNewer = (clean) =>
+    hydrateParts(
+      [...parts.values()].filter((p) => clean.includes(p.name) || FOLLOW.includes(p.name)),
+      false,
+    );
 
   async function hydrate(c, first) {
     if (ctx !== c) return;
@@ -2472,28 +1363,22 @@
     hydrateParts([...parts.values()], first);
     const MS = measurementSave();
     if (!MS || typeof MS.hydrate !== "function") return;
-    const keepOwn = first ? !!c.draft : true;
     MS.hydrate({
       me: c.me,
-      knownSops: first && !c.draft ? [] : [...c.knownSops],
-      keepOwn,
       // The records this hydrate added are in: the user may have become known meanwhile, so theirs are claimed now.
       onDone() {
         if (ctx !== c) return;
-        if (c.me && typeof MS.claimOwn === "function") for (const sop of MS.claimOwn(c.me)) c.knownSops.add(sop);
-        for (const sop of ownStoredSops(currentMetadata(), c.me)) c.knownSops.add(sop);
+        const claimed = c.me && typeof MS.claimOwn === "function" ? MS.claimOwn(c.me) : [];
+        if (claimed.length && parts.has("measurements")) hydrateParts([parts.get("measurements")], false);
         reviewSent(c);
         tellSeveral(c);
         notify();
       },
     });
-    // What is stored now is known from here on (hydrate took its copy of the list above).
     const e = entry();
     Promise.resolve(e && e.loadPromise)
-      .then((loaded) => {
-        if (ctx !== c) return;
-        const metadata = (loaded && loaded.metadata) || currentMetadata();
-        for (const sop of ownStoredSops(metadata, c.me)) c.knownSops.add(sop);
+      .then(() => {
+        if (ctx !== c) return undefined;
         // A draft kept after a download (an earlier session): once the downloaded files are part of the study, nothing is
         // left to keep. Not in the session that downloaded them: there they were only added to this page's source.
         if (c.downloaded && !c.downloadedHere && ![...parts.values()].some((p) => {
@@ -2521,10 +1406,9 @@
     if (ctx !== c) return;
     // The work made before any name was known ("", and a v1 draft without a user) is restored; then the current user's
     // own entry is merged into it (becomeUser). Every other user's entry stays as it is, unread.
-    c.untouched = new Set(Object.keys(entries).filter((k) => k !== ""));
     c.draftKey = entries[""] ? "" : null;
     if (entries[""]) {
-      c.ownBase.set("", ownCopy(entries[""]));
+      c.ownBase.set("", copyOf(entries[""]));
       takeOutbox(c, entries[""], me);
       c.draft = { ...entries[""], user: me };
       c.changedAt = entryTime(entries[""]);
@@ -2532,7 +1416,10 @@
       c.downloaded = !!entries[""].downloaded;
       c.restoring = true;
       try {
-        for (const p of parts.values()) if (c.draft.parts[p.name] !== undefined) restorePart(p);
+        for (const p of parts.values()) {
+          if (c.draft.parts[p.name] !== undefined) restorePart(p);
+          else restoreGone(p);
+        }
       } finally {
         c.restoring = false;
       }
@@ -2565,22 +1452,60 @@
   function tellSeveral(c, after = false) {
     if (ctx !== c || c.saving || c.openLine === null || !c.me || !currentMetadata()) return;
     const said = [];
+    const news = (keys) => {
+      const left = keys.filter((key) => !c.toldSeveral.has(key));
+      for (const key of keys) c.toldSeveral.add(key);
+      return left.length;
+    };
     const tell = (several, text) => {
-      if (several.n < 2 || several.sops.every((sop) => c.toldSeveral.has(sop))) return;
-      for (const sop of several.sops) c.toldSeveral.add(sop);
-      said.push(text(countText(several.n)));
+      if (several.n > 1 && news(several.sops)) said.push(text(countText(several.n)));
     };
     const all = (n) => (n === "two" ? "both" : "them all");
-    const newest = (what) => (n) => `${n[0].toUpperCase()}${n.slice(1)} saves of ${what} are in the study: the newest is shown, and the next save replaces ${all(n)}`;
-    for (const [name, what] of [["keyImages", "your key images"], ["report", "your report"]]) {
-      const p = parts.get(name);
-      if (p && typeof p.several === "function" && !heldOf(p)) tell(p.several(), newest(what));
-    }
+    const start = (n, what) =>
+      `${n[0].toUpperCase()}${n.slice(1)} saves of ${what} are in the study: the newest is shown`;
+    const partOf = (name) =>
+      parts.has(name) && typeof parts.get(name).several === "function" && !heldOf(parts.get(name))
+        ? parts.get(name)
+        : null;
+    const [kp, rp, mp] = ["keyImages", "report", "measurements"].map(partOf);
+    if (kp) tell(kp.several(), (n) => `${start(n, "your key images")}, and the next save replaces ${all(n)}`);
+    if (rp) tell(rp.several(), (n) => `${start(n, "your report")}, and the Report tab has ${all(n)} to choose from`);
     const regs = new Map();
     for (const o of objectsApi().ownInForce(currentMetadata(), c.me, "reg:")) regs.set(o.set, [...(regs.get(o.set) || []), o.sop]);
-    for (const sops of regs.values()) tell({ n: sops.length, sops }, newest("a registration"));
-    const mp = parts.get("measurements");
-    if (mp && typeof mp.several === "function") tell(mp.several(), (n) => `Measurements of ${n} saves are shown together`);
+    for (const sops of regs.values()) {
+      for (const sop of sops) c.regSeen.add(sop);
+      tell(
+        { n: sops.length, sops },
+        (n) => `${start(n, "a registration")}, and the next one saved of that pair replaces ${all(n)}`,
+      );
+    }
+    if (mp)
+      tell(
+        mp.several(),
+        (n) =>
+          `Measurements of ${n} saves are shown together; some may be older: delete what no longer holds, then save`,
+      );
+    // What was deleted, and another save in force still has.
+    const again = (keys, noun, who) => {
+      const n = news(keys.map((key) => `again\n${noun}\n${key}`));
+      if (n)
+        said.push(
+          `${plural(n, noun)} ${who} deleted ${n === 1 ? "is" : "are"} shown again: ` +
+            `another save has ${n === 1 ? "it" : "them"}`,
+        );
+    };
+    if (mp) again(mp.again(), "measurement", "you");
+    if (kp) again(kp.again(), "key image", "you");
+    const MS = measurementSave();
+    const theirs = (MS && typeof MS.studyRecords === "function" ? MS.studyRecords() : []).filter(
+      (r) => r.readOnly && r.again && r.owner,
+    );
+    for (const owner of new Set(theirs.map((r) => r.owner)))
+      again(
+        theirs.filter((r) => r.owner === owner).map((r) => `${r.id}\n${r.gsps}`),
+        "measurement",
+        `that ${owner}`,
+      );
     if (!said.length) return;
     const keep = !!c.status && (after || c.status === c.failedLine || c.status === c.openLine);
     const failed = !!c.status && c.status === c.failedLine;
@@ -2621,7 +1546,7 @@
     if (stored.length) out.push(`${verb} ${plural(stored.length, "object")}`);
     if (queued.length) out.push(`Saving ${plural(queued.length, "object")}...`);
     const byPart = new Map();
-    for (const s of skipped) {
+    for (const s of skipped.filter((x) => !x.text)) {
       const name = s.part || "measurements";
       if (!byPart.has(name)) byPart.set(name, []);
       byPart.get(name).push(s);
@@ -2632,6 +1557,7 @@
       out.push(`${plural(list.length, one, many)} not saved (${reasons.join(" or ")})`);
     }
     if (failed.length) out.push(`${failed.length} failed (${[...new Set(failed.map((f) => String(f.error || "error")))].join(", ")})`);
+    out.push(...skipped.filter((s) => s.text).map((s) => s.text));
     return out.length ? out.join("; ") : "Nothing to save";
   }
 
@@ -3391,6 +2317,20 @@
     tellDraft(c, new Map([[said.sop, { ...said, at: Date.now() }]]));
   }
 
+  // A part's own change, when it happens (the report's change time is the edit's, not the draft write's).
+  function partChanged() {
+    for (const p of parts.values()) {
+      if (typeof p.onChanged !== "function") continue;
+      try {
+        p.onChanged();
+      } catch (error) {
+        if (root.console) root.console.warn(`[save] the ${p.name} part could not note its change:`, error);
+      }
+    }
+    scheduleDraft(true);
+    notify();
+  }
+
   // ---- closing ----
 
   const totalOf = (dirty) => dirty.measurements + (dirty.keyImages ? 1 : 0) + (dirty.report ? 1 : 0) + (dirty.objects || 0);
@@ -3424,7 +2364,11 @@
 
   async function runSave(c, only) {
     const selected = [...parts.values()].filter((p) => !only || only.includes(p.name));
-    let toBuild = selected.filter((p) => changedOf(p).savable);
+    const buildable = () => selected.filter((p) => changedOf(p).savable && !withheld(p, only));
+    // What isn't sent although it is unsaved, with the reason (the report, until the reader has chosen).
+    const waiting = () => selected.filter((p) => changedOf(p).savable && withheld(p, only))
+      .map((p) => ({ part: p.name, reason: "withheld", text: withheld(p, only) }));
+    let toBuild = buildable();
     const again = () => sentOf(c, c.me, only).filter((item) => item.object && (item.state === "failed" || (item.shown && Outbox.onItsWay(item))));
     // Only another user's held work: refused (never stored as this user's).
     const heldOnly = () => {
@@ -3435,7 +2379,9 @@
     };
     // Held work goes on to the identity: the user may be its owner again.
     if (!toBuild.length && !heldText(selected) && !again().length) {
-      const result = emptyResult({ skipped: selected.flatMap((p) => (dirtyOf(p).unsavable ? skippedOf(p) : [])) });
+      const result = emptyResult({
+        skipped: [...selected.flatMap((p) => (dirtyOf(p).unsavable ? skippedOf(p) : [])), ...waiting()],
+      });
       setStatus(c, describe(c, result, verbOf(c.sink)));
       await finishDraft(c);
       return result;
@@ -3464,14 +2410,17 @@
       setStatus(c, `Not saved yet: your earlier unsaved work was brought in (${broughtText(became.brought)}); check it and save again`);
       return emptyResult({ cancelled: true });
     }
-    // The user may have changed (the host's identity): what is theirs to save, again.
-    toBuild = selected.filter((p) => changedOf(p).savable);
+    await meetBeforeSave(c);
+    if (ctx !== c) return emptyResult();
+    // The user may have changed (the host's identity), and another window may have: what is there to save, again.
+    toBuild = buildable();
     if (!toBuild.length && !again().length) {
       const refused = heldOnly();
       if (refused) return refused;
-      setStatus(c, describe(c, emptyResult(), verbOf(c.sink)));
+      const result = emptyResult({ skipped: waiting() });
+      setStatus(c, describe(c, result, verbOf(c.sink)));
       await finishDraft(c);
-      return emptyResult();
+      return result;
     }
 
     let metadata;
@@ -3498,7 +2447,11 @@
 
     const now = new Date();
     const build = { facts: factsOf(metadata), metadata, user: who.key, by: who.name, now, saveId: newSaveId(now) };
-    const skipped = selected.filter((p) => !toBuild.includes(p) && dirtyOf(p).unsavable).flatMap(skippedOf);
+    toBuild = buildable();
+    const skipped = [
+      ...selected.filter((p) => !toBuild.includes(p) && dirtyOf(p).unsavable).flatMap(skippedOf),
+      ...waiting(),
+    ];
     const handlers = [];
     let encoded = [];
     const failed = [];
@@ -3609,6 +2562,18 @@
     return { now: { ...result, stored: [...result.stored, ...arrivedNow], queued }, late: sops.length - arrivedNow.length - queued.length };
   }
 
+  // Why a save (of the parts `only`; none: all) leaves this part's unsaved work where it is, or "".
+  function withheld(p, only) {
+    try {
+      return (typeof p.withheld === "function" && p.withheld(only)) || "";
+    } catch (error) {
+      return "";
+    }
+  }
+  // Whether another save would find something to do.
+  const canSaveMore = (only) => (!only && failedSent(ctx).some((item) => item.object))
+    || [...parts.values()].some((p) => (!only || only.includes(p.name)) && dirtyOf(p).savable && !withheld(p, only));
+
   function hasSavable(only) {
     if (ctx && !only && failedSent(ctx).some((item) => item.object)) return true;
     for (const p of parts.values()) if ((!only || only.includes(p.name)) && dirtyOf(p).savable) return true;
@@ -3654,7 +2619,7 @@
           const want = c.followOnly;
           c.follow = null;
           c.followOnly = null;
-          return ctx === c && hasSavable(want) ? save({ only: want }) : first;
+          return ctx === c && canSaveMore(want) ? save({ only: want }) : first;
         });
       } else if (c.followOnly) {
         c.followOnly = only ? [...new Set([...c.followOnly, ...only])] : null;
@@ -3835,7 +2800,11 @@
     const set = O.regSetOf(record.moving && record.moving.forUid, record.fixed && record.fixed.forUid);
     // The user's REG of the pair in the study, and the one this session stored (a host source without addObjects never lists it).
     const regs = c.regStored.get(`${who.key}\n${set}`);
-    const supersedes = withHidden([...O.ownInForce(metadata, who.key, set).filter((o) => o.set === set).map((o) => o.sop), ...(regs ? [regs] : []), ...sentSet(who.key, set).map((item) => item.sop)]);
+    // One that came in while this was being saved, and that nobody was told of, stays.
+    const seen = O.ownInForce(metadata, who.key, set)
+      .filter((o) => o.set === set && c.regSeen.has(o.sop))
+      .map((o) => o.sop);
+    const supersedes = withHidden([...seen, ...(regs ? [regs] : []), ...sentSet(who.key, set).map((item) => item.sop)]);
     const built = O.buildRegistration({
       facts: factsOf(metadata), metadata, record, fixedInstances: fixedInstances || [], movingInstances: movingInstances || [],
       by: who.name, user: who.key, supersedes, now: new Date(),
@@ -4086,13 +3055,17 @@
     if (!studyUid || !studyStore || !sink || typeof sink.store !== "function") return false;
     const d = isObj(deps) ? deps : {};
     ctx = {
-      studyUid, studyStore, grid, source, sink, deps: d,
+      studyUid,
+      studyStore,
+      grid,
+      source,
+      sink,
+      deps: d,
       identity: null,
       setStatus: typeof status === "function" ? status : defaultSetStatus,
       debounceMs: Number.isFinite(d.debounceMs) ? d.debounceMs : DEBOUNCE_MS,
       me: "",
       regStored: new Map(), // "<user>\n<set>" -> the REG this session stored last
-      knownSops: new Set(),
       restored: new Set(),
       draft: null, // the restored draft entry: {user, parts, downloaded?}
       changedAt: 0, // when the session's work last changed (ms; 0: as restored, or nothing yet)
@@ -4101,13 +3074,9 @@
       names: new Map(), // user key -> display name, as the identity gave it
       held: new Map(), // part name -> {key, name}: its fields hold that user's unkept work (becomeUser)
       draftKey: null, // the draft entry this session restored or last wrote ("": before any name was known)
-      untouched: new Set(), // other draft entries at open, never restored here
-      // user key -> this tab's own content of that entry as it last wrote it or brought it in: what another tab wrote
-      // since is told from it, record by record (see foreignOf)
+      // user key -> this tab's own content of that entry as it last wrote it or brought it in: for what has no history
+      // (the parts of a host, `downloaded`)
       ownBase: new Map(),
-      // user key -> what this tab removed from that entry since: {records: Map id -> sig, items: Map kiKey -> its counters}. Another
-      // tab's unchanged copy of it is stale, not new work (foreignOf).
-      ownRemoved: new Map(),
       draftChain: Promise.resolve(),
       draftTimer: null,
       unanswered: new Set(), // what the draft store was asked and hasn't answered in time (inTime)
@@ -4129,8 +3098,11 @@
       newerDraft: false, // the stored draft is a newer viewer's
       newerShown: false,
       expired: false, // the stored draft has an entry of which nothing is left to keep
-      tab: newTabId(), // whose changes are counted (record-versions.js)
-      toldSeveral: new Set(), // the objects in force beside others that the reader was told of
+      readingAgain: false, // showStudyAgain runs
+      // The objects in force beside others, and what is shown again, that the reader was told of.
+      toldSeveral: new Set(),
+      // The registrations in force that the reader has seen, or was told of: a new one of the pair replaces them.
+      regSeen: new Set(),
       openLine: null, // the status line as the opening left it
       sayOnceLoaded: "",
       restoring: false,
@@ -4160,10 +3132,10 @@
     const ids = identityApi();
     ctx.identity = identity || (ids && typeof ids.forSession === "function" ? ids.forSession() : null);
     const MS = measurementSave();
-    if (MS && typeof MS.isActive === "function" && MS.isActive()) register(measurementPart());
+    if (MS && typeof MS.isActive === "function" && MS.isActive()) register(MeasurementPart.create(host));
     const KI = keyImagesApi();
     const kept = !!KI && ["isActive", "isOpen"].some((name) => typeof KI[name] === "function" && KI[name]());
-    if (kept && typeof KI.fromMetadata === "function") register(keyImagesPart());
+    if (kept && typeof KI.fromMetadata === "function") register(KeyImagePart.create(host));
     const hooks = hooksApi();
     if (hooks && typeof hooks.add === "function") {
       for (const name of ["onMeasurementsChanged", "onKeyImagesChanged"]) ctx.offs.push(hooks.add(name, () => { scheduleDraft(true); notify(); }));
@@ -4271,19 +3243,7 @@
     changeName,
     register,
     part: (name) => parts.get(name) || null,
-    changed: () => {
-      // A part's own change, when it happens (the report's change time is the edit's, not the draft write's).
-      for (const p of parts.values()) {
-        if (typeof p.onChanged !== "function") continue;
-        try {
-          p.onChanged();
-        } catch (error) {
-          if (root.console) root.console.warn(`[save] the ${p.name} part could not note its change:`, error);
-        }
-      }
-      scheduleDraft(true);
-      notify();
-    },
+    changed: partChanged,
     reportPart,
     unsavedText,
     discardHeld,

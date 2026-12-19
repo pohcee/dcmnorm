@@ -97,7 +97,7 @@ test("one known to be stored is forgotten after a while", () => {
 });
 
 test("what is remembered of deletions keeps an entry, and goes after a while", () => {
-  const gone = { measurements: { m: { rev: { x: 1 }, at: 1000 }, n: { rev: { x: 1 }, at: 5000 } } };
+  const gone = { measurements: { m: [{ h: ["x", "-x"], at: 1000 }], n: [{ h: ["y", "-y"], at: 5000 }] } };
   const entry = { parts: {}, changedAt: 1, gone };
   assert.deepEqual(Outbox.pruned(entry), entry);
   assert.deepEqual(Outbox.unexpired(entry, 2000), entry);

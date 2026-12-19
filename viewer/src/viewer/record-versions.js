@@ -1,15 +1,23 @@
 /**
- * Versions of one record (a measurement, a key image, the report) that came from two places: which is the later one, by no clock,
- * and what becomes of two that don't know of each other. Plain data; nothing here knows the study, the parts or the draft's form.
+ * Versions of one record (a measurement, a key image, the report) that came from several places: which was made from
+ * which, by no clock. Plain data; nothing here knows the study, the parts or the draft's form.
  *
- * rev: {<who>: n}: how often each viewer changed the record (a viewer has an id of its own per opening, and counts each version of a
- * record by itself), and {<storedIn(id, SOP Instance UID)>: 1} for a stored object that a change started from. One version is later than another when its rev has all of the other's; when each
- * has something that the other lacks, neither knows of the other, and both are kept.
- * gone: {<record id>: {rev, at}}: deletions, which are versions too; at (ms): when, for EXPIRE_MS only.
+ * history: what a version was made from, and itself last: [token, ...]. A token is the hash of what the record says
+ * (markToken, reportToken); "-<token>" is the deletion of that version. A record that is changed back to what it was,
+ * or made again after its deletion, has the same token a second time: the second one is another state than the first.
+ * One version is later than another when its history has the other's last state and not the other way round. Of two
+ * that don't know of each other neither is later: both are kept. Two that say the same are one.
+ * notes: {<record id>: [{h: history, at: ms, saved?}]}: what isn't there to be seen, and is said therefore: a deletion
+ * (saved: the study says it too, so it speaks of drafts only), or a saved version whose history the study can't tell.
+ *
+ * Nothing is ever told from a record that is missing.
  *
  * Global `DVRecordVersions` (classic script, before measurement-save.js; module.exports in node):
- *   versionId(id, what) | rootOf(id) | storedIn(id, sop) | has(a, b) | join(a, b) | order(a, b) | isGone(gone, version) | joinGone(a, b) | fresh(gone, now) |
- *   mergeRecords(a, b, gone, content)
+ *   hashOf(text) | markToken(m) | reportToken(r) | versionId(id, token) | rootOf(id)
+ *   lastOf(h) | isDeletion(h) | extend(h, token) | deleted(h) | knows(h, other) | relation(a, b) | join(h, other)
+ *   mergeVersions(list, notes, unite) | isOver(notes, version) | notesOf(notes, root) | mergeNotes(a, b)
+ *   notesLeft(notes, versions) | fresh(notes, now) | lineage(objects, notes) | deletionsOf(v, gone, notes)
+ *   createLedger()
  */
 (function (root, factory) {
   const api = factory();
@@ -18,128 +26,413 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
 
-  // How long a deletion is remembered for a viewer that still has the record.
+  // How long a note is kept for a viewer that still has the record.
   const EXPIRE_MS = 7 * 24 * 3600 * 1000;
+  const MAX_HISTORY = 200;
   const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 
-  function hash(text) {
-    let h = 0x811c9dc5;
-    for (let i = 0; i < text.length; i += 1) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193) >>> 0;
-    return h.toString(36);
+  // ---- what a record says ----
+
+  /** 53 bits of `text`, as a word of digits and small letters. */
+  function hashOf(text) {
+    let a = 0xdeadbeef;
+    let b = 0x41c6ce57;
+    for (let i = 0; i < text.length; i += 1) {
+      const ch = text.charCodeAt(i);
+      a = Math.imul(a ^ ch, 2654435761);
+      b = Math.imul(b ^ ch, 1597334677);
+    }
+    a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+    b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+    return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36);
   }
 
-  /** The id of a version of record `id` that can't have that id itself: the same wherever it is made. `what`: the object it is in. */
-  const versionId = (id, what) => `${id}~s${hash(String(what))}`;
+  const r3 = (v) => Math.round(Number(v) * 1000) / 1000;
 
-  // A draft's two versions of one record, told apart: "<id>~d<hash>". They stay versions of that record, as whoever has the older
-  // copy knows it by the record's own id.
-  const draftId = (id, rev) => `${id}~d${hash(JSON.stringify(Object.entries(rev).sort(([x], [y]) => (x < y ? -1 : 1))))}`;
-  /** The record that a draft's version is one of. */
-  const rootOf = (id) => String(id).replace(/~d[0-9a-z]+$/, "");
-
-  /** How counters name record `id` as it is in stored object `sop`: two versions of one record can be in the same object. */
-  const storedIn = (id, sop) => (rootOf(id) === String(id) ? sop : `${sop}#${id}`);
-  const savedAs = (v) => (v.gsps ? storedIn(v.id, v.gsps) : null);
-
-  const countOf = (rev, who) => (isObj(rev) && Number.isFinite(rev[who]) ? rev[who] : 0);
-  /** Whether `a` has all that `b` has. */
-  const has = (a, b) => Object.keys(b || {}).every((who) => countOf(a, who) >= countOf(b, who));
-  function join(a, b) {
-    const out = { ...(a || {}) };
-    for (const who of Object.keys(b || {})) out[who] = Math.max(countOf(a, who), countOf(b, who));
-    return out;
+  /** Of a measurement as a stored object or a draft has it: the same before and after it was stored. */
+  function markToken(m) {
+    const cal =
+      isObj(m.cal) && m.cal.calibrated && m.cal.colMm > 0 && m.cal.rowMm > 0 ? [m.cal.colMm, m.cal.rowMm] : null;
+    const points = (Array.isArray(m.points) ? m.points : []).map((p) => Array.from(p || [], r3));
+    const where = [m.sop || "", m.series || "", m.frame || 1, m.space === "patient" ? "patient" : "image"];
+    return hashOf(JSON.stringify([m.type, points, String(m.text || "").slice(0, 256), ...where, cal]));
   }
 
-  // What a draft without counters says of its order: when the record last changed.
-  const revOf = (v) => (isObj(v.rev) ? v.rev : v.at ? { time: v.at } : {});
-
-  /**
-   * Of two versions {id, rev?, at?, gsps?: the object it is stored in, unchanged}: "after" (a is the later one) | "before" | "same" |
-   * "beside". A change made from a stored object is later than what is in it, and knows nothing of what is in another.
-   */
-  function order(a, b) {
-    const [ra, rb] = [revOf(a), revOf(b)];
-    const [sa, sb] = [savedAs(a), savedAs(b)];
-    if (sa && sb && sa !== sb && (a.gsps === b.gsps || !(Object.keys(ra).length && Object.keys(rb).length))) return "beside";
-    const unknown = (saved, rs, rx) => !!saved && !Object.keys(rs).length && Object.keys(rx).some((who) => who !== "time") && !countOf(rx, saved);
-    if ((unknown(sa, ra, rb) && !sb) || (unknown(sb, rb, ra) && !sa)) return "beside";
-    const after = has(ra, rb) || (!!sb && countOf(ra, sb) > 0);
-    const before = has(rb, ra) || (!!sa && countOf(rb, sa) > 0);
-    if (after && before) return "same";
-    return after ? "after" : before ? "before" : "beside";
+  /** Of a report {findings, impression, measurementIds: the chosen ones, or null: not chosen}. */
+  function reportToken(r) {
+    const ids = Array.isArray(r.measurementIds) ? r.measurementIds.map(String).sort() : null;
+    return hashOf(JSON.stringify([String(r.findings || ""), String(r.impression || ""), ids]));
   }
 
-  /** Whether `version` ({id, rev?, at?, gsps?}) is one that was deleted: the deletion knew of it. */
-  function isGone(gone, version) {
-    const g = isObj(gone) ? gone[rootOf(version.id)] : null;
-    if (!isObj(g) || !isObj(g.rev)) return false;
-    const rev = revOf(version);
-    const saved = savedAs(version);
-    if (saved && !Object.keys(rev).length) return countOf(g.rev, saved) > 0;
-    return has(g.rev, rev) || (!!saved && countOf(g.rev, saved) > 0);
+  // ---- ids ----
+
+  /** The id of a version of record `id` beside another one that has the id itself: the same wherever it is made. */
+  const versionId = (id, token) => `${rootOf(id)}~v${token}`;
+  /** The record that a version is one of. */
+  const rootOf = (id) => String(id).replace(/(~v[0-9a-z]+)+$/, "");
+
+  // ---- histories ----
+
+  const lastOf = (h) => h[h.length - 1];
+  const count = (h, token) => h.reduce((n, t) => n + (t === token ? 1 : 0), 0);
+  const isDeletion = (h) => h.length > 0 && lastOf(h)[0] === "-";
+  const extend = (h, token) => (h.length && lastOf(h) === token ? h : [...h, token].slice(-MAX_HISTORY));
+  const deleted = (h) => (!h.length || isDeletion(h) ? h : extend(h, `-${lastOf(h)}`));
+  /** Whether `h` has the last state of `other`. */
+  const knows = (h, other) => other.length > 0 && count(h, lastOf(other)) >= count(other, lastOf(other));
+
+  /** "same" (they say the same) | "after" (a is the later one) | "before" | "beside". */
+  function relation(a, b) {
+    if (!a.length || !b.length) return a.length ? "after" : b.length ? "before" : "same";
+    if (lastOf(a) === lastOf(b)) return "same";
+    const [after, before] = [knows(a, b), knows(b, a)];
+    return after === before ? "beside" : after ? "after" : "before";
   }
 
-  function joinGone(a, b) {
-    const out = { ...(a || {}) };
-    for (const [id, g] of Object.entries(b || {})) {
-      if (isObj(g)) out[id] = isObj(out[id]) ? { rev: join(out[id].rev, g.rev), at: Math.max(out[id].at || 0, g.at || 0) } : g;
+  // `out` with every state of `h` that it lacks.
+  function addStates(out, h) {
+    const seen = [];
+    for (const token of h) {
+      seen.push(token);
+      if (count(out, token) < count(seen, token)) out.push(token);
     }
     return out;
   }
 
-  /** The deletions that are still remembered. */
-  const fresh = (gone, now) => Object.fromEntries(Object.entries(gone || {}).filter(([, g]) => isObj(g) && !(now - (g.at || 0) > EXPIRE_MS)));
+  /** `h`, which now knows all that `other` does and says what it said: the later one of the two. */
+  function join(h, other) {
+    if (!h.length) return other.slice();
+    const last = lastOf(h);
+    const rest = other.length && lastOf(other) === last ? other.slice(0, -1) : other;
+    return [...addStates(h.slice(0, -1), rest), last].slice(-MAX_HISTORY);
+  }
+
+  // ---- notes ----
+
+  const notesOf = (notes, root) =>
+    (isObj(notes) && Array.isArray(notes[root]) ? notes[root] : []).filter(
+      (n) => isObj(n) && Array.isArray(n.h) && n.h.length,
+    );
+
+  /** Whether `version` ({root, h}) is one that was deleted, or replaced by a saved one. */
+  const isOver = (notes, { root, h }) => notesOf(notes, root).some((n) => relation(n.h, h) === "after");
+
+  function mergeNotes(a, b) {
+    const out = {};
+    for (const root of new Set([...Object.keys(a || {}), ...Object.keys(b || {})])) {
+      const left = [];
+      for (const n of [...notesOf(a, root), ...notesOf(b, root)]) {
+        const same = left.findIndex((m) => relation(m.h, n.h) === "same");
+        if (same >= 0) {
+          const m = left[same];
+          const saved = m.saved || n.saved;
+          left[same] = { h: join(m.h, n.h), at: Math.max(m.at || 0, n.at || 0), ...(saved ? { saved: true } : {}) };
+          continue;
+        }
+        if (left.some((m) => relation(m.h, n.h) === "after")) continue;
+        for (let i = left.length - 1; i >= 0; i -= 1) if (relation(n.h, left[i].h) === "after") left.splice(i, 1);
+        left.push(n);
+      }
+      if (left.length) out[root] = left;
+    }
+    return out;
+  }
+
+  /** The notes that no version ({root, h}) is later than. */
+  function notesLeft(notes, versions) {
+    const out = {};
+    for (const root of Object.keys(notes || {})) {
+      const own = versions.filter((v) => v.root === root);
+      const left = notesOf(notes, root).filter((n) => !own.some((v) => relation(v.h, n.h) === "after"));
+      if (left.length) out[root] = left;
+    }
+    return out;
+  }
+
+  /** The notes that are still kept. */
+  function fresh(notes, now) {
+    const out = {};
+    for (const root of Object.keys(notes || {})) {
+      const left = notesOf(notes, root).filter((n) => !(now - (n.at || 0) > EXPIRE_MS));
+      if (left.length) out[root] = left;
+    }
+    return out;
+  }
+
+  /** `h` of a stored version, with what notes tell of the saved versions in it. */
+  function told(h, list) {
+    let out = h;
+    for (const n of list)
+      if (!isDeletion(n.h) && (lastOf(out) === lastOf(n.h) || knows(out, n.h))) out = join(out, n.h);
+    return out;
+  }
+
+  // ---- versions ----
 
   /**
-   * Two lists of versions [{id, record, rev, at, gsps}] as one: of each record the latest version, or all that don't know of each
-   * other, the first list's first. Those have an id each, and all but one say whose version they are (record.versionOf).
-   * content(record): what makes two versions the same thing. -> [{...version, from: "a" | "b"}]
+   * Versions ({root, h, ...}) without those that another one or a note is later than; of two that say the same the
+   * first, as unite(first, other) -> what to put there. The order stays.
    */
-  function mergeRecords(a, b, gone, content) {
-    const byRoot = new Map(); // record id -> the versions left
-    const add = (given, from) => {
-      if (isGone(gone, given)) return;
-      const root = rootOf(given.id);
-      if (!byRoot.has(root)) byRoot.set(root, []);
-      const left = byRoot.get(root);
-      let v = { ...given, from };
-      for (const other of left.slice()) {
-        const alike = content(other.record) === content(v.record);
-        let is = order(v, other);
-        if (alike && (is === "same" || is === "beside")) {
-          // One thing, whoever made it: what is in the study is saved.
-          const rev = join(revOf(other), revOf(v));
-          if (!other.gsps && v.gsps) Object.assign(other, v, { id: other.id });
-          if (Object.keys(rev).length) other.rev = rev;
-          return;
-        }
-        // Counters that say "the same" of two that aren't, which no viewer writes: what is unsaved, else by their times.
-        if (is === "same") is = !v.gsps === !other.gsps ? ((v.at || 0) > (other.at || 0) ? "after" : "before") : v.gsps ? "before" : "after";
-        if (is === "before") return;
-        if (is === "after") left.splice(left.indexOf(other), 1);
+  function mergeVersions(list, notes, unite = (first) => first) {
+    const left = new Map(); // root -> versions
+    for (const v of list) {
+      if (isOver(notes, v)) continue;
+      if (!left.has(v.root)) left.set(v.root, []);
+      const there = left.get(v.root);
+      const same = there.findIndex((o) => relation(o.h, v.h) === "same");
+      if (same >= 0) {
+        there[same] = { ...unite(there[same], v), h: join(there[same].h, v.h) };
+        continue;
       }
-      left.push(v);
+      if (there.some((o) => relation(o.h, v.h) === "after")) continue;
+      for (let i = there.length - 1; i >= 0; i -= 1) if (relation(v.h, there[i].h) === "after") there.splice(i, 1);
+      there.push(v);
+    }
+    return [...left.values()].flat();
+  }
+
+  // ---- stored objects ----
+
+  /**
+   * One person's stored objects [{sop, save, supersedes: [sop], versions: [{root, token, at?, ...}]}], replaced ones
+   * and tombstones too -> {heads, gone, inForce, there, named}.
+   *   heads: the versions in the objects that nothing names as superseded [{...version, h, sops: the objects it is in,
+   *     again}], but for those that another one was made from. again: a save that is in force has deleted it, and this
+   *     one didn't know.
+   *   gone: [{root, h, sops}]: what a save in force has deleted, one of several versions too.
+   *   inForce: the SOP Instance UIDs that nothing names, tombstones too.
+   *   there: every version in those, each by itself [{...version, h, sops: [sop]}].
+   *   named: Set of what any object names.
+   * The objects of one save are one step in the history. `notes` tell more of it.
+   */
+  function lineage(objects, notes) {
+    const steps = new Map(); // save -> {objects, all: the steps before it, state}
+    const stepOf = new Map(); // sop -> step
+    for (const o of objects) {
+      const key = o.save || o.sop;
+      if (!steps.has(key)) steps.set(key, { objects: [], all: null, state: null });
+      steps.get(key).objects.push(o);
+      stepOf.set(o.sop, steps.get(key));
+    }
+    const named = new Set();
+    for (const o of objects) {
+      for (const sop of o.supersedes) if (!stepOf.has(sop) || stepOf.get(sop) !== stepOf.get(o.sop)) named.add(sop);
+    }
+    const namedBy = (step) =>
+      step.objects.flatMap((o) => o.supersedes).filter((sop) => stepOf.has(sop) && stepOf.get(sop) !== step);
+    // The steps before one, those before them too.
+    const beforeOf = (step) => {
+      if (step.all) return step.all;
+      step.all = new Set(); // (one that names itself over others: cut here)
+      const all = new Set();
+      for (const sop of namedBy(step)) for (const s of [stepOf.get(sop), ...beforeOf(stepOf.get(sop))]) all.add(s);
+      step.all = all;
+      return all;
     };
-    for (const v of a) add(v, "a");
-    for (const v of b) add(v, "b");
-    const out = [];
-    const used = new Set([...byRoot.values()].flat().filter((v) => v.from === "a").map((v) => v.id));
-    for (const [root, left] of byRoot) {
-      for (const v of left) {
-        if (v.from === "b") {
-          let id = v.id;
-          if (used.has(id)) id = v.gsps ? versionId(root, v.gsps) : draftId(root, revOf(v));
-          while (used.has(id)) id += "~";
-          used.add(id);
-          if (id !== v.id) v.id = id;
+    // What there is of each record after this step: {versions: Map root -> Map token -> history, gone: Map root ->
+    // [history]}.
+    const stateOf = (step) => {
+      if (step.state) return step.state;
+      step.state = { versions: new Map(), gone: new Map() };
+      const was = new Map(); // root -> Map token -> history, in what it replaced
+      const gone = new Map();
+      const names = namedBy(step);
+      for (const sop of names) {
+        // What it replaced itself: not what one of those had replaced already.
+        if (names.some((other) => other !== sop && beforeOf(stepOf.get(other)).has(stepOf.get(sop)))) continue;
+        const before = stateOf(stepOf.get(sop));
+        for (const [root, list] of before.gone) gone.set(root, [...(gone.get(root) || []), ...list]);
+        for (const { root, token } of stepOf.get(sop).objects.find((o) => o.sop === sop).versions) {
+          if (!was.has(root)) was.set(root, new Map());
+          const h = before.versions.get(root).get(token);
+          const there = was.get(root).get(token);
+          was.get(root).set(token, there ? join(there, h) : h);
         }
-        if (left.length > 1 && v.id !== root && !v.record.versionOf) v.record = { ...v.record, versionOf: root };
-        if (v.record.id !== v.id) v.record = { ...v.record, id: v.id };
-        out.push(v);
+      }
+      const now = new Map();
+      for (const v of step.objects.flatMap((o) => o.versions))
+        now.set(v.root, (now.get(v.root) || new Set()).add(v.token));
+      for (const root of new Set([...was.keys(), ...gone.keys(), ...now.keys()])) {
+        const next = nextState(was.get(root) || new Map(), gone.get(root) || [], [...(now.get(root) || [])]);
+        step.state.versions.set(root, next.versions);
+        step.state.gone.set(root, next.gone);
+      }
+      return step.state;
+    };
+    const there = [];
+    const gone = [];
+    const inForce = objects.filter((o) => !named.has(o.sop)).map((o) => o.sop);
+    for (const step of steps.values()) {
+      const here = step.objects.filter((o) => !named.has(o.sop));
+      if (!here.length) continue;
+      const state = stateOf(step);
+      for (const o of here) {
+        for (const v of o.versions)
+          there.push({ ...v, h: told(state.versions.get(v.root).get(v.token), notesOf(notes, v.root)), sops: [o.sop] });
+      }
+      for (const [root, list] of state.gone) {
+        for (const h of list) gone.push({ root, h: told(h, notesOf(notes, root)), sops: here.map((o) => o.sop) });
       }
     }
-    return out;
+    const heads = mergeVersions(there, null, (first, other) => ({
+      ...(String(other.at || "") > String(first.at || "") ? other : first),
+      sops: [...first.sops, ...other.sops],
+    }));
+    for (const v of heads) v.again = deletionsOf(v, gone, notes).length > 0;
+    return { heads, gone, inForce, there, named };
   }
 
-  return { EXPIRE_MS, versionId, rootOf, storedIn, has, join, order, isGone, joinGone, fresh, mergeRecords };
+  // One record in a save: what it was (was: Map token -> history; gone: the histories of its deletions) and the tokens
+  // it has now. What a new version was made from is not said in the objects: from those that went, else from what those
+  // that stayed came from. -> {versions: Map token -> history, gone}
+  function nextState(was, gone, now) {
+    const versions = new Map();
+    const all = (list) => list.reduce((h, other) => (h.length ? join(other, h) : other), []);
+    const went = [...was].filter(([token]) => !now.includes(token)).map(([, h]) => h);
+    for (const token of now) {
+      const h = was.get(token);
+      const over = gone.filter((d) => !h || relation(d, h) === "after");
+      if (h) versions.set(token, over.length ? extend(join(all(over), h), token) : h);
+      else {
+        const from = went.length
+          ? went
+          : [...was.values()].map((stays) => stays.slice(0, -1)).filter((stays) => stays.length);
+        // New in this step: another state than all it was made from, also when it says what the last of them said.
+        versions.set(token, [...all([...over, ...from]), token].slice(-MAX_HISTORY));
+      }
+    }
+    const after = (h) => [...versions.values()].some((v) => relation(v, h) === "after");
+    // One that went without a later one was deleted.
+    const deletions = went.filter((h) => !after(h)).map(deleted);
+    return { versions, gone: [...gone.filter((h) => !after(h)), ...deletions] };
+  }
+
+  /** The histories of the saved deletions (lineage's gone, and notes) that know version `v`. */
+  function deletionsOf(v, gone, notes) {
+    const saved = notesOf(notes, v.root).filter((n) => n.saved && isDeletion(n.h));
+    return [...gone.filter((g) => g.root === v.root), ...saved]
+      .map((d) => d.h)
+      .filter((h) => relation(h, v.h) === "after");
+  }
+
+  // ---- what a save part keeps of it ----
+
+  /**
+   * The notes of one part, of one user: `own` (what the user deleted here; saved: carried out) and what drafts told
+   * (other windows' deletions and saved versions); and which states a draft had, as only those can be somewhere else.
+   */
+  function createLedger() {
+    let own = {};
+    let heard = {};
+    // The histories that drafts had: a saved version that was made from one of them has that one's too.
+    let learned = {};
+    const drafted = new Set();
+    const stateKey = (root, token) => `${root}\n${token}`;
+    const deletions = (notes, root) => notesOf(notes, root).filter((n) => isDeletion(n.h));
+    const ledger = {
+      clear() {
+        own = {};
+        heard = {};
+        learned = {};
+        drafted.clear();
+      },
+      own: () => own,
+      notes: () => mergeNotes(own, heard),
+      /** A draft's version: not saved, so it only tells what it was made from. */
+      learn(root, h) {
+        const list = notesOf(learned, root);
+        if (h.length > 1 && !list.some((n) => n.h.join() === h.join())) learned[root] = [...list, { h }];
+      },
+      /** For lineage: the notes, and what drafts told of how a version came about. */
+      told: () => {
+        const notes = ledger.notes();
+        return Object.fromEntries(
+          [...new Set([...Object.keys(notes), ...Object.keys(learned)])].map((root) => [
+            root,
+            [...notesOf(notes, root), ...notesOf(learned, root)],
+          ]),
+        );
+      },
+      deletions: (root) => deletions(ledger.notes(), root).map((n) => n.h),
+      /** The user deleted what `h` is the history of. */
+      remove(root, h, at) {
+        own = mergeNotes(own, { [root]: [{ h: deleted(h), at }] });
+      },
+      /** The notes that these versions are later than go. -> whether any did */
+      withdraw(versions) {
+        const before = JSON.stringify(own);
+        own = notesLeft(own, versions);
+        return JSON.stringify(own) !== before;
+      },
+      /** The deletion by the user that knows version `v`, or undefined. */
+      deletionOf: (v) => deletions(own, v.root).find((n) => relation(n.h, v.h) === "after"),
+      /** Whether the user has deleted it, and no save has carried that out. */
+      hides: (v) => deletions(own, v.root).some((n) => !n.saved && relation(n.h, v.h) === "after"),
+      /** A deletion that the study has too is done. */
+      settle(heads, gone) {
+        for (const root of Object.keys(own)) {
+          for (const n of deletions(own, root)) {
+            if (n.saved || heads.some((v) => v.root === root && relation(n.h, v.h) === "after")) continue;
+            const token = lastOf(n.h);
+            if (gone.some((g) => g.root === root && count(g.h, token) >= count(n.h, token))) n.saved = true;
+          }
+        }
+      },
+      hear(notes) {
+        heard = mergeNotes(heard, notes);
+      },
+      /** The notes of a draft that is opened: what is deleted there and not saved is the user's here too. */
+      open(notes) {
+        ledger.hear(notes);
+        for (const root of Object.keys(notes || {})) {
+          for (const n of notesOf(notes, root)) {
+            ledger.inDraft(root, ...n.h);
+            if (isDeletion(n.h) && !n.saved) own = mergeNotes(own, { [root]: [{ ...n }] });
+          }
+        }
+      },
+      /** A draft has these states of `root`. */
+      inDraft(root, ...tokens) {
+        for (const token of tokens) drafted.add(stateKey(root, token));
+      },
+      hadDraft: (root, token) => drafted.has(stateKey(root, token)),
+      /** What other windows said that is later than `v`: a note, or undefined. */
+      laterNote: (v) => notesOf(heard, v.root).find((n) => relation(n.h, v.h) === "after"),
+      /** Versions that the drafts say are saved, or there again: [{root, h}]. */
+      heardVersions: () =>
+        Object.keys(heard).flatMap((root) =>
+          notesOf(heard, root)
+            .filter((n) => !isDeletion(n.h))
+            .map((n) => ({ root, h: n.h })),
+        ),
+    };
+    return ledger;
+  }
+
+  return {
+    EXPIRE_MS,
+    hashOf,
+    markToken,
+    reportToken,
+    versionId,
+    rootOf,
+    lastOf,
+    isDeletion,
+    extend,
+    deleted,
+    knows,
+    relation,
+    join,
+    notesOf,
+    isOver,
+    mergeVersions,
+    mergeNotes,
+    notesLeft,
+    fresh,
+    told,
+    lineage,
+    deletionsOf,
+    count,
+    createLedger,
+  };
 });

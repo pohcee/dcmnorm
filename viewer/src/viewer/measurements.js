@@ -559,17 +559,27 @@
     return `m${Date.now().toString(36)}${idCounter.toString(36)}`;
   }
 
-  // Records for every study open in this viewer, in creation order. Listeners get (event, record):
-  // "add" | "update" | "remove". The working set (measurement-save.js and its save hook) keeps this user's; other users'
-  // come back from the study's stored GSPS, read-only.
-  /** "one of 2 versions" for a record of which `records` have another version (record.versionOf), else "". */
-  function versionNote(record, records) {
+  // How many of `records` are versions of the same measurement as `record` (record.versionOf), itself too.
+  const versionCount = (record, records) => {
     const of = (r) => r.versionOf || r.id;
-    if (!record.versionOf && !records.some((r) => r.versionOf === record.id)) return "";
-    const n = records.filter((r) => of(r) === of(record)).length;
-    return n > 1 ? `one of ${n} versions` : "";
+    return record.versionOf || records.some((r) => r.versionOf === record.id)
+      ? records.filter((r) => of(r) === of(record)).length
+      : 1;
+  };
+  /**
+   * What a record's row and label say beside its value: "one of 2 versions" where `records` have another version of it,
+   * and that it was deleted and is shown again, as another save still has it (record.again). "": nothing.
+   */
+  function versionNote(record, records) {
+    const n = versionCount(record, records);
+    return [n > 1 ? `one of ${n} versions` : "", record.again ? "deleted, but another save has it" : ""]
+      .filter(Boolean)
+      .join(", ");
   }
 
+  // Records for every study open in this viewer, in creation order. Listeners get (event, record):
+  // "add" | "update" | "remove". The working set (measurement-save.js and its save hook) keeps this user's; other
+  // users' come back from the study's stored GSPS, read-only.
   class MeasurementStore {
     constructor() {
       this.records = new Map();
@@ -1325,7 +1335,7 @@
     // Of a measurement with several versions (record.versionOf), each says so on its label.
     _versionNotes() {
       const all = this.store() ? this.store().list() : [];
-      return all.some((r) => r.versionOf) ? (r) => versionNote(r, all) : null;
+      return all.some((r) => r.versionOf || r.again) ? (r) => versionNote(r, all) : null;
     }
 
     // Tile mode: each cell's records (and the drawing or drag on its image) in the cell's own <g>, clipped to the cell.
@@ -1989,6 +1999,7 @@
     newMeasurementId,
     MeasurementStore,
     versionNote,
+    versionCount,
     makeProjection,
     shapePolylines,
     handlePoints,

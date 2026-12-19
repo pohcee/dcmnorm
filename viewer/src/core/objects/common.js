@@ -398,6 +398,25 @@ export function ownInForce(metadata, user, setPrefix) {
   return remembered(metadata, `in force\n${setPrefix}`, user, (scan, me) => inForceOf(scan, me, String(setPrefix)));
 }
 
+/** Every own object of the sets whose name starts with `setPrefix`, as ownInForce gives them: replaced and tombstones too. */
+export function ownObjects(metadata, user, setPrefix) {
+  return remembered(metadata, `all\n${setPrefix}`, user, (scan, me) =>
+    scan.marked
+      .filter(
+        ({ marker }) =>
+          String(marker.user || "").toLowerCase() === me && String(marker.set || "").startsWith(String(setPrefix)),
+      )
+      .map(({ sop, series, instance, marker }) => ({
+        sop,
+        series,
+        set: String(marker.set),
+        instance,
+        marker,
+        records: recordsOf(instance),
+      })),
+  );
+}
+
 function remembered(metadata, what, user, read) {
   const me = String(user || "").toLowerCase();
   const scan = scanOf(metadata);
