@@ -441,9 +441,29 @@ The host places windows and remembers the station. The viewer decides what is in
 6. A surface has one owner. When another viewer takes it, nothing of the earlier one is left in it, and that one stops
    drawing there at once.
 
-**Changing study without reloading the page:** `session.openStudy(studyUid): Promise<void>`. It MUST release the previous
-study's handles, textures and workers' memory, and obey rule 3. Until it exists the host reloads the owner page, and surfaces are
-adopted by window name as they are now, so it can come later.
+**Changing study without reloading the page**, for a session with `storage`:
+
+```ts
+session.openStudy(studyUid: string, options?: { ask?: boolean }): Promise<boolean>;
+```
+
+- It resolves with true once the study is laid out, as `opened` does, and `session.opened` is the new study's from then on. The
+  session, its sink, stores, extensions, listeners and windows stay; the host isn't asked again for windows that are there.
+- It MUST release the previous study's handles, textures and workers' memory, and obey rule 3. The workers and the WebGL
+  context themselves may stay, with nothing of that study in them. Nothing of the next study is drawn, in any window,
+  before every window is seen to be blank (one that isn't within 1 s is closed) and before the listeners of
+  `study-opening` were called, so a host that shows something of the study beside the viewer takes it away there. What the
+  previous study's storage, files or decoders still answer changes nothing.
+- It asks first what `close()` asks (§9.3 `before("change-study")`, §10.1), and resolves with false when the reader stays: then
+  nothing has changed. `{ ask: false }` asks nobody. Work that isn't saved stays the previous study's, as its draft; a save that
+  is under way ends for that study.
+- **Several calls:** the last one wins. The earlier promises reject with an `AbortError`, as they do when the session is closed.
+- **The study that is open, or being opened, already:** nothing changes, and the promise is that opening's.
+- **A study that can't be opened** rejects with the code that `opened` would have, and the page says why. The previous study isn't
+  brought back. The session goes on, and the next `openStudy` works, with the same study too.
+- A study that is taken back (`revoked`) ends the session, as it does after `mount`.
+- The viewer never loads the host's page again by itself: with `storage` its "Open..." button is there only when the host
+  gives `mount` an `onOpen`, and then calls that.
 
 ## 8. Layout and loading
 
@@ -560,7 +580,11 @@ before("close" | "change-study", async () => boolean | string);   // false or a 
   answer to `before` within 5 seconds, and its `text`s and `when`s taking more
   than 50 ms together, three times running.
 - `view.capture(place)` is a picture of that place, or null when the pane doesn't show it any more.
-- `session.close()` resolves with false when the reader stays; `session.close({ ask: false })` asks nobody.
+- `session.close()` resolves with false when the reader stays, and waits for the reader's answer;
+  `session.close({ ask: false })` asks nobody, and is what a host that closes for reasons of its own calls.
+  `session.openStudy` (§7) likewise, with what was registered for `"change-study"`.
+- Extensions stay when the study changes: they are activated once, and their `signal` is the session's. Panels are unmounted with
+  the study and mounted again with the next one.
 
 ## 10. Saving and persistent objects
 
@@ -580,7 +604,7 @@ onStatus?(listener: (s: { sopInstanceUid: string; state: "stored" | "failed"; er
   to save it again), and settles on `onStatus`. Without this a lost connection means lost or doubtful work.
 - Saved and queued objects appear in the study at once through `addObjects`. When storage later reports the same SOP Instance UID,
   it replaces the local one and isn't shown twice.
-- Closing with something unsaved asks first. Closing with something queued doesn't have to.
+- Closing with something unsaved asks first. Closing with something queued doesn't have to. Opening another study is the same.
 
 ### 10.2 Drafts
 

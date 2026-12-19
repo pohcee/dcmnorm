@@ -459,8 +459,10 @@ function showLocalSourceStatus(storage) {
 // Everything it made goes: the panes and their GPU textures, the caches, the parts' listeners and timers.
 // station: the host's HostStation (docs/viewer-host-contract.md section 7), if it has one. events: the session's
 // SessionEvents, with askedAt: performance.now() when "study-opening" was told. teardown.layout is session.layout's
-// LayoutState, teardown.surfaces session.windows' SurfaceManager.
-function startViewer(source, studyUid, { station = null, events = null, askedAt = 0 } = {}) {
+// LayoutState, teardown.surfaces session.windows' SurfaceManager. teardown({ next: true }): another study follows,
+// which has the page's WebGL context, with nothing of this one in it. left: what the teardown of the study before returned,
+// when this is the next one of the same session.
+function startViewer(source, studyUid, { station = null, events = null, askedAt = 0, left = null } = {}) {
   if (studyUid) openStudyUid = studyUid;
   const laidOut = {};
   laidOut.promise = new Promise((resolve, reject) => Object.assign(laidOut, { resolve, reject }));
@@ -531,6 +533,7 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
     studyStore,
     source: studySource,
     station: station ? new DVHostStation.HostStation(station) : null,
+    left,
     onSections: (sections) => { if (mine.live()) hangingController.stationResolved(sections); },
     onChanged: () => { if (mine.live()) layoutState.changed(); },
     onWindowClosed: () => { if (mine.live()) hangingController.keepCurrent(); },
@@ -595,7 +598,7 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
   return Object.assign(teardown, { laidOut: laidOut.promise, layout: layoutState, surfaces: surfaceManager });
   // -> { close() } of the windows on other screens, which are blank and stay for the next viewer. Never throws: what is
   // called here is the host's too (its source, its protocol store, its plugins).
-  function teardown() {
+  function teardown({ next = false } = {}) {
     if (tornDown) return null;
     tornDown = true;
     let windows = null;
@@ -611,9 +614,11 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
       () => window.removeEventListener("beforeunload", onLeaving, { capture: true }),
       () => window.removeEventListener("pagehide", onLeaving),
       () => window.DVMovieSave && DVMovieSave.close(),
+      // Before the parts whose work it keeps: what changed in the last moment is read from them once more.
+      () => window.DVStudySave && DVStudySave.close(),
+      () => window.DVIdentity && DVIdentity.dismiss(),
       () => window.DVReportTab && DVReportTab.close(),
       () => window.DVDocumentsWindow && DVDocumentsWindow.destroy(),
-      () => window.DVStudySave && DVStudySave.close(),
       () => window.DVFindingsPanel && DVFindingsPanel.close(),
       () => DV.KeyImages && DV.KeyImages.close(),
       () => window.DVMeasurementSave && DVMeasurementSave.close(),
@@ -627,7 +632,7 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
       () => studyStore && studyStore.close(),
       () => DV.closeHistogram(),
       () => DV.closeMetadataDialog(),
-      () => DV.GpuSharedContext.release(document),
+      () => (next ? DV.GpuSharedContext.renew(document) : DV.GpuSharedContext.release(document)),
       ...[DV.opfsCache, DV.opfsVolumeCache, DV.opfsThumbnailCache].map((cache) => () => cache.clear()),
     ];
     for (const close of closing) {

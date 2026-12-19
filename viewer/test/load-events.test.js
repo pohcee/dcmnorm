@@ -207,3 +207,22 @@ test("who listens late hears what has been, in order, and not a change that is o
   await settled();
   assert.equal(got.length, 2);
 });
+
+test("told(): the listeners have had everything until then; forgetAll(): the next study's listeners hear nothing of the last", async () => {
+  const events = new SessionEvents();
+  const got = [];
+  await events.told(); // nothing to tell
+  events.on("study-opening", ({ study }) => got.push(study));
+  events.emit("study-opening", { study: "1" }, { keep: true });
+  const told = events.told().then(() => got.push("told"));
+  assert.deepEqual(got, []);
+  await told;
+  assert.deepEqual(got, ["1", "told"]);
+  events.emit("first-image", { study: "1", ms: 1 }, { keep: true });
+  await events.told();
+  events.forgetAll();
+  events.emit("study-opening", { study: "2" }, { keep: true });
+  for (const name of SessionEvents.NAMES) events.on(name, ({ study }) => got.push(`${name} ${study}`));
+  await settled();
+  assert.deepEqual(got, ["1", "told", "2", "study-opening 2"]);
+});

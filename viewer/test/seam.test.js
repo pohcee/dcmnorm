@@ -1203,3 +1203,98 @@ test("blocked localStorage: start() still opens the study; the local identity ju
   assert.equal(ctx.DV.DcmnormViewer.sink().kind, "directory");
   await session.close();
 });
+
+// openStudy of start(): `log` is what happens, in order; gates[uid] holds a study's opening, blank the old one's windows.
+function studies() {
+  const log = [];
+  const gates = {};
+  const heldBy = { blank: null };
+  const ctx = startContext({ shellResult: null, sinks: sinkStubs });
+  const sources = {};
+  ctx.DVStudySource = {
+    create: (name, { studyUid }) => {
+      const heard = [];
+      return (sources[studyUid] = { uid: studyUid, wsRequest() {}, studies: () => [], on: (event, fn) => heard.push(fn), revoke: (reason) => heard.forEach((fn) => fn({ reason })), close: () => log.push(`source ${studyUid} closed`) });
+    },
+  };
+  ctx.DVLocalShell = {
+    open: ({ source, studyUid }) => ({
+      opened: Promise.resolve(gates[studyUid]).then(() => ({ source, studyUid, provider: null })),
+      close: () => log.push(`shell ${studyUid} closed`),
+    }),
+  };
+  ctx.DV.startViewer = (source, uid, { left }) => {
+    log.push(`viewer ${uid}${left ? ` with the windows of ${left.of}` : ""}`);
+    const teardown = () => {
+      log.push(`viewer ${uid} closed`);
+      return { of: uid, blanked: () => Promise.resolve(heldBy.blank).then(() => log.push("windows blank")), close() {}, list: () => [] };
+    };
+    return Object.assign(teardown, { laidOut: Promise.resolve(), layout: { get: () => uid, set: () => uid }, surfaces: { blank: () => log.push(`${uid} blanked`), list: () => [], closeAll() {} } });
+  };
+  return { ctx, log, gates, sources, heldBy };
+}
+const inOrder = (error) => `${error.name}: ${error.message}`;
+
+test("openStudy: the old study is gone before the next one is begun, which waits for the windows and the host's listeners", async () => {
+  const { ctx, log, heldBy } = studies();
+  const revoked = [];
+  const session = await ctx.DV.DcmnormViewer.start({ storage: {}, studyUid: "1", renew: () => log.push("markup"), onRevoked: (reason) => revoked.push(reason) });
+  await session.opened;
+  let blank;
+  heldBy.blank = new Promise((resolve) => (blank = resolve));
+  session.on("study-opening", ({ study }) => log.push(`told ${study}`));
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  log.length = 0;
+  const next = session.openStudy("2");
+  assert.deepEqual(log, ["viewer 1 closed", "shell 1 closed", "markup"], "in the call itself");
+  assert.deepEqual(session.layout.get().screens.length, 0);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(log.slice(3), ["told 2"], "nothing is drawn while a window may show the old one");
+  blank();
+  assert.equal((await next).studyUid, "2");
+  assert.deepEqual(log.slice(4), ["windows blank", "viewer 2 with the windows of 1"]);
+  assert.equal(session.layout.get(), "2");
+  await session.close();
+});
+
+test("openStudy: the last call wins, and what the others' storage still says is heard by nobody", async () => {
+  const { ctx, log, gates, sources } = studies();
+  const revoked = [];
+  const session = await ctx.DV.DcmnormViewer.start({ storage: {}, studyUid: "1", onRevoked: (reason) => revoked.push(reason) });
+  await session.opened;
+  let late;
+  gates[2] = new Promise((resolve) => (late = resolve));
+  const second = session.openStudy("2").then(() => "opened", inOrder);
+  const waiting = session.layout.set({}).then(() => "set", inOrder);
+  const third = session.openStudy("3");
+  assert.equal(await second, "AbortError: another study was opened instead");
+  assert.match(await waiting, /^AbortError/);
+  await third;
+  late();
+  sources[1].revoke("access");
+  sources[2].revoke("access");
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.ok(!log.some((line) => line.startsWith("viewer 2")));
+  assert.ok(log.includes("source 2 closed"));
+  assert.deepEqual(revoked, []);
+  sources[3].revoke("access");
+  assert.deepEqual(revoked, ["access"]);
+  await session.close();
+  assert.match(await session.openStudy("4").catch(inOrder), /^AbortError/);
+});
+
+test("openStudy: a study that can't be opened leaves the viewer without one, and the next call opens one", async () => {
+  const { ctx, log, gates } = studies();
+  const session = await ctx.DV.DcmnormViewer.start({ storage: {}, studyUid: "1" });
+  await session.opened;
+  gates[2] = Promise.reject(Object.assign(new Error("not yours"), { code: "DV_ACCESS_DENIED" }));
+  assert.equal(await session.openStudy("2").catch((error) => error.code), "DV_ACCESS_DENIED");
+  assert.ok(!log.includes("viewer 2"));
+  assert.equal((await session.openStudy("3")).studyUid, "3");
+  assert.equal(log.at(-1), "viewer 3 with the windows of 1");
+  await session.close();
+  const files = startContext({ shellResult: { source: hostSource, studyUid: "1.2", provider: null }, sinks: sinkStubs });
+  const other = await files.DV.DcmnormViewer.start({ source: hostSource });
+  assert.match(await other.openStudy("2").catch(inOrder), /^TypeError/);
+  await other.close();
+});

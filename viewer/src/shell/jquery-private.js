@@ -101,6 +101,16 @@ export function bindPage() {
  */
 export function discard(element) {
   $(element).remove();
+  forget();
+}
+
+/** The same of everything in `element`, but for its children that match `kept`. */
+export function empty(element, kept) {
+  $(element).contents().filter(function () { return !(this.nodeType === 1 && this.matches(kept)); }).remove();
+  forget();
+}
+
+function forget() {
   // As its constructor makes it: key 0 is for what can hold no data.
   for (const store of $._stores) store.cache = Object.defineProperty({}, 0, { get: () => ({}) });
 }

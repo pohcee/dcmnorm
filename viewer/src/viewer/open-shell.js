@@ -2,7 +2,8 @@
 // chooser and the summary of what was not read. DcmnormViewer.start (src/start.js) opens it and builds the viewer over
 // the source it resolves with.
 //
-//   DVLocalShell.open({ setStatus, provider? | source?, studyUid?, onOpenAgain?, frameIndexCache?, wholeReadMaxBytes? })
+//   DVLocalShell.open({ setStatus, provider? | source?, studyUid?, onOpenAgain?, offersOpen?, frameIndexCache?,
+//     wholeReadMaxBytes? })
 //       -> { opened: Promise<{ source, studyUid, provider }>, close() }   (provider: null for a host's source)
 //     source: DVStudySource.wasm over a StudyFileProvider (spec section 5.1, src/core/providers/, a module script the page
 //     loads first), with its patient chosen; studyUid: that patient's newest study (the others are its priors).
@@ -14,7 +15,8 @@
 //     DVStudySource.create): its optional `ready` is waited for (a rejection: DV_PROVIDER_FAILED); a `ready` with
 //     { patients } goes through the patient chooser like the WasmSource's; else the study opened is studyUid (default:
 //     the newest of source.studies(); none: DV_NO_STUDIES). src/start.js checks its shape first.
-//     onOpenAgain: what the top bar's "Open..." does once a study is open (default: reload the page).
+//     onOpenAgain: what the top bar's "Open..." does once a study is open (default: reload the page). offersOpen: false
+//     leaves the button out.
 //     frameIndexCache: passed to DVStudySource.wasm (a FrameIndexCache, or false: no frame-index cache).
 //     wholeReadMaxBytes: passed to DVStudySource.wasm (the largest file read whole; default 1 GiB).
 //     close(): removes every listener the shell added and closes a source it is still reading; `opened` then rejects
@@ -446,7 +448,7 @@
         }
         DV.root.classList.add("local-opened");
         show("local-start", false);
-        show("local-btn-open", true);
+        show("local-btn-open", opts.offersOpen !== false);
         var summary = summaryText(ready);
         var label = $id("local-files-status");
         if (label && summary) {
