@@ -81,13 +81,7 @@
       for (const [given, record] of MS().takeRemoved()) {
         const id = String(given);
         const name = rootOf(id);
-        let h = Versions.extend(hist.get(id) || [], MS().tokenOf(record));
-        // It was shown again after it had been deleted: this deletion is another one.
-        if (record.again)
-          h = Versions.extend(
-            allDeletions(name).reduce((all, d) => Versions.join(d, all), h),
-            lastOf(h),
-          );
+        const h = Versions.extend(hist.get(id) || [], MS().tokenOf(record));
         ledger.remove(name, h, now);
         forget(id);
       }
@@ -137,11 +131,8 @@
           continue;
         }
         left.delete(v);
-        const again =
-          !!v.again &&
-          (!!r.again || Versions.deletionsOf(v, gone, ledger.notes()).some((d) => relation(h, d) !== "after"));
         const sop = v.sops.includes(r.gsps) ? r.gsps : at(v);
-        if (sop && (r.gsps !== sop || !!r.again !== again)) take.set(r.id, { gsps: sop, owner: user, again });
+        if (sop && r.gsps !== sop) take.set(r.id, { gsps: sop, owner: user });
         keep(id, Versions.join(h, v.h));
         sure.set(
           id,
@@ -169,7 +160,7 @@
           }
           left.delete(v);
           const { id: _, ...fields } = v.record; // eslint-disable-line no-unused-vars
-          take.set(r.id, { ...fields, again: !!v.again });
+          take.set(r.id, fields);
           seen.delete(id);
           keep(id, relation(v.h, h) === "after" ? Versions.join(v.h, h) : v.h);
           sure.set(id, v.h);
@@ -232,6 +223,7 @@
       const p = MS().planSeriesSave(MS().ownRecords(), storedOwn, { metadataFor, skip: O.measurementGspsSkip });
       // Which records each old object holds: a series split into presentation groups supersedes per group (gsps.js).
       for (const [series, entry] of Object.entries(p.plan)) {
+        entry.deleted = [...deleted.values()].flat().filter((d) => d.series === series);
         entry.supersedesIds = {};
         for (const o of storedOwn) {
           if (o.series === series && !o.keep)
@@ -267,14 +259,16 @@
       const page = MS()
         .ownRecords()
         .map((r) => ({ id: String(r.id), ...versionOf(r) }));
-      const deleted = new Set();
-      const here = (v) => {
+      const deleted = new Map(); // note -> [{series, id, token}]: what a save carries out
+      const here = (v, series) => {
         const same = page.filter((p) => p.root === v.root);
         const p = same.find((x) => relation(x.h, v.h) === "same") || same.find((x) => relation(x.h, v.h) === "after");
         if (p) return p.id;
         const note = ledger.deletionOf(v);
+        // Deleted in a save already: the save that kept it didn't know.
+        if (!note && Versions.deletionsOf(v, found.gone, ledger.notes()).length) return `-${v.root}`;
         if (!note) return null;
-        if (!note.saved) deleted.add(note);
+        if (!note.saved) deleted.set(note, [...(deleted.get(note) || []), { series, id: v.id, token: v.token }]);
         return `-${v.root}`;
       };
       const objects = new Map();
@@ -282,23 +276,22 @@
         if (!found.inForce.includes(o.sop)) continue;
         const versions = found.there.filter((v) => v.sops[0] === o.sop);
         const ids = versions.map((v) => {
-          const id = here(v);
+          const id = here(v, o.series);
           if (id !== null) return id;
           const by = found.there
             .filter((w) => w.root === v.root && relation(w.h, v.h) === "after")
-            .map(here)
+            .map((w) => here(w, o.series))
             .find((x) => x !== null);
           return by === undefined ? null : by;
         });
         if (ids.includes(null)) continue;
         const raw = (o.records && Array.isArray(o.records.measurements) ? o.records.measurements : []).length;
-        // A deletion, with nothing left of its series: it is replaced when what it deleted is shown, or was made,
-        // again.
+        // A deletion, with nothing left of its series: it is replaced when what it deleted was made again.
         const back = () =>
           found.gone.some(
             (g) => g.sops.includes(o.sop) && page.some((p) => p.root === g.root && relation(p.h, g.h) === "after"),
           );
-        if (!raw && !found.heads.some((v) => v.again && v.record.seriesUid === o.series) && !back()) continue;
+        if (!raw && !back()) continue;
         objects.set(o.sop, { ids, keep: raw > versions.length });
       }
       return { found, objects, deleted };
@@ -427,9 +420,6 @@
             MS().applyStored(map, c.user);
             for (const id of now.keys())
               if (map[id] && made.some((m) => m.sop === map[id]) && hist.has(id)) sure.set(id, hist.get(id));
-            MS().replaceOwn(
-              new Map([...now].filter(([id, r]) => r.again && map[id]).map(([, r]) => [r.id, { again: false }])),
-            );
             // What this session stored, and the old objects a failed group left current.
             if (!carry.has(c.user)) carry.set(c.user, new Map());
             if (!carryIds.has(c.user)) carryIds.set(c.user, new Map());
@@ -441,7 +431,8 @@
               for (const sop of m.supersedes) replaced.add(sop);
               sessionOf(c.user).set(m.sop, { sop: m.sop, marker: m.marker, records: m.records });
             }
-            for (const n of p.deleted) n.saved = true;
+            // A deletion is carried out once an object of its series' save is stored: each of them says it.
+            for (const [n, list] of p.deleted) if (list.some((d) => seriesStored.has(d.series))) n.saved = true;
             for (const series of seriesStored) {
               const failed = made.filter((m) => m.series === series && !stored.has(m.sop)).flatMap((m) => m.supersedes);
               const current = [...failed, ...(keptBySeries.get(series) || [])].filter((sop) => !replaced.has(sop));
@@ -506,19 +497,15 @@
         const left = new Set([...(carry.get(me()) || new Map()).values()].flat());
         const { found } = accounted(host.currentMetadata(), me());
         const bySeries = new Map();
+        // Only those that show something: one whose every version has a later one doesn't make two.
+        const shows = (o) => found.heads.some((v) => v.sops.includes(o.sop));
         for (const o of found.objects) {
-          if (!found.inForce.includes(o.sop) || !o.versions.length || left.has(o.sop)) continue;
+          if (!found.inForce.includes(o.sop) || !shows(o) || left.has(o.sop)) continue;
           bySeries.set(o.series, [...(bySeries.get(o.series) || []), o]);
         }
         const beside = [...bySeries.values()].filter((list) => new Set(list.map(saveIdOf)).size > 1).flat();
         return { n: new Set(beside.map(saveIdOf)).size, sops: beside.map((o) => o.sop) };
       },
-      // What the user had deleted and is shown again, as another save has it: [{key, what}].
-      again: () =>
-        MS()
-          .ownRecords()
-          .filter((r) => r.again)
-          .map((r) => `${rootOf(r.id)}\n${lastOf(versionOf(r).h)}\n${r.gsps}`),
       // What other windows know, from the draft: their later version of what is unsaved here is taken over, and what
       // they deleted of it goes; a deletion that was taken back there is here too. Their own new work isn't brought in.
       // part: the draft's, or nothing; said: its notes. -> {changed, deleted, reload: the study has something that

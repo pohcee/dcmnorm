@@ -62,7 +62,8 @@
  *     Unticked, the SR supersedes the user's current report PDF instead (an older PDF would misrepresent the report).
  *   part = {name, dirty() -> {savable: boolean | number, unsavable?: number}, build(ctx) -> {objects, skipped, onStored(
  *     {stored: [sop], failed: [{sopInstanceUid, error}]})}, draft() -> unknown,
- *     restore(draft, {gone: its notes, clean: only as it was sent, so newer work in the study wins}), skipped?() -> [{id, reason}]}
+ *     restore(draft, {gone: its notes, clean: only as it was sent, so newer work in the study wins}),
+ *     skipped?() -> [{id, reason}]}
  *     ctx = {facts, metadata, user, by, now, saveId}; user is the identity key (the marker's user, and the GSPS records' `by`),
  *     by the display name (the report record's `by`, shown as "Saved ... by <name>").
  *     optional, for what is on its way: sent(item) (an object of an earlier session that is on its way is the last one
@@ -72,8 +73,8 @@
  *     user's deletions, and saved versions whose history the study can't tell), restoreGone(notes) (those of a draft),
  *     settled() -> [{root, h}] (what is saved, or deleted: a draft's version that it is later than is done with),
  *     meet(written, notes, previousReport) (what another window has written to the draft: where this one's is what that
- *     was made from, it is taken over), several() -> {n, sops} (how many saves are in force beside each other), again()
- *     (what the user deleted and another save still has), withheld(only) -> why the part isn't saved now ("": it is).
+ *     was made from, it is taken over), several() -> {n, sops} (how many saves that show something are in force beside
+ *     each other), withheld(only) -> why the part isn't saved now ("": it is).
  *     optional, for the study and the user: hydrate(metadata, {first}) (the study's metadata is loaded or changed;
  *     first: the first load) and onUser(key, previous) (the user became known or changed).
  *     On a name change the previous user's unsaved work (measurements, key image list, report) goes to their own draft
@@ -1484,27 +1485,6 @@
         mp.several(),
         (n) =>
           `Measurements of ${n} saves are shown together; some may be older: delete what no longer holds, then save`,
-      );
-    // What was deleted, and another save in force still has.
-    const again = (keys, noun, who) => {
-      const n = news(keys.map((key) => `again\n${noun}\n${key}`));
-      if (n)
-        said.push(
-          `${plural(n, noun)} ${who} deleted ${n === 1 ? "is" : "are"} shown again: ` +
-            `another save has ${n === 1 ? "it" : "them"}`,
-        );
-    };
-    if (mp) again(mp.again(), "measurement", "you");
-    if (kp) again(kp.again(), "key image", "you");
-    const MS = measurementSave();
-    const theirs = (MS && typeof MS.studyRecords === "function" ? MS.studyRecords() : []).filter(
-      (r) => r.readOnly && r.again && r.owner,
-    );
-    for (const owner of new Set(theirs.map((r) => r.owner)))
-      again(
-        theirs.filter((r) => r.owner === owner).map((r) => `${r.id}\n${r.gsps}`),
-        "measurement",
-        `that ${owner}`,
       );
     if (!said.length) return;
     const keep = !!c.status && (after || c.status === c.failedLine || c.status === c.openLine);
@@ -3099,7 +3079,7 @@
       newerShown: false,
       expired: false, // the stored draft has an entry of which nothing is left to keep
       readingAgain: false, // showStudyAgain runs
-      // The objects in force beside others, and what is shown again, that the reader was told of.
+      // The objects in force beside others that the reader was told of.
       toldSeveral: new Set(),
       // The registrations in force that the reader has seen, or was told of: a new one of the pair replaces them.
       regSeen: new Set(),

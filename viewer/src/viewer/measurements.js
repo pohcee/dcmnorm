@@ -566,15 +566,10 @@
       ? records.filter((r) => of(r) === of(record)).length
       : 1;
   };
-  /**
-   * What a record's row and label say beside its value: "one of 2 versions" where `records` have another version of it,
-   * and that it was deleted and is shown again, as another save still has it (record.again). "": nothing.
-   */
+  /** "one of 2 versions" for a record of which `records` have another version (record.versionOf), else "". */
   function versionNote(record, records) {
     const n = versionCount(record, records);
-    return [n > 1 ? `one of ${n} versions` : "", record.again ? "deleted, but another save has it" : ""]
-      .filter(Boolean)
-      .join(", ");
+    return n > 1 ? `one of ${n} versions` : "";
   }
 
   // Records for every study open in this viewer, in creation order. Listeners get (event, record):
@@ -1335,7 +1330,7 @@
     // Of a measurement with several versions (record.versionOf), each says so on its label.
     _versionNotes() {
       const all = this.store() ? this.store().list() : [];
-      return all.some((r) => r.versionOf || r.again) ? (r) => versionNote(r, all) : null;
+      return all.some((r) => r.versionOf) ? (r) => versionNote(r, all) : null;
     }
 
     // Tile mode: each cell's records (and the drawing or drag on its image) in the cell's own <g>, clipped to the cell.

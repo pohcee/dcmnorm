@@ -202,8 +202,12 @@ function factsModality(facts) {
  *          emptyImages?: object[], instanceNumber: number, now: Date, by?: string, user?: string, marker: object}} args
  *   measurements: drawable (measurementGspsSkip null), all in `imageSeriesUid`, sharing their rescale/photometric.
  *   marker: {user, set, supersedes, savedAt, empty?} (common.js privateMarker).
+ *   deleted: [{id, token}]: what the save deletes of the series' measurements, in every object of the save for it.
  */
-export function buildMeasurementGsps({ facts, saveId, imageSeriesUid, seriesInstanceUid, measurements, emptyImages, instanceNumber = 1, now, by, user, marker }) {
+export function buildMeasurementGsps({
+  facts, saveId, imageSeriesUid, seriesInstanceUid, measurements, emptyImages, instanceNumber = 1, now, by, user,
+  marker, deleted,
+}) {
   const hasEmpty = Array.isArray(emptyImages) && emptyImages.length > 0;
   if (!Array.isArray(measurements) || (!measurements.length && !hasEmpty)) throw new Error("buildMeasurementGsps: no measurements");
   const when = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
@@ -318,6 +322,9 @@ export function buildMeasurementGsps({ facts, saveId, imageSeriesUid, seriesInst
     by: ownerOf(user, by),
     series: imageSeriesUid,
     measurements: measurements.map(storedRecord),
+    ...(Array.isArray(deleted) && deleted.length
+      ? { deleted: deleted.map(({ id, token }) => ({ id: String(id), token: String(token) })) }
+      : {}),
   });
   if (marker) privateMarker(ds, marker);
   return { kind: "gsps", dataset: ds, sopInstanceUid, seriesInstanceUid, imageSeriesUid };
@@ -364,6 +371,7 @@ function supersedesByGroup(supersedes, idsBySop, groups) {
  *            skipped: Array<{id: string, reason: string}>,
  *            later: Array<(stored: Set<string>) => {object, kept: string[]}>}}   kept: the spanning old objects it leaves current
  */
+// A plan entry's `deleted` ([{id, token}]: what the save deletes of the series) goes into each of its objects.
 export function planMeasurementGsps({ facts, metadata, saveId, plan, by, user, now }) {
   const when = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
   const savedAt = when.toISOString();
@@ -382,7 +390,9 @@ export function planMeasurementGsps({ facts, metadata, saveId, plan, by, user, n
   for (const [imageSeriesUid, entry] of Object.entries(isObj(plan) ? plan : {})) {
     const supersedes = (entry && Array.isArray(entry.supersedesSops) ? entry.supersedesSops : []).filter((s) => typeof s === "string" && s);
     const marker = { user: ownerOf(user, by), set: `gsps:${imageSeriesUid}`, supersedes, savedAt };
-    const common = { facts, saveId, imageSeriesUid, now: when, by, user };
+    // What the save deletes of the series goes with every one of its objects: one that is stored alone says it too.
+    const deleted = entry && Array.isArray(entry.deleted) ? entry.deleted : [];
+    const common = { facts, saveId, imageSeriesUid, now: when, by, user, deleted };
     const groups = new Map(); // rescaleKey -> measurements[]
     const list = entry && Array.isArray(entry.measurements) ? entry.measurements : [];
     for (const m of list) {

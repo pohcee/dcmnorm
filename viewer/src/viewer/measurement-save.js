@@ -299,6 +299,10 @@
         at,
         m,
       })),
+      // What its save deleted of the series (in each object of the save, as one may be stored without the others).
+      deleted: (records && Array.isArray(records.deleted) ? records.deleted : [])
+        .filter((d) => d && typeof d.id === "string" && typeof d.token === "string")
+        .map((d) => ({ root: Versions.rootOf(d.id), token: d.token })),
     };
   }
 
@@ -329,7 +333,6 @@
       v.record = { ...v.record, id };
       if (id === v.root) delete v.record.versionOf;
       else if (count.get(v.root) > 1) v.record.versionOf = v.root;
-      if (v.again) v.record.again = true;
     }
     return heads;
   }
@@ -618,8 +621,7 @@
           continue;
         }
         there.splice(there.indexOf(r), 1);
-        if (!!r.again !== !!v.again || !v.sops.includes(r.gsps))
-          s.update(r.id, { again: !!v.again, gsps: v.sops[0] }, { silent: true });
+        if (!v.sops.includes(r.gsps)) s.update(r.id, { gsps: v.sops[0] }, { silent: true });
       }
       for (const r of there) {
         if (!listed.has(r.gsps)) continue;
@@ -669,7 +671,6 @@
         if (!ctx || ctx.restoring || !record || record.readOnly || record.space === "slide" || record.studyUid !== ctx.studyUid) return;
         // An edit makes a stored record unsaved again (its GSPS no longer shows it as it is).
         if (event === "update" && record.gsps) record.gsps = null;
-        if (event === "update" && record.again) record.again = false;
         if (event === "remove") ctx.removed.set(record.id, record);
         else ctx.removed.delete(record.id);
         // The save hook (src/viewer/hooks.js): study-save.js keeps the draft from it.

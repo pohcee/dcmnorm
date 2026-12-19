@@ -50,7 +50,6 @@
     let titleHist = [];
     const ledger = Versions.createLedger();
     const since = new Map(); // a saved key image's note -> when it was first made (ms)
-    let again = new Set(); // the keys that the user had deleted and another save has
     // The list and the title as they were when last looked at: what is other since is the user's change.
     let settled = { keys: new Set(), title: DEFAULT_KOS_TITLE };
     const look = () => ({ keys: new Set(KI().items().map(host.keyOf)), title: titleOf(KI().title()) });
@@ -73,13 +72,7 @@
       }
       for (const k of settled.keys) {
         if (now.keys.has(k)) continue;
-        let h = historyOf(k);
-        // Shown again after it had been deleted: this deletion is another one.
-        if (again.delete(k))
-          h = Versions.extend(
-            deletions(k).reduce((all, d) => Versions.join(d, all), h),
-            KEY,
-          );
+        const h = historyOf(k);
         ledger.remove(k, h, Date.now());
         hist.delete(k);
       }
@@ -180,11 +173,11 @@
       if (!base || base.empty || !same(keys, base.keys) || titleOf(KI().title()) !== base.title) return true;
       return part.several().n > 1 || tombstonesOver(metadata).length > 0;
     }
-    // The tombstones in force of which something is shown, or was made, again.
+    // The tombstones in force of which something was made again.
     const tombstonesOver = (metadata) => {
       const { inForce, gone } = lineage(metadata);
       const back = gone.some((g) => settled.keys.has(g.root) && relation(historyOf(g.root), g.h) === "after");
-      if (!back && ![...again].some((k) => settled.keys.has(k))) return [];
+      if (!back) return [];
       const empty = host
         .objectsApi()
         .ownObjects(metadata, me(), "kos")
@@ -226,7 +219,6 @@
       for (const o of list) known.add(o.sop);
       const now = lineage(metadata);
       if (!news) {
-        shownAgain(base, now);
         tick(base);
         ledger.settle(now.heads, now.gone);
         return;
@@ -247,10 +239,11 @@
         );
       const stays = follows && (found || !base || base.empty) ? [] : items.filter((r) => !over(host.keyOf(r)));
       const shown = new Map(items.map((r) => [host.keyOf(r), r]));
+      // Not what a saved deletion names, also where a KOS that didn't know of it kept it.
       const comes = (found ? found.items : []).filter((r) => {
         const k = KI().refKey(r);
         const v = now.heads.find((x) => x.root === k);
-        return !ledger.hides({ root: k, h: v ? v.h : [KEY] });
+        return (v || !now.there.some((x) => x.root === k)) && !ledger.hides({ root: k, h: v ? v.h : [KEY] });
       });
       const have = new Set(comes.map(KI().refKey));
       KI().setItems([
@@ -264,30 +257,11 @@
       settle();
       for (const v of now.heads)
         if (settled.keys.has(v.root)) hist.set(v.root, hist.has(v.root) ? Versions.join(hist.get(v.root), v.h) : v.h);
-      shownAgain(base, now);
       tick(base);
       ledger.settle(now.heads, now.gone);
       if (!clean || beside) host.scheduleDraft();
       knownSop = baseSop;
       priorBase = base && !base.empty ? base : null;
-    }
-    function shownAgain(base, { heads, gone }) {
-      const was = again;
-      again = new Set(
-        heads
-          .filter(
-            (v) =>
-              v.again &&
-              settled.keys.has(v.root) &&
-              base &&
-              !base.empty &&
-              base.keys.has(v.root) &&
-              (was.has(v.root) ||
-                Versions.deletionsOf(v, gone, ledger.notes()).some((d) => relation(historyOf(v.root), d) !== "after")),
-          )
-          .map((v) => v.root),
-      );
-      if (typeof KI().setAgain === "function" && (was.size || again.size)) KI().setAgain([...again]);
     }
 
     const part = {
@@ -341,15 +315,6 @@
           onStored(result) {
             if (!result.stored.includes(built.sopInstanceUid)) return;
             note();
-            const shownTwice = new Set([...again].filter((k) => keys.has(k)));
-            for (const k of shownTwice)
-              hist.set(
-                k,
-                Versions.extend(
-                  deletions(k).reduce((all, d) => Versions.join(d, all), historyOf(k)),
-                  KEY,
-                ),
-              );
             knownSop = built.sopInstanceUid;
             stored = {
               sop: built.sopInstanceUid,
@@ -364,8 +329,6 @@
             priorBase = stored.empty ? null : stored;
             const now = lineage(host.currentMetadata());
             ledger.settle(now.heads, now.gone);
-            again = new Set([...again].filter((k) => !shownTwice.has(k)));
-            if (shownTwice.size && typeof KI().setAgain === "function") KI().setAgain([...again]);
             KI().setStored(Object.fromEntries(tickKeys.map((k) => [k, built.sopInstanceUid])));
           },
         };
@@ -442,7 +405,6 @@
         if (here && !here.empty && !sops.includes(here.sop)) sops.push(here.sop);
         return { n: sops.length, sops };
       },
-      again: () => [...again],
       // As for measurements: key images of a draft that another window has deleted, and those whose deletion was taken
       // back there.
       meet(given, said) {
@@ -533,7 +495,7 @@
           stored = null;
           knownSop = null;
           priorBase = null;
-          for (const kept of [hist, known, session, since, again]) kept.clear();
+          for (const kept of [hist, known, session, since]) kept.clear();
           ledger.clear();
           titleHist = [];
           KI().setItems([]);

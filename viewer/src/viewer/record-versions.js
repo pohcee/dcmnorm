@@ -194,8 +194,9 @@
   // ---- stored objects ----
 
   /**
-   * One person's stored objects [{sop, save, supersedes: [sop], versions: [{root, token, at?, ...}]}], replaced ones
-   * and tombstones too -> {heads, gone, inForce, there, named}.
+   * One person's stored objects [{sop, save, supersedes: [sop], versions: [{root, token, at?, ...}], deleted?: [{root,
+   * token}]}], replaced ones and tombstones too -> {heads, gone, inForce, there, named}. deleted: what the object's
+   * save deleted, wherever that was (each object of a save says it all).
    *   heads: the versions in the objects that nothing names as superseded [{...version, h, sops: the objects it is in,
    *     again}], but for those that another one was made from. again: a save that is in force has deleted it, and this
    *     one didn't know.
@@ -257,6 +258,17 @@
         step.state.versions.set(root, next.versions);
         step.state.gone.set(root, next.gone);
       }
+      // What the save says it deleted, also of objects that it doesn't name (its object for them may not be stored).
+      for (const { root, token } of step.objects.flatMap((o) => (Array.isArray(o.deleted) ? o.deleted : []))) {
+        if (step.state.versions.has(root) && step.state.versions.get(root).has(token)) continue;
+        const list = step.state.gone.get(root) || [];
+        if (list.some((h) => lastOf(h) === `-${token}`)) continue;
+        const holder = objects.find(
+          (o) => stepOf.get(o.sop) !== step && o.versions.some((v) => v.root === root && v.token === token),
+        );
+        const states = holder && stateOf(stepOf.get(holder.sop)).versions.get(root);
+        step.state.gone.set(root, [...list, deleted((states && states.get(token)) || [token])]);
+      }
       return step.state;
     };
     const there = [];
@@ -274,11 +286,12 @@
         for (const h of list) gone.push({ root, h: told(h, notesOf(notes, root)), sops: here.map((o) => o.sop) });
       }
     }
+    // A saved deletion hides the version that it names wherever it is, also in a save that kept it unchanged without
+    // knowing of the deletion: keeping is no decision about it. A version made after it, or beside it, stays.
     const heads = mergeVersions(there, null, (first, other) => ({
       ...(String(other.at || "") > String(first.at || "") ? other : first),
       sops: [...first.sops, ...other.sops],
-    }));
-    for (const v of heads) v.again = deletionsOf(v, gone, notes).length > 0;
+    })).filter((v) => !deletionsOf(v, gone, notes).length);
     return { heads, gone, inForce, there, named };
   }
 

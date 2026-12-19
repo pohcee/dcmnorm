@@ -10,7 +10,9 @@ const K = require("./save-kit.js");
 const { SER, SOP, tick, markerOfObj, recordsOfObj, kiRef } = K;
 
 // Those that found a fault each before it was mended, and the first few.
-const SEEDS = [1, 2, 3, 4, 5, 6, 8, 12, 14, 20, 44, 48, 50, 51, 65, 67, 73, 75, 87, 120, 145, 147, 160, 163, 195, 6111, 6441, 6784];
+const SEEDS = [
+  1, 2, 3, 4, 5, 6, 8, 12, 14, 20, 44, 48, 50, 51, 65, 67, 73, 75, 87, 120, 145, 147, 160, 163, 195, 6111, 6441, 6784,
+];
 const [FROM, TO] = (process.env.DV_SAVE_SEEDS || "").split("-").map(Number);
 const STEPS = 22;
 const TRACE = !!process.env.DV_SAVE_TRACE;
@@ -281,7 +283,7 @@ async function play(seed) {
         (w) => {
           const one = w.deleted.pop();
           if (!one || marks(w).some((r) => r.id === one.record.id)) return "";
-          const { versionOf: _, again: __, ...record } = one.record; // eslint-disable-line no-unused-vars
+          const { versionOf: _, ...record } = one.record; // eslint-disable-line no-unused-vars
           w.v.store.add(record);
           set(w, model.make(rootOf(record.id), says(record), [one.node]));
           return `${record.id}@${says(record)}`;
@@ -360,7 +362,8 @@ async function play(seed) {
             only || w.edited || !reports.length,
             `${context()}${w.name} saved a report that wasn't written there: ${reports}`,
           );
-          return `${only ? "the report only " : ""}${sent.map((o) => `${what(o)} ${pending.some((p) => p.o === o) ? "queued" : study.includes(o) ? "stored" : "refused"}`).join("; ")}`;
+          const how = (o) => (pending.some((p) => p.o === o) ? "queued" : study.includes(o) ? "stored" : "refused");
+          return `${only ? "the report only " : ""}${sent.map((o) => `${what(o)} ${how(o)}`).join("; ")}`;
         },
       ],
       [
@@ -414,8 +417,10 @@ async function play(seed) {
     const what = (o) => {
       const m = markerOfObj(o);
       if (m.empty) return `${m.set.split(":")[0]} (none)`;
-      if (m.set === "kos")
-        return `kos ${JSON.stringify(o.dataset["0040A730"] ? (JSON.stringify(o.dataset).match(/1\.2\.826\.0\.1\.3680043\.10\.1512\.1\.\d\.\d"/g) || []).length : 0)}`;
+      if (m.set === "kos") {
+        const refs = JSON.stringify(o.dataset).match(/1\.2\.826\.0\.1\.3680043\.10\.1512\.1\.\d\.\d"/g) || [];
+        return `kos ${JSON.stringify(o.dataset["0040A730"] ? refs.length : 0)}`;
+      }
       const r = recordsOfObj(o);
       return r.measurements
         ? `gsps ${r.measurements.map((x) => `${x.id}@${says(x)}`).join(",")}`
@@ -454,7 +459,7 @@ async function play(seed) {
     }
     function shown(w) {
       return [
-        ...marks(w).map((r) => `${r.id}@${says(r)}${r.again ? " again" : ""}`),
+        ...marks(w).map((r) => `${r.id}@${says(r)}`),
         ...keys(w).map((k) => `key ${k.slice(-4)}`),
         JSON.stringify(w.v.view.findings),
         ...others(w).map((o) => `beside "${o.findings}"`),
@@ -489,27 +494,18 @@ async function play(seed) {
           const state = model.state(name, one);
           const r = here.find((x) => says(x) === one);
           if (state === "there") assert.ok(r, `${context()}${name}@${one} is lost`);
-          if (state === "over" && r) {
+          if (state === "over")
             assert.ok(
-              r.again && model.deleted(name, one),
+              !r,
               `${context()}${name}@${one} was ${model.deleted(name, one) ? "deleted" : "replaced"} and is back`,
             );
-            assert.ok(
-              w.v.status.some((t) => /you deleted/.test(t)),
-              `${context()}nothing says that ${name}@${one} is shown again`,
-            );
-          }
         }
       }
       for (const sop of Object.values(SOP())) {
         const state = unsure.has(sop) ? "either" : model.state(sop, "key");
         const here = keys(w).includes(sop);
         if (state === "there" && !here) assert.ok(inAnother(sop), `${context()}key image ${sop.slice(-4)} is lost`);
-        if (state === "over" && here)
-          assert.ok(
-            w.v.status.some((t) => /you deleted/.test(t)),
-            `${context()}key image ${sop.slice(-4)} was deleted and is back`,
-          );
+        if (state === "over") assert.ok(!here, `${context()}key image ${sop.slice(-4)} was deleted and is back`);
       }
       const texts = [w.v.view.findings, ...others(w).map((o) => o.findings)].filter(Boolean);
       // (With other measurements in it a text is another report.)
@@ -550,7 +546,6 @@ async function play(seed) {
       last.v.report.choose(o.key, "keep");
       model.make("report", last.v.view.findings, from);
     }
-    for (const r of marks(last).filter((x) => x.again)) last.v.store.remove(r.id);
     await last.v.SS.save();
     if (last.v.SS.state().dirty.report) await last.v.SS.save({ only: ["report"] });
     note(`saved: ${shown(last)}`);
