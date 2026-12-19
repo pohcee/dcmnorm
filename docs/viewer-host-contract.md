@@ -565,8 +565,9 @@ onStatus?(listener: (s: { sopInstanceUid: string; state: "stored" | "failed"; er
 - The objects are in the draft before `store()` is called, and `store()` gets copies of the bytes. An answer or a status that comes
   after the study was closed goes into the draft that is there. A failure of another user's object goes into that user's draft.
 - **Which objects are in force** is said by the `supersedes` in the viewer's markers, never by a time. Two computers that saved
-  without knowing of each other leave two objects in force. Of measurements both are shown, and the next save replaces both with one
-  object; of key images, reports and registrations the newest is shown, the reader is told once, and the next save replaces all. So
+  without knowing of each other leave two objects in force. Of measurements both are shown, a mark changed in both as two
+  versions, and the next save replaces both with one object; of key images and registrations the newest is shown, the reader is
+  told once, and the next save replaces all; of reports the reader is shown both texts and chooses before anything is saved. So
   a host must not leave out "older" objects of the viewer on its own: it lists what it has (§3.1).
 - Closing with something unsaved asks first. Closing with something queued doesn't have to. After `revoked` nobody is asked (§3).
 
@@ -575,10 +576,11 @@ onStatus?(listener: (s: { sopInstanceUid: string; state: "stored" | "failed"; er
 `saveDraft` / `loadDraft` as today: work not yet saved, per user and study. The host treats a draft as opaque, so its format has a
 version, and a newer viewer can read an older one. An older viewer leaves a newer draft alone.
 
-Several viewers may have one draft open. What each of them changed or deleted is told by counters in the draft, not by the clock, so
-no edit is lost and no deletion undone. The viewer reads the draft, merges and writes: a store that is shared between computers
-should give `loadDraft` what was last written. A draft may hold only what is remembered of deletions (for 7 days): it isn't a sign
-of unsaved work.
+Several viewers may have one draft open. Every unsaved change in it names the version it was made from, and a deletion names
+the version it deleted, so what came after what is told without the clock: no edit is lost and no deletion undone, and of two
+changes that don't know of each other both are kept. The viewer reads the draft, merges and writes: a store that is shared
+between computers should give `loadDraft` what was last written. A draft may hold only what is remembered of deletions (for 7
+days): it isn't a sign of unsaved work.
 
 Until a queued object is settled the draft has it too (as long as §10.1 says). If no draft can be written, the save goes on and the
 reader is told to keep the viewer open. `saveDraft` and `loadDraft` should settle: one that doesn't is waited for at most 5 seconds.
