@@ -2,6 +2,7 @@ const { test, expect } = require("./fixtures");
 const { storagePage } = require("./storage-page");
 const { hostPage, expectImage } = require("./host-page");
 const { openFiles, repoFile } = require("./write-helpers");
+const { addStation, surfacePage } = require("./station");
 
 // What the page says while a host's study comes in, and what a reader can do where something failed: the status bar, the line
 // and the reason on each series, the pane's note, "Try again". The words themselves: test/load-status.test.js.
@@ -82,9 +83,10 @@ test("a series whose files can't be read says why, in the list and on the pane, 
   await stopPolls(page);
   await expect(status(page)).toHaveText("7 of 7 images failed");
   await expect(status(page)).toHaveClass(/label-danger/);
-  await expect(failure(page, 0)).toContainText("the disk is busy. Trying again.");
+  // Beside its own "Try again" the reason doesn't also say that it is tried again.
+  await expect(failure(page, 0)).toHaveText(/^the disk is busy\s*Try again$/);
   await expect(line(page, 0)).toBeHidden();
-  await expect(note(page)).toHaveText("Image 1 of 5 could not be loaded: the disk is busy. Trying again.");
+  await expect(note(page)).toHaveText("Image 1 of 5 could not be loaded: the disk is busy");
   // One button on the pane: beside what it is about.
   await expect(pane(page).locator(".try-again:visible")).toHaveCount(1);
   await expect(pane(page).locator(".viewer-again")).toBeVisible();
@@ -107,12 +109,12 @@ test("a series whose files can't be read says why, in the list and on the pane, 
   for (const part of [".viewer-again", ".hud-failure", ".viewer-not-here"]) await expect(pane(page).locator(part)).toBeHidden();
 });
 
-test("what the host calls failed has its reason and no button: only the host can bring it", async ({ page }) => {
+test("what the host refuses has its reason and no button: asking again can't change it", async ({ page }) => {
   await storagePage(page);
   await page.evaluate(async () => {
     const s = window.__s;
     await s.arrive(s.made.objects.filter((o) => o !== s.made.stack[1]).map((o) => o.sop));
-    s.study.fail(s.made.stack[1].sop, { message: "the archive has no such image", retrying: false });
+    s.study.fail(s.made.stack[1].sop, { code: "DV_ACCESS_DENIED", message: "the archive has no such image", retrying: false });
     await s.open();
   });
   await expect.poll(() => level(page)).toBe(40);
@@ -325,4 +327,195 @@ test("no timings and no cache until the reader turns Diagnostics on, and it cove
   await turn();
   await expect(panel).toBeHidden();
   expect(await page.evaluate(() => JSON.stringify({ ...localStorage }))).not.toContain("iagnost");
+});
+
+// ---- small viewers --------------------------------------------------------------------------------------------------------------
+
+// Where the viewer is small: an element of 600x400 in a large window, or a window of 600x400. `layout`: the panes'.
+const SMALL = [
+  { name: "an element of 600x400 in a large window", viewport: { width: 1440, height: 900 }, css: "#viewer { width: 600px; height: 400px; }" },
+  { name: "a window of 600x400", viewport: { width: 600, height: 400 }, css: "" },
+];
+const smallPage = async (page, where) => {
+  await page.setViewportSize(where.viewport);
+  await storagePage(page, { assets: { "size.css": `html, body { height: 100%; margin: 0; } #viewer { height: 100%; } ${where.css}` } });
+};
+const boxesOf = (page, selector) =>
+  page.locator(`#viewer ${selector}`).evaluateAll((els) =>
+    els.filter((el) => el.getClientRects().length && getComputedStyle(el).visibility !== "hidden").map((el) => {
+      const r = el.getBoundingClientRect();
+      return { name: el.className || el.id, x: r.x, y: r.y, w: r.width, h: r.height };
+    }),
+  );
+const meets = (a, b) => a.x < b.x + b.w - 0.5 && b.x < a.x + a.w - 0.5 && a.y < b.y + b.h - 0.5 && b.y < a.y + a.h - 0.5;
+// Pairs of boxes, one of `ours` and one of `theirs`, that lie on each other.
+const overlaps = (ours, theirs) => ours.flatMap((a) => theirs.filter((b) => meets(a, b)).map((b) => `${a.name} on ${b.name}`));
+const openDiagnostics = async (page) => {
+  const info = page.locator("#viewer #btn-info-select > button");
+  if (!(await info.isVisible())) await page.locator("#viewer #btn-toolbar-more").click();
+  await info.click();
+  await page.locator("#viewer #btn-diagnostics").click();
+};
+
+for (const where of SMALL) {
+  for (const layout of ["1x1", "2x2"]) {
+    test(`Diagnostics in ${where.name}, ${layout}: the panes keep their room, and it covers nothing`, async ({ page }) => {
+      await smallPage(page, where);
+      await page.evaluate(async () => {
+        const s = window.__s;
+        await s.arrive(s.made.objects.map((o) => o.sop));
+        await s.open();
+      });
+      await expect.poll(() => level(page)).toBe(40);
+      await page.evaluate((l) => window.DV.viewportGrid.setLayout(l), layout);
+      await page.waitForTimeout(300);
+      const before = await boxesOf(page, ".viewport-pane");
+      await openDiagnostics(page);
+      const panel = page.locator("#viewer #diagnostics-panel");
+      await expect(panel).toBeVisible();
+      await expect(panel).toContainText(/Headers \d+ ms/);
+      await page.waitForTimeout(300);
+      const after = await boxesOf(page, ".viewport-pane");
+      expect(after.map((b) => Math.round(b.h)), "the panes' heights").toEqual(before.map((b) => Math.round(b.h)));
+      expect(Math.min(...after.map((b) => b.h))).toBeGreaterThan(30);
+      const it = await boxesOf(page, "#diagnostics-panel");
+      expect(overlaps(it, [...after, ...(await boxesOf(page, "#patient-info-bar, .viewer-statusbar"))])).toEqual([]);
+    });
+  }
+}
+
+for (const where of SMALL) {
+  test(`what failed in ${where.name}, 2x2: the pane says less and covers no control, the list says it all`, async ({ page }) => {
+    await smallPage(page, where);
+    await breakReads(page);
+    await page.evaluate(async () => {
+      const s = window.__s;
+      await s.arrive(s.made.objects.map((o) => o.sop));
+      await s.open();
+    });
+    await stopPolls(page);
+    await expect(status(page)).toHaveText("7 of 7 images failed");
+    await page.evaluate(() => window.DV.viewportGrid.setLayout("2x2"));
+    await page.waitForTimeout(500);
+    const ours = ".viewport-pane :is(.viewer-not-here, .viewer-again, .hud-failure, .hud-arrival, .hud-alert)";
+    const theirs = ".viewport-pane :is(button:not(.try-again):not(.hud-alert), .hud-title, .hud-patient), #patient-info-bar, .viewer-statusbar";
+    expect(overlaps(await boxesOf(page, ours), await boxesOf(page, theirs))).toEqual([]);
+    // What the pane leaves out is in its alert, and in the list.
+    const alert = pane(page).locator(".hud-alert");
+    await expect(alert).toBeVisible();
+    await expect(alert).toHaveAttribute("aria-label", /^Image 1 of 5 could not be loaded: the disk is busy\. Series incomplete: 0 of 5 images, 5 failed\. Try again$/);
+    await expect(alert).toHaveAttribute("title", /the disk is busy/);
+    await expect(failure(page, 0)).toContainText("the disk is busy");
+    await page.evaluate(() => { window.__s.broken = false; });
+    await alert.click();
+    await expect.poll(() => level(page)).toBe(40);
+    await expect(alert).toBeHidden();
+  });
+}
+
+test("a header corrected when all is here: nothing says the study is incomplete, nothing counts back, nothing is read aloud", async ({ page }) => {
+  await storagePage(page);
+  await page.evaluate(async () => {
+    const s = window.__s;
+    await s.arrive(s.made.objects.map((o) => o.sop));
+    await s.open();
+  });
+  await expect.poll(() => level(page)).toBe(40);
+  await page.evaluate(() => window.DV.viewportGrid.setLayout("2x2"));
+  await expect(status(page)).toBeHidden();
+  const seen = await page.evaluate(async () => {
+    const s = window.__s;
+    const seen = new Set();
+    const look = () => {
+      for (const el of document.querySelectorAll("#viewer :is(#arrival-status, .hud-arrival, .thumb-arrival, .thumb-progress, .study-panel-arrival, #load-announced)")) {
+        if (!el.hidden && el.textContent.trim()) seen.add(el.textContent.trim());
+        if (el.matches(".thumb-progress") && !el.hidden) seen.add("a line");
+      }
+    };
+    const watch = new MutationObserver(look);
+    watch.observe(document.getElementById("viewer"), { subtree: true, childList: true, characterData: true, attributes: true });
+    let give;
+    const held = new Promise((resolve) => (give = resolve));
+    s.study.before = async (call) => { if (call === "headers") await held; };
+    const [first] = s.made.stack;
+    s.study.header(first.sop, { ...first.header, "00081030": { vr: "LO", Value: ["CORRECTED"] } });
+    const source = window.DV.studySource;
+    for (let i = 0; i < 100 && !(source.studyState(s.made.studyUid).renewing > 0); i += 1) await new Promise((r) => setTimeout(r, 30));
+    const renewing = source.studyState(s.made.studyUid).renewing;
+    await new Promise((r) => setTimeout(r, 2500));
+    give();
+    for (let i = 0; i < 100 && !source.studyState(s.made.studyUid).done; i += 1) await new Promise((r) => setTimeout(r, 30));
+    await new Promise((r) => setTimeout(r, 300));
+    watch.disconnect();
+    return { renewing, seen: [...seen] };
+  });
+  expect(seen).toEqual({ renewing: 1, seen: [] });
+});
+
+// ---- what the host failed for good ---------------------------------------------------------------------------------------------
+
+test("what the host failed for good: Try again asks it once more, and its new answer is shown", async ({ page }) => {
+  await storagePage(page);
+  await page.evaluate(async () => {
+    const s = window.__s;
+    await s.arrive(s.made.objects.filter((o) => o !== s.made.stack[0]).map((o) => o.sop));
+    s.study.fail(s.made.stack[0].sop, { message: "the server did not answer", retrying: false });
+    await s.open();
+  });
+  await stopPolls(page);
+  await expect(note(page)).toHaveText("Image 1 of 5 could not be loaded: the server did not answer");
+  const asked = () => page.evaluate(() => window.__s.study.demands.filter((list) => list.some((item) => item.sop === window.__s.made.stack[0].sop)).length);
+  await page.waitForTimeout(300);
+  expect(await asked(), "not asked for by itself").toBe(0);
+  await pane(page).locator(".viewer-again").click();
+  await expect(note(page)).toHaveText("Image 1 of 5 has not arrived yet");
+  await expect.poll(asked).toBe(1);
+  await page.evaluate(() => window.__s.study.fail(window.__s.made.stack[0].sop, { message: "the server still did not answer", retrying: false }));
+  await expect(note(page)).toHaveText("Image 1 of 5 could not be loaded: the server still did not answer");
+  await expect(pane(page).locator(".viewer-again")).toBeVisible();
+  await page.waitForTimeout(500);
+  expect(await page.evaluate(() => window.__s.study.demands.at(-1).some((item) => item.sop === window.__s.made.stack[0].sop))).toBe(false);
+  await pane(page).locator(".viewer-again").click();
+  await page.evaluate(() => window.__s.arrive(window.__s.made.stack[0].sop));
+  await expect.poll(() => level(page)).toBe(40);
+  // What the host refuses has no button.
+  await page.evaluate(() => window.__s.study.fail(window.__s.made.stack[1].sop, { code: "DV_ACCESS_DENIED", message: "you may not see this image", retrying: false }));
+  await page.evaluate(() => window.DV.viewportGrid.controllers[0].stepImageSelection(1));
+  await expect(note(page)).toHaveText("Image 2 of 5 could not be loaded: you may not see this image");
+  await expect(page.locator("#viewer .try-again:visible")).toHaveCount(0);
+});
+
+// ---- another screen ---------------------------------------------------------------------------------------------------------
+
+test("with a window on another screen: both say what failed, and a press in either asks once", async ({ page }) => {
+  await storagePage(page);
+  await addStation(page, { screens: ["2"] });
+  await breakReads(page);
+  await page.evaluate(async (root) => {
+    const s = window.__s;
+    const { viewerPage } = await import(`${root}/src/testing/page.js`);
+    Object.defineProperty(s, "other", { get: () => viewerPage(window.__station.windows["2"].document.body) });
+    await s.arrive(s.made.objects.map((o) => o.sop));
+    await s.open({ station: window.__station.host });
+    const source = window.DV.studySource;
+    const { tryAgain } = source;
+    s.asked = [];
+    source.tryAgain = (...of) => (s.asked.push(of), tryAgain.apply(source, of));
+  }, process.env.DV_UITEST_BASE);
+  await stopPolls(page);
+  const other = await surfacePage(page.context(), "2");
+  const otherNote = other.locator(".viewport-pane").first().locator(".viewer-not-here");
+  await expect(note(page)).toContainText("could not be loaded: the disk is busy");
+  await expect(otherNote).toContainText("could not be loaded: the disk is busy");
+  await expect(other.locator(".viewport-pane").first().locator(".viewer-again")).toBeVisible();
+  await page.evaluate(() => { window.__s.broken = false; });
+  await other.locator(".viewport-pane").first().locator(".viewer-again").click();
+  await expect(otherNote).toBeHidden();
+  await expect.poll(() => page.evaluate(() => window.__s.other.level(0))).not.toBeNull();
+  expect(await page.evaluate(() => window.__s.asked.length)).toBe(1);
+  await pane(page).locator(".viewer-again").click();
+  await expect.poll(() => level(page)).toBe(40);
+  expect(await page.evaluate(() => window.__s.asked.length)).toBe(2);
+  await expect(page.locator("#viewer .try-again:visible")).toHaveCount(0);
+  await expect(other.locator(".try-again:visible")).toHaveCount(0);
 });

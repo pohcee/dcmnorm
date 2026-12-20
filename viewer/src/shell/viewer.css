@@ -3114,6 +3114,11 @@
 .dv-viewer:not(#_) .viewer-video-note[hidden] { display: none; }
 .dv-viewer:not(#_) .viewer-note { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 48px 24px; pointer-events: none; z-index: 4; }
 .dv-viewer:not(#_) .viewer-note > .viewer-again { pointer-events: auto; }
+.dv-viewer:not(#_) .pane-low .viewer-note, .dv-viewer:not(#_) .pane-low .viewport-hud .hud-arrival, .dv-viewer:not(#_) .pane-low .viewport-hud .hud-failure { display: none; }
+.dv-viewer:not(#_) .viewport-hud-top-right .hud-alert { pointer-events: auto; width: 18px; height: 18px; margin-bottom: 2px; padding: 0; font-size: 11px; border: 1px solid rgba(255, 255, 255, 0.35); border-radius: 50%; background: rgba(0, 0, 0, 0.75); color: #ffb547; display: flex; align-items: center; justify-content: center; }
+.dv-viewer:not(#_) .viewport-hud-top-right .hud-alert[data-failed="true"] { color: #ff8f85; }
+.dv-viewer:not(#_) .viewport-hud-top-right .hud-alert[aria-disabled="true"] { cursor: default; }
+.dv-viewer:not(#_) .viewport-pane:not(.pane-low) .hud-alert, .dv-viewer:not(#_) .viewport-hud-top-right .hud-alert[hidden] { display: none; }
 .dv-viewer:not(#_) .viewer-not-here { color: #c9d1d9; font-size: 14px; line-height: 1.5; text-align: center; }
 .dv-viewer:not(#_) .viewer-not-here[data-state="failed"] { color: #ff8f85; }
 .dv-viewer:not(#_) .viewer-not-here[hidden] { display: none; }
@@ -3166,9 +3171,12 @@
 .dv-viewer:not(#_) .viewer-shell.diagnostics-open { height: calc(100% - 100px - 110px); }
 .dv-viewer:not(#_) .diagnostics-panel { position: fixed; right: 0; bottom: 30px; left: 0; z-index: 1034; height: 110px; border-top: 1px solid var(--border-color); background: var(--card-bg); color: var(--text-light); font-size: 11px; line-height: 1.5; }
 .dv-viewer:not(#_) .diagnostics-panel[hidden] { display: none; }
-@media (max-height: 560px) {
-  .dv-viewer:not(#_) .viewer-shell.diagnostics-open { height: calc(100% - 100px - 54px); }
-  .dv-viewer:not(#_) .diagnostics-panel { height: 54px; }
+@container dv-viewer (max-width: 900px) or (max-height: 560px) {
+  .dv-viewer:not(#_) .viewer-shell.diagnostics-open:not(.no-sidebar) { height: calc(100% - 100px); }
+  .dv-viewer:not(#_) .viewer-shell:not(.no-sidebar) > .diagnostics-panel { position: relative; inset: auto; z-index: 3; grid-row: 3; grid-column: 1; height: auto; min-height: 0; overflow: hidden; border-top: 0; }
+  .dv-viewer:not(#_) .viewer-shell:not(.no-sidebar) > .diagnostics-panel .diagnostics-table { flex-direction: column; gap: 8px; }
+  .dv-viewer:not(#_) .viewer-shell.diagnostics-open.no-sidebar { height: calc(100% - 100px - 54px); }
+  .dv-viewer:not(#_) .viewer-shell.no-sidebar > .diagnostics-panel { height: 54px; }
 }
 .dv-viewer:not(#_) .diagnostics-panel > .close { position: absolute; top: 2px; right: 18px; z-index: 1; color: var(--text-light); opacity: 0.8; }
 .dv-viewer:not(#_) .diagnostics-table { display: flex; gap: 24px; height: 100%; overflow: auto; padding: 6px 48px 6px 10px; }

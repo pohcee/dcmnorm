@@ -545,6 +545,12 @@ export const MARKUP = `
       <div id="viewport-grid" class="viewport-grid"></div>
       </div>
     </section>
+    <!-- Info > Diagnostics (src/viewer/diagnostics.js): a row above the status bar, or in a small viewer the series
+         column's place (app/css/viewer.css). -->
+    <div id="diagnostics-panel" class="diagnostics-panel" role="region" aria-label="Diagnostics" hidden>
+    <button type="button" id="diagnostics-close" class="close" aria-label="Close diagnostics"><span aria-hidden="true">&times;</span></button>
+    <div id="diagnostics-table" class="diagnostics-table" tabindex="0"></div>
+    </div>
   </div>
 
   <template id="viewport-pane-template">
@@ -574,6 +580,8 @@ export const MARKUP = `
             class="hud-fusion-key"></span><span class="hud-fusion-rest"></span></button>
         </div>
         <div class="viewport-hud viewport-hud-top-right">
+          <!-- In a low pane: what is missing or failed, which it has no room to say (ViewportController._sayAlert). -->
+          <button type="button" class="hud-alert" hidden><span class="glyphicon glyphicon-exclamation-sign" aria-hidden="true"></span></button>
           <button type="button" class="btn-reset-view" title="Reset zoom, pan, and window/level to defaults"
             style="display:none;">
             <span class="glyphicon glyphicon-refresh"></span>
@@ -740,10 +748,6 @@ export const MARKUP = `
     </div>
   </div>
 
-  <div id="diagnostics-panel" class="diagnostics-panel" role="region" aria-label="Diagnostics" hidden>
-    <button type="button" id="diagnostics-close" class="close" aria-label="Close diagnostics"><span aria-hidden="true">&times;</span></button>
-    <div id="diagnostics-table" class="diagnostics-table" tabindex="0"></div>
-  </div>
   <div class="viewer-statusbar">
     <div class="status-left">
       <span id="ws-status" class="label label-default" hidden></span>

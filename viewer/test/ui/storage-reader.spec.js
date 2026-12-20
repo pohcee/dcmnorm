@@ -761,7 +761,7 @@ for (const [what, width] of [["smallest", 700], ["narrowest", 560]]) test(`in th
   await expect(whose(page, 4)).toHaveAttribute("title", /VERY LONG.*ZZ-123456789-LONG[^]*Patient ID, birth date, name/);
 });
 
-test("in a low pane what is missing is over the window values", async ({ page }) => {
+test("in a low pane what is missing is one button on top, which covers no line of the pane", async ({ page }) => {
   await storagePage(page);
   await page.evaluate(async () => {
     const s = window.__s;
@@ -774,10 +774,23 @@ test("in a low pane what is missing is over the window values", async ({ page })
     Object.assign(el.style, { height: "62px", flex: "none", alignSelf: "start" });
   });
   await frames(page);
-  const on = await page.evaluate(() => {
-    const el = window.__s.pane(0).querySelector(".hud-arrival");
-    const r = el.getBoundingClientRect();
-    return [0.1, 0.5, 0.9].map((x) => el.contains(document.elementFromPoint(r.x + r.width * x, r.y + r.height / 2)));
+  const pane = page.locator(".viewport-pane").first();
+  await expect(pane.locator(".hud-arrival")).toBeHidden();
+  const alert = pane.locator(".hud-alert");
+  await expect(alert).toBeVisible();
+  await expect(alert).toHaveAttribute("aria-label", /^Series incomplete: 1 of 5 images$/);
+  const seen = await page.evaluate(() => {
+    const root = window.__s.pane(0);
+    const button = root.querySelector(".hud-alert");
+    const r = button.getBoundingClientRect();
+    const covers = [...root.querySelectorAll(".viewport-hud span, .viewport-hud button, .viewport-hud div")]
+      .filter((el) => el !== button && !button.contains(el) && !el.contains(button) && el.offsetParent && el.textContent.trim())
+      .filter((el) => {
+        const o = el.getBoundingClientRect();
+        return o.width && o.height && o.left < r.right && r.left < o.right && o.top < r.bottom && r.top < o.bottom;
+      })
+      .map((el) => el.className);
+    return { onTop: button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)), covers };
   });
-  expect(on).toEqual([true, true, true]);
+  expect(seen).toEqual({ onTop: true, covers: [] });
 });

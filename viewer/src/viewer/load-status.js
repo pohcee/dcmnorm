@@ -29,13 +29,14 @@ function failureReason(failures) {
   const [first] = failures;
   const reason = (f) => f.message || "it failed";
   const others = failures.some((f) => reason(f) !== reason(first)) ? ", and other reasons" : "";
-  return `${reason(first)}${others}${failures.some((f) => f.retrying) ? ". Trying again." : ""}`;
+  // Beside the reader's own "Try again" (f.again) the reason stands alone.
+  return `${reason(first)}${others}${failures.some((f) => f.retrying && !f.again) ? ". Trying again." : ""}`;
 }
 
 const hereOf = (state) => state.complete + (state.renewing || 0);
 
 /**
- * What is said of a study, or null when all of it is here: {kind: "loading" | "renewing" | "failed" | "offline", text,
+ * What is said of a study, or null when all of it is here: {kind: "loading" | "failed" | "offline", text,
  * title, failed: how many}. state: the source's studyState.
  */
 function loadText(state, { isOffline = false } = {}) {
@@ -56,7 +57,8 @@ function loadText(state, { isOffline = false } = {}) {
     return told("loading", total > here + failed ? `Loading ${here} of ${total}${others}` : `Loading. ${plural(here, "image")} so far${others}`);
   }
   if (failed) return told("failed", `${failed} of ${plural(total, "image")} failed`);
-  return told("renewing", "Reading corrected details");
+  // Only details are read again: they change where they are shown, nothing is missing or wrong.
+  return null;
 }
 
 // How far a series has come, for its line, or null for none: nothing of it is on its way. state: one of studyState's
@@ -98,7 +100,6 @@ class LoadStatus {
 
   _spoken(text) {
     if (!text) return this._said ? { key: "done", words: "The study is loaded" } : null;
-    if (text.kind === "renewing") return this._said ? { key: this._said, words: "" } : null;
     if (text.kind === "loading") return text.failed ? { key: "loading, failed", words: "Loading the study. Some images failed." } : { key: "loading", words: "Loading the study" };
     return { key: text.kind, words: text.text };
   }

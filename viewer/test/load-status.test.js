@@ -52,7 +52,9 @@ test("nothing more to come: what failed, and it isn't loading", () => {
 
 test("an image that is only being corrected is here: no step back", () => {
   assert.equal(text(tally({ total: 400, complete: 211, arriving: 189, renewing: 1 })), "Loading 212 of 400");
-  assert.equal(text(tally({ total: 400, complete: 0, arriving: 400, renewing: 400 })), "Reading corrected details");
+  // Corrected details are shown where they are as they come: nothing is wrong or missing, so nothing is said.
+  assert.equal(text(tally({ total: 400, complete: 0, arriving: 400, renewing: 400 })), null);
+  assert.equal(text(tally({ total: 400, complete: 399, arriving: 1, renewing: 1 })), null);
   assert.equal(text(tally({ total: 3, complete: 1, arriving: 1, renewing: 1, failed: 1, failures: [failure(1)] })), "1 of 3 images failed");
 });
 
@@ -71,7 +73,7 @@ test("offline: the series that aren't loaded, and nothing when all is here", () 
   series.delete("c");
   assert.equal(text(tally({ listing: "partial", total: 2, complete: 2, series }), { isOffline }), "Offline. The study is not complete.");
   assert.equal(text(tally({ total: 2, complete: 2, done: true, series }), { isOffline }), null);
-  assert.equal(text(tally({ total: 2, complete: 1, arriving: 1, renewing: 1 }), { isOffline }), "Reading corrected details");
+  assert.equal(text(tally({ total: 2, complete: 1, arriving: 1, renewing: 1 }), { isOffline }), null);
 });
 
 test("a series has a line while something of it arrives, not when it is done or only failed", () => {
@@ -88,7 +90,19 @@ test("the reason of a series' failures, in one line", () => {
   assert.equal(failureReason([failure(3), failure(4)]), "the archive refused it");
   assert.equal(failureReason([failure(3), failure(4, "the disk is full"), failure(5, "the disk is full")]), "the archive refused it, and other reasons");
   assert.equal(failureReason([failure(3, "the disk is busy", { retrying: true })]), "the disk is busy. Trying again.");
+  // Beside a "Try again" button the reason stands alone: two near-identical phrases would only confuse.
+  assert.equal(failureReason([failure(3, "the disk is busy", { retrying: true, again: true })]), "the disk is busy");
   assert.equal(failureReason([{ sop: "1" }]), "it failed");
+});
+
+test("what is said in a pane and on a thumbnail doesn't count an image whose details are being corrected as missing", () => {
+  globalThis.DV = globalThis.DV || {};
+  Object.assign(globalThis.DV, require("../src/viewer/load-status.js"));
+  const { arrivalText } = require("../src/viewer/study-arrival.js");
+  assert.equal(arrivalText("Series", tally({ total: 5, complete: 4, arriving: 1, renewing: 1, whole: true })), null);
+  assert.equal(arrivalText("Study", tally({ total: 7, complete: 6, arriving: 1, renewing: 1, whole: true })), null);
+  assert.equal(arrivalText("Study", tally({ total: 7, complete: 5, arriving: 2, renewing: 1 })).text, "Study incomplete: 6 of 7 images");
+  assert.equal(arrivalText("Study", tally({ listing: "partial", total: 7, complete: 6, arriving: 1, renewing: 1 })).text, "Study incomplete: 7 images so far");
 });
 
 test("what is read aloud: what begins, what is wrong and the end, not every image", () => {

@@ -913,6 +913,9 @@ class ViewportController {
       ? `Frame ${frameIndex + 1} of ${frames}`
       : images.length > 1 ? `Image ${this.selectedSeriesImageIndex + 1} of ${images.length}` : "This image";
     let state = this.source.instanceState(selected.studyInstanceUID, selected.sopInstanceUID);
+    // Whether the reader can try it again (StorageStudySource's studyState): then the note doesn't also say that it is.
+    const study = state && state.state === "failed" && typeof this.source.studyState === "function" ? this.source.studyState(selected.studyInstanceUID) : null;
+    const failure = study ? study.failures.find((f) => f.sop === selected.sopInstanceUID) : null;
     this.drawAgain = false;
     // All here as far as the source knows, and not drawn all the same.
     if (error && !(state && state.error)) {
@@ -921,7 +924,8 @@ class ViewportController {
       state = { state: "failed", error: { ...told, detail: error.message } };
       this.drawAgain = isOurs;
     }
-    this._sayNotHere(DV.missingText(which, state), state ? state.state : "arriving", state && state.error ? state.error.detail : "");
+    const again = this.drawAgain || !!(failure && failure.again);
+    this._sayNotHere(DV.missingText(which, state, { again }), state ? state.state : "arriving", state && state.error ? state.error.detail : "");
   }
 
   // detail: what the decoder said about it, for who asks (the title).
@@ -929,14 +933,46 @@ class ViewportController {
     this.waitsForImage = true;
     this.$root.find(".viewer-not-here").text(text).attr({ "data-state": state, title: detail || "" }).prop("hidden", false);
     if (this.onPainted) this.onPainted(); // perhaps another state (loadFailed)
-    if (DV.studyArrival) DV.studyArrival.labelFailure(this);
+    this._labelFailure();
   }
 
   _hideNotHere() {
     if (!this.waitsForImage) return;
     this.waitsForImage = this.drawAgain = false;
     this.$root.find(".viewer-not-here").prop("hidden", true).removeAttr("data-state").text("");
+    this._labelFailure();
+  }
+
+  // "Try again" beside the note, and the reasons of the series: StudyArrival's, for a source that says what has
+  // arrived; else only an image that this pane couldn't draw has the button.
+  _labelFailure() {
     if (DV.studyArrival) DV.studyArrival.labelFailure(this);
+    else {
+      this.$root.find(".viewer-again").prop("hidden", !(this.waitsForImage && this.drawAgain));
+      this._sayAlert();
+    }
+  }
+
+  // A low pane (.pane-low) has no room for the note, the reasons and "Try again" without covering its lines and
+  // controls: it shows one button instead, whose name and tooltip say all of it, and which tries again where that can
+  // help.
+  _sayAlert() {
+    const shown = (selector) => {
+      const el = this.$root.find(selector)[0];
+      return el && !el.hidden ? el.textContent.trim() : "";
+    };
+    const note = this.waitsForImage ? shown(".viewer-not-here") : "";
+    const failure = shown(".hud-failure") ? this.$root.find(".hud-failure-text").text().trim() : "";
+    const lines = [...new Set([note, shown(".hud-arrival"), failure].filter(Boolean))];
+    const again = !this.$root.find(".viewer-again").prop("hidden") || (!!failure && !this.$root.find(".hud-again").prop("hidden"));
+    const isFailed = (!!note && this.$root.find(".viewer-not-here").attr("data-state") === "failed") || !!failure;
+    const said = lines.map((line) => line.replace(/\.$/, "")).join(". ");
+    this.$root.find(".hud-alert").prop("hidden", !lines.length).toggleClass("try-again", again).attr({
+      "aria-label": lines.length ? `${said}${again ? ". Try again" : ""}` : null,
+      title: lines.length ? `${lines.join("\n")}${again ? "\nClick to try again" : ""}` : null,
+      "aria-disabled": lines.length && !again ? "true" : null,
+      "data-failed": isFailed ? "true" : null,
+    });
   }
 
   // The reader's "Try again": what the viewer failed to read of the series is asked for again, and an image that only

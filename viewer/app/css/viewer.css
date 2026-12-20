@@ -2817,6 +2817,43 @@ body {
   pointer-events: auto;
 }
 
+/* A low pane: its note, the reasons and "Try again" would cover its lines and controls. One button says all of them
+   (ViewportController._sayAlert); the series list has the whole text. */
+.pane-low .viewer-note,
+.pane-low .viewport-hud .hud-arrival,
+.pane-low .viewport-hud .hud-failure {
+  display: none;
+}
+
+.viewport-hud-top-right .hud-alert {
+  pointer-events: auto;
+  width: 18px;
+  height: 18px;
+  margin-bottom: 2px;
+  padding: 0;
+  font-size: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.75);
+  color: #ffb547;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.viewport-hud-top-right .hud-alert[data-failed="true"] {
+  color: #ff8f85;
+}
+
+.viewport-hud-top-right .hud-alert[aria-disabled="true"] {
+  cursor: default;
+}
+
+.viewport-pane:not(.pane-low) .hud-alert,
+.viewport-hud-top-right .hud-alert[hidden] {
+  display: none;
+}
+
 .viewer-not-here {
   color: #c9d1d9;
   font-size: 14px;
@@ -3115,7 +3152,7 @@ body.surface-page {
 }
 
 /* Diagnostics (src/viewer/diagnostics.js): a row of its own above the status bar, whose height .viewer-shell gives. In a
-   low window it is two lines high and scrolls: the panes keep what they can. */
+   small viewer it takes the series column's place instead, so that the panes keep their room (below). */
 .viewer-shell.diagnostics-open {
   height: calc(100% - 100px - 110px);
 }
@@ -3138,12 +3175,34 @@ body.surface-page {
   display: none;
 }
 
-@media (max-height: 560px) {
-  .viewer-shell.diagnostics-open {
+@container dv-viewer (max-width: 900px) or (max-height: 560px) {
+  .viewer-shell.diagnostics-open:not(.no-sidebar) {
+    height: calc(100% - 100px);
+  }
+
+  .viewer-shell:not(.no-sidebar) > .diagnostics-panel {
+    position: relative;
+    inset: auto;
+    z-index: 3;
+    grid-row: 3;
+    grid-column: 1;
+    height: auto;
+    min-height: 0;
+    overflow: hidden;
+    border-top: 0;
+  }
+
+  .viewer-shell:not(.no-sidebar) > .diagnostics-panel .diagnostics-table {
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  /* Without a series column: a low row of its own, which scrolls. */
+  .viewer-shell.diagnostics-open.no-sidebar {
     height: calc(100% - 100px - 54px);
   }
 
-  .diagnostics-panel {
+  .viewer-shell.no-sidebar > .diagnostics-panel {
     height: 54px;
   }
 }

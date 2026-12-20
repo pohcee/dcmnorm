@@ -467,7 +467,8 @@ What a reader sees while a study is arriving:
 - Until the host has listed everything and everything is there, every pane says "Study incomplete" or "Series
   incomplete" with the numbers. The status bar says "Loading 212 of 400", and in the series panel each series that is
   arriving has a thin line that fills. Both are gone once all is here, the line also once nothing more is on its way.
-  The count doesn't go back while corrected details are read. Only a study that is whole says nothing.
+  Only a study that is whole says nothing. A corrected header of an image that is here takes nothing back and says
+  nothing: the new details are shown where they stand once they are read.
 - With failures the status bar says how many ("Loading 212 of 400, 3 failed", then "3 of 400 images failed"). Its label
   is a button: it lists the images that failed, and why.
 - While the browser says that it is offline: "Offline. 3 series not loaded.", as long as something is missing. A lost
@@ -512,7 +513,9 @@ quality, also for files from disk. Nor are there settings for the viewer's cache
 
 **Diagnostics.** For whoever looks into a slow study, **Info > Diagnostics** opens a row above the status bar: how long
 the start, the headers and the last image took, how many frames came out of prepared assets and how many out of files,
-and how much of each series can be shown at once. It is off until the reader turns it on, and off again in the next
+and how much of each series can be shown at once. In a viewer narrower than 900 px or lower than 560 px (the element's
+size, not the window's) it takes the place of the series panel instead, and the panes keep their room; with no series
+panel it is a low row that scrolls. It is off until the reader turns it on, and off again in the next
 session. There is no option for a host to open it: a host has the [events](#events), with their `ms`. Where `tools.hide`
 has both `metadata` and `histogram` there is no Info menu, and so no Diagnostics.
 

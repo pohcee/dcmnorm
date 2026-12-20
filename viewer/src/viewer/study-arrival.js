@@ -18,23 +18,26 @@
 // here. what: "Study" | "Series"; of: what is counted. A study whose list isn't complete is incomplete whatever has come.
 function arrivalText(what, state, of = "image") {
   if (!state) return { text: `${what} incomplete`, title: "", failed: 0 };
-  if (state.done) return null;
+  // An image whose details are only read again is here (renewing): a correction takes nothing back.
+  const here = state.complete + (state.renewing || 0);
+  if (state.done || state.whole) return null;
   const failed = state.failed ? `, ${state.failed} failed` : "";
   const images = (n) => `${n} ${of}${n === 1 ? "" : "s"}`;
-  const counted = state.complete < state.total || state.failed ? `${state.complete} of ${images(state.total)}${failed}` : `${images(state.complete)} so far`;
+  const counted = here < state.total || state.failed ? `${here} of ${images(state.total)}${failed}` : `${images(here)} so far`;
   const title = [state.failed ? DV.failureLines(state.failures) : "", `Not all ${of}s are here.`].filter(Boolean).join("\n");
   return { text: `${what} incomplete: ${counted}`, title, failed: state.failed };
 }
 
-// Why an object isn't shown, for where it would be. which: "Image 3 of 8"; state: StudySource.instanceState's. The reason is
-// in plain words; what a decoder said about it is in `state.error.detail`.
-function missingText(which, state) {
+// Why an object isn't shown, for where it would be. which: "Image 3 of 8"; state: StudySource.instanceState's; again:
+// the reader can try it again (a button beside the words, which then don't also say that it is tried again). The
+// reason is in plain words; what a decoder said about it is in `state.error.detail`.
+function missingText(which, state, { again = false } = {}) {
   const kind = state ? state.state : "arriving";
   if (kind === "removed") return `${which} was removed from the study`;
   if (kind !== "failed") return `${which} has not arrived yet`;
   const error = state.error || {};
   const verb = error.code === "DV_DATA_DAMAGED" ? "shown" : "loaded";
-  return `${which} could not be ${verb}: ${error.message || "it failed"}${error.retrying ? ". Trying again." : ""}`;
+  return `${which} could not be ${verb}: ${error.message || "it failed"}${error.retrying && !again ? ". Trying again." : ""}`;
 }
 
 class StudyArrival {
@@ -182,8 +185,9 @@ class StudyArrival {
   // frames: they can be seen before the object is whole.
   seriesText(studyUid, series) {
     const of = this._seriesState(studyUid, series);
-    if (!of || !(of.complete < of.total || of.failed)) return null;
+    if (!of || !(of.complete + (of.renewing || 0) < of.total || of.failed)) return null;
     const counted = this._seriesCount(of, series);
+    if (!counted.text) return null;
     const reason = of.failed ? DV.failureReason(of.failures) : "";
     return { ...counted.text, reason, again: of.failures.some((f) => f.again), load: this.status.isOffline ? null : DV.seriesLoad(counted.of) };
   }
@@ -228,6 +232,7 @@ class StudyArrival {
     if ($text.text() !== reason) $text.text(reason);
     $text.attr("title", failures.length ? DV.failureLines(failures) : "");
     $line.find(".hud-again").prop("hidden", !isAgain);
+    pane._sayAlert();
   }
 
   // Of a pane: its series where that isn't all here, else its study. An empty pane speaks for the opened study.
