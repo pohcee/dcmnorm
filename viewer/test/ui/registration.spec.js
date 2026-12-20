@@ -192,7 +192,7 @@ test("linking off, or the study closed, ends a run at once with its worker", asy
 
 // The current study (2) and a prior (1, moved by `truth`) in a host's storage (src/testing's fake storage, in the page's
 // private file system), mounted, in two panes side by side, linking off. window.__s: {storage, current, prior, one, other (their
-// FakeStudy), session, demands: every demand() the viewer made}. `here`: whether the prior's bytes are there from the start.
+// FakeStudy, whose `demands` are every demand() the viewer made of it), session}. `here`: whether the prior's bytes are there from the start.
 // -> {truth, R, K, objectsOf(n, seen)}: objectsOf makes study n's objects (another body: `seen` a transform) for the page.
 async function openStoragePair(page, { here = false } = {}) {
   test.skip(!!process.env.DV_UITEST_SITE, "src/testing is not a part of a built site");
@@ -218,15 +218,7 @@ async function openStoragePair(page, { here = false } = {}) {
     for (const { sop } of current) await one.arrive(sop);
     if (here) for (const { sop } of prior) await other.arrive(sop);
     storage.relate(current[0].study, [summaryOf(prior[0].study, prior)]);
-    const demands = [];
-    const open = storage.open.bind(storage);
-    storage.open = async (...args) => {
-      const handle = await open(...args);
-      const demand = handle.demand.bind(handle);
-      handle.demand = (items) => (demands.push(JSON.parse(JSON.stringify(items))), demand(items));
-      return handle;
-    };
-    window.__s = { storage, current, prior, one, other, demands, unpack };
+    window.__s = { storage, current, prior, one, other, unpack };
     const { mount } = await import(`${root}/src/index.js`);
     window.__s.session = await mount(document.getElementById("viewer"), { storage, studyUid: current[0].study });
     await window.__s.session.opened;
@@ -280,6 +272,23 @@ test("over a host's storage: a registration that has finished goes when its prio
     return found && found.source === "auto" ? Math.round(R.errorMm(found.matrix, moved)) : null;
   }, { timeout: 90000 }).toBeLessThan(3);
   await expect(line(page)).toHaveText(/^Registered: auto/);
+  await page.evaluate(() => window.__s.session.close());
+});
+
+test("over a host's storage: a Patient ID corrected after the registration takes the automatic one back", async ({ page }) => {
+  test.setTimeout(120000);
+  await openStoragePair(page, { here: true });
+  await link(page);
+  await expect(line(page)).toHaveText(/^Registered: auto/, { timeout: 60000 });
+  await page.evaluate(async (root) => {
+    const { summaryOf } = await import(`${root}/src/testing/synthetic.js`);
+    const s = window.__s;
+    const corrected = s.prior.map((object) => ({ ...object, header: { ...object.header, "00100020": { vr: "LO", Value: ["SYN-OTHER"] } } }));
+    s.other.describe(summaryOf(corrected[0].study, corrected));
+    for (const { sop, header } of corrected) s.other.header(sop, header);
+  }, process.env.DV_UITEST_BASE);
+  await expect(line(page)).toHaveText(/patient not confirmed/, { timeout: 30000 });
+  expect(await edge(page)).toEqual(expect.objectContaining({ source: "captured" }));
   await page.evaluate(() => window.__s.session.close());
 });
 

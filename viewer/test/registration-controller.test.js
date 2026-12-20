@@ -972,3 +972,24 @@ test("an automatic registration goes when an image of either series comes, goes 
   assert.equal(r.asked.length, 2);
   assert.match(r.hud(), /^Registered: rigid/);
 });
+
+test("a source that says whose studies these are: a Patient ID or birth date corrected after the run takes it back, and nothing runs by itself", async () => {
+  for (const [name, correct] of [["Patient ID", (m) => { m.PatientID = "SYN-OTHER"; }], ["birth date", (m) => { m.PatientBirthDate = "19800202"; }]]) {
+    const r = rig();
+    const asked = [];
+    r.grid.source.samePatient = (open, other) => (asked.push([open, other]), open === CURRENT && other === "2.25.2");
+    r.registration.update();
+    assert.ok(asked.length > 0, "asked");
+    r.asked[0].resolve(good);
+    await tick();
+    assert.equal(r.edge().source, "auto", name);
+    correct(r.prior.studyEntry.metadata);
+    r.registration.update();
+    await tick();
+    r.registration.update();
+    assert.notEqual(r.edge().source, "auto", name);
+    assert.equal(r.hud(), "Not aligned · patient not confirmed · click to align", name);
+    assert.equal(r.asked.length, 1, name);
+    assert.match(r.status.at(-1), /corrected/);
+  }
+});

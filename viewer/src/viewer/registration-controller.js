@@ -14,7 +14,7 @@
  *      the same (study-source.js `register`). Nothing here checks it again.
  *      It runs only when the two studies are provably of one patient (_samePatient). Otherwise nothing runs
  *      by itself, and every line of the pair says "patient not confirmed", also after the reader's own Rigid or Adjust.
- *      When the patient or the side is corrected while it runs or afterwards, so that it wouldn't have been asked for, the run
+ *      When the patient (its ID, issuer or birth date in either study) or the side is corrected while it runs or afterwards, the run
  *      is cancelled and its edge dropped (_dropUnproven), and so is a finished one when an image of either series comes, goes or
  *      is replaced (_contentOf): it is run again. What the reader accepted or saved stays. A rigid preview stays
  *      too, but says it, and Enter no longer accepts it (_previewConcern).
@@ -94,6 +94,12 @@ const FR_SAID_NOTES = Object.freeze(new Set([FR_FAILURE_NOTES.OTHER_SIDE, FR_FAI
 // What stands in a Patient ID for "nobody knows": two studies that share one needn't be one patient's.
 const FR_NO_ID = Object.freeze(new Set(["UNKNOWN", "UNKN", "UNK", "NOTKNOWN", "UNIDENTIFIED", "UNSPECIFIED", "UNDEFINED", "NONE", "NULL", "NIL", "NO", "NOT", "NA", "NOID",
   "AVAILABLE", "APPLICABLE", "ANONYMOUS", "ANONYMIZED", "ANONYMISED", "ANONYM", "ANON", "DEIDENTIFIED", "DE", "IDENTIFIED", "PATIENT", "ID", "TEST"]));
+
+// What a study's headers say of whose it is: a correction of it after a registration was asked for takes that back.
+function frPatientOf(metadata) {
+  const text = (value) => String(Array.isArray(value) ? value[0] : value == null ? "" : value).trim();
+  return ["PatientID", "IssuerOfPatientID", "PatientBirthDate"].map((name) => text(metadata && metadata[name]));
+}
 
 function frProvesPatient(metadata) {
   const text = (value) => String(Array.isArray(value) ? value[0] : value == null ? "" : value).trim();
@@ -432,11 +438,18 @@ class PaneRegistration {
     return this._onePatient(...[a, b].map(({ controller, descriptor }) => ({ studyUid: descriptor.studyInstanceUID, study: controller.studyEntry && controller.studyEntry.metadata })));
   }
 
+  // A source that says whose studies are one patient's (samePatient) is believed, whatever the headers say; a correction of
+  // them after a run was asked for is _dropUnproven's (frPatientOf).
   _onePatient(a, b) {
     if (a.studyUid === b.studyUid) return true;
     const source = this.grid && this.grid.source;
     if (DV.studyRefusal(source, ...[a, b].map(({ studyUid, study }) => ({ studyInstanceUID: studyUid, metadata: study })))) return false;
-    return typeof (source && source.samePatient) === "function" || frProvesPatient(a.study);
+    if (typeof (source && source.samePatient) !== "function") return frProvesPatient(a.study);
+    try {
+      return source.samePatient(a.studyUid, b.studyUid) === true;
+    } catch (error) {
+      return false;
+    }
   }
 
   // What is known of a pair of panes before anything is asked: when it changes, a pair that wasn't registered is asked again.
@@ -455,7 +468,7 @@ class PaneRegistration {
       return { studyUid, seriesUid, study: known.find((study) => has(study, seriesUid)) || known[0] };
     });
     if (shown.some(({ study }) => !study)) return null;
-    return { sides: this._sidesOf(...shown), onePatient: this._onePatient(...shown) };
+    return { sides: this._sidesOf(...shown), onePatient: this._onePatient(...shown), patients: JSON.stringify(shown.map(({ study }) => frPatientOf(study))) };
   }
 
   _seriesPair(...panes) {
@@ -488,13 +501,22 @@ class PaneRegistration {
       const isOther = asked.content != null && this._contentOf(pair) !== asked.content;
       if (isOther) asked.content = null;
       const now = isOther ? null : this._filesSay(pair, panes);
-      if (!isOther && (!now || (now.onePatient && now.sides !== "other" && (!sides || now.sides === sides)))) return;
+      const isCorrected = !!now && asked.patients != null && now.patients !== asked.patients;
+      if (!isOther && (!now || (!isCorrected && now.onePatient && now.sides !== "other" && (!sides || now.sides === sides)))) return;
       this._dropAuto(pairKey);
       const found = this.registry.getEdge(movingKey, fixedKey);
       if (!found || found.edge.source !== "auto" || found.edge.stored) return;
       const status = this.status.get(pairKey);
       if (status && status.state === "done") this.status.delete(pairKey);
       this.registry.removeEdge(movingKey, fixedKey);
+      if (!isCorrected || !now.onePatient) return;
+      // A source that says whose they are (onePatient still) would have it run again by itself: it is the reader's to start now,
+      // as for two studies that aren't provably one patient's.
+      asked.patients = now.patients;
+      const [m, f] = [movingKey, fixedKey].map((key) => panes.find((p) => p.key === key && p.basis));
+      if (m && f) this._capture(m, f, { note: FR_FAILURE_NOTES.PATIENT, unconfirmed: true });
+      this.status.set(pairKey, { state: "failed", kind: "auto", note: FR_FAILURE_NOTES.PATIENT, told: m && f ? this._told(f, m) : null });
+      this.setStatus("The patient of the prior or the current study was corrected since they were registered automatically: the registration is taken back. Registration > Register automatically, or Adjust registration, aligns them again.");
     });
   }
 
@@ -759,7 +781,8 @@ class PaneRegistration {
     run.requestId = (asked && asked.requestId) || null;
     this._autoAsked.delete(pairKey);
     if (!refused) {
-      this._autoAsked.set(pairKey, { movingKey: moving.key, fixedKey: fixed.key, sides, pair: this._seriesPair(fixed, moving), content: null });
+      const said = this._filesSay(this._seriesPair(fixed, moving), this._panes());
+      this._autoAsked.set(pairKey, { movingKey: moving.key, fixedKey: fixed.key, sides, pair: this._seriesPair(fixed, moving), content: null, patients: said ? said.patients : null });
     }
     return Promise.resolve(asked).then((result) => {
       if (this._autoRuns.get(pairKey) !== run) return; // dropped

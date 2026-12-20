@@ -1631,7 +1631,9 @@ equal, and neither only stands for "unknown" (UNKNOWN, NONE, N/A, ANONYMOUS, zer
 1900 or before). A source that says whose studies they are (`samePatient`) is believed instead. Otherwise nothing runs by
 itself and the line says **patient not confirmed**. The reader can still start the rigid registration, or align by hand; the
 line keeps saying it. Studies with two different Patient IDs are never registered. When the patient or the side is corrected
-while a run is on, or after it, so that it wouldn't have been started, the run ends and the automatic registration goes. One
+while a run is on, or after it, so that it wouldn't have been started, the run ends and the automatic registration goes. Where
+the source says whose studies they are, a Patient ID, issuer or birth date corrected in either study after the run was asked
+for takes it back too; it isn't run again by itself, and the line says **patient not confirmed** until the reader starts it. One
 that the reader accepted, or saved to the study, stays. The preview of a rigid registration stays open and says what was
 corrected; Enter no longer accepts it then, and where the two state different sides by now nothing does. When an image of either
 series comes, goes or is replaced by other bytes after the automatic registration was found, it goes and runs again on the
