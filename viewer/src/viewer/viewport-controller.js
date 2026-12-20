@@ -963,7 +963,9 @@ class ViewportController {
     };
     const note = this.waitsForImage ? shown(".viewer-not-here") : "";
     const failure = shown(".hud-failure") ? this.$root.find(".hud-failure-text").text().trim() : "";
-    const lines = [...new Set([note, shown(".hud-arrival"), failure].filter(Boolean))];
+    // Each part a sentence: a host's reason may begin in lower case.
+    const sentence = (line) => line.charAt(0).toUpperCase() + line.slice(1);
+    const lines = [...new Set([note, shown(".hud-arrival"), failure].filter(Boolean).map(sentence))];
     const again = !this.$root.find(".viewer-again").prop("hidden") || (!!failure && !this.$root.find(".hud-again").prop("hidden"));
     const isFailed = (!!note && this.$root.find(".viewer-not-here").attr("data-state") === "failed") || !!failure;
     const said = lines.map((line) => line.replace(/\.$/, "")).join(". ");

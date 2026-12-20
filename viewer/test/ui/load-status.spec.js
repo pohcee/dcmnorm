@@ -405,6 +405,10 @@ for (const where of SMALL) {
     await expect(alert).toBeVisible();
     await expect(alert).toHaveAttribute("aria-label", /^Image 1 of 5 could not be loaded: the disk is busy\. Series incomplete: 0 of 5 images, 5 failed\. Try again$/);
     await expect(alert).toHaveAttribute("title", /the disk is busy/);
+    // Every pane's label reads as sentences: each part begins with a capital.
+    const labels = await page.locator(".viewport-pane .hud-alert:not([hidden])").evaluateAll((els) => els.map((el) => el.getAttribute("aria-label")));
+    expect(labels.length).toBeGreaterThan(1);
+    expect(labels.filter((label) => /(^|\. )[a-z]/.test(label))).toEqual([]);
     await expect(failure(page, 0)).toContainText("the disk is busy");
     await page.evaluate(() => { window.__s.broken = false; });
     await alert.click();
@@ -412,6 +416,20 @@ for (const where of SMALL) {
     await expect(alert).toBeHidden();
   });
 }
+
+test("a low pane whose image is drawn and whose series has failures: its alert's label reads as sentences", async ({ page }) => {
+  await smallPage(page, SMALL[1]);
+  await page.evaluate(async () => {
+    const s = window.__s;
+    await s.arrive(s.made.stack[0].sop);
+    await s.open();
+    for (const object of s.made.stack.slice(1)) s.study.fail(object.sop, { message: "the server did not answer", retrying: false });
+  });
+  await expect.poll(() => level(page)).toBe(40);
+  await page.evaluate(() => window.DV.viewportGrid.setLayout("2x2"));
+  const alert = pane(page).locator(".hud-alert");
+  await expect(alert).toHaveAttribute("aria-label", /^Series incomplete: 1 of 5 images, 4 failed\. The server did not answer\. Try again$/);
+});
 
 test("a header corrected when all is here: nothing says the study is incomplete, nothing counts back, nothing is read aloud", async ({ page }) => {
   await storagePage(page);
