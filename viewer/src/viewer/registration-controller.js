@@ -315,6 +315,9 @@ class PaneRegistration {
     this.frames = new Map(); // frame key -> { studyUid, seriesUid, forUid, patientId, modality }
     this.adjusting = null; // { controller, movingKey, fixedKey, before }
     this.preview = null; // { movingKey, fixedKey, before, result, label, asked: what its files said when it was asked for }
+    // A kept edge -> { key: the two series it was first shown on, images: [Map(sop -> content)] of them then, changed }
+    // (_imagesChanged).
+    this._madeOn = new WeakMap();
     // The runs whose result is still wanted: { pairKey, movingKey, fixedKey, requestId }. One that isn't any more is
     // cancelled at the source (_drop), and an answer that comes all the same is ignored.
     this._rigidRun = null;
@@ -536,6 +539,33 @@ class PaneRegistration {
     this.rejectRigid({ quiet: true });
     this.setStatus("The images of the prior or the current series changed since the rigid registration was made: its result is not kept. Registration > Rigid registration runs it again.");
     return true;
+  }
+
+  // Whether an image of the two series that `p` and `reading` show was replaced or removed since the viewer had `edge`: what the
+  // source says of each instance's content (seriesContent) against what it said when the edge was first shown on them. One that
+  // came since is taken in, and changes nothing. False from a source without seriesContent (local files don't change).
+  _imagesChanged(edge, p, reading) {
+    const source = this.grid && this.grid.source;
+    if (!source || typeof source.seriesContent !== "function") return false;
+    const series = [p, reading].map(({ descriptor }) => ({ studyUid: descriptor.studyInstanceUID, seriesUid: descriptor.seriesInstanceUID }));
+    const now = series.map(({ studyUid, seriesUid }) => {
+      try {
+        return new Map(source.seriesContent(studyUid, seriesUid) || []);
+      } catch (error) {
+        return new Map();
+      }
+    });
+    const key = series.map(({ studyUid, seriesUid }) => `${studyUid}|${seriesUid}`).join(" ");
+    const made = this._madeOn.get(edge);
+    if (!made || made.key !== key) {
+      this._madeOn.set(edge, { key, images: now, changed: false });
+      return false;
+    }
+    made.images.forEach((was, i) => {
+      for (const [sop, content] of was) if (now[i].get(sop) !== content) made.changed = true;
+      for (const [sop, content] of now[i]) if (!was.has(sop)) was.set(sop, content);
+    });
+    return made.changed;
   }
 
   // What the source says of the content of two series ({ studyUid, seriesUid } each) now: it changes when one of their images
@@ -1472,11 +1502,15 @@ class PaneRegistration {
         };
       }
       const own = this._isOwn(edge);
+      // A kept one (the automatic one is run again, a preview goes) isn't vouched for once its images changed: the reader decides.
+      const changed = found.edges.filter((e) => e.source !== "auto" && !e.provisional).map((e) => this._imagesChanged(e, p, reading)).some(Boolean);
       const parts = [`Registered: ${own ? FR_OWN_REG_LABEL : FR_SOURCE_LABELS[edge.source] || edge.source}${edge.provisional ? " (preview)" : ""}`];
       parts.push(described);
-      if (q.label) parts.push(q.label);
+      if (q.label && !changed) parts.push(q.label);
       parts.push(...frNotes(q));
+      if (changed) parts.push("images changed since");
       const title = [];
+      if (changed) title.push("An image of one of these series was replaced or removed since this registration was made: check it, or register them again (Registration > Rigid registration, or Adjust registration)");
       if (own) title.push("The registration you saved to the study (a DICOM REG object). Adjusting it, Re-sync or an accepted rigid result lets you save a new one in its place");
       else if (edge.source === "dicom-reg") title.push(`From the DICOM registration object ${edge.meta && edge.meta.label ? `"${edge.meta.label}" ` : ""}in the study${edge.meta && edge.meta.deformable ? " (deformable: only its rigid part is applied)" : ""}`);
       else if (edge.stored && edge.meta) title.push(`Stored ${edge.source} registration by ${edge.meta.updatedBy || edge.meta.createdBy || "a reader"}${edge.meta.updatedAt ? ` on ${String(edge.meta.updatedAt).slice(0, 10)}` : ""}`);
@@ -1489,7 +1523,7 @@ class PaneRegistration {
       title.push("Δ: how far the prior is shifted at the current pane's level");
       if (edge.meta && edge.meta.store && edge.meta.store.state) title.push(`Saved to study: ${edge.meta.store.state}`);
       if (edge.provisional) title.push("Enter accepts, Esc rejects");
-      return { text: parts.join(" · ") + outside, title: title.join(". "), tone: unchecked ? "warn" : edge.provisional ? "edit" : edge.source === "auto" || edge.source === "captured" ? "info" : "ok" };
+      return { text: parts.join(" · ") + outside, title: title.join(". "), tone: unchecked || changed ? "warn" : edge.provisional ? "edit" : edge.source === "auto" || edge.source === "captured" ? "info" : "ok" };
     }
     if (DV.frRegistrable(reading.descriptor, p.descriptor)) return { text: `Not registered${outside}`, title: "This series is in another frame of reference and is not registered: linked by stack position", tone: "warn" };
     return outside ? { text: outside.slice(3), title: "", tone: "warn" } : null;

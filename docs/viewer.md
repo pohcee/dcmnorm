@@ -1868,7 +1868,9 @@ corrected; Enter no longer accepts it then, and where the two state different si
 series comes, goes or is replaced by other bytes after the automatic registration was found, it goes and runs again on the
 series as they are. A rigid preview made before such a change goes too, and isn't accepted: the status line says so, and
 the reader runs it again. A registration that the reader accepted, adjusted or saved, and a REG of the study, stay: they are
-the reader's word, or the study's, for the two frames of reference.
+the reader's word, or the study's, for the two frames of reference. Once an image that it was shown on is replaced or removed
+(over a host's storage), its line no longer says how good it was but **images changed since**: the reader checks it, or
+registers them again. Images that come since change nothing.
 
 - **Registered: auto**: dcmnorm found one rigid transform (shift and rotation), and runs that began 40 mm above and below
   it came back to it. Its tooltip names the two series it was found on and how many mm both of them cover.

@@ -32,6 +32,8 @@
 //   changing(studyUid, sops, asked)   whether the host's latest word on these instances is yet to be applied, and when
 //   contentVersion(studyUid, seriesUid, sop?)  a text that changes when what was decoded from the instance is no longer its
 //                              content ("" until then; without studyUid: in whichever study it is); without sop: from the series, or when its list of instances changes
+//   seriesContent(studyUid, seriesUid)  Map(sop -> the host's `content` of it) of the series' instances that have one, but
+//                              removed ones: a registration says when one it was made on was replaced or removed since
 //   arrived(studyUid, sop, frameIndex?)        whether a request for that frame (without one: the whole object) needs no waiting
 //   tryAgain(studyUid, seriesUid?)  the reader's "Try again": what the viewer failed on is asked for now -> how many
 //   demand(view)               what the panes show (demand.js), for the handles' demand() (section 4)
@@ -1958,6 +1960,16 @@ export class StorageStudySource extends WasmStudySource {
     }
     // A series split for the viewer has "#<part>" after its UID.
     return link.catalog.seriesStamp(String(seriesUid || "").split("#")[0]);
+  }
+
+  seriesContent(studyUid, seriesUid) {
+    const link = this._openLink(studyUid);
+    const out = new Map();
+    if (!link) return out;
+    for (const entry of link.catalog.seriesEntries(String(seriesUid || "").split("#")[0])) {
+      if (entry.state.bytes !== "removed" && entry.content != null && entry.content !== "") out.set(entry.sop, String(entry.content));
+    }
+    return out;
   }
 
   arrived(studyUid, sop, frameIndex) {

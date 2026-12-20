@@ -995,6 +995,31 @@ test("a rigid preview made before an image of either series was replaced or with
   }
 });
 
+test("a kept registration whose images were replaced or removed since stays, and its line no longer vouches for it", async () => {
+  for (const [what, change] of [["replaced", (images) => images.set("b", "2")], ["removed", (images) => images.delete("b")], ["added", (images) => images.set("c", "1")]]) {
+    const r = rig();
+    const images = { [CURRENT]: new Map([["a", "1"]]), "2.25.2": new Map([["b", "1"]]) };
+    r.grid.source.seriesContent = (studyUid) => new Map(images[studyUid]);
+    r.registration.update();
+    r.asked[0].resolve(good);
+    await tick();
+    r.registration.perform("rigid", r.prior);
+    r.asked[1].resolve(good);
+    await tick();
+    r.registration.perform("accept", r.prior);
+    await tick();
+    assert.match(r.hud(), /^Registered: rigid · .* · good$/, what);
+    change(images["2.25.2"]);
+    r.registration.update();
+    assert.equal(r.edge().source, "rigid", what);
+    if (what === "added") assert.match(r.hud(), / · good$/, what);
+    else {
+      assert.match(r.hud(), /^Registered: rigid · .* · images changed since$/, what);
+      assert.match((r.registration.hudFor(r.prior) || {}).title, /replaced or removed since this registration was made/, what);
+    }
+  }
+});
+
 test("a source that says whose studies these are: a Patient ID or birth date corrected after the run takes it back, and nothing runs by itself", async () => {
   for (const [name, correct] of [["Patient ID", (m) => { m.PatientID = "SYN-OTHER"; }], ["birth date", (m) => { m.PatientBirthDate = "19800202"; }]]) {
     const r = rig();

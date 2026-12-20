@@ -32,6 +32,9 @@
  *                                    (src/viewer/study-arrival.js). instanceState: {state, error?,
  *                                    headed, local?}; headed false: what its metadata says isn't its current header;
  *                                    local: the viewer saved it, and the storage doesn't list it (yet)
+ *   seriesContent(studyUid, seriesUid)  optional (the storage source has it): Map(sop -> what the host says of its content);
+ *                                    a kept registration whose images were replaced or removed since says so
+ *                                    (registration-controller.js)
  *   kind                             "storage" (docs/viewer-host-contract.md section 2), "wasm" (local files; capabilities metadata, render, imageTexture, imageStackTexture,
  *                                    mprVolumeTexture, pdf, histogram, textureFirst, addObjects, wsi, register; also ready,
  *                                    selectPatient, studies, priors, close), or a registered kind such as "remote"

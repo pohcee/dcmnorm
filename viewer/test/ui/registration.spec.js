@@ -301,6 +301,21 @@ test("over a host's storage: a rigid preview made before the prior's images were
   await page.evaluate(() => window.__s.session.close());
 });
 
+test("over a host's storage: an accepted registration whose prior's images were replaced stays, and its line says they changed", async ({ page }) => {
+  test.setTimeout(150000);
+  const { R, objectsOf } = await openStoragePair(page, { here: true });
+  await link(page);
+  await expect(line(page)).toHaveText(/^Registered: auto/, { timeout: 60000 });
+  await page.evaluate(() => DV.viewportGrid.paneLink.registration.perform("rigid", DV.viewportGrid.controllers[1]));
+  await expect(line(page)).toHaveText(/^Rigid preview · good · Enter accept/, { timeout: 60000 });
+  await page.evaluate(() => DV.viewportGrid.paneLink.registration.perform("accept", DV.viewportGrid.controllers[1]));
+  await expect(line(page)).toHaveText(/^Registered: rigid · .* · good$/);
+  await replaced(page, objectsOf, 1, R.transform([0, 0, 4], [9, -7, 60]));
+  await expect(line(page)).toHaveText(/^Registered: rigid · .* · images changed since$/, { timeout: 30000 });
+  expect(await edge(page)).toEqual(expect.objectContaining({ source: "rigid" }));
+  await page.evaluate(() => window.__s.session.close());
+});
+
 test("over a host's storage: a Patient ID corrected after the registration takes the automatic one back", async ({ page }) => {
   test.setTimeout(120000);
   await openStoragePair(page, { here: true });

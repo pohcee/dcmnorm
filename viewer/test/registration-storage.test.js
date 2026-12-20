@@ -174,3 +174,20 @@ test("cancelled while it waits for bytes: it rejects, and no run starts", async 
   await assert.rejects(asked, (error) => error.code === "CANCELLED");
   assert.equal(messages.length, 0);
 });
+
+test("seriesContent: what the host says of each image of a series, another content once one is replaced, none once removed", async () => {
+  const { storage, studies } = await stored();
+  const { source } = await sourceOver(storage);
+  const of = () => source.seriesContent(`${ORG}.2`, `${ORG}.2.1`);
+  const [one, two] = studies[2].objects;
+  const before = of();
+  assert.equal(before.size, studies[2].objects.length);
+  studies[2].study.replace(one);
+  for (let i = 0; i < 200 && of().get(one.sop) === before.get(one.sop); i += 1) await K.tick(5);
+  assert.notEqual(of().get(one.sop), before.get(one.sop));
+  studies[2].study.remove(two.sop);
+  for (let i = 0; i < 200 && of().has(two.sop); i += 1) await K.tick(5);
+  assert.equal(of().has(two.sop), false);
+  assert.equal(of().get(studies[2].objects[2].sop), before.get(studies[2].objects[2].sop));
+  assert.deepEqual([...source.seriesContent(`${ORG}.9`, `${ORG}.9.1`)], []);
+});
