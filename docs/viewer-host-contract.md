@@ -87,7 +87,7 @@ session.contract             // "1.1"
   asked. `session.openStudy` (§7) came. With it `session.close()`, as `openStudy`, asks the reader for work that would be lost
   (§10.1), where before it asked only for an extension's objection; work that a draft keeps is written without a question. A
   host that closes for reasons of its own passes `{ ask: false }`. An extension's (§9.3) `view.state().view` and
-  `view.open({ view }, { onMissing })`, what `annotations.list()` says beside `value`, and `on` came.
+  `view.open({ view }, { onMissing })`, what `annotations.list()` says beside `value`, and `on` came, with `"study-opened"`.
 - 1.0: never published. Everything not listed under 1.1 was already in it.
 
 ## 3. Storage
@@ -594,6 +594,7 @@ view.open(reference, { onMissing? });  // show a saved reference: series, image,
 view.capture(pane);    // what it shows, as an image
 annotations.list(); keyImages.list();     // annotations: kind, state, values and statistics with UCUM units, place
 on("annotations-changed" | "key-images-changed" | "view-changed", listener): () => void;   // -> ends it
+on("study-opened", ({ studyUid }) => void): () => void;   // the first study and each next one
 before("close" | "change-study", async () => boolean | string);   // false or a reason: ask the reader
 ```
 
@@ -610,12 +611,19 @@ before("close" | "change-study", async () => boolean | string);   // false or a 
 - `view.state().view` is JSON with a `version` of its own, opaque to the host. With `view.open({ view })` the series and the image, the window,
   zoom, pan, rotation and flips, a plane with its slab, a 3D view with its camera, preset and crop, and a slide's view are there
   again. What it is of is shown exactly or not at all: an image, series or study that isn't here, or that the reference names
-  otherwise, opens nothing, so it never shows another study's or patient's images. How it was shown is restored part by part: an
+  otherwise, opens nothing, so it never shows another study's or patient's images. Nor does a plane or camera whose series is in
+  another frame of reference now, or from which nothing of the volume can be seen: `"plane"` or `"camera"` is missing then. How it was shown is restored part by part: an
   older or damaged one doesn't throw, and `onMissing(parts)` names what couldn't be.
 - A number in `annotations.list()` is of the image that is here now. While it is waited for, or after it was withdrawn, replaced
-  or failed, `state` says so and there is none; `value` stays the viewer's text.
+  or failed, `state` says so and there is none; `value` stays the viewer's text. A replaced image goes from `"replaced"` to
+  `"waiting"` to `"ready"`; `"withdrawn"` is only one that was taken away.
+- A region's statistics have the number and unit that the viewer shows and saves: SUV by body weight where it can be worked out,
+  else the stored unit, by the header of now. `approximate` (not of every pixel), `clipped` (part of the region is outside the image)
+  and `atDetector` (a size that isn't the patient's) are said apart.
 - `on` tells after what changed can be read, once for a turn, and only when it reads otherwise than before. It ends when the
   session closes and when the next study opens. A listener that throws is an error as any other.
+- `"study-opened"` is told once for each study, the first one included, when its state can be read. It is the one subscription
+  that a change of study doesn't end. The session's `study-changed` (§8) is something else: objects of the open study.
 - `session.close()` resolves with false when the reader stays, and waits for the reader's answer; the reader is asked for an
   extension's objection and for work that no draft can keep (§10.1). `session.close({ ask: false })` asks nobody, and is what a
   host that closes for reasons of its own calls. `session.openStudy` (§7) likewise, with what was registered for

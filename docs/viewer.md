@@ -1158,7 +1158,7 @@ and open `examples/extension/`.
 | `view.open(reference, { onMissing? })` | Shows it again in the active pane: any of `study`, `series`, `sop`, `frame`, `window`, a `view` that was kept, or a `measurement` by its id. Resolves with whether it is shown. |
 | `view.capture(pane?)` | What a pane shows, as a PNG `Blob`, without the text in its corners: the active one, the one with that number, or a place as `view.state()` or `text` gave it. `null` without an image, when the pane doesn't show that image any more, and when the image or the patient's details were replaced, corrected or withdrawn before the picture was made, or may have been (the host told of a change and didn't say within 5 s what it is). |
 | `annotations.list()`, `keyImages.list()` | The measurements, with their [values](#measurements-as-values), and the key images of the opened study. |
-| `on(event, listener)` | Calls `listener()` after `"annotations-changed"`, `"key-images-changed"` or `"view-changed"` (another active pane, image or plane, or another look of it). Gives the function that ends it. |
+| `on(event, listener)` | Calls `listener()` after `"annotations-changed"`, `"key-images-changed"` or `"view-changed"` (another active pane, image or plane, or another look of it), and `listener({ studyUid })` after `"study-opened"`. Gives the function that ends it. |
 | `before("close" \| "change-study", answer)` | Asked before the viewer closes, and before `session.openStudy` or "Open..." leaves the study. `answer()` gives true, or `false` or a reason (or a promise of it): then the reader is asked, and can stay. |
 
 A pane is `{ pane, study, series, sop, frame }`: its number, and what is in it. `frame` counts from 1 and is null for an
@@ -1184,16 +1184,21 @@ const shown = await session.view.open({ view }, { onMissing: (parts) => console.
 ```
 
 It has the study, series, image and frame, the window, zoom, pan, rotation, flips and inversion; a plane's position,
-orientation and slab (thickness and mode); a 3D view's camera, preset, shading and crop; a slide's view. Not in it are fusion,
+orientation and slab (thickness and mode); a 3D view's camera, preset, shading and crop; a slide's place, level, focal plane and
+optical path; and the frame of reference that a plane or camera is in. Not in it are fusion,
 links between panes and the layout. Read nothing in it but `version`, which is its own and changes when its form does.
 
 - What it is of is shown exactly, or nothing is opened and the answer is `false`: when the image, series or study isn't in the
   series list, when the text doesn't name its study and series, and when `study`, `series`, `sop` or `frame` is given beside it and
   differs. So it never shows another patient's or another study's images. To show another image, leave `view` out.
+- A plane or a 3D camera belongs to a place in the patient. When the series is in another frame of reference now, or nothing
+  of its volume can be seen from there, nothing is opened either: the answer is `false` and `"plane"` or `"camera"` is missing.
+- `true` with `"image"` missing: the image is in the study but not here yet, or it was withdrawn. The pane waits for it and
+  says so.
 - How it was shown is restored as far as possible. `onMissing(parts)` is called before `open` answers with the names of
   what isn't: `"version"` (of another version only the image is used), `"study"`, `"series"`, `"image"`, `"window"`, `"zoom"`,
   `"pan"`, `"rotation"`, `"invert"`, `"plane"`, `"slab"`, `"camera"`, `"preset"`, `"crop"`, `"presentation"`, `"tiles"` (a grid of tiles: its first
-  image is shown), `"slide"`. It isn't called when nothing is missing. A damaged text doesn't throw.
+  image is shown), `"slide"` (it has no such level, focal plane or optical path, or isn't a slide). It isn't called when nothing is missing. A damaged text doesn't throw.
 - A `window` beside it is used instead of its own.
 
 <a id="measurements-as-values"></a>**Measurements as values.** Each of `annotations.list()` has `id`, `type`, `study`, `series`, `sop`, `frame`, `text`
@@ -1203,19 +1208,37 @@ and `value`, the viewer's own text for it, and:
 | --- | --- |
 | `kind` | `"measurement"` (length, angles), `"region"` (ellipse, rectangle, freehand) or `"mark"` (arrow, text). |
 | `state` | `"ready"`, or why there are no numbers: `"waiting"`, `"withdrawn"`, `"replaced"`, `"failed"`. |
-| `values` | `[{ name: "length" \| "angle" \| "area", value, unit }]`, not rounded, with UCUM units: `mm`, `mm2`, `deg`; `um` and `um2` on a slide; `{pixels}` and `{square pixels}` without a pixel spacing. With `atDetector: true` they are sizes on the detector, not in the patient. |
-| `statistics` | Of a region: `{ state: "ready", mean, sd, min, max, count, unit }`. `unit` is `[hnsf'U]` (HU) for a CT, `g/ml{SUVbw}` for a PET whose SUV can be worked out, else `null`: the numbers are the image's own. `approximate: true`: of a reduced or lossy image, or not of all pixels. Otherwise only `state`, `"unavailable"` when there will be none. |
+| `values` | `[{ name: "length" \| "angle" \| "area", value, unit }]`, not rounded, with UCUM units: `mm`, `mm2`, `deg`; `um` and `um2` on a slide; `{pixels}` and `{square pixels}` without a pixel spacing. With `atDetector: true` they are known to be sizes on the detector, larger than in the patient. Without it they are by the spacing that the image states; of a projection image that isn't always a size in the patient. |
+| `statistics` | Of a region: `{ state: "ready", mean, sd, min, max, count, unit }`. In the unit that the viewer shows: `[hnsf'U]` (HU) for a CT, `g/ml{SUVbw}` for a PET whose SUV can be worked out, else the PET's stored unit (`Bq/ml`, ...), and `null` where none is known: the numbers are the image's own. `approximate: true`: of a reduced or lossy image, or not of every pixel of the region. `clipped: true`: part of the region is outside the image, and only the rest has values; `values` has the area of all of it. Otherwise only `state`, `"unavailable"` when there will be none. |
 | `patient` | `{ frameOfReference, points: [[x, y, z], ...] }` in mm: a region's outline, or the points it was made of. Absent without a frame of reference. |
 
 The numbers are always those of the image that is here. When a storage replaces, corrects or withdraws it they are gone at
-once; `value` stays, as text. After a replacement they are there again when the reader has seen the measurement on the new
-image. The statistics come when the viewer has drawn the region, so of one that was loaded and not shown yet they are
-`"waiting"`. A PET's are SUV here also where the label on the image has the stored values.
+once; `value` stays, as text. An image that is replaced is `"replaced"` until the new one is here, then `"waiting"` until the
+reader has seen the measurement on it, then `"ready"`. `"withdrawn"` is only said of one that was taken away. Where the new
+image has another pixel spacing, the reader's own measurement is of that one from then on, which is a change to be saved;
+another reader's, which can't be changed, stays `"replaced"`. The statistics come when the viewer has drawn the region, so of one that
+was loaded and not shown yet they are `"waiting"`. They have the number and unit of the viewer's label, its lists and what
+it saves, worked out from the header of now: a corrected patient weight changes all of them.
 
-**When something changes.** The listeners of `on` are called without arguments, in a turn of their own after the change: what
+**When something changes.** The listeners of `on` are called without arguments (but for `"study-opened"`), in a turn of their own after the change: what
 they read then is what is there. Several changes in a turn are one call, and there is none when what is to be read is the same
 as before. While the reader scrolls or drags `"view-changed"` comes for each step, so do little in it. A listener that throws
 switches its extension off; the others are called.
+
+`"study-opened"` comes for the first study and for [each next one](#the-next-study), with its `studyUid`, when the panels are
+there and `view.state()` is the new study's. Its images may still be arriving. It is the only subscription that goes on from study to study. The
+others end with the study they were made in, so make them in its listener:
+
+```js
+activate({ session }) {
+  session.on("study-opened", ({ studyUid }) => {
+    session.on("annotations-changed", () => send(studyUid, session.annotations.list()));
+  });
+}
+```
+
+Subscribe to it in `activate` before anything is waited for: one that comes later isn't told of the study that is open.
+It isn't the `"study-changed"` of the host's session, which says that objects were added to the open study or replaced.
 
 **A text has the room that is there.** In a corner that is four lines of all extensions together, and no more than 42% of
 the pane's width; fewer in a small pane, down to none, because the viewer's own lines and marks are neither moved nor
@@ -1258,7 +1281,7 @@ all, it answers false.
 called again, and `ctx.signal` goes on. `unmount()` is called for each panel before the study goes, and `mount(el)` with a
 new element once the next one is open; `view.state()` says in `unmount()` what was there, and then nothing until the next
 study is open. A `view.open` or `view.capture` that isn't answered by then gives false or `null`. What was subscribed to with `on`
-ends with the study: subscribe again for the next one, in `mount(el)`. What an extension keeps
+ends with the study, all but `"study-opened"`: subscribe again in its listener. What an extension keeps
 of a study itself, it keeps by the study's UID, and what it shows outside its panel it closes in `unmount()`.
 
 **Closing.** `session.close()` asks the extensions first and resolves with false when the reader stays. Work that isn't

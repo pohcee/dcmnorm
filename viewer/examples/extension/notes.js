@@ -23,7 +23,6 @@ export function notes({ send }) {
       let sending = false;
       let problem = "";
       let panel = null; // the panel's elements, while it is there
-      let unfollow = null; // ends following the view, while the panel is there
 
       const of = ({ study, series }) =>
         list.filter(({ reference: at }) => at.study === study && (!series || at.series === series));
@@ -73,6 +72,7 @@ export function notes({ send }) {
 
       // The notes of the image that is shown stand out.
       function mark() {
+        if (!panel) return;
         const now = session.view.state();
         [...panel.list.querySelectorAll("button")].forEach((button, i) => {
           const { sop } = list[i].reference;
@@ -114,6 +114,9 @@ export function notes({ send }) {
       session.toolbar.add({ command: "send", group: "notes", order: 1 });
       session.paneMenu.add({ command: "add" });
 
+      // Told of every study; what is listened to of a study ends with it.
+      session.on("study-opened", () => session.on("view-changed", mark));
+
       // The element is in a shadow root: the styles are the panel's own, and the viewer's don't reach it.
       session.panels.add({
         id: "notes",
@@ -132,12 +135,9 @@ export function notes({ send }) {
             event.preventDefault();
             add();
           });
-          // It ends with the study, and the panel is mounted again for the next one.
-          unfollow = session.on("view-changed", mark);
           show();
         },
         unmount() {
-          unfollow();
           panel = null;
         },
       });

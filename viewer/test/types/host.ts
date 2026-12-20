@@ -143,10 +143,13 @@ export const extension: ViewerExtension = {
       const ended = on("annotations-changed", () => {
         for (const { state: is, values, statistics, patient } of annotations.list()) {
           console.log(is, values.map(({ name, value, unit }) => `${name} ${value.toFixed(1)} ${unit}`), patient?.points[0]?.[2]);
-          if (statistics?.state === "ready") console.log(statistics.mean, statistics.unit);
+          if (statistics?.state === "ready") console.log(statistics.mean, statistics.unit, statistics.clipped, statistics.approximate);
         }
       });
       ended();
+      on("study-opened", ({ studyUid }) => console.log(studyUid.length));
+      // @ts-expect-error the others tell nothing
+      on("view-changed", ({ studyUid }) => console.log(studyUid));
       await view.open({ measurement: annotations.list()[0]?.id });
     };
     commands.register({ id: "go", title: "Go", icon: "pencil", shortcut: "Shift+G", when: () => true, run });
