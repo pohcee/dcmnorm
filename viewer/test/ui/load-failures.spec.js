@@ -74,6 +74,9 @@ const closeAndOpen = async (page) => {
 const MODULE = "**/src/core/decode/browser-jpeg.js"; // only the workers load it
 const WASM = "**/dcmnorm_wasm_bg.wasm";
 
+// Two decode workers, however few cores there are: two of them are left to the page.
+const severalWorkers = (page) => page.addInitScript(() => Object.defineProperty(navigator, "hardwareConcurrency", { value: 4 }));
+
 // What the page says once `quarters` of the wasm file at `url` have come (server.js): the file's size is the build's, much
 // larger where there was no wasm-opt.
 async function saysOf(url, quarters) {
@@ -170,6 +173,7 @@ test("closed while the workers' script stands still, the line is back: the next 
 });
 
 test("one worker that never comes holds nothing up", async ({ page }) => {
+  await severalWorkers(page);
   await hostPage(page);
   await fault(page, WORKER, "hang", 1);
   expect(await mounting(page)).toBe("opened");
@@ -482,13 +486,12 @@ test("a page whose policy allows no wasm and no requests: the workers load it th
   consoleErrors,
 }) => {
   consoleErrors.allow(/Content Security Policy/);
+  await severalWorkers(page);
   await hostPage(page, { csp: CSP.replace(" 'wasm-unsafe-eval'", "").replace("connect-src 'self'; ", "") });
   // Each of them says how far it is.
   const wasm = await stalledWasm(page);
   const result = mounting(page);
-  // Two cores are left to the page: there may be one worker alone.
-  const workers = Math.max(1, (await page.evaluate(() => navigator.hardwareConcurrency)) - 2);
-  await expect.poll(() => wasm.asked).toBeGreaterThanOrEqual(Math.min(2, workers));
+  await expect.poll(() => wasm.asked).toBeGreaterThan(1);
   await page.waitForTimeout(1500);
   await wasm.piece();
   await expect(page.locator("#viewer")).toContainText(await saysOf(wasm.url, 1));
