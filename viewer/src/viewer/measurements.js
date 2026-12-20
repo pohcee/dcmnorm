@@ -29,7 +29,9 @@
  * Lengths, angles and areas are computed in millimetre space, so anisotropic pixels measure correctly.
  *
  * ROI statistics come from the resident GPU texture (ViewportController._resolveGpuProbeSource +
- * GpuVolumeRenderer.readRegion): raw samples -> rescale slope/intercept -> mean, sample SD, min, max (HU for CT).
+ * GpuVolumeRenderer.readRegion): raw samples -> rescale slope/intercept -> mean, sample SD, min, max (HU for CT). On a 2D
+ * image they are its own stored values (ViewportController.regionValueSource): a slice drawn from the series' volume loads its
+ * own texture first, and has no numbers meanwhile.
  * A pane still on the server-rendered (JPEG/PNG) tier, a colour image, or a PDF has no raw pixels in the browser:
  * the ROI then shows its area and "No pixel statistics" and its reference carries no stats.
  *
@@ -1397,6 +1399,9 @@
       } else {
         const b = ctx.basis;
         record.plane = { origin: b.origin.slice(), rowDir: b.rowDir.slice(), colDir: b.colDir.slice(), normal: b.normal.slice(), spacingMm: b.mmPerPxCol };
+        // The image under the plane: of a series of several volumes it says which one the plane is in.
+        const under = this.c.getSelectedImageInstance && this.c.getSelectedImageInstance();
+        if (under) record.planeSop = under.sopInstanceUID;
       }
       return record;
     }
@@ -1555,9 +1560,20 @@
       const c = this.c;
       const store = this.store();
       let source = null;
+      let pending = false;
       for (const r of records) {
         if (!isRoi(r.type)) continue;
+        if (source === null && ctx.mode === "2d" && typeof c.regionValueSource === "function") {
+          source = c.regionValueSource() || false;
+          pending = !!source.pending;
+          if (pending) source = false;
+        }
         if (source === null) source = (typeof c._resolveGpuProbeSource === "function" && c._resolveGpuProbeSource()) || false;
+        // The image's own values are on their way: no numbers yet, and none missing either.
+        if (pending) {
+          if (r.statsSig !== "pending") store.update(r.id, { stats: null, statsSig: "pending", statsState: null }, { silent: true });
+          continue;
+        }
         const meta = source ? source.meta : null;
         const mark = typeof c.shownContentMark === "function" ? c.shownContentMark() : "";
         const sig = mark + (source && meta

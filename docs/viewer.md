@@ -365,6 +365,8 @@ const off = session.on("layout-changed", (state) => {});
   a volume is `"waiting"` until it is drawn, with the `view` that was chosen last.
   A pane that fails to follow a change of its images is blank and `"failed"` until the study has been read again.
   While a plane waits, nothing is read from the volume it had: no value under the pointer, no ROI statistics.
+  A region on a slice that is drawn from the volume has the numbers of that image's own stored values, which are loaded for it
+  (meanwhile it has none): never those of the volume, which holds them rounded.
   `"partial"` is not given yet.
 - `set(state)` lays out the screens it names and leaves the others, which go on waiting for what they wait for. What fills a
   pane last counts, whichever is done first: another `set`, a protocol that is chosen, or a series that the reader puts there
@@ -675,7 +677,7 @@ What a reader sees while a study is arriving:
 Nothing on an image, in a menu or in the status bar says that a picture is reduced or not yet in full quality, also for files from
 disk. Nor are there settings for the viewer's caches.
 
-**Compressed with loss.** An image that lost something to compression before the viewer got it has the word **Lossy** above its zoom,
+**Compressed with loss.** An image that lost something to compression before the viewer got it has the word **Lossy** under its zoom,
 on a slide beside the magnification: its header says so (Lossy Image Compression, (0028,2110), is `01`, which stays when the file
 is decompressed later), or its file has a transfer syntax for compression with loss. A plane and a 3D view have it when any image of
 their series has, tiles when any that is shown has. Another image has no such word. A fused series isn't looked at: the word is about

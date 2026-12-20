@@ -1464,6 +1464,9 @@ class ViewportController {
     this._currentDisplayMode = nextMode;
     this.$root.attr("data-picture", status ? status.picture : null);
     this.$root.find(".hud-lossy").prop("hidden", !(status && this._showsLossyImage()));
+    // Values of a region that couldn't be had are asked for again once another picture was shown (regionValueSource).
+    const shown = status && this.getSelectedImageInstance();
+    if (this._ownValues && this._ownValues.failed && (!shown || this._frameKey(shown, this.selectedFrameIndex) !== this._ownValues.key)) this._ownValues = null;
     // Window/Level availability depends on display mode (see isWindowLevelToolAvailable) - a
     // silent background GPU upgrade landing (server -> client) must re-enable the button without
     // waiting for the next full render's own toolbar sync, since a background upgrade's own
@@ -1645,6 +1648,39 @@ class ViewportController {
       return { kind: "volume", renderer, meta: renderer.volumeMeta };
     }
     return null;
+  }
+
+  // Where a region's numbers on the 2D image that is shown are read: what the probe reads, when that is the image's own stored
+  // values, else that image's own texture, loaded into the frame slot (the picture stays as it is drawn). A slice drawn from the
+  // series' volume isn't read from the volume, which holds the values rounded and maybe resampled. -> the source, null (none),
+  // or {pending: true} while it loads (`_renderMeasurements` once it has); one that failed is tried again when the image is
+  // shown again.
+  regionValueSource() {
+    const source = this._resolveGpuProbeSource();
+    const isOwn = !!source && (source.kind === "frame" || (source.kind === "stack" && source.meta.lossless && !source.meta.downsampled));
+    const selected = this.getSelectedImageInstance();
+    if (isOwn || this.mprController.active || !selected || !DV.resolveGpuRenderMode()) return source;
+    const metadata = this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
+    if (metadata && Number(metadata.SamplesPerPixel) > 1) return source; // colour: no numbers
+    const fallback = source && source.kind === "stack" ? source : null;
+    const frame = this.selectedFrameIndex;
+    const key = this._frameKey(selected, frame);
+    const own = this._ownValues;
+    if (own && own.key === key) return own.failed ? fallback : { pending: true };
+    const asked = (this._ownValues = { key, failed: false });
+    const renderer = this.mprController.ensureGpuRenderer();
+    const isWanted = () => !this.destroyed && this._ownValues === asked && !this.mprController.active
+      && !!this.getSelectedImageInstance() && this._frameKey(this.getSelectedImageInstance(), this.selectedFrameIndex) === key;
+    this._loadGpuFrameTexture(renderer, selected, frame, { isWanted }).then((loaded) => {
+      if (loaded && gpuSlotHoldsFrame(renderer.frameMeta, loaded)) this._gpuFrameTextureKey = key;
+      else if (this._ownValues === asked) this._ownValues = null; // not wanted any more, or the slot taken: asked again
+    }, (error) => {
+      console.warn("[viewport] the image's values for a region could not be had:", error && error.message ? error.message : error);
+      asked.failed = true;
+    }).then(() => {
+      if (!this.destroyed && this._ownValues === asked) this._renderMeasurements();
+    });
+    return { pending: true };
   }
 
   _updatePixelProbe(clientX, clientY) {
