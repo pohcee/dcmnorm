@@ -1412,24 +1412,26 @@ for (const [what, createWorker] of [["can't be started", none], ["never come", s
   });
 }
 
-test("a frame that the store was too slow for is named until that frame comes from the store; another one of the same asset doesn't count", async () => {
+test("an asset that was passed over for a slow store is named as that from then on, also when it is used later", async () => {
   const { PreparedAssets } = await import("../src/core/storage/prepared.js");
   const stored = await K.storedStudy([F.colourClip(K.wasm, { frames: 3, rows: 32, cols: 40, ts: HTJ2K }).bytes]);
   const asset = (await K.preparedOf(stored)).find((a) => a.key.kind === "frames");
   const [{ SOPInstanceUID: sop, ...metadata }] = (await K.metadata(openSource(stored.storage, stored.studyUid), stored.studyUid)).series[0].instances;
-  let wait = 100;
-  const get = async () => (await K.tick(wait), { ...asset, readable: { kind: "bytes", bytes: new Uint8Array(asset.bytes) } });
-  const prepared = new PreparedAssets({ store: { get }, timing: { prepared: 30, again: 1000, answer: 1000 } });
+  let answer;
+  const held = new Promise((resolve) => (answer = resolve));
+  const get = async () => (await held, { ...asset, readable: { kind: "bytes", bytes: new Uint8Array(asset.bytes) } });
+  const timing = { prepared: 20, again: 1e6, answer: 1e6 };
+  const prepared = new PreparedAssets({ store: { get }, timing });
   const frame = (k) => prepared.frame(sop, asset.meta, k, { metadata }, () => asset.from);
   const missed = () => [...prepared.passedOver.values()];
   assert.equal(await frame(0), null, "late");
-  assert.equal(await frame(1), null, "not asked for, as the store was slow");
-  assert.deepEqual(missed(), [asset.key, asset.key]);
-  wait = 0;
+  assert.deepEqual(missed(), [asset.key]);
+  // The quiet time ends between two requests for one frame: the first is read from the file, the second comes from the store.
+  timing.prepared = 60000;
   prepared._quietUntil = 0;
-  await K.until(() => [...prepared._known.values()].every((known) => known.at !== null), "the late answer");
-  assert.ok(await frame(1));
-  assert.deepEqual(missed(), [asset.key], "frame 0 was read from the file");
+  answer();
   assert.ok(await frame(0));
-  assert.deepEqual(missed(), []);
+  assert.ok(await frame(1));
+  assert.equal(prepared.stats.frames, 2);
+  assert.deepEqual(missed(), [asset.key]);
 });

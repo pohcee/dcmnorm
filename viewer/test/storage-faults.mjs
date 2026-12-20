@@ -841,6 +841,14 @@ export const RIGHT = {
     about: [4],
     make: (host) => studies(host, (study) => (study.prepared.before = (call, key) => (call === "get" && key.kind === "thumb" ? later(1500) : undefined))),
   },
+  "its prepared store gives the first frames after 1.5 s": {
+    about: [4],
+    make: (host) =>
+      studies(host, (study) => {
+        let asked = 0;
+        study.prepared.before = (call, key) => (call === "get" && key.kind === "frames" && (asked += 1) === 1 ? later(1500) : undefined);
+      }),
+  },
   "the host object is frozen": { about: [1, 7, "content"], make: (host) => void Object.freeze(host) },
   "an object is announced when all of it is there": { about: [1, 3, "withdrawal"], untried: [3], make: (host) => announces(host, () => 0) },
   "parts are announced in blocks of 64 KB": { about: [3, "withdrawal"], make: (host) => announces(host, (n) => n - (n % 65536)) },
