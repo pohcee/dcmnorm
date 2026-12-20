@@ -292,6 +292,104 @@ test("a dialog of the viewer has the focus from its opening on, whatever had it 
   }
 });
 
+// The viewer inside a web component: at the document, the component has the focus, whatever in it has.
+async function insidePage(page, consoleErrors) {
+  consoleErrors.allow(/dcmnorm-icon/); // the start screen's picture, which a web component does not get
+  await hostPage(page, {
+    head: '<link rel="stylesheet" href="box.css">',
+    body: '<input id="host-text"><div id="component"></div>',
+    assets: { "box.css": "#component { height: 700px; }" },
+  });
+  await page.evaluate(async () => {
+    const { mount } = await import(window.__host.module);
+    const inside = document.createElement("div");
+    inside.style.height = "700px";
+    document.getElementById("component").attachShadow({ mode: "open" }).append(inside);
+    await mount(inside, { provider: await window.__host.provider() });
+  });
+  await page
+    .locator("#component .thumb-item", { has: page.locator(".thumb-title", { hasText: /^Series 2$/ }) })
+    .first()
+    .click();
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const { activeController: c } = globalThis.DV.viewportGrid;
+        return c.isImageSelectionActive() && globalThis.DVMovieSave.canSave(c);
+      }),
+    )
+    .toBe(true);
+}
+// The id of what has the focus, in the component too.
+const focusedId = (page) =>
+  page.evaluate(() => {
+    let el = document.activeElement;
+    while (el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
+    return el.id;
+  });
+
+test("a viewer in a web component: Save layout and Save Movie open with the focus in their field", async ({ page, consoleErrors }) => {
+  test.setTimeout(90000);
+  await insidePage(page, consoleErrors);
+  for (const [which, field] of [["save", "hp-save-name"], ["movie", "movie-save-rate"]]) {
+    for (const before of ["#host-text", ""]) {
+      await focusOn(page, before);
+      await page.evaluate((name) => {
+        const { DV, DVMovieSave } = globalThis;
+        if (name === "movie") DVMovieSave.open(DV.viewportGrid.activeController);
+        else [...DV.root.querySelectorAll("#protocol-select-menu a")].find((a) => /^Save current/.test(a.textContent)).click();
+      }, which);
+      await expect.poll(() => focusedId(page), `${which}, from ${before || "nothing"}`).toBe(field);
+      await page.keyboard.press("Escape");
+      await expectGone(page);
+    }
+  }
+});
+
+test("a viewer in a web component: Save Movie gives the focus back to what had it", async ({ page, consoleErrors }) => {
+  await insidePage(page, consoleErrors);
+  await page.evaluate(() => {
+    const { DV, DVMovieSave } = globalThis;
+    DV.byId("btn-multiframe-play").focus();
+    DVMovieSave.open(DV.viewportGrid.activeController);
+  });
+  await expect.poll(() => focusedId(page)).not.toBe("btn-multiframe-play");
+  await expect(page.locator("#movie-save-modal.in")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expectGone(page);
+  expect(await focusedId(page)).toBe("btn-multiframe-play");
+});
+
+test("a viewer in a web component: a rate that is typed while the frames play stays", async ({ page, consoleErrors }) => {
+  await insidePage(page, consoleErrors);
+  const field = page.locator("#component #multiframe-fps");
+  await field.focus();
+  await page.evaluate(() => {
+    const { DV } = globalThis;
+    DV.byId("multiframe-fps").value = "7";
+    DV.viewportGrid.activeController.updateMultiframeControls(); // as for each frame that plays
+  });
+  await expect(field).toHaveValue("7");
+});
+
+test("a viewer in a web component: the arrows go through a pane's menu", async ({ page, consoleErrors }) => {
+  await insidePage(page, consoleErrors);
+  await page.locator("#component .viewport-pane .viewport-area").first().click({ button: "right" });
+  await expect(page.locator("#component .vp-ctx-menu").first()).toBeVisible();
+  const at = () =>
+    page.evaluate(() => {
+      const { activeElement } = document.getElementById("component").shadowRoot;
+      return [...activeElement.closest(".vp-ctx-menu").querySelectorAll(".vp-ctx-item")].indexOf(activeElement);
+    });
+  await page.keyboard.press("Home");
+  const first = await at();
+  await page.keyboard.press("ArrowDown");
+  const second = await at();
+  await page.keyboard.press("ArrowDown");
+  expect(second).toBeGreaterThan(first);
+  expect(await at()).toBeGreaterThan(second);
+});
+
 test("the open screen takes drops on the viewer, and files dropped on the bare page; no other", async ({ page }) => {
   await controlsPage(page);
   await page.evaluate(() => window.__host.mount({ provider: null }).catch(() => null));

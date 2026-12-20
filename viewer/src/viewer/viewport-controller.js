@@ -1806,7 +1806,7 @@ class ViewportController {
     $("#btn-multiframe-play").attr("title", this.playbackTimer ? "Stop" : "Play");
     $("#btn-multiframe-play-label").text(this.playbackTimer ? "Stop" : "Play");
     // Not while a rate is typed there: this also runs for each frame that plays.
-    if (document.activeElement?.id !== "multiframe-fps") $("#multiframe-fps").val(this._playbackFpsText());
+    if (DV.focused()?.id !== "multiframe-fps") $("#multiframe-fps").val(this._playbackFpsText());
     $("#btn-multiframe-play").prop("disabled", !isMultiframe);
     $("#multiframe-fps").prop("disabled", !isMultiframe);
   }
