@@ -283,9 +283,11 @@ test("an image whose decoder is gone: Try again draws it", async ({ page, consol
     await s.arrive(s.made.objects.map((o) => o.sop));
   });
   await expect.poll(() => level(page)).toBe(40);
-  // As the pane has it from a source whose workers can't be started.
-  await page.evaluate(() => {
+  // As the pane has it from a source whose workers can't be started. The pane is drawn anew 150 ms after its last resize (the
+  // layout changes as the study fills): that drawing works, and would take the note away.
+  await page.evaluate(async () => {
     const pane = window.DV.viewportGrid.controllers[0];
+    for (let quiet = 0; quiet < 10; quiet = pane._resizeTimer ? 0 : quiet + 1) await new Promise(requestAnimationFrame);
     pane._showNotHere(pane.getSelectedImageInstance(), 0, Object.assign(new Error("no decode worker could be started"), { code: "DV_WORKERS_UNAVAILABLE" }));
   });
   await expect(note(page)).toContainText("the viewer's own files are missing. Check the connection, then try again");
