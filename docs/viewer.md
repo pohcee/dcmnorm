@@ -1655,9 +1655,10 @@ reader's word, or the study's, for the two frames of reference.
 - **Rigid registration (6-DOF)** in the line's menu runs it again from the present transform and shows a preview: Enter
   accepts it, Esc rejects it. Enter doesn't accept a poor one.
 
-Over a host's storage every image of the two series is read first; those that aren't there yet are asked for, and the line says
-**Registering** meanwhile. When an image of either series comes, goes or is replaced while a run is on, or a header is corrected
-so that what it says of the side is another, the run ends and starts again on the series as they are then. A source that
+Over a host's storage every image of the two series is read first; while some aren't there, both series are named whole in the
+demand (`visible`), and the line says **Registering** meanwhile. When an image of either series comes, goes or is replaced while
+a run is on, or a header is corrected so that what it says of the side is another, the run ends and starts again on the series
+as they are then. A source that
 can't register (one with its own decode workers and no registration worker) offers neither "Register automatically" nor
 "Rigid registration"; Adjust registration and Re-sync are still there.
 

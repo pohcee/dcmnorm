@@ -7,6 +7,7 @@
 //                 series that are shown
 //   thumbnail     the pictures of the series list
 //   next          the series that is likely shown next
+// A series that a run needs whole (a registration waits for it: `whole`) is said as visible, after the panes' series.
 //
 // Only what isn't here, nothing twice, and never the rest of the study: the host fetches that by itself. What the host has all
 // of and the viewer has yet to read is left out of what the host is told; it is the order of the viewer's own reads.
@@ -49,9 +50,10 @@ const before = (a, b) => a.image < b.image || (a.image === b.image && a.frame < 
  *             went last), fused? ([{studyUid, series}]: needed whole, beside what is shown)}], the active one first
  *   pictures  [{studyUid, sop, frame, frames}]
  *   next      {studyUid, series} | null
+ *   whole     [{studyUid, series}]: needed whole by what waits for them besides the panes (a registration)
  * here: {image(studyUid, sop, frame) -> boolean, series(studyUid, series) -> boolean}.
  */
-export function demandOf({ panes, pictures = [], next = null }, here) {
+export function demandOf({ panes, pictures = [], next = null, whole = [] }, here) {
   const items = [];
   const said = new Set();
   const add = (item) => {
@@ -80,6 +82,7 @@ export function demandOf({ panes, pictures = [], next = null }, here) {
   });
   for (let i = 0; coming.some((list) => i < list.length); i += 1) for (const list of coming) if (i < list.length) add(list[i]);
   for (const pane of panes) addSeries(pane, "visible");
+  for (const series of whole) addSeries(series, "visible");
 
   for (const { studyUid, sop, frame, frames } of pictures) if (!here.image(studyUid, sop, frame)) add({ studyUid, sop, ...(frames > 1 ? { frames: [frame, 1] } : {}), priority: "thumbnail" });
   if (next) addSeries(next, "next");

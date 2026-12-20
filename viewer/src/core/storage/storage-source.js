@@ -1724,6 +1724,14 @@ export class StorageStudySource extends WasmStudySource {
   // removed image isn't one of them; an image that came, went or was replaced since, or a header corrected so that the worker
   // would be told something else, makes them not what was read (isNow false); watch's changed() is called when that may be so.
   async _registrationSides(entry, sides) {
+    try {
+      return await this._registrationSidesNow(entry, sides);
+    } finally {
+      this._unwantWhole(entry);
+    }
+  }
+
+  async _registrationSidesNow(entry, sides) {
     for (;;) {
       if (this.closed) throw closedError();
       if (entry.cancelled) throw cancelledError();
@@ -1731,6 +1739,12 @@ export class StorageStudySource extends WasmStudySource {
       const needs = links.map((link, i) => this._needs(link, "studies.mprVolumeTexture", sides[i]));
       const waiting = links.findIndex((link, i) => !this._here(link, needs[i]));
       if (waiting >= 0) {
+        // Both series are asked for whole while it waits (section 4), not only what the panes show of them.
+        this._wholeWanted = this._wholeWanted || new Map();
+        if (!this._wholeWanted.has(entry)) {
+          this._wholeWanted.set(entry, sides.map(({ studyInstanceUID, seriesInstanceUID }) => ({ studyUid: studyInstanceUID, series: seriesInstanceUID.split("#")[0] })));
+          this._wantDemand();
+        }
         entry.late = this._late(needs[waiting]);
         await this._wait(links[waiting], entry, needs[waiting]);
         continue;
@@ -1762,6 +1776,10 @@ export class StorageStudySource extends WasmStudySource {
       };
       return { records, isNow, watch };
     }
+  }
+
+  _unwantWhole(entry) {
+    if (this._wholeWanted && this._wholeWanted.delete(entry)) this._wantDemand();
   }
 
   _seriesMetadata(link, seriesUid) {
@@ -1860,7 +1878,17 @@ export class StorageStudySource extends WasmStudySource {
 
   /** view() -> what the panes show (demand.js demandOf's): asked for when the host is told what is waited for. */
   demand(view) {
-    if (!this.closed) this._demand.want(view);
+    this._view = view;
+    this._wantDemand();
+  }
+
+  // The panes' demand, and the series that a registration waits for.
+  _wantDemand() {
+    if (this.closed) return;
+    const view = this._view;
+    if (!view && !this._wholeWanted) return;
+    const whole = [...(this._wholeWanted || new Map()).values()].flat();
+    this._demand.want(() => ({ panes: [], ...(view ? view() : {}), whole }));
   }
 
   // Whether what `sop` shows is here, or never comes.

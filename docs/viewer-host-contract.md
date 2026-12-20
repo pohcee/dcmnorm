@@ -78,7 +78,7 @@ session.contract             // "1.0"
 - With `storage` the source's capabilities are: `textureFirst` (the stored image is drawn first and only, never a lossy stand-in),
   `metadata`, `imageTexture`, `imageStackTexture`, `mprVolumeTexture`, `pdf`, `histogram`, `addObjects`, `wsi` and `register`
   (§12). Never `server`, and not `movie` or `mprReformat`: the viewer does those itself. `register` reads all of both series'
-  images first (asking for those not there), and runs again on the series as they are when an image of them comes, goes or is
+  images first (while some aren't there, both series are in the demand, §4, as `visible`), and runs again on the series as they are when an image of them comes, goes or is
   replaced while it runs, or a header is corrected so that what it says of the side is another.
 - `session.opened` resolves when the first snapshot has been laid out, not when pixels have arrived.
 

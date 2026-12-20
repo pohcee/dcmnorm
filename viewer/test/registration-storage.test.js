@@ -91,12 +91,16 @@ test("images that aren't here yet are waited for, and asked for", async () => {
   const { storage, studies } = await stored({ here: [1] });
   const { source, messages } = await sourceOver(storage);
   const asked = source.wsRequest("studies.register", ask());
-  await K.tick(100);
+  await K.tick(300);
   assert.equal(messages.length, 0);
+  // The series is asked for whole (contract section 4), though no pane shows it.
+  assert.deepEqual(studies[2].study.demands.at(-1), [{ series: `${ORG}.2.1`, priority: "visible" }]);
   for (const { sop } of studies[2].objects) await studies[2].study.arrive(sop);
   const answer = await asked;
   assert.ok(R.errorMm(answer.matrix, move()) < 2);
   assert.equal(messages.length, 1);
+  await K.tick(300);
+  assert.deepEqual(studies[2].study.demands.at(-1), []);
 });
 
 test("an image of a series removed while it runs: the run ends, and it runs again without that image", async () => {
