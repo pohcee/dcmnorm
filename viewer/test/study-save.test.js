@@ -6802,3 +6802,84 @@ test("what the next save replaces makes Save possible: two saves of the key imag
   assert.deepEqual([w.SS.state().dirty, w.status.filter((t) => /key images/.test(t))], [CLEAN, []]);
   w.close();
 });
+
+// ---- a part whose changes can't be worked out ----
+
+const broken = (v, name, { dirty = true, build = false } = {}) => {
+  const part = { name, dirty: () => ({ savable: 1 }), build: () => ({ objects: [] }), draft: () => ({}), restore() {} };
+  const fail = () => { throw new TypeError("x is not a function"); };
+  v.SS.register({ ...part, ...(dirty ? { dirty: fail } : {}), ...(build ? { build: fail } : {}) });
+};
+
+for (const [name, noun] of [["measurements", "measurements"], ["keyImages", "key images"], ["report", "report"]]) {
+  test(`the ${noun} part can't say what changed: it counts as unsaved, the question comes, and a save says it and saves the rest`, async () => {
+    const v = await withParts();
+    assert.equal(v.SS.unsavedText(), "");
+    broken(v, name);
+    const st = v.SS.state();
+    assert.equal(Number(st.dirty[name]), 1);
+    assert.equal(st.unsavable, 1);
+    const asked = `What changed in your ${noun} can't be worked out: leaving loses it, as it can't be saved or kept as a draft.`;
+    for (const onlyLost of [true, false]) assert.equal(v.SS.unsavedText({ onlyLost }), asked);
+    const said = `Your ${noun} could not be saved, as the viewer can't tell what changed there`;
+    // Nothing else to save.
+    let result = await v.SS.save();
+    assert.equal(v.SS.state().status, said);
+    assert.deepEqual(result.skipped, [{ part: name, reason: "unknown", text: said }]);
+    assert.deepEqual([v.SS.state().lastError.kind, v.SS.state().lastError.error.message], [name, "x is not a function"]);
+    // The other parts.
+    if (name === "measurements") v.ki.setItems([kiRef(SOP().ct1, SER().ct)]);
+    else v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+    v.SS.changed();
+    assert.equal(v.SS.unsavedText({ onlyLost: true }), asked);
+    assert.equal(v.SS.unsavedText(), `1 change isn't saved. A draft keeps it for the next time the study is opened. ${asked}`);
+    result = await v.SS.save();
+    assert.equal(v.sink.calls.length, 1);
+    assert.deepEqual(result.skipped.map((s) => s.part), [name]);
+    assert.match(v.SS.state().status, new RegExp(`; ${said}$`));
+    assert.equal(v.SS.state().lastError.kind, name);
+    assert.equal(Number(v.SS.state().dirty[name]), 1, "still unsaved");
+    assert.equal(v.SS.unsavedText(), asked);
+    v.close();
+  });
+
+  test(`the ${noun} part can't be built: it stays unsaved, a save says it and saves the rest`, async () => {
+    const v = await withParts();
+    broken(v, name, { dirty: false, build: true });
+    const said = `Your ${noun} could not be saved (x is not a function)`;
+    await v.SS.save();
+    assert.equal(v.SS.state().status, said);
+    if (name === "measurements") v.ki.setItems([kiRef(SOP().ct1, SER().ct)]);
+    else v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+    await v.SS.save();
+    assert.equal(v.sink.calls.length, 1);
+    assert.match(v.SS.state().status, new RegExp(`; ${said.replace(/[()]/g, "\\$&")}$`));
+    assert.equal(Number(v.SS.state().dirty[name]), 1);
+    assert.equal(v.SS.state().lastError.kind, name);
+    v.close();
+  });
+}
+
+test("a part of another name that can't say what changed counts too", async () => {
+  const v = await withParts();
+  broken(v, "other");
+  assert.match(v.SS.unsavedText({ onlyLost: true }), /^What changed in your other work can't be worked out: leaving loses it/);
+  await v.SS.save();
+  assert.match(v.SS.state().status, /^Your other work could not be saved/);
+  v.close();
+});
+
+test("another user while the measurements can't say what changed: they stay on the page, under their user's name", async () => {
+  const o = hostViewerOpts("Ana Lee");
+  const v = await viewer({ sink: o.sink, identity: o.identity, identityApi: o.identityApi });
+  await tick(20);
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  broken(v, "measurements");
+  o.name = "Bo";
+  await v.studyStore.reloadStudyMetadata();
+  await tick(20);
+  assert.equal(v.SS.user(), "bo");
+  assert.equal(v.record("a").readOnly, true);
+  assert.match(v.SS.state().status, /Ana Lee's unsaved measurements could not be kept as a draft/);
+  v.close();
+});

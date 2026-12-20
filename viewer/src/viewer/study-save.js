@@ -15,6 +15,8 @@
  *     counted in `dirty` again; objects: those of them that are no part's (images, registrations, a host's objects).
  *     discardable: how many of the failed ones discardFailed() would give up.
  *     statusSeq: counts the status lines set, over the page's life (a caller tells whether a call of its own set one).
+ *     a part whose dirty() throws counts as one change that can't be saved, as nobody knows what changed in it: the question
+ *     before leaving names it, and so does a save, which stores the other parts (skipped: {part, reason: "unknown", text}).
  *     dirty.measurements: the savable-unsaved changes plus the records that can't be saved (the badge number).
  *     downloaded: objects were downloaded (a DownloadSink, or Download instead), so they are not in the study's folder:
  *     the draft is kept, flagged `downloaded: true`, and cleared once a later session finds them part of the study.
@@ -376,7 +378,7 @@
         }
         hold(others);
         // Kept on the page instead: every record of theirs read-only under their name (never saved as the next user's).
-        const measured = parts.has("measurements") && dirtyOf(parts.get("measurements")).savable > 0;
+        const measured = parts.has("measurements") && savableOrUnknown(parts.get("measurements"));
         if (MS && typeof MS.releaseOwn === "function") MS.releaseOwn(previous, MS.ownRecords().map((r) => r.id));
         const said = [];
         if (measured) said.push(`${prevName}'s unsaved measurements could not be kept as a draft (${unkept}): they stay on the page, read-only`);
@@ -384,6 +386,11 @@
           said.push(`${prevName}'s unsaved ${partsText(others)} could not be kept as a draft (${unkept}): they stay on the page, held for ${prevName} and not saved as yours; ${keepText(prevName)}`);
         }
         if (said.length) setStatus(c, said.join("; "));
+      } else if (parts.has("measurements") && unknownOf([parts.get("measurements")]).length) {
+        // Not in their draft, whatever it has of the others.
+        if (MS && typeof MS.releaseOwn === "function") MS.releaseOwn(previous, MS.ownRecords().map((r) => r.id));
+        const text = `${prevName}'s unsaved measurements could not be kept as a draft (its draft could not be made): they stay on the page, read-only`;
+        setStatus(c, dropped.length ? `${c.status}; ${text}` : text);
       } else {
         // Records never saved (no GSPS, no owner) leave the session; the rest (stored, or stored and edited since) go
         // read-only under the previous user's name.
@@ -703,8 +710,8 @@
       const d = p.dirty() || {};
       return { savable: num(d.savable), unsavable: num(d.unsavable) };
     } catch (error) {
-      // Unknown: counted as clean for the badge, but `error` lets a user change (and the draft) treat it as not clean.
-      return { savable: 0, unsavable: 0, error: true };
+      // What changed can't be worked out: unsaved work that can't be saved, so that nothing leaves it without a word.
+      return { savable: 0, unsavable: 1, error: error || new Error("unknown") };
     }
   }
 
@@ -728,7 +735,15 @@
     return { ...d, savable: d.savable + failedSent(ctx, [p.name]).reduce((n, item) => n + failedCount(item), 0) };
   }
 
+  const PART_WORK = { measurements: "measurements", keyImages: "key images", report: "report" };
+  const workOf = (p) => PART_WORK[p.name] || "other work";
+  // A part that a save leaves out because of an error, for the save's answer and the status line.
+  const notSaved = (p, reason, why) => ({ part: p.name, reason, text: `Your ${workOf(p)} could not be saved${why}` });
+  // Of `list`, the parts that can't say what changed -> [{part, error}]
+  const unknownOf = (list) => list.map((part) => ({ part, error: changedOf(part).error })).filter(({ error }) => error);
+
   function skippedOf(p) {
+    if (changedOf(p).error) return [notSaved(p, "unknown", ", as the viewer can't tell what changed there")];
     if (typeof p.skipped !== "function") return [];
     try {
       return (p.skipped() || []).map((s) => ({ ...s, part: p.name }));
@@ -2385,7 +2400,7 @@
 
   // ---- closing ----
 
-  const totalOf = (dirty) => dirty.measurements + (dirty.keyImages ? 1 : 0) + (dirty.report ? 1 : 0) + (dirty.objects || 0);
+  const totalOf = (dirty) => Object.values(dirty).reduce((n, count) => n + Number(count), 0);
 
   // What leaving the study would leave unsaved, for the question before it; "" when there is nothing: what is queued is safe. With
   // `onlyLost`: "" too when all of it is kept as a draft.
@@ -2393,7 +2408,8 @@
     const c = ctx;
     if (!c || !c.everOffered) return "";
     const st = state();
-    const n = totalOf(st.dirty);
+    const unknown = unknownOf([...parts.values()]);
+    const n = totalOf(st.dirty) - unknown.length;
     const lost = !canDraft(c) || c.newerDraft || c.unavailableShown || !!(c.lastError && c.lastError.kind === "draft") || c.unanswered.size > 0 || (!!st.dirty.objects && loose(c).length > 0);
     const said = [];
     if (c.saving || c.sending.size) said.push("Your work is being saved.");
@@ -2405,6 +2421,7 @@
         : `Leaving loses ${it}: no draft can be kept.`;
       said.push(`${plural(n, "change")} ${n === 1 ? "isn't" : "aren't"} saved. ${lost ? gone : `A draft keeps ${it} for the next time the study is opened.`}`);
     }
+    if (unknown.length) said.push(`What changed in your ${unknown.map(({ part }) => workOf(part)).join(" and ")} can't be worked out: leaving loses it, as it can't be saved or kept as a draft.`);
     const held = heldText([...parts.values()]);
     if (held) said.push(`${held}.`);
     return said.join(" ");
@@ -2427,6 +2444,10 @@
     const waiting = () => selected.filter((p) => changedOf(p).savable && withheld(p, only))
       .map((p) => ({ part: p.name, reason: "withheld", text: withheld(p, only) }));
     let toBuild = buildable();
+    const noteUnknown = () => {
+      const [first] = unknownOf(selected);
+      if (first) c.lastError = { kind: first.part.name, error: first.error };
+    };
     const again = () => sentOf(c, c.me, only).filter((item) => item.object && (item.state === "failed" || (item.shown && Outbox.onItsWay(item))));
     // Only another user's held work: refused (never stored as this user's).
     const heldOnly = () => {
@@ -2440,6 +2461,7 @@
       const result = emptyResult({
         skipped: [...selected.flatMap((p) => (dirtyOf(p).unsavable ? skippedOf(p) : [])), ...waiting()],
       });
+      noteUnknown();
       sayDone(c, describe(c, result, verbOf(c.sink)));
       await finishDraft(c);
       return result;
@@ -2479,7 +2501,8 @@
     if (!toBuild.length && !again().length) {
       const refused = heldOnly();
       if (refused) return refused;
-      const result = emptyResult({ skipped: waiting() });
+      const result = emptyResult({ skipped: [...unknownOf(selected).flatMap(({ part }) => skippedOf(part)), ...waiting()] });
+      noteUnknown();
       sayDone(c, describe(c, result, verbOf(c.sink)));
       await finishDraft(c);
       return result;
@@ -2524,6 +2547,7 @@
         b = p.build(build) || {};
       } catch (error) {
         buildError = buildError || { kind: p.name, error };
+        skipped.push(notSaved(p, "error", ` (${msg(error)})`));
         continue;
       }
       for (const s of b.skipped || []) skipped.push({ ...s, part: p.name });
@@ -2604,11 +2628,12 @@
 
     c.lastError = null;
     noteFailures(c, encoded, failed, supersedes, handlers);
+    if (!failed.length) noteUnknown();
     if (!failed.length && buildError) c.lastError = buildError;
     const result = { stored: res.stored, ...queued, failed, skipped };
     const { now: asItIs, late } = sinceAnswered(c, res.queued, result);
     let text = describe(c, asItIs, verbOf(c.sink)) + note + (looseNote(c) || noCopyNote(c));
-    if (buildError) text += `; ${buildError.kind} could not be built (${msg(buildError.error)})`;
+    if (buildError && !skipped.some((x) => x.part === buildError.kind && x.reason === "error")) text += `; ${buildError.kind} could not be built (${msg(buildError.error)})`;
     sayDone(c, text);
     if (late) sayFailed(c);
     await finishDraft(c);
