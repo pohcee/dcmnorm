@@ -128,10 +128,17 @@ test("fifty studies one after the other: nothing grows (the times to the first p
     clients.push(client);
   }
   const measure = async () => {
-    await page.waitForTimeout(700);
     const out = {};
-    // Both pages are one process: what one of them holds of the other is garbage in the second round.
-    for (let n = 0; n < 4; n += 1) for (const client of clients) await client.send("HeapProfiler.collectGarbage");
+    // Until two looks in a row find as many nodes: what the last study had under way holds some of them a moment longer, and
+    // what is really held is there at every look.
+    for (let last = -1, nodes = null; nodes !== last; ) {
+      last = nodes;
+      await page.waitForTimeout(700);
+      // Both pages are one process: what one of them holds of the other is garbage in the second round.
+      for (let n = 0; n < 4; n += 1) for (const client of clients) await client.send("HeapProfiler.collectGarbage");
+      const { metrics } = await clients[0].send("Performance.getMetrics");
+      nodes = metrics.find((m) => m.name === "Nodes").value;
+    }
     for (const [i, client] of clients.entries()) {
       const { metrics } = await client.send("Performance.getMetrics");
       const of = (name) => metrics.find((m) => m.name === name).value;
