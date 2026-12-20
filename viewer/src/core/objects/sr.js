@@ -10,7 +10,7 @@
 //
 // measurements  RequestMeasurement[] (measurement-save.js toRequestMeasurement: {id, type, series, sop, sopClass, frame?,
 //               points, label?, cal?, modality?}), optionally with the viewer's own value ({value, unit: "mm" | "px" |
-//               "deg" | "mm2" | "px2"}) and ROI statistics ({stats: {mean, sd, min, max, unit?}}); without a value it is
+//               "deg" | "mm2" | "px2"}) and ROI statistics ({stats: {mean, sd, min, max, unit?, ucum?}}); without a value it is
 //               computed from the points and the calibration. One without a value (text, arrow) or without its image gets
 //               no group and is not in the record's measurementIds.
 // supersedes    SOP Instance UIDs of the user's earlier report SR (valid UIDs only; the study's metadata need not list them)
@@ -67,6 +67,8 @@ export const UNIT = Object.freeze({
   px: ["{pixels}", "UCUM", "pixels"],
   px2: ["{square pixels}", "UCUM", "square pixels"],
   HU: ["[hnsf'U]", "UCUM", "Hounsfield unit"],
+  SUVbw: ["g/ml{SUVbw}", "UCUM", "Standardized Uptake Value body weight"],
+  "Bq/ml": ["Bq/ml", "UCUM", "Becquerels/milliliter"],
   none: ["1", "UCUM", "no units"],
 });
 export const MEASUREMENT_CONCEPT = Object.freeze({
@@ -75,6 +77,7 @@ export const MEASUREMENT_CONCEPT = Object.freeze({
   angle: ["DV-ANGLE", "99DV", "Angle"],
   cobb: ["DV-COBB", "99DV", "Cobb angle"],
   attenuation: ["112031", "DCM", "Attenuation Coefficient"],
+  suvBw: ["126401", "DCM", "SUVbw"],
   pixelValue: ["DV-PIXVAL", "99DV", "Pixel value"],
 });
 export const DERIVATION = Object.freeze({
@@ -168,6 +171,9 @@ export function scoordOf(m) {
   return shape ? { type: shape.type, points: shape.points } : null;
 }
 
+/** The unit of a region's statistics as text; "" is one that isn't known. Who says nothing of it has a CT's in HU. */
+export const statsUnit = (stats, modality) => stats.unit ?? (modality === "CT" ? "HU" : "");
+
 /**
  * Measurement group (TID 1500 style, `(DCM, 125007) Measurement Group`) for one measurement; the structure is in the header.
  * Null when it has no value.
@@ -199,11 +205,12 @@ export function buildMeasurementGroup(m, ctx) {
   children.push(numItem(concept, v.value, unit));
   const stats = roi && isObj(m.stats) ? m.stats : null;
   if (stats) {
-    const hu = stats.unit === "HU" || (!stats.unit && ctx && ctx.modality === "CT");
-    const quantity = hu ? MEASUREMENT_CONCEPT.attenuation : MEASUREMENT_CONCEPT.pixelValue;
+    const unitText = statsUnit(stats, ctx && ctx.modality);
+    const quantity = { HU: MEASUREMENT_CONCEPT.attenuation, SUVbw: MEASUREMENT_CONCEPT.suvBw }[unitText] || MEASUREMENT_CONCEPT.pixelValue;
+    const unitCode = !unitText ? UNIT.none : UNIT[unitText] || (stats.ucum ? [stats.ucum, "UCUM", unitText] : UNIT.none);
     for (const k of ["mean", "sd", "min", "max"]) {
       if (!finiteNum(stats[k])) continue;
-      children.push(numItem(quantity, stats[k], hu ? UNIT.HU : UNIT.none, [
+      children.push(numItem(quantity, stats[k], unitCode, [
         item("HAS CONCEPT MOD", "CODE", ["121401", "DCM", "Derivation"], { "0040A168": seq(code(...DERIVATION[k])) }),
       ]));
     }

@@ -79,7 +79,7 @@ test("a region has its area, its statistics with their unit, and its outline", a
   assert.deepEqual(of({ type: "rect", stats: null, statsState: "unavailable" }).statistics, { state: "unavailable" });
 });
 
-test("statistics are HU, SUV by body weight, or have no unit: never one that isn't known", async () => {
+test("statistics are in HU, in SUV by body weight, in the stored unit, or have none that isn't known", async () => {
   const stats = { mean: 1000, sd: 100, min: 0, max: 2000, n: 4 };
   const of = async (more) => (await viewer({ headers: [{ ...CT, ...more }] }))({ type: "rect", stats }).statistics;
   const PT = {
@@ -89,9 +89,13 @@ test("statistics are HU, SUV by body weight, or have no unit: never one that isn
   const suv = await of(PT);
   assert.equal(suv.unit, "g/ml{SUVbw}");
   assert.ok(Math.abs(suv.mean - 0.2) < 1e-9 && Math.abs(suv.max - 0.4) < 1e-9, JSON.stringify(suv));
-  for (const more of [{ ...PT, PatientWeight: undefined }, { Modality: "MR" }, { RescaleType: "US" }, { Modality: "PT", Units: "GML", SUVType: "LBM" }]) {
-    const { unit, mean } = await of(more);
-    assert.deepEqual([unit, mean], [null, 1000], JSON.stringify(more));
+  const others = [
+    [{ ...PT, PatientWeight: undefined }, "Bq/ml"], [{ Modality: "PT", Units: "GML", SUVType: "LBM" }, "g/ml"], [{ Modality: "PT", Units: "CNTS" }, "{counts}"],
+    [{ Modality: "PT", Units: "PROPCNTS" }, null], [{ Modality: "MR" }, null], [{ RescaleType: "US" }, null],
+  ];
+  for (const [more, unit] of others) {
+    const made = await of(more);
+    assert.deepEqual([made.unit, made.mean], [unit, 1000], JSON.stringify(more));
   }
   assert.equal((await of({ Modality: "PT", Units: "GML" })).unit, "g/ml{SUVbw}");
 });
@@ -136,12 +140,14 @@ test("a number is only ever the image's that is here: otherwise there is none, a
     ["ready", { state: "complete" }, {}],
     ["waiting", { state: "arriving" }, {}],
     ["replaced", { state: "arriving", replaced: true }, { outdated: true }],
-    ["withdrawn", { state: "arriving" }, { outdated: true }],
+    ["waiting", { state: "arriving" }, { outdated: true }],
+    ["withdrawn", { state: "arriving", withdrawn: true }, { outdated: true }],
     ["withdrawn", { state: "removed" }, {}],
     ["withdrawn", null, {}],
     ["failed", { state: "failed" }, {}],
-    ["replaced", { state: "complete" }, { outdated: true }],
+    ["waiting", { state: "complete" }, { outdated: true }],
     ["replaced", { state: "complete" }, { cal: { ...CAL, colMm: 1 } }],
+    ["replaced", { state: "complete" }, { cal: { ...CAL, rowMm: 1 } }],
   ];
   for (const [state, source, more] of cases) {
     const of = await viewer({ states: { "1.1.1": source } });
@@ -167,6 +173,94 @@ test("a plane waits for all of its series, and doesn't miss what was removed fro
   assert.equal(await of("complete", "removed"), "ready");
   assert.equal(await of("removed", null), "withdrawn");
   assert.equal(await of("complete", "failed"), "failed");
+});
+
+test("the viewer's text has the same number and unit as the statistics, by the header of now", async () => {
+  const stats = { mean: 5000, sd: 100, min: 10, max: 20000, n: 4 };
+  const PT = {
+    ...CT, Modality: "PT", Units: "BQML", PatientWeight: "70", DecayCorrection: "ADMIN",
+    RadiopharmaceuticalInformationSequence: [{ RadionuclideTotalDose: "350000000" }],
+  };
+  const of = async (header) => (await viewer({ headers: [header] }))({ type: "rect", points: [[0, 0], [2, 2]], stats });
+  const cases = [
+    [PT, 1, "32.0 mm², mean 1.00 SUVbw"],
+    [{ ...PT, PatientWeight: "140" }, 2, "32.0 mm², mean 2.00 SUVbw"],
+    [{ ...PT, PatientWeight: "" }, 5000, "32.0 mm², mean 5000 Bq/ml"],
+    [CT, 5000, "32.0 mm², mean 5000 HU"],
+    [{ ...CT, Modality: "MR" }, 5000, "32.0 mm², mean 5000"],
+  ];
+  for (const [header, mean, text] of cases) {
+    const made = await of(header);
+    assert.ok(Math.abs(made.statistics.mean - mean) < 1e-6, text);
+    assert.equal(made.value, text);
+  }
+});
+
+test("what is reported and referred to has the statistics of the label", () => {
+  const stats = { mean: 5, sd: 1, min: 0, max: 9, n: 4 };
+  const header = { ...CT, Modality: "PT", Units: "GML" };
+  const { studyStore, findInstanceMetadataInStudy } = globalThis.DV;
+  Object.assign(globalThis.DV, { studyStore: { getEntry: () => ({ metadata: header }) }, findInstanceMetadataInStudy: (metadata) => metadata });
+  try {
+    const rect = record({ type: "rect", points: [[0, 0], [2, 2]], stats });
+    assert.equal(measurements.describe(rect).lines[1], "Mean 5.00 SUVbw  SD 1.00");
+    assert.equal(measurements.toReference(rect).measurement.stats.unit, "SUVbw");
+    assert.equal(require("../src/viewer/measurement-save.js").toRequestMeasurement(rect, header).label, "32.0 mm², mean 5.00 SUVbw");
+  } finally {
+    Object.assign(globalThis.DV, { studyStore, findInstanceMetadataInStudy });
+  }
+});
+
+test("a region that leaves the image says so, and so does one whose numbers are approximate: not with the same word", async () => {
+  const of = await viewer();
+  const stats = { mean: 1, sd: 1, min: 1, max: 1, n: 1 };
+  const made = (more) => of({ type: "rect", points: [[0, 0], [2, 2]], stats: { ...stats, ...more } }).statistics;
+  assert.deepEqual([made({ clipped: true }).clipped, "approximate" in made({ clipped: true })], [true, false]);
+  assert.deepEqual([made({ approximate: true }).approximate, "clipped" in made({ approximate: true })], [true, false]);
+  const { _sampleStats } = measurements.MeasurementOverlay.prototype;
+  const meta = { width: 10, height: 10, lossless: true, rescaleSlope: 1, effectiveIntercept: 0 };
+  const source = { kind: "frame", meta, renderer: { readRegion: (kind, x, y, w, h) => new Array(w * h).fill(7) } };
+  const sampled = (points) => _sampleStats({ mode: "2d", imageWidth: 10, imageHeight: 10 }, { type: "rect", points }, source);
+  assert.deepEqual([sampled([[-6, -6], [4, 4]]).clipped, sampled([[-6, -6], [4, 4]]).n], [true, 16]);
+  for (const edge of [[[4, 4], [12, 8]], [[4, 4], [8, 12]]]) assert.equal(sampled(edge).clipped, true);
+  assert.equal(sampled([[0, 0], [10, 10]]).clipped, false);
+});
+
+test("a size on the detector is told from one in the patient; an angle has neither", async () => {
+  const header = (more) => ({ SOPInstanceUID: "1.1.1", Modality: "DX", ...more });
+  const of = async (more, shape = {}) => (await viewer({ headers: [header(more)] }))(shape);
+  const IMAGER = { ImagerPixelSpacing: ["4", "2"] };
+  assert.equal((await of(IMAGER)).atDetector, true);
+  assert.equal((await of({ ...IMAGER, PixelSpacing: ["4", "2"] })).atDetector, true, "never corrected to the patient");
+  assert.equal("atDetector" in (await of({ ...IMAGER, PixelSpacing: ["4", "2"], PixelSpacingCalibrationType: "GEOMETRY" })), false);
+  assert.equal("atDetector" in (await of({ ImagerPixelSpacing: ["5", "3"], PixelSpacing: ["4", "2"] })), false);
+  assert.equal("atDetector" in (await of(IMAGER, { type: "angle", points: [[4, 0], [0, 0], [0, 4]] })), false);
+  const label = measurements.describe(record({ cal: measurements.resolveCalibration(header({ ...IMAGER, PixelSpacing: ["4", "2"] })) })).short;
+  assert.match(label, /\(detector\)$/);
+});
+
+test("on an ultrasound the scale is that of the region the measurement is in", async () => {
+  const region = (x0, cm) => ({
+    PhysicalUnitsXDirection: 3, PhysicalUnitsYDirection: 3, PhysicalDeltaX: cm, PhysicalDeltaY: cm,
+    RegionLocationMinX0: x0, RegionLocationMinY0: 0, RegionLocationMaxX1: x0 + 9, RegionLocationMaxY1: 9,
+  });
+  const header = { SOPInstanceUID: "1.1.1", Modality: "US", SequenceOfUltrasoundRegions: [region(0, 0.1), region(20, 0.2)] };
+  const of = await viewer({ headers: [header] });
+  const made = of({ points: [[21, 1], [24, 1]], cal: { calibrated: true, rowMm: 2, colMm: 2 } });
+  assert.deepEqual([made.state, made.values[0].value], ["ready", 6]);
+});
+
+test("the place in the patient follows a corrected header", async () => {
+  const headers = [CT];
+  const of = await viewer({ headers });
+  const shape = record();
+  const { createAnnotations } = await load();
+  const DV = { ...context.DV, studyStore: { getEntry: () => ({ metadata: {} }) }, findInstanceMetadataInStudy: () => headers[0], studySource: {} };
+  const summary = createAnnotations({ DV, measurements: () => measurements });
+  assert.deepEqual(plain(summary(shape)).patient.points[0], [10, 20, 30]);
+  headers[0] = { ...CT, ImagePositionPatient: ["0", "0", "0"] };
+  assert.deepEqual(plain(summary(shape)).patient.points[0], [0, 0, 0], "of the same record");
+  assert.deepEqual(of().patient.points[0], [0, 0, 0]);
 });
 
 test("the store tells who watches of the silent changes too", () => {

@@ -212,6 +212,8 @@ export class StudyCatalog {
       entry.content = state.content;
     }
     if (state.bytes === "complete") entry.exchanged = false;
+    // The host took back what it had given, and hasn't given anything since.
+    entry.withdrawn = !HELD.has(state.bytes) && (HELD.has(prev.bytes) || !!entry.withdrawn);
     if (prev.series !== state.series) {
       this._touchSeries(prev.series);
       this._touchSeries(state.series);

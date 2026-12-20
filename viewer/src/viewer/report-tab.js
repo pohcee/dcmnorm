@@ -186,8 +186,8 @@
           q.value = v.value;
           q.unit = v.unit;
         }
-        const st = r.stats;
-        if (st && Number.isFinite(st.mean)) q.stats = { mean: st.mean, sd: st.sd, min: st.min, max: st.max, ...(st.unit ? { unit: st.unit } : {}) };
+        const st = M && typeof M.statisticsOf === "function" ? M.statisticsOf(r) : null;
+        if (st) q.stats = { mean: st.mean, sd: st.sd, min: st.min, max: st.max, unit: st.unit, ucum: st.ucum };
         out.push(q);
       }
       return out;

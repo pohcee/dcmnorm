@@ -166,6 +166,19 @@ test("renderReportPdf: header, sections, the measurement table and the footer", 
   assert.ok(!s.includes("(Text)"));
 });
 
+test("a region's mean is written with the unit it was given in, and without one when that isn't known", () => {
+  const facts = { studyUid: "1.2.3", values: {} };
+  const written = (modality, stats) => {
+    const region = { id: "m1", type: "rect", series: "1.2.3.1", sop: "1.2.3.1.1", points: [[0, 0], [2, 2]], cal: { colMm: 1, rowMm: 1 }, modality, stats: { mean: 2.345, sd: 0.5, ...stats } };
+    const text = contentStreams(latin1(P.renderReportPdf({ facts, report: { findings: "x" }, measurements: [region], by: "Ana", savedAt: NOW.toISOString(), branding: { name: "Acme View" } }))).join("");
+    return text.replace(/\)[^(]*\(/g, " ").match(/mean.*?(?=\))/)?.[0].trim();
+  };
+  assert.match(written("PT", { unit: "SUVbw" }), /^mean 2\.35 \\261 0\.50 SUVbw/);
+  assert.match(written("PT", { unit: "Bq/ml" }), /^mean 2\.3 \\261 0\.5 Bq\/ml/);
+  assert.doesNotMatch(written("CT", { unit: "" }), /HU/);
+  assert.match(written("CT", {}), /HU/);
+});
+
 function withMemBlobs(source) {
   const add = source.addObjects.bind(source);
   source.addObjects = async (objs) => {

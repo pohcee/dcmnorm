@@ -49,6 +49,7 @@ class StudyArrival {
     this._waiting = new Map(); // study uid -> {reload, sops, corrected: Set(sop)} to apply
     this._running = new Set();
     this._taking = new Map(); // study uid -> the one that the run that is on applies
+    this._failed = new Map(); // study uid -> one whose metadata could not be read: taken along with the next change
     this._applied = new Map(); // study uid -> the end of the latest run
     DV.studyViews.rereading = this._rereading = (uid, sops, asked) => {
       if (this._running.has(uid)) return { done: this._applied.get(uid), isKnown: true };
@@ -86,7 +87,7 @@ class StudyArrival {
 
   /** Whether the source has something new of the instance that the study's metadata here doesn't have yet. */
   isBehind(studyUid, sop) {
-    const unapplied = [this._waiting.get(studyUid), this._taking.get(studyUid)];
+    const unapplied = [this._waiting, this._taking, this._failed].map((news) => news.get(studyUid));
     if (unapplied.some((news) => news && (news.sops.has(sop) || news.corrected.has(sop)))) return true;
     return typeof this.source.untold === "function" && this.source.untold(studyUid, sop);
   }
@@ -101,7 +102,8 @@ class StudyArrival {
       this.studyStore.dropReplacedPictures(replaced);
     }
     this.refresh();
-    const waiting = this._waiting.get(studyUid) || { reload: false, sops: new Set(), corrected: new Set() };
+    const waiting = this._waiting.get(studyUid) || this._failed.get(studyUid) || { reload: false, sops: new Set(), corrected: new Set() };
+    this._failed.delete(studyUid);
     waiting.reload = waiting.reload || layout || summary || replaced.size > 0 || reread.size > 0;
     for (const set of [replaced, reread, arrived, failed]) for (const sop of set) waiting.sops.add(sop);
     for (const sop of corrected) waiting.corrected.add(sop);
@@ -127,7 +129,14 @@ class StudyArrival {
         const { reload, sops } = news;
         this._waiting.delete(studyUid);
         this._taking.set(studyUid, news);
-        if (reload) await this.studyStore.reloadStudyMetadata(studyUid);
+        if (reload) {
+          try {
+            await this.studyStore.reloadStudyMetadata(studyUid);
+          } catch (error) {
+            this._keepFailed(studyUid, news);
+            throw error;
+          }
+        }
         this._taking.delete(studyUid);
         if (this.closed) return;
         this._reloaded(entry, reload, sops);
@@ -138,6 +147,14 @@ class StudyArrival {
       this._taking.delete(studyUid);
       this._running.delete(studyUid);
     }
+  }
+
+  // The metadata that the viewer has is still the old one for these instances (isBehind), until it could be read.
+  _keepFailed(studyUid, news) {
+    const later = this._waiting.get(studyUid); // told of meanwhile: the run ends with the error, and so does this one's turn
+    this._waiting.delete(studyUid);
+    for (const name of later ? ["sops", "corrected"] : []) for (const sop of later[name]) news[name].add(sop);
+    this._failed.set(studyUid, news);
   }
 
   _reloaded(entry, reload, sops) {
@@ -334,6 +351,7 @@ class StudyArrival {
     $("#arrival-details").prop("hidden", true);
     this._states.clear();
     this._waiting.clear();
+    this._failed.clear();
   }
 }
 

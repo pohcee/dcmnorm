@@ -623,7 +623,7 @@ if (DV.studyViews) {
   const redrawMeasurements = (grid) => {
     if (window.DVFindingsPanel) DVFindingsPanel.refresh();
     if (window.DVReportTab) DVReportTab.redraw();
-    if (grid.activeController && !grid.activeController.destroyed) grid.activeController._renderMeasurements(); // #measure-list
+    for (const pane of grid.controllers) if (!pane.destroyed) pane._renderMeasurements(); // its labels, and #measure-list
   };
   DV.studyViews.register({
     name: "the measurements' values",

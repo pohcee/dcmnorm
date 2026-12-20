@@ -248,6 +248,23 @@ test("a precomputed value and ROI statistics are used as given", async () => {
   s.source.close();
 });
 
+test("a region's statistics are written with their own unit: SUV, activity, or none", async () => {
+  const s = await open();
+  const coded = (stats, modality) => {
+    const m = { ...ctLength(s), modality, id: "r", type: "rect", points: [[0, 0], [10, 10]], value: 1, unit: "mm2", stats: { mean: 2, sd: 1, min: 0, max: 3, ...stats } };
+    const j = JSON.parse(wasm.readJson(E.encodeObject(build(s, { measurements: [m] })).bytes));
+    const [group] = child(items(j.ContentSequence).find((c) => concept(c) === "121070"), "125007");
+    const mean = items(group.ContentSequence).filter((c) => type(c) === "NUM")[1];
+    return [concept(mean), one(items(items(mean.MeasuredValueSequence)[0].MeasurementUnitsCodeSequence)[0].CodeValue)];
+  };
+  assert.deepEqual(coded({ unit: "SUVbw", ucum: "g/ml{SUVbw}" }, "PT"), ["126401", "g/ml{SUVbw}"]);
+  assert.deepEqual(coded({ unit: "Bq/ml", ucum: "Bq/ml" }, "PT"), ["DV-PIXVAL", "Bq/ml"]);
+  assert.deepEqual(coded({ unit: "counts", ucum: "{counts}" }, "PT"), ["DV-PIXVAL", "{counts}"]);
+  assert.deepEqual(coded({ unit: "", ucum: null }, "CT"), ["DV-PIXVAL", "1"], "a CT that isn't in HU, or was none");
+  assert.deepEqual(coded({}, "CT"), ["112031", "[hnsf'U]"]);
+  s.source.close();
+});
+
 test("supersedes keeps a previous SR the study's metadata doesn't list yet", async () => {
   const s = await open();
   const first = build(s); // never added to the source: the metadata doesn't know it

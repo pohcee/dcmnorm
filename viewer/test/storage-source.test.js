@@ -919,6 +919,34 @@ test("what joined the study after its list was complete, and what was exchanged,
   assert.deepEqual(told("exchanged"), [other.sop], "once");
 });
 
+test("bytes that were taken back are told from others that are to come, until there are some again", async () => {
+  const { storage, study, studyUid, single } = K.listedStudy();
+  await study.arrive(single.sop);
+  const source = openSource(storage, studyUid);
+  await source.ready;
+  const said = () => {
+    const { state, withdrawn = false, replaced = false } = source.instanceState(studyUid, single.sop);
+    return { state, withdrawn, replaced };
+  };
+  const comes = (state) => K.until(() => said().state === state, state);
+  await comes("complete");
+  study.withdraw(single.sop);
+  await comes("arriving");
+  assert.deepEqual(said(), { state: "arriving", withdrawn: true, replaced: false });
+  await study.arrive(single.sop);
+  await comes("complete");
+  assert.equal(said().withdrawn, false);
+  study.replace(T.syntheticImage({ study: studyUid, series: single.series, sop: single.sop, seriesNumber: 3, levels: [77] }));
+  const seen = new Set();
+  const look = () => seen.add(JSON.stringify(said()));
+  await K.until(() => look() && said().replaced, "the exchange");
+  const arrived = study.arrive(single.sop);
+  await K.until(() => look() && said().state === "complete", "the other one");
+  await arrived;
+  assert.ok(![...seen].some((text) => JSON.parse(text).withdrawn), [...seen].join(" "));
+  source.close();
+});
+
 test("a prior of which only related() says whose it is has that name until its first header comes", async () => {
   const { storage, studyUid } = K.listedStudy();
   const prior = T.syntheticStudy(2);

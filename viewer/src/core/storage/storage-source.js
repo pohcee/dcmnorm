@@ -27,7 +27,8 @@
 //   studyState(studyUid)       storage-index.js studyState(), or null for a study that isn't open
 //   instanceState(studyUid, sop)   storage-index.js stateOf(), and `headed`: its row is made of its current header, not only
 //                              of what the storage says (what a report says is in its header alone); `replaced` (only
-//                              when true): it has other bytes now, still to come (else what is to come was withdrawn or never came);
+//                              when true): it has other bytes now, still to come; `withdrawn` (only when true): the host took
+//                              its bytes back and has given none since;
 //                              `local: true` while the storage doesn't list it: the viewer saved it and shows its own copy (addObjects)
 //   untold(studyUid, sop)      whether it has something new of the instance that "studychanged" is yet to tell of
 //   changing(studyUid, sops, asked)   whether the host's latest word on these instances is yet to be applied, and when
@@ -1931,7 +1932,7 @@ export class StorageStudySource extends WasmStudySource {
   instanceState(studyUid, sop) {
     const link = this._openLink(studyUid);
     const entry = link && link.catalog.entries.get(String(sop || ""));
-    return entry ? { ...link.catalog.stateOf(entry), headed: !!entry.record && !entry.record.standIn, ...(entry.exchanged ? { replaced: true } : {}), ...(entry.listed ? {} : { local: true }) } : null;
+    return entry ? { ...link.catalog.stateOf(entry), headed: !!entry.record && !entry.record.standIn, ...(entry.exchanged ? { replaced: true } : entry.withdrawn ? { withdrawn: true } : {}), ...(entry.listed ? {} : { local: true }) } : null;
   }
 
   untold(studyUid, sop) {
