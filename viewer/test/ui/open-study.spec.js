@@ -352,6 +352,55 @@ test("a study that is refused, missing or fails: the page says so, shows nothing
   expect(seen().join(" ")).not.toMatch(/[ABC]{2}/);
 });
 
+test("Try again on a study that openStudy couldn't open: nothing of it is drawn before the window of the one before is blank", async ({ page, context }) => {
+  const seen = await watch(context);
+  await ready(page, { station: true });
+  const other = await surfacePage(context, "2");
+  await expect.poll(() => inWindow(other)).toBe("ALPHA");
+  await shows(page, "A");
+  // A window that is slow to go blank, of a host that hasn't named its screens for the next study yet.
+  await page.evaluate(() => {
+    const { host } = window.__station;
+    const { screens } = host;
+    host.screens = () => new Promise((resolve) => (window.__answer = async () => resolve(await screens())));
+  });
+  await slowWindow(other, 900);
+  // The reader presses Try again as soon as it is there: before the window has had time to go blank.
+  const { said, message, after, opened } = await page.evaluate(async () => {
+    const s = window.__s;
+    s.of("C").before = async (call) => {
+      if (call === "open") throw Object.assign(new Error("the disk is busy"), { code: "DV_STORAGE_FAILED" });
+    };
+    const asked = performance.now();
+    const said = await s.next("C");
+    const message = document.querySelector("#viewer #local-start-message").innerText;
+    s.of("C").before = async () => {};
+    const again = document.querySelector("#viewer #local-start-again");
+    await new Promise((resolve) => {
+      const look = () => (again.getClientRects().length ? resolve() : requestAnimationFrame(look));
+      look();
+    });
+    again.click();
+    await new Promise((resolve) => {
+      const look = () => (document.getElementById("viewer").innerText.includes("CHARLIE") ? resolve() : requestAnimationFrame(look));
+      look();
+    });
+    return { said, message, after: performance.now() - asked, opened: await s.session.opened };
+  });
+  expect(said).toBe("Error DV_STORAGE_FAILED");
+  expect(message).toContain("the disk is busy");
+  expect(opened).toEqual({ studyUid: await page.evaluate(() => window.__s.uids.C) });
+  // Nothing of C anywhere while the window still shows A; then the window shows C (it was blank in time, not closed).
+  expect(seen()).toEqual(["A", "C"]);
+  expect(after).toBeGreaterThan(850);
+  await shows(page, "C");
+  expect(await page.evaluate(() => window.__s.session.windows.list())).toEqual([{ screenId: "2", state: "blank" }]);
+  await page.evaluate(() => window.__answer());
+  await expect.poll(() => inWindow(other)).toBe("CHARLIE");
+  expect(seen()).toEqual(["A", "C"]);
+  expect(await page.evaluate(() => [window.__s.left("A"), window.__s.closed])).toEqual([NOTHING, null]);
+});
+
 test("what the storage says of the study that was left changes nothing; taken back, the new one ends the session", async ({ page }) => {
   await ready(page);
   const said = await page.evaluate(async () => {

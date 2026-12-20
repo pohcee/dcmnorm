@@ -358,8 +358,9 @@
     return Promise.resolve(session);
 
     // Opens `made` on a page that has nothing of a study. askedAt: when it was asked for. isNext: one
-    // was open before it in this session. -> its `opened`.
+    // was open before it in this session (kept in `made`, so that Try again waits as its first attempt did). -> its `opened`.
     function open(made, askedAt, isNext) {
+      made.isNext = !!isNext;
       if (opts.storage) tellOpening(made.uid);
       made.unwire = DV.wirePage({ isLocal: !made.source });
       made.shell = root.DVLocalShell.open({
@@ -453,7 +454,8 @@
     }
 
     // The reader's "Try again" after a failure that may pass: `made` is opened anew, and `opened` is that opening's. Of a
-    // storage the source is made again (the one before ended with the failure), and "study-opening" is told again.
+    // storage the source is made again (the one before ended with the failure), and "study-opening" is told again. Of a
+    // study that followed another, it waits as the first attempt did for the windows of that one to be blank.
     function tryAgain(made) {
       if (closed || study !== made || made.teardown) return;
       made.shell.close();
@@ -466,7 +468,7 @@
           return;
         }
       }
-      session.opened = open(made, root.performance.now(), false);
+      session.opened = open(made, root.performance.now(), made.isNext);
     }
   }
 
