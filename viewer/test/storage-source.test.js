@@ -338,10 +338,7 @@ test("a corrected header: the new values show, one that was removed is gone, and
     const m = await K.metadata(source, studyUid);
     return m.series.flatMap((s) => s.instances).every((i) => i.PatientName === "SYNTHETIC^CORRECTED") && m;
   });
-  const isTold = () => source.news.some((n) => n.corrected.has(single.sop));
-  assert.equal(source.untold(studyUid, single.sop), !isTold(), "until it is told of it says so");
-  await K.until(isTold);
-  assert.equal(source.untold(studyUid, single.sop), false);
+  await K.until(() => source.news.some((n) => n.corrected.has(single.sop)), "the news of the correction");
   assert.equal(metadata.PatientName, "SYNTHETIC^CORRECTED");
   assert.equal(metadata.series[0].instances[0].StudyDescription, undefined, "the file still has it, the host removed it");
   await K.until(() => source.news.some((n) => n.layout), "the news of it");
@@ -944,6 +941,27 @@ test("bytes that were taken back are told from others that are to come, until th
   await K.until(() => look() && said().state === "complete", "the other one");
   await arrived;
   assert.ok(![...seen].some((text) => JSON.parse(text).withdrawn), [...seen].join(" "));
+  source.close();
+});
+
+test("a correction of an image whose file hasn't come, not told of yet, can be asked for", async () => {
+  const { storage, study, studyUid, objects, single } = K.listedStudy();
+  const shown = objects.find((o) => o !== single);
+  await study.arrive(shown.sop);
+  const source = openSource(storage, studyUid);
+  await source.ready;
+  await K.image(source, shown); // as long as nothing was shown, all news is urgent
+  await K.until(() => objects.every((o) => !source.untold(studyUid, o.sop)), "all of it is told");
+  source.news.length = 0;
+  const { gather } = source.timing;
+  source.timing.gather = 1e6; // nothing is told from here on
+  study.header(single.sop, T.corrected(single.header, { "0008103E": "corrected" }));
+  await K.until(() => source.untold(studyUid, single.sop), "the question is answered with yes");
+  assert.equal(source.news.some((n) => n.corrected.has(single.sop)), false);
+  source.timing.gather = gather;
+  study.header(single.sop, T.corrected(single.header, { "0008103E": "corrected again" }));
+  await K.until(() => source.news.some((n) => n.corrected.has(single.sop)), "the news");
+  await K.until(() => !source.untold(studyUid, single.sop), "nothing is left untold");
   source.close();
 });
 

@@ -248,6 +248,8 @@ test.describe("a view that is kept", () => {
     await inPane(page, '(c) => c.setTileGrid("2x2")');
     await expect.poll(async () => (await state(page)).view.tiles).toBe("2x2");
     const tiled = await state(page);
+    expect(await reopen(page, { view: kept.view })).toEqual({ shown: true, missing: [] });
+    expect((await state(page)).view.tiles, "an image is no grid of tiles").toBe(null);
     await selectSeries(page, ".1");
     expect(await reopen(page, { view: tiled.view })).toEqual({ shown: true, missing: ["tiles"] });
     const now = await state(page);
@@ -688,7 +690,13 @@ test.describe("a study that changes", () => {
     await expect(page.locator("#viewer .viewport-pane").first()).toContainText(text.replace("mean", "Mean"));
     await page.locator("#viewer #sidebar-tab-findings").click();
     await expect(page.locator("#viewer #findings-measurements")).toContainText(text);
-    await page.evaluate(() => window.__listen("annotations-changed"));
+    // The reader is in another pane.
+    await page.evaluate(() => {
+      const { viewportGrid } = globalThis.DV;
+      viewportGrid.setLayout("1x2");
+      viewportGrid.setActiveIndex(1);
+      window.__listen("annotations-changed");
+    });
     await told(page, "annotations-changed");
     const states = await page.evaluate(async (weight) => {
       const s = window.__s;

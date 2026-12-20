@@ -250,6 +250,34 @@ test("on an ultrasound the scale is that of the region the measurement is in", a
   assert.deepEqual([made.state, made.values[0].value], ["ready", 6]);
 });
 
+test("seen on the image that came instead, the reader's own is of its spacing: once its header is known here", async () => {
+  const spacing = { calibrated: true, rowMm: 1, colMm: 1 };
+  const seen = async ({ behind = false, shown = true, ...more } = {}) => {
+    const store = new measurements.MeasurementStore();
+    const { id } = store.add(record({ outdated: true, ...more }));
+    const told = [];
+    store.on((event) => told.push(event));
+    const overlay = { c: { pictureShown: shown }, store: () => store, _calibrate: () => spacing };
+    const { studyArrival } = globalThis.DV;
+    globalThis.DV.studyArrival = { isBehind: () => behind };
+    try {
+      measurements.MeasurementOverlay.prototype._seen.call(overlay, { mode: "2d" }, store.list());
+    } finally {
+      globalThis.DV.studyArrival = studyArrival;
+    }
+    const now = store.get(id);
+    assert.deepEqual(told, [], "not in the middle of a drawing");
+    await null;
+    await null;
+    return [now.outdated, now.cal.colMm, told.length];
+  };
+  assert.deepEqual(await seen(), [false, 1, 1], "a change to be saved");
+  assert.deepEqual(await seen({ cal: spacing }), [false, 1, 0], "the same spacing: no change");
+  assert.deepEqual(await seen({ readOnly: true }), [false, 2, 0], "another reader's stays");
+  assert.deepEqual(await seen({ behind: true }), [true, 2, 0]);
+  assert.deepEqual(await seen({ shown: false }), [true, 2, 0]);
+});
+
 test("the place in the patient follows a corrected header", async () => {
   const headers = [CT];
   const of = await viewer({ headers });
