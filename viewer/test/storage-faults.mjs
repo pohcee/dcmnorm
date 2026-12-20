@@ -220,6 +220,7 @@ export const FAULTS = {
   },
   "related() names every study there is": {
     fails: ["other-patient"],
+    also: [8], // the next study's related() names the study before, which is opened again as its prior
     error: /related\(\) of the study of SYNTHETIC\^ALPHA .* names the study \S+ of SYNTHETIC\^GAMMA \(ID SYN-77, born .*\), another patient: a reader would see/,
     contract: /same patient only/,
     break_: (host) => relatedBy(host, () => true),
