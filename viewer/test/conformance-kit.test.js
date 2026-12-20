@@ -99,7 +99,7 @@ test("a storage that never sends an event isn't said to send them right; one tha
 });
 
 test("`only` with an id that isn't there is refused, not an empty list of passes", async () => {
-  await assert.rejects(run(null, { only: ["7"] }), /no case "7".*7, 9/s);
+  await assert.rejects(run(null, { only: ["7"] }), /no case "7".*7, 8, 9/s);
 });
 
 test("what an earlier run left is cleared first, and a clear() that rejects at the end is said", async () => {

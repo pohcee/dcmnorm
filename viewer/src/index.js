@@ -16,9 +16,17 @@
 //   session.configure(partial)  changes options.config while the viewer runs: what `partial` names, the rest stays
 //   session.hanging   .edit(id) shows a hanging protocol in the viewer's dialog -> whether there is one;
 //                     .saveCurrentAs({ name, scope, auto, match }) -> Promise of the protocol saved of what is on screen
+//   session.openStudy(studyUid)   with a storage: the session goes on with another study of it (docs/viewer.md "The next
+//                     study"). -> Promise of true once it is laid out, or of false when the reader was asked (work
+//                     no draft can keep, an extension's objection) and stays;
+//                     openStudy(uid, { ask: false }) asks nobody. Rejects as `opened` does when the study can't be
+//                     opened, which leaves the viewer without one, and with an AbortError when another call came after
+//                     it (also while the reader was asked, whatever the answer) or the session was closed.
+//                     session.opened is from then on that of the new study
 //   session.close()   closes the viewer and leaves the element empty; then mount works again, there or elsewhere.
-//                     -> Promise of true, or of false when an extension objected and the reader stays;
-//                     close({ ask: false }) asks nobody, and so it is when the storage takes the study back
+//                     -> Promise of true, or of false when work would be lost (no draft can keep it) or an extension
+//                     objected, and the reader stays; work that a draft keeps is written as it closes, without a
+//                     question. close({ ask: false }) asks nobody, and so it is when the storage takes the study back
 // options.config (src/config/schema.js) is the host's settings, options.stores (src/config/stores.js) where it keeps
 // things, options.extensions ([{ id, activate(ctx) }], src/extensions/) what it adds to the viewer. What of them can't
 // be used is named on the console and left out: it never keeps the study from opening.
@@ -32,7 +40,7 @@ import { CONTRACT_MISMATCH, LOAD_FAILED, UNSUPPORTED } from "./errors.js";
 import { MARKUP } from "./shell/markup.js";
 import { loadScripts } from "./shell/load.js";
 import { loadAll, preload } from "./shell/loading.js";
-import { bindPage, discard } from "./shell/jquery-private.js";
+import { bindPage, discard, empty } from "./shell/jquery-private.js";
 
 /** The contract version this viewer implements. */
 export const CONTRACT = "1.1";
@@ -40,6 +48,7 @@ const STYLES = new URL("./shell/viewer.css", import.meta.url).href;
 const DV = (globalThis.DV = globalThis.DV || {});
 
 const SLOW_MS = 2000;
+const CLASSES = "dv-viewer local-viewer";
 const TURNED = "The page shows the viewer turned, skewed or mirrored: a position on an image would be wrong.";
 
 let mounted = null; // the element in use, from the call of mount to the end of close
@@ -71,7 +80,7 @@ function checkOptions(options) {
 // without 'unsafe-inline' refuses them in HTML text.
 function build() {
   const root = document.createElement("div");
-  root.className = "dv-viewer local-viewer";
+  root.className = CLASSES;
   root.style.visibility = "hidden";
   root.tabIndex = -1; // takes the focus, not in the order of Tab
   root.innerHTML = MARKUP.replaceAll(' style="', ' data-dv-style="');
@@ -84,6 +93,14 @@ function build() {
   };
   apply(root);
   return root;
+}
+
+// The markup as new in the same element: nothing of a study that was open is left in it, whatever wrote it there. The
+// styles stay loaded.
+function renew(root) {
+  empty(root, "link");
+  root.className = CLASSES;
+  root.append(...build().childNodes);
 }
 
 // What a press in the viewer does before anything in it has the press.
@@ -228,11 +245,14 @@ export async function mount(element, options = {}) {
       return closing;
     };
     let revoked = null;
+    let turn = 0; // counts the calls of openStudy: the last one wins
+    let open = null; // { uid, failed }: the study that is open or being opened
     const session = await DV.DcmnormViewer.start({
       ...options,
       askedAt,
       plugins: { ...options.plugins, ...plugins },
       onOpened: () => {
+        if (open) open.failed = false; // after "Try again"
         try {
           if (!closing) viewerExtensions.start();
         } catch (error) {
@@ -241,10 +261,24 @@ export async function mount(element, options = {}) {
       },
       // As close({ ask: false }): nobody is asked, and a question that is open goes.
       onRevoked: (reason) => (close ? shut(reason) : (revoked = reason)),
+      renew: () => {
+        unbind();
+        renew(root);
+        unbind = bindPage();
+        viewerConfig.renew();
+      },
     });
     root.style.visibility = "";
     close = session.close;
     session.contract = CONTRACT;
+    // `opened` of the study: the extensions are started at the end of each opening that went well (onOpened above), also
+    // after the reader's "Try again", whose opening is another promise.
+    const followed = (uid, opening) => {
+      const mine = (open = { uid, failed: false });
+      session.opened = opening;
+      session.opened.catch(() => (mine.failed = true));
+    };
+    followed(options.studyUid, session.opened);
     const { on } = session;
     session.on = (name, fn) => {
       if (name !== "closed") return on(name, fn);
@@ -263,10 +297,69 @@ export async function mount(element, options = {}) {
         return DV.saveProtocol(given || {});
       },
     };
+    const { openStudy } = session;
+    session.openStudy = async (studyUid, given) => {
+      if (!options.storage) throw new TypeError("openStudy is for a session with a storage");
+      if (typeof studyUid !== "string" || !studyUid) throw new TypeError("openStudy needs the studyUid to open");
+      const aborted = (text) => Object.assign(new Error(text), { name: "AbortError" });
+      const mine = ++turn;
+      // Never in the middle of what called it: that may be the viewer's own code, leaving a study.
+      await null;
+      const check = () => {
+        if (closing) throw aborted("the viewer was closed");
+        if (mine !== turn) throw aborted("another study was opened instead");
+      };
+      check();
+      if (open.uid === studyUid && !open.failed) {
+        viewerExtensions.withdraw(); // nobody leaves it any more
+        await session.opened;
+        return true;
+      }
+      // As close(): the reader is asked for work no draft can keep and for an extension's objection; work that a draft
+      // keeps is written as the study is left. The windows on other screens take no input until the study is left or
+      // the reader stays.
+      const held = viewerExtensions.holdWindows();
+      try {
+        const asks = !(given && given.ask === false) && (await viewerExtensions.asksOnceDrafted("change-study", true));
+        check();
+        if (asks) {
+          const mark = viewerExtensions.edits();
+          const go = await viewerExtensions.before("change-study", true);
+          check(); // overtaken meanwhile: aborted, whatever the answer was
+          if (!go) return false;
+          // What changed while the question stood is written to the draft, or asked about again.
+          const sure = await viewerExtensions.confirmLeave("change-study", mark);
+          check();
+          if (!sure) return false;
+        }
+        viewerExtensions.leave(); // while everything the panels are about is still there
+        check();
+        followed(studyUid, openStudy(studyUid));
+      } finally {
+        held();
+      }
+      await session.opened;
+      return true;
+    };
     session.close = async (given) => {
-      const ask = !closing && !(given && given.ask === false) && viewerExtensions.asks("close");
-      if (ask && !(await viewerExtensions.before("close"))) return closing || false;
-      return shut("closed");
+      // The reader is asked for work that would be lost (no draft can keep it: the draft is written first, and waited
+      // for up to 5 s) and for an extension's objection; work that a draft keeps is written as the study closes.
+      // With nothing unsaved it is decided at once: a close() called by an extension as it is activated ends the
+      // session before the next one is.
+      let ask = !closing && !(given && given.ask === false) && viewerExtensions.asksOnceDrafted("close", true);
+      if (ask === false) return shut("closed");
+      const held = viewerExtensions.holdWindows(); // as openStudy()
+      try {
+        if (typeof ask.then === "function") ask = await ask;
+        if (ask) {
+          const mark = viewerExtensions.edits();
+          if (!(await viewerExtensions.before("close", true))) return closing || false;
+          if (!(await viewerExtensions.confirmLeave("close", mark))) return closing || false;
+        }
+        return shut("closed");
+      } finally {
+        held();
+      }
     };
     if (revoked) shut(revoked);
     return session;

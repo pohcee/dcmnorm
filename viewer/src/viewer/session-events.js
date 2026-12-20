@@ -7,6 +7,9 @@
  *       later hears first (mount() resolves after the study was asked for); several that are added together hear what is
  *       kept in the order in which it happened
  *   forget(name, study)    a kept one is so no more
+ *   forgetAll()            nothing is kept any more: another study is opened
+ *   told()                 -> Promise: the listeners have been called with everything there was until now. One that was
+ *                          closed meanwhile never resolves
  *   close()                nothing is heard any more
  * Events carry UIDs, counts and times only (a layout: the protocol's name too), never names, IDs or descriptions.
  */
@@ -51,6 +54,18 @@ class SessionEvents {
 
   forget(name, study) {
     if (this._kept.has(name)) this._kept.get(name).delete(study);
+  }
+
+  forgetAll() {
+    this._kept.clear();
+  }
+
+  told() {
+    if (!this._queue.length) return Promise.resolve();
+    return new Promise((resolve) => {
+      const own = { fn: resolve };
+      this._send({ own, set: new Set([own]), name: "told", detail: null, at: this._at });
+    });
   }
 
   _send(call) {

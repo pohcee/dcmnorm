@@ -42,6 +42,8 @@ export interface MountOptions {
   storage?: StudyStorage;
   /** The study to open. With a storage it is needed; a source's default is the newest of its `studies()`. */
   studyUid?: string;
+  /** What the viewer's "Open..." button does. Left out: with a storage there is no such button, else it loads the page again. */
+  onOpen?: () => void;
   /** `null`: none. Left out: a provider gets a folder or download sink, a source none. */
   sink?: StudySink | null;
   plugins?: ViewerPlugins;
@@ -64,7 +66,8 @@ export interface ViewerSession {
   readonly supported: boolean;
   /**
    * Once a study is open (of a storage: laid out, images may still be missing). Rejects when it can't be opened, or with an
-   * AbortError when the session is closed first. After the reader's "Try again" it is another promise, the new opening's.
+   * AbortError when the session is closed first. After the reader's "Try again" it is another promise, the new opening's;
+   * after `openStudy`, the same of that study.
    */
   readonly opened: Promise<{ studyUid: string }>;
   /** The session has ended and the element is empty. Returns what takes the listener off. */
@@ -99,9 +102,19 @@ export interface ViewerSession {
     }): Promise<Protocol>;
   };
   /**
-   * Closes the viewer and leaves the element empty. The windows on other screens stay open, blank. -> `false`: an
-   * extension objected and the reader stays; the viewer goes on. `ask: false` asks nobody (the reader signs out, the
-   * page is leaving).
+   * With a storage: the session goes on with another study of it (docs/viewer.md "The next study"). Nothing of the one
+   * before is on any screen when something of the next one is. -> `true` once it is laid out; `false`: work would be
+   * lost (no draft can keep it) or an extension objected, and the reader stays. Work that a draft keeps is written to it.
+   * `ask: false` asks nobody. Rejects as `opened` does when the study can't be opened (then none is), and with an
+   * AbortError when it was called again (whatever the reader answered) or the session was closed meanwhile. For the
+   * study that is open already nothing changes.
+   */
+  openStudy(studyUid: string, options?: { ask?: boolean }): Promise<boolean>;
+  /**
+   * Closes the viewer and leaves the element empty. The windows on other screens stay open, blank. -> `false`: work
+   * would be lost (no draft can keep it) or an extension objected, and the reader stays; the viewer goes on. Work that
+   * a draft keeps is written to it without a question. `ask: false` asks nobody (the reader signs out, the page is
+   * leaving).
    */
   close(options?: { ask?: boolean }): Promise<boolean>;
 }

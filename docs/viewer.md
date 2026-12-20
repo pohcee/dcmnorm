@@ -77,6 +77,7 @@ const session = await mount(document.querySelector("#viewer"), {
   // or
   source,        // a StudySource instance, or { kind, options } for a kind registered with DVStudySource.register
   studyUid,      // with a storage or a source: the study to open (a source's default: the newest of source.studies())
+  onOpen,        // what the viewer's "Open..." button does; left out, a storage has no such button, and else it loads the page again
   station,       // a HostStation: the other screens, and a window for each (see "More than one screen")
   sink,          // the write seam's StudySink (DcmnormViewer.sink()): an object is yours, null is none; left out, an opened provider gets DVSinks.defaultSinkFor(provider) (folder writes, else downloads) and a host source gets none
   // identity: the viewer keeps the name the user gives (asked once, in #dv-identity-modal) in localStorage under
@@ -97,7 +98,8 @@ session.contract        // "1.1": the host contract (major.minor) this viewer im
 session.on("layout-changed", (state) => {});   // -> a function that takes the listener off (see "Layout")
 session.layout, session.windows                // see "Layout" and "More than one screen"
 session.configure({ dateFormat: "MM/DD/YYYY" });   // changes the config while the viewer runs
-await session.close();  // closes the viewer (decode workers ended, listeners removed) and leaves the element empty; -> true, or false when work isn't saved or an extension objected and the reader stays (close({ ask: false }) asks nobody)
+await session.openStudy(uid);   // with a storage: goes on with another study of it (see "The next study"); -> true, or false when the reader stays
+await session.close();  // closes the viewer (decode workers ended, listeners removed) and leaves the element empty; -> true, or false when work would be lost or an extension objected, and the reader stays (close({ ask: false }) asks nobody)
 ```
 
 `mount` builds the markup and loads the styles, the scripts, the workers, the wasm module, the fonts and the images, all
@@ -145,6 +147,53 @@ on the same element or another, works. From the call of `close()` on, nothing of
 page or in the next session, also when the source answers late: its requests are left without an answer, and the
 source's events are not heard any more.
 
+### The next study
+
+With a `storage` the session can go on with another study, without a new `mount` and without loading the page again:
+
+```js
+try {
+  if (!(await session.openStudy(studyUid))) return; // the reader was asked, and stays with the study there is
+} catch (error) {
+  if (error.name === "AbortError") return; // another study was asked for since, or the viewer was closed
+  // error.code: DV_ACCESS_DENIED, DV_STUDY_NOT_FOUND, ... The page says it; the next call of openStudy works
+}
+```
+
+- **What stays:** the session with its listeners, config, stores, sink, identity and extensions, the windows on other
+  screens, the sizes of the panels, and what the reader's preferences keep. The tool goes back to the default one, as it
+  does with every series that is opened. The decode workers, with dcmnorm-wasm loaded, and the page's WebGL context stay
+  too, with nothing of the study before in them: a worker that was still at work for it is ended and started anew, and
+  every texture is deleted. So the next study's first picture comes sooner than after `close()` and `mount`.
+- **What goes**, at once and whole: every pane and picture, the patient's details, the series list, measurements, key
+  images, findings and the report (as a draft, if it isn't saved), priors, fusion and registrations, a playing movie,
+  open dialogs and menus, the documents window, and everything that was being read or decoded. Nothing that answers later
+  changes anything.
+- **In between nothing is shown.** The next study is drawn only after every window was seen to be blank; one that can't
+  show that within a second is closed. The host's listeners of `"study-opening"` have been called before, too.
+  **What a host shows of the study beside the viewer, its page's title and an extension's dialog included, is the
+  host's to take away in that event.**
+- **Then it opens as a first study does:** the hanging protocol and the priors, and the events from `"study-opening"` on,
+  with `ms` from this call. A listener that is added later hears of this study only.
+- **Work that isn't saved:** as with `close()`, the reader is asked for measurements, key images or a report that no
+  draft can keep (the sink keeps none, or writing the draft failed), a save that is under way, and what extensions
+  object to with `before("change-study", ...)`. Where a draft keeps the work, it is written and the next study opens
+  without a question. `openStudy(uid, { ask: false })` asks nobody. Who leaves keeps the work as the draft of that
+  study, where the sink keeps drafts, and finds it when the study is opened again. It never gets into another study. A
+  save that had begun goes on and is stored for its own study.
+- **Calls that overlap:** the last one wins. The promises of the others reject with an `AbortError`, also one whose
+  question the reader answered with "Stay" after the later call came.
+- **The study that is open already,** or being opened: nothing changes, no picture goes, and the promise is that
+  opening's. One that could not be opened is opened again.
+- **A study that can't be opened:** the promise (and `session.opened`, which is always that of the latest study) rejects,
+  and the page says why. The one before is gone.
+
+Without a `storage`, `openStudy` rejects with a `TypeError`: close the session and `mount` again.
+
+**"Open..."** in the top bar loads the page again for files and for a `source` of the host's own. With a `storage` the page
+is the host's and is never loaded again: the button is there only with the option `onOpen`, a function that is called
+for a press on it, for example to show the host's list of studies.
+
 ### More than one screen
 
 One page is the viewer's, the owner. It draws into windows that the host opens on other screens, the surfaces: the study
@@ -181,7 +230,9 @@ session.windows.closeAll();  // closes them; after session.close(), those that n
   `noopener`, and give neither page a Cross-Origin-Opener-Policy that parts them: the viewer reaches into the window.
 - **The next study.** `session.close()` leaves the windows open and blank. The next `mount`, on the same page or on the
   page loaded again, takes them over when `openSurface` returns them, which is what opening by name does (above); so no
-  window is opened anew, and nothing can be blocked.
+  window is opened anew, and nothing can be blocked. `session.openStudy` keeps them: `openSurface` isn't called for a
+  window that is there, nor `focus()` when nothing was opened. A screen whose window the reader closed stays without one,
+  with the bar that says so; one that `screens()` doesn't name any more loses its window.
 - **Two viewers and one window.** A viewer on another page of the host (a second tab) finds the same windows by their
   names, and takes them: they go blank, the first viewer stops drawing there at once and says in its bar that another
   viewer uses the screen. Only its "Open screen" takes the window back, never a change of the screens: until then a
@@ -765,6 +816,7 @@ later is noticed then.
 | Case | Needs | What it checks |
 | --- | --- | --- |
 | 1, 2, 3, 6, 7, 9 | the viewer | The cases of the [contract's list](viewer-host-contract.md#conformance-kit) under their numbers |
+| 8 | the viewer | `session.openStudy` to another patient's study, whose images come after the call: in no frame of the page are both patients named, or one's image shown under the other's name; every handle of the study before is closed and its files can be deleted within 2 s, and the next study is shown |
 | 4, 5 | the viewer, `prepare` | 4: one image in each transfer syntax looks the same with your prepared store and without one; a frame your store gives too late (after a second) is read from its file, as the viewer does, and `note` names it, but one it doesn't give at all fails. 5: your store doesn't give an asset with another format, `content` or `headerContent`, and the viewer doesn't use one from a store that does |
 | `revision`, `changes`, `events` | | The revision rises with every change; `changes()` tells all of it from any revision on; an event comes after its change is stored |
 | `bytes`, `headers`, `summary` | | File, header and summary are the object's own, whole, and agree with each other |
@@ -778,7 +830,7 @@ later is noticed then.
 | `other-patient` | | `related()` doesn't name another patient's study. The viewer doesn't compare the patients: nobody else finds this. Tried are a patient with another name, ID and birth date, and one with the same name and another ID and birth date |
 | `related`, `priors` | `priors`: `relate` | `related()` answers with an empty list where there is nothing, and names only what `open` opens, also a study of which nothing is stored yet |
 | `demand`, `close`, `unknown` | | `demand()` takes every list; `close()` ends the handle; a study that isn't there is refused with a code |
-| `clear` | | Your `clear()` deletes the study, with the files of parts and of replaced and removed objects, and rejects while a file is open. 7 and 9 find a file that was left open only by that |
+| `clear` | | Your `clear()` deletes the study, with the files of parts and of replaced and removed objects, and rejects while a file is open. 7, 8 and 9 find a file that was left open only by that |
 
 - The cases that don't need the viewer also run without `mount` and `element`, in a test that has no page to show.
 - `note` of a case that passed is for you to read: something took more than a second, a part couldn't be checked, or no event
@@ -789,8 +841,9 @@ later is noticed then.
   only says that it may be late.
 - Not checked by any case: that nothing is evicted while its study is open, what happens when storage runs out, more than one
   window, that a person gets access back, transfer syntaxes other than Explicit VR Little Endian (but in case 4), and
-  studies of a real size. Case 8 of the contract's list needs a second window, 10 and 11 parts of the contract that the
-  viewer doesn't have yet.
+  studies of a real size. Case 8 looks at the page alone: a window on another screen that is slow to go blank is tried
+  by the viewer's own tests (`test/ui/open-study.spec.js`). 10 and 11 are parts of the contract that the viewer doesn't
+  have yet.
 - For 4 and 5 the suite prepares its studies itself, with `dcmnorm-viewer/prepare` over your storage, and hands the assets
   to `prepare`. 4 has every transfer syntax that dcmnorm-wasm or the suite can write (uncompressed, deflated, RLE, JPEG
   lossless, JPEG-LS, JPEG 2000, JPEG XL, HTJ2K; 8 and 12 bit JPEG are missing). Those that only differ from another in what
@@ -1105,7 +1158,7 @@ and open `examples/extension/`.
 | `view.open(reference)` | Shows it again in the active pane: any of `study`, `series`, `sop`, `frame`, `window`, or a `measurement` by its id. Resolves with whether it is shown. |
 | `view.capture(pane?)` | What a pane shows, as a PNG `Blob`, without the text in its corners: the active one, the one with that number, or a place as `view.state()` or `text` gave it. `null` without an image, when the pane doesn't show that image any more, and when the image or the patient's details were replaced, corrected or withdrawn before the picture was made, or may have been (the host told of a change and didn't say within 5 s what it is). |
 | `annotations.list()`, `keyImages.list()` | The measurements and the key images of the opened study. |
-| `before("close" \| "change-study", answer)` | Asked before the viewer closes, and before "Open..." leaves the study. `answer()` gives true, or `false` or a reason (or a promise of it): then the reader is asked, and can stay. |
+| `before("close" \| "change-study", answer)` | Asked before the viewer closes, and before `session.openStudy` or "Open..." leaves the study. `answer()` gives true, or `false` or a reason (or a promise of it): then the reader is asked, and can stay. |
 
 A pane is `{ pane, study, series, sop, frame }`: its number, and what is in it. `frame` counts from 1 and is null for an
 image that has one. `sop` is null where there is no one image: a plane, a volume, a grid of tiles. A line or a badge is
@@ -1159,13 +1212,30 @@ browser's copy, cut, paste and select all. When
 the list is empty. `view.open` shows only studies that are in the series list: for any other, another patient's above
 all, it answers false.
 
-**Closing.** `session.close()` asks the extensions first, and the reader when work isn't saved or an extension objects; it
-resolves with false when the reader stays. The question says how many changes aren't saved and whether a draft keeps them; what
-is on its way to the server is safe, and isn't asked about. "Open..." asks about unsaved work only when no draft can keep it, and only
-what is there for `"change-study"`: an extension with something to lose needs both. The question is above every other
-dialog, the page's too, and while it stands only it can be used on that page. `session.close({ ask: false })` asks nobody, and takes a
-question that stands away: for signing out. Neither is anybody asked when the browser closes the page; for that the page
-has `beforeunload`. Before anything else of the viewer goes, `unmount()` is called for each panel and
+**Another study.** When the session goes on with [the next study](#the-next-study) the extensions stay: `activate` isn't
+called again, and `ctx.signal` goes on. `unmount()` is called for each panel before the study goes, and `mount(el)` with a
+new element once the next one is open; `view.state()` says in `unmount()` what was there, and then nothing until the next
+study is open. A `view.open` or `view.capture` that isn't answered by then gives false or `null`. What an extension keeps
+of a study itself, it keeps by the study's UID, and what it shows outside its panel it closes in `unmount()`.
+
+**Closing.** `session.close()` asks the extensions first and resolves with false when the reader stays. Work that isn't
+saved is in the same question only where it would be lost: the sink keeps no drafts, or writing the draft failed; what
+is on its way to the server is safe, and isn't asked about. A
+draft that waits for its pause is written first and waited for, up to 5 s. Meanwhile no window of the viewer, those on
+other screens included, takes input, and in each a line says "Keeping your work..." (`role="status"`); a change that
+came all the same (a script) is written too, within the same 5 s. A sink that hasn't answered by then counts as one that
+failed, and the question says that it hasn't answered. Where a draft keeps the work, the viewer closes without a question
+(the reader finds the work when the study is opened again). A question waits for the reader's answer, however long that
+takes; while it stands the windows on other screens still take no input and say so, until the viewer is closed or the
+reader stays. What changed all the same while the question stood is written to the draft after "Close anyway", and if
+that write fails the reader is asked again. When the storage
+takes the study back (`revoked`) nobody is asked: the draft is written as the viewer goes, and if that write fails the
+work is lost, with nobody left to tell.
+`session.close({ ask: false })` asks nobody and takes a question that stands away: a host that closes for reasons of its
+own (signing out, a timer, its page going) calls that. `session.openStudy` and "Open..." ask only what is there for
+`"change-study"`: an extension with something to lose needs both. The question is above every other dialog, the page's
+too, and while it stands only it can be used on that page. Neither is anybody asked when the browser closes the page;
+for that the page has `beforeunload`. Before anything else of the viewer goes, `unmount()` is called for each panel and
 `ctx.signal` is aborted. What an extension has running of its own (timers, requests, listeners on the page) it ends then.
 
 **When one fails.** An error in any function of an extension that the viewer calls, also in a promise it gives back,
@@ -2028,8 +2098,8 @@ Such a range is not a window that anybody set: a saved measurement or view of th
   - Playing goes forward only; to go back, scroll or step.
   - A video is not cached between sessions: it is indexed and decoded again on each open.
   - MPR and 3D are not offered on a video.
-- **One study per page.** "Open..." and `close()` do not make the page reusable for another study: "Open..." reloads the
-  page, even under a host's provider.
+- **Another study without a `storage`.** "Open..." loads the page again, also under a host's `provider` or `source`;
+  `session.openStudy` is for a `storage`.
 - **Archives.** A compressed `.zip` or `.tgz` entry is held in memory, with no size cap yet. A multi-GB deflated
   archive can exhaust the tab. Stored (uncompressed) zips are read in place.
 - **Files read whole.** Files with no File Meta, deflated files, files with no Pixel Data, and files whose frames can't

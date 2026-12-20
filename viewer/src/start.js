@@ -3,8 +3,8 @@
 // after viewer-main.js; Node tests load it through the module.exports guard.
 //
 //   DcmnormViewer.start({ storage? | provider? | source?, studyUid?, station?, sink?, plugins?, branding?,
-//                         frameIndexCache?, wholeReadMaxBytes? })
-//       -> Promise<{ close(): Promise<void>, opened, supported, on, layout, windows }>
+//                         frameIndexCache?, wholeReadMaxBytes?, onOpen? })
+//       -> Promise<{ close(): Promise<void>, openStudy(studyUid), opened, supported, on, layout, windows }>
 //     storage   a host's StudyStorage (docs/viewer-host-contract.md section 3; mount has checked it) with the studyUid to
 //               open: a source of the kind "storage" over it. `opened` resolves once the study is laid out, and rejects
 //               with what the storage's open() rejected with. onRevoked(reason) is called when the storage takes the
@@ -37,6 +37,9 @@
 //     branding  a Partial<Branding> (src/viewer/branding.js) applied to the viewer's markup.
 //     frameIndexCache  passed to DVStudySource.wasm: a FrameIndexCache (src/core/index/frame-index-cache.js), or false
 //               (no frame-index cache); default: the IndexedDB one.
+//     onOpen    what "Open..." in the top bar does; null: there is no such button, and so it is without one over a storage.
+//     renew     called by openStudy() for mount: the page has nothing of the old study any more, and the markup is to be
+//               made anew.
 //     wholeReadMaxBytes  passed to DVStudySource.wasm: the largest file read whole (no frame index: no File Meta,
 //               deflated, frames that can't be located), default 1 GiB; a host on a small-memory device lowers it.
 //   The session: close() closes the open screen (its listeners) and the viewer over the opened source (its decode pool
@@ -61,14 +64,20 @@
 //   windows: { list() -> [{ screenId, state: "open" | "blank" | "closed" }], closeAll() }, for the screens of `station`
 //   other than this page's. close() leaves the windows open and blank for the next session; closeAll() closes them, also
 //   after close(): then those that no later session has.
+//   openStudy(studyUid), with a storage: the session goes on with that study. Everything of the one that is open ends as
+//   by close(), at once; the host, its sink, stores, listeners and windows stay. The new one is opened as the first was,
+//   but nothing of it is drawn before every window is seen to be blank (a second at most; one that isn't is closed) and
+//   the listeners of "study-opening" were called. -> its `opened`; the one before, if it was being opened still, rejects
+//   with an AbortError. What the storage says of a study that was left is heard no more.
 //   One session at a time: start() while one runs rejects; close() it first.
 //   DcmnormViewer.clearFrameIndexCache() -> Promise<boolean>: forgets every stored frame index (the IndexedDB cache,
 //   and the running session's own frameIndexCache). false: the storage refused, or did not answer in 5 s.
 //   DcmnormViewer.session: the running session, or null. DcmnormViewer.can(name) / plugins() / sink(): the running
 //   session's plugins and sink.
 //
-// "Open..." in the top bar, once a study is open, closes the session and reloads the page (the open screen again). An
-// extension that wants to be asked before the study is changed is asked first (src/extensions/page.js).
+// "Open..." in the top bar, once a study is open, closes the session and reloads the page (the open screen again), unless
+// the host gave `onOpen`. The reader is asked first when work would be lost, or an extension objects
+// (src/extensions/page.js).
 (function (root) {
   "use strict";
   var DV = (globalThis.DV = globalThis.DV || {});
@@ -144,76 +153,119 @@
     if (typeof DV.setStatusText === "function") DV.setStatusText(text);
   }
 
-  function abortError() {
-    var error = new Error("the viewer was closed");
+  function abortError(text) {
+    var error = new Error(text || "the viewer was closed");
     error.name = "AbortError";
     return error;
   }
 
-  function storageSource(opts) {
+  // pool: the session's decode workers (DVWasmStudySource.createWorkers), or undefined: the source makes its own.
+  function storageSource(opts, studyUid, onRevoked, pool) {
     var source = root.DVStudySource.create("storage", {
       storage: opts.storage,
-      studyUid: opts.studyUid,
+      studyUid: studyUid,
       wholeReadMaxBytes: opts.wholeReadMaxBytes,
+      pool: pool,
     });
-    source.on("revoked", function (event) {
-      if (typeof opts.onRevoked === "function") opts.onRevoked(event.reason);
-    });
+    source.on("revoked", function (event) { onRevoked(event.reason); });
     return source;
   }
 
   function start(options) {
-    var opts = Object.assign({}, options);
+    var opts = options || {};
     if (current) return Promise.reject(new Error("DcmnormViewer is already started: close() the running session first"));
-    if (opts.storage) {
-      if (typeof opts.onRevoked === "function") {
-        var told = opts.onRevoked;
+    // The study that is open or being opened: { uid, source, shell, teardown, unwire, begun, end }. begun: a promise that
+    // settles with `teardown` once the viewer runs, and is rejected when it doesn't come to that; end: rejects `opened`.
+    var study = null;
+    // The decode workers of the studies of a storage: one study after the other has them, so that the next one doesn't
+    // wait for workers to start. A set that could not be started is made anew for the next study.
+    var workers = null;
+    var workersNow = function () {
+      var impl = root.DVWasmStudySource;
+      if (!impl || typeof impl.createWorkers !== "function") return undefined;
+      if (workers && !workers.failed) return workers;
+      endWorkers(); // what is left of a set that failed
+      var made = (workers = impl.createWorkers());
+      made.started.catch(function () { made.failed = true; });
+      return made;
+    };
+    var endWorkers = function () {
+      if (workers) workers.terminate();
+      workers = null;
+    };
+    var sourceOf = function (made, studyUid) {
+      return storageSource(opts, studyUid, function (reason) {
+        if (study !== made) return; // it was left for another one
         // Nothing of the study can be seen any more, in any window, before code of the host runs (an extension's
         // unmount).
-        opts.onRevoked = function (reason) {
-          if (DV.root) DV.root.style.display = "none";
-          if (root.DVDocumentsWindow) root.DVDocumentsWindow.close();
-          if (teardown) teardown.surfaces.blank();
-          told(reason);
-        };
-      }
+        if (typeof opts.onRevoked !== "function") return;
+        if (DV.root) DV.root.style.display = "none";
+        if (root.DVDocumentsWindow) root.DVDocumentsWindow.close();
+        if (made.teardown) made.teardown.surfaces.blank();
+        opts.onRevoked(reason);
+      }, workersNow());
+    };
+    var first = { uid: opts.studyUid };
+    if (opts.storage) {
       try {
-        opts = Object.assign({}, opts, { source: storageSource(opts) });
+        first.source = sourceOf(first, opts.studyUid);
       } catch (error) {
+        endWorkers();
         return Promise.reject(error);
       }
-    }
-    if (opts.provider && opts.source) return Promise.reject(new TypeError("DcmnormViewer.start takes a provider or a source, not both"));
-    if (opts.source) {
-      var bad = sourceProblem(opts.source);
-      if (bad) return Promise.reject(new TypeError("DcmnormViewer.start: " + bad));
+    } else first.source = opts.source;
+    // Refused before it began: what was made for it goes.
+    var refuse = function (error) {
+      if (opts.storage && first.source) first.source.close();
+      endWorkers();
+      return Promise.reject(error);
+    };
+    if (opts.provider && first.source) return Promise.reject(new TypeError("DcmnormViewer.start takes a provider or a source, not both"));
+    if (first.source) {
+      var bad = sourceProblem(first.source);
+      if (bad) return refuse(new TypeError("DcmnormViewer.start: " + bad));
     }
     if (opts.station) {
       var wrong = root.DVHostStation.problem(opts.station);
-      if (wrong) return Promise.reject(new TypeError("DcmnormViewer.start: " + wrong));
+      if (wrong) return refuse(new TypeError("DcmnormViewer.start: " + wrong));
     }
     if (root.DVBranding && DV.root) root.DVBranding.applyBranding(DV.root, opts.branding);
 
     var events = new DV.SessionEvents();
-    var askedAt = typeof opts.askedAt === "number" ? opts.askedAt : root.performance.now();
     var tellOpening = function (studyUid) {
-      // Without a storage the study is known only now: what `ms` counts from is never before the event.
-      if (!opts.storage) askedAt = root.performance.now();
       var none = opts.storage ? { prepared: 0, source: 0, waited: 0 } : {};
       events.emit("study-opening", Object.assign({ study: studyUid }, none), { keep: true });
     };
-    var endOpening = null; // rejects `opened` of a storage that is still being laid out
-    var shell = null;
-    var teardown = null;
-    var unwire = null;
     var closed = false;
-    var left = null; // the windows on other screens, after close()
-    var begun = null; // settles with `teardown` once the viewer runs; rejected when it doesn't come to that
+    var left = null; // the windows on other screens, of the last viewer that was closed here
     var ofViewer = function (use) {
-      if (closed || !begun) return Promise.reject(abortError());
-      return begun.then(function () {
-        if (closed) throw abortError();
-        return use(teardown.layout);
+      var made = study;
+      if (closed || !made || !made.begun) return Promise.reject(abortError());
+      return made.begun.then(function () {
+        if (study !== made) throw abortError();
+        return use(made.teardown.layout);
+      });
+    };
+    var running = function () { return study && study.teardown; };
+    // Everything of the study that is open ends: the viewer first, whose windows are blank before anything else is done.
+    // Whatever throws (a host's source, say), the rest is closed too. why: what its `opened` is rejected with.
+    // next: another study follows (its viewer may keep what holds nothing of this one).
+    var leave = function (why, next) {
+      var was = study;
+      study = null;
+      if (!was) return;
+      [
+        function () { if (was.teardown) left = was.teardown({ next: !!next }); },
+        function () { if (was.end) was.end(why); },
+        function () { if (was.shell) was.shell.close(); },
+        function () { if (opts.storage && !was.teardown && was.source) was.source.close(); }, // ready, and not used yet
+        function () { if (was.unwire) was.unwire(); },
+      ].forEach(function (close) {
+        try {
+          close();
+        } catch (error) {
+          if (root.console) root.console.warn("[viewer] a part did not close cleanly:", error && error.message);
+        }
       });
     };
     var session = {
@@ -224,7 +276,7 @@
       },
       layout: Object.freeze({
         get: function () {
-          return teardown ? teardown.layout.get() : { screens: [], active: { screenId: "main", pane: 0 } };
+          return running() ? study.teardown.layout.get() : { screens: [], active: { screenId: "main", pane: 0 } };
         },
         set: function (state) {
           return ofViewer(function (layout) { return layout.set(state); });
@@ -235,35 +287,42 @@
       }),
       windows: Object.freeze({
         list: function () {
-          return teardown ? teardown.surfaces.list() : [];
+          if (running()) return study.teardown.surfaces.list();
+          return left && !closed ? left.list() : [];
         },
         closeAll: function () {
-          if (teardown) teardown.surfaces.closeAll();
+          if (running()) study.teardown.surfaces.closeAll();
           if (left) left.close();
         },
       }),
       close: function () {
         if (!closed) {
           closed = true;
-          // The viewer first, whose windows are blank before anything else is done. Whatever throws (a host's source,
-          // say), the rest is closed too, and the next start() works.
-          [
-            function () { if (teardown) left = teardown(); },
-            function () { if (endOpening) endOpening(abortError()); },
-            function () { if (shell) shell.close(); },
-            function () { if (unwire) unwire(); },
-            function () { events.close(); },
-          ].forEach(function (close) {
-            try {
-              close();
-            } catch (error) {
-              if (root.console) root.console.warn("[viewer] a part did not close cleanly:", error && error.message);
-            }
-          });
-          shell = teardown = unwire = null;
+          leave(abortError());
+          endWorkers();
+          events.close();
           if (current && current.session === session) current = null;
         }
         return Promise.resolve();
+      },
+      // The caller has asked whether the study may be left. Nothing of it is there any more when this returns.
+      openStudy: function (studyUid) {
+        if (closed) return Promise.reject(abortError());
+        if (!opts.storage) return Promise.reject(new TypeError("openStudy is for a session with a storage"));
+        if (!session.supported) return session.opened;
+        leave(abortError("another study was opened instead"), true);
+        if (closed) return Promise.reject(abortError()); // by code of the host that ran meanwhile
+        if (typeof opts.renew === "function") opts.renew();
+        if (root.DVBranding && DV.root) root.DVBranding.applyBranding(DV.root, opts.branding);
+        events.forgetAll();
+        var next = { uid: studyUid };
+        study = next;
+        try {
+          next.source = sourceOf(next, studyUid);
+        } catch (error) {
+          return Promise.reject(error);
+        }
+        return open(next, root.performance.now(), true);
       },
     };
     var plugins = Object.assign({}, opts.plugins || {});
@@ -282,6 +341,8 @@
       session.supported = false;
       session.opened = Promise.reject(new Error(unsupportedText(missing)));
       session.opened.catch(function () {});
+      if (opts.storage && first.source) first.source.close();
+      endWorkers();
       showUnsupported(missing);
       setStatus("This browser can't run the viewer");
       return Promise.resolve(session);
@@ -289,56 +350,93 @@
 
     if (!root.DVLocalShell || typeof DV.startViewer !== "function") {
       current = null;
-      return Promise.reject(new Error("DcmnormViewer.start needs src/viewer/open-shell.js and src/viewer/viewer-main.js loaded first"));
+      return refuse(new Error("DcmnormViewer.start needs src/viewer/open-shell.js and src/viewer/viewer-main.js loaded first"));
     }
-    if (opts.storage) tellOpening(opts.studyUid);
-    unwire = DV.wirePage({ isLocal: !opts.source });
-    openShell();
+    study = first;
+    first = null; // the session keeps nothing of a study that was left
+    session.opened = open(study, typeof opts.askedAt === "number" ? opts.askedAt : root.performance.now(), false);
     return Promise.resolve(session);
 
-    // The start screen over what is to be opened, and `opened`: at first, and again when the reader tries again after a
-    // failure that may pass.
-    function openShell() {
-      shell = root.DVLocalShell.open({
+    // Opens `made` on a page that has nothing of a study. askedAt: when it was asked for. isNext: one
+    // was open before it in this session. -> its `opened`.
+    function open(made, askedAt, isNext) {
+      if (opts.storage) tellOpening(made.uid);
+      made.unwire = DV.wirePage({ isLocal: !made.source });
+      made.shell = root.DVLocalShell.open({
         setStatus: setStatus,
         provider: opts.provider,
-        source: opts.source,
+        source: made.source,
         keepsErrors: !!opts.storage,
-        studyUid: opts.studyUid,
+        studyUid: made.uid,
         frameIndexCache: opts.frameIndexCache,
         wholeReadMaxBytes: opts.wholeReadMaxBytes,
         // A host's source that it made itself has ended with the failure.
-        onTryAgain: opts.storage || opts.provider ? tryAgain : null,
+        onTryAgain: opts.storage || opts.provider ? function () { tryAgain(made); } : null,
+        // Another study of a host's storage is the host's to open, and its page not the viewer's to load again.
+        offersOpen: opts.onOpen === undefined ? !opts.storage : typeof opts.onOpen === "function",
         onOpenAgain: function () {
-          var leave = function () {
+          if (typeof opts.onOpen === "function") return opts.onOpen();
+          var leavePage = function () {
             session.close({ ask: false }).then(function () { root.location.reload(); });
           };
+          // The same files are opened on the same page, where the draft of this study is found again.
           var extensions = DV.viewerExtensions;
-          if (!extensions || !extensions.asks("change-study")) return leave();
-          return extensions.before("change-study").then(function (go) { if (go && !closed) leave(); });
+          if (!extensions) return leavePage();
+          // As openStudy(): the windows on other screens take no input until the study is left or the reader stays,
+          // and what changes while the question stands is written to the draft, or asked about again.
+          var held = extensions.holdWindows();
+          return Promise.resolve(extensions.asksOnceDrafted("change-study", true)).then(function (asks) {
+            if (!asks) {
+              held();
+              return leavePage();
+            }
+            var mark = extensions.edits();
+            return extensions.before("change-study", true).then(function (go) {
+              return go && extensions.confirmLeave("change-study", mark);
+            }).then(function (go) {
+              held();
+              if (go && !closed) leavePage();
+            });
+          }).catch(function (error) {
+            held();
+            throw error;
+          });
         },
       });
-      session.opened = shell.opened.then(function (got) {
-        if (closed) {
+      // Nothing of the next study is drawn before every window is seen to show nothing of the one before, and the host's
+      // listeners have heard that another one is opened.
+      var cleared = isNext ? Promise.all([left ? left.blanked() : null, events.told()]) : null;
+      var opened = made.shell.opened.then(function (got) {
+        return cleared ? cleared.then(function () { return got; }) : got;
+      }).then(function (got) {
+        if (study !== made) {
           if (typeof got.source.close === "function") got.source.close();
           throw abortError();
         }
         if (opts.sink === undefined && got.provider && root.DVSinks && current && current.session === session) {
           current.sink = root.DVSinks.defaultSinkFor(got.provider, root);
         }
-        if (!opts.storage) tellOpening(got.studyUid);
-        teardown = DV.startViewer(got.source, got.studyUid, { station: opts.station || null, events: events, askedAt: askedAt });
-        if (!opts.storage) return { studyUid: got.studyUid };
-        return new Promise(function (resolve, reject) {
-          endOpening = reject;
-          teardown.laidOut.then(function () { resolve({ studyUid: got.studyUid }); }, reject);
+        if (!opts.storage) {
+          // The study is known only now: what `ms` counts from is never before the event.
+          askedAt = root.performance.now();
+          tellOpening(got.studyUid);
+        }
+        made.teardown = DV.startViewer(got.source, got.studyUid, {
+          station: opts.station || null, events: events, askedAt: askedAt, left: left,
         });
-      }).then(function (opened) {
-        if (typeof opts.onOpened === "function") opts.onOpened();
-        return opened;
+        left = null; // they are the viewer's
+        if (!opts.storage) return { studyUid: got.studyUid };
+        return made.teardown.laidOut.then(function () { return { studyUid: got.studyUid }; });
+      }).then(function (got) {
+        if (study === made && typeof opts.onOpened === "function") opts.onOpened();
+        return got;
       });
-      begun = session.opened;
-      session.opened.catch(function (error) {
+      // A study that is left while it is being opened waits for nothing any more.
+      made.begun = new Promise(function (resolve, reject) {
+        made.end = reject;
+        opened.then(resolve, reject);
+      });
+      made.begun.catch(function (error) {
         if (error && error.name === "AbortError") return;
         // Of a storage: the error is the host's own, and the page says it.
         if (opts.storage) return;
@@ -347,17 +445,24 @@
         if (root.console) root.console.error("The viewer failed to start:", error);
         setStatus((error && error.message) || "Failed to open the files");
       });
+      return made.begun;
     }
 
-    function tryAgain() {
-      if (closed || teardown) return;
-      shell.close();
+    // The reader's "Try again" after a failure that may pass: `made` is opened anew, and `opened` is that opening's. Of a
+    // storage the source is made again (the one before ended with the failure), and "study-opening" is told again.
+    function tryAgain(made) {
+      if (closed || study !== made || made.teardown) return;
+      made.shell.close();
+      if (made.unwire) made.unwire();
       if (opts.storage) {
-        opts.source = storageSource(opts);
-        askedAt = root.performance.now();
-        tellOpening(opts.studyUid);
+        try {
+          made.source = sourceOf(made, made.uid);
+        } catch (error) {
+          setStatus((error && error.message) || "The study can't be opened");
+          return;
+        }
       }
-      openShell();
+      session.opened = open(made, root.performance.now(), false);
     }
   }
 

@@ -2,6 +2,10 @@
 // (src/shell/load.js); they go on without it (node tests). mount() (src/index.js) opens it with options.extensions,
 // starts them once the study is open, and closes it first of all when the viewer closes.
 //
+// A session can open one study after another (session.openStudy). The extensions stay, and what they have added; what is
+// drawn of it goes with the study (leave()) and is drawn anew once the next one is open (start()): the panels are
+// unmounted and mounted again, so that none shows what it had of the study before.
+//
 // What they add and when one is switched off is the registry's (registry.js), what they ask the viewer is view.js's, and
 // texts.js puts their texts on the screen. Here is what is drawn of it: from the registry's lists, whole, so what is
 // gone from them goes from the page. Texts and a command's `when` are asked again on what the viewer knows to change
@@ -54,7 +58,7 @@ const keyOf = (command) => {
 // from: the window it was asked in. A browser lets only that one open another.
 function run(command, from = window) {
   const mine = session;
-  if (!mine) return;
+  if (!mine || !mine.grid) return;
   mine.registry.run(command, from).then(() => session === mine && refresh());
   refresh();
 }
@@ -234,13 +238,16 @@ function paintLines(controller) {
   setCorners(areaOf(controller), said);
 }
 
+// A study is open and its extensions run: there is something to draw on.
+const isShown = (mine) => !!mine && mine.started && !!mine.grid;
+
 const areaOf = (controller) => controller.$root[0].querySelector(".viewport-area");
 
 // ---- together ----
 
 function refresh() {
   const mine = session;
-  if (!mine || !mine.started) return;
+  if (!isShown(mine)) return;
   const steps = [paintToolbar, paintPanels, paintBadges];
   const panes = DV.viewportGrid ? DV.viewportGrid.controllers : [];
   mine.registry.pass(WHOLE, () => {
@@ -254,7 +261,7 @@ function refresh() {
 // Not at once: what asks for it may be in the middle of something.
 function paint() {
   const mine = session;
-  if (!mine || !mine.started || mine.painting) return;
+  if (!isShown(mine) || mine.painting) return;
   mine.painting = setTimeout(() => {
     mine.painting = null;
     if (session === mine) refresh();
@@ -264,13 +271,16 @@ function paint() {
 function switchedOff(id, what, error) {
   console.error(`[viewer] extension "${id}" is switched off: ${what}:`, error);
   safely(() => {
-    const label = DV.byId("extensions-status");
-    session.off = [...session.off, id];
-    const [first, ...others] = session.off;
-    label.textContent = `Switched off: ${cut(first, 40)}${others.length ? ` and ${others.length} more` : ""}`;
-    label.title = cut(`${label.title ? `${label.title}\n` : ""}${id}: ${what}: ${why(error)}`, 4000);
-    label.hidden = false;
+    session.off = [...session.off, { id, text: `${id}: ${what}: ${why(error)}` }];
+    paintOff(session);
   });
+}
+
+function paintOff({ off: [first, ...others] }) {
+  const label = DV.byId("extensions-status");
+  label.textContent = `Switched off: ${cut(first.id, 40)}${others.length ? ` and ${others.length} more` : ""}`;
+  label.title = cut([first, ...others].map(({ text }) => text).join("\n"), 4000);
+  label.hidden = false;
 }
 
 // `dialog` over what is seen of the viewer. It is in the browser's top layer, whose px are the window's, but for a CSS
@@ -284,11 +294,70 @@ function cover(dialog) {
   for (const [name, value] of Object.entries(px)) dialog.style[name] = `${value / zoom}px`;
 }
 
-// What of the reader's work isn't saved, as a sentence, or "". Files are opened on the same page, where the draft of this
-// study is read when it comes back: only what no draft can keep is said then.
-function unsaved(moment) {
+// While a study is left: nothing of a viewer window takes input (inert), and a line says "Keeping your work...",
+// politely. On the viewer's page its root is covered, in a window on another screen its body. Two leavings at once
+// share a cover. -> the function that ends this one's part of it.
+const covers = new Map(); // root -> { count, made: the elements made inert, line }
+function coverRoot(root) {
+  let kept = covers.get(root);
+  if (!kept) {
+    const made = [...root.children].filter((el) => !el.inert);
+    for (const el of made) el.inert = true;
+    const line = root.ownerDocument.createElement("div");
+    line.className = "dv-keeping";
+    line.setAttribute("role", "status");
+    line.setAttribute("aria-live", "polite");
+    Object.assign(line.style, {
+      position: root === DV.root ? "absolute" : "fixed", left: "50%", top: "12px", transform: "translateX(-50%)",
+      zIndex: "2147483000", padding: "6px 12px", borderRadius: "4px", background: "rgba(20, 20, 20, 0.9)",
+      color: "#fff", font: "13px sans-serif",
+    });
+    root.appendChild(line);
+    line.textContent = "Keeping your work...";
+    kept = { count: 0, made, line };
+    covers.set(root, kept);
+  }
+  kept.count += 1;
+  let ended = false;
+  return () => {
+    if (ended) return;
+    ended = true;
+    kept.count -= 1;
+    if (kept.count || covers.get(root) !== kept) return;
+    covers.delete(root);
+    for (const el of kept.made) el.inert = false;
+    kept.line.remove();
+  };
+}
+
+// The bodies of the viewer's windows on other screens that are open now.
+function otherRoots() {
+  const windows = typeof DV.surfaceWindows === "function" ? DV.surfaceWindows() : [];
+  const roots = [];
+  for (const w of windows) {
+    try {
+      if (w && !w.closed && w.document && w.document.body) roots.push(w.document.body);
+    } catch {
+      // not ours to touch any more
+    }
+  }
+  return roots;
+}
+
+function coverAll(roots) {
+  const ends = roots.map(coverRoot);
+  return () => ends.forEach((end) => safely(end));
+}
+
+// Every viewer window: while the work is kept as a draft.
+function keeping() {
+  return coverAll([...(DV.root ? [DV.root] : []), ...otherRoots()]);
+}
+
+// What of the reader's work isn't saved, as a sentence, or "". lostOnly: only what no draft can keep.
+function unsaved(lostOnly) {
   const save = globalThis.DVStudySave;
-  return save && typeof save.unsavedText === "function" ? save.unsavedText({ onlyLost: moment !== "close" }) : "";
+  return save && typeof save.unsavedText === "function" ? save.unsavedText({ onlyLost: lostOnly }) : "";
 }
 
 // The question with the objections. -> Promise<boolean>: go on. In the top layer, so that it's above every dialog, the
@@ -310,7 +379,7 @@ function askReader(mine, moment, objections) {
     const finish = (answer) => {
       if (signal.aborted) return;
       asked.abort();
-      mine.dismiss = null;
+      mine.dismiss = mine.asked = null;
       if (dialog.open) dialog.close();
       resolve(answer);
     };
@@ -323,6 +392,7 @@ function askReader(mine, moment, objections) {
       window.addEventListener(moved, () => cover(dialog), { signal, capture: true });
     }
     mine.dismiss = () => finish(true);
+    mine.asked = moment;
     dialog.showModal();
     cover(dialog);
     dialog.focus();
@@ -336,25 +406,45 @@ const api = {
     const mine = {
       given: extensions,
       started: false,
-      grid: null, // the panes of this session
+      grid: null, // the panes of the study that is open
+      left: new AbortController(), // aborted when that study is left
       places: new WeakMap(), // controller -> what its pane says it shows
       panels: new Map(), // item -> { el, box, mounted }
+      sizes: new Map(), // side -> [width, height] of its panels when the last study was left
       buttons: new Map(), // item -> its button
       badges: false, // there are some in the series list
-      off: [], // the ids of those switched off
+      off: [], // { id, text } of those switched off
       question: null, // Promise<boolean> while the reader is asked
       dismiss: null,
+      asked: null, // the moment that the question on the screen is about
       painting: null,
       timer: null,
       unfollow: [],
     };
+    // What is asked of a study that is left has no answer any more.
+    const ofStudy = async (none, ask) => {
+      const { signal } = mine.left;
+      let leave;
+      const gone = new Promise((resolve) => (leave = () => resolve(none)));
+      signal.addEventListener("abort", leave);
+      try {
+        return await Promise.race([ask(), gone]);
+      } finally {
+        signal.removeEventListener("abort", leave);
+      }
+    };
+    const view = createView({
+      DV,
+      placeOf: (controller) => mine.places.get(controller) || null,
+      live: () => session === mine && !!mine.grid && DV.viewportGrid === mine.grid,
+    });
     const ours = (fn) => (...args) => session === mine && fn(...args);
     mine.registry = createRegistry({
-      view: createView({
-        DV,
-        placeOf: (controller) => mine.places.get(controller) || null,
-        live: () => session === mine && !!mine.grid && DV.viewportGrid === mine.grid,
-      }),
+      view: {
+        ...view,
+        open: (reference, signal) => ofStudy(false, () => view.open(reference, signal)),
+        capture: (pane) => ofStudy(null, () => view.capture(pane)),
+      },
       viewerKey: (key) => viewerConfig.commandOf(key),
       warn,
       onFail: ours(switchedOff),
@@ -365,15 +455,23 @@ const api = {
     session = mine;
   },
 
-  /** Once the study is open. Never throws, never waits. */
+  /** Once the study is open, the first one and every other. Never throws, never waits. */
   start() {
     const mine = session;
-    if (!mine || mine.started) return;
+    if (!mine || mine.grid) return;
     const { given } = mine;
-    mine.given = null;
-    if (given === undefined || given === null) return;
-    mine.started = true;
+    if (!mine.started && (given === undefined || given === null)) return;
     mine.grid = DV.viewportGrid;
+    if (mine.started) {
+      if (mine.off.length) paintOff(mine);
+      safely(() => {
+        for (const [side, [width, height]] of mine.sizes) Object.assign(panelBox(side).style, { width, height });
+      });
+      paint();
+      return;
+    }
+    mine.given = null;
+    mine.started = true;
     mine.unfollow.push(
       viewerConfig.onChange(() => {
         mine.registry.rebind();
@@ -392,12 +490,33 @@ const api = {
   paint,
 
   /**
+   * The study is left for another one: the panels are unmounted, and nothing is said or asked of it any more. The
+   * extensions stay on.
+   */
+  leave() {
+    const mine = session;
+    if (!mine) return;
+    safely(() => mine.dismiss && mine.dismiss());
+    for (const { box } of mine.panels.values()) mine.sizes.set(box.dataset.side, [box.style.width, box.style.height]);
+    for (const item of [...mine.panels.keys()]) safely(() => removePanel(item));
+    clearTimeout(mine.painting);
+    Object.assign(mine, { painting: null, grid: null, places: new WeakMap(), badges: false, buttons: new Map() });
+    mine.left.abort();
+    mine.left = new AbortController();
+  },
+
+  /** A question whether to leave the study is answered by nobody any more: -> its Promise says yes. */
+  withdraw() {
+    if (session && session.asked === "change-study") session.dismiss();
+  },
+
+  /**
    * Objects of a study were replaced or withdrawn: what is said of it goes at once (it may be of them), and every text
    * is asked for again.
    */
   studyReplaced(studyUid, sops) {
     const mine = session;
-    if (!mine || !mine.started) return;
+    if (!isShown(mine)) return;
     safely(() => {
       DV.eachPane(mine.grid.controllers, "what extensions said of an image", (controller) => {
         const place = mine.places.get(controller);
@@ -419,7 +538,7 @@ const api = {
       const same = !!place && !!was && ["study", "series", "sop", "frame"].every((name) => place[name] === was[name]);
       if (place) mine.places.set(controller, place);
       else mine.places.delete(controller);
-      if (same || !mine.started) return;
+      if (same || !isShown(mine)) return;
       clearCorners(areaOf(controller));
       // After the viewer's own code that is running, and before anything is drawn.
       const lines = () => mine.registry.pass(controller, () => paintLines(controller));
@@ -429,7 +548,7 @@ const api = {
 
   /** -> whether a pressed key is an extension's command's. */
   key(event) {
-    if (!session || !session.started) return false;
+    if (!isShown(session)) return false;
     if (session.dismiss) return true; // the question is on the screen
     const key = keyOfEvent(event);
     const command = session.registry.keys.get(key);
@@ -445,7 +564,7 @@ const api = {
 
   /** The entries for a pane's menu (src/viewer/viewport-context-menu.js). */
   menuItems() {
-    if (!session || !session.started) return [];
+    if (!isShown(session)) return [];
     const { registry } = session;
     const item = ({ command }) => ({
       type: "item",
@@ -461,22 +580,87 @@ const api = {
 
   run,
 
-  /** Whether the reader may have to be asked before "close" or "change-study": unsaved work, or an extension that has a say. */
-  asks: (moment) => !!session && (!!unsaved(moment) || session.registry.asks(moment)),
+  /**
+   * Whether the reader may have to be asked before "close" or "change-study": there is unsaved work (lostOnly: work that
+   * no draft can keep), or an extension that has a say.
+   */
+  asks: (moment, lostOnly = false) => !!session && (!!unsaved(lostOnly) || (!!session.grid && session.registry.asks(moment))),
+
+  /**
+   * asks(moment, lostOnly) once the draft of the reader's work has been written, failed, or not answered within 5 s:
+   * whether a draft keeps the work is known only then. -> boolean at once where no work is unsaved, else
+   * Promise<boolean>.
+   */
+  asksOnceDrafted(moment, lostOnly = false) {
+    const save = globalThis.DVStudySave;
+    if (!lostOnly || !session || !save || typeof save.keepDraft !== "function" || !unsaved(false)) {
+      return api.asks(moment, lostOnly);
+    }
+    const done = keeping();
+    return save
+      .keepDraft()
+      .catch(() => {})
+      .then(() => {
+        done();
+        return api.asks(moment, lostOnly);
+      });
+  },
+
+  /**
+   * From the moment a study is being left until it is, or the reader stays: the viewer's windows on other screens take
+   * no input and say "Keeping your work..." (the question is asked on the viewer's page, where it is modal). -> the
+   * function that ends it.
+   */
+  holdWindows: () => coverAll(otherRoots()),
+
+  /** A mark of the reader's changes so far, for confirmLeave(). */
+  edits() {
+    const save = globalThis.DVStudySave;
+    return save && typeof save.edits === "function" ? save.edits() : 0;
+  },
+
+  /**
+   * After the reader chose to leave: what they changed since `mark` (edits(), taken as they were asked) is written to
+   * the draft first, and where no draft keeps it they are asked again. -> Promise<boolean>: go on.
+   */
+  async confirmLeave(moment, mark) {
+    const save = globalThis.DVStudySave;
+    const mine = session;
+    if (!mine || !save || typeof save.edits !== "function" || typeof save.keepDraft !== "function") return true;
+    while (save.edits() !== mark) {
+      mark = save.edits();
+      const done = keeping();
+      try {
+        await save.keepDraft().catch(() => {});
+      } finally {
+        done();
+      }
+      if (session !== mine) return true;
+      const work = unsaved(true);
+      if (!work) continue;
+      try {
+        if (!(await askReader(mine, moment, [{ reason: work }]))) return false;
+      } catch (error) {
+        // As before(): a failure of the dialog keeps nobody here.
+        warn(`the question before "${moment}" could not be asked again: ${why(error)}`);
+      }
+    }
+    return true;
+  },
 
   /**
    * Asks the extensions, and the reader when one objects or work isn't saved. -> Promise<boolean>: go on. One question at
    * a time: a second call has the first one's answer. A failure of the dialog keeps nobody here.
    */
-  before(moment) {
+  before(moment, lostOnly = false) {
     const mine = session;
     if (!mine) return Promise.resolve(true);
     mine.question =
       mine.question ||
       (async () => {
         try {
-          const objections = await mine.registry.ask(moment);
-          const work = unsaved(moment); // as it is now: an extension may have saved it
+          const objections = mine.grid ? await mine.registry.ask(moment) : [];
+          const work = unsaved(lostOnly); // as it is now: an extension may have saved it
           if (work) objections.unshift({ reason: work });
           return session !== mine || !objections.length || (await askReader(mine, moment, objections));
         } catch (error) {

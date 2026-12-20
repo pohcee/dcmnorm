@@ -1043,8 +1043,8 @@ class StudyLink {
 
 export class StorageStudySource extends WasmStudySource {
   /**
-   * opts: storage (a StudyStorage), studyUid, timing? (TIMING, for tests), and WasmSource's workers?, createWorker?,
-   * wholeReadMaxBytes?, maxVolumeBytes?, textureCacheBytes?, wasmModuleUrl?, wasmModule?.
+   * opts: storage (a StudyStorage), studyUid, timing? (TIMING, for tests), and WasmSource's pool?, workers?,
+   * createWorker?, wholeReadMaxBytes?, maxVolumeBytes?, textureCacheBytes?, wasmModuleUrl?, wasmModule?.
    */
   constructor(opts = {}) {
     super({ ...opts, frameIndexCache: false });
@@ -1360,6 +1360,8 @@ export class StorageStudySource extends WasmStudySource {
     if (!more) return;
     news.any = true;
     news.arrived.add(entry.sop);
+    // Nothing of the study has been made ready to show yet: every pane waits, and is told at once.
+    if (!link.counts.prepared && !link.counts.source) news.urgent = true;
   }
 
   // The same out of the series' prepared index: the file isn't asked for until something is read from it (_openFile).

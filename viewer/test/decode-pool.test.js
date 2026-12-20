@@ -273,3 +273,43 @@ test("a job that can't be posted fails alone: the one behind it is done", async 
   await turns();
   assert.equal(last, "c");
 });
+
+test("lent to one study after the other: a study's end ends its jobs alone, and the workers stay but for one at its job", async (t) => {
+  const { pool, made } = poolOf(t, 2, (n) => (n === 0 ? "mute" : "good"));
+  await pool.started;
+  const first = pool.lend();
+  assert.equal(first.size, 2);
+  const stuck = first.run("a", {}, { affinity: 0 }); // the worker never answers it
+  const queued = first.run("b", {}, { affinity: 0 });
+  const done = await first.run("c", {}, { affinity: 1 });
+  const second = pool.lend();
+  const other = second.run("d", {}, { affinity: 1 });
+  assert.equal(first.pendingCount(), 2);
+  assert.equal(second.pendingCount(), 1);
+  assert.equal(first.cancel(other.jobId), false, "not its job");
+  first.terminate();
+  await assert.rejects(stuck, { code: "LOCAL_SOURCE_CLOSED" });
+  await assert.rejects(queued, { code: "LOCAL_SOURCE_CLOSED" });
+  await assert.rejects(first.run("e"), { code: "LOCAL_SOURCE_CLOSED" });
+  assert.equal(done, "c");
+  assert.equal(await other, "d", "the other study's job is done");
+  assert.deepEqual([made[0].ended, made[1].ended], [true, false], "the one at its job is ended, the other stays");
+  assert.equal(made.length, 3, "and one is started in its place");
+  assert.equal(await second.run("f", {}, { affinity: 0 }), "f");
+  assert.equal(pool.pendingCount(), 0);
+  second.terminate();
+  assert.deepEqual(made.map((w) => w.ended), [true, false, false]);
+});
+
+test("lent: a job cancelled while its worker is at it is still the study's: the study's end ends that worker", async (t) => {
+  const { pool, made } = poolOf(t, 1, (n) => (n === 0 ? "mute" : "good"));
+  await pool.started;
+  const first = pool.lend();
+  const running = first.run("a"); // the worker never answers it
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(first.cancel(running.jobId), true);
+  await assert.rejects(running, { code: "CANCELLED" });
+  first.terminate();
+  assert.equal(made[0].ended, true, "the worker at the old study's job is ended");
+  assert.equal(await pool.lend().run("b"), "b", "the next study's job doesn't wait behind it");
+});

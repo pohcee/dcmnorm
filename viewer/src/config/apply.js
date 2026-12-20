@@ -359,6 +359,12 @@ const api = {
     }
   },
 
+  /** The markup is another one, as new: a study is opened in place of another. */
+  renew() {
+    titles = new Map();
+    api.paint();
+  },
+
   /** The same, and the viewer's parts draw again what they show by it. `changed`: the config did, not a preference. */
   repaint(changed = false) {
     if (!root) return;

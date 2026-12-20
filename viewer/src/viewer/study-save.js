@@ -52,7 +52,8 @@
  *     save runs (one started through the API while the modal was open) takes effect when that save is done.
  *   discardFailed() -> number   gives up what failed after it was sent and is no part's, and what the storage of a host without
  *     onStatus has all the same (the Save menu's Discard..., which asks first). -> how many
- *   unsavedText({onlyLost?}) -> string   what closing would leave unsaved, for the question before it ("": nothing)
+ *   unsavedText({onlyLost?}) -> string   what leaving the study would leave unsaved, for the question before it ("": nothing)
+ *   keepDraft({ms?}) -> Promise   writes a pending draft and waits for it (5 s; no answer: failed), before onlyLost
  *   register(part) | part(name) | changed() (a part's own change: rewrite the draft, redraw the badge) | flushDraft() | close()
  *   reportPart(view) -> the "report" part over the Report tab (src/viewer/report-tab.js registers it): one Comprehensive SR
  *     (DVObjects.buildReportSr) per save, superseding the user's previous report SR (marker set "sr") and naming it as the
@@ -165,6 +166,9 @@
   // Status lines set, over the page's life: never reset by a close() and init() (a caller comparing it across a store
   // that outlived its controller must not see it go back).
   let statusCount = 0;
+  // The reader's changes to their work, over the page's life: a caller compares two counts to learn whether any came
+  // in between.
+  let editCount = 0;
 
   const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
   const num = (v) => (v === true ? 1 : typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
@@ -852,6 +856,9 @@
     }
     if (code === "DV_DRAFT_TOO_LARGE") setStatus(c, "Unsaved work is too large to keep as a draft; save it to the study");
     else if (code === "DV_DRAFT_QUOTA") setStatus(c, "Browser storage is full; unsaved work is not kept as a draft; save it to the study");
+    else if (code === "DV_DRAFT_TIMEOUT") {
+      setStatus(c, "The draft store hasn't answered; unsaved work may not be kept as a draft");
+    }
     else setStatus(c, `Unsaved work could not be kept as a draft (${msg(error)}); save it to the study`);
   }
 
@@ -990,6 +997,7 @@
   // The held parts' work as their owners' entries: owner key -> {name, entry, parts: [part]}.
   function heldEntries(c) {
     const out = new Map();
+    if (ctx !== c) return out; // the parts are another study's by now
     for (const p of parts.values()) {
       const hold = heldOf(p);
       // No frozen copy (it could not be made): nothing to write, and the hold stays until its owner is back or Discard.
@@ -1332,10 +1340,44 @@
     return queueDraft(c, draftSnapshot(c), opts);
   }
 
+  // Before the study is left: a draft that waits for its pause, or is being written, is written and waited for, so
+  // that whether a draft keeps the work is known; a change that came meanwhile is written too, within the same `ms`.
+  // A store that doesn't answer by then is said to have not answered (its write may still come). -> Promise, never
+  // rejected.
+  const KEEP_DRAFT_MS = 5000;
+  async function keepDraft({ ms = KEEP_DRAFT_MS } = {}) {
+    const c = ctx;
+    if (!canDraft(c) || !c.offered) return;
+    let timer = null;
+    const late = new Promise((resolve) => {
+      timer = later(() => resolve("late"), ms);
+    });
+    try {
+      let writing = c.draftTimer ? writeDraft(c) : c.draftChain;
+      for (;;) {
+        const at = c.changedAt;
+        const got = await Promise.race([Promise.resolve(writing).catch(() => false), late]);
+        if (ctx !== c) return;
+        if (got === "late") {
+          const silent = new Error(`the draft store did not answer within ${Math.round(ms / 1000)} s`);
+          draftProblem(c, Object.assign(silent, { code: "DV_DRAFT_TIMEOUT" }));
+          return;
+        }
+        if (got === false || (!c.draftTimer && c.changedAt === at)) return;
+        writing = writeDraft(c); // changed while it was written
+      }
+    } finally {
+      cancel(timer);
+    }
+  }
+
   // `touched`: the user changed their work (not a sync with what is stored): the session's work is the newer from now.
   function scheduleDraft(touched) {
     const c = ctx;
-    if (c && touched && !c.restoring) c.changedAt = Date.now();
+    if (c && touched && !c.restoring) {
+      c.changedAt = Date.now();
+      editCount += 1;
+    }
     if (!canDraft(c) || c.restoring) return;
     if (c.draftTimer) cancel(c.draftTimer);
     c.draftTimer = later(() => {
@@ -3243,6 +3285,31 @@
     };
   }
 
+  // What leaving the study would leave unsaved, for the question before it; "" when there is nothing. With `onlyLost`: ""
+  // too when all of it is kept as a draft.
+  function unsavedText({ onlyLost = false } = {}) {
+    const c = ctx;
+    if (!c || !c.offered) return "";
+    const { dirty, saving } = state();
+    const n = dirty.measurements + (dirty.keyImages ? 1 : 0) + (dirty.report ? 1 : 0);
+    const lost = !canDraft(c) || c.unavailableShown || !!(c.lastError && c.lastError.kind === "draft");
+    const said = [];
+    if (saving) said.push("Your work is being saved.");
+    else if (n && (lost || !onlyLost)) {
+      const one = n === 1;
+      const kept = `A draft keeps ${one ? "it" : "them"} for the next time the study is opened.`;
+      const error = c.lastError && c.lastError.kind === "draft" ? c.lastError.error : null;
+      const silent = !!error && error.code === "DV_DRAFT_TIMEOUT";
+      const gone = silent
+        ? `The draft store hasn't answered: leaving may lose ${one ? "it" : "them"}.`
+        : `Leaving loses ${one ? "it" : "them"}: no draft can be kept.`;
+      said.push(`${plural(n, "change")} ${one ? "isn't" : "aren't"} saved. ${lost ? gone : kept}`);
+    }
+    const held = heldText([...parts.values()]);
+    if (held) said.push(`${held}.`);
+    return said.join(" ");
+  }
+
   function close() {
     const c = ctx;
     if (!c) return;
@@ -3290,6 +3357,8 @@
     discardHeld,
     discardFailed,
     flushDraft: () => writeDraft(),
+    keepDraft,
+    edits: () => editCount,
     close,
     // The host's config changed: what may be saved now is offered, and what changed meanwhile is kept as a draft.
     refresh() {

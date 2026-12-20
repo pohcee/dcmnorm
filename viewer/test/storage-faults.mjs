@@ -224,6 +224,26 @@ export const FAULTS = {
     contract: /same patient only/,
     break_: (host) => relatedBy(host, () => true),
   },
+  "the study before keeps a file in use once the next one is opened": {
+    fails: [8],
+    error: /every file of the study before can be deleted: not within/,
+    contract: /release the previous study's handles/,
+    break_(host) {
+      const { open } = host.storage;
+      const studies = new Set();
+      host.storage.open = async (uid, more) => {
+        for (const other of studies) {
+          if (other === uid || [...host.storage.opened].some((h) => h.studyUid === other)) continue;
+          const item = [...studyOf(host, other).items.values()].find((i) => i.parts.length);
+          if (!item) continue;
+          const { handle } = item.parts[0];
+          host.writing = await (handle.createWritable ? handle.createWritable() : handle.createSyncAccessHandle()).catch(() => null);
+        }
+        studies.add(uid);
+        return open(uid, more);
+      };
+    },
+  },
   "a study that was closed can't be opened again": {
     fails: [9],
     also: [4, 5], // they open their study more than once

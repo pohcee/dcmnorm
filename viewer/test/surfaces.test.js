@@ -211,3 +211,68 @@ test("a source that knows which studies are the patient's: membership alone, wha
   assert.equal(details(null), "");
   assert.equal(details(other, {}), "", "files: refused already");
 });
+
+// A window as the manager sees one, and a viewer's manager with one on each screen of `windows` ({ id: window }).
+const fakeWindow = () => ({ closed: false, close() { this.closed = true; } });
+const gridOf = () => ({ removeSurface() {}, setSurfaceCalibration() {} });
+function managerWith(windows, { left = null, covers = {} } = {}) {
+  const manager = new SurfaceManager({ grid: gridOf(), station: {}, source: {}, left });
+  const { viewers } = readScreens(Object.keys(windows).map((id) => ({ id, role: "viewer" })));
+  manager.surfaces = viewers.map((screen) =>
+    Object.assign(manager._surface(screen), { window: windows[screen.id], state: "ready", handle: { live: true, blank: () => covers[screen.id] || Promise.resolve(), release() {} } }),
+  );
+  return manager;
+}
+
+test("the next study is drawn after every window is seen to be blank, for everyone who waits; one that isn't is closed", async () => {
+  const windows = { 2: fakeWindow(), 3: fakeWindow() };
+  let blank;
+  const left = managerWith(windows, { covers: { 2: new Promise((resolve) => (blank = resolve)) } }).close();
+  const order = [];
+  left.blanked().then(() => order.push("first"));
+  left.blanked().then(() => order.push("second")); // the study that is opened in its place
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(order, []);
+  blank();
+  await left.blanked();
+  assert.deepEqual(order, ["first", "second"]);
+  assert.deepEqual(Object.values(windows).map((w) => w.closed), [false, false]);
+
+  const { BLANK_MS } = SurfaceManager;
+  SurfaceManager.BLANK_MS = 20;
+  try {
+    const bad = { 2: fakeWindow(), 3: fakeWindow(), 4: fakeWindow() };
+    const never = managerWith(bad, { covers: { 2: new Promise(() => {}), 3: Promise.reject(new Error("no")) } }).close();
+    const [, said] = await quiet(() => never.blanked());
+    assert.deepEqual(Object.values(bad).map((w) => w.closed), [true, true, false]);
+    assert.equal(said.length, 2);
+    assert.deepEqual(never.list().map(({ state }) => state), ["closed", "closed", "blank"]);
+  } finally {
+    SurfaceManager.BLANK_MS = BLANK_MS;
+  }
+});
+
+test("the next study has the windows as they were left: the same ones, the closed ones closed, each once", () => {
+  const windows = { 2: fakeWindow(), 3: fakeWindow(), 4: fakeWindow() };
+  const first = managerWith(windows);
+  first.surfaces[1].state = "closed"; // the reader did
+  windows[3].closed = true;
+  const left = first.close();
+  assert.equal(first.close(), left);
+  assert.deepEqual(left.list(), [{ screenId: "2", state: "blank" }, { screenId: "3", state: "closed" }, { screenId: "4", state: "blank" }]);
+  const second = new SurfaceManager({ grid: gridOf(), station: {}, left });
+  assert.deepEqual(second.list(), left.list()); // before the host has named its screens
+  const { viewers } = readScreens(["2", "3", "9"].map((id) => ({ id, role: "viewer" })));
+  const [two, three, nine] = (second.surfaces = viewers.map((screen) => second._surface(screen)));
+  assert.equal(two.given, windows[2]);
+  assert.deepEqual([three.given, three.state, three.asLeft], [null, "closed", true]);
+  assert.deepEqual([nine.given, nine.asLeft], [null, false]); // the host is asked for that one
+  assert.equal(left.take("2"), null);
+  second._closeGone(); // a screen that the host no longer names
+  assert.deepEqual([windows[2].closed, windows[4].closed], [false, true]);
+  // Left again before they were taken over: they go on to the one after.
+  const third = second.close();
+  assert.deepEqual(third.list().map(({ screenId, state }) => `${screenId} ${state}`), ["2 blank", "3 closed", "9 closed"]);
+  third.close();
+  assert.equal(windows[2].closed, true);
+});

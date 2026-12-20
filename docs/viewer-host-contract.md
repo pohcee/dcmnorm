@@ -86,7 +86,9 @@ session.contract             // "1.1"
 
 - 1.1: a reader's "Try again" names an object that the host failed for good once more in `demand` (§4), and the host
   answers it with a change of that instance; with no answer in 30 s it is failed again. A storage that says "1.0" isn't
-  asked.
+  asked. `session.openStudy` (§7) came. With it `session.close()`, as `openStudy`, asks the reader for work that would be lost
+  (§10.1), where before it asked only for an extension's objection; work that a draft keeps is written without a question. A
+  host that closes for reasons of its own passes `{ ask: false }`.
 - 1.0: the first.
 
 ## 3. Storage
@@ -464,9 +466,30 @@ The host places windows and remembers the station. The viewer decides what is in
 6. A surface has one owner. When another viewer takes it, nothing of the earlier one is left in it, and that one stops
    drawing there at once.
 
-**Changing study without reloading the page:** `session.openStudy(studyUid): Promise<void>`. It MUST release the previous
-study's handles, textures and workers' memory, and obey rule 3. Until it exists the host reloads the owner page, and surfaces are
-adopted by window name as they are now, so it can come later.
+**Changing study without reloading the page**, for a session with `storage`:
+
+```ts
+session.openStudy(studyUid: string, options?: { ask?: boolean }): Promise<boolean>;
+```
+
+- It resolves with true once the study is laid out, as `opened` does, and `session.opened` is the new study's from then on. The
+  session, its sink, stores, extensions, listeners and windows stay; the host isn't asked again for windows that are there.
+- It MUST release the previous study's handles, textures and workers' memory, and obey rule 3. The workers and the WebGL
+  context themselves may stay, with nothing of that study in them. Nothing of the next study is drawn, in any window,
+  before every window is seen to be blank (one that isn't within 1 s is closed) and before the listeners of
+  `study-opening` were called, so a host that shows something of the study beside the viewer takes it away there. What the
+  previous study's storage, files or decoders still answer changes nothing.
+- It asks first what `close()` asks (§9.3 `before("change-study")`, §10.1: work that no draft can keep), and resolves with false
+  when the reader stays: then nothing has changed. `{ ask: false }` asks nobody. Work that isn't saved stays the previous study's,
+  as its draft, written without a question where a draft keeps it; a save that is under way ends for that study.
+- **Several calls:** the last one wins. The earlier promises reject with an `AbortError`, as they do when the session is closed,
+  also one whose question the reader answered with "Stay" after the later call came.
+- **The study that is open, or being opened, already:** nothing changes, and the promise is that opening's.
+- **A study that can't be opened** rejects with the code that `opened` would have, and the page says why. The previous study isn't
+  brought back. The session goes on, and the next `openStudy` works, with the same study too.
+- A study that is taken back (`revoked`) ends the session, as it does after `mount`.
+- The viewer never loads the host's page again by itself: with `storage` its "Open..." button is there only when the host
+  gives `mount` an `onOpen`, and then calls that.
 
 ## 8. Layout and loading
 
@@ -584,7 +607,12 @@ before("close" | "change-study", async () => boolean | string);   // false or a 
   than 50 ms together, three times running.
 - `view.capture(place)` is a picture of that place, or null when the pane doesn't show it any more, or when one of its images
   changes, or may have changed, while it is made (3.2).
-- `session.close()` resolves with false when the reader stays; `session.close({ ask: false })` asks nobody.
+- `session.close()` resolves with false when the reader stays, and waits for the reader's answer; the reader is asked for an
+  extension's objection and for work that no draft can keep (§10.1). `session.close({ ask: false })` asks nobody, and is what a
+  host that closes for reasons of its own calls. `session.openStudy` (§7) likewise, with what was registered for
+  `"change-study"`. `revoked` (§3.2) asks nobody.
+- Extensions stay when the study changes: they are activated once, and their `signal` is the session's. Panels are unmounted with
+  the study and mounted again with the next one.
 
 ## 10. Saving and persistent objects
 
@@ -627,7 +655,15 @@ onStatus?(listener: (s: { sopInstanceUid: string; state: "stored" | "failed"; er
   replaces both with one object; of key images and registrations the newest is shown, the reader is told once, and the
   next save replaces all; of reports the reader is shown both texts and chooses before anything is saved. So a host must
   not leave out "older" objects of the viewer on its own: it lists what it has (§3.1).
-- Closing with something unsaved asks first. Closing with something queued doesn't have to. After `revoked` nobody is asked (§3).
+- Closing with something unsaved that no draft can keep (§10.2: the sink keeps none, or writing it failed) asks first; what a
+  draft keeps is written to it, and the viewer closes without a question. The draft is written, and waited for up to 5 s, before
+  that is decided, while the study takes no more changes; a sink that doesn't answer by then counts as one that failed. From
+  the moment the study is being left until it is, or the reader stays, the viewer's windows on other screens take no input and
+  say "Keeping your work..."; the viewer's page does the same while the draft is written, and the question there is modal. What
+  changed all the same while the question stood is written to the draft once the reader chose to leave, and the reader is asked
+  again if that write fails. On
+  `revoked` nobody is asked: the draft is written as the viewer goes, and work whose draft can't be written is lost. Closing with something queued doesn't have to ask.
+  Opening another study is the same; the work stays the draft of the study that was left.
 
 ### 10.2 Drafts
 
