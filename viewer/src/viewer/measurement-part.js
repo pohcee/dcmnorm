@@ -364,6 +364,7 @@
             .ownRecords()
             .map((r) => [String(r.id), MS().tokenOf(r)]),
         );
+        const told = MS().toldIn(p.plan);
         const madeOf = (o) => {
           const marker = host.markerJson(o) || {};
           const records = host.recordsJson(o);
@@ -406,18 +407,22 @@
                 .map((r) => [String(r.id), r]),
             );
             const map = {};
+            const written = new Map();
             for (const [id, r] of now) map[id] = r.gsps || null;
             for (const m of made) {
               for (const id of m.ids) {
                 const r = now.get(id);
                 if (!r || MS().tokenOf(r) !== tokens.get(id)) continue; // deleted or edited meanwhile
-                if (stored.has(m.sop)) map[id] = m.sop;
+                if (stored.has(m.sop)) {
+                  map[id] = m.sop;
+                  if (told.has(id)) written.set(r.id, told.get(id));
+                }
                 // Failed while another object of its series was stored: that save is the series' newest, so the record
                 // is unsaved (kept in the draft); its old object is left current (not superseded) until the next save.
                 else if (seriesStored.has(m.series)) map[id] = null;
               }
             }
-            MS().applyStored(map, c.user);
+            MS().applyStored(map, c.user, written);
             for (const id of now.keys())
               if (map[id] && made.some((m) => m.sop === map[id]) && hist.has(id)) sure.set(id, hist.get(id));
             // What this session stored, and the old objects a failed group left current.

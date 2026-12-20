@@ -92,6 +92,11 @@ class StudyArrival {
     return typeof this.source.untold === "function" && this.source.untold(studyUid, sop);
   }
 
+  /** Whether the source said that the instance's header is another one, which the study's metadata here doesn't have yet. */
+  isCorrected(studyUid, sop) {
+    return [this._waiting, this._taking, this._failed].some((all) => all.has(studyUid) && all.get(studyUid).corrected.has(sop));
+  }
+
   // ---- changes ----
 
   _changed({ studyUid, layout, summary, replaced, reread, arrived, failed, corrected = [] }) {

@@ -630,6 +630,7 @@ if (DV.studyViews) {
     shows: ["#findings-measurements", "#dv-report-measurements", "#measure-list"],
     reread: ({ grid, metadata }) => metadata && redrawMeasurements(grid), // the series they are of
     replaced: ({ grid, studyStore, studyUid, sops }) => {
+      if (window.DVMeasurementSave) DVMeasurementSave.contentReplaced(sops);
       const store = studyStore.getMeasurementStore();
       const entry = studyStore.getEntry(studyUid);
       const series = new Set(((entry && entry.seriesList) || []).filter((s) => (s.instances || []).some((i) => sops.has(i.sopInstanceUID))).map((s) => s.seriesInstanceUID));

@@ -1334,6 +1334,37 @@ test.describe("write path: a saved text that isn't true any more", () => {
     await expect(badge(page)).toHaveText("1");
   });
 
+  for (const [what, change] of [
+    ["replaced", (s) => s.study.replace(s.variant(s.synthetic.syntheticImage({ study: s.pet.study, series: s.pet.series, sop: s.pet.sop, number: 1, seriesNumber: 4, levels: [400] }), s.pet.header))],
+    ["of a corrected weight", (s) => s.study.header(s.pet.sop, { ...s.pet.header, "00101030": { vr: "DS", Value: ["100"] } })],
+  ]) {
+    test(`an image ${what} while it isn't shown: a save of another measurement leaves the old number out`, async ({ page }) => {
+      const { mean } = await savedRegion(page);
+      await page.evaluate(() => window.__s.show((of) => of.modality === "CT"));
+      // As after opening the study anew: no numbers until the image is shown.
+      await page.evaluate(() => window.__s.store.update(window.__s.region, { stats: null, statsSig: null, statsState: null }, { silent: true }));
+      const drafted = () => page.evaluate(() => globalThis.DVMeasurementSave.workspaceRecords().find((m) => m.id === window.__s.region).label);
+      expect(await drafted()).toContain(`mean ${mean.toFixed(2)} SUVbw`);
+      await page.evaluate(`(${change})(window.__s)`);
+      await expect.poll(drafted).not.toContain("mean");
+      // Nor does it come back once the new image was seen, with numbers that aren't exact.
+      await page.evaluate(() => window.__s.store.update(window.__s.region, { outdated: false }, { silent: true }));
+      expect(await drafted()).not.toContain("mean");
+      await expect(badge(page)).toHaveText("");
+      await page.evaluate(() => {
+        const { store, region } = window.__s;
+        const { id, gsps, told, ...record } = store.get(region);
+        store.add({ ...record, type: "length", points: [[1, 1], [9, 1]] });
+      });
+      await expect(badge(page)).toHaveText("1");
+      await saveButton(page).click();
+      await expect(badge(page)).toHaveText("");
+      const texts = await page.evaluate(() => JSON.parse(window.__s.given.at(-1).dataset["00992010"].Value[0]).measurements.map((m) => m.label));
+      expect(texts).toHaveLength(2);
+      for (const text of texts) expect(text).not.toContain("mean");
+    });
+  }
+
   test("where an object's measurements can't be told apart the pane says that its values are as saved", async ({ page }) => {
     const { pane, mean } = await savedRegion(page, { later: true, moved: true });
     await openSaved(page);

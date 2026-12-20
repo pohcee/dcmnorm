@@ -1605,8 +1605,17 @@ applications show. This viewer measures again and shows what it reads now, also 
 that it can't read back, and another application's object, is drawn as it was written. If it can't tell which drawing is of which
 measurement, it draws them all as written, and the pane says "Values as saved. The measurement list has the values of now." Where your own
 saved measurement reads otherwise now (a PET's patient weight was corrected, or the object is from before the unit was written) it counts as
-a change, and Save replaces the object. That is known once its image has been shown without loss: a measurement that you didn't change, of an
-image that you didn't show, keeps its saved text when you save others. Of another user's nothing is saved.
+a change, and Save replaces the object. For a region's numbers that is known once its image has been shown without loss; for a length, an
+angle or an area the image's header is enough. "(detector)" that came or went is no change.
+
+What a save writes of a region that you didn't change, on an image that you haven't shown, is the text it has, as long as everything that
+its mean was made from is known to be the same: the image's content, the SUV factor and the unit. If the image was replaced, or its header
+corrected so that the factor or the unit is another one, the text is written without a mean (and the region counts as a change once its
+image is shown). The same holds for drafts. A draft has the factor and the unit with the text. A presentation state has no standard place
+for them, so for a saved object the viewer goes by the first header that it has seen since the study was opened, and by the unit in the
+text: a weight that was corrected while the study was closed can't be noticed until the image is shown, and the old mean is written again.
+An image that was replaced while the study was closed isn't noticed either, for an object or for a draft. Of another user's measurements
+nothing is saved.
 
 **Supersession. Nothing is ever deleted.** A new save of the same kind (and, for measurements, the same image series)
 supersedes your previous one through the marker: the old file stays in the folder, and the viewer (and any reader that
