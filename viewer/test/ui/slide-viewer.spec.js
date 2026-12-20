@@ -1458,6 +1458,30 @@ test("a coarser tile that fails while the finer one over it is still loading is 
   expect(out.edge).toEqual(out.colour);
 });
 
+for (const [times, what] of [[1, "is asked for again"], [Infinity, "says that it isn't shown"]]) {
+  test(`a slide tile in view whose request somebody else cancelled ${what}`, async ({ page }) => {
+    await openFolder(page, folder("slide"));
+    await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+    await page.evaluate(() => DV.viewportGrid.activeController.slideViewport._idleForTest());
+    const out = await page.evaluate(async (n) => {
+      const s = DV.viewportGrid.activeController.slideViewport;
+      const { source } = s;
+      const wsRequest = source.wsRequest.bind(source);
+      const coarsest = s.slide.levels.at(-1).sop; // one tile over the whole slide
+      let asked = 0;
+      source.wsRequest = (action, payload) => {
+        if (action !== "studies.wsiTile" || payload.sopInstanceUID !== coarsest || asked++ >= n) return wsRequest(action, payload);
+        return Object.assign(Promise.reject(Object.assign(new Error("Request cancelled"), { code: "CANCELLED" })), { requestId: `held-${asked}` });
+      };
+      for (const key of [...s._ownKeys]) s.cache.delete(key);
+      s.relayout();
+      await s._idleForTest();
+      return { asked, errors: s._errors.size, isHeld: s.cache.has(s._cacheKey(s._tileKey(coarsest, 0))) };
+    }, times);
+    expect(out).toEqual({ asked: 2, errors: times === 1 ? 0 : 1, isHeld: times === 1 });
+  });
+}
+
 test("a registration being adjusted gets its arrow keys while a slide pane is active", async ({ page }) => {
   await openFolder(page, folder("slide"));
   await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);

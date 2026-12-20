@@ -1796,7 +1796,8 @@ pane's menu and in its image line's menu offers 1×1 (off), 1×2, 2×2, 3×3 and
 - W/L, zoom, pan, rotation, flips and invert are the pane's and apply to every tile. Each tile shows its image number.
 - The pane's position (for linking, the HUD and prefetch) is its first tile's image.
 - Only the tiles on screen are requested; a tile scrolled away is cancelled. A tile that can't be shown is marked red
-  and the status bar names its image; it is tried again when it comes back on screen or the grid changes.
+  and the status bar names its image; it is tried again when it comes back on screen or the grid changes. While the
+  browser has taken the graphics context away, a tile without its image says so; it is drawn once the context is back.
 - An image the 1×1 view takes from the source's render (a burned-in overlay plane, a colour JPEG sent as it is, or no GPU
   texture tier) is drawn from that render in its tile too, at the grid's window, and rendered again when the window
   changes (once a W/L drag stops; the tile keeps its last render meanwhile).
