@@ -1336,12 +1336,12 @@ test("keepDraft: a draft that waits for its pause is written and waited for; one
   const writes = [];
   const { saveDraft } = v.sink;
   let how = "fails";
-  v.sink.saveDraft = (uid, draft) => {
+  const byHow = (v.sink.saveDraft = (uid, draft) => {
     writes.push(how);
     if (how === "fails") return Promise.reject(Object.assign(new Error("full"), { code: "DV_DRAFT_QUOTA" }));
     if (how === "hangs") return new Promise(() => {});
     return saveDraft(uid, draft);
-  };
+  });
   v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
   assert.equal(v.SS.unsavedText({ onlyLost: true }), "", "nothing is known to be lost before the draft is written");
   await v.SS.keepDraft();
@@ -1351,10 +1351,24 @@ test("keepDraft: a draft that waits for its pause is written and waited for; one
   v.add({ id: "b", sop: SOP().ct2, series: SER().ct });
   await v.SS.keepDraft();
   assert.equal(v.SS.unsavedText({ onlyLost: true }), "", "kept by the draft");
+  // A change while the draft is written is written after it, before keepDraft is done.
+  let release;
+  v.sink.saveDraft = (uid, draft) => {
+    writes.push("held");
+    return writes.length === 3 ? new Promise((resolve) => (release = () => resolve(saveDraft(uid, draft)))) : saveDraft(uid, draft);
+  };
+  v.add({ id: "d", sop: SOP().ct2, series: SER().ct });
+  const kept = v.SS.keepDraft();
+  await tick(20);
+  v.add({ id: "e", sop: SOP().ct1, series: SER().ct });
+  release();
+  await kept;
+  assert.deepEqual(writes.slice(2), ["held", "held"]);
+  v.sink.saveDraft = byHow;
   how = "hangs";
   v.add({ id: "c", sop: SOP().ct1, series: SER().ct });
   await v.SS.keepDraft({ ms: 30 });
-  assert.match(v.SS.unsavedText({ onlyLost: true }), /Leaving loses them: no draft can be kept/);
+  assert.match(v.SS.unsavedText({ onlyLost: true }), /The draft store hasn't answered: leaving may lose them/);
   v.close();
 });
 

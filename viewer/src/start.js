@@ -376,7 +376,7 @@
           // The same files are opened on the same page, where the draft of this study is found again.
           var extensions = DV.viewerExtensions;
           if (!extensions) return leavePage();
-          return extensions.asksOnceDrafted("change-study", true).then(function (asks) {
+          return Promise.resolve(extensions.asksOnceDrafted("change-study", true)).then(function (asks) {
             if (!asks) return leavePage();
             return extensions.before("change-study", true).then(function (go) { if (go && !closed) leavePage(); });
           });

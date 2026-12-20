@@ -1134,11 +1134,13 @@ of a study itself, it keeps by the study's UID, and what it shows outside its pa
 
 **Closing.** `session.close()` asks the extensions first and resolves with false when the reader stays. Work that isn't
 saved is in the same question only where it would be lost: the sink keeps no drafts, or writing the draft failed. A
-draft that waits for its pause is written first and waited for, up to 5 s; a sink that doesn't answer by then counts as
-one that failed. Where a draft keeps the work, the viewer closes without a question (the reader finds the work when the
-study is opened again). A question waits for the reader's answer, however long that takes. When the storage takes the
-study back (`revoked`) nobody is asked: the draft is written as the viewer goes, and if that write fails the work is
-lost, with nobody left to tell.
+draft that waits for its pause is written first and waited for, up to 5 s. Meanwhile the viewer takes no input and a
+line says "Keeping your work..." (`role="status"`); a change that came all the same (a window on another screen) is
+written too, within the same 5 s. A sink that hasn't answered by then counts as one that failed, and the question says
+that it hasn't answered. Where a draft keeps the work, the viewer closes without a question (the reader finds the work
+when the study is opened again). A question waits for the reader's answer, however long that takes. When the storage
+takes the study back (`revoked`) nobody is asked: the draft is written as the viewer goes, and if that write fails the
+work is lost, with nobody left to tell.
 `session.close({ ask: false })` asks nobody and takes a question that stands away: a host that closes for reasons of its
 own (signing out, a timer, its page going) calls that. `session.openStudy` and "Open..." ask only what is there for
 `"change-study"`: an extension with something to lose needs both. The question is above every other dialog, the page's

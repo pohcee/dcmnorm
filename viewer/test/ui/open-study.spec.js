@@ -534,7 +534,8 @@ for (const store of ["rejects", "never answers"]) {
       s.asked = s.next("B");
     });
     await expect(question(page)).toContainText("Leave this study?", { timeout: 10000 });
-    await expect(question(page)).toContainText("Leaving loses it: no draft can be kept.");
+    const said = store === "rejects" ? "Leaving loses it: no draft can be kept." : "The draft store hasn't answered";
+    await expect(question(page)).toContainText(said);
     await page.locator("#viewer #extension-ask-stay").click();
     expect(await page.evaluate(() => window.__s.asked)).toBe("false");
     await shows(page, "A");
@@ -550,6 +551,92 @@ for (const store of ["rejects", "never answers"]) {
     expect(await page.evaluate(() => window.__s.session.close({ ask: false }))).toBe(true);
   });
 }
+
+// A draft store whose writes answer after `ms`: the first as `first` says, the others as `then` ("ok" or "fails").
+const slowDrafts = (page, ms, first, then) => page.evaluate(([wait, one, rest]) => {
+  const s = window.__s;
+  const { saveDraft } = s.sink;
+  s.writes = 0;
+  s.sink.saveDraft = async (uid, draft) => {
+    const how = s.writes++ ? rest : one;
+    await new Promise((resolve) => setTimeout(resolve, wait));
+    if (how === "fails") throw Object.assign(new Error("browser storage is full"), { code: "DV_DRAFT_QUOTA" });
+    return saveDraft(uid, draft);
+  };
+  return s.start({ sink: s.sink, stores: { identity: s.identity } });
+}, [ms, first, then]);
+const keeping = (page) => page.locator("#viewer .dv-keeping");
+const draftRecords = (page, key) => page.evaluate((k) => {
+  const draft = window.__s.drafts[window.__s.uids[k]];
+  return draft ? Object.values(draft.users).flatMap((u) => (u.parts.measurements ? u.parts.measurements.records : [])).length : 0;
+}, key);
+
+test("while the work is kept as the study is left, the reader can change nothing, and is told", async ({ page }) => {
+  await ready(page, { options: { later: true } });
+  await withSink(page);
+  await slowDrafts(page, 1500, "ok", "ok");
+  await shows(page, "A");
+  const [tool, area] = await page.evaluate(() => ['[data-measure-tool="length"]', ".viewport-pane .viewport-area"].map((q) => {
+    const box = document.querySelector(`#viewer ${q}`).getBoundingClientRect();
+    return { x: box.x, y: box.y, width: box.width, height: box.height };
+  }));
+  await page.evaluate(() => {
+    const s = window.__s;
+    s.measure([0.3, 0.3], [0.6, 0.6]);
+    s.asked = s.next("B");
+  });
+  await expect(keeping(page)).toHaveText("Keeping your work...");
+  await expect(keeping(page)).toHaveAttribute("role", "status");
+  await page.mouse.click(tool.x + tool.width / 2, tool.y + tool.height / 2);
+  await page.mouse.move(area.x + area.width * 0.2, area.y + area.height * 0.2);
+  await page.mouse.down();
+  await page.mouse.move(area.x + area.width * 0.7, area.y + area.height * 0.4, { steps: 4 });
+  await page.mouse.up();
+  await page.keyboard.press("Control+z");
+  expect(await page.evaluate(() => window.__s.measurements(0).length)).toBe(1);
+  expect(await page.evaluate(() => window.__s.asked)).toBe("true");
+  await shows(page, "B");
+  await expect(keeping(page)).toHaveCount(0);
+  expect(await draftRecords(page, "A")).toBe(1);
+});
+
+test("a change that gets in while the work is kept is written too, and the reader is asked when that write fails", async ({ page }) => {
+  await ready(page, { options: { later: true } });
+  await withSink(page);
+  await slowDrafts(page, 1500, "ok", "fails");
+  await shows(page, "A");
+  await page.evaluate(() => {
+    const s = window.__s;
+    s.measure([0.3, 0.3], [0.6, 0.6]);
+    s.asked = s.next("B");
+  });
+  await expect(keeping(page)).toBeVisible();
+  // As a window on another screen, or a script, could: not through the page's own input.
+  await page.evaluate(() => window.__s.measure([0.2, 0.6], [0.4, 0.8]));
+  await expect(question(page)).toContainText("Leave this study?", { timeout: 10000 });
+  await expect(question(page)).toContainText("Leaving loses them: no draft can be kept.");
+  await page.locator("#viewer #extension-ask-stay").click();
+  expect(await page.evaluate(() => window.__s.asked)).toBe("false");
+  expect(await page.evaluate(() => window.__s.measurements(0).length)).toBe(2);
+  expect(await page.evaluate(() => window.__s.writes)).toBeGreaterThanOrEqual(2);
+});
+
+test("a draft store that answers after 6 s: the question says that it hasn't answered", async ({ page }) => {
+  test.setTimeout(60000);
+  await ready(page, { options: { later: true } });
+  await withSink(page);
+  await slowDrafts(page, 6000, "ok", "ok");
+  await shows(page, "A");
+  await page.evaluate(() => {
+    const s = window.__s;
+    s.measure([0.3, 0.3], [0.6, 0.6]);
+    s.asked = s.session.close();
+  });
+  await expect(question(page)).toContainText("The draft store hasn't answered", { timeout: 10000 });
+  await expect(question(page)).not.toContainText("no draft can be kept");
+  await page.locator("#viewer #extension-ask-go").click();
+  expect(await page.evaluate(() => window.__s.asked)).toBe(true);
+});
 
 test("a save that is still on its way when the study is left ends for that study", async ({ page }) => {
   await ready(page, { options: { later: true } });

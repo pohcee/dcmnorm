@@ -336,8 +336,10 @@ export async function mount(element, options = {}) {
     session.close = async (given) => {
       // The reader is asked for work that would be lost (no draft can keep it: the draft is written first, and waited
       // for up to 5 s) and for an extension's objection; work that a draft keeps is written as the study closes.
-      const asks = () => viewerExtensions.asksOnceDrafted("close", true);
-      const ask = !closing && !(given && given.ask === false) && (await asks());
+      // With nothing unsaved it is decided at once: a close() called by an extension as it is activated ends the
+      // session before the next one is.
+      let ask = !closing && !(given && given.ask === false) && viewerExtensions.asksOnceDrafted("close", true);
+      if (ask && typeof ask.then === "function") ask = await ask;
       if (ask && !(await viewerExtensions.before("close", true))) return closing || false;
       return shut("closed");
     };

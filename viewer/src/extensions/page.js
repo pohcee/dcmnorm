@@ -294,6 +294,42 @@ function cover(dialog) {
   for (const [name, value] of Object.entries(px)) dialog.style[name] = `${value / zoom}px`;
 }
 
+// While the reader's work is kept as a draft, before the study is left: nothing of the viewer takes input (inert), and
+// a line says so, politely. Two leavings at once share it. -> the function that ends this one's part of it.
+let kept = null; // { count, made: the elements made inert, line }
+function keeping() {
+  const root = DV.root;
+  if (!root) return () => {};
+  if (!kept) {
+    const made = [...root.children].filter((el) => !el.inert);
+    for (const el of made) el.inert = true;
+    const line = root.ownerDocument.createElement("div");
+    line.className = "dv-keeping";
+    line.setAttribute("role", "status");
+    line.setAttribute("aria-live", "polite");
+    Object.assign(line.style, {
+      position: "absolute", left: "50%", top: "12px", transform: "translateX(-50%)", zIndex: "2147483000",
+      padding: "6px 12px", borderRadius: "4px", background: "rgba(20, 20, 20, 0.9)", color: "#fff",
+      font: "13px sans-serif",
+    });
+    root.appendChild(line);
+    line.textContent = "Keeping your work...";
+    kept = { count: 0, made, line };
+  }
+  const mine = kept;
+  mine.count += 1;
+  let ended = false;
+  return () => {
+    if (ended) return;
+    ended = true;
+    mine.count -= 1;
+    if (mine.count || kept !== mine) return;
+    kept = null;
+    for (const el of mine.made) el.inert = false;
+    mine.line.remove();
+  };
+}
+
 // What of the reader's work isn't saved, as a sentence, or "". lostOnly: only what no draft can keep.
 function unsaved(lostOnly) {
   const save = globalThis.DVStudySave;
@@ -528,12 +564,22 @@ const api = {
 
   /**
    * asks(moment, lostOnly) once the draft of the reader's work has been written, failed, or not answered within 5 s:
-   * whether a draft keeps the work is known only then. -> Promise<boolean>.
+   * whether a draft keeps the work is known only then. -> boolean at once where no work is unsaved, else
+   * Promise<boolean>.
    */
-  async asksOnceDrafted(moment, lostOnly = false) {
+  asksOnceDrafted(moment, lostOnly = false) {
     const save = globalThis.DVStudySave;
-    if (lostOnly && session && save && typeof save.keepDraft === "function") await save.keepDraft().catch(() => {});
-    return api.asks(moment, lostOnly);
+    if (!lostOnly || !session || !save || typeof save.keepDraft !== "function" || !unsaved(false)) {
+      return api.asks(moment, lostOnly);
+    }
+    const done = keeping();
+    return save
+      .keepDraft()
+      .catch(() => {})
+      .then(() => {
+        done();
+        return api.asks(moment, lostOnly);
+      });
   },
 
   /**

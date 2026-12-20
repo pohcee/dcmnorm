@@ -1444,6 +1444,9 @@
     c.lastError = { kind: "draft", error };
     if (code === "DV_DRAFT_TOO_LARGE") setStatus(c, "Unsaved work is too large to keep as a draft; save it to the study");
     else if (code === "DV_DRAFT_QUOTA") setStatus(c, "Browser storage is full; unsaved work is not kept as a draft; save it to the study");
+    else if (code === "DV_DRAFT_TIMEOUT") {
+      setStatus(c, "The draft store hasn't answered; unsaved work may not be kept as a draft");
+    }
     else setStatus(c, `Unsaved work could not be kept as a draft (${msg(error)}); save it to the study`);
   }
 
@@ -1844,22 +1847,34 @@
   }
 
   // Before the study is left: a draft that waits for its pause, or is being written, is written and waited for, so
-  // that whether a draft keeps the work is known. A store that doesn't answer within `ms` counts as one that failed
-  // (its write may still come). -> Promise, never rejected.
+  // that whether a draft keeps the work is known; a change that came meanwhile is written too, within the same `ms`.
+  // A store that doesn't answer by then is said to have not answered (its write may still come). -> Promise, never
+  // rejected.
   const KEEP_DRAFT_MS = 5000;
   async function keepDraft({ ms = KEEP_DRAFT_MS } = {}) {
     const c = ctx;
     if (!canDraft(c) || !c.offered) return;
-    const writing = c.draftTimer ? writeDraft(c) : c.draftChain;
     let timer = null;
     const late = new Promise((resolve) => {
       timer = later(() => resolve("late"), ms);
     });
-    const got = await Promise.race([Promise.resolve(writing).catch(() => false), late]);
-    cancel(timer);
-    if (got !== "late" || ctx !== c) return;
-    const silent = new Error(`the draft store did not answer within ${Math.round(ms / 1000)} s`);
-    draftProblem(c, Object.assign(silent, { code: "DV_DRAFT_TIMEOUT" }));
+    try {
+      let writing = c.draftTimer ? writeDraft(c) : c.draftChain;
+      for (;;) {
+        const at = c.changedAt;
+        const got = await Promise.race([Promise.resolve(writing).catch(() => false), late]);
+        if (ctx !== c) return;
+        if (got === "late") {
+          const silent = new Error(`the draft store did not answer within ${Math.round(ms / 1000)} s`);
+          draftProblem(c, Object.assign(silent, { code: "DV_DRAFT_TIMEOUT" }));
+          return;
+        }
+        if (got === false || (!c.draftTimer && c.changedAt === at)) return;
+        writing = writeDraft(c); // changed while it was written
+      }
+    } finally {
+      cancel(timer);
+    }
   }
 
   // `touched`: the user changed their work (not a sync with what is stored): the session's work is the newer from now.
@@ -2860,7 +2875,11 @@
     else if (n && (lost || !onlyLost)) {
       const one = n === 1;
       const kept = `A draft keeps ${one ? "it" : "them"} for the next time the study is opened.`;
-      const gone = `Leaving loses ${one ? "it" : "them"}: no draft can be kept.`;
+      const error = c.lastError && c.lastError.kind === "draft" ? c.lastError.error : null;
+      const silent = !!error && error.code === "DV_DRAFT_TIMEOUT";
+      const gone = silent
+        ? `The draft store hasn't answered: leaving may lose ${one ? "it" : "them"}.`
+        : `Leaving loses ${one ? "it" : "them"}: no draft can be kept.`;
       said.push(`${plural(n, "change")} ${one ? "isn't" : "aren't"} saved. ${lost ? gone : kept}`);
     }
     const held = heldText([...parts.values()]);
