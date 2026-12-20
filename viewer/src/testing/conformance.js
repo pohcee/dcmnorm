@@ -540,10 +540,6 @@ async function studyChanged(kit) {
   await kit.list();
   await kit.arrive(made.objects);
   await host.list(next.studyUid, objects, { listing: "complete", summary: summaryOf(next.studyUid, objects, NEXT_PATIENT) });
-  // Without a header before the bytes, which image is the first one isn't known until the files are read (as in case 1).
-  const held = await kit.hold(next.studyUid);
-  const headers = (await held.snapshot()).instances.some((i) => i.header === "ready");
-  held.close();
   const stack = objects.filter((o) => o.series === first.series).map((o) => o.levels[0]);
   await kit.open();
   await kit.shows(made.stack[0].levels[0], "the first image");
@@ -565,6 +561,11 @@ async function studyChanged(kit) {
     const opening = kit.within(() => kit.session.openStudy(next.studyUid), "session.openStudy()", RULES.changing);
     const since = performance.now();
     await pause(200); // the next study is named and waits for its images
+    // Without a header before the bytes, which image is the first one isn't known until the files are read (as in case 1).
+    // Asked of the viewer's own handle: a storage may give a study only once.
+    const opened = () => kit.handles.flat().find((note) => note.studyUid === next.studyUid && !note.closed);
+    await kit.until(opened, "", EVENT_MS).catch(() => {});
+    const headers = !opened() || (await new Held(kit, opened().handle).snapshot()).instances.some((i) => i.header === "ready");
     await kit.arrive(objects);
     await opening;
     if (headers) await kit.shows(first.levels[0], "the next study's first image");
