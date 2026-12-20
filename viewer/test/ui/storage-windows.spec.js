@@ -379,6 +379,68 @@ test.describe("the layout is set for the main screen only", () => {
     await expect(otherPane(other)).toContainText("can't be shown: not for you");
   });
 
+  // What nobody sees isn't asked for: the host may keep a record of who opened which study.
+  const priorCalls = (page) => page.evaluate(() => window.__s.priors[0].study.calls.open);
+
+  // A protocol that has the prior on the other screen, or on the main one; __s.found() lets the host find it.
+  async function lookingUp(page, screen) {
+    await ready(page);
+    await addPrior(page);
+    await page.evaluate(async (at) => {
+      const s = window.__s;
+      const { related } = s.storage;
+      const found = new Promise((resolve) => (s.found = resolve));
+      s.storage.related = (...args) => found.then(() => related.apply(s.storage, args));
+      const protocol = { id: "p1", name: "BESIDE", match: { modalities: ["CT"] }, scope: "personal", enabled: true, auto: true, layout: "1x1", screens: [{ layout: "1x1" }, { layout: "1x1" }], panes: [{ study: "current", screen: 1 - at }, { study: "prior", screen: at }], version: 1 };
+      s.store = { load: async () => [protocol], list: () => [protocol], on: () => () => {}, refresh: async () => {} };
+      await s.begin({ plugins: { protocolStore: s.store } });
+    }, screen);
+    const other = await surfacePage(page.context(), "2");
+    await expect(screen ? otherPane(other) : page.locator("#viewer .viewport-pane").first()).toContainText("Looking for prior");
+    return other;
+  }
+
+  for (const [what, screen, name] of [["other", 1, "other"], ["main", 0, "main"]]) {
+    test(`the ${what} screen is named, which had the prior, while the priors are looked up: the host isn't asked to open it`, async ({ page }) => {
+      await lookingUp(page, screen);
+      await set(page, name);
+      await page.evaluate(() => window.__s.found());
+      await page.waitForTimeout(800);
+      expect(await priorCalls(page)).toBe(0);
+      // Asked for by the reader, it is.
+      await compare(page);
+      await expect.poll(() => priorCalls(page)).toBe(1);
+    });
+  }
+
+  test("the window that waited for the prior is closed while the priors are looked up: the host isn't asked to open it", async ({ page }) => {
+    await lookingUp(page, 1);
+    await set(page, "main");
+    await page.evaluate(() => window.__station.windows["2"].close());
+    await expect.poll(() => page.evaluate(() => window.DV.viewportGrid.controllers.length)).toBe(1);
+    await page.evaluate(() => window.__s.found());
+    await page.waitForTimeout(800);
+    expect(await priorCalls(page)).toBe(0);
+  });
+
+  test("the window that waits for a prior that can't be opened now is closed: the host isn't asked again", async ({ page }) => {
+    const other = await lookingUp(page, 1);
+    await page.evaluate(() => {
+      window.DV.HangingController.PRIOR_RETRY_MS = 1000;
+      window.__s.priors[0].study.before = async (call) => {
+        if (call === "open") throw new Error("busy");
+      };
+    });
+    await set(page, "main");
+    await page.evaluate(() => window.__s.found());
+    await expect(otherPane(other)).toContainText("Trying again");
+    await page.evaluate(() => window.__station.windows["2"].close());
+    await expect.poll(() => page.evaluate(() => window.DV.viewportGrid.controllers.length)).toBe(1);
+    const before = await priorCalls(page);
+    await page.waitForTimeout(3000);
+    expect(await priorCalls(page)).toBe(before);
+  });
+
   for (const [what, names] of Object.entries({ "both screens are": ["main", "other"], "the other screen is": ["other"] })) {
     test(`${what} named: the prior that comes isn't shown there`, async ({ page }) => {
       await waiting(page);

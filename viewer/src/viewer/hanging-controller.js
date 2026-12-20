@@ -92,6 +92,7 @@ class HangingController {
     this.fit = null; // fitToStation's answer for this.protocol
     this.mainPlan = []; // per main cell
     this.secondaryPlans = []; // per secondary screen (n - 1): { layout, assignments: per cell }
+    this._priorSections = new Set(); // the sections with a pane that waits for the prior, by the last plan
 
     this.hung = Promise.resolve(); // settles once the loads of the last hanging have, in every window; never rejects
     // SurfaceManager.start's `hanging`: screen(n) -> { layout, assignments } for secondary n (1-based), or null.
@@ -179,14 +180,19 @@ class HangingController {
     }
   }
 
-  // What planHanging gets for the prior. Reading it starts the load, once, when a pane needs it.
+  // What planHanging gets for the prior. _plan() starts its load.
   _priorForPlan(protocol) {
     if (!DV.protocolHangsPrior(protocol)) return null;
     if (this.priorStudy) return this.priorStudy;
-    if (this.relatedState !== "settled") return "pending";
-    if (!this.priorRow) return null;
-    if (!this.priorRefused) this._loadPrior();
-    return "pending";
+    return this.relatedState !== "settled" || this.priorRow ? "pending" : null;
+  }
+
+  // Whether a screen is there that the protocol fills and that has a pane for the prior, by the last plan. Only then is
+  // the host asked to open it. While the whole protocol is in force the answer is yes: a window that was closed may be
+  // opened again, and shows it then.
+  _isPriorNeeded() {
+    if (!this.finishing) return true;
+    return [...this.grid.surfaces.values()].some((surface) => this._priorSections.has(this.finishing.sections.get(surface)));
   }
 
   // The protocol that the panes are filled by: the one in force, or the one that still finishes some screens.
@@ -215,12 +221,12 @@ class HangingController {
       sectionCount: station ? station.sections : 1,
       maxPanes: DV.hpStationPaneLimit(sharedContexts),
       current: { studyUid: this.entry.studyInstanceUID, seriesList: this.entry.seriesList },
-      // Only a protocol that hangs a prior, as fitted, has its study loaded.
       prior: (fitted) => this._priorForPlan(fitted),
       activeSeriesIndex: this.activeSeriesIndex,
       currentOnMain: this.automatic,
     });
     this.fit = fit;
+    this._priorSections = new Set([...sections.keys()].filter((i) => sections[i].some((cell) => cell.pending)));
     // The panes of a prior that is refused say so; nothing is coming for them.
     if (this.priorRefused) {
       const refused = { empty: true, refused: this._withRefusals(this.priorRefused) };
@@ -228,6 +234,9 @@ class HangingController {
     }
     this.mainPlan = this._isFollowing(DV.ViewportGrid.MAIN_SURFACE) ? sections[0] || [] : [];
     this.secondaryPlans = station ? fit.sections.slice(1).map((section, i) => ({ layout: section.layout, assignments: sections[i + 1] })) : [];
+    // Only a protocol that hangs a prior, as fitted, has its study loaded, once.
+    const isToLoad = DV.protocolHangsPrior(fit.protocol) && !this.priorStudy && this.relatedState === "settled" && !this.priorRefused;
+    if (isToLoad) this._loadPrior();
   }
 
   // The main grid's layout by the fit; one the grid does not know (a protocol saved by a newer page) is 1x1.
@@ -464,7 +473,7 @@ class HangingController {
   }
 
   async _loadPrior(wait = HangingController.PRIOR_RETRY_MS) {
-    if (this._priorLoading || !this.priorRow) return;
+    if (this._priorLoading || !this.priorRow || !this._isPriorNeeded()) return;
     this._priorLoading = true;
     // Of a source that looks for the related studies: what it named is there, and a failure isn't the last word.
     const named = !!this.grid.source && typeof this.grid.source.related === "function";
