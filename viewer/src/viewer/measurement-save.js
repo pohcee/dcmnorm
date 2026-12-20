@@ -491,6 +491,9 @@
     return { factor, unit };
   }
 
+  // But for rounding: one that is corrected for decay may differ in its last digits from one browser to another.
+  const isSameFactor = (a, b) => Math.abs(a - b) <= 1e-6 * Math.max(Math.abs(a), Math.abs(b));
+
   // The host's mark of the content of the image that `record` is on (StudySource.contentOf), "" from a source without marks.
   function contentOf(record) {
     const source = ctx && ctx.source;
@@ -524,7 +527,7 @@
     if (!isWhole(md, record.studyUid, record.sopUid)) return true;
     const now = unitOf(md);
     const then = made || (ctx && ctx.units.get(record.sopUid));
-    if (then && (then.factor !== now.factor || then.unit !== now.unit)) return false;
+    if (then && (!isSameFactor(then.factor, now.factor) || then.unit !== now.unit)) return false;
     return !!made || (value[1] || "") === DV.pixelUnit(md, record.modality).unit;
   }
 

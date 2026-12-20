@@ -532,6 +532,14 @@ test("a label or a text that isn't text counts as absent: the rest is drafted an
   }
 });
 
+test("a factor that differs by its rounding only is the same one", async () => {
+  for (const [weight, isSame] of [["50.0", true], ["50.00001", true], ["50.001", false]]) {
+    const { v, label, written } = await closedAndOpened({ between: ({ pet }) => (pet.weight = weight) });
+    assert.equal(written, isSame ? label : without(label), weight);
+    v.close();
+  }
+});
+
 test("what a later viewer wrote beside a measurement is kept as long as the measurement and its text are", async () => {
   const later = { v: 9, list: [1] };
   const alter = (m) => Object.assign(m, { later });
