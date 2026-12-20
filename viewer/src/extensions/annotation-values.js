@@ -114,11 +114,12 @@ export function createAnnotations({ DV, measurements = () => globalThis.DVMeasur
     return place;
   }
 
-  // The plane it was drawn in, to be opened again. Which image was under it and what was fused over it isn't known of it.
+  // The plane it was drawn in, to be opened again, with the image that was under it (which volume of the series, where it has
+  // several), when the record has it. What was fused over it isn't known of it.
   function viewOf(record, metadata) {
     if (!record.view || !record.view.mpr) return null;
-    const { studyUid: study, seriesUid: series, view } = record;
-    return saveView({ study, series, view, frameOfReference: firstOf(metadata.FrameOfReferenceUID) });
+    const { studyUid: study, seriesUid: series, view, planeSop: sop = null } = record;
+    return saveView({ study, series, sop, view, frameOfReference: firstOf(metadata.FrameOfReferenceUID) });
   }
 
   function valueOf(record, values) {

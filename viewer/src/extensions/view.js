@@ -11,7 +11,7 @@
 //
 // open() shows studies the reader can open here, no others: a reference that names another patient's finds nothing.
 import { createAnnotations } from "./annotation-values.js";
-import { inOrder, lacking, lackingSlide, missesVolume, placeName, readView, saveView } from "./saved-view.js";
+import { inOrder, lacking, lackingSlide, missesVolume, placeName, readView, saveView, volumesOf } from "./saved-view.js";
 
 const isCount = (value) => Number.isInteger(value) && value >= 1;
 const isWindow = (w) => !!w && Number.isFinite(w.center) && Number.isFinite(w.width) && w.width > 0;
@@ -189,6 +189,8 @@ export function createView({ DV, placeOf, live }) {
     let index = seriesOf(entry, place);
     // A plane is of the whole series: without the image that was under it, it is the same plane.
     const isWhole = !!saved && !!saved.view && !!saved.view.mpr;
+    // Of a series of several volumes, the one of a plane is told by its image: without it, it isn't known which.
+    if (isWhole && !sop && volumesOf(entry, series) > 1) return none("image");
     if (index < 0 && isWhole) index = seriesOf(entry, { series });
     if (index < 0) return none(seriesOf(entry, { series }) < 0 ? "series" : "image");
     if (saved && saved.view && isGone(controller, entry, entry.seriesList[index], saved)) return none(placeName(saved.view.mpr));

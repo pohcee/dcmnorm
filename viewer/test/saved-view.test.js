@@ -20,6 +20,18 @@ const at = { study: "1.2", series: "1.2.3", sop: "1.2.3.4", frame: 2 };
 const through = (value) => JSON.parse(JSON.stringify(value));
 const parts = (lacks) => [...lacks].sort();
 
+test("the volumes of a series: an image of many frames is one each, single frames are one together", async () => {
+  const { volumesOf } = await load();
+  const inst = (sop, frames) => ({ sopInstanceUID: sop, numberOfFrames: frames });
+  const entry = { seriesList: [
+    { seriesInstanceUID: "1.1", instances: [inst("a", 1), inst("b", 1), inst("c", 1)] },
+    { seriesInstanceUID: "1.2", instances: [inst("d", 40), inst("e", 40)] },
+    { seriesInstanceUID: "1.2", instances: [inst("f", 40)] },
+    { seriesInstanceUID: "1.3", instances: [inst("g", 30)] },
+  ] };
+  assert.deepEqual(["1.1", "1.2", "1.3", "1.4"].map((uid) => volumesOf(entry, uid)), [1, 3, 1, 0]);
+});
+
 test("what was saved is read back whole, through JSON", async () => {
   const { saveView, readView } = await load();
   for (const view of [FLAT, { ...FLAT, mpr: PLANE }, { ...FLAT, mpr: VOLUME }]) {

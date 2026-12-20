@@ -70,6 +70,13 @@ function readVolume(given, lacks) {
   return out;
 }
 
+/** How many volumes the series `uid` of a study entry has: each image of many frames is one, its single-frame images together one. */
+export function volumesOf(entry, uid) {
+  const images = ((entry && entry.seriesList) || []).filter((s) => s.seriesInstanceUID === uid).flatMap((s) => s.instances || []);
+  const many = images.filter((i) => Number(i.numberOfFrames) > 1).length;
+  return many + (images.length > many ? 1 : 0);
+}
+
 /** What the place of a plane, or of a volume's camera, is called in PARTS. */
 export const placeName = (mpr) => (mpr.plane === "3d" ? "camera" : "plane");
 

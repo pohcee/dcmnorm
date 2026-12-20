@@ -179,6 +179,7 @@ test("in a plane: its view, to be opened again; on an image none", async () => {
   const kept = of(drawn).view;
   assert.deepEqual(kept, { version: 1, study: "1", series: "1.1", sop: null, frame: null, view: shown, slide: null, tiles: null, frameOfReference: "1.9" });
   assert.deepEqual([...readView(kept).lacks], []);
+  assert.equal(of({ ...drawn, planeSop: "1.1.1" }).view.sop, "1.1.1", "the image under the plane, of the volume it was drawn in");
   assert.equal("view" in of({ view: { ...view, mpr: null } }), false);
   for (const view of [null, { ...shown, mpr: null }]) assert.equal("view" in of({ ...drawn, view }), false, "nothing is made up");
   const late = await viewer({ states: { "1.1.1": { state: "arriving" } } });
