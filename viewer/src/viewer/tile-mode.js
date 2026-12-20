@@ -41,8 +41,10 @@
  * it has been still for RENDER_SETTLE_MS; the cell shows its last render meanwhile, released when the new one lands).
  * Arrivals go through layer.uploadAsync (it gunzips), each upload under its own GPU key, so one that is no longer wanted
  * (scrolled away, the grid changed or closed) is released by that key. A request for a cell scrolled away is cancelled.
+ * One that somebody else cancelled while its cell is on screen is made once more; cancelled again, the cell has failed.
  * A cell that can't be shown is filled dark red, its label marked, and the status bar says which image: never a silent
- * blank. It is tried again when it comes back on screen or the grid changes.
+ * blank. It is tried again when it comes back on screen or the grid changes. While the graphics context is lost the canvas
+ * keeps its images as long as it is the same page; the label of a cell without one says why.
  *
  * Drawing: the canvas cleared to the gap colour, each cell black, then its texture fitted in the cell (contain) with the
  * pane's zoom, pan, rotation and flips, clipped to the cell. Window and invert are the draw's (one for the grid; invert
@@ -86,6 +88,9 @@
       this._generation = 0;
       this._inflight = new Map(); // `${sop}:${frame}` -> { requestId }
       this._errors = new Map(); // `${sop}:${frame}` -> message (cleared when the cell leaves the screen: tried again)
+      this._askedAgain = new Set(); // the keys of requests made once more after somebody else cancelled them
+      this._shownCells = ""; // the page that the canvas shows: its grid and cells
+      this._shownImages = new Set(); // those of its cells that have their image there
       this._statusCell = null; // the `${sop}:${frame}` whose failure the status bar names (this tile mode's status)
       this._rendered = new Map(); // `${sop}:${frame}` -> cache key of the cell's last server render (shown while re-rendering)
       this._lastWindowKey = null;
@@ -205,6 +210,9 @@
       }
       this._ownKeys.clear();
       this._errors.clear();
+      this._askedAgain.clear();
+      this._shownCells = "";
+      this._shownImages.clear();
       this._rendered.clear();
       if (this._settleTimer) this.win.clearTimeout(this._settleTimer);
       this._settleTimer = 0;
@@ -239,6 +247,7 @@
       for (const key of [...this._ownKeys]) this.cache.delete(key);
       this._ownKeys.clear();
       this._rendered.clear();
+      this.render(); // a cell that was still to be drawn says why it is black
     }
 
     _onLayerContextRestored() {
@@ -367,8 +376,11 @@
       const dpr = this._dpr();
       const cw = Math.max(1, Math.round(width * dpr));
       const ch = Math.max(1, Math.round(height * dpr));
-      if (this.canvas.width !== cw) this.canvas.width = cw;
-      if (this.canvas.height !== ch) this.canvas.height = ch;
+      if (this.canvas.width !== cw || this.canvas.height !== ch) {
+        this.canvas.width = cw;
+        this.canvas.height = ch;
+        this._shownCells = ""; // another size: the canvas is empty
+      }
 
       const positions = this.positions;
       const first = this._firstOf(positions);
@@ -381,6 +393,7 @@
       const drawn = [];
       const wanted = new Map();
       const labels = [];
+      const withImage = new Set();
       let firstWindow = null;
       const visible = new Set();
       const windowKey = this._windowKey();
@@ -402,7 +415,7 @@
         const what = `${frames ? "Frame" : "Image"} ${number}`;
         const missing = this._missing(what, instance, position.frameIndex);
         quads.push(fill(error || (missing && missing.failed) ? ERROR_COLOUR : CELL_COLOUR));
-        labels.push({ rect, text: String(number), error: error || null, missing, what });
+        labels.push({ key, rect, text: String(number), error: error || null, missing, what });
         if (error || missing) return;
         // How this cell is fetched (controller._tileSource): a texture, or the source's render (an image the 1x1 view
         // keeps on studies.render: overlay planes, a colour image sent as it is, no GPU texture tier) - a gray one
@@ -424,6 +437,7 @@
         if (i === 0) firstWindow = entry.window;
         const cacheKey = own ? this._cacheKey(requestKey) : this._rendered.get(key);
         drawn.push(cacheKey);
+        withImage.add(key);
         quads.push({ key: entry.gpuKey, matrix: this._cellMatrix(rect, entry, state, dpr), uv: [1, 1], clip: cellPx });
       });
       // A failed cell is tried again once it has left the screen and comes back (or the grid changes).
@@ -437,13 +451,31 @@
       this._updateRequests(wanted);
       pinFor(this.cache, this, drawn);
       const w = this.window;
-      this._layer.draw({
+      const isPresented = this._layer.draw({
         quads,
         windowCenter: w ? w.center : null,
         windowWidth: w ? w.width : null,
         invert: !!state.invert,
         background: GAP_COLOUR,
       });
+      const cells = [this._grid, ...visible].join("|");
+      if (isPresented) {
+        this._shownCells = cells;
+        this._shownImages = withImage;
+      } else {
+        // The context is lost. The images of another page, or one that isn't there any more, are never under these labels, and no
+        // cell is black without a word.
+        const isOld = cells !== this._shownCells || labels.some(({ key, error, missing }) => (error || missing) && this._shownImages.has(key));
+        if (isOld) {
+          this._shownCells = "";
+          this._shownImages.clear();
+          this.canvas.width = cw; // black
+        }
+        for (const label of labels) {
+          if (label.error || label.missing || this._shownImages.has(label.key)) continue;
+          label.missing = { text: `${label.what} can't be drawn at the moment: the graphics processor was reset`, failed: false };
+        }
+      }
       this._syncLabels(labels);
       if (typeof c._onTileModeDrawn === "function") {
         // Cells whose images are on their way to the screen aren't empty: a page turned would take the badge away and back.
@@ -496,6 +528,7 @@
       for (const [key, request] of this._inflight) {
         if (wanted.has(key)) continue;
         this._inflight.delete(key);
+        this._askedAgain.delete(key);
         if (request.requestId) cancel.push(request.requestId);
       }
       if (cancel.length) this.controller.source.cancel(cancel);
@@ -593,13 +626,21 @@
             this._statusCell = null;
             if (typeof DV.clearStatusTextOf === "function") DV.clearStatusTextOf(this);
           }
+          this._askedAgain.delete(item.key);
           settle();
           this.render();
         },
         (error) => {
           const wanted = current();
           settle();
-          if (!wanted || isCancelled(error)) return;
+          if (!wanted) return;
+          // Cancelled, and not by this tile mode: its cell is still on the screen and would stay black.
+          if (isCancelled(error) && !this._askedAgain.has(item.key)) {
+            this._askedAgain.add(item.key);
+            this.render();
+            return;
+          }
+          this._askedAgain.delete(item.key);
           this._fail(item, error);
         }
       );

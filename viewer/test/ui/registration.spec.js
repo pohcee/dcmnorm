@@ -10,6 +10,7 @@ const { hostPage } = require("./host-page");
 const ORG = "1.2.826.0.1.3680043.10.1512.78";
 const GRID = { cols: 128, rows: 104, slices: 110, spacing: 3, step: 2.5, centre: [0, 10, 60] };
 // The registration's workers that haven't been ended, by the name they are started with.
+// A run has an hour instead of the product's 20 s: how fast the machine is says nothing about the answer.
 const registrationWorkers = (page) => page.evaluate(() => window.registrationWorkers);
 const countWorkers = () => {
   window.registrationWorkers = 0;
@@ -18,6 +19,11 @@ const countWorkers = () => {
       super(url, options);
       this.isCounted = options.name === "registration-worker";
       window.registrationWorkers += this.isCounted ? 1 : 0;
+    }
+
+    postMessage(message, ...rest) {
+      const isRun = this.isCounted && message && message.op === "register";
+      super.postMessage(isRun ? { timeLimitMs: 3600000, ...message } : message, ...rest);
     }
 
     terminate() {

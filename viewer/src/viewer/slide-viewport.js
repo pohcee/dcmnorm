@@ -167,6 +167,7 @@
       this._loading = false;
       this._pendingSeries = null;
       this._pendingStudy = null;
+      this._askedAgain = new Set(); // keys of tiles asked for once more after somebody else cancelled the request
       this._errors = new Map(); // tile key -> message: tiles that could not be shown (marked, tried again on a view change)
       this._errorReported = false; // the status bar names the first failed tile of this slide only
       this._errorStatus = null; // the status text that report wrote
@@ -602,6 +603,7 @@
       for (const [key, request] of this._inflight) {
         if (seen.has(key)) continue;
         this._inflight.delete(key);
+        this._askedAgain.delete(key);
         if (request.requestId) cancel.push(request.requestId);
         this._cancelled++;
       }
@@ -664,6 +666,7 @@
             this._ownKeys.add(cacheKey);
             this.cache.set(cacheKey, { gpuKey, layer, owner: this, bytes, level: item.level, window: tileWindow }, bytes);
           }
+          this._askedAgain.delete(item.key);
           this._tileRecovered(item.key);
           settle();
           this.render();
@@ -671,7 +674,15 @@
         (error) => {
           const wanted = current();
           settle();
-          if (!wanted || isCancelled(error)) return;
+          if (!wanted) return;
+          // Cancelled, and not by this viewport: the tile is still in view. Asked for once more; cancelled again, it failed.
+          if (isCancelled(error) && !this._askedAgain.has(item.key)) {
+            this._askedAgain.add(item.key);
+            this._queue.unshift(item);
+            this._pump();
+            return;
+          }
+          this._askedAgain.delete(item.key);
           this._tileFailed(item, error);
         }
       );

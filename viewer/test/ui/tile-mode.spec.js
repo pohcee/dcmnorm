@@ -360,6 +360,96 @@ test("requests for tiles scrolled away are cancelled", async ({ page }) => {
   expect(await page.evaluate(() => DV.viewportGrid.activeController.tileMode._textureCountForTest())).toBe(4);
 });
 
+// The first tile's requests are cancelled by somebody else, `times` of them, each once the other tiles have nothing left to
+// wait for: no other image's arrival draws the tiles again.
+const cancelledByOthers = (page, times) => page.evaluate((n) => {
+  const c = DV.viewportGrid.activeController;
+  const first = DV.getSeriesImageInstances(c.selectedSeries)[0].sopInstanceUID; // eslint-disable-line no-undef
+  const original = c.source.wsRequest.bind(c.source);
+  window.__asked = 0;
+  c.source.wsRequest = (action, payload) => {
+    if (action !== "studies.imageTexture" || payload.priority != null || payload.sopInstanceUID !== first || window.__asked++ >= n) return original(action, payload);
+    const request = new Promise((resolve, reject) => {
+      const alone = () => {
+        const t = c.tileMode;
+        if (t._inflight.size > 1 || t._uploading || t._raf) return setTimeout(alone, 10);
+        return reject(Object.assign(new Error("Request cancelled"), { code: "CANCELLED" }));
+      };
+      setTimeout(alone, 10);
+    });
+    request.requestId = `held-${window.__asked}`;
+    return request;
+  };
+  c.setTileGrid("2x2");
+}, times);
+
+test("a tile whose request somebody else cancelled is asked for again", async ({ page }) => {
+  await openPhantom(page);
+  await cancelledByOthers(page, 1);
+  await expect.poll(() => page.evaluate(() => DV.viewportGrid.activeController.tileMode.isFull)).toBe(true);
+  expect(await page.evaluate(() => window.__asked)).toBe(2);
+  const widths = await rodWidths(page);
+  expect(sameRod(widths, [1, 2, 3, 4]), JSON.stringify(widths)).toEqual([true, true, true, true]);
+});
+
+test("a tile whose requests are all cancelled says that it isn't shown, and isn't asked for over and over", async ({ page, consoleErrors }) => {
+  consoleErrors.allow(/tile-mode/);
+  await openPhantom(page);
+  await cancelledByOthers(page, Infinity);
+  await expect(page.locator(".viewport-pane.active .tile-labels .tile-label").first()).toHaveClass(/tile-label-error/);
+  await expect(page.locator("#status-text")).toContainText("Image 1 could not be shown");
+  await page.evaluate(() => DV.viewportGrid.activeController.tileMode._idleForTest());
+  expect(await page.evaluate(() => window.__asked)).toBe(2);
+});
+
+test("a page turned while the graphics context is lost shows no image of the page before, and says so until it is back", async ({ page }) => {
+  await openPhantom(page);
+  const brightest = () => page.evaluate(() => {
+    const { canvas } = DV.viewportGrid.activeController.tileMode;
+    const { data } = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height);
+    let most = 0;
+    for (let i = 0; i < data.length; i += 4) most = Math.max(most, data[i]);
+    return most;
+  });
+  await page.evaluate(() => DV.viewportGrid.activeController.setTileGrid("2x2"));
+  await expect.poll(() => page.evaluate(() => DV.viewportGrid.activeController.tileMode.isFull)).toBe(true);
+  await page.evaluate(() => {
+    const { _shared: shared } = DV.viewportGrid.activeController._tileLayer;
+    window.__shared = shared;
+    // As if the second image were still on its way.
+    const { tileMode } = DV.viewportGrid.activeController;
+    tileMode._shownImages.delete([...tileMode._shownImages][1]);
+    window.__lose = shared.gl.getExtension("WEBGL_lose_context");
+    window.__lose.loseContext();
+  });
+  await expect.poll(() => page.evaluate(() => window.__shared.lost)).toBe(true);
+  // What was shown stays: it is still what the labels say. A cell that had no image yet says so.
+  const labels = page.locator(".viewport-pane.active .tile-labels .tile-label");
+  await expect(labels).toHaveText(["1", "Image 2 can't be drawn at the moment: the graphics processor was reset", "3", "4"]);
+  expect(await brightest()).toBeGreaterThan(100);
+  await expect(labels.first()).toHaveText("1");
+  // An image that is withdrawn meanwhile goes from the canvas, also while nothing can be drawn.
+  const blanked = await page.evaluate(() => {
+    const c = DV.viewportGrid.activeController;
+    const sop = DV.getSeriesImageInstances(c.selectedSeries)[0].sopInstanceUID; // eslint-disable-line no-undef
+    c._tileMissing = (what, instance) => (instance.sopInstanceUID === sop ? { text: `${what} was withdrawn`, failed: false } : null);
+    c.tileMode.contentReplaced(new Set([sop]));
+    delete c._tileMissing;
+    return [...c.tileMode._labelsEl().children].map((el) => el.textContent.slice(0, 22));
+  });
+  expect(await brightest()).toBe(0);
+  expect(blanked).toEqual(["Image 1 was withdrawn", "Image 2 can't be drawn", "Image 3 can't be drawn", "Image 4 can't be drawn"]);
+  await page.keyboard.press("PageDown");
+  await expect(line(page)).toContainText("Images 5–8 / 12");
+  await expect(labels.first()).toHaveText("Image 5 can't be drawn at the moment: the graphics processor was reset");
+  expect(await brightest()).toBe(0);
+  await page.evaluate(() => window.__lose.restoreContext());
+  await expect(labels.first()).toHaveText("5");
+  await expect.poll(() => page.evaluate(() => DV.viewportGrid.activeController.tileMode.isFull)).toBe(true);
+  const widths = await rodWidths(page);
+  expect(sameRod(widths, [5, 6, 7, 8]), JSON.stringify(widths)).toEqual([true, true, true, true]);
+});
+
 test("a failed tile is tried again when it comes back on screen", async ({ page, consoleErrors }) => {
   consoleErrors.allow(/tile-mode/);
   await openPhantom(page);

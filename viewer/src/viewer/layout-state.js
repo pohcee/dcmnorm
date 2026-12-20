@@ -17,6 +17,7 @@
  */
 (function (DV) {
 const NOTIFY_MS = 100;
+const INPUTS = ["pointerdown", "wheel", "keydown"]; // what a reader does to a pane, or to the tools for the active one
 const PLANES = ["axial", "coronal", "sagittal", "3d"];
 
 function abortError() {
@@ -73,7 +74,13 @@ class LayoutState {
     this._timer = null;
     this._last = "";
     this._waiting = new Set();
-    this._later = new Map(); // pane -> {wanted, generation}: a series that set() asked for and the storage hasn't listed yet
+    // pane -> {wanted, generation, shown?}: a series that set() asked for and the storage hasn't listed yet; with `shown`, an
+    // image of the series that is there: the header of that image hasn't come, and the pane shows `shown` ({view, sop,
+    // attempt}) meanwhile. Until the reader does anything with the pane (_onInput): the picture is theirs then.
+    this._later = new Map();
+    this._heard = new Map(); // document -> the targets that _onInput listens at, only while such an image is waited for
+    this._onInput = (event) => this._endWait(event);
+    this._round = 0; // counts the calls of set()
     this._opened = new Promise((resolve, reject) => {
       this._settle = { resolve, reject };
     });
@@ -97,6 +104,8 @@ class LayoutState {
     clearTimeout(this._timer);
     this._settle.reject(abortError());
     for (const check of [...this._waiting]) check();
+    this._later.clear();
+    this._listen();
     this.grid = this.hanging = this.surfaces = this.studyStore = null;
   }
 
@@ -104,6 +113,10 @@ class LayoutState {
   changed() {
     if (this._closed || !this._open) return;
     for (const check of [...this._waiting]) check();
+    for (const [controller, { generation }] of [...this._later]) {
+      if (controller.destroyed || generation !== this.hanging.generation) this._later.delete(controller);
+    }
+    this._listen();
     if (this._timer) return;
     this._timer = setTimeout(() => {
       this._timer = null;
@@ -167,6 +180,8 @@ class LayoutState {
     const at = (screenId) => windows.find((w) => w.screenId === String(screenId));
     this.hanging.release();
     this._later.clear();
+    this._listen();
+    this._round += 1;
     const work = [];
     const selected = [];
     for (const screen of state.screens) {
@@ -210,6 +225,11 @@ class LayoutState {
     return (col < askedCols && panes[row * askedCols + col]) || null;
   }
 
+  // Whether the image `sop` is in the study's series.
+  static holds(entry, sop) {
+    return !!entry && entry.seriesList.some((series) => (series.instances || []).some((inst) => inst.sopInstanceUID === String(sop)));
+  }
+
   // Never rejects: a pane that can't show what was asked says so itself. onSelected(): its series is set.
   async _setPane(controller, wanted, onSelected) {
     if (!wanted || !wanted.series) {
@@ -220,6 +240,7 @@ class LayoutState {
       controller.userAssigned = true;
       return;
     }
+    const round = this._round;
     try {
       const entry = await this.studyStore.getOrLoadStudy(String(wanted.study || this.hanging.entry.studyInstanceUID));
       if (this._closed || controller.destroyed) return;
@@ -249,7 +270,13 @@ class LayoutState {
       else {
         // A stack is no page of tiles; tiles are the reader's to open.
         if (wanted.view === "stack" && controller.tileMode && controller.tileMode.active) controller.setTileGrid("1x1");
-        if (wanted.sop) await this._showInstance(controller, wanted);
+        if (!wanted.sop) return;
+        // Noted before anything is awaited: the image may come meanwhile.
+        if (round === this._round && !LayoutState.holds(controller.studyEntry, wanted.sop)) {
+          this._later.set(controller, { wanted, generation: this.hanging.generation, shown: LayoutState._shownIn(controller) });
+          this._listen();
+        }
+        await this._showInstance(controller, wanted);
       }
     } catch (error) {
       if (this._closed || controller.destroyed || error.name === "AbortError") return;
@@ -275,11 +302,64 @@ class LayoutState {
     return !!named && named.total > named.failed;
   }
 
-  // The study was read again: a pane that waits for a series which is here now shows it, unless the panes were laid out anew
-  // since (another set(), a protocol).
+  static _shownIn(controller) {
+    const { view, sop } = LayoutState.paneState(controller);
+    return { view, sop, attempt: controller._readerAttempt };
+  }
+
+  // Whether the pane shows something else than `shown`, as one that follows a linked pane does, or was given something to show
+  // (claimForReader: an extension's view.open too). One whose image was removed shows none, and hasn't been left.
+  static _isLeft(controller, shown) {
+    const now = LayoutState._shownIn(controller);
+    return now.view !== shown.view || now.attempt !== shown.attempt || (!!now.sop && !!shown.sop && now.sop !== shown.sop);
+  }
+
+  // Listens for the reader in every document of the viewer while a pane waits for an image, and no longer. At the document,
+  // before any handler of the viewer or of an extension can stop the event; and at the viewer's element, for one in a
+  // closed web component, whose inside isn't seen from the document.
+  _listen() {
+    const isNeeded = [...this._later.values()].some(({ shown }) => shown);
+    const documents = new Set(isNeeded ? this.grid.documents : []);
+    for (const [doc, targets] of [...this._heard]) {
+      if (documents.has(doc)) continue;
+      for (const target of targets) for (const type of INPUTS) target.removeEventListener(type, this._onInput, true);
+      this._heard.delete(doc);
+    }
+    for (const doc of documents) {
+      if (this._heard.has(doc)) continue;
+      const targets = [doc, DV.layerOf(doc)];
+      for (const target of targets) for (const type of INPUTS) target.addEventListener(type, this._onInput, { capture: true, passive: true });
+      this._heard.set(doc, targets);
+    }
+  }
+
+  // The reader works on what the pane shows while it waits for an image: it stays. An input in a pane is that pane's; one
+  // outside all panes (the toolbar, a menu, a shortcut) is the active pane's; one in the host's page is nobody's.
+  _endWait(event) {
+    const target = DV.eventElement(event);
+    if (!target) return;
+    const path = event.composedPath();
+    const isInViewer = this.grid.documents.some((doc) => path.includes(DV.layerOf(doc)));
+    if (!isInViewer && event.type !== "keydown") return;
+    const pane = this.grid.controllers.find((controller) => path.includes(controller.$root[0])) || this.grid.activeController;
+    const waits = this._later.get(pane);
+    if (!waits || !waits.shown) return;
+    this._later.delete(pane);
+    this._listen();
+  }
+
+  // The study was read again: a pane that waits for a series or an image which is here now shows it, unless the panes were
+  // laid out anew since (another set(), a protocol), or the reader has begun with what it shows (_endWait, _isLeft).
   seriesCame() {
     if (this._closed) return;
-    for (const [controller, { wanted, generation }] of [...this._later]) {
+    for (const [controller, { wanted, generation, shown }] of [...this._later]) {
+      if (shown) {
+        const isLeft = controller.destroyed || generation !== this.hanging.generation || LayoutState._isLeft(controller, shown);
+        if (!isLeft && !LayoutState.holds(controller.studyEntry, wanted.sop)) continue;
+        this._later.delete(controller);
+        if (!isLeft) this._showInstance(controller, wanted).catch((error) => console.warn("[layout] a pane could not show the image that was asked for:", error.message)).finally(() => this.changed());
+        continue;
+      }
       if (controller.destroyed || generation !== this.hanging.generation || !controller.isReserved) {
         this._later.delete(controller);
         continue;
@@ -291,6 +371,7 @@ class LayoutState {
       controller.clearReserved();
       this._setPane(controller, wanted, () => this.changed()).finally(() => this.changed());
     }
+    this._listen();
   }
 
   async _showInstance(controller, { series, sop, frame }) {

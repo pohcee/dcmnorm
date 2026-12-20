@@ -127,6 +127,11 @@ class ViewportGrid {
       .on(`visibilitychange${ns}`, () => this.onPanesChanged && this.onPanesChanged());
   }
 
+  // The documents that have panes or tools of the viewer: the page's, and those of the other screens' windows.
+  get documents() {
+    return [...this._attachedDocuments];
+  }
+
   detachDocument(doc) {
     if (!doc || !this._attachedDocuments.has(doc)) return;
     this._attachedDocuments.delete(doc);
