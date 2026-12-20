@@ -78,6 +78,9 @@ to `origin`, which starts the workflow. The script is non-interactive, so releas
 call it as its "release" step. If no `v*` tags exist yet, it uses the root `Cargo.toml`
 `package.version` as the baseline. Prereleases must use `alpha`, `beta` or `rc` identifiers, the
 ones PyPI versions allow (`v0.8.0-rc.1` is `0.8.0rc1` on PyPI).
+A pre-release tag (one with `-`) is a GitHub pre-release, never marked "Latest"; npm gets it under
+the `next` dist-tag. It doesn't deploy the demo site or move the `claude-plugin` branch: both keep
+the last release.
 
 The tag must be pushed with your own git credentials: GitHub doesn't start workflows for a tag
 pushed with a workflow run's own token. If a tag ever ends up without a run, start **Build and
