@@ -191,7 +191,7 @@ test.describe("local viewer", () => {
     await expect.poll(() => phantomThumb.locator(".series-thumb-media img").evaluate((el) => el.complete && el.naturalWidth > 0), { timeout: 30000 }).toBe(true);
 
     // The first pane renders an image.
-    await expect(page.locator(".hud-quality").first()).toHaveText(/lossless|lossy/i, { timeout: 30000 });
+    await expect(page.locator(".viewport-pane").first()).toHaveAttribute("data-picture", /./, { timeout: 30000 });
 
     // The CT phantom in pane 1: rendered on the GPU tier (dcmnorm-wasm's texture export).
     await phantomThumb.click();
@@ -236,13 +236,13 @@ test.describe("local viewer", () => {
     const phantomThumb = page.locator(`.thumb-item[data-study-uid="${STUDY_A1}"]`, { has: page.locator(".thumb-title", { hasText: /^Series 6$/ }) });
     await expect(phantomThumb).toBeVisible({ timeout: 30000 });
     // The first series (a CT) opened by itself: lossless from its first paint.
-    await expect(pane.locator(".hud-quality")).toHaveText(/^LOSSLESS$/, { timeout: 30000 });
+    await expect(pane).toHaveAttribute("data-picture", "full", { timeout: 30000 });
 
-    // Every text the pane's quality badge shows from the phantom's click on.
+    // Every kind of picture the pane shows from the phantom's click on.
     await page.evaluate(() => {
-      const badge = document.querySelector("#viewport-grid .viewport-pane .hud-quality");
-      window.__dvHudTexts = [];
-      new MutationObserver(() => window.__dvHudTexts.push(badge.textContent)).observe(badge, { childList: true, characterData: true, subtree: true });
+      const shown = document.querySelector("#viewport-grid .viewport-pane");
+      window.__dvPictures = [];
+      new MutationObserver(() => window.__dvPictures.push(shown.dataset.picture)).observe(shown, { attributes: true, attributeFilter: ["data-picture"] });
     });
     await phantomThumb.click();
     await expect(page.locator(".viewport-hud .hud-title").first()).toHaveText("Series 6");
@@ -253,12 +253,12 @@ test.describe("local viewer", () => {
     await expect.poll(() => page.evaluate(() => DV.viewportGrid.controllers[0].selectedSeriesImageIndex), { timeout: 30000 }).toBe(11);
     for (let n = 0; n < 6; n++) await page.mouse.wheel(0, -120);
     await expect.poll(() => page.evaluate(() => DV.viewportGrid.controllers[0].selectedSeriesImageIndex), { timeout: 30000 }).toBe(5);
-    await expect(pane.locator(".hud-quality")).toHaveText(/^LOSSLESS$/);
+    await expect(pane).toHaveAttribute("data-picture", "full");
     await expect(pane.locator(".viewer-image")).toBeHidden();
 
-    const hud = await page.evaluate(() => window.__dvHudTexts.filter(Boolean));
-    expect(hud.length).toBeGreaterThan(0);
-    expect(hud.filter((text) => /lossy/i.test(text)), "lossy HUD states").toEqual([]);
+    const pictures = await page.evaluate(() => window.__dvPictures.filter(Boolean));
+    expect(pictures.length).toBeGreaterThan(0);
+    expect(pictures.filter((what) => !["full", "reduced"].includes(what)), "pictures of other than the stored values").toEqual([]);
     const log = await page.evaluate(() => window.__dvSourceRequests);
     // The panes' textures came from the source (the request log works) ...
     expect(log.some((r) => r.action === "studies.imageTexture" || r.action === "studies.mprVolumeTexture")).toBe(true);
@@ -792,7 +792,7 @@ test.describe("frame APIs in Chromium", () => {
     const requests = await openLocal(page, context);
     await openFiles(page, JPEG_COLOUR.map(([name]) => repoFile(name)));
     await expect(page.locator("#local-start")).toBeHidden({ timeout: 30000 });
-    await expect(page.locator(".hud-quality").first()).toHaveText(/lossless|lossy/i, { timeout: 30000 });
+    await expect(page.locator(".viewport-pane").first()).toHaveAttribute("data-picture", /./, { timeout: 30000 });
 
     // Each frame through the decode worker's frame op (the viewer's own path: worker scope), against the texture export
     // over the same file's bytes, run here with the vendored dcmnorm-wasm.
@@ -859,7 +859,7 @@ test.describe("frame APIs in Chromium", () => {
     const greyRequests = await openLocal(page, context);
     await openFiles(page, [greyJpeg.path]);
     await expect(page.locator("#local-start")).toBeHidden({ timeout: 30000 });
-    await expect(page.locator(".hud-quality").first()).toHaveText(/lossless|lossy/i, { timeout: 30000 });
+    await expect(page.locator(".viewport-pane").first()).toHaveAttribute("data-picture", /./, { timeout: 30000 });
     const grey = await page.evaluate(async ({ sop, b64 }) => {
       const pageScript = document.querySelector('script[src$="page.js"]').src; // app/page.js
       const wasm = await import(new URL("vendor/dcmnorm-wasm/dcmnorm_wasm.js", pageScript).href);

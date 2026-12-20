@@ -6,46 +6,38 @@
  *    once, in the event itself, from everything that shows a study (src/viewer/study-views.js). Then, one run at a time per
  *    study, the metadata is read again where it has something new, and panes, series panel and prefetch take what came. What
  *    the reader is doing stays: pane contents, position, window, zoom, measurements.
- *  - Every pane says when its study or its series isn't all there, or has an image that failed (.hud-arrival), and so do the
- *    status bar (#arrival-status) and the series panel. The wording comes from here only (arrivalText,
- *    missingText).
+ *  - Every pane says when its study or its series isn't all there, or has an image that failed (.hud-arrival), with the
+ *    reason and "Try again" (.hud-failure, or beside the pane's own note). The status bar (#arrival-status) and the
+ *    series panel say how far the study has come. The wording comes from here (arrivalText, missingText) and from
+ *    load-status.js.
  *  - The source is told what the panes show (demand): what of it isn't here is asked of the host.
  */
 (function (DV, $) {
-
-const FAILURES_NAMED = 8;
-
-// One line per failure, for a title.
-function failureLines(failures, named = FAILURES_NAMED) {
-  const lines = failures.slice(0, named).map((f) => {
-    const which = f.number !== undefined && f.number !== null && f.number !== "" ? `Image ${f.number}` : `Object ${f.sop}`;
-    return `${which}: ${f.message || "it failed"}${f.retrying ? " (trying again)" : ""}`;
-  });
-  if (failures.length > named) lines.push(`and ${failures.length - named} more`);
-  return lines.join("\n");
-}
 
 // What a state (StudySource.studyState's, or one of its series) is called -> {text, title, failed}, or null when all of it is
 // here. what: "Study" | "Series"; of: what is counted. A study whose list isn't complete is incomplete whatever has come.
 function arrivalText(what, state, of = "image") {
   if (!state) return { text: `${what} incomplete`, title: "", failed: 0 };
-  if (state.done) return null;
+  // An image whose details are only read again is here (renewing): a correction takes nothing back.
+  const here = state.complete + (state.renewing || 0);
+  if (state.done || state.whole) return null;
   const failed = state.failed ? `, ${state.failed} failed` : "";
   const images = (n) => `${n} ${of}${n === 1 ? "" : "s"}`;
-  const counted = state.complete < state.total || state.failed ? `${state.complete} of ${images(state.total)}${failed}` : `${images(state.complete)} so far`;
-  const title = [state.failed ? failureLines(state.failures) : "", `Not all ${of}s are here.`].filter(Boolean).join("\n");
+  const counted = here < state.total || state.failed ? `${here} of ${images(state.total)}${failed}` : `${images(here)} so far`;
+  const title = [state.failed ? DV.failureLines(state.failures) : "", `Not all ${of}s are here.`].filter(Boolean).join("\n");
   return { text: `${what} incomplete: ${counted}`, title, failed: state.failed };
 }
 
-// Why an object isn't shown, for where it would be. which: "Image 3 of 8"; state: StudySource.instanceState's. The reason is
-// in plain words; what a decoder said about it is in `state.error.detail`.
-function missingText(which, state) {
+// Why an object isn't shown, for where it would be. which: "Image 3 of 8"; state: StudySource.instanceState's; again:
+// the reader can try it again (a button beside the words, which then don't also say that it is tried again). The
+// reason is in plain words; what a decoder said about it is in `state.error.detail`.
+function missingText(which, state, { again = false } = {}) {
   const kind = state ? state.state : "arriving";
   if (kind === "removed") return `${which} was removed from the study`;
   if (kind !== "failed") return `${which} has not arrived yet`;
   const error = state.error || {};
   const verb = error.code === "DV_DATA_DAMAGED" ? "shown" : "loaded";
-  return `${which} could not be ${verb}: ${error.message || "it failed"}${error.retrying ? ". Trying again." : ""}`;
+  return `${which} could not be ${verb}: ${error.message || "it failed"}${error.retrying && !again ? ". Trying again." : ""}`;
 }
 
 class StudyArrival {
@@ -72,6 +64,9 @@ class StudyArrival {
     $("#arrival-status").on("click keydown", this._onDetails);
     seriesPanel.seriesTextOf = (uid, series) => this.seriesText(uid, series);
     seriesPanel.arrivalOf = (uid) => this.stateOf(uid);
+    seriesPanel.loadTextOf = (uid) => DV.loadText(this.stateOf(uid), this.status);
+    seriesPanel.tryAgain = (uid, series) => source.tryAgain(uid, series.seriesInstanceUID);
+    this.status = new DV.LoadStatus({ say: (words) => $("#load-announced").text(words), onConnection: () => this.refresh() });
     seriesPanel.patientLinesOf = (study) => grid.patientLinesOf(study);
     const previous = grid.onPanesChanged;
     grid.onPanesChanged = () => {
@@ -167,9 +162,12 @@ class StudyArrival {
 
   refresh() {
     if (this.closed) return;
-    const text = arrivalText("Study", this.stateOf(this.studyUid));
+    const state = this.stateOf(this.studyUid);
+    const text = DV.loadText(state, this.status);
     this._say($("#arrival-status"), text);
-    $("#arrival-status").toggleClass("label-danger", !!(text && text.failed)).toggleClass("label-warning", !(text && text.failed));
+    const isWrong = !!text && (text.failed > 0 || text.kind === "offline");
+    $("#arrival-status").toggleClass("label-danger", !!text && text.failed > 0).toggleClass("label-warning", isWrong && !text.failed).toggleClass("label-default", !isWrong);
+    this.status.tell(state);
     this._showDetails(!!text && !$("#arrival-details").prop("hidden"));
     this._labelPanes();
     this.seriesPanel.refreshArrival();
@@ -179,28 +177,65 @@ class StudyArrival {
   // Every failure of the opened study, under the status bar's button.
   _showDetails(open) {
     const state = open ? this.stateOf(this.studyUid) : null;
-    const text = state ? arrivalText("Study", state) : null;
-    const lines = text ? [state.failed ? failureLines(state.failures, Infinity) : "", "Not all images are here."].filter(Boolean).join("\n") : "";
+    const text = state ? DV.loadText(state, this.status) : null;
+    const lines = text ? [text.failed ? DV.failureLines(state.failures, Infinity) : "", "Not all images are here."].filter(Boolean).join("\n") : "";
     $("#arrival-details").text(lines).prop("hidden", !lines);
     $("#arrival-status").attr("aria-expanded", String(!!lines));
   }
 
-  // Of one series: {text, title, failed}, or null when it is all here (the study may not be). One object of many frames is
-  // counted in frames: they can be seen before the object is whole.
+  // Of one series: {text, title, failed, reason (why, "" for nothing failed), again (trying again can help), load (for
+  // its line, or null)}, or null when it is all here (the study may not be). One object of many frames is counted in
+  // frames: they can be seen before the object is whole.
   seriesText(studyUid, series) {
+    const of = this._seriesState(studyUid, series);
+    if (!of || !(of.complete + (of.renewing || 0) < of.total || of.failed)) return null;
+    const counted = this._seriesCount(of, series);
+    if (!counted.text) return null;
+    const reason = of.failed ? DV.failureReason(of.failures) : "";
+    return { ...counted.text, reason, again: of.failures.some((f) => f.again), load: this.status.isOffline ? null : DV.seriesLoad(counted.of) };
+  }
+
+  _seriesState(studyUid, series) {
     const state = this.stateOf(studyUid);
-    const of = state && series ? state.series.get(series.seriesInstanceUID) : null;
-    if (!of || !(of.complete < of.total || of.failed)) return null;
+    return (state && series && state.series.get(series.seriesInstanceUID)) || null;
+  }
+
+  _seriesCount(of, series) {
     const image = of.total === 1 && !of.failed ? DV.getSeriesImageInstances(series)[0] : null;
     const frames = image ? DV.getFrameCountForInstance(image) : 1;
-    if (frames <= 1) return arrivalText("Series", of);
+    if (frames <= 1) return { of, text: arrivalText("Series", of) };
     let here = 0;
     for (let i = 0; i < frames; i += 1) if (this.studyStore.imageArrived(image, i)) here += 1;
-    return arrivalText("Series", { ...of, complete: Math.min(here, frames - 1), total: frames }, "frame");
+    const inFrames = { ...of, complete: Math.min(here, frames - 1), total: frames };
+    return { of: of.renewing ? of : inFrames, text: arrivalText("Series", inFrames, "frame") };
   }
 
   _labelPanes() {
-    DV.eachPane(this.grid.controllers, "what is missing", (pane) => this._say(pane.$root.find(".hud-arrival"), this.paneText(pane)));
+    DV.eachPane(this.grid.controllers, "what is missing", (pane) => {
+      this._say(pane.$root.find(".hud-arrival"), this.paneText(pane));
+      this.labelFailure(pane);
+    });
+  }
+
+  // Why images of the pane's series failed, and "Try again" where that can help: under the pane's note when that is
+  // about the failure (ViewportController._sayNotHere, which asks for this too), else in its corner.
+  labelFailure(pane) {
+    const of = this._seriesState(pane.studyEntry && pane.studyEntry.studyInstanceUID, pane.selectedSeries);
+    const failures = of ? of.failures : [];
+    const isNoted = pane.waitsForImage && pane.$root.find(".viewer-not-here").attr("data-state") === "failed";
+    const selected = isNoted && !pane.mprController.active ? pane.getSelectedImageInstance() : null;
+    const own = selected ? failures.filter((f) => f.sop === selected.sopInstanceUID) : failures;
+    const isNotedAgain = isNoted && (pane.drawAgain || own.some((f) => f.again));
+    const isAgain = failures.some((f) => f.again);
+    pane.$root.find(".viewer-again").prop("hidden", !isNotedAgain);
+    const $line = pane.$root.find(".hud-failure").prop("hidden", !failures.length || (isNoted && (isNotedAgain || !isAgain)));
+    const { number } = failures[0] || {};
+    const reason = failures.length ? `${failures.length === 1 && number ? `Image ${number}: ` : ""}${DV.failureReason(failures)}` : "";
+    const $text = $line.find(".hud-failure-text");
+    if ($text.text() !== reason) $text.text(reason);
+    $text.attr("title", failures.length ? DV.failureLines(failures) : "");
+    $line.find(".hud-again").prop("hidden", !isAgain);
+    pane._sayAlert();
   }
 
   // Of a pane: its series where that isn't all here, else its study. An empty pane speaks for the opened study.
@@ -280,6 +315,10 @@ class StudyArrival {
     if (DV.studyViews.headerVersion === this._headerVersion) DV.studyViews.headerVersion = () => "";
     this._positions.clear();
     $("#arrival-status").off("click keydown", this._onDetails);
+    this.status.close();
+    this._say($("#arrival-status"), null);
+    $("#arrival-details, #load-announced").text("");
+    $("#arrival-details").prop("hidden", true);
     this._states.clear();
     this._waiting.clear();
   }

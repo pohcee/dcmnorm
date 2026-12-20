@@ -77,7 +77,7 @@ async function openEverything(page) {
     DV.KeyImages.toggleActive();
     for (const tab of ["findings", "report"]) root.querySelector(`#sidebar-tab-${tab}`).click();
     root.querySelector("#btn-tool-measure-toggle").click();
-    root.querySelector("#cache-progress-trigger").click();
+    root.querySelector("#btn-diagnostics").click();
     root.querySelector("#btn-show-metadata").click();
     root.querySelector("#btn-tool-histogram").click();
     await until(() => /120/.test(root.querySelector("#histogram-stats").textContent), "the histogram");

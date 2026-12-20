@@ -14,10 +14,12 @@
 // the host says that all its bytes are there and the viewer has read its header out of them, and a study only when its
 // listing is complete and every instance is complete (or was removed).
 
-import { DATA_DAMAGED, STORAGE_FAILED } from "../../errors.js";
+import { ACCESS_DENIED, DATA_DAMAGED, STORAGE_FAILED, STUDY_NOT_FOUND, WORKERS_UNAVAILABLE } from "../../errors.js";
 
 const BYTES = new Set(["none", "partial", "complete", "failed", "removed"]);
 const HELD = new Set(["partial", "complete"]);
+// What the host says can't change by asking again: refused, not there, damaged.
+const FINAL = new Set([ACCESS_DENIED, STUDY_NOT_FOUND, DATA_DAMAGED]);
 
 const text = (value) => (value === undefined || value === null ? "" : String(value));
 const count = (value) => (Number.isFinite(Number(value)) && Number(value) >= 0 ? Number(value) : undefined);
@@ -51,8 +53,11 @@ function bytesDiffer(prev, next) {
 }
 
 export class StudyCatalog {
-  constructor(studyUid) {
+  // asksAgain: the host knows that what it failed for good is asked for once more on the reader's "Try again"
+  // (contract 1.1).
+  constructor(studyUid, { asksAgain = true } = {}) {
     this.studyUid = studyUid;
+    this.asksAgain = asksAgain;
     this.revision = -1;
     this.listing = "partial";
     this.expected = {};
@@ -89,7 +94,7 @@ export class StudyCatalog {
    * Applies a StudySnapshot -> the difference (see _diff), or null for one older than what is applied. An instance that it
    * doesn't have any more was removed: a snapshot is all there is.
    */
-  applySnapshot(snapshot) {
+  applySnapshot(snapshot, { asked = 0 } = {}) {
     const revision = Number(snapshot && snapshot.revision);
     if (!Number.isFinite(revision) || revision < this.revision) return null;
     const instances = Array.isArray(snapshot.instances) ? snapshot.instances : [];
@@ -97,25 +102,28 @@ export class StudyCatalog {
     // What the viewer saved and the host never listed was not removed by it.
     const gone = [...this.entries.values()].filter((e) => !there.has(e.sop) && e.listed && e.state.bytes !== "removed").map((e) => ({ ...e.state, bytes: "removed" }));
     this.expected = { instances: count(snapshot.expected && snapshot.expected.instances), bytes: count(snapshot.expected && snapshot.expected.bytes) };
-    return this._apply(revision, { instances: [...instances, ...gone], listing: snapshot.listing, summary: snapshot.summary });
+    return this._apply(revision, { instances: [...instances, ...gone], listing: snapshot.listing, summary: snapshot.summary }, { asked, delta: false });
   }
 
-  /** Applies a StudyChanges -> the difference, or null for one older than what is applied. */
-  applyChanges(changes) {
+  /**
+   * Applies a StudyChanges -> the difference, or null for one older than what is applied. asked: how many demands had
+   * been sent when it was asked for (StudyLink.said); only what is asked for after a demand can answer it.
+   */
+  applyChanges(changes, { asked = 0 } = {}) {
     if (!changes) return null;
-    if (changes.full) return this.applySnapshot(changes.full);
+    if (changes.full) return this.applySnapshot(changes.full, { asked });
     const revision = Number(changes.revision);
     if (!Number.isFinite(revision) || revision < this.revision) return null;
-    return this._apply(revision, changes);
+    return this._apply(revision, changes, { asked, delta: true });
   }
 
   // {added, joined (added to a list that was complete), exchanged (another content), header, replaced, more, failed, removed,
-  // again (no longer failed), moved: [entry], listed: [entry] (saved objects that the host lists now), listing, summary: boolean,
-  // any: boolean}
-  _apply(revision, { instances, listing, summary }) {
-    const diff = { added: [], joined: [], exchanged: [], header: [], replaced: [], more: [], failed: [], removed: [], again: [], moved: [], listed: [], listing: false, summary: false };
+  // again (no longer failed), moved, answered (the host answered the reader's "Try again"), listed (saved objects that the
+  // host lists now): [entry], listing, summary: boolean, any: boolean}
+  _apply(revision, { instances, listing, summary }, opts) {
+    const diff = { added: [], joined: [], exchanged: [], header: [], replaced: [], more: [], failed: [], removed: [], again: [], moved: [], answered: [], listed: [], listing: false, summary: false };
     this.revision = revision;
-    for (const given of Array.isArray(instances) ? instances : []) if (given && given.sop) this._instance(normalized(given), diff);
+    for (const given of Array.isArray(instances) ? instances : []) if (given && given.sop) this._instance(normalized(given), diff, opts);
     if ((listing === "complete" || listing === "partial") && listing !== this.listing) {
       this.listing = listing;
       diff.listing = true;
@@ -150,7 +158,7 @@ export class StudyCatalog {
     const was = this.entries.get(given.sop);
     const state = normalized({ ...given, bytes: "complete", size: bytes.length });
     const entry = this._add(state, { local: bytes, listed: false, version: was ? was.version + 1 : 0 });
-    return { added: [entry], joined: [], exchanged: [], header: [], replaced: [], more: [], failed: [], removed: [], again: [], moved: [], listed: [], listing: false, summary: false, any: true };
+    return { added: [entry], joined: [], exchanged: [], header: [], replaced: [], more: [], failed: [], removed: [], again: [], moved: [], answered: [], listed: [], listing: false, summary: false, any: true };
   }
 
   /** A local one that can't be read, or that the reader gave up, is no part of the study. */
@@ -175,7 +183,7 @@ export class StudyCatalog {
     return false;
   }
 
-  _instance(state, diff) {
+  _instance(state, diff, opts) {
     let entry = this.entries.get(state.sop);
     if (entry && entry.local) {
       const { listed } = entry;
@@ -192,6 +200,12 @@ export class StudyCatalog {
     const prev = entry.state;
     const differ = bytesDiffer(prev, state);
     entry.state = state;
+    // The host's answer to the reader's "Try again": an update asked for after the demand that named it, which lists the
+    // instance as changed (changes()) or shows it changed (a snapshot). Anything else may be from before the host knew.
+    if (entry.askAgain && entry.askAgain.sent && entry.askAgain.sent <= opts.asked && (opts.delta || prev.bytes !== state.bytes || JSON.stringify(prev.error) !== JSON.stringify(state.error))) {
+      entry.askAgain = false;
+      diff.answered.push(entry);
+    }
     if (state.content !== undefined && text(state.content) !== text(entry.content)) {
       if (entry.content !== undefined) diff.exchanged.push(entry);
       if (entry.content !== undefined) entry.exchanged = true; // until its new bytes are all here
@@ -232,7 +246,8 @@ export class StudyCatalog {
   reachable(entry) {
     const { state, damage, trouble, headerTrouble } = entry;
     if (state.bytes === "removed") return { state: "removed" };
-    if (state.bytes === "failed") return { state: "failed", error: state.error };
+    // Asked for once more by the reader (StudyLink.tryAgain), until the host answers.
+    if (state.bytes === "failed") return entry.askAgain ? { state: "arriving" } : { state: "failed", error: state.error };
     if (state.bytes === "complete" && damage) return { state: "failed", error: damage };
     if (trouble || headerTrouble) return { state: "failed", error: trouble || headerTrouble };
     // A corrected header that has yet to be taken over: what is shown of the patient may be the old one's.
@@ -249,20 +264,37 @@ export class StudyCatalog {
     return entry.undecoded && !of.error && of.state !== "removed" ? { state: "failed", error: entry.undecoded.error } : of;
   }
 
+  /**
+   * Whether trying again can help now, for a failed entry: the viewer itself could not read or decode it, or the host
+   * failed it for good with a reason that asking again may change (docs/viewer-host-contract.md section 4: the host is
+   * asked once more). What the host refuses or calls damaged, what it already tries again itself, a damaged object and
+   * another patient's header are not.
+   */
+  canTry(entry) {
+    const { state, damage, trouble, headerTrouble, undecoded } = entry;
+    if (state.bytes === "failed") return this.asksAgain && !entry.askAgain && !state.error.retrying && !FINAL.has(state.error.code);
+    if (state.bytes === "removed" || (state.bytes === "complete" && damage)) return false;
+    if (trouble || headerTrouble) return !entry.filePatient && !entry.strange && !entry.heldDicom && (trouble || headerTrouble).retrying;
+    return !!undecoded && undecoded.error.code === WORKERS_UNAVAILABLE;
+  }
+
   _tally(entries) {
-    const out = { total: 0, complete: 0, arriving: 0, failed: 0, removed: 0, failures: [] };
+    const out = { total: 0, complete: 0, arriving: 0, renewing: 0, failed: 0, removed: 0, failures: [] };
     for (const entry of entries) {
       const { state, error } = this.stateOf(entry);
       out[state] += 1;
+      if (state === "arriving" && entry.state.bytes === "complete" && entry.read === "complete") out.renewing += 1;
       if (state !== "removed") out.total += 1;
-      if (state === "failed") out.failures.push({ sop: entry.sop, series: entry.state.series, number: entry.record ? entry.record.metadata.InstanceNumber : undefined, ...error });
+      if (state === "failed") out.failures.push({ sop: entry.sop, series: entry.state.series, number: entry.record ? entry.record.metadata.InstanceNumber : undefined, ...error, ...(this.canTry(entry) ? { again: true } : {}) });
     }
     return out;
   }
 
   /**
    * {complete: boolean, listing, total, complete count..., failures, series: Map(series -> the same)}. `done` is true only for
-   * a study that the reader has all of. `total` is at least what the host expects.
+   * a study that the reader has all of, `whole` also for one whose details are being read again. `total` is at least
+   * what the host expects. `renewing`: how many of `arriving` are here and only have their header read again. A failure
+   * with `again` is one that StorageSource.tryAgain can do something about.
    */
   studyState() {
     const bySeries = new Map();
@@ -273,11 +305,14 @@ export class StudyCatalog {
     const all = this._tally(this.entries.values());
     const listed = this.listing === "complete";
     const done = (tally) => this.known && listed && !tally.arriving && !tally.failed;
+    // All here, but for details that are read again.
+    const whole = (tally) => this.known && listed && tally.arriving === tally.renewing && !tally.failed;
     const series = new Map([...bySeries].map(([uid, entries]) => {
       const tally = this._tally(entries);
-      return [uid, { ...tally, done: done(tally) }];
+      return [uid, { ...tally, done: done(tally), whole: whole(tally) }];
     }));
-    return { ...all, total: Math.max(all.total, listed ? 0 : this.expected.instances || 0), listing: this.listing, done: done(all), series };
+    const total = Math.max(all.total, listed ? 0 : this.expected.instances || 0);
+    return { ...all, total, listing: this.listing, done: done(all), whole: whole(all), series };
   }
 
   /** A key for "the same instances with the same content": of a series, or of some entries. */

@@ -19,7 +19,7 @@ async function open(page) {
     };
     s.seen = () => {
       const { view, state } = s.session.layout.get().screens[0].panes[0];
-      return { view, state, level: s.level(0) !== null, badge: !!pane().$root.find(".hud-quality").filter((_, el) => getComputedStyle(el).visibility !== "hidden" && el.getClientRects().length).length };
+      return { view, state, level: s.level(0) !== null, picture: pane().$root.is("[data-picture]:not(.mpr-awaiting-plane)") };
     };
   });
   await expect.poll(() => page.evaluate(() => window.__s.level(0))).toBe(40);
@@ -27,8 +27,8 @@ async function open(page) {
   await expect.poll(() => page.evaluate(() => !!window.DV.viewportGrid.controllers[0].mprController._residentVolumeSeriesUid)).toBe(true);
 }
 const seen = (page) => page.evaluate(() => window.__s.seen());
-const SHOWN = { state: "ready", level: true, badge: true };
-const AWAITED = { state: "waiting", level: false, badge: false };
+const SHOWN = { state: "ready", level: true, picture: true };
+const AWAITED = { state: "waiting", level: false, picture: false };
 
 const CHOICES = [
   ["3d", "coronal"],

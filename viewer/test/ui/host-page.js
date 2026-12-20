@@ -142,8 +142,8 @@ async function hostPage(page, { head = "", body = '<div id="viewer"></div>', ass
 
 async function expectImage(page) {
   await expect(page.locator("#viewer .thumb-item").first()).toBeVisible({ timeout: 30000 });
-  const quality = page.locator("#viewer .viewport-pane").first().locator(".hud-quality");
-  await expect(quality).toHaveText(/lossless/i, { timeout: 30000 });
+  // data-picture: what is on the screen (src/viewer/lib/utils.js classifyDisplayQuality).
+  await expect(page.locator("#viewer .viewport-pane").first()).toHaveAttribute("data-picture", /^(full|reduced)$/, { timeout: 30000 });
 }
 
 module.exports = { hostPage, expectImage, studyFiles, CSP };

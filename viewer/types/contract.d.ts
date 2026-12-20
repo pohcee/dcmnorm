@@ -54,7 +54,7 @@ export interface DicomJsonElement {
 
 // ---- 3. Storage -----------------------------------------------------------------------------------------------------
 
-/** The host's studies (`mount`'s `storage`). `contract` is the version it was written for, "1.0". */
+/** The host's studies (`mount`'s `storage`). `contract` is the version it was written for, "1.0" or "1.1". */
 export interface StudyStorage {
   contract: string;
   open(studyUid: string, opts?: { signal?: AbortSignal }): Promise<StudyHandle>;
@@ -259,9 +259,9 @@ export type CommandId = MeasureToolId | `window-preset-${1 | 2 | 3 | 4 | 5 | 6 |
   | "window-default" | "key-image" | "link-group" | "volume-3d" | "fusion-toggle" | "fusion-less" | "fusion-more";
 export type PanelId = "series" | "findings" | "report" | "documents";
 export type PatientField = "name" | "id" | "sex" | "birthDate" | "accession";
-/** The first five are the pane's own values, the others plain text. */
+/** The first four are the pane's own values, the others plain text. */
 export type OverlayField =
-  | "series" | "image" | "quality" | "window" | "zoom" | "patientName" | "patientId" | "patientBirthDate"
+  | "series" | "image" | "window" | "zoom" | "patientName" | "patientId" | "patientBirthDate"
   | "studyDate" | "studyDescription" | "accession";
 export type ThemeToken =
   | "primary" | "background" | "backgroundDeep" | "text" | "textMuted" | "border" | "card" | "bar" | "font";

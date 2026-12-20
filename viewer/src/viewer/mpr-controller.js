@@ -432,7 +432,6 @@ class MprController {
     this.controller.updateQualityHud(DV.classifyDisplayQuality({
       mode: "client", lossless: !!renderer.volumeMeta.lossless, downsampled: true,
       sourceIsLossy: this._findLossySourceTransferSyntax(seriesInfo) != null,
-      sourceTransferSyntaxUid: this._findLossySourceTransferSyntax(seriesInfo),
     }));
     this._reportVolumeFrame("downsampled", false);
     console.log(`[mpr] 3D first frame from a ${renderer.volumeMeta.width}x${renderer.volumeMeta.height}x${renderer.volumeMeta.depth} downsampled volume in ${Math.round(mprNow() - this._vrTiming.requestedAt)}ms, loading the full volume`);
@@ -1093,7 +1092,6 @@ class MprController {
         lossless: volumeMeta.lossless,
         downsampled: volumeMeta.downsampled,
         sourceIsLossy: lossySourceTransferSyntaxUid != null,
-        sourceTransferSyntaxUid: lossySourceTransferSyntaxUid,
       }));
       console.log("[mpr] volume already resident for this series - instant GPU activation, zero network/wait");
       return true;
@@ -1972,7 +1970,6 @@ class MprController {
       lossless: volumeMeta.lossless,
       downsampled: volumeMeta.downsampled,
       sourceIsLossy: lossySourceTransferSyntaxUid != null,
-      sourceTransferSyntaxUid: lossySourceTransferSyntaxUid,
     }));
     return volumeMeta;
   }
@@ -2267,7 +2264,7 @@ class MprController {
   // ---- Refusals ----
 
   // While the first plane is being built, the pane still holds the stack's frame under the plane's labels: hidden (the
-  // image, its presentation-state overlay, quality badge and orientation letters, viewer.css .mpr-awaiting-plane) until
+  // image, its presentation-state overlay, and orientation letters, viewer.css .mpr-awaiting-plane) until
   // the plane draws or the pane goes back to the stack, so no label ever sits over a plane it does not describe.
   _setAwaitingPlane(on) {
     const $root = this.controller.$root;

@@ -33,6 +33,7 @@
 //   contentVersion(studyUid, seriesUid, sop?)  a text that changes when what was decoded from the instance is no longer its
 //                              content ("" until then; without studyUid: in whichever study it is); without sop: from the series, or when its list of instances changes
 //   arrived(studyUid, sop, frameIndex?)        whether a request for that frame (without one: the whole object) needs no waiting
+//   tryAgain(studyUid, seriesUid?)  the reader's "Try again": what the viewer failed on is asked for now -> how many
 //   demand(view)               what the panes show (demand.js), for the handles' demand() (section 4)
 //   loadCounts(studyUid)       {prepared, source, waited}: the frames that were made ready to show since the study was opened, each
 //                              one of each content once: out of a prepared asset, out of the file, and how many of them
@@ -67,6 +68,10 @@ const VC = viewerCore;
 // the colour images that the browser draws itself come from it.)
 export const STORAGE_CAPABILITIES = Object.freeze(["textureFirst", "metadata", "imageTexture", "imageStackTexture", "mprVolumeTexture", "pdf", "histogram", "addObjects", "wsi", "register"]);
 
+// How long what the host failed for good is asked for once more after the reader's "Try again" (contract section 4):
+// with no answer by then, it is failed again as the host last said.
+export const ASK_AGAIN_MS = 30000;
+
 const TIMING = Object.freeze({
   poll: 5000, // changes() without an event, while something is still to come
   retry: 1000, // changes() again after it failed, while a picture that is being saved waits for it
@@ -77,6 +82,7 @@ const TIMING = Object.freeze({
   layout: 2000, // `ready` waits no longer than this for headers
   prepared: 1000, // and nothing longer than this for the store of prepared assets
   again: 2000, // an asset that wasn't there is asked for again after this
+  askAgain: ASK_AGAIN_MS, // a host failure the reader tried again and the host didn't answer is failed again after this
 });
 const HEADER_BATCH = 200; // headers asked of the host in one call
 const READ_BATCH = 16; // files read by one job
@@ -170,7 +176,7 @@ class StudyLink {
     this.source = source;
     this.studyUid = studyUid;
     this.handle = null;
-    this.catalog = new StudyCatalog(studyUid);
+    this.catalog = new StudyCatalog(studyUid, this._catalogOptions());
     this.waiters = new Set();
     this.hinted = -1; // the highest revision an event told of
     this._unnumbered = { heard: 0, answered: 0 }; // events that named no revision
@@ -180,6 +186,7 @@ class StudyLink {
     this._syncing = null;
     this._again = false;
     this._timers = new Map(); // name -> timeout
+    this.said = 0; // how many demands were sent to the host
     this._asking = false; // a headers() call is running
     this._askLater = false; // the last one failed: the next poll asks again
     this._headerBatch = HEADER_BATCH; // smaller while the host fails every call
@@ -310,9 +317,9 @@ class StudyLink {
     const revision = Number(event.revision);
     if (revision > this.hinted) this.hinted = revision;
     if (!Number.isFinite(revision)) this._unnumbered.heard += 1;
-    // An event of something that is applied already is an old one. During a call it is only noted: however many come, the
-    // next call is one.
-    if (!Number.isFinite(revision) || (this.hinted > this.catalog.revision && !this._syncing)) this.sync();
+    // An event of something that is applied already is an old one. During a call it asks for one more after it: however
+    // many come, that is one call, and what the running call answers may be from before the event.
+    if (!Number.isFinite(revision) || this.hinted > this.catalog.revision) this.sync();
   }
 
   // Calls changes() once, or once more if one is running: what it answers may be from before the caller's reason to ask.
@@ -327,6 +334,7 @@ class StudyLink {
       do {
         this._again = false;
         since = this.catalog.revision;
+        const asked = this.said;
         const { heard } = this._unnumbered;
         let changes;
         try {
@@ -335,7 +343,7 @@ class StudyLink {
           this._answered();
         }
         if (this.closed) return;
-        this._applied(this.catalog.applyChanges(changes));
+        this._applied(this.catalog.applyChanges(changes, { asked }));
         this._unnumbered.answered = heard;
       } while (!this.closed && (this._again || (this.hinted > this.catalog.revision && this.catalog.revision > since)));
     };
@@ -355,6 +363,8 @@ class StudyLink {
     if (!diff || !diff.any) return;
     const { source } = this;
     const news = this._news;
+    // Answered: the host is told what is waited for without it.
+    if (diff.answered.length) source._demand.again(this.studyUid);
     for (const entry of diff.replaced) {
       source._dropRecord(this, entry);
       news.replaced.add(entry.sop);
@@ -502,6 +512,63 @@ class StudyLink {
     this._askLater = false;
     this._after();
     this.sync();
+  }
+
+  // What the reader asked the host for once more and it didn't answer within timing.askAgain is failed again, as the host
+  // last said; it can be tried again.
+  _askUntil() {
+    const asked = [...this.catalog.entries.values()].filter((e) => e.askAgain);
+    if (!asked.length) return;
+    const first = Math.min(...asked.map((e) => e.askAgain.until));
+    this._timer("askAgain", Math.max(0, first - Date.now()), () => {
+      const now = Date.now();
+      const over = asked.filter((e) => e.askAgain && e.askAgain.until <= now);
+      for (const entry of over) {
+        entry.askAgain = false;
+        this._news.failed.add(entry.sop);
+      }
+      if (over.length) {
+        this._news.any = this._news.urgent = true;
+        this.source._demand.again(this.studyUid);
+        this._after();
+      }
+      this._askUntil();
+    });
+  }
+
+  // A storage written for contract 1.0 isn't asked again for what it failed for good: it may not know to answer.
+  _catalogOptions() {
+    const [major, minor] = String((this.source.storage && this.source.storage.contract) || "").split(".").map(Number);
+    return { asksAgain: major > 1 || (major === 1 && minor >= 1) };
+  }
+
+  // The reader's "Try again", of a series or of the whole study: what the viewer failed on is asked for now and not
+  // with the next poll, and is on its way until it fails again. What the host failed for good is named once more in
+  // demand, until the host answers (docs/viewer-host-contract.md section 4). -> how many.
+  tryAgain(series) {
+    const { catalog } = this;
+    const failed = [...catalog.entries.values()].filter((e) => (!series || e.state.series === series) && catalog.stateOf(e).state === "failed" && catalog.canTry(e));
+    if (!failed.length) return 0;
+    for (const entry of failed) {
+      this._news.failed.add(entry.sop);
+      if (entry.state.bytes === "failed") {
+        // sent: the number of the demand that first named it (_sayDemand).
+        entry.askAgain = { until: Date.now() + this.source.timing.askAgain, sent: 0 };
+        this._askUntil();
+        continue;
+      }
+      Object.assign(entry, { trouble: null, undecoded: null, retry: true, lookAgain: 0 });
+      if (entry.headerTrouble) Object.assign(entry, { headerTrouble: null, headerRetry: true, headerMisses: HEADER_MISSES });
+      if (!entry.dicom && !entry.headerIn && !this._asking) entry.dicomAsked = false;
+      if (!entry.record) this._news.layout = true;
+    }
+    this.source._forget(this);
+    this.source._demand.again(this.studyUid);
+    this._news.any = this._news.urgent = true;
+    this._askLater = false;
+    this._after();
+    this.sync();
+    return failed.length;
   }
 
   // ---- prepared indexes ----------------------------------------------------------------------------------------------------
@@ -967,7 +1034,7 @@ class StudyLink {
     this.waiters.clear();
     this.prepared.close();
     for (const held of [this._indexes, this.wanted, this.wantedSeries, this.awaited]) held.clear();
-    this.catalog = new StudyCatalog(this.studyUid);
+    this.catalog = new StudyCatalog(this.studyUid, this._catalogOptions());
     this._news = this._noNews();
   }
 }
@@ -1899,6 +1966,12 @@ export class StorageStudySource extends WasmStudySource {
     return this._frames(entry, frameIndex == null || video ? null : [Math.max(0, Number(frameIndex) || 0)]);
   }
 
+  /** Tries again what the viewer itself failed on, of one series or of the study -> how many images that are. */
+  tryAgain(studyUid, seriesUid = "") {
+    const link = this._openLink(studyUid);
+    return link ? link.tryAgain(String(seriesUid || "").split("#")[0]) : 0;
+  }
+
   /** view() -> what the panes show (demand.js demandOf's): asked for when the host is told what is waited for. */
   demand(view) {
     this._view = view;
@@ -1937,6 +2010,9 @@ export class StorageStudySource extends WasmStudySource {
     link.wantedSeries = new Set(items.filter((i) => i.series && i.priority !== "next").map((i) => i.series));
     const isToCome = (entry) => entry.state.bytes !== "complete" && !isOver(catalog.stateOf(entry));
     const toCome = items.filter(({ sop, series }) => (sop ? !catalog.entries.has(sop) || isToCome(catalog.entries.get(sop)) : catalog.seriesEntries(series).some(isToCome)));
+    // What the reader asked to be tried again, shown or not: once more, until the host answers.
+    const named = new Set(toCome.map((item) => item.sop));
+    for (const entry of catalog.entries.values()) if (entry.askAgain && !named.has(entry.sop)) toCome.push({ sop: entry.sop, priority: "interactive" });
     for (const { sop, frames: [at, count] = [], priority } of toCome) {
       const entry = priority === "interactive" && sop ? catalog.entries.get(sop) : null;
       if (entry) for (const name of this._late({ entries: [{ entry, frames: at === undefined ? null : Array.from({ length: count }, (_, i) => at + i) }] })) link.awaited.add(name);
@@ -1945,8 +2021,16 @@ export class StorageStudySource extends WasmStudySource {
   }
 
   _sayDemand(studyUid, items) {
+    const held = this._links.get(studyUid);
+    if (!held) return;
+    const { link } = held;
+    link.said += 1;
+    for (const { sop } of items) {
+      const entry = sop && link.catalog.entries.get(sop);
+      if (entry && entry.askAgain && !entry.askAgain.sent) entry.askAgain.sent = link.said;
+    }
     try {
-      this._links.get(studyUid).link.handle.demand(items);
+      link.handle.demand(items);
     } catch (error) {
       console.error("[storage-source] the storage's demand threw", error);
     }

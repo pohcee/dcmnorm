@@ -223,7 +223,7 @@ test("an image that doesn't decode: the pane is blank, says which and why, and t
   await expect(pane(page).locator(".hud-series-subtitle, .viewport-hud-top-left")).toContainText(["Image 2/5"]);
   await expect(pane(page).locator(".viewer-measurements")).toBeHidden();
   await expect(label(page)).toHaveText("Series incomplete: 4 of 5 images, 1 failed");
-  await expect(page.locator("#viewer #arrival-status")).toHaveText("Study incomplete: 6 of 7 images, 1 failed");
+  await expect(page.locator("#viewer #arrival-status")).toHaveText("1 of 7 images failed");
   // The decoder's own words aren't for the reader.
   const detail = await note(page).getAttribute("title");
   await expect(page.locator("#viewer")).not.toContainText(detail);
@@ -705,7 +705,7 @@ test("which images failed, and why, is read by keyboard too, and the counts are 
   await near(page, 40);
   const button = page.locator("#viewer #arrival-status");
   const details = page.locator("#viewer #arrival-details");
-  await expect(button).toHaveText("Study incomplete: 6 of 7 images, 1 failed");
+  await expect(button).toHaveText("1 of 7 images failed");
   await expect(details).toBeHidden();
   await button.focus();
   await page.keyboard.press("Enter");
@@ -761,7 +761,7 @@ for (const [what, width] of [["smallest", 700], ["narrowest", 560]]) test(`in th
   await expect(whose(page, 4)).toHaveAttribute("title", /VERY LONG.*ZZ-123456789-LONG[^]*Patient ID, birth date, name/);
 });
 
-test("in a low pane what is missing is over the window values", async ({ page }) => {
+test("in a low pane what is missing is one button on top, which covers no line of the pane", async ({ page }) => {
   await storagePage(page);
   await page.evaluate(async () => {
     const s = window.__s;
@@ -774,12 +774,25 @@ test("in a low pane what is missing is over the window values", async ({ page })
     Object.assign(el.style, { height: "62px", flex: "none", alignSelf: "start" });
   });
   await frames(page);
-  const on = await page.evaluate(() => {
-    const el = window.__s.pane(0).querySelector(".hud-arrival");
-    const r = el.getBoundingClientRect();
-    return [0.1, 0.5, 0.9].map((x) => el.contains(document.elementFromPoint(r.x + r.width * x, r.y + r.height / 2)));
+  const pane = page.locator(".viewport-pane").first();
+  await expect(pane.locator(".hud-arrival")).toBeHidden();
+  const alert = pane.locator(".hud-alert");
+  await expect(alert).toBeVisible();
+  await expect(alert).toHaveAttribute("aria-label", /^Series incomplete: 1 of 5 images$/);
+  const seen = await page.evaluate(() => {
+    const root = window.__s.pane(0);
+    const button = root.querySelector(".hud-alert");
+    const r = button.getBoundingClientRect();
+    const covers = [...root.querySelectorAll(".viewport-hud span, .viewport-hud button, .viewport-hud div")]
+      .filter((el) => el !== button && !button.contains(el) && !el.contains(button) && el.offsetParent && el.textContent.trim())
+      .filter((el) => {
+        const o = el.getBoundingClientRect();
+        return o.width && o.height && o.left < r.right && r.left < o.right && o.top < r.bottom && r.top < o.bottom;
+      })
+      .map((el) => el.className);
+    return { onTop: button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)), covers };
   });
-  expect(on).toEqual([true, true, true]);
+  expect(seen).toEqual({ onTop: true, covers: [] });
 });
 
 test("MPR over an image that is replaced says so, and comes back with the new one", async ({ page }) => {

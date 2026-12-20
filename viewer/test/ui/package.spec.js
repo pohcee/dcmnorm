@@ -89,7 +89,7 @@ const seriesOf = (page, n) =>
 // An image in full quality, a volume built in the workers and drawn, and a PDF.
 async function useStudy(page) {
   const pane = page.locator("#viewer .viewport-pane").first();
-  await expect(pane.locator(".hud-quality")).toHaveText(/lossless/i, { timeout: 30000 });
+  await expect(pane).toHaveAttribute("data-picture", /^(full|reduced)$/, { timeout: 30000 });
   const series = (n) => seriesOf(page, n);
   await expect
     .poll(() => series(6).locator(".series-thumb-media img").evaluate((el) => el.naturalWidth), { timeout: 30000 })
@@ -194,7 +194,7 @@ test("the folder under any path, with the contract's policy: opens a study from 
     }, root);
     expect(refused).toEqual([true, "DV_CONTRACT_MISMATCH", 0]);
 
-    expect(await openStudy(page, (await studyFiles()).A)).toEqual({ studyUid: STUDY, contract: "1.0" });
+    expect(await openStudy(page, (await studyFiles()).A)).toEqual({ studyUid: STUDY, contract: "1.1" });
     await useStudy(page);
     await page.evaluate(() => window.session.close());
 
@@ -260,7 +260,7 @@ test("the build without ES modules: a page opened from disk opens a study and re
     window.viewerApi.mount(document.getElementById("viewer"), { storage: { contract: "2.0" } }).catch((e) => e.code),
   );
   expect(refused).toBe("DV_CONTRACT_MISMATCH");
-  expect(await openStudy(page, (await studyFiles()).A)).toEqual({ studyUid: STUDY, contract: "1.0" });
+  expect(await openStudy(page, (await studyFiles()).A)).toEqual({ studyUid: STUDY, contract: "1.1" });
   await useStudy(page);
 
   // The viewer's icons and pictures are there: they are in the stylesheet and the script.
@@ -297,7 +297,7 @@ test("the build without ES modules: its wasm script refused once opens; refused 
     return openStudy(page, patient).catch((error) => error.message);
   };
   const { A } = await studyFiles();
-  expect(await open(A)).toEqual({ studyUid: STUDY, contract: "1.0" });
+  expect(await open(A)).toEqual({ studyUid: STUDY, contract: "1.1" });
 
   left = 2;
   await page.reload();
@@ -308,7 +308,7 @@ test("the build without ES modules: its wasm script refused once opens; refused 
     return [element.childElementCount, document.querySelectorAll('script[src*="dcmnorm-wasm"]').length];
   });
   expect(rest, "nothing of it is left").toEqual([0, 0]);
-  expect(await open(A)).toEqual({ studyUid: STUDY, contract: "1.0" });
+  expect(await open(A)).toEqual({ studyUid: STUDY, contract: "1.1" });
 });
 
 test("the build without ES modules: a prior is registered in its own worker", async ({ page, context }) => {
@@ -366,7 +366,7 @@ test("the build without ES modules: one PDF after the other, and several at once
     window.viewerApi = window.DcmnormViewer;
   });
   await openStudy(page, files);
-  await expect(page.locator("#viewer .hud-quality").first()).toHaveText(/lossless/i, { timeout: 30000 });
+  await expect(page.locator("#viewer .viewport-pane").first()).toHaveAttribute("data-picture", /^(full|reduced)$/, { timeout: 30000 });
   const workers = await page.evaluate(() => window.running.size);
 
   const canvas = page.locator("#viewer .viewer-pdf-page canvas");

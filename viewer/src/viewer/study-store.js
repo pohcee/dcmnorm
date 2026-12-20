@@ -1,7 +1,7 @@
 /**
  * StudyStore - owns all per-study data for the viewer's page: related-study
  * search, full per-study metadata (lazy-loaded per study), and a cross-study
- * image/thumbnail prefetch + cache-progress system.
+ * image/thumbnail prefetch, and what of it is there (Diagnostics).
  *
  * A single shared worker pool drains one priority queue across every loaded
  * StudyEntry. Priority = studyTier * TIER_OFFSET + withinStudyDistance, where
@@ -1645,18 +1645,6 @@ function collectKeyImageReferences(entry) {
   return out;
 }
 
-function getCacheStateStatus(instanceState) {
-  if (!instanceState || instanceState.totalFrames <= 0) return "not-cacheable";
-  const cached = instanceState.cachedFrames.size;
-  const inFlight = instanceState.inFlightFrames.size > 0;
-  const failed = instanceState.failedFrames.size > 0;
-  if (cached >= instanceState.totalFrames) return "cached";
-  if (inFlight) return cached > 0 ? "partial" : "inflight";
-  if (cached > 0) return "partial";
-  if (failed) return "failed";
-  return "pending";
-}
-
 // Where a task stands within its study: lower goes first. entry: { selection, visibleSeries }. Also the order planOpen
 // (src/hanging/plan-open.js) lists a study's series in.
 function withinStudyPriority(task, entry) {
@@ -2031,8 +2019,8 @@ class StudyStore {
   // Re-reads studies.metadata for a study already loaded (a saved object joined it: source.addObjects) and updates its
   // entry in place. The series list is rebuilt and re-sorted, so a new series can sort ahead of the one on screen:
   // an unchanged series keeps its seriesInfo object (a changed one is updated in place), and everything that names a
-  // series by position - the selection, the visible-series list, queued prefetch tasks, the cache-progress
-  // bookkeeping - is remapped by series id. Textures and selections otherwise stay. Then announces it: document
+  // series by position - the selection, the visible-series list, queued prefetch tasks, the counts
+  // of what is ready - is remapped by series id. Textures and selections otherwise stay. Then announces it: document
   // "dv:study-metadata-changed" {studyInstanceUID, seriesRemap: old index -> new index (-1: gone)}.
   async reloadStudyMetadata(studyInstanceUID) {
     const entry = this.entries.get(studyInstanceUID);
@@ -2364,8 +2352,7 @@ class StudyStore {
   // needed next time"). Called from every lossless-upgrade landing point, both the background
   // queue below (_runLosslessTask) and the per-pane paths (mpr-controller.js's
   // _applyGpuVolumeTexture, viewport-controller.js's _performFrameStackUpgrade/
-  // _renderCurrentSeriesImageViaGpu) - see _renderCacheProgressDetails for how this renders
-  // (a `.lossless` modifier class, independent of the instance's own lossy-JPEG cache state).
+  // _renderCurrentSeriesImageViaGpu). Independent of the instance's own lossy-JPEG cache state.
   markInstanceLosslessCached(instanceInfo) {
     const state = this.getCacheStateForInstance(instanceInfo);
     if (!state) return;
@@ -2378,8 +2365,8 @@ class StudyStore {
   // shared frame-stack texture was rejected as GPU_VOLUME_TOO_LARGE - see
   // _enqueuePerFrameLosslessFallbackForInstance) - unlike markInstanceLosslessCached, a single
   // frame landing does NOT mean every frame this instance can display at is covered, so purging
-  // the lossy JPEG cache (purgeLossyFramesForInstance) or flipping the instance-level "lossless"
-  // badge (markInstanceLosslessCached) here would be premature: a not-yet-upgraded frame would
+  // the lossy JPEG cache (purgeLossyFramesForInstance) or flipping the instance-level state
+  // (markInstanceLosslessCached) here would be premature: a not-yet-upgraded frame would
   // lose its lossy fallback with nothing lossless to replace it, forcing an avoidable server
   // re-render. Only this ONE frame's now-redundant lossy copy is purged immediately; the
   // instance-wide signal fires once, on the frame that completes the set. Idempotent against the
@@ -2408,23 +2395,10 @@ class StudyStore {
     }
   }
 
-  // Server-reported render time (renderMs, from the studies.render response - see
-  // study-service.js's renderInstance) and the client-measured request-to-receipt round trip
-  // (waitMs) for the most recently fetched frame of this instance - surfaced in the cache-progress
-  // panel's per-cell tooltip. renderMs may be undefined (older server build); waitMs is always a
-  // number when this is called. Purely informational - doesn't affect cache state itself.
-  setInstanceFrameTiming(instanceInfo, renderMs, waitMs) {
-    const state = this.getCacheStateForInstance(instanceInfo);
-    if (!state) return;
-    if (renderMs != null) state.lastRenderMs = renderMs;
-    if (waitMs != null) state.lastWaitMs = waitMs;
-  }
-
   // Most recent image-render duration for this study (ViewportController.renderCurrentSeriesImage
-  // measuring its own start-to-paint time) - the timing panel's Image segment. Recorded
+  // measuring its own start-to-paint time) - Diagnostics' Last image. Recorded
   // unconditionally for every render (initial view, scroll, window/level drag), not just the one
-  // that first opened the study, so it always reflects "how long did the last one take" - same
-  // spirit as setInstanceFrameTiming's per-instance lastRenderMs/lastWaitMs above.
+  // that first opened the study, so it always reflects "how long did the last one take".
   recordImageRenderTiming(studyUid, imageMs) {
     const entry = this.entries.get(studyUid);
     if (!entry) return;
@@ -2452,173 +2426,10 @@ class StudyStore {
     this.renderCacheProgressUi();
   }
 
+  // Something that is counted here changed, which Diagnostics shows (src/viewer/diagnostics.js). A headless store (the
+  // study warmer) is nobody's.
   renderCacheProgressUi() {
-    // A headless store (the study warmer) is not what the viewer's cache ring shows.
-    if (this.headless) return;
-    const progressRing = $("#cache-progress-ring");
-    const summary = $("#cache-progress-summary");
-    if (progressRing.length === 0 || summary.length === 0) return;
-
-    let totalUnits = 0, cachedUnits = 0, trackableAssets = 0, completeAssets = 0;
-    const trackedStates = [];
-    for (const state of this.cacheStateByInstanceKey.values()) trackedStates.push(state);
-    for (const group of this.studyCacheGroups.values()) {
-      group.seriesOrder.forEach((seriesEntry) => {
-        if (seriesEntry.thumbnailState) trackedStates.push(seriesEntry.thumbnailState);
-      });
-    }
-    for (const state of trackedStates) {
-      if (state.totalFrames <= 0 || state.notRead) continue;
-      trackableAssets += 1;
-      totalUnits += state.totalFrames;
-      const cached = Math.min(state.totalFrames, state.cachedFrames.size);
-      cachedUnits += cached;
-      if (cached >= state.totalFrames) completeAssets += 1;
-    }
-
-    const ratio = totalUnits > 0 ? cachedUnits / totalUnits : 0;
-    const ratioClamped = Math.max(0, Math.min(1, ratio));
-    const deg = `${(ratioClamped * 360).toFixed(2)}deg`;
-    const percentLabel = `${Math.round(ratioClamped * 100)}%`;
-
-    const progressRingNode = progressRing.get(0);
-    if (progressRingNode && progressRingNode.style && progressRingNode.style.setProperty) {
-      progressRingNode.style.setProperty("--progress-deg", deg);
-    }
-    $("#cache-progress-trigger").attr("title", `Local cache progress: ${percentLabel}`);
-    summary.text(`${percentLabel} cached · ${completeAssets}/${trackableAssets} assets complete · ${cachedUnits}/${totalUnits} units`);
-
-    this._renderCacheProgressDetails();
-  }
-
-  // Timing breakdown for one study, in phase order - [Init] [Retrieval] [Decompress] [Parse]
-  // [Image] - built from whatever independent pieces this entry actually has (entry.initMs from
-  // getOrLoadStudy, entry.metadataMs/retrieveMs/decompressMs from the studies.metadata response,
-  // entry.lastImageMs from the most recent renderCurrentSeriesImage - see recordImageRenderTiming
-  // above). Each piece is measured from its own trigger, not a single shared click timestamp, so
-  // a study whose metadata was fetched via an accordion expand and whose image was rendered by a
-  // later, unrelated click still shows both - Total here is the sum of present pieces, not an
-  // independently-measured end-to-end span. Returns "" when there's nothing to show yet.
-  _buildTimingHtmlForEntry(entry) {
-    const parts = [];
-
-    if (entry.initMs != null && entry.initMs > 0) {
-      parts.push({ cls: "seg-init", ms: entry.initMs, label: "Init", title: "Page load / accordion expand / click, before the metadata request fired" });
-    }
-
-    if (entry.metadataMs != null) {
-      if (entry.retrieveMs != null && entry.decompressMs != null) {
-        // Retrieval and decompression are streamed as one pipeline server-side rather than run
-        // sequentially (see study-service.js's _buildMetadataFromGCS), so these two segments
-        // don't represent independent phases: retrieveMs is network transfer time, decompressMs
-        // is whatever extra time extraction took to catch up after the last byte arrived.
-        const parseMs = Math.max(0, entry.metadataMs - entry.retrieveMs - entry.decompressMs);
-        parts.push(
-          { cls: "seg-retrieve", ms: entry.retrieveMs, label: "Retrieval", title: "Retrieval (overlaps decompression)" },
-          { cls: "seg-decompress", ms: entry.decompressMs, label: "Decompress", title: "Decompression tail (after last byte)" },
-          { cls: "seg-parse", ms: parseMs, label: "Parse", title: "Metadata parse + network" },
-        );
-      } else {
-        parts.push({ cls: "seg-parse", ms: entry.metadataMs, label: "Metadata", suffix: " (cached)", title: "Metadata request (server-side cache hit)" });
-      }
-    }
-
-    if (entry.lastImageMs != null) {
-      parts.push({ cls: "seg-image", ms: entry.lastImageMs, label: "Image", title: "Most recent image request + render + paint" });
-    }
-
-    if (parts.length === 0) return "";
-
-    const totalMs = parts.reduce((sum, part) => sum + part.ms, 0);
-    const widthPct = (ms) => totalMs > 0 ? `${Math.max(0, (ms / totalMs) * 100)}%` : "0%";
-
-    const segmentsHtml = parts
-      .map((part) => `<div class='cache-progress-timing-segment ${part.cls}' data-width='${widthPct(part.ms)}' title='${escapeHtml(part.title)} · ${part.ms}ms'></div>`)
-      .join("");
-    const legendHtml = parts
-      .map((part) => `<span class='leg-${part.cls.slice(4)}'>${part.label} ${part.ms}ms${part.suffix || ""}</span>`)
-      .concat(`<span>Total ${totalMs}ms</span>`)
-      .join("");
-
-    return `
-      <div class='cache-progress-timing-bar'>${segmentsHtml}</div>
-      <div class='cache-progress-timing-legend'>${legendHtml}</div>
-    `;
-  }
-
-  _renderCacheProgressDetails() {
-    const host = $("#cache-progress-table");
-    if (host.length === 0) return;
-
-    const groups = Array.from(this.studyCacheGroups.values());
-    const multiStudy = groups.length > 1;
-
-    const groupsHtml = groups.map(({ entry, seriesOrder }) => {
-      const timingHtml = this._buildTimingHtmlForEntry(entry);
-      const rowsHtml = seriesOrder.map((seriesEntry) => {
-        let thumbCell = "";
-        const thumbState = seriesEntry.thumbnailState;
-        if (thumbState && thumbState.totalFrames > 0) {
-          const thumbStatus = getCacheStateStatus(thumbState);
-          const thumbTitle = `${seriesEntry.label} · Thumbnail · ${thumbState.cachedFrames.size}/${thumbState.totalFrames || 0} cached`;
-          thumbCell = `<span class='cache-cell cache-cell-thumb ${thumbStatus}' title='${escapeHtml(thumbTitle)}'>T</span>`;
-        }
-        // Series-wide lossless coverage - a built MPR volume or frame-stack texture is one
-        // shared asset, not a per-instance fetch, but it still means every image in the series
-        // is individually displayable at full lossless quality right now. Rather than a separate
-        // per-series icon (the previous globe/grid cells - dropped since they doubled the visual
-        // vocabulary for what's ultimately the same fact each instance cell already shows), this
-        // is folded directly into every instance's own lossless dot below, alongside
-        // instanceState.losslessCached (the OTHER two routes: a standalone single image's own
-        // texture, or a multiframe instance's own frame-stack) - three routes, one consistent
-        // per-instance indicator regardless of which of them actually got an image there.
-        const volumeState = seriesEntry.mprVolumeState;
-        const stackState = seriesEntry.stackState;
-        const seriesLosslessCovered = !!((volumeState && volumeState.built) || (stackState && stackState.built));
-        const seriesLosslessRoute = volumeState && volumeState.built ? "MPR volume"
-          : (stackState && stackState.built ? "frame-stack texture" : null);
-
-        const cells = seriesEntry.instances.map((instanceState) => {
-          const status = getCacheStateStatus(instanceState);
-          const timingSuffix = instanceState.lastRenderMs != null
-            ? ` · render ${instanceState.lastRenderMs}ms / wait ${instanceState.lastWaitMs}ms`
-            : "";
-          // .lossless is layered on top of the lossy-JPEG status class above, not a replacement
-          // for it - the two caches are independent (see markInstanceLosslessCached's own doc),
-          // so an instance can be lossless-cached before, after, or without ever being
-          // lossy-JPEG-cached at all.
-          const isLossless = instanceState.losslessCached || seriesLosslessCovered;
-          const losslessClass = isLossless ? " lossless" : "";
-          const losslessRoute = instanceState.losslessCached ? "GPU texture" : seriesLosslessRoute;
-          const losslessSuffix = isLossless ? ` · lossless (${losslessRoute}) cached` : "";
-          const title = `${seriesEntry.label} · Instance ${instanceState.label} · ${instanceState.cachedFrames.size}/${instanceState.totalFrames || 0} frame(s) cached${timingSuffix}${losslessSuffix}`;
-          return `<span class='cache-cell ${status}${losslessClass}' title='${escapeHtml(title)}'></span>`;
-        }).join("");
-
-        return `
-          <div class='cache-progress-row'>
-            <div class='cache-progress-series-label'>${escapeHtml(seriesEntry.seriesModality)} | ${escapeHtml(seriesEntry.label)}</div>
-            <div class='cache-progress-series-grid'>${thumbCell}${cells}</div>
-          </div>
-        `;
-      }).join("");
-
-      const bodyHtml = `${timingHtml}${rowsHtml}`;
-      if (!multiStudy) return bodyHtml;
-
-      const studyLabel = entry.metadata && entry.metadata.StudyDescription
-        ? entry.metadata.StudyDescription
-        : entry.studyInstanceUID;
-      return `
-        <div class='cache-progress-study-group'>
-          <div class='cache-progress-study-label'>${escapeHtml(studyLabel)}</div>
-          ${bodyHtml}
-        </div>
-      `;
-    }).join("");
-
-    host.html(groupsHtml || "<div class='cache-progress-summary'>No series loaded yet.</div>");
-    host.find("[data-width]").each((i, el) => { el.style.width = el.getAttribute("data-width"); });
+    if (!this.headless && DV.diagnostics) DV.diagnostics.changed();
   }
 
   // ---- Cross-study priority queue + shared worker pool ----
@@ -2947,7 +2758,7 @@ class StudyStore {
   }
 
   // The server refused this series' shared frame stack (STACK_UNSUPPORTED_CODES): it goes per-image
-  // from now on, and its cache-progress entry stops tracking a stack that will never be built.
+  // from now on, and its counts stop waiting for a stack that will never be built.
   markStackUnsupported(seriesInfo) {
     if (!seriesInfo) return;
     noteRefused(seriesInfo, "stackEligible");
@@ -3828,8 +3639,8 @@ class StudyStore {
     // This is common: the lossless queue's own volume/stack build can finish well before the
     // lossy queue works through a large series' dozens of remaining images, since the two queues
     // run independently. Marked "cached" rather than left stuck mid-queue forever -
-    // cachedFrames/markInstanceFrameCached is pure progress-UI bookkeeping (see
-    // getCacheStateStatus), not the real cache; this instance IS genuinely ready to view, just
+    // cachedFrames/markInstanceFrameCached is pure bookkeeping of what
+    // Diagnostics shows, not the real cache; this instance IS genuinely ready to view, just
     // via the lossless path instead of a lossy JPEG.
     const seriesInfo = task.studyEntry.seriesList[task.seriesIndex];
     const volumeState = this.getCacheStateForSeriesVolume(seriesInfo);
@@ -3877,8 +3688,6 @@ class StudyStore {
     }
 
     let response;
-    const requestStartedAt = performance.now();
-    let waitMs = null;
     try {
       response = await this.source.wsRequest("studies.render", {
         studyInstanceUID: task.studyInstanceUID, seriesInstanceUID: task.seriesInstanceUID, sopInstanceUID: task.sopInstanceUID,
@@ -3886,7 +3695,6 @@ class StudyStore {
         ...(hasWindowLevel ? { windowCenter: task.windowCenter, windowWidth: task.windowWidth } : {}),
         priority: this.priorityClass || "prefetch",
       });
-      waitMs = Math.round(performance.now() - requestStartedAt);
     } catch (error) {
       this.markInstanceFrameFailed(instanceInfo, task.frameIndex);
       throw error;
@@ -3908,7 +3716,6 @@ class StudyStore {
       await DV.opfsCache.set(task.studyInstanceUID, task.seriesInstanceUID, task.sopInstanceUID, task.frameIndex, response);
     }
     this.markInstanceFrameCached(instanceInfo, task.frameIndex);
-    this.setInstanceFrameTiming(instanceInfo, response.renderMs, waitMs);
   }
 
   // The viewer closes: nothing more is prefetched, and the pictures' object URLs go (nothing on the page shows them).

@@ -68,6 +68,7 @@ export const MARKUP = `
         <div id="local-patient-list" class="local-patient-list"></div>
       </div>
       <div id="local-start-message" class="local-start-message" role="status" hidden></div>
+      <button type="button" class="btn btn-primary local-start-again" id="local-start-again" hidden>Try again</button>
       <div id="local-start-unsupported" class="local-start-message error" role="alert" hidden></div>
       <p class="local-start-footer"><span class="glyphicon glyphicon-lock"></span> Nothing is uploaded. The files are read in this browser and nothing of them is kept after you close the page.</p>
     </div>
@@ -228,13 +229,15 @@ export const MARKUP = `
                  the pointer tools, so one icon's worth of toolbar space covers both. -->
             <div class="btn-group" id="btn-info-select">
               <button type="button" class="btn btn-default btn-sm dropdown-toggle" data-dv-toggle="dropdown"
-                title="Info — metadata &amp; histogram">
+                title="Info — metadata, histogram &amp; diagnostics">
                 <span class="glyphicon glyphicon-info-sign"></span>
                 <span class="btn-label">Info</span> <span class="caret"></span>
               </button>
               <ul class="dropdown-menu dropdown-menu-right" role="menu">
                 <li><a href="#" id="btn-show-metadata"><span class="glyphicon glyphicon-info-sign"></span> Metadata</a></li>
                 <li><a href="#" id="btn-tool-histogram"><span class="glyphicon glyphicon-stats"></span> Histogram</a></li>
+                <li class="divider" role="separator"></li>
+                <li><a href="#" id="btn-diagnostics" role="menuitemcheckbox" aria-checked="false"><span class="glyphicon glyphicon-dashboard"></span> Diagnostics</a></li>
               </ul>
             </div>
             <button class="btn btn-default btn-sm" id="btn-save-image" title="Save Image">
@@ -546,6 +549,12 @@ export const MARKUP = `
       <div id="viewport-grid" class="viewport-grid"></div>
       </div>
     </section>
+    <!-- Info > Diagnostics (src/viewer/diagnostics.js): a row above the status bar, or in a small viewer the series
+         column's place (app/css/viewer.css). -->
+    <div id="diagnostics-panel" class="diagnostics-panel" role="region" aria-label="Diagnostics" hidden>
+    <button type="button" id="diagnostics-close" class="close" aria-label="Close diagnostics"><span aria-hidden="true">&times;</span></button>
+    <div id="diagnostics-table" class="diagnostics-table" tabindex="0"></div>
+    </div>
   </div>
 
   <template id="viewport-pane-template">
@@ -565,6 +574,8 @@ export const MARKUP = `
           <div class="hud-patient hidden"></div>
           <!-- What of the study or the series has not arrived, or failed (src/viewer/study-arrival.js). -->
           <div class="hud-arrival" hidden></div>
+          <div class="hud-failure" hidden><span class="hud-failure-text" dir="auto"></span>
+            <button type="button" class="btn btn-xs btn-default hud-again try-again">Try again</button></div>
           <div class="hud-display-note hidden"></div>
           <!-- Registration of this pane's frame to the current study (registration-controller.js hudFor); a click opens its menu. -->
           <button type="button" class="hud-registration hidden" aria-label="Registration"></button>
@@ -573,7 +584,8 @@ export const MARKUP = `
             class="hud-fusion-key"></span><span class="hud-fusion-rest"></span></button>
         </div>
         <div class="viewport-hud viewport-hud-top-right">
-          <div class="hud-quality" style="display:none;"></div>
+          <!-- In a low pane: what is missing or failed, which it has no room to say (ViewportController._sayAlert). -->
+          <button type="button" class="hud-alert" hidden><span class="glyphicon glyphicon-exclamation-sign" aria-hidden="true"></span></button>
           <button type="button" class="btn-reset-view" title="Reset zoom, pan, and window/level to defaults"
             style="display:none;">
             <span class="glyphicon glyphicon-refresh"></span>
@@ -624,7 +636,10 @@ export const MARKUP = `
         <div class="viewer-kos-caption" style="display:none;"></div>
         <div class="viewer-video-note" role="status" hidden></div>
         <!-- The image that should be here and isn't (ViewportController._showNotHere). -->
-        <div class="viewer-not-here" role="status" hidden></div>
+        <div class="viewer-note">
+          <div class="viewer-not-here" role="status" hidden></div>
+          <button type="button" class="btn btn-sm btn-default viewer-again try-again" hidden>Try again</button>
+        </div>
         <canvas class="viewport-orientation-cube" width="84" height="84"
           title="Patient orientation - drag to rotate the MPR plane" style="display:none;"></canvas>
         <div class="viewer-mpr-building" style="display:none;">
@@ -739,9 +754,10 @@ export const MARKUP = `
 
   <div class="viewer-statusbar">
     <div class="status-left">
-      <span id="ws-status" class="label label-warning">disconnected</span>
-      <span class="arrival-status-shell" role="status"><button type="button" id="arrival-status" class="label label-warning"
-        aria-expanded="false" aria-controls="arrival-details" hidden></button></span>
+      <span id="ws-status" class="label label-default" hidden></span>
+      <button type="button" id="arrival-status" class="label label-default" aria-expanded="false" aria-controls="arrival-details"
+        hidden></button>
+      <span id="load-announced" class="sr-only" role="status"></span>
       <div id="arrival-details" hidden></div>
       <span id="unreadable-status" class="label label-danger" hidden></span>
       <span id="local-files-status" class="label label-warning" hidden></span>
@@ -749,25 +765,6 @@ export const MARKUP = `
     </div>
     <div class="status-right">
       <span class="status-text" id="status-text" aria-live="polite"></span>
-      <div class="cache-progress-shell" id="cache-progress-shell">
-        <button type="button" class="cache-progress-trigger" id="cache-progress-trigger"
-          aria-label="Show cache progress details">
-          <span class="cache-progress-ring" id="cache-progress-ring"></span>
-        </button>
-        <div class="cache-progress-details" id="cache-progress-details">
-          <div class="cache-progress-summary" id="cache-progress-summary">0% cached</div>
-          <div class="cache-progress-table" id="cache-progress-table"></div>
-          <div class="cache-progress-legend">
-            <span class="legend-pending">Pending</span>
-            <span class="legend-inflight">In flight</span>
-            <span class="legend-partial">Partial</span>
-            <span class="legend-cached">Cached</span>
-            <span class="legend-failed">Failed</span>
-            <span class="legend-not-cacheable">N/A</span>
-            <span class="legend-lossless">Lossless</span>
-          </div>
-        </div>
-      </div>
     </div>
   </div>
 `;

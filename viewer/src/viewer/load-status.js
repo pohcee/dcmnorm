@@ -1,0 +1,129 @@
+/**
+ * The words for how far a study has come and what is wrong with it, for the status bar, the series list and the panes,
+ * and what of it is read aloud. What is counted comes from the source (src/core/storage/storage-index.js studyState);
+ * nothing is counted here. StudyArrival (study-arrival.js) makes one LoadStatus per study and closes it with the study.
+ *
+ *  - Waiting is not failed, and a host that refuses a study is not offline: only the browser's own word is called that.
+ *  - An image whose header is only read again (`renewing`) is here: correcting details never takes the count back.
+ */
+(function (DV) {
+
+const FAILURES_NAMED = 8;
+const SETTLE_MS = 1000; // a state that lasts less isn't read aloud
+const QUIET_MS = 5000; // between two things that are
+
+const plural = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
+
+// One line per failure, for a title.
+function failureLines(failures, named = FAILURES_NAMED) {
+  const lines = failures.slice(0, named).map((f) => {
+    const which = f.number !== undefined && f.number !== null && f.number !== "" ? `Image ${f.number}` : `Object ${f.sop}`;
+    return `${which}: ${f.message || "it failed"}${f.retrying ? " (trying again)" : ""}`;
+  });
+  if (failures.length > named) lines.push(`and ${failures.length - named} more`);
+  return lines.join("\n");
+}
+
+// Why the failures of a series failed, in one line: the first one's reason.
+function failureReason(failures) {
+  const [first] = failures;
+  const reason = (f) => f.message || "it failed";
+  const others = failures.some((f) => reason(f) !== reason(first)) ? ", and other reasons" : "";
+  // Beside the reader's own "Try again" (f.again) the reason stands alone.
+  return `${reason(first)}${others}${failures.some((f) => f.retrying && !f.again) ? ". Trying again." : ""}`;
+}
+
+const hereOf = (state) => state.complete + (state.renewing || 0);
+
+/**
+ * What is said of a study, or null when all of it is here: {kind: "loading" | "failed" | "offline", text,
+ * title, failed: how many}. state: the source's studyState.
+ */
+function loadText(state, { isOffline = false } = {}) {
+  if (!state || state.done) return null;
+  const { total, failed, failures } = state;
+  const here = hereOf(state);
+  const isListed = state.listing === "complete";
+  const isComing = total > here + failed || !isListed;
+  const title = [failed ? failureLines(failures) : "", isComing ? "Not all images are here." : ""].filter(Boolean).join("\n");
+  const told = (kind, text) => ({ kind, text, title, failed });
+  if (isOffline && (isComing || failed)) {
+    const missing = [...state.series.values()].filter((series) => hereOf(series) < series.total).length;
+    return told("offline", missing ? `Offline. ${missing} series not loaded.` : "Offline. The study is not complete.");
+  }
+  if (isComing) {
+    const others = failed ? `, ${failed} failed` : "";
+    if (!total) return told("loading", "Loading the list of images");
+    return told("loading", total > here + failed ? `Loading ${here} of ${total}${others}` : `Loading. ${plural(here, "image")} so far${others}`);
+  }
+  if (failed) return told("failed", `${failed} of ${plural(total, "image")} failed`);
+  // Only details are read again: they change where they are shown, nothing is missing or wrong.
+  return null;
+}
+
+// How far a series has come, for its line, or null for none: nothing of it is on its way. state: one of studyState's
+// series.
+function seriesLoad(state) {
+  if (!state || state.arriving <= (state.renewing || 0)) return null;
+  return { here: hereOf(state), total: state.total };
+}
+
+class LoadStatus {
+  // say(words): reads them aloud. onConnection(): the browser went offline, or is back.
+  constructor({ say, onConnection, win = globalThis.window, clock = { now: () => Date.now(), setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (id) => clearTimeout(id) } }) {
+    Object.assign(this, { say, onConnection, win, clock });
+    this._timer = null;
+    this._saidAt = -Infinity;
+    this._said = ""; // the state that was read aloud last
+    this._next = null; // {key, words} to be read aloud
+    this._heard = () => this.onConnection();
+    for (const type of ["online", "offline"]) win.addEventListener(type, this._heard);
+  }
+
+  get isOffline() {
+    return !!this.win.navigator && this.win.navigator.onLine === false;
+  }
+
+  // The state as it is now. Aloud only what kind of state it is, and only once it has lasted: not the count of images.
+  tell(state) {
+    const text = loadText(state, this);
+    const next = this._spoken(text);
+    if (next && next.key === this._said) this._drop();
+    else if (next && this._next && next.key === this._next.key) this._next = next;
+    else {
+      this._drop();
+      if (!next) return;
+      this._next = next;
+      this._timer = this.clock.setTimeout(() => this._speak(), Math.max(SETTLE_MS, this._saidAt + QUIET_MS - this.clock.now()));
+    }
+  }
+
+  _spoken(text) {
+    if (!text) return this._said ? { key: "done", words: "The study is loaded" } : null;
+    if (text.kind === "loading") return text.failed ? { key: "loading, failed", words: "Loading the study. Some images failed." } : { key: "loading", words: "Loading the study" };
+    return { key: text.kind, words: text.text };
+  }
+
+  _speak() {
+    const { key, words } = this._next;
+    this._next = this._timer = null;
+    this._said = key;
+    this._saidAt = this.clock.now();
+    this.say(words);
+  }
+
+  _drop() {
+    if (this._timer !== null) this.clock.clearTimeout(this._timer);
+    this._next = this._timer = null;
+  }
+
+  close() {
+    this._drop();
+    for (const type of ["online", "offline"]) this.win.removeEventListener(type, this._heard);
+  }
+}
+
+// What other files use.
+Object.assign(DV, { LoadStatus, loadText, seriesLoad, failureLines, failureReason });
+if (typeof module !== "undefined" && module.exports) module.exports = { LoadStatus, loadText, seriesLoad, failureLines, failureReason };
+})((globalThis.DV = globalThis.DV || {}));

@@ -280,6 +280,7 @@
     el.textContent = text || "";
     el.className = "local-start-message" + (kind ? " " + kind : "");
     el.hidden = !text;
+    show("local-start-again", false); // of the message before
   }
 
   function errorText(err) {
@@ -408,6 +409,7 @@
     var hosted = !!(opts.provider || opts.source);
     var busy = false;
     var current = null;
+    var tried = null; // what was picked last, for "Try again"
     // After close() nothing here writes to the page any more: what still answers then (a picker, the files) finds
     // another session's screen, or none.
     var closed = false;
@@ -529,6 +531,7 @@
       function read(input, checkStudies) {
         if (busy || !input || closed) return;
         busy = true;
+        tried = input;
         setMessage("");
         show("local-start-choose", false);
         show("local-start-progress", true);
@@ -617,16 +620,20 @@
         var what = opts.source ? "The study could not be opened: " : "The files could not be read: ";
         var message = text || what + errorText(error);
         if (noWorkers) {
-          message = "The viewer's own files could not be loaded. Check the connection and open the study again.";
+          message = "The viewer's own files could not be loaded. Check the connection, then try again.";
         } else if (workerFailed) {
-          message = "The viewer stopped while it read the files (" + errorText(error) + "). Open the study again.";
+          message = "The viewer stopped while it read the files (" + errorText(error) + ").";
         }
         if (noWorkers || workerFailed) console.warn("[viewer] " + errorText(error));
         show("local-start-progress", false);
         show("local-start-choose", !hosted);
         setMessage(message, "error");
-        setStatus("Ready");
+        setStatus(hosted ? "" : "Ready"); // the pickers are
         var ownFault = noWorkers || workerFailed;
+        // Where the same may go well the next time. A storage that refuses the study, or hasn't got it, has said its
+        // last word.
+        var mayPass = ownFault || (!!opts.keepsErrors && !!error && (!error.code || error.code === "DV_STORAGE_FAILED"));
+        show("local-start-again", mayPass && (hosted ? typeof opts.onTryAgain === "function" : !!tried));
         hostFailed(code || (ownFault ? "DV_WORKERS_UNAVAILABLE" : "DV_PROVIDER_FAILED"), error, message);
       }
 
@@ -729,6 +736,11 @@
       };
       listen(document, "dragover", keep);
       listen(document, "drop", keep);
+
+      listen($id("local-start-again"), "click", function () {
+        if (hosted) opts.onTryAgain();
+        else begin(tried);
+      });
 
       // ---- the top bar ----------------------------------------------------------------------------------------------
 

@@ -389,6 +389,255 @@ test("a storage that can't be read for a while: the image says so, and comes whe
   assert.equal(K.middle(await K.image(source, single)), 230);
 });
 
+test("a file that could not be read is asked for at once when the reader wants it tried again, and isn't called failed meanwhile", async () => {
+  const { storage, study, studyUid, single, stack } = K.listedStudy();
+  let broken = true;
+  study.before = async (call) => {
+    if (call === "readable" && broken) throw Object.assign(new Error("the disk is busy"), { code: "DV_STORAGE_FAILED" });
+  };
+  await study.arrive(single.sop);
+  await study.arrive(stack[0].sop);
+  const source = openSource(storage, studyUid, { timing: { poll: 60000 } });
+  await source.ready;
+  await K.until(() => source.studyState(studyUid).failed === 2);
+  const of = (object) => source.studyState(studyUid).series.get(object.series);
+  assert.equal(of(single).failures[0].again, true);
+  broken = false;
+  assert.equal(source.tryAgain(studyUid, single.series), 1);
+  assert.deepEqual([of(single).failed, of(single).arriving, of(stack[0]).failed], [0, 1, 1], "the other series is left alone");
+  await K.until(() => source.instanceState(studyUid, single.sop).state === "complete");
+  assert.equal(K.middle(await K.image(source, single)), 230);
+  assert.equal(source.tryAgain(studyUid), 1);
+  await K.until(() => source.instanceState(studyUid, stack[0].sop).state === "complete");
+  assert.equal(source.tryAgain(studyUid), 0);
+});
+
+test("tried again and failed again: it is told again", async () => {
+  const { storage, study, studyUid, single } = K.listedStudy();
+  study.before = async (call) => {
+    if (call === "readable") throw Object.assign(new Error("the disk is busy"), { code: "DV_STORAGE_FAILED" });
+  };
+  await study.arrive(single.sop);
+  const source = openSource(storage, studyUid, { timing: { poll: 60000 } });
+  await source.ready;
+  await K.until(() => source.studyState(studyUid).failed === 1);
+  source.news.length = 0;
+  source.tryAgain(studyUid);
+  assert.equal(source.studyState(studyUid).failed, 0);
+  await K.until(() => source.studyState(studyUid).failed === 1 && source.news.some((n) => n.failed && n.failed.has(single.sop)));
+});
+
+test("what the host refuses, what is damaged, what the host tries again itself and what has another patient ID can't be tried again from here", async () => {
+  const { storage, study, studyUid, single, stack, objects } = K.listedStudy();
+  const source = openSource(storage, studyUid);
+  await source.ready;
+  study.fail(single.sop, { code: "DV_ACCESS_DENIED", message: "you may not see this image", retrying: false });
+  study.fail(stack[0].sop, { message: "the archive is busy", retrying: true });
+  await study.arrive(stack[1].sop);
+  study.replace({ ...objects.find((o) => o.sop === stack[1].sop), bytes: new Uint8Array(400), size: 400 });
+  await study.arrive(stack[1].sop);
+  study.header(stack[2].sop, { ...stack[2].header, "00100020": { vr: "LO", Value: ["ANOTHER"] } });
+  await K.until(() => source.studyState(studyUid).failed === 4, "four failures");
+  assert.deepEqual(source.studyState(studyUid).failures.map((f) => !!f.again), [false, false, false, false]);
+  assert.equal(source.tryAgain(studyUid), 0);
+  assert.equal(source.studyState(studyUid).failed, 4);
+});
+
+test("what the host called failed is asked for once more when the reader tries it again, and not again by itself", async () => {
+  const { storage, study, studyUid, stack, single } = K.listedStudy();
+  const images = stack.map(({ sop }) => ({ sop, frames: 1 }));
+  const view = () => ({ panes: [{ studyUid, series: stack[0].series, images, shown: [{ image: 1, frame: 0 }] }] });
+  const source = openSource(storage, studyUid, { timing: { poll: 60000 } });
+  await source.ready;
+  study.fail(stack[1].sop, { message: "the server did not answer", retrying: false });
+  study.fail(single.sop, { message: "the server did not answer", retrying: false });
+  study.fail(stack[2].sop, { code: "DV_DATA_DAMAGED", message: "the file is damaged", retrying: false });
+  await K.until(() => source.studyState(studyUid).failed === 3, "the failures");
+  source.demand(view);
+  await K.tick(150);
+  const named = () => (study.demands.at(-1) || []).map((item) => item.sop).filter(Boolean);
+  assert.equal(named().includes(stack[1].sop), false, "failed for good: not asked for");
+  const again = (object) => !!source.studyState(studyUid).failures.find((f) => f.sop === object.sop).again;
+  assert.deepEqual([again(stack[1]), again(single), again(stack[2])], [true, true, false]);
+  // The reader's press: no change of the panes is needed for it to be asked for, and it isn't called failed meanwhile.
+  assert.equal(source.tryAgain(studyUid, stack[0].series), 1);
+  assert.equal(source.instanceState(studyUid, stack[1].sop).state, "arriving");
+  await K.tick(150);
+  assert.deepEqual(study.demands.at(-1).find((item) => item.sop === stack[1].sop), { sop: stack[1].sop, priority: "interactive" });
+  // A series that no pane shows, from the series list: its failed objects are asked for too.
+  assert.equal(source.tryAgain(studyUid, single.series), 1);
+  await K.tick(150);
+  assert.deepEqual(named().filter((sop) => sop === single.sop || sop === stack[1].sop).sort(), [single.sop, stack[1].sop].sort());
+  // The host's answer: failed again, with its reason. It is shown, can be tried again, and isn't asked for by itself.
+  study.fail(stack[1].sop, { message: "still no answer", retrying: false });
+  await K.until(() => (source.instanceState(studyUid, stack[1].sop).error || {}).message === "still no answer", "the second answer");
+  assert.equal(source.instanceState(studyUid, stack[1].sop).state, "failed");
+  source.demand(view);
+  await K.tick(150);
+  assert.equal(named().includes(stack[1].sop), false);
+  assert.equal(again(stack[1]), true);
+  // What is damaged can't be changed by asking.
+  assert.equal(source.tryAgain(studyUid, stack[0].series), 1);
+  assert.equal(source.instanceState(studyUid, stack[2].sop).state, "failed");
+  await study.arrive(stack[1].sop);
+  await study.arrive(single.sop);
+  await K.until(() => ![stack[1], single].some(({ sop }) => source.instanceState(studyUid, sop).state === "failed"), "both");
+  assert.equal(K.middle(await K.image(source, single)), 230);
+  source.close();
+});
+
+test("an event heard while changes() is under way, with an answer from before it, is applied at once and not with the next poll", async () => {
+  const { storage, study, studyUid, stack, single } = K.listedStudy();
+  // The host's changes() answers what it had when it was called, after `gate`.
+  let gate = Promise.resolve();
+  let heard = null;
+  const open = storage.open.bind(storage);
+  storage.open = async (...args) => {
+    const handle = await open(...args);
+    const changes = handle.changes.bind(handle);
+    const subscribe = handle.subscribe.bind(handle);
+    handle.subscribe = (listener) => subscribe((heard = listener));
+    handle.changes = async (since) => {
+      const answer = await changes(since);
+      await gate;
+      return answer;
+    };
+    return handle;
+  };
+  const source = openSource(storage, studyUid, { timing: { poll: 60000, idle: 60000 } });
+  await source.ready;
+  study.fail(stack[1].sop, { message: "first", retrying: false });
+  await K.until(() => source.studyState(studyUid).failed === 1, "the first");
+  // A call that brings nothing new (an event that names no revision), and an event while it is under way.
+  let release;
+  gate = new Promise((resolve) => (release = resolve));
+  heard({ type: "changed" });
+  await K.tick(30);
+  study.fail(single.sop, { message: "second", retrying: false });
+  await K.tick(30);
+  gate = Promise.resolve();
+  release();
+  await K.until(() => source.studyState(studyUid).failures.some((f) => f.sop === single.sop), "the event heard during the call", 1000);
+  source.close();
+});
+
+// Steps the mocked clock in small steps, letting what each step woke run.
+async function advance(t, ms) {
+  for (let left = ms; left > 0; left -= 100) {
+    t.mock.timers.tick(Math.min(100, left));
+    for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
+// A host failure tried again by the reader, with the clock mocked from the press on.
+async function pressed(t) {
+  const { storage, study, studyUid, stack } = K.listedStudy();
+  const object = stack[1];
+  const source = openSource(storage, studyUid, { timing: { poll: 60000, idle: 60000 } });
+  await source.ready;
+  study.fail(object.sop, { message: "the server did not answer", retrying: false });
+  await K.until(() => source.studyState(studyUid).failed === 1, "the failure");
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  assert.equal(source.tryAgain(studyUid), 1);
+  await advance(t, 200);
+  const named = () => (study.demands.at(-1) || []).some((item) => item.sop === object.sop);
+  assert.equal(named(), true, "asked for once more");
+  const state = () => source.instanceState(studyUid, object.sop);
+  return { source, study, studyUid, object, named, state };
+}
+
+test("a host that never answers the reader's Try again: after 30 s it is failed again, as the host last said, with its button", async (t) => {
+  const { source, studyUid, object, named, state } = await pressed(t);
+  source.news.length = 0;
+  await advance(t, 29600);
+  assert.equal(state().state, "arriving", "asked for up to 30 s");
+  await advance(t, 400);
+  assert.equal(state().state, "failed");
+  assert.equal(state().error.message, "the server did not answer");
+  assert.equal(source.studyState(studyUid).failures.find((f) => f.sop === object.sop).again, true, "it can be tried again");
+  assert.equal(named(), false, "not asked for any more");
+  assert.ok(source.news.some((event) => event.failed && event.failed.has(object.sop)), "told");
+  source.close();
+});
+
+test("a host that answers the reader's Try again at 29 s: its answer is shown", async (t) => {
+  const { source, study, object, named, state } = await pressed(t);
+  await advance(t, 28800);
+  assert.equal(state().state, "arriving");
+  study.fail(object.sop, { message: "still no answer", retrying: false });
+  await advance(t, 200);
+  assert.equal(state().state, "failed");
+  assert.equal(state().error.message, "still no answer");
+  assert.equal(named(), false);
+  await advance(t, 2000);
+  assert.equal(state().error.message, "still no answer");
+  source.close();
+});
+
+test("only an answer asked for after the demand ends the reader's Try again: not a call made before it, nor a full snapshot that is the same", async () => {
+  const { storage, study, studyUid, stack, single } = K.listedStudy();
+  const object = stack[1];
+  const source = openSource(storage, studyUid, { timing: { poll: 60000, idle: 60000 } });
+  await source.ready;
+  study.fail(object.sop, { message: "the server did not answer", retrying: false });
+  await K.until(() => source.studyState(studyUid).failed === 1, "the failure");
+  // A changes() that is under way before the press, and answers after the demand, with the object in it.
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  study.before = async (call) => call === "changes" && held;
+  study.fail(single.sop, { message: "another", retrying: false });
+  await K.tick(20);
+  study.fail(object.sop, { message: "the server did not answer", retrying: false });
+  assert.equal(source.tryAgain(studyUid, stack[0].series), 1);
+  await K.until(() => (study.demands.at(-1) || []).some((item) => item.sop === object.sop), "the demand");
+  study.before = async () => {};
+  release();
+  await K.until(() => source.studyState(studyUid).failures.some((f) => f.sop === single.sop), "the held answer");
+  await K.tick(100);
+  assert.equal(source.instanceState(studyUid, object.sop).state, "arriving", "an answer to a call made before the demand");
+  // A full snapshot after the demand, in which the object is as it was.
+  study.forget();
+  study.arrive(stack[0].sop);
+  await K.until(() => source.instanceState(studyUid, stack[0].sop).state === "complete", "the snapshot");
+  await K.tick(100);
+  assert.equal(source.instanceState(studyUid, object.sop).state, "arriving", "the same, in a full snapshot");
+  // The host's answer.
+  study.fail(object.sop, { message: "still no answer", retrying: false });
+  await K.until(() => source.instanceState(studyUid, object.sop).state === "failed", "the answer");
+  assert.equal(source.instanceState(studyUid, object.sop).error.message, "still no answer");
+  source.close();
+});
+
+test("a storage written for contract 1.0 isn't asked again for what it failed for good", async () => {
+  const { storage, study, studyUid, single } = K.listedStudy();
+  storage.contract = "1.0";
+  const source = openSource(storage, studyUid);
+  await source.ready;
+  study.fail(single.sop, { message: "the server did not answer", retrying: false });
+  await K.until(() => source.studyState(studyUid).failed === 1, "the failure");
+  assert.equal(!!source.studyState(studyUid).failures[0].again, false);
+  assert.equal(source.tryAgain(studyUid), 0);
+  source.close();
+});
+
+test("an image whose header is being corrected is counted among those that are here", async () => {
+  const { storage, study, studyUid, single, objects } = K.listedStudy();
+  for (const object of objects) await study.arrive(object.sop);
+  const source = openSource(storage, studyUid);
+  await source.ready;
+  await K.until(() => source.studyState(studyUid).done);
+  let give;
+  const held = new Promise((resolve) => { give = resolve; });
+  study.before = async (call) => { if (call === "headers") await held; };
+  study.header(single.sop, { ...single.header, "00081030": { vr: "LO", Value: ["CORRECTED"] } });
+  await K.until(() => source.studyState(studyUid).arriving === 1);
+  const { complete, renewing, total } = source.studyState(studyUid);
+  assert.deepEqual([complete, renewing], [total - 1, 1]);
+  give();
+  await K.until(() => source.studyState(studyUid).done);
+  assert.equal(source.studyState(studyUid).renewing, 0);
+});
+
 test("a header that the host says is ready and doesn't give keeps the study from looking complete", async () => {
   const { storage, study, studyUid, objects } = K.listedStudy();
   for (const object of objects) await study.arrive(object.sop);

@@ -49,7 +49,6 @@ let studyArrival = null;
 let layoutState = null;
 // What the host is told of how far the study has come - see src/viewer/load-events.js.
 let loadEvents = null;
-let cacheProgressPinnedOpen = false;
 
 // owner: whoever wrote this status (any object), so it can take back only its own (clearStatusTextOf); any other write,
 // owned or not, makes the status no longer theirs.
@@ -114,39 +113,12 @@ function onStudyUnreadable(event) {
   node.prop("hidden", total === 0);
 }
 
-// The source's connection state (a remote source's "status" events; the WasmSource has none: showLocalSourceStatus).
-function setWsStatus(value) {
-  const node = $("#ws-status");
-  node.removeClass("label-success label-danger label-warning label-default");
-  if (value === "connected") {
-    node.addClass("label-success");
-  } else if (value === "connecting") {
-    node.addClass("label-warning");
-  } else if (value === "idle") {
-    node.addClass("label-default");
-  } else {
-    node.addClass("label-danger");
-  }
-  node.text(value);
-  updateWsStatusTooltip(value);
-}
-
-function updateWsStatusTooltip(statusValue) {
-  const node = $("#ws-status");
-  if (statusValue === "connected") {
-    const averageMs = studySource ? studySource.getAveragePingLatencyMs() : null;
-    node.attr("title", averageMs === null ? "Connected." : `Connected. Avg ping/pong latency: ${averageMs} ms (${studySource.pingLatencySamplesMs.length} samples)`);
-    return;
-  }
-  if (statusValue === "connecting") {
-    node.attr("title", "Connecting... (after a drop, requests still on their way are sent again once connected)");
-    return;
-  }
-  if (statusValue === "idle") {
-    node.attr("title", "Idle - disconnected to save resources. Reconnects on your next action.");
-    return;
-  }
-  node.attr("title", "Disconnected");
+// A remote source's connection ("status" events; the sources over files and a host's storage have none): nothing is
+// said of one that works, is being made or rests until the next request. Only that it's gone.
+function sayConnection(value) {
+  const isGone = !["connected", "connecting", "idle"].includes(value);
+  $("#ws-status").removeClass("label-default").addClass("label-warning").text(isGone ? "No connection to the images" : "")
+    .attr("title", isGone ? "Images that are not here yet can't be fetched until the connection is back." : "").prop("hidden", !isGone);
 }
 
 function getStudyUid() {
@@ -327,37 +299,19 @@ function sourceRelatedStudies(source) {
 
 // Wires what is there from the start, before a study is open (DcmnormViewer.start, src/start.js). Returns what takes it
 // back, for the session's end: the page goes on, so no listener of the viewer stays on its document or window.
-function wirePage() {
+// isLocal: files of this computer will be opened, not a host's source.
+function wirePage({ isLocal = true } = {}) {
   document.addEventListener("dv:study-metadata-changed", onStudyMetadataChanged);
   document.addEventListener("sb:study-unreadable", onStudyUnreadable);
   $(window).on("beforeunload.dvViewer", function () {
     if (studySource) studySource.teardownForUnload();
   });
 
-  $("#cache-progress-trigger").on("click", function (event) {
-    event.preventDefault();
-    event.stopPropagation();
-    cacheProgressPinnedOpen = !cacheProgressPinnedOpen;
-    $("#cache-progress-shell").toggleClass("open", cacheProgressPinnedOpen);
-  });
-
-  $(document).on("click.dvViewer", function () {
-    if (!cacheProgressPinnedOpen) return;
-    cacheProgressPinnedOpen = false;
-    $("#cache-progress-shell").removeClass("open");
-  });
-
-  $("#cache-progress-shell").on("click", function (event) {
-    event.stopPropagation();
-  });
-
-  showLocalSourceStatus();
+  sayLocalFiles(isLocal);
   return function unwirePage() {
     document.removeEventListener("dv:study-metadata-changed", onStudyMetadataChanged);
     document.removeEventListener("sb:study-unreadable", onStudyUnreadable);
     $(window).off(".dvViewer");
-    $(document).off(".dvViewer");
-    cacheProgressPinnedOpen = false;
     statusTextOwner = null;
     unreadableByStudy.clear();
   };
@@ -448,11 +402,11 @@ function followDateFormat(mine) {
   DVDocumentsWindow.refresh();
 }
 
-// A source without a connection: the status label says where the images come from. A host's storage needs none: what
-// hasn't arrived is said where it is missing (study-arrival.js).
-function showLocalSourceStatus(storage) {
-  $("#ws-status").removeClass("label-success label-danger label-warning").addClass("label-default").text(storage ? "" : "Local files")
-    .attr("title", storage ? "" : "Images are read from files on this computer. Nothing is uploaded.").prop("hidden", !!storage);
+// Where the images come from, for files of this computer. What hasn't arrived from a host's storage is said where it is
+// missing (study-arrival.js).
+function sayLocalFiles(isLocal) {
+  $("#ws-status").removeClass("label-warning").addClass("label-default").text(isLocal ? "Local files" : "")
+    .attr("title", isLocal ? "Images are read from files on this computer. Nothing is uploaded." : "").prop("hidden", !isLocal);
 }
 
 // Builds the viewer over `source` (a StudySource: the WasmSource, or a host's) and opens `studyUid` (else the study
@@ -474,14 +428,13 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
   session = mine;
   const ofSession = DV.sessionSource(source);
   studySource = ofSession.source;
-  showLocalSourceStatus(studySource.kind === "storage");
+  sayLocalFiles(studySource.kind === "wasm");
   // A host-set clientConfig stays as it is; the default gets what the sink can store.
   const configOfHost = clientConfig !== VIEWER_CLIENT_CONFIG;
   if (!configOfHost) {
     clientConfig = viewerClientConfig(DV.DcmnormViewer ? DV.DcmnormViewer.sink() : null);
   }
-  studySource.on("status", (value) => setWsStatus(value));
-  studySource.on("ping", () => updateWsStatusTooltip("connected"));
+  studySource.on("status", sayConnection);
   studySource.on("ready", () => {
     if (studyStore) studyStore.runQueue().catch((error) => {
       console.warn("[viewer] prefetch queue resume failed", error && error.message ? error.message : error);
@@ -491,6 +444,7 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
     });
   });
   studyStore = new DV.StudyStore(studySource);
+  DV.diagnostics = new DV.Diagnostics({ studyStore, source: studySource });
   seriesPanel = new DV.SeriesPanel(studyStore, "#studies-accordion");
   // The toolbar row: what does not fit goes into More tools.
   DV.toolbarOverflow = new DV.ToolbarOverflow({ root: DV.byId("patient-info-bar"), win: window });
@@ -623,6 +577,7 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
       () => loadEvents && loadEvents.close(),
       () => hangingController && hangingController.close(),
       () => DV.toolbarOverflow && DV.toolbarOverflow.destroy(),
+      () => DV.diagnostics.close(),
       () => source && typeof source.close === "function" && source.close(),
       () => viewportGrid && viewportGrid.destroy(),
       () => studyStore && studyStore.close(),
@@ -642,7 +597,7 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
     openStudyUid = "";
     studySource = studyStore = seriesPanel = viewportGrid = surfaceManager = hangingController = layoutState = studyArrival = null;
     loadEvents = null;
-    DV.toolbarOverflow = null;
+    DV.toolbarOverflow = DV.diagnostics = null;
     return windows;
   }
 }
@@ -679,9 +634,9 @@ if (DV.studyViews) {
     },
   });
   DV.studyViews.register({
-    name: "the progress of loading",
-    shows: ["#cache-progress-table"],
-    reread: ({ studyStore }) => studyStore.renderCacheProgressUi(),
+    name: "diagnostics",
+    shows: ["#diagnostics-table"],
+    reread: () => DV.diagnostics && DV.diagnostics.paint(),
   });
   DV.studyViews.register({
     name: "the windows on other screens",

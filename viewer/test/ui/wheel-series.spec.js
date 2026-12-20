@@ -140,7 +140,7 @@ async function openHung(page, dir, names) {
   await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
   await page.evaluate(() => window.__station && window.DcmnormViewer.start({ station: window.__station }) && 0);
   await openFolder(page, dir);
-  await expect(page.locator(".viewport-pane.active .hud-quality")).toHaveText(/lossless|lossy/i, { timeout: 30000 });
+  await expect(page.locator(".viewport-pane.active")).toHaveAttribute("data-picture", /./, { timeout: 30000 });
 }
 
 // What the reader does to see the open study's series `index` in the active pane, which shows the other one of two.

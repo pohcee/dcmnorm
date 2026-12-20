@@ -10,7 +10,7 @@ const OWN = `
   <div id="patient-info-bar"><span id="patient-info-meta">own</span><span id="status-text">own</span><span id="ws-status">own</span></div>
   <div id="studies-accordion">own</div><ul id="protocol-select-menu"><li>own</li></ul>
   <div id="viewport-grid" class="viewport-grid"><div class="viewport-pane viewport-area">own</div></div>
-  <div id="local-start">own</div><div id="unreadable-status">own</div><div id="cache-progress-shell">own</div>`;
+  <div id="local-start">own</div><div id="unreadable-status">own</div><div id="diagnostics-panel">own</div>`;
 
 const STAGES = ["connect", "metadata", "prior", "render"];
 

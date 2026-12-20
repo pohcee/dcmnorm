@@ -128,9 +128,19 @@ export class Demand {
       const list = this.order(studyUid, all);
       if (!list) continue;
       const text = JSON.stringify(list);
-      if (text !== (this._said.get(studyUid) || "[]")) this.send(studyUid, list);
+      if (text !== (this._said.has(studyUid) ? this._said.get(studyUid) : "[]")) this.send(studyUid, list);
       this._said.set(studyUid, text);
     }
+  }
+
+  /**
+   * Says it again soon for `studyUid`, with the view it has (or none): something that isn't of the view changed what the
+   * host is to bring. The list is sent even if it is the one said last.
+   */
+  again(studyUid) {
+    if (this.closed) return;
+    this._said.set(studyUid, "");
+    this.want(this._view || (() => ({ panes: [] })));
   }
 
   /** Nothing is wanted any more. */

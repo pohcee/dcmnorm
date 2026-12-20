@@ -58,11 +58,14 @@ export interface MountOptions {
 }
 
 export interface ViewerSession {
-  /** "1.0". */
+  /** "1.1". */
   readonly contract: string;
   /** `false`: this browser can't run the viewer; the page says so. */
   readonly supported: boolean;
-  /** Once a study is open (of a storage: laid out, images may still be missing). Rejects when it can't be opened, or with an AbortError when the session is closed first. */
+  /**
+   * Once a study is open (of a storage: laid out, images may still be missing). Rejects when it can't be opened, or with an
+   * AbortError when the session is closed first. After the reader's "Try again" it is another promise, the new opening's.
+   */
   readonly opened: Promise<{ studyUid: string }>;
   /** The session has ended and the element is empty. Returns what takes the listener off. */
   on(event: "closed", listener: (event: { reason: ClosedReason }) => void): () => void;

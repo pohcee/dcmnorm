@@ -31,7 +31,7 @@ async function open(page, options = {}) {
 }
 // An image in the active pane, whichever tab the sidebar has open.
 const expectPaneImage = (page) =>
-  expect(pane(page).locator(".hud-quality")).toHaveText(/lossless/i, { timeout: 30000 });
+  expect(pane(page)).toHaveAttribute("data-picture", /^(full|reduced)$/, { timeout: 30000 });
 async function openStack(page) {
   const index = await page.evaluate((study) => {
     const { seriesList } = globalThis.DV.studyStore.getEntry(study);
@@ -42,7 +42,7 @@ async function openStack(page) {
     [FIRST, index],
   );
   await expect(subtitle(page)).toContainText("/12");
-  await expect(pane(page).locator(".hud-quality")).toHaveText(/lossless/i);
+  await expect(pane(page)).toHaveAttribute("data-picture", /^(full|reduced)$/);
 }
 
 async function paneMenu(page) {
@@ -78,7 +78,7 @@ async function twoStudies(page) {
     await grid.activateSeriesInPane(1, other, ct(await studyStore.getOrLoadStudy(other)));
     if (!grid.paneLink.enabled) grid.paneLink.setEnabled(true);
   }, FIRST);
-  await expect(pane(page, 1).locator(".hud-quality")).toHaveText(/lossless/i);
+  await expect(pane(page, 1)).toHaveAttribute("data-picture", /^(full|reduced)$/);
   await page.evaluate(() => globalThis.DV.viewportGrid.setActiveIndex(1));
 }
 // An entry of the second pane's Registration menu.
@@ -256,7 +256,7 @@ test.describe("config", () => {
     const [first, second] = await corner("top-left").evaluate((el) => [el.children[0].className, el.children[1].className]);
     expect(first).toContain("hud-windowlevel");
     expect(second).toContain("hud-title");
-    for (const gone of [".hud-subtitle", ".hud-zoom", ".hud-quality"]) {
+    for (const gone of [".hud-subtitle", ".hud-zoom"]) {
       await expect(pane(page).locator(gone)).toBeHidden();
     }
     // A moved value still opens its menu.
@@ -265,7 +265,7 @@ test.describe("config", () => {
     await page.keyboard.press("Escape");
     // A pane made later is the same.
     await page.evaluate(() => globalThis.DV.viewportGrid.setLayout("1x2"));
-    await expect(pane(page, 1).locator(".hud-quality")).toBeHidden();
+    await expect(pane(page, 1).locator(".hud-zoom")).toBeHidden();
     await configure(page, { overlay: [{ corner: "tr", fields: ["image"] }], dateFormat: "MM/DD/YYYY" });
     await expect(corner("top-right").locator(".hud-subtitle")).toBeVisible();
     await expect(pane(page).locator(".hud-field")).toHaveCount(0);
@@ -726,15 +726,9 @@ test.describe("what a hidden tool leaves on the panes", () => {
     await expect(page.locator(".vp-ctx-menu").first()).toBeVisible();
   });
 
-  test("an image with loss says so, also where the overlay leaves the quality out", async ({ page }) => {
-    await open(page, { config: { overlay: [] } });
-    const quality = pane(page).locator(".hud-quality");
-    await expect(quality).toBeHidden();
-    await quality.evaluate((el) => {
-      el.classList.replace("hud-quality-lossless", "hud-quality-lossy");
-      el.textContent = "LOSSY";
-    });
-    await expect(quality).toBeVisible();
+  test("nothing on an image says lossy or lossless, whatever it is", async ({ page }) => {
+    await open(page);
+    await expect(pane(page)).not.toContainText(/loss/i);
   });
 });
 

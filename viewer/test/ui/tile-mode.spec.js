@@ -223,7 +223,7 @@ test("an image with an overlay plane shows its overlay in a tile, and is rendere
     await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
     await openFolder(page, dir);
     await expect(page.locator("#local-start")).toBeHidden({ timeout: 30000 });
-    await expect(page.locator(".viewport-pane.active .hud-quality")).toHaveText(/lossless|lossy/i, { timeout: 30000 });
+    await expect(page.locator(".viewport-pane.active")).toHaveAttribute("data-picture", /./, { timeout: 30000 });
     await page.evaluate(() => {
       window.__asked = [];
       const source = DV.viewportGrid.activeController.source;
@@ -299,7 +299,7 @@ test("a rendered cell's last render is forgotten once it is off screen and its t
     await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
     await openFolder(page, dir);
     await expect(page.locator("#local-start")).toBeHidden({ timeout: 30000 });
-    await expect(page.locator(".viewport-pane.active .hud-quality")).toHaveText(/lossless|lossy/i, { timeout: 30000 });
+    await expect(page.locator(".viewport-pane.active")).toHaveAttribute("data-picture", /./, { timeout: 30000 });
     expect(await page.evaluate(() => DV.viewportGrid.activeController.setTileGrid("1x2"))).toBe(true);
     await page.evaluate(() => DV.viewportGrid.activeController.tileMode._idleForTest());
     const first = await page.evaluate(() => [...DV.viewportGrid.activeController.tileMode._rendered.keys()]);
@@ -822,7 +822,7 @@ test("a rendered tile keeps its image's own geometry when the render's bitmap ha
     }
     await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
     await openFolder(page, dir);
-    await expect(page.locator(".viewport-pane.active .hud-quality")).toHaveText(/lossless|lossy/i, { timeout: 30000 });
+    await expect(page.locator(".viewport-pane.active")).toHaveAttribute("data-picture", /./, { timeout: 30000 });
     // The source's render comes back 64 x 128 (as a 64 px floor can make it): the image is still 64 x 64.
     await page.evaluate(() => {
       const source = DV.viewportGrid.activeController.source;
@@ -851,10 +851,10 @@ test("a rendered tile keeps its image's own geometry when the render's bitmap ha
   }
 });
 
-test("the quality badge of tiles drawn from the source's JPEG render is 8-bit, and of full textures lossless", async ({ page }) => {
+test("tiles drawn from the source's JPEG render are told from tiles of the stored values", async ({ page }) => {
   await openPhantom(page);
   await page.evaluate(() => DV.viewportGrid.activeController.setTileGrid("2x2"));
-  await expect(page.locator(".viewport-pane.active .hud-quality")).toHaveText(/^lossless/i);
+  await expect(page.locator(".viewport-pane.active")).toHaveAttribute("data-picture", /^(full|reduced)$/);
   const F = await import(path.join(__dirname, "../fixtures.mjs"));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dv-tile-quality-"));
   try {
@@ -864,10 +864,10 @@ test("the quality badge of tiles drawn from the source's JPEG render is 8-bit, a
     }
     await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
     await openFolder(page, dir);
-    await expect(page.locator(".viewport-pane.active .hud-quality")).toHaveText("LOSSY (8-BIT)", { timeout: 30000 });
+    await expect(page.locator(".viewport-pane.active")).toHaveAttribute("data-picture", "rendered", { timeout: 30000 });
     expect(await page.evaluate(() => DV.viewportGrid.activeController.setTileGrid("1x2"))).toBe(true);
     await expect(page.locator(".viewport-pane.active .tile-labels .tile-label")).toHaveCount(2);
-    await expect(page.locator(".viewport-pane.active .hud-quality")).toHaveText("LOSSY (8-BIT)");
+    await expect(page.locator(".viewport-pane.active")).toHaveAttribute("data-picture", "rendered");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

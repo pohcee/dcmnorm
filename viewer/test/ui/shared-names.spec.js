@@ -44,7 +44,7 @@ test("two axial series 40 degrees apart fuse", async ({ page }, testInfo) => {
   }
   await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
   await openFolder(page, dir);
-  await expect(page.locator(".hud-quality").first()).toHaveText(/lossless/i, { timeout: 30000 });
+  await expect(page.locator(".viewport-pane").first()).toHaveAttribute("data-picture", /^(full|reduced)$/, { timeout: 30000 });
   const mode = () => page.evaluate(() => DV.viewportGrid.activeController._currentDisplayMode);
   await expect.poll(mode, { timeout: 30000 }).toBe("client");
   const fused = await page.evaluate(async () => {

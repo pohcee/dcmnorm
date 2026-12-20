@@ -89,7 +89,7 @@ async function screens(page, { images, volume }) {
     }, { timeout: 15000, intervals: [250] }).toBe(true);
     shots[name] = last;
   };
-  await expect(page.locator("#viewer .hud-quality").first()).toHaveText(/lossless/i, { timeout: 30000 });
+  await expect(page.locator("#viewer .viewport-pane").first()).toHaveAttribute("data-picture", /^(full|reduced)$/, { timeout: 30000 });
   await take("image 1");
   for (let i = 2; i <= images; i += 1) {
     await page.evaluate(() => window.__s.scroll());
@@ -152,7 +152,7 @@ test("assets that come while the study is open: what is shown stays, and what is
     s.study.withdraw(sop);
     await s.open();
   }, moved[0].sop);
-  await expect(page.locator("#viewer .hud-quality").first()).toHaveText(/lossless/i, { timeout: 30000 });
+  await expect(page.locator("#viewer .viewport-pane").first()).toHaveAttribute("data-picture", /^(full|reduced)$/, { timeout: 30000 });
   await expect.poll(() => page.evaluate(() => globalThis.DV.viewportGrid.controllers[0].showsItsContent)).toBe(true);
   // The whole first series has been decoded, from its files.
   await expect.poll(async () => (await decodeJobs(page)).frame).toBeGreaterThanOrEqual(grey.objects.length);
@@ -211,7 +211,7 @@ for (const times of [1, 8]) {
       };
       await s.open();
     }, times);
-    await expect(page.locator("#viewer .hud-quality").first()).toHaveText(/lossless/i, { timeout: 45000 });
+    await expect(page.locator("#viewer .viewport-pane").first()).toHaveAttribute("data-picture", /^(full|reduced)$/, { timeout: 45000 });
     await expect.poll(() => page.evaluate(() => globalThis.DV.viewportGrid.controllers[0].showsItsContent), { timeout: 15000 }).toBe(true);
     expect(await page.evaluate(() => [window.__s.refused, window.__s.study.prepared.asked.some((key) => key.kind === "index"), window.__s.level() !== null])).toEqual([times, true, true]);
     expect(errors.filter((text) => /WorkerReadable/.test(text))).toEqual([]);
@@ -249,7 +249,7 @@ const showsThere = (page) => expect.poll(() => page.evaluate(() => !!window.__s.
 
 test("on another screen: a series comes from what was prepared, without a file or a decode call", async ({ page }) => {
   const other = await onTwoScreens(page);
-  await expect(page.locator("#viewer .hud-quality").first()).toHaveText(/lossless/i, { timeout: 30000 });
+  await expect(page.locator("#viewer .viewport-pane").first()).toHaveAttribute("data-picture", /^(full|reduced)$/, { timeout: 30000 });
   const clip = await page.evaluate(() => window.__s.all.at(-1).sop);
   expect(await page.evaluate(() => window.__s.there().getSelectedImageInstance().sopInstanceUID)).toBe(clip);
   expect(await page.evaluate(() => window.__s.other.level(0))).not.toBeNull();

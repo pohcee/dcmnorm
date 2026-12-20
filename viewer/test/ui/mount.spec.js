@@ -14,7 +14,7 @@ test.describe("mount", () => {
       const opened = await window.__host.open({ branding: { name: "Host View" } });
       return { ...opened, contract: window.__host.session.contract, supported: window.__host.session.supported };
     });
-    expect(got).toEqual({ studyUid: "1.2.826.0.1.3680043.10.1512.1", contract: "1.0", supported: true });
+    expect(got).toEqual({ studyUid: "1.2.826.0.1.3680043.10.1512.1", contract: "1.1", supported: true });
     await expectImage(page);
     await expect(page.locator("#viewer [data-dv-brand=name]")).toHaveText("Host View");
     await expect(page).toHaveTitle("A host"); // the page's title is the host's

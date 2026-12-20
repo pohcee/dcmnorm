@@ -26,7 +26,8 @@
  *   wsReady, requestCount, lastRequestId, stackSlabBytes, stackSlabMinBytes, bytesReceived, pingLatencySamplesMs
  *                                    (read-only, live)
  *   studyState(studyUid), instanceState(studyUid, sopUid), contentVersion(studyUid, seriesUid, sopUid?), arrived(studyUid,
- *   sopUid, frameIndex?), demand(items), related(studyUid), on("studychanged" | "revoked", fn)
+ *   sopUid, frameIndex?), demand(items), tryAgain(studyUid, seriesUid?), related(studyUid), on("studychanged" |
+ *   "revoked", fn)
  *                                    optional, together (the storage source has them): a study that is still arriving
  *                                    (src/viewer/study-arrival.js). instanceState: {state, error?,
  *                                    headed, local?}; headed false: what its metadata says isn't its current header;
