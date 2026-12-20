@@ -1309,7 +1309,13 @@
 
   // The store has answered after all: the line doesn't say so any longer.
   function dropCopyNote(c) {
-    if (ctx !== c || c.unanswered.size || !NO_COPY.test(c.status)) return;
+    if (ctx !== c || c.unanswered.size) return;
+    // A save that runs holds its own line (sayDone): the note goes from that one; the line shown now is left alone.
+    if (c.doneLine != null) {
+      c.doneLine = c.doneLine.replace(NO_COPY, "");
+      return;
+    }
+    if (!NO_COPY.test(c.status)) return;
     const failed = c.status === c.failedLine;
     setStatus(c, c.status.replace(NO_COPY, ""));
     if (failed) c.failedLine = c.status;
@@ -1923,7 +1929,8 @@
 
   // The status line still says what failed: as it is now.
   function renewLine(c) {
-    if (ctx !== c || !c.failedLine || c.status !== c.failedLine) return;
+    // While a save runs its own line comes when it is done (as tellSeveral).
+    if (ctx !== c || c.saving || !c.failedLine || c.status !== c.failedLine) return;
     const open = unsettled(c);
     const waiting = open.filter(Outbox.onItsWay).length;
     if (open.length > waiting) sayFailed(c);

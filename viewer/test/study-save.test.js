@@ -5700,6 +5700,33 @@ test("\"no copy is kept\" goes from the status line once a slow draft store has 
   v.close();
 });
 
+// The line of a save stays when a slow draft store of an earlier save answers while this one ends. When that is depends
+// on timing: the answer comes 0 to 12 ms after the second save's store returned.
+for (const ms of Array.from({ length: 13 }, (_, i) => i)) {
+  test(`a slow draft store answering during a later save's end leaves that save's line (${ms} ms)`, async () => {
+    const sink = queueSink();
+    const { saveDraft, store } = sink;
+    const v = await withParts({ sink, draftWaitMs: 20 });
+    let answer;
+    const gate = new Promise((r) => (answer = r));
+    sink.saveDraft = async (...args) => (await gate, saveDraft(...args));
+    await WAYS["a saved image"].make(v);
+    assert.match(v.status.at(-1), /^Saving 1 object.*no copy is kept/);
+    sink.store = async (...args) => {
+      const res = await store(...args);
+      setTimeout(answer, ms);
+      return res;
+    };
+    v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+    v.add({ id: "b", sop: SOP().mr, series: SER().mr });
+    await v.SS.save();
+    await until(() => !/no copy/.test(v.SS.state().status), "the draft store to answer");
+    assert.equal(v.SS.state().status, "Saving 2 objects...", v.status.join(" | "));
+    assert.equal(v.SS.state().queued, 3, v.status.join(" | "));
+    v.close();
+  });
+}
+
 // ---- windows of one person, on one study and one draft
 // ----------------------------------------------------------------
 
