@@ -4247,7 +4247,7 @@ test("what closing would lose: unsaved work is named, queued work isn't", async 
   v.close();
   const plain = await viewer({ sink: { kind: "host", capabilities: new Set(["gsps"]), store: async () => ({ stored: [], failed: [] }) } });
   plain.add({ id: "a", sop: SOP().ct1, series: SER().ct });
-  assert.match(plain.SS.unsavedText(), /^1 change isn't saved. Closing loses it/);
+  assert.match(plain.SS.unsavedText(), /^1 change isn't saved. Leaving loses it/);
   plain.close();
 });
 
@@ -5072,7 +5072,7 @@ for (const [what, silence] of Object.entries({
         assert.match(v.status.at(-1), queues ? /^Saving .*no copy .* kept on this computer.*keep the viewer open/ : /^Saved .*no copy .* kept on this computer/, name);
         if (queues) {
           for (const sop of lastUids(v)) sink.tell(sop, "failed", "full");
-          assert.match(v.SS.unsavedText(), /Closing loses/, name);
+          assert.match(v.SS.unsavedText(), /Leaving loses/, name);
           assert.match(v.status.at(-1), /keep the viewer open/, name);
           await Promise.race([v.SS.save(), tick(3000).then(() => assert.fail("the second save ends"))]);
           assert.equal(sink.calls.length, 2, name);

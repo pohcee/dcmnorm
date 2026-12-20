@@ -2387,7 +2387,7 @@
 
   const totalOf = (dirty) => dirty.measurements + (dirty.keyImages ? 1 : 0) + (dirty.report ? 1 : 0) + (dirty.objects || 0);
 
-  // What closing the viewer would leave unsaved, for the question before it; "" when there is nothing: what is queued is safe. With
+  // What leaving the study would leave unsaved, for the question before it; "" when there is nothing: what is queued is safe. With
   // `onlyLost`: "" too when all of it is kept as a draft.
   function unsavedText({ onlyLost = false } = {}) {
     const c = ctx;
@@ -2399,7 +2399,11 @@
     if (c.saving || c.sending.size) said.push("Your work is being saved.");
     else if (n && (lost || !onlyLost)) {
       const it = n === 1 ? "it" : "them";
-      said.push(`${plural(n, "change")} ${n === 1 ? "isn't" : "aren't"} saved. ${lost ? `Closing loses ${it}: no draft can be kept.` : `A draft keeps ${it} for the next time the study is opened.`}`);
+      const error = c.lastError && c.lastError.kind === "draft" ? c.lastError.error : null;
+      const gone = error && error.code === "DV_DRAFT_TIMEOUT"
+        ? `The draft store hasn't answered: leaving may lose ${it}.`
+        : `Leaving loses ${it}: no draft can be kept.`;
+      said.push(`${plural(n, "change")} ${n === 1 ? "isn't" : "aren't"} saved. ${lost ? gone : `A draft keeps ${it} for the next time the study is opened.`}`);
     }
     const held = heldText([...parts.values()]);
     if (held) said.push(`${held}.`);
@@ -3283,31 +3287,6 @@
       // Another user's unsaved work held on the page (not this user's, never saved as theirs): part name -> whose.
       held: c ? heldNow() : {},
     };
-  }
-
-  // What leaving the study would leave unsaved, for the question before it; "" when there is nothing. With `onlyLost`: ""
-  // too when all of it is kept as a draft.
-  function unsavedText({ onlyLost = false } = {}) {
-    const c = ctx;
-    if (!c || !c.offered) return "";
-    const { dirty, saving } = state();
-    const n = dirty.measurements + (dirty.keyImages ? 1 : 0) + (dirty.report ? 1 : 0);
-    const lost = !canDraft(c) || c.unavailableShown || !!(c.lastError && c.lastError.kind === "draft");
-    const said = [];
-    if (saving) said.push("Your work is being saved.");
-    else if (n && (lost || !onlyLost)) {
-      const one = n === 1;
-      const kept = `A draft keeps ${one ? "it" : "them"} for the next time the study is opened.`;
-      const error = c.lastError && c.lastError.kind === "draft" ? c.lastError.error : null;
-      const silent = !!error && error.code === "DV_DRAFT_TIMEOUT";
-      const gone = silent
-        ? `The draft store hasn't answered: leaving may lose ${one ? "it" : "them"}.`
-        : `Leaving loses ${one ? "it" : "them"}: no draft can be kept.`;
-      said.push(`${plural(n, "change")} ${one ? "isn't" : "aren't"} saved. ${lost ? gone : kept}`);
-    }
-    const held = heldText([...parts.values()]);
-    if (held) said.push(`${held}.`);
-    return said.join(" ");
   }
 
   function close() {
