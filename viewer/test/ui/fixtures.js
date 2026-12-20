@@ -6,6 +6,7 @@
 // page.goto() and reload() of the viewer's own page wait until its start screen is there, or what it says instead: the
 // browser's load event doesn't wait for the viewer's scripts, which are loaded before their elements are on the page.
 // With a waitUntil of the test's own they don't wait.
+// DV_UITEST_CPU_THROTTLE (below) slows the pages' CPU down.
 const path = require("node:path");
 const { test: base, expect } = require("@playwright/test");
 
@@ -32,9 +33,20 @@ function waitForOwnPage(page) {
   }
 }
 
+// DV_UITEST_CPU_THROTTLE=4: every page of the test runs with its CPU slowed down that many times (Chromium's CDP
+// Emulation.setCPUThrottlingRate), to bring out what depends on timing.
+async function throttle(page) {
+  const rate = Number(process.env.DV_UITEST_CPU_THROTTLE);
+  if (!(rate > 1)) return;
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setCPUThrottlingRate", { rate });
+}
+
 const test = base.extend({
   page: async ({ page }, use) => {
     waitForOwnPage(page);
+    await throttle(page);
+    page.context().on("page", (other) => throttle(other).catch(() => {}));
     const F = await import(path.join(__dirname, "../fixtures.mjs"));
     await page.addInitScript(`window.__dvTest = Object.freeze({ slideTileColour: ${F.slideTileColour.toString()} });`);
     await use(page);

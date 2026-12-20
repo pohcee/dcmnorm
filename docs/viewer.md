@@ -40,6 +40,8 @@ Tests:
 - `npm test`: the node tests.
 - `npm run test:ui`: the Playwright tests, in Chromium.
 - `DV_UITEST_SITE=dist/site npm run test:ui`: the Playwright tests against a built site.
+- `DV_UITEST_CPU_THROTTLE=4 npm run test:ui -- ...`: the pages run with their CPU slowed down 4 times (Chromium's CPU
+  throttling), to bring out what depends on timing.
 - `DV_CONFORMANCE=all npm run test:ui -- test/ui/conformance.spec.js`: the conformance suite over every right and every
   faulty storage there is, each with every case (6 to 9 minutes). Without the variable a run has the right storages, each
   with the cases that its habit can touch, and each fault that the viewer is needed to find, with its own case. No workflow
@@ -1311,6 +1313,8 @@ written at all, the save goes on and the status line says to keep the viewer ope
 doesn't answer is waited for at most 5 seconds: the save goes on and ends, and the status line says that no copy is kept on this
 computer. What the store does when it answers later still counts. A draft of a newer version of the viewer (`v` above 2) is neither read, replaced nor
 removed: the status line says so, and unsaved work lasts only for the page.
+The status line says "Saved" only once the whole save is done, the draft written last included: from then on closing the
+viewer asks nothing about that save.
 
 **Who saved it.** Each object carries the user's name (see Identity above) in the private block that DICOM keeps for the
 writer: creator `DCMNORM VIEWER` at `(0099,0020)`, so the records are at `(0099,2010)` and the supersede marker at

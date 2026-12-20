@@ -4071,6 +4071,36 @@ test("another application's measurements are nobody's unsaved work, and no save 
   v.close();
 });
 
+// The status line says a save is done only when closing would no longer ask about it (the draft is written last).
+test("the status line says Saved only once the save is done: closing asks nothing then", async () => {
+  let hold = null;
+  let open;
+  const sink = fakeSink({ saveDraft: () => hold });
+  const store = sink.store;
+  // The draft writes after the objects are stored are held.
+  sink.store = async (...args) => {
+    const res = await store(...args);
+    hold = new Promise((r) => (open = r));
+    return res;
+  };
+  const v = await viewer({ sink });
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  await tick(20);
+  const saving = v.SS.save();
+  for (let i = 0; i < 50 && !hold; i += 1) await tick(5);
+  await tick(50);
+  assert.ok(hold && sink.calls.length, "stored, the draft held");
+  for (const line of v.status.filter((t) => /^Saved/.test(t))) {
+    assert.equal(v.SS.unsavedText(), "", `"${line}" while closing still asks`);
+  }
+  open();
+  hold = null;
+  await saving;
+  assert.match(v.status.at(-1), /^Saved 1 object/);
+  assert.equal(v.SS.unsavedText(), "");
+  v.close();
+});
+
 test("what closing would lose: unsaved work is named, queued work isn't", async () => {
   const v = await withParts();
   assert.equal(v.SS.unsavedText(), "");

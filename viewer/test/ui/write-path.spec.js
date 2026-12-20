@@ -45,6 +45,9 @@ async function reload(page) {
 const badge = (page) => page.locator("#dv-save-badge");
 const saveButton = (page) => page.locator("#dv-btn-save");
 const prThumbs = (page) => page.locator(".thumb-item .thumb-modality", { hasText: /^PR$/ });
+// The save is done: closing the viewer would ask nothing about it.
+const closeAsksNothing = (page) =>
+  expect.poll(() => page.evaluate(() => DVStudySave.unsavedText())).toBe(""); // eslint-disable-line no-undef
 const dirtyTotal = (page) => page.evaluate(() => { const d = DVStudySave.state().dirty; return d.measurements + (d.keyImages ? 1 : 0) + (d.report ? 1 : 0); });
 
 test.describe("write path: Save", () => {
@@ -129,6 +132,7 @@ test.describe("write path: Save", () => {
     const one = await addLength(page);
     await saveButton(page).click();
     await expect(page.locator("#status-text")).toContainText("Saved 1 object");
+    await closeAsksNothing(page);
     const [first] = await opfsFiles(page, FOLDER);
     await page.evaluate(() => window.__session.close());
     const bytes = await takeAway(first);
@@ -138,6 +142,7 @@ test.describe("write path: Save", () => {
     expect(await shown()).toEqual([[two.id, false]]);
     await saveButton(page).click();
     await expect(page.locator("#status-text")).toContainText("Saved 1 object");
+    await closeAsksNothing(page);
     await page.evaluate(() => window.__session.close());
     await putBack(first, bytes);
 
@@ -937,6 +942,7 @@ test.describe("write path: what is on its way to the server", () => {
     await expect(badge(page)).toHaveText("");
     const [sop] = await given(page);
     expect(await inStudy(page, sop)).toBe(1);
+    await closeAsksNothing(page);
     expect(await page.evaluate(() => window.__s.session.close())).toBe(true); // nobody is asked: it is safe
     await page.evaluate(() => window.__s.begin());
     await expect(note(page)).toHaveText("Saving...");

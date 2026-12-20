@@ -190,6 +190,7 @@
   // Of the study `c`: nothing once it is closed (the status line is the page's, or the next study's).
   function setStatus(c, text) {
     if (!c || ctx !== c) return;
+    c.doneLine = null; // a later line wins over the one a save holds back
     ctx.status = text;
     statusCount += 1;
     ctx.statusSeq = statusCount;
@@ -199,6 +200,14 @@
       /* a status line that throws: the state still has it */
     }
     notify();
+  }
+
+  // The line that ends a save is shown when the save is done (settle): until then closing the viewer would still ask,
+  // so the status line may not say it is saved. Outside a save it is shown at once.
+  function sayDone(c, text) {
+    if (!c || ctx !== c) return;
+    if (c.saving) c.doneLine = text;
+    else setStatus(c, text);
   }
 
   function defaultSetStatus(text) {
@@ -2339,7 +2348,9 @@
     // What is left (downloaded objects are not in the study's folder: flagged until they are), or the user's entry cleared.
     const said = noCopyNote(c);
     await inTime(c, writeDraft(c));
-    if (ctx === c && !said && noCopyNote(c)) setStatus(c, c.status + noCopyNote(c));
+    if (ctx !== c || said || !noCopyNote(c)) return;
+    if (c.doneLine != null) c.doneLine += noCopyNote(c);
+    else setStatus(c, c.status + noCopyNote(c));
   }
 
   async function runSave(c, only) {
@@ -2362,7 +2373,7 @@
       const result = emptyResult({
         skipped: [...selected.flatMap((p) => (dirtyOf(p).unsavable ? skippedOf(p) : [])), ...waiting()],
       });
-      setStatus(c, describe(c, result, verbOf(c.sink)));
+      sayDone(c, describe(c, result, verbOf(c.sink)));
       await finishDraft(c);
       return result;
     }
@@ -2402,7 +2413,7 @@
       const refused = heldOnly();
       if (refused) return refused;
       const result = emptyResult({ skipped: waiting() });
-      setStatus(c, describe(c, result, verbOf(c.sink)));
+      sayDone(c, describe(c, result, verbOf(c.sink)));
       await finishDraft(c);
       return result;
     }
@@ -2531,7 +2542,7 @@
     const { now: asItIs, late } = sinceAnswered(c, res.queued, result);
     let text = describe(c, asItIs, verbOf(c.sink)) + note + (looseNote(c) || noCopyNote(c));
     if (buildError) text += `; ${buildError.kind} could not be built (${msg(buildError.error)})`;
-    setStatus(c, text);
+    sayDone(c, text);
     if (late) sayFailed(c);
     await finishDraft(c);
     return result;
@@ -2568,6 +2579,7 @@
   // a save ran waits there, so records are never released under a save that is storing them).
   function settle(c) {
     c.saving = false;
+    if (c.doneLine != null) setStatus(c, c.doneLine);
     tellSeveral(c, true);
     for (const wake of c.idleWaiters.splice(0)) wake();
   }
@@ -2661,7 +2673,7 @@
     c.lastError = null;
     noteFailures(c, encoded, failed, sup, []);
     const { now, late } = sinceAnswered(c, res.queued, { stored: res.stored, failed, skipped: [] });
-    setStatus(c, describe(c, now, verbOf(c.sink)) + note + (looseNote(c) || noCopyNote(c)));
+    sayDone(c, describe(c, now, verbOf(c.sink)) + note + (looseNote(c) || noCopyNote(c)));
     if (late) sayFailed(c);
     await finishDraft(c); // the objects themselves are kept until they are at the server
     return { stored: res.stored, ...queued, failed };
@@ -3083,6 +3095,7 @@
       newerShown: false,
       expired: false, // the stored draft has an entry of which nothing is left to keep
       readingAgain: false, // showStudyAgain runs
+      doneLine: null, // the line that ends the save that runs, shown when it is done (sayDone)
       // The objects in force beside others that the reader was told of.
       toldSeveral: new Set(),
       // The registrations in force that the reader has seen, or was told of: a new one of the pair replaces them.
