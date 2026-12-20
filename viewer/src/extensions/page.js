@@ -442,7 +442,7 @@ const api = {
     mine.registry = createRegistry({
       view: {
         ...view,
-        open: (reference, signal) => ofStudy(false, () => view.open(reference, signal)),
+        open: (reference, signal, onMissing) => ofStudy(false, () => view.open(reference, signal, onMissing)),
         capture: (pane) => ofStudy(null, () => view.capture(pane)),
       },
       viewerKey: (key) => viewerConfig.commandOf(key),

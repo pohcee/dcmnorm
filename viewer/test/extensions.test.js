@@ -534,3 +534,22 @@ test("view.open is told when the one who asked is gone", async () => {
   reg.close();
   assert.equal(signal.aborted, true);
 });
+
+test("view.open tells what of a saved view it couldn't restore, to the one who asked, while it is on", async () => {
+  let ctx;
+  const told = [];
+  const view = {
+    open: async (reference, signal, onMissing) => {
+      onMissing(["zoom"]);
+      return true;
+    },
+  };
+  const { log } = await started([extension("host.a", (given) => void (ctx = given))], { view });
+  const { open } = ctx.session.view;
+  assert.equal(await open({}, { onMissing: (parts) => told.push(parts) }), true);
+  assert.deepEqual(told, [["zoom"]]);
+  assert.equal(await open({}), true);
+  assert.throws(() => open({}, { onMissing: "zoom" }), /onMissing/);
+  await open({}, { onMissing: () => { throw new Error("no"); } }); // prettier-ignore
+  assert.deepEqual(log.failed.map(({ id, error }) => [id, error]), [["host.a", "no"]]);
+});

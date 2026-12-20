@@ -278,7 +278,9 @@ test.describe("what an extension asks the viewer", () => {
     await page.keyboard.press("ArrowDown");
     await expect.poll(async () => (await session(page, "state")).sop).not.toBe(state.sop);
     expect(await session(page, "open", { ...state, window: { center: 50, width: 123 } })).toBe(true);
-    expect(await session(page, "state")).toEqual({ ...state, window: { center: 50, width: 123 } });
+    const again = await session(page, "state");
+    expect(again).toEqual({ ...state, window: { center: 50, width: 123 }, view: again.view });
+    expect(again.view.view).toEqual({ ...state.view.view, window: { center: 50, width: 123 } });
 
     const picture = await session(page, "capture");
     expect(picture.type).toBe("image/png");

@@ -1,0 +1,170 @@
+// How a pane showed what it showed, as an extension keeps it and gives it back (docs/viewer-host-contract.md section 9.3:
+// view.state().view, view.open({ view })). JSON, the viewer's own: a host stores it and reads nothing in it but `version`.
+//
+//   { version: 1, study, series, sop, frame,   the image; of a plane, a volume or tiles the one under it (the first one)
+//     view,    view-state.js' view without `layout`; null for a slide
+//     slide,   SlideViewport.getSlideView(), or null
+//     tiles }  the grid of tiles, "2x2", or null: it is said, not restored
+//
+// `version`, `study`, `series`, `sop` and `frame` mean the same in every version. What it is of is shown exactly or not at
+// all; how it was shown is restored part by part, and the parts that couldn't be are named (PARTS). Pure: node tests in
+// test/saved-view.test.js.
+
+export const VERSION = 1;
+export const PARTS = Object.freeze([
+  "version", "study", "series", "image", "window", "zoom", "pan", "rotation", "invert", "plane", "slab", "camera", "preset",
+  "crop", "presentation", "tiles", "slide",
+]);
+
+const PLANES = ["axial", "coronal", "sagittal", "oblique", "3d"];
+const PROJECTIONS = ["mip", "minip", "average"];
+const MAX_SLAB_MM = 50;
+const MAX_MM = 1e5; // farther from the origin than any patient is
+const UID = /^[0-9]+(\.[0-9]+)*$/;
+
+const isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+const isNumber = (v) => typeof v === "number" && Number.isFinite(v);
+const isUid = (v) => typeof v === "string" && v.length <= 64 && UID.test(v);
+const isPositive = (v) => isNumber(v) && v > 0;
+const areNumbers = (v, n) => Array.isArray(v) && v.length === n && v.every(isNumber);
+const areSwitches = (...all) => all.every((v) => typeof v === "boolean");
+const length = (v) => Math.hypot(...v);
+const dot = (a, b) => a.reduce((sum, x, i) => sum + x * b[i], 0);
+
+export function saveView({ study, series, sop = null, frame = null, view = null, slide = null, tiles = null }) {
+  const { layout, ...shown } = view || {};
+  return { version: VERSION, study, series, sop, frame, view: view && !slide ? shown : null, slide, tiles };
+}
+
+const isWindow = (w) => isObject(w) && isNumber(w.center) && isPositive(w.width);
+
+// Two directions that span a plane.
+function isBasis(basis) {
+  if (!Array.isArray(basis) || !areNumbers(basis[0], 3) || !areNumbers(basis[1], 3)) return false;
+  const [a, b] = [length(basis[0]), length(basis[1])];
+  return a > 1e-6 && b > 1e-6 && Math.abs(dot(basis[0], basis[1])) < 0.1 * a * b;
+}
+
+function readVolume(given, lacks) {
+  const vr = isObject(given) ? given : {};
+  const out = { preset: null, shading: vr.shading !== false, clip: null };
+  if (typeof vr.preset === "string" && typeof vr.shading === "boolean") out.preset = vr.preset;
+  else lacks.add("preset");
+  if (isPositive(vr.spacingMm)) out.spacingMm = vr.spacingMm;
+  else lacks.add("zoom");
+  if (areNumbers(vr.crop, 6) && [0, 1, 2].every((i) => vr.crop[i] >= 0 && vr.crop[i] < vr.crop[i + 3] && vr.crop[i + 3] <= 1)) out.crop = vr.crop;
+  else if (vr.crop !== undefined) lacks.add("crop");
+  if (isObject(vr.clip)) out.clip = { flip: !!vr.clip.flip };
+  return out;
+}
+
+function readPlane(mpr, lacks) {
+  const isVolume = isObject(mpr) && mpr.plane === "3d";
+  if (!isObject(mpr) || !PLANES.includes(mpr.plane)) {
+    lacks.add("plane");
+    return null;
+  }
+  const out = { plane: mpr.plane, slabMm: 0, projection: "mip" };
+  if (isUid(mpr.seriesUid)) out.seriesUid = mpr.seriesUid;
+  if (isBasis(mpr.basis) && areNumbers(mpr.origin, 3) && mpr.origin.every((x) => Math.abs(x) <= MAX_MM)) {
+    out.basis = mpr.basis;
+    out.origin = mpr.origin;
+  } else lacks.add(isVolume ? "camera" : "plane");
+  if (isVolume) out.vr = readVolume(mpr.vr, lacks);
+  else if (isNumber(mpr.slabMm) && mpr.slabMm >= 0 && mpr.slabMm <= MAX_SLAB_MM && PROJECTIONS.includes(mpr.projection)) {
+    out.slabMm = mpr.slabMm;
+    out.projection = mpr.projection;
+  } else lacks.add("slab");
+  return out;
+}
+
+function readShown(given, lacks) {
+  if (!isObject(given)) {
+    for (const part of ["window", "zoom", "pan", "rotation", "invert"]) lacks.add(part);
+    return null;
+  }
+  const out = { window: null, zoom: 1, pan: [0, 0], rotation: 0, flipH: false, flipV: false, invert: false, presentationState: null, mpr: null };
+  const take = (part, isRight, ...names) => {
+    if (isRight) for (const name of names) out[name] = given[name];
+    else lacks.add(part);
+  };
+  take("window", given.window === null || isWindow(given.window), "window");
+  take("zoom", isPositive(given.zoom), "zoom");
+  take("pan", areNumbers(given.pan, 2), "pan");
+  take("rotation", [0, 90, 180, 270].includes(given.rotation) && areSwitches(given.flipH, given.flipV), "rotation", "flipH", "flipV");
+  take("invert", areSwitches(given.invert), "invert");
+  take("presentation", given.presentationState === null || isUid(given.presentationState), "presentationState");
+  if (given.mpr !== null) out.mpr = readPlane(given.mpr, lacks);
+  return out;
+}
+
+const SLIDE_NUMBERS = ["centerX", "centerY", "focalPlane", "opticalPath", "rotation"];
+const isSlide = (s) =>
+  isObject(s) && SLIDE_NUMBERS.every((name) => isNumber(s[name])) && isPositive(s.scale) && areSwitches(s.flipH, s.flipV) &&
+  (s.level === "auto" || (Number.isInteger(s.level) && s.level >= 0));
+
+/**
+ * What can be used of a saved view, whatever it is: never throws.
+ * -> { place: { study, series, sop, frame }, each null when it isn't said, view, slide, lacks: Set of PARTS }
+ */
+export function readView(given) {
+  const lacks = new Set();
+  const saved = isObject(given) ? given : {};
+  const { study, series, sop, frame } = saved;
+  const place = {
+    study: isUid(study) ? study : null,
+    series: isUid(series) ? series : null,
+    sop: isUid(sop) ? sop : null,
+    frame: Number.isInteger(frame) && frame >= 1 ? frame : null,
+  };
+  if ((sop !== null && !place.sop) || (frame !== null && !place.frame)) lacks.add("image");
+  if (saved.version !== VERSION) {
+    lacks.add("version");
+    return { place, view: null, slide: null, lacks };
+  }
+  if (saved.tiles !== null) lacks.add("tiles");
+  if (saved.slide !== null) {
+    if (!isSlide(saved.slide)) lacks.add("slide");
+    return { place, view: null, slide: isSlide(saved.slide) ? saved.slide : null, lacks };
+  }
+  return { place, view: readShown(saved.view, lacks), slide: null, lacks };
+}
+
+const near = (a, b, by) => Math.abs(a - b) <= by;
+const allNear = (a, b, by) => a.every((x, i) => near(x, b[i], by));
+const isSameWindow = (a, b) => (a && b ? near(a.center, b.center, 0.5) && near(a.width, b.width, 0.5) : !a && !b);
+const isSameSize = (a, b) => near(a, b, 0.01 * Math.max(a, b));
+const isSamePlace = (a, b) => [0, 1].every((i) => allNear(unit(a.basis[i]), b.basis[i], 1e-3)) && allNear(a.origin, b.origin, 0.1);
+const unit = (v) => v.map((x) => x / length(v));
+
+/** The parts of `wanted` (readView's view) that the pane doesn't show, by what it says now (`now`: its own view). */
+export function lacking(wanted, now) {
+  const lacks = new Set();
+  if (!now) return new Set(["window", "zoom", "pan", "rotation", "invert"]);
+  const need = (part, holds) => holds || lacks.add(part);
+  need("window", isSameWindow(wanted.window, now.window));
+  need("zoom", isSameSize(wanted.zoom, now.zoom));
+  need("pan", allNear(wanted.pan, now.pan, 1));
+  need("rotation", wanted.rotation === now.rotation && wanted.flipH === now.flipH && wanted.flipV === now.flipV);
+  need("invert", wanted.invert === now.invert);
+  need("presentation", wanted.presentationState === now.presentationState);
+  const [plane, shown] = [wanted.mpr, now.mpr];
+  if (!plane) return lacks;
+  const isThere = !!shown && shown.plane === plane.plane;
+  if (plane.plane !== "3d") {
+    need("plane", isThere && (!plane.basis || isSamePlace(plane, shown)));
+    need("slab", isThere ? near(plane.slabMm, shown.slabMm, 0.01) && plane.projection === shown.projection : !plane.slabMm);
+    return lacks;
+  }
+  const { vr } = plane;
+  const is = isThere ? shown.vr : null;
+  need("camera", isThere && (!plane.basis || isSamePlace(plane, shown)));
+  need("preset", !!is && (!vr.preset || (vr.preset === is.preset && vr.shading === is.shading)));
+  need("zoom", !!is && (!vr.spacingMm || (!!is.spacingMm && isSameSize(vr.spacingMm, is.spacingMm))));
+  const isSameCrop = !!is && (vr.crop && is.crop ? allNear(vr.crop, is.crop, 1e-3) : !vr.crop && !is.crop);
+  need("crop", is ? isSameCrop && !!vr.clip === !!is.clip : !vr.crop && !vr.clip);
+  return lacks;
+}
+
+/** The parts' names, in the order of PARTS. */
+export const inOrder = (lacks) => PARTS.filter((part) => lacks.has(part));

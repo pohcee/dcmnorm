@@ -1,0 +1,122 @@
+"use strict";
+// How a pane showed what it showed, as JSON (src/extensions/saved-view.js): what can be used of one, whatever it is, and
+// which parts can't. That the viewer shows it again is test/ui/extensions-state.spec.js.
+const test = require("node:test");
+const assert = require("node:assert/strict");
+
+const load = () => import("../src/extensions/saved-view.js");
+const FLAT = {
+  window: { center: 40, width: 400 }, zoom: 2.5, pan: [10, -4], rotation: 90, flipH: true, flipV: false, invert: true,
+  presentationState: null, mpr: null,
+};
+const PLANE = {
+  plane: "oblique", slabMm: 12, projection: "average", basis: [[0.8, 0.6, 0], [0, 0, -1]], origin: [1, 2, 3], seriesUid: "1.2.3",
+};
+const VOLUME = {
+  plane: "3d", slabMm: 0, projection: "mip", basis: [[1, 0, 0], [0, 0, -1]], origin: [1, 2, 3],
+  vr: { preset: "ct-bone", shading: false, spacingMm: 0.7, crop: [0, 0, 0.25, 1, 1, 1], clip: null },
+};
+const at = { study: "1.2", series: "1.2.3", sop: "1.2.3.4", frame: 2 };
+const through = (value) => JSON.parse(JSON.stringify(value));
+const parts = (lacks) => [...lacks].sort();
+
+test("what was saved is read back whole, through JSON", async () => {
+  const { saveView, readView } = await load();
+  for (const view of [FLAT, { ...FLAT, mpr: PLANE }, { ...FLAT, mpr: VOLUME }]) {
+    const read = readView(through(saveView({ ...at, view: { ...view, layout: { grid: "2x2" } } })));
+    assert.deepEqual(parts(read.lacks), []);
+    assert.deepEqual(read.place, at);
+    assert.deepEqual(read.view, view);
+  }
+});
+
+test("a slide has its own view, and a grid of tiles is said to be missing", async () => {
+  const { saveView, readView } = await load();
+  const slide = { centerX: 1, centerY: 2, scale: 0.5, focalPlane: 0, opticalPath: 0, rotation: 0, level: "auto", flipH: false, flipV: false };
+  const read = readView(through(saveView({ ...at, view: FLAT, slide })));
+  assert.deepEqual([read.view, read.slide, parts(read.lacks)], [null, slide, []]);
+  assert.deepEqual(parts(readView(saveView({ ...at, view: FLAT, tiles: "2x2" })).lacks), ["tiles"]);
+  assert.deepEqual(parts(readView(saveView({ ...at, slide: { ...slide, scale: -1 } })).lacks), ["slide"]);
+});
+
+test("another version gives its place only", async () => {
+  const { readView } = await load();
+  for (const version of [0, 2, "1", undefined]) {
+    const read = readView({ version, ...at, view: FLAT });
+    assert.deepEqual([read.place, read.view, parts(read.lacks)], [at, null, ["version"]]);
+  }
+});
+
+test("each damaged part is left out by its name, the others stay", async () => {
+  const { saveView, readView } = await load();
+  const read = (change, view = FLAT) => readView(saveView({ ...at, view: { ...view, ...change } }));
+  const cases = [
+    ["window", { window: { center: 1, width: 0 } }, "window", null],
+    ["window", { window: "wide" }, "window", null],
+    ["zoom", { zoom: -1 }, "zoom", 1],
+    ["zoom", { zoom: Infinity }, "zoom", 1],
+    ["pan", { pan: [1] }, "pan", [0, 0]],
+    ["rotation", { rotation: 45 }, "rotation", 0],
+    ["rotation", { flipH: "yes" }, "flipH", false],
+    ["invert", { invert: 1 }, "invert", false],
+    ["presentation", { presentationState: {} }, "presentationState", null],
+  ];
+  for (const [part, change, name, left] of cases) {
+    const { view, lacks } = read(change);
+    assert.deepEqual(parts(lacks), [part]);
+    assert.deepEqual(view[name], left);
+    assert.deepEqual(view.window, part === "window" ? null : FLAT.window);
+  }
+  const planes = [
+    ["plane", { plane: "curved" }],
+    ["plane", { basis: [[1, 0, 0], [1, 0, 0]] }],
+    ["plane", { basis: [[0, 0, 0], [0, 1, 0]] }],
+    ["plane", { origin: [1, 2, null] }],
+    ["plane", { origin: [1, 2, 1e9] }],
+    ["slab", { slabMm: 1e6 }],
+    ["slab", { projection: "sum" }],
+  ];
+  for (const [part, change] of planes) assert.deepEqual(parts(read({ mpr: { ...PLANE, ...change } }).lacks), [part], JSON.stringify(change));
+  const volumes = [
+    ["preset", { preset: 3 }],
+    ["zoom", { spacingMm: 0 }],
+    ["crop", { crop: [0, 0, 1, 1, 1, 0] }],
+    ["crop", { crop: "all" }],
+  ];
+  for (const [part, change] of volumes) {
+    const { lacks } = read({ mpr: { ...VOLUME, vr: { ...VOLUME.vr, ...change } } });
+    assert.deepEqual(parts(lacks), [part], JSON.stringify(change));
+  }
+  assert.deepEqual(parts(read({ mpr: { ...VOLUME, basis: null } }).lacks), ["camera"]);
+});
+
+test("anything at all is read without a throw, and names no place that it doesn't have", async () => {
+  const { readView, VERSION } = await load();
+  const none = { study: null, series: null, sop: null, frame: null };
+  for (const given of [null, undefined, 5, "x", [], {}, () => {}]) assert.deepEqual(readView(given).place, none);
+  const values = [null, undefined, 5, NaN, "x", [], {}, [[]], true, { window: {} }, { mpr: { vr: 3 } }, { mpr: { plane: "3d" } }, { mpr: [] }];
+  for (const view of values) for (const slide of values) {
+    assert.doesNotThrow(() => readView({ version: VERSION, study: view, series: slide, sop: view, frame: slide, view, slide, tiles: view }));
+  }
+  const read = readView({ version: VERSION, study: "../1", series: "1.2;", sop: "1".repeat(65), frame: 0, view: FLAT, slide: null, tiles: null });
+  assert.deepEqual([read.place, parts(read.lacks)], [none, ["image"]]);
+});
+
+test("what the pane doesn't show of it is named, by what the pane says", async () => {
+  const { lacking, inOrder, PARTS } = await load();
+  const named = (wanted, now) => inOrder(lacking(wanted, now));
+  assert.deepEqual(named(FLAT, through(FLAT)), []);
+  assert.deepEqual(named(FLAT, { ...FLAT, window: { center: 40.2, width: 400.3 } }), [], "a window is in whole steps");
+  assert.deepEqual(named(FLAT, { ...FLAT, window: null, zoom: 1, rotation: 0 }), ["window", "zoom", "rotation"]);
+  const flat = (mpr) => ({ ...FLAT, mpr });
+  assert.deepEqual(named(flat(PLANE), flat(through(PLANE))), []);
+  assert.deepEqual(named(flat(PLANE), flat({ ...PLANE, origin: [1, 2, 8] })), ["plane"]);
+  assert.deepEqual(named(flat(PLANE), flat({ ...PLANE, projection: "mip", slabMm: 3 })), ["slab"]);
+  assert.deepEqual(named(flat(PLANE), FLAT), ["plane", "slab"]);
+  assert.deepEqual(named(flat(VOLUME), flat(through(VOLUME))), []);
+  assert.deepEqual(named(flat(VOLUME), FLAT), ["zoom", "camera", "preset", "crop"]);
+  const other = { ...VOLUME, basis: [[0, 1, 0], [0, 0, -1]], vr: { ...VOLUME.vr, preset: "x", crop: undefined } };
+  assert.deepEqual(named(flat(VOLUME), flat(other)), ["camera", "preset", "crop"]);
+  assert.deepEqual(named(FLAT, null), ["window", "zoom", "pan", "rotation", "invert"]);
+  assert.deepEqual(inOrder(new Set([...PARTS].reverse())), [...PARTS]);
+});

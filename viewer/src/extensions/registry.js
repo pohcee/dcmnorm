@@ -9,7 +9,8 @@
 //
 //   createRegistry({ view, viewerKey, warn, onFail, onLate, onChange, onRemove, beforeMs, now }) -> registry
 //     view       { state, open, capture, annotations, keyImages }: what ctx.session asks the viewer;
-//                open(reference, signal): the signal says that the one who asked is gone
+//                open(reference, signal, onMissing): the signal says that the one who asked is gone; onMissing(parts):
+//                what of a saved view couldn't be restored
 //     viewerKey  (key) -> the viewer's own command with that key, or null
 //     warn       (text): for the host, what was left out
 //     onFail     (id, what, error): the extension `id` was switched off
@@ -308,7 +309,12 @@ export function createRegistry({
       },
       view: {
         state: () => told(null, () => view.state()),
-        open: (reference) => asked(false, (signal) => view.open(copy(reference), signal)),
+        open: (reference, options) => {
+          const { onMissing } = options || {};
+          if (onMissing !== undefined) needFunction(onMissing, "view.open: onMissing");
+          const told = (parts) => onMissing && isOn(owner) && guard(owner, "onMissing of view.open", () => onMissing(copy(parts)));
+          return asked(false, (signal) => view.open(copy(reference), signal, told));
+        },
         capture: (pane) => asked(null, () => view.capture(copy(pane))),
       },
       annotations: { list: () => listed("annotations") },
