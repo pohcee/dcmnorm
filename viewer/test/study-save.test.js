@@ -735,7 +735,7 @@ test("a split series whose second group fails to store: the stored group never s
 // A save split into two presentation groups and stored in part: what it deleted stays deleted, here and for others,
 // and the next save stores it so.
 for (const failing of ["b", "a"]) {
-  test(`N1: a split save, the group of ${failing} refused: nothing deleted comes back, before or after the next`, async () => {
+  test(`N1: a split save, the group of ${failing} refused: nothing deleted comes back, before or after`, async () => {
     const ser = SER();
     const sop = SOP();
     const patch = (md) => {
@@ -5212,7 +5212,7 @@ test("several of one kind in force: the newest is shown, the reader is told once
   v.close();
 });
 
-test("M4: a registration save replaces those of the pair that the reader has seen or been told of, no other", async () => {
+test("M4: a registration save replaces those of the pair the reader has seen or was told of", async () => {
   const reg = async (dx, ms) => clockAt(ms, async () => {
     const v = await openWith([]);
     await v.SS.storeRegistration(regRecord(dx), regInstances());
@@ -5283,7 +5283,7 @@ test("the same measurement in two saves, changed in one: the changed one was mad
 });
 
 for (const ms of [-HOUR, HOUR]) {
-  test(`the same measurement changed in two saves (clock ${ms / 1000} s off): two versions; the reader keeps one or both`, async () => {
+  test(`one measurement changed in two saves (clock ${ms / 1000} s off): two versions to keep`, async () => {
     const { all } = await fromOneStart(
       (v) => v.store.update("a", { points: P2 }),
       (v) => (
@@ -5983,7 +5983,7 @@ test("a report that was saved elsewhere is never replaced by an older copy of it
 });
 
 for (const how of ["take", "keep", "join"]) {
-  test(`two texts of a report that don't know of each other: the save waits for the reader's choice (${how})`, async () => {
+  test(`two texts of a report that don't know of each other: the save waits for a choice (${how})`, async () => {
     const desk = oneDesk();
     const a = await desk.open();
     const b = await desk.open();
