@@ -10,6 +10,9 @@
 // texts.js puts their texts on the screen. Here is what is drawn of it: from the registry's lists, whole, so what is
 // gone from them goes from the page. Texts and a command's `when` are asked again on what the viewer knows to change
 // them, and once a second.
+//
+// Who listens (session.on) is told once a turn, and only when what they would read is another than it was when they were
+// told last: the viewer's scripts say often that something may have changed.
 import { viewerConfig } from "../config/apply.js";
 import { keyOfEvent } from "../config/schema.js";
 import { createRegistry } from "./registry.js";
@@ -268,6 +271,43 @@ function paint() {
   }, 0);
 }
 
+// ---- events ----
+
+const READS = { "annotations-changed": "annotations", "key-images-changed": "keyImages", "view-changed": "state" };
+const reads = (mine, event) => JSON.stringify(mine.view[READS[event]]());
+
+// Something may have changed: `event` is told in a turn of its own, when all of it can be read.
+function mayHaveChanged(event) {
+  const mine = session;
+  if (!isShown(mine) || !mine.registry.hears(event)) return;
+  mine.changed.add(event);
+  mine.telling = mine.telling || setTimeout(tell, 0, mine, mine.grid);
+}
+
+function tell(mine, grid) {
+  mine.telling = null;
+  const events = [...mine.changed];
+  mine.changed.clear();
+  for (const event of events) {
+    if (session !== mine || mine.grid !== grid) return; // a listener closed the viewer, or left the study
+    safely(() => {
+      const now = reads(mine, event);
+      if (mine.said.get(event) === now) return;
+      mine.said.set(event, now);
+      mine.registry.tell(event);
+    });
+  }
+}
+
+function endEvents(mine) {
+  clearTimeout(mine.telling);
+  mine.telling = null;
+  mine.changed.clear();
+  mine.said.clear();
+  mine.records();
+  mine.records = () => {};
+}
+
 function switchedOff(id, what, error) {
   console.error(`[viewer] extension "${id}" is switched off: ${what}:`, error);
   safely(() => {
@@ -420,6 +460,11 @@ const api = {
       painting: null,
       timer: null,
       unfollow: [],
+      view: null, // createView's
+      changed: new Set(), // the events to look at
+      telling: null,
+      said: new Map(), // event -> what was to be read when it was told last, or first listened to
+      records: () => {}, // ends following the study's measurements
     };
     // What is asked of a study that is left has no answer any more.
     const ofStudy = async (none, ask) => {
@@ -433,11 +478,11 @@ const api = {
         signal.removeEventListener("abort", leave);
       }
     };
-    const view = createView({
+    const view = (mine.view = createView({
       DV,
       placeOf: (controller) => mine.places.get(controller) || null,
       live: () => session === mine && !!mine.grid && DV.viewportGrid === mine.grid,
-    });
+    }));
     const ours = (fn) => (...args) => session === mine && fn(...args);
     mine.registry = createRegistry({
       view: {
@@ -450,6 +495,7 @@ const api = {
       onFail: ours(switchedOff),
       onLate: (id, what, error) => console.error(`[viewer] extension "${id}", which is off: ${what}:`, error),
       onChange: ours(paint),
+      onHear: ours((event) => isShown(mine) && !mine.changed.has(event) && safely(() => mine.said.set(event, reads(mine, event)))),
       onRemove: ours((item) => item.kind === "panel" && safely(() => removePanel(item))),
     });
     session = mine;
@@ -462,7 +508,13 @@ const api = {
     const { given } = mine;
     if (!mine.started && (given === undefined || given === null)) return;
     mine.grid = DV.viewportGrid;
+    const records = DV.studyStore && DV.studyStore.getMeasurementStore();
+    if (records) mine.records = records.onAny(() => mayHaveChanged("annotations-changed"));
     if (mine.started) {
+      // Who began to listen between the two studies.
+      for (const event of Object.keys(READS)) {
+        if (mine.registry.hears(event)) safely(() => mine.said.set(event, reads(mine, event)));
+      }
       if (mine.off.length) paintOff(mine);
       safely(() => {
         for (const [side, [width, height]] of mine.sizes) Object.assign(panelBox(side).style, { width, height });
@@ -476,6 +528,7 @@ const api = {
       viewerConfig.onChange(() => {
         mine.registry.rebind();
         paint();
+        mayHaveChanged("key-images-changed"); // they may be allowed now, or not any more
       }),
       ...["onMeasurementsChanged", "onKeyImagesChanged"].map((name) => globalThis.DVHooks.add(name, paint)),
     );
@@ -489,9 +542,19 @@ const api = {
 
   paint,
 
+  /** What the pane shows may be another view now. Said often: it costs nothing while nobody listens. */
+  viewMayHaveChanged(controller) {
+    if (session && session.grid && controller === session.grid.activeController) mayHaveChanged("view-changed");
+  },
+
+  /** Another pane may be the active one, or the layout another. */
+  panesMayHaveChanged: () => mayHaveChanged("view-changed"),
+
+  keyImagesMayHaveChanged: () => mayHaveChanged("key-images-changed"),
+
   /**
    * The study is left for another one: the panels are unmounted, and nothing is said or asked of it any more. The
-   * extensions stay on.
+   * extensions stay on; who listened to its events doesn't any more.
    */
   leave() {
     const mine = session;
@@ -500,6 +563,8 @@ const api = {
     for (const { box } of mine.panels.values()) mine.sizes.set(box.dataset.side, [box.style.width, box.style.height]);
     for (const item of [...mine.panels.keys()]) safely(() => removePanel(item));
     clearTimeout(mine.painting);
+    endEvents(mine);
+    mine.registry.deafen();
     Object.assign(mine, { painting: null, grid: null, places: new WeakMap(), badges: false, buttons: new Map() });
     mine.left.abort();
     mine.left = new AbortController();
@@ -525,7 +590,14 @@ const api = {
       const record = mine.grid.seriesPanel.panels.get(studyUid);
       if (record) for (const el of record.$panel[0].querySelectorAll(".dv-ext-badges")) el.remove();
     });
+    api.studyReread();
+  },
+
+  /** A study was read again, or images of it came: everything said of it is asked for again. */
+  studyReread() {
     paint();
+    mayHaveChanged("annotations-changed");
+    mayHaveChanged("view-changed");
   },
 
   /** The pane says it shows something else (or nothing): its lines are never those of another image. */
@@ -538,6 +610,7 @@ const api = {
       const same = !!place && !!was && ["study", "series", "sop", "frame"].every((name) => place[name] === was[name]);
       if (place) mine.places.set(controller, place);
       else mine.places.delete(controller);
+      api.viewMayHaveChanged(controller);
       if (same || !isShown(mine)) return;
       clearCorners(areaOf(controller));
       // After the viewer's own code that is running, and before anything is drawn.
@@ -680,6 +753,7 @@ const api = {
     mine.unfollow.forEach((off) => safely(off));
     clearInterval(mine.timer);
     clearTimeout(mine.painting);
+    safely(() => endEvents(mine));
     safely(() => mine.dismiss && mine.dismiss());
     safely(() => mine.registry.close());
     session = null;

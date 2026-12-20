@@ -653,7 +653,7 @@ if (DV.studyViews) {
   DV.studyViews.register({
     name: "what extensions say of a study",
     shows: [".dv-ext-corner", ".dv-ext-badges"],
-    reread: () => DV.viewerExtensions && DV.viewerExtensions.paint(),
+    reread: () => DV.viewerExtensions && DV.viewerExtensions.studyReread(),
     replaced: ({ studyUid, sops }) => DV.viewerExtensions && DV.viewerExtensions.studyReplaced(studyUid, sops),
   });
   // Registered here: the dialog's own file knows nothing of studies that change. What it shows and would save is not the

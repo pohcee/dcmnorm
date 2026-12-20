@@ -1501,6 +1501,7 @@ class ViewportController {
 
   // Window/Level and zoom-factor readouts (bottom-left/bottom-right corners).
   _updateHudReadouts(nativeInfo) {
+    if (DV.viewerExtensions) DV.viewerExtensions.viewMayHaveChanged(this);
     // MPR and 3D: the zoom is the drawn plane's or the camera's, so the readout always comes from it.
     if (nativeInfo == null && this.mprController && this.mprController.active) nativeInfo = this.getNativeZoomInfo();
     // None on a slide: its overlay's magnification and scale bar say it, and the 2D zoom is not its camera's.
@@ -2750,6 +2751,7 @@ class ViewportController {
   }
 
   applyViewerImageState() {
+    if (DV.viewerExtensions) DV.viewerExtensions.viewMayHaveChanged(this);
     const flipXScale = this.viewerImageState.flipH ? -1 : 1;
     const flipYScale = this.viewerImageState.flipV ? -1 : 1;
     const transform = `translate(${this.viewerImageState.panX}px, ${this.viewerImageState.panY}px) `
@@ -6653,6 +6655,7 @@ class ViewportController {
     let shownZoom = null;
     this._slideWindowUnsubscribe = this.slideViewport.onChange((sv) => {
       if (this.onPainted) this.onPainted();
+      if (DV.viewerExtensions) DV.viewerExtensions.viewMayHaveChanged(this);
       this._syncSlideWindow();
       this.updateResetViewButton();
       // The zoom panel's 50% / 1x / 200% marks follow the slide's camera.
@@ -6762,6 +6765,7 @@ class ViewportController {
 
   // Tile mode went on, off or changed its grid: the pane, its toolbar (the "tiles" kind) and its overlays.
   _afterTileModeChange() {
+    if (DV.viewerExtensions) DV.viewerExtensions.viewMayHaveChanged(this);
     this.renderCurrentSeriesImage().catch((error) => {
       console.error(error);
       this.setStatusText(error.message || "Render failed");

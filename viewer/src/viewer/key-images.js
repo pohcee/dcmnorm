@@ -437,6 +437,7 @@
 
   function renderStrip() {
     if (!ctx) return;
+    if (DV.viewerExtensions) DV.viewerExtensions.keyImagesMayHaveChanged();
     const $strip = $("#key-images-strip");
     if (!$strip.length) return;
     const items = ctx.store.items();
