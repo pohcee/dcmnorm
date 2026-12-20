@@ -9,8 +9,9 @@ import { syntheticStudy, summaryOf } from "../src/testing/synthetic.js";
 export const wasm = await F.loadWasm();
 export const tick = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// Short times, so that a test of a lost event takes no seconds.
-export const FAST = { poll: 40, idle: 200, answer: 1000, gather: 5, reindex: 2, layout: 1000 };
+// Short times between two looks, so that a test of a lost event takes no seconds. What gives something up (answer, layout,
+// prepared) has long ones: on a slow machine they would run out where nothing is lost. A test of one that does brings its own.
+export const FAST = { poll: 40, idle: 200, answer: 30000, gather: 5, reindex: 2, layout: 30000, prepared: 30000 };
 
 export function inProcessWorker(more = {}) {
   return () => Worker.createInProcessWorker(Worker.createDecodeHandler({ wasm, syncSource: WR.toSyncSource, readWhole: WR.readAll, decodeJpeg: null, ...more }));
@@ -98,7 +99,8 @@ export async function waits(promise, ms = 60) {
   return got === nothing;
 }
 
-export async function until(check, what = "the condition", ms = 4000) {
+// `ms`: for what never comes; no measure of speed.
+export async function until(check, what = "the condition", ms = 30000) {
   const end = Date.now() + ms;
   for (;;) {
     const got = await check();

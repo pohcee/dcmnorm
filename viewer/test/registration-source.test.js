@@ -56,7 +56,7 @@ async function open(t, list, opts = {}) {
     workers: 1,
     frameIndexCache: false,
     createWorker: counted("decode", () => Worker.createInProcessWorker(Worker.createDecodeHandler(F.memEnv(wasm)))),
-    createRegistrationWorker: counted("registration", registrationWorker || (() => Worker.createInProcessWorker(Reg.createRegistrationHandler(F.memEnv(wasm))))),
+    createRegistrationWorker: counted("registration", registrationWorker || (() => Worker.createInProcessWorker(R.untimedHandler(Reg.createRegistrationHandler(F.memEnv(wasm)))))),
     ...more,
   });
   t.after(() => source.close());

@@ -139,7 +139,8 @@ nothing in the viewer; one with `!important`, or with more than one `#id` in its
 are its own: the page's `$`, `jQuery` and Bootstrap are neither used nor changed. On `window` it adds only names that
 start with `DV` (and `__dv`, for debugging). The page's title and icon are the page's. The viewer's shortcuts work while
 the focus is in the viewer or nowhere: a key typed in any other element of the page is the page's, and so are drops on
-one. A press anywhere in the viewer moves the focus into it. Two things a browser keeps per document, not per element:
+one. A press anywhere in the viewer moves the focus into it, and a dialog of the viewer takes it when it opens; whoever
+goes to an element of the page after that keeps it there. Two things a browser keeps per document, not per element:
 the names of the viewer's fonts (all start with "DV "), and the fonts of a PDF that is shown.
 
 **One at a time.** A page has one viewer: `mount` rejects while one is there. After `session.close()` a second `mount`,
@@ -817,7 +818,7 @@ later is noticed then.
 | --- | --- | --- |
 | 1, 2, 3, 6, 7, 9 | the viewer | The cases of the [contract's list](viewer-host-contract.md#conformance-kit) under their numbers |
 | 8 | the viewer | `session.openStudy` to another patient's study, whose images come after the call: in no frame of the page are both patients named, or one's image shown under the other's name; every handle of the study before is closed and its files can be deleted within 2 s, and the next study is shown (from its first image; without headers, any image of its first series) |
-| 4, 5 | the viewer, `prepare` | 4: one image in each transfer syntax looks the same with your prepared store and without one; a frame your store gives too late (after a second) is read from its file, as the viewer does, and `note` names it, but one it doesn't give at all fails. 5: your store doesn't give an asset with another format, `content` or `headerContent`, and the viewer doesn't use one from a store that does |
+| 4, 5 | the viewer, `prepare` | 4: one image in each transfer syntax looks the same with your prepared store and without one; a frame your store gives too late (after a second), or that the viewer doesn't ask for because the store was that slow a moment before, is read from its file, as the viewer does; `note` names it, and the suite asks your store for it itself: one it doesn't give at all, or not as it was prepared (`format`, `from`, `meta`, bytes), fails. 5: your store doesn't give an asset with another format, `content` or `headerContent`, and the viewer doesn't use one from a store that does |
 | `revision`, `changes`, `events` | | The revision rises with every change; `changes()` tells all of it from any revision on; an event comes after its change is stored |
 | `bytes`, `headers`, `summary` | | File, header and summary are the object's own, whole, and agree with each other |
 | `content` | the viewer, `replace` | Other bytes have another `content` |

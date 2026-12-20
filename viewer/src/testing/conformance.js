@@ -84,14 +84,12 @@ function watched(storage, heard, { deaf = false, prepared } = {}) {
     const handle = await storage.open(studyUid, ...more);
     const note = { studyUid, handle, closed: false, read: [], asked: [] };
     handles.push(note);
-    // The handle's own prepared store, whose get() answers are noted: { key, given: Promise of { has: whether it gave an asset,
-    // ms: how long it took } }.
+    // The handle's own prepared store, whose get() answers are noted: { key, given: Promise of { has: whether it gave an
+    // asset } }.
     const store = handle.prepared && {
       get: (key, ...more) => {
-        const at = performance.now();
         const answer = handle.prepared.get(key, ...more);
-        const took = (has) => ({ has, ms: performance.now() - at });
-        note.asked.push({ key, given: Promise.resolve(answer).then((asset) => took(!!asset), () => took(false)) });
+        note.asked.push({ key, given: Promise.resolve(answer).then((asset) => ({ has: !!asset }), () => ({ has: false })) });
         return answer;
       },
       put: (...args) => handle.prepared.put(...args),

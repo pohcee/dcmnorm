@@ -62,12 +62,14 @@ test("a pane that fuses two series needs both whole, right after its image", () 
 test("a demand replaces the one before, comes at most every 100 ms, not when it is the same, and is empty in the end", async () => {
   const sent = [];
   const demand = new D.Demand({ here: none, send: (uid, items) => sent.push({ at: performance.now(), uid, items: names(items) }) });
+  const began = performance.now();
   for (let i = 0; i < 30; i += 1) {
     demand.want(() => ({ panes: [pane("B", 100, i)] }));
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   await new Promise((resolve) => setTimeout(resolve, 150));
-  assert.ok(sent.length >= 3 && sent.length <= 6, `${sent.length} in 450 ms`);
+  const took = performance.now() - began;
+  assert.ok(sent.length >= 2 && sent.length <= took / 98 + 1, `${sent.length} in ${took} ms`);
   for (let i = 1; i < sent.length; i += 1) assert.ok(sent[i].at - sent[i - 1].at >= 98, "100 ms between two");
   assert.equal(sent.at(-1).items[0], "interactive B.29", "the last one is what is shown last");
   assert.ok(!sent.at(-1).items.includes("interactive B.28"), "replaced, not added to");

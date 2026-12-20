@@ -5,6 +5,9 @@
 //   kneeVolume(grid, {side, even, mixed, size, noisy, coil, spot, modality}, transform?) -> the same of one knee about its own middle
 //   bodyFiles(wasm, {volume, patientId, study, series, date, ...}) -> [{path, bytes, sop}]: the same as DICOM, a file a slice
 //   transform(degrees, mm, centre?), errorMm(a, b, at)
+//   matchUntimed(wasm, fixed, moving, opts) -> matchVolumes' answer, however slow the machine is
+//   untimedHandler(createRegistrationHandler(env)) -> the same for the registration worker's handler
+import { matchVolumes } from "../src/core/decode/registration-match.js";
 
 export const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 
@@ -19,6 +22,14 @@ export function transform([a, b, g], t, c = [0, 0, 0]) {
   ];
   return [...r.flatMap((row, i) => [...row, c[i] - (row[0] * c[0] + row[1] * c[1] + row[2] * c[2]) + t[i]]), 0, 0, 0, 1];
 }
+
+// What the product does when its 20 s run out is right (poor, not aligned), and it would fail a test of a pair that matches and
+// pass one of a pair that doesn't. So a test that judges an answer gives the registration an hour.
+const UNTIMED = { timeLimitMs: 3600000 };
+
+export const matchUntimed = (wasm, fixed, moving, opts) => matchVolumes(wasm, fixed, moving, { ...UNTIMED, ...opts });
+
+export const untimedHandler = (handler) => ({ ...handler, handle: (op, msg) => handler.handle(op, op === "register" ? { ...msg, ...UNTIMED } : msg) });
 
 const apply = (m, [x, y, z]) => [0, 1, 2].map((i) => m[i * 4] * x + m[i * 4 + 1] * y + m[i * 4 + 2] * z + m[i * 4 + 3]);
 

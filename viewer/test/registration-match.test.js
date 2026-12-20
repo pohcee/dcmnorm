@@ -88,7 +88,7 @@ test("a fine CT pair registers as well from the 2 mm volumes as from all of it",
     return { ...builder.finish(), showsSide: true };
   });
   assert.ok(small[0].samples.length * 7 < full[0].samples.length, `${small[0].samples.length} of ${full[0].samples.length}`);
-  const result = M.matchVolumes(wasm, ...small, { mode: "estimate" });
+  const result = R.matchUntimed(wasm, ...small, { mode: "estimate" });
   assert.equal(result.type, "rigid");
   assert.ok(R.errorMm(result.matrix, truth) < 2, `${R.errorMm(result.matrix, truth)} mm off`);
 });
@@ -105,7 +105,7 @@ for (const [fixed, moving] of [["CT", "CT"], ["MR", "MR"], ["PT", "PT"], ["CT", 
     const truth = TRUTH();
     const pair = [body(fixed, GRID), body(moving, at(40), truth)];
     const files = { sameSide: fixed === "MR" || moving === "MR" };
-    const auto = M.matchVolumes(wasm, ...pair, { mode: "estimate", ...files });
+    const auto = R.matchUntimed(wasm, ...pair, { mode: "estimate", ...files });
     assert.equal(auto.type, "rigid");
     assert.ok(auto.confidence >= 0.5 && auto.confidence <= 1);
     assert.ok(["good", "fair"].includes(auto.qualityLabel));
@@ -113,7 +113,7 @@ for (const [fixed, moving] of [["CT", "CT"], ["MR", "MR"], ["PT", "PT"], ["CT", 
     assert.equal(auto.engine, "dcmnorm");
     assert.ok(Array.isArray(auto.profiles));
     assert.ok(R.errorMm(auto.matrix, truth) < 4, `${R.errorMm(auto.matrix, truth)} mm off`);
-    const rigid = M.matchVolumes(wasm, ...pair, { mode: "rigid", ...files });
+    const rigid = R.matchUntimed(wasm, ...pair, { mode: "rigid", ...files });
     assert.deepEqual(rigid.matrix, auto.matrix);
     assert.ok(rigid.quality > 0.4 && rigid.metric && Number.isFinite(rigid.normalizedMetric));
     assert.equal(rigid.qualityNote, null);
@@ -123,7 +123,7 @@ for (const [fixed, moving] of [["CT", "CT"], ["MR", "MR"], ["PT", "PT"], ["CT", 
 test("rows and columns that aren't equally far apart", () => {
   const truth = TRUTH();
   const pair = [body("CT", { ...GRID, rows: 48, rowSpacing: 6 }), body("CT", { ...at(40), cols: 66, spacing: 6, rowSpacing: 3.6 }, truth)];
-  const answer = M.matchVolumes(wasm, ...pair, { mode: "estimate" });
+  const answer = R.matchUntimed(wasm, ...pair, { mode: "estimate" });
   assert.equal(answer.type, "rigid");
   assert.ok(R.errorMm(answer.matrix, truth) < 4, `${R.errorMm(answer.matrix, truth)} mm off`);
 });
@@ -132,13 +132,13 @@ test("rows and columns that aren't equally far apart", () => {
 function notAligned(pair, name) {
   let auto = null;
   try {
-    auto = M.matchVolumes(wasm, ...pair, { mode: "estimate", sameSide: true });
+    auto = R.matchUntimed(wasm, ...pair, { mode: "estimate", sameSide: true });
   } catch (error) {
     assert.equal(error.code, "REGISTRATION_NO_OVERLAP", error.message);
     return;
   }
   assert.ok(auto.confidence < 0.3, `${name}: confidence ${auto.confidence}`);
-  assert.equal(M.matchVolumes(wasm, ...pair, { mode: "rigid", sameSide: true }).qualityLabel, "poor", name);
+  assert.equal(R.matchUntimed(wasm, ...pair, { mode: "rigid", sameSide: true }).qualityLabel, "poor", name);
 }
 
 test("anatomy that isn't in both: not aligned, whatever the modality", () => {
@@ -232,15 +232,15 @@ test("the mm that two series have in common under a transform", () => {
 
 // dcmnorm's answers by where a run starts: `multi` of the run from several starts, `from(shift)` of one that starts `shift`
 // mm from its result, `swapped` of one that registers the fixed volume to the moving one, `mirror(n)` of the n-th with the moving
-// one's mirror image, which fits worse unless it says otherwise.
-function answering({ multi = {}, from = () => ({}), swapped = () => ({}), mirror = () => ({}), burnMs = 0 }) {
+// one's mirror image, which fits worse unless it says otherwise. `ran` is called in every run.
+function answering({ multi = {}, from = () => ({}), swapped = () => ({}), mirror = () => ({}), ran = () => {} }) {
   const result = { matrix: R.IDENTITY, centerMm: [0, 0, 50], quality: 0.9, qualityLabel: "good", plausible: true, consistent: true, metric: "ncc", normalizedMetric: 0.9, bodyOverlapFraction: 0.8, starts: [], stopReason: "converged", rotationAngleDeg: 0 };
   const calls = [];
   return {
     calls,
     registerVolumes(fixed, moving, options) {
       calls.push({ ...options, volumes: [fixed, moving] });
-      for (const until = performance.now() + burnMs; performance.now() < until; );
+      ran();
       const other = calls.filter(({ volumes }) => volumes[1].rowDir[0] === -calls[0].volumes[1].rowDir[0]).length;
       if (moving.rowDir[0] === -calls[0].volumes[1].rowDir[0]) return { ...result, normalizedMetric: 0.6, ...mirror(other - 1) };
       if (options.initialize === "multi") return { ...result, ...multi };
@@ -330,18 +330,38 @@ test("the reader's own transform is one more start: it confirms nothing", () => 
   assert.equal(answer.qualityLabel, "poor");
 });
 
-test("the time limit is for all the runs together; what isn't confirmed in time is poor", () => {
-  const within = answering({ burnMs: 20 });
+test("the time limit is for all the runs together; what isn't confirmed in time is poor", (t) => {
+  // A clock that only the runs move.
+  let now = 1000;
+  t.mock.method(performance, "now", () => now);
+  const taking = (ms) => answering({ ran: () => (now += ms) });
+  const within = taking(20);
   assert.equal(ask(within, { timeLimitMs: 5000 }).qualityLabel, "good");
-  const limits = within.calls.map((o) => o.timeLimitMs);
-  limits.forEach((ms, i) => assert.ok(i === 0 ? ms === 5000 : ms <= limits[i - 1] - 19, `${limits}`));
-  const late = answering({ burnMs: 30 });
+  assert.deepEqual(within.calls.map((o) => o.timeLimitMs), within.calls.map((_, i) => 5000 - 20 * i));
+  const late = taking(30);
   const answer = ask(late, { timeLimitMs: 45 });
   assert.deepEqual([answer.qualityLabel, answer.stopReason], ["poor", "time-limit"]);
   assert.match(answer.qualityNote, /no time/);
   assert.equal(late.calls.length, 2);
   const cut = ask(answering({ from: () => ({ stopReason: "time-limit" }) }));
   assert.deepEqual([cut.qualityLabel, cut.stopReason], ["poor", "time-limit"]);
+  // 20 s when nobody says otherwise, for both modes.
+  for (const mode of ["estimate", "rigid"]) {
+    const usual = { ...taking(0), estimateTranslation: () => ({ matrix: R.IDENTITY, translationMm: [0, 0, 0], confidence: 0.9, overlapMm: 60 }) };
+    ask(usual, { mode });
+    assert.equal(usual.calls[0].timeLimitMs, 20000, mode);
+  }
+});
+
+// The first pair of "of one body" above, which is rigid with the time it takes.
+test("a pair that matches, and no time at all: the estimate's translation, not aligned, and a poor rigid answer", () => {
+  const pair = [body("CT", GRID), body("CT", at(40), TRUTH())];
+  const auto = M.matchVolumes(wasm, ...pair, { mode: "estimate", timeLimitMs: 0.001 });
+  assert.equal(auto.type, "translation");
+  assert.ok(auto.confidence < 0.3, `confidence ${auto.confidence}`);
+  assert.ok(auto.estimateConfidence > 0.3, "the estimate itself was sure");
+  const rigid = M.matchVolumes(wasm, ...pair, { mode: "rigid", timeLimitMs: 0.001 });
+  assert.deepEqual([rigid.qualityLabel, rigid.stopReason], ["poor", "time-limit"]);
 });
 
 // ---- left and right ----------------------------------------------------------------------------------------------------
@@ -433,7 +453,7 @@ for (const [name, joint, fov, spacing] of [
     const cols = fov / spacing;
     const grid = { cols, rows: cols, slices: 44, spacing, step: 3, centre: [0, 0, 5] };
     const truth = R.transform([4, 3, 5], [5, -4, 12]);
-    const match = (side, more) => M.matchVolumes(wasm, R.kneeVolume(grid, { side: 1, ...joint }), R.kneeVolume({ ...grid, centre: [3, 2, 12] }, { side, ...joint }, truth), { mode: "rigid", ...more });
+    const match = (side, more) => R.matchUntimed(wasm, R.kneeVolume(grid, { side: 1, ...joint }), R.kneeVolume({ ...grid, centre: [3, 2, 12] }, { side, ...joint }, truth), { mode: "rigid", ...more });
     const other = match(-1);
     assert.equal(other.nativeQualityLabel, "good");
     assert.equal(other.qualityLabel, "poor");
@@ -454,12 +474,12 @@ test("an MR's images never settle left and right: not aligned without a word of 
   const knee = (side, over, ...seen) => ({ ...R.kneeVolume(grid, { side, ...joint }, ...seen), ...over });
   const pair = (side, over) => [knee(1, over), knee(side, over, truth)];
   for (const side of [1, -1]) {
-    assert.throws(() => M.matchVolumes(wasm, ...pair(side), { mode: "estimate" }), { code: "REGISTRATION_SIDE_UNKNOWN" });
-    const asked = M.matchVolumes(wasm, ...pair(side), { mode: "rigid" });
+    assert.throws(() => R.matchUntimed(wasm, ...pair(side), { mode: "estimate" }), { code: "REGISTRATION_SIDE_UNKNOWN" });
+    const asked = R.matchUntimed(wasm, ...pair(side), { mode: "rigid" });
     assert.equal(asked.nativeQualityLabel, "good");
     assert.deepEqual([asked.qualityLabel, asked.qualityNote, asked.sideNote], ["poor", "the files don't say which side", "the files don't say which side"]);
   }
-  assert.equal(M.matchVolumes(wasm, ...pair(1), { mode: "estimate", sameSide: true }).type, "rigid");
+  assert.equal(R.matchUntimed(wasm, ...pair(1), { mode: "estimate", sameSide: true }).type, "rigid");
   // Which images may: those whose headers say so (showsSide), when both are.
   const [ct, pet] = [{ modality: "CT" }, { modality: "PT" }];
   const answers = { estimateTranslation: () => ({ matrix: R.IDENTITY, translationMm: [0, 0, 0], confidence: 0.9, overlapMm: 60 }) };
@@ -535,7 +555,7 @@ test("one knee against the same and against the other, each in the middle of the
   const grid = { cols: 56, rows: 56, slices: 44, spacing: 2.5, step: 3, centre: [0, 0, 5] };
   const truth = R.transform([0, 5, -4], [5, -4, 12]);
   const pair = (other, even = false) => [R.kneeVolume(grid, { side: 1, even, modality: "CT" }), R.kneeVolume({ ...grid, centre: [3, 2, 20] }, { side: other ? -1 : 1, even, modality: "CT" }, truth)];
-  const match = (volumes, more = {}) => M.matchVolumes(wasm, ...volumes, { mode: "rigid", ...more });
+  const match = (volumes, more = {}) => R.matchUntimed(wasm, ...volumes, { mode: "rigid", ...more });
   const same = match(pair(false));
   assert.notEqual(same.qualityLabel, "poor", same.qualityNote);
   assert.ok(R.errorMm(same.matrix, truth, [0, 0, 0]) < 3, `${R.errorMm(same.matrix, truth, [0, 0, 0])} mm off`);
@@ -543,7 +563,7 @@ test("one knee against the same and against the other, each in the middle of the
   assert.equal(other.nativeQualityLabel, "good");
   assert.equal(other.qualityLabel, "poor");
   assert.match(other.qualityNote, /other side/);
-  assert.ok(M.matchVolumes(wasm, ...pair(true), { mode: "estimate" }).confidence < 0.3);
+  assert.ok(R.matchUntimed(wasm, ...pair(true), { mode: "estimate" }).confidence < 0.3);
   // Knees whose halves are alike: only the files can tell.
   assert.match(match(pair(false, true)).qualityNote, /can't be told apart/);
   assert.equal(match(pair(false, true), { sameSide: true }).qualityLabel, "good");
@@ -575,8 +595,8 @@ test("a head, alike on both sides, is registered when the files say that it is o
   const grid = { cols: 76, rows: 84, slices: 50, spacing: 3, step: 3, centre: [0, 10, 330] };
   const truth = R.transform([3, -2, 5], [6, -4, 9], [0, 10, 330]);
   const pair = [body("CT", grid), body("CT", { ...grid, centre: [2, 8, 322] }, truth)];
-  assert.equal(M.matchVolumes(wasm, ...pair, { mode: "estimate" }).type, "translation");
-  const answer = M.matchVolumes(wasm, ...pair, { mode: "estimate", midline: true });
+  assert.equal(R.matchUntimed(wasm, ...pair, { mode: "estimate" }).type, "translation");
+  const answer = R.matchUntimed(wasm, ...pair, { mode: "estimate", midline: true });
   assert.equal(answer.type, "rigid", answer.qualityNote);
   assert.ok(R.errorMm(answer.matrix, truth, [0, 10, 330]) < 4);
 });
@@ -585,7 +605,7 @@ test("too few slices are refused before anything is matched", () => {
   const whole = body("CT", GRID);
   for (const few of [body("CT", at(60, 4)), body("CT", { ...at(60, 12), step: 1 })]) {
     for (const pair of [[whole, few], [few, whole]]) {
-      assert.throws(() => M.matchVolumes(wasm, ...pair, { mode: "estimate" }), { code: "REGISTRATION_TOO_FEW_SLICES" });
+      assert.throws(() => R.matchUntimed(wasm, ...pair, { mode: "estimate" }), { code: "REGISTRATION_TOO_FEW_SLICES" });
     }
   }
 });
@@ -593,5 +613,5 @@ test("too few slices are refused before anything is matched", () => {
 test("air, and no overlap: the code the viewer knows", () => {
   const air = { ...body("CT", at(60, 20)) };
   air.samples = new Int16Array(air.samples.length).fill(-1000);
-  for (const mode of ["estimate", "rigid"]) assert.throws(() => M.matchVolumes(wasm, body("CT", GRID), air, { mode }), { code: "REGISTRATION_NO_OVERLAP" });
+  for (const mode of ["estimate", "rigid"]) assert.throws(() => R.matchUntimed(wasm, body("CT", GRID), air, { mode }), { code: "REGISTRATION_NO_OVERLAP" });
 });

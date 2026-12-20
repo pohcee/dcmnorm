@@ -8,7 +8,7 @@ Maven Central), the viewer (npm `dcmnorm-viewer`), and the GitHub Pages WebAssem
 | Event | What runs |
 |---|---|
 | pull request, push to `main` | tests, version pins, binding package metadata (`packages` job), the crates.io packages (`crates` job), every CLI build + smoke test (a push to `main` skips macOS arm64; see "macOS runners"). Nothing is published. |
-| `v*.*.*` tag | all of the above plus the native + WASM binding builds, then the GitHub release, crates.io, PyPI, npm (`dcmnorm` + `dcmnorm-wasm` + `dcmnorm-viewer`), Maven Central, GitHub Pages WASM demo, and the `claude-plugin` branch |
+| `v*.*.*` tag | all of the above plus the native + WASM binding builds, then the GitHub release, crates.io, PyPI, npm (`dcmnorm` + `dcmnorm-wasm` + `dcmnorm-viewer`), Maven Central, GitHub Pages WASM demo, and the `claude-plugin` branch (a pre-release tag, one with `-`, skips these last three) |
 | manual run (`workflow_dispatch`) | everything a tag runs; publishing only when the ref is a tag (GitHub Pages demo also deploys on `main`) |
 
 Every publishing job needs `test`, `packages`, `crates`, every `cli` and `macos` build and every

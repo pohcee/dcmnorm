@@ -46,14 +46,18 @@ test("a request in the background goes on while a pane has more to read", async 
   assert.ok(last > 100, `it took the pane's turns: ${last}`);
 });
 
-test("what was cancelled takes no turn, also while images hold the rest up", async () => {
+test("what was cancelled takes no turn, also while images hold the rest up", async (t) => {
+  let now = 1000;
+  t.mock.method(performance, "now", () => now);
   const { begun, ask } = setUp(() => true);
   const gone = { priority: "interactive", cancelled: false };
   const cancelled = ask("gone", gone, 50);
   gone.cancelled = true;
-  const at = performance.now();
-  assert.deepEqual(new Set(await cancelled), new Set([undefined]));
-  assert.ok(performance.now() - at < 200);
-  await ask("pane", { priority: "interactive" }, 1);
+  assert.deepEqual(new Set(await cancelled), new Set([undefined]), "answered though no time has gone by");
+  const held = ask("pane", { priority: "interactive" }, 1);
+  await tick(20);
+  assert.deepEqual(begun, []);
+  now += 300;
+  await held;
   assert.deepEqual(begun, ["pane"], "once the images have held it up for long enough");
 });

@@ -1152,6 +1152,22 @@ jobs:
           # grep -q would exit at the first match and fail tar with a write error under pipefail
           tar -tzf dist/linux.dcmnorm.tar.gz | grep -x './gemini-extension.json' > /dev/null
 
+      - name: Say how to install a pre-release
+        # npm has it under the `next` dist-tag (the npm jobs). Before the generated notes of the release.
+        if: contains(github.ref_name, '-')
+        run: |
+          cat > prerelease-notes.md <<'EOF'
+          This is a pre-release. On npm it has the `next` tag, so it has to be asked for:
+
+          ```bash
+          npm i dcmnorm-viewer@next
+          npm i dcmnorm@next
+          npm i dcmnorm-wasm@next
+          ```
+
+          It isn't on Maven Central.
+          EOF
+
       - name: Create GitHub release
         # Archives and .deb packages (each with a .sha256), versioned and "latest" names, the
         # Gemini CLI extension archives and the binding artifacts. The CLI-only wheels go to PyPI.
@@ -1159,6 +1175,7 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           generate_release_notes: true
+          body_path: ${{ contains(github.ref_name, '-') && 'prerelease-notes.md' || '' }}
           prerelease: ${{ contains(github.ref_name, '-') }}
           make_latest: ${{ !contains(github.ref_name, '-') }}
           files: |
@@ -1346,7 +1363,8 @@ jobs:
 
   maven:
     name: Publish to Maven Central
-    if: startsWith(github.ref, 'refs/tags/') && vars.MAVEN_PUBLISH == 'true'
+    # Not for a tag with "-": Central has no pre-releases, so one would be the newest version there. No job needs this one.
+    if: startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-') && vars.MAVEN_PUBLISH == 'true'
     needs: [test, packages, crates, cli, macos, build-node, build-python, build-java]
     runs-on: ubuntu-24.04
     environment:

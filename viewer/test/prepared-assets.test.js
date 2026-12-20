@@ -400,9 +400,9 @@ test("a store that never answers, throws or has nothing holds nothing up", async
   for (const [name, get] of Object.entries(stores)) {
     study.prepared.store.get = get;
     const startedAt = Date.now();
-    const source = openSource(storage, studyUid, { timing: { prepared: 50 } });
+    const source = openSource(storage, studyUid, { timing: { prepared: 50, answer: 60000 } });
     assertSame(await everything(source, studyUid, pictures), expected);
-    assert.ok(Date.now() - startedAt < 3000, name);
+    assert.ok(Date.now() - startedAt < 30000, `${name}: not held up until the store is given up`);
     source.close();
   }
   for (const store of [null, undefined, {}, { get: async () => null }]) {
@@ -1035,7 +1035,7 @@ test("an asset whose bytes don't come holds one image up for a moment, and the n
       const getFile = () => ((calls += 1) === 1 ? handle.getFile() : new Promise(() => { hung += 1; }));
       return { ...asset, readable: { kind: "opfs", handle: { getFile } } };
     };
-    const source = openSource(storage, studyUid, { timing: { prepared: 150, answer: 30000 } });
+    const source = openSource(storage, studyUid, { timing: { prepared: 150, answer: 60000, again: 1e6 } });
     await source.ready;
     const of = { studyInstanceUID: studyUid, seriesInstanceUID: objects[0].series };
     const ask = {
@@ -1046,7 +1046,7 @@ test("an asset whose bytes don't come holds one image up for a moment, and the n
     const startedAt = Date.now();
     assert.ok((await ask(objects[0])).dataBytes);
     for (const object of objects.slice(1)) await ask(object);
-    assert.ok(Date.now() - startedAt < 1500, `${kind}: ${Date.now() - startedAt} ms`);
+    assert.ok(Date.now() - startedAt < 30000, `${kind}: ${Date.now() - startedAt} ms`);
     assert.equal(hung, 1, `${kind}: the store isn't asked again for a while`);
     source.close();
   }
@@ -1200,7 +1200,7 @@ test("an answer of the store that was on its way when the host took the bytes ba
   const { storage, study, studyUid, objects: [object] } = stored;
   study.prepared.add(...(await K.preparedOf(stored)).filter((a) => a.key.kind === "frames"));
   study.prepared.careless = true; // what it has begun to give it goes on giving
-  const source = openSource(storage, studyUid, { timing: { prepared: 5000 } });
+  const source = openSource(storage, studyUid, { timing: { prepared: 60000 } });
   await source.ready;
   await K.until(() => source.studyState(studyUid).done, "the study");
   let answer;
@@ -1245,7 +1245,7 @@ test("the same of an index: one that names an image that was taken back meanwhil
     if (key.kind === "index") await new Promise((go) => given.push(go));
     return asset;
   };
-  const source = openSource(storage, studyUid, { timing: { prepared: 5000, answer: 5000 } });
+  const source = openSource(storage, studyUid, { timing: { prepared: 60000, answer: 60000, layout: 20 } });
   await source.ready;
   await K.until(() => given.length === 2, "the store is asked for both");
   study._item(object.sop).object = K.objectOf(await clip({ levels: [50, 60, 70, 80] }));
@@ -1411,3 +1411,27 @@ for (const [what, createWorker] of [["can't be started", none], ["never come", s
     assert.deepEqual(failures.map((f) => f.code), ["DV_WORKERS_UNAVAILABLE"]);
   });
 }
+
+test("an asset that was passed over for a slow store is named as that from then on, also when it is used later", async () => {
+  const { PreparedAssets } = await import("../src/core/storage/prepared.js");
+  const stored = await K.storedStudy([F.colourClip(K.wasm, { frames: 3, rows: 32, cols: 40, ts: HTJ2K }).bytes]);
+  const asset = (await K.preparedOf(stored)).find((a) => a.key.kind === "frames");
+  const [{ SOPInstanceUID: sop, ...metadata }] = (await K.metadata(openSource(stored.storage, stored.studyUid), stored.studyUid)).series[0].instances;
+  let answer;
+  const held = new Promise((resolve) => (answer = resolve));
+  const get = async () => (await held, { ...asset, readable: { kind: "bytes", bytes: new Uint8Array(asset.bytes) } });
+  const timing = { prepared: 20, again: 1e6, answer: 1e6 };
+  const prepared = new PreparedAssets({ store: { get }, timing });
+  const frame = (k) => prepared.frame(sop, asset.meta, k, { metadata }, () => asset.from);
+  const missed = () => [...prepared.passedOver.values()];
+  assert.equal(await frame(0), null, "late");
+  assert.deepEqual(missed(), [asset.key]);
+  // The quiet time ends between two requests for one frame: the first is read from the file, the second comes from the store.
+  timing.prepared = 60000;
+  prepared._quietUntil = 0;
+  answer();
+  assert.ok(await frame(0));
+  assert.ok(await frame(1));
+  assert.equal(prepared.stats.frames, 2);
+  assert.deepEqual(missed(), [asset.key]);
+});

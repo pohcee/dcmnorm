@@ -143,7 +143,7 @@
         $ok.prop("disabled", false);
       });
     });
-    $m.on("shown.bs.modal", () => $body.find("#hp-save-name").trigger("focus").trigger("select"));
+    $m.on("shown.bs.modal", () => DV.hasFocus($m) && $body.find("#hp-save-name").trigger("focus").trigger("select"));
     $m.modal("show");
   }
 

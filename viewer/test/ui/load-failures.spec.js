@@ -74,6 +74,16 @@ const closeAndOpen = async (page) => {
 const MODULE = "**/src/core/decode/browser-jpeg.js"; // only the workers load it
 const WASM = "**/dcmnorm_wasm_bg.wasm";
 
+// Two decode workers, however few cores there are: two of them are left to the page.
+const severalWorkers = (page) => page.addInitScript(() => Object.defineProperty(navigator, "hardwareConcurrency", { value: 4 }));
+
+// What the page says once `quarters` of the wasm file at `url` have come (server.js): the file's size is the build's, much
+// larger where there was no wasm-opt.
+async function saysOf(url, quarters) {
+  const { byteLength } = await (await fetch(url)).arrayBuffer();
+  return `Loading the viewer... ${(Math.ceil((byteLength * quarters) / 4) / 1e6).toFixed(1)} MB`;
+}
+
 for (const [what, pattern] of [
   ["script", WORKER],
   ["modules", MODULE],
@@ -163,6 +173,7 @@ test("closed while the workers' script stands still, the line is back: the next 
 });
 
 test("one worker that never comes holds nothing up", async ({ page }) => {
+  await severalWorkers(page);
   await hostPage(page);
   await fault(page, WORKER, "hang", 1);
   expect(await mounting(page)).toBe("opened");
@@ -232,9 +243,11 @@ test("a wasm file that takes minutes but keeps arriving: the page says how far i
   await page.clock.install();
   await hostPage(page);
   let asked = 0;
+  let url;
   const line = `line-${Date.now()}-${Math.random()}`;
   await page.context().route(WASM, (route) => {
     asked += 1;
+    url = route.request().url();
     return route.continue({ url: `${route.request().url()}?pieces=${line}` });
   });
   let ended = null;
@@ -242,7 +255,7 @@ test("a wasm file that takes minutes but keeps arriving: the page says how far i
   await expect.poll(() => asked, { timeout: 20000 }).toBeGreaterThan(0);
   await page.waitForTimeout(500);
   // It speaks of it once it takes longer than a moment.
-  for (const text of ["Reading the files...", "Loading the viewer... 4.6 MB", "Loading the viewer... 6.9 MB"]) {
+  for (const text of ["Reading the files...", await saysOf(url, 2), await saysOf(url, 3)]) {
     await fetch(`${process.env.DV_UITEST_WEB}/pieces/${line}`);
     // The workers' clock is not the page's: they have the time to say that they are there.
     await page.waitForTimeout(5500);
@@ -367,10 +380,11 @@ test("load() and a mount at the same time: one loading", async ({ page }) => {
 // The wasm file comes only by piece(), a quarter each, until lift(), for the requests after it. asked and ended: how many
 // requests there were, and how many of them were given up.
 async function stalledWasm(page) {
-  const state = { asked: 0, ended: 0, isOver: false, name: `line-${Date.now()}-${Math.random()}` };
+  const state = { asked: 0, url: null, ended: 0, isOver: false, name: `line-${Date.now()}-${Math.random()}` };
   page.context().on("requestfailed", (request) => /_bg\.wasm/.test(request.url()) && (state.ended += 1));
   await page.context().route(WASM, (route) => {
     state.asked += 1;
+    state.url = route.request().url();
     if (state.isOver) return route.continue();
     return route.continue({ url: `${route.request().url()}?pieces=${state.name}` });
   });
@@ -472,6 +486,7 @@ test("a page whose policy allows no wasm and no requests: the workers load it th
   consoleErrors,
 }) => {
   consoleErrors.allow(/Content Security Policy/);
+  await severalWorkers(page);
   await hostPage(page, { csp: CSP.replace(" 'wasm-unsafe-eval'", "").replace("connect-src 'self'; ", "") });
   // Each of them says how far it is.
   const wasm = await stalledWasm(page);
@@ -479,7 +494,7 @@ test("a page whose policy allows no wasm and no requests: the workers load it th
   await expect.poll(() => wasm.asked).toBeGreaterThan(1);
   await page.waitForTimeout(1500);
   await wasm.piece();
-  await expect(page.locator("#viewer")).toContainText("Loading the viewer... 2.3 MB");
+  await expect(page.locator("#viewer")).toContainText(await saysOf(wasm.url, 1));
   for (let n = 0; n < 3; n += 1) await wasm.piece();
   expect(await result).toBe("opened");
   await expectImage(page);

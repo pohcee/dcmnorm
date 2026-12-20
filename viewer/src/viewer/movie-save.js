@@ -434,6 +434,7 @@
       if (played && held && controller.getSelectedImageInstance() === held.selected) controller.startMultiframePlayback();
     });
     $m.on("shown.bs.modal", () => {
+      if (!DV.hasFocus($m)) return; // the reader is in a field of the page's
       // Bootstrap has just given the dialog itself the focus, also when Save was pressed before it was all there.
       if (running) $m.find(".movie-save-cancel").trigger("focus");
       else $m.find(turn ? "#movie-save-axis" : "#movie-save-rate").trigger("focus").trigger("select");

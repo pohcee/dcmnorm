@@ -97,6 +97,42 @@ test("a prepared store that answers late passes case 4, and the result says whic
   expect(result).toMatchObject({ ok: true, note: expect.stringMatching(/were read from their files: the prepared store didn't give them within a second/) });
 });
 
+test("a disk that takes longer than a second to open a prepared asset's file: the cases about them pass", async ({ page }) => {
+  test.setTimeout(150000);
+  await page.addInitScript(() => {
+    const { getFile } = FileSystemFileHandle.prototype;
+    FileSystemFileHandle.prototype.getFile = async function () {
+      if (/^(prepared|stale)-/.test(this.name)) await new Promise((resolve) => setTimeout(resolve, 1500));
+      return getFile.call(this);
+    };
+  });
+  const results = await run(page, { only: [4, 5] });
+  expect(failed(results)).toEqual([]);
+  // The delay was there.
+  expect(results.find((r) => r.id === 4).note).toMatch(/were read from their files: the prepared store didn't give them within a second/);
+});
+
+// The viewer asks for an image twice, a few ms apart. Here the first image's frames are late, and the time for which the store is
+// left alone then is over as soon as those of another one were passed over: that one's first request is answered from the file,
+// its second from the store.
+test("an image that a slow store missed at first and gave a moment later passes case 4", async ({ page }) => {
+  test.setTimeout(150000);
+  await page.addInitScript(() => {
+    const { now } = Date;
+    const missed = () => {
+      const { studySource } = globalThis.DV || {};
+      return ((studySource && studySource.preparedPassedOver) || []).filter(({ kind }) => kind === "frames").length;
+    };
+    let ahead = 0;
+    Date.now = () => {
+      ahead = Math.max(ahead, 6000 * (missed() - 1));
+      return now() + ahead;
+    };
+  });
+  const [result] = await run(page, { only: [4] }, { right: "its prepared store gives the first frames after 1.5 s" });
+  expect(result).toMatchObject({ id: 4, ok: true, note: expect.stringMatching(/were read from their files/) });
+});
+
 test("the suite finds a viewer that keeps its study", async ({ page }) => {
   const [result] = await run(page, { only: [9], timeout: 3000 }, { viewer: "keptOpen" });
   expect(result).toMatchObject({ id: 9, ok: false, error: expect.stringMatching(/the element is empty/) });

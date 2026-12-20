@@ -66,7 +66,7 @@ export const FAULTS = {
   },
   "its prepared frames differ from the images by one grey level": {
     fails: [4],
-    error: /looks the same, prepared and not/,
+    error: /looks the same, prepared and not|gave other bytes than were prepared/, // the second where the store was slow
     contract: /bytes are whole/,
     break_(host) {
       const { prepare } = host;
@@ -78,6 +78,39 @@ export const FAULTS = {
     fails: [4],
     error: /comes from the prepared store/,
     break_: (host) => (host.prepare = () => {}),
+  },
+  "its prepared store keeps nothing, and takes 1.5 s to say so": {
+    fails: [4],
+    error: /comes from the prepared store/,
+    break_(host) {
+      host.prepare = () => {};
+      studies(host, (study) => (study.prepared.before = (call) => (call === "get" ? later(1500) : undefined)));
+    },
+  },
+  // The viewer can't use them, and for a while it doesn't ask for them: that alone looks like a slow store.
+  "its prepared frames name another content, and a thumbnail comes after 1.5 s": {
+    fails: [4],
+    error: /comes from the prepared store.*`from`/,
+    break_: (host) =>
+      studies(host, (study) => {
+        const { prepared } = study;
+        const { get } = prepared.store;
+        prepared.before = (call, key) => (call === "get" && key.kind === "thumb" ? later(1500) : undefined);
+        prepared.store.get = async (key, formats) => {
+          const given = await get(key, formats);
+          return given && key.kind === "frames" ? { ...given, from: given.from.map((f) => ({ ...f, content: `${f.content}-other` })) } : given;
+        };
+      }),
+  },
+  "its prepared frames have other bytes, and come after 1.5 s": {
+    fails: [4],
+    error: /comes from the prepared store.*bytes/,
+    break_(host) {
+      const { prepare } = host;
+      const other = (a) => ({ ...a, bytes: new Uint8Array(a.bytes).map((b, i) => (i % 2 ? b : b ^ 1)).buffer });
+      host.prepare = (uid, assets) => prepare(uid, assets.map((a) => (a.key.kind === "frames" ? other(a) : a)));
+      studies(host, (study) => (study.prepared.before = (call, key) => (call === "get" && key.kind === "frames" ? later(1500) : undefined)));
+    },
   },
   "its prepared store gives what it has, whatever it is made of": {
     fails: [5],
@@ -802,6 +835,19 @@ export const RIGHT = {
   "its prepared store answers after 1.5 s": {
     about: [4],
     make: (host) => studies(host, (study) => (study.prepared.before = (call) => (call === "get" ? later(1500) : undefined))),
+  },
+  // The viewer asks it for nothing for some seconds then, so for some images' frames never.
+  "its prepared store gives a thumbnail after 1.5 s": {
+    about: [4],
+    make: (host) => studies(host, (study) => (study.prepared.before = (call, key) => (call === "get" && key.kind === "thumb" ? later(1500) : undefined))),
+  },
+  "its prepared store gives the first frames after 1.5 s": {
+    about: [4],
+    make: (host) =>
+      studies(host, (study) => {
+        let asked = 0;
+        study.prepared.before = (call, key) => (call === "get" && key.kind === "frames" && (asked += 1) === 1 ? later(1500) : undefined);
+      }),
   },
   "the host object is frozen": { about: [1, 7, "content"], make: (host) => void Object.freeze(host) },
   "an object is announced when all of it is there": { about: [1, 3, "withdrawal"], untried: [3], make: (host) => announces(host, () => 0) },

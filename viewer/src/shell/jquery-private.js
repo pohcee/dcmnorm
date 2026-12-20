@@ -48,9 +48,26 @@ const showModal = Modal.prototype.show;
 Modal.prototype.show = function (related) {
   if (!DV.root || !DV.root.contains(this.$element[0])) return undefined;
   this.$body = $(DV.root);
+  this.openedFrom = focused();
   return showModal.call(this, related);
 };
-// An open dialog takes the focus back from the rest of the viewer, not from the page's own fields.
+// What has the focus, also inside a web component of the page.
+function focused() {
+  let el = document.activeElement;
+  while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
+  return el;
+}
+// Bootstrap calls it when the dialog has come in, before "shown": the dialog has the focus then, unless the reader has gone to
+// an element of the page's own since it was opened. What listens to "shown" and focuses a field asks hasFocus(). -> the dialog
+Modal.prototype.takeFocus = function () {
+  const el = focused();
+  const hasLeft = el && el !== this.openedFrom && DV.eventElement({ target: el }) === null;
+  return hasLeft ? this.$element : this.$element.trigger("focus");
+};
+/** Whether the focus is in the dialog `$m`. */
+DV.hasFocus = ($m) => $m[0].contains(document.activeElement);
+// An open dialog takes the focus back from the rest of the viewer, not from the page's own fields. Called as the dialog is on
+// the page and begins to come in: it takes the focus now, whatever opened it.
 Modal.prototype.enforceFocus = function () {
   $(document)
     .off("focusin.bs.modal")
@@ -58,6 +75,8 @@ Modal.prototype.enforceFocus = function () {
       const target = DV.eventElement(event);
       if (target && target !== document && !this.$element[0].contains(target)) this.$element.trigger("focus");
     });
+  this.takeFocus();
+  this.openedFrom = null;
 };
 Modal.prototype.checkScrollbar = function () {
   this.bodyIsOverflowing = false;

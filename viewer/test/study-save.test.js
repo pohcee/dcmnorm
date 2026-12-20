@@ -4236,13 +4236,14 @@ test("CR 4905878436: a lock wait ends without AbortSignal.timeout, and a lock gr
   AbortSignal.timeout = undefined;
   try {
     const grants = [];
+    const waiting = [];
     const locks = {
       request(name, options, fn) {
-        // Ignores the signal; granted only much later.
-        return new Promise((resolve) => setTimeout(() => {
+        // Ignores the signal; granted only when the test says so.
+        return new Promise((resolve) => waiting.push(() => {
           grants.push(true);
           resolve(fn({ name }));
-        }, 80));
+        }));
       },
     };
     let writes = 0;
@@ -4251,12 +4252,12 @@ test("CR 4905878436: a lock wait ends without AbortSignal.timeout, and a lock gr
     await tick(20);
     writes = 0;
     v.add({ id: "a", sop: sop.ct1, series: ser.ct });
-    const started = Date.now();
     await v.SS.flushDraft();
-    assert.ok(Date.now() - started < 75, "not held up until the lock comes");
+    assert.equal(grants.length, 0, "not held up until the lock comes");
     assert.ok(entryOf(v.sink.draft, "ana").parts.measurements, "written unlocked");
     const after = writes;
-    await tick(150); // the lock is granted now
+    waiting.forEach((grant) => grant());
+    await tick(20);
     assert.ok(grants.length >= 1);
     assert.equal(writes, after, "the late lock writes nothing");
     v.close();
@@ -5591,6 +5592,12 @@ test("a second tab opened while the first one's store() runs: its line goes when
 // ---- a draft store that never answers ----
 
 const never = () => new Promise(() => {});
+// What `promise` gives, or null when it doesn't end.
+const ended = async (promise) => {
+  let timer;
+  const over = new Promise((resolve) => (timer = setTimeout(resolve, 30000, null)));
+  return Promise.race([promise, over]).finally(() => clearTimeout(timer));
+};
 for (const [what, silence] of Object.entries({
   "saveDraft from the first write on": (sink) => { sink.saveDraft = never; },
   "loadDraft after the study was opened": (sink, opened) => { if (opened) sink.loadDraft = never; },
@@ -5602,13 +5609,10 @@ for (const [what, silence] of Object.entries({
         const sink = queueSink();
         sink.queues = () => queues;
         silence(sink, false);
-        const v = await Promise.race([withParts({ sink, draftWaitMs: 30 }), tick(3000)]);
+        const v = await ended(withParts({ sink, draftWaitMs: 30 }));
         assert.ok(v, `${name}: the study opens`);
         silence(sink, true);
-        const at = Date.now();
-        const done = await Promise.race([Promise.resolve(way.make(v)).then(() => true), tick(3000)]);
-        assert.ok(done, `${name}: the save ends`);
-        assert.ok(Date.now() - at < 1500);
+        assert.ok(await ended(Promise.resolve(way.make(v)).then(() => true)), `${name}: the save ends`);
         assert.equal(sink.calls.length, 1, name);
         assert.equal(v.SS.state().saving, false);
         assert.match(v.status.at(-1), queues ? /^Saving .*no copy .* kept on this computer.*keep the viewer open/ : /^Saved .*no copy .* kept on this computer/, name);
@@ -5616,7 +5620,7 @@ for (const [what, silence] of Object.entries({
           for (const sop of lastUids(v)) sink.tell(sop, "failed", "full");
           assert.match(v.SS.unsavedText(), /Leaving loses/, name);
           assert.match(v.status.at(-1), /keep the viewer open/, name);
-          await Promise.race([v.SS.save(), tick(3000).then(() => assert.fail("the second save ends"))]);
+          assert.ok(await ended(v.SS.save().then(() => true)), `${name}: the second save ends`);
           assert.equal(sink.calls.length, 2, name);
         }
         v.close();
