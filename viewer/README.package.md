@@ -2,7 +2,8 @@
 
 A DICOM viewer for the browser, on [dcmnorm](https://github.com/pohcee/dcmnorm) compiled to WebAssembly. It shows 2D
 series, MPR and 3D, fusion, slides, videos and PDFs, with measurements, hanging protocols and saving as DICOM. Files are
-read and decoded in the page's own workers; the viewer sends nothing anywhere.
+read and decoded in the page's own workers; the viewer itself sends nothing anywhere: what is saved goes to the `sink` you
+give it, or to the person's own disk.
 
 It is **not for diagnostic use**.
 

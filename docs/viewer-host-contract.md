@@ -60,13 +60,16 @@ const session = await mount(document.querySelector("#viewer"), {
   stores,                    // protocols, registrations, preferences, identity (§9.2), optional
   extensions,                // host panels, commands, overlays (§9.3), optional
   sink,                      // StudySink (§10), optional: none means nothing can be saved
-  branding,
+  branding,                  // { name, logoUrl, homeUrl, helpUrl, notice, subtitle, links }, each optional
 });
 session.contract             // "1.1"
 ```
 
 - `mount` builds all its own markup, loads its own styles, and puts both only under that element. A host copies no page of
   the viewer's.
+- With a host the viewer MUST NOT say that the studies are on the person's computer or that nothing is uploaded: only the
+  host knows. `branding.subtitle` is the host's own line in the top bar (none by default). The viewer's version and the
+  project's links are there only for `branding.links: true`; the version and the licences stay in Info > Diagnostics.
 - It takes the size of the element, which needs a height, and draws nothing outside it: a page can have a bar of its own
   above. Being one small widget among others isn't a goal.
 - `provider` (local files) is accepted instead of `storage`. Both go through `mount`.

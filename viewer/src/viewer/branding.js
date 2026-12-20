@@ -1,6 +1,8 @@
 // The viewer's name, logo, help link and notice. A classic script; Node tests load it through the module.exports guard
-// below. applyBranding(root, overrides) fills every [data-dv-brand=name|logo|help|home|notice] element under `root`:
-// DcmnormViewer.start (src/start.js) does, with the host's `branding`. The page's title is the page's own.
+// below. applyBranding(root, overrides, isHosted) fills every [data-dv-brand=name|logo|help|home|notice|subtitle] element
+// under `root` and shows or hides the [data-dv-brand=links] (the project's) and [data-dv-brand=local] ones (what is only true
+// of files the person opens here): DcmnormViewer.start (src/start.js) does, with the host's `branding`. The page's title is
+// the page's own.
 (function (root) {
   "use strict";
   var DV = (globalThis.DV = globalThis.DV || {});
@@ -13,10 +15,21 @@
     name: "dcmnorm Viewer",
     logoUrl: LOGO,
     helpUrl: "https://github.com/pohcee/dcmnorm/blob/main/docs/viewer.md",
-    // Where the brand (icon, name, GitHub pill) links: the project's repository.
+    // Where the icon and the name lead: the project's repository.
     homeUrl: "https://github.com/pohcee/dcmnorm",
     notice: "Not for diagnostic use",
+    // The line under the name and the project's version and links. Neither is there with a host that doesn't ask for it.
+    subtitle: "DICOM studies from your computer, in your browser \u00b7 nothing is uploaded",
+    links: true,
   };
+
+  // Whether the options of start() have a part of a host that studies come from, or that they, or work on them, can go to.
+  // Only without one is it true that nothing is uploaded. The viewer's own sinks (a folder, a download) are none of these.
+  function hasHost(opts) {
+    var o = opts || {};
+    var any = function (value) { return !!value && Object.keys(value).some(function (k) { return !!value[k]; }); };
+    return !!(o.storage || o.provider || o.source || o.sink || any(o.stores) || any(o.plugins) || any(o.extensions));
+  }
 
   function each(root, kind, fn) {
     var list = root.querySelectorAll("[data-dv-brand=" + kind + "]");
@@ -26,27 +39,44 @@
   // The branding last applied (the defaults until then): what the report PDF's footer names.
   var applied = null;
   var overrides = null; // the host's `branding` it came from
+  var hosted = false;
 
-  // branding: a Partial<Branding>; a missing or empty field keeps the default.
-  function applyBranding(root, branding) {
+  // branding: a Partial<Branding>; a missing or empty field keeps the default, but an empty subtitle is none. isHosted:
+  // hasHost() of the session's options.
+  function applyBranding(root, branding, isHosted) {
     var b = {};
     var given = branding || {};
     Object.keys(Branding).forEach(function (k) { b[k] = given[k] || Branding[k]; });
+    b.links = typeof given.links === "boolean" ? given.links : !isHosted;
+    b.subtitle = typeof given.subtitle === "string" ? given.subtitle : isHosted ? "" : Branding.subtitle;
+    b.homeUrl = given.homeUrl || (isHosted && !b.links ? "" : Branding.homeUrl);
     // config.notice goes before the branding's: "" is none.
     var notice = DV.viewerConfig ? DV.viewerConfig.notice() : undefined;
     if (notice !== undefined) b.notice = notice;
     applied = b;
     overrides = given;
+    hosted = !!isHosted;
     each(root, "name", function (el) { el.textContent = b.name; });
     each(root, "notice", function (el) { el.textContent = b.notice; el.hidden = !b.notice; });
     each(root, "logo", function (el) { el.setAttribute("src", b.logoUrl); el.setAttribute("alt", b.name); });
-    each(root, "help", function (el) { el.setAttribute("href", b.helpUrl); });
-    each(root, "home", function (el) { el.setAttribute("href", b.homeUrl); });
+    each(root, "subtitle", function (el) { el.textContent = b.subtitle; el.hidden = !b.subtitle; });
+    each(root, "links", function (el) { el.hidden = !b.links; });
+    each(root, "local", function (el) { el.hidden = hosted; });
+    // The markup's titles name the project.
+    each(root, "help", function (el) {
+      el.setAttribute("href", b.helpUrl);
+      if (b.helpUrl !== Branding.helpUrl) el.setAttribute("title", "How this viewer works");
+    });
+    each(root, "home", function (el) {
+      if (b.homeUrl) el.setAttribute("href", b.homeUrl);
+      else el.removeAttribute("href");
+      if (b.homeUrl !== Branding.homeUrl) el.removeAttribute("title");
+    });
   }
 
   // The same branding again: config.notice changed.
   function refresh(root) {
-    applyBranding(root, overrides);
+    applyBranding(root, overrides, hosted);
   }
 
   function current() {
@@ -55,7 +85,7 @@
     return b;
   }
 
-  var api = { applyBranding: applyBranding, refresh: refresh, current: current, Branding: Branding };
+  var api = { applyBranding: applyBranding, refresh: refresh, hasHost: hasHost, current: current, Branding: Branding };
   if (root) root.DVBranding = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof window !== "undefined" ? window : null);

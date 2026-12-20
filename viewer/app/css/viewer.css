@@ -3171,6 +3171,11 @@ body.surface-page {
   max-width: 640px;
 }
 
+.diagnostics-about {
+  flex: none;
+  margin: 0 0 0 auto;
+}
+
 .diagnostics-bar {
   display: flex;
   height: 8px;

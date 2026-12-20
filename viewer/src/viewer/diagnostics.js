@@ -4,7 +4,7 @@
  * has a row of its own above the status bar, so it covers nothing of an image.
  *
  * Everything in it was measured for other reasons: the times by StudyStore and the panes, the counts by the StudyStore
- * and by a source that counts frames (loadCounts).
+ * and by a source that counts frames (loadCounts). The last column is the viewer's version and where its licences are.
  */
 (function (DV, $) {
 
@@ -42,6 +42,12 @@ function readyOf(seriesEntry) {
   return { ready, total };
 }
 
+// The viewer's version and licences, which the top bar of a host's viewer doesn't have. version: "v1.2.3".
+function aboutHtml(version) {
+  const notice = `https://github.com/pohcee/dcmnorm/blob/${encodeURIComponent(version)}/viewer/NOTICE`;
+  return `<p class='diagnostics-about'>dcmnorm Viewer ${version}, Apache-2.0<br><a href='${notice}' target='_blank' rel='noopener noreferrer'>Licences</a></p>`;
+}
+
 class Diagnostics {
   constructor({ studyStore, source }) {
     Object.assign(this, { studyStore, source });
@@ -75,7 +81,7 @@ class Diagnostics {
   paint() {
     if (!this.isOpen) return;
     const studies = [...this.studyStore.studyCacheGroups.values()].map((group) => this._studyHtml(group)).join("");
-    const $table = $("#diagnostics-table").html(studies || "<div>No study is loaded yet.</div>");
+    const $table = $("#diagnostics-table").html((studies || "<div>No study is loaded yet.</div>") + aboutHtml($(".dv-brand-version").first().text()));
     $table.find("[data-width]").each((_, el) => { el.style.width = el.getAttribute("data-width"); }); // no inline style in a page with a CSP
   }
 
@@ -104,5 +110,5 @@ class Diagnostics {
 
 // What other files use.
 Object.assign(DV, { Diagnostics });
-if (typeof module !== "undefined" && module.exports) module.exports = { Diagnostics, timingsOf, readyOf };
+if (typeof module !== "undefined" && module.exports) module.exports = { Diagnostics, timingsOf, readyOf, aboutHtml };
 })((globalThis.DV = globalThis.DV || {}), globalThis.DV.$);

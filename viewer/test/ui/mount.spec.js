@@ -8,6 +8,65 @@ const { hostPage, expectImage } = require("./host-page");
 // 'unsafe-inline', for styles either; fixtures.js fails a test on a blocked inline style or script (a console error).
 
 test.describe("mount", () => {
+  // Whose viewer it is: the top bar, the start screen and the status bar claim only what is true with a host.
+  test("with a host the viewer says nothing of local files, and has the host's own line and links", async ({ page }) => {
+    await hostPage(page);
+    const top = page.locator("#viewer .local-topbar");
+    const claims = /your computer|this computer|your browser|this browser|uploaded|Local files/i;
+    const open = (branding) =>
+      page.evaluate(async (given) => {
+        if (window.__host.session) await window.__host.session.close();
+        await window.__host.open({ branding: given });
+      }, branding);
+    const said = () =>
+      page.evaluate(() => [...document.querySelectorAll("#viewer, #viewer [title], #viewer [aria-label]")]
+        .filter((el) => el.checkVisibility())
+        .map((el) => [el.innerText, el.title, el.ariaLabel].join(" "))
+        .join(" "));
+
+    await open(undefined);
+    await expectImage(page);
+    await expect(top.locator(".dv-brand-name")).toBeVisible();
+    expect(await said()).not.toMatch(claims);
+    for (const gone of [".dv-brand-subtitle", ".dv-brand-version", ".dv-pill"]) await expect(top.locator(gone).first()).toBeHidden();
+    await expect(page.locator("#viewer a[data-dv-brand=home][href]")).toHaveCount(0);
+    await expect(top.getByText("Help")).toBeVisible();
+    await expect(page.locator("#viewer .local-start-footer")).toBeHidden();
+
+    await open({ name: "Host View", homeUrl: "https://host.test/", subtitle: "Studies of the archive", links: true });
+    await expect(top.locator(".dv-brand-subtitle")).toHaveText("Studies of the archive");
+    await expect(top.locator(".dv-brand-version")).toBeVisible();
+    await expect(top.getByRole("link", { name: "GitHub" })).toHaveAttribute("href", "https://github.com/pohcee/dcmnorm");
+    await expect(top.locator(".dv-brand-name")).toHaveAttribute("href", "https://host.test/");
+    expect(await said()).not.toMatch(claims);
+    await page.evaluate(() => window.__host.session.close());
+  });
+
+  test("files that the person picks, with nothing of a host: the viewer's own line; with a host's sink, no claim", async ({ page }) => {
+    await hostPage(page);
+    const mounted = (options) =>
+      page.evaluate(async (given) => {
+        const { mount } = await import(window.__host.module);
+        if (window.__host.session) await window.__host.session.close();
+        const sink = given.sink && { kind: "host", capabilities: new Set(), store: async () => ({ stored: [], failed: [] }) };
+        window.__host.session = await mount(document.getElementById("viewer"), { ...given, sink });
+        window.__host.session.opened.catch(() => {});
+      }, options);
+    const line = page.locator("#viewer .dv-brand-subtitle");
+    const footer = page.locator("#viewer .local-start-footer");
+    await mounted({});
+    await expect(line).toContainText("nothing is uploaded");
+    await expect(footer).toContainText("Nothing is uploaded");
+    await expect(page.locator("#viewer #ws-status")).toHaveText("Local files");
+    await expect(page.locator("#viewer").getByRole("link", { name: "GitHub" })).toBeVisible();
+    await mounted({ sink: true });
+    await expect(page.locator("#viewer #local-start-choose")).toBeVisible();
+    await expect(line).toBeHidden();
+    await expect(footer).toBeHidden();
+    await expect(page.locator("#viewer #ws-status")).toBeHidden();
+    await page.evaluate(() => window.__host.session.close());
+  });
+
   test("an empty div under a policy without unsafe-inline: the viewer runs and opens a study", async ({ page }) => {
     await hostPage(page);
     const got = await page.evaluate(async () => {
