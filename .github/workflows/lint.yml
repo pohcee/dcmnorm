@@ -75,9 +75,21 @@ jobs:
           -- -D warnings
 
   viewer:
-    name: viewer (unit, UI and bench smoke)
+    # The UI suite runs on the sources and on the built site, each in parts of its own: one job would need most of an hour.
+    name: viewer (${{ matrix.part }})
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { part: unit and bench smoke }
+          - { part: UI 1/4, ui: 1/4 }
+          - { part: UI 2/4, ui: 2/4 }
+          - { part: UI 3/4, ui: 3/4 }
+          - { part: UI 4/4, ui: 4/4 }
+          - { part: built site 1/2, site: 1/2 }
+          - { part: built site 2/2, site: 2/2 }
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -112,6 +124,7 @@ jobs:
       - name: Build dcmnorm-wasm
         run: ./bindings/wasm/build.sh
       - name: Registration in the wasm build
+        if: ${{ !matrix.ui && !matrix.site }}
         run: node bindings/wasm/test/registration.mjs
       - name: Install viewer dependencies and sync the wasm package
         working-directory: viewer
@@ -119,24 +132,29 @@ jobs:
           npm ci
           npm run sync-wasm
       - name: Licences of the crates in the wasm build
+        if: ${{ !matrix.ui && !matrix.site }}
         # A crate that is new or changed in Cargo.lock: npm run build:licenses writes them again.
         working-directory: viewer
         run: npm run build:licenses -- --check
       - name: Unit tests
+        if: ${{ !matrix.ui && !matrix.site }}
         working-directory: viewer
         run: npm test
       - name: Install Chromium
         working-directory: viewer
         run: npx playwright install --with-deps chromium
       - name: UI tests
+        if: matrix.ui
         working-directory: viewer
-        run: npm run test:ui
+        run: npm run test:ui -- --shard=${{ matrix.ui }}
       - name: UI tests against the built site
+        if: matrix.site
         # A file the page fetches at runtime but the closure misses fails here.
         working-directory: viewer
         run: |
           node scripts/build-site.mjs --out dist/site
-          DV_UITEST_SITE=dist/site npm run test:ui
+          DV_UITEST_SITE=dist/site npm run test:ui -- --shard=${{ matrix.site }}
       - name: Bench smoke
+        if: ${{ !matrix.ui && !matrix.site }}
         working-directory: viewer
         run: node bench/run.mjs --smoke
