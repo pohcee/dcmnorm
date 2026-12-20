@@ -416,22 +416,17 @@ test("a page turned while the graphics context is lost shows no image of the pag
   await page.evaluate(() => {
     const { _shared: shared } = DV.viewportGrid.activeController._tileLayer;
     window.__shared = shared;
+    // As if the second image were still on its way.
+    const { tileMode } = DV.viewportGrid.activeController;
+    tileMode._shownImages.delete([...tileMode._shownImages][1]);
     window.__lose = shared.gl.getExtension("WEBGL_lose_context");
     window.__lose.loseContext();
   });
   await expect.poll(() => page.evaluate(() => window.__shared.lost)).toBe(true);
   // What was shown stays: it is still what the labels say. A cell that had no image yet says so.
-  expect(await page.evaluate(() => {
-    const t = DV.viewportGrid.activeController.tileMode;
-    const texts = () => [...t._labelsEl().children].map((el) => el.textContent);
-    t._draw();
-    const all = texts();
-    t._shownImages.delete([...t._shownImages][1]);
-    t._draw();
-    return [all, texts()];
-  })).toEqual([["1", "2", "3", "4"], ["1", "Image 2 can't be drawn at the moment: the graphics processor was reset", "3", "4"]]);
-  expect(await brightest()).toBeGreaterThan(100);
   const labels = page.locator(".viewport-pane.active .tile-labels .tile-label");
+  await expect(labels).toHaveText(["1", "Image 2 can't be drawn at the moment: the graphics processor was reset", "3", "4"]);
+  expect(await brightest()).toBeGreaterThan(100);
   await expect(labels.first()).toHaveText("1");
   // An image that is withdrawn meanwhile goes from the canvas, also while nothing can be drawn.
   const blanked = await page.evaluate(() => {

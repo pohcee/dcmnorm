@@ -247,6 +247,7 @@
       for (const key of [...this._ownKeys]) this.cache.delete(key);
       this._ownKeys.clear();
       this._rendered.clear();
+      this.render(); // a cell that was still to be drawn says why it is black
     }
 
     _onLayerContextRestored() {
