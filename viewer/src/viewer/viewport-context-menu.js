@@ -1066,7 +1066,7 @@
   function moveFocus(menu, delta) {
     const list = enabledItems(menu);
     if (!list.length) return;
-    const at = list.indexOf(menu.ownerDocument.activeElement);
+    const at = list.indexOf(menu.getRootNode().activeElement);
     const next = at < 0 ? (delta > 0 ? 0 : list.length - 1) : (at + delta + list.length) % list.length;
     focusRow(list[next]);
   }

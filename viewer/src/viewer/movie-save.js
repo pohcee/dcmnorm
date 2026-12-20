@@ -350,7 +350,7 @@
     const invert = !!controller.viewerImageState.invert;
     const name = fileName(controller, what);
     const here = !serverMakes(controller, what);
-    const opener = document.activeElement;
+    const opener = DV.focused();
     const watched = DV.watchPicture(controller);
     const $m = $(DIALOG);
     const abort = new AbortController();
