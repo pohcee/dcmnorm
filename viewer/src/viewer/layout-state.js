@@ -73,7 +73,10 @@ class LayoutState {
     this._timer = null;
     this._last = "";
     this._waiting = new Set();
-    this._later = new Map(); // pane -> {wanted, generation}: a series that set() asked for and the storage hasn't listed yet
+    // pane -> {wanted, generation, shown?}: a series that set() asked for and the storage hasn't listed yet; with `shown`, an
+    // image of the series that is there: the header of that image hasn't come, and the pane shows the image `shown` meanwhile
+    this._later = new Map();
+    this._round = 0; // counts the calls of set()
     this._opened = new Promise((resolve, reject) => {
       this._settle = { resolve, reject };
     });
@@ -167,6 +170,7 @@ class LayoutState {
     const at = (screenId) => windows.find((w) => w.screenId === String(screenId));
     this.hanging.release();
     this._later.clear();
+    this._round += 1;
     const work = [];
     const selected = [];
     for (const screen of state.screens) {
@@ -210,6 +214,11 @@ class LayoutState {
     return (col < askedCols && panes[row * askedCols + col]) || null;
   }
 
+  // Whether the image `sop` is in the study's series.
+  static holds(entry, sop) {
+    return !!entry && entry.seriesList.some((series) => (series.instances || []).some((inst) => inst.sopInstanceUID === String(sop)));
+  }
+
   // Never rejects: a pane that can't show what was asked says so itself. onSelected(): its series is set.
   async _setPane(controller, wanted, onSelected) {
     if (!wanted || !wanted.series) {
@@ -220,6 +229,7 @@ class LayoutState {
       controller.userAssigned = true;
       return;
     }
+    const round = this._round;
     try {
       const entry = await this.studyStore.getOrLoadStudy(String(wanted.study || this.hanging.entry.studyInstanceUID));
       if (this._closed || controller.destroyed) return;
@@ -249,7 +259,12 @@ class LayoutState {
       else {
         // A stack is no page of tiles; tiles are the reader's to open.
         if (wanted.view === "stack" && controller.tileMode && controller.tileMode.active) controller.setTileGrid("1x1");
-        if (wanted.sop) await this._showInstance(controller, wanted);
+        if (!wanted.sop) return;
+        // Noted before anything is awaited: the image may come meanwhile.
+        if (round === this._round && !LayoutState.holds(controller.studyEntry, wanted.sop)) {
+          this._later.set(controller, { wanted, generation: this.hanging.generation, shown: LayoutState.paneState(controller).sop });
+        }
+        await this._showInstance(controller, wanted);
       }
     } catch (error) {
       if (this._closed || controller.destroyed || error.name === "AbortError") return;
@@ -275,11 +290,18 @@ class LayoutState {
     return !!named && named.total > named.failed;
   }
 
-  // The study was read again: a pane that waits for a series which is here now shows it, unless the panes were laid out anew
-  // since (another set(), a protocol).
+  // The study was read again: a pane that waits for a series or an image which is here now shows it, unless the panes were
+  // laid out anew since (another set(), a protocol), or the reader went to another image.
   seriesCame() {
     if (this._closed) return;
-    for (const [controller, { wanted, generation }] of [...this._later]) {
+    for (const [controller, { wanted, generation, shown }] of [...this._later]) {
+      if (shown) {
+        const isLeft = controller.destroyed || generation !== this.hanging.generation || LayoutState.paneState(controller).sop !== shown;
+        if (!isLeft && !LayoutState.holds(controller.studyEntry, wanted.sop)) continue;
+        this._later.delete(controller);
+        if (!isLeft) this._showInstance(controller, wanted).catch((error) => console.warn("[layout] a pane could not show the image that was asked for:", error.message)).finally(() => this.changed());
+        continue;
+      }
       if (controller.destroyed || generation !== this.hanging.generation || !controller.isReserved) {
         this._later.delete(controller);
         continue;
