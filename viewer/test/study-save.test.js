@@ -4793,6 +4793,83 @@ test("queued: counts as saved, is shown as \"Saving...\", and settles on the sta
   assert.equal(sink.listeners.size, 0);
 });
 
+test("two saves right after each other: the line says \"Saving...\" until the last object is there, and no longer", async () => {
+  const v = await withParts();
+  const { sink } = v;
+  // The first object arrives while the second save runs, the second one while that save waits for its draft.
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  await v.SS.save();
+  const [first] = lastUids(v);
+  assert.equal(v.status.at(-1), "Saving 1 object...");
+  v.add({ id: "b", sop: SOP().mr, series: SER().mr });
+  const { saveDraft } = sink;
+  let write;
+  const held = new Promise((resolve) => (write = resolve));
+  sink.before = () => {
+    sink.tell(first, "stored");
+    sink.saveDraft = (...args) => held.then(() => saveDraft.apply(sink, args));
+  };
+  const saving = v.SS.save();
+  await tick(50);
+  assert.deepEqual([v.SS.state().saving, v.SS.state().queued], [true, 1]);
+  sink.tell(lastUids(v)[0], "stored");
+  assert.equal(v.status.at(-1), "Saving 1 object...", "the save isn't done");
+  write();
+  await saving;
+  assert.equal(v.SS.state().queued, 0);
+  assert.equal(v.status.at(-1), "Saved 1 object");
+  v.close();
+});
+
+test("the object of one save arrives while the next save runs: nothing is called saved before that one is done", async () => {
+  const v = await withParts();
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  await v.SS.save();
+  const [sop] = lastUids(v);
+  v.add({ id: "b", sop: SOP().mr, series: SER().mr });
+  const saving = v.SS.save();
+  v.sink.tell(sop, "stored");
+  assert.notEqual(v.status.at(-1), "Saved 1 object", "a save is running");
+  await saving;
+  assert.equal(v.status.at(-1), "Saving 1 object...", "the second one's");
+  assert.equal(v.SS.state().queued, 1);
+  v.sink.tell(lastUids(v)[0], "stored");
+  assert.equal(v.status.at(-1), "Saved 2 objects");
+  v.close();
+});
+
+test("a study reopened with work on its way: the line says so until the host says it is stored, and never before", async () => {
+  const v = await withParts();
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  await v.SS.save();
+  const { objects } = v.sink.calls.at(-1);
+  const [sop] = lastUids(v);
+  await v.SS.flushDraft();
+  const draft = kept(v.sink.draft);
+  v.close();
+
+  const w = await withParts({ sink: queueSink({ draft: kept(draft) }) });
+  assert.equal(w.status.at(-1), "Saving 1 object...");
+  await w.studyStore.reloadStudyMetadata();
+  await tick(20);
+  assert.equal(w.status.at(-1), "Saving 1 object...", "the viewer's own copy of it says nothing");
+  w.sink.tell(sop, "stored");
+  assert.equal(w.status.at(-1), "Saved 1 object");
+  w.close();
+
+  const x = await withParts({ sink: queueSink({ draft: kept(draft) }) });
+  x.sink.tell(sop, "failed", "no room");
+  assert.match(x.status.at(-1), /^Not saved: .*no room/);
+  x.close();
+
+  // Listed, which with onStatus doesn't say that it is at the server.
+  const y = await withParts({ sink: queueSink({ draft: kept(draft) }), preload: objects });
+  assert.ok(!y.status.some((line) => /saved|Saving/i.test(line)), JSON.stringify(y.status));
+  y.sink.tell(sop, "stored");
+  assert.equal(y.status.at(-1), "Saved 1 object");
+  y.close();
+});
+
 // Every way to the sink: what makes the work, and which dirty it shows as when it fails later.
 const WAYS = {
   "measurements": { make: (v) => (v.add({ id: "a", sop: SOP().ct1, series: SER().ct }), v.SS.save()), dirty: { ...CLEAN, measurements: 1 } },

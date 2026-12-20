@@ -55,7 +55,8 @@
  *   discardFailed() -> number   gives up what failed after it was sent and is no part's, and what the storage of a host without
  *     onStatus has all the same (the Save menu's Discard..., which asks first). -> how many
  *   unsavedText({onlyLost?}) -> string   what leaving the study would leave unsaved, for the question before it ("": nothing)
- *   wouldLose() -> boolean   whether the page's end, now, would lose work (session.unsaved())
+ *   wouldLose() -> boolean   whether the page's end, now, would lose work (session.unsaved()). A host may tell
+ *                            this version by its name: it stays, with this meaning (else FEATURES of src/index.js)
  *   drafted() -> Promise<boolean>   what was changed so far is written now; once that is over: whether all of it is kept (session.drafted())
  *   keepDraft({ms?}) -> Promise   writes a pending draft and waits for it (5 s; no answer: failed), before onlyLost
  *   register(part) | part(name) | changed() (a part's own change: rewrite the draft, redraw the badge) | flushDraft() | close()
@@ -197,8 +198,10 @@
   const cancel = (id) => ((ctx && ctx.deps.clearTimeout) || clearTimeout)(id);
 
   // Of the study `c`: nothing once it is closed (the status line is the page's, or the next study's).
-  function setStatus(c, text) {
+  // waits: the line says that something is on its way, until it has arrived (renewLine).
+  function setStatus(c, text, waits = false) {
     if (!c || ctx !== c) return;
+    c.waits = waits;
     c.doneLine = null; // a later line wins over the one a save holds back
     ctx.status = text;
     statusCount += 1;
@@ -212,11 +215,12 @@
   }
 
   // The line that ends a save is shown when the save is done (settle): until then closing the viewer would still ask,
-  // so the status line may not say it is saved. Outside a save it is shown at once.
-  function sayDone(c, text) {
+  // so the status line may not say it is saved. Outside a save it is shown at once. line() -> [text, waits]: asked when it is
+  // shown, as what it says is on its way may have arrived while the draft was written.
+  function sayDone(c, line) {
     if (!c || ctx !== c) return;
-    if (c.saving) c.doneLine = text;
-    else setStatus(c, text);
+    if (c.saving) c.doneLine = line;
+    else setStatus(c, ...line());
   }
 
   function defaultSetStatus(text) {
@@ -1407,14 +1411,10 @@
   // The store has answered after all: the line doesn't say so any longer.
   function dropCopyNote(c) {
     if (ctx !== c || c.unanswered.size) return;
-    // A save that runs holds its own line (sayDone): the note goes from that one; the line shown now is left alone.
-    if (c.doneLine != null) {
-      c.doneLine = c.doneLine.replace(NO_COPY, "");
-      return;
-    }
+    if (c.doneLine) return; // the line of the save that runs is made when it is shown
     if (!NO_COPY.test(c.status)) return;
     const failed = c.status === c.failedLine;
-    setStatus(c, c.status.replace(NO_COPY, ""));
+    setStatus(c, c.status.replace(NO_COPY, ""), c.waits);
     if (failed) c.failedLine = c.status;
   }
   const NO_COPY = /; no copy is kept on this computer, as the draft store doesn't answer(: keep the viewer open until it is saved)?/;
@@ -1688,6 +1688,8 @@
     if (ctx !== c) return;
     if (failedSent(c).length) sayFailed(c);
     else if (c.sayOnceLoaded && (hasSavable(null) || kiOverNow())) setStatus(c, c.sayOnceLoaded);
+    const waiting = sentOf(c, c.me).filter(Outbox.onItsWay).length;
+    if (waiting && !c.status) setStatus(c, `Saving ${plural(waiting, "object")}...`, true);
     c.sayOnceLoaded = "";
     reviewSent(c);
     c.openLine = c.status;
@@ -1739,7 +1741,7 @@
     if (!said.length) return;
     const keep = !!c.status && (after || c.status === c.failedLine || c.status === c.openLine);
     const failed = !!c.status && c.status === c.failedLine;
-    setStatus(c, [...(keep ? [c.status] : []), ...said].join("; "));
+    setStatus(c, [...(keep ? [c.status] : []), ...said].join("; "), keep && c.waits);
     if (failed) c.failedLine = c.status;
   }
 
@@ -2176,14 +2178,23 @@
     c.failedLine = c.status;
   }
 
-  // The status line still says what failed: as it is now.
+  // The status line still says what failed, or that something is on its way: as it is now.
   function renewLine(c) {
     // While a save runs its own line comes when it is done (as tellSeveral).
-    if (ctx !== c || c.saving || !c.failedLine || c.status !== c.failedLine) return;
+    if (ctx !== c || c.saving || !(c.waits || (c.failedLine && c.status === c.failedLine))) return;
     const open = unsettled(c);
     const waiting = open.filter(Outbox.onItsWay).length;
     if (open.length > waiting) sayFailed(c);
-    else setStatus(c, waiting ? `Saving ${plural(waiting, "object")}...` : "Your earlier work is saved");
+    else if (!waiting) sayArrived(c);
+    else if (!c.waits) setStatus(c, `Saving ${plural(waiting, "object")}...`, true);
+  }
+
+  // Nothing is on its way or failed any more. What the study only lists may still fail while the sink has a word to say of it:
+  // then the line says neither.
+  function sayArrived(c) {
+    const unsure = !!c.offStatus && [...c.out.values()].some((item) => item.listedAt && item.state !== "stored");
+    setStatus(c, unsure ? "" : c.told ? `Saved ${plural(c.told, "object")}` : "Your earlier work is saved");
+    c.told = 0;
   }
 
   // What has no part and the draft has no room for: with the page it is gone.
@@ -2377,7 +2388,7 @@
       sentChanged(c);
       if (lost) watchDraft(c);
       if (c.started && lost) sayFailed(c);
-      else if (c.started && !unsettled(c).length) setStatus(c, "Your earlier work is saved");
+      else if (c.started && !unsettled(c).length) sayArrived(c);
       else renewLine(c);
       if (canDraft(c)) writeDraft(c);
     }
@@ -2623,8 +2634,7 @@
     const said = noCopyNote(c);
     await inTime(c, writeDraft(c));
     if (ctx !== c || said || !noCopyNote(c)) return;
-    if (c.doneLine != null) c.doneLine += noCopyNote(c);
-    else setStatus(c, c.status + noCopyNote(c));
+    if (!c.doneLine) setStatus(c, c.status + noCopyNote(c), c.waits);
   }
 
   async function runSave(c, only) {
@@ -2652,7 +2662,7 @@
         skipped: [...selected.flatMap((p) => (dirtyOf(p).unsavable ? skippedOf(p) : [])), ...waiting()],
       });
       noteUnknown();
-      sayDone(c, describe(c, result, verbOf(c.sink)));
+      sayDone(c, () => [describe(c, result, verbOf(c.sink)) + noCopyNote(c), false]);
       await finishDraft(c);
       return result;
     }
@@ -2693,7 +2703,7 @@
       if (refused) return refused;
       const result = emptyResult({ skipped: [...unknownOf(selected).flatMap(({ part }) => skippedOf(part)), ...waiting()] });
       noteUnknown();
-      sayDone(c, describe(c, result, verbOf(c.sink)));
+      sayDone(c, () => [describe(c, result, verbOf(c.sink)) + noCopyNote(c), false]);
       await finishDraft(c);
       return result;
     }
@@ -2821,23 +2831,26 @@
     if (!failed.length) noteUnknown();
     if (!failed.length && buildError) c.lastError = buildError;
     const result = { stored: res.stored, ...queued, failed, skipped };
-    const { now: asItIs, late } = sinceAnswered(c, res.queued, result);
-    let text = describe(c, asItIs, verbOf(c.sink)) + note + (looseNote(c) || noCopyNote(c));
-    if (buildError && !skipped.some((x) => x.part === buildError.kind && x.reason === "error")) text += `; ${buildError.kind} could not be built (${msg(buildError.error)})`;
-    sayDone(c, text);
-    if (late) sayFailed(c);
+    const unbuilt = buildError && !skipped.some((x) => x.part === buildError.kind && x.reason === "error")
+      ? `; ${buildError.kind} could not be built (${msg(buildError.error)})`
+      : "";
+    sayDone(c, () => {
+      const asItIs = sinceAnswered(c, res.queued, result);
+      return [describe(c, asItIs, verbOf(c.sink)) + note + (looseNote(c) || noCopyNote(c)) + unbuilt, asItIs.queued.length > 0];
+    });
+    if (hasFailed(c, res.queued)) sayFailed(c);
     await finishDraft(c);
     return result;
   }
 
-  // What store() queued may have arrived or failed while the objects joined the study. -> {now: `result` as it is now, late: how
-  // many failed}
+  // What store() queued may have arrived or failed while the objects joined the study. -> `result` as it is now
   function sinceAnswered(c, sops, result) {
     const arrivedNow = sops.filter((sop) => !c.out.has(sop));
     const queued = sops.filter((sop) => c.out.has(sop) && c.out.get(sop).state !== "failed");
     c.told = unsettled(c).length ? Math.max(0, c.told - arrivedNow.length) : 0;
-    return { now: { ...result, stored: [...result.stored, ...arrivedNow], queued }, late: sops.length - arrivedNow.length - queued.length };
+    return { ...result, stored: [...result.stored, ...arrivedNow], queued };
   }
+  const hasFailed = (c, sops) => sops.some((sop) => c.out.has(sop) && c.out.get(sop).state === "failed");
 
   // Why a save (of the parts `only`; none: all) leaves this part's unsaved work where it is, or "".
   function withheld(p, only) {
@@ -2861,7 +2874,8 @@
   // a save ran waits there, so records are never released under a save that is storing them).
   function settle(c) {
     c.saving = false;
-    if (c.doneLine != null) setStatus(c, c.doneLine);
+    if (c.doneLine) setStatus(c, ...c.doneLine());
+    else if (c.waits) renewLine(c); // it was not renewed while the save ran
     tellSeveral(c, true);
     for (const wake of c.idleWaiters.splice(0)) wake();
   }
@@ -2958,9 +2972,11 @@
     if (ctx !== c) return { stored: res.stored, ...queued, failed };
     c.lastError = null;
     noteFailures(c, encoded, failed, sup, [], picture);
-    const { now, late } = sinceAnswered(c, res.queued, { stored: res.stored, failed, skipped: [] });
-    sayDone(c, describe(c, now, verbOf(c.sink)) + note + (looseNote(c) || noCopyNote(c)));
-    if (late) sayFailed(c);
+    sayDone(c, () => {
+      const now = sinceAnswered(c, res.queued, { stored: res.stored, failed, skipped: [] });
+      return [describe(c, now, verbOf(c.sink)) + note + (looseNote(c) || noCopyNote(c)), now.queued.length > 0];
+    });
+    if (hasFailed(c, res.queued)) sayFailed(c);
     await finishDraft(c); // the objects themselves are kept until they are at the server
     return { stored: res.stored, ...queued, failed };
   }
@@ -3404,11 +3420,12 @@
       newerShown: false,
       expired: false, // the stored draft has an entry of which nothing is left to keep
       readingAgain: false, // showStudyAgain runs
-      doneLine: null, // the line that ends the save that runs, shown when it is done (sayDone)
+      doneLine: null, // makes the line that ends the save that runs, shown when it is done (sayDone)
       // The objects in force beside others that the reader was told of.
       toldSeveral: new Set(),
       // The registrations in force that the reader has seen, or was told of: a new one of the pair replaces them.
       regSeen: new Set(),
+      waits: false, // the status line says that something is on its way
       openLine: null, // the status line as the opening left it
       sayOnceLoaded: "",
       restoring: false,
