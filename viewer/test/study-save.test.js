@@ -383,6 +383,7 @@ test("a PET whose file has no Units: the exact mean of the shown image is saved,
   assert.equal(unsaved(), 1);
   await v.SS.save();
   assert.match(textsOf(v).r, /mean 50\.0+$/);
+  assert.deepEqual(recordsOfObj(v.sink.calls.at(-1).objects[0]).measurements[0].made, { factor: 1, unit: "" });
   assert.equal(unsaved(), 0);
   // Saved while the numbers were lossy, then exact ones.
   v.store.update("r", { points: [[1, 1], [6, 6]] });
@@ -514,8 +515,10 @@ test("a label or a text that isn't text counts as absent: the rest is drafted an
       const alter = (m) => {
         if (m.id === "r") m[name] = junk;
       };
-      const { v } = await closedAndOpened({ alter, between: () => {} });
+      const { v, label, written: text } = await closedAndOpened({ alter, between: () => {} });
       const what = `${name} ${JSON.stringify(junk)}`;
+      assert.equal(text, name === "text" ? label : without(label), what);
+      assert.equal(v.record("r").text, "", what);
       assert.equal(v.SS.state().dirty.measurements, 0, what);
       const { length } = v.sink.calls;
       v.add({ id: "new", sop: SOP().ct2, series: SER().ct });

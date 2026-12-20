@@ -1684,6 +1684,8 @@ old one. Only your own objects are superseded, never another user's.
 for a GSPS), on an image of unknown SOP class, and on an image whose size (Rows, Columns) is unknown stay in the draft.
 A key image the study doesn't have is reported the same way. The Save badge counts them and the status line says how many weren't saved and why.
 Saving never tries them again by itself.
+If the viewer can't work out what changed in your measurements, key images or report, that counts as one unsaved change: the question
+before leaving and the status line after a save name it, and the rest is saved.
 
 **Details of the objects.**
 - Dates and times follow the study's own convention, since the StudyDate and StudyTime copied from it are in it and one
