@@ -389,7 +389,7 @@ class StudyLink {
     // The host tries again: nothing says any more that it failed.
     for (const entry of diff.again) news.failed.add(entry.sop);
     // One that failed before its header came gets a place in its series that says so (_stand).
-    if (diff.added.length || diff.moved.length || diff.removed.length || diff.listing || [...diff.failed, ...diff.again].some((e) => !e.record)) news.layout = true;
+    if (diff.added.length || diff.moved.length || diff.entitled.length || diff.removed.length || diff.listing || [...diff.failed, ...diff.again].some((e) => !e.record)) news.layout = true;
     if (diff.replaced.length) news.urgent = true;
     if (diff.summary) {
       news.summary = true;
@@ -1941,7 +1941,10 @@ export class StorageStudySource extends WasmStudySource {
   instanceState(studyUid, sop) {
     const link = this._openLink(studyUid);
     const entry = link && link.catalog.entries.get(String(sop || ""));
-    return entry ? { ...link.catalog.stateOf(entry), headed: !!entry.record && !entry.record.standIn, ...(entry.exchanged ? { replaced: true } : entry.withdrawn ? { withdrawn: true } : {}), ...(entry.listed ? {} : { local: true }) } : null;
+    if (!entry) return null;
+    const { title, order } = entry.state;
+    const said = { ...(title === undefined ? {} : { title }), ...(order === undefined ? {} : { order }) };
+    return { ...link.catalog.stateOf(entry), ...said, headed: !!entry.record && !entry.record.standIn, ...(entry.exchanged ? { replaced: true } : entry.withdrawn ? { withdrawn: true } : {}), ...(entry.listed ? {} : { local: true }) };
   }
 
   untold(studyUid, sop) {

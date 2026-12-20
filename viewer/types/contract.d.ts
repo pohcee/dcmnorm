@@ -131,6 +131,10 @@ export interface InstanceState {
   /** Fingerprint of the header as given. */
   headerContent?: string;
   error?: { code: string; message: string; retrying: boolean };
+  /** Of a document (an Encapsulated PDF, a Secondary Capture): what the documents window calls it, in place of what the object says. */
+  title?: string;
+  /** Of a document: its place in the documents window, lowest first. Those without one come after, in the study's order. */
+  order?: number;
 }
 
 /** A hint: the stored state is the truth, and events may be merged, repeated, late or lost (3.2). */

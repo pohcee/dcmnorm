@@ -66,7 +66,7 @@ function harness({ studies, active, current, blocked = false, samePatient }) {
   const status = [];
   const button = { hidden: true, textContent: "", handlers: {}, addEventListener(t, f) { this.handlers[t] = f; } };
   const api = DVDocumentsWindow.create({ win, grid, studyStore: { getEntry: (uid) => entries.get(uid) || null }, source, button, setStatus: (m) => status.push(m) });
-  return { api, grid, entries, opened, popups, status, button, requests, setActive: (uid) => { grid.activeController = { studyEntry: entries.get(uid) }; grid.onStudyContext(); }, setCurrent: (uid) => { grid.currentStudyUid = uid; grid.onStudyContext(); } };
+  return { api, source, grid, entries, opened, popups, status, button, requests, setActive: (uid) => { grid.activeController = { studyEntry: entries.get(uid) }; grid.onStudyContext(); }, setCurrent: (uid) => { grid.currentStudyUid = uid; grid.onStudyContext(); } };
 }
 
 test("a window that closes is empty at once, also one that the browser closes later, and one with another page in it closes", () => {
@@ -88,6 +88,26 @@ test("a window that closes is empty at once, also one that the browser closes la
 test("PDF and Secondary Capture both list, in series order, with their titles", () => {
   const list = DVDocumentsWindow.listDocuments(twoDocsStudy());
   assert.deepEqual(list.map((d) => [d.kind, d.title, d.sopInstanceUID]), [["pdf", "Report", "1.1.5.1"], ["sc", "Scan", "1.1.7.1"]]);
+});
+
+test("the host's own titles and order: given ones first, in their order, the rest as they were", () => {
+  const study = twoDocsStudy();
+  study.seriesList.push({ seriesInstanceUID: "1.1.8", seriesDescription: "Letter", instances: [inst("1.1", "1.1.8", "1.1.8.1", "pdf", { sopClassUID: PDF_CLASS })] });
+  const h = harness({ studies: [study], active: "1.1", current: "1.1" });
+  const told = { "1.1.8.1": { title: "Referral", order: 1 }, "1.1.7.1": { order: 0 }, "1.1.5.1": {} };
+  h.source.instanceState = (_, sop) => ({ state: "complete", ...told[sop] });
+  const titles = () => { h.api.update(); return h.api.list().map((d) => d.title); };
+  assert.deepEqual(titles(), ["Scan", "Referral", "Report"]);
+  h.api.open();
+  const heads = () => collect(h.popups[0].document.body).filter((n) => n.tag === "h2").map((n) => n.textContent).join("|");
+  assert.match(heads(), /Scan.*Referral.*Report/);
+  told["1.1.8.1"] = { title: "Referral, corrected", order: 1 };
+  told["1.1.5.1"] = { order: 1 }; // the same order: as in the study
+  assert.deepEqual(titles(), ["Scan", "Report", "Referral, corrected"]);
+  assert.match(heads(), /Scan.*Report.*Referral, corrected/, "an open window follows");
+  told["1.1.7.1"] = { order: 5 }; // the order alone
+  titles();
+  assert.match(heads(), /Report.*Referral, corrected.*Scan/);
 });
 
 test("a study of plain images has no documents; a title can come from the object itself", () => {

@@ -33,6 +33,8 @@ function normalized(given) {
   state.bytes = BYTES.has(given.bytes) ? given.bytes : "none";
   state.header = given.header === "ready" ? "ready" : "none";
   state.size = count(given.size);
+  state.title = text(given.title).trim() || undefined;
+  state.order = Number.isFinite(given.order) ? given.order : undefined;
   state.available = state.bytes === "partial" ? count(given.available) || 0 : undefined;
   if (state.bytes === "failed") {
     const error = given.error || {};
@@ -118,10 +120,10 @@ export class StudyCatalog {
   }
 
   // {added, joined (added to a list that was complete), exchanged (another content), header, replaced, more, failed, removed,
-  // again (no longer failed), moved, answered (the host answered the reader's "Try again"), listed (saved objects that the
+  // again (no longer failed), moved, entitled (the host's title or order of a document), answered (the host answered the reader's "Try again"), listed (saved objects that the
   // host lists now): [entry], listing, summary: boolean, any: boolean}
   _apply(revision, { instances, listing, summary }, opts) {
-    const diff = { added: [], joined: [], exchanged: [], header: [], replaced: [], more: [], failed: [], removed: [], again: [], moved: [], answered: [], listed: [], listing: false, summary: false };
+    const diff = { added: [], joined: [], exchanged: [], header: [], replaced: [], more: [], failed: [], removed: [], again: [], moved: [], entitled: [], answered: [], listed: [], listing: false, summary: false };
     this.revision = revision;
     for (const given of Array.isArray(instances) ? instances : []) if (given && given.sop) this._instance(normalized(given), diff, opts);
     if ((listing === "complete" || listing === "partial") && listing !== this.listing) {
@@ -158,7 +160,7 @@ export class StudyCatalog {
     const was = this.entries.get(given.sop);
     const state = normalized({ ...given, bytes: "complete", size: bytes.length });
     const entry = this._add(state, { local: bytes, listed: false, version: was ? was.version + 1 : 0 });
-    return { added: [entry], joined: [], exchanged: [], header: [], replaced: [], more: [], failed: [], removed: [], again: [], moved: [], answered: [], listed: [], listing: false, summary: false, any: true };
+    return { added: [entry], joined: [], exchanged: [], header: [], replaced: [], more: [], failed: [], removed: [], again: [], moved: [], entitled: [], answered: [], listed: [], listing: false, summary: false, any: true };
   }
 
   /** A local one that can't be read, or that the reader gave up, is no part of the study. */
@@ -219,6 +221,7 @@ export class StudyCatalog {
       this._touchSeries(state.series);
       diff.moved.push(entry);
     }
+    if (prev.title !== state.title || prev.order !== state.order) diff.entitled.push(entry);
     const left = prev.bytes === "removed";
     const other = text(prev.headerContent) !== text(state.headerContent);
     if (prev.header === "ready" && state.header === "ready" && other) entry.correctedAt = this.revision;

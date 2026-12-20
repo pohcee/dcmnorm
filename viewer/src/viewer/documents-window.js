@@ -141,7 +141,7 @@
     const mark = (sop) => (root && root.DV && typeof root.DV.contentMark === "function" ? root.DV.contentMark("", "", sop) : "");
     const keyOf = (entry, list) => {
       const m = entry.metadata || {};
-      const here = list.map((d) => `${d.key}${mark(d.key)}${missing(d)}`);
+      const here = list.map((d) => `${d.key}${mark(d.key)}${d.title}${missing(d)}`);
       return [...here, incomplete(entry), windowTitle(m), text(m.PatientID), text(m.PatientBirthDate), ...detailsOf(entry).map((d) => d.text)].join("|");
     };
 
@@ -171,7 +171,14 @@
       const current = currentEntry();
       if (!entry || !entry.metadata || !current || !current.metadata) return { entry: null, list: [] };
       if (rules().studyRefusal(source, current, entry)) return { entry: null, list: [] };
-      return { entry, list: listDocuments(entry).filter((item) => (stateOf(item) || {}).state !== "removed") };
+      // The host's own titles, and its order: those that have one first (the sort keeps the study's order of equal ones).
+      const list = [];
+      for (const item of listDocuments(entry)) {
+        const { state, title, order = Infinity } = stateOf(item) || {};
+        if (state !== "removed") list.push({ item: title ? { ...item, title } : item, order });
+      }
+      list.sort((a, b) => (a.order < b.order ? -1 : a.order > b.order ? 1 : 0));
+      return { entry, list: list.map(({ item }) => item) };
     }
 
     function release() {

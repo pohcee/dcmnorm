@@ -2265,7 +2265,8 @@ the documents window, the study picker) goes through `DVDateFormat` (`src/viewer
 **Documents.** The patient bar shows **Documents (N)** when the study of the active pane holds Encapsulated PDFs or Secondary Capture
 images (`src/viewer/documents-window.js`). The button opens a window of its own: an empty same-origin popup that the viewer fills and
 drives, so it also exists in a viewer of local files. N is the number of rows the window lists: one per PDF or SC image, in the series
-list's order, titled by the document's own title, else its series description.
+list's order, titled by the document's own title, else its series description. A host's storage may give titles and an order of its own
+([viewer-host-contract.md](viewer-host-contract.md) section 3.1).
 
 - Its title and name carry the patient and the study: `Documents - SYNTHETIC ALPHA - CT CHEST, 2026-11-01`. At its top
   are the study's own patient and, where a source names the patient's studies, what of that isn't as in the open study

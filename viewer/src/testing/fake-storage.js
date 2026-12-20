@@ -151,6 +151,13 @@ class FakeStudy {
     this._change([], true);
   }
 
+  /** The host's own title and order of a document. */
+  entitle(sop, { title, order } = {}) {
+    const item = this._item(sop);
+    item.state = { ...item.state, title, order };
+    this._change([item]);
+  }
+
   /** A header is given, or corrected: `header` is its DICOM JSON. */
   header(sop, header = this._item(sop).object.header) {
     const item = this._item(sop);

@@ -101,7 +101,7 @@ session.features             // FEATURES of the package: see Versions
   `view.state(pane)` is of any pane, and the form of a kept view is part of the contract. The load events have `series` and `bytes`. For a page of the host's own that opens
   files of the reader's or is on a disc: `branding.start`, `branding.helpUrl: null`, `disc`, and other names for the files of
   the build for such a page ([docs/viewer.md](viewer.md#the-package)). `session.save()` (§10.1) is for a host with a step of its
-  own that finishes the study.
+  own that finishes the study. An instance's `title` and `order` (§3.1) are for the documents window.
 
   Packages that all say "1.1" may have more or less of this. **`FEATURES`**, a list of names that `index.js` exports, the global
   `DcmnormViewer` has and `session.features` is, says which parts there are. A name is never taken away or given another
@@ -119,6 +119,7 @@ session.features             // FEATURES of the package: see Versions
   | `start-screen` | `branding.start`, and `branding.helpUrl: null` |
   | `disc` | `disc`, and the `data-styles`, `data-wasm` and `data-pdf` of the script for a page opened from disk |
   | `save` | `session.save()` (§10.1) |
+  | `document-titles` | `title` and `order` of an instance (§3.1) |
 - 1.0: never published. Everything not listed under 1.1 was already in it.
 
 ## 3. Storage
@@ -178,9 +179,13 @@ interface InstanceState {
   content?: string;                 // fingerprint of the file; changes if its bytes do
   headerContent?: string;           // fingerprint of the header as given; changes when an attribute is corrected
   error?: { code: string; message: string; retrying: boolean };
+  title?: string; order?: number;   // of a document: how the documents window calls it, and its place there
 }
 ```
 
+- `title` and `order` are the host's own words on an Encapsulated PDF or a Secondary Capture image, for the documents window only. Both
+  are optional and may change like the rest of the state. A title comes before the object's own. Documents with an `order` come first,
+  lowest first; the others after them in the study's order.
 - The viewer MUST lay out series, thumbnail placeholders and panes from a snapshot whose headers are ready and whose bytes are
   all `none`.
 - `listing: "partial"` is normal. The viewer MUST show the study as incomplete until it is `complete` **and** no instance is
