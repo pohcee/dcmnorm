@@ -17,7 +17,8 @@
 //   session.hanging   .edit(id) shows a hanging protocol in the viewer's dialog -> whether there is one;
 //                     .saveCurrentAs({ name, scope, auto, match }) -> Promise of the protocol saved of what is on screen
 //   session.openStudy(studyUid)   with a storage: the session goes on with another study of it (docs/viewer.md "The next
-//                     study"). -> Promise of true once it is laid out, or of false when the reader was asked and stays;
+//                     study"). -> Promise of true once it is laid out, or of false when the reader was asked (work
+//                     no draft can keep, an extension's objection) and stays;
 //                     openStudy(uid, { ask: false }) asks nobody. Rejects as `opened` does when the study can't be
 //                     opened, which leaves the viewer without one, and with an AbortError when another call came after
 //                     it (also while the reader was asked, whatever the answer) or the session was closed.
@@ -317,8 +318,10 @@ export async function mount(element, options = {}) {
         await session.opened;
         return true;
       }
-      if (!(given && given.ask === false) && viewerExtensions.asks("change-study")) {
-        const go = await viewerExtensions.before("change-study");
+      // As close(): the reader is asked for work no draft can keep and for an extension's objection; work that a draft
+      // keeps is written as the study is left.
+      if (!(given && given.ask === false) && viewerExtensions.asks("change-study", true)) {
+        const go = await viewerExtensions.before("change-study", true);
         check(); // overtaken meanwhile: aborted, whatever the answer was
         if (!go) return false;
       }

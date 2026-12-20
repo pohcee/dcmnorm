@@ -405,19 +405,64 @@ const withSink = (page) => page.evaluate(() => {
 const question = (page) => page.locator("#viewer #extension-ask");
 const drafted = (page, key) => page.evaluate((k) => JSON.stringify(window.__s.drafts[window.__s.uids[k]] || null).includes("length"), key);
 
-test("unsaved work: the reader is asked; staying keeps the study, leaving keeps the work as that study's draft", async ({ page }) => {
+test("unsaved work that a draft keeps: nobody is asked, and it is the draft of the study that was left", async ({ page }) => {
   await ready(page, { options: { later: true } });
   await withSink(page);
   await page.evaluate(() => window.__s.start({ sink: window.__s.sink, stores: { identity: window.__s.identity } }));
   await shows(page, "A");
+  // At once, in the moment after the change: its draft isn't written yet.
+  expect(await page.evaluate(() => {
+    const s = window.__s;
+    s.measure([0.3, 0.3], [0.6, 0.6]);
+    return s.next("B");
+  })).toBe("true");
+  await expect(question(page)).toBeHidden();
+  await shows(page, "B");
+  expect(await page.evaluate(() => [window.__s.measurements(0).length, globalThis.DVMeasurementSave.studyRecords().length])).toEqual([0, 0]);
+  await page.keyboard.press("Control+z");
+  expect(await page.evaluate(() => globalThis.DVMeasurementSave.studyRecords().length)).toBe(0);
+  expect(await drafted(page, "A")).toBe(true);
+  expect(await drafted(page, "B")).toBe(false);
+
+  expect(await page.evaluate(() => {
+    const s = window.__s;
+    s.measure([0.3, 0.3], [0.6, 0.6]);
+    s.measure([0.3, 0.6], [0.6, 0.3]);
+    return s.next("A");
+  })).toBe("true");
+  await shows(page, "A");
+  await expect.poll(() => page.evaluate(() => globalThis.DVMeasurementSave.studyRecords().length)).toBe(1);
+  expect(await drafted(page, "B")).toBe(true);
+  expect(await next(page, "B")).toBe("true");
+  await expect.poll(() => page.evaluate(() => globalThis.DVMeasurementSave.studyRecords().length)).toBe(2);
+  // Closing likewise: the draft is written, and the viewer goes.
+  await page.evaluate(() => window.__s.measure([0.2, 0.2], [0.4, 0.4]));
+  expect(await page.evaluate(() => window.__s.session.close())).toBe(true);
+  await expect(question(page)).toHaveCount(0);
+  const records = () => {
+    const draft = window.__s.drafts[window.__s.uids.B];
+    return Object.values(draft.users).flatMap((u) => (u.parts.measurements ? u.parts.measurements.records : [])).length;
+  };
+  expect(await page.evaluate(records)).toBe(3);
+});
+
+test("unsaved work that no draft can keep: the reader is asked; staying keeps the study, the last call wins", async ({ page }) => {
+  await ready(page, { options: { later: true } });
+  await withSink(page);
+  await page.evaluate(() => {
+    const s = window.__s;
+    delete s.sink.saveDraft;
+    delete s.sink.loadDraft;
+    return s.start({ sink: s.sink, stores: { identity: s.identity } });
+  });
+  await shows(page, "A");
   await page.evaluate(() => {
     const s = window.__s;
     s.measure([0.3, 0.3], [0.6, 0.6]);
-    s.asked = s.next("B"); // at once: the draft of it isn't written yet
+    s.asked = s.next("B");
   });
-  await expect(question(page)).toBeVisible();
   await expect(question(page)).toContainText("Leave this study?");
-  await expect(question(page)).toContainText("1 change isn't saved.");
+  await expect(question(page)).toContainText("Leaving loses it: no draft can be kept.");
   await page.locator("#viewer #extension-ask-stay").click();
   expect(await page.evaluate(() => window.__s.asked)).toBe("false");
   await shows(page, "A");
@@ -438,7 +483,6 @@ test("unsaved work: the reader is asked; staying keeps the study, leaving keeps 
   // Two calls, one question: the last one is what the answer is about.
   await page.evaluate(() => {
     const s = window.__s;
-    s.measure([0.2, 0.6], [0.4, 0.8]);
     s.asked = Promise.all([s.next("B"), s.next("C")]);
   });
   await expect(question(page)).toBeVisible();
@@ -446,63 +490,28 @@ test("unsaved work: the reader is asked; staying keeps the study, leaving keeps 
   expect(await page.evaluate(() => window.__s.asked)).toEqual(["AbortError", "true"]);
   await shows(page, "C");
   expect(await page.evaluate(() => [window.__s.measurements(0).length, globalThis.DVMeasurementSave.studyRecords().length])).toEqual([0, 0]);
-  await page.keyboard.press("Control+z");
-  expect(await page.evaluate(() => globalThis.DVMeasurementSave.studyRecords().length)).toBe(0);
-  expect(await drafted(page, "A")).toBe(true);
-  expect(await drafted(page, "C")).toBe(false);
 
-  // Without a question, in the moment after the last change.
-  expect(await page.evaluate(async () => {
-    const s = window.__s;
-    s.measure([0.3, 0.3], [0.6, 0.6]);
-    s.measure([0.3, 0.6], [0.6, 0.3]);
-    return s.next("A", { ask: false });
-  })).toBe("true");
-  await shows(page, "A");
-  await expect.poll(() => page.evaluate(() => globalThis.DVMeasurementSave.studyRecords().length)).toBe(2);
-  expect(await drafted(page, "C")).toBe(true);
-  expect(await next(page, "C", { ask: false })).toBe("true");
-  await expect.poll(() => page.evaluate(() => globalThis.DVMeasurementSave.studyRecords().length)).toBe(2);
   // Asked to leave, and then not to: the question goes.
   await page.evaluate(() => {
-    window.__s.asked = window.__s.next("B");
+    const s = window.__s;
+    s.measure([0.3, 0.3], [0.6, 0.6]);
+    s.asked = s.next("B");
   });
   await expect(question(page)).toBeVisible();
   expect(await next(page, "C")).toBe("true");
   await expect(question(page)).toBeHidden();
   expect(await page.evaluate(() => window.__s.asked)).toBe("AbortError");
   await shows(page, "C");
-  // Closing asks nobody when a draft keeps the work: the draft is written, and the viewer goes.
-  await page.evaluate(() => window.__s.measure([0.2, 0.2], [0.4, 0.4]));
-  expect(await page.evaluate(() => window.__s.session.close())).toBe(true);
-  await expect(question(page)).toHaveCount(0);
-  const records = () => {
-    const draft = window.__s.drafts[window.__s.uids.C];
-    return Object.values(draft.users).flatMap((u) => (u.parts.measurements ? u.parts.measurements.records : [])).length;
-  };
-  expect(await page.evaluate(records)).toBe(3);
-});
 
-test("closing with work that no draft can keep: the reader is asked; staying keeps the viewer", async ({ page }) => {
-  await ready(page, { options: { later: true } });
-  await withSink(page);
+  // Closing asks by the same rule.
   await page.evaluate(() => {
-    const s = window.__s;
-    delete s.sink.saveDraft;
-    delete s.sink.loadDraft;
-    return s.start({ sink: s.sink, stores: { identity: s.identity } });
-  });
-  await shows(page, "A");
-  await page.evaluate(() => {
-    const s = window.__s;
-    s.measure([0.3, 0.3], [0.6, 0.6]);
-    s.asked = s.session.close();
+    window.__s.asked = window.__s.session.close();
   });
   await expect(question(page)).toContainText("Close the viewer?");
   await expect(question(page)).toContainText("Leaving loses it: no draft can be kept.");
   await page.locator("#viewer #extension-ask-stay").click();
   expect(await page.evaluate(() => window.__s.asked)).toBe(false);
-  await shows(page, "A");
+  await shows(page, "C");
   expect(await page.evaluate(() => window.__s.session.close({ ask: false }))).toBe(true);
 });
 

@@ -173,11 +173,12 @@ try {
   host's to take away in that event.**
 - **Then it opens as a first study does:** the hanging protocol and the priors, and the events from `"study-opening"` on,
   with `ms` from this call. A listener that is added later hears of this study only.
-- **Work that isn't saved:** the reader is asked: measurements, key images or a report that aren't saved (also where a
-  draft keeps them), a save that is under way, and what extensions object to with `before("change-study", ...)`.
-  `openStudy(uid, { ask: false })` asks nobody. Who leaves keeps the work as the draft of that study, where the sink
-  keeps drafts, and finds it when the study is opened again. It never gets into another study. A save that had begun
-  goes on and is stored for its own study.
+- **Work that isn't saved:** as with `close()`, the reader is asked for measurements, key images or a report that no
+  draft can keep (the sink keeps none, or writing the draft failed), a save that is under way, and what extensions
+  object to with `before("change-study", ...)`. Where a draft keeps the work, it is written and the next study opens
+  without a question. `openStudy(uid, { ask: false })` asks nobody. Who leaves keeps the work as the draft of that
+  study, where the sink keeps drafts, and finds it when the study is opened again. It never gets into another study. A
+  save that had begun goes on and is stored for its own study.
 - **Calls that overlap:** the last one wins. The promises of the others reject with an `AbortError`, also one whose
   question the reader answered with "Stay" after the later call came.
 - **The study that is open already,** or being opened: nothing changes, no picture goes, and the promise is that
