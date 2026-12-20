@@ -273,7 +273,7 @@ test.describe("local viewer", () => {
   // opens, and from the first page load to the last 3D frame not one request leaves the static origin.
   test("full flow: chooser, every file found past the DICOMDIR, video in plain words, scroll, W/L, MPR, 3D, PDF; no request off the origin", async ({ page, context, consoleErrors }) => {
     test.setTimeout(180000);
-    consoleErrors.allow(/LOCAL_UNSUPPORTED_VIDEO|video \(1\.2\.840\.10008\.1\.2\.4\.100\)/);
+    consoleErrors.allow(/LOCAL_UNSUPPORTED_VIDEO|video \(1\.2\.840\.10008\.1\.2\.4\.100\)|This series is a video, which/);
     const requests = await openLocal(page, context);
     await openFolder(page, folder("both"));
     const patients = page.locator("#local-patient-chooser .local-patient");
