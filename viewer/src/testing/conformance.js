@@ -540,6 +540,11 @@ async function studyChanged(kit) {
   await kit.list();
   await kit.arrive(made.objects);
   await host.list(next.studyUid, objects, { listing: "complete", summary: summaryOf(next.studyUid, objects, NEXT_PATIENT) });
+  // Without a header before the bytes, which image is the first one isn't known until the files are read (as in case 1).
+  const held = await kit.hold(next.studyUid);
+  const headers = (await held.snapshot()).instances.some((i) => i.header === "ready");
+  held.close();
+  const stack = objects.filter((o) => o.series === first.series).map((o) => o.levels[0]);
   await kit.open();
   await kit.shows(made.stack[0].levels[0], "the first image");
   const seen = [];
@@ -562,7 +567,8 @@ async function studyChanged(kit) {
     await pause(200); // the next study is named and waits for its images
     await kit.arrive(objects);
     await opening;
-    await kit.shows(first.levels[0], "the next study's first image");
+    if (headers) await kit.shows(first.levels[0], "the next study's first image");
+    else await kit.until(() => stack.some((level) => near(page.level(), level)), () => `an image of the next study's first series is shown, pane 0 has ${page.level()}`);
     check(page.patient().includes("DELTA"), `the next patient is named, the patient line says "${page.patient()}"`, RULES.changing);
     const left = () => kit.handles.flat().filter((note) => note.studyUid === made.studyUid && !note.closed).length;
     await kit.until(() => !left(), "every handle of the study before is closed", Math.max(1, since + RELEASED_MS - performance.now()), RULES.leftStudy);
