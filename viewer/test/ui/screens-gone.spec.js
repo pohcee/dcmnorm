@@ -32,10 +32,11 @@ async function fourScreens(page, { show, at = [0.5, 0.5] }) {
   await page.evaluate(async ([how, [x, y]]) => {
     const s = window.__s;
     const grid = window.DV.viewportGrid;
-    const last = () => grid.controllers.at(-1);
-    for (const n of grid.controllers.keys()) await grid.activateSeriesInPane(n, s.made.studyUid, grid.controllers[0].seriesIndex);
-    await new Function(`return (${how})`)()(last());
     const windows = window.__station.windows;
+    // The panes are in the order in which the windows were there, whichever of them that was.
+    const last = () => grid.controllers.find((pane) => pane.doc === windows["4"].document);
+    for (const n of grid.controllers.keys()) await grid.activateSeriesInPane(n, s.made.studyUid, grid.controllers[0].seriesIndex);
+    const answer = await new Function(`return (${how})`)()(last());
     // The grey level at that place of the last screen's picture, or null where there is none.
     s.last = () => {
       const { body, defaultView } = windows["4"].document;
@@ -50,6 +51,26 @@ async function fourScreens(page, { show, at = [0.5, 0.5] }) {
       ctx.drawImage(shown, Math.floor((shown.naturalWidth || shown.width) * x), Math.floor((shown.naturalHeight || shown.height) * y), 1, 1, 0, 0, 1, 1);
       const [level, , , alpha] = ctx.getImageData(0, 0, 1, 1).data;
       return alpha && level ? level : null;
+    };
+    // That level and, of tiles, what they wait for: what a test says when there is no picture. `frames`: the animation frames
+    // that the last screen's window has run since it was asked to show them.
+    let frames = 0;
+    const count = () => {
+      frames += 1;
+      windows["4"].requestAnimationFrame(count);
+    };
+    windows["4"].requestAnimationFrame(count);
+    s.lastState = () => {
+      const { tileMode: tiles, $root } = last();
+      const state = { level: s.last(), answer, frames, visibility: windows["4"].document.visibilityState, pane: $root[0].className };
+      if (!tiles) return state;
+      const { area, canvas, _layer: layer } = tiles;
+      return {
+        ...state, grid: tiles.grid, isDrawn: tiles.isDrawn, frameAsked: tiles._raf, uploading: tiles._uploading,
+        inflight: [...tiles._inflight.keys()], errors: [...tiles._errors], held: [...tiles._ownKeys], area: [area.clientWidth, area.clientHeight],
+        canvas: [canvas.width, canvas.height, canvas.className], window: tiles.window, textures: layer && [...layer._textures.keys()],
+        isLost: !layer || layer.disposed || !!(layer._shared && layer._shared.lost),
+      };
     };
     s.lastText = () => windows["4"].document.body.innerText;
     // The viewer looks at its windows four times a second: not until s.held is false.
@@ -80,6 +101,7 @@ async function fourScreens(page, { show, at = [0.5, 0.5] }) {
 }
 
 const level = (page) => page.evaluate(() => window.__s.last());
+const state = (page) => page.evaluate(() => window.__s.lastState());
 
 for (const [view, how] of Object.entries(VIEWS)) {
   for (const [moment, wait] of Object.entries(MOMENTS)) {
@@ -89,7 +111,7 @@ for (const [view, how] of Object.entries(VIEWS)) {
 
       test.beforeEach(async ({ page }) => {
         pages = await fourScreens(page, how);
-        await expect.poll(() => level(page)).not.toBeNull();
+        await expect.poll(() => state(page)).toMatchObject({ level: expect.any(Number) });
         before = await level(page);
       });
 
