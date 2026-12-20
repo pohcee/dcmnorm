@@ -338,6 +338,10 @@ test("a corrected header: the new values show, one that was removed is gone, and
     const m = await K.metadata(source, studyUid);
     return m.series.flatMap((s) => s.instances).every((i) => i.PatientName === "SYNTHETIC^CORRECTED") && m;
   });
+  const isTold = () => source.news.some((n) => n.corrected.has(single.sop));
+  assert.equal(source.untold(studyUid, single.sop), !isTold(), "until it is told of it says so");
+  await K.until(isTold);
+  assert.equal(source.untold(studyUid, single.sop), false);
   assert.equal(metadata.PatientName, "SYNTHETIC^CORRECTED");
   assert.equal(metadata.series[0].instances[0].StudyDescription, undefined, "the file still has it, the host removed it");
   await K.until(() => source.news.some((n) => n.layout), "the news of it");

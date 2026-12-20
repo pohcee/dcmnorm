@@ -46,8 +46,9 @@ class StudyArrival {
     Object.assign(this, { source, studyStore, grid, seriesPanel, hanging, studyUid, onFirstSeries });
     this.closed = false;
     this._states = new Map(); // study uid -> its state, until the next change
-    this._waiting = new Map(); // study uid -> {reload, sops} to apply
+    this._waiting = new Map(); // study uid -> {reload, sops, corrected: Set(sop)} to apply
     this._running = new Set();
+    this._taking = new Map(); // study uid -> the one that the run that is on applies
     this._applied = new Map(); // study uid -> the end of the latest run
     DV.studyViews.rereading = this._rereading = (uid, sops, asked) => {
       if (this._running.has(uid)) return { done: this._applied.get(uid), isKnown: true };
@@ -83,9 +84,16 @@ class StudyArrival {
     return state;
   }
 
+  /** Whether the source has something new of the instance that the study's metadata here doesn't have yet. */
+  isBehind(studyUid, sop) {
+    const unapplied = [this._waiting.get(studyUid), this._taking.get(studyUid)];
+    if (unapplied.some((news) => news && (news.sops.has(sop) || news.corrected.has(sop)))) return true;
+    return typeof this.source.untold === "function" && this.source.untold(studyUid, sop);
+  }
+
   // ---- changes ----
 
-  _changed({ studyUid, layout, summary, replaced, reread, arrived, failed }) {
+  _changed({ studyUid, layout, summary, replaced, reread, arrived, failed, corrected = [] }) {
     if (this.closed) return;
     this._states.delete(studyUid);
     if (replaced.size) {
@@ -93,9 +101,10 @@ class StudyArrival {
       this.studyStore.dropReplacedPictures(replaced);
     }
     this.refresh();
-    const waiting = this._waiting.get(studyUid) || { reload: false, sops: new Set() };
+    const waiting = this._waiting.get(studyUid) || { reload: false, sops: new Set(), corrected: new Set() };
     waiting.reload = waiting.reload || layout || summary || replaced.size > 0 || reread.size > 0;
     for (const set of [replaced, reread, arrived, failed]) for (const sop of set) waiting.sops.add(sop);
+    for (const sop of corrected) waiting.corrected.add(sop);
     this._waiting.set(studyUid, waiting);
     const isNew = !this._running.has(studyUid);
     const applied = this._apply(studyUid);
@@ -114,15 +123,19 @@ class StudyArrival {
           return;
         }
         await entry.loadPromise;
-        const { reload, sops } = this._waiting.get(studyUid);
+        const news = this._waiting.get(studyUid);
+        const { reload, sops } = news;
         this._waiting.delete(studyUid);
+        this._taking.set(studyUid, news);
         if (reload) await this.studyStore.reloadStudyMetadata(studyUid);
+        this._taking.delete(studyUid);
         if (this.closed) return;
         this._reloaded(entry, reload, sops);
       }
     } catch (error) {
       if (!this.closed) console.warn("[viewer] a change of the study could not be applied", error && error.message ? error.message : error);
     } finally {
+      this._taking.delete(studyUid);
       this._running.delete(studyUid);
     }
   }
