@@ -459,7 +459,7 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
     source: studySource,
     seriesPanel,
   });
-  if (events) loadEvents = new DV.LoadEvents({ events, source: studySource, grid: viewportGrid, studyUid: getStudyUid(), askedAt });
+  if (events) loadEvents = new DV.LoadEvents({ events, source: studySource, grid: viewportGrid, studyUid: getStudyUid(), askedAt, isFilling: () => !!surfaceManager && surfaceManager.isFilling });
   // Built-in protocols + the user's own: the host's protocolStore plugin, else localStorage.
   const plugins = DV.DcmnormViewer ? DV.DcmnormViewer.plugins() : {};
   const hangingStore = plugins.protocolStore || DVHangingProtocols.createStore();
@@ -491,7 +491,11 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
     station: station ? new DVHostStation.HostStation(station) : null,
     left,
     onSections: (sections) => { if (mine.live()) hangingController.stationResolved(sections); },
-    onChanged: () => { if (mine.live()) layoutState.changed(); },
+    onChanged: () => {
+      if (!mine.live()) return;
+      layoutState.changed();
+      if (loadEvents) loadEvents.lookSoon();
+    },
     onWindowClosed: () => { if (mine.live()) hangingController.keepCurrent(); },
     onChecked: () => { if (mine.live()) seriesPanel.recheck(); },
   });

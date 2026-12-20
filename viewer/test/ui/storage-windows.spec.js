@@ -608,6 +608,84 @@ test("the layout is ready once every window that can be seen shows its images", 
   await expect.poll(told).toEqual([expect.anything(), ["layout-ready", 0, expect.any(Number), expect.any(Number)]]);
 });
 
+// The study is hung on this page and on a window that is late or never comes: whether the panes are all there can't be said
+// before that is known.
+test.describe("a window that the study is hung on is still being opened", () => {
+  // Opens the study, whole, where the host's openSurface() is `how`:
+  //   "page"       the window is there at once, its page `ms` later (null: never)
+  //   "window"     the window is there `ms` later (null: the host never answers)
+  //   "blocked"    there is none
+  // __s.told is [name, ms since study-opening, what the main pane shows, what the other window's does] of both events.
+  async function open(page, how, ms = null, pageMs = 10000) {
+    await ready(page);
+    await page.evaluate(async ([root, kind, wait, until]) => {
+      const s = window.__s;
+      const station = window.__station;
+      const { openSurface } = station.host;
+      const later = () => new Promise((resolve) => wait !== null && setTimeout(resolve, wait));
+      station.host.openSurface = async (id) => {
+        if (kind === "blocked") return null;
+        if (kind === "window") await later();
+        if (kind !== "page") return openSurface(id);
+        const w = (station.windows[id] = window.open("", `screen-${id}`, "popup,width=1400,height=800"));
+        const url = `${root}/src/surface/index.html`;
+        later().then(() => w.location.replace(url));
+        return w;
+      };
+      const { load, mount } = await import(`${root}/src/index.js`);
+      await load(document.body);
+      window.DV.SurfaceManager.PAGE_MS = until;
+      s.told = [];
+      s.session = await mount(document.getElementById("viewer"), { storage: s.storage, studyUid: s.made.studyUid, station: station.host });
+      const other = () => (station.windows["2"] && !station.windows["2"].closed ? s.other.level(0) : null);
+      for (const name of ["first-image", "layout-ready"]) s.session.on(name, (detail) => s.told.push([name, detail.ms, s.main.level(0), other()]));
+    }, [process.env.DV_UITEST_BASE, how, ms, pageMs]);
+  }
+  const told = (page) => page.evaluate(() => window.__s.told);
+  const names = async (page) => (await told(page)).map(([name]) => name);
+  const isTold = (page, list) => expect.poll(() => names(page), { timeout: 20000 }).toEqual(list);
+
+  for (const [what, how] of Object.entries({ "its page comes late": "page", "the host gives it late": "window" })) {
+    test(`${what}: the layout is ready once it shows its image too`, async ({ page }) => {
+      await open(page, how, 4000);
+      await isTold(page, ["first-image", "layout-ready"]);
+      const [first, all] = await told(page);
+      expect(first[1]).toBeLessThan(4000);
+      expect(all).toEqual(["layout-ready", expect.any(Number), expect.any(Number), expect.any(Number)]);
+      expect(all[1]).toBeGreaterThanOrEqual(4000);
+    });
+  }
+
+  for (const [what, how] of Object.entries({ "its page never comes": "page", "the host never answers": "window" })) {
+    test(`${what}: the layout is ready once it is given up`, async ({ page }) => {
+      await open(page, how, null, 5000);
+      await isTold(page, ["first-image", "layout-ready"]);
+      const [, all] = await told(page);
+      expect(all).toEqual(["layout-ready", expect.any(Number), expect.any(Number), null]);
+      expect(all[1]).toBeGreaterThanOrEqual(5000);
+    });
+  }
+
+  test("it is blocked: the layout is ready without it", async ({ page }) => {
+    await open(page, "blocked");
+    await isTold(page, ["first-image", "layout-ready"]);
+  });
+
+  for (const [what, end] of Object.entries({
+    "the reader closes it": () => window.__station.windows["2"].close(),
+    "the host has that screen no more": () => window.__station.set([]),
+  })) {
+    test(`${what}: the layout is ready without it`, async ({ page }) => {
+      await open(page, "page", null, 60000);
+      await isTold(page, ["first-image"]);
+      await page.waitForTimeout(500);
+      expect(await names(page)).toEqual(["first-image"]);
+      await page.evaluate(end);
+      await isTold(page, ["first-image", "layout-ready"]);
+    });
+  }
+});
+
 test("a host that refuses a prior: what the older one shows in its place is asked for, and nothing of the refused one", async ({ page }) => {
   await ready(page);
   await addPrior(page, { n: 2, date: "20240305" });

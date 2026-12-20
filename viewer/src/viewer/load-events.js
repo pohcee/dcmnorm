@@ -5,7 +5,8 @@
  *  - "first-image" and "layout-ready" are of what is on the screen: a pane says whether it shows what it is to show
  *    (ViewportController.showsItsContent), and then the frame that has it is waited for, in the pane's own window. A pane
  *    that shows something else by then is looked at again. Each is told once. A pane without a series doesn't count; one that
- *    waits for a prior, or can't show its image, is not ready.
+ *    waits for a prior, or can't show its image, is not ready. Nor is the layout while a window is being opened, whose
+ *    panes are yet to come.
  *  - "study-complete", "study-incomplete" and "study-changed" are of a source that says what has come of its studies
  *    (studyState, "studychanged"), for each study that it has opened. Any other source has all of its study.
  *  - With each: {prepared, source, waited} of the study, where the source counts them (loadCounts).
@@ -18,9 +19,10 @@ const presented = (win) => new Promise((resolve) => {
 });
 
 class LoadEvents {
-  // askedAt: performance.now() when "study-opening" was told.
-  constructor({ events, source, grid, studyUid, askedAt }) {
-    Object.assign(this, { events, source, grid, studyUid, askedAt });
+  // askedAt: performance.now() when "study-opening" was told. isFilling(): whether a window on another screen is yet to get
+  // its panes; lookSoon() is called when that changes.
+  constructor({ events, source, grid, studyUid, askedAt, isFilling = () => false }) {
+    Object.assign(this, { events, source, grid, studyUid, askedAt, isFilling });
     this.closed = false;
     this._isLaidOut = false;
     this._isFirstTold = false;
@@ -34,9 +36,9 @@ class LoadEvents {
       if (previous) previous();
       // Other panes, perhaps other windows: what was waited for may never come.
       this._look = null;
-      this._lookSoon();
+      this.lookSoon();
     };
-    grid.onPanePainted = () => this._lookSoon();
+    grid.onPanePainted = () => this.lookSoon();
   }
 
   _tell(name, study, detail, keep = true) {
@@ -65,7 +67,7 @@ class LoadEvents {
   }
 
   // Once what is being drawn now is all there.
-  _lookSoon() {
+  lookSoon() {
     if (this._isSoon || this._isReadyTold) return;
     this._isSoon = true;
     queueMicrotask(() => {
@@ -83,7 +85,7 @@ class LoadEvents {
     const isShown = (c) => !c.destroyed && c.showsItsContent;
     const panes = this._panes();
     const shown = panes.filter(isShown);
-    if (!shown.length || (this._isFirstTold && shown.length < panes.length)) return;
+    if (!shown.length || (this._isFirstTold && (shown.length < panes.length || this.isFilling()))) return;
     const look = (this._look = { isStale: false });
     const isOver = () => this.closed || this._look !== look;
     if (!this._isFirstTold) {
@@ -98,7 +100,7 @@ class LoadEvents {
       await Promise.all([...new Set(shown.map((c) => c.win))].map(presented));
       if (isOver()) return;
       const now = this._panes();
-      if (now.length === panes.length && now.every((c) => panes.includes(c) && isShown(c))) {
+      if (!this.isFilling() && now.length === panes.length && now.every((c) => panes.includes(c) && isShown(c))) {
         this._isReadyTold = true;
         this._tell("layout-ready", this.studyUid, { ms: this._elapsed(), priors: this._priors() });
       }

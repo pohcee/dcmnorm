@@ -199,7 +199,7 @@ class LeftWindows {
 
 class SurfaceManager {
   static SURFACE_PREFIX = "surface-";
-  static PAGE_MS = 10000; // for a window's page to load
+  static PAGE_MS = 10000; // for a window's page to load; also for the host to give the window, for isFilling
   // From the load event of a window, by which its script has run or failed, until that is asked for again; and how long
   // a navigation of the host's may take to begin.
   static SCRIPT_MS = 500;
@@ -285,12 +285,13 @@ class SurfaceManager {
     this.onChecked = onChecked || (() => {});
     this.primary = DVHostStation.MAIN;
     // { screen, id (the grid's), section, state, given, asLeft (both: _surface), window, handle, doc, lease, mirror,
-    //   filled, hungLayout, attempt, flight, loading, late, lateDoc, isOpener }
+    //   filled, hungLayout, attempt, flight, isUnanswered, loading, late, lateDoc, isOpener }
     // state: "opening" | "ready" | "blocked" | "failed" | "closed" | "taken"
     // attempt: counts its openings; what comes back for an earlier one isn't wanted any more (_wants). flight: the
-    //   promise of the one under way, until the window is there and blank; loading: its page is waited for. late:
-    //   "failed" because the page didn't come in time; it still may. lateDoc: the document that was then taken, which
-    //   is done once. isOpener: whether this page was the last to open the window when the host gave it.
+    //   promise of the one under way, until the window is there and blank. isUnanswered: the host has not given the
+    //   window within PAGE_MS; it still may. loading: its page is waited for. late: "failed" because the page didn't
+    //   come in time; it still may. lateDoc: the document that was then taken, which is done once. isOpener:
+    //   whether this page was the last to open the window when the host gave it.
     this.surfaces = [];
     this.entry = null;
     this.hanging = null;
@@ -427,6 +428,7 @@ class SurfaceManager {
       hungLayout: null,
       attempt: 0,
       flight: null,
+      isUnanswered: false,
       loading: false,
       late: !!failed,
       lateDoc: null,
@@ -469,7 +471,7 @@ class SurfaceManager {
     const { given } = surface;
     surface.given = null;
     if (!given) this._hostOpened = true;
-    const { window: w, state } = given ? { window: given, state: "open" } : await this.station.open(surface.screen.id);
+    const { window: w, state } = given ? { window: given, state: "open" } : await this._windowFor(surface, wanted);
     const known = watched.get(w) || null;
     watched.forEach((one) => one !== known && one.leaving.off());
     if (!wanted()) {
@@ -505,6 +507,26 @@ class SurfaceManager {
     this._closeWindow(surface);
     surface.state = "closed";
     this._sectionsLate();
+  }
+
+  // The host's answer. One that never comes is waited for, but nothing else is held back by it after PAGE_MS.
+  async _windowFor(surface, wanted) {
+    const answer = this.station.open(surface.screen.id);
+    surface.isUnanswered = false;
+    within(answer.then(() => true), SurfaceManager.PAGE_MS, false).then((isAnswered) => {
+      if (isAnswered || !wanted()) return;
+      surface.isUnanswered = true;
+      this._changed();
+    });
+    const got = await answer;
+    if (wanted()) surface.isUnanswered = false;
+    return got;
+  }
+
+  // Whether a window is still being opened, and gets its panes once it is there. Each comes to an end: it is filled, or it
+  // is given up, at the latest PAGE_MS after the host gave it, or when the host hasn't given it by then.
+  get isFilling() {
+    return this.surfaces.some((s) => s.state === "opening" && !s.isUnanswered);
   }
 
   // A window that comes when nobody here waits for it. After close() it stays, as the others do: it is nobody's, and
