@@ -180,6 +180,7 @@
       var impl = root.DVWasmStudySource;
       if (!impl || typeof impl.createWorkers !== "function") return undefined;
       if (workers && !workers.failed) return workers;
+      endWorkers(); // what is left of a set that failed
       var made = (workers = impl.createWorkers());
       made.started.catch(function () { made.failed = true; });
       return made;

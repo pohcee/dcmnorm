@@ -1283,6 +1283,31 @@ test("openStudy: the last call wins, and what the others' storage still says is 
   assert.match(await session.openStudy("4").catch(inOrder), /^AbortError/);
 });
 
+test("openStudy: the studies of a storage have the session's workers; a set that couldn't start is ended, then made anew", async () => {
+  const { ctx, log } = studies();
+  const sets = [];
+  ctx.DVWasmStudySource = {
+    createWorkers() {
+      const n = sets.length + 1;
+      const set = { n, started: n === 1 ? Promise.reject(new Error("no worker")) : Promise.resolve(), terminate: () => log.push(`workers ${n} ended`) };
+      sets.push(set);
+      return set;
+    },
+  };
+  const create = ctx.DVStudySource.create;
+  const pools = [];
+  ctx.DVStudySource.create = (name, opts) => (pools.push(opts.pool && opts.pool.n), create(name, opts));
+  const session = await ctx.DV.DcmnormViewer.start({ storage: {}, studyUid: "1" });
+  await session.opened;
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await session.openStudy("2");
+  await session.openStudy("3");
+  assert.deepEqual(pools, [1, 2, 2]);
+  assert.deepEqual(log.filter((line) => line.startsWith("workers")), ["workers 1 ended"]);
+  await session.close();
+  assert.deepEqual(log.filter((line) => line.startsWith("workers")), ["workers 1 ended", "workers 2 ended"]);
+});
+
 test("openStudy: a study that can't be opened leaves the viewer without one, and the next call opens one", async () => {
   const { ctx, log, gates } = studies();
   const session = await ctx.DV.DcmnormViewer.start({ storage: {}, studyUid: "1" });
