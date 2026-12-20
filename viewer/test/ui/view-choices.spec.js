@@ -498,6 +498,141 @@ test.describe("a layout names an image that isn't here yet", () => {
     });
   }
 
+  for (const key of ["Alt", "Shift", "Control", "Meta"]) {
+    test(`and ${key} is pressed alone: that is no input, and the image is shown when it comes`, async ({ page }) => {
+      const asked = await waiting(page);
+      await here(page);
+      await page.mouse.move(...(await centre(page, 0)));
+      await page.keyboard.press(key);
+      expect(await listeners(page)).toBe(6);
+      await comes(page, asked);
+      await expect.poll(async () => (await now(page)).sop).toBe(asked);
+    });
+  }
+
+  // The layout is set again while the button is down, so nothing but the drag's moves and its release come after it.
+  const HELD = {
+    "a pan drag": ["pan", false],
+    "a pan drag that is released before the image comes": ["pan", true],
+    "a measurement": ["measure-length", false],
+  };
+  for (const [what, [tool, isReleased]] of Object.entries(HELD)) {
+    test(`and the layout is set in the middle of ${what}: the pane stays as it is`, async ({ page }) => {
+      const asked = await waiting(page);
+      await here(page);
+      await page.evaluate((mode) => window.DV.viewportGrid.controllers[0].setViewerToolMode(mode), tool);
+      const { sop } = await now(page);
+      const [x, y] = await centre(page, 0);
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x + 20, y + 10, { steps: 3 });
+      await page.evaluate(() => window.__s.setAgain());
+      await page.mouse.move(x + 40, y + 20, { steps: 3 });
+      if (isReleased) await page.mouse.up();
+      const before = await now(page);
+      expect(before).toMatchObject({ sop, tool });
+      await comes(page, asked);
+      expect(await now(page)).toEqual(before);
+      if (tool === "measure-length") expect(await page.evaluate(() => window.DV.viewportGrid.controllers[0].isHeld)).toBe(true);
+      expect(await listeners(page)).toBe(0);
+    });
+  }
+
+  test("and the layout is set in the middle of a drag in the other pane: the image is shown when it comes", async ({ page }) => {
+    const asked = await waiting(page);
+    await here(page);
+    const [x, y] = await centre(page, 1);
+    await page.evaluate(() => window.DV.viewportGrid.controllers[1].setViewerToolMode("pan"));
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 20, y + 10, { steps: 3 });
+    await page.evaluate(() => window.__s.setAgain());
+    const [x0, y0] = await centre(page, 0);
+    await page.mouse.move(x0, y0, { steps: 3 });
+    await comes(page, asked);
+    await expect.poll(async () => (await now(page)).sop).toBe(asked);
+  });
+
+  // Four of the series are here, and the picture of the one that it begins with is only given with s.give(): the pane has its
+  // series and no picture yet.
+  async function beforeFirstPicture(page) {
+    await storagePage(page, { list: false });
+    const { asked, first } = await page.evaluate(async () => {
+      const s = window.__s;
+      const { stack } = s.made;
+      const [asked, first] = [stack[2].sop, stack[0].sop];
+      s.study.list([], { listing: "partial", summary: s.summary });
+      await s.open();
+      const { source } = window.DV.viewportGrid.controllers[0];
+      const { wsRequest } = source;
+      const given = new Promise((resolve) => (s.give = resolve));
+      s.held = 0;
+      source.wsRequest = function (action, payload, options) {
+        const ask = () => wsRequest.call(this, action, payload, options);
+        if (!/^studies\.(render|image)/.test(action) || !JSON.stringify(payload).includes(`"${first}"`)) return ask();
+        s.held += 1;
+        return Object.assign(given.then(ask), { requestId: `held-${s.held}` });
+      };
+      const { layout } = s.session;
+      const { screenId } = layout.get().screens[0];
+      const panes = [{ study: s.made.studyUid, series: stack[2].series, sop: asked, view: "stack" }];
+      await layout.set({ screens: [{ screenId, rows: 1, cols: 1, panes }] });
+      s.study.list(s.made.objects, { listing: "complete", summary: s.summary, header: false });
+      await s.study.arriveTogether(stack.map((o) => o.sop).filter((sop) => sop !== asked));
+      s.now = () => ({ sop: layout.get().screens[0].panes[0].sop, tool: window.DV.viewportGrid.controllers[0].viewerToolMode });
+      return { asked, first };
+    });
+    await expect.poll(() => count(page)).toBe(4);
+    await expect.poll(() => page.evaluate(() => window.__s.held)).toBeGreaterThan(0);
+    expect((await now(page)).sop).toBe(first);
+    expect(await page.evaluate(() => window.__s.level(0))).toBe(null);
+    return { asked, first };
+  }
+  const give = (page) => page.evaluate(() => window.__s.give());
+  const isDrawn = (page) => expect.poll(() => page.evaluate(() => window.__s.level(0))).not.toBe(null);
+
+  for (const isFirstLate of [false, true]) {
+    test(`and the reader turns the wheel before the first picture is drawn: the pane stays, ${isFirstLate ? "the first one being later than the image" : "the image being later than the first one"}`, async ({ page }) => {
+      const { asked, first } = await beforeFirstPicture(page);
+      await page.mouse.move(...(await centre(page, 0)));
+      await page.mouse.wheel(0, 120);
+      await expect.poll(async () => (await now(page)).sop).not.toBe(first);
+      await isDrawn(page);
+      const before = await now(page);
+      if (!isFirstLate) await give(page);
+      await comes(page, asked);
+      await give(page);
+      await page.waitForTimeout(300);
+      expect(await now(page)).toEqual(before);
+    });
+  }
+
+  for (const isFirstLate of [false, true]) {
+    test(`and the reader chooses a tool before the first picture is drawn: the pane stays, ${isFirstLate ? "the first one being later than the image" : "the image being later than the first one"}`, async ({ page }) => {
+      const { asked, first } = await beforeFirstPicture(page);
+      await page.locator("#btn-tool-window").click();
+      if (!isFirstLate) await give(page);
+      if (!isFirstLate) await isDrawn(page);
+      await comes(page, asked);
+      await give(page);
+      await isDrawn(page);
+      await page.waitForTimeout(300);
+      expect(await now(page)).toEqual({ sop: first, tool: "window" });
+    });
+  }
+
+  for (const isFirstLate of [false, true]) {
+    test(`and nobody touches the pane: the image is shown, ${isFirstLate ? "the first one being later" : "after the first one"}`, async ({ page }) => {
+      const { asked } = await beforeFirstPicture(page);
+      if (!isFirstLate) await give(page);
+      await comes(page, asked);
+      await give(page);
+      await expect.poll(async () => (await now(page)).sop).toBe(asked);
+      await page.waitForTimeout(300);
+      expect((await now(page)).sop).toBe(asked);
+    });
+  }
+
   test("and the one shown meanwhile is removed: the image is shown when it comes", async ({ page }) => {
     const asked = await waiting(page);
     await here(page);

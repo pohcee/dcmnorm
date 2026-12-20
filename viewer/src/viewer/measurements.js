@@ -1303,9 +1303,14 @@
       return tiles.cellRects().map((_, i) => this._cellContext(tiles, i, rect, st)).filter(Boolean);
     }
 
+    // A half-drawn shape, a drag or an open text field.
+    get isEditing() {
+      return !!(this.pending || this.drag || this.textInput);
+    }
+
     // Tile mode: what a drawing, drag or text field in progress is on ({ sopUid, frameIndex }), or null.
     _editTargetNow() {
-      if (!this.pending && !this.drag && !this.textInput) return null;
+      if (!this.isEditing) return null;
       return this._editTarget || null;
     }
 
@@ -1788,7 +1793,7 @@
 
     // A tool or image change: a half-drawn shape, a drag or an open text field is dropped (the selection stays).
     abortEdit() {
-      const busy = !!(this.pending || this.drag || this.textInput);
+      const busy = this.isEditing;
       this._closeTextInput();
       this.pending = null;
       this.drag = null;

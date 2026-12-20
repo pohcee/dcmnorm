@@ -1392,6 +1392,12 @@ class ViewportController {
     return (info && info.instances[this.activeContainerInstanceIndex]) || null;
   }
 
+  // The reader has the picture in hand: a drag with a tool, or a measurement that isn't finished.
+  get isHeld() {
+    const { measureOverlay, slideViewport } = this;
+    return !!(this.dragState || (measureOverlay && measureOverlay.isEditing) || (slideViewport && slideViewport.isDragged));
+  }
+
   get isReserved() {
     return this._reservedMessage != null;
   }
