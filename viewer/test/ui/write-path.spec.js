@@ -994,14 +994,15 @@ test.describe("write path: what is on its way to the server", () => {
     await expect(badge(page)).toHaveText("");
   });
 
-  test("closing with unsaved work asks; a revoked study doesn't, and its draft has the work", async ({ page }) => {
+  test("closing with unsaved work that a draft keeps doesn't ask, nor does a revoked study, and the draft has the work", async ({ page }) => {
     await openQueued(page);
     await addLength(page);
     await expect(badge(page)).toHaveText("1");
-    const closing = page.evaluate(() => window.__s.session.close());
-    await expect(question(page)).toContainText("1 change isn't saved. A draft keeps it for the next time the study is opened.");
-    await question(page).getByRole("button", { name: "Stay" }).click();
-    expect(await closing).toBe(false);
+    expect(await page.evaluate(() => window.__s.session.close())).toBe(true);
+    await expect(page.locator("dialog[open]")).toHaveCount(0);
+    expect(await page.evaluate(() => [...window.__sink.drafts.values()].join("").includes("length"))).toBe(true);
+    await page.evaluate(() => window.__s.begin());
+    await expect(badge(page)).toHaveText("1");
     await page.evaluate(() => window.__s.study.revoke("signed-out"));
     await expect.poll(() => page.evaluate(() => window.__s.closed && window.__s.closed.reason)).toBe("signed-out");
     await expect(page.locator("dialog[open]")).toHaveCount(0);
@@ -1054,7 +1055,7 @@ test.describe("write path: what is on its way to the server", () => {
     await expect.poll(() => page.evaluate(() => window.__sink.drafts.size)).toBe(0);
   });
 
-  test("the computer's clock goes back between \"queued\" and \"failed\": it stays unsaved, and closing asks", async ({ page }) => {
+  test("the computer's clock goes back between \"queued\" and \"failed\": it stays unsaved, and closing keeps it in the draft", async ({ page }) => {
     await openQueued(page);
     await addLength(page);
     await saveButton(page).click();
@@ -1073,10 +1074,8 @@ test.describe("write path: what is on its way to the server", () => {
     await expect(note(page)).toHaveText("Not saved: the archive is full");
     await expect(badge(page)).toHaveText("1");
     expect(await page.evaluate(() => [...window.__sink.drafts.values()].join(""))).toContain('"state":"failed"');
-    const closing = page.evaluate(() => window.__s.session.close());
-    await expect(question(page)).toContainText("1 change isn't saved.");
-    await question(page).getByRole("button", { name: /close/i }).click();
-    expect(await closing).toBe(true);
+    expect(await page.evaluate(() => window.__s.session.close())).toBe(true);
+    await expect(page.locator("dialog[open]")).toHaveCount(0);
     await page.evaluate(() => window.__s.begin());
     await expect(note(page)).toHaveText("Not saved: the archive is full");
     await expect(badge(page)).toHaveText("1");
