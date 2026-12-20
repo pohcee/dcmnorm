@@ -502,6 +502,15 @@ pub(crate) mod io_util {
 mod tests {
     use super::*;
 
+    /// Implementation Version Name is SH: 1 to 16 characters (PS3.5 6.2), also in a pre-release of dcmnorm.
+    #[test]
+    fn a_built_table_names_an_implementation_version_that_fits_its_vr() {
+        let table = FileMetaTableBuilder::new().build().unwrap();
+        let name = table.implementation_version_name.unwrap();
+        assert!((1..=16).contains(&name.len()), "{name}");
+        assert!(name.starts_with("DCMNORM_"), "{name}");
+    }
+
     /// A corrupt/malicious file can declare an implausible (0002,0000) group length (up to
     /// ~4GiB) while actually containing only a handful of bytes. Before this was hardened,
     /// `read_meta_group` allocated `vec![0u8; group_length]` upfront - a failing allocation of

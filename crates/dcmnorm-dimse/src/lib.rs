@@ -42,4 +42,14 @@ pub mod association {
 /// a UID may contain only digits and `.` (PS3.5 6.2), so this can't be a readable "dcmnorm.dimse"
 /// path the way a private enterprise OID root would allow.
 pub(crate) const IMPLEMENTATION_CLASS_UID: &str = "2.25.85489574556154108852299337638623109106";
-pub(crate) const IMPLEMENTATION_VERSION_NAME: &str = concat!("DCMNORM_", env!("CARGO_PKG_VERSION"));
+pub(crate) use dcmnorm_encoding::IMPLEMENTATION_VERSION_NAME;
+
+#[cfg(test)]
+mod tests {
+    /// 1 to 16 characters in an association (PS3.7 D.3.3.2), also in a pre-release of dcmnorm.
+    #[test]
+    fn the_implementation_version_name_fits_an_association() {
+        let name = crate::IMPLEMENTATION_VERSION_NAME;
+        assert!((1..=16).contains(&name.len()), "{name}");
+    }
+}

@@ -19,6 +19,7 @@
 pub mod adapters;
 pub mod decode;
 pub mod encode;
+mod implementation;
 mod iso2022;
 pub mod text;
 pub mod transfer_syntax;
@@ -27,6 +28,7 @@ pub use adapters::NeverPixelAdapter;
 pub use byteordered::Endianness;
 pub use decode::Decode;
 pub use encode::Encode;
+pub use implementation::IMPLEMENTATION_VERSION_NAME;
 pub use transfer_syntax::AdapterFreeTransferSyntax;
 pub use transfer_syntax::Codec;
 pub use transfer_syntax::DataRWAdapter;
