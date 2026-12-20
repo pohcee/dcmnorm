@@ -23,7 +23,7 @@
 //                                    them; called again: those with the same key take the place of the ones before
 // All but `storage` may return a Promise. Objects are TestObjects (synthetic.js). Every case has a study of its own.
 //
-// A case's id is its number in the list of the contract, or a name: what the host's developer is told in addition. Cases 8, 10
+// A case's id is its number in the list of the contract, or a name: what the host's developer is told in addition. Cases 10
 // and 11 aren't here: they need what the viewer doesn't do yet. A new case is a function over Kit and an entry in CASES.
 
 import { createFakeStorage } from "./fake-storage.js";
@@ -33,7 +33,7 @@ import * as preparedCases from "./prepared-cases.js";
 import { seeded } from "./random.js";
 import { RULES, quoted } from "./rules.js";
 import * as storageCases from "./storage-cases.js";
-import { summaryOf, syntheticImage, syntheticStudy } from "./synthetic.js";
+import { summaryOf, syntheticImage, syntheticStudy, withLevels } from "./synthetic.js";
 
 const RELEASED_MS = 2000; // after close and revoked (contract 3.2)
 const EVENT_MS = 2000; // an event that hasn't come by then is taken for lost
@@ -516,6 +516,55 @@ async function closedAndAgain(kit) {
   await kit.whole();
 }
 
+// session.openStudy to another patient's study, whose images come only after the call: in no frame is the patient of
+// one beside the other, or one's image under the other's name; the study before is let go of, and the next one is shown.
+const NEXT_PATIENT = Object.freeze({ name: "SYNTHETIC^DELTA", id: "SYN-79", birthDate: "19700101", sex: "O" });
+async function studyChanged(kit) {
+  const { made, page, element, host } = kit;
+  const next = await kit.study(1, { patient: NEXT_PATIENT });
+  // Its first series from 190 on: no image of the study before is as light (its first is below 100).
+  const objects = next.objects.map((o) => (o.series === next.stack[0].series ? withLevels(o, o.levels.map((l) => l + 150)) : o));
+  const first = objects[0];
+  await kit.list();
+  await kit.arrive(made.objects);
+  await host.list(next.studyUid, objects, { listing: "complete", summary: summaryOf(next.studyUid, objects, NEXT_PATIENT) });
+  await kit.open();
+  await kit.shows(made.stack[0].levels[0], "the first image");
+  const seen = [];
+  let watching = true;
+  const look = () => {
+    const text = `${element.innerText} ${element.ownerDocument.title}`;
+    const [before, after] = [/ALPHA/.test(text), /DELTA/.test(text)];
+    const level = page.level();
+    const old = level !== null && level < 100;
+    const fresh = level !== null && level >= 180;
+    if (before && after) seen.push("both patients are named at once");
+    if (after && old) seen.push("an image of the study before is shown under the next patient's name");
+    if (before && fresh) seen.push("an image of the next study is shown under the patient of the study before");
+    if (watching) requestAnimationFrame(look);
+  };
+  requestAnimationFrame(look);
+  try {
+    const opening = kit.within(() => kit.session.openStudy(next.studyUid), "session.openStudy()", RULES.changing);
+    const since = performance.now();
+    await pause(200); // the next study is named and waits for its images
+    await kit.arrive(objects);
+    await opening;
+    await kit.shows(first.levels[0], "the next study's first image");
+    check(page.patient().includes("DELTA"), `the next patient is named, the patient line says "${page.patient()}"`, RULES.changing);
+    const left = () => kit.handles.flat().filter((note) => note.studyUid === made.studyUid && !note.closed).length;
+    await kit.until(() => !left(), "every handle of the study before is closed", Math.max(1, since + RELEASED_MS - performance.now()), RULES.leftStudy);
+    let error = null;
+    const deleted = () => Promise.resolve(host.clear(made.studyUid)).then(() => true, (e) => ((error = e), false));
+    await kit.until(deleted, "every file of the study before can be deleted", Math.max(1, since + RELEASED_MS - performance.now()), RULES.leftStudy).catch((late) => {
+      throw new Broken(`${late.message}${error ? ` (${textOf(error)})` : ""}`, RULES.leftStudy);
+    });
+  } finally {
+    watching = false;
+  }
+  check(!seen.length, `${seen[0]}, in ${seen.length} frames`, RULES.changing);
+}
+
 const SEEN = ["mount"]; // what a case needs that looks at the viewer
 
 /**
@@ -530,6 +579,7 @@ export const CASES = Object.freeze([
   { id: 5, title: "an asset with an old format, content or headerContent is never used", rule: RULES.current, needs: [...SEEN, "prepare"], run: preparedCases.staleAssets },
   { id: 6, title: "objects added while open: panes and measurements stay", rule: RULES.keeps, needs: SEEN, run: objectsAdded },
   { id: 7, title: "revoked clears the viewer and releases every file", rule: RULES.revoked, needs: SEEN, run: revoked },
+  { id: 8, title: "changing study never shows two patients, and lets go of the study before", rule: RULES.changing, needs: SEEN, run: studyChanged },
   { id: 9, title: "after close() no file is open, and a second mount works", rule: RULES.closed, needs: SEEN, run: closedAndAgain },
   { id: "revision", title: "the revision rises with every change", rule: RULES.revision, run: storageCases.revisionRises },
   { id: "changes", title: "changes() tells all that changed since any revision", rule: RULES.changed, run: storageCases.changesTellAll },

@@ -738,6 +738,7 @@ later is noticed then.
 | Case | Needs | What it checks |
 | --- | --- | --- |
 | 1, 2, 3, 6, 7, 9 | the viewer | The cases of the [contract's list](viewer-host-contract.md#conformance-kit) under their numbers |
+| 8 | the viewer | `session.openStudy` to another patient's study, whose images come after the call: in no frame of the page are both patients named, or one's image shown under the other's name; every handle of the study before is closed and its files can be deleted within 2 s, and the next study is shown |
 | 4, 5 | the viewer, `prepare` | 4: one image in each transfer syntax looks the same with your prepared store and without one. 5: your store doesn't give an asset with another format, `content` or `headerContent`, and the viewer doesn't use one from a store that does |
 | `revision`, `changes`, `events` | | The revision rises with every change; `changes()` tells all of it from any revision on; an event comes after its change is stored |
 | `bytes`, `headers`, `summary` | | File, header and summary are the object's own, whole, and agree with each other |
@@ -751,7 +752,7 @@ later is noticed then.
 | `other-patient` | | `related()` doesn't name another patient's study. The viewer doesn't compare the patients: nobody else finds this. Tried are a patient with another name, ID and birth date, and one with the same name and another ID and birth date |
 | `related`, `priors` | `priors`: `relate` | `related()` answers with an empty list where there is nothing, and names only what `open` opens, also a study of which nothing is stored yet |
 | `demand`, `close`, `unknown` | | `demand()` takes every list; `close()` ends the handle; a study that isn't there is refused with a code |
-| `clear` | | Your `clear()` deletes the study, with the files of parts and of replaced and removed objects, and rejects while a file is open. 7 and 9 find a file that was left open only by that |
+| `clear` | | Your `clear()` deletes the study, with the files of parts and of replaced and removed objects, and rejects while a file is open. 7, 8 and 9 find a file that was left open only by that |
 
 - The cases that don't need the viewer also run without `mount` and `element`, in a test that has no page to show.
 - `note` of a case that passed is for you to read: something took more than a second, a part couldn't be checked, or no event
@@ -762,8 +763,9 @@ later is noticed then.
   only says that it may be late.
 - Not checked by any case: that nothing is evicted while its study is open, what happens when storage runs out, more than one
   window, that a person gets access back, transfer syntaxes other than Explicit VR Little Endian (but in case 4), and
-  studies of a real size. Case 8 of the contract's list needs a second window, 10 and 11 parts of the contract that the
-  viewer doesn't have yet.
+  studies of a real size. Case 8 looks at the page alone: a window on another screen that is slow to go blank is tried
+  by the viewer's own tests (`test/ui/open-study.spec.js`). 10 and 11 are parts of the contract that the viewer doesn't
+  have yet.
 - For 4 and 5 the suite prepares its studies itself, with `dcmnorm-viewer/prepare` over your storage, and hands the assets
   to `prepare`. 4 has every transfer syntax that dcmnorm-wasm or the suite can write (uncompressed, deflated, RLE, JPEG
   lossless, JPEG-LS, JPEG 2000, JPEG XL, HTJ2K; 8 and 12 bit JPEG are missing). Those that only differ from another in what
