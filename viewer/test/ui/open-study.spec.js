@@ -515,6 +515,42 @@ test("unsaved work that no draft can keep: the reader is asked; staying keeps th
   expect(await page.evaluate(() => window.__s.session.close({ ask: false }))).toBe(true);
 });
 
+// Left in the same turn as the change, before the draft was first written: the draft is written then, and waited for.
+for (const store of ["rejects", "never answers"]) {
+  test(`a draft store that ${store} as the study is left: the reader is asked, by openStudy and by close()`, async ({ page }) => {
+    test.setTimeout(60000);
+    await ready(page, { options: { later: true } });
+    await withSink(page);
+    await page.evaluate((how) => {
+      const s = window.__s;
+      const full = () => Object.assign(new Error("browser storage is full"), { code: "DV_DRAFT_QUOTA" });
+      s.sink.saveDraft = how === "rejects" ? async () => Promise.reject(full()) : () => new Promise(() => {});
+      return s.start({ sink: s.sink, stores: { identity: s.identity } });
+    }, store);
+    await shows(page, "A");
+    await page.evaluate(() => {
+      const s = window.__s;
+      s.measure([0.3, 0.3], [0.6, 0.6]);
+      s.asked = s.next("B");
+    });
+    await expect(question(page)).toContainText("Leave this study?", { timeout: 10000 });
+    await expect(question(page)).toContainText("Leaving loses it: no draft can be kept.");
+    await page.locator("#viewer #extension-ask-stay").click();
+    expect(await page.evaluate(() => window.__s.asked)).toBe("false");
+    await shows(page, "A");
+    await page.evaluate(() => {
+      const s = window.__s;
+      s.measure([0.2, 0.6], [0.4, 0.8]);
+      s.asked = s.session.close();
+    });
+    await expect(question(page)).toContainText("Close the viewer?", { timeout: 10000 });
+    await page.locator("#viewer #extension-ask-stay").click();
+    expect(await page.evaluate(() => window.__s.asked)).toBe(false);
+    expect(await page.evaluate(() => window.__s.measurements(0).length)).toBe(2);
+    expect(await page.evaluate(() => window.__s.session.close({ ask: false }))).toBe(true);
+  });
+}
+
 test("a save that is still on its way when the study is left ends for that study", async ({ page }) => {
   await ready(page, { options: { later: true } });
   await withSink(page);

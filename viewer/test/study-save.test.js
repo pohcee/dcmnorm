@@ -1330,6 +1330,34 @@ test("unsavedText: what leaving would leave unsaved, and whether a draft keeps i
   w.close();
 });
 
+test("keepDraft: a draft that waits for its pause is written and waited for; one that fails or never answers is lost work", async () => {
+  const v = await viewer();
+  await tick(20);
+  const writes = [];
+  const { saveDraft } = v.sink;
+  let how = "fails";
+  v.sink.saveDraft = (uid, draft) => {
+    writes.push(how);
+    if (how === "fails") return Promise.reject(Object.assign(new Error("full"), { code: "DV_DRAFT_QUOTA" }));
+    if (how === "hangs") return new Promise(() => {});
+    return saveDraft(uid, draft);
+  };
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  assert.equal(v.SS.unsavedText({ onlyLost: true }), "", "nothing is known to be lost before the draft is written");
+  await v.SS.keepDraft();
+  assert.deepEqual(writes, ["fails"], "written at once, not after the pause");
+  assert.match(v.SS.unsavedText({ onlyLost: true }), /Leaving loses it: no draft can be kept/);
+  how = "writes";
+  v.add({ id: "b", sop: SOP().ct2, series: SER().ct });
+  await v.SS.keepDraft();
+  assert.equal(v.SS.unsavedText({ onlyLost: true }), "", "kept by the draft");
+  how = "hangs";
+  v.add({ id: "c", sop: SOP().ct1, series: SER().ct });
+  await v.SS.keepDraft({ ms: 30 });
+  assert.match(v.SS.unsavedText({ onlyLost: true }), /Leaving loses them: no draft can be kept/);
+  v.close();
+});
+
 test("the follow-up save covers every waiting request's parts", async () => {
   let release;
   const gate = new Promise((r) => (release = r));

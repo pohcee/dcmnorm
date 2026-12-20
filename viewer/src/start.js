@@ -375,8 +375,11 @@
           };
           // The same files are opened on the same page, where the draft of this study is found again.
           var extensions = DV.viewerExtensions;
-          if (!extensions || !extensions.asks("change-study", true)) return leavePage();
-          return extensions.before("change-study", true).then(function (go) { if (go && !closed) leavePage(); });
+          if (!extensions) return leavePage();
+          return extensions.asksOnceDrafted("change-study", true).then(function (asks) {
+            if (!asks) return leavePage();
+            return extensions.before("change-study", true).then(function (go) { if (go && !closed) leavePage(); });
+          });
         },
       });
       // Nothing of the next study is drawn before every window is seen to show nothing of the one before, and the host's

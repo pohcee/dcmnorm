@@ -611,7 +611,9 @@ onStatus?(listener: (s: { sopInstanceUid: string; state: "stored" | "failed"; er
 - Saved and queued objects appear in the study at once through `addObjects`. When storage later reports the same SOP Instance UID,
   it replaces the local one and isn't shown twice.
 - Closing with something unsaved that no draft can keep (§10.2: the sink keeps none, or writing it failed) asks first; what a
-  draft keeps is written to it, and the viewer closes without a question. Closing with something queued doesn't have to ask.
+  draft keeps is written to it, and the viewer closes without a question. The draft is written, and waited for up to 5 s, before
+  that is decided; a sink that doesn't answer by then counts as one that failed. On `revoked` nobody is asked: the draft is
+  written as the viewer goes, and work whose draft can't be written is lost. Closing with something queued doesn't have to ask.
   Opening another study is the same; the work stays the draft of the study that was left.
 
 ### 10.2 Drafts

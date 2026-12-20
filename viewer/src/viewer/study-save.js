@@ -45,6 +45,7 @@
  *     read-only, the new user's become editable; null when cancelled or the identity can't be set. A name confirmed while a
  *     save runs (one started through the API while the modal was open) takes effect when that save is done.
  *   unsavedText({onlyLost?}) -> string   what leaving the study would leave unsaved, for the question before it ("": nothing)
+ *   keepDraft({ms?}) -> Promise   writes a pending draft and waits for it (5 s; no answer: failed), before onlyLost
  *   register(part) | part(name) | changed() (a part's own change: rewrite the draft, redraw the badge) | flushDraft() | close()
  *   reportPart(view) -> the "report" part over the Report tab (src/viewer/report-tab.js registers it): one Comprehensive SR
  *     (DVObjects.buildReportSr) per save, superseding the user's previous report SR (marker set "sr") and naming it as the
@@ -1842,6 +1843,25 @@
     return queueDraft(c, draftSnapshot(c));
   }
 
+  // Before the study is left: a draft that waits for its pause, or is being written, is written and waited for, so
+  // that whether a draft keeps the work is known. A store that doesn't answer within `ms` counts as one that failed
+  // (its write may still come). -> Promise, never rejected.
+  const KEEP_DRAFT_MS = 5000;
+  async function keepDraft({ ms = KEEP_DRAFT_MS } = {}) {
+    const c = ctx;
+    if (!canDraft(c) || !c.offered) return;
+    const writing = c.draftTimer ? writeDraft(c) : c.draftChain;
+    let timer = null;
+    const late = new Promise((resolve) => {
+      timer = later(() => resolve("late"), ms);
+    });
+    const got = await Promise.race([Promise.resolve(writing).catch(() => false), late]);
+    cancel(timer);
+    if (got !== "late" || ctx !== c) return;
+    const silent = new Error(`the draft store did not answer within ${Math.round(ms / 1000)} s`);
+    draftProblem(c, Object.assign(silent, { code: "DV_DRAFT_TIMEOUT" }));
+  }
+
   // `touched`: the user changed their work (not a sync with what is stored): the session's work is the newer from now.
   function scheduleDraft(touched) {
     const c = ctx;
@@ -2903,6 +2923,7 @@
     discardHeld,
     unsavedText,
     flushDraft: () => writeDraft(),
+    keepDraft,
     close,
     // The host's config changed: what may be saved now is offered, and what changed meanwhile is kept as a draft.
     refresh() {

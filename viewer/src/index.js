@@ -320,7 +320,9 @@ export async function mount(element, options = {}) {
       }
       // As close(): the reader is asked for work no draft can keep and for an extension's objection; work that a draft
       // keeps is written as the study is left.
-      if (!(given && given.ask === false) && viewerExtensions.asks("change-study", true)) {
+      const asks = !(given && given.ask === false) && (await viewerExtensions.asksOnceDrafted("change-study", true));
+      check();
+      if (asks) {
         const go = await viewerExtensions.before("change-study", true);
         check(); // overtaken meanwhile: aborted, whatever the answer was
         if (!go) return false;
@@ -332,9 +334,10 @@ export async function mount(element, options = {}) {
       return true;
     };
     session.close = async (given) => {
-      // The reader is asked for work that would be lost (no draft can keep it) and for an extension's objection; work
-      // that a draft keeps is written as the study closes.
-      const ask = !closing && !(given && given.ask === false) && viewerExtensions.asks("close", true);
+      // The reader is asked for work that would be lost (no draft can keep it: the draft is written first, and waited
+      // for up to 5 s) and for an extension's objection; work that a draft keeps is written as the study closes.
+      const asks = () => viewerExtensions.asksOnceDrafted("close", true);
+      const ask = !closing && !(given && given.ask === false) && (await asks());
       if (ask && !(await viewerExtensions.before("close", true))) return closing || false;
       return shut("closed");
     };

@@ -527,6 +527,16 @@ const api = {
   asks: (moment, lostOnly = false) => !!session && (!!unsaved(lostOnly) || (!!session.grid && session.registry.asks(moment))),
 
   /**
+   * asks(moment, lostOnly) once the draft of the reader's work has been written, failed, or not answered within 5 s:
+   * whether a draft keeps the work is known only then. -> Promise<boolean>.
+   */
+  async asksOnceDrafted(moment, lostOnly = false) {
+    const save = globalThis.DVStudySave;
+    if (lostOnly && session && save && typeof save.keepDraft === "function") await save.keepDraft().catch(() => {});
+    return api.asks(moment, lostOnly);
+  },
+
+  /**
    * Asks the extensions, and the reader when one objects or work isn't saved. -> Promise<boolean>: go on. One question at
    * a time: a second call has the first one's answer. A failure of the dialog keeps nobody here.
    */
