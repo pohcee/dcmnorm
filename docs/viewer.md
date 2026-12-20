@@ -1866,8 +1866,9 @@ for takes it back too; it isn't run again by itself, and the line says **patient
 that the reader accepted, or saved to the study, stays. The preview of a rigid registration stays open and says what was
 corrected; Enter no longer accepts it then, and where the two state different sides by now nothing does. When an image of either
 series comes, goes or is replaced by other bytes after the automatic registration was found, it goes and runs again on the
-series as they are. A registration that the reader accepted, adjusted or saved, and a REG of the study, stay: they are the
-reader's word, or the study's, for the two frames of reference.
+series as they are. A rigid preview made before such a change goes too, and isn't accepted: the status line says so, and
+the reader runs it again. A registration that the reader accepted, adjusted or saved, and a REG of the study, stay: they are
+the reader's word, or the study's, for the two frames of reference.
 
 - **Registered: auto**: dcmnorm found one rigid transform (shift and rotation), and runs that began 40 mm above and below
   it came back to it. Its tooltip names the two series it was found on and how many mm both of them cover.

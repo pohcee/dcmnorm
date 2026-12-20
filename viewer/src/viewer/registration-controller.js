@@ -16,8 +16,9 @@
  *      by itself, and every line of the pair says "patient not confirmed", also after the reader's own Rigid or Adjust.
  *      When the patient (its ID, issuer or birth date in either study) or the side is corrected while it runs or afterwards, the run
  *      is cancelled and its edge dropped (_dropUnproven), and so is a finished one when an image of either series comes, goes or
- *      is replaced (_contentOf): it is run again. What the reader accepted or saved stays. A rigid preview stays
- *      too, but says it, and Enter no longer accepts it (_previewConcern).
+ *      is replaced (_contentOf): it is run again. What the reader accepted or saved stays. A rigid preview stays after a
+ *      correction too, but says it, and Enter no longer accepts it (_previewConcern); one whose images changed goes
+ *      (_dropStalePreview).
  *      Two series whose files state different sides of the body (plgSideRelation) are never sent: "Not aligned · other
  *      side". The edge is one for all the series of two frames, so it keeps which two series it was found on and the part
  *      that both show (quality.checked): the HUD says when a pane's image is outside that.
@@ -502,6 +503,7 @@ class PaneRegistration {
   // An automatic registration that was found on images that aren't those of the two series any more (one of them came, went
   // or was replaced since: _contentOf) goes too, and is run again on what they are now.
   _dropUnproven(panes) {
+    this._dropStalePreview();
     [...this._autoAsked].forEach(([pairKey, asked]) => {
       const { movingKey, fixedKey, sides, pair } = asked;
       const isOther = asked.content != null && this._contentOf(pair) !== asked.content;
@@ -524,6 +526,16 @@ class PaneRegistration {
       this.status.set(pairKey, { state: "failed", kind: "auto", note: FR_FAILURE_NOTES.PATIENT, told: m && f ? this._told(f, m) : null });
       this.setStatus("The patient of the prior or the current study was corrected since they were registered automatically: the registration is taken back. Registration > Register automatically, or Adjust registration, aligns them again.");
     });
+  }
+
+  // A rigid preview found on images that aren't those of its two series any more (one of them came, went, was replaced or
+  // withdrawn since: _contentOf) goes, as an automatic registration does; it is the reader's to run again. -> whether it went.
+  _dropStalePreview() {
+    const asked = this.preview && this.preview.asked;
+    if (!asked || asked.content == null || this._contentOf(asked.pair) === asked.content) return false;
+    this.rejectRigid({ quiet: true });
+    this.setStatus("The images of the prior or the current series changed since the rigid registration was made: its result is not kept. Registration > Rigid registration runs it again.");
+    return true;
   }
 
   // What the source says of the content of two series ({ studyUid, seriesUid } each) now: it changes when one of their images
@@ -1175,7 +1187,8 @@ class PaneRegistration {
       const now = this.registry.getEdge(pair.moving.key, readingKey);
       const before = now ? { ...now.edge } : null;
       const label = frRigidLabel(result);
-      this.preview = { movingKey: pair.moving.key, fixedKey: readingKey, before, result, label, asked: askedOf };
+      // What the two series were made of when the result came: a source runs it again when an image of them changes meanwhile.
+      this.preview = { movingKey: pair.moving.key, fixedKey: readingKey, before, result, label, asked: { ...askedOf, content: this._contentOf(askedOf.pair) } };
       this.registry.setEdge({
         moving: pair.moving.key,
         fixed: readingKey,
@@ -1206,6 +1219,7 @@ class PaneRegistration {
   // why; the menu's "Accept anyway" (anyway) does. Two series that state different sides by now aren't accepted at all, as none
   // is asked for (runRigid).
   acceptRigid({ anyway = false } = {}) {
+    if (this._dropStalePreview()) return null;
     const preview = this.preview;
     if (!preview) return null;
     const concern = this._previewConcern();

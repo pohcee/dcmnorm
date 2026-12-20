@@ -275,6 +275,32 @@ test("over a host's storage: a registration that has finished goes when its prio
   await page.evaluate(() => window.__s.session.close());
 });
 
+// Of the series of `which` study (1: the prior, 2: the current) the objects of another body, `moved`, put in their place.
+async function replaced(page, objectsOf, which, moved) {
+  await page.evaluate(async ({ list, which }) => {
+    const s = window.__s;
+    const study = which === 1 ? s.other : s.one;
+    for (const object of s.unpack(list)) {
+      study.replace(object);
+      await study.arrive(object.sop);
+    }
+  }, { list: objectsOf(which, moved), which });
+}
+
+test("over a host's storage: a rigid preview made before the prior's images were replaced goes, and isn't accepted", async ({ page }) => {
+  test.setTimeout(150000);
+  const { R, objectsOf } = await openStoragePair(page, { here: true });
+  await link(page);
+  await expect(line(page)).toHaveText(/^Registered: auto/, { timeout: 60000 });
+  await page.evaluate(() => DV.viewportGrid.paneLink.registration.perform("rigid", DV.viewportGrid.controllers[1]));
+  await expect(line(page)).toHaveText(/^Rigid preview · good · Enter accept/, { timeout: 60000 });
+  await replaced(page, objectsOf, 1, R.transform([0, 0, 4], [9, -7, 60]));
+  await page.evaluate(() => DV.viewportGrid.paneLink.registration.perform("accept", DV.viewportGrid.controllers[1]));
+  await expect(line(page)).not.toHaveText(/Rigid preview|Registered: rigid/, { timeout: 30000 });
+  expect(await edge(page)).not.toEqual(expect.objectContaining({ source: "rigid" }));
+  await page.evaluate(() => window.__s.session.close());
+});
+
 test("over a host's storage: a Patient ID corrected after the registration takes the automatic one back", async ({ page }) => {
   test.setTimeout(120000);
   await openStoragePair(page, { here: true });

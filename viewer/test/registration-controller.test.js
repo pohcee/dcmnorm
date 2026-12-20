@@ -973,6 +973,28 @@ test("an automatic registration goes when an image of either series comes, goes 
   assert.match(r.hud(), /^Registered: rigid/);
 });
 
+test("a rigid preview made before an image of either series was replaced or withdrawn goes, and can't be accepted", async () => {
+  for (const [which, way] of [["moving", "update"], ["fixed", "update"], ["moving", "accept"]]) {
+    const r = rig();
+    const content = { [CURRENT]: "1", "2.25.2": "1" };
+    r.grid.source.contentVersion = (studyUid) => content[studyUid];
+    r.registration.update();
+    r.asked[0].resolve(good);
+    await tick();
+    r.registration.perform("rigid", r.prior);
+    r.asked[1].resolve(good);
+    await tick();
+    assert.match(r.hud(), /^Rigid preview/);
+    content[which === "moving" ? "2.25.2" : CURRENT] = "2";
+    if (way === "update") r.registration.update();
+    r.registration.perform("accept", r.prior);
+    await tick();
+    assert.doesNotMatch(r.hud(), /Rigid preview|Registered: rigid/, `${which} ${way}`);
+    assert.notEqual(r.edge() && r.edge().source, "rigid", `${which} ${way}`);
+    assert.ok(r.status.some((line) => /images .*changed since/.test(line)), `${which} ${way}: ${r.status.at(-1)}`);
+  }
+});
+
 test("a source that says whose studies these are: a Patient ID or birth date corrected after the run takes it back, and nothing runs by itself", async () => {
   for (const [name, correct] of [["Patient ID", (m) => { m.PatientID = "SYN-OTHER"; }], ["birth date", (m) => { m.PatientBirthDate = "19800202"; }]]) {
     const r = rig();
