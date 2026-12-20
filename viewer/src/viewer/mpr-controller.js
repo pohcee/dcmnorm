@@ -246,8 +246,11 @@ class MprController {
 
   set currentView(view) {
     const isAnother = view !== this._view;
+    const wasVolume = this._view === MPR_VOLUME_VIEW;
     this._view = view;
     if (isAnother) this._tellView();
+    // Into 3D or out of it: once this change is done, the pane's link and registration line are said again.
+    if (isAnother && wasVolume !== (view === MPR_VOLUME_VIEW)) Promise.resolve().then(() => this._viewChanged());
   }
 
   // The presets this pane's series can use (its modality's transfer functions, then MIP/MinIP/AvgIP).
@@ -1268,6 +1271,13 @@ class MprController {
       console.error(error);
       this.controller.setStatusText(error.message || "Failed to restore image");
     });
+    this._viewChanged();
+  }
+
+  // The pane shows a plane, 3D or its stack now: its registration line is said again (none in 3D), whatever happened while
+  // it showed the other.
+  _viewChanged() {
+    if (typeof this.controller.refreshLink === "function") this.controller.refreshLink();
   }
 
   setView(view) {

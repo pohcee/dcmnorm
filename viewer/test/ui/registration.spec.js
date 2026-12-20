@@ -292,6 +292,28 @@ test("over a host's storage: a Patient ID corrected after the registration takes
   await page.evaluate(() => window.__s.session.close());
 });
 
+test("over a host's storage: the registration line of a pane that was in 3D while its images were withdrawn and back is shown again in its plane", async ({ page }) => {
+  test.setTimeout(120000);
+  await openStoragePair(page, { here: true });
+  await link(page);
+  await expect(line(page)).toHaveText(/^Registered: auto/, { timeout: 60000 });
+  await page.evaluate(() => DV.viewportGrid.controllers[1].setMprView("3d"));
+  await expect.poll(() => page.evaluate(() => DV.viewportGrid.controllers[1].mprController?.currentView), { timeout: 30000 }).toBe("3d");
+  // A pane in 3D has no registration line.
+  await expect(line(page)).toBeHidden({ timeout: 30000 });
+  await page.evaluate(async () => {
+    const s = window.__s;
+    const { sop } = s.prior[10];
+    s.other.withdraw(sop);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    await s.other.arrive(sop);
+  });
+  await page.waitForTimeout(1000);
+  await page.evaluate(() => DV.viewportGrid.controllers[1].setMprView("axial"));
+  await expect(line(page)).toHaveText(/^Registered: auto/, { timeout: 30000 });
+  await page.evaluate(() => window.__s.session.close());
+});
+
 test.describe("without a service worker", () => {
   // The built site's answers from its cache, so that the refusal below would never be met.
   test.use({ serviceWorkers: "block" });

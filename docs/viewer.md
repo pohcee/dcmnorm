@@ -1657,6 +1657,9 @@ reader's word, or the study's, for the two frames of reference.
 - **Rigid registration (6-DOF)** in the line's menu runs it again from the present transform and shows a preview: Enter
   accepts it, Esc rejects it. Enter doesn't accept a poor one.
 
+A pane in 3D shows no plane and has no line; back in a plane or the stack it has its line again, and a registration that its
+images held back while it was in 3D is run then.
+
 Over a host's storage every image of the two series is read first; while some aren't there, both series are named whole in the
 demand (`visible`), and the line says **Registering** meanwhile. When an image of either series comes, goes or is replaced while
 a run is on, or a header is corrected so that what it says of the side is another, the run ends and starts again on the series

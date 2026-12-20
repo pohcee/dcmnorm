@@ -2070,6 +2070,12 @@ class ViewportController {
     if (this.paneLink && this.paneLink.registration) this.paneLink.registration.renderHud(this);
   }
 
+  // The pane left or entered 3D: the link and its registration take it as it is now (a pair that 3D held back is registered),
+  // and its registration line is said again.
+  refreshLink() {
+    if (this.paneLink && typeof this.paneLink.refreshOverlays === "function") this.paneLink.refreshOverlays();
+  }
+
   // The pane's registration line in the HUD (PaneRegistration.hudFor): `{ text, title, tone }`
   // or null to hide it. Clicking it opens the registration menu.
   setRegistrationHud(state) {
