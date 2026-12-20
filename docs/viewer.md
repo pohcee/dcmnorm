@@ -97,7 +97,7 @@ session.on("layout-changed", (state) => {});   // -> a function that takes the l
 session.layout, session.windows                // see "Layout" and "More than one screen"
 session.configure({ dateFormat: "MM/DD/YYYY" });   // changes the config while the viewer runs
 await session.openStudy(uid);   // with a storage: goes on with another study of it (see "The next study"); -> true, or false when the reader stays
-await session.close();  // closes the viewer (decode workers ended, listeners removed) and leaves the element empty; -> true, or false when work isn't saved or an extension objected, and the reader stays (close({ ask: false }) asks nobody)
+await session.close();  // closes the viewer (decode workers ended, listeners removed) and leaves the element empty; -> true, or false when work would be lost or an extension objected, and the reader stays (close({ ask: false }) asks nobody)
 ```
 
 `mount` builds the markup and loads the styles, the scripts, the workers, the wasm module, the fonts and the images, all
@@ -173,12 +173,13 @@ try {
   host's to take away in that event.**
 - **Then it opens as a first study does:** the hanging protocol and the priors, and the events from `"study-opening"` on,
   with `ms` from this call. A listener that is added later hears of this study only.
-- **Work that isn't saved:** the reader is asked, as `close()` asks: measurements, key images or a report that aren't
-  saved, a save that is under way, and what extensions object to with `before("change-study", ...)`.
+- **Work that isn't saved:** the reader is asked: measurements, key images or a report that aren't saved (also where a
+  draft keeps them), a save that is under way, and what extensions object to with `before("change-study", ...)`.
   `openStudy(uid, { ask: false })` asks nobody. Who leaves keeps the work as the draft of that study, where the sink
   keeps drafts, and finds it when the study is opened again. It never gets into another study. A save that had begun
   goes on and is stored for its own study.
-- **Calls that overlap:** the last one wins. The promises of the others reject with an `AbortError`.
+- **Calls that overlap:** the last one wins. The promises of the others reject with an `AbortError`, also one whose
+  question the reader answered with "Stay" after the later call came.
 - **The study that is open already,** or being opened: nothing changes, no picture goes, and the promise is that
   opening's. One that could not be opened is opened again.
 - **A study that can't be opened:** the promise (and `session.opened`, which is always that of the latest study) rejects,
@@ -1128,8 +1129,10 @@ new element once the next one is open; `view.state()` says in `unmount()` what w
 study is open. A `view.open` or `view.capture` that isn't answered by then gives false or `null`. What an extension keeps
 of a study itself, it keeps by the study's UID, and what it shows outside its panel it closes in `unmount()`.
 
-**Closing.** `session.close()` asks the extensions first and resolves with false when the reader stays; work that isn't
-saved is in the same question. It waits for the reader's answer, however long that takes.
+**Closing.** `session.close()` asks the extensions first and resolves with false when the reader stays. Work that isn't
+saved is in the same question only where it would be lost: the sink keeps no drafts, or writing the draft failed. Where
+a draft keeps it, the draft is written and the viewer closes without a question (the reader finds the work when the
+study is opened again). A question waits for the reader's answer, however long that takes.
 `session.close({ ask: false })` asks nobody and takes a question that stands away: a host that closes for reasons of its
 own (signing out, a timer, its page going) calls that. `session.openStudy` and "Open..." ask only what is there for
 `"change-study"`: an extension with something to lose needs both. The question is above every other dialog, the page's

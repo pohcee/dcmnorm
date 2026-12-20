@@ -75,6 +75,9 @@ session.contract             // "1.0"
 - `session.close()` leaves the element empty and the page usable: a second `mount` on it works.
 - `storage.contract` and `session.contract` are `major.minor`. A different major MUST fail with `DV_CONTRACT_MISMATCH` before
   anything is drawn. A minor only adds optional things.
+- Changes within 1.0: `session.openStudy` (§7) came. With it `session.close()` asks the reader for work that would be lost
+  (§10.1), where before it asked only for an extension's objection; work that a draft keeps is written without a question.
+  A host that closes for reasons of its own passes `{ ask: false }`.
 - With `storage` the source's capabilities are: `textureFirst` (the stored image is drawn first and only, never a lossy stand-in),
   `metadata`, `imageTexture`, `imageStackTexture`, `mprVolumeTexture`, `pdf`, `histogram`, `addObjects`, `wsi`, and `register` once
   it exists (§12). Never `server`, and not `movie` or `mprReformat`: the viewer does those itself.
@@ -457,7 +460,8 @@ session.openStudy(studyUid: string, options?: { ask?: boolean }): Promise<boolea
 - It asks first what `close()` asks (§9.3 `before("change-study")`, §10.1), and resolves with false when the reader stays: then
   nothing has changed. `{ ask: false }` asks nobody. Work that isn't saved stays the previous study's, as its draft; a save that
   is under way ends for that study.
-- **Several calls:** the last one wins. The earlier promises reject with an `AbortError`, as they do when the session is closed.
+- **Several calls:** the last one wins. The earlier promises reject with an `AbortError`, as they do when the session is closed,
+  also one whose question the reader answered with "Stay" after the later call came.
 - **The study that is open, or being opened, already:** nothing changes, and the promise is that opening's.
 - **A study that can't be opened** rejects with the code that `opened` would have, and the page says why. The previous study isn't
   brought back. The session goes on, and the next `openStudy` works, with the same study too.
@@ -582,7 +586,7 @@ before("close" | "change-study", async () => boolean | string);   // false or a 
 - `view.capture(place)` is a picture of that place, or null when the pane doesn't show it any more.
 - `session.close()` resolves with false when the reader stays, and waits for the reader's answer;
   `session.close({ ask: false })` asks nobody, and is what a host that closes for reasons of its own calls.
-  `session.openStudy` (§7) likewise, with what was registered for `"change-study"`.
+  `session.openStudy` (§7) likewise, with what was registered for `"change-study"`. `revoked` (§3.2) asks nobody.
 - Extensions stay when the study changes: they are activated once, and their `signal` is the session's. Panels are unmounted with
   the study and mounted again with the next one.
 
@@ -604,7 +608,9 @@ onStatus?(listener: (s: { sopInstanceUid: string; state: "stored" | "failed"; er
   to save it again), and settles on `onStatus`. Without this a lost connection means lost or doubtful work.
 - Saved and queued objects appear in the study at once through `addObjects`. When storage later reports the same SOP Instance UID,
   it replaces the local one and isn't shown twice.
-- Closing with something unsaved asks first. Closing with something queued doesn't have to. Opening another study is the same.
+- Closing with something unsaved that no draft can keep (§10.2: the sink keeps none, or writing it failed) asks first; what a
+  draft keeps is written to it, and the viewer closes without a question. Closing with something queued doesn't have to ask.
+  Opening another study asks for anything unsaved; the work stays the draft of the study that was left.
 
 ### 10.2 Drafts
 

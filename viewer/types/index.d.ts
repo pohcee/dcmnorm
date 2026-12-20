@@ -101,14 +101,15 @@ export interface ViewerSession {
    * With a storage: the session goes on with another study of it (docs/viewer.md "The next study"). Nothing of the one
    * before is on any screen when something of the next one is. -> `true` once it is laid out; `false`: work isn't saved or
    * an extension objected, and the reader stays. `ask: false` asks nobody. Rejects as `opened` does when the study can't be
-   * opened (then none is), and with an AbortError when it was called again or the session was closed meanwhile. For the
-   * study that is open already nothing changes.
+   * opened (then none is), and with an AbortError when it was called again (whatever the reader answered) or the
+   * session was closed meanwhile. For the study that is open already nothing changes.
    */
   openStudy(studyUid: string, options?: { ask?: boolean }): Promise<boolean>;
   /**
-   * Closes the viewer and leaves the element empty. The windows on other screens stay open, blank. -> `false`: work isn't
-   * saved or an extension objected, and the reader stays; the viewer goes on. `ask: false` asks nobody (the reader signs out, the
-   * page is leaving).
+   * Closes the viewer and leaves the element empty. The windows on other screens stay open, blank. -> `false`: work
+   * would be lost (no draft can keep it) or an extension objected, and the reader stays; the viewer goes on. Work that
+   * a draft keeps is written to it without a question. `ask: false` asks nobody (the reader signs out, the page is
+   * leaving).
    */
   close(options?: { ask?: boolean }): Promise<boolean>;
 }

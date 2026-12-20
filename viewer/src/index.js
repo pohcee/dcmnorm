@@ -20,10 +20,12 @@
 //                     study"). -> Promise of true once it is laid out, or of false when the reader was asked and stays;
 //                     openStudy(uid, { ask: false }) asks nobody. Rejects as `opened` does when the study can't be
 //                     opened, which leaves the viewer without one, and with an AbortError when another call came after
-//                     it or the session was closed. session.opened is from then on that of the new study
+//                     it (also while the reader was asked, whatever the answer) or the session was closed.
+//                     session.opened is from then on that of the new study
 //   session.close()   closes the viewer and leaves the element empty; then mount works again, there or elsewhere.
-//                     -> Promise of true, or of false when work isn't saved or an extension objected, and the reader stays;
-//                     close({ ask: false }) asks nobody, and so it is when the storage takes the study back
+//                     -> Promise of true, or of false when work would be lost (no draft can keep it) or an extension
+//                     objected, and the reader stays; work that a draft keeps is written as it closes, without a
+//                     question. close({ ask: false }) asks nobody, and so it is when the storage takes the study back
 // options.config (src/config/schema.js) is the host's settings, options.stores (src/config/stores.js) where it keeps
 // things, options.extensions ([{ id, activate(ctx) }], src/extensions/) what it adds to the viewer. What of them can't
 // be used is named on the console and left out: it never keeps the study from opening.
@@ -317,8 +319,8 @@ export async function mount(element, options = {}) {
       }
       if (!(given && given.ask === false) && viewerExtensions.asks("change-study")) {
         const go = await viewerExtensions.before("change-study");
-        if (!go && !closing) return false;
-        check();
+        check(); // overtaken meanwhile: aborted, whatever the answer was
+        if (!go) return false;
       }
       viewerExtensions.leave(); // while everything the panels are about is still there
       check();
@@ -327,8 +329,10 @@ export async function mount(element, options = {}) {
       return true;
     };
     session.close = async (given) => {
-      const ask = !closing && !(given && given.ask === false) && viewerExtensions.asks("close");
-      if (ask && !(await viewerExtensions.before("close"))) return closing || false;
+      // The reader is asked for work that would be lost (no draft can keep it) and for an extension's objection; work
+      // that a draft keeps is written as the study closes.
+      const ask = !closing && !(given && given.ask === false) && viewerExtensions.asks("close", true);
+      if (ask && !(await viewerExtensions.before("close", true))) return closing || false;
       return shut("closed");
     };
     if (revoked) shut(revoked);
