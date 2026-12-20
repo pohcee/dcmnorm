@@ -17,6 +17,24 @@ const failure = (page, n) => thumb(page, n).locator(".thumb-failure");
 const level = (page, n = 0) => page.evaluate((i) => window.__s.level(i), n);
 const width = (page, n) => line(page, n).locator("> div").evaluate((el) => parseFloat(el.style.width));
 const arrive = (page, ...at) => page.evaluate((list) => window.__s.arrive(list.map((i) => window.__s.made.objects[i].sop)), at);
+// The whole study is here and pane 0 has drawn for the last time: no change is on its way or being applied, no drawing runs
+// and none waits for a resize to end (the layout changes as the study fills), for ten frames on end.
+const drawn = (page) =>
+  page.evaluate(async () => {
+    const { DV, __s: s } = window;
+    const pane = DV.viewportGrid.controllers[0];
+    if (!Object.hasOwn(pane, "drawing")) {
+      pane.drawing = 0;
+      const { renderCurrentSeriesImage } = pane;
+      pane.renderCurrentSeriesImage = function (...args) {
+        pane.drawing += 1;
+        return renderCurrentSeriesImage.apply(this, args).finally(() => (pane.drawing -= 1));
+      };
+    }
+    const sops = new Set(s.made.objects.map((o) => o.sop));
+    const isQuiet = () => DV.studySource.studyState(s.made.studyUid).whole && !DV.studyViews.rereading(s.made.studyUid, sops, {}) && !pane.drawing && !pane._resizeTimer;
+    for (let quiet = 0; quiet < 10; quiet = isQuiet() ? quiet + 1 : 0) await new Promise(requestAnimationFrame);
+  });
 // Files that can't be read: `broken` calls fail until it is false. The viewer asks again by itself every 5 s: the poll is
 // left out, so that what comes is the reader's doing.
 const breakReads = (page) =>
@@ -283,15 +301,18 @@ test("an image whose decoder is gone: Try again draws it", async ({ page, consol
     await s.arrive(s.made.objects.map((o) => o.sop));
   });
   await expect.poll(() => level(page)).toBe(40);
-  // As the pane has it from a source whose workers can't be started. The pane is drawn anew 150 ms after its last resize (the
-  // layout changes as the study fills): that drawing works, and would take the note away.
-  await page.evaluate(async () => {
+  await drawn(page);
+  // As the pane has it from a source whose workers can't be started.
+  await page.evaluate(() => {
     const pane = window.DV.viewportGrid.controllers[0];
-    for (let quiet = 0; quiet < 10; quiet = pane._resizeTimer ? 0 : quiet + 1) await new Promise(requestAnimationFrame);
     pane._showNotHere(pane.getSelectedImageInstance(), 0, Object.assign(new Error("no decode worker could be started"), { code: "DV_WORKERS_UNAVAILABLE" }));
   });
   await expect(note(page)).toContainText("the viewer's own files are missing. Check the connection, then try again");
   await expect(pane(page).locator(".hud-failure")).toBeHidden();
+  // Nothing but the reader's press draws it.
+  await drawn(page);
+  expect(await level(page)).toBe(null);
+  await expect(note(page)).toContainText("the viewer's own files are missing");
   await pane(page).locator(".viewer-again").click();
   await expect.poll(() => level(page)).toBe(40);
   await expect(pane(page).locator(".viewer-again")).toBeHidden();
