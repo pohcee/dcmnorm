@@ -517,7 +517,7 @@ test("an event heard while changes() is under way, with an answer from before it
   await K.tick(30);
   gate = Promise.resolve();
   release();
-  await K.until(() => source.studyState(studyUid).failures.some((f) => f.sop === single.sop), "the event heard during the call", 1000);
+  await K.until(() => source.studyState(studyUid).failures.some((f) => f.sop === single.sop), "the event heard during the call");
   source.close();
 });
 

@@ -58,7 +58,7 @@ async function sourceOver(storage, gate = {}) {
   const runs = new Set();
   const env = { wasm: K.wasm, syncSource: WR.toSyncSource, readWhole: WR.readAll, decodeJpeg: null };
   const createRegistrationWorker = () => {
-    const worker = Worker.createInProcessWorker(Reg.createRegistrationHandler(env));
+    const worker = Worker.createInProcessWorker(R.untimedHandler(Reg.createRegistrationHandler(env)));
     return {
       postMessage: (msg, transfer) => {
         if (msg.op !== "hello") messages.push(msg);

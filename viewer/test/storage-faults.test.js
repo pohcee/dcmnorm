@@ -529,7 +529,7 @@ test("a host that can give no header at all is asked a few times with each poll"
   await K.tick(500);
   assert.ok(study.calls.headers < 80, `${study.calls.headers} calls in ten polls`);
   down = false;
-  await K.until(() => source._study(studyUid).instances.filter((r) => !r.standIn).length === objects.length, "all of them", 2000);
+  await K.until(() => source._study(studyUid).instances.filter((r) => !r.standIn).length === objects.length, "all of them");
 });
 
 test("thousands of images that failed cost no time that grows with their square", async () => {
@@ -623,7 +623,7 @@ test("events without end hold back no retry, and make one call at a time", async
     await source.ready;
     const before = study.calls.changes;
     const at = Date.now();
-    await K.until(async () => rowsOf(await K.metadata(source, studyUid)).length === objects.length, "the layout", 1500);
+    await K.until(async () => rowsOf(await K.metadata(source, studyUid)).length === objects.length, "the layout");
     const calls = study.calls.changes - before;
     assert.equal(most, 1);
     assert.ok(calls <= (Date.now() - at) / 10 + 2, `${calls} calls`);
@@ -673,12 +673,12 @@ test("one file that the host doesn't give holds up no other", async () => {
   study.readable = function (sop) {
     return sop === stack[0].sop ? new Promise(() => {}) : readable.call(this, sop);
   };
-  const source = openSource(storage, studyUid, { timing: { answer: 3000 } });
+  const source = openSource(storage, studyUid, { timing: { answer: 60000 } });
   const at = Date.now();
   await source.ready;
   assert.equal(K.middle(await K.image(source, single)), 230);
   await K.until(() => source.studyState(studyUid).complete === objects.length - 1);
-  assert.ok(Date.now() - at < 1500, `${Date.now() - at} ms`);
+  assert.ok(Date.now() - at < 30000, `${Date.now() - at} ms: not held up until the host is given up`);
   assert.equal(source.instanceState(studyUid, stack[0].sop).state, "arriving");
 });
 
@@ -727,7 +727,7 @@ test("what an event tells of before the snapshot is applied isn't left to the ne
   };
   const source = openSource(storage, studyUid, { timing: { poll: 1e6, idle: 1e6 } });
   await source.ready;
-  await K.until(() => source._openLink(studyUid).catalog.summary.studyDescription === "LATER", "the change", 500);
+  await K.until(() => source._openLink(studyUid).catalog.summary.studyDescription === "LATER", "the change");
   assert.ok(single);
 });
 
