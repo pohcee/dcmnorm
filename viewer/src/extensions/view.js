@@ -6,6 +6,7 @@
 //     placeOf  (controller) -> the place it shows ({ study, series, sop, frame }), or null
 //
 // open() shows studies the reader can open here, no others: a reference that names another patient's finds nothing.
+import { createAnnotations } from "./annotation-values.js";
 
 const isCount = (value) => Number.isInteger(value) && value >= 1;
 const isWindow = (w) => !!w && Number.isFinite(w.center) && Number.isFinite(w.width) && w.width > 0;
@@ -137,17 +138,8 @@ export function createView({ DV, placeOf, live }) {
     }
   }
 
-  const annotations = () =>
-    (live() ? globalThis.DVMeasurementSave.studyRecords() : []).map((r) => ({
-      id: r.id,
-      type: r.type,
-      study: r.studyUid,
-      series: r.seriesUid,
-      ...(r.sopUid && r.space !== "patient" ? { sop: r.sopUid } : {}),
-      ...(r.sopUid && r.space !== "patient" && r.frameCount > 1 ? { frame: r.frameIndex + 1 } : {}),
-      ...(r.text ? { text: r.text } : {}),
-      value: globalThis.DVMeasurements.describe(r).short,
-    }));
+  const summary = createAnnotations({ DV });
+  const annotations = () => (live() ? globalThis.DVMeasurementSave.studyRecords() : []).map(summary);
 
   const keyImages = () => {
     if (!live() || !allowed("keyImages")) return [];

@@ -634,7 +634,7 @@ if (DV.studyViews) {
       const entry = studyStore.getEntry(studyUid);
       const series = new Set(((entry && entry.seriesList) || []).filter((s) => (s.instances || []).some((i) => sops.has(i.sopInstanceUID))).map((s) => s.seriesInstanceUID));
       for (const record of store ? store.list({ studyUid }) : []) {
-        if (record.space === "patient" ? series.has(record.seriesUid) : sops.has(record.sopUid)) store.update(record.id, { stats: null, statsSig: null, statsState: null }, { silent: true });
+        if (record.space === "patient" ? series.has(record.seriesUid) : sops.has(record.sopUid)) store.update(record.id, { stats: null, statsSig: null, statsState: null, outdated: true }, { silent: true });
       }
       redrawMeasurements(grid);
     },

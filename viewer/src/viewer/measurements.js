@@ -485,6 +485,20 @@
   // Rect -> 4 corners (clockwise from top-left), ellipse -> 4 axis end points (the longer axis in mm first, as DICOM's
   // ELLIPSE graphic type wants), length 2, angle 3 (arm end, vertex, arm end), Cobb 4 (line 1, line 2), freehand the
   // polygon (not closed: the first point is not repeated).
+  // outlinePoints: of `pts` in the record's plane, not rounded. referencePoints: of the record, rounded.
+  function outlinePoints(type, pts, cal = UNCALIBRATED) {
+    if (type === "rect") return rectCorners(pts[0], pts[1]);
+    if (type !== "ellipse") return pts;
+    const b = bounds(pts.slice(0, 2));
+    const cx = (b.minX + b.maxX) / 2;
+    const cy = (b.minY + b.maxY) / 2;
+    const horizontal = [[b.minX, cy], [b.maxX, cy]];
+    const vertical = [[cx, b.minY], [cx, b.maxY]];
+    const hMm = (b.maxX - b.minX) * cal.colMm;
+    const vMm = (b.maxY - b.minY) * cal.rowMm;
+    return hMm >= vMm ? horizontal.concat(vertical) : vertical.concat(horizontal);
+  }
+
   function referencePoints(record) {
     let pts;
     let cal = record.cal || UNCALIBRATED;
@@ -496,17 +510,7 @@
     } else {
       pts = record.points;
     }
-    if (record.type === "rect") pts = rectCorners(pts[0], pts[1]);
-    else if (record.type === "ellipse") {
-      const b = bounds(pts.slice(0, 2));
-      const cx = (b.minX + b.maxX) / 2;
-      const cy = (b.minY + b.maxY) / 2;
-      const horizontal = [[b.minX, cy], [b.maxX, cy]];
-      const vertical = [[cx, b.minY], [cx, b.maxY]];
-      const hMm = (b.maxX - b.minX) * cal.colMm;
-      const vMm = (b.maxY - b.minY) * cal.rowMm;
-      pts = hMm >= vMm ? horizontal.concat(vertical) : vertical.concat(horizontal);
-    }
+    pts = outlinePoints(record.type, pts, cal);
     return roundedPoints(pts.slice(0, 1000));
   }
 
@@ -573,12 +577,23 @@
   }
 
   // Records for every study open in this viewer, in creation order. Listeners get (event, record):
-  // "add" | "update" | "remove". The working set (measurement-save.js and its save hook) keeps this user's; other
-  // users' come back from the study's stored GSPS, read-only.
+  // "add" | "update" | "remove"; onAny's are told, with nothing, of the silent changes too. The working set
+  // (measurement-save.js and its save hook) keeps this user's; other users' come back from the study's stored GSPS,
+  // read-only.
   class MeasurementStore {
     constructor() {
       this.records = new Map();
       this.listeners = new Set();
+      this.watchers = new Set();
+    }
+
+    onAny(fn) {
+      this.watchers.add(fn);
+      return () => this.watchers.delete(fn);
+    }
+
+    _changed() {
+      for (const fn of [...this.watchers]) fn();
     }
 
     _emit(event, record) {
@@ -600,6 +615,7 @@
       if (!record || !TOOLS[record.type]) throw new Error("unknown measurement type");
       const r = { ...record, id: record.id || newMeasurementId(), createdAt: record.createdAt || Date.now() };
       this.records.set(r.id, r);
+      this._changed();
       this._emit("add", r);
       return r;
     }
@@ -613,6 +629,7 @@
       const r = this.records.get(id);
       if (!r) return null;
       Object.assign(r, patch);
+      this._changed();
       if (!silent) this._emit("update", r);
       return r;
     }
@@ -622,6 +639,7 @@
       const r = this.records.get(id);
       if (!r) return false;
       this.records.delete(id);
+      this._changed();
       if (!silent) this._emit("remove", r);
       return true;
     }
@@ -1315,6 +1333,7 @@
       if (this.pending && this.pending.record && !this._sameTarget(this.pending.record, ctx)) this.pending = null;
       if (this.drag && !this._sameTarget(this.drag.record, ctx)) this.drag = null;
       const records = this.visibleRecords(ctx);
+      this._seen(records);
       // A slide has no pixel read-back: its ROIs show the area only.
       if (!this.drag && !this.pending && ctx.mode !== "slide") this._ensureStats(ctx, records);
       const entries = records.map((r) => {
@@ -1325,6 +1344,13 @@
       this.groups = buildDisplayList(entries, { project: ctx.projection.toScreen, areaWidth: ctx.rect.width, areaHeight: ctx.rect.height, selectedId: this.selectedId, noteOf: this._versionNotes() });
       drawGroupsSvg(this.svg, this.groups);
       this._paintPanel(ctx, records);
+    }
+
+    // record.outdated: its image was replaced or withdrawn since (viewer-main.js). On the one that is there now the reader
+    // sees it again.
+    _seen(records) {
+      if (!records.some((r) => r.outdated) || !this.c.pictureShown) return;
+      for (const r of records) if (r.outdated) this.store().update(r.id, { outdated: false }, { silent: true });
     }
 
     // Of a measurement with several versions (record.versionOf), each says so on its label.
@@ -1360,6 +1386,7 @@
       if (!this._clipId) this._clipId = `measure-cell-${++overlaySeq}`;
       for (const ctx of ctxs) {
         const records = this.visibleRecords(ctx);
+        this._seen(records);
         shown.push(...records);
         const entries = records.map((r) => {
           const record = this.drag && this.drag.id === r.id ? this.drag.record : r;
@@ -1989,6 +2016,7 @@
     roiContains,
     pointInPolygon,
     sampleImageRoi,
+    outlinePoints,
     referencePoints,
     toReference,
     newMeasurementId,
