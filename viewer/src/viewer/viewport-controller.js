@@ -1650,34 +1650,41 @@ class ViewportController {
     return null;
   }
 
-  // Where a region's numbers on the 2D image that is shown are read: what the probe reads, when that is the image's own stored
-  // values, else that image's own texture, loaded into the frame slot (the picture stays as it is drawn). A slice drawn from the
-  // series' volume isn't read from the volume, which holds the values rounded and maybe resampled. -> the source, null (none),
-  // or {pending: true} while it loads (`_renderMeasurements` once it has); one that failed is tried again when the image is
-  // shown again.
+  // Where a region's numbers on the 2D image that is shown are read: that image's own stored values, never a lossy or
+  // downsampled stack's nor the series' volume (which holds the values rounded and maybe resampled). Its texture in the frame
+  // slot is read first; a lossless, full-size stack layer is read as it is; else the image's own texture is loaded into the
+  // frame slot (the picture stays as it is drawn). -> the source, null (none: colour, or no GPU), {pending: true} while it
+  // loads (`_renderMeasurements` once it has), or {unavailable: true} once it couldn't be loaded (no numbers; asked again
+  // when another picture was shown). A slot that lost the image's texture since is asked again.
   regionValueSource() {
     const source = this._resolveGpuProbeSource();
-    const isOwn = !!source && (source.kind === "frame" || (source.kind === "stack" && source.meta.lossless && !source.meta.downsampled));
     const selected = this.getSelectedImageInstance();
-    if (isOwn || this.mprController.active || !selected || !DV.resolveGpuRenderMode()) return source;
+    if (this.mprController.active || !selected || !DV.resolveGpuRenderMode()) return source;
     const metadata = this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
     if (metadata && Number(metadata.SamplesPerPixel) > 1) return source; // colour: no numbers
-    const fallback = source && source.kind === "stack" ? source : null;
     const frame = this.selectedFrameIndex;
     const key = this._frameKey(selected, frame);
+    const held = this.mprController.gpuRenderer;
+    if (held && this._gpuFrameTextureKey === key && held.frameTexture) return { kind: "frame", renderer: held, meta: held.frameMeta };
+    if (source && source.kind === "stack" && source.meta.lossless && !source.meta.downsampled) return source;
     const own = this._ownValues;
-    if (own && own.key === key) return own.failed ? fallback : { pending: true };
-    const asked = (this._ownValues = { key, failed: false });
+    if (own && own.key === key && (own.loading || own.failed)) return own.failed ? { unavailable: true } : { pending: true };
+    // Loaded but its slot taken before it was read, three times in a row: no numbers, rather than loading it for ever.
+    const tries = own && own.key === key ? own.tries + 1 : 1;
+    const asked = (this._ownValues = { key, loading: true, failed: false, tries });
     const renderer = this.mprController.ensureGpuRenderer();
     const isWanted = () => !this.destroyed && this._ownValues === asked && !this.mprController.active
       && !!this.getSelectedImageInstance() && this._frameKey(this.getSelectedImageInstance(), this.selectedFrameIndex) === key;
     this._loadGpuFrameTexture(renderer, selected, frame, { isWanted }).then((loaded) => {
-      if (loaded && gpuSlotHoldsFrame(renderer.frameMeta, loaded)) this._gpuFrameTextureKey = key;
-      else if (this._ownValues === asked) this._ownValues = null; // not wanted any more, or the slot taken: asked again
+      if (loaded && gpuSlotHoldsFrame(renderer.frameMeta, loaded)) {
+        this._gpuFrameTextureKey = key;
+        asked.tries = 0;
+      } else if (tries >= 3) asked.failed = true;
     }, (error) => {
       console.warn("[viewport] the image's values for a region could not be had:", error && error.message ? error.message : error);
       asked.failed = true;
     }).then(() => {
+      asked.loading = false;
       if (!this.destroyed && this._ownValues === asked) this._renderMeasurements();
     });
     return { pending: true };

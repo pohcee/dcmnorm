@@ -365,8 +365,9 @@ const off = session.on("layout-changed", (state) => {});
   a volume is `"waiting"` until it is drawn, with the `view` that was chosen last.
   A pane that fails to follow a change of its images is blank and `"failed"` until the study has been read again.
   While a plane waits, nothing is read from the volume it had: no value under the pointer, no ROI statistics.
-  A region on a slice that is drawn from the volume has the numbers of that image's own stored values, which are loaded for it
-  (meanwhile it has none): never those of the volume, which holds them rounded.
+  A region on a slice that is drawn from the volume, or on a layer of a stack held with loss or made smaller, has the numbers of
+  that image's own stored values, which are loaded for it (meanwhile it has none, and loaded again when they left the GPU): never
+  those of the volume or of such a stack. When they can't be loaded it says "No pixel statistics" until the image is shown again.
   `"partial"` is not given yet.
 - `set(state)` lays out the screens it names and leaves the others, which go on waiting for what they wait for. What fills a
   pane last counts, whichever is done first: another `set`, a protocol that is chosen, or a series that the reader puts there
@@ -680,7 +681,7 @@ disk. Nor are there settings for the viewer's caches.
 **Compressed with loss.** An image that lost something to compression before the viewer got it has the word **Lossy** under its zoom,
 on a slide beside the magnification: its header says so (Lossy Image Compression, (0028,2110), is `01`, which stays when the file
 is decompressed later), or its file has a transfer syntax whose process loses something (JPEG Baseline and Extended, JPEG-LS
-near-lossless, MPEG-2, MPEG-4 AVC, HEVC, JPEG XL recompression of a JPEG). A syntax that may be lossless or lossy (JPEG 2000 `.91`/`.93`,
+near-lossless, MPEG-2, MPEG-4 AVC and HEVC in either form, JPEG XL recompression of a JPEG). A syntax that may be lossless or lossy (JPEG 2000 `.91`/`.93`,
 JPEG XL `.112`, High-Throughput JPEG 2000 `.203`) gives the word only with that `01`; a lossless one (JPEG Lossless, JPEG-LS lossless,
 the lossless-only JPEG 2000, JPEG XL and HTJ2K syntaxes, RLE, deflate, uncompressed) never does by itself. A plane and a 3D view have it when any image of
 their series has, tiles when any that is shown has. Another image has no such word. A fused series isn't looked at: the word is about

@@ -124,3 +124,69 @@ test("values that can't be had are said to be missing, and are there once the im
   await expect.poll(async () => (await record(page, id)).statsState).toBe("ok");
   expect((await record(page, id)).stats.mean).toBeCloseTo(expected(series, 5).mean, 3);
 });
+
+// Opened, the volume on the GPU, slice `k` shown and a region on it whose numbers are there -> the region's id.
+async function counted(page, testInfo, series, k) {
+  await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
+  await openFiles(page, await write(testInfo, series));
+  await expect(page.locator("#viewport-grid .viewport-pane").first()).toHaveAttribute("data-picture", /./, { timeout: 30000 });
+  await withVolume(page);
+  await go(page, k);
+  const id = await draw(page);
+  await expect.poll(async () => (await record(page, id)).statsState).toBe("ok");
+  return id;
+}
+// The region moved by nothing: its numbers are worked out again.
+const again = (page, id) => inPane(page, (c, one) => {
+  const store = DV.studyStore.getMeasurementStore();
+  store.update(one, { geom: (store.get(one).geom || 0) + 1, stats: null, statsSig: null, statsState: null });
+  c._renderMeasurements();
+}, id);
+// A stack of the series resident with loss (or made smaller): what the probe reads is that stack's layer.
+const lossyStack = (page) => inPane(page, (c) => {
+  const resolve = c._resolveGpuProbeSource.bind(c);
+  c._resolveGpuProbeSource = () => {
+    const renderer = c.mprController.gpuRenderer;
+    const meta = { ...(renderer.frameMeta || {}), lossless: false };
+    return c.mprController.active ? resolve() : { kind: "stack", renderer, meta, layer: 0 };
+  };
+});
+
+test("an image whose stack is resident with loss: its own values, once loaded, every time they are worked out", async ({ page }, testInfo) => {
+  const series = SERIES["a Hounsfield CT"];
+  const id = await counted(page, testInfo, series, 7);
+  await lossyStack(page);
+  for (let i = 0; i < 2; i += 1) {
+    await again(page, id);
+    await expect.poll(async () => (await record(page, id)).statsState).toBe("ok");
+    const { stats } = await record(page, id);
+    expect(stats.mean).toBeCloseTo(expected(series, 7).mean, 3);
+    expect(stats.approximate).toBe(false);
+  }
+});
+
+test("an image whose own texture left the frame slot while it is shown: loaded again", async ({ page }, testInfo) => {
+  const series = SERIES["a Hounsfield CT"];
+  const id = await counted(page, testInfo, series, 9);
+  await inPane(page, (c) => { c._gpuFrameTextureKey = null; });
+  await again(page, id);
+  await expect.poll(async () => (await record(page, id)).statsState).toBe("ok");
+  expect((await record(page, id)).stats.mean).toBeCloseTo(expected(series, 9).mean, 3);
+});
+
+test("values that can't be had give no numbers, never those of a stack resident with loss", async ({ page }, testInfo) => {
+  const series = SERIES["a Hounsfield CT"];
+  await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
+  await openFiles(page, await write(testInfo, series));
+  await expect(page.locator("#viewport-grid .viewport-pane").first()).toHaveAttribute("data-picture", /./, { timeout: 30000 });
+  await withVolume(page);
+  await go(page, 5);
+  await lossyStack(page);
+  await inPane(page, (c) => {
+    c._loadGpuFrameTexture = async () => { throw new Error("not now"); };
+    c.mprController.gpuRenderer.readRegion = () => { throw new Error("a lossy stack is never read for a region"); };
+  });
+  const id = await draw(page);
+  await expect.poll(async () => (await record(page, id)).statsState).toBe("unavailable");
+  await expect(page.locator("#viewport-grid .viewport-pane").first()).toContainText("No pixel statistics");
+});

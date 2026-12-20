@@ -1566,7 +1566,7 @@
         if (source === null && ctx.mode === "2d" && typeof c.regionValueSource === "function") {
           source = c.regionValueSource() || false;
           pending = !!source.pending;
-          if (pending) source = false;
+          if (pending || source.unavailable) source = false; // unavailable: no numbers, never another texture's
         }
         if (source === null) source = (typeof c._resolveGpuProbeSource === "function" && c._resolveGpuProbeSource()) || false;
         // The image's own values are on their way: no numbers yet, and none missing either.
