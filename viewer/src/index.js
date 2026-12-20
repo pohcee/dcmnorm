@@ -341,6 +341,8 @@ export async function mount(element, options = {}) {
       await session.opened;
       return true;
     };
+    session.unsaved = () => viewerExtensions.wouldLose();
+    session.drafted = () => viewerExtensions.drafted();
     session.close = async (given) => {
       // The reader is asked for work that would be lost (no draft can keep it: the draft is written first, and waited
       // for up to 5 s) and for an extension's objection; work that a draft keeps is written as the study closes.

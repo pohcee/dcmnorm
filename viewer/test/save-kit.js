@@ -170,6 +170,7 @@ async function viewer(opts = {}) {
       keyImages: opts.keyImages,
       DownloadSink: FakeDownloadSink,
       doc,
+      ...(opts.win ? { win: opts.win } : {}),
       debounceMs: opts.debounceMs || 5,
       ...(opts.locks !== undefined ? { locks: opts.locks } : {}),
       ...(opts.lockWaitMs !== undefined ? { lockWaitMs: opts.lockWaitMs } : {}),

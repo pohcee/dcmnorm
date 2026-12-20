@@ -700,6 +700,18 @@ const api = {
    */
   holdWindows: () => coverAll(otherRoots()),
 
+  /** Whether the page's end, now, would lose the reader's work (session.unsaved()). */
+  wouldLose() {
+    const save = globalThis.DVStudySave;
+    return !!save && typeof save.wouldLose === "function" && save.wouldLose();
+  },
+
+  /** What was changed so far is written to the draft now. -> Promise<boolean>, once that is over: it is kept (session.drafted()). */
+  async drafted() {
+    const save = globalThis.DVStudySave;
+    return !save || typeof save.drafted !== "function" || save.drafted();
+  },
+
   /** A mark of the reader's changes so far, for confirmLeave(). */
   edits() {
     const save = globalThis.DVStudySave;

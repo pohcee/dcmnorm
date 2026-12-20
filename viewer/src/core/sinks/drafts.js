@@ -1,6 +1,7 @@
 // Drafts in localStorage: unsaved annotation work, per study. Only a UID of digits and dots makes a key.
 // Errors carry a `code`: DV_DRAFT_TOO_LARGE (over MAX_DRAFT_CHARS), DV_DRAFT_QUOTA (the browser's storage is full),
-// DV_DRAFTS_UNAVAILABLE (storage is blocked or missing, or the study's UID makes no key), DV_DRAFT_NEWER (a newer viewer's
+// DV_DRAFT_CHANGED (another one is stored than the write was made from), DV_DRAFTS_UNAVAILABLE (storage is blocked or
+// missing, or the study's UID makes no key), DV_DRAFT_NEWER (a newer viewer's
 // draft is there: it is neither replaced nor removed). loadDraft never rejects: it gives
 // null when it cannot read.
 
@@ -10,6 +11,9 @@
 // write removes the v1 key (its work is in the v2 draft) when it still holds what the last read gave.
 export const DRAFT_PREFIX = "dv-draft-v2:";
 export const DRAFT_PREFIX_V1 = "dv-draft-v1:";
+// What a window handed over as its page went (`last`) and another draft was stored by then: a list of drafts, kept beside that one
+// until a write that was made from both.
+export const DRAFT_PREFIX_LAST = "dv-draft-last-v2:";
 export const MAX_DRAFT_CHARS = 2000000;
 export const DRAFT_VERSION = 2;
 
@@ -42,13 +46,27 @@ function resolve(storage) {
   }
 }
 
-/** {saveDraft(studyUid, draft), loadDraft(studyUid)} over a Storage (default: localStorage, looked up on use). saveDraft(uid, null) removes. */
+/**
+ * {saveDraft(studyUid, draft, {base, last}), loadDraft(studyUid), lastDraftMaxBytes} over a Storage (default: localStorage, looked up
+ * on use), the draft part of a sink (types/contract.d.ts StudySink). saveDraft(uid, null) removes; without `base` it replaces
+ * whatever is there. Both do all of their work before they return.
+ */
 export function localDrafts(storage) {
   // The v1 draft each study's last loadDraft read (its raw text): a v2 write removes the v1 key only while it still holds
   // that, so what an older tab wrote after the read is never removed unread.
   const v1Read = new Map();
+  // What was stored (textOf) as a draft was read or written here, by that draft; for "none" by the UID.
+  const seen = new WeakMap();
+  const seenNone = new Map();
+  const isObject = (v) => !!v && typeof v === "object";
+  const textOf = (s, uid) => JSON.stringify([DRAFT_PREFIX, DRAFT_PREFIX_LAST].map((prefix) => s.getItem(prefix + uid) ?? null));
+  const note = (s, uid, draft) => void (isObject(draft) ? seen.set(draft, textOf(s, uid)) : seenNone.set(uid, textOf(s, uid)));
+  const NONE = JSON.stringify([null, null]);
+  const seenOf = (uid, base) => (isObject(base) ? seen.get(base) : (seenNone.get(uid) ?? NONE));
+  const isStill = (s, uid, base) => base !== undefined && seenOf(uid, base) === textOf(s, uid);
   return {
-    async saveDraft(studyUid, draft) {
+    lastDraftMaxBytes: MAX_DRAFT_CHARS,
+    async saveDraft(studyUid, draft, hint) {
       const uid = draftUid(studyUid);
       // Not kept (never a silent no-op: a caller that hears "written" would let the work go).
       if (uid === null) throw fail("DV_DRAFTS_UNAVAILABLE", "drafts are unavailable for this study (its UID can't make a key)");
@@ -60,49 +78,76 @@ export function localDrafts(storage) {
       if (!s) throw fail("DV_DRAFTS_UNAVAILABLE", "drafts are unavailable: browser storage is blocked");
       try {
         if (isNewer(s, key)) throw fail("DV_DRAFT_NEWER", "the draft is of a newer version of the viewer");
+        if (hint && !isStill(s, uid, hint.base)) {
+          if (!hint.last) throw fail("DV_DRAFT_CHANGED", "another draft was stored meanwhile");
+          if (json !== null) s.setItem(DRAFT_PREFIX_LAST + uid, JSON.stringify([...besides(s, uid), draft]));
+          return;
+        }
         if (json === null) s.removeItem(key);
         else s.setItem(key, json);
+        if (hint) s.removeItem(DRAFT_PREFIX_LAST + uid); // in `base`, which this one was made from
+        note(s, uid, draft);
         const v1 = s.getItem(keyV1);
         if (v1 !== null && v1 !== undefined && v1 === v1Read.get(uid)) s.removeItem(keyV1);
       } catch (e) {
-        if (e && e.code === "DV_DRAFT_NEWER") throw e;
+        if (e && /^DV_DRAFT_(NEWER|CHANGED)$/.test(e.code)) throw e;
         if (isQuota(e)) throw fail("DV_DRAFT_QUOTA", "browser storage is full; the draft was not kept");
         throw fail("DV_DRAFTS_UNAVAILABLE", "drafts are unavailable: browser storage is blocked");
       }
     },
+    /** The stored draft, or a list of it (null: none) and of those that were kept beside it. */
     async loadDraft(studyUid) {
       const uid = draftUid(studyUid);
       if (uid === null) return null;
       try {
         const s = resolve(storage);
         if (!s) return null;
-        const read = (key) => {
-          try {
-            const raw = s.getItem(key);
-            return raw === null || raw === undefined ? null : JSON.parse(raw);
-          } catch {
-            return null;
-          }
-        };
-        const draft = read(DRAFT_PREFIX + uid);
-        let rawV1 = null;
-        try {
-          rawV1 = s.getItem(DRAFT_PREFIX_V1 + uid);
-        } catch {
-          rawV1 = null;
-        }
-        v1Read.set(uid, rawV1);
-        const old = read(DRAFT_PREFIX_V1 + uid);
-        if (!old) return draft;
-        if (!draft) return old;
-        const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
-        if (draft.v > DRAFT_VERSION || !isObj(draft.users) || old.v !== 1 || !isObj(old.parts)) return draft;
-        const user = typeof old.user === "string" ? old.user.toLowerCase() : "";
-        if (draft.users[user]) return { ...draft, legacy: old }; // merged into that user's entry by the viewer
-        return { ...draft, users: { ...draft.users, [user]: { parts: old.parts, ...(old.downloaded ? { downloaded: true } : {}) } } };
+        const stored = readStored(s, uid);
+        const others = isObject(stored) && stored.v > DRAFT_VERSION ? [] : besides(s, uid);
+        const draft = others.length ? [stored, ...others] : stored;
+        note(s, uid, draft);
+        return draft;
       } catch {
         return null;
       }
     },
   };
+
+  // The drafts kept beside the stored one.
+  function besides(s, uid) {
+    try {
+      const list = JSON.parse(s.getItem(DRAFT_PREFIX_LAST + uid));
+      return Array.isArray(list) ? list.filter(isObject) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  // The stored draft with what an older viewer wrote.
+  function readStored(s, uid) {
+    const read = (key) => {
+      try {
+        const raw = s.getItem(key);
+        return raw === null || raw === undefined ? null : JSON.parse(raw);
+      } catch {
+        return null;
+      }
+    };
+    const draft = read(DRAFT_PREFIX + uid);
+    let rawV1 = null;
+    try {
+      rawV1 = s.getItem(DRAFT_PREFIX_V1 + uid);
+    } catch {
+      rawV1 = null;
+    }
+    v1Read.set(uid, rawV1);
+    const old = read(DRAFT_PREFIX_V1 + uid);
+    if (!old) return draft;
+    if (!draft) return old;
+    const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+    if (draft.v > DRAFT_VERSION || !isObj(draft.users) || old.v !== 1 || !isObj(old.parts)) return draft;
+    const user = typeof old.user === "string" ? old.user.toLowerCase() : "";
+    if (draft.users[user]) return { ...draft, legacy: old }; // merged into that user's entry by the viewer
+    return { ...draft, users: { ...draft.users, [user]: { parts: old.parts, ...(old.downloaded ? { downloaded: true } : {}) } } };
+  }
 }

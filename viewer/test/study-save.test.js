@@ -1820,6 +1820,234 @@ test("keepDraft: a draft that waits for its pause is written and waited for; one
   v.close();
 });
 
+// ---- the page goes ----
+
+// A store of drafts as a host has one: the stored draft and those kept beside it, and the state a write was made on told by the very
+// value. `calls`: what saveDraft was given.
+function draftStore(stored = []) {
+  const store = { drafts: stored, rev: 0, calls: [] };
+  store.sinkFor = (max = 60000) => {
+    const sink = fakeSink();
+    const revs = new WeakMap();
+    let none;
+    if (max) sink.lastDraftMaxBytes = max;
+    sink.loadDraft = async () => {
+      const given = store.drafts.length ? JSON.parse(JSON.stringify(store.drafts)) : null;
+      if (given) revs.set(given, store.rev);
+      else none = store.rev;
+      return given;
+    };
+    sink.saveDraft = (uid, draft, { base, last } = {}) => {
+      store.calls.push({ uid, draft, base, last });
+      const same = base !== undefined && (base ? revs.get(base) : none) === store.rev;
+      if (!same && !last) return Promise.reject(Object.assign(new Error("another one"), { code: "DV_DRAFT_CHANGED" }));
+      const copy = draft && JSON.parse(JSON.stringify(draft));
+      if (same) store.drafts = copy ? [copy] : [];
+      else if (copy) store.drafts.push(copy);
+      store.rev += 1;
+      if (same && draft) revs.set(draft, store.rev);
+      return Promise.resolve();
+    };
+    return sink;
+  };
+  return store;
+}
+const marksIn = (draft, user = "ana") => entryOf(draft, user).parts.measurements.records.map((r) => r.id).sort();
+const SLOW = { debounceMs: 60000 };
+const mr = (id) => ({ id, sop: SOP().mr, series: SER().mr });
+const ct = (id) => ({ id, sop: SOP().ct1, series: SER().ct });
+
+test("the page goes: what isn't written yet is handed to the sink in that turn, with what it was made from", async () => {
+  const store = draftStore();
+  const win = new EventTarget();
+  const v = await viewer({ sink: store.sinkFor(), win, ...SLOW });
+  v.add(ct("a"));
+  await v.SS.flushDraft();
+  win.dispatchEvent(new Event("pagehide"));
+  assert.equal(store.calls.length, 1, "nothing to hand over");
+  v.add(mr("b"));
+  assert.equal(v.SS.wouldLose(), false, "it goes with the page");
+  win.dispatchEvent(new Event("pagehide"));
+  const { uid, draft, base, last } = store.calls[1]; // no turn later
+  assert.deepEqual([uid, last, base], [F.STUDY_A1, true, store.calls[0].draft]);
+  assert.equal(base, store.calls[0].draft, "the very value");
+  assert.deepEqual(marksIn(draft), ["a", "b"]);
+  v.close();
+  assert.equal(store.calls.length, 2, "once");
+  await tick(20);
+  assert.equal(store.drafts.length, 1);
+  assert.deepEqual(marksIn(store.drafts[0]), ["a", "b"]);
+});
+
+for (const moment of ["beforeunload", "pagehide"]) {
+  test(`close() in ${moment}: the last draft is handed over before it returns`, async () => {
+    const store = draftStore();
+    const win = new EventTarget();
+    const v = await viewer({ sink: store.sinkFor(), win, ...SLOW });
+    v.add(ct("a"));
+    let calls = 0;
+    win.addEventListener(moment, () => {
+      v.close();
+      calls = store.calls.length;
+    });
+    win.dispatchEvent(new Event(moment));
+    assert.equal(calls, 1);
+    assert.deepEqual([store.calls[0].last, store.calls[0].base], [true, null]);
+    assert.deepEqual(marksIn(store.calls[0].draft), ["a"]);
+  });
+}
+
+test("closed just before the page goes: what its last write hasn't done yet is handed over, and after it nothing listens", async () => {
+  const store = draftStore();
+  const win = new EventTarget();
+  const sink = store.sinkFor();
+  const v = await viewer({ sink, win, ...SLOW });
+  const { loadDraft } = sink;
+  let answer;
+  sink.loadDraft = () => new Promise((resolve) => (answer = () => resolve(loadDraft())));
+  v.add(ct("a"));
+  v.close();
+  await tick(5);
+  assert.equal(v.SS.wouldLose(), false);
+  assert.equal(store.calls.length, 0);
+  win.dispatchEvent(new Event("pagehide"));
+  assert.deepEqual(store.calls.map((c) => [c.last, marksIn(c.draft)]), [[true, ["a"]]]);
+  answer();
+  await tick(20);
+  assert.equal(store.calls.length, 2, "the page stayed: written as any other");
+  assert.deepEqual(marksIn(store.drafts[0]), ["a"]);
+  win.dispatchEvent(new Event("pagehide"));
+  assert.equal(store.calls.length, 2);
+});
+
+test("the page goes before the stored draft was read: the sink is told that the viewer doesn't know it", async () => {
+  const store = draftStore([{ v: 2, users: { bo: { parts: { other: 1 }, changedAt: 1 } } }]);
+  const win = new EventTarget();
+  const sink = store.sinkFor();
+  sink.loadDraft = async () => Promise.reject(new Error("no answer"));
+  const v = await viewer({ sink, win, ...SLOW });
+  v.add(ct("a"));
+  win.dispatchEvent(new Event("pagehide"));
+  assert.deepEqual([store.calls[0].base, store.calls[0].last], [undefined, true]);
+  assert.equal(store.drafts.length, 2);
+  v.close();
+});
+
+test("a sink that can't take the last draft, or none of its size, isn't given one, and leaving asks until a draft has the change", async () => {
+  for (const max of [0, 200]) {
+    const store = draftStore();
+    const win = new EventTarget();
+    const v = await viewer({ sink: store.sinkFor(max), win, ...SLOW });
+    assert.equal(v.SS.wouldLose(), false);
+    v.add(ct("a"));
+    assert.equal(v.SS.wouldLose(), true);
+    win.dispatchEvent(new Event("pagehide"));
+    assert.equal(store.calls.length, 0);
+    await v.SS.flushDraft();
+    assert.equal(v.SS.wouldLose(), false);
+    v.add(mr("b"));
+    v.close();
+    assert.equal(v.SS.wouldLose(), true, "closed, and its last write isn't through");
+    await tick(20);
+    assert.equal(v.SS.wouldLose(), false);
+    assert.deepEqual(marksIn(store.drafts[0]), ["a", "b"]);
+  }
+});
+
+test("another window's newer draft and the last one of this window: both are there, and the next write has them as one", async () => {
+  const store = draftStore();
+  const win = new EventTarget();
+  const one = await viewer({ sink: store.sinkFor(), win, ...SLOW });
+  const two = await viewer({ sink: store.sinkFor(), ...SLOW });
+  two.add(mr("b"));
+  await two.SS.flushDraft();
+  one.add(ct("a"));
+  win.dispatchEvent(new Event("pagehide"));
+  one.close();
+  assert.deepEqual(store.drafts.map((d) => marksIn(d)), [["b"], ["a"]]);
+  await tick(20);
+  two.add({ id: "c", sop: SOP().ct2, series: SER().ct });
+  await two.SS.flushDraft();
+  assert.equal(store.drafts.length, 1);
+  assert.deepEqual(marksIn(store.drafts[0]), ["a", "b", "c"]);
+  two.close();
+});
+
+test("a draft kept beside the stored one: only its window's own user counts, and what is on its way is there once", async () => {
+  const part = (id) => ({ records: [{ id, type: "length", sopUid: SOP().ct1, seriesUid: SER().ct, studyUid: F.STUDY_A1, space: "image", points: [[1, 1], [9, 9]], frameIndex: 0 }] });
+  const item = (more) => ({ sop: "1.2.3", study: F.STUDY_A1, series: "1.2", kind: "gsps", part: null, state: "queued", supersedes: [], n: 1, at: Date.now(), ...more });
+  const store = draftStore([
+    { v: 2, users: { ana: { parts: { measurements: part("a") }, changedAt: 1, outbox: [item({ bytes: "AAAA", path: "x" })] } } },
+    { v: 2, own: ["ana"], users: { ana: { parts: { measurements: part("b") }, changedAt: 2, outbox: [item({ state: "failed", error: "full" })] }, bo: { parts: { measurements: part("z") }, changedAt: 1 } } },
+  ]);
+  const v = await viewer({ sink: store.sinkFor(), ...SLOW });
+  assert.deepEqual([v.record("a").id, v.record("b").id], ["a", "b"]);
+  await v.SS.flushDraft();
+  const { users } = store.drafts[0];
+  assert.deepEqual(Object.keys(users), ["ana"], "what another user had saved by then doesn't come back");
+  assert.deepEqual(users.ana.outbox.map((i) => [i.sop, i.state, i.bytes]), [["1.2.3", "failed", "AAAA"]]);
+  v.close();
+});
+
+test("drafted(): once the write is over, also one that waits for another window's lock, and of a study closed meanwhile", async () => {
+  const store = draftStore();
+  const locks = fakeLocks({});
+  const v = await viewer({ sink: store.sinkFor(), locks, ...SLOW });
+  assert.equal(await v.SS.drafted(), true);
+  let free;
+  locks.request(`dv-draft-v2:${F.STUDY_A1}`, { mode: "exclusive" }, () => new Promise((resolve) => (free = resolve)));
+  await tick();
+  v.add(ct("a"));
+  let over = null;
+  const first = v.SS.drafted().then((kept) => (over = kept));
+  await tick(20);
+  assert.deepEqual([over, store.calls.length], [null, 0], "it waits for the lock");
+  v.add(mr("b"));
+  v.close();
+  const second = v.SS.drafted();
+  free();
+  assert.deepEqual([await first, await second], [true, true]);
+  assert.deepEqual(marksIn(store.drafts[0]), ["a", "b"]);
+  assert.equal(await v.SS.drafted(), true);
+
+  const none = fakeSink();
+  delete none.saveDraft;
+  for (const sink of [none, fakeSink({ saveDraft: async () => Promise.reject(new Error("no")) })]) {
+    const w = await viewer({ sink, ...SLOW });
+    w.add(ct("a"));
+    assert.equal(await w.SS.drafted(), false);
+    assert.equal(w.SS.wouldLose(), true);
+    w.close();
+  }
+});
+
+test("DV_DRAFT_CHANGED: the draft is read, merged and written again, and after five times it isn't kept", async () => {
+  const store = draftStore();
+  const sink = store.sinkFor();
+  const other = { v: 2, users: { bo: { parts: { other: 1 }, changedAt: 1 } } };
+  const { loadDraft } = sink;
+  let between = 1;
+  sink.loadDraft = async () => {
+    const given = await loadDraft();
+    if (between-- > 0) Object.assign(store, { drafts: [other], rev: store.rev + 1 });
+    return given;
+  };
+  between = 0;
+  const v = await viewer({ sink, ...SLOW });
+  between = 1;
+  v.add(ct("a"));
+  await v.SS.flushDraft();
+  assert.equal(store.calls.length, 2);
+  assert.deepEqual(Object.keys(store.drafts[0].users).sort(), ["ana", "bo"]);
+  between = 99;
+  v.add(mr("b"));
+  await v.SS.flushDraft();
+  assert.equal(store.calls.length, 7);
+  assert.equal(v.SS.state().lastError.kind, "draft");
+  assert.equal(v.SS.wouldLose(), true);
+  v.close();
+});
+
 test("the follow-up save covers every waiting request's parts", async () => {
   let release;
   const gate = new Promise((r) => (release = r));

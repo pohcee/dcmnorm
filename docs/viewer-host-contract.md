@@ -91,6 +91,8 @@ session.contract             // "1.1"
   (§10.1), where before it asked only for an extension's objection; work that a draft keeps is written without a question. A
   host that closes for reasons of its own passes `{ ask: false }`. An extension's (§9.3) `view.state().view` and
   `view.open({ view }, { onMissing })`, what `annotations.list()` says beside `value`, and `on` came, with `"study-opened"`.
+  For work of the last moment (§10.2) `saveDraft` is given a third argument, `loadDraft` may give an array, and a sink may have
+  `lastDraftMaxBytes`; a sink without any of it works as before. `session.unsaved()` and `session.drafted()` came.
 - 1.0: never published. Everything not listed under 1.1 was already in it.
 
 ## 3. Storage
@@ -700,6 +702,69 @@ names the version it deleted, so what came after what is told without the clock:
 and of two changes that don't know of each other both are kept. The viewer reads the draft, merges and writes: a store
 that is shared between computers should give `loadDraft` what was last written. A draft may hold only what is remembered
 of deletions (for 7 days): it isn't a sign of unsaved work.
+
+**What a draft was made from.** `saveDraft(studyUid, draft, { base, last })`: `base` is what the viewer had read or written before,
+the very value that `loadDraft` gave or `saveDraft` was given (`null`: there was no draft; `undefined`: the viewer doesn't know what is
+stored). Where something else is stored by now, a sink can refuse the write with the code `DV_DRAFT_CHANGED`; the viewer reads, merges
+and writes again, up to five times. A sink that ignores the argument replaces what is there.
+
+**The last draft.** A change is written 500 ms after it was made, and a write reads first; a page that goes has no time for that. A sink
+that can send something as the page goes says up to which size with `lastDraftMaxBytes` (a `keepalive` request takes less than 64 KiB,
+together with the others under way). On `pagehide`, and in a `session.close({ ask: false })` that the host calls in `beforeunload` or
+`pagehide`, it is given what no draft has yet, with `last: true`, in that same turn: it sends it before it waits for anything. If
+`base` isn't what is stored any more, another window has written meanwhile, and nobody is left to read and merge. The sink then
+doesn't refuse it and doesn't replace what is stored, but keeps it beside that; until the next write `loadDraft` gives an array, the
+stored draft first (`null`: none), then those kept beside it. The viewer merges them, and its next write, whose `base` is that array,
+replaces them all. A `last` draft of `null` whose `base` isn't stored any more is dropped. The page may stay all the same, so an
+ordinary write can follow.
+
+A sink without `lastDraftMaxBytes` is never given a `last` draft, and a change of the last moment is lost there. A sink of a host whose
+server numbers the states of a draft:
+
+```js
+const revisions = new WeakMap(); // a draft, as it was given to or by the viewer -> its revision at the server
+let none = ""; // the revision at which there was no draft
+const sink = {
+  // ...
+  lastDraftMaxBytes: 60000,
+  async loadDraft(studyUid) {
+    const { revision, drafts } = await (await fetch(`/drafts/${studyUid}`, { cache: "no-store" })).json();
+    const draft = drafts.length ? drafts : null; // [the stored one or null, ...those kept beside it]
+    if (draft) revisions.set(draft, revision);
+    else none = revision;
+    return draft;
+  },
+  async saveDraft(studyUid, draft, { base, last }) {
+    const on = base === undefined ? "unknown" : base ? revisions.get(base) : none;
+    const res = await fetch(`/drafts/${studyUid}?on=${on}${last ? "&last" : ""}`, {
+      method: "PUT", body: JSON.stringify(draft), keepalive: !!last,
+    });
+    if (res.status === 409) throw Object.assign(new Error("another draft is stored"), { code: "DV_DRAFT_CHANGED" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const { revision } = await res.json();
+    if (draft) revisions.set(draft, revision);
+    else none = revision;
+  },
+};
+// The server, for a write on revision `on`: the one it has -> the draft replaces the stored one and those beside it; another one ->
+// with `last` the draft is added beside the stored one, without it 409. Each write that changes something makes a new revision.
+```
+
+A request to another origin needs its preflight answered first, which a page that goes doesn't wait for: there the last draft has
+to be a simple request (no header or method that asks for one).
+
+`session.unsaved()` says whether the page's end, now, would lose work, for a host's question in `beforeunload`: work that is neither
+stored nor in a draft that the sink has confirmed nor one that it can take as the page goes, and a save that is under way. With
+`lastDraftMaxBytes` a change of a moment ago brings no question, unless the draft is larger than that (it has the objects that are on
+their way, too); without it, it does until its draft is written. The host asks only when it is `true`:
+
+```js
+addEventListener("beforeunload", (event) => { if (session.unsaved()) event.preventDefault(); });
+```
+
+`await session.drafted()` writes what was changed so far at once and says when that is over, however long it waited for another window's
+lock (at most 10 s) or for the sink: `true` when all of it is stored or in a draft, `false` when the draft couldn't be written. After
+`close()` it waits for the last write of the study that was left.
 
 Until a queued object is settled the draft has it too (as long as §10.1 says). If no draft can be written, the save goes on and the
 reader is told to keep the viewer open. `saveDraft` and `loadDraft` should settle: one that doesn't is waited for at most 5 seconds.

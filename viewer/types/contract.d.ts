@@ -618,6 +618,22 @@ export interface StoreResult {
   queued?: string[];
 }
 
+/** What a draft is written on top of. A sink may leave it alone; then the later write replaces the earlier one. */
+export interface DraftHint {
+  /**
+   * The draft that this one was made from, replaces and has all of: the very value that `loadDraft` gave or an earlier `saveDraft`
+   * was given. `null`: there was none. `undefined`: the viewer doesn't know what is stored. Where something else is stored by
+   * now, the sink rejects with the code `DV_DRAFT_CHANGED`, and the viewer reads, merges and writes again; a `last` one it
+   * keeps beside the stored one instead, for `loadDraft`.
+   */
+  base: unknown | null | undefined;
+  /**
+   * The page is going: nobody reads the answer, and only what the sink sends before `saveDraft` first waits gets out. Given only with
+   * `lastDraftMaxBytes`.
+   */
+  last?: true;
+}
+
 /** Where what the reader makes goes (docs/viewer.md "Sinks"). A kind that isn't in `capabilities` hides its UI. */
 export interface StudySink {
   kind: string;
@@ -628,8 +644,18 @@ export interface StudySink {
     opts?: { supersedes?: string[]; signal?: AbortSignal; sameSave?: boolean },
   ): Promise<StoreResult>;
   /** `null` removes it. A draft is opaque: one that is there isn't a sign of unsaved work (it may only remember deletions). */
-  saveDraft?(studyUid: string, draft: unknown | null): Promise<void>;
+  saveDraft?(studyUid: string, draft: unknown | null, hint?: DraftHint): Promise<void>;
+  /**
+   * The stored draft. Where `last` ones were kept beside it, an array: the stored one first (`null`: none), then those. The viewer
+   * merges them, and its next write replaces them all.
+   */
   loadDraft?(studyUid: string): Promise<unknown | null>;
+  /**
+   * The sink takes a `last` draft (DraftHint) of up to so many bytes, as JSON in UTF-8: what it can still send as the page goes
+   * (a `keepalive` request: less than 64 KiB, all that are under way together). Left out: it is never given one, and a change
+   * of the last moment is lost with the page.
+   */
+  readonly lastDraftMaxBytes?: number;
   /**
    * What became of queued objects. May come before store() has answered, more than once, or for an object of an earlier
    * session; "stored" is the last word. Each new listener is told at once the current state of every object the host still knows for

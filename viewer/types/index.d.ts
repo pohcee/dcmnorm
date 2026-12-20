@@ -117,6 +117,19 @@ export interface ViewerSession {
    * leaving).
    */
   close(options?: { ask?: boolean }): Promise<boolean>;
+  /**
+   * Whether the page's end, now, would lose work: for the host's question in `beforeunload`. Work is safe that is stored, that is in
+   * a draft the sink has confirmed, or that the sink takes as the page goes (`StudySink.lastDraftMaxBytes`; the browser's own
+   * store does). So with such a sink a change of a moment ago brings no question; with one that can't, it does until its draft
+   * is written. An extension isn't asked.
+   */
+  unsaved(): boolean;
+  /**
+   * Writes what was changed so far to the draft now, without the usual pause, and settles once that is over: after another
+   * window's lock was waited for, and the sink has answered. -> `true`: all of it is stored or in a draft; `false`: the draft
+   * couldn't be written. Never rejects. After `close()` or `openStudy` it waits for the last write of the study that was left too.
+   */
+  drafted(): Promise<boolean>;
 }
 
 /** With a storage: the frames made ready to show since the study was opened. Left out with other sources. */

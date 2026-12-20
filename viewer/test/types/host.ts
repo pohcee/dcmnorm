@@ -79,7 +79,20 @@ export const sink: StudySink = {
     listener({ sopInstanceUid: "1.2.3", state: "failed", error: "the disk is full" });
     return () => {};
   },
+  lastDraftMaxBytes: 60000,
+  async loadDraft(studyUid) {
+    const { revision, drafts } = await (await fetch(`/drafts/${studyUid}`)).json();
+    const draft: unknown[] | null = drafts.length ? drafts : null;
+    if (draft) revisions.set(draft, revision);
+    return draft;
+  },
+  async saveDraft(studyUid, draft, hint) {
+    const on = hint?.base ? revisions.get(hint.base as object) : "";
+    const res = await fetch(`/drafts/${studyUid}?on=${on}${hint?.last ? "&last" : ""}`, { method: "POST", body: JSON.stringify(draft), keepalive: !!hint?.last });
+    if (res.status === 409) throw Object.assign(new Error("another draft is stored"), { code: "DV_DRAFT_CHANGED" });
+  },
 };
+const revisions = new WeakMap<object, string>();
 
 export const station: HostStation = {
   screens: async () => [{ id: "a", role: "primary", bounds: { left: 0, top: 0, width: 2560, height: 1440 } }],
@@ -174,6 +187,8 @@ export async function show(element: Element, storage: StudyStorage, files: File[
     // @ts-expect-error there is no such event
     session.on("layout-redy", () => {});
     await session.opened.finally(off);
+    addEventListener("beforeunload", (event) => session.unsaved() && event.preventDefault());
+    if (!(await session.drafted())) console.warn("the draft could not be written");
     if (await session.openStudy("1.2.4")) await session.openStudy("1.2.5", { ask: false });
     // @ts-expect-error which study?
     session.openStudy();

@@ -190,6 +190,22 @@
     return changed;
   }
 
+  /** The stored items of two copies of one user's entry as one list: of one that both have, the newer state, and the bytes. */
+  function joined(a, b) {
+    const all = new Map();
+    for (const item of [...a, ...b].filter(isObj)) {
+      const had = all.get(item.sop);
+      if (!had) {
+        all.set(item.sop, item);
+        continue;
+      }
+      const [first, other] = beats(item, had) ? [item, had] : [had, item];
+      const lacks = first.state !== "stored" && typeof first.bytes !== "string" && typeof other.bytes === "string";
+      all.set(item.sop, lacks ? { ...first, bytes: other.bytes, path: other.path } : first);
+    }
+    return [...all.values()];
+  }
+
   function take(item, other) {
     const { state, error, at, listedAt, unsure, again } = other;
     Object.assign(item, { state, error: String(error || ""), n: sendingOf(other), again: !!again, news: null, at: stamp(at), listedAt: stamp(listedAt), unsure: !!unsure });
@@ -267,5 +283,8 @@
     return Object.keys(users).length ? { ...raw, users } : null;
   }
 
-  return { LISTED_MS, partOfSet, statusOf, beats, withHidden, onItsWay, toDraft, fromDraft, fill, pruned, unexpired, mergeOutboxes, cutOutboxes, applyToDraft };
+  return {
+    LISTED_MS, partOfSet, statusOf, beats, withHidden, onItsWay, toDraft, fromDraft, fill, pruned, unexpired, joined, mergeOutboxes,
+    cutOutboxes, applyToDraft,
+  };
 });

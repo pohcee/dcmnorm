@@ -435,8 +435,10 @@ interface StudySink {
   store(objects: StoredObject[], opts?: { supersedes?: string[]; signal?: AbortSignal; sameSave?: boolean })
     : Promise<{ stored: string[]; queued?: string[]; failed: { sopInstanceUid: string; error: string }[] }>;
   onStatus?(listener: (s: { sopInstanceUid: string; state: "stored" | "failed"; error?: string }) => void): () => void;
-  saveDraft?(studyUid: string, draft: unknown | null): Promise<void>;   // null removes it
+  saveDraft?(studyUid: string, draft: unknown | null,   // null removes it
+    hint?: { base: unknown | null | undefined; last?: true }): Promise<void>;
   loadDraft?(studyUid: string): Promise<unknown | null>;
+  readonly lastDraftMaxBytes?: number;   // it takes a `last` draft of that size as the page goes
 }
 ```
 
@@ -485,6 +487,8 @@ interface StudySink {
   UIDs, which for the viewer's own objects are UIDs it makes (or a series UID already in the study), so in practice they
   all pass that check.
 - Without `saveDraft` / `loadDraft` no draft is kept; the work lasts only for the page.
+- `hint` says what a draft was made from, so that a sink whose store is shared can refuse a write over a newer one, and that it is the
+  `last` one of a page that goes: [viewer-host-contract.md](viewer-host-contract.md) section 10.2, with an example. Both are optional.
 
 **Identity.** Who saves is the identity plugin's `current()`: `{name, id?}`, `null`, or a Promise of either. The key the
 viewer writes (a marker's `user`, a measurement record's `by`) is `(id || name).toLowerCase()`; the display name goes into
@@ -1329,8 +1333,10 @@ work is lost, with nobody left to tell.
 own (signing out, a timer, its page going) calls that. `session.openStudy` and "Open..." ask only what is there for
 `"change-study"`: an extension with something to lose needs both. The question is above every other dialog, the page's
 too, and while it stands only it can be used on that page. Neither is anybody asked when the browser closes the page;
-for that the page has `beforeunload`. Before anything else of the viewer goes, `unmount()` is called for each panel and
-`ctx.signal` is aborted. What an extension has running of its own (timers, requests, listeners on the page) it ends then.
+for that the page has `beforeunload`, and `session.unsaved()` says whether work would be lost;
+`await session.drafted()` says when the draft is written ([viewer-host-contract.md](viewer-host-contract.md) section 10.2).
+Before anything else of the viewer goes, `unmount()` is called for each panel and `ctx.signal` is aborted. What an extension
+has running of its own (timers, requests, listeners on the page) it ends then.
 
 **When one fails.** An error in any function of an extension that the viewer calls, also in a promise it gives back,
 switches that extension off: everything it added goes, its signal is aborted, and what it still calls does nothing. So
@@ -1584,6 +1590,9 @@ overwritten:
   on from the versions it took over, so a later save of either tab doesn't bring back what was changed or deleted.
   Without Web Locks, or when the lock is refused or not granted within 10 seconds (another tab's write that never
   finishes), the draft is written as before, without a lock.
+- A change of the last half second before the page goes is written as it goes (`pagehide`), without the lock and without reading
+  first. It replaces the stored draft only if that is still the one this tab last read or wrote; otherwise it is kept beside it, under
+  `dv-draft-last-v2:<StudyInstanceUID>`, is merged in whenever the draft is read, and goes with the next draft write.
 
 Deletions are remembered for 7 days, for a viewer that still has what was deleted, and so is the history of a saved
 version that the study alone can't tell (a state of it that was only ever in a draft). An entry may have nothing but
