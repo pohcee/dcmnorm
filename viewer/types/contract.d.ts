@@ -474,7 +474,7 @@ export interface SavedView {
   /** null for a slide, which has `slide`. Of a document nothing in it means anything. */
   readonly view: SavedLook | null;
   readonly slide: SavedSlide | null;
-  /** The grid of tiles, "2x2" (columns x rows), or null. It isn't restored. */
+  /** The grid of tiles, "2x2" (rows x columns), or null. It isn't restored. */
   readonly tiles: string | null;
   /** The colours; null without any, and in 3D. Absent where they aren't known: then view.open() leaves the pane's. */
   readonly fusion?: {

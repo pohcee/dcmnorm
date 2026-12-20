@@ -1288,7 +1288,7 @@ goes or gets another meaning it is 2; members may be added to version 1. Give it
 | `frameOfReference` | The Frame of Reference UID that `view.mpr` is in, or `null`. |
 | `view` | How it was shown, below; `null` for a slide. Of a document nothing in it means anything. |
 | `slide` | `null`, or `{ centerX, centerY, scale, level, focalPlane, opticalPath, rotation, flipH, flipV }`: the middle of the pane in pixels of the largest level, pixels of the pane for one of those, the level (`"auto"`, or from 0, the largest), plane and path from 0, degrees clockwise. |
-| `tiles` | `null`, or the grid, `"2x2"` (columns x rows). |
+| `tiles` | `null`, or the grid, `"2x2"` (rows x columns). |
 | `fusion` | `null`, or `{ base, overlay }`: the series' colour map or `null`, and `null` or `{ study, series, sop, colormap, opacity, window: { low, width } \| null, hidden }` of the series over it. Its window is in its stored unit. Absent where it isn't known. |
 
 | In `view` | |
