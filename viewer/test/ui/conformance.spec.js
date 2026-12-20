@@ -97,6 +97,19 @@ test("a prepared store that answers late passes case 4, and the result says whic
   expect(result).toMatchObject({ ok: true, note: expect.stringMatching(/were read from their files: the prepared store didn't give them within a second/) });
 });
 
+test("a disk that takes longer than a second to open a prepared asset's file: the cases about them pass", async ({ page }) => {
+  test.setTimeout(150000);
+  await page.addInitScript(() => {
+    const { getFile } = FileSystemFileHandle.prototype;
+    FileSystemFileHandle.prototype.getFile = async function () {
+      if (/^(prepared|stale)-/.test(this.name)) await new Promise((resolve) => setTimeout(resolve, 1500));
+      return getFile.call(this);
+    };
+  });
+  const results = await run(page, { only: [4, 5] });
+  expect(failed(results)).toEqual([]);
+});
+
 test("the suite finds a viewer that keeps its study", async ({ page }) => {
   const [result] = await run(page, { only: [9], timeout: 3000 }, { viewer: "keptOpen" });
   expect(result).toMatchObject({ id: 9, ok: false, error: expect.stringMatching(/the element is empty/) });

@@ -102,6 +102,8 @@ export class PreparedAssets {
     this.stats = { index: 0, thumb: 0, frames: 0, volume: 0, refused: 0, put: 0, stored: 0 };
     this._known = new Map(); // name -> {promise, at (when it was answered), asset, without (sops: about these it is no answer)}
     this._quietUntil = 0;
+    /** name -> key: what was made from the file because the store was too slow, or was left alone for having been. */
+    this.passedOver = new Map();
     this._slabs = new Map(); // name -> a slab whose frames are being collected
     this._queue = []; // {key, name, from, bytes, make}
     this._held = 0; // bytes in _slabs and _queue
@@ -155,9 +157,15 @@ export class PreparedAssets {
     this._quietUntil = Date.now() + QUIET_MS;
   }
 
+  _passOver(key) {
+    if (this.passedOver.size < MOST_KNOWN) this.passedOver.set(nameOf(key), key);
+    return null;
+  }
+
   // The store's asset for `key` if it is made of what now() (fromOf, as of when it is called) says, else null.
   async _find(key, now, limit) {
-    if (!this.canGet || this._isQuiet() || !now()) return null;
+    if (!this.canGet || !now()) return null;
+    if (this._isQuiet()) return this._passOver(key);
     const name = nameOf(key);
     const fits = (asset) => !!asset && !asset.isBad && sameFrom(asset.from, now());
     let known = this._known.get(name);
@@ -167,7 +175,7 @@ export class PreparedAssets {
     const asset = known.at === null ? await orAfter(known.promise, limit, late) : known.asset;
     if (asset === late) {
       this._quiet();
-      return null;
+      return this._passOver(key);
     }
     if (fits(asset)) return asset;
     if (asset && !asset.isBad) this.stats.refused += 1;
@@ -189,7 +197,7 @@ export class PreparedAssets {
       if (error.isSlow) {
         this._quiet();
         this._done.set(asset.name, JSON.stringify(asset.from)); // it has this one
-        return null;
+        return this._passOver(key);
       }
       asset.isBad = true;
       this._done.delete(asset.name);

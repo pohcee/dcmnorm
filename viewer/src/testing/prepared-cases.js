@@ -10,8 +10,6 @@ import { corrected, encapsulatedImage, jpegLosslessFragments, rleFragments, synt
 // its place, whose codestream is given its name: the viewer decodes both alike, and what else the standard asks of it (the
 // order of its packets) isn't there. `fragments`: written here.
 const HTJ2K = "1.2.840.10008.1.2.4.201";
-// What the viewer waits for a frame of the prepared store (docs/viewer-host-contract.md 5.3: "within a second").
-const SLOW_STORE_MS = 1000;
 const SYNTAXES = [
   ["1.2.840.10008.1.2.1", false], // Explicit VR Little Endian
   ["1.2.840.10008.1.2", false], // Implicit VR Little Endian
@@ -94,28 +92,44 @@ async function pictures(kit) {
   return out;
 }
 
+// Whether the viewer made one of `object`'s assets from its file because the store was too slow for it, or had been a moment
+// before: the viewer's own account, as it is its clock that counts and a get() alone doesn't show a slow disk.
+const passedOver = ({ series, sop }) => {
+  const { studySource } = globalThis.DV || {};
+  return ((studySource && studySource.preparedPassedOver) || []).some(({ uid: of, params }) => of === sop || of === series || params === sop);
+};
+
 export async function preparedAndNot(kit) {
   // Levels that no two frames share.
   const objects = await compressed(kit, SYNTAXES.map(([syntax, , how], i) => [syntax, [30 + 13 * i, 36 + 13 * i], how]));
   await kit.open({ prepared: null });
   const unprepared = await pictures(kit);
   await kit.leave();
-  await kit.host.prepare(kit.made.studyUid, await assetsOf(kit));
+  const assets = await assetsOf(kit);
+  await kit.host.prepare(kit.made.studyUid, assets);
   await kit.open();
   const prepared = await pictures(kit);
   const notes = kit.handles.at(-1);
   const read = new Set(notes.flatMap((note) => note.read));
-  // What the store gave for the frames of each instance, and how long it took, once it has answered (however late).
+  // What the store gave for the frames of each instance, once it has answered (however late).
   const asked = notes.flatMap((note) => note.asked).filter(({ key }) => key.kind === "frames");
   const answers = await kit.within(() => Promise.all(asked.map(async ({ key, given }) => ({ sop: key.uid, ...(await given) }))), "the prepared store's get()");
-  const wasSlow = answers.some((a) => a.ms > SLOW_STORE_MS);
-  // A store that doesn't give the frames within a second has them read from the file, and isn't asked for some seconds (5.3):
-  // then the pixels below are what is checked. One that gave nothing for them, or gave them in time, has to have them used.
+  // A store that doesn't give an asset within a second has it made from the file, and isn't asked for some seconds (5.3):
+  // then the pixels below are what is checked, and that the store has the frames, however late: the suite asks for them
+  // itself. One that gave nothing for them, or gave them in time, has to have them used.
   const late = [];
+  const held = await kit.hold();
+  const has = async ({ sop }) => {
+    const { key, format } = assets.find((a) => a.key.kind === "frames" && a.key.uid === sop);
+    return !!held.handle.prepared && !!(await kit.answer(() => held.handle.prepared.get(key, [format]), `prepared.get() of the frames of ${sop}`, RULES.identical));
+  };
+  const isLate = SYNTAXES.map(([, isStored], i) => isStored && read.has(objects[i].sop) && passedOver(objects[i]));
+  const hasLate = await Promise.all(isLate.map((is, i) => is && has(objects[i])));
+  held.close();
   for (const [i, [syntax, isStored]] of SYNTAXES.entries()) {
     if (!isStored || !read.has(objects[i].sop)) continue;
-    const of = answers.filter((a) => a.sop === objects[i].sop);
-    if (of.some((a) => a.has && a.ms > SLOW_STORE_MS) || (!of.length && wasSlow)) late.push(syntax);
+    const of = isLate[i] ? [{ has: hasLate[i] }] : answers.filter((a) => a.sop === objects[i].sop);
+    if (hasLate[i]) late.push(syntax);
     else {
       const put = "though host.prepare() was to put them in it (docs/viewer.md, the kit's host)";
       const why = !of.length ? `was never asked for its frames, and wasn't slow, ${put}` : of.some((a) => a.has)
@@ -124,7 +138,7 @@ export async function preparedAndNot(kit) {
       kit.check(false, `the image in ${syntax} comes from the prepared store, not from its file: the store's get() ${why}; prepared opening (contract 11) isn't tried without them`, RULES.identical);
     }
   }
-  if (late.length) kit.note(`the frames in ${late.join(", ")} were read from their files: the prepared store didn't give them within a second (${quoted(RULES.slowStore)})`);
+  if (late.length) kit.note(`the frames in ${late.join(", ")} were read from their files: the prepared store didn't give them within a second, or wasn't asked after it had been that slow (${quoted(RULES.slowStore)})`);
   for (const [i, { what, width, height, data }] of unprepared.entries()) {
     const other = prepared[i];
     const rule = late.some((syntax) => what.endsWith(` in ${syntax}`)) ? RULES.identical : RULES.assetBytes;
@@ -184,7 +198,12 @@ export async function staleAssets(kit) {
     await pictures(kit);
     kit.check(!kit.element.innerText.includes("OTHER"), "no text comes from an older header");
     kit.check(page.patient().includes("SYNTHETIC"), "the patient is the one of the header now");
-    for (const { key } of stale) if (key.kind !== "thumb") kit.check(asked.has(nameOf(key)), `the viewer asked for the ${key.kind} asset`);
+    for (const { key } of stale) {
+      if (key.kind === "thumb" || asked.has(nameOf(key))) continue;
+      const object = objects.find((o) => o.series === key.uid || o.sop === key.uid);
+      kit.check(passedOver(object), `the viewer asked for the ${key.kind} asset`);
+      kit.note(`the viewer wasn't given the ${key.kind} asset of ${key.uid} to refuse: the page was too slow with another one (${quoted(RULES.slowStore)})`);
+    }
   } finally {
     await kit.leave();
     await disk.clear().catch(() => {});

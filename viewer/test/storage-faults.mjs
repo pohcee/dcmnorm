@@ -79,6 +79,14 @@ export const FAULTS = {
     error: /comes from the prepared store/,
     break_: (host) => (host.prepare = () => {}),
   },
+  "its prepared store keeps nothing, and takes 1.5 s to say so": {
+    fails: [4],
+    error: /comes from the prepared store/,
+    break_(host) {
+      host.prepare = () => {};
+      studies(host, (study) => (study.prepared.before = (call) => (call === "get" ? later(1500) : undefined)));
+    },
+  },
   "its prepared store gives what it has, whatever it is made of": {
     fails: [5],
     error: /the store doesn't give the \w+ asset with another/,
@@ -802,6 +810,11 @@ export const RIGHT = {
   "its prepared store answers after 1.5 s": {
     about: [4],
     make: (host) => studies(host, (study) => (study.prepared.before = (call) => (call === "get" ? later(1500) : undefined))),
+  },
+  // The viewer asks it for nothing for some seconds then, so for some images' frames never.
+  "its prepared store gives a thumbnail after 1.5 s": {
+    about: [4],
+    make: (host) => studies(host, (study) => (study.prepared.before = (call, key) => (call === "get" && key.kind === "thumb" ? later(1500) : undefined))),
   },
   "the host object is frozen": { about: [1, 7, "content"], make: (host) => void Object.freeze(host) },
   "an object is announced when all of it is there": { about: [1, 3, "withdrawal"], untried: [3], make: (host) => announces(host, () => 0) },
