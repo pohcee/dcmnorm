@@ -745,8 +745,8 @@ host's CI runs both. What a host doesn't have to have (a prepared store: 4 and 5
 
 ## 12. Codecs
 
-The host has no server-side fallback for images: **what the viewer can't decode, the user can't see.** Needed for the first
-release that replaces a server-rendered viewer:
+The host has no server-side fallback for images: **what the viewer can't decode, the user can't see.** What a host without a
+server fallback needs:
 
 | | State on `main` | Needed |
 | --- | --- | --- |
