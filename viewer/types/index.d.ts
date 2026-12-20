@@ -192,8 +192,13 @@ export interface Branding {
   name?: string;
   logoUrl?: string;
   helpUrl?: string;
+  /** Where the logo and the name lead. With a host that gives none, and no `links`, nowhere. */
   homeUrl?: string;
   notice?: string;
+  /** The line under the name. "", or left out by a host: none. */
+  subtitle?: string;
+  /** The viewer's version and the project's links in the top bar. Left out: shown only in a viewer without a host. */
+  links?: boolean;
 }
 
 // ---- files ----------------------------------------------------------------------------------------------------------

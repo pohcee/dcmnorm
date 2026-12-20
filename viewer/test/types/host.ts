@@ -167,7 +167,7 @@ const isCoded = (error: unknown): error is ViewerError => error instanceof Error
 /** The study in the viewer: from a storage, or where that isn't there yet from the files. */
 export async function show(element: Element, storage: StudyStorage, files: File[]): Promise<string> {
   try {
-    const session = await mount(element, { storage, studyUid: "1.2.3", sink, onOpen: () => console.log("the list of studies"), branding: { name: "A host" } });
+    const session = await mount(element, { storage, studyUid: "1.2.3", sink, onOpen: () => console.log("the list of studies"), branding: { name: "A host", subtitle: "Studies of the archive", links: false } });
     const off = session.on("closed", ({ reason }) => reason === "signed-out" && element.remove());
     session.on("layout-ready", ({ study, ms, priors, prepared = 0, source = 0 }) => console.log(study, ms.toFixed(), priors.join(), prepared, source));
     session.on("study-incomplete", ({ failed }) => failed.forEach((sop) => console.warn(sop)));

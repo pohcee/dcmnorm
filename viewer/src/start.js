@@ -34,7 +34,9 @@
 //               study": list, save, remove, store, each resolving { status, body } (registration-controller.js).
 //               reporting is the host's own: no Report tab.
 //               mount() makes protocolStore, registrationStore and identity of its option `stores` (src/config/stores.js).
-//     branding  a Partial<Branding> (src/viewer/branding.js) applied to the viewer's markup.
+//     branding  a Partial<Branding> (src/viewer/branding.js) applied to the viewer's markup. With a storage, provider, source,
+//               sink, stores, plugins or extensions of a host the viewer says nothing of local files and uploads, and shows
+//               the project's version and links only for `links: true`.
 //     frameIndexCache  passed to DVStudySource.wasm: a FrameIndexCache (src/core/index/frame-index-cache.js), or false
 //               (no frame-index cache); default: the IndexedDB one.
 //     onOpen    what "Open..." in the top bar does; null: there is no such button, and so it is without one over a storage.
@@ -229,7 +231,9 @@
       var wrong = root.DVHostStation.problem(opts.station);
       if (wrong) return refuse(new TypeError("DcmnormViewer.start: " + wrong));
     }
-    if (root.DVBranding && DV.root) root.DVBranding.applyBranding(DV.root, opts.branding);
+    // Without DVBranding to say it, nothing is claimed of where studies go.
+    var hosted = !root.DVBranding || root.DVBranding.hasHost(opts);
+    if (root.DVBranding && DV.root) root.DVBranding.applyBranding(DV.root, opts.branding, hosted);
 
     var events = new DV.SessionEvents();
     var tellOpening = function (studyUid) {
@@ -313,7 +317,7 @@
         leave(abortError("another study was opened instead"), true);
         if (closed) return Promise.reject(abortError()); // by code of the host that ran meanwhile
         if (typeof opts.renew === "function") opts.renew();
-        if (root.DVBranding && DV.root) root.DVBranding.applyBranding(DV.root, opts.branding);
+        if (root.DVBranding && DV.root) root.DVBranding.applyBranding(DV.root, opts.branding, hosted);
         events.forgetAll();
         var next = { uid: studyUid };
         study = next;
@@ -362,7 +366,7 @@
     function open(made, askedAt, isNext) {
       made.isNext = !!isNext;
       if (opts.storage) tellOpening(made.uid);
-      made.unwire = DV.wirePage({ isLocal: !made.source });
+      made.unwire = DV.wirePage({ isLocal: !hosted });
       made.shell = root.DVLocalShell.open({
         setStatus: setStatus,
         provider: opts.provider,
@@ -423,7 +427,7 @@
           tellOpening(got.studyUid);
         }
         made.teardown = DV.startViewer(got.source, got.studyUid, {
-          station: opts.station || null, events: events, askedAt: askedAt, left: left,
+          station: opts.station || null, events: events, askedAt: askedAt, left: left, isLocal: !hosted,
         });
         left = null; // they are the viewer's
         if (!opts.storage) return { studyUid: got.studyUid };
@@ -441,7 +445,7 @@
         // A provider that could not be opened is the host's to handle (opened rejects); the page already says why.
         if (error && OPEN_FAILURES.indexOf(error.code) >= 0) return;
         if (root.console) root.console.error("The viewer failed to start:", error);
-        setStatus((error && error.message) || "Failed to open the files");
+        setStatus((error && error.message) || (made.source ? "Failed to open the study" : "Failed to open the files"));
       });
       // onOpened once it is open, before its `opened` resolves: what it does (an extension that closes the session) doesn't
       // make that opening fail.

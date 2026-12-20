@@ -300,8 +300,8 @@ function sourceRelatedStudies(source) {
 
 // Wires what is there from the start, before a study is open (DcmnormViewer.start, src/start.js). Returns what takes it
 // back, for the session's end: the page goes on, so no listener of the viewer stays on its document or window.
-// isLocal: files of this computer will be opened, not a host's source.
-function wirePage({ isLocal = true } = {}) {
+// isLocal: files of this computer will be opened, and nothing of a host is there that they, or work on them, can go to.
+function wirePage({ isLocal = false } = {}) {
   document.addEventListener("dv:study-metadata-changed", onStudyMetadataChanged);
   document.addEventListener("dv:study-unreadable", onStudyUnreadable);
   $(window).on("beforeunload.dvViewer", function () {
@@ -417,8 +417,8 @@ function sayLocalFiles(isLocal) {
 // SessionEvents, with askedAt: performance.now() when "study-opening" was told. teardown.layout is session.layout's
 // LayoutState, teardown.surfaces session.windows' SurfaceManager. teardown({ next: true }): another study follows,
 // which has the page's WebGL context, with nothing of this one in it. left: what the teardown of the study before returned,
-// when this is the next one of the same session.
-function startViewer(source, studyUid, { station = null, events = null, askedAt = 0, left = null } = {}) {
+// when this is the next one of the same session. isLocal: as of wirePage.
+function startViewer(source, studyUid, { station = null, events = null, askedAt = 0, left = null, isLocal = false } = {}) {
   if (studyUid) openStudyUid = studyUid;
   const laidOut = {};
   laidOut.promise = new Promise((resolve, reject) => Object.assign(laidOut, { resolve, reject }));
@@ -431,7 +431,7 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
   session = mine;
   const ofSession = DV.sessionSource(source);
   studySource = ofSession.source;
-  sayLocalFiles(studySource.kind === "wasm");
+  sayLocalFiles(isLocal);
   // A host-set clientConfig stays as it is; the default gets what the sink can store.
   const configOfHost = clientConfig !== VIEWER_CLIENT_CONFIG;
   if (!configOfHost) {

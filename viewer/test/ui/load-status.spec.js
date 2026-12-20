@@ -339,6 +339,8 @@ test("no timings and no cache until the reader turns Diagnostics on, and it cove
   await turn();
   await expect(panel).toBeVisible();
   await expect(item).toHaveAttribute("aria-checked", "true");
+  await expect(panel).toContainText(/dcmnorm Viewer v\d+\.\d+\.\d+\S*, Apache-2\.0/);
+  await expect(panel.getByRole("link", { name: "Licences" })).toBeVisible();
   await expect(panel).toContainText(/Headers \d+ ms/);
   await expect(panel).toContainText(/Frames made ready: 0 out of prepared assets, \d+ out of files/);
   await expect(panel).toContainText(/CT \| Series 1: 5 of 5 ready/i);

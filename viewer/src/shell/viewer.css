@@ -3058,6 +3058,7 @@
 .dv-viewer:not(#_) .diagnostics-panel > .close { position: absolute; top: 2px; right: 18px; z-index: 1; color: var(--text-light); opacity: 0.8; }
 .dv-viewer:not(#_) .diagnostics-table { display: flex; gap: 24px; height: 100%; overflow: auto; padding: 6px 48px 6px 10px; }
 .dv-viewer:not(#_) .diagnostics-study { flex: 1 1 320px; max-width: 640px; }
+.dv-viewer:not(#_) .diagnostics-about { flex: none; margin: 0 0 0 auto; }
 .dv-viewer:not(#_) .diagnostics-bar { display: flex; height: 8px; border-radius: 3px; overflow: hidden; background: var(--bg-dark); }
 .dv-viewer:not(#_) .diagnostics-bar > div { min-width: 2px; background: var(--part); }
 .dv-viewer:not(#_) .diagnostics-key { display: flex; flex-wrap: wrap; gap: 0 12px; }

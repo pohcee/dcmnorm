@@ -17,11 +17,16 @@ function walk(dir, out) {
   return out;
 }
 
-const { applyBranding, Branding } = require("../src/viewer/branding.js");
+const { applyBranding, refresh, hasHost, Branding } = require("../src/viewer/branding.js");
 
 function fakeDoc(kinds) {
   const els = {};
-  for (const k of kinds) els[k] = { textContent: "", attrs: {}, setAttribute(n, v) { this.attrs[n] = v; } };
+  for (const k of kinds) {
+    els[k] = {
+      textContent: "", hidden: true, attrs: { title: "of the markup" },
+      setAttribute(n, v) { this.attrs[n] = v; }, removeAttribute(n) { delete this.attrs[n]; },
+    };
+  }
   return { els, querySelectorAll(sel) { const m = /\[data-dv-brand=(\w+)\]/.exec(sel); return m && els[m[1]] ? [els[m[1]]] : []; } };
 }
 
@@ -55,6 +60,69 @@ test("applyBranding points every home link at homeUrl", () => {
   assert.equal(doc.els.home.attrs.href, "https://x.test/home");
   applyBranding(doc, {});
   assert.equal(doc.els.home.attrs.href, "https://github.com/pohcee/dcmnorm");
+});
+
+test("what a host gives that studies come from, or that work or words of them can go to, makes it a host's viewer", () => {
+  for (const own of [undefined, {}, { sink: null }, { sink: undefined, plugins: {}, stores: {}, extensions: [] }, { branding: { name: "Acme View" }, config: {} }]) {
+    assert.equal(hasHost(own), false, JSON.stringify(own));
+  }
+  for (const name of ["storage", "provider", "source", "sink"]) assert.equal(hasHost({ [name]: {} }), true, name);
+  assert.equal(hasHost({ stores: { drafts: {} } }), true);
+  assert.equal(hasHost({ plugins: { reporting: {} } }), true);
+  assert.equal(hasHost({ extensions: [{ id: "a" }] }), true);
+});
+
+test("the viewer's own line, its links and what it says of local files are its own page's", () => {
+  const doc = fakeDoc(["subtitle", "links", "local"]);
+  const shown = () => [doc.els.subtitle, doc.els.links, doc.els.local].map((el) => !el.hidden);
+  applyBranding(doc, {});
+  assert.deepEqual(shown(), [true, true, true]);
+  assert.match(doc.els.subtitle.textContent, /nothing is uploaded/);
+  applyBranding(doc, { links: false, subtitle: "" });
+  assert.deepEqual(shown(), [false, false, true]);
+  applyBranding(doc, undefined, true);
+  assert.deepEqual(shown(), [false, false, false]);
+  assert.equal(doc.els.subtitle.textContent, "");
+  applyBranding(doc, { links: true, subtitle: "Studies of the archive" }, true);
+  assert.deepEqual(shown(), [true, true, false]);
+  assert.equal(doc.els.subtitle.textContent, "Studies of the archive");
+  refresh(doc);
+  assert.deepEqual(shown(), [true, true, false], "a later change of the config keeps whose viewer it is");
+  applyBranding(doc, { subtitle: "" }, true);
+  assert.deepEqual(shown(), [false, false, false]);
+});
+
+test("with a host the logo and the name lead where the host says, or nowhere", () => {
+  const doc = fakeDoc(["home"]);
+  applyBranding(doc, { homeUrl: "https://x.test/home" }, true);
+  assert.equal(doc.els.home.attrs.href, "https://x.test/home");
+  assert.ok(!("title" in doc.els.home.attrs), "the title names the project");
+  applyBranding(doc, {}, true);
+  assert.ok(!("href" in doc.els.home.attrs));
+  applyBranding(doc, { links: true }, true);
+  assert.equal(doc.els.home.attrs.href, "https://github.com/pohcee/dcmnorm");
+});
+
+test("the help link names the project's docs only where it leads there", () => {
+  const doc = fakeDoc(["help"]);
+  applyBranding(doc, {}, true);
+  assert.equal(doc.els.help.attrs.title, "of the markup");
+  applyBranding(doc, { helpUrl: "https://x.test/h" }, true);
+  assert.equal(doc.els.help.attrs.title, "How this viewer works");
+});
+
+test("the GitHub link is the project's, whatever homeUrl says", () => {
+  const html = fs.readFileSync(path.join(root, "src/shell/markup.js"), "utf8");
+  const [pill] = html.match(/<a class="dv-pill"[^>]*title="Source code on GitHub"[^>]*>/);
+  assert.match(pill, /href="https:\/\/github\.com\/pohcee\/dcmnorm"/);
+  assert.doesNotMatch(pill, /data-dv-brand="home"/);
+});
+
+test("the markup claims nothing before it is known whose viewer it is", () => {
+  const html = fs.readFileSync(path.join(root, "src/shell/markup.js"), "utf8");
+  assert.doesNotMatch(html, /DICOM studies from your computer/);
+  for (const [tag] of html.matchAll(/<[^>]*data-dv-brand="(?:subtitle|links|local)"[^>]*>/g)) assert.match(tag, / hidden\b/, tag);
+  assert.match(html, /<p class="local-start-footer" data-dv-brand="local" hidden>/);
 });
 
 test("applyBranding sets name/notice/help/logo", () => {

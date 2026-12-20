@@ -3,7 +3,9 @@
 
    <div class="dv-brand"><a class="dv-brand-home" ...><img class="dv-brand-icon" data-dv-brand="logo" ...></a>
      <div class="dv-brand-text"><div class="dv-brand-row"><a class="dv-brand-name">...</a><span class="dv-brand-version">...</span><a class="dv-pill">...</a></div>
-     <span class="dv-brand-subtitle">...</span></div></div> */
+     <span class="dv-brand-subtitle">...</span></div></div>
+
+   With a host the version, the pills and the subtitle are there only if it asks for them (src/viewer/branding.js). */
 .dv-brand {
   display: flex;
   align-items: center;

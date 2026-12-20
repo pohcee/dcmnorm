@@ -2,7 +2,9 @@
 
 The dcmnorm Viewer is a DICOM viewer that runs entirely in the browser on
 [dcmnorm-wasm](../bindings/wasm). You open a folder, some files or a `.zip`/`.tgz` of a study. The files are read and
-decoded in the page's own workers. Nothing is uploaded. What you save (measurements, key images, a snapshot, a
+decoded in the page's own workers. Nothing is uploaded. (In a page of someone else's that has the viewer built in, the
+studies may come from that page's own storage, and what you save may go to it: see [Embedding](#embedding-the-host-api).)
+What you save (measurements, key images, a snapshot, a
 registration, a report) is written as DICOM files next to the study, or downloaded (see [Saving](#saving)). Apart from
 that, the browser keeps a draft of work you have not saved yet, and, in IndexedDB, a frame index for each file opened: byte
 offsets, pixel layout and per-frame rescale/window numbers. A frame index holds no UIDs, names, dates, paths, or any header
@@ -87,7 +89,7 @@ const session = await mount(document.querySelector("#viewer"), {
   config,        // what the viewer shows and how it behaves (see "Configuration" below)
   stores,        // where the host keeps protocols, registrations, preferences, and who reads (see "Stores" below)
   extensions,    // what the host adds to the viewer: [{ id, activate(ctx) }] (see "Extensions" below)
-  branding,      // { name?, logoUrl?, helpUrl?, homeUrl?, notice? }
+  branding,      // { name?, logoUrl?, helpUrl?, homeUrl?, notice?, subtitle?, links? } (see "The top bar" below)
   frameIndexCache,    // the built-in local source's frame-index cache: a FrameIndexCache, or false for none (default: IndexedDB)
   wholeReadMaxBytes,  // the largest file the built-in local source reads whole (default 1 GiB; see below)
 });
@@ -113,6 +115,21 @@ they are here, or the folder of [the package](#the-package), where that module i
 - A content security policy, if it has one, with `script-src 'self' 'wasm-unsafe-eval'`, `worker-src 'self' blob:`,
   `img-src 'self' blob: data:`, `font-src 'self' data:`, `media-src blob:`, `style-src 'self'` and
   `connect-src 'self'`. Neither `unsafe-inline` nor `unsafe-eval` is needed, for scripts or for styles.
+
+**The top bar.** On its own page, and wherever `mount` gets none of `storage`, `provider`, `source`, `sink`, `stores`,
+`plugins` and `extensions`, the viewer says that the studies come from the person's computer and that nothing is uploaded.
+With any of these it can't know that, and says nothing of it, in the top bar, on the start screen or in the status bar.
+`branding` has the host's own:
+- **`name`**, **`logoUrl`** and **`homeUrl`**, where the two lead. Without a `homeUrl` they lead nowhere, unless `links` is
+  true: then to the project.
+- **`subtitle`**, the line under the name. Left out or `""`: none.
+- **`links`**: true for the viewer's version and the links to the project ("GitHub", "dcmnorm toolkit"), which always lead
+  there. Left out, a viewer with a host has none of them. (On the viewer's own page `false` hides them.)
+- **`helpUrl`**, where Help leads: else to this page.
+- **`notice`**: else "Not for diagnostic use".
+
+**Info > Diagnostics** always has the viewer's version and a link to its licences, for a study that is open. The licence
+texts themselves are in the package's `NOTICE`, `LICENSE` and `licenses/`, which belong with the copy you serve.
 
 **The size.** The viewer follows its element, also when only that changes size, and lays itself out for its width (under
 900 px the series are above the images). Its bars, panels, menus and dialogs, and what dims the rest behind a dialog,

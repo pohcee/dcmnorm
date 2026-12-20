@@ -8,7 +8,8 @@ const LOGO = new URL("../../app/img/dcmnorm-icon.png", import.meta.url).href;
 export const MARKUP = `
   <nav role="navigation" class="navbar navbar-default navbar-fixed-top">
     <div class="container-fluid local-topbar">
-      <!-- Brand, as on the dcmnorm site (https://pohcee.com/dcmnorm/): the project icon and name link to the GitHub repository. -->
+      <!-- Brand, as on the dcmnorm site (https://pohcee.com/dcmnorm/): the project icon and name link to the GitHub repository.
+           What is hidden here is for src/viewer/branding.js to show, once it is known whether the viewer has a host. -->
       <div class="dv-brand">
         <a class="dv-brand-home" href="https://github.com/pohcee/dcmnorm" data-dv-brand="home" target="_blank" rel="noopener noreferrer" title="dcmnorm on GitHub">
           <img class="dv-brand-icon" data-dv-brand="logo" src="${LOGO}" alt="dcmnorm Viewer" width="34" height="34" />
@@ -17,11 +18,11 @@ export const MARKUP = `
           <div class="dv-brand-row">
             <a class="dv-brand-name" href="https://github.com/pohcee/dcmnorm" data-dv-brand="home" target="_blank" rel="noopener noreferrer"><span data-dv-brand="name">dcmnorm Viewer</span></a>
             <!-- Written by scripts/check-versions.py with every release. -->
-            <span class="dv-brand-version" title="Viewer version">v0.32.0</span>
-            <a class="dv-pill" href="https://github.com/pohcee/dcmnorm" data-dv-brand="home" target="_blank" rel="noopener noreferrer" title="Source code on GitHub"><svg class="dv-pill-icon" viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg> GitHub</a>
-            <a class="dv-pill" href="https://pohcee.com/dcmnorm/" target="_blank" rel="noopener noreferrer" title="The dcmnorm toolkit and its in-browser demo">dcmnorm toolkit</a>
+            <span class="dv-brand-version" data-dv-brand="links" title="Viewer version" hidden>v0.32.0</span>
+            <a class="dv-pill" href="https://github.com/pohcee/dcmnorm" data-dv-brand="links" hidden target="_blank" rel="noopener noreferrer" title="Source code on GitHub"><svg class="dv-pill-icon" viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg> GitHub</a>
+            <a class="dv-pill" href="https://pohcee.com/dcmnorm/" data-dv-brand="links" hidden target="_blank" rel="noopener noreferrer" title="The dcmnorm toolkit and its in-browser demo">dcmnorm toolkit</a>
           </div>
-          <span class="dv-brand-subtitle">DICOM studies from your computer, in your browser &middot; nothing is uploaded</span>
+          <span class="dv-brand-subtitle" data-dv-brand="subtitle" hidden></span>
         </div>
       </div>
       <span class="local-not-diagnostic" id="local-topbar-notice" data-dv-brand="notice">Not for diagnostic use</span>
@@ -50,7 +51,7 @@ export const MARKUP = `
   <div id="local-start" class="local-start">
     <div class="local-start-card">
       <h1>Open a study</h1>
-      <p class="local-start-lead">DICOM files, folders and patient discs open right here in your browser.</p>
+      <p class="local-start-lead" data-dv-brand="local" hidden>DICOM files, folders and patient discs open right here in your browser.</p>
       <div id="local-start-choose">
         <div class="local-start-actions">
           <button type="button" class="btn btn-primary btn-lg" id="local-btn-folder"><span class="glyphicon glyphicon-folder-open"></span> Open folder or disc...</button>
@@ -70,7 +71,7 @@ export const MARKUP = `
       <div id="local-start-message" class="local-start-message" role="status" hidden></div>
       <button type="button" class="btn btn-primary local-start-again" id="local-start-again" hidden>Try again</button>
       <div id="local-start-unsupported" class="local-start-message error" role="alert" hidden></div>
-      <p class="local-start-footer"><span class="glyphicon glyphicon-lock"></span> Nothing is uploaded. The files are read in this browser and nothing of them is kept after you close the page.</p>
+      <p class="local-start-footer" data-dv-brand="local" hidden><span class="glyphicon glyphicon-lock"></span> Nothing is uploaded. The files are read in this browser and nothing of them is kept after you close the page.</p>
     </div>
   </div>
 

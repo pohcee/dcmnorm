@@ -748,6 +748,7 @@
 
       var onOpenAgain = typeof opts.onOpenAgain === "function" ? opts.onOpenAgain : function () { root.location.reload(); };
       listen($id("local-btn-open"), "click", function () { onOpenAgain(); });
+      if (opts.source) $id("local-btn-open").title = "Open another study";
       listen(root, "pagehide", function () {
         closeSource(current);
       });
