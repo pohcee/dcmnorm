@@ -130,6 +130,11 @@ export class Demand {
     }
   }
 
+  /** Says it again soon, with the view it has: something that isn't of the view changed what the host is to bring. */
+  again() {
+    if (this._view) this.want(this._view);
+  }
+
   /** Nothing is wanted any more. */
   close() {
     this.closed = true;

@@ -91,7 +91,7 @@ const session = await mount(document.querySelector("#viewer"), {
 await session.opened;   // { studyUid } once a study is open (of a storage: once it is laid out, images may still be missing)
 session.on("closed", ({ reason }) => {});  // the element is empty: "closed" (by close()), or why the storage took the study back
 session.on("layout-ready", ({ study, ms }) => {});  // how far the study has come: see "Events"; on() gives what takes the listener off
-session.contract        // "1.0": the host contract (major.minor) this viewer implements
+session.contract        // "1.1": the host contract (major.minor) this viewer implements
 session.on("layout-changed", (state) => {});   // -> a function that takes the listener off (see "Layout")
 session.layout, session.windows                // see "Layout" and "More than one screen"
 session.configure({ dateFormat: "MM/DD/YYYY" });   // changes the config while the viewer runs
@@ -483,10 +483,15 @@ What a reader sees while a study is arriving:
   are all here and that doesn't decode is failed as well, until the host replaces it: "Image 2 of 40 could not be shown:
   its pixel data can't be decoded". What the decoder said is in the tooltip and in the console,
   never in the status bar.
-- Pane and series say why ("the server did not answer"), with **Try again** where the viewer can do something: a header
-  or a file of the host's that it couldn't read is read again, by the series panel's button all of the series'. There is
-  no button for what only the host can bring: what it calls `failed` (it says itself whether it is `retrying`), or data
-  that is damaged.
+- Pane and series say why ("the server did not answer"), with **Try again** where that can change something: a header
+  or a file of the host's that the viewer couldn't read is read again, and what the host failed for good is asked of it
+  once more ([contract](viewer-host-contract.md#4-demand-what-the-viewer-is-waiting-for) 1.1, not of a storage that says
+  "1.0"), until it answers; the series panel's button does that for all of the series'. Nothing asks again by itself.
+  There is no button for what the host refuses (`DV_ACCESS_DENIED`, `DV_STUDY_NOT_FOUND`), for data that is damaged, nor
+  for what the host is already `retrying` ("Trying again." after its reason).
+- A pane lower than 220 px has no room for its note, the reasons and the button without covering its own lines and
+  controls: it shows a small button in its top right corner instead, whose name and tooltip say all of it and which
+  tries again where that can help. The series panel has the whole text.
 - An image that the host withdraws or replaces goes from the screen at once, with all that was made of it (volumes,
   thumbnails, measured values, an open histogram, the dialog of Save Movie), and is drawn again from its new bytes. A fused
   series has to be fused again.

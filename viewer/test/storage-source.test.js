@@ -425,11 +425,11 @@ test("tried again and failed again: it is told again", async () => {
   await K.until(() => source.studyState(studyUid).failed === 1 && source.news.some((n) => n.failed && n.failed.has(single.sop)));
 });
 
-test("what the host calls failed, what is damaged and what has another patient ID can't be tried again from here", async () => {
+test("what the host refuses, what is damaged, what the host tries again itself and what has another patient ID can't be tried again from here", async () => {
   const { storage, study, studyUid, single, stack, objects } = K.listedStudy();
   const source = openSource(storage, studyUid);
   await source.ready;
-  study.fail(single.sop, { message: "the archive refused it", retrying: false });
+  study.fail(single.sop, { code: "DV_ACCESS_DENIED", message: "you may not see this image", retrying: false });
   study.fail(stack[0].sop, { message: "the archive is busy", retrying: true });
   await study.arrive(stack[1].sop);
   study.replace({ ...objects.find((o) => o.sop === stack[1].sop), bytes: new Uint8Array(400), size: 400 });
@@ -439,6 +439,61 @@ test("what the host calls failed, what is damaged and what has another patient I
   assert.deepEqual(source.studyState(studyUid).failures.map((f) => !!f.again), [false, false, false, false]);
   assert.equal(source.tryAgain(studyUid), 0);
   assert.equal(source.studyState(studyUid).failed, 4);
+});
+
+test("what the host called failed is asked for once more when the reader tries it again, and not again by itself", async () => {
+  const { storage, study, studyUid, stack, single } = K.listedStudy();
+  const images = stack.map(({ sop }) => ({ sop, frames: 1 }));
+  const view = () => ({ panes: [{ studyUid, series: stack[0].series, images, shown: [{ image: 1, frame: 0 }] }] });
+  const source = openSource(storage, studyUid, { timing: { poll: 60000 } });
+  await source.ready;
+  study.fail(stack[1].sop, { message: "the server did not answer", retrying: false });
+  study.fail(single.sop, { message: "the server did not answer", retrying: false });
+  study.fail(stack[2].sop, { code: "DV_DATA_DAMAGED", message: "the file is damaged", retrying: false });
+  await K.until(() => source.studyState(studyUid).failed === 3, "the failures");
+  source.demand(view);
+  await K.tick(150);
+  const named = () => (study.demands.at(-1) || []).map((item) => item.sop).filter(Boolean);
+  assert.equal(named().includes(stack[1].sop), false, "failed for good: not asked for");
+  const again = (object) => !!source.studyState(studyUid).failures.find((f) => f.sop === object.sop).again;
+  assert.deepEqual([again(stack[1]), again(single), again(stack[2])], [true, true, false]);
+  // The reader's press: no change of the panes is needed for it to be asked for, and it isn't called failed meanwhile.
+  assert.equal(source.tryAgain(studyUid, stack[0].series), 1);
+  assert.equal(source.instanceState(studyUid, stack[1].sop).state, "arriving");
+  await K.tick(150);
+  assert.deepEqual(study.demands.at(-1).find((item) => item.sop === stack[1].sop), { sop: stack[1].sop, priority: "interactive" });
+  // A series that no pane shows, from the series list: its failed objects are asked for too.
+  assert.equal(source.tryAgain(studyUid, single.series), 1);
+  await K.tick(150);
+  assert.deepEqual(named().filter((sop) => sop === single.sop || sop === stack[1].sop).sort(), [single.sop, stack[1].sop].sort());
+  // The host's answer: failed again, with its reason. It is shown, can be tried again, and isn't asked for by itself.
+  study.fail(stack[1].sop, { message: "still no answer", retrying: false });
+  await K.until(() => (source.instanceState(studyUid, stack[1].sop).error || {}).message === "still no answer", "the second answer");
+  assert.equal(source.instanceState(studyUid, stack[1].sop).state, "failed");
+  source.demand(view);
+  await K.tick(150);
+  assert.equal(named().includes(stack[1].sop), false);
+  assert.equal(again(stack[1]), true);
+  // What is damaged can't be changed by asking.
+  assert.equal(source.tryAgain(studyUid, stack[0].series), 1);
+  assert.equal(source.instanceState(studyUid, stack[2].sop).state, "failed");
+  await study.arrive(stack[1].sop);
+  await study.arrive(single.sop);
+  await K.until(() => ![stack[1], single].some(({ sop }) => source.instanceState(studyUid, sop).state === "failed"), "both");
+  assert.equal(K.middle(await K.image(source, single)), 230);
+  source.close();
+});
+
+test("a storage written for contract 1.0 isn't asked again for what it failed for good", async () => {
+  const { storage, study, studyUid, single } = K.listedStudy();
+  storage.contract = "1.0";
+  const source = openSource(storage, studyUid);
+  await source.ready;
+  study.fail(single.sop, { message: "the server did not answer", retrying: false });
+  await K.until(() => source.studyState(studyUid).failed === 1, "the failure");
+  assert.equal(!!source.studyState(studyUid).failures[0].again, false);
+  assert.equal(source.tryAgain(studyUid), 0);
+  source.close();
 });
 
 test("an image whose header is being corrected is counted among those that are here", async () => {

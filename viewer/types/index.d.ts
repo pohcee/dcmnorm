@@ -58,7 +58,7 @@ export interface MountOptions {
 }
 
 export interface ViewerSession {
-  /** "1.0". */
+  /** "1.1". */
   readonly contract: string;
   /** `false`: this browser can't run the viewer; the page says so. */
   readonly supported: boolean;

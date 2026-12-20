@@ -64,7 +64,7 @@ const session = await mount(document.querySelector("#viewer"), {
   sink,                      // StudySink (§10), optional: none means nothing can be saved
   branding,
 });
-session.contract             // "1.0"
+session.contract             // "1.1"
 ```
 
 - `mount` builds all its own markup, loads its own styles, and puts both only under that element. Today a host has to copy
@@ -74,11 +74,17 @@ session.contract             // "1.0"
 - `provider` (local files) is accepted instead of `storage`, as today. Both go through `mount`.
 - `session.close()` leaves the element empty and the page usable: a second `mount` on it works.
 - `storage.contract` and `session.contract` are `major.minor`. A different major MUST fail with `DV_CONTRACT_MISMATCH` before
-  anything is drawn. A minor only adds optional things.
+  anything is drawn. A minor only adds optional things. What each minor changed is under [Versions](#versions).
 - With `storage` the source's capabilities are: `textureFirst` (the stored image is drawn first and only, never a lossy stand-in),
   `metadata`, `imageTexture`, `imageStackTexture`, `mprVolumeTexture`, `pdf`, `histogram`, `addObjects`, `wsi`, and `register` once
   it exists (§12). Never `server`, and not `movie` or `mprReformat`: the viewer does those itself.
 - `session.opened` resolves when the first snapshot has been laid out, not when pixels have arrived.
+
+### Versions
+
+- 1.1: a reader's "Try again" names an object that the host failed for good once more in `demand` (§4), and the host
+  answers it with a change of that instance. A storage that says "1.0" isn't asked.
+- 1.0: the first.
 
 ## 3. Storage
 
@@ -243,6 +249,13 @@ interface DemandItem {
 - It's a request, not a promise. The host answers by things arriving, or by `failed`.
 - It names only what the host has yet to bring: no object whose bytes are `complete`, none that was removed or is damaged, and none
   that failed and isn't `retrying`. So the list is empty once the host can do no more for it.
+- But for a reader's "Try again" (1.1): an object that failed and isn't `retrying` is named once more, priority
+  `interactive`, after the reader asked for it, whether a pane shows it or not. It stays in the lists until the host
+  answers with a change of that instance (bytes on their way, or `failed` again with its reason); then it is left out as
+  before. One press, one answer: the viewer never names it again by itself. There is no button, and so no such demand,
+  for an object whose error is `DV_ACCESS_DENIED`, `DV_STUDY_NOT_FOUND` or `DV_DATA_DAMAGED`, nor for one the host is
+  `retrying`. A host MUST answer such an item with a change of the instance, `failed` again if it can do no more. A
+  storage whose `contract` is "1.0" is never asked: the viewer offers no button for what it failed for good.
 - Demand lasts as long as the handle. The viewer empties it before `close()`; the host drops it on `close()` and when the page is
   gone.
 - The viewer MUST NOT demand the whole study "to be safe". The host already fetches the rest of an open study.

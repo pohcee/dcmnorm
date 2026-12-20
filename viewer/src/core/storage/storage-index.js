@@ -13,10 +13,12 @@
 // the host says that all its bytes are there and the viewer has read its header out of them, and a study only when its
 // listing is complete and every instance is complete (or was removed).
 
-import { DATA_DAMAGED, STORAGE_FAILED, WORKERS_UNAVAILABLE } from "../../errors.js";
+import { ACCESS_DENIED, DATA_DAMAGED, STORAGE_FAILED, STUDY_NOT_FOUND, WORKERS_UNAVAILABLE } from "../../errors.js";
 
 const BYTES = new Set(["none", "partial", "complete", "failed", "removed"]);
 const HELD = new Set(["partial", "complete"]);
+// What the host says can't change by asking again: refused, not there, damaged.
+const FINAL = new Set([ACCESS_DENIED, STUDY_NOT_FOUND, DATA_DAMAGED]);
 
 const text = (value) => (value === undefined || value === null ? "" : String(value));
 const count = (value) => (Number.isFinite(Number(value)) && Number(value) >= 0 ? Number(value) : undefined);
@@ -50,8 +52,11 @@ function bytesDiffer(prev, next) {
 }
 
 export class StudyCatalog {
-  constructor(studyUid) {
+  // asksAgain: the host knows that what it failed for good is asked for once more on the reader's "Try again"
+  // (contract 1.1).
+  constructor(studyUid, { asksAgain = true } = {}) {
     this.studyUid = studyUid;
+    this.asksAgain = asksAgain;
     this.revision = -1;
     this.listing = "partial";
     this.expected = {};
@@ -145,6 +150,7 @@ export class StudyCatalog {
     const prev = entry.state;
     const differ = bytesDiffer(prev, state);
     entry.state = state;
+    entry.askAgain = false; // the host's answer to the reader's "Try again", if it was asked
     if (state.content !== undefined && text(state.content) !== text(entry.content)) {
       if (entry.content !== undefined) diff.exchanged.push(entry);
       entry.content = state.content;
@@ -183,7 +189,8 @@ export class StudyCatalog {
   reachable(entry) {
     const { state, damage, trouble, headerTrouble } = entry;
     if (state.bytes === "removed") return { state: "removed" };
-    if (state.bytes === "failed") return { state: "failed", error: state.error };
+    // Asked for once more by the reader (StudyLink.tryAgain), until the host answers.
+    if (state.bytes === "failed") return entry.askAgain ? { state: "arriving" } : { state: "failed", error: state.error };
     if (state.bytes === "complete" && damage) return { state: "failed", error: damage };
     if (trouble || headerTrouble) return { state: "failed", error: trouble || headerTrouble };
     // A corrected header that has yet to be taken over: what is shown of the patient may be the old one's.
@@ -201,12 +208,15 @@ export class StudyCatalog {
   }
 
   /**
-   * Whether trying again can help now, for a failed entry: the viewer itself could not read or decode it. What the host
-   * calls failed is the host's to bring, a damaged object stays that, and another patient's header has to be corrected.
+   * Whether trying again can help now, for a failed entry: the viewer itself could not read or decode it, or the host
+   * failed it for good with a reason that asking again may change (docs/viewer-host-contract.md section 4: the host is
+   * asked once more). What the host refuses or calls damaged, what it already tries again itself, a damaged object and
+   * another patient's header are not.
    */
   canTry(entry) {
     const { state, damage, trouble, headerTrouble, undecoded } = entry;
-    if (state.bytes === "removed" || state.bytes === "failed" || (state.bytes === "complete" && damage)) return false;
+    if (state.bytes === "failed") return this.asksAgain && !entry.askAgain && !state.error.retrying && !FINAL.has(state.error.code);
+    if (state.bytes === "removed" || (state.bytes === "complete" && damage)) return false;
     if (trouble || headerTrouble) return !entry.filePatient && !entry.strange && !entry.heldDicom && (trouble || headerTrouble).retrying;
     return !!undecoded && undecoded.error.code === WORKERS_UNAVAILABLE;
   }
@@ -225,9 +235,9 @@ export class StudyCatalog {
 
   /**
    * {complete: boolean, listing, total, complete count..., failures, series: Map(series -> the same)}. `done` is true only for
-   * a study that the reader has all of. `total` is at least what the host expects. `renewing`: how many of `arriving`
-   * are here and only have their header read again. A failure with `again` is one that StorageSource.tryAgain can do
-   * something about.
+   * a study that the reader has all of, `whole` also for one whose details are being read again. `total` is at least
+   * what the host expects. `renewing`: how many of `arriving` are here and only have their header read again. A failure
+   * with `again` is one that StorageSource.tryAgain can do something about.
    */
   studyState() {
     const bySeries = new Map();
@@ -238,11 +248,14 @@ export class StudyCatalog {
     const all = this._tally(this.entries.values());
     const listed = this.listing === "complete";
     const done = (tally) => this.known && listed && !tally.arriving && !tally.failed;
+    // All here, but for details that are read again.
+    const whole = (tally) => this.known && listed && tally.arriving === tally.renewing && !tally.failed;
     const series = new Map([...bySeries].map(([uid, entries]) => {
       const tally = this._tally(entries);
-      return [uid, { ...tally, done: done(tally) }];
+      return [uid, { ...tally, done: done(tally), whole: whole(tally) }];
     }));
-    return { ...all, total: Math.max(all.total, listed ? 0 : this.expected.instances || 0), listing: this.listing, done: done(all), series };
+    const total = Math.max(all.total, listed ? 0 : this.expected.instances || 0);
+    return { ...all, total, listing: this.listing, done: done(all), whole: whole(all), series };
   }
 
   /** A key for "the same instances with the same content": of a series, or of some entries. */

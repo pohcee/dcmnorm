@@ -167,7 +167,7 @@ class StudyLink {
     this.source = source;
     this.studyUid = studyUid;
     this.handle = null;
-    this.catalog = new StudyCatalog(studyUid);
+    this.catalog = new StudyCatalog(studyUid, this._catalogOptions());
     this.waiters = new Set();
     this.hinted = -1; // the highest revision an event told of
     this.lost = false;
@@ -448,20 +448,32 @@ class StudyLink {
     this.sync();
   }
 
+  // A storage written for contract 1.0 isn't asked again for what it failed for good: it may not know to answer.
+  _catalogOptions() {
+    const [major, minor] = String((this.source.storage && this.source.storage.contract) || "").split(".").map(Number);
+    return { asksAgain: major > 1 || (major === 1 && minor >= 1) };
+  }
+
   // The reader's "Try again", of a series or of the whole study: what the viewer failed on is asked for now and not
-  // with the next poll, and is on its way until it fails again. -> how many.
+  // with the next poll, and is on its way until it fails again. What the host failed for good is named once more in
+  // demand, until the host answers (docs/viewer-host-contract.md section 4). -> how many.
   tryAgain(series) {
     const { catalog } = this;
     const failed = [...catalog.entries.values()].filter((e) => (!series || e.state.series === series) && catalog.stateOf(e).state === "failed" && catalog.canTry(e));
     if (!failed.length) return 0;
     for (const entry of failed) {
+      this._news.failed.add(entry.sop);
+      if (entry.state.bytes === "failed") {
+        entry.askAgain = true;
+        continue;
+      }
       Object.assign(entry, { trouble: null, undecoded: null, retry: true, lookAgain: 0 });
       if (entry.headerTrouble) Object.assign(entry, { headerTrouble: null, headerRetry: true, headerMisses: HEADER_MISSES });
       if (!entry.dicom && !entry.headerIn && !this._asking) entry.dicomAsked = false;
-      this._news.failed.add(entry.sop);
       if (!entry.record) this._news.layout = true;
     }
     this.source._forget(this);
+    this.source._demand.again();
     this._news.any = this._news.urgent = true;
     this._askLater = false;
     this._after();
@@ -927,7 +939,7 @@ class StudyLink {
     this.waiters.clear();
     this.prepared.close();
     for (const held of [this._indexes, this.wanted, this.wantedSeries, this.awaited]) held.clear();
-    this.catalog = new StudyCatalog(this.studyUid);
+    this.catalog = new StudyCatalog(this.studyUid, this._catalogOptions());
     this._news = this._noNews();
   }
 }
@@ -1822,6 +1834,9 @@ export class StorageStudySource extends WasmStudySource {
     link.wantedSeries = new Set(items.filter((i) => i.series && i.priority !== "next").map((i) => i.series));
     const isToCome = (entry) => entry.state.bytes !== "complete" && !isOver(catalog.stateOf(entry));
     const toCome = items.filter(({ sop, series }) => (sop ? !catalog.entries.has(sop) || isToCome(catalog.entries.get(sop)) : catalog.seriesEntries(series).some(isToCome)));
+    // What the reader asked to be tried again, shown or not: once more, until the host answers.
+    const named = new Set(toCome.map((item) => item.sop));
+    for (const entry of catalog.entries.values()) if (entry.askAgain && !named.has(entry.sop)) toCome.push({ sop: entry.sop, priority: "interactive" });
     for (const { sop, frames: [at, count] = [], priority } of toCome) {
       const entry = priority === "interactive" && sop ? catalog.entries.get(sop) : null;
       if (entry) for (const name of this._late({ entries: [{ entry, frames: at === undefined ? null : Array.from({ length: count }, (_, i) => at + i) }] })) link.awaited.add(name);
