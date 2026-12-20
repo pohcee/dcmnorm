@@ -372,6 +372,60 @@ test("a header that comes after the study was opened is no correction", async ()
   v.close();
 });
 
+test("a PET whose file has no Units: the exact mean of the shown image is saved, also over a lossy one", async () => {
+  const pet = { ...PET, units: undefined };
+  const v = await viewer({ patch: asPet(pet) });
+  v.add({ id: "r", type: "rect", sop: SOP().ct1, series: SER().ct });
+  await v.SS.save();
+  assert.equal(textsOf(v).r, "16.0 mm²");
+  const unsaved = () => v.SS.state().dirty.measurements;
+  look(v, "r", 50);
+  assert.equal(unsaved(), 1);
+  await v.SS.save();
+  assert.match(textsOf(v).r, /mean 50\.0+$/);
+  assert.equal(unsaved(), 0);
+  // Saved while the numbers were lossy, then exact ones.
+  v.store.update("r", { points: [[1, 1], [6, 6]] });
+  v.store.update("r", { stats: { ...STATS(47).stats, approximate: true }, statsState: "ok" }, { silent: true });
+  await v.SS.save();
+  assert.match(textsOf(v).r, /mean 47\.0+$/);
+  look(v, "r", 50);
+  assert.equal(unsaved(), 1);
+  await v.SS.save();
+  assert.match(textsOf(v).r, /mean 50\.0+$/);
+  assert.equal(unsaved(), 0);
+  v.close();
+});
+
+test("whether a header is all there is the source's to say, where it can: one without Units can be, one with them needn't be", async () => {
+  const pet = { ...PET };
+  const v = await viewer({ patch: asPet(pet) });
+  v.add({ id: "r", type: "rect", sop: SOP().ct1, series: SER().ct });
+  look(v, "r", 50);
+  await v.SS.save();
+  const label = textsOf(v).r;
+  v.store.update("r", { stats: null }, { silent: true });
+  const drafted = () => v.MS.workspaceRecords()[0].label;
+  let headed;
+  v.source.instanceState = () => ({ state: "complete", headed });
+  for (const changes of [{ units: undefined }, { weight: "100" }]) {
+    Object.assign(pet, PET, changes);
+    await v.studyStore.reloadStudyMetadata();
+    headed = false;
+    assert.equal(drafted(), label, JSON.stringify(changes));
+    headed = true;
+    assert.equal(drafted(), without(label), JSON.stringify(changes));
+    const { studyArrival } = globalThis.DV;
+    globalThis.DV.studyArrival = { isBehind: () => true, isCorrected: () => false };
+    try {
+      assert.equal(drafted(), label, "it is here, but not in the study's metadata yet");
+    } finally {
+      globalThis.DV.studyArrival = studyArrival;
+    }
+  }
+  v.close();
+});
+
 // Saved objects with other measurement records in them.
 const altered = (objects, alter) => objects.map((o) => {
   const dataset = structuredClone(o.dataset);

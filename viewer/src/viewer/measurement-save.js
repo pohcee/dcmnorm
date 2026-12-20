@@ -460,11 +460,20 @@
 
   const textKey = (id, token) => `${Versions.rootOf(id)}\n${token}`;
 
-  // Whether `md` is the image's header: until that is here the study lists the image with a part of it, without these.
-  function isHeader(md) {
-    const modality = md && firstString(md.Modality);
+  // Whether `md` is all of the image's header: until that is here the study lists the image with a part of it. The source knows
+  // (StudySource.instanceState's headed). Of one that doesn't say it, a part has no Modality, or is a PET's without Units:
+  // a PET whose file has none then counts as a part for good.
+  function isWhole(md, studyUid, sopUid) {
+    if (!md) return false;
+    const source = ctx && ctx.source;
+    const state = source && typeof source.instanceState === "function" ? source.instanceState(studyUid, sopUid) : null;
+    if (state && typeof state.headed === "boolean") return state.headed && !(DV.studyArrival && DV.studyArrival.isBehind(studyUid, sopUid));
+    const modality = firstString(md.Modality);
     return !!modality && (modality !== "PT" || !!firstString(md.Units));
   }
+
+  // Enough of a header to say what exact numbers of the shown image are, or a length.
+  const isHeader = (md) => !!(md && firstString(md.Modality));
 
   // What `record` reads now can be told: its image is here, and its numbers are exact.
   function isCertain(record, md) {
@@ -510,7 +519,7 @@
     if (studyArrival && studyArrival.isCorrected(record.studyUid, record.sopUid)) return false;
     const mark = made && made.content && contentOf(record);
     if (mark && mark !== made.content) return false;
-    if (!isHeader(md)) return true;
+    if (!isWhole(md, record.studyUid, record.sopUid)) return true;
     const now = unitOf(md);
     const then = made || (ctx && ctx.units.get(record.sopUid));
     if (then && (then.factor !== now.factor || then.unit !== now.unit)) return false;
@@ -549,7 +558,7 @@
     for (const series of (ctx && metadata && metadata.series) || []) {
       for (const inst of series.instances || []) {
         const sop = inst && firstString(inst.SOPInstanceUID);
-        if (sop && !ctx.units.has(sop) && isHeader(inst)) ctx.units.set(sop, unitOf(inst));
+        if (sop && !ctx.units.has(sop) && isWhole(inst, ctx.studyUid, sop)) ctx.units.set(sop, unitOf(inst));
       }
     }
   }
