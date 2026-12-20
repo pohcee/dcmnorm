@@ -539,7 +539,7 @@ function describeRemainderPart(instances) {
 
 // ---- Superseded viewer results ----
 // A key image note or measurement GSPS written from a user's working set carries JSON in the creator's element (0099,xx11) {v: 1, user, set,
-// supersedes: [SOP UIDs], empty?}. The newest of a set is what counts: objects it supersedes stay in the archive but are not
+// supersedes: [SOP UIDs], empty?}. What one supersedes stays in the archive but is not
 // shown, and neither is an empty one (a tombstone: everything was removed). Only that user's own objects can be superseded:
 // a target must be marked with the same user (or be a measurement GSPS of that user from before the marker); a KOS of
 // another user or another system is never hidden, whatever a marker lists.

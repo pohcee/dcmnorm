@@ -40,6 +40,8 @@ Tests:
 - `npm test`: the node tests.
 - `npm run test:ui`: the Playwright tests, in Chromium.
 - `DV_UITEST_SITE=dist/site npm run test:ui`: the Playwright tests against a built site.
+- `DV_UITEST_CPU_THROTTLE=4 npm run test:ui -- ...`: the pages run with their CPU slowed down 4 times (Chromium's CPU
+  throttling), to bring out what depends on timing.
 - `DV_CONFORMANCE=all npm run test:ui -- test/ui/conformance.spec.js`: the conformance suite over every right and every
   faulty storage there is, each with every case (6 to 9 minutes). Without the variable a run has the right storages, each
   with the cases that its habit can touch, and each fault that the viewer is needed to find, with its own case. No workflow
@@ -95,7 +97,7 @@ session.contract        // "1.0": the host contract (major.minor) this viewer im
 session.on("layout-changed", (state) => {});   // -> a function that takes the listener off (see "Layout")
 session.layout, session.windows                // see "Layout" and "More than one screen"
 session.configure({ dateFormat: "MM/DD/YYYY" });   // changes the config while the viewer runs
-await session.close();  // closes the viewer (decode workers ended, listeners removed) and leaves the element empty; -> true, or false when an extension objected and the reader stays (close({ ask: false }) asks nobody)
+await session.close();  // closes the viewer (decode workers ended, listeners removed) and leaves the element empty; -> true, or false when work isn't saved or an extension objected and the reader stays (close({ ask: false }) asks nobody)
 ```
 
 `mount` builds the markup and loads the styles, the scripts, the workers, the wasm module, the fonts and the images, all
@@ -355,14 +357,43 @@ interface StudySink {
   kind: string;             // "directory" | "download" | the host's own
   capabilities: ReadonlySet<StoredObject["kind"] | "draft">;
   store(objects: StoredObject[], opts?: { supersedes?: string[]; signal?: AbortSignal; sameSave?: boolean })
-    : Promise<{ stored: string[]; failed: { sopInstanceUid: string; error: string }[] }>;
+    : Promise<{ stored: string[]; queued?: string[]; failed: { sopInstanceUid: string; error: string }[] }>;
+  onStatus?(listener: (s: { sopInstanceUid: string; state: "stored" | "failed"; error?: string }) => void): () => void;
   saveDraft?(studyUid: string, draft: unknown | null): Promise<void>;   // null removes it
   loadDraft?(studyUid: string): Promise<unknown | null>;
 }
 ```
 
-- `store()` never rejects. Each object is either in `stored` (its SOP Instance UID) or in `failed`, with a reason the
-  status line shows.
+- The viewer writes the draft with the objects in it before it calls `store()`, and gives `store()` copies of the bytes: the sink may
+  transfer them. A study closed while `store()` runs takes the answer into its draft.
+- `store()` never rejects. Each object is in `stored` (its SOP Instance UID), in `queued`, or in `failed`, with a reason the
+  status line shows. One that is in none of them counts as failed.
+- `queued`: safe on this computer, not at the server yet. Any kind of object can be. It counts as saved and is in the study at
+  once; the bar says "Saving..." until it is settled, and closing the viewer doesn't ask about it.
+  - With `onStatus`, only what that says settles it in the session in which it was sent, so a storage may list an object before
+    the server has it. Without it, the object is settled when the host's `storage` lists the same SOP Instance UID. A host with
+    neither (a `source` that doesn't say what its storage has) leaves the bar at "Saving..." until the study is opened again and
+    has it.
+  - **A host with `onStatus` tells each new listener, at once, the state of every object it still knows for the open study, the stored
+    ones too.** The viewer can't know otherwise what happened while none was open.
+  - When the study is opened again, a queued object that the storage lists is shown as stored, without "Saving...". With `onStatus`
+    that isn't the last word: its bytes stay in the draft, and a later `"failed"` makes it unsaved again. They go on `"stored"`, when
+    a later save supersedes the object, or after 7 days (a `"failed"` in the session in which the 7 days ended still counts). One that
+    the storage doesn't list is still "Saving...".
+  - An object that failed is never settled by a list. If the host has no `onStatus` and its storage lists the object all the
+    same, the bar says so, and the reader saves it again or discards it.
+  - `"failed"`: the bar says "Not saved:" and the `error`, which the reader reads, and the object is unsaved work again. Save
+    gives `store()` **the same object with the same SOP Instance UID**, so that it isn't there twice if it did arrive: a sink
+    must take an object that it has had before. If the reader changed the work meanwhile, a new object goes instead, whose
+    marker supersedes the failed one and what that was to supersede.
+  - A status may come before `store()` has answered, more than once, and for an object of an earlier session. `"stored"` is the
+    last word on an object: a `"failed"` after it is ignored. One for an object of a study that
+    isn't open changes nothing on the page; if it was closed in this session, its draft.
+    A failure of another user's object goes into that user's draft, who sees it when they open the study.
+  - What the host says counts whatever the clock says: `"failed"` beats a draft's "queued", also one from a computer whose clock is
+    ahead. Only a later `store()` of the same object is newer than its failure.
+  - Until it is settled the draft has the object (see [Saving](#saving)), so `saveDraft` should be there too: with it, what
+    failed while the viewer was closed is offered again the next time.
 - `capabilities` is a set, tested with `sink.capabilities.has("kos")`. A kind the sink lacks hides its UI: no `kos`, no
   key images; no `sc`, no Save as DICOM; no `reg`, no "Save registration to study" (unless the host has a
   `registrationStore`); no `sr`, no Report tab; no `pdf`, no "Also save a PDF".
@@ -388,7 +419,12 @@ plugin the viewer keeps the name the user types in localStorage (`dv-identity-na
 **The source after a save.** The viewer hands what it stored to the source through `source.addObjects(storedObjects)`
 when `source.can("addObjects")` (the built-in local source does), then re-reads the study's metadata, so the new objects
 show at once. `addObjects` resolves to `{added: [sop], skipped: [{sopInstanceUid, reason}], failed: [{sopInstanceUid,
-reason}]}`; a stored object it skips as `other_study` is named on the status line. A host source without it shows the
+reason}]}`; a stored object it skips as `other_study` is named on the status line. Over a host's `storage` the source asks for
+the study's changes first; an object that the storage doesn't list yet is shown from the viewer's own copy until the storage
+reports the same SOP Instance UID. The storage's file then takes the copy's place: the object is never there twice, and it
+isn't gone in between. What the reader discards is given to the source's `dropObjects(studyUid, sops)`, which both built-in sources
+have. Only the object's own study gets it, and it goes with the study when that is closed or taken back. A
+host source without `addObjects` shows the
 objects the next time the study is opened. Saving still works meanwhile: the viewer remembers what it stored in the
 session, so the Save button settles after a save and the next save supersedes the previous one.
 
@@ -401,10 +437,14 @@ directly, though: the function you read is the assigned one alone, so a direct c
 
 **Save button.** With a sink, the top bar shows Save with a count of unsaved changes (see [Saving](#saving)). Its menu
 shows who is saving ("Saving as Ana · Change…", asked in the name dialog; no "Change…" for a host `identity` plugin
-without `set()`) and, after a refused save to a folder, "Download instead". While a save runs, the button and the menu's
+without `set()`), after a refused save to a folder "Download instead", and "Discard 1 object that could not be stored…" (asked
+again first, with what is known: that it is nowhere else, that it may have arrived, or that the storage lists it) for an image, a
+registration or a host's own object that failed on its way to the server; it leaves the study at once. While a save runs, the button and the menu's
 items are `aria-disabled`. Changing the name makes the previous user's saved records read-only, so they are never saved
 again under the new name. After a download the bar says to add the files to the study folder. With `sink: null`, or a host
-`source` without a `sink`, the button is not shown.
+`source` without a `sink`, the button is not shown. Beside it the bar says "Saving..." while something is on its way to the
+server, and "Not saved:" with the reason when it didn't get there. The bar is on the viewer's own page: the windows on other
+screens have neither the button nor this.
 
 **Other calls.**
 - `DcmnormViewer.session` is the running session, or `null`.
@@ -529,9 +569,11 @@ What the viewer doesn't take from a host:
 When a study is `revoked`, the one opened or a prior, the session ends: in the event itself the element is emptied, the
 windows on other screens are blank, the documents window is empty and closes, the workers are ended (with them every
 open file) and the textures dropped; then `closed` is told, with the reason. Nothing of the study can be seen any more
-when a panel's `unmount()` is called. No extension is asked whether the reader may leave. The viewer itself says nothing
-of it, so what a reader is told after `storage-cleared` (nobody was denied anything) is the host's to say. If the study
-is opened again, `open()` decides:
+when a panel's `unmount()` is called. Nobody is asked whether the reader may leave, no extension and not the reader. What
+wasn't saved is in the draft: the last change of it may reach the sink's `saveDraft` just after `closed`, and nothing else of
+the study is written. Whether drafts outlive a study that was taken back is the host's to decide; one that is deleted stays
+deleted, as a later `onStatus` only changes a draft that is there. The viewer itself says nothing of it, so what a reader is
+told after `storage-cleared` (nobody was denied anything) is the host's to say. If the study is opened again, `open()` decides:
 
 - `DV_ACCESS_DENIED` or `DV_STUDY_NOT_FOUND`: `opened` is rejected with it and the page has the host's message and nothing
   of the study. A prior's pane says "The prior study can't be shown: ..." with the host's message. Neither is asked for
@@ -1080,7 +1122,9 @@ browser's copy, cut, paste and select all. When
 the list is empty. `view.open` shows only studies that are in the series list: for any other, another patient's above
 all, it answers false.
 
-**Closing.** `session.close()` asks the extensions first and resolves with false when the reader stays. "Open..." asks only
+**Closing.** `session.close()` asks the extensions first, and the reader when work isn't saved or an extension objects; it
+resolves with false when the reader stays. The question says how many changes aren't saved and whether a draft keeps them; what
+is on its way to the server is safe, and isn't asked about. "Open..." asks about unsaved work only when no draft can keep it, and only
 what is there for `"change-study"`: an extension with something to lose needs both. The question is above every other
 dialog, the page's too, and while it stands only it can be used on that page. `session.close({ ask: false })` asks nobody, and takes a
 question that stands away: for signing out. Neither is anybody asked when the browser closes the page; for that the page
@@ -1281,14 +1325,15 @@ two segments come from the data. An existing file is never overwritten; the one 
 which is not a DICOM file and is what a failed earlier write can leave.
 
 **Drafts.** Work not saved yet is kept in localStorage under `dv-draft-v2:<StudyInstanceUID>` and restored when the same
-study opens again. Each user's work is kept under their own name (`{v: 2, users: {<user key>: {parts, changedAt, previousReport?, downloaded?}}}`,
-where `<user key>` is the identity's `(id || name).toLowerCase()`: an identity with an `id` is kept under its id),
-so several people can leave unsaved work on one study in the same browser. A draft holds, per part: your measurements (with the
-objects they were saved in), the key image list and its title, and the Report tab's text, measurement choice and PDF box;
-plus `downloaded: true` after a download. Your part of it is removed once everything is saved into the study. A draft over
-about 2 million characters, or one the browser's storage can't take, is not kept and the status line says so; the work
-stays on the page. You only ever see your own draft: another user's unsaved work is not shown, never saved under your name,
-and stays for them. Unsaved work is never copied from one name to another and never overwritten:
+study opens again. Each user's work is kept under their own name (`{v: 2, users: {<user key>: {parts, changedAt, gone?,
+previousReport?, downloaded?}}}`, where `<user key>` is the identity's `(id || name).toLowerCase()`: an identity with an
+`id` is kept under its id), so several people can leave unsaved work on one study in the same browser. A draft holds, per
+part: your measurements (with the objects they were saved in), the key image list and its title, and the Report tab's text,
+measurement choice and PDF box; plus `downloaded: true` after a download. Your part of it is removed once everything is
+saved into the study. A draft over about 2 million characters, or one the browser's storage can't take, is not kept and the
+status line says so; the work stays on the page. You only ever see your own draft: another user's unsaved work is not shown,
+never saved under your name, and stays for them. Unsaved work is never copied from one name to another and never
+overwritten:
 - Changing the name in the Save menu moves the previous name's unsaved work into that name's draft and takes it off the
   page (their saved measurements stay, read-only), but only once that draft has been written. If it can't be written (no
   draft storage, storage full, the draft too large), their measurements stay on the page, read-only, and the status line
@@ -1313,38 +1358,109 @@ and stays for them. Unsaved work is never copied from one name to another and ne
   be made, every draft write keeps that part's last stored copy, so an older copy of her own work stays rather than none.
 - Work done before any name is known is kept apart (under `""`). When a name is given, it moves into that name's draft and
   the unnamed draft is removed.
-- If that name already has a draft, the two are merged, not replaced. Measurements are merged one by one, by id: an unsaved
-  edit always beats an unedited copy of the same measurement, and of two unsaved edits the one changed last wins. The key
-  image lists are combined. The report text is the one whose report was edited last (every edit, typing included, counts);
-  if the two unsaved texts differ, the other is kept in the draft as `previousReport` and the status line says an earlier
-  unsaved version was kept. When earlier unsaved work is brought in, the status line says how much; a Save that brings it
-  in stores nothing, so it can be checked first, and the next Save stores it.
+- If that name already has a draft, the two are merged, and no clock says which copy replaces another. Every unsaved
+  measurement, key image and report text names the version it was made from (`hist`: a short hash of what each earlier
+  state said, so the saved objects need nothing new), and a deletion is a record of its own that names the version it
+  deleted (`gone`). One rule decides, for the stored objects, other windows' drafts and this window's own: a version
+  that another one was made from is replaced by it; two that were made from the same one are two versions (of a
+  measurement: both are shown, marked, below); two that say the same are one. A deletion hides the version it names and
+  those that one was made from, never another one, and nothing is ever taken for deleted because a copy lacks it. The
+  key image lists are combined in the same way. Of two report texts that don't know of each other, the one edited last
+  is in the fields and the other is kept in the draft as `previousReport`; the Report tab shows it above the fields,
+  with **Use this text**, **Keep mine** and **Join both** (see Reports from two places, below), and no report is saved
+  before the reader has chosen. When earlier unsaved work is brought in, the status line says how much; a Save that
+  brings it in stores nothing, so it can be checked first, and the next Save stores it. A draft of an earlier viewer,
+  without `hist`, is read so that it shows too much rather than too little: two copies that differ are two versions.
 - A merge never cuts the key image list. When two lists together come to more than 200 key images (the most one key
   image note holds), the draft keeps them all, the Key images section and the status line say how many there are, and
   saving the key images is refused until the list has at most 200. Marking a new key image past 200 is refused.
 - Two tabs of the same browser may have the study open. Each draft write reads the stored draft, merges and writes it
-  under an exclusive Web Lock (`navigator.locks`) named `dv-draft-v2:<StudyInstanceUID>`, so two writes never interleave.
-  What another tab wrote into your entry since this tab last wrote it is merged in record by record, as above; what
-  this tab removed since stays removed, and another tab's unchanged copy of it does not bring it back (an edited copy is
-  that tab's work and is kept). An earlier report version is kept in `previousReport` once, however often the same
-  conflict is merged. Without Web Locks, or when the lock is refused or not granted within 10 seconds
-  (another tab's write that never finishes), the draft is written as before, without a lock.
+  under an exclusive Web Lock (`navigator.locks`) named `dv-draft-v2:<StudyInstanceUID>`, so two writes never
+  interleave. What another tab wrote into your entry since this tab last wrote it is merged in record by record, as
+  above: what one tab deleted stays deleted, and another tab's copy of the version it deleted does not bring it back (a
+  later version, made there, is that tab's work and is kept). A tab whose copy is what another tab changed or deleted
+  takes that over when it next writes the draft and before it saves, and its status line says so; a tab that saves goes
+  on from the versions it took over, so a later save of either tab doesn't bring back what was changed or deleted.
+  Without Web Locks, or when the lock is refused or not granted within 10 seconds (another tab's write that never
+  finishes), the draft is written as before, without a lock.
+
+Deletions are remembered for 7 days, for a viewer that still has what was deleted, and so is the history of a saved
+version that the study alone can't tell (a state of it that was only ever in a draft). An entry may have nothing but
+those (`gone`, and `parts` empty): that is no unsaved work, nothing is said of it, and it goes when the study is next
+opened after the 7 days.
 
 A draft written before drafts were kept per user (`dv-draft-v1:<StudyInstanceUID>`) is still read, as the work of the
 user it names (or, naming nobody, of whoever opens the study next), and moves to the new key on the next write. If that user
 already has a per-user draft, the two are merged as above. An older
 viewer tab still open reads and writes only that old key, so it can't replace or remove the per-user drafts.
 
+A draft also has what is given to the sink: `outbox`, the objects themselves with what is known of them, from before `store()` is
+called (`n` says which sending of the object it is, so that two tabs or computers with one draft agree on what is newest), and `clean`,
+the parts that are in it only as they were sent. They go when the objects are settled. When the study is opened
+again:
+
+- A queued object that the study has is shown as stored; its bytes may stay a while (see [Sinks](#sinks)). One that it doesn't have
+  is shown from the draft and is still "Saving..."; since the host may have lost it meanwhile, the next Save gives it to the sink
+  again.
+- One whose `store()` had not answered when the page went is there if the study has it. Else it is unsaved, and Save sends the same
+  object: "Not saved: ... the viewer was closed before it was known whether it arrived". Where another tab is still sending it, that
+  goes once the answer is in the draft.
+- One that failed is offered for saving again, also when the study has it.
+- A part that is there only as it was sent never hides newer work: if you changed or deleted it on another computer meanwhile,
+  the study's newer version is shown. If that one didn't know of what is on its way here, both are shown, as unsaved, and the next
+  save replaces both (of a report, the reader chooses first, as below).
+
+If the draft is too large with the objects, this page's images, registrations and a host's own objects are left out first, then the
+others, whose measurements, key images and text are in the draft anyway. If one that is in no draft is on its way, or no draft can be
+written at all, the save goes on and the status line says to keep the viewer open until it is saved. A `saveDraft` or `loadDraft` that
+doesn't answer is waited for at most 5 seconds: the save goes on and ends, and the status line says that no copy is kept on this
+computer. What the store does when it answers later still counts. A draft of a newer version of the viewer (`v` above 2) is neither read, replaced nor
+removed: the status line says so, and unsaved work lasts only for the page.
+The status line says "Saved" only once the whole save is done, the draft written last included: from then on closing the
+viewer asks nothing about that save.
+
 **Who saved it.** Each object carries the user's name (see Identity above) in the private block that DICOM keeps for the
 writer: creator `DCMNORM VIEWER` at `(0099,0020)`, so the records are at `(0099,2010)` and the supersede marker at
 `(0099,2011)`, both UT JSON. Readers find the block through the creator, never by slot. Measurements of other users are
-shown read-only. Changing the name in the Save menu makes the previous user's records read-only, so they are never saved
-again under the new name; a name confirmed while a save runs takes effect when that save is done.
+shown read-only; those whose object has been replaced leave an open view when the study's new object comes in. What another
+application wrote (a presentation state without that creator) is drawn as graphics, read-only: it is never unsaved work, and
+nothing saved here supersedes it. Changing the name in the Save menu makes the previous user's records read-only, so they
+are never saved again under the new name; a name confirmed while a save runs takes effect when that save is done.
 
 **Supersession. Nothing is ever deleted.** A new save of the same kind (and, for measurements, the same image series)
 supersedes your previous one through the marker: the old file stays in the folder, and the viewer (and any reader that
 honours the marker) stops showing it. Removing every measurement of a series saves an empty "tombstone" object over the
 old one. Only your own objects are superseded, never another user's.
+- **What is in force** is said by the markers alone, never by a time: an object that another one of the same person names is
+  not, even if the one that names it says it is older (a computer's clock may have gone back). A tombstone hides what it
+  names, and nothing else.
+- **Measurements saved from two places.** Two computers that didn't know of each other each leave an object for the same
+  series. All of them are in force, and all their marks are shown, to you and to others. You are told once ("Measurements of
+  two saves are shown together"), they count as unsaved, and the next save replaces them all with one object. Opening the
+  study saves nothing.
+- **One measurement in two versions.** The same measurement in several of them is shown once if it is the same in all,
+  or if one was made from the other (changed in one save, unchanged in the other: the changed one). If it was changed in
+  both, each version is shown, marked "one of 2 versions" in the measurement's list, in Findings and in the Report tab.
+  Delete one, or keep both: a save keeps what is shown. Neither is ticked for the report by itself until you choose; a
+  report with both says by each that it is one of 2 versions of one measurement.
+- **Deleted in one place, kept in another.** A measurement or key image whose deletion was saved stays deleted, also
+  where an object of another save that didn't know of the deletion still has it unchanged (two computers, one deleted
+  it): keeping a mark is no decision about it. One that the other save changed is a version the deletion doesn't name,
+  and is shown.
+- **Key images and registrations from two places.** The newest is shown. The status line says once that there is more
+  than one, and the next save replaces them all (Save is possible for that alone).
+- **Reports from two places.** A text of your report that the one in the fields doesn't know, saved from another
+  computer or in another window's draft, is shown above the fields with when it was saved; nothing is saved or
+  superseded before you have chosen: **Use this text** puts it in the fields, **Keep mine** keeps the fields as they
+  are, **Join both** puts it under what the fields have. Then the next save replaces both. **Save report** reads the
+  study first: a text the study has already (another window saved it) is taken over and not stored a second time, and a
+  different one is shown to choose from before anything is stored. A report is saved only when it was edited in this
+  window: Save in a window where the report wasn't touched (a draft restored, say) leaves the report out and the status
+  line says so; **Save report** in the Report tab saves it. The viewer's own report SRs are never signed
+  (VerificationFlag `UNVERIFIED`); a report it didn't write, signed or not, is never superseded, and one of yours only
+  once you have seen it.
+- A save of measurements, key images, a report or a registration never replaces one that you have not been shown or told
+  of yet (it came in a moment ago).
 - A series whose images need different Modality LUTs is saved as one object per group. An old object is superseded only
   when every new object holding its records was stored: if one fails, the old one stays shown, its records stay unsaved,
   and the next save supersedes it. An old object whose records now fall into several groups is superseded by one of those
@@ -1353,6 +1469,12 @@ old one. Only your own objects are superseded, never another user's.
   that object goes in the same call and the save is one download; it supersedes the old object only when every other
   group's object encoded. That relies on the download taking every object of the save, which holds for the viewer's own
   objects (see the sink's `kind` above).
+- While such a save is stored only in part, another reader (or another computer of yours) sees the parts that arrived in
+  force beside the old object, until the rest is stored. **Every object of a save for a series carries all that the save
+  deleted of that series** (`deleted` in its records: the measurement's id and the version deleted), so a mark deleted
+  in that save stays deleted for every reader whichever part arrived, without knowing how many parts the save has. A
+  deletion counts as saved once one object of its series in that save is stored. You see your own state, with "Saved 1
+  object; 1 failed", and the next save sends the rest.
 - A REG you saved shows as the saved registration. Editing the pair again enables Save, and the next save stores a new REG
   that supersedes it. Reset on your own REG hides it for this session only: it comes back the next time the study opens
   (nothing deletes the file).

@@ -73,7 +73,11 @@ export const sink: StudySink = {
   kind: "server",
   capabilities: new Set(["gsps", "kos"] as const),
   async store(objects) {
-    return { stored: objects.map((o) => o.sopInstanceUid), failed: [] };
+    return { stored: [], queued: objects.map((o) => o.sopInstanceUid), failed: [] };
+  },
+  onStatus(listener) {
+    listener({ sopInstanceUid: "1.2.3", state: "failed", error: "the disk is full" });
+    return () => {};
   },
 };
 

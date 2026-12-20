@@ -84,6 +84,33 @@ test("adds a saved object", async () => {
   source.close();
 });
 
+test("an added object that is given up leaves the study, what was opened stays", async () => {
+  const source = await openAlpha();
+  const list = async () => sopsOf((await source.wsRequest("studies.metadata", { studyInstanceUID: F.STUDY_A1 })).metadata).sort();
+  const before = await list();
+  const { obj, sop } = gsps(factsOf(F.STUDY_A1));
+  await source.addObjects([obj]);
+  source.dropObjects(F.STUDY_A1, [sop, before[0], "9.9.9"]);
+  source.dropObjects("1.2.3", [sop]);
+  assert.deepEqual(await list(), before);
+  assert.deepEqual((await source.addObjects([obj])).added, [sop], "and can be added again");
+  source.close();
+});
+
+test("the last object of its modality that is given up takes the modality from the study's summary", async () => {
+  const source = await openAlpha();
+  const modalities = () => [...source.studies().find((s) => s.studyUid === F.STUDY_A1).modalities].sort();
+  const before = modalities();
+  const [one, two] = [gsps(factsOf(F.STUDY_A1)), gsps(factsOf(F.STUDY_A1))];
+  await source.addObjects([one.obj, two.obj]);
+  assert.deepEqual(modalities(), [...before, "PR"].sort());
+  source.dropObjects(F.STUDY_A1, [one.sop]);
+  assert.deepEqual(modalities(), [...before, "PR"].sort(), "there is another one");
+  source.dropObjects(F.STUDY_A1, [two.sop]);
+  assert.deepEqual(modalities(), before);
+  source.close();
+});
+
 test("no id collision with the open index", async () => {
   const source = await openAlpha();
   const texture = (sop, frameIndex = 0) => source.wsRequest("studies.imageTexture", { studyInstanceUID: F.STUDY_A1, sopInstanceUID: sop, frameIndex });

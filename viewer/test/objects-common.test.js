@@ -129,11 +129,27 @@ test("latestOwn ties go to the higher InstanceNumber; sets are separate", () => 
   assert.deepEqual(r.map((x) => x.sop).sort(), ["b", "c"]);
 });
 
-test("latestOwn leaves out tombstones and superseded objects", () => {
+test("latestOwn leaves out tombstones and superseded objects, whatever their times say", () => {
   const tomb = meta(["S", [inst("a", 1, marker("ana", "kos", "2026-12-12T10:00:00Z")), inst("b", 2, marker("ana", "kos", "2026-12-12T11:00:00Z", { empty: true, supersedes: ["a"] }))]]);
   assert.deepEqual(C.latestOwn(tomb, "ana", "kos"), []);
-  const sup = meta(["S", [inst("a", 1, marker("ana", "kos", "2026-12-12T12:00:00Z")), inst("b", 2, marker("ana", "kos", "2026-12-12T11:00:00Z", { supersedes: ["a"] }))]]);
-  assert.deepEqual(C.latestOwn(sup, "ana", "kos"), []);
+  // The one that says it replaces the other is the later one.
+  const back = meta(["S", [inst("a", 1, marker("ana", "kos", "2026-12-12T12:00:00Z")), inst("b", 2, marker("ana", "kos", "2026-12-12T11:00:00Z", { supersedes: ["a"] }))]]);
+  assert.deepEqual(C.latestOwn(back, "ana", "kos").map((o) => o.sop), ["b"]);
+  // A tombstone hides what it names only.
+  const beside = meta(["S", [inst("a", 1, marker("ana", "kos", "2026-12-12T10:00:00Z")), inst("b", 2, marker("ana", "kos", "2026-12-12T11:00:00Z", { empty: true, supersedes: ["x"] }))]]);
+  assert.deepEqual(C.latestOwn(beside, "ana", "kos").map((o) => o.sop), ["a"]);
+});
+
+test("ownInForce: every own object of a set that nothing of the same person's names, tombstones left out", () => {
+  const m = meta(["S", [
+    inst("a", 1, marker("ana", "gsps:X", "2026-12-12T12:00:00Z")),
+    inst("b", 2, marker("ana", "gsps:X", "2026-12-12T10:00:00Z", { supersedes: ["a"] })),
+    inst("c", 3, marker("ana", "gsps:X", "2026-12-12T09:00:00Z")),
+    inst("d", 4, marker("ana", "gsps:X", "2026-12-12T13:00:00Z", { empty: true, supersedes: ["q"] })),
+    inst("e", 5, marker("bob", "gsps:X", "2026-12-12T13:00:00Z", { supersedes: ["c"] })),
+  ]]);
+  assert.deepEqual(C.ownInForce(m, "ANA", "gsps:").map((o) => o.sop), ["b", "c"]);
+  assert.deepEqual(C.ownInForce(m, "bob", "gsps:").map((o) => o.sop), ["e"]);
 });
 
 test("seriesUidFor and nextInstanceNumber", () => {

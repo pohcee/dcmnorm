@@ -27,7 +27,8 @@
 //   studyState(studyUid)       storage-index.js studyState(), or null for a study that isn't open
 //   instanceState(studyUid, sop)   storage-index.js stateOf(), and `headed`: its row is made of its current header, not only
 //                              of what the storage says (what a report says is in its header alone); `replaced` (only
-//                              when true): it has other bytes now, still to come (else what is to come was withdrawn or never came)
+//                              when true): it has other bytes now, still to come (else what is to come was withdrawn or never came);
+//                              `local: true` while the storage doesn't list it: the viewer saved it and shows its own copy (addObjects)
 //   changing(studyUid, sops, asked)   whether the host's latest word on these instances is yet to be applied, and when
 //   contentVersion(studyUid, seriesUid, sop?)  a text that changes when what was decoded from the instance is no longer its
 //                              content ("" until then; without studyUid: in whichever study it is); without sop: from the series, or when its list of instances changes
@@ -276,6 +277,27 @@ class StudyLink {
     return [...this.catalog.entries.values()].some((e) => !!e.record && !e.record.standIn && e.state.bytes !== "removed");
   }
 
+  // Until an object that the viewer saved has its row -> null, or why it has none (it is no part of the study then).
+  async localLaidOut(sop) {
+    const until = Date.now() + this.source.timing.answer;
+    while (!this.closed) {
+      const entry = this.catalog.entries.get(sop);
+      if (!entry) return "removed";
+      if (entry.record && !entry.record.standIn && entry.read !== "none") return null;
+      const { error } = this.catalog.stateOf(entry);
+      if (entry.local && (error || Date.now() >= until)) {
+        this.catalog.dropLocal(entry);
+        this.source._forget(this);
+        Object.assign(this._news, { any: true, layout: true });
+        this._tell();
+        return (error && error.message) || "unreadable";
+      }
+      if (!entry.local && error) return error.message;
+      await Promise.race([this.next({}), new Promise((resolve) => setTimeout(resolve, 100))]);
+    }
+    return "closed";
+  }
+
   // ---- the stored state --------------------------------------------------------------------------------------------------
 
   _heard(event) {
@@ -457,7 +479,7 @@ class StudyLink {
     this._layHeaders();
     this._readFiles();
     const { poll, idle } = this.source.timing;
-    const open = this.hinted > this.catalog.revision || this.catalog.listing !== "complete" || [...this.catalog.entries.values()].some((e) => e.state.bytes !== "removed" && (e.read !== "complete" || e.trouble || e.headerTrouble || e.headerStale || e.strange || e.state.bytes !== "complete"));
+    const open = this.hinted > this.catalog.revision || this.catalog.listing !== "complete" || [...this.catalog.entries.values()].some((e) => e.state.bytes !== "removed" && (e.read !== "complete" || (e.local && e.listed) || e.trouble || e.headerTrouble || e.headerStale || e.strange || e.state.bytes !== "complete"));
     if (!open) this._offerIndexes();
     // Only ever brought forward: what the poll tries again must not wait for the events to stop.
     const at = Date.now() + (open ? poll : idle);
@@ -829,7 +851,8 @@ class StudyLink {
       };
       (async () => {
         try {
-          look.readable = await this._ask(() => this.handle.readable(look.entry.sop));
+          const { local, sop } = look.entry;
+          look.readable = local ? { kind: "bytes", bytes: local, size: local.length } : await this._ask(() => this.handle.readable(sop));
           if (!look.readable || typeof look.readable !== "object") throw coded(STORAGE_FAILED, "the storage gave nothing to read");
         } catch (error) {
           look.error = error;
@@ -1829,7 +1852,7 @@ export class StorageStudySource extends WasmStudySource {
   instanceState(studyUid, sop) {
     const link = this._openLink(studyUid);
     const entry = link && link.catalog.entries.get(String(sop || ""));
-    return entry ? { ...link.catalog.stateOf(entry), headed: !!entry.record && !entry.record.standIn, ...(entry.exchanged ? { replaced: true } : {}) } : null;
+    return entry ? { ...link.catalog.stateOf(entry), headed: !!entry.record && !entry.record.standIn, ...(entry.exchanged ? { replaced: true } : {}), ...(entry.listed ? {} : { local: true }) } : null;
   }
 
   /**
@@ -1929,20 +1952,55 @@ export class StorageStudySource extends WasmStudySource {
     }
   }
 
-  /** Objects the viewer saved: the storage lists them as it does any other; this asks it to say so now. */
+  /**
+   * Objects the viewer saved. The storage is asked what it has first; one that it doesn't list (it may have it queued) is in its
+   * study at once from the viewer's own bytes, until the storage reports it. Resolves when they are laid out.
+   */
   async addObjects(objects) {
     const added = [];
     const skipped = [];
-    const links = [...this._links.values()].map((held) => held.link);
-    const of = (sop) => links.find((link) => link.catalog.entries.has(sop));
-    const list = (objects || []).map((o) => o && o.sopInstanceUid).filter(Boolean);
-    const before = new Set(list.filter(of));
+    const failed = [];
+    const links = [...this._links.values()].map((held) => held.link).filter((link) => link.catalog.known);
+    const entryOf = (link, sop) => {
+      const entry = link.catalog.entries.get(sop);
+      return entry && entry.state.bytes !== "removed" ? entry : null;
+    };
+    const of = (sop) => links.find((link) => entryOf(link, sop));
+    const list = [...new Map((objects || []).filter((o) => o && o.sopInstanceUid).map((o) => [o.sopInstanceUid, o])).values()];
+    const before = new Set(list.map((o) => o.sopInstanceUid).filter(of));
     await Promise.all(links.map((link) => link.sync()));
-    for (const sop of list) {
-      if (before.has(sop) || !of(sop)) skipped.push({ sopInstanceUid: sop, reason: before.has(sop) ? "present" : "other_study" });
-      else added.push(sop);
+    const laid = [];
+    for (const { sopInstanceUid: sop, studyUid, seriesUid, bytes } of list) {
+      const link = links.find((l) => l.studyUid === studyUid && !l.closed);
+      if (before.has(sop)) skipped.push({ sopInstanceUid: sop, reason: "present" });
+      else if (of(sop)) added.push(sop);
+      else if (!link || !seriesUid || !(bytes instanceof Uint8Array)) skipped.push({ sopInstanceUid: sop, reason: "other_study" });
+      else {
+        link._applied(link.catalog.addLocal({ sop, series: seriesUid, bytes }));
+        link._plan();
+        laid.push(link.localLaidOut(sop).then((reason) => (reason ? failed.push({ sopInstanceUid: sop, reason }) : added.push(sop))));
+      }
     }
-    return { added, skipped, failed: [] };
+    await Promise.all(laid);
+    return { added, skipped, failed };
+  }
+
+  /** Saved objects that the reader gave up: out of the study, unless the storage has them. */
+  dropObjects(studyUid, sops) {
+    const link = this._openLink(studyUid);
+    if (!link) return;
+    const entries = [...new Set(sops || [])].map((sop) => link.catalog.entries.get(String(sop))).filter((entry) => entry && entry.local && !entry.listed);
+    if (!entries.length) return;
+    for (const entry of entries) {
+      link.catalog.dropLocal(entry);
+      this._dropTextures(link, entry.sop);
+      link._news.failed.add(entry.sop); // whatever is shown of it goes at once
+      link._news.replaced.add(entry.sop);
+    }
+    this._forget(link);
+    Object.assign(link._news, { any: true, layout: true, urgent: true });
+    link._tell();
+    link._plan();
   }
 
   _revoke(link, reason) {

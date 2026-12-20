@@ -215,6 +215,26 @@ test("a superseded REG is not an edge", async () => {
   });
 });
 
+test("several REGs of one pair in force: the newest of each person is the edge, whatever order they are listed in", async () => {
+  const { latestOwn } = await import("../src/core/objects/common.js");
+  const before = globalThis.DVObjects;
+  globalThis.DVObjects = { latestOwn };
+  try {
+    for (const user of ["ana", "bob"]) {
+      await withPage({ sink: sinkOf("directory"), user }, async () => {
+        const two = [regInstance("2.25.72", { dx: 9, savedAt: "2026-12-12T11:00:00.000Z" }), regInstance("2.25.71", { dx: 5 })];
+        for (const list of [two, two.slice().reverse()]) {
+          const { registration, registry } = rig(studyWith(...list));
+          registration._readDicomRegistrations(registration._panes());
+          assert.equal(registry.getEdge(MOVING_FOR, FIXED_FOR).edge.meta.sopInstanceUid, "2.25.72");
+        }
+      });
+    }
+  } finally {
+    globalThis.DVObjects = before;
+  }
+});
+
 test("own REG then edit: Save is off while it is shown, on after an edit, and a re-read does not replace the edit", async () => {
   const calls = [];
   let rigged;
@@ -280,6 +300,13 @@ test("status copy by sink kind", async () => {
       assert.match(status[status.length - 1], re);
     });
   }
+  // One that the sink queued isn't at the server yet.
+  await withPage({ sink: sinkOf("host"), storeRegistration: async () => true, state: () => ({ status: "", statusSeq: 0, queued: 1 }) }, async () => {
+    const { registration, registry, moving, status } = rig();
+    registry.setEdge({ moving: MOVING_FOR, fixed: FIXED_FOR, matrix: FR.frTranslation([3, 0, 0]), source: "manual" });
+    await registration.saveToStudy(moving.controller);
+    assert.match(status[status.length - 1], /^Saving the registration/);
+  });
   // A failed store through the sink keeps the save controller's own message, set during this store (it names the failure).
   const page = { status: "Saved 1 object", statusSeq: 4 };
   const failing = async () => {

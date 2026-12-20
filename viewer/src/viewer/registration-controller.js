@@ -167,6 +167,12 @@ function frStudySave() {
   return (typeof globalThis !== "undefined" && globalThis.DVStudySave) || null;
 }
 
+// Whether something of the study is on its way to the server, queued by the session's sink: the registration just stored.
+function frStudySaveQueued() {
+  const save = frStudySave();
+  return !!(save && typeof save.state === "function" && save.state().queued);
+}
+
 // How many status lines the save controller has set (state().statusSeq), 0 when it has none.
 function frStudySaveStatusSeq() {
   const save = frStudySave();
@@ -676,10 +682,18 @@ class PaneRegistration {
       this._regStudies.set(studyUid, entry.metadata);
       const hidden = frSupersededSops(entry.metadata);
       const me = frCurrentUser();
+      const byUser = new Map(); // user -> the SOPs of their newest registrations
+      const newest = (user) => {
+        const O = globalThis.DVObjects;
+        if (!byUser.has(user)) byUser.set(user, O && typeof O.latestOwn === "function" ? new Set(O.latestOwn(entry.metadata, user, "reg:").map((o) => o.sop)) : { has: () => true });
+        return byUser.get(user);
+      };
       (entry.metadata.series || []).forEach((series) => (series.instances || []).forEach((instance) => {
         const reg = DV.frParseSpatialRegistration(instance);
         if (!reg || (reg.sopInstanceUid && (hidden.has(reg.sopInstanceUid) || this._regSeen.has(reg.sopInstanceUid)))) return;
         const user = frMarkerUser(instance);
+        // Of several of one pair that a person saved without knowing of each other, the newest counts.
+        if (user && !newest(user).has(reg.sopInstanceUid)) return;
         const own = !!(me && user === me);
         // Held back while the reader's edit of its pair is unsaved: read again once that is saved or gone.
         if (own && reg.edges.some((edge) => this._edited.has(DV.frPairKey(edge.moving, edge.fixed)))) return;
@@ -1328,6 +1342,7 @@ class PaneRegistration {
     const kind = sink && sink.kind;
     if (kind === "directory") return "Registration saved to the study's folder as a DICOM REG object.";
     if (kind === "download") return "Registration downloaded as a DICOM REG object: add it to the study folder to keep it with the study.";
+    if (frStudySaveQueued()) return "Saving the registration to the study as a DICOM REG object...";
     return "Registration saved to the study as a DICOM REG object.";
   }
 

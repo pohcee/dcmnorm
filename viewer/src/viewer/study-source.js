@@ -29,7 +29,8 @@
  *   sopUid, frameIndex?), demand(items), related(studyUid), on("studychanged" | "revoked", fn)
  *                                    optional, together (the storage source has them): a study that is still arriving
  *                                    (src/viewer/study-arrival.js). instanceState: {state, error?,
- *                                    headed}; headed false: what its metadata says isn't its current header
+ *                                    headed, local?}; headed false: what its metadata says isn't its current header;
+ *                                    local: the viewer saved it, and the storage doesn't list it (yet)
  *   kind                             "storage" (docs/viewer-host-contract.md section 2), "wasm" (local files; capabilities metadata, render, imageTexture, imageStackTexture,
  *                                    mprVolumeTexture, pdf, histogram, textureFirst, addObjects, wsi, register; also ready,
  *                                    selectPatient, studies, priors, close), or a registered kind such as "remote"
@@ -38,6 +39,9 @@
  *                                    reason: "present" | "other_study" | "duplicate"}] (a SOP already there, or an object of another patient or
  *                                    study); failed [{sopInstanceUid, reason}] (could not be indexed: broken or not DICOM). The caller then asks the
  *                                    StudyStore to reloadStudyMetadata(studyUid).
+ *   dropObjects(studyUid, sops)      optional (both have it): objects of addObjects that the reader gave up leave the study, but for those
+ *                                    that the storage has, or that were opened. A source without studyState: the caller then asks the
+ *                                    StudyStore to reloadStudyMetadata(studyUid)
  *   isVideo(studyUid, sopUid), videoStatus(studyUid, sopUid)
  *                                    optional (the WasmSource has them, with studies.videoInfo): a video that the source decodes itself, and
  *                                    what its stream says (docs/viewer.md "Video")

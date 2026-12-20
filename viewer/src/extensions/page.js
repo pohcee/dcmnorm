@@ -284,6 +284,13 @@ function cover(dialog) {
   for (const [name, value] of Object.entries(px)) dialog.style[name] = `${value / zoom}px`;
 }
 
+// What of the reader's work isn't saved, as a sentence, or "". Files are opened on the same page, where the draft of this
+// study is read when it comes back: only what no draft can keep is said then.
+function unsaved(moment) {
+  const save = globalThis.DVStudySave;
+  return save && typeof save.unsavedText === "function" ? save.unsavedText({ onlyLost: moment !== "close" }) : "";
+}
+
 // The question with the objections. -> Promise<boolean>: go on. In the top layer, so that it's above every dialog, the
 // viewer's, an extension's and the host's, and none of them has the keyboard. The focus is on the question and on none
 // of its buttons: a key that was meant for something else answers nothing.
@@ -294,7 +301,7 @@ function askReader(mine, moment, objections) {
   go.textContent = moment === "close" ? "Close anyway" : "Leave anyway";
   DV.byId("extension-ask-list").replaceChildren(
     ...objections.map(({ extension, reason }) =>
-      make(document, "li", "", `${extension}: ${cut(reason || "asks to stay.", MAX_REASON)}`),
+      make(document, "li", "", extension ? `${extension}: ${cut(reason || "asks to stay.", MAX_REASON)}` : reason),
     ),
   );
   return new Promise((resolve) => {
@@ -454,12 +461,12 @@ const api = {
 
   run,
 
-  /** Whether an extension wants to be asked before "close" or "change-study". */
-  asks: (moment) => !!session && session.registry.asks(moment),
+  /** Whether the reader may have to be asked before "close" or "change-study": unsaved work, or an extension that has a say. */
+  asks: (moment) => !!session && (!!unsaved(moment) || session.registry.asks(moment)),
 
   /**
-   * Asks them, and the reader when one objects. -> Promise<boolean>: go on. One question at a time: a second call has
-   * the first one's answer. A failure of the dialog keeps nobody here.
+   * Asks the extensions, and the reader when one objects or work isn't saved. -> Promise<boolean>: go on. One question at
+   * a time: a second call has the first one's answer. A failure of the dialog keeps nobody here.
    */
   before(moment) {
     const mine = session;
@@ -469,6 +476,8 @@ const api = {
       (async () => {
         try {
           const objections = await mine.registry.ask(moment);
+          const work = unsaved(moment); // as it is now: an extension may have saved it
+          if (work) objections.unshift({ reason: work });
           return session !== mine || !objections.length || (await askReader(mine, moment, objections));
         } catch (error) {
           warn(`the question before "${moment}" could not be asked: ${why(error)}`);

@@ -37,6 +37,7 @@ export const MARKUP = `
         <ul class="dropdown-menu dropdown-menu-right" role="menu" id="dv-save-menu">
           <li role="presentation"><a href="#" role="menuitem" id="dv-save-name">Set your name&hellip;</a></li>
           <li role="presentation"><a href="#" role="menuitem" id="dv-save-download" hidden>Download instead</a></li>
+          <li role="presentation"><a href="#" role="menuitem" id="dv-save-discard" hidden>Discard what could not be stored&hellip;</a></li>
         </ul>
       </div>
       <button type="button" class="btn btn-default btn-sm" id="local-btn-open" hidden title="Close these files and open others">
@@ -343,6 +344,9 @@ export const MARKUP = `
       </div>
       <!-- Report (src/viewer/report-tab.js): shown when the session can save an SR and the host has no reporting of its own. -->
       <div class="sidebar-pane report-tab" id="sidebar-pane-report" role="tabpanel" aria-labelledby="sidebar-tab-report" hidden>
+        <!-- Other unsaved or saved texts of the user's report that this one doesn't know, to choose from. -->
+        <div id="dv-report-others" class="report-tab-others" role="region" aria-label="Other texts of your report"
+          hidden></div>
         <label class="report-tab-heading" for="dv-report-findings">Findings</label>
         <textarea id="dv-report-findings" class="form-control input-sm" rows="8" spellcheck="true"></textarea>
         <label class="report-tab-heading" for="dv-report-impression">Impression</label>
