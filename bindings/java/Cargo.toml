@@ -25,7 +25,7 @@ ffmpeg-codec = ["dcmnorm/ffmpeg-codec"]
 ffmpeg-codec-linked = ["dcmnorm/ffmpeg-codec-linked"]
 
 [dependencies]
-dcmnorm = { path = "../..", default-features = false }
+dcmnorm = { path = "../..", default-features = false, features = ["render"] }
 dcmnorm-object = { path = "../../crates/dcmnorm-object" }
 # default-features = false: drops jni's own "invocation" feature (embedding/launching a JVM from
 # Rust), which this crate never does - it's always loaded INTO an already-running JVM via

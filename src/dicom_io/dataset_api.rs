@@ -1401,6 +1401,7 @@ mod tests {
         assert_eq!(error.kind, ApiErrorKind::UnsupportedTransferSyntax);
     }
 
+    #[cfg(feature = "render")]
     #[test]
     fn render_gives_raw_pixels() {
         let gray = render_source_frame(
