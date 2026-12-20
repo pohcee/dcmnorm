@@ -108,6 +108,8 @@ test("a disk that takes longer than a second to open a prepared asset's file: th
   });
   const results = await run(page, { only: [4, 5] });
   expect(failed(results)).toEqual([]);
+  // The delay was there.
+  expect(results.find((r) => r.id === 4).note).toMatch(/were read from their files: the prepared store didn't give them within a second/);
 });
 
 test("the suite finds a viewer that keeps its study", async ({ page }) => {
