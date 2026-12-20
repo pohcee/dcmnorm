@@ -75,6 +75,39 @@ test("planSeriesSave: unsaved -> in plan; saved with the same ids -> empty; a st
   v.close();
 });
 
+test("planSeriesSave: a saved record that reads otherwise now is a change, once that can be told", async () => {
+  const v = await viewer();
+  const { MS } = v;
+  const ser = SER();
+  const sop = SOP();
+  const index = MS.sopIndex(v.entry.metadata);
+  const metadataFor = (s) => index.get(s) || null;
+  const stats = { mean: 50, sd: 1, min: 0, max: 90, n: 4 };
+  const line = { ...v.add({ id: "a", sop: sop.ct1, series: ser.ct }), gsps: "9.9.1" };
+  const region = { ...line, id: "r", type: "rect", stats };
+  const labelOf = (r) => MS.toRequestMeasurement(r, metadataFor(r.sopUid)).label;
+  const pending = (r, label, more = [], given = metadataFor) => {
+    const texts = [label, ...more].map((text) => [`${r.id}\n${MS.tokenOf(r)}`, text]);
+    return MS.planSeriesSave([r], [{ sop: "9.9.1", save: "s", series: ser.ct, ids: [r.id], images: [], texts }], { metadataFor: given }).pending;
+  };
+  assert.match(labelOf(region), /mean 50\.0+ HU$/);
+  assert.equal(pending(region, labelOf(region)), 0);
+  assert.equal(pending(region, labelOf(region).replace(" HU", "")), 1);
+  assert.equal(pending(region, "other", [labelOf(region)]), 0, "another object of the save has it right");
+  assert.equal(pending(line, "9.9 mm"), 1, "a length needs no numbers of the image");
+  for (const unknown of [{ stats: null }, { stats: { ...stats, approximate: true } }, { outdated: true }]) assert.equal(pending({ ...region, ...unknown }, "other"), 0, JSON.stringify(unknown));
+  const { image } = MS.toRequestMeasurement(line, metadataFor(line.sopUid));
+  assert.equal(pending({ ...line, imageFacts: image }, "9.9 mm", [], () => null), 0, "its image isn't here");
+  const { studyArrival } = globalThis.DV;
+  globalThis.DV.studyArrival = { isBehind: () => true };
+  try {
+    assert.equal(pending(region, "other"), 0, "its header is read again");
+  } finally {
+    globalThis.DV.studyArrival = studyArrival;
+  }
+  v.close();
+});
+
 // ---- the controller -----------------------------------------------------------------------------------------------
 
 test("save stores one GSPS per series, adds it to the source, and the records come back saved and editable", async () => {

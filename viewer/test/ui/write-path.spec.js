@@ -1219,3 +1219,138 @@ test.describe("write path: what is on its way to the server", () => {
     await expect.poll(outbox).toEqual([]);
   });
 });
+
+// What a saved measurement reads now, beside the text that was saved for it. A PET region, as its SUV is by the weight in the
+// header of now, saved through a host's sink and opened as the presentation state that it became.
+test.describe("write path: a saved text that isn't true any more", () => {
+  const weigh = (kg) => ({ "00101030": { vr: "DS", Value: [String(kg)] } });
+  // `before`: the save writes the text as the viewer did before it wrote the unit and the SUV.
+  async function savedRegion(page, { before = false } = {}) {
+    await storagePage(page);
+    await page.evaluate(async (weight) => {
+      const s = window.__s;
+      const one = (vr, value) => ({ vr, Value: [value] });
+      const series = s.synthetic.uid(1, 4);
+      const image = s.synthetic.syntheticImage({ study: s.made.studyUid, series, sop: `${series}.1`, number: 1, seriesNumber: 4, levels: [200] });
+      s.pet = s.variant(image, {
+        ...weight,
+        "00080060": one("CS", "PT"), "00541001": one("CS", "BQML"), "00541102": one("CS", "ADMIN"),
+        "00540016": { vr: "SQ", Value: [{ "00181074": one("DS", "1000000") }] },
+      });
+      s.study.list([s.pet], {});
+      await s.arrive([...s.made.objects.map((o) => o.sop), s.pet.sop]);
+      s.given = [];
+      const sink = {
+        kind: "test", capabilities: new Set(["gsps"]), saveDraft: async () => {}, loadDraft: async () => null,
+        store: async (objects) => (s.given.push(...objects), { stored: objects.map((o) => o.sopInstanceUid), failed: [] }),
+      };
+      await s.open({ sink, stores: { identity: { current: () => ({ name: "Ana" }) } } });
+      s.show = async (is) => {
+        const { DV } = globalThis;
+        const entry = DV.studyStore.getEntry(s.made.studyUid);
+        await DV.viewportGrid.activateSeriesInPane(0, s.made.studyUid, entry.seriesList.findIndex(is));
+      };
+      await s.show((of) => of.seriesInstanceUID === series);
+      const metadata = globalThis.DV.findInstanceMetadataInStudy(globalThis.DV.studyStore.getEntry(s.pet.study).metadata, series, s.pet.sop);
+      s.store = globalThis.DV.studyStore.getMeasurementStore();
+      s.region = s.store.add({
+        type: "rect", space: "image", studyUid: s.pet.study, seriesUid: series, sopUid: s.pet.sop, sopClass: s.pet.sopClass, frameIndex: 0, frameCount: 1,
+        modality: "PT", points: [[2, 2], [6, 6]], cal: globalThis.DVMeasurements.resolveCalibration(metadata), stats: null, statsState: null,
+      }).id;
+    }, weigh(50));
+    const pane = page.locator("#viewer .viewport-pane").first();
+    await expect(pane).toHaveAttribute("data-picture", /^(full|reduced)$/);
+    await page.evaluate(() => globalThis.DV.viewportGrid.activeController._renderMeasurements());
+    await expect(pane).toContainText(/Mean [\d.]+ SUVbw/);
+    const mean = await page.evaluate(() => globalThis.DVMeasurements.statisticsOf(window.__s.store.get(window.__s.region)).mean);
+    await page.evaluate(async (isOld) => {
+      const M = globalThis.DVMeasurements;
+      const { describe } = M;
+      if (isOld) M.describe = (r, header) => ({ ...describe(r, header), short: `${describe(r, header).short.split(", mean")[0]}, mean ${r.stats.mean.toFixed(1)}` });
+      await globalThis.DVStudySave.save();
+      M.describe = describe;
+    }, before);
+    return { pane, mean };
+  }
+  const openSaved = (page) => page.evaluate(() => window.__s.show((of) => of.modality === "PR"));
+  const stated = (page) => page.locator("#viewer .viewport-pane").first().locator(".viewer-pr-annotations > *");
+  const savedTexts = (page) => page.evaluate(() => window.__s.given.map((o) => o.dataset["00700001"].Value[0]["00700008"].Value[0]["00700006"].Value[0]));
+
+  test("a corrected weight: the saved object's pane has the new value, and the region is to be saved again", async ({ page }) => {
+    const { pane, mean } = await savedRegion(page);
+    await expect(badge(page)).toHaveText("");
+    await openSaved(page);
+    await expect(pane).toContainText(`Mean ${mean.toFixed(2)} SUVbw`);
+    await expect(stated(page)).toHaveCount(0);
+    await expect(badge(page)).toHaveText("");
+    await page.evaluate((weight) => {
+      const s = window.__s;
+      s.study.header(s.pet.sop, { ...s.pet.header, ...weight });
+    }, weigh(100));
+    await expect(pane).toContainText(`Mean ${(2 * mean).toFixed(2)} SUVbw`);
+    await expect(pane).not.toContainText(`mean ${mean.toFixed(2)}`, { ignoreCase: true });
+    await expect(badge(page)).toHaveText("1");
+    await saveButton(page).click();
+    await expect(badge(page)).toHaveText("");
+    expect((await savedTexts(page)).map((text) => text.split("mean ")[1])).toEqual([`${mean.toFixed(2)} SUVbw`, `${(2 * mean).toFixed(2)} SUVbw`]);
+    expect(await page.evaluate(() => window.__s.store.list({}).length)).toBe(1);
+  });
+
+  test("an object from before the unit was written: the pane reads as the list, and it is to be saved again", async ({ page }) => {
+    const { pane, mean } = await savedRegion(page, { before: true });
+    expect(await savedTexts(page)).toEqual([expect.stringMatching(/mean [\d.]+$/)]);
+    await openSaved(page);
+    await expect(pane).toContainText(`Mean ${mean.toFixed(2)} SUVbw`);
+    await expect(stated(page)).toHaveCount(0);
+    await expect(badge(page)).toHaveText("1");
+    // Of a lossy image nothing can be told; once the numbers are exact it is said, though nobody edited anything.
+    const exact = (is) => page.evaluate((isExact) => {
+      const { store, region } = window.__s;
+      store.update(region, { stats: { ...store.get(region).stats, approximate: !isExact } }, { silent: true });
+    }, is);
+    await exact(false);
+    await expect(badge(page)).toHaveText("");
+    await exact(true);
+    await expect(badge(page)).toHaveText("1");
+    await saveButton(page).click();
+    await expect(badge(page)).toHaveText("");
+    expect((await savedTexts(page)).at(-1)).toContain(`mean ${mean.toFixed(2)} SUVbw`);
+  });
+
+  test("in the saved object's pane a region that is edited or deleted doesn't come back as it was saved; another program's object is drawn as it was written", async ({ page }) => {
+    const { pane } = await savedRegion(page);
+    await openSaved(page);
+    await expect(pane).toContainText("SUVbw");
+    const lines = () => pane.locator("svg text", { hasText: /mean/i }).count();
+    expect(await lines()).toBe(1);
+    await page.evaluate(() => window.__s.store.update(window.__s.region, { points: [[2, 2], [7, 7]], geom: 2 }));
+    await page.evaluate(() => globalThis.DV.viewportGrid.activeController._renderMeasurements());
+    await expect(pane).toContainText("SUVbw");
+    expect(await lines()).toBe(1);
+    await expect(stated(page)).toHaveCount(0);
+    await page.evaluate(() => window.__s.store.remove(window.__s.region));
+    await page.evaluate(() => globalThis.DV.viewportGrid.activeController.renderCurrentSeriesImage());
+    await expect(stated(page)).toHaveCount(0);
+
+    await page.evaluate(async () => {
+      const s = window.__s;
+      const one = (vr, ...Value) => ({ vr, Value });
+      const other = s.presentation(1, 160, [s.pet]);
+      const text = { "00700003": one("CS", "PIXEL"), "00700006": one("ST", "mean 50.0") };
+      const at = (...list) => ({ vr: "FL", Value: list });
+      const floats = ({ Value }) => ({ vr: "FL", bytes: new Uint8Array(new Float32Array(Value).buffer) });
+      const box = { "00700010": at(1, 1), "00700011": at(9, 4) };
+      const image = { "00081150": one("UI", s.pet.sopClass), "00081155": one("UI", s.pet.sop) };
+      const withText = (place) => ({ ...other.header, "00700001": { vr: "SQ", Value: [{ "00700002": one("CS", "A"), "00081140": { vr: "SQ", Value: [image] }, "00700008": { vr: "SQ", Value: [{ ...text, ...place }] } }] } });
+      other.bytes = s.synthetic.part10(withText({ "00700010": floats(box["00700010"]), "00700011": floats(box["00700011"]) }));
+      other.header = withText(box);
+      other.size = other.bytes.length;
+      s.study.list([other], {});
+      await s.arrive(other.sop);
+      s.other = other.series;
+    });
+    await expect.poll(() => page.evaluate(() => globalThis.DV.studyStore.getEntry(window.__s.made.studyUid).seriesList.some((of) => of.seriesInstanceUID === window.__s.other))).toBe(true);
+    await page.evaluate(() => window.__s.show((of) => of.seriesInstanceUID === window.__s.other));
+    await expect(stated(page)).toHaveText(["mean 50.0"]);
+  });
+});

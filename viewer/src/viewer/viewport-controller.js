@@ -6005,6 +6005,28 @@ class ViewportController {
     $(svg).show();
   }
 
+  // The annotations of the presentation state in the pane on this image, but for those that the viewer saved and has read
+  // back: these are drawn as measurements, with what they read now (measurements.js visibleRecords).
+  _statedAnnotations(sop) {
+    const planned = this.activePresentationStatePlan && this.activePresentationStatePlan.perImage.get(sop);
+    const saves = window.DVMeasurementSave;
+    const isHere = (of) => !!of && !!saves && saves.isReadBack(of);
+    const all = planned ? planned.annotations : [];
+    return { drawn: all.filter((a) => !isHere(a.of)), here: all.filter((a) => isHere(a.of)).flatMap((a) => a.of) };
+  }
+
+  // Whether `record` is one that this pane's presentation state leaves to the measurements.
+  isRecordOfPresentationState(record) {
+    return this._statedAnnotations(record.sopUid).here.some(({ root }) => root === window.DVMeasurementSave.rootOf(record.id));
+  }
+
+  // What was saved has been read back since the pane was drawn.
+  redrawPresentationStateAnnotations() {
+    const selected = this.activePresentationStatePlan && this.getSelectedImageInstance();
+    const metadata = selected && this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
+    if (metadata) this.renderPresentationStateAnnotations(this._statedAnnotations(selected.sopInstanceUID).drawn, Number(metadata.Columns), Number(metadata.Rows));
+  }
+
   // Called after every render of the current image to draw that image's Presentation State
   // annotations, if any, and apply its displayed-area crop as the new zoom/pan baseline - once
   // per PR activation, and again whenever scrolling reaches an image whose own crop differs (a
@@ -6030,7 +6052,7 @@ class ViewportController {
     const columns = instanceMetadata ? Number(instanceMetadata.Columns) : NaN;
     const rows = instanceMetadata ? Number(instanceMetadata.Rows) : NaN;
 
-    this.renderPresentationStateAnnotations(planEntry ? planEntry.annotations : [], columns, rows);
+    this.renderPresentationStateAnnotations(this._statedAnnotations(selectedInstance.sopInstanceUID).drawn, columns, rows);
 
     const crop = planEntry && planEntry.crop;
     const cropKey = crop ? `${crop.left},${crop.top},${crop.right},${crop.bottom}` : null;

@@ -3226,6 +3226,8 @@
     if (hooks && typeof hooks.add === "function") {
       for (const name of ["onMeasurementsChanged", "onKeyImagesChanged"]) ctx.offs.push(hooks.add(name, () => { scheduleDraft(true); notify(); }));
     }
+    // What a saved measurement reads can change without an edit (measurement-save.js planSeriesSave).
+    if (MS && typeof MS.onAny === "function") ctx.offs.push(MS.onAny(notify));
     const doc = d.doc || root.document;
     if (doc && typeof doc.addEventListener === "function") {
       const c = ctx;

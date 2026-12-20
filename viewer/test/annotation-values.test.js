@@ -211,6 +211,23 @@ test("what is reported and referred to has the statistics of the label", () => {
   }
 });
 
+test("a reference says the unit, also when it isn't known: one that says nothing is in HU on a CT", async () => {
+  const { statsUnit } = await import("../src/core/objects/sr.js");
+  const { studyStore, findInstanceMetadataInStudy } = globalThis.DV;
+  const unitOf = (header) => {
+    Object.assign(globalThis.DV, { studyStore: { getEntry: () => ({ metadata: { ...CT, ...header } }) }, findInstanceMetadataInStudy: (metadata) => metadata });
+    const { stats } = measurements.toReference(record({ type: "rect", points: [[0, 0], [2, 2]], stats: { mean: 5, sd: 1, min: 0, max: 9, n: 4 } })).measurement;
+    return [stats.unit, statsUnit(JSON.parse(JSON.stringify(stats)), "CT")];
+  };
+  try {
+    assert.deepEqual(unitOf({}), ["HU", "HU"]);
+    for (const RescaleType of ["US", "MGML"]) assert.deepEqual(unitOf({ RescaleType }), ["", ""]);
+    assert.equal(statsUnit({ mean: 5 }, "CT"), "HU", "of an older object");
+  } finally {
+    Object.assign(globalThis.DV, { studyStore, findInstanceMetadataInStudy });
+  }
+});
+
 test("a region that leaves the image says so, and so does one whose numbers are approximate: not with the same word", async () => {
   const of = await viewer();
   const stats = { mean: 1, sd: 1, min: 1, max: 1, n: 1 };
@@ -237,6 +254,23 @@ test("a size on the detector is told from one in the patient; an angle has neith
   assert.equal("atDetector" in (await of(IMAGER, { type: "angle", points: [[4, 0], [0, 0], [0, 4]] })), false);
   const label = measurements.describe(record({ cal: measurements.resolveCalibration(header({ ...IMAGER, PixelSpacing: ["4", "2"] })) })).short;
   assert.match(label, /\(detector\)$/);
+});
+
+test("a size at the detector that was saved without saying so says it: the header of now decides, if it is of the same spacing", async () => {
+  const IMAGER = { SOPInstanceUID: "1.1.1", Modality: "DX", ImagerPixelSpacing: ["4", "2"], PixelSpacing: ["4", "2"] };
+  const { toRequestMeasurement } = require("../src/viewer/measurement-save.js");
+  const says = async (header, cal = CAL) => {
+    const { value, atDetector } = (await viewer({ headers: [header] }))({ cal });
+    const saved = toRequestMeasurement(record({ cal }), header);
+    assert.equal(saved.label, value);
+    assert.equal(!!saved.cal.detector, /detector/.test(value));
+    return [value, !!atDetector];
+  };
+  assert.deepEqual(await says(IMAGER), ["6.0 mm (detector)", true]);
+  const corrected = { ...IMAGER, PixelSpacingCalibrationType: "GEOMETRY" };
+  assert.deepEqual(await says(corrected, { ...CAL, detector: true }), ["6.0 mm", false]);
+  const other = { ...IMAGER, PixelSpacing: ["8", "4"], ImagerPixelSpacing: ["8", "4"] };
+  assert.equal(measurements.describe(record(), other).short, "6.0 mm", "of another spacing: what the record says");
 });
 
 test("on an ultrasound the scale is that of the region the measurement is in", async () => {

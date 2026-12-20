@@ -1059,6 +1059,15 @@ function buildPresentationStatePlan(prMetadata) {
     }
   });
 
+  // Of an object that the viewer saved: the measurements it has on each image. An annotation's `of` says which ones it may
+  // be of, so that the pane can draw them as they read now.
+  const saves = globalThis.DVMeasurementSave;
+  const saved = saves && typeof saves.savedIn === "function" ? saves.savedIn(prMetadata) : null;
+  const addAnnotation = (sop, annotation) => {
+    const entry = plan.perImage.get(sop);
+    const of = saved && saved.get(sop);
+    if (entry) entry.annotations.push(of ? { ...annotation, of } : annotation);
+  };
   const annotationItems = Array.isArray(prMetadata.GraphicAnnotationSequence) ? prMetadata.GraphicAnnotationSequence : [];
   annotationItems.forEach((item) => {
     const itemRefs = Array.isArray(item.ReferencedImageSequence) ? item.ReferencedImageSequence : [];
@@ -1080,10 +1089,7 @@ function buildPresentationStatePlan(prMetadata) {
         justification: textItem.BoundingBoxTextHorizontalJustification || "LEFT",
         color,
       };
-      targets.forEach((sop) => {
-        const entry = plan.perImage.get(sop);
-        if (entry) entry.annotations.push(annotation);
-      });
+      targets.forEach((sop) => addAnnotation(sop, annotation));
     });
 
     const graphicItems = Array.isArray(item.GraphicObjectSequence) ? item.GraphicObjectSequence : [];
@@ -1101,10 +1107,7 @@ function buildPresentationStatePlan(prMetadata) {
       if (ellipse) points = prEllipsePolygon(points);
       if (!points) return;
       const annotation = { type: "polyline", points, color };
-      targets.forEach((sop) => {
-        const entry = plan.perImage.get(sop);
-        if (entry) entry.annotations.push(annotation);
-      });
+      targets.forEach((sop) => addAnnotation(sop, annotation));
     });
   });
 

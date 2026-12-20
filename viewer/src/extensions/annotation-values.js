@@ -106,7 +106,7 @@ export function createAnnotations({ DV, measurements = () => globalThis.DVMeasur
   }
 
   return function summary(record) {
-    const { TOOLS, isRoi, computeValues, describe } = measurements();
+    const { TOOLS, isRoi, isAtDetector, computeValues, describe } = measurements();
     const isImage = !!record.sopUid && record.space !== "patient";
     const entry = DV.studyStore && DV.studyStore.getEntry(record.studyUid);
     const sops = instancesOf(record, entry);
@@ -116,7 +116,7 @@ export function createAnnotations({ DV, measurements = () => globalThis.DVMeasur
     const isReady = state === "ready";
     const kind = isRoi(record.type) ? "region" : TOOLS[record.type].kind || "mark";
     const values = isReady ? computeValues(record) : null;
-    const scale = values && values.unit !== "deg" ? scaleOf(record, metadata) : null;
+    const atDetector = values && values.unit !== "deg" && isImage && isAtDetector(record, metadata);
     const patient = isReady ? placeOf(record, metadata) : null;
     return {
       id: record.id,
@@ -130,7 +130,7 @@ export function createAnnotations({ DV, measurements = () => globalThis.DVMeasur
       value: describe(record, metadata).short,
       state,
       values: values ? [{ name: NAMES[record.type], value: values.value, unit: UNITS[values.unit] }] : [],
-      ...(scale && scale.detector ? { atDetector: true } : {}),
+      ...(atDetector ? { atDetector: true } : {}),
       ...(kind === "region" ? { statistics: isReady ? statisticsOf(record, metadata) : { state } } : {}),
       ...(patient ? { patient } : {}),
     };

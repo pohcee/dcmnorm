@@ -1600,6 +1600,12 @@ application wrote (a presentation state without that creator) is drawn as graphi
 nothing saved here supersedes it. Changing the name in the Save menu makes the previous user's records read-only, so they
 are never saved again under the new name; a name confirmed while a save runs takes effect when that save is done.
 
+**A text that was saved and isn't true any more.** An object has the measurement's text as it was when it was saved, which is what other
+applications show. This viewer measures again and shows what it reads now, also in a pane with the saved presentation state; an object that
+it can't read back, and any other application's, is drawn as it was written. Where your own saved measurement reads otherwise now (a
+PET's patient weight was corrected, or the object is from before the unit was written) it counts as a change, and Save replaces the object.
+That is known once its image has been shown without loss; of another user's nothing is saved.
+
 **Supersession. Nothing is ever deleted.** A new save of the same kind (and, for measurements, the same image series)
 supersedes your previous one through the marker: the old file stays in the folder, and the viewer (and any reader that
 honours the marker) stops showing it. Removing every measurement of a series saves an empty "tombstone" object over the

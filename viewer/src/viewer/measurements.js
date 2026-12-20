@@ -377,6 +377,15 @@
     return values.detector ? " (detector)" : "";
   }
 
+  // Whether the lengths of `record` are known to be those on the detector: by the header that its image has now, as a record that
+  // was saved may not say it. `header` is of another spacing than the record, or isn't here: what the record says.
+  function isAtDetector(record, header = headerOf(record)) {
+    const cal = record.cal || UNCALIBRATED;
+    if (!header || record.space === "patient" || record.space === "slide") return !!cal.detector;
+    const now = resolveCalibration(header, { frameIndex: record.frameIndex || 0, points: record.points });
+    return !!(isSameCalibration(cal, now) ? now : cal).detector;
+  }
+
   // The header that the study has now of the image that `record` is on; of a plane, of the first image of its series.
   function headerOf(record) {
     const entry = DV.studyStore && record.studyUid ? DV.studyStore.getEntry(record.studyUid) : null;
@@ -418,7 +427,7 @@
    * header: the image's, if the caller has it (statisticsOf).
    *   short: one line ("3.2 cm", "Cobb 23.4°", "1.20 cm², mean 42.1 HU"); lines: the on-image label; aria: spoken text.
    */
-  function describe(record, header) {
+  function describe(record, header = undefined) {
     const tool = TOOLS[record.type] || { label: "Measurement" };
     if (record.type === "text") {
       const text = String(record.text || "");
@@ -427,11 +436,13 @@
     if (record.type === "arrow") return { short: record.text ? `Arrow: ${record.text}` : "Arrow", lines: record.text ? [record.text] : [], aria: "Arrow annotation" };
     const values = computeValues(record);
     if (!values) return { short: "", lines: [], aria: tool.label };
+    const image = header || headerOf(record);
+    values.detector = values.unit !== "deg" && isAtDetector(record, image);
     const main = `${record.type === "cobb" ? "Cobb " : ""}${formatValue(values)}${qualifier(values)}`;
     if (!isRoi(record.type)) return { short: main, lines: [main], aria: `${tool.label} ${main}` };
     const lines = [main];
     let short = main;
-    const s = statisticsOf(record, header);
+    const s = statisticsOf(record, image);
     if (s) {
       const u = s.unit ? ` ${s.unit}` : "";
       const text = (v) => formatStat(v, s.digits);
@@ -589,7 +600,7 @@
     if (s) {
       measurement.stats = { mean: round(s.mean, 2), sd: round(s.sd, 2), min: round(s.min, 2), max: round(s.max, 2) };
       if (values.unit === "mm2") measurement.stats.areaMm2 = round(values.value, 2);
-      if (s.unit) measurement.stats.unit = s.unit;
+      measurement.stats.unit = s.unit; // "" too: one without it is read as HU on a CT (sr.js statsUnit)
     }
     // The GSPS this measurement is stored in (measurement-save.js), until it is edited again.
     if (typeof record.gsps === "string" && record.gsps) measurement.gsps = record.gsps;
@@ -1313,10 +1324,10 @@
       if (ctx.mode === "slide") return store.forImage(ctx.studyUid, ctx.sopUid, null).filter((r) => r.space === "slide");
       if (ctx.mode === "2d") {
         const list = store.forImage(ctx.studyUid, ctx.sopUid, ctx.frameIndex).filter((r) => r.space !== "slide");
-        // A presentation state shown in the pane (e.g. the measurement GSPS a save wrote) draws the saved
-        // records itself: only the ones changed since are drawn here.
+        // A presentation state shown in the pane draws what is in it. Of one that the viewer saved and has read back
+        // the records are drawn here instead, as they read now (viewport-controller.js leaves the saved ones out).
         const pr = !!(this.c.selectedSeries && this.c.selectedSeries.isPresentationStateReference);
-        return pr ? list.filter((r) => !r.gsps) : list;
+        return pr ? list.filter((r) => !r.gsps || this.c.isRecordOfPresentationState(r)) : list;
       }
       return store.forMpr(ctx.studyUid, ctx.seriesUid).filter((r) => isSamePlane(r.plane, ctx.basis));
     }
@@ -2078,6 +2089,7 @@
     isRoi,
     isMeasurable,
     resolveCalibration,
+    isAtDetector,
     isSameCalibration,
     planeCoords,
     isSamePlane,

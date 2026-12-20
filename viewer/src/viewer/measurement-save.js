@@ -13,9 +13,11 @@
  *     replaces, together, as two computers may have saved without knowing of each other. One measurement that is in two
  *     of them with different contents is there as two versions (record.versionOf), unless one was made from the other
  *     (record-versions.js lineage). Another user's are shown read-only (record.readOnly, record.owner) by hydrate; the
- *     user's own by the save controller (measurement-part.js), which knows what isn't saved yet. The PR thumbnail
- *     itself shows the graphics through the regular presentation state renderer; in that view the overlay hides the
- *     records it already shows.
+ *     user's own by the save controller (measurement-part.js), which knows what isn't saved yet. A pane that shows such
+ *     an object draws the records as they read now, not the text that was saved (savedIn, isReadBack); one that could
+ *     not be read back is drawn as it was written.
+ *   - A saved text says what was true then. Where it would now read otherwise (a corrected patient weight, an object from
+ *     before its unit was written) the user's own record counts as changed and is saved again (planSeriesSave).
  *
  * Global `DVMeasurementSave` (classic script, after measurements.js; utils.js hasPerm in the browser):
  *   DVMeasurementSave.init({studyUid, grid, studyStore}) | ownRecords | studyRecords | claimOwn(me) | releaseOwn(old)
@@ -128,7 +130,7 @@
     if (frameCount && frameCount >= 1) out.frameCount = frameCount;
     out.points = (record.points || []).map((p) => [r3(p[0]), r3(p[1])]);
     if (record.type !== "text" && record.type !== "arrow" && Measurements) {
-      const label = Measurements.describe(record).short;
+      const label = Measurements.describe(record, md || undefined).short;
       if (label) out.label = label.slice(0, 128);
     }
     if (record.text) out.text = String(record.text).slice(0, 256);
@@ -137,7 +139,7 @@
     if (cal && cal.colMm > 0 && cal.rowMm > 0) {
       out.cal = { calibrated: !!cal.calibrated, colMm: cal.colMm, rowMm: cal.rowMm };
       if (cal.source) out.cal.source = String(cal.source).slice(0, 64);
-      if (cal.detector) out.cal.detector = true;
+      if (Measurements ? Measurements.isAtDetector(record, md || undefined) : cal.detector) out.cal.detector = true;
     }
     const inst = int(record.instanceNumber);
     if (inst !== undefined) out.instanceNumber = inst;
@@ -240,6 +242,15 @@
     } catch (err) {
       return null;
     }
+  }
+
+  /** The measurements in one of the viewer's objects: Map image sop -> [{root, token}], or null for any other object. */
+  function savedIn(inst) {
+    const json = parseStored(inst);
+    if (!json) return null;
+    const out = new Map();
+    for (const m of json.measurements.filter(isObj)) out.set(m.sop, [...(out.get(m.sop) || []), { root: Versions.rootOf(m.id), token: Versions.markToken(m) }]);
+    return out;
   }
 
   // The marker of one of the viewer's objects ({user, set, supersedes, ...}), or null.
@@ -362,8 +373,8 @@
 
   /**
    * The user's own stored measurement GSPS (DVObjects.ownInForce(metadata, user, "gsps:")) -> planSeriesSave's storedOwn:
-   * [{sop, save, series, ids, images}]. save: the save it was written in; series: the image series; ids: the record ids it
-   * keeps; images: the images its records are on (exactly what it references), as EmptyImage {sop, sopClass, image} with image = imageFacts of metadataFor(sop): what a tombstone over it references.
+   * [{sop, save, series, ids, images, texts}]. save: the save it was written in; series: the image series; ids: the record ids it
+   * keeps; texts: [[what a record says (textKey), the text saved for it]]; images: the images its records are on (exactly what it references), as EmptyImage {sop, sopClass, image} with image = imageFacts of metadataFor(sop): what a tombstone over it references.
    */
   function storedOwnFrom(latest, { metadataFor } = {}) {
     const out = [];
@@ -379,9 +390,19 @@
         seen.add(m.sop);
         images.push({ sop: m.sop, sopClass: m.sopClass, image: imageFacts(metadataFor ? metadataFor(m.sop) : null, null) });
       }
-      out.push({ sop: o.sop, save: typeof rec.saveId === "string" && rec.saveId ? rec.saveId : o.sop, series, ids: list.map((m) => String(m.id)), images });
+      out.push({ sop: o.sop, save: typeof rec.saveId === "string" && rec.saveId ? rec.saveId : o.sop, series, ids: list.map((m) => String(m.id)), images, texts: list.map((m) => [textKey(m.id, Versions.markToken(m)), m.label]) });
     }
     return out;
+  }
+
+  const textKey = (id, token) => `${Versions.rootOf(id)}\n${token}`;
+
+  // What `record` reads now can be told: its image is here, and its numbers are exact.
+  function isCertain(record, md) {
+    const { studyArrival } = DV;
+    if (!md || record.outdated || (studyArrival && studyArrival.isBehind(record.studyUid, record.sopUid))) return false;
+    if (!Measurements.isRoi(record.type)) return true;
+    return !!record.stats && Number.isFinite(record.stats.mean) && !record.stats.approximate;
   }
 
   /**
@@ -390,7 +411,8 @@
    *   own: store records (ownRecords()); storedOwn: storedOwnFrom(...), each may say keep: it stays, whatever is saved.
    *   opts: {metadataFor(sop)} (the image's metadata, for imageFacts; else a restored record's imageFacts), {skip} (the
    *   measurementGspsSkip rule; default DVObjects').
-   * Series S is in `plan` when one of its GSPS-able records is unsaved (gsps null), or when the ids of S's stored GSPS differ
+   * Series S is in `plan` when one of its GSPS-able records is unsaved (gsps null) or reads otherwise now than the text
+   * saved for it (as far as that can be told: isCertain), or when the ids of S's stored GSPS differ
    * from its GSPS-able ids now (a delete), or when S is stored in objects of several saves: one is to replace them all. Its
    * entry: every GSPS-able record of S, the stored SOPs of S to supersede, and their images (a tombstone's, when none is left). A record that can't have a GSPS (MPR, colour, unknown size ...) goes to
    * `unsavable` and never into `plan`. pending: the savable changes (unsaved records plus deleted ids; at least 1 per entry).
@@ -400,10 +422,17 @@
     const skipOf = gspsSkipFn(skip);
     const plan = {};
     const unsavable = [];
+    const texts = new Map(); // textKey -> the texts saved for it
+    for (const [key, text] of (storedOwn || []).flatMap((o) => (o && o.texts) || [])) texts.set(key, [...(texts.get(key) || []), text]);
+    const isOther = (r, text, md) => {
+      const was = text && texts.get(textKey(r.id, tokenOf(r)));
+      return !!was && !was.includes(text) && isCertain(r, md);
+    };
     const current = new Map(); // series -> {measurements, ids, unsaved}
     for (const r of own || []) {
       if (!r || r.readOnly) continue;
-      const req = toRequestMeasurement(r, metadataFor && r.sopUid ? metadataFor(r.sopUid) : null);
+      const md = metadataFor && r.sopUid ? metadataFor(r.sopUid) : null;
+      const req = toRequestMeasurement(r, md);
       if (req && (!req.image || !req.image.rows || !req.image.columns) && isObj(r.imageFacts)) req.image = r.imageFacts;
       const reason = req ? skipOf(req) : "mpr";
       if (reason) {
@@ -414,7 +443,7 @@
       const c = current.get(req.series);
       c.measurements.push(req);
       c.ids.add(String(r.id));
-      if (!r.gsps) c.unsaved += 1;
+      if (!r.gsps || isOther(r, req.label, md)) c.unsaved += 1;
     }
     const stored = new Map(); // series -> {sops, ids, images}
     for (const o of storedOwn || []) {
@@ -466,9 +495,19 @@
     return ctx && typeof ctx.studyStore.getMeasurementStore === "function" ? ctx.studyStore.getMeasurementStore() : null;
   }
 
+  // Every saved measurement that has been on the page. It stays here when the user deletes or edits it: the object that has
+  // it doesn't bring the old one back.
+  const isReadBack = (of) => !!ctx && of.every(({ root, token }) => ctx.readBack.has(textKey(root, token)));
+
   function repaint() {
     const grid = ctx && ctx.grid;
-    DV.eachPane(grid && grid.controllers, "the measurements", (c) => typeof c._renderMeasurements === "function" && c._renderMeasurements());
+    const before = ctx ? ctx.readBack.size : 0;
+    for (const r of ctx ? studyRecords() : []) if (r.gsps) ctx.readBack.add(textKey(r.id, tokenOf(r)));
+    const isMore = !!ctx && ctx.readBack.size > before;
+    DV.eachPane(grid && grid.controllers, "the measurements", (c) => {
+      if (isMore && typeof c.redrawPresentationStateAnnotations === "function") c.redrawPresentationStateAnnotations();
+      if (typeof c._renderMeasurements === "function") c._renderMeasurements();
+    });
   }
 
   const ownRecords = () => {
@@ -662,7 +701,7 @@
 
   function init({ studyUid, grid, studyStore } = {}) {
     if (ctx || !studyUid || !studyStore || !Measurements) return !!ctx;
-    ctx = { studyUid, grid, studyStore, restoring: false, removed: new Map() };
+    ctx = { studyUid, grid, studyStore, restoring: false, removed: new Map(), readBack: new Set() };
     const s = store();
     if (s) {
       s.on((event, record) => {
@@ -710,6 +749,11 @@
     tokenOf,
     forget: (metadata) => isObj(metadata) && read.delete(metadata),
     hydrate,
+    savedIn,
+    isReadBack,
+    rootOf: (id) => Versions.rootOf(id),
+    // fn() after any change of the store, its numbers too (they come when an image is drawn). -> ends it
+    onAny: (fn) => (store() ? store().onAny(fn) : () => {}),
     isActive: () => !!ctx,
   };
 });
