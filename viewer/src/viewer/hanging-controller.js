@@ -180,7 +180,7 @@ class HangingController {
     }
   }
 
-  // What planHanging gets for the prior. _plan() starts its load.
+  // What planHanging gets for the prior. _plan() starts its load, or the pane that waits for it (_apply).
   _priorForPlan(protocol) {
     if (!DV.protocolHangsPrior(protocol)) return null;
     if (this.priorStudy) return this.priorStudy;
@@ -234,9 +234,13 @@ class HangingController {
     }
     this.mainPlan = this._isFollowing(DV.ViewportGrid.MAIN_SURFACE) ? sections[0] || [] : [];
     this.secondaryPlans = station ? fit.sections.slice(1).map((section, i) => ({ layout: section.layout, assignments: sections[i + 1] })) : [];
-    // Only a protocol that hangs a prior, as fitted, has its study loaded, once.
-    const isToLoad = DV.protocolHangsPrior(fit.protocol) && !this.priorStudy && this.relatedState === "settled" && !this.priorRefused;
-    if (isToLoad) this._loadPrior();
+    // Only a protocol that hangs a prior, as fitted, has its study loaded.
+    if (DV.protocolHangsPrior(fit.protocol)) this._startPrior();
+  }
+
+  // Asks for the prior, once, when it is known which one it is.
+  _startPrior() {
+    if (this.relatedState === "settled" && !this.priorStudy && !this.priorRefused) this._loadPrior();
   }
 
   // The main grid's layout by the fit; one the grid does not know (a protocol saved by a newer page) is 1x1.
@@ -337,6 +341,8 @@ class HangingController {
     const isStale = () => generation !== this.generation || taken !== this._taken.get(controller);
     if (assignment.pending) {
       if (!controller.isReserved) controller.showReserved(this._reservedMessage);
+      // The plan may be one that no pane waited by when it was made (_isPriorNeeded).
+      this._startPrior();
       return;
     }
     if (assignment.refused) {

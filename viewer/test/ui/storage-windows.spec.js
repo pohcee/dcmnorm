@@ -423,6 +423,29 @@ test.describe("the layout is set for the main screen only", () => {
     expect(await priorCalls(page)).toBe(0);
   });
 
+  test("and what is on the screen is saved as a protocol: the window that is opened again gets the prior", async ({ page }) => {
+    await lookingUp(page, 1);
+    await set(page, "main");
+    await page.evaluate(() => window.__station.windows["2"].close());
+    await expect.poll(() => page.evaluate(() => window.DV.viewportGrid.controllers.length)).toBe(1);
+    await page.evaluate(() => window.__s.found());
+    await page.waitForTimeout(800);
+    await page.evaluate(() => {
+      const s = window.__s;
+      s.store.save = async (protocol) => ({ ...protocol, id: "p2", version: 1 });
+      s.priors[0].study.arriveTogether(s.priors[0].made.objects.map((o) => o.sop));
+    });
+    await page.evaluate(() => [...document.querySelectorAll("#viewer a[data-action=save]")].at(-1).click());
+    await page.locator("#viewer #hp-save-modal .hp-save-ok").click();
+    await expect.poll(() => page.evaluate(() => (window.__s.session.layout.get().protocol || {}).id)).toBe("p2");
+    expect(await priorCalls(page)).toBe(0);
+    await page.locator("#viewer .surface-bar").getByRole("button", { name: "Open screen" }).click();
+    await surfacePage(page.context(), "2");
+    await near(page, 40);
+    expect(await isPrior(page)).toBe(true);
+    expect(await priorCalls(page)).toBe(1);
+  });
+
   test("the window that waits for a prior that can't be opened now is closed: the host isn't asked again", async ({ page }) => {
     const other = await lookingUp(page, 1);
     await page.evaluate(() => {
