@@ -1601,10 +1601,12 @@ nothing saved here supersedes it. Changing the name in the Save menu makes the p
 are never saved again under the new name; a name confirmed while a save runs takes effect when that save is done.
 
 **A text that was saved and isn't true any more.** An object has the measurement's text as it was when it was saved, which is what other
-applications show. This viewer measures again and shows what it reads now, also in a pane with the saved presentation state; an object that
-it can't read back, and any other application's, is drawn as it was written. Where your own saved measurement reads otherwise now (a
-PET's patient weight was corrected, or the object is from before the unit was written) it counts as a change, and Save replaces the object.
-That is known once its image has been shown without loss; of another user's nothing is saved.
+applications show. This viewer measures again and shows what it reads now, also in a pane with the saved presentation state; a measurement
+that it can't read back, and another application's object, is drawn as it was written. If it can't tell which drawing is of which
+measurement, it draws them all as written, and the pane says "Values as saved. The measurement list has the values of now." Where your own
+saved measurement reads otherwise now (a PET's patient weight was corrected, or the object is from before the unit was written) it counts as
+a change, and Save replaces the object. That is known once its image has been shown without loss: a measurement that you didn't change, of an
+image that you didn't show, keeps its saved text when you save others. Of another user's nothing is saved.
 
 **Supersession. Nothing is ever deleted.** A new save of the same kind (and, for measurements, the same image series)
 supersedes your previous one through the marker: the old file stays in the folder, and the viewer (and any reader that

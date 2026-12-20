@@ -14,8 +14,8 @@
  *     of them with different contents is there as two versions (record.versionOf), unless one was made from the other
  *     (record-versions.js lineage). Another user's are shown read-only (record.readOnly, record.owner) by hydrate; the
  *     user's own by the save controller (measurement-part.js), which knows what isn't saved yet. A pane that shows such
- *     an object draws the records as they read now, not the text that was saved (savedIn, isReadBack); one that could
- *     not be read back is drawn as it was written.
+ *     an object draws the records as they read now, not what was saved of them (savedIn, ofWhich, isReadBack); one that
+ *     could not be read back is drawn as it was written.
  *   - A saved text says what was true then. Where it would now read otherwise (a corrected patient weight, an object from
  *     before its unit was written) the user's own record counts as changed and is saved again (planSeriesSave). Where that
  *     can't be told (its image isn't shown), an unchanged record keeps the text it has (record.told, storedOwnFrom texts).
@@ -252,8 +252,49 @@
     const json = parseStored(inst);
     if (!json) return null;
     const out = new Map();
-    for (const m of json.measurements.filter(isObj)) out.set(m.sop, [...(out.get(m.sop) || []), { root: Versions.rootOf(m.id), token: Versions.markToken(m) }]);
+    for (const m of json.measurements.filter(isObj)) out.set(m.sop, [...(out.get(m.sop) || []), { root: Versions.rootOf(m.id), token: Versions.markToken(m), m }]);
     return out;
+  }
+
+  // How far a drawing is from being `points`: the largest difference of a coordinate.
+  const farthest = (drawn, points) =>
+    drawn.length === points.length ? Math.max(...points.flatMap((p, i) => [Math.abs(p[0] - drawn[i][0]), Math.abs(p[1] - drawn[i][1])])) : Infinity;
+
+  /**
+   * Which of an image's saved measurements (`list`, savedIn) each drawing of the object is of. drawn: [{points} | {text,
+   * at: [x, y]}], as the object has them. -> per drawing the measurement, or null for one of none that this viewer can
+   * read; null: they can't be told apart, as what is drawn isn't what the measurements say
+   */
+  function ofWhich(list, drawn) {
+    const { measurementShapes, measurementText } = globalThis.DVObjects || {};
+    if (!measurementShapes) return null;
+    const whose = drawn.map(() => null);
+    const take = (saved, distance) => {
+      let best = -1;
+      let least = Infinity;
+      drawn.forEach((d, i) => {
+        const far = whose[i] ? Infinity : distance(d);
+        if (far < least) [best, least] = [i, far];
+      });
+      if (best >= 0) whose[best] = saved;
+      return best >= 0;
+    };
+    for (const saved of list.filter(({ m }) => drawable(m))) {
+      const { m } = saved;
+      for (const { points } of measurementShapes(m)) {
+        const isTaken = take(saved, (d) => {
+          const far = d.points ? farthest(d.points, points) : Infinity;
+          return far < 0.01 ? far : Infinity; // written as 32 bit floats
+        });
+        if (!isTaken) return null;
+      }
+      const text = measurementText(m);
+      // Of several that say the same, the one beside the measurement.
+      const right = Math.max(...m.points.map((p) => p[0]));
+      const top = Math.min(...m.points.map((p) => p[1]));
+      if (text && !take(saved, (d) => (String(d.text || "").trim() === text ? Math.hypot(d.at[0] - right, d.at[1] - top) : Infinity))) return null;
+    }
+    return whose;
   }
 
   // The marker of one of the viewer's objects ({user, set, supersedes, ...}), or null.
@@ -761,6 +802,7 @@
     forget: (metadata) => isObj(metadata) && read.delete(metadata),
     hydrate,
     savedIn,
+    ofWhich,
     isReadBack,
     rootOf: (id) => Versions.rootOf(id),
     // fn() after any change of the store, its numbers too (they come when an image is drawn). -> ends it

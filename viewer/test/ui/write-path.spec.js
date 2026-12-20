@@ -1225,7 +1225,9 @@ test.describe("write path: what is on its way to the server", () => {
 test.describe("write path: a saved text that isn't true any more", () => {
   const weigh = (kg) => ({ "00101030": { vr: "DS", Value: [String(kg)] } });
   // `before`: the save writes the text as the viewer did before it wrote the unit and the SUV.
-  async function savedRegion(page, { before = false } = {}) {
+  // `later`: the object has a measurement of a later viewer's on the same image too. `moved`: what it draws of the region
+  // isn't where the region is.
+  async function savedRegion(page, { before = false, later = false, moved = false } = {}) {
     await storagePage(page);
     await page.evaluate(async (weight) => {
       const s = window.__s;
@@ -1263,13 +1265,31 @@ test.describe("write path: a saved text that isn't true any more", () => {
     await page.evaluate(() => globalThis.DV.viewportGrid.activeController._renderMeasurements());
     await expect(pane).toContainText(/Mean [\d.]+ SUVbw/);
     const mean = await page.evaluate(() => globalThis.DVMeasurements.statisticsOf(window.__s.store.get(window.__s.region)).mean);
-    await page.evaluate(async (isOld) => {
+    await page.evaluate(async ({ isOld, isLater, isMoved }) => {
       const M = globalThis.DVMeasurements;
+      const O = globalThis.DVObjects;
+      const { planMeasurementGsps } = O;
+      O.planMeasurementGsps = (given) => {
+        const made = planMeasurementGsps(given);
+        for (const { dataset } of made.objects) {
+          const [item] = dataset["00700001"].Value;
+          const [text] = item["00700008"].Value;
+          const json = JSON.parse(dataset["00992010"].Value[0]);
+          if (isLater) {
+            json.measurements.push({ ...json.measurements[0], id: "later", type: "later" });
+            item["00700008"].Value.push({ ...text, "00700006": { vr: "ST", Value: ["of a later one"] } });
+            dataset["00992010"].Value[0] = JSON.stringify(json);
+          }
+          if (isMoved) item["00700009"].Value[0]["00700022"].Value[0] += 1;
+        }
+        return made;
+      };
       const { describe } = M;
       if (isOld) M.describe = (r, header) => ({ ...describe(r, header), short: `${describe(r, header).short.split(", mean")[0]}, mean ${r.stats.mean.toFixed(1)}` });
       await globalThis.DVStudySave.save();
       M.describe = describe;
-    }, before);
+      O.planMeasurementGsps = planMeasurementGsps;
+    }, { isOld: before, isLater: later, isMoved: moved });
     return { pane, mean };
   }
   const openSaved = (page) => page.evaluate(() => window.__s.show((of) => of.modality === "PR"));
@@ -1294,6 +1314,36 @@ test.describe("write path: a saved text that isn't true any more", () => {
     await expect(badge(page)).toHaveText("");
     expect((await savedTexts(page)).map((text) => text.split("mean ")[1])).toEqual([`${mean.toFixed(2)} SUVbw`, `${(2 * mean).toFixed(2)} SUVbw`]);
     expect(await page.evaluate(() => window.__s.store.list({}).length)).toBe(1);
+  });
+
+  const correct = (page, kg) => page.evaluate((weight) => {
+    const s = window.__s;
+    s.study.header(s.pet.sop, { ...s.pet.header, ...weight });
+  }, weigh(kg));
+  const asSaved = (page) => page.locator("#viewer .viewport-pane").first().getByText("Values as saved. The measurement list has the values of now.");
+
+  test("beside a measurement that can't be read back the region still reads as the list, only the other one is as it was written", async ({ page }) => {
+    const { pane, mean } = await savedRegion(page, { later: true });
+    await openSaved(page);
+    await expect(stated(page)).toHaveText(["of a later one"]);
+    await correct(page, 100);
+    await expect(pane).toContainText(`Mean ${(2 * mean).toFixed(2)} SUVbw`);
+    await expect(pane).not.toContainText(`mean ${mean.toFixed(2)}`, { ignoreCase: true });
+    await expect(stated(page)).toHaveText(["of a later one"]);
+    await expect(asSaved(page)).toHaveCount(0);
+    await expect(badge(page)).toHaveText("1");
+  });
+
+  test("where an object's measurements can't be told apart the pane says that its values are as saved", async ({ page }) => {
+    const { pane, mean } = await savedRegion(page, { later: true, moved: true });
+    await openSaved(page);
+    await correct(page, 100);
+    await expect(asSaved(page)).toBeVisible();
+    await expect(pane).toContainText(`mean ${mean.toFixed(2)} SUVbw`);
+    await expect(pane).not.toContainText(`mean ${(2 * mean).toFixed(2)}`, { ignoreCase: true });
+    await page.evaluate(() => window.__s.show((of) => of.modality === "PET" || of.modality === "PT"));
+    await expect(asSaved(page)).toHaveCount(0);
+    await expect(pane).toContainText(`Mean ${(2 * mean).toFixed(2)} SUVbw`);
   });
 
   test("an object from before the unit was written: the pane reads as the list, and it is to be saved again", async ({ page }) => {

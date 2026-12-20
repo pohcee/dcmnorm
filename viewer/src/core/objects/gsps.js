@@ -129,7 +129,7 @@ function textObject(text, box) {
 }
 
 // The text a measurement shows on other viewers: its value label, or an annotation's own text.
-function measurementText(m) {
+export function measurementText(m) {
   if (m.type === "text" || m.type === "arrow") return String(m.text || "").trim();
   return String(m.label || "").trim();
 }

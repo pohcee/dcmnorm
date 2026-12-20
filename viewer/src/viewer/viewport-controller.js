@@ -6020,11 +6020,18 @@ class ViewportController {
     return this._statedAnnotations(record.sopUid).here.some(({ root }) => root === window.DVMeasurementSave.rootOf(record.id));
   }
 
+  // Draws them. Where a measurement of the viewer's own is among them, its value is the one that was saved: said in a line.
+  _drawStatedAnnotations(sop, columns, rows) {
+    const { drawn } = this._statedAnnotations(sop);
+    this.renderPresentationStateAnnotations(drawn, columns, rows);
+    this.renderKosCaption("", drawn.some((a) => a.of) ? [{ value: "Values as saved. The measurement list has the values of now." }] : []);
+  }
+
   // What was saved has been read back since the pane was drawn.
   redrawPresentationStateAnnotations() {
     const selected = this.activePresentationStatePlan && this.getSelectedImageInstance();
     const metadata = selected && this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
-    if (metadata) this.renderPresentationStateAnnotations(this._statedAnnotations(selected.sopInstanceUID).drawn, Number(metadata.Columns), Number(metadata.Rows));
+    if (metadata) this._drawStatedAnnotations(selected.sopInstanceUID, Number(metadata.Columns), Number(metadata.Rows));
   }
 
   // Called after every render of the current image to draw that image's Presentation State
@@ -6052,7 +6059,7 @@ class ViewportController {
     const columns = instanceMetadata ? Number(instanceMetadata.Columns) : NaN;
     const rows = instanceMetadata ? Number(instanceMetadata.Rows) : NaN;
 
-    this.renderPresentationStateAnnotations(this._statedAnnotations(selectedInstance.sopInstanceUID).drawn, columns, rows);
+    this._drawStatedAnnotations(selectedInstance.sopInstanceUID, columns, rows);
 
     const crop = planEntry && planEntry.crop;
     const cropKey = crop ? `${crop.left},${crop.top},${crop.right},${crop.bottom}` : null;
