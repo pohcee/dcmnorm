@@ -324,9 +324,10 @@ const toMpr = async (page, view) => {
   await page.waitForFunction(() => { const m = globalThis.DV.viewportGrid.controllers[0].mprController; return m.active && m.gpuMode && !m.buildingVolume; }, null, { timeout: 30000 });
 };
 
-// 3D of pane 0, every voxel of the volume on its way lit.
-const to3d = (page) =>
-  page.evaluate(async () => {
+// 3D of pane 0, every voxel of the volume on its way lit. The toolbar of 3D is higher than the one before it and the pane
+// lower by as much: the canvas follows a moment later, and an area that was measured before is not the pane's any more.
+const to3d = async (page) => {
+  await page.evaluate(async () => {
     const c = globalThis.DV.viewportGrid.controllers[0];
     await c.toggleVolumeRendering();
     const mpr = c.mprController;
@@ -334,6 +335,16 @@ const to3d = (page) =>
     mpr.setVolumePreset(mpr.getVolumePresets().find((p) => p.mode === "mip").id);
     mpr.setWindowLevel(0, 20);
     mpr._drawGpuVolume("full");
+  });
+  await filled(page);
+};
+
+// Pane 0's picture is drawn at the size that the pane has now.
+const filled = (page) =>
+  page.waitForFunction(() => {
+    const canvas = globalThis.DV.viewportGrid.controllers[0].getGpuCanvasElement();
+    const { clientWidth, clientHeight } = canvas.parentElement;
+    return canvas.width === Math.round(clientWidth * devicePixelRatio) && canvas.height === Math.round(clientHeight * devicePixelRatio);
   });
 
 const resizePane = async (page, width, height) => {
@@ -426,7 +437,8 @@ test("what is drawn from the volume ends where the image and the scan end", asyn
   await page.evaluate(() => globalThis.DV.PaneFusion.for(globalThis.DV.viewportGrid.controllers[0]).setBaseColormap(null));
   await to3d(page);
   const mm = await page.evaluate(() => globalThis.DV.viewportGrid.controllers[0].mprController.spacingMm);
-  near(await litBox(page), middle, [32 / mm, 25 / mm], "3D from the front");
+  const area3d = await pane(page);
+  near(await litBox(page), [area3d.width / 2, area3d.height / 2], [32 / mm, 25 / mm], "3D from the front");
 });
 
 test("a plane on the very edge of an oblique volume is whole, whatever the rounding", async ({ page }, testInfo) => {
