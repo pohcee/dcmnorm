@@ -4320,7 +4320,10 @@ class ViewportController {
 
   static localLoadFailureText(error) {
     const code = error && error.code;
-    if (code === "LOCAL_UNSUPPORTED_VIDEO") return `This series is a video, which the dcmnorm Viewer can't play${error.reason ? `: ${error.reason}` : ""}. The rest of the study is shown.`;
+    const brand = window.DVBranding;
+    const named = brand && brand.current().name;
+    const viewer = named && named !== brand.Branding.name ? named : "the dcmnorm Viewer";
+    if (code === "LOCAL_UNSUPPORTED_VIDEO") return `This series is a video, which ${viewer} can't play${error.reason ? `: ${error.reason}` : ""}. The rest of the study is shown.`;
     if (code === "LOCAL_VIDEO_UNREADABLE") return "This series is a video, which could not be read: the file is damaged. The rest of the study is shown.";
     if (code === "LOCAL_FILE_TOO_LARGE") return "This series is too large to open in the browser. The rest of the study is shown.";
     return null;

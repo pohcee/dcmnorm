@@ -214,15 +214,15 @@ export function makePatientFixtures(wasm, { patientName, patientId }) {
   return out;
 }
 
-// A one-page PDF with a line of text (pdf.js draws it), built with a correct xref table.
-export function onePagePdf(text = "SYNTHETIC REPORT") {
-  const content = `BT /F1 24 Tf 40 100 Td (${text}) Tj ET`;
+// A one-page PDF (pdf.js draws it) with a correct xref table. `content` is what the page draws, `resources` what it draws
+// with, `more` the objects they name, from number 5 on: all of them with one byte per character.
+function pdfPage(content, resources, more) {
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
     "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 200] /Contents 4 0 R /Resources << ${resources} >> >>`,
     `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
-    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ...more,
   ];
   let body = "%PDF-1.4\n";
   const offsets = [];
@@ -234,7 +234,53 @@ export function onePagePdf(text = "SYNTHETIC REPORT") {
   body += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
   for (const at of offsets) body += `${String(at).padStart(10, "0")} 00000 n \n`;
   body += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
-  return new TextEncoder().encode(body);
+  return Uint8Array.from(body, (c) => c.charCodeAt(0));
+}
+
+// A one-page PDF with a line of text.
+export function onePagePdf(text = "SYNTHETIC REPORT") {
+  const font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
+  return pdfPage(`BT /F1 24 Tf 40 100 Td (${text}) Tj ET`, "/Font << /F1 5 0 R >>", [font]);
+}
+
+/**
+ * A page of three black squares, for which pdf.js needs files of its own: at the left a JPEG 2000 picture, in the middle
+ * a JBIG2 one, at the right a character of ZapfDingbats, a font that a PDF needn't have in it. PICTURES_AT: where the middle of
+ * each is, as [x, y] fractions of the page from its top left.
+ */
+export const PICTURES_AT = { jpeg2000: [0.175, 0.5], jbig2: [0.475, 0.5], font: [0.8, 0.5] };
+export function picturesPdf(wasm) {
+  const latin1 = (bytes) => Array.from(bytes, (b) => String.fromCharCode(b)).join("");
+  const size = 64;
+  const of = { study: "1.2.3", series: "1.2.3.4", sop: "1.2.3.4.5", date: "20261101", description: "BLACK", number: 1, seriesNumber: 1 };
+  const black = doc([
+    ...common({ ...ALPHA, ...of, sopClass: "1.2.840.10008.5.1.4.1.1.7", modality: "OT" }),
+    el(0x00280002, "US", 1), el(0x00280004, "CS", "MONOCHROME2"), el(0x00280010, "US", size), el(0x00280011, "US", size),
+    el(0x00280100, "US", 8), el(0x00280101, "US", 8), el(0x00280102, "US", 7), el(0x00280103, "US", 0),
+    el(0x7fe00010, "OB", new Uint8Array(size * size)),
+  ]);
+  const encoded = latin1(wasm.transcode(wasm.datasetWrite(black, {}), "1.2.840.10008.1.2.4.90"));
+  const jpeg2000 = encoded.slice(encoded.indexOf("\xff\x4f\xff\x51"), encoded.lastIndexOf("\xff\xd9") + 2);
+
+  // ISO/IEC 14492: the segment of the page, and that of one region in MMR coding (ITU-T T.6). Its first line is "no white,
+  // 64 black", each further one "as the line above".
+  const u32 = (n) => [n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+  const segment = (number, type, data) => [...u32(number), type, 0, 1, ...u32(data.length), ...data];
+  const bits = `001${"00110101"}${"0000001111"}${"0000110111"}${"11".repeat(size - 1)}`;
+  const lines = (bits.match(/.{1,8}/g) || []).map((b) => parseInt(b.padEnd(8, "0"), 2));
+  const jbig2 = latin1([
+    ...segment(0, 48, [...u32(size), ...u32(size), ...u32(0), ...u32(0), 0, 0, 0]),
+    ...segment(1, 38, [...u32(size), ...u32(size), ...u32(0), ...u32(0), 0, 1, ...lines]),
+  ]);
+
+  const picture = (filter, depth, data) =>
+    `<< /Type /XObject /Subtype /Image /Width ${size} /Height ${size} /ColorSpace /DeviceGray /BitsPerComponent ${depth} ` +
+    `/Filter /${filter} /Length ${data.length} >>\nstream\n${data}\nendstream`;
+  return pdfPage(
+    "q 80 0 0 80 30 60 cm /A Do Q q 80 0 0 80 150 60 cm /B Do Q BT /F 100 Tf 282 65 Td (n) Tj ET",
+    "/XObject << /A 5 0 R /B 6 0 R >> /Font << /F 7 0 R >>",
+    [picture("JPXDecode", 8, jpeg2000), picture("JBIG2Decode", 1, jbig2), "<< /Type /Font /Subtype /Type1 /BaseFont /ZapfDingbats >>"],
+  );
 }
 
 // A round phantom for the viewer's UI tests: air outside, water body, a bright rod whose radius changes with the slice
@@ -276,12 +322,12 @@ export function makeViewerFixtures(wasm, { patient } = {}) {
   return patient ? out.filter((f) => !f.patient || f.patient === patient || (f.kind !== "dicom" && f.kind !== "truncated")) : out;
 }
 
-/** Another one-page PDF of study STUDY_A1: its series 7, which says `text`. */
-export function secondPdf(wasm, text = "SECOND REPORT") {
+/** Another one-page PDF of study STUDY_A1: its series 7, which says `text`, or the PDF `pdfBytes`. */
+export function secondPdf(wasm, text = "SECOND REPORT", pdfBytes = onePagePdf(text)) {
   const series = `${STUDY_A1}.7`;
   const sop = `${series}.1`;
   const A1 = { ...ALPHA, study: STUDY_A1, date: "20261101", description: "CT CHEST SYNTHETIC" };
-  const dataset = pdf({ ...A1, series, sop, number: 1, seriesNumber: 7, pdfBytes: onePagePdf(text) });
+  const dataset = pdf({ ...A1, series, sop, number: 1, seriesNumber: 7, pdfBytes });
   return { path: "DISC/DICOM/A1S7/I1", bytes: wasm.datasetWrite(dataset, {}), kind: "dicom", sop, study: STUDY_A1, series, patient: "A", pdf: true };
 }
 

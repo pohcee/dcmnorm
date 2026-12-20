@@ -89,7 +89,8 @@ const session = await mount(document.querySelector("#viewer"), {
   config,        // what the viewer shows and how it behaves (see "Configuration" below)
   stores,        // where the host keeps protocols, registrations, preferences, and who reads (see "Stores" below)
   extensions,    // what the host adds to the viewer: [{ id, activate(ctx) }] (see "Extensions" below)
-  branding,      // { name?, logoUrl?, helpUrl?, homeUrl?, notice?, subtitle?, links? } (see "The top bar" below)
+  branding,      // { name?, logoUrl?, helpUrl?, homeUrl?, notice?, subtitle?, links?, start? } (see "The top bar" below)
+  disc,          // { label?, script? }: of a page on a patient disc (see "A page on a disc" below)
   frameIndexCache,    // the built-in local source's frame-index cache: a FrameIndexCache, or false for none (default: IndexedDB)
   wholeReadMaxBytes,  // the largest file the built-in local source reads whole (default 1 GiB; see below)
 });
@@ -97,6 +98,7 @@ await session.opened;   // { studyUid } once a study is open (of a storage: once
 session.on("closed", ({ reason }) => {});  // the element is empty: "closed" (by close()), or why the storage took the study back
 session.on("layout-ready", ({ study, ms }) => {});  // how far the study has come: see "Events"; on() gives what takes the listener off
 session.contract        // "1.1": the host contract (major.minor) this viewer implements
+session.features        // FEATURES, which the package exports: which optional parts of it there are
 session.on("layout-changed", (state) => {});   // -> a function that takes the listener off (see "Layout")
 session.layout, session.windows                // see "Layout" and "More than one screen"
 session.configure({ dateFormat: "MM/DD/YYYY" });   // changes the config while the viewer runs
@@ -121,12 +123,22 @@ they are here, or the folder of [the package](#the-package), where that module i
 With any of these it can't know that, and says nothing of it, in the top bar, on the start screen or in the status bar.
 `branding` has the host's own:
 - **`name`**, **`logoUrl`** and **`homeUrl`**, where the two lead. Without a `homeUrl` they lead nowhere, unless `links` is
-  true: then to the project.
+  true: then to the project. On the viewer's own page `links: false` without a `homeUrl` is nowhere too.
 - **`subtitle`**, the line under the name. Left out or `""`: none.
 - **`links`**: true for the viewer's version and the links to the project ("GitHub", "dcmnorm toolkit"), which always lead
   there. Left out, a viewer with a host has none of them. (On the viewer's own page `false` hides them.)
-- **`helpUrl`**, where Help leads: else to this page.
+- **`helpUrl`**, where Help leads: else to this page. `null`: no Help.
 - **`notice`**: else "Not for diagnostic use".
+- **`start`**, the texts of the start screen, where the reader chooses files: `title`, `lead` (the line under it), `folder` and
+  `files` (the two buttons), `drop` (the field to drop files on) and `footer` (the last line). One that is left out is the
+  viewer's own; `""` is none, but a button always has a text. With a host the viewer has no `lead` and `footer` of its own.
+
+```js
+branding: { name: "Host View", links: false, helpUrl: null,
+  start: { title: "Your images", lead: "From your visit.", footer: "Questions? Ask the clinic." } }
+```
+
+Where the viewer names itself in a sentence ("This series is a video, which Host View can't play"), it is by `name`.
 
 **Info > Diagnostics** always has the viewer's version and a link to its licences, for a study that is open. The licence
 texts themselves are in the package's `NOTICE`, `LICENSE` and `licenses/`, which belong with the copy you serve.
@@ -545,7 +557,7 @@ name may change in any release.
 
 | Entry point | File | |
 | --- | --- | --- |
-| `dcmnorm-viewer` | `index.js` | `mount`, `load`, `CONTRACT` (this section) |
+| `dcmnorm-viewer` | `index.js` | `mount`, `load`, `CONTRACT`, `FEATURES` (this section) |
 | `dcmnorm-viewer/prepare` | `prepare.js` | [Preparing without a viewer](#preparing-without-a-viewer) |
 | `dcmnorm-viewer/hanging` | `hanging.js` | [What to fetch first, without a viewer](#what-to-fetch-first-without-a-viewer); `dcmnorm-viewer/hanging/vectors.json` are its test vectors |
 | `dcmnorm-viewer/testing` | `testing.js` | [Testing a host's storage](#testing-a-hosts-storage) |
@@ -574,9 +586,35 @@ library compiled into the WebAssembly included: keep them with the copy you serv
 first PDF, `pdf.js` from beside it, with elements, and starts its workers from `blob:` addresses. What differs:
 - It needs `DecompressionStream` with `"deflate-raw"`, and no module workers.
 - A policy needs `blob:` in `worker-src` and `data:` in `font-src` and `img-src`, as above.
-- pdf.js has none of its own files there: a PDF that doesn't embed its fonts is drawn with the computer's, and a JPEG
-  2000 or JBIG2 picture in a PDF may be missing.
+- A PDF is drawn as on a web server, its JPEG 2000 and JBIG2 pictures and the standard symbol fonts included, but a colour
+  with an ICC profile is drawn as the device's.
 - `prepare`, `hanging` and `surface` are not in it: such a page has one window.
+
+The files may have other names, as a disc with names of 8.3 characters needs. The script can be called anything; its element
+names the others, from where the script is (or with a whole address):
+
+```html
+<script src="V.JS" data-styles="V.CSS" data-wasm="W.JS" data-pdf="P.JS"></script>
+```
+
+The workers, the fonts and the logo are inside these files.
+
+**A page on a disc.** A page that sets `window.DV_DISC_CONTENT` before `mount`, from a script on the disc, has the start
+screen say what the disc holds and which drive or folder to choose. A chosen folder that has another disc's DICOMDIR or script is
+refused. The script is one line, as the viewer reads it from the chosen folder too:
+
+```js
+window.DV_DISC_CONTENT = {"v":1,"discId":"...","fileSetId":"...","volumeId":"...","studies":[{"key":"...","date":"20261101","description":"CT CHEST","modalities":["CT"]}]};
+```
+
+`fileSetId` is the File-set ID of the disc's DICOMDIR, and a study's `key` the first 16 hex digits of the SHA-256 of its
+Study Instance UID. `mount`'s `disc` has the host's own names:
+- **`label`**, what the disc's drive is called: "Choose drive D: (Clinic images)". Default "dcmnorm images".
+- **`script`**, where that script is, from the top of the disc; the page is in the same folder. Default "VIEWER/DISC.JS".
+
+```js
+DcmnormViewer.mount(element, { disc: { label: "Clinic images", script: "APP/D.JS" } });
+```
 
 On a web server use the modules: a browser loads only what it needs of them, and can stream the WebAssembly.
 

@@ -255,7 +255,7 @@ test("the build without ES modules: a page opened from disk opens a study and re
     window.viewerApi = window.DcmnormViewer;
     return Object.keys(window.DcmnormViewer);
   });
-  expect(api).toEqual(["CONTRACT", "load", "mount"]);
+  expect(api).toEqual(["CONTRACT", "FEATURES", "load", "mount"]);
   const refused = await page.evaluate(() =>
     window.viewerApi.mount(document.getElementById("viewer"), { storage: { contract: "2.0" } }).catch((e) => e.code),
   );
@@ -337,6 +337,142 @@ test("the build without ES modules: a prior is registered in its own worker", as
   expect(answer.type).toBe("rigid");
   expect(R.errorMm(answer.matrix, truth)).toBeLessThan(4);
   await page.evaluate(() => window.session.close());
+  expect(seen.errors).toEqual([]);
+});
+
+test("a page on a disc with names of its own: the viewer's files, the disc's script, its label, the start screen and the name", async ({
+  page,
+  context,
+}) => {
+  test.setTimeout(90000);
+  const top = path.join(fs.mkdtempSync(path.join(tmp, "named-")), "IMAGES_1");
+  const app = path.join(top, "APP");
+  fs.mkdirSync(app, { recursive: true });
+  const names = { "dcmnorm-viewer.js": "V.JS", "dcmnorm-viewer.css": "V.CSS", "dcmnorm-wasm.js": "W.JS", "pdf.js": "P.JS" };
+  for (const [from, to] of Object.entries(names)) fs.copyFileSync(path.join(built, "classic", from), path.join(app, to));
+  for (const { path: name, base64 } of (await studyFiles()).A) {
+    if (!name.startsWith("DISC/DICOM/")) continue;
+    const file = path.join(top, name.slice("DISC/".length));
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, Buffer.from(base64, "base64"));
+  }
+  const disc = (discId) => {
+    const studies = [{ key: "0", date: "20261101", description: "CT CHEST", modalities: ["CT"] }];
+    return `window.DV_DISC_CONTENT = ${JSON.stringify({ v: 1, discId, fileSetId: "S", volumeId: "V", studies })};\n`;
+  };
+  fs.writeFileSync(path.join(app, "D.JS"), disc("disc-1"));
+  const script = '<script src="D.JS"></script><script src="V.JS" data-styles="V.CSS" data-wasm="W.JS" data-pdf="P.JS"></script>';
+  fs.writeFileSync(path.join(app, "INDEX.HTM"), PAGE(`<style>${STYLE}</style>${script}`));
+  const other = path.join(tmp, "other-disc");
+  fs.mkdirSync(path.join(other, "APP"), { recursive: true });
+  fs.writeFileSync(path.join(other, "APP", "D.JS"), disc("disc-2"));
+
+  await page.addInitScript(() => {
+    delete window.showDirectoryPicker;
+    // A browser without module workers: the option isn't read.
+    const { Worker } = window;
+    window.Worker = function (url) {
+      return new Worker(url);
+    };
+  });
+  const seen = watch(context, page);
+  await page.goto(pathToFileURL(path.join(app, "INDEX.HTM")).href);
+  const start = { title: "Your images", lead: "From the clinic.", folder: "Open this disc", drop: "", footer: "Ask the clinic." };
+  const branding = { name: "Host View", links: false, helpUrl: null, subtitle: "", start };
+  const mount = (given) =>
+    page.evaluate(async (options) => {
+      if (window.session) await window.session.close();
+      window.session = await window.DcmnormViewer.mount(document.getElementById("viewer"), options);
+      window.session.opened.catch(() => {});
+    }, { disc: { label: "Clinic images", script: "APP/D.JS" }, ...given });
+  await mount({ branding });
+  const screen = page.locator("#viewer #local-start");
+  await expect(screen.locator("h1")).toHaveText("Your images");
+  await expect(screen.locator(".local-start-lead")).toHaveText("From the clinic.");
+  await expect(screen.locator("#local-btn-folder")).toHaveText("Open this disc");
+  await expect(screen.locator("#local-btn-files")).toHaveText("Open files...");
+  await expect(screen.locator("#local-drop")).toBeHidden();
+  await expect(screen.locator(".local-start-footer")).toHaveText("Ask the clinic.");
+  await expect(screen.locator("#disc-where")).toHaveText("Choose the disc IMAGES_1.");
+  const links = () => page.evaluate(() => [...document.querySelectorAll("#viewer a[href]")].filter((a) => a.checkVisibility()).map((a) => a.href));
+  expect(await links()).toEqual([]);
+  await expect(page.locator("#viewer .dv-brand-version")).toBeHidden();
+
+  await screen.locator("#local-input-folder").setInputFiles(other);
+  await expect(screen.locator("#local-start-message")).toHaveText("That's not this disc. Choose the disc IMAGES_1.");
+  await screen.locator("#local-input-folder").setInputFiles(top);
+  await page.evaluate(() => window.session.opened);
+  await seriesOf(page, 5).click();
+  await expect(page.locator("#viewer .viewer-pdf-page canvas").first()).toBeVisible({ timeout: 30000 });
+  const refused = () =>
+    page.evaluate(() => {
+      const { localLoadFailureText } = window.DV.viewportGrid.controllers[0].constructor;
+      return localLoadFailureText({ code: "LOCAL_UNSUPPORTED_VIDEO", reason: "4:4:4" });
+    });
+  const told = await page.evaluate(() => [
+    window.session.features === window.DcmnormViewer.FEATURES,
+    window.session.features.includes("draft-base"),
+    typeof window.DVStudySave.wouldLose,
+  ]);
+  expect(told).toEqual([true, true, "function"]);
+  expect(await refused()).toBe("This series is a video, which Host View can't play: 4:4:4. The rest of the study is shown.");
+
+  // Without a host's texts: the viewer's own.
+  await mount({});
+  await expect(screen.locator("h1")).toHaveText("Open a study");
+  await expect(screen.locator("#local-btn-folder")).toHaveText("Open folder or disc...");
+  await expect(screen.locator("#local-drop")).toBeVisible();
+  expect((await links()).length).toBeGreaterThan(3);
+  await page.evaluate(() => window.session.close());
+
+  expect(seen.errors).toEqual([]);
+  const asked = [...new Set(seen.requests.filter((url) => !/^(blob|data):/.test(url)))].map((url) => url.split("/").pop()).sort();
+  expect(asked).toEqual(["D.JS", "INDEX.HTM", "P.JS", "V.CSS", "V.JS", "W.JS"]);
+});
+
+// fixtures.mjs's picturesPdf drawn: the page, and how dark the middle of each of its three pictures is.
+async function picturesSeen(page, at, files) {
+  await openStudy(page, files);
+  await seriesOf(page, 7).click();
+  await expect(page.locator("#viewer .viewport-pane .hud-title").first()).toHaveText("Series 7");
+  const canvas = page.locator("#viewer .viewer-pdf-page canvas");
+  await expect(canvas).toHaveCount(1, { timeout: 30000 });
+  return canvas.evaluate((el, places) => {
+    const grey = ([x, y]) => el.getContext("2d").getImageData(Math.floor(x * el.width), Math.floor(y * el.height), 1, 1).data[0];
+    const greys = Object.fromEntries(Object.entries(places).map(([name, place]) => [name, grey(place)]));
+    return { greys, page: el.toDataURL() };
+  }, at);
+}
+
+test("the build without ES modules: a PDF's JPEG 2000 and JBIG2 pictures and a symbol font it doesn't have in it, as on a web server", async ({ page, context }) => {
+  test.setTimeout(90000);
+  const seen = watch(context, page);
+  const F = await import(path.join(__dirname, "../fixtures.mjs"));
+  const wasm = await F.loadWasm();
+  const second = F.secondPdf(wasm, "", F.picturesPdf(wasm));
+  const files = [...(await studyFiles()).A, { path: second.path, base64: Buffer.from(second.bytes).toString("base64") }];
+  const site = fs.mkdtempSync(path.join(tmp, "site-"));
+  fs.cpSync(built, path.join(site, "viewer"), { recursive: true });
+  fs.writeFileSync(path.join(site, "index.html"), PAGE('<link rel="stylesheet" href="size.css">'));
+  fs.writeFileSync(path.join(site, "size.css"), STYLE);
+  const server = await serve(site);
+  try {
+    await page.goto(`${server.origin}/index.html`);
+    await page.evaluate(async () => {
+      window.viewerApi = await import("/viewer/index.js");
+    });
+    const served = await picturesSeen(page, F.PICTURES_AT, files);
+    expect(served.greys).toEqual({ jpeg2000: 0, jbig2: 0, font: 0 });
+    await page.goto(`${makeDisc()}/index.html`);
+    await page.evaluate(() => {
+      window.viewerApi = window.DcmnormViewer;
+    });
+    const fromDisk = await picturesSeen(page, F.PICTURES_AT, files);
+    expect(fromDisk.greys).toEqual(served.greys);
+    expect(fromDisk.page === served.page, "the same page").toBe(true);
+  } finally {
+    await server.close();
+  }
   expect(seen.errors).toEqual([]);
 });
 

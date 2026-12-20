@@ -1,6 +1,6 @@
 // The viewer's name, logo, help link and notice. A classic script; Node tests load it through the module.exports guard
 // below. applyBranding(root, overrides, isHosted) fills every [data-dv-brand=name|logo|help|home|notice|subtitle] element
-// under `root` and shows or hides the [data-dv-brand=links] (the project's) and [data-dv-brand=local] ones (what is only true
+// under `root`, the start screen's [data-dv-start=title|lead|folder|files|drop|footer], and shows or hides the [data-dv-brand=links] (the project's) and [data-dv-brand=local] ones (what is only true
 // of files the person opens here): DcmnormViewer.start (src/start.js) does, with the host's `branding`. The page's title is
 // the page's own.
 (function (root) {
@@ -41,15 +41,31 @@
   var overrides = null; // the host's `branding` it came from
   var hosted = false;
 
-  // branding: a Partial<Branding>; a missing or empty field keeps the default, but an empty subtitle is none. isHosted:
-  // hasHost() of the session's options.
+  // The texts of the start screen: one that is given replaces the markup's, "" is none. A button always says something.
+  var ownTexts = new WeakMap(); // element -> the markup's text, where another replaced it
+  function applyStart(root, texts, isHosted) {
+    ["title", "lead", "folder", "files", "drop", "footer"].forEach(function (name) {
+      var el = root.querySelector("[data-dv-start=" + name + "]");
+      if (!el) return;
+      var text = texts[name];
+      var isGiven = typeof text === "string" && (!!text || (name !== "folder" && name !== "files"));
+      if (!isGiven && !ownTexts.has(el)) return;
+      var at = el.lastElementChild || el; // after an icon
+      if (!ownTexts.has(el)) ownTexts.set(el, at.textContent);
+      at.textContent = isGiven ? text : ownTexts.get(el);
+      el.hidden = isGiven ? !text : isHosted && (name === "lead" || name === "footer");
+    });
+  }
+
+  // branding: a Partial<Branding>; a missing or empty field keeps the default, but an empty subtitle is none, and so is a
+  // helpUrl of null. isHosted: hasHost() of the session's options.
   function applyBranding(root, branding, isHosted) {
     var b = {};
     var given = branding || {};
     Object.keys(Branding).forEach(function (k) { b[k] = given[k] || Branding[k]; });
     b.links = typeof given.links === "boolean" ? given.links : !isHosted;
     b.subtitle = typeof given.subtitle === "string" ? given.subtitle : isHosted ? "" : Branding.subtitle;
-    b.homeUrl = given.homeUrl || (isHosted && !b.links ? "" : Branding.homeUrl);
+    b.homeUrl = given.homeUrl || (b.links ? Branding.homeUrl : "");
     // config.notice goes before the branding's: "" is none.
     var notice = DV.viewerConfig ? DV.viewerConfig.notice() : undefined;
     if (notice !== undefined) b.notice = notice;
@@ -64,6 +80,7 @@
     each(root, "local", function (el) { el.hidden = hosted; });
     // The markup's titles name the project.
     each(root, "help", function (el) {
+      el.hidden = given.helpUrl === null;
       el.setAttribute("href", b.helpUrl);
       if (b.helpUrl !== Branding.helpUrl) el.setAttribute("title", "How this viewer works");
     });
@@ -72,6 +89,7 @@
       else el.removeAttribute("href");
       if (b.homeUrl !== Branding.homeUrl) el.removeAttribute("title");
     });
+    if (root.querySelector) applyStart(root, given.start || {}, hosted);
   }
 
   // The same branding again: config.notice changed.

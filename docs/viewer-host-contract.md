@@ -60,16 +60,18 @@ const session = await mount(document.querySelector("#viewer"), {
   stores,                    // protocols, registrations, preferences, identity (§9.2), optional
   extensions,                // host panels, commands, overlays (§9.3), optional
   sink,                      // StudySink (§10), optional: none means nothing can be saved
-  branding,                  // { name, logoUrl, homeUrl, helpUrl, notice, subtitle, links }, each optional
+  branding,                  // { name, logoUrl, homeUrl, helpUrl, notice, subtitle, links, start }, each optional
+  disc,                      // of a page on a patient disc: { label, script }, each optional
 });
 session.contract             // "1.1"
+session.features             // FEATURES of the package: see Versions
 ```
 
 - `mount` builds all its own markup, loads its own styles, and puts both only under that element. A host copies no page of
   the viewer's.
 - With a host the viewer MUST NOT say that the studies are on the person's computer or that nothing is uploaded: only the
   host knows. `branding.subtitle` is the host's own line in the top bar (none by default). The viewer's version and the
-  project's links are there only for `branding.links: true`; the version and the licences stay in Info > Diagnostics.
+  project's links are there only for `branding.links: true`, and `helpUrl: null` leaves out Help; the version and the licences stay in Info > Diagnostics.
 - It takes the size of the element, which needs a height, and draws nothing outside it: a page can have a bar of its own
   above. Being one small widget among others isn't a goal.
 - `provider` (local files) is accepted instead of `storage`. Both go through `mount`.
@@ -95,7 +97,23 @@ session.contract             // "1.1"
   `lastDraftMaxBytes`; a sink without any of it works as before. `session.unsaved()` and `session.drafted()` came. For a host
   that writes about what the reader sees: `session.on` (§8) tells of `annotations-changed`, `key-images-changed` and
   `view-changed`, with what they are now; a kept view (§9.3) has the fusion; an annotation has `points` on its image, and its
-  numbers also as they are drawn (`shown`). The load events have `series` and `bytes`.
+  numbers also as they are drawn (`shown`). The load events have `series` and `bytes`. For a page of the host's own that opens
+  files of the reader's or is on a disc: `branding.start`, `branding.helpUrl: null`, `disc`, and other names for the files of
+  the build for such a page ([docs/viewer.md](viewer.md#the-package)).
+
+  Packages that all say "1.1" may have more or less of this. **`FEATURES`**, a list of names that `index.js` exports, the global
+  `DcmnormViewer` has and `session.features` is, says which parts there are. A name is never taken away or given another
+  meaning within a major version; a package from before the list has no `FEATURES`, so import the module as a whole
+  (`import * as viewer`) and ask `viewer.FEATURES?.includes("draft-base")`.
+
+  | Name | |
+  | --- | --- |
+  | `draft-base` | `saveDraft`'s third argument with the draft a write is based on, arrays from `loadDraft`, `lastDraftMaxBytes`, `session.unsaved()` and `session.drafted()` (§10.2) |
+  | `kept-fusion` | a kept view (`view.state()`, `view.open`) has the fusion (§9.3) |
+  | `shown-values` | `shown` and `points` of an annotation (§9.3) |
+  | `work-events` | `annotations-changed`, `key-images-changed`, `view-changed` (§8) |
+  | `start-screen` | `branding.start`, and `branding.helpUrl: null` |
+  | `disc` | `disc`, and the `data-styles`, `data-wasm` and `data-pdf` of the script for a page opened from disk |
 - 1.0: never published. Everything not listed under 1.1 was already in it.
 
 ## 3. Storage
@@ -671,7 +689,7 @@ store(objects, opts): Promise<{ stored: string[]; queued: string[]; failed: { so
 onStatus?(listener: (s: { sopInstanceUid: string; state: "stored" | "failed"; error?: string }) => void): () => void;
 ```
 
-- **`queued`: safe on this computer, not at the server yet.** The viewer shows "Saving...", treats the work as kept (it doesn't offer
+- **`queued`: safe on this computer, not at the server yet.** The viewer shows "Saving...", also when the study is opened again, treats the work as kept (it doesn't offer
   to save it again), and settles on `onStatus`. Without this a lost connection means lost or doubtful work.
 - Saved and queued objects appear in the study at once through `addObjects`. When storage later reports the same SOP Instance UID,
   it replaces the local one and isn't shown twice.

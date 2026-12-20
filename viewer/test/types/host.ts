@@ -1,6 +1,6 @@
 // A host written against the package's types (test/package-build.test.js compiles it; it never runs): a storage, a
 // prepared store, a station and a sink of its own, what it does with them today, and mistakes the types have to find.
-import { mount, load, CONTRACT } from "dcmnorm-viewer";
+import { mount, load, CONTRACT, FEATURES } from "dcmnorm-viewer";
 import type {
   AssetKey, DemandItem, HostStation, InstanceHeader, InstanceState, PreparedAsset, PreparedStore, StudyChanges,
   StudyEvent, StudyHandle, StudySink, StudySnapshot, StudyStorage, StudySummary, ViewerConfig, ViewerError,
@@ -184,7 +184,7 @@ const isCoded = (error: unknown): error is ViewerError => error instanceof Error
 /** The study in the viewer: from a storage, or where that isn't there yet from the files. */
 export async function show(element: Element, storage: StudyStorage, files: File[]): Promise<string> {
   try {
-    const session = await mount(element, { storage, studyUid: "1.2.3", sink, onOpen: () => console.log("the list of studies"), branding: { name: "A host", subtitle: "Studies of the archive", links: false } });
+    const session = await mount(element, { storage, studyUid: "1.2.3", sink, onOpen: () => console.log("the list of studies"), branding: { name: "A host", subtitle: "Studies of the archive", links: false, helpUrl: null, start: { title: "Studies", footer: "" } }, disc: { label: "IMAGES", script: "APP/DISC.JS" } });
     const off = session.on("closed", ({ reason }) => reason === "signed-out" && element.remove());
     session.on("layout-ready", ({ study, ms, priors, prepared = 0, source = 0 }) => console.log(study, ms.toFixed(), priors.join(), prepared, source));
     const offs = [
@@ -228,7 +228,7 @@ export async function show(element: Element, storage: StudyStorage, files: File[
   off();
   session.windows.closeAll();
   if (!(await session.close())) await session.close({ ask: false });
-  return `${studyUid} ${CONTRACT}`;
+  return `${studyUid} ${CONTRACT} ${FEATURES.includes("draft-base") && session.features.length}`;
 }
 
 export async function prepare(handle: StudyHandle, signal: AbortSignal): Promise<void> {

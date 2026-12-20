@@ -23,6 +23,12 @@ export as namespace DcmnormViewer;
 /** The contract version this viewer implements (major.minor). */
 export const CONTRACT: string;
 
+/** What an optional part of the contract is called in `FEATURES` (docs/viewer-host-contract.md "Versions"). */
+export type Feature = "draft-base" | "kept-fusion" | "shown-values" | "work-events" | "start-screen" | "disc";
+
+/** The optional parts this viewer has. A viewer from before this list has none of them, and no `FEATURES`. */
+export const FEATURES: readonly Feature[];
+
 /**
  * Builds the viewer in `element`, which needs a height, and starts it. One viewer at a time on a page. An error the
  * host can act on is a `ViewerError`.
@@ -56,6 +62,8 @@ export interface MountOptions {
   stores?: ViewerStores;
   extensions?: ViewerExtension[];
   branding?: Branding;
+  /** Of a page on a patient disc, which sets `window.DV_DISC_CONTENT` (docs/viewer.md "A page on a disc"). */
+  disc?: DiscPage;
   /** `false`: none. Default: one in IndexedDB. */
   frameIndexCache?: FrameIndexCache | false;
   /** The largest file that is read whole, where a file has to be (default 1 GiB). */
@@ -65,6 +73,8 @@ export interface MountOptions {
 export interface ViewerSession {
   /** "1.1". */
   readonly contract: string;
+  /** `FEATURES`. */
+  readonly features: readonly Feature[];
   /** `false`: this browser can't run the viewer; the page says so. */
   readonly supported: boolean;
   /**
@@ -226,14 +236,38 @@ export type ClosedReason = "closed" | "signed-out" | "access" | "storage-cleared
 export interface Branding {
   name?: string;
   logoUrl?: string;
-  helpUrl?: string;
-  /** Where the logo and the name lead. With a host that gives none, and no `links`, nowhere. */
+  /** `null`: no Help. */
+  helpUrl?: string | null;
+  /** Where the logo and the name lead. Left out: to the project where its `links` are shown, else nowhere. */
   homeUrl?: string;
   notice?: string;
   /** The line under the name. "", or left out by a host: none. */
   subtitle?: string;
   /** The viewer's version and the project's links in the top bar. Left out: shown only in a viewer without a host. */
   links?: boolean;
+  start?: StartTexts;
+}
+
+/** The texts of the start screen. Left out: the viewer's own. "": none, but a button always has one. */
+export interface StartTexts {
+  title?: string;
+  /** The line under the title. Left out with a host: none. */
+  lead?: string;
+  /** The button for a folder or disc. */
+  folder?: string;
+  /** The button for files. */
+  files?: string;
+  /** The field that files are dropped on. */
+  drop?: string;
+  /** The last line, after a lock. Left out with a host: none. */
+  footer?: string;
+}
+
+export interface DiscPage {
+  /** What the disc's drive is called. Default "dcmnorm images". */
+  label?: string;
+  /** The script that sets `window.DV_DISC_CONTENT`, from the top of the disc; the page is in the same folder. Default "VIEWER/DISC.JS". */
+  script?: string;
 }
 
 // ---- files ----------------------------------------------------------------------------------------------------------

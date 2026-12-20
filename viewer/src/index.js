@@ -44,6 +44,11 @@ import { bindPage, discard, empty } from "./shell/jquery-private.js";
 
 /** The contract version this viewer implements. */
 export const CONTRACT = "1.1";
+/**
+ * What this viewer has of the optional things that a minor version of the contract doesn't tell apart
+ * (docs/viewer-host-contract.md "Versions"). A name that is here once stays, with its meaning, for the major version.
+ */
+export const FEATURES = Object.freeze(["draft-base", "kept-fusion", "shown-values", "work-events", "start-screen", "disc"]);
 const STYLES = new URL("./shell/viewer.css", import.meta.url).href;
 const DV = (globalThis.DV = globalThis.DV || {});
 
@@ -271,6 +276,7 @@ export async function mount(element, options = {}) {
     root.style.visibility = "";
     close = session.close;
     session.contract = CONTRACT;
+    session.features = FEATURES;
     // `opened` of the study: the extensions are started at the end of each opening that went well (onOpened above), also
     // after the reader's "Try again", whose opening is another promise.
     const followed = (uid, opening) => {
