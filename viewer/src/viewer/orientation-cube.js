@@ -8,6 +8,7 @@
  * mprNormalize/mprAdd/mprScale - plain globals, same classic-<script> cross-file reuse as that
  * file's own reuse of viewport-controller.js's vc* helpers).
  */
+(function (DV) {
 class OrientationCube {
   constructor(canvasEl) {
     this.canvas = canvasEl;
@@ -32,8 +33,9 @@ class OrientationCube {
   _wireEvents() {
     this.canvas.addEventListener("mousedown", (event) => {
       this._dragging = true;
-      this._lastX = event.clientX;
-      this._lastY = event.clientY;
+      const at = DV.ownPoint(event, this.canvas.ownerDocument);
+      this._lastX = at.x;
+      this._lastY = at.y;
       event.preventDefault();
       event.stopPropagation();
     });
@@ -46,10 +48,11 @@ class OrientationCube {
         this._dragging = false;
         return;
       }
-      const deltaX = event.clientX - this._lastX;
-      const deltaY = event.clientY - this._lastY;
-      this._lastX = event.clientX;
-      this._lastY = event.clientY;
+      const at = DV.ownPoint(event, this.canvas.ownerDocument);
+      const deltaX = at.x - this._lastX;
+      const deltaY = at.y - this._lastY;
+      this._lastX = at.x;
+      this._lastY = at.y;
       if (this.onDragRotate) this.onDragRotate(deltaX, deltaY);
     };
     this._onWindowMouseUp = () => {
@@ -153,14 +156,14 @@ class OrientationCube {
 
     if (!rowDir || !colDir) return;
 
-    const normal = mprNormalize(mprCross(rowDir, colDir));
-    const planeCenter = mprScale(normal, typeof depthFraction === "number" ? depthFraction : 0);
+    const normal = DV.mprNormalize(DV.mprCross(rowDir, colDir));
+    const planeCenter = DV.mprScale(normal, typeof depthFraction === "number" ? depthFraction : 0);
     const size = 1.2;
     const quadCorners = [
-      mprAdd(planeCenter, mprAdd(mprScale(rowDir, -size), mprScale(colDir, -size))),
-      mprAdd(planeCenter, mprAdd(mprScale(rowDir, size), mprScale(colDir, -size))),
-      mprAdd(planeCenter, mprAdd(mprScale(rowDir, size), mprScale(colDir, size))),
-      mprAdd(planeCenter, mprAdd(mprScale(rowDir, -size), mprScale(colDir, size))),
+      DV.mprAdd(planeCenter, DV.mprAdd(DV.mprScale(rowDir, -size), DV.mprScale(colDir, -size))),
+      DV.mprAdd(planeCenter, DV.mprAdd(DV.mprScale(rowDir, size), DV.mprScale(colDir, -size))),
+      DV.mprAdd(planeCenter, DV.mprAdd(DV.mprScale(rowDir, size), DV.mprScale(colDir, size))),
+      DV.mprAdd(planeCenter, DV.mprAdd(DV.mprScale(rowDir, -size), DV.mprScale(colDir, size))),
     ].map(project);
 
     ctx.beginPath();
@@ -176,7 +179,7 @@ class OrientationCube {
     ctx.stroke();
 
     const centerProjected = project(planeCenter);
-    const tipProjected = project(mprAdd(planeCenter, mprScale(normal, 0.5)));
+    const tipProjected = project(DV.mprAdd(planeCenter, DV.mprScale(normal, 0.5)));
     ctx.strokeStyle = "rgba(255, 210, 90, 0.9)";
     ctx.lineWidth = 1.5;
     ctx.beginPath();
@@ -185,3 +188,7 @@ class OrientationCube {
     ctx.stroke();
   }
 }
+
+// What other files use.
+Object.assign(DV, { OrientationCube });
+})((globalThis.DV = globalThis.DV || {}));

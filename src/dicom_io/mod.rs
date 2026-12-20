@@ -39,7 +39,6 @@ mod redact_tests;
 mod region;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod region_tests;
-#[cfg(not(target_arch = "wasm32"))]
 mod registration;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod registration_tests;
@@ -158,10 +157,12 @@ pub use mpeg::{
 };
 pub use region::{plane_params_for_region, Region};
 #[cfg(not(target_arch = "wasm32"))]
+pub use registration::register_rigid;
 pub use registration::{
-    estimate_translation, euler_deg, mat_inverse, mat_mul, register_rigid, rigid_about,
-    rotation_angle_deg, rotation_matrix, transform_point, translation_matrix, Initialization,
-    LevelResult, MaskMode, Mat4, MetricChoice, MetricKind, RegistrationError, RegistrationOptions,
+    estimate_translation, euler_deg, mat_inverse, mat_mul, register_rigid_monitored,
+    registration_memory_bytes, rigid_about, rotation_angle_deg, rotation_matrix, transform_point,
+    translation_matrix, Initialization, LevelResult, MaskMode, Mat4, MetricChoice, MetricKind,
+    RegistrationError, RegistrationMonitor, RegistrationOptions, RegistrationProgress,
     RegistrationResult, StartResult, StopReason, TranslationEstimate, TranslationOptions,
 };
 pub use render::{
@@ -214,8 +215,8 @@ pub use volume::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use volume_export::{generate_uid, write_nifti, write_nrrd, VolumeExportError, VolumeGeometry};
 pub use volume_frames::{
-    finish_volume, pack_stored_layers, plan_volume_from_headers_bytes, StoredLayers,
-    VolumeFramePlan,
+    finish_volume, finished_volume_size, pack_stored_layers, plan_volume_from_geometry,
+    plan_volume_from_headers_bytes, SliceStackGeometry, StoredLayers, VolumeFramePlan,
 };
 pub use volume_render::{
     orbit_basis, orbit_basis_about, parse_on_off, render_volume, render_volume_pixels,

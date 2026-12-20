@@ -1,0 +1,5 @@
+{
+  "type": "module",
+  "private": true,
+  "description": "The headless preparer's source is ES modules; this tells Node so for the unit tests."
+}

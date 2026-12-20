@@ -7,7 +7,9 @@
  *       controller   the pane's ViewportController: selectedSeries, getSelectedImageInstance(), selectedSeriesImageIndex /
  *                    selectedFrameIndex (the FIRST tile's image), viewerImageState (zoom, pan, rotation, flips, invert:
  *                    one view for every cell), source, win, and the hooks _showTilePosition(position) (select it as the
- *                    first tile and redraw), _tileSource(instance) -> { render, windowed }, _onTileModeDrawn({ firstWindow })
+ *                    first tile and redraw), _tileMissing(what, instance, frameIndex) -> { text, failed } or null (why the
+ *                    frame isn't here), _tileSource(instance) -> { render, windowed }, _onTileModeDrawn({ firstWindow,
+ *                    isEmpty: no cell has an image, or will soon })
  *       area         the pane's .viewport-area (size; its .tile-labels layer holds the cells' number labels)
  *       canvas       the pane's .viewer-tile-canvas: shown by removing Bootstrap's .hidden, never CSS-filtered (the tile
  *                    layer windows and inverts in its shader)
@@ -39,8 +41,10 @@
  * it has been still for RENDER_SETTLE_MS; the cell shows its last render meanwhile, released when the new one lands).
  * Arrivals go through layer.uploadAsync (it gunzips), each upload under its own GPU key, so one that is no longer wanted
  * (scrolled away, the grid changed or closed) is released by that key. A request for a cell scrolled away is cancelled.
+ * One that somebody else cancelled while its cell is on screen is made once more; cancelled again, the cell has failed.
  * A cell that can't be shown is filled dark red, its label marked, and the status bar says which image: never a silent
- * blank. It is tried again when it comes back on screen or the grid changes.
+ * blank. It is tried again when it comes back on screen or the grid changes. While the graphics context is lost the canvas
+ * keeps its images as long as it is the same page; the label of a cell without one says why.
  *
  * Drawing: the canvas cleared to the gap colour, each cell black, then its texture fitted in the cell (contain) with the
  * pane's zoom, pan, rotation and flips, clipped to the cell. Window and invert are the draw's (one for the grid; invert
@@ -52,6 +56,7 @@
   else root.DVTileMode = api;
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
+  const DV = (globalThis.DV = globalThis.DV || {});
 
   const GAP_PX = 2;
   const GAP_COLOUR = [40, 40, 40];
@@ -83,6 +88,9 @@
       this._generation = 0;
       this._inflight = new Map(); // `${sop}:${frame}` -> { requestId }
       this._errors = new Map(); // `${sop}:${frame}` -> message (cleared when the cell leaves the screen: tried again)
+      this._askedAgain = new Set(); // the keys of requests made once more after somebody else cancelled them
+      this._shownCells = ""; // the page that the canvas shows: its grid and cells
+      this._shownImages = new Set(); // those of its cells that have their image there
       this._statusCell = null; // the `${sop}:${frame}` whose failure the status bar names (this tile mode's status)
       this._rendered = new Map(); // `${sop}:${frame}` -> cache key of the cell's last server render (shown while re-rendering)
       this._lastWindowKey = null;
@@ -165,8 +173,9 @@
 
     cellAtClient(clientX, clientY) {
       if (!this.active || !this.area) return -1;
-      const box = this.area.getBoundingClientRect();
-      return this.cellAt([clientX - box.left, clientY - box.top]);
+      const box = DV.ownRect(this.area);
+      const at = DV.ownPoint({ clientX, clientY }, this.area.ownerDocument);
+      return this.cellAt([at.x - box.left, at.y - box.top]);
     }
 
     cellThumbnail(cellIndex, maxDim = 112) {
@@ -201,6 +210,9 @@
       }
       this._ownKeys.clear();
       this._errors.clear();
+      this._askedAgain.clear();
+      this._shownCells = "";
+      this._shownImages.clear();
       this._rendered.clear();
       if (this._settleTimer) this.win.clearTimeout(this._settleTimer);
       this._settleTimer = 0;
@@ -235,6 +247,7 @@
       for (const key of [...this._ownKeys]) this.cache.delete(key);
       this._ownKeys.clear();
       this._rendered.clear();
+      this.render(); // a cell that was still to be drawn says why it is black
     }
 
     _onLayerContextRestored() {
@@ -247,6 +260,36 @@
 
     _cacheKey(key) {
       return `tiles${this._id}/${key}`;
+    }
+
+    // A frame of one image, and of one version of its content where it has one (study-store.js contentMark): what was
+    // fetched for another version is never drawn for it.
+    _cellKey(instance, frameIndex) {
+      const sop = instance.sopInstanceUID;
+      return `${sop}:${frameIndex}${typeof DV.contentMark === "function" ? DV.contentMark("", "", sop) : ""}`;
+    }
+
+    // Why that frame isn't here (controller._tileMissing: a study that is still arriving) -> { text, failed } or null.
+    _missing(what, instance, frameIndex) {
+      const c = this.controller;
+      return typeof c._tileMissing === "function" ? c._tileMissing(what, instance, frameIndex) : null;
+    }
+
+    // Objects have other content, or were withdrawn or removed: their cells are empty when this returns, the others stay.
+    contentReplaced(sops) {
+      if (!this.active) return;
+      const of = (key) => sops.has(key.slice(0, key.indexOf(":")));
+      const prefix = this._cacheKey("");
+      for (const key of [...this._ownKeys]) if (of(key.slice(prefix.length))) this.cache.delete(key);
+      for (const map of [this._rendered, this._errors]) for (const key of [...map.keys()]) if (of(key)) map.delete(key);
+      this._draw();
+    }
+
+    // Images came or failed (sops; null: any may have): a cell that failed is tried again.
+    arrivalChanged(sops) {
+      if (!this.active) return;
+      for (const key of [...this._errors.keys()]) if (!sops || sops.has(key.slice(0, key.indexOf(":")))) this._errors.delete(key);
+      this.render();
     }
 
     // The cache entry under `cacheKey` if it is held and was uploaded to this mode's layer, else null.
@@ -282,11 +325,21 @@
       return Number(this.win.devicePixelRatio) > 0 ? Number(this.win.devicePixelRatio) : 1;
     }
 
+    /** The images on the screen: [{image, frame}] (an index among the series' images, and a frame of it), in cell order. */
+    shownPositions() {
+      const { positions } = this;
+      const [rows, cols] = G().GRIDS[this._grid];
+      const first = this._firstOf(positions);
+      const shown = Array.from({ length: rows * cols }, (_, i) => positions.at(first + i)).filter(Boolean);
+      return shown.map(({ imageIndex, frameIndex }) => ({ image: imageIndex, frame: frameIndex }));
+    }
+
     // ---- drawing ----
 
     render() {
       if (!this.active) return;
       this._forgetErrorsOffScreen();
+      this.isDrawn = false; // every tile of the page is on the screen
       if (this._raf) return;
       this._raf = this.win.requestAnimationFrame(() => {
         this._raf = 0;
@@ -307,7 +360,7 @@
       for (let i = 0; i < rows * cols; i += 1) {
         const position = positions.at(first + i);
         const instance = position && images[position.imageIndex];
-        if (instance) visible.add(`${instance.sopInstanceUID}:${position.frameIndex}`);
+        if (instance) visible.add(this._cellKey(instance, position.frameIndex));
       }
       for (const key of [...this._errors.keys()]) if (!visible.has(key)) this._errors.delete(key);
     }
@@ -323,8 +376,11 @@
       const dpr = this._dpr();
       const cw = Math.max(1, Math.round(width * dpr));
       const ch = Math.max(1, Math.round(height * dpr));
-      if (this.canvas.width !== cw) this.canvas.width = cw;
-      if (this.canvas.height !== ch) this.canvas.height = ch;
+      if (this.canvas.width !== cw || this.canvas.height !== ch) {
+        this.canvas.width = cw;
+        this.canvas.height = ch;
+        this._shownCells = ""; // another size: the canvas is empty
+      }
 
       const positions = this.positions;
       const first = this._firstOf(positions);
@@ -337,6 +393,7 @@
       const drawn = [];
       const wanted = new Map();
       const labels = [];
+      const withImage = new Set();
       let firstWindow = null;
       const visible = new Set();
       const windowKey = this._windowKey();
@@ -349,16 +406,17 @@
         if (!position) return;
         const instance = images[position.imageIndex];
         if (!instance) return;
-        const key = `${instance.sopInstanceUID}:${position.frameIndex}`;
+        const key = this._cellKey(instance, position.frameIndex);
         const cellPx = [rect.x * dpr, rect.y * dpr, rect.w * dpr, rect.h * dpr];
         const fill = (colour) => ({ fill: colour, matrix: [cellPx[2], 0, 0, cellPx[3], cellPx[0], cellPx[1]], uv: [1, 1] });
         const number = frames ? position.frameIndex + 1 : position.imageIndex + 1;
         visible.add(key);
         const error = this._errors.get(key);
-        quads.push(fill(error ? ERROR_COLOUR : CELL_COLOUR));
         const what = `${frames ? "Frame" : "Image"} ${number}`;
-        labels.push({ rect, text: String(number), error: error || null, what });
-        if (error) return;
+        const missing = this._missing(what, instance, position.frameIndex);
+        quads.push(fill(error || (missing && missing.failed) ? ERROR_COLOUR : CELL_COLOUR));
+        labels.push({ key, rect, text: String(number), error: error || null, missing, what });
+        if (error || missing) return;
         // How this cell is fetched (controller._tileSource): a texture, or the source's render (an image the 1x1 view
         // keeps on studies.render: overlay planes, a colour image sent as it is, no GPU texture tier) - a gray one
         // rendered at the grid's window, so its request key carries that window.
@@ -379,6 +437,7 @@
         if (i === 0) firstWindow = entry.window;
         const cacheKey = own ? this._cacheKey(requestKey) : this._rendered.get(key);
         drawn.push(cacheKey);
+        withImage.add(key);
         quads.push({ key: entry.gpuKey, matrix: this._cellMatrix(rect, entry, state, dpr), uv: [1, 1], clip: cellPx });
       });
       // A failed cell is tried again once it has left the screen and comes back (or the grid changes).
@@ -386,18 +445,43 @@
       // An off-screen cell's last render is kept only while the cache still holds it (it is shown again, meanwhile, if
       // the cell comes back at a new window): the map never outgrows the cache.
       for (const [key, cacheKey] of [...this._rendered]) if (!visible.has(key) && !this.cache.has(cacheKey)) this._rendered.delete(key);
+      this.isDrawn = !wanted.size && !this._errors.size;
+      this.isFull = drawn.length === labels.length;
+      this.hasFailed = labels.some(({ error, missing }) => !!error || (!!missing && missing.failed));
       this._updateRequests(wanted);
       pinFor(this.cache, this, drawn);
       const w = this.window;
-      this._layer.draw({
+      const isPresented = this._layer.draw({
         quads,
         windowCenter: w ? w.center : null,
         windowWidth: w ? w.width : null,
         invert: !!state.invert,
         background: GAP_COLOUR,
       });
+      const cells = [this._grid, ...visible].join("|");
+      if (isPresented) {
+        this._shownCells = cells;
+        this._shownImages = withImage;
+      } else {
+        // The context is lost. The images of another page, or one that isn't there any more, are never under these labels, and no
+        // cell is black without a word.
+        const isOld = cells !== this._shownCells || labels.some(({ key, error, missing }) => (error || missing) && this._shownImages.has(key));
+        if (isOld) {
+          this._shownCells = "";
+          this._shownImages.clear();
+          this.canvas.width = cw; // black
+        }
+        for (const label of labels) {
+          if (label.error || label.missing || this._shownImages.has(label.key)) continue;
+          label.missing = { text: `${label.what} can't be drawn at the moment: the graphics processor was reset`, failed: false };
+        }
+      }
       this._syncLabels(labels);
-      if (typeof c._onTileModeDrawn === "function") c._onTileModeDrawn({ firstWindow });
+      if (typeof c._onTileModeDrawn === "function") {
+        // Cells whose images are on their way to the screen aren't empty: a page turned would take the badge away and back.
+        const isEmpty = labels.length > 0 && labels.every(({ error, missing }) => !!(error || missing));
+        c._onTileModeDrawn({ firstWindow, isEmpty });
+      }
     }
 
     // The image fitted in its cell (contain), then the pane's view: zoom, rotation and flips about the image centre, pan in
@@ -426,12 +510,14 @@
           el.className = "tile-label";
           layer.appendChild(el);
         }
-        el.textContent = label.text;
+        el.textContent = label.missing ? label.missing.text : label.text;
+        el.classList.toggle("tile-label-missing", !!label.missing);
+        el.style.maxWidth = label.missing ? `${label.rect.w}px` : "";
         // The cell's top-right corner: the pane's own HUD sits in the top-left one.
         el.style.left = `${label.rect.x + label.rect.w}px`;
         el.style.top = `${label.rect.y}px`;
-        el.classList.toggle("tile-label-error", !!label.error);
-        el.title = label.error ? `${label.what} could not be shown: ${label.error}` : label.what;
+        el.classList.toggle("tile-label-error", !!(label.error || (label.missing && label.missing.failed)));
+        el.title = label.missing ? label.missing.text : label.error ? `${label.what} could not be shown: ${label.error}` : label.what;
       });
     }
 
@@ -442,6 +528,7 @@
       for (const [key, request] of this._inflight) {
         if (wanted.has(key)) continue;
         this._inflight.delete(key);
+        this._askedAgain.delete(key);
         if (request.requestId) cancel.push(request.requestId);
       }
       if (cancel.length) this.controller.source.cancel(cancel);
@@ -537,15 +624,23 @@
           // The cell the status bar names as failed is shown now: that status goes, if it is still the one written.
           if (this._statusCell != null && this._statusCell === item.cell) {
             this._statusCell = null;
-            if (typeof globalThis.clearStatusTextOf === "function") globalThis.clearStatusTextOf(this);
+            if (typeof DV.clearStatusTextOf === "function") DV.clearStatusTextOf(this);
           }
+          this._askedAgain.delete(item.key);
           settle();
           this.render();
         },
         (error) => {
           const wanted = current();
           settle();
-          if (!wanted || isCancelled(error)) return;
+          if (!wanted) return;
+          // Cancelled, and not by this tile mode: its cell is still on the screen and would stay black.
+          if (isCancelled(error) && !this._askedAgain.has(item.key)) {
+            this._askedAgain.add(item.key);
+            this.render();
+            return;
+          }
+          this._askedAgain.delete(item.key);
           this._fail(item, error);
         }
       );
@@ -554,11 +649,17 @@
     // A cell that can't be shown is marked (dark red, its label flagged) and the status bar says which image.
     _fail(item, error) {
       if (!this.active) return;
+      // A study that changes while it is open says itself what is wrong with the image; the cell shows that.
+      if (this._missing(item.what, item.instance, item.frameIndex)) {
+        console.warn(`[tile-mode] ${item.what} could not be shown`, error);
+        this.render();
+        return;
+      }
       const message = (error && error.message) || String(error || "failed");
       this._errors.set(item.cell, message);
       console.warn(`[tile-mode] ${item.what} could not be shown`, error);
       this._statusCell = item.cell; // the cell whose failure the status bar names (owned by this tile mode)
-      if (typeof globalThis.setStatusText === "function") globalThis.setStatusText(`${item.what} could not be shown: ${message}`, this);
+      if (typeof DV.setStatusText === "function") DV.setStatusText(`${item.what} could not be shown: ${message}`, this);
       this.render();
     }
 

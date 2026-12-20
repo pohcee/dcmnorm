@@ -19,7 +19,7 @@
 //                                         tiles: the 12-slice phantom in a 2x2 tile grid)
 //   openPhantom(page)                     the synthetic study A1 with its 12-slice CT phantom (Series 6) in the active pane
 //   openA1Series(page, n)                 the same study with its image Series n in the active pane (3: the RGB US); it waits
-//                                         for the quality label, so it refuses Series 5 (the PDF)
+//                                         for the picture, so it refuses Series 5 (the PDF)
 //   openSecondaryScreen(page, context)    a second window with a ToolbarMirror of the page's toolbar row and tool settings,
 //                                         as SurfaceManager gives each secondary screen (the local viewer has no reading
 //                                         station to open one); -> the window's Page. It stays until the test's context closes
@@ -105,8 +105,8 @@ async function startOnOpfs(page, folderName, options = {}) {
 async function addLength(page, { index = 0, seriesUid = null, points = [[4, 4], [20, 20]] } = {}) {
   return page.evaluate(
     ({ index: at, seriesUid: only, points: pts }) => {
-      const uid = getStudyUid(); // eslint-disable-line no-undef
-      const md = studyStore.getEntry(uid).metadata; // eslint-disable-line no-undef
+      const uid = DV.getStudyUid(); // eslint-disable-line no-undef
+      const md = DV.studyStore.getEntry(uid).metadata; // eslint-disable-line no-undef
       const found = [];
       for (const series of md.series) {
         if (only && series.SeriesInstanceUID !== only) continue;
@@ -115,7 +115,7 @@ async function addLength(page, { index = 0, seriesUid = null, points = [[4, 4], 
         }
       }
       const { series, inst } = found[at];
-      const record = studyStore.getMeasurementStore().add({ // eslint-disable-line no-undef
+      const record = DV.studyStore.getMeasurementStore().add({ // eslint-disable-line no-undef
         type: "length", studyUid: uid, seriesUid: series.SeriesInstanceUID || inst.SeriesInstanceUID, sopUid: inst.SOPInstanceUID,
         sopClass: inst.SOPClassUID, space: "image", points: pts, frameIndex: 0, frameCount: 1, modality: "CT", text: "",
         cal: { calibrated: true, colMm: 0.5, rowMm: 0.5, source: "PixelSpacing" }, gsps: null,
@@ -154,8 +154,8 @@ async function readStored(page, folderName, relPath) {
       for (const seg of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(seg);
       const file = await (await dir.getFileHandle(parts[parts.length - 1])).getFile();
       const bytes = new Uint8Array(await file.arrayBuffer());
-      const start = Array.from(document.scripts).find((s) => /src\/start\.js(\?|$)/.test(s.src));
-      const { wasm } = await import(new URL("core/import/dicom.js", start.src).href);
+      const pageScript = document.querySelector('script[src$="page.js"]').src; // app/page.js
+      const { wasm } = await import(new URL("../src/core/import/dicom.js", pageScript).href);
       return JSON.parse(wasm.readJson(bytes, { format: "standard", keyStyle: "hex" }));
     },
     { name: folderName, rel: relPath },
@@ -232,7 +232,7 @@ async function slideCtFixtureFolder() {
 }
 
 const slideActiveIn = (page, index) => page.evaluate((i) => {
-  const c = typeof viewportGrid !== "undefined" && viewportGrid && viewportGrid.controllers[i];
+  const c = typeof DV.viewportGrid !== "undefined" && DV.viewportGrid && DV.viewportGrid.controllers[i];
   return !!(c && c.slideViewport && c.slideViewport.active);
 }, index);
 
@@ -249,14 +249,14 @@ async function openKind(page, kind, { panes = 1 } = {}) {
       // The study opens on its CT (the slide is not a stack): the slide goes in pane 0, the CT in pane 1.
       const thumb = (n) => page.locator(".thumb-item", { has: page.locator(".thumb-title", { hasText: new RegExp(`^Series ${n}$`) }) });
       await expect(thumb(9)).toBeVisible({ timeout: 30000 });
-      await page.evaluate(() => { viewportGrid.setLayout("1x2"); viewportGrid.setActiveIndex(0); });
+      await page.evaluate(() => { DV.viewportGrid.setLayout("1x2"); DV.viewportGrid.setActiveIndex(0); });
       await thumb(1).click();
       await expect.poll(() => slideActiveIn(page, 0), { timeout: 30000 }).toBe(true);
-      await page.evaluate(() => viewportGrid.setActiveIndex(1));
+      await page.evaluate(() => DV.viewportGrid.setActiveIndex(1));
       await thumb(9).click();
-      await expect.poll(() => page.evaluate(() => viewportGrid.controllers.length === 2 && ViewportKinds.viewportKindOf(viewportGrid.controllers[1]) === "stack"), { timeout: 30000 }).toBe(true);
-      await expect(page.locator(".viewport-pane").nth(1).locator(".hud-quality")).toHaveText(/lossless|lossy/i, { timeout: 30000 });
-      await page.evaluate(() => viewportGrid.setActiveIndex(0));
+      await expect.poll(() => page.evaluate(() => DV.viewportGrid.controllers.length === 2 && DV.ViewportKinds.viewportKindOf(DV.viewportGrid.controllers[1]) === "stack"), { timeout: 30000 }).toBe(true);
+      await expect(page.locator(".viewport-pane").nth(1)).toHaveAttribute("data-picture", /./, { timeout: 30000 });
+      await page.evaluate(() => DV.viewportGrid.setActiveIndex(0));
       return;
     }
     await expect.poll(() => slideActiveIn(page, 0), { timeout: 30000 }).toBe(true);
@@ -265,12 +265,12 @@ async function openKind(page, kind, { panes = 1 } = {}) {
   await openFolder(page, await kindFixtureFolder());
   await expect(page.locator("#local-start")).toBeHidden({ timeout: 30000 });
   await expect(seriesThumb(page, 6)).toBeVisible({ timeout: 30000 });
-  await expect(page.locator(".hud-quality").first()).toHaveText(/lossless|lossy/i, { timeout: 30000 });
+  await expect(page.locator(".viewport-pane").first()).toHaveAttribute("data-picture", /./, { timeout: 30000 });
   if (panes === 2) {
-    await page.evaluate(() => { viewportGrid.setLayout("1x2"); viewportGrid.setActiveIndex(1); });
+    await page.evaluate(() => { DV.viewportGrid.setLayout("1x2"); DV.viewportGrid.setActiveIndex(1); });
     await seriesThumb(page, 1).click();
-    await expect.poll(() => page.evaluate(() => viewportGrid.controllers.length === 2 && viewportGrid.controllers[1].isImageSelectionActive())).toBe(true);
-    await page.evaluate(() => viewportGrid.setActiveIndex(0));
+    await expect.poll(() => page.evaluate(() => DV.viewportGrid.controllers.length === 2 && DV.viewportGrid.controllers[1].isImageSelectionActive())).toBe(true);
+    await page.evaluate(() => DV.viewportGrid.setActiveIndex(0));
   }
   const hud = () => page.locator(".viewport-hud .hud-title").first();
   if (kind === "stack") {
@@ -279,8 +279,8 @@ async function openKind(page, kind, { panes = 1 } = {}) {
   } else if (kind === "tiles") {
     await seriesThumb(page, 6).click();
     await expect(hud()).toHaveText("Series 6");
-    await expect(page.locator(".viewport-pane").first().locator(".hud-quality")).toHaveText(/lossless|lossy/i, { timeout: 30000 });
-    expect(await page.evaluate(() => viewportGrid.controllers[0].setTileGrid("2x2"))).toBe(true);
+    await expect(page.locator(".viewport-pane").first()).toHaveAttribute("data-picture", /./, { timeout: 30000 });
+    expect(await page.evaluate(() => DV.viewportGrid.controllers[0].setTileGrid("2x2"))).toBe(true);
     await expect(page.locator(".viewport-pane").first().locator(".tile-labels .tile-label")).toHaveCount(4, { timeout: 30000 });
   } else if (kind === "document") {
     await seriesThumb(page, 5).click();
@@ -288,13 +288,13 @@ async function openKind(page, kind, { panes = 1 } = {}) {
   } else {
     await seriesThumb(page, 6).click();
     await expect(hud()).toHaveText("Series 6");
-    await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0]._currentDisplayMode), { timeout: 30000 }).toBe("client");
-    await page.evaluate(() => viewportGrid.controllers[0].setMprView("coronal"));
-    await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0].mprController.active), { timeout: 30000 }).toBe(true);
-    await expect.poll(() => page.evaluate(() => !viewportGrid.controllers[0].mprController.buildingVolume), { timeout: 60000 }).toBe(true);
-    await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0].mprController.gpuMode), { timeout: 30000 }).toBeTruthy();
+    await expect.poll(() => page.evaluate(() => DV.viewportGrid.controllers[0]._currentDisplayMode), { timeout: 30000 }).toBe("client");
+    await page.evaluate(() => DV.viewportGrid.controllers[0].setMprView("coronal"));
+    await expect.poll(() => page.evaluate(() => DV.viewportGrid.controllers[0].mprController.active), { timeout: 30000 }).toBe(true);
+    await expect.poll(() => page.evaluate(() => !DV.viewportGrid.controllers[0].mprController.buildingVolume), { timeout: 60000 }).toBe(true);
+    await expect.poll(() => page.evaluate(() => DV.viewportGrid.controllers[0].mprController.gpuMode), { timeout: 30000 }).toBeTruthy();
     if (kind === "3d") {
-      await page.evaluate(() => viewportGrid.controllers[0].toggleVolumeRendering());
+      await page.evaluate(() => DV.viewportGrid.controllers[0].toggleVolumeRendering());
       await expect(page.locator(".viewport-hud .hud-subtitle").first()).toHaveText(/^3D · /, { timeout: 90000 });
       await expect(page.locator(".viewer-mpr-building").first()).toBeHidden({ timeout: 90000 });
     }
@@ -308,17 +308,17 @@ async function openPhantom(page) {
 // The phantom (study A1, Series 6) in both panes of a 1x2 layout, Link on, both panes in link group A; pane 0 active.
 async function openPhantomInTwoLinkedPanes(page) {
   await openPhantom(page);
-  await page.evaluate(() => { viewportGrid.setLayout("1x2"); viewportGrid.setActiveIndex(1); });
+  await page.evaluate(() => { DV.viewportGrid.setLayout("1x2"); DV.viewportGrid.setActiveIndex(1); });
   await seriesThumb(page, 6).click();
   const second = page.locator(".viewport-pane").nth(1);
   await expect(second.locator(".hud-title")).toHaveText("Series 6", { timeout: 30000 });
-  await expect(second.locator(".hud-quality")).toHaveText(/lossless|lossy/i, { timeout: 30000 });
-  await page.evaluate(() => { viewportGrid.setLinkEnabled(true); viewportGrid.setActiveIndex(0); });
-  expect(await page.evaluate(() => viewportGrid.controllers.map((c) => viewportGrid.paneLink.groupOf(c)))).toEqual(["A", "A"]);
+  await expect(second).toHaveAttribute("data-picture", /./, { timeout: 30000 });
+  await page.evaluate(() => { DV.viewportGrid.setLinkEnabled(true); DV.viewportGrid.setActiveIndex(0); });
+  expect(await page.evaluate(() => DV.viewportGrid.controllers.map((c) => DV.viewportGrid.paneLink.groupOf(c)))).toEqual(["A", "A"]);
 }
 
 async function openA1Series(page, n) {
-  // It waits for an image's quality label, which a document never gets: an image series only (not 5, the PDF).
+  // It waits for an image, which a document isn't: an image series only (not 5, the PDF).
   if (n === 5) throw new Error("openA1Series opens image series only: Series 5 is a PDF (use openKind(page, \"document\"))");
   await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
   await openFolder(page, await kindFixtureFolder());
@@ -327,7 +327,7 @@ async function openA1Series(page, n) {
   await seriesThumb(page, n).click();
   const pane = page.locator(".viewport-pane.active");
   await expect(pane.locator(".hud-title")).toHaveText(`Series ${n}`);
-  await expect(pane.locator(".hud-quality")).toHaveText(/lossless|lossy/i, { timeout: 30000 });
+  await expect(pane).toHaveAttribute("data-picture", /./, { timeout: 30000 });
 }
 
 async function openSecondaryScreen(page, context) {
@@ -337,7 +337,7 @@ async function openSecondaryScreen(page, context) {
       const win = window.open("about:blank", "dv-test-surface-1", "width=1200,height=400");
       const doc = win.document;
       doc.body.innerHTML = '<div id="surface-toolbar"></div><div id="surface-tools"></div>';
-      window.__dvTestMirror = new ToolbarMirror({
+      window.__dvTestMirror = new DV.ToolbarMirror({
         ownerDoc: document,
         surfaceWin: win,
         slots: { toolbar: doc.getElementById("surface-toolbar"), tools: doc.getElementById("surface-tools") },

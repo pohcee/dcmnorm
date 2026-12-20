@@ -19,6 +19,7 @@
  * The lookup-table format (RGBA8, `size` entries spread evenly over the reference window, entry i at
  * low + (i + 0.5) / size * width) is meant to be shared with the 2D colormap work.
  */
+(function (DV) {
 const VR_REFERENCE_STEP_MM = 1;
 const VR_LUT_SIZE = 1024;
 
@@ -187,3 +188,8 @@ if (typeof module !== "undefined" && module.exports) {
     vrFindPreset, vrPresetsForModality, vrDefaultPreset, vrPresetWindow, vrPresetMinipFloor, vrEvaluateTransferFunction, vrBuildLookupTable, vrStepMm,
   };
 }
+
+// What other files use.
+Object.assign(DV, { VR_REFERENCE_STEP_MM, vrPresetsForModality, vrDefaultPreset, vrPresetWindow, vrPresetMinipFloor,
+  vrBuildLookupTable, vrStepMm });
+})((globalThis.DV = globalThis.DV || {}));

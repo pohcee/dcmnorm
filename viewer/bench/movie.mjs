@@ -21,11 +21,11 @@ for (const file of process.argv.slice(2)) {
   };
   await page.goto(`http://127.0.0.1:${port}/app/index.html`);
   await page.locator("#local-input-files").setInputFiles(resolve(file));
-  await page.waitForFunction(() => typeof viewportGrid !== "undefined" && viewportGrid && viewportGrid.controllers[0] && viewportGrid.controllers[0]._currentDisplayMode, null, { timeout: 60000 });
+  await page.waitForFunction(() => typeof DV.viewportGrid !== "undefined" && DV.viewportGrid && DV.viewportGrid.controllers[0] && DV.viewportGrid.controllers[0]._currentDisplayMode, null, { timeout: 60000 });
   await page.waitForTimeout(3000);
   const before = await pageMb();
   const frames = await page.evaluate(() => {
-    const c = viewportGrid.controllers[0];
+    const c = DV.viewportGrid.controllers[0];
     c.downloadCurrentMovie();
     return c.getSelectedImageFrameCount();
   });

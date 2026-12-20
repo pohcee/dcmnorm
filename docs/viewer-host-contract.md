@@ -1,0 +1,774 @@
+# Viewer host contract: storage, loading and windows
+
+Status: **contract 1.1, as built.** `dcmnorm-viewer` implements it from its first published version; how to use it is in
+[viewer.md](viewer.md). Contract 1.0 was never published: 1.1 is the first published version.
+
+This is what dcmnorm's viewer offers, and what it relies on, when a web application (**the host**) embeds it as its main
+viewer and supplies studies from its own storage, not from files the user opens.
+
+Type shapes below are normative in meaning, not in spelling. MUST / SHOULD / MAY are used in the usual sense.
+
+## 1. Who owns what
+
+> **The viewer owns what bytes mean. The host owns which bytes are here, when, and for how long.**
+
+| The viewer (dcmnorm) | The host |
+| --- | --- |
+| Parse headers, index frames, decode, build volumes | Decide what to fetch and in what order |
+| The format of every prepared asset, and its version | Download, resume, check integrity |
+| Turn a study, its priors and the hanging protocols into an ordered list of what is needed | Store bytes; budgets, eviction, clearing |
+| Draw, measure, hang, all viewer UI | Access control, audit, sessions |
+| Say what it is waiting for | Act on it, and say what has arrived |
+| Drive panes in every window it is given | Open and place windows; know the screens |
+
+**A host never changes viewer code.** It configures, plugs in and listens. If it needs something it can't do that way, that's a
+change to this contract, made in dcmnorm for every host; not a patch, not a monkey-patched global, not a CSS override of internals.
+
+The viewer opens no network connection of any kind: no request, no WebSocket. It never asks for study data over the network and never deletes stored data. The host never interprets a prepared
+asset and never decodes pixels.
+
+### What it builds on
+
+The viewer opens files and archives from disk through `StudyFileProvider`, `WorkerReadable`, `DVStudySource`, `StudySink`,
+plugins, and `addObjects` for a study that grows. This contract extends those seams:
+
+| | With local files | With `storage` |
+| --- | --- | --- |
+| Study contents | `provider.list()` is read to the end before `ready` | The study opens on its metadata and fills in (§3, §4) |
+| Headers | Parsed from every file on every open | Supplied by the host, or read from a prepared asset (§3.3, §5) |
+| Decoded pixels | In the page's memory only | Also prepared ahead, outside the viewer page, and read from storage (§5) |
+| Missing data | Not a state: a file is listed or it isn't | Pending, partial, failed, per instance (§3) |
+| Priors | Studies in the same provider | Found by the host across its whole store (§3.1) |
+| Deciding what is needed | Inside the running viewer | Also callable without a viewer (§6) |
+
+`mount` builds the viewer's own markup (§2); its session has windows on other screens (§7), loading events (§8) and config,
+stores and extensions (§9); the package is on npm (§11). A page that only opens local files implements none of the storage
+side.
+
+## 2. Starting
+
+The viewer is an npm package of ready-built ES modules. The host has an empty page with one element:
+
+```js
+import { mount } from "./vendor/dcmnorm-viewer/index.js";
+
+const session = await mount(document.querySelector("#viewer"), {
+  storage,                   // StudyStorage (§3)
+  studyUid,
+  station,                   // HostStation (§7), optional
+  config,                    // ViewerConfig (§9.1), optional
+  stores,                    // protocols, registrations, preferences, identity (§9.2), optional
+  extensions,                // host panels, commands, overlays (§9.3), optional
+  sink,                      // StudySink (§10), optional: none means nothing can be saved
+  branding,
+});
+session.contract             // "1.1"
+```
+
+- `mount` builds all its own markup, loads its own styles, and puts both only under that element. A host copies no page of
+  the viewer's.
+- It takes the size of the element, which needs a height, and draws nothing outside it: a page can have a bar of its own
+  above. Being one small widget among others isn't a goal.
+- `provider` (local files) is accepted instead of `storage`. Both go through `mount`.
+- `session.close()` leaves the element empty and the page usable: a second `mount` on it works.
+- `storage.contract` and `session.contract` are `major.minor`. A different major MUST fail with `DV_CONTRACT_MISMATCH` before
+  anything is drawn. A minor only adds optional things. What each minor changed is under [Versions](#versions).
+- With `storage` the source's capabilities are: `textureFirst` (the stored image is drawn first and only, never a lossy stand-in),
+  `metadata`, `imageTexture`, `imageStackTexture`, `mprVolumeTexture`, `pdf`, `histogram`, `addObjects`, `wsi` and `register`
+  (§12). Never `server`, and not `movie` or `mprReformat`: the viewer does those itself. `register` reads all of both series'
+  images first (while some aren't there, both series are in the demand, §4, as `visible`), and runs again on the series as they are when an image of them comes, goes or is
+  replaced while it runs, or a header is corrected so that what it says of the side is another.
+- `session.opened` resolves when the first snapshot has been laid out, not when pixels have arrived.
+
+### Versions
+
+- 1.1: a reader's "Try again" names an object that the host failed for good once more in `demand` (§4), and the host
+  answers it with a change of that instance; with no answer in 30 s it is failed again. A storage that says "1.0" isn't
+  asked. `session.openStudy` (§7) came. With it `session.close()`, as `openStudy`, asks the reader for work that would be lost
+  (§10.1), where before it asked only for an extension's objection; work that a draft keeps is written without a question. A
+  host that closes for reasons of its own passes `{ ask: false }`.
+- 1.0: never published. Everything not listed under 1.1 was already in it.
+
+## 3. Storage
+
+```ts
+interface StudyStorage {
+  contract: string;
+  open(studyUid: string, opts?: { signal?: AbortSignal }): Promise<StudyHandle>;
+  related(studyUid: string, opts?): Promise<StudySummary[]>;   // same patient only; the host decides who that is
+}
+
+interface StudyHandle {
+  studyUid: string;
+  snapshot(): Promise<StudySnapshot>;
+  changes(since: number): Promise<StudyChanges>;
+  subscribe(listener: (e: StudyEvent) => void): () => void;
+  headers(sops: string[]): AsyncIterable<{ sop: string; dicom: DicomJson }>;
+  readable(sop: string): Promise<WorkerReadable>;
+  prepared: PreparedStore;                                    // §5
+  demand(items: DemandItem[]): void;                          // §4
+  close(): void;
+}
+```
+
+`open` holds the study: until `close()` (or until the page is gone, however it went) the host MUST NOT remove anything of it
+that it has announced as present. `revoked` (§3.2) is the one exception.
+
+### 3.1 Snapshot
+
+```ts
+interface StudySnapshot {
+  revision: number;                 // only ever goes up for a study while the handle is open
+  listing: "partial" | "complete";  // complete: every instance the study has is in `instances`
+  expected?: { instances?: number; bytes?: number };          // for progress only
+  summary: StudySummary;            // patient + study level, enough for a header and a prior picker
+  instances: InstanceState[];
+}
+
+interface StudySummary {
+  studyInstanceUID: string;
+  studyDate?: string; studyTime?: string;                     // DICOM DA and TM
+  studyDescription?: string;
+  accessionNumber?: string;
+  modalities: string[];             // Modality, one of each
+  bodyParts?: string[];             // BodyPartExamined, one of each
+  patientName?: string; patientId?: string;
+  patientBirthDate?: string;        // DICOM DA
+  patientSex?: string;
+}
+
+interface InstanceState {
+  sop: string; series: string; sopClass: string;
+  transferSyntax?: string; frames?: number; size?: number;    // size: of the whole Part 10 file
+  header: "none" | "ready";
+  bytes:  "none" | "partial" | "complete" | "failed" | "removed";
+  available?: number;               // partial: bytes [0, available) can be read
+  content?: string;                 // fingerprint of the file; changes if its bytes do
+  headerContent?: string;           // fingerprint of the header as given; changes when an attribute is corrected
+  error?: { code: string; message: string; retrying: boolean };
+}
+```
+
+- The viewer MUST lay out series, thumbnail placeholders and panes from a snapshot whose headers are ready and whose bytes are
+  all `none`.
+- `listing: "partial"` is normal. The viewer MUST show the study as incomplete until it is `complete` **and** no instance is
+  `none`, `partial` or `failed`. A reader must never take part of a study for all of it.
+- `failed` MUST be visible on the series and the pane. It is never silently skipped.
+- `related` is asynchronous and covers studies with nothing stored yet. Opening a prior is `open` on another `studyUid`.
+
+### 3.2 Changes: the stored state is the truth, an event is a hint
+
+```ts
+type StudyEvent =
+  | { type: "changed"; revision: number }
+  | { type: "revoked"; reason: "signed-out" | "access" | "storage-cleared" };
+
+interface StudyChanges {
+  revision: number;
+  full?: StudySnapshot;             // given instead of a list if the host can't go back that far
+  instances?: InstanceState[];      // current state of each one that changed
+  listing?: "partial" | "complete"; summary?: StudySummary;
+}
+```
+
+- `changed` carries no data. The viewer calls `changes(since)` with the last revision it applied. Events MAY be merged, repeated,
+  late or lost; none of that may lead to a wrong state, only to a delay. The viewer SHOULD also call `changes` when its page
+  becomes visible and after 5 s of waiting on something with no event.
+- Applying changes MUST keep what the reader is doing: pane contents, scroll position, window, zoom, measurements. It's the
+  existing `reloadStudyMetadata` path, with its series remap.
+- An instance whose `content` changed has new bytes: drop what was decoded from the old ones. One whose `headerContent` changed has
+  corrected attributes: read its header again, and update the patient details in every window.
+- Bytes that were once called `complete` under a `content` never differ. A host that finds complete bytes wrong gives the right
+  ones another `content`, or drops every prepared asset that names the instance (5.3).
+- What was decoded from a `partial` instance is decoded again, or dropped, once the instance is `complete`: a damaged part may have
+  been withdrawn and replaced in between, with the two events merged into one.
+- A `removed` instance stays in the list, in that state, while the handle is open.
+- On `revoked` the viewer MUST clear every window at once (pixels, patient details, textures), end its workers so that every file
+  handle is released within 2 s, and emit `closed`. The host may delete everything from then on.
+- After `revoked` every open handle of that study has been told. With the reason `access` or `signed-out`, `open` then refuses
+  the study until the person may see it again: with `DV_ACCESS_DENIED`, or with `DV_STUDY_NOT_FOUND` where the host has deleted
+  it. A host that gives access back does so by allowing `open` again, not through the old handle.
+- `changes` MAY throw three codes. `DV_ACCESS_DENIED` and `DV_STUDY_NOT_FOUND` are the host's last word: the viewer ends the
+  session at once, as on `revoked` with the reason `access`, whichever study of the session they are about (the open one or a
+  prior). Everything that may pass MUST be `DV_STORAGE_FAILED`; the viewer keeps what it shows and asks again.
+- A picture of the study's images does not leave the viewer while it knows of a change that it hasn't applied: an event told of
+  a later revision than it has, and `changes` hasn't answered with it. This holds for Save as DICOM, Save Image, Save Movie,
+  "Download instead", a key image's picture and `view.capture`. The viewer asks again after a `changes` that failed and waits up to
+  5 s, then gives nothing (`capture`: null) and tells the reader why. Saving measurements, key images and reports is not held up:
+  they carry no pixels. What a later event tells of is not waited for, so a study that keeps arriving doesn't hold a picture up.
+- A host that cleared its storage MUST send `revoked` with the reason `storage-cleared`. If that event was lost, all that the
+  viewer learns is that `changes` refuses the study, and it can't tell its reader more than `access`.
+
+### 3.3 Headers
+
+Standard DICOM JSON (PS3.18 F.2), one object per instance, without Pixel Data. The viewer turns it into whatever it uses
+internally; the host does no conversion.
+
+- An element given as `{vr}` alone, or with a `BulkDataURI`, was **left out, not empty** (binary values over about 1 KB: palette
+  and other LUTs, overlays, ICC profiles). The viewer reads it from the file when it needs it. It MUST NOT fetch the URI.
+- **When header and file disagree**, the header wins for patient, visit, study, request, series, equipment and clinical
+  trial attributes, because a correction may not have reached the file yet. The file wins for everything that describes
+  pixels: group 0028, transfer syntax, functional groups, geometry. The host MUST NOT alter those in a header.
+- A header is complete but for the elements it marks as left out: a patient, visit, study, request, series, equipment or
+  clinical trial attribute that is absent from it has been removed, and the viewer MUST NOT show the file's value for it.
+- If the host has no header for an instance, `header` stays `none` until the bytes are there; the viewer then parses the file
+  itself, as it does a local file.
+
+### 3.4 Reading bytes
+
+```ts
+type WorkerReadable = /* a file | opfs | bytes, as for local files */ | {
+  kind: "parts";
+  size: number;                                               // of the whole Part 10 file
+  parts: { at: number; handle: FileSystemFileHandle; offset: number; length: number }[];
+};
+```
+
+A part says: bytes `[at, at + length)` of the DICOM file are at `offset` in this OPFS file. One OPFS file may hold many small
+instances, and one large instance may span several. Both matter: writing a thousand CT slices as one pack took a third of the
+time of writing a thousand files, and a large multi-frame object has to be readable before it has all arrived.
+
+- Parts are opened read-only, in workers, with `createSyncAccessHandle({mode: "read-only"})`. A published part never changes.
+- Parts cover `[0, available)` with no holes. A read beyond that MUST surface as "pending", not as a damaged file. To see more,
+  call `readable(sop)` again after a change.
+- A `WorkerReadable` of another kind than `parts` is always the whole file.
+- Workers SHOULD keep few handles open and MUST release them all on `close()`: a file with an open handle can't be deleted.
+- The bytes are always a plain Part 10 file in its archived transfer syntax. Any container, outer compression and checksum has
+  been dealt with by the host.
+
+**Partial multi-frame objects.** `indexFrames` needs a form that takes a prefix and returns the frames that are complete in it,
+with `complete: false` (the saved index already has that flag). Native frames follow from the header; encapsulated ones from
+the offset table, or else from walking the items present.
+
+## 4. Demand: what the viewer is waiting for
+
+```ts
+interface DemandItem {
+  sop?: string; series?: string;    // one of them
+  frames?: [first: number, count: number];
+  priority: "interactive" | "visible" | "thumbnail" | "next" | "background";
+}
+```
+
+- Each call **replaces** the handle's previous demand. There is no cancel: what isn't in the latest list is no longer wanted.
+- Order within a priority is order of need. `interactive` is what a person is looking at an empty pane for. Panes in
+  every window count, but for those of a window that can't be seen (minimized, or a tab in the background).
+- Call it when the first snapshot is laid out, when panes or layout change, and during scrolling at most every 100 ms.
+- It's a request, not a promise. The host answers by things arriving, or by `failed`.
+- It names only what the host has yet to bring: no object whose bytes are `complete`, none that was removed or is damaged, and none
+  that failed and isn't `retrying`. So the list is empty once the host can do no more for it.
+- But for a reader's "Try again" (1.1): an object that failed and isn't `retrying` is named once more, priority
+  `interactive`, after the reader asked for it, whether a pane shows it or not. It stays in the lists until the host
+  answers with a change of that instance (bytes on their way, or `failed` again with its reason) that the viewer asked
+  for after it sent that demand: an update in `changes()`, or a snapshot in which the instance is not as it was. Then it
+  is left out as before. With no answer 30 s after the press, it is `failed` again as the host last said, and the
+  reader may press again. One press, one answer: the viewer never names it again by itself. There is no button, and so no such demand,
+  for an object whose error is `DV_ACCESS_DENIED`, `DV_STUDY_NOT_FOUND` or `DV_DATA_DAMAGED`, nor for one the host is
+  `retrying`. A host MUST answer such an item with a change of the instance, `failed` again if it can do no more. A
+  storage whose `contract` is "1.0" is never asked: the viewer offers no button for what it failed for good.
+- Demand lasts as long as the handle. The viewer empties it before `close()`; the host drops it on `close()` and when the page is
+  gone.
+- The viewer MUST NOT demand the whole study "to be safe". The host already fetches the rest of an open study.
+
+## 5. Preparing
+
+The expensive work (parsing headers, indexing frames, decompressing, building volumes) has to be possible **before a viewer
+exists**, in a page that shows no images.
+
+### 5.1 Headless library
+
+A separate entry point (`dcmnorm-viewer/prepare`), with no DOM, WebGL or global state:
+
+```ts
+const preparer = createPreparer({ workers?: number, maxMemoryBytes?: number });
+
+preparer.formats();                                           // { index: "index/1", thumb: "thumb/1", ... }
+preparer.plan(instances, headers, listing?): PrepareItem[];   // what is worth preparing, with estimates
+preparer.run(item, { handle, priority, signal }): Promise<PreparedAsset[]>;
+preparer.setLimits({ workers, maxMemoryBytes });              // may be called while working
+preparer.close();
+
+interface PrepareItem {
+  produces: { key: AssetKey; bytes: number }[];               // everything run() will return, so the host knows what is done
+  needs: string[];                  // SOPs whose bytes must be complete
+  savesMs: number;                  // work it saves at open
+  memoryBytes?: number;             // what making it takes, when that isn't a small multiple of what it produces
+  size?: { width: number; height: number; depth: number };           // a volume's, which run() checks
+  from: PreparedAsset["from"];      // what its assets will name, as of the plan; run() uses it
+}
+interface AssetKey { kind: "index" | "thumb" | "frames" | "volume" | "video"; uid: string; params?: string }
+                                    // frames: uid = SOP, params = "<first frame>+<count>"
+                                    // thumb: uid = series, params = the SOP of the picture (one for each part it's listed as)
+                                    // volume: uid = series, params = the largest side it was downsampled to, if it was
+                                    // (a tilted one is larger upright than its slices, and that size counts)
+interface PreparedAsset {
+  key: AssetKey;
+  format: string;                   // "<kind>/<n>"; changes whenever the layout or meaning does
+  from: { sop: string; content: string; headerContent?: string }[];  // headerContent: if header values are in it
+  meta: object;                     // JSON, small
+  bytes: ArrayBuffer;               // transferred, not copied
+}
+```
+
+- `plan` MUST leave out what isn't worth storing. Uncompressed frames are the main case: reading them from the source file is
+  as fast as reading a copy.
+- `headers` are `{ sop, dicom }` as `handle.headers` gives them. `plan` leaves out what it can't judge yet: an instance without a
+  header, and the `index` of a series that lacks the header or `headerContent` of any instance. Plan again when there are more.
+- `listing` is the study's (`StudySnapshot.listing`). An `index` and a `volume` are of a whole series, so they are planned from a
+  `"complete"` listing only; left out, it counts as not complete. `thumb` and `frames` are planned from a partial one too.
+- A `failed` or `removed` instance is left out of the plan, and out of `from`. When it arrives later, the plan has the same keys
+  again with a longer `from`: the asset made without it no longer stands (next point), and is made again.
+- **An asset stands for an item only when its `from` equals the item's `from` as a whole**: the same instances, no more and no
+  fewer, each with the same `content` (and `headerContent`). Entry by entry isn't enough: every entry of an asset of half a series
+  still matches.
+- `run` gives exactly what was planned, or fails: files that turn out to be other than their headers said reject with
+  `DV_PLAN_MISMATCH` (another size, other bytes, no volume after all; an `index` may be larger than planned). The series is the host's, whatever the
+  files say.
+- The functions that read an asset check it against its `meta` and throw `DV_ASSET_INVALID` for one that is cut short or damaged.
+  The viewer then does without it, as if there were none.
+- `bytes` and `savesMs` are what let the host choose within a budget. Within a factor of two is enough.
+- The viewer page and the preparer MUST run the same code, and opening from prepared assets MUST draw the same pixels as opening
+  from source. The conformance kit checks it byte for byte.
+- **Patient, study and series attributes MUST NOT be stored in any asset but `index`**, and `index` MUST name `headerContent`. A
+  corrected name must never be undone by an old asset.
+- `run` MAY be called for part of `produces`, to finish what an earlier run left.
+- `run` MUST be abandonable at any time, and a worker that is silent for 60 s at one step of an item, while it isn't reading, is
+  ended and the item failed (`LOCAL_WORKER_FAILED`, also for a worker that died on it). The reads are the host's: one that never
+  ends is ended by abandoning the run. An abandoned run rejects at once; a job of it that is still running
+  2 s later is ended with its worker, so no file stays open longer than that.
+- When no worker can be started (its script or the decoder doesn't load), `run` rejects with `DV_WORKERS_UNAVAILABLE`. That says
+  nothing of the item: keep it, and try later. Each `run` tries to start workers again.
+- The import of the module doesn't fail when the decoder can't be loaded: `createPreparer` and `canDecode` throw `DV_LOAD_FAILED`
+  until `load()`, which tries again, has worked.
+- `run` rejects with `DV_UNSUPPORTED` where the browser can't read an `opfs` or `parts` readable (Chromium before 121).
+- Workers here and in the viewer page compete for the same cores. The host uses `setLimits` to make way while someone is reading.
+- `setLimits` ends nothing that has begun. With fewer `workers`, each one too many finishes the job it is at (a frame, a header, a
+  volume's last step) and then ends; the items that run go on with the rest, so they may still finish first, and wait at
+  `workers: 0` until there are some again. With less `maxMemoryBytes`, the items that run stay and no other starts until there is
+  room. To stop an item at once, abandon it by its `signal`.
+- Workers stay when there is nothing to do, so that the next item finds them warm. `setLimits({ workers: 0 })` ends the idle ones
+  at once and the others after their job, and `close()` ends all; with more `workers` again, new ones start when there is work.
+
+### 5.2 Kinds
+
+| Kind | Holds | Used for |
+| --- | --- | --- |
+| `index` | Everything the viewer derives from headers for a series, and the frame index of each instance | Opening without parsing a file |
+| `thumb` | The series thumbnail, as the JPEG the series list draws | The series list |
+| `frames` | Decoded stored samples (u16 / i16 / RGBA8) with fixed stride, in slabs, and their stored range | Upload to a texture with no decode |
+| `volume` | The finished volume when it isn't just the frames in order (tilted or downsampled) | MPR, 3D |
+| `video` | Sample table and codec parameters | Starting playback and seeking |
+
+`video` isn't made yet, and `formats()` doesn't have it: the decoder's table is an opaque state of one wasm build, and its size
+isn't known before the file is read.
+
+`frames` and `volume` are sample buffers laid out for `texSubImage2D` / `texSubImage3D`. GPU textures themselves can't be stored or shared
+between pages. `frames` MUST be readable one frame at a time, so showing one image doesn't mean reading a whole series.
+
+### 5.3 Prepared store
+
+```ts
+interface PreparedStore {
+  get(key: AssetKey, formats: string[]): Promise<{ format: string; from: AssetSource[]; meta: object;
+                                                   readable: WorkerReadable } | null>;
+  put(asset: PreparedAsset): Promise<"stored" | "declined">;
+}
+```
+
+- `null` is always a legal answer and `declined` is never an error: the viewer MUST be fully correct with an empty prepared store,
+  only slower.
+- The host returns an asset only if its format is in the list and its `from` is, as a whole, what the plan says now (5.1): every
+  `content` and `headerContent` matches, and for an `index` or a `volume` the instances are all those of the series, no more and no
+  fewer, not only each entry by itself. Other ones it drops.
+- An asset that was made while one of its instances changed is dropped, not kept for when the instance is what it was before:
+  `from` is what was known when it was planned, not what was read.
+- `get` gives `from` as the asset was made with. The viewer checks it again, with the format and the length of the bytes, against
+  what it shows at that moment, and `meta` against the headers and the volume it has planned itself; one that doesn't fit, or
+  comes without `from`, is as if it weren't there.
+- That the bytes are whole and undamaged is the host's promise, for assets as for files: the viewer sees that some are missing,
+  not that others stand in their place. So is what `meta` says of the values: the rescale, the stored range, a window that no header
+  has, and the flags (`lossless`, `defaultWindowFromRange`). The viewer can't tell them from the headers, and a wrong one gives
+  wrong measurements. A preparer whose meaning changes writes another `format`.
+- The viewer doesn't wait for a slow store: what isn't found and read within a second (a volume: each 16 MB of it) is made from
+  the file, and nothing is asked of the store for some seconds.
+- An asset may come while the study is open. It is used for what isn't decoded yet; what is on the screen stays.
+- A study that a prepared `index` lays out opens and draws what is prepared without waiting for a decode worker. Workers start
+  meanwhile. When none can be started, opening doesn't fail: an image that needs one says so in its pane.
+- The viewer SHOULD `put` what it had to make itself for a study it opened unprepared. It offers one at a time, while it has
+  nothing more urgent to do. `declined` changes nothing; a kind that is always declined is not offered for ever.
+
+## 6. What will be needed, without a viewer
+
+The host has to prefetch what the viewer is going to show, so the two must not have separate ideas of it. The hanging rules are
+already pure functions; expose them:
+
+```ts
+planOpen({
+  current: { summary, headers },                 // headers: one per series is enough; more is better
+  candidates: StudySummary[],                    // possible priors
+  priorHeaders?: Record<string, DicomJson[]>,
+  protocols, station: StationSummary,
+  complete?: string[];                           // studies whose every instance is in the headers given
+}): {
+  priors: string[];                              // studies that will be hung, best first
+  order: DemandItem[];                           // current study first image to last; same shape as §4
+  priorOrder: Record<string, DemandItem[]>;
+}
+
+interface StationSummary {
+  screens: { role: string }[];                   // "primary" and "viewer" screens show images; others are not counted
+}
+```
+
+The list is in fetch order. A host follows the list, not `priority`, which only says how the viewer would ask for the item.
+
+`StudySummary` is the type of §3.1. Once there are headers of the current study, they decide, as they do in the viewer;
+its summary is used only while there are none.
+
+It MUST be the same code the viewer runs when it opens, and be deterministic. It SHOULD take well under 10 ms per study.
+
+## 7. Windows
+
+One viewer page is the **owner**: it holds the session, storage handles, decode workers and toolbar, and draws into panes in
+other windows (**surfaces**), one per extra screen. Surfaces never touch storage. The surface
+page comes with the viewer (`src/surface/index.html`); the host's side is `HostStation`, the `station` option of `mount`. How to
+use it, and what the rules below can't promise, is in `docs/viewer.md` "More than one screen".
+
+```ts
+interface HostStation {
+  screens(): Promise<StationScreen[]>;           // { id, role: "primary"|"viewer"|"report"|..., bounds, mmPerPx? }
+  openSurface(screenId): Promise<Window | null>; // null: blocked; the viewer says so and goes on with fewer screens
+  focus(): void;                                 // bring the set to the front
+  onScreensChanged(fn): () => void;
+}
+interface ViewerWindows {                        // session.windows
+  list(): { screenId: string; state: "open" | "blank" | "closed" }[];
+  closeAll(): void;
+}
+```
+
+The host places windows and remembers the station. The viewer decides what is in them.
+
+**Patient safety. These are requirements on the viewer, whatever the host does:**
+
+1. Every window shows the same patient: the open study and that patient's priors, checked in code against the owner's study.
+   A study that can't be shown to be of that patient is refused, and its pane says so and why. With `storage` the host
+   says which studies are (§3 `related`), and a pane whose study has another ID, birth date or name than the open one
+   shows them; for files their Patient ID, its issuer and the birth date are compared.
+2. A surface blanks itself within 1 s when the owner is gone or shows another study.
+3. Changing the study blanks all surfaces **before** the next study's first image is drawn in any window.
+4. Every window that the viewer opens shows which patient it is: name, ID and date of birth, whatever the host's settings. The
+   owner's own page always shows the name; a host whose `patientBar` (§9) leaves out the ID or the date of birth shows them
+   itself, beside the viewer.
+5. Closing the owner closes the surfaces.
+6. A surface has one owner. When another viewer takes it, nothing of the earlier one is left in it, and that one stops
+   drawing there at once.
+
+**Changing study without reloading the page**, for a session with `storage`:
+
+```ts
+session.openStudy(studyUid: string, options?: { ask?: boolean }): Promise<boolean>;
+```
+
+- It resolves with true once the study is laid out, as `opened` does, and `session.opened` is the new study's from then on. The
+  session, its sink, stores, extensions, listeners and windows stay; the host isn't asked again for windows that are there.
+- It MUST release the previous study's handles, textures and workers' memory, and obey rule 3. The workers and the WebGL
+  context themselves may stay, with nothing of that study in them. Nothing of the next study is drawn, in any window,
+  before every window is seen to be blank (one that isn't within 1 s is closed) and before the listeners of
+  `study-opening` were called, so a host that shows something of the study beside the viewer takes it away there. What the
+  previous study's storage, files or decoders still answer changes nothing.
+- It asks first what `close()` asks (§9.3 `before("change-study")`, §10.1: work that no draft can keep), and resolves with false
+  when the reader stays: then nothing has changed. `{ ask: false }` asks nobody. Work that isn't saved stays the previous study's,
+  as its draft, written without a question where a draft keeps it; a save that is under way ends for that study.
+- **Several calls:** the last one wins. The earlier promises reject with an `AbortError`, as they do when the session is closed,
+  also one whose question the reader answered with "Stay" after the later call came.
+- **The study that is open, or being opened, already:** nothing changes, and the promise is that opening's.
+- **A study that can't be opened** rejects with the code that `opened` would have, and the page says why. The previous study isn't
+  brought back. The session goes on, and the next `openStudy` works, with the same study too.
+- A study that is taken back (`revoked`) ends the session, as it does after `mount`.
+- The viewer never loads the host's page again by itself: with `storage` its "Open..." button is there only when the host
+  gives `mount` an `onOpen`, and then calls that.
+
+## 8. Layout and loading
+
+```ts
+session.layout.get(): LayoutState;
+session.layout.set(state: LayoutState): Promise<LayoutState>;         // returns what was applied
+session.layout.applyProtocol(id: string): Promise<LayoutState>;
+
+interface LayoutState {
+  screens: { screenId: string; rows: number; cols: number; panes: PaneState[] }[];
+  active: { screenId: string; pane: number };
+  protocol?: { id: string; name: string };
+}
+interface PaneState { study?: string; series?: string; sop?: string; frame?: number; view: string;
+                      state: "empty" | "waiting" | "partial" | "ready" | "failed" }
+```
+
+| `session.on(...)` | When | With |
+| --- | --- | --- |
+| `study-opening` | A study was asked for | `study` |
+| `study-laid-out` | Series and panes are on screen, pixels may not be, and priors may have yet to get their pane | `study` |
+| `first-image` | The first pane shows its image | `study`, `ms` since `study-opening` |
+| `layout-ready` | Every visible pane shows its image, in all windows | `study`, `ms` likewise, `priors[]`: the other studies that have a pane by then |
+| `study-complete` | Every instance is readable, none failed | `study`, `instances` |
+| `study-incomplete` | Loading ended with failures | `study`, `failed[]` |
+| `study-changed` | Objects were added to a list that had been complete, or replaced, while open | `study`, `added`, `replaced`: how many |
+| `layout-changed` | Layout, pane contents or active pane changed | `LayoutState` (as in `docs/viewer.md` "Layout") |
+| `closed` | The session ended | `reason` |
+
+- `first-image` and `layout-ready` mean drawn, after the frame was presented, not merely decoded. With a storage that is the
+  stored image; where a source of the host's own gives a rendered picture first, it is that picture.
+- Each event of a study also says where the data came from: `{ prepared, source, waited }`, as counts. That's how the host can
+  tell whether prefetching works. They count the frames made ready to show since the study was opened, each once for each
+  `content`: `prepared` from a prepared asset, `source` decoded from the file, and `waited` those of either that were to be shown
+  or were asked for before their bytes were there.
+- `first-image` and `layout-ready` are told once for each opening; `layout-ready` not while a visible pane waits or can't show its
+  image. A pane in a window that is minimized, or in a tab in the background, isn't visible. `study-complete` and `study-incomplete` are told again when that changes, and for priors too; a failure that is
+  `retrying` hasn't ended.
+- A listener runs by itself: one that throws or takes long changes nothing for the viewer or for other listeners. One that is
+  added late first hears the latest of each event that still holds, but for `study-changed` and `layout-changed`; listeners that
+  are added together hear them in the order in which they happened.
+- Events carry UIDs, counts and times only, errors UIDs and counts only, never names, IDs or descriptions.
+
+## 9. Customising
+
+Three kinds, so that each need has one obvious place: **config** is data, **stores** are where things are kept, **extensions** are
+the host's own code and UI.
+
+### 9.1 Config
+
+```ts
+interface ViewerConfig {
+  tools?:     { hide?: ToolId[]; mouse?: { left?: ToolId; middle?: ToolId; right?: ToolId; wheel?: ToolId } };
+  shortcuts?: Record<CommandId, string | null>;               // null removes one
+  windowPresets?: Record<Modality, { name: string; center: number; width: number }[]>;
+  panels?:    { hide?: PanelId[]; open?: PanelId[] };
+  patientBar?: PatientField[];                                // which, in this order; always the name (§7 rule 4)
+  overlay?:   { corner: "tl" | "tr" | "bl" | "br"; fields: OverlayField[] }[];
+  dateFormat?: "YYYYMMDD" | "YYYY-MM-DD" | "MM/DD/YYYY";
+  theme?:     Record<ThemeToken, string>;                     // published tokens (colours, font), not selectors
+  notice?:    string | null;                                  // e.g. "Not for diagnostic use"
+  allow?:     Partial<Record<"save" | "measure" | "keyImages" | "registrationStore" | "editOrgProtocols" | "exportImage" | "exportMovie", boolean>>;
+}
+```
+
+- `session.configure(partial)` changes it while running. An unknown key or ID is reported by name on the console and ignored, so a
+  newer host config doesn't break an older viewer.
+- `allow` hides the feature, it doesn't grey it out. It isn't access control: that's the host's, behind its sink and stores.
+- Every ID (`ToolId`, `CommandId`, `PanelId`, ...) is listed in the package's types. Renaming one is a major contract change.
+
+### 9.2 Stores
+
+```ts
+stores: {
+  protocols?:     { list(): Promise<Protocol[]>; create(p); update(id, p, version); remove(id); reorder(scope, ids) },
+  registrations?: { list(studyUids: string[]); put(r); remove(id, version?); storeToStudy?(id) },
+  preferences?:   { load(): Promise<object>; save(partial): Promise<void> },
+  identity?:      { current(): { name: string; id?: string } | null },
+}
+```
+
+- Protocols carry a scope (`builtin`, `org`, `personal`) and a schema version. The editor for them can be opened from the host too:
+  `session.hanging.edit(id)`, `session.hanging.saveCurrentAs(...)`.
+- The headless module `dcmnorm-viewer/hanging` has the same rules without a viewer: `validate`, `describe`, `selectProtocol`,
+  `selectPrior`, `planOpen` (§6). It comes with its test vectors, since a host's server picks priors by the same rules.
+- `preferences` holds the reader's own settings. Without it they're kept in the browser. Never patient data.
+
+### 9.3 Extensions
+
+```ts
+interface ViewerExtension {
+  id: string;
+  activate(ctx: { session, signal: AbortSignal }): void;      // signal: the session ends
+}
+// in ctx.session:
+commands.register({ id, title, icon?, shortcut?, when?, run });
+toolbar.add({ command, group, order? });   paneMenu.add({ command, order? });
+panels.add({ id, title, side: "left" | "right" | "top", mount(el), unmount(), resizable? });
+badges.add({ target: "series" | "study" | "pane", text(ref): string | null });
+overlay.add({ corner, text(pane): string | null });
+view.state();          // active study, series, image, frame, window, layout
+view.open(reference);  // show a saved reference: series, image, frame, window, measurement
+view.capture(pane);    // what it shows, as an image
+annotations.list(); keyImages.list();
+before("close" | "change-study", async () => boolean | string);   // false or a reason: ask the reader
+```
+
+- A panel gets an element. The viewer keeps the layout and resizes panes round it. Panels are in the owner's window only; a station
+  can't ask for them in a surface yet.
+- Commands, lines and pane badges are in the surfaces too. `run({ window })` gets the window it was asked in, which is the one a
+  browser lets open another.
+- A host shortcut that clashes with another is refused when it's registered, naming both.
+- An extension that throws is switched off and reported. It can't take the images with it. A rejected promise counts, and so does no
+  answer to `before` within 5 seconds, and its `text`s and `when`s taking more
+  than 50 ms together, three times running.
+- `view.capture(place)` is a picture of that place, or null when the pane doesn't show it any more, or when one of its images
+  changes, or may have changed, while it is made (3.2).
+- `session.close()` resolves with false when the reader stays, and waits for the reader's answer; the reader is asked for an
+  extension's objection and for work that no draft can keep (§10.1). `session.close({ ask: false })` asks nobody, and is what a
+  host that closes for reasons of its own calls. `session.openStudy` (§7) likewise, with what was registered for
+  `"change-study"`. `revoked` (§3.2) asks nobody.
+- Extensions stay when the study changes: they are activated once, and their `signal` is the session's. Panels are unmounted with
+  the study and mounted again with the next one.
+
+## 10. Saving and persistent objects
+
+Everything the reader makes is a DICOM object built by the viewer: measurements (GSPS), key images (KOS), registrations (REG), saved
+images (SC), reports (SR, PDF). Where they go is the host's `StudySink`: its own storage first, its server, or a folder.
+
+### 10.1 Storing
+
+`store()` is `StudySink`'s, with one more outcome:
+
+```ts
+store(objects, opts): Promise<{ stored: string[]; queued: string[]; failed: { sopInstanceUid: string; error: string }[] }>;
+onStatus?(listener: (s: { sopInstanceUid: string; state: "stored" | "failed"; error?: string }) => void): () => void;
+```
+
+- **`queued`: safe on this computer, not at the server yet.** The viewer shows "Saving...", treats the work as kept (it doesn't offer
+  to save it again), and settles on `onStatus`. Without this a lost connection means lost or doubtful work.
+- Saved and queued objects appear in the study at once through `addObjects`. When storage later reports the same SOP Instance UID,
+  it replaces the local one and isn't shown twice.
+- A queued object that failed is unsaved again, with the reason; the reader can save it again, or discard what is no part of
+  other work (an image, a registration). The viewer gives `store()` the same object again, with the same
+  SOP Instance UID, so `store()` takes one that it has had before.
+- A status may come before `store()` has answered, more than once, or for an object of an earlier session. `stored` is the last word.
+- **With `onStatus`, only a status settles an object** in the session in which it was sent: storage may list one that isn't at the
+  server yet. Without `onStatus`, storage listing the object settles it.
+- **The host tells each new `onStatus` listener the current state of every object it still knows for the open study, `stored`
+  included.** What arrived or failed while no viewer was open can't be known otherwise.
+- Opened again, a queued object that storage lists, with no status, is shown as stored, without "Saving...". With `onStatus` its
+  bytes stay in the draft and a later `failed` makes it unsaved again. They go on `stored`, when a later save has superseded the
+  object, or after 7 days.
+- What the host says doesn't depend on a clock: `failed` beats a draft's "queued", whatever the times, and only a later `store()` of the
+  object is newer than its failure. A `failed` still counts in the session in which the 7 days ended.
+- An object that has failed is never settled by a listing. Without `onStatus` the reader is told that storage has it, and decides.
+- The objects are in the draft before `store()` is called, and `store()` gets copies of the bytes. An answer or a status that comes
+  after the study was closed goes into the draft that is there. A failure of another user's object goes into that user's draft.
+- **Which objects are in force** is said by the `supersedes` in the viewer's markers, never by a time. Two computers
+  that saved without knowing of each other leave two objects in force. Of measurements both are shown, a mark changed in
+  both as two versions, a mark that one of them deleted in neither, also where the other kept it unchanged (every object
+  of a save carries what that save deleted, so a save stored in part deletes as much as the whole), and the next save
+  replaces both with one object; of key images and registrations the newest is shown, the reader is told once, and the
+  next save replaces all; of reports the reader is shown both texts and chooses before anything is saved. So a host must
+  not leave out "older" objects of the viewer on its own: it lists what it has (§3.1).
+- Closing with something unsaved that no draft can keep (§10.2: the sink keeps none, or writing it failed) asks first; what a
+  draft keeps is written to it, and the viewer closes without a question. The draft is written, and waited for up to 5 s, before
+  that is decided, while the study takes no more changes; a sink that doesn't answer by then counts as one that failed. From
+  the moment the study is being left until it is, or the reader stays, the viewer's windows on other screens take no input and
+  say "Keeping your work..."; the viewer's page does the same while the draft is written, and the question there is modal. What
+  changed all the same while the question stood is written to the draft once the reader chose to leave, and the reader is asked
+  again if that write fails. On
+  `revoked` nobody is asked: the draft is written as the viewer goes, and work whose draft can't be written is lost. Closing with something queued doesn't have to ask.
+  Opening another study is the same; the work stays the draft of the study that was left.
+
+### 10.2 Drafts
+
+`saveDraft` / `loadDraft`: work not yet saved, per user and study. The host treats a draft as opaque, so its format has a
+version, and a newer viewer can read an older one. An older viewer leaves a newer draft alone.
+
+Several viewers may have one draft open. Every unsaved change in it names the version it was made from, and a deletion
+names the version it deleted, so what came after what is told without the clock: no edit is lost and no deletion undone,
+and of two changes that don't know of each other both are kept. The viewer reads the draft, merges and writes: a store
+that is shared between computers should give `loadDraft` what was last written. A draft may hold only what is remembered
+of deletions (for 7 days): it isn't a sign of unsaved work.
+
+Until a queued object is settled the draft has it too (as long as §10.1 says). If no draft can be written, the save goes on and the
+reader is told to keep the viewer open. `saveDraft` and `loadDraft` should settle: one that doesn't is waited for at most 5 seconds.
+After `revoked` the unsaved work is in the draft, whose last write can come just after the event; the host decides whether drafts
+outlive it.
+
+### 10.3 Private data
+
+The viewer writes and reads only its own private creator, ContentLabel and coding scheme, in every host. It knows no host's private
+tags and there's no setting for them. A host stores the objects as they are and doesn't need to understand what's inside.
+
+Measurements another application saved are shown the way any presentation state is: as graphics, read-only. If some of those were
+replaced or deleted by that application's own rules, the host leaves them out of the snapshot (§3.1).
+
+## 11. Packaging
+
+```
+dcmnorm-viewer            mount, types
+dcmnorm-viewer/prepare    headless: plan, prepare, canDecode, load (§5)
+dcmnorm-viewer/hanging    headless: protocols and priors (§6, §9.2)
+dcmnorm-viewer/surface    the page for a second screen (§7)
+dcmnorm-viewer/testing    conformance kit
+```
+
+- On npm, released together with `dcmnorm-wasm` and `dcmnorm` under one version. The host pins one exact version.
+- Ready-built: no bundler, no peer dependencies, no globals. A host that copies the package's folder to its own origin is done; all
+  workers, wasm, styles, fonts and images are found relative to the module (`import.meta.url`).
+- A second build without ES modules or `fetch`, for pages opened from disk (`file://`).
+- It runs under a policy with no `unsafe-inline` or `unsafe-eval` for scripts (`wasm-unsafe-eval` is fine) and no other origins.
+- It persists nothing itself when `storage` is given: no IndexedDB, no Cache API, no study data in `localStorage`.
+- Baseline: Chromium 121 or later with `storage`, for read-only OPFS handles. Elsewhere `mount` fails with `DV_UNSUPPORTED` and a
+  reason. Local files keep their wider support.
+- Anything a host can reach is in the types; anything else may change in a patch release.
+
+### Errors
+
+| Code | Meaning |
+| --- | --- |
+| `DV_CONTRACT_MISMATCH` | Different contract major |
+| `DV_UNSUPPORTED` | The browser or GPU lacks something required; `detail` names it |
+| `DV_STUDY_NOT_FOUND`, `DV_ACCESS_DENIED` | Thrown by the host from `open`; shown as they are |
+| `DV_STORAGE_FAILED` | The host's storage failed; may be retried |
+| `DV_DATA_PENDING` | A read beyond `available`: wait, don't fail |
+| `DV_DATA_DAMAGED` | Complete, but can't be read as DICOM |
+| `DV_CODEC_UNSUPPORTED` | Readable, but no decoder for it; `detail` is the transfer syntax |
+| `DV_LOAD_FAILED` | A script, the styles or the decoder of the viewer could not be loaded: `mount` rejects, or the preparer's functions throw (5.1); may be retried |
+| `DV_WORKERS_UNAVAILABLE` | No decode worker could be started (opening, where the study has no prepared index; preparing, 5.1), or two failed at the same step of opening: not the host's storage's fault, may be retried |
+| `DV_PLAN_MISMATCH` | The files are not what their headers said when the item was planned (5.1): plan again |
+| `DV_ASSET_INVALID` | A prepared asset is cut short or damaged (5.1): drop it |
+
+### Conformance kit
+
+An in-memory `StudyStorage` that can be told to deliver late, out of order, partially, with lost and repeated events, with
+failures, and with a revision change in the middle; and a suite for a host's real storage. The viewer's CI runs the first, the
+host's CI runs both. What a host doesn't have to have (a prepared store: 4 and 5) is told as not checked without it. At least:
+
+1. Layout from headers alone, then images in any order of arrival.
+2. Every event lost: the study still completes.
+3. A multi-frame object shown while partial.
+4. Prepared and unprepared opening draw identical pixels, for every supported transfer syntax.
+5. An asset with an old format, `content` or `headerContent` is never used.
+6. Objects added while open: panes and measurements stay.
+7. `revoked` clears every window and releases every file.
+8. Changing study never shows two patients, including when a surface is slow.
+9. After `close()` no file handle is left open, and a second `mount` works.
+10. `queued` objects survive a reload and are never shown twice.
+11. Every key of `config`, every store method and every extension point, each with one test that uses it from outside.
+
+## 12. Codecs
+
+The host has no server-side fallback for images: **what the viewer can't decode, the user can't see.** What a host without a
+server fallback can rely on:
+
+| | State |
+| --- | --- |
+| Native, RLE, JPEG (8/12-bit, lossless), JPEG-LS, JPEG 2000, HTJ2K, JPEG XL | Works |
+| JPEG 2000 speed | 576 ms per 8 MP 16-bit frame, 8 times HTJ2K (open, §13) |
+| MPEG-2, H.264 | Works (open, §13) |
+| HEVC | Works; what is refused is found when the stream is read ([cli.md](cli.md#video-transfer-syntaxes)) |
+| Deflated transfer syntax | Works, read whole: it can't be shown while partial |
+| Encapsulated PDF, structured reports | Works |
+| **Registering a prior to the current study** | In the wasm build: `estimateTranslation` and `registerVolumes`, with the same results as the native build, and `writeSpatialRegistration` for the result; run in a worker of its own |
+
+`DV_CODEC_UNSUPPORTED` is knowable from the header, so the host can act before anyone opens the study:
+`canDecode(header, transferSyntax?): true | { code, detail }` in the headless library. The transfer syntax is the
+`InstanceState`'s: a DICOM JSON header has no File Meta to say it.
+
+## 13. Open points
+
+Not part of the contract; work that may change numbers above, not shapes.
+
+1. Is DICOM JSON per instance fast enough to turn into the viewer's model for a 5,000-instance study, or should `index` assets
+   be the normal route and headers only the first-contact one? Both work; neither is measured at that size.
+2. JPEG 2000 speed: no target agreed yet. To be set after measuring a SIMD build.
+3. MPEG-2 and H.264: to be tried on a range of real GPUs and real device files.
+
+Settled by the build: `frames` slabs hold up to 16 MiB, at least one frame each (§5.2); the preparer uses the viewer's own
+decode workers (§5.1); the viewer's classic scripts run behind `mount` as they are; §9 fits the toolbar (extensions' buttons
+go into "More tools" where there is no room).

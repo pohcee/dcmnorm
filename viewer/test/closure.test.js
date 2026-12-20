@@ -13,7 +13,11 @@ test("page closure is complete", async () => {
   for (const f of files) assert.ok(fs.statSync(path.join(ROOT, f)).isFile(), `${f} exists under viewer/`);
   assert.ok(files.every((f) => f.startsWith("app/") || f.startsWith("src/")), "the page loads only from app/ and src/");
   assert.ok(files.includes("app/vendor/dcmnorm-wasm/dcmnorm_wasm.js"), "the wasm module is in the closure");
+  for (const f of ["src/index.js", "src/shell/load.js", "src/shell/viewer.css", "src/viewer/viewer-main.js"]) {
+    assert.ok(files.includes(f), `${f} is in the closure`);
+  }
   assert.ok(files.includes("src/core/decode/decode-worker.js"), "the decode worker is in the closure");
+  assert.ok(files.includes("src/core/decode/registration-worker.js"), "the registration worker is in the closure");
   assert.ok(files.includes("app/vendor/pdfjs-5.7.284/pdf.min.js"), "pdf.js is in the closure");
   assert.deepEqual(collectAppFiles(), files, "the defaults are viewer/ and app/index.html");
 });
@@ -75,7 +79,10 @@ test("write path modules are in the page closure", async () => {
   const want = [
     ...["index", "common", "encode", "gsps", "kos", "sc", "reg", "sr", "pdf", "pdf-writer"].map((n) => `src/core/objects/${n}.js`),
     ...["index", "path", "directory", "download", "zip-writer", "drafts"].map((n) => `src/core/sinks/${n}.js`),
-    ...["identity", "study-save", "report-tab"].map((n) => `src/viewer/${n}.js`),
+    ...[
+      ...["identity", "record-versions", "study-outbox", "draft-merge", "measurement-part", "key-image-part"],
+      ...["report-part", "study-save", "report-tab"],
+    ].map((n) => `src/viewer/${n}.js`),
   ];
   assert.deepEqual(want.filter((f) => !closure.has(f)), [], "missing from the page closure");
   assert.ok(DELETED.includes("report-panel.js"), "report-panel.js stays deleted");

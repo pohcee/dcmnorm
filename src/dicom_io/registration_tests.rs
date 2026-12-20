@@ -19,9 +19,10 @@ use std::time::Duration;
 use rayon::prelude::*;
 
 use super::registration::{
-    estimate_translation, mat_inverse, mat_mul, register_rigid, rigid_about, rotation_angle_deg,
-    transform_point, translation_matrix, Initialization, Mat4, MetricChoice, MetricKind,
-    RegistrationError, RegistrationOptions, RegistrationResult, StopReason, TranslationOptions,
+    estimate_translation, mat_inverse, mat_mul, register_rigid, register_rigid_monitored,
+    rigid_about, rotation_angle_deg, transform_point, translation_matrix, Initialization, Mat4,
+    MetricChoice, MetricKind, RegistrationError, RegistrationMonitor, RegistrationOptions,
+    RegistrationProgress, RegistrationResult, StopReason, TranslationOptions,
 };
 use super::volume::Volume;
 
@@ -620,6 +621,69 @@ fn cancel_and_time_limit_stop_the_registration() {
     );
 }
 
+/// Says stop the `stop_at`-th time a first pyramid level starts (0: never), and records the levels.
+struct StopAtFirstLevel {
+    stop_at: usize,
+    levels: std::cell::RefCell<Vec<usize>>,
+}
+
+impl RegistrationMonitor for StopAtFirstLevel {
+    fn elapsed(&self) -> Duration {
+        Duration::ZERO
+    }
+
+    fn proceed(&self, progress: &RegistrationProgress) -> bool {
+        let mut levels = self.levels.borrow_mut();
+        if levels.last() != Some(&progress.level) {
+            levels.push(progress.level);
+        }
+        self.stop_at == 0 || levels.iter().filter(|&&l| l == 1).count() < self.stop_at
+    }
+}
+
+/// An MR pair that NCC can't match is tried again with mutual information, and several starts run
+/// one after another: a stop during any of them is a cancelled registration, not a result.
+#[test]
+fn a_monitor_stops_a_retry_and_a_later_start() {
+    let grid = axial(96, 96, 45, 4.0, 6.0, [0.0, 10.0, 0.0]);
+    let f = synthetic_volume(Modality::Mr, &grid, &translation_matrix([0.0; 3]), 21);
+    let mut m = synthetic_volume(Modality::Mr, &grid, &known_transform(), 22);
+    m.samples.iter_mut().for_each(|v| *v = -*v);
+    let retried = RegistrationOptions {
+        mask: super::registration::MaskMode::None,
+        levels_mm: vec![16.0, 12.0, 8.0],
+        ..untimed()
+    };
+    let several = RegistrationOptions {
+        metric: MetricChoice::MattesMi,
+        initialization: Initialization::Multi,
+        starts: vec![translation_matrix([40.0, 0.0, 0.0])],
+        ..retried.clone()
+    };
+    for options in [retried, several] {
+        let run = |stop_at| {
+            let monitor = StopAtFirstLevel {
+                stop_at,
+                levels: Default::default(),
+            };
+            let result = register_rigid_monitored(&f, &m, &options, &monitor);
+            (result, monitor.levels.into_inner())
+        };
+        let (result, levels) = run(0);
+        result.unwrap();
+        assert_eq!(levels[..3], [0, 1, 2]);
+        let begun = levels.iter().filter(|&&l| l == 1).count();
+        assert!(begun >= 2, "{levels:?}");
+        for stop_at in 1..=begun {
+            let (result, _) = run(stop_at);
+            assert!(
+                matches!(result, Err(RegistrationError::Cancelled)),
+                "{stop_at}"
+            );
+        }
+    }
+}
+
 #[test]
 fn an_initial_matrix_is_used_and_invalid_options_are_rejected() {
     let f = synthetic_volume(
@@ -667,6 +731,52 @@ fn an_initial_matrix_is_used_and_invalid_options_are_rejected() {
             Err(RegistrationError::InvalidOption(_))
         ));
     }
+    // A cap may coarsen a level, but not until anything looks like a match.
+    // What was asked for as coarse and fits is not the cap's doing.
+    for (max_memory_bytes, level, refused) in [
+        (0, 8.0, true),
+        (100_000, 8.0, true),
+        (1, 1e-320, true),
+        (400_000, 30.0, false),
+    ] {
+        let capped = RegistrationOptions {
+            levels_mm: vec![level],
+            max_memory_bytes,
+            ..untimed()
+        };
+        let result = register_rigid(&f, &m, &capped);
+        assert_eq!(
+            matches!(result, Err(RegistrationError::MemoryCap)),
+            refused,
+            "{max_memory_bytes} bytes, {level} mm"
+        );
+    }
+    // The last cap that works is the one 16 mm fits in, though 13 mm grows past it in one step.
+    let mut max_memory_bytes = 4_000_000;
+    let last = loop {
+        let result = register_rigid(
+            &f,
+            &m,
+            &RegistrationOptions {
+                levels_mm: vec![13.0],
+                max_iterations: 1,
+                initial_matrix: Some(initial),
+                max_memory_bytes,
+                ..untimed()
+            },
+        );
+        match result {
+            Err(RegistrationError::MemoryCap) => break None,
+            result => {
+                let spacing = result.unwrap().levels[0].spacing_mm;
+                if spacing > 13.0 {
+                    break Some(spacing);
+                }
+            }
+        }
+        max_memory_bytes = max_memory_bytes * 19 / 20;
+    };
+    assert_eq!(last, Some(16.0));
     assert!(register_rigid(
         &f,
         &m,
@@ -1088,4 +1198,863 @@ fn implausible_rotations_are_flagged_poor() {
         }
     )
     .is_err());
+}
+
+// ---------------------------------------------------------------------------------------------
+// The translation estimate over many pairs: voxel sizes, fields of view, scan ranges, positions
+// and noise drawn from a fixed seed.
+// ---------------------------------------------------------------------------------------------
+
+/// A fixed-seed sequence of numbers in 0..1.
+struct Draw(u64);
+
+impl Draw {
+    fn unit(&mut self) -> f64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut x = self.0;
+        x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        ((x ^ (x >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    fn between(&mut self, lo: f64, hi: f64) -> f64 {
+        lo + (hi - lo) * self.unit()
+    }
+
+    fn pick<T: Copy>(&mut self, from: &[T]) -> T {
+        from[(self.unit() * from.len() as f64) as usize]
+    }
+}
+
+/// Heights (phantom z, mm) of the phantom's ends.
+const PHANTOM_Z: [f64; 2] = [-230.0, 210.0];
+
+const PAIRINGS: [[Modality; 2]; 6] = [
+    [Modality::Ct, Modality::Ct],
+    [Modality::Mr, Modality::Mr],
+    [Modality::Pt, Modality::Pt],
+    [Modality::Ct, Modality::Pt],
+    [Modality::Ct, Modality::Mr],
+    [Modality::Mr, Modality::Pt],
+];
+
+/// Two scans of the phantom at drawn heights, positions, voxel sizes and fields of view.
+struct DrawnPair {
+    name: String,
+    fixed: Volume,
+    moving: Volume,
+    /// Moving -> fixed.
+    truth: Mat4,
+    /// The middle of what both scans show (or of the gap between them), moving patient mm.
+    middle: Vec3,
+}
+
+impl DrawnPair {
+    /// How far `matrix` is off in the middle of what both scans show: [x, y, z], mm.
+    fn error(&self, matrix: &Mat4) -> Vec3 {
+        let (a, b) = (
+            transform_point(matrix, self.middle),
+            transform_point(&self.truth, self.middle),
+        );
+        [0, 1, 2].map(|i| a[i] - b[i])
+    }
+}
+
+/// Where a scan of `range` (phantom z) puts the phantom: patient -> phantom. On half of them the
+/// table was set so that the scan's middle is near z = 0, so that two scans of different anatomy
+/// overlap as they are.
+fn drawn_place(draw: &mut Draw, range: [f64; 2], centred: bool, degrees: f64) -> Mat4 {
+    let z = if centred {
+        (range[0] + range[1]) / 2.0 + draw.between(-15.0, 15.0)
+    } else {
+        draw.between(-200.0, 200.0)
+    };
+    let angles = [0, 1, 2].map(|_| draw.between(-degrees, degrees).to_radians());
+    let shift = [draw.between(-30.0, 30.0), draw.between(-30.0, 30.0), z];
+    rigid_about(angles[0], angles[1], angles[2], shift, [0.0; 3])
+}
+
+/// Slice distances to draw from, mm.
+const STEPS_MM: [f64; 6] = [2.0, 2.5, 3.0, 3.27, 4.0, 5.0];
+
+/// A scan of the phantom, `size` times as large as a torso, over `range`, its grid a little off
+/// the phantom's axis (and an MR's often oblique).
+#[allow(clippy::too_many_arguments)]
+fn drawn_scan(
+    draw: &mut Draw,
+    modality: Modality,
+    range: [f64; 2],
+    spacing: f64,
+    size: f64,
+    steps: &[f64],
+    place: &Mat4,
+    seed: u64,
+) -> Volume {
+    let step = draw.pick(steps);
+    let cells = (size * draw.between(370.0, 480.0) / spacing) as u32;
+    let middle = [
+        size * draw.between(-12.0, 12.0),
+        size * draw.between(-5.0, 18.0),
+        (range[0] + range[1]) / 2.0,
+    ];
+    let center = transform_point(&mat_inverse(place).unwrap(), middle);
+    let slices = ((range[1] - range[0]) / step) as u32 + 1;
+    let mut grid = axial(cells, cells, slices, spacing, step, center);
+    let tilt = [0, 1, 2].map(|_| draw.between(-12.0, 12.0).to_radians());
+    if modality == Modality::Mr && draw.unit() < 0.5 {
+        let turn = rigid_about(tilt[0], tilt[1], tilt[2], [0.0; 3], center);
+        let direction = |v: Vec3| {
+            let (a, b) = (transform_point(&turn, v), transform_point(&turn, [0.0; 3]));
+            [0, 1, 2].map(|i| a[i] - b[i])
+        };
+        grid.origin = transform_point(&turn, grid.origin);
+        grid.row_vector = direction(grid.row_vector);
+        grid.col_vector = direction(grid.col_vector);
+    }
+    let mut to_phantom = *place;
+    to_phantom[..12].iter_mut().for_each(|v| *v /= size);
+    synthetic_volume(modality, &grid, &to_phantom, seed)
+}
+
+/// `shared`: whether the scans have anatomy in common (100 mm or more) or none (40 mm between).
+fn drawn_pair(
+    seed: u64,
+    pairing: [Modality; 2],
+    spacings: Option<[f64; 2]>,
+    shared: bool,
+) -> DrawnPair {
+    let mut draw = Draw(seed);
+    let drawn_spacings = [0, 1].map(|_| draw.between(2.02, 4.4));
+    let spacings = spacings.unwrap_or(drawn_spacings);
+    let ranges = if shared {
+        let length = draw.between(140.0, 300.0);
+        let start = draw.between(PHANTOM_Z[0] - 10.0, PHANTOM_Z[1] + 10.0 - length);
+        let other = draw.between(140.0, 300.0);
+        let offset = draw.between(100.0 - other, length - 100.0);
+        [
+            [start, start + length],
+            [start + offset, start + offset + other],
+        ]
+    } else {
+        let gap = draw.between(-60.0, 10.0);
+        let below = [draw.between(-240.0, -200.0), gap - 20.0];
+        let above = [gap + 20.0, draw.between(180.0, 215.0)];
+        if draw.unit() < 0.5 {
+            [below, above]
+        } else {
+            [above, below]
+        }
+    };
+    let name = format!("seed {seed}");
+    scanned_pair(
+        draw, name, seed, pairing, ranges, spacings, 1.0, &STEPS_MM, 2.0,
+    )
+}
+
+/// What is scanned, and how much of it.
+struct Site {
+    name: &'static str,
+    /// Against the torso.
+    size: f64,
+    /// Heights of the fixed and of the moving scan, mm (either may be the one or the other).
+    heights: [f64; 2],
+    steps: &'static [f64],
+}
+
+impl Site {
+    /// Two scans of this site: with 70 % or more of the lower one in common, turned by up to 4
+    /// degrees, or with nothing in common (15 mm or more between them). `None` when it isn't high
+    /// enough for that.
+    fn pair(&self, seed: u64, pairing: [Modality; 2], shared: bool) -> Option<DrawnPair> {
+        let mut draw = Draw(seed);
+        let spacings = [0, 1].map(|_| draw.between(2.02, 4.4) * self.size.max(0.5));
+        let ends = PHANTOM_Z.map(|z| z * self.size);
+        let mut heights = self.heights;
+        if draw.unit() < 0.5 {
+            heights.swap(0, 1);
+        }
+        let [a, b] = heights;
+        let ranges = if shared {
+            let least = 0.7 * a.min(b);
+            let start = draw.between(ends[0], ends[1] - a);
+            let other = draw.between(
+                (start + least - b).max(ends[0]),
+                (start + a - least).min(ends[1] - b),
+            );
+            [[start, start + a], [other, other + b]]
+        } else {
+            let room = ends[1] - ends[0] - a - b - 15.0;
+            if room < 0.0 {
+                return None;
+            }
+            // The fixed scan below the moving one, or above it.
+            let fixed_low = draw.unit() < 0.5;
+            let [lower, upper] = if fixed_low { [a, b] } else { [b, a] };
+            let low = ends[0] + draw.between(0.0, room);
+            let high = draw.between(low + lower + 15.0, ends[1] - upper);
+            let (low, high) = ([low, low + lower], [high, high + upper]);
+            if fixed_low {
+                [low, high]
+            } else {
+                [high, low]
+            }
+        };
+        let name = format!("{} seed {seed}", self.name);
+        let (size, steps) = (self.size, self.steps);
+        Some(scanned_pair(
+            draw, name, seed, pairing, ranges, spacings, size, steps, 4.0,
+        ))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scanned_pair(
+    mut draw: Draw,
+    name: String,
+    seed: u64,
+    pairing: [Modality; 2],
+    ranges: [[f64; 2]; 2],
+    spacings: [f64; 2],
+    size: f64,
+    steps: &[f64],
+    degrees: f64,
+) -> DrawnPair {
+    let centred = draw.unit() < 0.5;
+    let fixed_place = drawn_place(&mut draw, ranges[0], centred, 0.0);
+    let moving_place = drawn_place(&mut draw, ranges[1], centred, degrees);
+    let mut scan = |i: usize, place: &Mat4| {
+        drawn_scan(
+            &mut draw,
+            pairing[i],
+            ranges[i],
+            spacings[i],
+            size,
+            steps,
+            place,
+            seed * 2 + i as u64,
+        )
+    };
+    let (fixed, moving) = (scan(0, &fixed_place), scan(1, &moving_place));
+    let lo = ranges[0][0].max(ranges[1][0]).max(PHANTOM_Z[0] * size);
+    let hi = ranges[0][1].min(ranges[1][1]).min(PHANTOM_Z[1] * size);
+    DrawnPair {
+        name: format!(
+            "{}->{} {name}, {:.2} and {:.2} mm, {:.0} mm in common{}",
+            pairing[1].code(),
+            pairing[0].code(),
+            spacings[1],
+            spacings[0],
+            hi - lo,
+            if centred { ", tables centred" } else { "" },
+        ),
+        fixed,
+        moving,
+        truth: mat_mul(&mat_inverse(&fixed_place).unwrap(), &moving_place),
+        middle: transform_point(
+            &mat_inverse(&moving_place).unwrap(),
+            [0.0, 0.0, (lo + hi) / 2.0],
+        ),
+    }
+}
+
+/// Two scans of a patient with their own proportions, the phantom stretched by 0.85 to 1.18 along
+/// each axis: with 60 % or more of the lower one in common, or with nothing in common. `None` when
+/// the phantom isn't high enough for that.
+fn stretched_pair(
+    seed: u64,
+    pairing: [Modality; 2],
+    size: f64,
+    heights: [f64; 2],
+    shared: bool,
+) -> Option<DrawnPair> {
+    let mut draw = Draw(seed.wrapping_mul(0x5851_F42D) ^ 0x1234_5678_9ABC);
+    let stretch = [0, 1, 2].map(|_| size * draw.between(0.85, 1.18));
+    let ends = PHANTOM_Z.map(|z| z * stretch[2]);
+    let [a, b] = if draw.unit() < 0.5 {
+        heights
+    } else {
+        [heights[1], heights[0]]
+    };
+    let ranges = if shared {
+        if a.max(b) > ends[1] - ends[0] {
+            return None;
+        }
+        let least = 0.6 * a.min(b);
+        let start = draw.between(ends[0], ends[1] - a);
+        let other = draw.between(
+            (start + least - b).max(ends[0]),
+            (start + a - least).min(ends[1] - b),
+        );
+        [[start, start + a], [other, other + b]]
+    } else {
+        let room = ends[1] - ends[0] - a - b - 10.0;
+        if room < 0.0 {
+            return None;
+        }
+        let low = ends[0] + draw.between(0.0, room);
+        let high = draw.between(low + a + 10.0, ends[1] - b);
+        if draw.unit() < 0.5 {
+            [[low, low + a], [high, high + b]]
+        } else {
+            let high = draw.between(low + b + 10.0, ends[1] - a);
+            [[high, high + a], [low, low + b]]
+        }
+    };
+    let centred = draw.unit() < 0.5;
+    let places = [0.0, 5.0].map(|degrees| {
+        let range = ranges[usize::from(degrees > 0.0)];
+        drawn_place(&mut draw, range, centred, degrees)
+    });
+    let [fixed, moving] = [0, 1].map(|i| {
+        let spacing = (draw.between(0.7, 4.6) * size.max(0.6)).max(1.3);
+        let step = draw.pick(&[1.5, 2.5, 3.5, 4.5, 6.0]);
+        let [low, high] = ranges[i];
+        let middle = [
+            draw.between(-10.0, 10.0) * size,
+            draw.between(-10.0, 10.0) * size,
+            (low + high) / 2.0,
+        ];
+        let n = (size * draw.between(360.0, 500.0) / spacing) as u32;
+        let geometry = axial(
+            n,
+            n,
+            ((high - low) / step) as u32 + 1,
+            spacing,
+            step,
+            transform_point(&mat_inverse(&places[i]).unwrap(), middle),
+        );
+        let mut to_phantom = places[i];
+        for row in 0..3 {
+            for column in 0..4 {
+                to_phantom[row * 4 + column] /= stretch[row];
+            }
+        }
+        synthetic_volume(pairing[i], &geometry, &to_phantom, seed * 2 + i as u64)
+    });
+    let from = ranges[0][0].max(ranges[1][0]);
+    let to = ranges[0][1].min(ranges[1][1]);
+    let from_place = mat_inverse(&places[1]).unwrap();
+    Some(DrawnPair {
+        name: format!(
+            "{}->{} stretched {size} seed {seed}, {:.0} mm in common",
+            pairing[1].code(),
+            pairing[0].code(),
+            to - from
+        ),
+        fixed,
+        moving,
+        truth: mat_mul(&mat_inverse(&places[0]).unwrap(), &places[1]),
+        middle: transform_point(&from_place, [0.0, 0.0, (from + to) / 2.0]),
+    })
+}
+
+/// The estimate over drawn pairs, counted.
+#[derive(Default)]
+struct EstimateTally {
+    pairs: usize,
+    within_5_mm: usize,
+    off_20_mm: usize,
+    off_20_mm_sideways: usize,
+    confident: usize,
+    confident_and_wrong: usize,
+}
+
+impl EstimateTally {
+    fn add(&mut self, pair: &DrawnPair) {
+        self.add_within(pair, None);
+    }
+
+    fn add_within(&mut self, pair: &DrawnPair, max_shift_mm: Option<f64>) {
+        let options = TranslationOptions {
+            max_shift_mm,
+            ..TranslationOptions::default()
+        };
+        let (error, confidence) = match estimate_translation(&pair.fixed, &pair.moving, &options) {
+            Ok(estimate) => (pair.error(&estimate.matrix), estimate.confidence),
+            Err(_) => ([f64::INFINITY; 3], 0.0),
+        };
+        let sideways = error[0].hypot(error[1]);
+        let off = sideways.hypot(error[2]);
+        self.pairs += 1;
+        self.within_5_mm += usize::from(off <= 5.0);
+        self.off_20_mm += usize::from(off > 20.0);
+        self.off_20_mm_sideways += usize::from(sideways > 20.0);
+        self.confident += usize::from(confidence >= 0.3);
+        if confidence >= 0.3 && off > 20.0 {
+            self.confident_and_wrong += 1;
+            eprintln!(
+                "  wrong, confidence {confidence:.2}: {error:.1?} {}",
+                pair.name
+            );
+        }
+    }
+
+    fn print(&self, what: &str) {
+        let percent = |n: usize| 100.0 * n as f64 / self.pairs as f64;
+        eprintln!(
+            "{what}: {} pairs, within 5 mm {:.1}%, off by 20 mm {:.1}% (sideways {:.1}%), confident {:.1}%, confident and wrong {:.1}%",
+            self.pairs,
+            percent(self.within_5_mm),
+            percent(self.off_20_mm),
+            percent(self.off_20_mm_sideways),
+            percent(self.confident),
+            percent(self.confident_and_wrong),
+        );
+    }
+}
+
+/// The estimate's accuracy per voxel size and per modality pair, as a table.
+/// `cargo test --release -p dcmnorm --lib estimate_accuracy_table -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn estimate_accuracy_table() {
+    for s in [
+        [2.1, 2.1],
+        [2.5, 2.5],
+        [3.0, 3.0],
+        [3.2, 3.2],
+        [3.4, 3.4],
+        [3.7, 3.7],
+        [4.0, 4.0],
+        [4.4, 4.4],
+        [2.5, 3.2],
+    ] {
+        let mut tally = EstimateTally::default();
+        for seed in 0..36 {
+            let pairing = PAIRINGS[seed as usize % 3];
+            tally.add(&drawn_pair(2000 + seed, pairing, Some(s), true));
+        }
+        tally.print(&format!("{s:?} mm"));
+    }
+    for shared in [true, false] {
+        let mut all = EstimateTally::default();
+        for pairing in PAIRINGS {
+            let mut tally = EstimateTally::default();
+            for seed in 0..60 {
+                let pair = drawn_pair(3000 + seed, pairing, None, shared);
+                tally.add(&pair);
+                all.add(&pair);
+            }
+            tally.print(&format!("{}-{}", pairing[0].code(), pairing[1].code()));
+        }
+        all.print(if shared { "all" } else { "nothing in common" });
+    }
+}
+
+/// Parts and slabs for `multi_start_table`: none of these seeds was used to set the limits.
+const SITES: [Site; 6] = [
+    Site {
+        name: "torso, 35 mm",
+        size: 1.0,
+        heights: [35.0, 35.0],
+        steps: &[2.0, 3.0],
+    },
+    Site {
+        name: "torso, 75 mm",
+        size: 1.0,
+        heights: [75.0, 75.0],
+        steps: &STEPS_MM,
+    },
+    Site {
+        name: "torso, 55 mm in 180",
+        size: 1.0,
+        heights: [55.0, 180.0],
+        steps: &STEPS_MM,
+    },
+    Site {
+        name: "0.8 torso, 130 mm",
+        size: 0.8,
+        heights: [130.0, 130.0],
+        steps: &STEPS_MM,
+    },
+    Site {
+        name: "0.45 torso, 85 mm",
+        size: 0.45,
+        heights: [85.0, 85.0],
+        steps: &[2.0, 3.0],
+    },
+    Site {
+        name: "0.35 torso, 65 mm",
+        size: 0.35,
+        heights: [65.0, 65.0],
+        steps: &[1.5, 2.0, 3.0],
+    },
+];
+
+/// The estimate's confidence where there is little to compare: thin slabs, small parts and narrow
+/// searches.
+/// `cargo test --release -p dcmnorm --lib short_scan_confidence_table -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn short_scan_confidence_table() {
+    let pairings = || (0u64..).zip(PAIRINGS);
+    for height in [25.0, 35.0, 40.0, 45.0, 60.0, 90.0] {
+        let site = Site {
+            name: "slab",
+            size: 1.0,
+            heights: [height; 2],
+            steps: &STEPS_MM,
+        };
+        let mut overlapping = EstimateTally::default();
+        let mut apart = EstimateTally::default();
+        let mut apart_ct = EstimateTally::default();
+        for (p, pairing) in pairings() {
+            for seed in 0..15 {
+                let seed = 70000 + 1000 * p + 10 * height as u64 + seed;
+                overlapping.add(&site.pair(seed, pairing, true).unwrap());
+                // 30 to 70 mm from the one to the other.
+                let mut draw = Draw(seed);
+                let spacings = [0, 1].map(|_| draw.between(2.02, 4.4));
+                let between = draw.between(30.0, 70.0);
+                let low = draw.between(PHANTOM_Z[0], PHANTOM_Z[1] - height - between);
+                let mut ranges = [low, low + between].map(|z| [z, z + height]);
+                if draw.unit() < 0.5 {
+                    ranges.swap(0, 1);
+                }
+                let name = format!("{height} mm slabs {between:.0} mm apart, seed {seed}");
+                let pair = scanned_pair(
+                    draw, name, seed, pairing, ranges, spacings, 1.0, &STEPS_MM, 2.0,
+                );
+                apart.add(&pair);
+                if pairing == [Modality::Ct; 2] {
+                    apart_ct.add(&pair);
+                }
+            }
+        }
+        overlapping.print(&format!("{height} mm slabs, 70% or more in common"));
+        apart.print(&format!("{height} mm slabs, 30 to 70 mm apart"));
+        apart_ct.print("  the CT-CT ones of these");
+    }
+    for site in &SITES {
+        let mut tally = EstimateTally::default();
+        for (p, pairing) in pairings() {
+            for seed in 0..10 {
+                tally.add(&site.pair(77000 + 100 * p + seed, pairing, true).unwrap());
+            }
+        }
+        tally.print(site.name);
+    }
+    for max_shift_mm in [None, Some(15.0), Some(30.0), Some(60.0)] {
+        let mut tally = EstimateTally::default();
+        for (p, pairing) in pairings() {
+            for seed in 0..15 {
+                let pair = drawn_pair(78000 + 100 * p + seed, pairing, None, true);
+                tally.add_within(&pair, max_shift_mm);
+            }
+        }
+        tally.print(&format!("torso, shifts up to {max_shift_mm:?} mm"));
+    }
+}
+
+#[test]
+fn translation_estimate_does_not_follow_the_voxel_grids() {
+    // Two scans with the same voxels, their grids half a pattern of voxels against cells apart.
+    for (spacing, apart) in [(3.2, 24.0), (3.4, 25.0), (4.4, 18.0), (2.5, 7.0)] {
+        let scan = |x: f64, seed: u64| {
+            synthetic_volume(
+                Modality::Mr,
+                &axial(
+                    (400.0 / spacing) as u32,
+                    (400.0 / spacing) as u32,
+                    60,
+                    spacing,
+                    3.0,
+                    [x, 0.0, 0.0],
+                ),
+                &translation_matrix([0.0; 3]),
+                seed,
+            )
+        };
+        let (fixed, moving) = (scan(0.0, 31), scan(apart, 32));
+        let estimate =
+            estimate_translation(&fixed, &moving, &TranslationOptions::default()).unwrap();
+        eprintln!(
+            "{spacing} mm voxels, grids {apart} mm apart: {:.2?}, confidence {:.2}, xy {:.2}",
+            estimate.translation_mm, estimate.confidence, estimate.xy_correlation
+        );
+        assert!(
+            estimate.translation_mm.iter().all(|t| t.abs() < 1.0),
+            "{spacing} mm: {:?}",
+            estimate.translation_mm
+        );
+        assert!(estimate.xy_correlation > 0.95);
+    }
+}
+
+#[test]
+fn translation_estimate_is_right_sideways_and_unsure_when_wrong() {
+    let mut tally = EstimateTally::default();
+    for pairing in PAIRINGS {
+        for (seed, spacing) in (3000..).zip([3.2, 3.4, 3.7, 4.4]) {
+            let spacings = Some([spacing; 2]);
+            tally.add(&drawn_pair(seed, pairing, spacings, true));
+        }
+    }
+    tally.print("equal voxels");
+    assert_eq!(tally.off_20_mm_sideways, 0);
+    assert_eq!(tally.confident_and_wrong, 0);
+    assert!(tally.confident >= 6, "{} confident", tally.confident);
+}
+
+#[test]
+fn translation_estimate_is_unsure_when_the_search_is_too_narrow_to_tell() {
+    // No shift farther than 20 mm from the answer to compare it with, or the truth out of reach.
+    for pairing in PAIRINGS {
+        let pair = drawn_pair(3000, pairing, None, true);
+        for max_shift_mm in [5.0, 10.0] {
+            let options = TranslationOptions {
+                max_shift_mm: Some(max_shift_mm),
+                ..Default::default()
+            };
+            if let Ok(estimate) = estimate_translation(&pair.fixed, &pair.moving, &options) {
+                assert!(estimate.confidence < 0.3, "{}", pair.name);
+                assert_eq!(estimate.second_peak_correlation, 0.0);
+            }
+        }
+    }
+    // CT slabs of 30 mm, 30 to 70 mm apart: the smallest overlap allowed is 20 mm, so the search
+    // can't reach the truth.
+    for seed in 0..12 {
+        let mut draw = Draw(700 + seed);
+        let (low, apart) = (draw.between(-200.0, 100.0), draw.between(30.0, 70.0));
+        let ranges = [[low, low + 30.0], [low + apart, low + apart + 30.0]];
+        let name = format!("slabs, seed {seed}");
+        let spacings = [3.2, 2.6];
+        let pair = scanned_pair(
+            draw,
+            name,
+            seed,
+            PAIRINGS[0],
+            ranges,
+            spacings,
+            1.0,
+            &STEPS_MM,
+            2.0,
+        );
+        let options = TranslationOptions::default();
+        let estimate = estimate_translation(&pair.fixed, &pair.moving, &options).unwrap();
+        let confidence = estimate.confidence;
+        assert!(confidence < 0.3, "{confidence:.2}: {}", pair.name);
+    }
+}
+
+#[test]
+fn translation_estimate_works_far_from_the_patient_origin() {
+    let pair = drawn_pair(3001, PAIRINGS[0], None, true);
+    let options = TranslationOptions::default();
+    let near = estimate_translation(&pair.fixed, &pair.moving, &options).unwrap();
+    for far in [1e7, 1e8] {
+        let mut moved = drawn_pair(3001, PAIRINGS[0], None, true);
+        for volume in [&mut moved.fixed, &mut moved.moving] {
+            // A whole number of cells: the same voxels in the same cells.
+            volume.origin[0] += 3.0 * far;
+            volume.origin[1] -= 3.0 * far;
+        }
+        let estimate = estimate_translation(&moved.fixed, &moved.moving, &options).unwrap();
+        for a in 0..3 {
+            let off = estimate.translation_mm[a] - near.translation_mm[a];
+            assert!(off.abs() < 0.1, "{far}: {off} mm off along {a}");
+        }
+        assert!((estimate.confidence - near.confidence).abs() < 0.01);
+    }
+}
+
+#[test]
+fn a_rigid_registration_starts_from_an_unsure_estimate_on_the_right_peak() {
+    // PT against CT: the body's outline alone gives a broad peak, so little confidence.
+    let pair = drawn_pair(3005, PAIRINGS[3], None, true);
+    let options = TranslationOptions::default();
+    let estimate = estimate_translation(&pair.fixed, &pair.moving, &options).unwrap();
+    assert!(estimate.confidence < 0.3, "{}", estimate.confidence);
+    let result = register_rigid(&pair.fixed, &pair.moving, &untimed()).unwrap();
+    assert_eq!(result.initialization, "translation");
+    assert!(pair.error(&result.matrix).iter().all(|e| e.abs() < 5.0));
+}
+
+fn register_from_several(pair: &DrawnPair) -> RegistrationResult {
+    let options = RegistrationOptions {
+        initialization: Initialization::Multi,
+        ..untimed()
+    };
+    register_rigid(&pair.fixed, &pair.moving, &options).unwrap()
+}
+
+#[test]
+fn starts_near_each_other_do_not_make_a_result_consistent() {
+    // Pelvis against chest in PET: the estimate and the centroids begin 30 mm apart and slide into
+    // the same wrong minimum.
+    for seed in [4020, 4024] {
+        let result = register_from_several(&drawn_pair(seed, PAIRINGS[2], None, false));
+        assert!(result.starts.iter().filter(|s| s.agrees).count() > 1);
+        assert_eq!(result.consistent, Some(false), "seed {seed}");
+    }
+    // Two scans already aligned: every start is near the others, and the result is still confirmed.
+    let scan = |seed| {
+        synthetic_volume(
+            Modality::Ct,
+            &axial(128, 128, 60, 3.2, 4.0, [0.0; 3]),
+            &translation_matrix([0.0; 3]),
+            seed,
+        )
+    };
+    let options = RegistrationOptions {
+        initialization: Initialization::Multi,
+        starts: vec![translation_matrix([3.0, 0.0, 0.0])],
+        ..untimed()
+    };
+    let result = register_rigid(&scan(41), &scan(42), &options).unwrap();
+    assert!(result.starts.len() > 1);
+    assert_eq!(result.consistent, Some(true));
+}
+
+#[test]
+fn a_contradicted_result_is_not_consistent() {
+    // Nothing in common. The best result is mostly found again from a little way off, but another
+    // start ended elsewhere, about as well matched.
+    for (seed, pairing) in [
+        (95010, PAIRINGS[2]),
+        (95002, PAIRINGS[2]),
+        (95004, PAIRINGS[2]),
+        (96003, PAIRINGS[2]),
+        (95015, PAIRINGS[1]),
+    ] {
+        let pair = drawn_pair(seed, pairing, None, false);
+        let result = register_from_several(&pair);
+        assert!(result.starts[1..].iter().any(|s| !s.agrees));
+        assert_eq!(result.consistent, Some(false), "{}", pair.name);
+    }
+}
+
+#[test]
+fn a_result_no_other_start_agrees_with_is_not_consistent() {
+    // Nothing in common. The other starts ended elsewhere and score about half as well, but the
+    // best one is wrong too: 227 mm off, "good", and found again from a little way off.
+    let pair = stretched_pair(432002, PAIRINGS[2], 1.0, [200.0, 170.0], false).unwrap();
+    let result = register_from_several(&pair);
+    assert_eq!(result.quality_label, "good");
+    assert!(result.starts.len() > 1);
+    assert!(result.starts[1..].iter().all(|s| !s.agrees));
+    assert_eq!(result.consistent, Some(false));
+}
+
+#[test]
+fn small_parts_are_confirmed_and_slabs_too_thin_for_it_are_not() {
+    let scan = |size, height, seed, shared| {
+        let site = Site {
+            name: "part",
+            size,
+            heights: [height; 2],
+            steps: &[4.0],
+        };
+        register_from_several(&site.pair(seed, PAIRINGS[0], shared).unwrap())
+    };
+    // 90 mm of something half the size of a torso: the starts are all near each other, and 45 mm
+    // along z would leave next to nothing in common.
+    let confirmed = (0..4)
+        .filter(|&seed| scan(0.5, 90.0, 300 + seed, true).consistent == Some(true))
+        .count();
+    assert!(confirmed >= 3, "{confirmed} of 4");
+    // Nothing in common.
+    for seed in 300..304 {
+        let result = scan(0.5, 90.0, seed, false);
+        assert!(result.consistent == Some(false) || result.quality_label == "poor");
+    }
+    // 35 mm in common: no distance is both a departure and leaves an overlap.
+    let thin = scan(1.0, 36.0, 310, true);
+    assert_eq!(thin.quality_label, "good");
+    assert_eq!(thin.consistent, Some(false));
+}
+
+/// Sizes and heights of `stretched_pair` for `multi_start_table`.
+const STRETCHED: [(f64, [f64; 2]); 5] = [
+    (1.0, [190.0, 160.0]),
+    (1.0, [150.0, 150.0]),
+    (1.0, [105.0, 105.0]),
+    (0.6, [120.0, 100.0]),
+    (0.4, [85.0, 70.0]),
+];
+
+/// Multi-start results over drawn pairs, counted.
+#[derive(Default)]
+struct StartsTally {
+    pairs: usize,
+    right: usize,
+    confirmed: usize,
+    wrong_consistent: usize,
+    wrong_confirmed: usize,
+    ms: f64,
+}
+
+impl StartsTally {
+    fn add(&mut self, pair: &DrawnPair) {
+        let result = register_from_several(pair);
+        let error = pair.error(&result.matrix);
+        let off = error.iter().map(|e| e * e).sum::<f64>().sqrt();
+        let consistent = result.consistent == Some(true);
+        let accepted = consistent && result.quality_label != "poor";
+        self.pairs += 1;
+        self.ms += result.timing_ms;
+        self.right += usize::from(off <= 5.0);
+        self.confirmed += usize::from(off <= 5.0 && accepted);
+        if off > 15.0 && consistent {
+            self.wrong_consistent += 1;
+            self.wrong_confirmed += usize::from(accepted);
+            eprintln!(
+                "  wrong by {off:.0} mm, {} {:.2}, rotation {:.0}: {}",
+                result.quality_label, result.quality, result.rotation_angle_deg, pair.name
+            );
+        }
+    }
+
+    fn print(&self, what: &str, shared: bool) {
+        eprintln!(
+            "{what}, {}: {} pairs, {} of {} right ones confirmed, wrong ones: {} consistent, {} confirmed, {:.0} ms each",
+            if shared { "in common" } else { "nothing in common" },
+            self.pairs,
+            self.confirmed,
+            self.right,
+            self.wrong_consistent,
+            self.wrong_confirmed,
+            self.ms / self.pairs as f64
+        );
+    }
+}
+
+/// Multi-start results over drawn pairs: how many are confirmed (`consistent`, not "poor"), right
+/// and wrong. `cargo test --release -p dcmnorm --lib multi_start_table -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn multi_start_table() {
+    for shared in [true, false] {
+        for pairing in PAIRINGS {
+            let mut tally = StartsTally::default();
+            for seed in 720000..720020 {
+                tally.add(&drawn_pair(seed, pairing, None, shared));
+            }
+            let what = format!("{}-{}", pairing[0].code(), pairing[1].code());
+            tally.print(&what, shared);
+        }
+        for site in &SITES {
+            let mut tally = StartsTally::default();
+            for (p, pairing) in (0..).zip(PAIRINGS) {
+                for seed in 0..6 {
+                    let pair = site.pair(730000 + 100 * p + seed, pairing, shared);
+                    tally.add(&pair.expect("the phantom is high enough"));
+                }
+            }
+            tally.print(site.name, shared);
+        }
+        for (size, heights) in STRETCHED {
+            let mut tally = StartsTally::default();
+            for (p, pairing) in (0..).zip(PAIRINGS) {
+                for seed in 0..10 {
+                    let seed = 740000 + 100 * p + seed;
+                    if let Some(pair) = stretched_pair(seed, pairing, size, heights, shared) {
+                        tally.add(&pair);
+                    }
+                }
+            }
+            tally.print(&format!("stretched {size}, {heights:?} mm"), shared);
+        }
+    }
 }

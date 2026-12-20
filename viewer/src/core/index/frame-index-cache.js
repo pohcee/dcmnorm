@@ -14,15 +14,17 @@
 //     salt() -> Promise<Uint8Array | null>
 //     get(key), getMany(keys) -> Promise<CachedFrameIndex | null> / Promise<(CachedFrameIndex | null)[]>  (one read)
 //     put(key, value), putMany([[key, value]]), delete(key), clear()   (writes: one transaction each call, chained)
+//       clear() -> Promise<boolean>: false when it failed or had no answer in ANSWER_MS
 //     idle() -> Promise: every write (and eviction) started so far is done. None of these reject.
 //   memoryBackend(), idbBackend({indexedDB?, dbName?: "dcmnorm-viewer", store?: "frame-index", metaStore?: "meta"}) -> Backend
 //     Backend: {get, put, delete, clear, keys} (Promises); optional batch/eviction methods getMany(keys), putMany(entries),
 //     count(), deleteOldest(n), salt(), which the cache falls back from when absent.
 //
 // A backend that fails (no IndexedDB, quota, private mode) makes the cache a miss: it logs one console.warn per cache and
-// never rejects. Hits refresh their record's last-used time (at most once a minute) and puts are written in the background
-// (the open never waits for them); above maxEntries the least recently used 10% (of maxEntries) are deleted, after the
-// write, through the usedAt index.
+// never rejects. So does one that doesn't answer in ANSWER_MS: the open waits for the salt and the stored indexes. Hits
+// refresh their record's last-used time (at most once a minute) and puts are written in the background (the open never
+// waits for them); above maxEntries the least recently used 10% (of maxEntries) are deleted, after the write, through
+// the usedAt index.
 
 export const FRAME_INDEX_DB = "dcmnorm-viewer";
 export const FRAME_INDEX_STORE = "frame-index";
@@ -32,11 +34,14 @@ export const FRAME_INDEX_META_STORE = "meta";
 // that (a VersionError would turn the cache off for good in that profile). Bounded, so a racing tab can't loop us.
 const MAX_OPEN_ATTEMPTS = 4;
 const DEFAULT_MAX_ENTRIES = 5000;
+const ANSWER_MS = 5000;
 // Part of every key. Bump it whenever indexFrames' output changes meaning (a field added or read differently, spans
 // located differently, a file newly refused or newly indexed) without a dcmnorm-wasm version bump, as in dev builds:
 // the old records then miss instead of being trusted. 2: PixelFacts.byteSwapped (big-endian 8-bit OW), the scan's
-// absolute fragment ceiling, and offset-table starts checked for a frame marker.
-export const KEY_VERSION = 2;
+// absolute fragment ceiling, and offset-table starts checked for a frame marker. 3: the scan groups fragments by the
+// transfer syntax's own start marker only. A prepared index holds the same output: its format (src/prepare/formats.js)
+// changes with this.
+export const KEY_VERSION = 3;
 const SALT_BYTES = 32;
 const SALT_KEY = "salt";
 // A hit refreshes its record's recency at most this often (not a write per hit).
@@ -265,9 +270,13 @@ export function idbBackend({ indexedDB: factory = availableIndexedDB(), dbName =
   };
 }
 
+const pageStorage = { asks: 0 }; // how many of its answers are late
+
 /** The frame-index cache over a Backend (see the top of this file). */
 export function createFrameIndexCache({ backend, maxEntries = DEFAULT_MAX_ENTRIES } = {}) {
   const store = backend || idbBackend();
+  // The page's storage is one: the next viewer on the page doesn't wait for it again.
+  const stuck = backend ? { asks: 0 } : pageStorage;
   const limit = Math.max(1, Math.floor(Number(maxEntries)) || DEFAULT_MAX_ENTRIES);
   let warned = false;
   let clock = 0;
@@ -285,9 +294,26 @@ export function createFrameIndexCache({ backend, maxEntries = DEFAULT_MAX_ENTRIE
       return fallback;
     }
   };
+  // A browser's storage can be stuck, and the cache only saves time: what has no answer in ANSWER_MS is given up, and
+  // nothing more is asked or kept for writing until the answer does come.
+  const inTime = (fn, fallback) =>
+    safe(() => {
+      let timer;
+      const answer = Promise.resolve(fn());
+      const late = new Promise((resolve, reject) => {
+        timer = setTimeout(() => {
+          stuck.asks += 1;
+          const isBack = () => (stuck.asks -= 1);
+          answer.then(isBack, isBack);
+          reject(new Error(`no answer for ${ANSWER_MS / 1000} s`));
+        }, ANSWER_MS);
+      });
+      return Promise.race([answer, late]).finally(() => clearTimeout(timer));
+    }, fallback);
+  const ask = (fn, fallback) => (stuck.asks ? Promise.resolve(fallback) : inTime(fn, fallback));
   // Writes run one after another, in the background; each call's promise settles when its own write is done.
   const write = (fn) => {
-    const done = writes.then(() => safe(fn));
+    const done = writes.then(() => ask(fn));
     writes = done;
     return done;
   };
@@ -320,7 +346,7 @@ export function createFrameIndexCache({ backend, maxEntries = DEFAULT_MAX_ENTRIE
     /** This profile's key salt, or null (storage refused: run without the cache). */
     salt() {
       if (!saltPromise) {
-        saltPromise = safe(storedSalt, null).then((salt) => {
+        saltPromise = ask(storedSalt, null).then((salt) => {
           if (!salt) saltPromise = null;
           return salt;
         });
@@ -331,7 +357,7 @@ export function createFrameIndexCache({ backend, maxEntries = DEFAULT_MAX_ENTRIE
       const wanted = keys.map((key) => (key ? key : null));
       const asked = wanted.filter(Boolean);
       if (!asked.length) return wanted.map(() => null);
-      const records = await safe(() => getMany(asked), []);
+      const records = await ask(() => getMany(asked), []);
       const byKey = new Map();
       asked.forEach((key, i) => byKey.set(key, records[i]));
       const stale = Date.now() - TOUCH_MS;
@@ -364,7 +390,10 @@ export function createFrameIndexCache({ backend, maxEntries = DEFAULT_MAX_ENTRIE
     },
     clear() {
       saltPromise = null;
-      return write(() => store.clear());
+      // Also where the storage was stuck: it was asked for, and it may have come back.
+      const cleared = writes.then(() => inTime(async () => (await store.clear(), true), false));
+      writes = cleared;
+      return cleared;
     },
     idle() {
       return writes.then(() => undefined);
@@ -373,10 +402,17 @@ export function createFrameIndexCache({ backend, maxEntries = DEFAULT_MAX_ENTRIE
   return cache;
 }
 
-/** Clears the default (IndexedDB) frame-index cache: DcmnormViewer.clearFrameIndexCache. */
+/**
+ * Clears the default (IndexedDB) frame-index cache: DcmnormViewer.clearFrameIndexCache. -> whether it is empty now; a
+ * browser without IndexedDB has none.
+ */
 export async function clearDefaultFrameIndexCache() {
-  if (!availableIndexedDB()) return;
-  await createFrameIndexCache().clear();
+  try {
+    if (!globalThis.indexedDB) return true;
+  } catch {
+    return false;
+  }
+  return createFrameIndexCache().clear();
 }
 
 if (typeof globalThis !== "undefined") {

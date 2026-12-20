@@ -71,6 +71,7 @@
   else root.DVSlideViewport = api;
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
+  const DV = (globalThis.DV = globalThis.DV || {});
 
   const MAX_IN_FLIGHT_TILES = 8;
   // At most this many tiles of one level are listed, requested or drawn for a view (a 4K screen at 1:1 shows about 150
@@ -166,6 +167,7 @@
       this._loading = false;
       this._pendingSeries = null;
       this._pendingStudy = null;
+      this._askedAgain = new Set(); // keys of tiles asked for once more after somebody else cancelled the request
       this._errors = new Map(); // tile key -> message: tiles that could not be shown (marked, tried again on a view change)
       this._errorReported = false; // the status bar names the first failed tile of this slide only
       this._errorStatus = null; // the status text that report wrote
@@ -178,6 +180,8 @@
 
     get active() { return this._active; }
     get loading() { return !!this._loading; }
+    // Every tile in view is on the screen.
+    get isDrawn() { return this._active && this._drawn && !this._queue.length && !this._inflight.size && !this._errors.size; }
     get pendingSeries() { return this._pendingSeries; }
     get slide() { return this._slide; }
     get camera() { return this._camera ? { ...this._camera } : null; }
@@ -274,6 +278,7 @@
       this._ensureLayer();
       this.canvas.classList.remove("hidden");
       this._active = true;
+      this._drawn = false;
       this._attach();
       const size = this._cssSize();
       this._camera = model().fitCamera(slide, size.width, size.height);
@@ -598,6 +603,7 @@
       for (const [key, request] of this._inflight) {
         if (seen.has(key)) continue;
         this._inflight.delete(key);
+        this._askedAgain.delete(key);
         if (request.requestId) cancel.push(request.requestId);
         this._cancelled++;
       }
@@ -660,6 +666,7 @@
             this._ownKeys.add(cacheKey);
             this.cache.set(cacheKey, { gpuKey, layer, owner: this, bytes, level: item.level, window: tileWindow }, bytes);
           }
+          this._askedAgain.delete(item.key);
           this._tileRecovered(item.key);
           settle();
           this.render();
@@ -667,7 +674,15 @@
         (error) => {
           const wanted = current();
           settle();
-          if (!wanted || isCancelled(error)) return;
+          if (!wanted) return;
+          // Cancelled, and not by this viewport: the tile is still in view. Asked for once more; cancelled again, it failed.
+          if (isCancelled(error) && !this._askedAgain.has(item.key)) {
+            this._askedAgain.add(item.key);
+            this._queue.unshift(item);
+            this._pump();
+            return;
+          }
+          this._askedAgain.delete(item.key);
           this._tileFailed(item, error);
         }
       );
@@ -684,7 +699,7 @@
       if (!this._errorReported) {
         this._errorReported = true;
         this._errorStatus = `A slide tile could not be shown (it is outlined and tried again when the view changes): ${message}`;
-        if (typeof globalThis.setStatusText === "function") globalThis.setStatusText(this._errorStatus, this);
+        if (typeof DV.setStatusText === "function") DV.setStatusText(this._errorStatus, this);
       }
       this.render();
     }
@@ -694,7 +709,7 @@
     _tileRecovered(key) {
       if (!this._errors.delete(key) || this._errors.size || !this._errorReported) return;
       this._errorReported = false;
-      if (typeof globalThis.clearStatusTextOf === "function") globalThis.clearStatusTextOf(this);
+      if (typeof DV.clearStatusTextOf === "function") DV.clearStatusTextOf(this);
       this._errorStatus = null;
     }
 
@@ -785,6 +800,7 @@
         background: BACKGROUND,
       });
       this._lastDrawWindow = drawWindow ? { ...drawWindow } : null;
+      this._drawn = true;
       // The measurements follow the camera: redrawn when it (or the pane) changed, or while there is something to draw.
       const overlay = this.controller && this.controller.measureOverlay;
       const camKey = `${JSON.stringify(this._camera)}|${size.width}x${size.height}`;
@@ -839,8 +855,9 @@
     // ---- input ----
 
     _pointer(event) {
-      const r = this.canvas.getBoundingClientRect();
-      return [event.clientX - r.left, event.clientY - r.top];
+      const r = DV.ownRect(this.canvas);
+      const at = DV.ownPoint(event, this.win.document);
+      return [at.x - r.left, at.y - r.top];
     }
 
     _handleWheel(event) {
@@ -857,13 +874,18 @@
     }
 
     _handleMouseDown(event) {
-      if (!this._active || event.button !== 0) return;
-      const mode = this.controller ? this.controller.viewerToolMode : "pan";
+      if (!this._active) return;
+      // Another button than the left one only with a tool of the host's config (ViewportController._mouseButtonMode).
+      const c = this.controller;
+      const given = event.button !== 0 && c && c._mouseButtonMode ? c._mouseButtonMode(event.button) : null;
+      if (event.button !== 0 && !given) return;
+      const mode = given || (c ? c.viewerToolMode : "pan");
       if (mode !== "pan" && mode !== "zoom" && !(mode === "window" && this.monochrome)) return;
       const startWindow = this._window || this._firstWindow;
       if (mode === "window" && !startWindow) return;
       event.preventDefault();
-      this._drag = { mode, x: event.clientX, y: event.clientY, start: this._pointer(event), startX: event.clientX, startY: event.clientY, window: startWindow };
+      const { x, y } = DV.ownPoint(event, this.win.document);
+      this._drag = { mode, x, y, start: this._pointer(event), startX: x, startY: y, window: startWindow };
       this.win.addEventListener("mousemove", this._onMouseMove);
       this.win.addEventListener("mouseup", this._onMouseUp);
     }
@@ -872,18 +894,19 @@
       const drag = this._drag;
       if (!drag || !this._active) return;
       if (event.buttons === 0) return this._endDrag();
-      const dx = event.clientX - drag.x;
-      const dy = event.clientY - drag.y;
-      drag.x = event.clientX;
-      drag.y = event.clientY;
+      const { x, y } = DV.ownPoint(event, this.win.document);
+      const dx = x - drag.x;
+      const dy = y - drag.y;
+      drag.x = x;
+      drag.y = y;
       if (drag.mode === "pan") {
         this._setCamera(model().panBy(this._camera, dx, dy));
       } else if (drag.mode === "zoom") {
         this._zoomAbout(Math.exp(-dy * DRAG_ZOOM_RATE), drag.start);
       } else if (drag.mode === "window") {
         const units = Math.max(0.5, drag.window.width / 400);
-        const center = drag.window.center - (event.clientY - drag.startY) * units;
-        const width = Math.max(1, drag.window.width + (event.clientX - drag.startX) * units);
+        const center = drag.window.center - (y - drag.startY) * units;
+        const width = Math.max(1, drag.window.width + (x - drag.startX) * units);
         // Through the pane, as a 1x1 drag: its W/L override, preset mark and readout follow (it calls setWindow).
         const c = this.controller;
         if (c && typeof c.updateWindowLevel === "function") c.updateWindowLevel(center, width);

@@ -9,6 +9,7 @@
  *                           anything else is encoded by dcmnorm-wasm, which is only loaded to do it
  *   open(controller)        the dialog. What it will save (image, window, view, size, name) is what the pane has when it opens
  *   isOpen()                the viewer's shortcuts do nothing meanwhile (viewport-grid.js)
+ *   close()                 the viewer closes: a movie that is being made is given up
  *   turnPlan(seconds, fps), turnAngle(index, count), defaultRate(controller), checkRate(text), checkSeconds(text)
  *                           the pure parts (test/movie-save.test.js)
  */
@@ -18,6 +19,8 @@
   else root.DVMovieSave = api;
 })(typeof globalThis !== "undefined" ? globalThis : this, function (root) {
   "use strict";
+  const DV = (globalThis.DV = globalThis.DV || {});
+  const $ = DV.$;
 
   const MIN_RATE = 0.1;
   const MAX_RATE = 120;
@@ -163,7 +166,7 @@
       return read(canvas);
     };
 
-    if (vcHasOverlayPlane(metadata) || vcColorPassthroughEligible(metadata) || typeof GpuVolumeRenderer === "undefined" || !resolveGpuRenderMode()) { // eslint-disable-line no-undef
+    if (DV.vcHasOverlayPlane(metadata) || DV.vcColorPassthroughEligible(metadata) || typeof DV.GpuVolumeRenderer === "undefined" || !DV.resolveGpuRenderMode()) { // eslint-disable-line no-undef
       const shown = overlay === -1 ? { showOverlays: false } : overlay != null ? { overlayIndex: overlay } : {};
       return {
         count,
@@ -180,7 +183,7 @@
     }
 
     const canvas = canvasOf(size.width, size.height);
-    const renderer = new GpuVolumeRenderer(canvas); // eslint-disable-line no-undef
+    const renderer = new DV.GpuVolumeRenderer(canvas); // eslint-disable-line no-undef
     const atOnce = Math.max(1, Math.min(BATCH_FRAMES, Math.floor(BATCH_BYTES / (size.width * size.height * 4))));
     const batches = new Map(); // first frame -> [texture promises]
     const batch = (first) => {
@@ -280,9 +283,7 @@
     const anchor = document.createElement("a");
     anchor.href = url;
     anchor.download = name;
-    document.body.appendChild(anchor);
     anchor.click();
-    anchor.remove();
     setTimeout(() => URL.revokeObjectURL(url), 60000);
   }
 
@@ -326,13 +327,15 @@
     turn: "The movie shows one turn of the volume from the view, window and crop that are set now. Measurements, annotations and the text around the picture are not in it.",
   };
 
-  const isOpen = () => typeof document !== "undefined" && !!document.getElementById("movie-save-modal");
+  const isOpen = () => typeof document !== "undefined" && !!DV.byId("movie-save-modal");
+  let closeOpen = null; // ends the dialog that is open
+  const close = () => closeOpen && closeOpen();
 
   function open(controller) {
     const what = kind(controller);
     if (!what || isOpen()) return null;
     if (!canSave(controller)) {
-      setStatusText("This video can't be saved as a movie: it has not been read, or it can't be played here."); // eslint-disable-line no-undef
+      DV.setStatusText("This video can't be saved as a movie: it has not been read, or it can't be played here."); // eslint-disable-line no-undef
       return null;
     }
     const turn = what === "turn";
@@ -340,14 +343,15 @@
     controller.stopMultiframePlayback();
     const view = turn ? controller.mprController.holdVolumeView() : null;
     if (turn && !view) {
-      setStatusText("The volume is still being made. Save Movie works once it is shown."); // eslint-disable-line no-undef
+      DV.setStatusText("The volume is still being made. Save Movie works once it is shown."); // eslint-disable-line no-undef
       return null;
     }
     const held = turn ? null : holdImage(controller);
     const invert = !!controller.viewerImageState.invert;
     const name = fileName(controller, what);
     const here = !serverMakes(controller, what);
-    const opener = document.activeElement;
+    const opener = DV.focused();
+    const watched = DV.watchPicture(controller);
     const $m = $(DIALOG);
     const abort = new AbortController();
     let running = false;
@@ -402,28 +406,38 @@
       summarize();
       say($summary.text());
     });
-    // Keys stay in the dialog, wherever the focus is: the viewer's shortcuts are on the document. Bootstrap closes the
-    // dialog on Escape from its own handler, when the focus is in it.
+    // Keys stay in the dialog, wherever in the viewer the focus is: the viewer's shortcuts are on the document.
+    // Bootstrap closes the dialog on Escape from its own handler, when the focus is in it.
     $m.on("keydown", (event) => event.stopPropagation());
     const onKey = (event) => {
-      if ($m[0].contains(event.target)) return;
+      if ($m[0].contains(event.target) || !DV.eventElement(event)) return;
       event.stopImmediatePropagation();
       if (event.key === "Escape") $m.modal("hide");
     };
     document.addEventListener("keydown", onKey, true);
+    closeOpen = () => {
+      abort.abort();
+      watched.end();
+      document.removeEventListener("keydown", onKey, true);
+      closeOpen = null;
+    };
     // Cancel, the cross and Escape all end a movie that is being made.
     $m.on("hide.bs.modal", () => abort.abort());
     $m.on("hidden.bs.modal", () => {
-      document.removeEventListener("keydown", onKey, true);
+      close();
       $m.remove();
       if (controller.destroyed) return;
       // On a narrow toolbar the button is in the More menu, which has closed.
-      const back = [opener, ...["btn-save-movie", "btn-toolbar-more"].map((id) => document.getElementById(id))].find((el) => el && el !== document.body && el.isConnected && el.getClientRects().length);
+      const back = [opener, DV.byId("btn-save-movie"), DV.byId("btn-toolbar-more")]
+        .find((el) => el && el !== document.body && el.isConnected && el.getClientRects().length);
       if (back) back.focus();
       if (played && held && controller.getSelectedImageInstance() === held.selected) controller.startMultiframePlayback();
     });
     $m.on("shown.bs.modal", () => {
-      if (!running) $m.find(turn ? "#movie-save-axis" : "#movie-save-rate").trigger("focus").trigger("select");
+      if (!DV.hasFocus($m)) return; // the reader is in a field of the page's
+      // Bootstrap has just given the dialog itself the focus, also when Save was pressed before it was all there.
+      if (running) $m.find(".movie-save-cancel").trigger("focus");
+      else $m.find(turn ? "#movie-save-axis" : "#movie-save-rate").trigger("focus").trigger("select");
     });
 
     $m.find("form").on("submit", async (event) => {
@@ -453,9 +467,10 @@
           say($summary.text());
           bytes = await serverMovie(controller, held, rate, abort.signal);
         }
+        const why = abort.signal.aborted ? "" : await watched.outdated();
         if (abort.signal.aborted) return;
-        download(bytes, name);
-        setStatusText("Movie saved"); // eslint-disable-line no-undef
+        if (!why) download(bytes, name);
+        DV.setStatusText(why ? `Not saved: ${why}` : "Movie saved"); // eslint-disable-line no-undef
         $m.modal("hide");
       } catch (error) {
         if (abort.signal.aborted) return;
@@ -478,5 +493,5 @@
     return $m;
   }
 
-  return Object.freeze({ kind, canSave, open, isOpen, turnPlan, turnAngle, defaultRate, checkRate, checkSeconds, invertPixels, encode });
+  return Object.freeze({ kind, canSave, open, isOpen, close, turnPlan, turnAngle, defaultRate, checkRate, checkSeconds, invertPixels, encode });
 });

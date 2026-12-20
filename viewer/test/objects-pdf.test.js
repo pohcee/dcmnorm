@@ -8,7 +8,7 @@ const { expectStudyClock, withTz } = require("./study-clock.js");
 const path = require("node:path");
 
 globalThis.DVPrivateTags = require("../src/viewer/private-tags.js");
-globalThis.supersededSopUids = require("../src/viewer/study-store.js").supersededSopUids;
+(globalThis.DV = globalThis.DV || {}).supersededSopUids = require("../src/viewer/study-store.js").supersededSopUids;
 
 const LOCAL = path.join(__dirname, "../src/core/decode");
 let wasm, F, W, Worker, C, E, PW, P, files;
@@ -245,7 +245,7 @@ test("an Encapsulated PDF round-trips: the document bytes, the true length (odd 
   out = await s.source.addObjects([E.encodeObject(second)]);
   assert.equal(out.failed.length, 0);
   s.md = await s.metadata();
-  assert.ok(globalThis.supersededSopUids(s.md).has(first.sopInstanceUid));
+  assert.ok(globalThis.DV.supersededSopUids(s.md).has(first.sopInstanceUid));
   assert.deepEqual(C.latestOwn(s.md, "ana", "pdf").map((o) => o.sop), [second.sopInstanceUid]);
 });
 

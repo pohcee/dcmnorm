@@ -12,11 +12,14 @@
  * Every pane - whether showing a plain 2D instance or an active MPR reformat - is described the
  * same way: a "pane basis" { origin, rowDir, colDir, normal, width, height, mmPerPxRow,
  * mmPerPxCol } in patient/LPS millimeters, letting the rest of this module (and
- * pane-link-controller.js) treat 2D and MPR panes uniformly. `origin` is the position (in
- * patient mm) of pixel (0,0) for a 2D plane (DICOM's own ImagePositionPatient convention) but the
- * CENTER pixel for an MPR plane (matching MprController's own origin convention) - see
- * plgPatientPointFromPixel/plgPixelFromPatientPoint, the only two places that distinction
- * matters.
+ * pane-link-controller.js) treat 2D and MPR panes uniformly.
+ *
+ * Pixel coordinates are continuous and count from the image's CORNER, as the overlays' viewBox and the
+ * measurements' points do: (0,0) is the top-left corner of the first pixel, pixel i reaches from i to i + 1
+ * and its centre is i + 0.5. `origin` is, for a 2D plane, the CENTRE of the first pixel (DICOM's
+ * ImagePositionPatient), which is at (0.5, 0.5), and for an MPR plane the middle of the pane
+ * (MprController's origin), at (width / 2, height / 2): plgOriginPixel. Voxel coordinates (pixel-probe.js
+ * pxpVoxelFromPatientPoint, the shaders' texel positions) count from the first voxel's centre: voxel i's centre is i.
  *
  * Which pairs of panes may use that geometry at all (not across mammography views, or
  * other panes without a shared frame of reference) is plgPanesComparable, at the end. Across two
@@ -29,6 +32,7 @@
  * functional groups: plgFrameGeometry reads it (per frame, else shared, else top level), the basis is
  * the displayed frame's, and nearest-by-position picks an instance AND a frame.
  */
+(function (DV) {
 
 // ---- Per-frame geometry ----
 
@@ -49,10 +53,10 @@ function plgFrameGeometry(metadata, frameIndex = 0) {
   const pick = (sequenceKey, key) => {
     for (const group of [perFrame, shared]) {
       const item = group && plgFgItem(group[sequenceKey]);
-      const values = item ? splitDicomMultiValue(item[key]) : [];
+      const values = item ? DV.splitDicomMultiValue(item[key]) : [];
       if (values.length) return values;
     }
-    return splitDicomMultiValue(metadata[key]);
+    return DV.splitDicomMultiValue(metadata[key]);
   };
   const thickness = pick("PixelMeasuresSequence", "SliceThickness");
   const between = pick("PixelMeasuresSequence", "SpacingBetweenSlices");
@@ -66,20 +70,20 @@ function plgFrameGeometry(metadata, frameIndex = 0) {
 
 // How many frames an instance's metadata says it has (1 for a plain image).
 function plgFrameCount(metadata) {
-  const n = Math.floor(Number(splitDicomMultiValue(metadata && metadata.NumberOfFrames)[0]));
+  const n = Math.floor(Number(DV.splitDicomMultiValue(metadata && metadata.NumberOfFrames)[0]));
   return Number.isFinite(n) && n > 1 ? n : 1;
 }
 
 // A basis (pane-link-geometry's own shape) moved into another frame by `matrix` (source frame ->
 // target frame): origin as a point, the directions by the rotation part. Identity/null -> as is.
 function plgTransformBasis(basis, matrix) {
-  if (!basis || !matrix || frIsIdentity(matrix)) return basis;
+  if (!basis || !matrix || DV.frIsIdentity(matrix)) return basis;
   return {
     ...basis,
-    origin: frApplyPoint(matrix, basis.origin),
-    rowDir: frApplyDirection(matrix, basis.rowDir),
-    colDir: frApplyDirection(matrix, basis.colDir),
-    normal: frApplyDirection(matrix, basis.normal),
+    origin: DV.frApplyPoint(matrix, basis.origin),
+    rowDir: DV.frApplyDirection(matrix, basis.rowDir),
+    colDir: DV.frApplyDirection(matrix, basis.colDir),
+    normal: DV.frApplyDirection(matrix, basis.normal),
   };
 }
 
@@ -99,7 +103,7 @@ function plgResolvePaneBasis(controller) {
       origin: mpr.origin,
       rowDir: mpr.rowDir,
       colDir: mpr.colDir,
-      normal: mprNormalize(mprCross(mpr.rowDir, mpr.colDir)),
+      normal: DV.mprNormalize(DV.mprCross(mpr.rowDir, mpr.colDir)),
       width: viewport.width,
       height: viewport.height,
       mmPerPxCol: mpr.spacingMm,
@@ -124,14 +128,14 @@ function plgResolvePaneBasis(controller) {
     || !(columns > 0) || !(rows > 0)) {
     return null;
   }
-  const rowDir = mprNormalize(iop.slice(0, 3));
-  const colDir = mprNormalize(iop.slice(3, 6));
+  const rowDir = DV.mprNormalize(iop.slice(0, 3));
+  const colDir = DV.mprNormalize(iop.slice(3, 6));
   return {
     mode: "2d",
     origin: ipp,
     rowDir,
     colDir,
-    normal: mprNormalize(mprCross(rowDir, colDir)),
+    normal: DV.mprNormalize(DV.mprCross(rowDir, colDir)),
     width: columns,
     height: rows,
     // DICOM PixelSpacing is [row spacing, column spacing] - row spacing is the step along colDir
@@ -148,23 +152,28 @@ function plgResolvePaneBasis(controller) {
 
 // ---- Patient point <-> pane-local pixel coordinates (viewBox units for that pane's overlay) ----
 
+// Where a pane's basis.origin is, in its pixel coordinates (see the file's header).
+function plgOriginPixel(basis) {
+  return basis.mode === "mpr" ? { x: basis.width / 2, y: basis.height / 2 } : { x: 0.5, y: 0.5 };
+}
+
 function plgPatientPointFromPixel(basis, px, py) {
-  const u = basis.mode === "mpr" ? (px - basis.width / 2) * basis.mmPerPxCol : px * basis.mmPerPxCol;
-  const v = basis.mode === "mpr" ? (py - basis.height / 2) * basis.mmPerPxRow : py * basis.mmPerPxRow;
-  return mprAdd(basis.origin, mprAdd(mprScale(basis.rowDir, u), mprScale(basis.colDir, v)));
+  const at = plgOriginPixel(basis);
+  const u = (px - at.x) * basis.mmPerPxCol;
+  const v = (py - at.y) * basis.mmPerPxRow;
+  return DV.mprAdd(basis.origin, DV.mprAdd(DV.mprScale(basis.rowDir, u), DV.mprScale(basis.colDir, v)));
 }
 
 // Returns pixel coords plus depthMm (signed distance off this pane's own plane, along its
 // normal) - callers use depthMm to decide whether a projected point is close enough to the
 // currently displayed slice/plane to draw a marker there at all (see PaneLinkController).
 function plgPixelFromPatientPoint(basis, patientPoint) {
-  const offset = mprSub(patientPoint, basis.origin);
-  const u = mprDot(offset, basis.rowDir);
-  const v = mprDot(offset, basis.colDir);
-  const depthMm = mprDot(offset, basis.normal);
-  const px = basis.mode === "mpr" ? basis.width / 2 + u / basis.mmPerPxCol : u / basis.mmPerPxCol;
-  const py = basis.mode === "mpr" ? basis.height / 2 + v / basis.mmPerPxRow : v / basis.mmPerPxRow;
-  return { px, py, depthMm };
+  const offset = DV.mprSub(patientPoint, basis.origin);
+  const u = DV.mprDot(offset, basis.rowDir);
+  const v = DV.mprDot(offset, basis.colDir);
+  const depthMm = DV.mprDot(offset, basis.normal);
+  const at = plgOriginPixel(basis);
+  return { px: at.x + u / basis.mmPerPxCol, py: at.y + v / basis.mmPerPxRow, depthMm };
 }
 
 // ---- Screen <-> pane-local pixel, via the pane's own <svg class="viewport-crosshair-overlay">
@@ -222,12 +231,13 @@ function plgComputeRecenterPan(controller, patientPoint) {
   pt.x = pixel.px;
   pt.y = pixel.py;
   const currentScreen = pt.matrixTransform(ctm);
-  const areaRect = controller.$root.find(".viewport-area")[0].getBoundingClientRect();
+  const areaRect = DV.ownRect(controller.$root.find(".viewport-area")[0]);
+  const current = DV.ownPoint({ clientX: currentScreen.x, clientY: currentScreen.y }, svg.ownerDocument);
   const centerX = areaRect.left + areaRect.width / 2;
   const centerY = areaRect.top + areaRect.height / 2;
   return {
-    panX: controller.viewerImageState.panX + (centerX - currentScreen.x),
-    panY: controller.viewerImageState.panY + (centerY - currentScreen.y),
+    panX: controller.viewerImageState.panX + (centerX - current.x),
+    panY: controller.viewerImageState.panY + (centerY - current.y),
   };
 }
 
@@ -242,11 +252,11 @@ function plgComputeRecenterPan(controller, patientPoint) {
 // image (CR/DX/US frame) with no "stack" to speak of at all.
 function plgNearestInstanceByPosition(controller, patientPoint) {
   if (!controller.selectedSeries) return null;
-  const images = getSeriesImageInstances(controller.selectedSeries);
+  const images = DV.getSeriesImageInstances(controller.selectedSeries);
   if (images.length === 0) return null;
 
   const geometry = images.length > 1 && controller.mprController ? controller.mprController.checkGeometry(controller.selectedSeries) : null;
-  const sharedNormal = geometry ? mprNormalize(mprCross(geometry.rowDir, geometry.colDir)) : null;
+  const sharedNormal = geometry ? DV.mprNormalize(DV.mprCross(geometry.rowDir, geometry.colDir)) : null;
 
   // Every candidate slice: each image instance, and each frame of an enhanced multi-frame one.
   let bestIndex = -1;
@@ -264,11 +274,11 @@ function plgNearestInstanceByPosition(controller, patientPoint) {
       let normal = sharedNormal;
       if (!normal) {
         if (g.iop.length < 6) continue;
-        normal = mprNormalize(mprCross(g.iop.slice(0, 3), g.iop.slice(3, 6)));
+        normal = DV.mprNormalize(DV.mprCross(g.iop.slice(0, 3), g.iop.slice(3, 6)));
       }
       if (!normalUsed) normalUsed = normal;
-      const signed = mprDot(mprSub(patientPoint, g.ipp), normal);
-      depths.push(mprDot(g.ipp, normalUsed));
+      const signed = DV.mprDot(DV.mprSub(patientPoint, g.ipp), normal);
+      depths.push(DV.mprDot(g.ipp, normalUsed));
       const distanceMm = Math.abs(signed);
       if (distanceMm < bestDistanceMm) {
         bestDistanceMm = distanceMm;
@@ -285,7 +295,7 @@ function plgNearestInstanceByPosition(controller, patientPoint) {
   if (depths.length > 1 && normalUsed) {
     depths.sort((x, y) => x - y);
     const step = (depths[depths.length - 1] - depths[0]) / (depths.length - 1);
-    const at = mprDot(patientPoint, normalUsed);
+    const at = DV.mprDot(patientPoint, normalUsed);
     outside = at < depths[0] - Math.max(step, 0.5) - 1e-6 || at > depths[depths.length - 1] + Math.max(step, 0.5) + 1e-6;
   }
   return {
@@ -306,15 +316,15 @@ function plgNearestInstanceByPosition(controller, patientPoint) {
 function plgPlaneIntersectionLine(basisA, basisB) {
   const n1 = basisA.normal;
   const n2 = basisB.normal;
-  const k = mprDot(n1, n2);
+  const k = DV.mprDot(n1, n2);
   const denom = 1 - k * k;
   if (Math.abs(denom) < 1e-6) return null;
-  const d1 = mprDot(n1, basisA.origin);
-  const d2 = mprDot(n2, basisB.origin);
+  const d1 = DV.mprDot(n1, basisA.origin);
+  const d2 = DV.mprDot(n2, basisB.origin);
   const a = (d1 - k * d2) / denom;
   const b = (d2 - k * d1) / denom;
-  const point = mprAdd(mprScale(n1, a), mprScale(n2, b));
-  const direction = mprNormalize(mprCross(n1, n2));
+  const point = DV.mprAdd(DV.mprScale(n1, a), DV.mprScale(n2, b));
+  const direction = DV.mprNormalize(DV.mprCross(n1, n2));
   return { point, direction };
 }
 
@@ -351,7 +361,7 @@ const PLG_FAR_MM = 100000; // comfortably larger than any real patient/volume ex
 // intersection line - e.g. two panes on the same series/orientation, or two plain 2D stacks).
 function plgComputeReferenceGeometryForTarget(sourceBasis, targetBasis) {
   if (!sourceBasis || !targetBasis) return null;
-  const alignment = Math.abs(mprDot(sourceBasis.normal, targetBasis.normal));
+  const alignment = Math.abs(DV.mprDot(sourceBasis.normal, targetBasis.normal));
   if (alignment > 0.999) {
     const centerPatientPoint = sourceBasis.mode === "mpr"
       ? sourceBasis.origin
@@ -362,8 +372,8 @@ function plgComputeReferenceGeometryForTarget(sourceBasis, targetBasis) {
 
   const line = plgPlaneIntersectionLine(sourceBasis, targetBasis);
   if (!line) return null;
-  const p1 = mprAdd(line.point, mprScale(line.direction, -PLG_FAR_MM));
-  const p2 = mprAdd(line.point, mprScale(line.direction, PLG_FAR_MM));
+  const p1 = DV.mprAdd(line.point, DV.mprScale(line.direction, -PLG_FAR_MM));
+  const p2 = DV.mprAdd(line.point, DV.mprScale(line.direction, PLG_FAR_MM));
   const px1 = plgPixelFromPatientPoint(targetBasis, p1);
   const px2 = plgPixelFromPatientPoint(targetBasis, p2);
   const clipped = plgClipSegmentToRect(px1.px, px1.py, px2.px, px2.py, targetBasis.width, targetBasis.height);
@@ -439,6 +449,101 @@ function plgPaneLinkDescriptor(controller) {
   return descriptor;
 }
 
+// Right, left and both, as SNOMED codes of a modifier of the anatomic region.
+const PLG_SIDE_CODES = { "G-A100": "R", 24028007: "R", "G-A101": "L", 7771000: "L", "G-A102": "B", 51440002: "B" };
+const PLG_LIMB = /\b(shoulder|humerus|arm|forearm|elbow|wrist|hand|finger|thumb|hip|femur|thigh|knee|leg|calf|ankle|foot|heel|toe)\b/i;
+
+function plgSideInText(value) {
+  const text = plgText(value);
+  if (!PLG_LIMB.test(text)) return "";
+  return `${/\bleft\b/i.test(text) ? "L" : ""}${/\bright\b/i.test(text) ? "R" : ""}`;
+}
+
+// Body parts in the midline, as BodyPartExamined and the anatomic region name them: the whole text has to be one.
+const PLG_MIDLINE = /^(head|brain|skull|neck|head ?(and )?neck|((cervical|thoracic|lumbar|sacral|lumbosacral|cervicothoracic|thoracolumbar|[ctls]|ct|tl|ls|cerv) ?)?spine|spinal column|vertebral column)$/i;
+// Body parts that come in twos and are scanned one at a time, as a description, BodyPartExamined or the anatomic region (DICOM
+// PS3.16 CID 4031 and Annex L) name them. Not those that a scan of the whole trunk names, where both are in the field: lung,
+// kidney, adrenal, ureter, ovary, rib, carotid.
+const PLG_PAIRED = new RegExp(`\\b(${[
+  "breasts?", "axillae?", "shoulders?", "rotator cuffs?", "clavicles?", "scapulae?", "(acromio|sterno)clavicular( ?joints?)?", "[as]c ?joints?", "brachial plexus",
+  "humerus", "humeri", "((upper|lower) ?|[ul])(arm|leg|extremity|extremities|limb)s?", "extremity", "extremities", "limbs?", "arms?", "elbows?", "olecranon", "forearms?", "radius( ?ulna)?", "ulna",
+  "wrists?", "hands?", "carpus", "carpals?", "carpal tunnels?", "scaphoid", "metacarp(us|als?)", "fingers?", "thumbs?",
+  "si ?joints?", "sacro ?iliac( ?joints?)?", "ilium", "acetabul(um|a)", "hemipelvis", "buttocks?", "groins?", "hips?", "femurs?", "femora", "femoral", "thighs?", "knees?", "patellae?", "popliteal( fossae?)?",
+  "legs?", "tibiae?", "fibulae?", "calf", "calves", "achilles", "ankles?", "feet", "foot", "heels?", "calcane(us|i)", "talus", "tars(us|als?)", "metatars(us|als?)", "toes?",
+  "ears?", "temporal ?bones?", "petrous( ?bones?)?", "mastoids?( ?bones?)?", "(internal |external )?auditory ?canals?", "iacs?", "eyes?", "eyelids?", "orbits?", "orbital", "optic ?(canal|nerve)s?", "lacrimal",
+  "tmjs?", "tm ?joints?", "temporo ?mandibular( ?joints?)?", "jaw joints?", "zygoma", "parotids?", "submandibular( ?glands?)?",
+].join("|")})\\b`, "i");
+
+// What the headers of one image name: its functional groups' frames, the anatomic regions, the body part.
+function plgAnatomyOf(image) {
+  const groups = [...(image.SharedFunctionalGroupsSequence || []), ...(image.PerFrameFunctionalGroupsSequence || [])];
+  const frames = groups.flatMap((group) => (group && group.FrameAnatomySequence) || []);
+  const regions = [image, ...frames].flatMap((item) => item.AnatomicRegionSequence || []);
+  const named = [image.BodyPartExamined, ...regions.map((region) => region.CodeMeaning)].map(plgText).filter(Boolean);
+  return { frames, regions, named };
+}
+
+// Every side that the headers of one image state, as they write it: in the laterality, or in what names the body part.
+function plgStatedOf(image) {
+  const { frames, regions, named } = plgAnatomyOf(image);
+  return [
+    image.ImageLaterality,
+    image.Laterality,
+    ...frames.map((frame) => frame.FrameLaterality),
+    ...regions.flatMap((region) => region.AnatomicRegionModifierSequence || []).map((code) => PLG_SIDE_CODES[plgText(code.CodeValue)]),
+    ...named.map(plgSideInText),
+  ].map((value) => plgText(value).toUpperCase()).filter(Boolean);
+}
+
+// The side of the body that the headers of a series' images state: "L" or "R", or null when one of them states none, both
+// or an unpaired part, or when they differ.
+function plgStatedSide(images) {
+  const sides = new Set();
+  for (const image of images) {
+    const stated = plgStatedOf(image);
+    if (!stated.length) return null;
+    stated.forEach((side) => sides.add(side));
+  }
+  const [side] = sides;
+  return sides.size === 1 && (side === "L" || side === "R") ? side : null;
+}
+
+// What the files of one series say of the side of the body that it shows, for plgSideRelation. texts: the series' description,
+// the study's.
+function plgSidesOf({ images, texts }) {
+  const anatomy = images.map((image) => plgAnatomyOf(image).named);
+  const described = texts.map((text) => plgText(text).replace(/[_^-]+/g, " "));
+  // A lone L in a header is a lumbar spine.
+  const headers = [...new Set(anatomy.flat())].join(" ").replace(/[_^-]+/g, " ").replace(/\b[lr]\b/gi, " ");
+  const all = [...described, headers].join(" ");
+  const paired = PLG_PAIRED.test(all);
+  const says = (text) => [[/\b(left|lt|l)\b/i, "L"], [/\b(right|rt|r)\b/i, "R"]].filter(([word]) => word.test(text)).map(([, side]) => side);
+  // The series' own description before the study's, which may name both.
+  const sides = paired ? [...described, headers].map(says).find((found) => found.length) || [] : [];
+  const stated = plgStatedSide(images);
+  // One image that names a side, in whatever way, isn't of the midline.
+  const oneSided = /\b(left|right|lt|rt)\b/i.test(all) || images.some((image) => plgStatedOf(image).some((side) => /^(L|R|LT|RT|LEFT|RIGHT|LR|RL)$/.test(side)));
+  const inMidline = (names) => names.length > 0 && names.every((name) => PLG_MIDLINE.test(name.replace(/[\s_-]+/g, " ")));
+  return {
+    stated,
+    claims: [...new Set([...(stated ? [stated] : []), ...(sides.length === 1 ? sides : [])])],
+    midline: !paired && !oneSided && anatomy.length > 0 && anatomy.every(inMidline),
+  };
+}
+
+// What two series' files (plgSidesOf) say together:
+//   "other"    they state different sides,
+//   "same"     the headers of both state the same one,
+//   "midline"  the headers of every image of both name a part in the midline (head, neck, spine), and nothing else,
+//   null       none of these.
+// Somebody typed a description: a side word in it can make "other" of a pair, and takes "same" away where it says something
+// else. "midline" goes with any word or code for left or right, and with a part that comes in twos. It never makes "same" or "midline".
+function plgSideRelation(a, b) {
+  if (a.claims.length && b.claims.length && !a.claims.some((side) => b.claims.includes(side))) return "other";
+  if (a.stated && a.stated === b.stated && a.claims.length === 1 && b.claims.length === 1) return "same";
+  return a.midline && b.midline ? "midline" : null;
+}
+
 const PLG_LOCALIZER_DESCRIPTION = /(?<![a-z])(scout|topogram|localizer|localiser|locator|surview|scanogram)s?(?![a-z])/i;
 
 function plgIsBreastImage(descriptor) {
@@ -454,7 +559,7 @@ function plgIsBreastImage(descriptor) {
 // `registry` (a FrameRegistry) is optional: without one, no two frames are linked.
 function plgPanesComparable(a, b, registry = null) {
   if (!a || !b) return { mode: "none", reason: "no-image" };
-  const identity = frIdentity();
+  const identity = DV.frIdentity();
   const sameFrame = !!(a.frameOfReferenceUID && a.frameOfReferenceUID === b.frameOfReferenceUID);
   if (plgIsBreastImage(a) || plgIsBreastImage(b)) {
     if (a.laterality && b.laterality && a.laterality !== b.laterality) return { mode: "fraction", reason: "laterality" };
@@ -470,14 +575,14 @@ function plgPanesComparable(a, b, registry = null) {
   if (a.patientId && b.patientId && a.patientId !== b.patientId) return { mode: "fraction", reason: "patient" };
   const differentStudy = !!(a.studyInstanceUID && b.studyInstanceUID && a.studyInstanceUID !== b.studyInstanceUID);
   const registrable = PLG_CROSS_SECTIONAL_MODALITIES.has(a.modality) && PLG_CROSS_SECTIONAL_MODALITIES.has(b.modality)
-    && !!frFrameKey(a) && !!frFrameKey(b);
+    && !!DV.frFrameKey(a) && !!DV.frFrameKey(b);
   if (registrable && registry) {
     // The reader's explicit choice: raw scanner coordinates across studies, as before .
     if (registry.useScannerCoordinates && differentStudy) return { mode: "position", reason: "scanner", matrix: identity };
-    const found = registry.transform(frFrameKey(a), frFrameKey(b));
+    const found = registry.transform(DV.frFrameKey(a), DV.frFrameKey(b));
     if (found) return { mode: "position", reason: "registered", matrix: found.matrix, edges: found.edges };
   }
-  if (registrable && (differentStudy || frRegistrable(a, b))) return { mode: "fraction", reason: "unregistered" };
+  if (registrable && (differentStudy || DV.frRegistrable(a, b))) return { mode: "fraction", reason: "unregistered" };
   if (differentStudy) return { mode: "fraction", reason: "modality" };
   return { mode: "fraction", reason: "frame-of-reference" };
 }
@@ -487,8 +592,8 @@ function plgPanesComparable(a, b, registry = null) {
 // `patientPoint` moved along this pane's normal onto its displayed plane: the in-plane position is
 // kept, the depth becomes this pane's - what scrolling a pane does to the crosshair point.
 function plgProjectPointOntoPlane(basis, patientPoint) {
-  const depthMm = mprDot(mprSub(patientPoint, basis.origin), basis.normal);
-  return mprSub(patientPoint, mprScale(basis.normal, depthMm));
+  const depthMm = DV.mprDot(DV.mprSub(patientPoint, basis.origin), basis.normal);
+  return DV.mprSub(patientPoint, DV.mprScale(basis.normal, depthMm));
 }
 
 // The crosshair marker for `patientPoint` in a pane (pane-local pixel/viewBox units). `onPlane`
@@ -510,6 +615,14 @@ function plgCrosshairMarkerForTarget(patientPoint, targetBasis) {
 // Node (test/fusion.test.js, through fusion.js's drop rules): the per-frame geometry readers. study-store.js's
 // splitDicomMultiValue is a browser global they call.
 if (typeof module !== "undefined" && module.exports) {
-  if (typeof splitDicomMultiValue !== "function") globalThis.splitDicomMultiValue = require("./study-store.js").splitDicomMultiValue;
-  module.exports = { plgFgItem, plgFrameGeometry, plgFrameCount };
+  if (typeof DV.splitDicomMultiValue !== "function") DV.splitDicomMultiValue = require("./study-store.js").splitDicomMultiValue;
+  module.exports = { plgFgItem, plgFrameGeometry, plgFrameCount, plgSideRelation, plgSidesOf, plgStatedSide, plgText };
 }
+
+// What other files use.
+Object.assign(DV, { plgFgItem, plgFrameGeometry, plgFrameCount, plgTransformBasis, plgResolvePaneBasis,
+  plgPatientPointFromPixel, plgPixelFromPatientPoint, plgSyncOverlayViewBox, plgScreenPointToPixel,
+  plgScreenPointToPatient,
+  plgComputeRecenterPan, plgNearestInstanceByPosition, plgComputeReferenceGeometryForTarget, plgText,
+  plgPaneLinkDescriptor, plgPanesComparable, plgProjectPointOntoPlane, plgCrosshairMarkerForTarget, plgSideRelation, plgSidesOf, plgStatedSide });
+})((globalThis.DV = globalThis.DV || {}));

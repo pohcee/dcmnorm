@@ -16,6 +16,12 @@ const { FakeRemoteSource, createFakeRemoteSource, REMOTE_CAPABILITIES } = requir
 const LOCAL = path.join(__dirname, "../src/core/decode");
 const STUDY_A1 = "1.2.826.0.1.3680043.10.1512.1";
 const tick = () => new Promise((resolve) => setImmediate(resolve));
+// Waits until `ok()`, by the clock: how many turns of the event loop a decode in the source takes depends on the machine.
+async function waitFor(ok, what = "the expected state", ms = 10000) {
+  for (const end = performance.now() + ms; !ok(); await tick()) {
+    if (performance.now() > end) assert.fail(`waited ${ms} ms for ${what}`);
+  }
+}
 let F, W, Worker, wasm, files;
 
 test.before(async () => {
@@ -69,35 +75,38 @@ function fakeRoot() {
 
 // A ViewportController over `source` (study-store.js and viewport-controller.js, and mpr-controller.js with `mpr`), the
 // GPU draw stubbed: drawing an image's texture fetches it from the source (studies.imageTexture) as the GPU tier does.
-async function loadPane(source, { seriesNumber, mpr = false, gpu = true, statuses = [], vr = false }) {
+async function loadPane(source, { seriesNumber, mpr = false, gpu = true, statuses = [], vr = false, opfs = null }) {
   const store = new ss.StudyStore(source, { headless: true });
   const entry = await store.getOrLoadStudy(STUDY_A1);
   const seriesIndex = entry.seriesList.findIndex((s) => String(s.seriesNumber) === String(seriesNumber));
   assert.ok(seriesIndex >= 0, `series ${seriesNumber}`);
   const context = vm.createContext({
     DVPrivateTags: require("../src/viewer/private-tags.js"),
+    DVSeriesParts: require("../src/core/viewer-core/series-parts.js"),
     DVViewState: require("../src/viewer/view-state.js"),
-    plgFgItem: require("../src/viewer/pane-link-geometry.js").plgFgItem,
-    $: fakeRoot().find,
     console, setTimeout, clearTimeout, setImmediate, performance, Blob, Uint8Array, Float32Array,
     URL: { createObjectURL: () => "blob:frame", revokeObjectURL() {} },
-    resolveGpuRenderMode: () => gpu,
-    getGpuRenderModeOverride: () => null,
-    probeGpuTextureCapabilities: () => ({ webgl2: true, maxTextureSize: 16384, max3DTextureSize: 2048, eligible: true }),
-    vcColorPassthroughEligible: () => false,
-    vcGetWindowLevelPresets: () => [],
-    VC_WINDOW_LEVEL_AUTO_INDEX: -2,
-    classifyDisplayQuality: (q) => q,
-    isLossyTransferSyntax: () => false,
-    setStatusText: (text) => statuses.push(text),
-    opfsCache: { get: async () => null, set: async () => {} },
-    ...(vr ? { GpuVolumeRenderer: class { drawVolume() {} }, vrDefaultPreset: () => null, vrStepMm: () => 1, vrPresetMinipFloor: () => 0, VR_REFERENCE_STEP_MM: 1 } : {}),
-    ...(mpr ? {} : { MprController: { isSeriesEligible: () => false } }),
+    DV: {
+      plgFgItem: require("../src/viewer/pane-link-geometry.js").plgFgItem,
+      $: fakeRoot().find,
+      resolveGpuRenderMode: () => gpu,
+      getGpuRenderModeOverride: () => null,
+      probeGpuTextureCapabilities: () => ({ webgl2: true, maxTextureSize: 16384, max3DTextureSize: 2048, eligible: true }),
+      vcColorPassthroughEligible: () => false,
+      vcGetWindowLevelPresets: () => [],
+      VC_WINDOW_LEVEL_AUTO_INDEX: -2,
+      classifyDisplayQuality: (q) => q,
+      isLossyTransferSyntax: () => false,
+      setStatusText: (text) => statuses.push(text),
+      opfsCache: opfs || { get: async () => null, set: async () => {} },
+      ...(vr ? { GpuVolumeRenderer: class { drawVolume() {} }, vrDefaultPreset: () => null, vrStepMm: () => 1, vrPresetMinipFloor: () => 0, VR_REFERENCE_STEP_MM: 1 } : {}),
+      ...(mpr ? {} : { MprController: { isSeriesEligible: () => false } }),
+    },
   });
   context.window = context;
   const scripts = ["../src/viewer/study-store.js", ...(mpr ? ["../src/viewer/mpr-controller.js"] : []), "../src/viewer/viewport-controller.js"];
   for (const file of scripts) vm.runInContext(fs.readFileSync(path.join(__dirname, file), "utf8"), context, { filename: file });
-  const VC = vm.runInContext("ViewportController", context);
+  const VC = context.DV.ViewportController;
   const series = entry.seriesList[seriesIndex];
   const pane = Object.create(VC.prototype);
   const fetchTexture = async (selected, frameIndex) => {
@@ -126,7 +135,6 @@ async function loadPane(source, { seriesNumber, mpr = false, gpu = true, statuse
     orientationCube: null,
     $root: fakeRoot(),
     _freshSeriesSelection: true,
-    _textureFirstAttempt: null,
     _autoWindowCache: new Map(),
     _gpuFrameTextureKey: null,
     _stackTextureKey: null,
@@ -152,7 +160,7 @@ async function loadPane(source, { seriesNumber, mpr = false, gpu = true, statuse
     updateQualityHud() {}, paintToolbar() {},
   });
   if (mpr) {
-    const MprController = vm.runInContext("MprController", context);
+    const MprController = context.DV.MprController;
     pane.mprController = new MprController(pane);
   } else {
     pane.mprController = { isResidentVolumeFor: () => false, gpuRenderer: null };
@@ -162,7 +170,7 @@ async function loadPane(source, { seriesNumber, mpr = false, gpu = true, statuse
 
 // Waits for the fire-and-forget upgrade after the first render.
 async function settle(asked, until) {
-  for (let i = 0; i < 200 && !until(asked()); i += 1) await tick();
+  await waitFor(() => until(asked()), "the upgrade's request");
 }
 
 // The pane's series without a window in its files, the shown frame drawn in its own range (500/1000).
@@ -285,7 +293,8 @@ test("a 2D slice of a volume is drawn in the volume's window, whichever texture 
     pane._gpuFrameTextureKey = null;
     return pane._renderCurrentSeriesImageViaGpu({ selected, requestFrameIndex: 0, finishRenderUi() {} });
   };
-  renderer.uploadFrameTextureAuto = async () => ({ width: 64, height: 64, lossless: true, defaultWindowCenter: 500, defaultWindowWidth: 1000 });
+  // As the real renderer: the upload leaves its meta as the slot's.
+  renderer.uploadFrameTextureAuto = async () => (renderer.frameMeta = { width: 64, height: 64, lossless: true, defaultWindowCenter: 500, defaultWindowWidth: 1000 });
   await ownLands();
   assert.deepEqual(renderer.draws.splice(0), [["frame", 500, 1000]]);
   await volumeLands();
@@ -367,6 +376,168 @@ test("remote-capable source drives gated paths", async (t) => {
     inner.close();
   });
 
+  // A pane over a source whose lossy render is held; `shown` collects what the pane paints, `drawn` the images asked for.
+  async function heldPane({ opfs = null, gpu = false } = {}) {
+    const inner = await openWasm();
+    const remote = new FakeRemoteSource(inner);
+    const renders = [];
+    let release;
+    let held = new Promise((resolve) => { release = resolve; });
+    const request = remote.wsRequest.bind(remote);
+    remote.wsRequest = (action, payload, opts) => {
+      if (action !== "studies.render") return request(action, payload, opts);
+      renders.push(payload.sopInstanceUID);
+      const pending = request(action, payload, opts);
+      const late = held.then(() => pending);
+      late.requestId = pending.requestId;
+      return late;
+    };
+    const { pane, store } = await loadPane(remote, { seriesNumber: 1, gpu, mpr: true, opfs });
+    const shown = [];
+    pane.setViewerImageSource = (src) => shown.push(src);
+    const unhold = () => { release(); held = Promise.resolve(); };
+    const settleHold = () => { held = Promise.resolve(); };
+    return { inner, pane, store, shown, renders, unhold, settleHold };
+  }
+  // A browser cache with a picture for every frame, its reads held until release().
+  function heldOpfs() {
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const opfs = {
+      reads: 0,
+      release,
+      get: async () => {
+        opfs.reads += 1;
+        await gate;
+        return { dataBytes: new Uint8Array([1, 2, 3]), mimeType: "image/jpeg", windowCenter: 1, windowWidth: 2, overlays: [], selectedOverlayIndex: 0 };
+      },
+      set: async () => {},
+    };
+    return opfs;
+  }
+
+  await t.test("a late studies.render answer after the pane went into MPR or 3D shows nothing and leaves the window alone; leaving MPR draws the slice then current", async () => {
+    const { inner, pane, shown, renders, unhold } = await heldPane();
+    const first = pane._renderCurrentSeriesImage();
+    await waitFor(() => renders.length > 0, "the render request");
+    pane.mprController.active = true; // the pane went into MPR or 3D while the render was on its way
+    pane.currentWindowCenter = 12345;
+    pane.currentWindowWidth = 54321;
+    unhold();
+    await first;
+    assert.deepEqual(shown, [], "the late picture stays off the MPR canvas");
+    assert.deepEqual([pane.currentWindowCenter, pane.currentWindowWidth], [12345, 54321], "MPR's window is not overwritten by the 2D one");
+    // The reader leaves MPR, having moved the slice meanwhile: deactivate() draws the current one.
+    delete pane.isCurrentImageSelection;
+    pane.selectedSeriesImageIndex = 2;
+    const sop = pane.getSelectedImageInstance().sopInstanceUID;
+    pane.mprController.deactivate();
+    await waitFor(() => shown.length > 0, "the current slice's picture");
+    assert.equal(shown.length, 1);
+    assert.equal(renders.at(-1), sop, "the slice that is current now");
+    inner.close();
+  });
+
+  await t.test("the memory-cache landing paints nothing while MPR or 3D is active", async () => {
+    const { inner, pane, shown, renders, settleHold } = await heldPane();
+    settleHold();
+    await pane._renderCurrentSeriesImage(); // fills the memory cache
+    assert.equal(shown.length, 1);
+    pane.mprController.active = true;
+    await pane._renderCurrentSeriesImage();
+    assert.equal(shown.length, 1, "the cached picture stays off the MPR canvas");
+    assert.equal(renders.length, 1);
+    pane.mprController.active = false;
+    await pane._renderCurrentSeriesImage();
+    assert.equal(shown.length, 2);
+    inner.close();
+  });
+
+  await t.test("the OPFS landing paints nothing while MPR or 3D is active", async () => {
+    const opfs = heldOpfs();
+    const { inner, pane, shown } = await heldPane({ opfs });
+    const render = pane._renderCurrentSeriesImage();
+    await waitFor(() => opfs.reads > 0, "the cache read");
+    pane.mprController.active = true;
+    opfs.release();
+    await render;
+    assert.deepEqual(shown, []);
+    inner.close();
+  });
+
+  // The reader changes the slice (MPR off) while a lossy picture is on its way: `held()` says that it is, `release()`
+  // lets it land, and nothing of it may show - not the picture, not its window.
+  async function changeSliceWhileHeld({ inner, pane, shown }, held, release) {
+    delete pane.isCurrentImageSelection; // the real one
+    const finished = [];
+    pane.updateOverlayToolbar = () => finished.push("overlays");
+    const late = pane._renderCurrentSeriesImage();
+    await waitFor(held, "the held picture");
+    assert.equal(pane.mprController.active, false);
+    pane.selectedSeriesImageIndex = 2;
+    Object.assign(pane, { currentWindowCenter: 12345, currentWindowWidth: 54321 });
+    shown.length = 0;
+    release();
+    await late;
+    assert.deepEqual(shown, [], "the picture of the slice left behind is not shown");
+    assert.deepEqual(finished, []);
+    assert.deepEqual([pane.currentWindowCenter, pane.currentWindowWidth], [12345, 54321]);
+    inner.close();
+  }
+
+  await t.test("the slice changes while its studies.render answer is on its way: nothing of it shows", async () => {
+    const held = await heldPane();
+    await changeSliceWhileHeld(held, () => held.renders.length > 0, held.unhold);
+  });
+
+  await t.test("the slice changes while its picture is read from OPFS: nothing of it shows", async () => {
+    const opfs = heldOpfs();
+    await changeSliceWhileHeld(await heldPane({ opfs }), () => opfs.reads > 0, opfs.release);
+  });
+
+  await t.test("the slice changes before its picture in the memory cache is shown: nothing of it shows", async () => {
+    const held = await heldPane({ gpu: true });
+    const { pane } = held;
+    held.settleHold();
+    // The look for the image's texture in the browser's caches is what the memory cache waits for.
+    let looks = 0;
+    let release = null;
+    pane._performGpuUpgrade = async (...args) => {
+      if (args.at(-1).cacheOnly && release) { looks += 1; await release.gate; }
+      return false;
+    };
+    await pane._renderCurrentSeriesImage(); // fills the memory cache
+    assert.equal(held.shown.length, 1);
+    assert.equal(held.renders.length, 1);
+    release = {};
+    release.gate = new Promise((resolve) => { release.open = resolve; });
+    pane._freshSeriesSelection = true;
+    await changeSliceWhileHeld(held, () => looks > 0, () => release.open());
+    assert.equal(held.renders.length, 1, "it came from the memory cache");
+  });
+
+  // The viewer closes (the pane is destroyed) while a lossy picture is on its way: nothing of it is shown or said.
+  for (const from of ["studies.render", "OPFS"]) {
+    await t.test(`the pane goes while its picture from ${from} is on its way: nothing of it shows`, async () => {
+      const opfs = from === "OPFS" ? heldOpfs() : null;
+      const { inner, pane, shown, renders, unhold } = await heldPane({ opfs });
+      const said = [];
+      pane.updateOverlayToolbar = () => said.push("overlays");
+      pane._setHud = () => said.push("hud");
+      const asked = renders.length;
+      const late = pane._renderCurrentSeriesImage();
+      await waitFor(() => (opfs ? opfs.reads > 0 : renders.length > asked), "the held picture");
+      pane.destroyed = true;
+      unhold();
+      if (opfs) opfs.release();
+      await late;
+      assert.deepEqual(shown, []);
+      assert.deepEqual(said, []);
+      if (opfs) assert.equal(renders.length, 0, "and nothing is asked for");
+      inner.close();
+    });
+  }
+
   await t.test("the same pane over the WasmSource (textureFirst): the texture only, no render", async () => {
     const inner = await openWasm();
     const asked = recorded(inner);
@@ -439,7 +610,7 @@ test("remote-capable source drives gated paths", async (t) => {
     const statuses = [];
     const { pane } = await loadPane(remote, { seriesNumber: 6, mpr: true, statuses });
     const activating = pane.mprController.activate("coronal");
-    for (let i = 0; i < 50 && !fail; i += 1) await tick();
+    await waitFor(() => fail, "the first plane's request");
     assert.ok(pane.$root.hasClass("mpr-awaiting-plane"), "hidden while the first plane builds");
     for (const fn of ["clearPresentationStateAnnotations", "setCrosshairOverlay", "_hidePixelProbe", "_hidePdfDocument"]) pane[fn] = () => {};
     pane.clearViewport();
@@ -559,7 +730,7 @@ test("remote-capable source drives gated paths", async (t) => {
     pane.updateQualityHud = () => (hud += 1);
     m.active = true;
     const loading = m._loadGpuVolume(pane.selectedSeries);
-    for (let i = 0; i < 100 && !uploading; i += 1) await tick();
+    await waitFor(() => uploading, "the upload to start");
     assert.ok(uploading, "the upload started");
     for (const fn of ["clearPresentationStateAnnotations", "setCrosshairOverlay", "_hidePixelProbe", "_hidePdfDocument"]) pane[fn] = () => {};
     pane.clearViewport();
@@ -699,7 +870,7 @@ test("remote-capable source drives gated paths", async (t) => {
     pane.showGpuCanvas = () => {};
     m.active = true;
     const loadingOld = m._loadGpuVolume(oldSeries);
-    for (let i = 0; i < 100 && !uploading; i += 1) await tick();
+    await waitFor(() => uploading, "the upload to start");
     assert.ok(uploading);
     for (const fn of ["clearPresentationStateAnnotations", "setCrosshairOverlay", "_hidePixelProbe", "_hidePdfDocument"]) pane[fn] = () => {};
     pane.clearViewport();
@@ -778,7 +949,7 @@ test("remote-capable source drives gated paths", async (t) => {
     };
     m._requestReformat = async () => {};
     const activating = m.activate("coronal");
-    for (let i = 0; i < 100 && !looking; i += 1) await tick();
+    await waitFor(() => looking, "the cache look-up to start");
     assert.ok(looking);
     for (const fn of ["clearPresentationStateAnnotations", "setCrosshairOverlay", "_hidePixelProbe", "_hidePdfDocument"]) pane[fn] = () => {};
     pane.clearViewport();
@@ -953,11 +1124,11 @@ function startContext({ shellResult, sinks, blockedStorage = false }) {
     URL: { createObjectURL: () => "blob:x", revokeObjectURL() {} },
     Worker: class { constructor(url, o) { void o.type; } terminate() {} },
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
-    setStatusText() {},
-    startViewer: () => () => {},
+    DV: { setStatusText() {}, wirePage: () => () => {}, startViewer: () => () => [], SessionEvents: require("../src/viewer/session-events.js").SessionEvents },
     DVLocalShell: { open: () => ({ opened: Promise.resolve(shellResult), close() {} }) },
     DVSinks: sinks,
     DVIdentity: require("../src/viewer/identity.js"),
+    performance,
   };
   ctx.window = ctx;
   vm.createContext(ctx);
@@ -982,53 +1153,173 @@ const hostSource = { wsRequest() {}, studies: () => [] };
 
 test("default sink: an opened provider with a directory handle gives the directory sink", async () => {
   const ctx = startContext({ shellResult: { source: {}, studyUid: "1.2", provider: { directoryHandle: {} } }, sinks: sinkStubs });
-  const session = await ctx.DcmnormViewer.start({});
+  const session = await ctx.DV.DcmnormViewer.start({});
   await session.opened;
-  assert.equal(ctx.DcmnormViewer.sink().kind, "directory");
-  assert.ok(ctx.DcmnormViewer.identity() && typeof ctx.DcmnormViewer.identity().current === "function");
+  assert.equal(ctx.DV.DcmnormViewer.sink().kind, "directory");
+  assert.ok(ctx.DV.DcmnormViewer.identity() && typeof ctx.DV.DcmnormViewer.identity().current === "function");
   await session.close();
 });
 
 test("default sink: sink null is none, a host sink is returned as is", async () => {
   const shellResult = { source: {}, studyUid: "1.2", provider: { directoryHandle: {} } };
   let ctx = startContext({ shellResult, sinks: sinkStubs });
-  let session = await ctx.DcmnormViewer.start({ sink: null });
+  let session = await ctx.DV.DcmnormViewer.start({ sink: null });
   await session.opened;
-  assert.equal(ctx.DcmnormViewer.sink(), null);
+  assert.equal(ctx.DV.DcmnormViewer.sink(), null);
   await session.close();
 
   ctx = startContext({ shellResult, sinks: sinkStubs });
   const mine = { kind: "mine" };
-  session = await ctx.DcmnormViewer.start({ sink: mine });
+  session = await ctx.DV.DcmnormViewer.start({ sink: mine });
   await session.opened;
-  assert.equal(ctx.DcmnormViewer.sink(), mine);
+  assert.equal(ctx.DV.DcmnormViewer.sink(), mine);
   await session.close();
 });
 
 test("a host source without a sink has none", async () => {
   const ctx = startContext({ shellResult: { source: hostSource, studyUid: "1.2", provider: null }, sinks: sinkStubs });
-  const session = await ctx.DcmnormViewer.start({ source: hostSource });
+  const session = await ctx.DV.DcmnormViewer.start({ source: hostSource });
   await session.opened;
-  assert.equal(ctx.DcmnormViewer.sink(), null);
+  assert.equal(ctx.DV.DcmnormViewer.sink(), null);
   await session.close();
 });
 
 test("identity(): the host's plugin when given", async () => {
   const ctx = startContext({ shellResult: { source: {}, studyUid: "1.2", provider: null }, sinks: sinkStubs });
   const mine = { current: () => ({ name: "H" }) };
-  const session = await ctx.DcmnormViewer.start({ plugins: { identity: mine } });
-  assert.equal(ctx.DcmnormViewer.identity(), mine);
+  const session = await ctx.DV.DcmnormViewer.start({ plugins: { identity: mine } });
+  assert.equal(ctx.DV.DcmnormViewer.identity(), mine);
   await session.close();
 });
 
 test("blocked localStorage: start() still opens the study; the local identity just has no stored name", async () => {
   const ctx = startContext({ shellResult: { source: {}, studyUid: "1.2", provider: { directoryHandle: {} } }, sinks: sinkStubs, blockedStorage: true });
   assert.throws(() => vm.runInContext("window.localStorage", ctx), /insecure/);
-  const session = await ctx.DcmnormViewer.start({});
+  const session = await ctx.DV.DcmnormViewer.start({});
   assert.equal((await session.opened).studyUid, "1.2");
-  const identity = ctx.DcmnormViewer.identity();
+  const identity = ctx.DV.DcmnormViewer.identity();
   assert.equal(identity.current(), null);
   assert.doesNotThrow(() => identity.set("Ana"));
-  assert.equal(ctx.DcmnormViewer.sink().kind, "directory");
+  assert.equal(ctx.DV.DcmnormViewer.sink().kind, "directory");
   await session.close();
+});
+
+// openStudy of start(): `log` is what happens, in order; gates[uid] holds a study's opening, blank the old one's windows.
+function studies() {
+  const log = [];
+  const gates = {};
+  const heldBy = { blank: null };
+  const ctx = startContext({ shellResult: null, sinks: sinkStubs });
+  const sources = {};
+  ctx.DVStudySource = {
+    create: (name, { studyUid }) => {
+      const heard = [];
+      return (sources[studyUid] = { uid: studyUid, wsRequest() {}, studies: () => [], on: (event, fn) => heard.push(fn), revoke: (reason) => heard.forEach((fn) => fn({ reason })), close: () => log.push(`source ${studyUid} closed`) });
+    },
+  };
+  ctx.DVLocalShell = {
+    open: ({ source, studyUid }) => ({
+      opened: Promise.resolve(gates[studyUid]).then(() => ({ source, studyUid, provider: null })),
+      close: () => log.push(`shell ${studyUid} closed`),
+    }),
+  };
+  ctx.DV.startViewer = (source, uid, { left }) => {
+    log.push(`viewer ${uid}${left ? ` with the windows of ${left.of}` : ""}`);
+    const teardown = () => {
+      log.push(`viewer ${uid} closed`);
+      return { of: uid, blanked: () => Promise.resolve(heldBy.blank).then(() => log.push("windows blank")), close() {}, list: () => [] };
+    };
+    return Object.assign(teardown, { laidOut: Promise.resolve(), layout: { get: () => uid, set: () => uid }, surfaces: { blank: () => log.push(`${uid} blanked`), list: () => [], closeAll() {} } });
+  };
+  return { ctx, log, gates, sources, heldBy };
+}
+const inOrder = (error) => `${error.name}: ${error.message}`;
+
+test("openStudy: the old study is gone before the next one is begun, which waits for the windows and the host's listeners", async () => {
+  const { ctx, log, heldBy } = studies();
+  const revoked = [];
+  const session = await ctx.DV.DcmnormViewer.start({ storage: {}, studyUid: "1", renew: () => log.push("markup"), onRevoked: (reason) => revoked.push(reason) });
+  await session.opened;
+  let blank;
+  heldBy.blank = new Promise((resolve) => (blank = resolve));
+  session.on("study-opening", ({ study }) => log.push(`told ${study}`));
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  log.length = 0;
+  const next = session.openStudy("2");
+  assert.deepEqual(log, ["viewer 1 closed", "shell 1 closed", "markup"], "in the call itself");
+  assert.deepEqual(session.layout.get().screens.length, 0);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(log.slice(3), ["told 2"], "nothing is drawn while a window may show the old one");
+  blank();
+  assert.equal((await next).studyUid, "2");
+  assert.deepEqual(log.slice(4), ["windows blank", "viewer 2 with the windows of 1"]);
+  assert.equal(session.layout.get(), "2");
+  await session.close();
+});
+
+test("openStudy: the last call wins, and what the others' storage still says is heard by nobody", async () => {
+  const { ctx, log, gates, sources } = studies();
+  const revoked = [];
+  const session = await ctx.DV.DcmnormViewer.start({ storage: {}, studyUid: "1", onRevoked: (reason) => revoked.push(reason) });
+  await session.opened;
+  let late;
+  gates[2] = new Promise((resolve) => (late = resolve));
+  const second = session.openStudy("2").then(() => "opened", inOrder);
+  const waiting = session.layout.set({}).then(() => "set", inOrder);
+  const third = session.openStudy("3");
+  assert.equal(await second, "AbortError: another study was opened instead");
+  assert.match(await waiting, /^AbortError/);
+  await third;
+  late();
+  sources[1].revoke("access");
+  sources[2].revoke("access");
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.ok(!log.some((line) => line.startsWith("viewer 2")));
+  assert.ok(log.includes("source 2 closed"));
+  assert.deepEqual(revoked, []);
+  sources[3].revoke("access");
+  assert.deepEqual(revoked, ["access"]);
+  await session.close();
+  assert.match(await session.openStudy("4").catch(inOrder), /^AbortError/);
+});
+
+test("openStudy: the studies of a storage have the session's workers; a set that couldn't start is ended, then made anew", async () => {
+  const { ctx, log } = studies();
+  const sets = [];
+  ctx.DVWasmStudySource = {
+    createWorkers() {
+      const n = sets.length + 1;
+      const set = { n, started: n === 1 ? Promise.reject(new Error("no worker")) : Promise.resolve(), terminate: () => log.push(`workers ${n} ended`) };
+      sets.push(set);
+      return set;
+    },
+  };
+  const create = ctx.DVStudySource.create;
+  const pools = [];
+  ctx.DVStudySource.create = (name, opts) => (pools.push(opts.pool && opts.pool.n), create(name, opts));
+  const session = await ctx.DV.DcmnormViewer.start({ storage: {}, studyUid: "1" });
+  await session.opened;
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await session.openStudy("2");
+  await session.openStudy("3");
+  assert.deepEqual(pools, [1, 2, 2]);
+  assert.deepEqual(log.filter((line) => line.startsWith("workers")), ["workers 1 ended"]);
+  await session.close();
+  assert.deepEqual(log.filter((line) => line.startsWith("workers")), ["workers 1 ended", "workers 2 ended"]);
+});
+
+test("openStudy: a study that can't be opened leaves the viewer without one, and the next call opens one", async () => {
+  const { ctx, log, gates } = studies();
+  const session = await ctx.DV.DcmnormViewer.start({ storage: {}, studyUid: "1" });
+  await session.opened;
+  gates[2] = Promise.reject(Object.assign(new Error("not yours"), { code: "DV_ACCESS_DENIED" }));
+  assert.equal(await session.openStudy("2").catch((error) => error.code), "DV_ACCESS_DENIED");
+  assert.ok(!log.includes("viewer 2"));
+  assert.equal((await session.openStudy("3")).studyUid, "3");
+  assert.equal(log.at(-1), "viewer 3 with the windows of 1");
+  await session.close();
+  const files = startContext({ shellResult: { source: hostSource, studyUid: "1.2", provider: null }, sinks: sinkStubs });
+  const other = await files.DV.DcmnormViewer.start({ source: hostSource });
+  assert.match(await other.openStudy("2").catch(inOrder), /^TypeError/);
+  await other.close();
 });

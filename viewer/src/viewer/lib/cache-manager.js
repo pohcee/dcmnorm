@@ -9,6 +9,7 @@
  *   opfsThumbnailCache  thumbnails
  * The names stay those of the OPFS pools they replace, so the viewer's callers are unchanged.
  */
+(function (DV) {
 
 // The same interface the viewer used on the OPFS pools (get/set for frames, getEntry/setEntry/hasEntry/deleteEntry for
 // textures, deleteFrame, listKeys, findStudies), held in this page's memory, least recently used out first over maxSizeMB.
@@ -63,6 +64,12 @@ class MemoryCacheManager {
     return hit.size;
   }
 
+  // The small pictures are kept by UID alone. A study from a host's storage can get other content under the same UIDs
+  // (study-store.js contentMark): nothing of it is kept here.
+  _byUidAlone() {
+    return typeof DV.contentHasVersions === "function" && DV.contentHasVersions();
+  }
+
   async get(studyUid, seriesUid, sopUid, frameIndex) {
     const value = this._read(this._key(studyUid, seriesUid, sopUid, frameIndex));
     return value ? { ...value, fromCache: true } : null;
@@ -70,7 +77,7 @@ class MemoryCacheManager {
 
   set(studyUid, seriesUid, sopUid, frameIndex, imageData) {
     const dataBytes = imageData && imageData.dataBytes instanceof Uint8Array ? imageData.dataBytes : null;
-    if (dataBytes && dataBytes.length) {
+    if (dataBytes && dataBytes.length && !this._byUidAlone()) {
       this._write(this._key(studyUid, seriesUid, sopUid, frameIndex), {
         dataBytes,
         mimeType: imageData.mimeType,
@@ -143,3 +150,7 @@ const opfsThumbnailCache = new MemoryCacheManager(64);
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = { MemoryCacheManager, opfsCache, opfsVolumeCache, opfsThumbnailCache };
 }
+
+// What other files use.
+Object.assign(DV, { opfsCache, opfsVolumeCache, opfsThumbnailCache });
+})((globalThis.DV = globalThis.DV || {}));

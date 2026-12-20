@@ -62,7 +62,7 @@ async function withEncoder(context, { slowMs = 0 } = {}) {
 async function openClip(page, name) {
   await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
   await openFiles(page, [repoFile(`video/mpeg2/${name}.dcm`)]);
-  await expect(page.locator("#viewport-grid .viewport-pane .hud-quality").first()).toBeVisible({ timeout: 30000 });
+  await expect(page.locator("#viewport-grid .viewport-pane").first()).toHaveAttribute("data-picture", /./, { timeout: 30000 });
 }
 
 const dialog = (page) => page.locator("#movie-save-modal");
@@ -118,7 +118,7 @@ const furthest = (a, b) => a.reduce((most, v, i) => Math.max(most, Math.abs(v - 
 // What the pane shows and how, to compare before and after.
 const paneState = (page) =>
   page.evaluate(() => {
-    const c = viewportGrid.controllers[0];
+    const c = DV.viewportGrid.controllers[0];
     const m = c.mprController;
     const { canvas } = m.gpuRenderer;
     m.gpuRenderer.redrawLast();
@@ -135,10 +135,10 @@ const paneState = (page) =>
 
 async function openVolume(page) {
   await openPhantom(page);
-  await page.evaluate(() => viewportGrid.controllers[0].setMprView("3d"));
-  await expect.poll(() => page.evaluate(() => { const c = viewportGrid.controllers[0]; return c._isVolumeRendering() && !c.mprController.buildingVolume && !!c.mprController.gpuRenderer.volumeMeta; }), { timeout: 60000 }).toBe(true);
+  await page.evaluate(() => DV.viewportGrid.controllers[0].setMprView("3d"));
+  await expect.poll(() => page.evaluate(() => { const c = DV.viewportGrid.controllers[0]; return c._isVolumeRendering() && !c.mprController.buildingVolume && !!c.mprController.gpuRenderer.volumeMeta; }), { timeout: 60000 }).toBe(true);
   await page.evaluate(() => {
-    const m = viewportGrid.controllers[0].mprController;
+    const m = DV.viewportGrid.controllers[0].mprController;
     m.rotate(25, 10);
     m.zoomVolumeBy(1.3);
     m.settleVolume();
@@ -152,13 +152,13 @@ test.describe("Save Movie", () => {
     await withEncoder(context);
     await openClip(page, "real_us_phantom");
     const expected = await decoded("real_us_phantom");
-    await expect.poll(() => page.evaluate(() => !!viewportGrid.controllers[0]._stackTextureKey), { timeout: 30000 }).toBe(true);
-    await page.evaluate(async () => { const c = viewportGrid.controllers[0]; c.selectedFrameIndex = 7; await c.renderCurrentSeriesImage(); });
+    await expect.poll(() => page.evaluate(() => !!DV.viewportGrid.controllers[0]._stackTextureKey), { timeout: 30000 }).toBe(true);
+    await page.evaluate(async () => { const c = DV.viewportGrid.controllers[0]; c.selectedFrameIndex = 7; await c.renderCurrentSeriesImage(); });
     const before = await paneState(page);
 
     await openDialog(page);
     const rate = dialog(page).getByLabel("Frames per second");
-    await expect(rate).toHaveValue(String(Math.round((await page.evaluate(() => viewportGrid.controllers[0].playbackFps)) * 100) / 100));
+    await expect(rate).toHaveValue(String(Math.round((await page.evaluate(() => DV.viewportGrid.controllers[0].playbackFps)) * 100) / 100));
     await expect(dialog(page).getByLabel("Seconds for one turn")).toBeHidden();
     await rate.fill("0");
     await dialog(page).getByRole("button", { name: "Save" }).click();
@@ -177,9 +177,9 @@ test.describe("Save Movie", () => {
     await withEncoder(context);
     await openClip(page, "grey");
     const expected = await decoded("grey");
-    await expect.poll(() => page.evaluate(() => !!viewportGrid.controllers[0]._stackTextureKey), { timeout: 30000 }).toBe(true);
+    await expect.poll(() => page.evaluate(() => !!DV.viewportGrid.controllers[0]._stackTextureKey), { timeout: 30000 }).toBe(true);
     await page.evaluate(async () => {
-      const c = viewportGrid.controllers[0];
+      const c = DV.viewportGrid.controllers[0];
       await c.updateWindowLevel(100, 80);
       c.viewerImageState.invert = true;
       c.applyViewerImageState();
@@ -245,11 +245,11 @@ test.describe("Save Movie", () => {
     // The views that the movie must show, drawn by turning the pane's own camera: a quarter turn is five steps of twenty.
     const view = (axis, degrees) =>
       page.evaluate(({ axis, degrees, grid }) => {
-        const c = viewportGrid.controllers[0];
+        const c = DV.viewportGrid.controllers[0];
         const m = c.mprController;
         const { rowDir, colDir } = m;
-        if (axis === "vertical") m.rowDir = mprNormalize(mprRotateAboutAxis(rowDir, colDir, degrees));
-        else m.colDir = mprNormalize(mprRotateAboutAxis(colDir, rowDir, degrees));
+        if (axis === "vertical") m.rowDir = DV.mprNormalize(DV.mprRotateAboutAxis(rowDir, colDir, degrees));
+        else m.colDir = DV.mprNormalize(DV.mprRotateAboutAxis(colDir, rowDir, degrees));
         m._drawGpuVolume("full");
         const canvas = c.getGpuCanvasElement();
         const copy = document.createElement("canvas");
@@ -286,9 +286,9 @@ test.describe("Save Movie", () => {
   test("while a movie is made the dialog has the focus and the keys; it is of the pane as it was; then all is given back", async ({ page, context }) => {
     await withEncoder(context, { slowMs: 60 });
     await openClip(page, "grey");
-    await expect.poll(() => page.evaluate(() => !!viewportGrid.controllers[0]._stackTextureKey), { timeout: 30000 }).toBe(true);
+    await expect.poll(() => page.evaluate(() => !!DV.viewportGrid.controllers[0]._stackTextureKey), { timeout: 30000 }).toBe(true);
     const expected = await decoded("grey");
-    await page.evaluate(() => viewportGrid.controllers[0].updateWindowLevel(100, 80));
+    await page.evaluate(() => DV.viewportGrid.controllers[0].updateWindowLevel(100, 80));
     const before = await paneState(page);
     const keys = async () => { for (const key of ["i", "a", "1", "ArrowDown", "ArrowRight", "Shift+ArrowDown", "r", "v", "End", " "]) await page.keyboard.press(key); };
     const focused = () => page.evaluate(() => { const el = document.activeElement; return el.closest("#movie-save-modal") ? el.textContent.trim() || el.id : el.id || el.tagName; });
@@ -315,7 +315,7 @@ test.describe("Save Movie", () => {
         await page.evaluate(() => document.activeElement.blur());
         await keys();
         // Not by a key, but by something else in the viewer: not into the movie either.
-        await page.evaluate(() => viewportGrid.controllers[0].updateWindowLevel(20, 10));
+        await page.evaluate(() => DV.viewportGrid.controllers[0].updateWindowLevel(20, 10));
       })(),
     ]);
     await expect(dialog(page)).toHaveCount(0);
@@ -325,7 +325,7 @@ test.describe("Save Movie", () => {
     const size = GRID.columns * GRID.rows * 3;
     const shown = (v) => 255 * Math.min(1, Math.max(0, (v - 99.5) / 79 + 0.5));
     expected.frames.forEach((frame, k) => expect(furthest([...points.subarray(k * size, (k + 1) * size)], frame.map(shown)), `frame ${k + 1}`).toBeLessThanOrEqual(2));
-    await page.evaluate(() => viewportGrid.controllers[0].updateWindowLevel(100, 80));
+    await page.evaluate(() => DV.viewportGrid.controllers[0].updateWindowLevel(100, 80));
     expect(await paneState(page)).toEqual(before);
 
     // Escape ends a movie that is being made, with the focus in the dialog or not.
@@ -339,11 +339,26 @@ test.describe("Save Movie", () => {
     }
   });
 
+  test("Save pressed while the dialog is still coming in: Cancel has the focus and keeps it", async ({ page, context }) => {
+    await withEncoder(context, { slowMs: 60 });
+    await openClip(page, "grey");
+    await page.evaluate(() => {
+      const $m = DVMovieSave.open(DV.viewportGrid.controllers[0]);
+      window.__shown = new Promise((resolve) => $m.on("shown.bs.modal", () => setTimeout(resolve)));
+      $m.find("form").trigger("submit");
+      return window.__shown;
+    });
+    await expect(dialog(page)).toContainText(/Frame [1-9]\d* of/);
+    expect(await page.evaluate(() => document.activeElement.textContent.trim())).toBe("Cancel");
+    await page.keyboard.press("Escape");
+    await expect(dialog(page)).toHaveCount(0);
+  });
+
   test("the dialog shows the first frame as it is saved, and says what is in the movie and what is not", async ({ page, context }) => {
     await withEncoder(context);
     await openClip(page, "real_us_phantom");
     const expected = await decoded("real_us_phantom");
-    await page.evaluate(() => { const c = viewportGrid.controllers[0]; c.viewerImageState.invert = true; c.viewerImageState.zoom = 3; c.applyViewerImageState(); c.startMultiframePlayback(); });
+    await page.evaluate(() => { const c = DV.viewportGrid.controllers[0]; c.viewerImageState.invert = true; c.viewerImageState.zoom = 3; c.applyViewerImageState(); c.startMultiframePlayback(); });
     await openDialog(page);
     await expect(dialog(page)).toContainText("The movie shows the whole image in the window that is set now. Zoom, pan, rotation, flips, measurements and annotations are not in it. Text that is part of the image is, such as a name or a date.");
     const preview = dialog(page).getByRole("img", { name: "The movie's first frame" });
@@ -357,10 +372,10 @@ test.describe("Save Movie", () => {
     expect(points.slice(0, 2)).toEqual([expected.columns, expected.rows]);
     expect(furthest(points.slice(2), expected.frames[0].map((v) => 255 - v))).toBeLessThanOrEqual(1);
     // It was playing: it plays on afterwards.
-    expect(await page.evaluate(() => !!viewportGrid.controllers[0].playbackTimer)).toBe(false);
+    expect(await page.evaluate(() => !!DV.viewportGrid.controllers[0].playbackTimer)).toBe(false);
     await page.keyboard.press("Escape");
     await expect(dialog(page)).toHaveCount(0);
-    expect(await page.evaluate(() => !!viewportGrid.controllers[0].playbackTimer)).toBe(true);
+    expect(await page.evaluate(() => !!DV.viewportGrid.controllers[0].playbackTimer)).toBe(true);
   });
 
   test("3D: the pane's size changes while the movie is made, the movie's does not", async ({ page, context }) => {
@@ -378,7 +393,7 @@ test.describe("Save Movie", () => {
       if (resize) {
         await expect(dialog(page)).toContainText(/Frame ([2-9]|1\d) of 20/);
         await page.setViewportSize({ width: 900, height: 700 });
-        await page.evaluate(() => viewportGrid.controllers[0].mprController.rotate(40, 0));
+        await page.evaluate(() => DV.viewportGrid.controllers[0].mprController.rotate(40, 0));
       }
       return saving;
     };
@@ -387,7 +402,7 @@ test.describe("Save Movie", () => {
     expect([resized.width, resized.height]).toEqual(before.size);
     resized.frames.forEach((frame, k) => expect(furthest(frame, whole.frames[k]), `frame ${k + 1}`).toBe(0));
     // The pane has its own size and view again.
-    const fit = await page.evaluate(() => { const c = viewportGrid.controllers[0].getGpuCanvasElement(); return [c.width, c.height, c.parentElement.clientWidth, c.parentElement.clientHeight]; });
+    const fit = await page.evaluate(() => { const c = DV.viewportGrid.controllers[0].getGpuCanvasElement(); return [c.width, c.height, c.parentElement.clientWidth, c.parentElement.clientHeight]; });
     expect(fit.slice(0, 2)).toEqual(fit.slice(2));
   });
 
@@ -402,7 +417,7 @@ test.describe("Save Movie", () => {
     await openFiles(page, [file]);
     await expect(page.locator("#viewport-grid")).toContainText("This series is a video, which", { timeout: 30000 });
     await expect(page.locator("#btn-save-movie")).toBeHidden();
-    await page.evaluate(() => viewportGrid.controllers[0].downloadCurrentMovie());
+    await page.evaluate(() => DV.viewportGrid.controllers[0].downloadCurrentMovie());
     await expect(dialog(page)).toHaveCount(0);
 
     // One that is being read: its stream's index is held back.
@@ -416,10 +431,10 @@ test.describe("Save Movie", () => {
       proto._openVideo = async function (...args) { await gate; return _openVideo.apply(this, args); };
     });
     await openFiles(page, [repoFile("video/mpeg2/real_us_phantom.dcm")]);
-    await page.waitForFunction(() => typeof viewportGrid !== "undefined" && viewportGrid?.controllers[0]?.getSelectedImageInstance());
+    await page.waitForFunction(() => typeof DV.viewportGrid !== "undefined" && DV.viewportGrid?.controllers[0]?.getSelectedImageInstance());
     await page.waitForTimeout(500);
     await expect(page.locator("#btn-save-movie")).toBeHidden();
-    await page.evaluate(() => viewportGrid.controllers[0].downloadCurrentMovie());
+    await page.evaluate(() => DV.viewportGrid.controllers[0].downloadCurrentMovie());
     await expect(dialog(page)).toHaveCount(0);
     await page.evaluate(() => globalThis.letThrough());
     await expect(page.locator("#btn-save-movie")).toBeVisible({ timeout: 30000 });
@@ -494,7 +509,7 @@ async function openMade(page, testInfo, make) {
   fs.writeFileSync(file, bytes);
   await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
   await openFiles(page, [file]);
-  await expect(page.locator("#viewport-grid .viewport-pane .hud-quality").first()).toBeVisible({ timeout: 30000 });
+  await expect(page.locator("#viewport-grid .viewport-pane").first()).toHaveAttribute("data-picture", /./, { timeout: 30000 });
   return F;
 }
 
@@ -522,7 +537,7 @@ async function openOwn(page, testInfo, opts = {}) {
   fs.writeFileSync(file, F.perFrameWindows(await F.loadWasm(), { ...OWN, ...opts }).bytes);
   await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
   await openFiles(page, [file]);
-  await expect(page.locator("#viewport-grid .viewport-pane .hud-quality").first()).toBeVisible({ timeout: 30000 });
+  await expect(page.locator("#viewport-grid .viewport-pane").first()).toHaveAttribute("data-picture", /./, { timeout: 30000 });
 }
 
 test.describe("Save Movie of frames that have a window and a rescale of their own", () => {
@@ -534,13 +549,13 @@ test.describe("Save Movie of frames that have a window and a rescale of their ow
       await withEncoder(context);
       await openOwn(page, testInfo, opts);
       for (const shown of [0, 20]) {
-        await page.evaluate(async (k) => { const c = viewportGrid.controllers[0]; c.selectedFrameIndex = k; await c.renderCurrentSeriesImage(); }, shown);
+        await page.evaluate(async (k) => { const c = DV.viewportGrid.controllers[0]; c.selectedFrameIndex = k; await c.renderCurrentSeriesImage(); }, shown);
         await openDialog(page);
         const movie = await save(page);
         expect(movie.count).toBe(OWN.frames);
         movie.frames.forEach((frame, n) => expect(furthest(frame, ownPoints(n)), `frame ${n + 1}, saved at ${shown + 1}`).toBeLessThanOrEqual(off));
       }
-      await page.evaluate(() => viewportGrid.controllers[0].updateWindowLevel(100, 90));
+      await page.evaluate(() => DV.viewportGrid.controllers[0].updateWindowLevel(100, 90));
       await openDialog(page);
       const movie = await save(page);
       movie.frames.forEach((frame, n) => expect(furthest(frame, ownPoints(n, [100, 90])), `frame ${n + 1}, the reader's window`).toBeLessThanOrEqual(off));
@@ -551,8 +566,8 @@ test.describe("Save Movie of frames that have a window and a rescale of their ow
     await withEncoder(context);
     await openOwn(page, testInfo);
     const windows = await page.evaluate(async () => {
-      const c = viewportGrid.controllers[0];
-      c.selectWindowLevelPreset(VC_WINDOW_LEVEL_AUTO_INDEX);
+      const c = DV.viewportGrid.controllers[0];
+      c.selectWindowLevelPreset(DV.VC_WINDOW_LEVEL_AUTO_INDEX);
       const seen = [];
       for (const k of [0, 20, 39]) {
         c.selectedFrameIndex = k;
@@ -576,7 +591,7 @@ test.describe("Save Movie of frames that have a window and a rescale of their ow
       // Frame n holds whole numbers from 0 to 255 - 4n, and is to be shown from black to white.
       const ramp = (n) => Array.from({ length: GRID.rows * GRID.columns * 3 }, (_, i) => (Math.round((at(OWN.cols, GRID.columns, Math.floor(i / 3) % GRID.columns) * (255 - 4 * n)) / (OWN.cols - 1)) * 255) / (255 - 4 * n));
       for (const shown of [0, 35]) {
-        await page.evaluate(async (k) => { const c = viewportGrid.controllers[0]; c.selectedFrameIndex = k; await c.renderCurrentSeriesImage(); }, shown);
+        await page.evaluate(async (k) => { const c = DV.viewportGrid.controllers[0]; c.selectedFrameIndex = k; await c.renderCurrentSeriesImage(); }, shown);
         await openDialog(page);
         const movie = await save(page);
         expect(movie.count).toBe(OWN.frames);
@@ -588,9 +603,9 @@ test.describe("Save Movie of frames that have a window and a rescale of their ow
   for (const windows of [true, false]) test(`a server that makes the movie is told a window only when the reader set one: frames ${windows ? "with" : "without"} a window`, async ({ page }, testInfo) => {
     await openOwn(page, testInfo, { windows });
     // The pane has drawn the shown frame in a window, the frame's own.
-    await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0].currentWindowWidth)).toBeGreaterThan(1);
+    await expect.poll(() => page.evaluate(() => DV.viewportGrid.controllers[0].currentWindowWidth)).toBeGreaterThan(1);
     const asked = await page.evaluate(async () => {
-      const c = viewportGrid.controllers[0];
+      const c = DV.viewportGrid.controllers[0];
       const seen = [];
       const request = c.source.wsRequest.bind(c.source);
       c.source.wsRequest = (action, payload) => {
@@ -620,7 +635,7 @@ test.describe("Save Movie of frames that have a window and a rescale of their ow
     const offered = async (value) => {
       await openOwn(page, testInfo, { extra: times(value) });
       await openDialog(page);
-      return { rate: await dialog(page).getByLabel("Frames per second").inputValue(), note: await dialog(page).locator(".movie-save-rate-note").innerText(), fps: await page.evaluate(() => [viewportGrid.controllers[0].playbackFps, document.getElementById("multiframe-fps").value]) };
+      return { rate: await dialog(page).getByLabel("Frames per second").inputValue(), note: await dialog(page).locator(".movie-save-rate-note").innerText(), fps: await page.evaluate(() => [DV.viewportGrid.controllers[0].playbackFps, document.getElementById("multiframe-fps").value]) };
     };
     expect(await offered(40)).toEqual({ rate: "25", note: "", fps: [25, "25"] });
     expect(await offered(2000)).toEqual({ rate: "0.5", note: "", fps: [0.5, "0.5"] });
@@ -632,7 +647,7 @@ test.describe("Save Movie of frames that have a window and a rescale of their ow
     test(`the FPS field takes 0.1 to 120, a key at a time${playing ? ", while the image plays" : ""}`, async ({ page }, testInfo) => {
       await openOwn(page, testInfo);
       const field = page.locator("#multiframe-fps");
-      const rate = () => page.evaluate(() => viewportGrid.controllers[0].playbackFps);
+      const rate = () => page.evaluate(() => DV.viewportGrid.controllers[0].playbackFps);
       if (playing) await page.locator("#btn-multiframe-play").click();
       for (const [typed, fps] of [["0.25", 0.25], ["12.5", 12.5], ["24", 24], ["0.01", 0.1], ["500", 120]]) {
         await field.press("ControlOrMeta+a");
@@ -677,7 +692,7 @@ test.describe("Save Movie with dcmnorm-wasm's own encoder: the file plays in a <
   test("one with an overlay plane: the overlay is in the movie, as the pane has it", async ({ page }, testInfo) => {
     const size = { rows: 96, cols: 128 };
     const F = await openMade(page, testInfo, (F, wasm) => F.colourClip(wasm, { frames: 30, overlay: true, ...size }));
-    await page.evaluate(() => viewportGrid.controllers[0].updateWindowLevel(128, 256));
+    await page.evaluate(() => DV.viewportGrid.controllers[0].updateWindowLevel(128, 256));
     const movie = await played(page, await saveReal(page, { rate: 10 }), [0.05, 2.95]);
     const grey = (points) => points.map((_, i) => { const from = i - (i % 3); return (points[from] + points[from + 1] + points[from + 2]) / 3; });
     [0, 29].forEach((k, i) => {

@@ -1,7 +1,7 @@
 /**
- * StudyStore - owns all per-study data for portal/viewer.html: related-study
+ * StudyStore - owns all per-study data for the viewer's page: related-study
  * search, full per-study metadata (lazy-loaded per study), and a cross-study
- * image/thumbnail prefetch + cache-progress system.
+ * image/thumbnail prefetch, and what of it is there (Diagnostics).
  *
  * A single shared worker pool drains one priority queue across every loaded
  * StudyEntry. Priority = studyTier * TIER_OFFSET + withinStudyDistance, where
@@ -14,6 +14,7 @@
  * setStudyVisibility()/setStudySelection() then reprioritizeQueue() whenever
  * what's being looked at changes.
  */
+(function (DV, $, isModule) {
 
 // ---- Pure DICOM/series classification helpers (shared with the rest of the viewer) ----
 
@@ -52,24 +53,24 @@ function classifyInstanceKind(instance) {
   return "other";
 }
 
+// The rule of what a series' images are listed as, which the headless preparer uses too
+// (src/core/viewer-core/series-parts.js): the global that register.js leaves in the page; under node the module.
+let _seriesParts = null;
+function seriesParts() {
+  if (_seriesParts) return _seriesParts;
+  // eslint-disable-next-line no-undef
+  if (typeof DVSeriesParts !== "undefined") _seriesParts = DVSeriesParts;
+  else if (typeof require === "function") _seriesParts = require("../core/viewer-core/series-parts.js");
+  else throw new Error("the viewer needs src/core/viewer-core/register.js (a module script) loaded first");
+  return _seriesParts;
+}
+
 function instanceOrderValue(instance, fallback) {
-  const numeric = Number(instance.InstanceNumber);
-  if (Number.isFinite(numeric)) return numeric;
-  return fallback;
+  return seriesParts().instanceOrderValue(instance, fallback);
 }
 
 function parseDicomNumeric(value) {
-  if (Array.isArray(value)) {
-    if (value.length === 0) return null;
-    return parseDicomNumeric(value[0]);
-  }
-  if (value != null && typeof value === "object") {
-    if (Object.prototype.hasOwnProperty.call(value, "Value")) {
-      return parseDicomNumeric(value.Value);
-    }
-  }
-  const numeric = Number(value);
-  return Number.isFinite(numeric) ? numeric : null;
+  return seriesParts().parseDicomNumeric(value);
 }
 
 // The frames per second that an instance's header gives, or null: what it recommends, else what it records, as dcmnorm's
@@ -88,59 +89,19 @@ function headerFrameRate({ recommendedDisplayFrameRateInFloat, recommendedDispla
 }
 
 function getFrameCountForInstance(instanceInfo) {
-  const count = Math.floor(parseDicomNumeric(instanceInfo && instanceInfo.numberOfFrames));
-  if (!Number.isFinite(count) || count <= 1) return 1;
-  return count;
+  return seriesParts().getFrameCountForInstance(instanceInfo);
 }
 
 const WSI_SOP_CLASS_UID = "1.2.840.10008.5.1.4.1.1.77.1.6";
 
-// Value 3 of a record's ImageType ("A\\B\\C" string or array): VOLUME, THUMBNAIL, LABEL, OVERVIEW, or "".
+// Value 3 of a record's ImageType: VOLUME, THUMBNAIL, LABEL, OVERVIEW, or "".
 function wsiImageTypeValue3(instance) {
-  const raw = instance ? instance.imageType : null;
-  const parts = Array.isArray(raw) ? raw : String(raw == null ? "" : raw).split("\\");
-  return String(parts[2] == null ? "" : parts[2]).trim().toUpperCase();
+  return seriesParts().wsiImageTypeValue3(instance);
 }
 
-// The slide an all-WSI series is, or null (no image, or any image that is not a whole slide image: a
-// mixed series stays a normal series). Levels are everything but LABEL and OVERVIEW, base first (largest
-// total pixel matrix columns, then rows; stable, so of two same-size instances the first given wins),
-// same-size duplicates dropped - the same order and tie-breaks as the core's pyramid_from. The per-axis
-// aspect filter is not here (slide-model). The thumbnail is the THUMBNAIL level, else the smallest level: never the
-// label, and never the OVERVIEW (a macro image of the whole glass, which often shows the label and so the patient's name;
-// it stays behind its button like the label). A series of only a LABEL and an OVERVIEW has none. Known limit: when it is
-// a multi-tile level, the thumbnail is its first tile.
+// The slide an all-WSI series is, or null (series-parts.js groupSlideSeries, over its images).
 function groupSlideSeries(instances) {
-  const images = (instances || []).filter((inst) => inst.kind === "image");
-  if (images.length === 0 || !images.every((inst) => inst.sopClassUID === WSI_SOP_CLASS_UID)) return null;
-  const size = (inst) => {
-    const cols = parseDicomNumeric(inst.totalPixelMatrixColumns);
-    const rows = parseDicomNumeric(inst.totalPixelMatrixRows);
-    return [cols != null ? cols : (parseDicomNumeric(inst.columns) || 0), rows != null ? rows : (parseDicomNumeric(inst.rows) || 0)];
-  };
-  let label = null;
-  let overview = null;
-  const candidates = [];
-  for (const inst of images) {
-    const type = wsiImageTypeValue3(inst);
-    if (type === "LABEL") { if (!label) label = inst; } else if (type === "OVERVIEW") { if (!overview) overview = inst; } else candidates.push(inst);
-  }
-  const sorted = candidates
-    .map((inst, order) => ({ inst, size: size(inst), order }))
-    .sort((a, b) => (b.size[0] - a.size[0]) || (b.size[1] - a.size[1]) || (a.order - b.order));
-  const levels = [];
-  let previous = null;
-  for (const entry of sorted) {
-    if (previous && previous[0] === entry.size[0] && previous[1] === entry.size[1]) continue;
-    previous = entry.size;
-    levels.push(entry.inst);
-  }
-  // A lone THUMBNAIL series makes the thumbnail its own base level. The THUMBNAIL is chosen before same-size
-  // levels are dropped, so one the size of a level is still the thumbnail.
-  const thumbnailLevel = sorted.map((entry) => entry.inst).filter((inst) => wsiImageTypeValue3(inst) === "THUMBNAIL").pop() || null;
-  const thumbnail = thumbnailLevel || (levels.length ? levels[levels.length - 1] : null);
-  // Every instance of the slide, a dropped same-size one included: a reference to any of them is to this slide.
-  return { levels, label, overview, thumbnail, members: images };
+  return seriesParts().groupSlideSeries((instances || []).filter((inst) => inst.kind === "image"));
 }
 
 // True when `sop` is any instance of the series entry's slide: a level (or a same-size instance left out of
@@ -271,7 +232,7 @@ function gpuMaxStackBytes() {
     // Storage blocked: no override.
   }
   if (bytes == null) {
-    const caps = typeof probeGpuTextureCapabilities === "function" ? probeGpuTextureCapabilities() : null;
+    const caps = typeof DV.probeGpuTextureCapabilities === "function" ? DV.probeGpuTextureCapabilities() : null;
     bytes = classifyGpuRenderer(caps && caps.renderer) === "discrete" ? FRAME_STACK_CEILING_BYTES : FRAME_STACK_DEFAULT_BYTES;
   }
   gpuMaxStackBytesCache = Math.min(bytes, FRAME_STACK_CEILING_BYTES);
@@ -313,7 +274,7 @@ function frameStackExceedsLimit(rows, columns, frameCount, isColor) {
 // to per-frame textures, like a GPU_VOLUME_TOO_LARGE answer would send it.
 function instanceFrameStackExceedsLimit(raw, frameCount) {
   if (!raw) return false;
-  const isColor = typeof vcIsColorImage === "function" ? !!vcIsColorImage(raw) : false;
+  const isColor = typeof DV.vcIsColorImage === "function" ? !!DV.vcIsColorImage(raw) : false;
   return frameStackExceedsLimit(raw.Rows, raw.Columns, frameCount, isColor);
 }
 
@@ -385,9 +346,9 @@ function isFrameStackEligible(rawInstances, imageInstances) {
     const key = `${Number(raw.Rows) || 0}x${Number(raw.Columns) || 0}`;
     if (dims == null) dims = key;
     else if (key !== dims) return false;
-    if (typeof vcHasOverlayPlane === "function" && vcHasOverlayPlane(raw)) return false;
-    if (typeof vcColorPassthroughEligible === "function" && vcColorPassthroughEligible(raw)) return false;
-    const isColor = typeof vcIsColorImage === "function" ? !!vcIsColorImage(raw) : false;
+    if (typeof DV.vcHasOverlayPlane === "function" && DV.vcHasOverlayPlane(raw)) return false;
+    if (typeof DV.vcColorPassthroughEligible === "function" && DV.vcColorPassthroughEligible(raw)) return false;
+    const isColor = typeof DV.vcIsColorImage === "function" ? !!DV.vcIsColorImage(raw) : false;
     if (color == null) color = isColor;
     else if (isColor !== color) return false;
   }
@@ -455,31 +416,19 @@ function splitIntoVirtualSeries(instances) {
   const list = instances || [];
   const images = list.filter((inst) => inst.kind === "image");
   const pdfs = list.filter((inst) => inst.kind === "pdf");
-  const multiframes = images.filter((inst) => getFrameCountForInstance(inst) > 1);
+  // What of the images is apart, by the multiframe rule and the view rule (series-parts.js splitImages).
+  const { multiframes, views: viewGroups, splitViews } = seriesParts().splitImages(images);
   const keyObjects = list.filter((inst) => inst.kind === "kos" && !inst.rejectionNote);
   const presentationStates = list.filter((inst) => inst.kind === "pr");
   const prGroups = groupPresentationStateRecords(presentationStates);
   const splitPdfs = pdfs.length > 0 && list.length >= 2;
-  // The images of a whole slide series are one slide (groupSlideSeries): its tiled instances are not clips.
-  const isSlide = groupSlideSeries(list) !== null;
-  const splitMultiframes = !isSlide && multiframes.length > 0 && images.length >= 2;
+  const splitMultiframes = multiframes.length > 0;
   const splitKos = keyObjects.length >= 2;
   const splitPr = prGroups.length >= 2;
-  const splitViews = !isSlide && new Set(images.map(getImageViewLabel).filter(Boolean)).size >= 2;
   if (!splitPdfs && !splitMultiframes && !splitKos && !splitPr && !splitViews) return [{ instances: list, kind: null, label: null }];
 
-  // The view rule takes what the multiframe rule left, grouped by view (Map keeps first appearance).
-  const viewGroups = new Map();
-  if (splitViews) {
-    images.forEach((inst) => {
-      const label = getImageViewLabel(inst);
-      if (!label || (splitMultiframes && multiframes.includes(inst))) return;
-      if (!viewGroups.has(label)) viewGroups.set(label, []);
-      viewGroups.get(label).push(inst);
-    });
-  }
   const separated = new Set([
-    ...(splitPdfs ? pdfs : []), ...(splitMultiframes ? multiframes : []), ...[...viewGroups.values()].flat(),
+    ...(splitPdfs ? pdfs : []), ...multiframes, ...[...viewGroups.values()].flat(),
     ...(splitKos ? keyObjects : []), ...(splitPr ? presentationStates : []),
   ]);
   const remainder = list.filter((inst) => !separated.has(inst));
@@ -518,7 +467,7 @@ function splitIntoVirtualSeries(instances) {
 // "R CC", "L MLO", "R" or "CC" for an image record (its own laterality/viewPosition, which
 // buildSeriesList copies onto image records), "" with neither.
 function getImageViewLabel(inst) {
-  return [inst.laterality, inst.viewPosition].map((v) => dicomText(v).toUpperCase()).filter(Boolean).join(" ");
+  return seriesParts().getImageViewLabel(inst);
 }
 
 // Displayable PR records grouped by prGroup.key, in order of each group's first instance. A
@@ -588,9 +537,9 @@ function describeRemainderPart(instances) {
   return { kind: "mixed", label };
 }
 
-// ---- Superseded viewer results (docs/diagnostic-reporting.md section 22, docs/dicomweb.md)
+// ---- Superseded viewer results ----
 // A key image note or measurement GSPS written from a user's working set carries JSON in the creator's element (0099,xx11) {v: 1, user, set,
-// supersedes: [SOP UIDs], empty?}. The newest of a set is what counts: objects it supersedes stay in the archive but are not
+// supersedes: [SOP UIDs], empty?}. What one supersedes stays in the archive but is not
 // shown, and neither is an empty one (a tombstone: everything was removed). Only that user's own objects can be superseded:
 // a target must be marked with the same user (or be a measurement GSPS of that user from before the marker); a KOS of
 // another user or another system is never hidden, whatever a marker lists.
@@ -649,13 +598,7 @@ function supersededSopUids(metadata) {
 const KOS_REJECTION_NOTE_CODES = new Set(["113001", "113037", "113038", "113039"]);
 
 function dicomText(value) {
-  if (Array.isArray(value)) return value.length > 0 ? dicomText(value[0]) : "";
-  if (value != null && typeof value === "object") {
-    if (Object.prototype.hasOwnProperty.call(value, "Alphabetic")) return dicomText(value.Alphabetic);
-    if (Object.prototype.hasOwnProperty.call(value, "Value")) return dicomText(value.Value);
-    return "";
-  }
-  return value == null ? "" : String(value).trim();
+  return seriesParts().dicomText(value);
 }
 
 function getKosDocumentTitle(kosMetadata) {
@@ -717,9 +660,7 @@ function formatDicomTimeShort(value) {
 function describeSplitFieldsForRecord(kind, inst, seriesLabelByUid) {
   if (kind === "image") {
     // The instance's own values only: series-level ones are one representative file's (see buildSeriesEntry).
-    const laterality = dicomText(inst.ImageLaterality) || dicomText(inst.Laterality);
-    const viewPosition = dicomText(inst.ViewPosition);
-    return { laterality: laterality || null, viewPosition: viewPosition || null };
+    return seriesParts().viewFields(inst);
   }
   if (kind === "kos") {
     return { kosTitle: getKosDocumentTitle(inst).meaning, rejectionNote: isKosRejectionNote(inst) };
@@ -873,6 +814,7 @@ function buildSeriesList(metadata) {
           frameTimeVector: inst.FrameTimeVector,
           recommendedDisplayFrameRateInFloat: inst.RecommendedDisplayFrameRateInFloat,
           imageType: inst.ImageType,
+          conversionType: inst.ConversionType,
           totalPixelMatrixColumns: inst.TotalPixelMatrixColumns,
           totalPixelMatrixRows: inst.TotalPixelMatrixRows,
           columns: inst.Columns,
@@ -1375,7 +1317,7 @@ function resolveThumbnailReferenceForSeries(seriesInfo, entry) {
   return null;
 }
 
-// A global in the browser (series-panel.js and viewport-controller.js use it); delegates to the portal's one
+// A global in the browser (series-panel.js and viewport-controller.js use it); delegates to the page's one
 // helper (src/viewer/lib/html-escape.js) when the page loaded it, else (node tests) the same escaping inline.
 function escapeHtml(value) {
   if (typeof DVHtml !== "undefined" && DVHtml && typeof DVHtml.escapeHtml === "function") return DVHtml.escapeHtml(value);
@@ -1396,7 +1338,51 @@ function getInstanceCacheLookupKey(studyInstanceUID, seriesInstanceUID, sopInsta
 // Window/Level gets its own slot per instance/frame (distinct from the "auto" slot).
 function getFrameCacheKey(sopInstanceUID, frameIndex, windowCenter, windowWidth) {
   const windowSuffix = windowCenter != null && windowWidth != null ? `:w${windowCenter}:${windowWidth}` : "";
-  return `${sopInstanceUID}:f${frameIndex}${windowSuffix}`;
+  return `${sopInstanceUID}${contentMark("", "", sopInstanceUID)}:f${frameIndex}${windowSuffix}`;
+}
+
+// A study from a host's storage changes while it is open: an object is replaced under its own UID, or a part of it was no
+// good. Every key of something decoded has the content's version in it (contentVersion of the source, study-source.js), so
+// what was made from the old bytes is never taken for the new, also when it lands late. "" where the source has no versions:
+// the keys of files are as they were.
+function contentHasVersions() {
+  return !!stackSlabSource && typeof stackSlabSource.contentVersion === "function";
+}
+
+function contentMark(studyInstanceUID, seriesInstanceUID, sopInstanceUID) {
+  if (!contentHasVersions()) return "";
+  const version = stackSlabSource.contentVersion(studyInstanceUID, seriesInstanceUID, sopInstanceUID);
+  return version ? `@${version}` : "";
+}
+
+// What was learnt of a series by asking for it (no shared stack, no volume) holds for the content that was asked for. It
+// still does when the study is read again, not when the content is another one.
+function noteRefused(seriesInfo, what) {
+  seriesInfo[what] = false;
+  const first = (seriesInfo.instances || [])[0];
+  if (!contentHasVersions() || !first) return;
+  const mark = contentMark(first.studyInstanceUID, seriesInfo.seriesInstanceUID);
+  seriesInfo.refused = { ...seriesInfo.refused, [what]: mark };
+}
+
+function stillRefused(studyInstanceUID, seriesInfo) {
+  const mark = contentMark(studyInstanceUID, seriesInfo.seriesInstanceUID);
+  const held = Object.entries(seriesInfo.refused || {}).filter(([, of]) => of === mark);
+  return { refused: Object.fromEntries(held), ...Object.fromEntries(held.map(([what]) => [what, false])) };
+}
+
+// A series' frame stack is packed in the order of its list of images, so its key has that list in it too: an image that came
+// in between moves every later layer.
+function seriesListMark(seriesInfo) {
+  if (!contentHasVersions()) return "";
+  if (seriesInfo.listMarkOf !== seriesInfo.instances) {
+    let hash = 5381;
+    for (const { sopInstanceUID } of seriesInfo.instances || []) {
+      for (let i = 0; i < sopInstanceUID.length; i += 1) hash = (Math.imul(hash, 33) ^ sopInstanceUID.charCodeAt(i)) >>> 0;
+    }
+    Object.assign(seriesInfo, { listMarkOf: seriesInfo.instances, listMark: `.${(seriesInfo.instances || []).length}.${hash.toString(36)}` });
+  }
+  return seriesInfo.listMark;
 }
 
 // ---- GPU/lossless-texture OPFS cache keys - shared by every caller that fetches or caches a
@@ -1407,20 +1393,20 @@ function getFrameCacheKey(sopInstanceUID, frameIndex, windowCenter, windowWidth)
 // differently, one side's cache write would silently never be found by the other's read. ----
 
 function getGpuVolumeCacheKey(studyInstanceUID, seriesInstanceUID) {
-  return `${studyInstanceUID}/${seriesInstanceUID}/volume`;
+  return `${studyInstanceUID}/${seriesInstanceUID}/volume${contentMark(studyInstanceUID, seriesInstanceUID)}`;
 }
 
 function getGpuFrameCacheKey(studyInstanceUID, seriesInstanceUID, sopInstanceUID, frameIndex) {
-  return `${studyInstanceUID}/${seriesInstanceUID}/${sopInstanceUID}/${frameIndex}`;
+  return `${studyInstanceUID}/${seriesInstanceUID}/${sopInstanceUID}/${frameIndex}${contentMark(studyInstanceUID, seriesInstanceUID, sopInstanceUID)}`;
 }
 
 // Whether a lossless texture is in OPFS (its row only, no file read). A row whose file went missing counts:
 // the pane that reads it finds out, drops the row and fetches it again.
 async function losslessTextureCached(cacheKey) {
-  if (typeof opfsVolumeCache === "undefined") return false;
+  if (typeof DV.opfsVolumeCache === "undefined") return false;
   try {
-    if (typeof opfsVolumeCache.hasEntry === "function") return await opfsVolumeCache.hasEntry(cacheKey);
-    if (typeof opfsVolumeCache.getEntry === "function") return !!(await opfsVolumeCache.getEntry(cacheKey));
+    if (typeof DV.opfsVolumeCache.hasEntry === "function") return await DV.opfsVolumeCache.hasEntry(cacheKey);
+    if (typeof DV.opfsVolumeCache.getEntry === "function") return !!(await DV.opfsVolumeCache.getEntry(cacheKey));
   } catch (error) {
     // Treated as not cached: fetched again.
   }
@@ -1435,14 +1421,14 @@ const SLAB_STACK_PERMANENT_CODES = new Set(["GPU_VOLUME_TOO_LARGE", "STACK_SLAB_
 // A cached texture read whole -> {meta, dataBytes}, or null (not cached, unreadable). A slab is
 // tens of MB, read in one go.
 async function readCachedGpuTexture(cacheKey) {
-  if (typeof opfsVolumeCache === "undefined") return null;
+  if (typeof DV.opfsVolumeCache === "undefined") return null;
   try {
-    if (typeof opfsVolumeCache.getEntryFile === "function") {
-      const entry = await opfsVolumeCache.getEntryFile(cacheKey);
+    if (typeof DV.opfsVolumeCache.getEntryFile === "function") {
+      const entry = await DV.opfsVolumeCache.getEntryFile(cacheKey);
       if (!entry) return null;
       return { meta: entry.meta, dataBytes: new Uint8Array(await entry.file.arrayBuffer()) };
     }
-    if (typeof opfsVolumeCache.getEntry === "function") return (await opfsVolumeCache.getEntry(cacheKey)) || null;
+    if (typeof DV.opfsVolumeCache.getEntry === "function") return (await DV.opfsVolumeCache.getEntry(cacheKey)) || null;
   } catch (error) {
     // Unreadable: fetched again.
   }
@@ -1518,42 +1504,6 @@ async function rebiasGpuStackTextureResponse(response) {
   return { ...response, texture: { ...meta, sampleFormat: "uint16", rescaleIntercept: meta.rescaleIntercept - 32768 * meta.rescaleSlope } };
 }
 
-// ---- Textures render-server already holds ----
-// studies.metadata's optional heldTextures (render-server StudyService.heldTextures): the finished
-// lossless textures of the study in its texture cache. A pane whose texture is there asks for it
-// straight away instead of painting a lossy JPEG first. Keyed the way the pane names what it would
-// fetch (heldTextureKey): a volume by series and size cap, a stack by instance or by series + its
-// SOP list's length and ends, an image by instance, frame and size cap.
-
-function heldTextureKey(held) {
-  if (!held || typeof held !== "object") return null;
-  const part = (value) => (value == null ? "" : String(value));
-  if (held.kind === "volume" && held.seriesInstanceUID) return `volume|${held.seriesInstanceUID}|${part(held.maxDim)}`;
-  if (held.kind === "stack" && held.sopInstanceUID) return `stack|sop|${held.sopInstanceUID}`;
-  if (held.kind === "stack" && held.seriesInstanceUID) {
-    return `stack|series|${held.seriesInstanceUID}|${part(held.sopCount)}|${part(held.firstSopInstanceUID)}|${part(held.lastSopInstanceUID)}`;
-  }
-  if (held.kind === "image" && held.sopInstanceUID) return `image|${held.sopInstanceUID}|${part(held.frameIndex || 0)}|${part(held.maxDim)}`;
-  return null;
-}
-
-// key -> {bytes, expiresAt (performance.now() clock, null = no expiry)}. An older render-server
-// sends nothing: an empty map, and every pane paints as before.
-function indexHeldTextures(list, now) {
-  const held = new Map();
-  if (!Array.isArray(list)) return held;
-  for (const item of list) {
-    const key = heldTextureKey(item);
-    if (!key) continue;
-    const expiresInMs = Number(item.expiresInMs);
-    held.set(key, {
-      bytes: Number.isFinite(Number(item.bytes)) ? Number(item.bytes) : null,
-      expiresAt: Number.isFinite(expiresInMs) ? now + expiresInMs : null,
-    });
-  }
-  return held;
-}
-
 // The study and series a GPU texture cache key names (getGpuVolumeCacheKey / getGpuFrameCacheKey /
 // getGpuStackCacheKey: "<study>/<series or series#part>/..."), or null.
 function gpuCacheKeySeries(cacheKey) {
@@ -1571,9 +1521,14 @@ function losslessTaskSeriesKey(task) {
 // (see splitIntoVirtualSeries) packs its own stack. Same string as before for an unsplit series.
 function getGpuStackCacheKey(kind, studyInstanceUID, seriesInstanceUID, sopInstanceUID) {
   if (kind === "instance") {
-    return `${studyInstanceUID}/${seriesInstanceUID}/${sopInstanceUID}/stack`;
+    return `${studyInstanceUID}/${seriesInstanceUID}/${sopInstanceUID}/stack${contentMark(studyInstanceUID, seriesInstanceUID, sopInstanceUID)}`;
   }
-  return `${studyInstanceUID}/${seriesInstanceUID}/stack`;
+  return `${studyInstanceUID}/${seriesInstanceUID}/stack${contentMark(studyInstanceUID, seriesInstanceUID)}`;
+}
+
+// The stack of all images of a seriesList entry.
+function getSeriesStackCacheKey(studyInstanceUID, seriesInfo) {
+  return `${getGpuStackCacheKey("series", studyInstanceUID, seriesInfo.id, null)}${seriesListMark(seriesInfo)}`;
 }
 
 // Once an instance's lossless GPU texture is cached, its lossy JPEG frame(s) (opfsCache,
@@ -1586,8 +1541,8 @@ function getGpuStackCacheKey(kind, studyInstanceUID, seriesInstanceUID, sopInsta
 // texture (see cache-manager.js's own eviction doc), the lossy copy is simply gone too - the next
 // display of this instance falls back to a fresh server render, same as any other cache miss.
 function purgeLossyFrame(instanceInfo, frameIndex) {
-  if (typeof opfsCache === "undefined" || !opfsCache.deleteFrame) return;
-  opfsCache.deleteFrame(instanceInfo.studyInstanceUID, instanceInfo.seriesInstanceUID, instanceInfo.sopInstanceUID, frameIndex);
+  if (typeof DV.opfsCache === "undefined" || !DV.opfsCache.deleteFrame) return;
+  DV.opfsCache.deleteFrame(instanceInfo.studyInstanceUID, instanceInfo.seriesInstanceUID, instanceInfo.sopInstanceUID, frameIndex);
 }
 
 function purgeLossyFramesForInstance(instanceInfo) {
@@ -1690,16 +1645,47 @@ function collectKeyImageReferences(entry) {
   return out;
 }
 
-function getCacheStateStatus(instanceState) {
-  if (!instanceState || instanceState.totalFrames <= 0) return "not-cacheable";
-  const cached = instanceState.cachedFrames.size;
-  const inFlight = instanceState.inFlightFrames.size > 0;
-  const failed = instanceState.failedFrames.size > 0;
-  if (cached >= instanceState.totalFrames) return "cached";
-  if (inFlight) return cached > 0 ? "partial" : "inflight";
-  if (cached > 0) return "partial";
-  if (failed) return "failed";
-  return "pending";
+// Where a task stands within its study: lower goes first. entry: { selection, visibleSeries }. Also the order planOpen
+// (src/hanging/plan-open.js) lists a study's series in.
+function withinStudyPriority(task, entry) {
+  if (task.type === "thumbnail") return 0;
+  const sel = entry.selection;
+  if (sel.seriesIndex < 0) {
+    const defaultFrameBias = task.frameIndex === 0 ? 0 : 10 + task.frameIndex;
+    return (task.seriesIndex * 100000) + (task.imageIndex * 100) + defaultFrameBias;
+  }
+  if (task.seriesIndex === sel.seriesIndex) {
+    if (task.imageIndex === sel.imageIndex) {
+      return Math.abs(task.frameIndex - sel.frameIndex);
+    }
+    const imageDistance = Math.abs(task.imageIndex - sel.imageIndex);
+    const frameBias = task.frameIndex === 0 ? 0 : 10 + task.frameIndex;
+    return 100 + (imageDistance * 100) + frameBias;
+  }
+  // Another pane shows this series (ViewportGrid._recomputeStudyVisibility): after the lead pane's own series,
+  // before every series not on screen (those start at 110000). In pane order, so a protocol's panes fill left to right.
+  const paneRank = entry.visibleSeries ? entry.visibleSeries.indexOf(task.seriesIndex) : -1;
+  if (paneRank >= 0) {
+    const visibleFrameBias = task.frameIndex === 0 ? 0 : 1 + Math.min(task.frameIndex, 9);
+    return 10000 + (paneRank * 10000) + Math.min(task.imageIndex * 10, 9000) + visibleFrameBias;
+  }
+  const seriesDistance = Math.abs(task.seriesIndex - sel.seriesIndex);
+  const distantFrameBias = task.frameIndex === 0 ? 0 : 10 + task.frameIndex;
+  return 10000 + (seriesDistance * 100000) + (task.imageIndex * 100) + distantFrameBias;
+}
+
+// The image series that follows `selected` (else the nearest one before it) that is read (not FOR PROCESSING) and not
+// on screen, or -1. Also planOpen's.
+function nextSeriesIndex(seriesList, selected, isOnScreen) {
+  const candidate = (index) => {
+    const seriesInfo = seriesList[index];
+    if (!seriesInfo || isOnScreen(index)) return false;
+    if (typeof DV.hpIsForProcessing === "function" && DV.hpIsForProcessing(seriesInfo)) return false;
+    return getSeriesImageInstances(seriesInfo).length > 0;
+  };
+  for (let index = selected + 1; index < seriesList.length; index++) if (candidate(index)) return index;
+  for (let index = selected - 1; index >= 0; index--) if (candidate(index)) return index;
+  return -1;
 }
 
 class StudyStore {
@@ -1736,6 +1722,9 @@ class StudyStore {
     // Whose ready frame says whether frame stacks come in slabs (stackSlabSettings).
     stackSlabSource = source;
     this.headless = !!options.headless;
+    // Set by close(). The caches of lib/cache-manager.js are the page's, and cleared as a session closes: what still
+    // comes after a wait (an answer, a decode) looks here before it writes to one, or the next session would read it.
+    this.closed = false;
     this.priorityClass = options.priority || null;
     this.viewportSizeFn = typeof options.viewportSize === "function" ? options.viewportSize : null;
 
@@ -1869,6 +1858,57 @@ class StudyStore {
     return entry ? findImageInstanceInStudy(entry, sopInstanceUID) : null;
   }
 
+  // ---- A study that is still arriving (a source with studyState, study-source.js; else everything is here) ----
+
+  // Whether the image (or that frame of it) can be drawn now.
+  imageArrived(instanceInfo, frameIndex) {
+    if (typeof this.source.arrived !== "function") return true;
+    return this.source.arrived(instanceInfo.studyInstanceUID, instanceInfo.sopInstanceUID, frameIndex);
+  }
+
+  // Whether all of the series is here, without a failure: nothing is made of a whole series before.
+  seriesArrived(studyInstanceUID, seriesInfo) {
+    if (typeof this.source.studyState !== "function") return true;
+    const state = this.source.studyState(studyInstanceUID);
+    const series = state && state.series.get(seriesInfo.seriesInstanceUID);
+    return !!(series && series.done);
+  }
+
+  // Objects have other content now, or are gone: no picture made of the old one is kept, nor its object URL. Called in the
+  // event itself, after every view has let go of them, so there is none of the new content yet.
+  dropReplacedPictures(sops) {
+    const ofOld = (name) => sops.has(name.split(":")[0].split("@")[0]);
+    const drop = (picture) => {
+      const src = picture && picture.imageSrc;
+      if (typeof src === "string" && src.startsWith("blob:")) URL.revokeObjectURL(src);
+    };
+    for (const [key, picture] of Object.entries(this.seriesImageCache)) {
+      if (!ofOld(key)) continue;
+      delete this.seriesImageCache[key];
+      drop(picture);
+    }
+    for (const [key, picture] of this.thumbnailCache) {
+      if (!ofOld(key.slice(key.lastIndexOf("|") + 1))) continue;
+      this.thumbnailCache.delete(key);
+      drop(picture);
+    }
+  }
+
+  // Images arrived (or may be decoded again): what is fetched ahead of time for their series and wasn't there is asked for.
+  enqueueArrived(studyInstanceUID, sops) {
+    const entry = this.getEntry(studyInstanceUID);
+    if (!entry || !entry.loaded || this.closed) return;
+    entry.seriesList.forEach((series, index) => {
+      if (!(series.instances || []).some((inst) => sops.has(inst.sopInstanceUID))) return;
+      if (typeof DV.hpIsForProcessing === "function" && DV.hpIsForProcessing(series)) return;
+      this.enqueueSeriesForPrefetch(entry, series, index);
+      this.enqueueSeriesForLosslessPrefetch(entry, series, index);
+    });
+    this.recomputeAllPriorities();
+    this.runQueue().catch((error) => console.warn("[study-store] prefetch queue failed", error && error.message ? error.message : error));
+    this.runLosslessQueue().catch((error) => console.warn("[study-store] lossless prefetch queue failed", error && error.message ? error.message : error));
+  }
+
   // Measurements and annotations drawn in this viewer (src/viewer/measurements.js), per image/frame or MPR plane,
   // for every open study, while the page is open; "Save annotations" (measurement-save.js) writes them into the
   // study as GSPS and loads them back. null without measurements.js.
@@ -1912,8 +1952,8 @@ class StudyStore {
     // The lossless textures already in the browser cache for this study, read once while the metadata loads, so the
     // lossy prefetch can skip their images without a lookup per task. null until read.
     entry.cachedTextureKeys = null;
-    if (typeof opfsVolumeCache !== "undefined" && typeof opfsVolumeCache.listKeys === "function") {
-      opfsVolumeCache.listKeys(studyInstanceUID).then((keys) => { entry.cachedTextureKeys = keys; }).catch(() => {});
+    if (typeof DV.opfsVolumeCache !== "undefined" && typeof DV.opfsVolumeCache.listKeys === "function") {
+      DV.opfsVolumeCache.listKeys(studyInstanceUID).then((keys) => { entry.cachedTextureKeys = keys; }).catch(() => {});
     }
 
     const metadataRequestedAt = performance.now();
@@ -1929,7 +1969,7 @@ class StudyStore {
         return response;
       })
       .then((response) => {
-        entry.metadata = response.metadata;
+        entry.metadata = this._withoutRemoved(studyInstanceUID, response.metadata);
         entry.seriesList = buildSeriesList(entry.metadata);
         entry.loaded = true;
         // Round-trip time for the whole studies.metadata request, as observed by the viewer -
@@ -1952,8 +1992,6 @@ class StudyStore {
         entry.joinedLoad = response.joinedLoad || null;
         // instances render-server couldn't read ({sopInstanceUID, reason}); the study opened without them.
         entry.unreadable = Array.isArray(response.unreadable) ? response.unreadable : [];
-        // lossless textures render-server already holds for this study (serverHeldTexture).
-        entry.heldTextures = indexHeldTextures(response.heldTextures, performance.now());
         if (entry.unreadable.length > 0 && typeof document !== "undefined" && typeof CustomEvent === "function") {
           document.dispatchEvent(new CustomEvent("sb:study-unreadable", { detail: { studyInstanceUID, unreadable: entry.unreadable } }));
         }
@@ -1968,17 +2006,28 @@ class StudyStore {
     return entry.loadPromise;
   }
 
+  // The source keeps an instance that was removed from its study in the list, as removed. Nothing is made of it: the series,
+  // their counts, stacks and volumes, what is hung, saved and exported are of the others.
+  _withoutRemoved(studyInstanceUID, metadata) {
+    const { source } = this;
+    if (typeof source.instanceState !== "function" || !metadata) return metadata;
+    const here = (instance) => (source.instanceState(studyInstanceUID, instance.SOPInstanceUID) || {}).state !== "removed";
+    const series = (metadata.series || []).map((of) => ({ ...of, instances: (of.instances || []).filter(here) })).filter((of) => of.instances.length);
+    return { ...metadata, series };
+  }
+
   // Re-reads studies.metadata for a study already loaded (a saved object joined it: source.addObjects) and updates its
   // entry in place. The series list is rebuilt and re-sorted, so a new series can sort ahead of the one on screen:
   // an unchanged series keeps its seriesInfo object (a changed one is updated in place), and everything that names a
-  // series by position - the selection, the visible-series list, queued prefetch tasks, the cache-progress
-  // bookkeeping - is remapped by series id. Textures and selections otherwise stay. Then announces it: document
+  // series by position - the selection, the visible-series list, queued prefetch tasks, the counts
+  // of what is ready - is remapped by series id. Textures and selections otherwise stay. Then announces it: document
   // "dv:study-metadata-changed" {studyInstanceUID, seriesRemap: old index -> new index (-1: gone)}.
   async reloadStudyMetadata(studyInstanceUID) {
     const entry = this.entries.get(studyInstanceUID);
     if (!entry) return this.getOrLoadStudy(studyInstanceUID);
     await entry.loadPromise;
     const response = await this.source.wsRequest("studies.metadata", { studyInstanceUID, ...(this.priorityClass ? { priority: this.priorityClass } : {}) });
+    const metadata = this._withoutRemoved(studyInstanceUID, response.metadata);
     const oldList = entry.seriesList;
     const oldById = new Map(oldList.map((series) => [series.id, series]));
     // A slide entry lists only its base level in `instances`: its other levels (same-size ones too), LABEL and OVERVIEW count too.
@@ -1987,9 +2036,10 @@ class StudyStore {
       const slideUids = g ? [...g.levels, ...(g.members || []), g.label, g.overview].map((inst) => (inst ? inst.sopInstanceUID : "-")).join(",") : "";
       return `${(series.instances || []).map((inst) => inst.sopInstanceUID).join("|")}#${slideUids}`;
     };
+    const arriving = typeof this.source.studyState === "function";
     const unchanged = new Set();
     const fresh = [];
-    const newList = buildSeriesList(response.metadata).map((series) => {
+    const newList = buildSeriesList(metadata).map((series) => {
       const old = oldById.get(series.id);
       if (!old) {
         fresh.push(series);
@@ -1997,6 +2047,8 @@ class StudyStore {
       }
       if (sig(old) === sig(series)) {
         unchanged.add(old.id);
+        // A header may have been corrected, or come from the file now: the labels and the geometry are the new ones.
+        if (arriving) Object.assign(old, series, stillRefused(studyInstanceUID, old));
         return old;
       }
       delete old.slide; // a slide that stopped being one must not keep its group
@@ -2006,7 +2058,7 @@ class StudyStore {
     });
     const remap = oldList.map((series) => newList.indexOf(series));
     const to = (index) => (Number.isInteger(index) && index >= 0 && index < remap.length ? remap[index] : -1);
-    entry.metadata = response.metadata;
+    entry.metadata = metadata;
     entry.seriesList = newList;
     if (entry.selection && entry.selection.seriesIndex >= 0) entry.selection = { ...entry.selection, seriesIndex: to(entry.selection.seriesIndex) };
     if (Array.isArray(entry.visibleSeries)) entry.visibleSeries = entry.visibleSeries.map(to).filter((index) => index >= 0);
@@ -2027,7 +2079,7 @@ class StudyStore {
     this._registerStudyForCacheProgress(entry, unchanged);
     if (!this.headless) {
       newList.forEach((series, index) => {
-        if (!fresh.includes(series) || (typeof hpIsForProcessing === "function" && hpIsForProcessing(series))) return;
+        if (!fresh.includes(series) || (typeof DV.hpIsForProcessing === "function" && DV.hpIsForProcessing(series))) return;
         this.enqueueSeriesForPrefetch(entry, series, index);
         this.enqueueSeriesForLosslessPrefetch(entry, series, index);
       });
@@ -2037,21 +2089,6 @@ class StudyStore {
       document.dispatchEvent(new CustomEvent("dv:study-metadata-changed", { detail: { studyInstanceUID, seriesRemap: remap } }));
     }
     return entry;
-  }
-
-  // The held texture (indexHeldTextures) for `descriptor` (heldTextureKey's shape), or null:
-  // not held, expired, or an older server that doesn't say.
-  serverHeldTexture(entry, descriptor) {
-    const held = entry && entry.heldTextures;
-    if (!held || held.size === 0) return null;
-    const key = heldTextureKey(descriptor);
-    const hit = key ? held.get(key) : null;
-    if (!hit) return null;
-    if (hit.expiresAt != null && hit.expiresAt <= performance.now()) {
-      held.delete(key);
-      return null;
-    }
-    return hit;
   }
 
   setStudyVisibility(studyInstanceUID, visibility) {
@@ -2093,7 +2130,11 @@ class StudyStore {
     entry.seriesList.forEach((seriesInfo, seriesIndex) => {
       const kept = keepIds && keepIds.has(seriesInfo.id) ? this.cacheStateBySeriesId.get(seriesInfo.id) : null;
       if (kept && kept.studyInstanceUID === entry.studyInstanceUID) {
-        kept.seriesIndex = seriesIndex;
+        // A header may have been corrected.
+        Object.assign(kept, {
+          seriesIndex, label: getSeriesDisplayLabel(seriesInfo), seriesNumber: seriesInfo.seriesNumber || seriesIndex + 1,
+          seriesModality: String(seriesInfo.modality || "N/A").trim() || "N/A",
+        });
         kept.instances.forEach((state) => { state.seriesIndex = seriesIndex; });
         seriesOrder.push(kept);
         return;
@@ -2103,7 +2144,7 @@ class StudyStore {
       // <script>, but this only executes in response to a WS request completing, well after every
       // script has run) - same load-order assumption mpr-controller.js's own doc comment already
       // documents for its reverse reference into viewport-controller.js's globals.
-      const mprEligible = typeof MprController !== "undefined" && MprController.isSeriesEligible(seriesInfo);
+      const mprEligible = typeof DV.MprController !== "undefined" && DV.MprController.isSeriesEligible(seriesInfo);
       const seriesEntry = {
         seriesIndex,
         studyInstanceUID: entry.studyInstanceUID,
@@ -2132,7 +2173,7 @@ class StudyStore {
         instances: [],
       };
 
-      const forProcessing = typeof hpIsForProcessing === "function" && hpIsForProcessing(seriesInfo);
+      const forProcessing = typeof DV.hpIsForProcessing === "function" && DV.hpIsForProcessing(seriesInfo);
       (seriesInfo.instances || []).forEach((instanceInfo, instanceIndex) => {
         const totalFrames = instanceInfo.kind === "image"
           ? Math.max(1, getFrameCountForInstance(instanceInfo))
@@ -2144,8 +2185,8 @@ class StudyStore {
         if (instanceInfo.kind === "image") {
           const instanceMetadata = findInstanceMetadataInStudy(entry.metadata, instanceInfo.seriesInstanceUID, instanceInfo.sopInstanceUID);
           losslessExempt =
-            (typeof vcHasOverlayPlane === "function" && vcHasOverlayPlane(instanceMetadata)) ||
-            (typeof vcColorPassthroughEligible === "function" && vcColorPassthroughEligible(instanceMetadata));
+            (typeof DV.vcHasOverlayPlane === "function" && DV.vcHasOverlayPlane(instanceMetadata)) ||
+            (typeof DV.vcColorPassthroughEligible === "function" && DV.vcColorPassthroughEligible(instanceMetadata));
         }
         const state = {
           key: instanceKey, seriesIndex, instanceIndex, kind: instanceInfo.kind,
@@ -2311,8 +2352,7 @@ class StudyStore {
   // needed next time"). Called from every lossless-upgrade landing point, both the background
   // queue below (_runLosslessTask) and the per-pane paths (mpr-controller.js's
   // _applyGpuVolumeTexture, viewport-controller.js's _performFrameStackUpgrade/
-  // _renderCurrentSeriesImageViaGpu) - see _renderCacheProgressDetails for how this renders
-  // (a `.lossless` modifier class, independent of the instance's own lossy-JPEG cache state).
+  // _renderCurrentSeriesImageViaGpu). Independent of the instance's own lossy-JPEG cache state.
   markInstanceLosslessCached(instanceInfo) {
     const state = this.getCacheStateForInstance(instanceInfo);
     if (!state) return;
@@ -2325,8 +2365,8 @@ class StudyStore {
   // shared frame-stack texture was rejected as GPU_VOLUME_TOO_LARGE - see
   // _enqueuePerFrameLosslessFallbackForInstance) - unlike markInstanceLosslessCached, a single
   // frame landing does NOT mean every frame this instance can display at is covered, so purging
-  // the lossy JPEG cache (purgeLossyFramesForInstance) or flipping the instance-level "lossless"
-  // badge (markInstanceLosslessCached) here would be premature: a not-yet-upgraded frame would
+  // the lossy JPEG cache (purgeLossyFramesForInstance) or flipping the instance-level state
+  // (markInstanceLosslessCached) here would be premature: a not-yet-upgraded frame would
   // lose its lossy fallback with nothing lossless to replace it, forcing an avoidable server
   // re-render. Only this ONE frame's now-redundant lossy copy is purged immediately; the
   // instance-wide signal fires once, on the frame that completes the set. Idempotent against the
@@ -2355,23 +2395,10 @@ class StudyStore {
     }
   }
 
-  // Server-reported render time (renderMs, from the studies.render response - see
-  // study-service.js's renderInstance) and the client-measured request-to-receipt round trip
-  // (waitMs) for the most recently fetched frame of this instance - surfaced in the cache-progress
-  // panel's per-cell tooltip. renderMs may be undefined (older server build); waitMs is always a
-  // number when this is called. Purely informational - doesn't affect cache state itself.
-  setInstanceFrameTiming(instanceInfo, renderMs, waitMs) {
-    const state = this.getCacheStateForInstance(instanceInfo);
-    if (!state) return;
-    if (renderMs != null) state.lastRenderMs = renderMs;
-    if (waitMs != null) state.lastWaitMs = waitMs;
-  }
-
   // Most recent image-render duration for this study (ViewportController.renderCurrentSeriesImage
-  // measuring its own start-to-paint time) - the timing panel's Image segment. Recorded
+  // measuring its own start-to-paint time) - Diagnostics' Last image. Recorded
   // unconditionally for every render (initial view, scroll, window/level drag), not just the one
-  // that first opened the study, so it always reflects "how long did the last one take" - same
-  // spirit as setInstanceFrameTiming's per-instance lastRenderMs/lastWaitMs above.
+  // that first opened the study, so it always reflects "how long did the last one take".
   recordImageRenderTiming(studyUid, imageMs) {
     const entry = this.entries.get(studyUid);
     if (!entry) return;
@@ -2399,172 +2426,10 @@ class StudyStore {
     this.renderCacheProgressUi();
   }
 
+  // Something that is counted here changed, which Diagnostics shows (src/viewer/diagnostics.js). A headless store (the
+  // study warmer) is nobody's.
   renderCacheProgressUi() {
-    // A headless store (the study warmer) is not what the viewer's cache ring shows.
-    if (this.headless) return;
-    const progressRing = $("#cache-progress-ring");
-    const summary = $("#cache-progress-summary");
-    if (progressRing.length === 0 || summary.length === 0) return;
-
-    let totalUnits = 0, cachedUnits = 0, trackableAssets = 0, completeAssets = 0;
-    const trackedStates = [];
-    for (const state of this.cacheStateByInstanceKey.values()) trackedStates.push(state);
-    for (const group of this.studyCacheGroups.values()) {
-      group.seriesOrder.forEach((seriesEntry) => {
-        if (seriesEntry.thumbnailState) trackedStates.push(seriesEntry.thumbnailState);
-      });
-    }
-    for (const state of trackedStates) {
-      if (state.totalFrames <= 0 || state.notRead) continue;
-      trackableAssets += 1;
-      totalUnits += state.totalFrames;
-      const cached = Math.min(state.totalFrames, state.cachedFrames.size);
-      cachedUnits += cached;
-      if (cached >= state.totalFrames) completeAssets += 1;
-    }
-
-    const ratio = totalUnits > 0 ? cachedUnits / totalUnits : 0;
-    const ratioClamped = Math.max(0, Math.min(1, ratio));
-    const deg = `${(ratioClamped * 360).toFixed(2)}deg`;
-    const percentLabel = `${Math.round(ratioClamped * 100)}%`;
-
-    const progressRingNode = progressRing.get(0);
-    if (progressRingNode && progressRingNode.style && progressRingNode.style.setProperty) {
-      progressRingNode.style.setProperty("--progress-deg", deg);
-    }
-    $("#cache-progress-trigger").attr("title", `Local cache progress: ${percentLabel}`);
-    summary.text(`${percentLabel} cached · ${completeAssets}/${trackableAssets} assets complete · ${cachedUnits}/${totalUnits} units`);
-
-    this._renderCacheProgressDetails();
-  }
-
-  // Timing breakdown for one study, in phase order - [Init] [Retrieval] [Decompress] [Parse]
-  // [Image] - built from whatever independent pieces this entry actually has (entry.initMs from
-  // getOrLoadStudy, entry.metadataMs/retrieveMs/decompressMs from the studies.metadata response,
-  // entry.lastImageMs from the most recent renderCurrentSeriesImage - see recordImageRenderTiming
-  // above). Each piece is measured from its own trigger, not a single shared click timestamp, so
-  // a study whose metadata was fetched via an accordion expand and whose image was rendered by a
-  // later, unrelated click still shows both - Total here is the sum of present pieces, not an
-  // independently-measured end-to-end span. Returns "" when there's nothing to show yet.
-  _buildTimingHtmlForEntry(entry) {
-    const parts = [];
-
-    if (entry.initMs != null && entry.initMs > 0) {
-      parts.push({ cls: "seg-init", ms: entry.initMs, label: "Init", title: "Page load / accordion expand / click, before the metadata request fired" });
-    }
-
-    if (entry.metadataMs != null) {
-      if (entry.retrieveMs != null && entry.decompressMs != null) {
-        // Retrieval and decompression are streamed as one pipeline server-side rather than run
-        // sequentially (see study-service.js's _buildMetadataFromGCS), so these two segments
-        // don't represent independent phases: retrieveMs is network transfer time, decompressMs
-        // is whatever extra time extraction took to catch up after the last byte arrived.
-        const parseMs = Math.max(0, entry.metadataMs - entry.retrieveMs - entry.decompressMs);
-        parts.push(
-          { cls: "seg-retrieve", ms: entry.retrieveMs, label: "Retrieval", title: "Retrieval (overlaps decompression)" },
-          { cls: "seg-decompress", ms: entry.decompressMs, label: "Decompress", title: "Decompression tail (after last byte)" },
-          { cls: "seg-parse", ms: parseMs, label: "Parse", title: "Metadata parse + network" },
-        );
-      } else {
-        parts.push({ cls: "seg-parse", ms: entry.metadataMs, label: "Metadata", suffix: " (cached)", title: "Metadata request (server-side cache hit)" });
-      }
-    }
-
-    if (entry.lastImageMs != null) {
-      parts.push({ cls: "seg-image", ms: entry.lastImageMs, label: "Image", title: "Most recent image request + render + paint" });
-    }
-
-    if (parts.length === 0) return "";
-
-    const totalMs = parts.reduce((sum, part) => sum + part.ms, 0);
-    const widthPct = (ms) => totalMs > 0 ? `${Math.max(0, (ms / totalMs) * 100)}%` : "0%";
-
-    const segmentsHtml = parts
-      .map((part) => `<div class='cache-progress-timing-segment ${part.cls}' style='width:${widthPct(part.ms)}' title='${escapeHtml(part.title)} · ${part.ms}ms'></div>`)
-      .join("");
-    const legendHtml = parts
-      .map((part) => `<span class='leg-${part.cls.slice(4)}'>${part.label} ${part.ms}ms${part.suffix || ""}</span>`)
-      .concat(`<span>Total ${totalMs}ms</span>`)
-      .join("");
-
-    return `
-      <div class='cache-progress-timing-bar'>${segmentsHtml}</div>
-      <div class='cache-progress-timing-legend'>${legendHtml}</div>
-    `;
-  }
-
-  _renderCacheProgressDetails() {
-    const host = $("#cache-progress-table");
-    if (host.length === 0) return;
-
-    const groups = Array.from(this.studyCacheGroups.values());
-    const multiStudy = groups.length > 1;
-
-    const groupsHtml = groups.map(({ entry, seriesOrder }) => {
-      const timingHtml = this._buildTimingHtmlForEntry(entry);
-      const rowsHtml = seriesOrder.map((seriesEntry) => {
-        let thumbCell = "";
-        const thumbState = seriesEntry.thumbnailState;
-        if (thumbState && thumbState.totalFrames > 0) {
-          const thumbStatus = getCacheStateStatus(thumbState);
-          const thumbTitle = `${seriesEntry.label} · Thumbnail · ${thumbState.cachedFrames.size}/${thumbState.totalFrames || 0} cached`;
-          thumbCell = `<span class='cache-cell cache-cell-thumb ${thumbStatus}' title='${escapeHtml(thumbTitle)}'>T</span>`;
-        }
-        // Series-wide lossless coverage - a built MPR volume or frame-stack texture is one
-        // shared asset, not a per-instance fetch, but it still means every image in the series
-        // is individually displayable at full lossless quality right now. Rather than a separate
-        // per-series icon (the previous globe/grid cells - dropped since they doubled the visual
-        // vocabulary for what's ultimately the same fact each instance cell already shows), this
-        // is folded directly into every instance's own lossless dot below, alongside
-        // instanceState.losslessCached (the OTHER two routes: a standalone single image's own
-        // texture, or a multiframe instance's own frame-stack) - three routes, one consistent
-        // per-instance indicator regardless of which of them actually got an image there.
-        const volumeState = seriesEntry.mprVolumeState;
-        const stackState = seriesEntry.stackState;
-        const seriesLosslessCovered = !!((volumeState && volumeState.built) || (stackState && stackState.built));
-        const seriesLosslessRoute = volumeState && volumeState.built ? "MPR volume"
-          : (stackState && stackState.built ? "frame-stack texture" : null);
-
-        const cells = seriesEntry.instances.map((instanceState) => {
-          const status = getCacheStateStatus(instanceState);
-          const timingSuffix = instanceState.lastRenderMs != null
-            ? ` · render ${instanceState.lastRenderMs}ms / wait ${instanceState.lastWaitMs}ms`
-            : "";
-          // .lossless is layered on top of the lossy-JPEG status class above, not a replacement
-          // for it - the two caches are independent (see markInstanceLosslessCached's own doc),
-          // so an instance can be lossless-cached before, after, or without ever being
-          // lossy-JPEG-cached at all.
-          const isLossless = instanceState.losslessCached || seriesLosslessCovered;
-          const losslessClass = isLossless ? " lossless" : "";
-          const losslessRoute = instanceState.losslessCached ? "GPU texture" : seriesLosslessRoute;
-          const losslessSuffix = isLossless ? ` · lossless (${losslessRoute}) cached` : "";
-          const title = `${seriesEntry.label} · Instance ${instanceState.label} · ${instanceState.cachedFrames.size}/${instanceState.totalFrames || 0} frame(s) cached${timingSuffix}${losslessSuffix}`;
-          return `<span class='cache-cell ${status}${losslessClass}' title='${escapeHtml(title)}'></span>`;
-        }).join("");
-
-        return `
-          <div class='cache-progress-row'>
-            <div class='cache-progress-series-label'>${escapeHtml(seriesEntry.seriesModality)} | ${escapeHtml(seriesEntry.label)}</div>
-            <div class='cache-progress-series-grid'>${thumbCell}${cells}</div>
-          </div>
-        `;
-      }).join("");
-
-      const bodyHtml = `${timingHtml}${rowsHtml}`;
-      if (!multiStudy) return bodyHtml;
-
-      const studyLabel = entry.metadata && entry.metadata.StudyDescription
-        ? entry.metadata.StudyDescription
-        : entry.studyInstanceUID;
-      return `
-        <div class='cache-progress-study-group'>
-          <div class='cache-progress-study-label'>${escapeHtml(studyLabel)}</div>
-          ${bodyHtml}
-        </div>
-      `;
-    }).join("");
-
-    host.html(groupsHtml || "<div class='cache-progress-summary'>No series loaded yet.</div>");
+    if (!this.headless && DV.diagnostics) DV.diagnostics.changed();
   }
 
   // ---- Cross-study priority queue + shared worker pool ----
@@ -2576,30 +2441,7 @@ class StudyStore {
   }
 
   _withinStudyPriority(task, entry) {
-    if (task.type === "thumbnail") return 0;
-    const sel = entry.selection;
-    if (sel.seriesIndex < 0) {
-      const defaultFrameBias = task.frameIndex === 0 ? 0 : 10 + task.frameIndex;
-      return (task.seriesIndex * 100000) + (task.imageIndex * 100) + defaultFrameBias;
-    }
-    if (task.seriesIndex === sel.seriesIndex) {
-      if (task.imageIndex === sel.imageIndex) {
-        return Math.abs(task.frameIndex - sel.frameIndex);
-      }
-      const imageDistance = Math.abs(task.imageIndex - sel.imageIndex);
-      const frameBias = task.frameIndex === 0 ? 0 : 10 + task.frameIndex;
-      return 100 + (imageDistance * 100) + frameBias;
-    }
-    // Another pane shows this series (ViewportGrid._recomputeStudyVisibility): after the lead pane's own series,
-    // before every series not on screen (those start at 110000). In pane order, so a protocol's panes fill left to right.
-    const paneRank = entry.visibleSeries ? entry.visibleSeries.indexOf(task.seriesIndex) : -1;
-    if (paneRank >= 0) {
-      const visibleFrameBias = task.frameIndex === 0 ? 0 : 1 + Math.min(task.frameIndex, 9);
-      return 10000 + (paneRank * 10000) + Math.min(task.imageIndex * 10, 9000) + visibleFrameBias;
-    }
-    const seriesDistance = Math.abs(task.seriesIndex - sel.seriesIndex);
-    const distantFrameBias = task.frameIndex === 0 ? 0 : 10 + task.frameIndex;
-    return 10000 + (seriesDistance * 100000) + (task.imageIndex * 100) + distantFrameBias;
+    return withinStudyPriority(task, entry);
   }
 
   getPriorityForTask(task) {
@@ -2619,8 +2461,8 @@ class StudyStore {
   // multiframe instance's own stack), so lossy JPEGs only need to cover the user's surroundings
   // until it lands. Non-GPU clients render everything server-side: full prefetch.
   _isLosslessCovered(seriesInfo) {
-    if (typeof resolveGpuRenderMode !== "function" || !resolveGpuRenderMode()) return false;
-    if (typeof MprController !== "undefined" && MprController.isSeriesEligible(seriesInfo)) return true;
+    if (typeof DV.resolveGpuRenderMode !== "function" || !DV.resolveGpuRenderMode()) return false;
+    if (typeof DV.MprController !== "undefined" && DV.MprController.isSeriesEligible(seriesInfo)) return true;
     const images = getSeriesImageInstances(seriesInfo);
     if (images.length > 1) return seriesInfo.stackEligible !== false;
     return images.length === 1 && getFrameCountForInstance(images[0]) > 1;
@@ -2676,9 +2518,10 @@ class StudyStore {
     // Lossless-covered series: only a window around the current position.
     const win = images.length > 0 && this._isLosslessCovered(seriesInfo) ? this._prefetchWindow(entry, seriesInfo, seriesIndex, images) : null;
     // A source holding the files: an image the pane draws from its texture is never rendered lossy ahead of time.
-    const drawnFromTexture = images.length > 0 && studySourceDrawsStoredImage(this.source) && typeof resolveGpuRenderMode === "function" && resolveGpuRenderMode();
+    const drawnFromTexture = images.length > 0 && studySourceDrawsStoredImage(this.source) && typeof DV.resolveGpuRenderMode === "function" && DV.resolveGpuRenderMode();
     images.forEach((instanceInfo, imageIndex) => {
       if (win && (imageIndex < win.imageFrom || imageIndex > win.imageTo)) return;
+      if (!this.imageArrived(instanceInfo)) return;
       if (drawnFromTexture && this._instanceDrawnFromTexture(entry, instanceInfo)) return;
       const frameCount = getFrameCountForInstance(instanceInfo);
       const firstFrame = win ? Math.min(win.frameFrom, frameCount - 1) : 0;
@@ -2690,15 +2533,15 @@ class StudyStore {
 
     // PDFs are unaffected by window/level - always the "Auto" slot.
     const pdfs = getSeriesPdfInstances(seriesInfo);
-    pdfs.forEach((instanceInfo, pdfIndex) => this._pushPdfTask(entry, instanceInfo, seriesIndex, pdfIndex));
+    pdfs.forEach((instanceInfo, pdfIndex) => this.imageArrived(instanceInfo) && this._pushPdfTask(entry, instanceInfo, seriesIndex, pdfIndex));
   }
 
   // The pane's GPU rule for one instance (ViewportController gpuUpgradeEligible, less the per-pane overlay override): no
   // overlay plane, not a colour JPEG passthrough. Everything else is drawn from its texture on a GPU client.
   _instanceDrawnFromTexture(entry, instanceInfo) {
     const metadata = findInstanceMetadataInStudy(entry.metadata, instanceInfo.seriesInstanceUID, instanceInfo.sopInstanceUID);
-    if (typeof vcHasOverlayPlane === "function" && vcHasOverlayPlane(metadata)) return false;
-    if (typeof vcColorPassthroughEligible === "function" && vcColorPassthroughEligible(metadata)) return false;
+    if (typeof DV.vcHasOverlayPlane === "function" && DV.vcHasOverlayPlane(metadata)) return false;
+    if (typeof DV.vcColorPassthroughEligible === "function" && DV.vcColorPassthroughEligible(metadata)) return false;
     return true;
   }
 
@@ -2743,7 +2586,7 @@ class StudyStore {
     entry.seriesList.forEach((seriesInfo, seriesIndex) => {
       // FOR PROCESSING series (raw mammo projections, ~30% of a 2D/3D study) are not read: nothing is fetched for them
       // ahead of time; a pane that opens one still loads it on demand.
-      if (typeof hpIsForProcessing === "function" && hpIsForProcessing(seriesInfo)) return;
+      if (typeof DV.hpIsForProcessing === "function" && DV.hpIsForProcessing(seriesInfo)) return;
       this.enqueueSeriesForPrefetch(entry, seriesInfo, seriesIndex);
       this.enqueueSeriesForLosslessPrefetch(entry, seriesInfo, seriesIndex);
     });
@@ -2817,7 +2660,7 @@ class StudyStore {
         request.settled = true;
         if (!cacheFn) return release();
         return Promise.resolve()
-          .then(() => cacheFn(response))
+          .then(() => (this.closed ? undefined : cacheFn(response)))
           .catch((error) => console.warn("[study-store] failed to cache GPU texture", error))
           .finally(release);
       },
@@ -2858,16 +2701,18 @@ class StudyStore {
   }
 
   enqueueSeriesForLosslessPrefetch(entry, seriesInfo, seriesIndex) {
-    if (typeof resolveGpuRenderMode !== "function" || !resolveGpuRenderMode()) return;
+    if (typeof DV.resolveGpuRenderMode !== "function" || !DV.resolveGpuRenderMode()) return;
     const images = getSeriesImageInstances(seriesInfo);
     if (images.length === 0) return;
+    // A task that waits for bytes would hold its lane: asked for when the series is here (enqueueArrived).
+    if (!this.seriesArrived(entry.studyInstanceUID, seriesInfo)) return;
 
     // A local video is decoded for the pane that shows it, never ahead of that: it may be minutes long.
     if (images.some((image) => this._isLocalVideo(entry.studyInstanceUID, image.sopInstanceUID))) return;
 
     const pushTask = (type, imageIndex, extra) => this._pushLosslessTask(entry, seriesInfo, seriesIndex, type, imageIndex, extra);
 
-    if (typeof MprController !== "undefined" && MprController.isSeriesEligible(seriesInfo)) {
+    if (typeof DV.MprController !== "undefined" && DV.MprController.isSeriesEligible(seriesInfo)) {
       pushTask("volume", 0, { cacheKey: getGpuVolumeCacheKey(entry.studyInstanceUID, seriesInfo.seriesInstanceUID) });
       return;
     }
@@ -2875,8 +2720,8 @@ class StudyStore {
     images.forEach((instanceInfo, imageIndex) => {
       const metadata = findInstanceMetadataInStudy(entry.metadata, instanceInfo.seriesInstanceUID, instanceInfo.sopInstanceUID);
       if (
-        (typeof vcHasOverlayPlane === "function" && vcHasOverlayPlane(metadata)) ||
-        (typeof vcColorPassthroughEligible === "function" && vcColorPassthroughEligible(metadata))
+        (typeof DV.vcHasOverlayPlane === "function" && DV.vcHasOverlayPlane(metadata)) ||
+        (typeof DV.vcColorPassthroughEligible === "function" && DV.vcColorPassthroughEligible(metadata))
       ) {
         return;
       }
@@ -2907,16 +2752,16 @@ class StudyStore {
         this._enqueuePerImageLosslessFallback(entry, seriesInfo, seriesIndex);
       } else {
         // Keyed by the entry's id, not its UID: each part of a split series is its own stack.
-        pushTask("stack-series", 0, { cacheKey: getGpuStackCacheKey("series", entry.studyInstanceUID, seriesInfo.id, null) });
+        pushTask("stack-series", 0, { cacheKey: getSeriesStackCacheKey(entry.studyInstanceUID, seriesInfo) });
       }
     }
   }
 
   // The server refused this series' shared frame stack (STACK_UNSUPPORTED_CODES): it goes per-image
-  // from now on, and its cache-progress entry stops tracking a stack that will never be built.
+  // from now on, and its counts stop waiting for a stack that will never be built.
   markStackUnsupported(seriesInfo) {
     if (!seriesInfo) return;
-    seriesInfo.stackEligible = false;
+    noteRefused(seriesInfo, "stackEligible");
     const seriesEntry = this.cacheStateBySeriesId.get(seriesInfo.id);
     if (seriesEntry && seriesEntry.stackState && !seriesEntry.stackState.built) seriesEntry.stackState = null;
   }
@@ -2928,7 +2773,7 @@ class StudyStore {
   // own lossless texture instead. Shared by the background queue and ViewportController.
   markSeriesStackUnavailable(entry, seriesInfo, seriesIndex) {
     if (!entry || !seriesInfo) return;
-    this.losslessUnavailableKeys.add(getGpuStackCacheKey("series", entry.studyInstanceUID, seriesInfo.id, null));
+    this.losslessUnavailableKeys.add(getSeriesStackCacheKey(entry.studyInstanceUID, seriesInfo));
     this.markStackUnsupported(seriesInfo);
     const index = seriesIndex != null && seriesIndex >= 0 ? seriesIndex : entry.seriesList.indexOf(seriesInfo);
     this._enqueuePerImageLosslessFallback(entry, seriesInfo, index);
@@ -2947,9 +2792,9 @@ class StudyStore {
   // (frame-stack, else per-image) in place of the volume task.
   markVolumeUnsupported(entry, seriesInfo, seriesIndex) {
     if (!seriesInfo) return;
-    seriesInfo.parallelStack = false;
+    noteRefused(seriesInfo, "parallelStack");
     // An enhanced multi-frame volume the server could not build: no MPR for it either (as parallelStack for a stack).
-    if (getSeriesImageInstances(seriesInfo).length === 1) seriesInfo.enhancedVolume = false;
+    if (getSeriesImageInstances(seriesInfo).length === 1) noteRefused(seriesInfo, "enhancedVolume");
     this.losslessUnavailableKeys.add(getGpuVolumeCacheKey(entry.studyInstanceUID, seriesInfo.seriesInstanceUID));
     const seriesEntry = this.cacheStateBySeriesId.get(seriesInfo.id);
     // The series now tracks a stack, not a volume (see _registerStudyForCacheProgress).
@@ -2980,8 +2825,8 @@ class StudyStore {
       if (getFrameCountForInstance(instanceInfo) > 1) return;
       const metadata = findInstanceMetadataInStudy(entry.metadata, instanceInfo.seriesInstanceUID, instanceInfo.sopInstanceUID);
       if (
-        (typeof vcHasOverlayPlane === "function" && vcHasOverlayPlane(metadata)) ||
-        (typeof vcColorPassthroughEligible === "function" && vcColorPassthroughEligible(metadata))
+        (typeof DV.vcHasOverlayPlane === "function" && DV.vcHasOverlayPlane(metadata)) ||
+        (typeof DV.vcColorPassthroughEligible === "function" && DV.vcColorPassthroughEligible(metadata))
       ) {
         return;
       }
@@ -3038,11 +2883,11 @@ class StudyStore {
     const images = getSeriesImageInstances(seriesInfo);
     if (images.length < 2) return false;
     const raw = findInstanceMetadataInStudy(entry.metadata, images[0].seriesInstanceUID, images[0].sopInstanceUID);
-    const isColor = typeof vcIsColorImage === "function" ? !!vcIsColorImage(raw) : false;
+    const isColor = typeof DV.vcIsColorImage === "function" ? !!DV.vcIsColorImage(raw) : false;
     if (!raw || !frameStackExceedsLimit(raw.Rows, raw.Columns, images.length, isColor)) return false;
     // In slabs, no limit applies.
     if (planFrameStackSlabs(raw.Rows, raw.Columns, images.length, isColor)) return false;
-    this.losslessUnavailableKeys.add(getGpuStackCacheKey("series", entry.studyInstanceUID, seriesInfo.id, null));
+    this.losslessUnavailableKeys.add(getSeriesStackCacheKey(entry.studyInstanceUID, seriesInfo));
     this.markStackUnsupported(seriesInfo);
     return true;
   }
@@ -3070,7 +2915,7 @@ class StudyStore {
       if (frameCount <= 1) return null;
       const raw = findInstanceMetadataInStudy(entry.metadata, instanceInfo.seriesInstanceUID, instanceInfo.sopInstanceUID);
       if (!raw) return null;
-      const isColor = typeof vcIsColorImage === "function" ? !!vcIsColorImage(raw) : false;
+      const isColor = typeof DV.vcIsColorImage === "function" ? !!DV.vcIsColorImage(raw) : false;
       return planFrameStackSlabs(raw.Rows, raw.Columns, frameCount, isColor);
     }
     if (!seriesInfo || seriesInfo.stackEligible === false) return null;
@@ -3078,7 +2923,7 @@ class StudyStore {
     if (images.length < 2) return null;
     const raw = findInstanceMetadataInStudy(entry.metadata, images[0].seriesInstanceUID, images[0].sopInstanceUID);
     if (!raw) return null;
-    const isColor = typeof vcIsColorImage === "function" ? !!vcIsColorImage(raw) : false;
+    const isColor = typeof DV.vcIsColorImage === "function" ? !!DV.vcIsColorImage(raw) : false;
     return planFrameStackSlabs(raw.Rows, raw.Columns, images.length, isColor);
   }
 
@@ -3086,7 +2931,7 @@ class StudyStore {
   _stackSlabBaseKey(entry, kind, instanceInfo, seriesInfo) {
     return kind === "instance"
       ? getGpuStackCacheKey("instance", entry.studyInstanceUID, instanceInfo.seriesInstanceUID, instanceInfo.sopInstanceUID)
-      : getGpuStackCacheKey("series", entry.studyInstanceUID, seriesInfo.id, null);
+      : getSeriesStackCacheKey(entry.studyInstanceUID, seriesInfo);
   }
 
   // studies.imageStackTexture for slab `range` of the stack: the whole stack's payload plus frameStart + frameCount.
@@ -3204,8 +3049,8 @@ class StudyStore {
   // for why a separate, uncoordinated write here would reopen the exact race that method exists
   // to close).
   _writeGpuTextureToOpfs(cacheKey, response) {
-    if (typeof opfsVolumeCache === "undefined" || !opfsVolumeCache.setEntry) return Promise.resolve();
-    return opfsVolumeCache.setEntry(cacheKey, response.dataBytes, response.texture);
+    if (typeof DV.opfsVolumeCache === "undefined" || !DV.opfsVolumeCache.setEntry) return Promise.resolve();
+    return DV.opfsVolumeCache.setEntry(cacheKey, response.dataBytes, response.texture);
   }
 
   // Marks the SERIES-LEVEL volume cell (not every instance individually - see stackState's own
@@ -3220,7 +3065,7 @@ class StudyStore {
       purgeLossyFramesForSeries(task.seriesInfo);
       return;
     }
-    const gpuCaps = probeGpuTextureCapabilities();
+    const gpuCaps = DV.probeGpuTextureCapabilities();
     const payload = {
       studyInstanceUID: task.studyEntry.studyInstanceUID,
       seriesInstanceUID: task.seriesInfo.seriesInstanceUID,
@@ -3493,19 +3338,8 @@ class StudyStore {
     const entry = this._leadEntry();
     if (!entry || !Array.isArray(entry.seriesList)) return null;
     const selected = entry.selection && entry.selection.seriesIndex >= 0 ? entry.selection.seriesIndex : -1;
-    const candidate = (index) => {
-      const seriesInfo = entry.seriesList[index];
-      if (!seriesInfo || onScreen.has(`${entry.studyInstanceUID}|${index}`)) return false;
-      if (typeof hpIsForProcessing === "function" && hpIsForProcessing(seriesInfo)) return false;
-      return getSeriesImageInstances(seriesInfo).length > 0;
-    };
-    for (let index = selected + 1; index < entry.seriesList.length; index++) {
-      if (candidate(index)) return `${entry.studyInstanceUID}|${index}`;
-    }
-    for (let index = selected - 1; index >= 0; index--) {
-      if (candidate(index)) return `${entry.studyInstanceUID}|${index}`;
-    }
-    return null;
+    const index = nextSeriesIndex(entry.seriesList, selected, (i) => onScreen.has(`${entry.studyInstanceUID}|${i}`));
+    return index < 0 ? null : `${entry.studyInstanceUID}|${index}`;
   }
 
   _losslessNow() {
@@ -3669,10 +3503,11 @@ class StudyStore {
       ref = resolveThumbnailReferenceForSeries(seriesInfo, entry);
     }
     if (!ref) return Promise.resolve(null);
+    if (!this.imageArrived(ref, ref.frameIndex || 0)) return Promise.resolve(null); // the panel asks again when it is here
 
     // Keyed by what it shows too: a series whose representative changes (a reload adding a slide's THUMBNAIL) asks for its
     // new picture, and an older one still in flight fills only its own, no longer asked-for, entry.
-    const cacheKey = `thumb|${seriesInfo.id}|${ref.sopInstanceUID}:${ref.frameIndex || 0}:${ref.windowCenter},${ref.windowWidth}`;
+    const cacheKey = `thumb|${seriesInfo.id}|${ref.sopInstanceUID}${contentMark("", "", ref.sopInstanceUID)}:${ref.frameIndex || 0}:${ref.windowCenter},${ref.windowWidth}`;
     const previousKey = this.thumbnailKeyBySeries.get(seriesInfo.id);
     if (previousKey && previousKey !== cacheKey) this.thumbnailCache.delete(previousKey);
     this.thumbnailKeyBySeries.set(seriesInfo.id, cacheKey);
@@ -3707,8 +3542,8 @@ class StudyStore {
     this.setThumbnailInFlight(seriesInfo, true);
     try {
       let cachedThumb = null;
-      if (!windowed && typeof opfsThumbnailCache !== "undefined" && opfsThumbnailCache.get) {
-        cachedThumb = await opfsThumbnailCache.get(ref.studyInstanceUID, ref.seriesInstanceUID, ref.sopInstanceUID, StudyStore.THUMBNAIL_CACHE_FRAME_INDEX);
+      if (!windowed && typeof DV.opfsThumbnailCache !== "undefined" && DV.opfsThumbnailCache.get) {
+        cachedThumb = await DV.opfsThumbnailCache.get(ref.studyInstanceUID, ref.seriesInstanceUID, ref.sopInstanceUID, StudyStore.THUMBNAIL_CACHE_FRAME_INDEX);
       }
       let result = null;
       if (cachedThumb && cachedThumb.dataBytes) {
@@ -3740,8 +3575,8 @@ class StudyStore {
             result = { imageSrc: URL.createObjectURL(blob), mimeType: response.mimeType };
           }
           this.markThumbnailCached(seriesInfo);
-          if (!windowed && typeof opfsThumbnailCache !== "undefined" && opfsThumbnailCache.set) {
-            await opfsThumbnailCache.set(ref.studyInstanceUID, ref.seriesInstanceUID, ref.sopInstanceUID, StudyStore.THUMBNAIL_CACHE_FRAME_INDEX, response);
+          if (!windowed && !this.closed && typeof DV.opfsThumbnailCache !== "undefined" && DV.opfsThumbnailCache.set) {
+            await DV.opfsThumbnailCache.set(ref.studyInstanceUID, ref.seriesInstanceUID, ref.sopInstanceUID, StudyStore.THUMBNAIL_CACHE_FRAME_INDEX, response);
           }
         } else {
           this.markThumbnailFailed(seriesInfo);
@@ -3760,7 +3595,7 @@ class StudyStore {
     const instanceInfo = { studyInstanceUID: task.studyInstanceUID, seriesInstanceUID: task.seriesInstanceUID, sopInstanceUID: task.sopInstanceUID, kind: "pdf" };
     this.setInstanceFrameInFlight(instanceInfo, StudyStore.PDF_CACHE_FRAME_INDEX, true);
 
-    const cachedPdf = await opfsCache.get(task.studyInstanceUID, task.seriesInstanceUID, task.sopInstanceUID, StudyStore.PDF_CACHE_FRAME_INDEX);
+    const cachedPdf = await DV.opfsCache.get(task.studyInstanceUID, task.seriesInstanceUID, task.sopInstanceUID, StudyStore.PDF_CACHE_FRAME_INDEX);
     if (cachedPdf && cachedPdf.dataBytes instanceof Uint8Array && cachedPdf.dataBytes.length > 0) {
       this.markInstanceFrameCached(instanceInfo, StudyStore.PDF_CACHE_FRAME_INDEX);
       return;
@@ -3776,7 +3611,8 @@ class StudyStore {
       this.markInstanceFrameFailed(instanceInfo, StudyStore.PDF_CACHE_FRAME_INDEX);
       throw error;
     }
-    await opfsCache.set(task.studyInstanceUID, task.seriesInstanceUID, task.sopInstanceUID, StudyStore.PDF_CACHE_FRAME_INDEX, response);
+    if (this.closed) return;
+    await DV.opfsCache.set(task.studyInstanceUID, task.seriesInstanceUID, task.sopInstanceUID, StudyStore.PDF_CACHE_FRAME_INDEX, response);
     this.markInstanceFrameCached(instanceInfo, StudyStore.PDF_CACHE_FRAME_INDEX);
   }
 
@@ -3785,10 +3621,10 @@ class StudyStore {
   _losslessCachedForImage(task, seriesInfo) {
     const keys = task.studyEntry && task.studyEntry.cachedTextureKeys;
     if (!keys || keys.size === 0) return false;
-    if (typeof resolveGpuRenderMode === "function" && !resolveGpuRenderMode()) return false;
+    if (typeof DV.resolveGpuRenderMode === "function" && !DV.resolveGpuRenderMode()) return false;
     if (keys.has(getGpuFrameCacheKey(task.studyInstanceUID, task.seriesInstanceUID, task.sopInstanceUID, task.frameIndex))) return true;
     if (keys.has(getGpuStackCacheKey("instance", task.studyInstanceUID, task.seriesInstanceUID, task.sopInstanceUID))) return true;
-    return !!seriesInfo && (keys.has(getGpuStackCacheKey("series", task.studyInstanceUID, seriesInfo.id, null))
+    return !!seriesInfo && (keys.has(getSeriesStackCacheKey(task.studyInstanceUID, seriesInfo))
       || keys.has(getGpuVolumeCacheKey(task.studyInstanceUID, seriesInfo.seriesInstanceUID)));
   }
 
@@ -3803,8 +3639,8 @@ class StudyStore {
     // This is common: the lossless queue's own volume/stack build can finish well before the
     // lossy queue works through a large series' dozens of remaining images, since the two queues
     // run independently. Marked "cached" rather than left stuck mid-queue forever -
-    // cachedFrames/markInstanceFrameCached is pure progress-UI bookkeeping (see
-    // getCacheStateStatus), not the real cache; this instance IS genuinely ready to view, just
+    // cachedFrames/markInstanceFrameCached is pure bookkeeping of what
+    // Diagnostics shows, not the real cache; this instance IS genuinely ready to view, just
     // via the lossless path instead of a lossy JPEG.
     const seriesInfo = task.studyEntry.seriesList[task.seriesIndex];
     const volumeState = this.getCacheStateForSeriesVolume(seriesInfo);
@@ -3824,11 +3660,11 @@ class StudyStore {
 
     const viewport = this.viewportSizeFn
       ? this.viewportSizeFn()
-      : ((typeof getViewportSize === "function") ? getViewportSize() : { width: 512, height: 512 });
+      : ((typeof DV.getViewportSize === "function") ? DV.getViewportSize() : { width: 512, height: 512 });
     const hasWindowLevel = task.windowCenter != null && task.windowWidth != null;
 
     if (!hasWindowLevel) {
-      const cachedFrame = await opfsCache.get(task.studyInstanceUID, task.seriesInstanceUID, task.sopInstanceUID, task.frameIndex);
+      const cachedFrame = await DV.opfsCache.get(task.studyInstanceUID, task.seriesInstanceUID, task.sopInstanceUID, task.frameIndex);
       if (cachedFrame) {
         if (!(cachedFrame.dataBytes instanceof Uint8Array) || cachedFrame.dataBytes.length === 0) {
           this.markInstanceFrameFailed(instanceInfo, task.frameIndex);
@@ -3852,8 +3688,6 @@ class StudyStore {
     }
 
     let response;
-    const requestStartedAt = performance.now();
-    let waitMs = null;
     try {
       response = await this.source.wsRequest("studies.render", {
         studyInstanceUID: task.studyInstanceUID, seriesInstanceUID: task.seriesInstanceUID, sopInstanceUID: task.sopInstanceUID,
@@ -3861,11 +3695,11 @@ class StudyStore {
         ...(hasWindowLevel ? { windowCenter: task.windowCenter, windowWidth: task.windowWidth } : {}),
         priority: this.priorityClass || "prefetch",
       });
-      waitMs = Math.round(performance.now() - requestStartedAt);
     } catch (error) {
       this.markInstanceFrameFailed(instanceInfo, task.frameIndex);
       throw error;
     }
+    if (this.closed) return;
     if (!(response.dataBytes instanceof Uint8Array) || response.dataBytes.length === 0) {
       this.markInstanceFrameFailed(instanceInfo, task.frameIndex);
       return;
@@ -3879,10 +3713,24 @@ class StudyStore {
       };
     }
     if (!hasWindowLevel) {
-      await opfsCache.set(task.studyInstanceUID, task.seriesInstanceUID, task.sopInstanceUID, task.frameIndex, response);
+      await DV.opfsCache.set(task.studyInstanceUID, task.seriesInstanceUID, task.sopInstanceUID, task.frameIndex, response);
     }
     this.markInstanceFrameCached(instanceInfo, task.frameIndex);
-    this.setInstanceFrameTiming(instanceInfo, response.renderMs, waitMs);
+  }
+
+  // The viewer closes: nothing more is prefetched, and the pictures' object URLs go (nothing on the page shows them).
+  close() {
+    this.closed = true;
+    this.headless = true;
+    this.queue.length = 0;
+    this.losslessQueue.length = 0;
+    for (const picture of [...this.thumbnailCache.values(), ...Object.values(this.seriesImageCache)]) {
+      if (picture && typeof picture.imageSrc === "string" && picture.imageSrc.startsWith("blob:")) URL.revokeObjectURL(picture.imageSrc);
+    }
+    this.thumbnailCache.clear();
+    this.seriesImageCache = {};
+    this.entries.clear();
+    if (stackSlabSource === this.source) stackSlabSource = null;
   }
 
   _dequeueTask() {
@@ -3977,16 +3825,29 @@ class StudyStore {
   }
 }
 
-// Node (test/virtual-series.test.js); a no-op in the browser, where these are plain globals.
-if (typeof module !== "undefined" && module.exports) {
-  module.exports = {
-    buildSeriesList, groupSlideSeries, slideOwnsSop, findSlideSeriesForSop, wsiImageTypeValue3, isSlideSeries, WSI_SOP_CLASS_UID, supersededSopUids, splitIntoVirtualSeries, getSeriesDisplayLabel, findSeriesIndexForInstance,
-    findContributingSeriesForReferences, findImageInstanceInStudy, getGpuStackCacheKey, decodeGpuStackTextureResponse, losslessTextureCached,
-    planFrameStackSlabs, stackColorBytesPerPixel, stackSlabRange, getGpuStackSlabCacheKey, stackSlabSettings, readCachedGpuTexture, SLAB_STACK_PERMANENT_CODES,
-    getGpuVolumeCacheKey, getGpuFrameCacheKey, gpuCacheKeySeries, losslessTaskSeriesKey, getSeriesImageInstances, heldTextureKey, indexHeldTextures, FRAME_STACK_DEFAULT_BYTES, FRAME_STACK_CEILING_BYTES, frameStackExceedsLimit, isFrameStackEligible,
-    classifyGpuRenderer, gpuMaxStackBytes, lowerGpuMaxStackBytes, resetGpuMaxStackBytes, getSeriesPdfInstances, getFrameCountForInstance, StudyStore,
-    getPresentationStateGroupKey, getDisplayablePresentationStateInstances, resolvePresentationStateForSeries,
-    resolveThumbnailReferenceForSeries, mergePresentationStatePlans, collectKeyImageReferences, prEllipsePolygon, buildPresentationStatePlan,
-    splitDicomMultiValue, studySourceDrawsStoredImage, headerFrameRate,
-  };
-}
+// module.exports in node; DVStudyStoreApi for the headless hanging module (src/hanging/rules.js), which loads this file
+// as an ES module. A viewer on the same page keeps its own on DV then.
+const api = {
+  buildSeriesList, groupSlideSeries, slideOwnsSop, findSlideSeriesForSop, wsiImageTypeValue3, isSlideSeries, WSI_SOP_CLASS_UID, supersededSopUids, splitIntoVirtualSeries, getSeriesDisplayLabel, findSeriesIndexForInstance,
+  findContributingSeriesForReferences, findImageInstanceInStudy, getGpuStackCacheKey, decodeGpuStackTextureResponse, losslessTextureCached,
+  planFrameStackSlabs, stackColorBytesPerPixel, stackSlabRange, getGpuStackSlabCacheKey, stackSlabSettings, readCachedGpuTexture, SLAB_STACK_PERMANENT_CODES,
+  getGpuVolumeCacheKey, getGpuFrameCacheKey, gpuCacheKeySeries, losslessTaskSeriesKey, getSeriesImageInstances, FRAME_STACK_DEFAULT_BYTES, FRAME_STACK_CEILING_BYTES, frameStackExceedsLimit, isFrameStackEligible,
+  classifyGpuRenderer, gpuMaxStackBytes, lowerGpuMaxStackBytes, resetGpuMaxStackBytes, getSeriesPdfInstances, getFrameCountForInstance, StudyStore,
+  getPresentationStateGroupKey, getDisplayablePresentationStateInstances, resolvePresentationStateForSeries,
+  resolveThumbnailReferenceForSeries, mergePresentationStatePlans, collectKeyImageReferences, prEllipsePolygon, buildPresentationStatePlan,
+  splitDicomMultiValue, studySourceDrawsStoredImage, headerFrameRate, withinStudyPriority, nextSeriesIndex,
+};
+if (typeof module !== "undefined" && module.exports) module.exports = api;
+if (isModule) globalThis.DVStudyStoreApi = api;
+// What other files use.
+else Object.assign(DV, { instanceOrderValue, headerFrameRate, getFrameCountForInstance, slideOwnsSop,
+  findSlideSeriesForSop, getSeriesImageInstances, getSeriesPdfInstances, getSeriesSrInstances, getSeriesKosInstances,
+  getSeriesOtherInstances, getSeriesPrInstances, STACK_UNSUPPORTED_CODES, studySourceDrawsStoredImage,
+  gpuMaxStackBytes, lowerGpuMaxStackBytes, stackSlabRange, supersededSopUids, getSeriesDisplayLabel,
+  findSeriesIndexForInstance, splitDicomMultiValue, collectSrImageReferences,
+  getDisplayablePresentationStateInstances, resolvePresentationStateForSeries, escapeHtml, getFrameCacheKey,
+  getGpuVolumeCacheKey, getGpuFrameCacheKey, SLAB_STACK_PERMANENT_CODES, decodeGpuStackTextureResponse,
+  getGpuStackCacheKey, getSeriesStackCacheKey, contentMark, contentHasVersions, purgeLossyFramesForInstance, purgeLossyFramesForSeries, findInstanceMetadataInStudy, StudyStore
+  });
+// At a file's top level `this` is undefined only in an ES module (a bundler keeps to that too). That one leaves no DV.
+})(...(this === undefined ? [{}, undefined, true] : [(globalThis.DV = globalThis.DV || {}), globalThis.DV.$, false]));

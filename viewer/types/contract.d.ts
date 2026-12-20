@@ -1,0 +1,566 @@
+// What a host implements or gives, and what it gets back (docs/viewer-host-contract.md, whose section each part names).
+// "Not used yet" marks what this version of the viewer doesn't call or accept: it is here to write a host against.
+
+/** An error the host can act on has one of these as `code` (section 11, "Errors"). */
+export type ErrorCode =
+  /** Different contract major. */
+  | "DV_CONTRACT_MISMATCH"
+  /** The browser or GPU lacks something required; `detail` names it. */
+  | "DV_UNSUPPORTED"
+  /** Thrown by the host from `open`; shown as it is. */
+  | "DV_STUDY_NOT_FOUND"
+  /** Thrown by the host from `open`; shown as it is. */
+  | "DV_ACCESS_DENIED"
+  /** The host's storage failed; may be retried. */
+  | "DV_STORAGE_FAILED"
+  /** A read beyond `available`: wait, don't fail. */
+  | "DV_DATA_PENDING"
+  /** Complete, but can't be read as DICOM. */
+  | "DV_DATA_DAMAGED"
+  /** Readable, but no decoder for it; `detail` is the transfer syntax. */
+  | "DV_CODEC_UNSUPPORTED"
+  /** A script or the styles of the viewer could not be loaded: `mount` rejects, may be retried. */
+  | "DV_LOAD_FAILED"
+  /** No decode worker could be started: not the fault of the study or item, may be retried. */
+  | "DV_WORKERS_UNAVAILABLE"
+  /** The files are not what their headers said when the item was planned: plan again. */
+  | "DV_PLAN_MISMATCH"
+  /** A prepared asset is cut short or damaged: drop it. */
+  | "DV_ASSET_INVALID";
+
+/** Codes of files opened from disk, which the contract doesn't have (docs/viewer.md "Errors"). */
+export type LocalErrorCode =
+  | "DV_NO_STUDIES"
+  | "DV_PROVIDER_FAILED"
+  | "LOCAL_FILE_TOO_LARGE"
+  | "LOCAL_WORKER_FAILED"
+  | "LOCAL_SOURCE_CLOSED";
+
+export interface ViewerError extends Error {
+  code: ErrorCode | LocalErrorCode;
+  detail?: string;
+  /** With DV_DATA_PENDING, where it is known: how many bytes of the file, from its start, are needed. */
+  needBytes?: number;
+}
+
+/** A dataset as standard DICOM JSON (PS3.18 F.2): tag -> element. */
+export type DicomJson = Record<string, DicomJsonElement>;
+export interface DicomJsonElement {
+  vr?: string;
+  Value?: unknown[];
+  InlineBinary?: string;
+  BulkDataURI?: string;
+}
+
+// ---- 3. Storage -----------------------------------------------------------------------------------------------------
+
+/** The host's studies (`mount`'s `storage`). `contract` is the version it was written for, "1.0" or "1.1". */
+export interface StudyStorage {
+  contract: string;
+  open(studyUid: string, opts?: { signal?: AbortSignal }): Promise<StudyHandle>;
+  /** Other studies of the same patient; the host decides who that is. */
+  related(studyUid: string, opts?: { signal?: AbortSignal }): Promise<StudySummary[]>;
+}
+
+/**
+ * An open study. `preparer.run` (dcmnorm-viewer/prepare) uses `readable`, `headers` and `snapshot` of it, the viewer all
+ * of it.
+ */
+export interface StudyHandle {
+  studyUid: string;
+  snapshot(): Promise<StudySnapshot>;
+  changes(since: number): Promise<StudyChanges>;
+  subscribe(listener: (event: StudyEvent) => void): () => void;
+  headers(sops: string[]): AsyncIterable<InstanceHeader>;
+  readable(sop: string): Promise<WorkerReadable>;
+  prepared: PreparedStore;
+  /** Replaces what was demanded before. The list is empty when the viewer waits for nothing, and before close(). */
+  demand(items: DemandItem[]): void;
+  close(): void;
+}
+
+/** An instance's header, without Pixel Data. An element of `{ vr }` alone was left out, not empty (3.3). */
+export interface InstanceHeader {
+  sop: string;
+  dicom: DicomJson;
+}
+
+export interface StudySnapshot {
+  /** Only ever goes up while the handle is open. */
+  revision: number;
+  /** "complete": every instance the study has is in `instances`. */
+  listing: "partial" | "complete";
+  expected?: { instances?: number; bytes?: number };
+  summary: StudySummary;
+  instances: InstanceState[];
+}
+
+export interface StudySummary {
+  studyInstanceUID: string;
+  /** DICOM DA. A study without one is never a prior. */
+  studyDate?: string;
+  /** DICOM TM. */
+  studyTime?: string;
+  studyDescription?: string;
+  accessionNumber?: string;
+  /** Modality, one of each. */
+  modalities: string[];
+  /** BodyPartExamined, one of each. */
+  bodyParts?: string[];
+  patientName?: string;
+  patientId?: string;
+  /** DICOM DA. */
+  patientBirthDate?: string;
+  patientSex?: string;
+}
+
+export interface InstanceState {
+  sop: string;
+  series: string;
+  sopClass: string;
+  transferSyntax?: string;
+  frames?: number;
+  /** Of the whole Part 10 file. */
+  size?: number;
+  header: "none" | "ready";
+  bytes: "none" | "partial" | "complete" | "failed" | "removed";
+  /** Of a partial one: bytes [0, available) can be read. */
+  available?: number;
+  /** Fingerprint of the file. */
+  content?: string;
+  /** Fingerprint of the header as given. */
+  headerContent?: string;
+  error?: { code: string; message: string; retrying: boolean };
+}
+
+/** A hint: the stored state is the truth, and events may be merged, repeated, late or lost (3.2). */
+export type StudyEvent =
+  | { type: "changed"; revision: number }
+  | { type: "revoked"; reason: "signed-out" | "access" | "storage-cleared" };
+
+export interface StudyChanges {
+  revision: number;
+  /** Instead of a list, when the host can't go back that far. */
+  full?: StudySnapshot;
+  /** The current state of each one that changed. */
+  instances?: InstanceState[];
+  listing?: "partial" | "complete";
+  summary?: StudySummary;
+}
+
+/** How a decode worker reads one file (3.4). It is sent to the worker as it is. */
+export type WorkerReadable =
+  | { kind: "file"; file: Blob }
+  /** Small files only: it is copied into every job. */
+  | { kind: "bytes"; bytes: Uint8Array }
+  /** Chromium 121 or later, as "parts". */
+  | { kind: "opfs"; handle: FileSystemFileHandle }
+  | { kind: "parts"; size: number; parts: FilePart[] };
+
+/** Bytes [at, at + length) of the DICOM file are at `offset` in the file of `handle`. In order, without holes. */
+export interface FilePart {
+  at: number;
+  handle: FileSystemFileHandle;
+  offset: number;
+  length: number;
+}
+
+// ---- 4. Demand ------------------------------------------------------------------------------------------------------
+
+export type DemandPriority = "interactive" | "visible" | "thumbnail" | "next" | "background";
+
+/** What is wanted: an instance, some frames of it, or the rest of a series. The list is in order of need. */
+export interface DemandItem {
+  sop?: string;
+  series?: string;
+  frames?: [first: number, count: number];
+  priority: DemandPriority;
+}
+
+// ---- 5. Prepared assets ---------------------------------------------------------------------------------------------
+
+/**
+ * `uid` is a SOP Instance UID for "frames", a Series Instance UID for the others. `params`: "<first frame>+<count>" of
+ * frames, the picture's SOP Instance UID of a thumbnail, the largest side of a volume that was downsampled.
+ */
+export interface AssetKey {
+  kind: "index" | "thumb" | "frames" | "volume" | "video";
+  uid: string;
+  params?: string;
+}
+
+/** What an asset was made from. It stands for an item only when the two lists are the same as a whole. */
+export interface AssetSource {
+  sop: string;
+  content: string;
+  /** Of an index: header values are in it. */
+  headerContent?: string;
+}
+
+export interface PreparedAsset {
+  key: AssetKey;
+  /** "<kind>/<n>". */
+  format: string;
+  from: AssetSource[];
+  /** Small, and JSON. */
+  meta: object;
+  bytes: ArrayBuffer;
+}
+
+/** An asset as the store gives it. `from` is the one that it was made with; without it the asset isn't used. */
+export interface StoredAsset {
+  format: string;
+  from: AssetSource[];
+  meta: object;
+  readable: WorkerReadable;
+}
+
+/** `null` and "declined" are always legal answers: the viewer shows the same pixels, only later. */
+export interface PreparedStore {
+  get(key: AssetKey, formats: string[]): Promise<StoredAsset | null>;
+  put(asset: PreparedAsset): Promise<"stored" | "declined">;
+}
+
+// ---- 7. Windows -----------------------------------------------------------------------------------------------------
+
+/** The host's screens, `mount`'s `station` (docs/viewer.md "More than one screen"). */
+export interface HostStation {
+  screens(): Promise<StationScreen[]>;
+  /** `null`: blocked. The viewer says so and goes on with fewer screens. */
+  openSurface(screenId: string): Promise<Window | null>;
+  /** Brings the set of windows to the front. */
+  focus(): void;
+  onScreensChanged(listener: () => void): () => void;
+}
+
+export interface StationScreen {
+  id: string;
+  /** "primary" and "viewer" screens show images. */
+  role: "primary" | "viewer" | "report" | (string & {});
+  bounds: { left: number; top: number; width: number; height: number };
+  mmPerPx?: number;
+}
+
+// ---- 9. Config, stores and extensions --------------------------------------------------------------------------------
+
+// The IDs: docs/viewer.md "Configuration" says what each is. The viewer's own lists are src/config/schema.js.
+export type MeasureToolId =
+  | "measure-length" | "measure-angle" | "measure-cobb" | "measure-ellipse" | "measure-rect" | "measure-freehand"
+  | "measure-arrow" | "measure-text";
+/** What a drag can do. */
+export type DragToolId = "scroll" | "window" | "zoom" | "pan" | "rotate" | "crosshair";
+export type ToolId = DragToolId | MeasureToolId
+  | "measure" | "navigate" | "cine" | "transform" | "mpr" | "link" | "fusion" | "overlay" | "tiles" | "metadata"
+  | "histogram" | "save-image" | "save-image-dicom" | "save-movie" | "layout" | "protocol";
+export type CommandId = MeasureToolId | `window-preset-${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}`
+  | "previous-series" | "next-series" | "previous-page" | "next-page" | "previous-image" | "next-image"
+  | "previous-instance" | "next-instance" | "first-image" | "last-image" | "tool-scroll" | "tool-window"
+  | "tool-zoom" | "tool-pan" | "tool-crosshair" | "delete-measurement" | "cancel" | "window-auto"
+  | "window-default" | "key-image" | "link-group" | "volume-3d" | "fusion-toggle" | "fusion-less" | "fusion-more";
+export type PanelId = "series" | "findings" | "report" | "documents";
+export type PatientField = "name" | "id" | "sex" | "birthDate" | "accession";
+/** The first four are the pane's own values, the others plain text. */
+export type OverlayField =
+  | "series" | "image" | "window" | "zoom" | "patientName" | "patientId" | "patientBirthDate"
+  | "studyDate" | "studyDescription" | "accession";
+export type ThemeToken =
+  | "primary" | "background" | "backgroundDeep" | "text" | "textMuted" | "border" | "card" | "bar" | "font";
+export type DateFormat = "YYYYMMDD" | "YYYY-MM-DD" | "MM/DD/YYYY";
+export type AllowId =
+  | "save" | "measure" | "keyImages" | "registrationStore" | "editOrgProtocols" | "exportImage" | "exportMovie";
+export type Corner = "tl" | "tr" | "bl" | "br";
+/** A value, or `null` for the viewer's own again. */
+type OrOwn<T> = { [K in keyof T]?: T[K] | null };
+
+/**
+ * What the viewer shows and how it behaves (docs/viewer.md "Configuration"). `null`, for a key or for a member of one, is
+ * the viewer's own again; but `notice: null` is no notice, and `null` for one command is a command without a key.
+ */
+export interface ViewerConfig {
+  tools?: OrOwn<{
+    hide: ToolId[];
+    mouse: OrOwn<{
+      left: DragToolId | MeasureToolId | "measure";
+      middle: DragToolId;
+      right: DragToolId;
+      wheel: "scroll" | "zoom";
+    }>;
+  }> | null;
+  /** "Shift+Z", "F2", "ArrowUp". */
+  shortcuts?: Partial<Record<CommandId, string | null>> | null;
+  /** By modality. */
+  windowPresets?: Record<string, { name: string; center: number; width: number }[] | null> | null;
+  panels?: OrOwn<{ hide: PanelId[]; open: Exclude<PanelId, "documents">[] }> | null;
+  /** In this order; the name comes first when it is left out. */
+  patientBar?: PatientField[] | null;
+  overlay?: { corner: Corner; fields: OverlayField[] }[] | null;
+  dateFormat?: DateFormat | null;
+  theme?: OrOwn<Record<ThemeToken, string>> | null;
+  notice?: string | null;
+  /** `false` hides the feature. It is no access control: that is the host's, behind its sink and stores. */
+  allow?: OrOwn<Record<AllowId, boolean>> | null;
+}
+
+/** Where the host keeps things (docs/viewer.md "Stores"). Each goes before the plugin of the same name. */
+export interface ViewerStores {
+  protocols?: {
+    list(): Promise<Protocol[]>;
+    /** `create` and `update` without an answer: the list is read again. */
+    create(protocol: Protocol): Promise<Protocol | void>;
+    /** The whole protocol. Reject with `status: 409` when the stored one is newer than `version`. */
+    update(id: string, protocol: Protocol, version?: number): Promise<Protocol | void>;
+    remove(id: string): Promise<unknown>;
+    reorder(scope: ProtocolScope, ids: string[]): Promise<Protocol[] | void>;
+  };
+  /**
+   * `false` refuses, as a rejection does. With `{ status: 409, registration }` as the rejection, the stored one is shown:
+   * it is newer than `version`, or there is one already where `put` has a new one.
+   */
+  registrations?: {
+    list(studyUids: string[]): Promise<StoredRegistration[]>;
+    /** Without a `version` it is a new record. The answer is the stored one, with its version. */
+    put(registration: StoredRegistration): Promise<Partial<StoredRegistration> | void | false>;
+    /** `version`: that of the record the reader saw, for a host that gives versions. */
+    remove(id: string, version?: number): Promise<unknown>;
+    storeToStudy?(id: string): Promise<unknown>;
+  };
+  /** The reader's own settings. Never patient data. */
+  preferences?: { load(): Promise<object | null | void>; save(partial: object): Promise<unknown> };
+  identity?: { current(): Identity | null | Promise<Identity | null> };
+}
+
+/** The same `id` for the same pair of frames. A host that keeps versions gives each record its `version`. */
+export interface StoredRegistration {
+  id: string;
+  version?: number;
+  [member: string]: unknown;
+}
+
+/** What a host adds to the viewer (docs/viewer.md "Extensions"). An error of any of its functions switches it off. */
+export interface ViewerExtension {
+  id: string;
+  /** Once the study is open. `signal`: the session ends, or the extension was switched off. */
+  activate(ctx: ExtensionContext): void | Promise<void>;
+}
+export interface ExtensionContext {
+  readonly session: ExtensionSession;
+  readonly signal: AbortSignal;
+}
+
+/**
+ * What `add` and `register` take is the extension's until the session ends. They throw on what can't be used. Once the
+ * session has ended, or the extension was switched off, nothing here does or gives anything any more.
+ * Each time they are asked, every `text` and `when` of the extension together have 50 ms, for all panes and series; three
+ * times running over it is an error.
+ */
+export interface ExtensionSession {
+  readonly commands: { register(command: ExtensionCommand): void };
+  /** `command`: the id of one of the extension's own. Buttons of the same `group` are together. */
+  readonly toolbar: { add(item: { command: string; group: string; order?: number }): void };
+  readonly paneMenu: { add(item: { command: string; order?: number }): void };
+  readonly panels: { add(panel: ExtensionPanel): void };
+  readonly badges: { add(badge: ExtensionBadge): void };
+  /** A line in a corner of every pane with an image or a document. */
+  readonly overlay: { add(line: { corner: Corner; text(pane: PanePlace): string | null }): void };
+  readonly view: {
+    /** The active pane; null once the session has ended. */
+    state(): ViewPlace | null;
+    /** Shows it in the active pane. -> whether it is shown: `false` for what isn't in a study that is open here. */
+    open(reference: ViewReference): Promise<boolean>;
+    /**
+     * What a pane shows, as a PNG: the active one, the one with that number, or the place given. null when the pane
+     * doesn't show that study, series, image and frame any more, without an image, and without allow.exportImage.
+     */
+    capture(pane?: number | PanePlace | ViewPlace): Promise<Blob | null>;
+  };
+  readonly annotations: { list(): AnnotationSummary[] };
+  readonly keyImages: { list(): KeyImageSummary[] };
+  /** The answer `false` or a reason: the reader is asked. One that takes over 5 seconds is an error. */
+  before(moment: "close" | "change-study", answer: () => boolean | string | Promise<boolean | string>): void;
+}
+
+export interface ExtensionCommand {
+  id: string;
+  title: string;
+  /** The name of a Glyphicon of Bootstrap 3, "pencil". Without one the toolbar shows the title. */
+  icon?: string;
+  /**
+   * As in ViewerConfig.shortcuts: "N", "Shift+N". One that is another command's, or the browser's copy, cut, paste or
+   * select all, is left out.
+   */
+  shortcut?: string;
+  /** Whether it can be used now. Asked often: it has to answer from what is known. */
+  when?(): boolean;
+  /** What it throws switches the extension off: an error that is expected (a server out of reach) is caught in it. */
+  run(asked: {
+    /** Where the reader asked for it: the viewer's page or another screen's window. Only its open() isn't blocked. */
+    readonly window: Window;
+  }): void | Promise<void>;
+}
+
+export interface ExtensionPanel {
+  id: string;
+  title: string;
+  side: "left" | "right" | "top";
+  /** The reader can change its size. */
+  resizable?: boolean;
+  /** `el` is empty and in a shadow root: the viewer's and the page's styles don't reach it. It is clipped to the panel. */
+  mount(el: HTMLElement): void | Promise<void>;
+  unmount(): void | Promise<void>;
+}
+
+export type ExtensionBadge =
+  | { target: "series"; text(series: { study: string; series: string }): string | null }
+  | { target: "study"; text(study: { study: string }): string | null }
+  | { target: "pane"; text(pane: PanePlace): string | null };
+
+/** What a pane shows. */
+export interface PanePlace {
+  /** Its number, from 0. */
+  pane: number;
+  study: string;
+  series: string;
+  /** null where there is no one image: a plane, a volume, a grid of tiles. */
+  sop: string | null;
+  /** From 1; null for an image with one frame, and where `sop` is null. */
+  frame: number | null;
+}
+export interface ViewPlace extends Omit<PanePlace, "study" | "series"> {
+  study: string | null;
+  /** null for an empty pane. */
+  series: string | null;
+  window: { center: number; width: number } | null;
+  layout: string;
+}
+
+/** Any part of it: ViewPlace is one. Without `study` the one that was opened. `measurement` is an AnnotationSummary's id. */
+export interface ViewReference {
+  study?: string | null;
+  series?: string | null;
+  sop?: string | null;
+  frame?: number | null;
+  window?: { center: number; width: number } | null;
+  measurement?: string | null;
+}
+
+/** A measurement or an annotation of the opened study. */
+export interface AnnotationSummary {
+  id: string;
+  /** "length", "angle", "cobb", "ellipse", "rect", "freehand", "arrow", "text". */
+  type: string;
+  study: string;
+  series: string;
+  sop?: string;
+  frame?: number;
+  text?: string;
+  /** As the viewer shows it: "3.2 cm". */
+  value: string;
+}
+export interface KeyImageSummary {
+  study: string;
+  series: string;
+  sop: string;
+  frame?: number;
+}
+
+export interface Identity {
+  name: string;
+  id?: string;
+}
+
+// ---- hanging protocols (docs/viewer.md "What to fetch first, without a viewer") -------------------------------------
+
+export type ProtocolScope = "builtin" | "org" | "personal";
+/** Rows x columns. */
+export type ProtocolLayout = "1x1" | "1x2" | "1x3" | "2x2" | "1x4" | "2x4" | "3x3";
+export type Plane = "axial" | "coronal" | "sagittal";
+
+/** Rules only: never UIDs, dates or patient data. `validate` (dcmnorm-viewer/hanging) checks one. */
+export interface Protocol {
+  id?: string;
+  name: string;
+  scope?: ProtocolScope;
+  version?: number;
+  layout: ProtocolLayout;
+  enabled?: boolean;
+  auto?: boolean;
+  link?: boolean;
+  fold?: "rows" | "columns";
+  match?: { modalities?: string[]; bodyParts?: string[]; descriptions?: string[] };
+  screens?: { layout: ProtocolLayout }[];
+  panes: ProtocolPane[];
+}
+
+export interface ProtocolPane {
+  study: "current" | "prior";
+  rank?: number;
+  /** Another pane's index. */
+  sameAsPane?: number;
+  /** A screen's index. */
+  screen?: number;
+  modality?: string;
+  bodyPart?: string;
+  laterality?: string;
+  viewPosition?: string;
+  descriptions?: string[];
+  plane?: Plane;
+  view?: Plane | "3d";
+  preset?: string;
+  camera?: "anterior" | "posterior" | "left" | "right" | "superior" | "inferior";
+  active?: boolean;
+  fuse?: { modality: string };
+  display?: {
+    orient?: string | string[];
+    align?: string | string[];
+    size?: string;
+  };
+}
+
+// ---- 10. Saving -----------------------------------------------------------------------------------------------------
+
+export type StoredObjectKind = "gsps" | "kos" | "reg" | "sr" | "sc" | "pdf";
+
+export interface StoredObject {
+  kind: StoredObjectKind;
+  sopInstanceUid: string;
+  studyUid: string;
+  seriesUid: string;
+  /** A DICOM Part 10 file. */
+  bytes: Uint8Array;
+  /** "" for a UID that can't make a path. */
+  suggestedPath: string;
+}
+
+export interface StoreResult {
+  stored: string[];
+  failed: { sopInstanceUid: string; error: string }[];
+  /**
+   * Safe on this computer, not at the server yet: it counts as saved, the viewer shows "Saving...", and it settles by
+   * `onStatus`, or without that when storage lists the object. After "failed" the viewer gives the same object again, if the
+   * reader doesn't discard it; storage listing it doesn't settle it then.
+   */
+  queued?: string[];
+}
+
+/** Where what the reader makes goes (docs/viewer.md "Sinks"). A kind that isn't in `capabilities` hides its UI. */
+export interface StudySink {
+  kind: string;
+  capabilities: ReadonlySet<StoredObjectKind | "draft">;
+  /** Never rejects. The objects are in the draft before it is called; `bytes` are copies, the sink's to keep or transfer. */
+  store(
+    objects: StoredObject[],
+    opts?: { supersedes?: string[]; signal?: AbortSignal; sameSave?: boolean },
+  ): Promise<StoreResult>;
+  /** `null` removes it. A draft is opaque: one that is there isn't a sign of unsaved work (it may only remember deletions). */
+  saveDraft?(studyUid: string, draft: unknown | null): Promise<void>;
+  loadDraft?(studyUid: string): Promise<unknown | null>;
+  /**
+   * What became of queued objects. May come before store() has answered, more than once, or for an object of an earlier
+   * session; "stored" is the last word. Each new listener is told at once the current state of every object the host still knows for
+   * the open study, "stored" included. With it, storage listing a queued object settles nothing: opened again, the study shows
+   * it as stored, and "failed" may still come. -> a function that ends it.
+   */
+  onStatus?(
+    listener: (status: { sopInstanceUid: string; state: "stored" | "failed"; error?: string }) => void,
+  ): () => void;
+}

@@ -3,11 +3,50 @@
 // origin is not the static server's (DV_UITEST_WEB): the viewer makes no network request of its own.
 // `page` gets window.__dvTest before any page script runs: slideTileColour(level, column, row, path, plane), the
 // synthetic slide's tile colour rule (test/fixtures.mjs slideTileColour, the same function).
+// page.goto() and reload() of the viewer's own page wait until its start screen is there, or what it says instead: the
+// browser's load event doesn't wait for the viewer's scripts, which are loaded before their elements are on the page.
+// With a waitUntil of the test's own they don't wait.
+// DV_UITEST_CPU_THROTTLE (below) slows the pages' CPU down.
 const path = require("node:path");
 const { test: base, expect } = require("@playwright/test");
 
+// In the page: whether the viewer's own page is there, for who may start it too (DV_AUTOSTART).
+function ownPageIsThere() {
+  if (document.querySelector("#viewer [role=alert]:not(.dv-viewer *)")) return true;
+  if (!window.DV || !window.DV.DcmnormViewer) return false;
+  const off = (el) => (el.getAttribute("data-dv-autostart") || "").toLowerCase() === "false";
+  if (window.DV_AUTOSTART === false || off(document.documentElement) || off(document.body)) return true;
+  const root = document.querySelector("#viewer > .dv-viewer");
+  return !!root && root.style.visibility !== "hidden";
+}
+
+function waitForOwnPage(page) {
+  const own = `${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`;
+  for (const [name, optionsAt] of Object.entries({ goto: 1, reload: 0 })) {
+    const go = page[name].bind(page);
+    page[name] = async (...args) => {
+      const response = await go(...args);
+      const isOwn = page.url().split(/[?#]/)[0] === own;
+      if (isOwn && !(args[optionsAt] && args[optionsAt].waitUntil)) await page.waitForFunction(ownPageIsThere);
+      return response;
+    };
+  }
+}
+
+// DV_UITEST_CPU_THROTTLE=4: every page of the test runs with its CPU slowed down that many times (Chromium's CDP
+// Emulation.setCPUThrottlingRate), to bring out what depends on timing.
+async function throttle(page) {
+  const rate = Number(process.env.DV_UITEST_CPU_THROTTLE);
+  if (!(rate > 1)) return;
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setCPUThrottlingRate", { rate });
+}
+
 const test = base.extend({
   page: async ({ page }, use) => {
+    waitForOwnPage(page);
+    await throttle(page);
+    page.context().on("page", (other) => throttle(other).catch(() => {}));
     const F = await import(path.join(__dirname, "../fixtures.mjs"));
     await page.addInitScript(`window.__dvTest = Object.freeze({ slideTileColour: ${F.slideTileColour.toString()} });`);
     await use(page);

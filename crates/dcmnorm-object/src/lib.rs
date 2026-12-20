@@ -25,4 +25,4 @@ pub use meta::{FileMetaTable, FileMetaTableBuilder};
 /// fixed forever - a UID may contain only digits and `.` (PS3.5 6.2), so this can't be a
 /// readable "dcmnorm" path the way a private enterprise OID root would allow.
 pub const IMPLEMENTATION_CLASS_UID: &str = "2.25.118267540888616781180626367073156920815";
-pub const IMPLEMENTATION_VERSION_NAME: &str = concat!("DCMNORM_", env!("CARGO_PKG_VERSION"));
+pub use dcmnorm_encoding::IMPLEMENTATION_VERSION_NAME;

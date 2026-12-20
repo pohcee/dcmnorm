@@ -1,11 +1,15 @@
 /**
- * Hanging protocol dialogs in the viewer (docs/hanging-protocols.md section 4): "Save current layout as my protocol"
+ * Hanging protocol dialogs in the viewer: "Save current layout as my protocol"
  * and "Manage my protocols". Bootstrap 3 modals; never alert/confirm/prompt. Every name goes
  * in as text. Asks in the dialog before a delete. Keys typed here stay here (the viewer's single-key shortcuts are on the
  * document).
  *
  * Global `DVHangingDialogs` (classic script); module.exports for the pure helpers (test/hanging-protocol-client.test.js):
- *   openSave({ store, controller, canOrg, setStatus }) | openManage({ store })
+ *   openSave({ store, controller, canOrg, setStatus }) | openManage({ store, canOrg?, id? })   canOrg(): the
+ *     organisation's protocols too, not only the reader's, asked whenever it matters; id: the one to show
+ *   configChanged()   what canOrg() says may have changed: the open dialog follows, and tells the reader
+ *   saveAs({ store, controller, given }) -> Promise of the saved protocol: what is on screen, without a dialog; given is
+ *     { name, scope?, auto?, match? }, as the dialog asks for them; what can't be stored as given is an error
  *   splitWords(text), defaultName(study, layout)
  */
 (function (root, factory) {
@@ -13,6 +17,8 @@
   else root.DVHangingDialogs = factory();
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
+  const DV = (globalThis.DV = globalThis.DV || {});
+  const $ = DV.$;
 
   // "ct, Mr ,, " -> ["ct", "Mr"], once each.
   function splitWords(text) {
@@ -29,9 +35,8 @@
     return [modalities.join("/"), layout].filter(Boolean).join(" ") || "My protocol";
   }
 
-  // eslint-disable-next-line no-undef -- buildProtocolFromPanes is hanging-protocol.js's plain global
   const protocolFrom = (screen, form) => {
-    const protocol = buildProtocolFromPanes({
+    const protocol = DV.buildProtocolFromPanes({
       name: form.name,
       study: screen.study,
       panes: screen.panes,
@@ -46,14 +51,24 @@
     return protocol;
   };
 
+  const ORG_OFF = "The organisation's protocols can't be made or changed here any more.";
+  let open = null; // { $m, follow }: the dialog that is open, and what it does when the config has changed
+  const configChanged = () => {
+    if (open && !open.$m[0].isConnected) open = null; // its viewer is closed
+    if (open) open.follow();
+  };
+
   function modal(id, title, footer) {
     $(`#${id}`).remove();
     const $m = $(`<div class="modal fade" tabindex="-1" role="dialog" id="${id}"><div class="modal-dialog"><div class="modal-content">
       <div class="modal-header"><button type="button" class="close" data-dismiss="modal" aria-label="Close">&times;</button><h4 class="modal-title"></h4></div>
       <div class="modal-body"></div><div class="modal-footer">${footer}</div></div></div></div>`);
     $m.find(".modal-title").text(title);
-    $("body").append($m);
-    $m.on("hidden.bs.modal", () => $m.remove());
+    $(DV.layerOf()).append($m);
+    $m.on("hidden.bs.modal", () => {
+      $m.remove();
+      if (open && open.$m === $m) open = null;
+    });
     $m.on("keydown", (event) => event.stopPropagation());
     return $m;
   }
@@ -69,8 +84,8 @@
       if (setStatus) setStatus("No series on screen to save");
       return;
     }
-    const proposed = buildProtocolFromPanes({ name: "x", study: screen.study, panes: screen.panes, layout: screen.layout, screens: screen.screens }); // eslint-disable-line no-undef
-    // Every window with panes is one screen of the protocol (docs/hanging-screens.md section 9).
+    const proposed = oneScreenProposal(screen);
+    // Every window with panes is one screen of the protocol.
     const screens = screen.screens || null;
     const $m = modal("hp-save-modal", "Save current layout as my protocol",
       `<button type="button" class="btn btn-default" data-dismiss="modal">Cancel</button> <button type="button" class="btn btn-primary hp-save-ok">Save</button>`);
@@ -85,13 +100,23 @@
     $body.append($("<div class='checkbox'></div>").append($("<label></label>")
       .append("<input type='checkbox' id='hp-save-auto' checked> ")
       .append(document.createTextNode("Apply automatically on open"))));
-    if (canOrg) {
-      $body.append($("<div class='form-group'></div>")
+    if (canOrg()) {
+      $body.append($("<div class='form-group hp-save-scope'></div>")
         .append("<label for='hp-save-scope'>Scope</label>")
         .append("<select id='hp-save-scope' class='form-control input-sm'><option value='personal'>Only me</option><option value='org'>Organization</option></select>"));
     }
     const $error = $("<div class='hp-save-error alert alert-danger' role='alert' hidden></div>");
     $body.append($error);
+    open = {
+      $m,
+      follow: () => {
+        const $scope = $body.find("#hp-save-scope");
+        if (canOrg() || !$scope.length) return;
+        const chosen = $scope.val() === "org";
+        $body.find(".hp-save-scope").remove();
+        if (chosen) $error.text(`${ORG_OFF} Save keeps this one for you only.`).prop("hidden", false);
+      },
+    };
 
     $m.find(".hp-save-ok").on("click", () => {
       const $ok = $m.find(".hp-save-ok").prop("disabled", true);
@@ -100,13 +125,14 @@
       $error.prop("hidden", true).text("");
       const protocol = protocolFrom(screen, {
         name: $body.find("#hp-save-name").val(),
-        scope: canOrg ? $body.find("#hp-save-scope").val() : "personal",
+        scope: $body.find("#hp-save-scope").val() || "personal",
         auto: $body.find("#hp-save-auto").prop("checked"),
         modalities: splitWords($body.find("#hp-save-modalities").val()),
         bodyParts: splitWords($body.find("#hp-save-bodyparts").val()),
         descriptions: splitWords($body.find("#hp-save-descriptions").val()),
       });
       store.save(protocol).then((saved) => {
+        if (controller.closed) return; // saved all the same; the page may show another study by now
         controller.markSaved(saved);
         if (setStatus) setStatus(`Saved protocol: ${saved.name}`);
         $m.modal("hide");
@@ -117,11 +143,47 @@
         $ok.prop("disabled", false);
       });
     });
-    $m.on("shown.bs.modal", () => $body.find("#hp-save-name").trigger("focus").trigger("select"));
+    $m.on("shown.bs.modal", () => DV.hasFocus($m) && $body.find("#hp-save-name").trigger("focus").trigger("select"));
     $m.modal("show");
   }
 
-  function openManage({ store }) {
+  const oneScreenProposal = (screen) =>
+    DV.buildProtocolFromPanes({ name: "x", study: screen.study, panes: screen.panes, layout: screen.layout, screens: screen.screens });
+
+  const MATCH = ["modalities", "bodyParts", "descriptions"];
+  function checkGiven({ scope, match }) {
+    if (scope !== undefined && scope !== "personal" && scope !== "org") {
+      throw new Error(`saveCurrentAs: scope ${JSON.stringify(scope)} is neither "personal" nor "org"`);
+    }
+    if (match === undefined || match === null) return;
+    if (typeof match !== "object" || Array.isArray(match)) throw new Error("saveCurrentAs: match must be an object of lists");
+    for (const [key, list] of Object.entries(match)) {
+      if (!MATCH.includes(key)) throw new Error(`saveCurrentAs: match.${key} is not known`);
+      if (list !== undefined && !(Array.isArray(list) && list.every((word) => typeof word === "string"))) {
+        throw new Error(`saveCurrentAs: match.${key} must be a list of texts`);
+      }
+    }
+  }
+
+  async function saveAs({ store, controller, given }) {
+    const name = String(given.name == null ? "" : given.name).trim();
+    if (!name) throw new Error("saveCurrentAs needs a name");
+    checkGiven(given);
+    const screen = controller.screenForSave();
+    if (!screen.panes.length) throw new Error("there is no series on screen to save");
+    const proposed = oneScreenProposal(screen).match;
+    const match = { ...proposed, ...given.match };
+    return store.save(protocolFrom(screen, {
+      name,
+      scope: given.scope === "org" ? "org" : "personal",
+      auto: given.auto !== false,
+      modalities: match.modalities || [],
+      bodyParts: match.bodyParts || [],
+      descriptions: match.descriptions || [],
+    }));
+  }
+
+  function openManage({ store, canOrg = () => false, id = null }) {
     const $m = modal("hp-manage-modal", "Manage my protocols", `<button type="button" class="btn btn-default" data-dismiss="modal">Close</button>`);
     const $body = $m.find(".modal-body");
     const $error = $("<div class='hp-manage-error alert alert-danger' role='alert' hidden></div>");
@@ -131,10 +193,37 @@
     $body.append($help, $error, $list);
     const fail = (error) => $error.text(DVHangingProtocols.errorMessage(error)).prop("hidden", false); // eslint-disable-line no-undef
 
+    let withOrg = canOrg();
+    open = {
+      $m,
+      follow: () => {
+        if (canOrg() === withOrg) return;
+        withOrg = !withOrg;
+        $error.prop("hidden", true);
+        if (withOrg) return draw();
+        // Only the organisation's go: a name being typed for one of the reader's stays.
+        const org = store.list().filter((p) => p && p.scope === "org").map((p) => p.id);
+        const $rows = $list.find(".hp-manage-row").filter((i, el) => org.includes(el.dataset.protocolId));
+        if (!$rows.length) return;
+        $list.find(".hp-manage-heading").first().remove();
+        $rows.remove();
+        fail(Object.assign(new Error(ORG_OFF), { code: "switched_off" }));
+      },
+    };
     const draw = () => {
-      // In the store's (the server's) order: the order that breaks ties.
-      const mine = store.list().filter((p) => p.scope === "personal");
+      if (!$m[0].isConnected) return; // the dialog or the viewer has closed meanwhile
+      // In the store's order: the order that breaks ties.
+      const of = (scope) => store.list().filter((p) => p && p.scope === scope);
+      const mine = of("personal");
+      const org = withOrg ? of("org") : [];
+      // One asked for by its id is shown although it can only be used.
+      const other = org.length || !id ? [] : of("org").filter((p) => p.id === id);
       $list.empty();
+      const heading = (text) => $list.append($("<li class='list-group-item hp-manage-heading text-muted'></li>").text(text));
+      if (org.length || other.length) heading("Organization");
+      org.forEach((protocol, i) => $list.append(row(protocol, i, org)));
+      other.forEach((protocol) => $list.append(row(protocol, 0, other).find("button, input").prop("disabled", true).end()));
+      if (org.length || other.length) heading("Mine");
       if (!mine.length) $list.append($("<li class='list-group-item hp-manage-empty'></li>").text("You have no protocols yet. Use Save current layout as my protocol."));
       mine.forEach((protocol, i) => $list.append(row(protocol, i, mine)));
     };
@@ -149,7 +238,7 @@
         const $button = $row.find(`.${focusClass}`);
         ($button.is(":disabled") ? $row.find(".hp-manage-up, .hp-manage-down").not(":disabled") : $button).first().trigger("focus");
       };
-      store.reorder("personal", ids).then(() => {
+      store.reorder(mine[0].scope, ids).then(() => {
         draw();
         refocus();
       }).catch((error) => {
@@ -159,9 +248,12 @@
     };
 
     const row = (protocol, i, mine) => {
-      const $row = $("<li class='list-group-item hp-manage-row'></li>").attr("data-protocol-id", protocol.id);
+      const $row = $("<li class='list-group-item hp-manage-row'></li>").attr("data-protocol-id", protocol.id).toggleClass("hp-manage-current", protocol.id === id);
       const match = protocol.match || {};
-      const detail = [...(match.modalities || []), ...(match.bodyParts || []), ...(match.descriptions || [])].join(", ") || "Any study";
+      // A damaged one is in no other list: here it can be deleted.
+      const detail = DV.hpHangable(protocol)
+        ? [match.modalities, match.bodyParts, match.descriptions].flatMap((list) => list || []).join(", ") || "Any study"
+        : "Damaged, never used";
       const $name = $("<div class='hp-manage-name'></div>").text(protocol.name);
       const $detail = $("<small class='text-muted'></small>").text(`${detail}, layout ${protocol.layout}`);
       const $auto = $("<label class='hp-manage-auto'></label>")
@@ -220,8 +312,9 @@
     draw();
     // Not just what this page loaded: another window may have changed them.
     store.refresh().then((list) => { if (list) draw(); });
+    if (id) $m.on("shown.bs.modal", () => DV.reveal($list.find(".hp-manage-current")[0], { block: "nearest" }));
     $m.modal("show");
   }
 
-  return { openSave, openManage, splitWords, defaultName };
+  return { openSave, openManage, configChanged, saveAs, splitWords, defaultName };
 });

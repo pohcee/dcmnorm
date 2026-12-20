@@ -7,17 +7,24 @@
  * Shown only when saving is on (DVStudySave), the sink can store an SR (capability "sr") and the host gave no `reporting`
  * plugin (DcmnormViewer.can("reporting"): the host's own reporting replaces it).
  *
- * The page's elements (app/index.html): #sidebar-tab-report (hidden until init shows it), #sidebar-pane-report with
+ * The elements (src/shell/markup.js): #sidebar-tab-report (hidden until init shows it), #sidebar-pane-report with
  * #dv-report-findings, #dv-report-impression (textareas), #dv-report-measurements (a checkbox per measurement of the study
  * drawn on an image; the user's own are ticked until a report or the user chooses), #dv-report-pdf ("Also save a PDF": the same save adds
  * the report as an Encapsulated PDF; its label is hidden when the sink can't store one), #dv-report-save
- * ("Save report": DVStudySave.save({only: ["report"]}), so measurements and key images are not stored unasked) and
- * #dv-report-state ("Saved 14:02 by Ana" / "Unsaved changes").
+ * ("Save report": DVStudySave.save({only: ["report"]}), so measurements and key images are not stored unasked),
+ * #dv-report-state ("Saved 14:02 by Ana" / "Unsaved changes") and #dv-report-others: the user's other texts of this
+ * report, saved or in a draft, that the one in the fields doesn't know (the part's others()), each with Use this text,
+ * Keep mine and Join both. No report is saved while there is one.
+ * Of a measurement with several versions none is ticked by itself; with two of them ticked the report says that they
+ * are versions.
  *
  * Global `DVReportTab` (classic script, after study-save.js; module.exports in node):
  *   init({studyUid, studyStore}) -> boolean   whether the tab is shown
  *   close()
- * Pure helpers (node tests): stateText({dirty, saved: {savedAt, by} | null}), clockTime(iso)
+ *   redraw()                                  the list of measurements anew
+ * Pure helpers (node tests): stateText({dirty, saved: {savedAt, by} | null}), clockTime(iso), defaultIds(records),
+ * versionLabel(record,
+ *   records, ids), otherHtml(other, {held}), otherHeading(other)
  */
 (function (root, factory) {
   const api = factory(root);
@@ -25,6 +32,7 @@
   else root.DVReportTab = api;
 })(typeof globalThis !== "undefined" ? globalThis : this, function (root) {
   "use strict";
+  const DV = (globalThis.DV = globalThis.DV || {});
 
   const pad = (n) => String(n).padStart(2, "0");
 
@@ -35,26 +43,76 @@
   }
 
   // `held`: the display name of another user whose unsaved report the fields hold (DVStudySave state().held.report).
-  function stateText({ dirty, saved, held } = {}) {
+  // `queued`: the report is on its way to the server; `failed`: why it didn't get there.
+  function stateText({ dirty, saved, held, queued, failed } = {}) {
     if (held) return `${held}'s unsaved report: held, not yours`;
-    if (dirty) return "Unsaved changes";
+    if (dirty) return failed ? `Not saved: ${failed}` : "Unsaved changes";
+    if (queued) return "Saving...";
     if (!saved) return "";
     const at = clockTime(saved.savedAt);
     const by = String(saved.by || "").trim();
     return `Saved${at ? ` ${at}` : ""}${by ? ` by ${by}` : ""}`;
   }
 
-  const api = { stateText, clockTime };
+  const esc = (s) =>
+    String(s == null ? "" : s).replace(
+      /[&<>"']/g,
+      (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
+    );
+  const Ms = () => root.DVMeasurements || null;
+  const versionsOf = (record, records) =>
+    Ms() && typeof Ms().versionCount === "function" ? Ms().versionCount(record, records) : 1;
+  const rootIdOf = (r) => r.versionOf || r.id;
+
+  // The measurements ticked while the reader has chosen none: the user's own, but for one of which there are several
+  // versions.
+  const defaultIds = (records) =>
+    records.filter((r) => !r.readOnly && versionsOf(r, records) < 2).map((r) => String(r.id));
+
+  // What the report adds to the label of one of several versions when it has more than one of them; else "".
+  function versionLabel(record, records, ids) {
+    const n = versionsOf(record, records);
+    const also = records.some((r) => r !== record && rootIdOf(r) === rootIdOf(record) && ids.includes(String(r.id)));
+    return n > 1 && also ? `one of ${n} versions of one measurement` : "";
+  }
+
+  function otherHeading(other) {
+    if (other.from !== "study") return "Another unsaved text of your report, from a draft";
+    const at = clockTime(other.savedAt);
+    return `Another text of your report, saved${at ? ` ${at}` : ""}`;
+  }
+  function otherHtml(other) {
+    const n = other.measurementIds.length;
+    const part = (name, text) =>
+      text.trim()
+        ? `<div class="report-tab-heading">${name}</div><div class="report-tab-other-text">${esc(text)}</div>`
+        : "";
+    const button = (how, label, title) =>
+      `<button type="button" class="btn btn-default btn-xs" data-report-choose="${how}" ` +
+      `data-report-other="${esc(other.key)}" title="${title}">${label}</button>`;
+    return (
+      `<div class="report-tab-other"><strong>${esc(otherHeading(other))}</strong>` +
+      part("Findings", other.findings) +
+      part("Impression", other.impression) +
+      (n ? `<div class="report-tab-hint">${n} measurement${n === 1 ? "" : "s"} chosen</div>` : "") +
+      '<div class="report-tab-other-actions">' +
+      button("take", "Use this text", "Put this text in the fields, instead of what they have") +
+      button("keep", "Keep mine", "Keep what the fields have; the next save of the report replaces this one") +
+      button("join", "Join both", "Put this text under what the fields have") +
+      "</div></div>"
+    );
+  }
+
+  const api = { stateText, clockTime, defaultIds, versionLabel, otherHtml, otherHeading };
   if (!root || !root.document) return Object.assign(api, { init: () => false, close() {} });
 
   // ---------------------------------------------------------------- browser UI
   const doc = root.document;
-  let ctx = null; // {studyUid, studyStore, part, checked: Set | null, offs: [], els}
+  // {studyUid, studyStore, part, checked: Set | null, alone: the ids that the reader ticked while they had one version,
+  // offs: [], els}
+  let ctx = null;
 
-  const get = (id) => doc.getElementById(id);
-  const esc = (s) =>
-    String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-  const Ms = () => root.DVMeasurements || null;
+  const get = (id) => (DV.byId ? DV.byId(id, doc) : doc.getElementById(id));
   const saveApi = () => root.DVStudySave || null;
 
   function measurementStore() {
@@ -74,13 +132,16 @@
     return s.list({ studyUid: ctx.studyUid }).filter((r) => r && r.space !== "patient" && r.space !== "slide" && r.sopUid && typeof M.isMeasurable === "function" && M.isMeasurable(r.type));
   }
 
-  const ownIds = () => listed().filter((r) => !r.readOnly).map((r) => String(r.id));
-
   // The ticked ids: the user's (or the stored report's) choice, else every own measurement; listed ones first, in order.
   function tickedIds() {
-    if (!ctx.checked) return ownIds();
-    const order = listed().map((r) => String(r.id)).filter((id) => ctx.checked.has(id));
-    return [...order, ...[...ctx.checked].filter((id) => !order.includes(id))];
+    if (!ctx.checked) return defaultIds(listed());
+    const list = listed();
+    // Ticked while it was the only one, and another version came since: for the reader to choose again.
+    const open = new Set(
+      list.map((r) => String(r.id)).filter((id, i) => ctx.alone.has(id) && versionsOf(list[i], list) > 1),
+    );
+    const order = list.map((r) => String(r.id)).filter((id) => ctx.checked.has(id) && !open.has(id));
+    return [...order, ...[...ctx.checked].filter((id) => !order.includes(id) && !open.has(id))];
   }
 
   // ---- the part's view ----
@@ -101,6 +162,7 @@
       set(ctx.els.findings, record ? String(record.findings || "") : "");
       set(ctx.els.impression, record ? String(record.impression || "") : "");
       ctx.checked = record && Array.isArray(record.measurementIds) ? new Set(record.measurementIds.map(String)) : null;
+      ctx.alone = new Set();
       renderList();
     },
     // Request measurements for the builder: the store records' image facts, value and ROI statistics.
@@ -110,12 +172,15 @@
       const s = measurementStore();
       if (!MS || !s) return [];
       const index = MS.sopIndex(metadata);
+      const all = s.list({ studyUid: ctx.studyUid });
       const out = [];
       for (const id of ids || []) {
         const r = s.get(id);
         if (!r || r.studyUid !== ctx.studyUid) continue;
         const q = MS.toRequestMeasurement(r, index.get(r.sopUid) || null);
         if (!q) continue;
+        const version = versionLabel(r, all, (ids || []).map(String));
+        if (version) q.label = [q.label, `(${version})`].filter(Boolean).join(" ");
         const v = M && typeof M.computeValues === "function" ? M.computeValues(r) : null;
         if (v && Number.isFinite(v.value)) {
           q.value = v.value;
@@ -126,6 +191,12 @@
         out.push(q);
       }
       return out;
+    },
+    // Those of these ids that are one of several versions.
+    versioned(ids) {
+      const s = measurementStore();
+      const all = s ? s.list({ studyUid: ctx.studyUid }) : [];
+      return all.filter((r) => ids.includes(String(r.id)) && versionsOf(r, all) > 1).map((r) => String(r.id));
     },
     wantsPdf() {
       return !!(ctx.els.pdf && ctx.els.pdf.checked && !ctx.els.pdfLabel.hidden);
@@ -157,7 +228,8 @@
         const id = String(r.id);
         const text = (M && M.describe(r).short) || (M && M.TOOLS[r.type] ? M.TOOLS[r.type].label : r.type);
         const where = FP && typeof FP.imageLabel === "function" ? FP.imageLabel(r) : "";
-        const owner = r.readOnly && r.owner ? ` (${r.owner})` : "";
+        const note = [r.readOnly && r.owner ? r.owner : "", M && M.versionNote ? M.versionNote(r, list) : ""].filter(Boolean).join(", ");
+        const owner = note ? ` (${note})` : "";
         return `<label class="report-tab-measurement"><input type="checkbox" data-report-measurement="${esc(id)}"${ticked.has(id) ? " checked" : ""}${ctx.held ? " disabled" : ""}>`
           + `<span class="report-tab-mtext">${esc(text)}${esc(owner)}</span><span class="report-tab-mwhere">${esc(where)}</span></label>`;
       })
@@ -180,8 +252,12 @@
       saved = null;
     }
     const held = st.held && st.held.report ? String(st.held.report) : "";
-    if (c.els.state) c.els.state.textContent = stateText({ dirty: !!st.dirty.report, saved, held });
+    if (c.els.state) c.els.state.textContent = stateText({
+      dirty: !!st.dirty.report, saved, held, queued: (st.queuedParts || []).includes("report"),
+      failed: ((st.failures || []).find((f) => f.part === "report") || {}).error,
+    });
     showDiscard(c, held);
+    showOthers(c, held);
     // Another user's held report is read-only: nothing typed here could be lost or credited to them.
     if (!!c.held !== !!held) {
       c.held = held;
@@ -193,6 +269,18 @@
       c.els.save.setAttribute("aria-disabled", st.saving ? "true" : "false");
       c.els.save.classList.toggle("disabled", !!st.saving);
     }
+  }
+
+  // The user's other texts of this report, to choose from.
+  function showOthers(c, held) {
+    const box = c.els.others;
+    if (!box) return;
+    const list = !held && c.part && typeof c.part.others === "function" ? c.part.others() : [];
+    const html = list.map(otherHtml).join("");
+    if (c.othersHtml === html) return; // a button with the keyboard focus keeps it
+    c.othersHtml = html;
+    box.innerHTML = html;
+    box.hidden = !list.length;
   }
 
   // The held notice's action: Discard held work (confirmed first), next to the state line while a report is held.
@@ -236,15 +324,30 @@
   function init({ studyUid, studyStore } = {}) {
     if (ctx) return true;
     const SS = saveApi();
-    const DV = root.DcmnormViewer;
+    const viewer = DV.DcmnormViewer;
     if (!studyUid || !studyStore || !SS || typeof SS.isActive !== "function" || !SS.isActive() || !SS.can("sr")) return false;
-    if (DV && typeof DV.can === "function" && DV.can("reporting")) return false;
+    if (viewer && typeof viewer.can === "function" && viewer.can("reporting")) return false;
     const tab = get("sidebar-tab-report");
     const pane = get("sidebar-pane-report");
     if (!tab || !pane) return false;
     ctx = {
-      studyUid, studyStore, part: null, checked: null, offs: [],
-      els: { tab, pane, findings: get("dv-report-findings"), impression: get("dv-report-impression"), list: get("dv-report-measurements"), save: get("dv-report-save"), state: get("dv-report-state"), pdf: get("dv-report-pdf") },
+      studyUid,
+      studyStore,
+      part: null,
+      checked: null,
+      alone: new Set(),
+      offs: [],
+      els: {
+        tab,
+        pane,
+        findings: get("dv-report-findings"),
+        impression: get("dv-report-impression"),
+        list: get("dv-report-measurements"),
+        save: get("dv-report-save"),
+        state: get("dv-report-state"),
+        others: get("dv-report-others"),
+        pdf: get("dv-report-pdf"),
+      },
     };
     const c = ctx;
     c.els.pdfLabel = c.els.pdf ? c.els.pdf.closest("label") || c.els.pdf : { hidden: true };
@@ -274,9 +377,21 @@
       if (!box) return;
       if (!c.checked) c.checked = new Set(tickedIds());
       const id = box.getAttribute("data-report-measurement");
+      const list = listed();
+      const alone = (x) => versionsOf(list.find((r) => String(r.id) === x) || { id: x }, list) < 2;
       if (box.checked) c.checked.add(id);
       else c.checked.delete(id);
+      for (const x of c.checked) if (alone(x)) c.alone.add(x);
+      if (!alone(id)) c.alone.delete(id);
       changed();
+    });
+    on(c.els.others, "click", (event) => {
+      const button = event.target && event.target.closest ? event.target.closest("[data-report-choose]") : null;
+      if (!button || !c.part || SS.state().saving) return;
+      c.part.choose(button.getAttribute("data-report-other"), button.getAttribute("data-report-choose"));
+      renderList();
+      refresh();
+      if (c.els.findings) c.els.findings.focus();
     });
     on(c.els.save, "click", (event) => {
       event.preventDefault();
@@ -323,5 +438,13 @@
     ctx = null;
   }
 
-  return Object.assign(api, { init, close, isActive: () => !!ctx });
+  return Object.assign(api, {
+    init,
+    close,
+    // What the list says of the measurements is no longer what they are.
+    redraw() {
+      if (ctx) renderList();
+    },
+    isActive: () => !!ctx,
+  });
 });

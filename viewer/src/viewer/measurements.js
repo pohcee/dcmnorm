@@ -47,6 +47,8 @@
   else root.DVMeasurements = factory(root.DVViewState, root);
 })(typeof globalThis !== "undefined" ? globalThis : this, function (ViewState, root) {
   "use strict";
+  const DV = (globalThis.DV = globalThis.DV || {});
+  const $ = DV.$;
 
   // ---- tools --------------------------------------------------------------------------------------------------------
 
@@ -557,9 +559,22 @@
     return `m${Date.now().toString(36)}${idCounter.toString(36)}`;
   }
 
+  // How many of `records` are versions of the same measurement as `record` (record.versionOf), itself too.
+  const versionCount = (record, records) => {
+    const of = (r) => r.versionOf || r.id;
+    return record.versionOf || records.some((r) => r.versionOf === record.id)
+      ? records.filter((r) => of(r) === of(record)).length
+      : 1;
+  };
+  /** "one of 2 versions" for a record of which `records` have another version (record.versionOf), else "". */
+  function versionNote(record, records) {
+    const n = versionCount(record, records);
+    return n > 1 ? `one of ${n} versions` : "";
+  }
+
   // Records for every study open in this viewer, in creation order. Listeners get (event, record):
-  // "add" | "update" | "remove". The working set (measurement-save.js and its save hook) keeps this user's; other users'
-  // come back from the study's stored GSPS, read-only.
+  // "add" | "update" | "remove". The working set (measurement-save.js and its save hook) keeps this user's; other
+  // users' come back from the study's stored GSPS, read-only.
   class MeasurementStore {
     constructor() {
       this.records = new Map();
@@ -736,7 +751,8 @@
    * -> groups [{id, type, selected, aria, polys: [{pts, closed, fill}], ticks: [[a, b]], heads: [[tip, l, r]],
    *             label: {x, y, anchor, lines} | null, handles: [[x, y]]}]
    */
-  function buildDisplayList(entries, { project, areaWidth = Infinity, areaHeight = Infinity, selectedId = null } = {}) {
+  // noteOf(record): a line more for its label, or "".
+  function buildDisplayList(entries, { project, areaWidth = Infinity, areaHeight = Infinity, selectedId = null, noteOf = null } = {}) {
     return entries.map(({ record, imgPts }) => {
       const polys = shapePolylines(record.type, imgPts).map((poly) => ({ ...poly, pts: poly.pts.map(project) }));
       const ticks = [];
@@ -763,6 +779,8 @@
         }
       }
       const desc = describe(record);
+      const note = noteOf ? noteOf(record) : "";
+      if (note) Object.assign(desc, { lines: [...desc.lines, note], aria: `${desc.aria}, ${note}` });
       const screenPts = polys.reduce((acc, poly) => acc.concat(poly.pts), []);
       let label = null;
       if (record.type === "text" && imgPts.length) {
@@ -995,7 +1013,7 @@
   // ---- the per-pane overlay (browser only) --------------------------------------------------------------------------
 
   let overlaySeq = 0; // unique clip-path ids per overlay (tile mode)
-  const globalFn = (name) => (root && typeof root[name] === "function" ? root[name] : null);
+  const globalFn = (name) => (typeof DV[name] === "function" ? DV[name] : null);
 
   class MeasurementOverlay {
     constructor(controller) {
@@ -1073,7 +1091,7 @@
     context({ cell } = {}) {
       const c = this.c;
       if (!c.studyEntry || !c.selectedSeries) return null;
-      const rect = this.area.getBoundingClientRect();
+      const rect = DV.ownRect(this.area);
       if (!(rect.width > 0) || !(rect.height > 0)) return null;
       const st = c.viewerImageState;
       const sv = c.slideViewport;
@@ -1149,7 +1167,7 @@
         sopUid: inst.sopInstanceUID,
         sopClass: inst.sopClassUID,
         frameIndex,
-        frameCount: typeof getFrameCountForInstance === "function" ? getFrameCountForInstance(inst) : 1, // eslint-disable-line no-undef
+        frameCount: typeof DV.getFrameCountForInstance === "function" ? DV.getFrameCountForInstance(inst) : 1, // eslint-disable-line no-undef
         instanceNumber: inst.InstanceNumber,
         seriesNumber: home ? home.seriesNumber : c.selectedSeries.seriesNumber,
         modality: String(inst.modality || md.Modality || "").trim().toUpperCase(),
@@ -1169,8 +1187,8 @@
       const position = tiles.cellPosition(index);
       const r = tiles.cellRects()[index];
       if (!position || !r) return null;
-      const inst = getSeriesImageInstances(c.selectedSeries)[position.imageIndex]; // eslint-disable-line no-undef
-      if (!inst) return null;
+      const inst = DV.getSeriesImageInstances(c.selectedSeries)[position.imageIndex]; // eslint-disable-line no-undef
+      if (!inst || (typeof c._tileMissing === "function" && c._tileMissing("", inst, position.frameIndex || 0))) return null;
       const view = { areaWidth: r.w, areaHeight: r.h, zoom: st.zoom, panX: st.panX, panY: st.panY, rotation: st.rotation, flipH: st.flipH, flipV: st.flipV };
       const ctx = this._imageContext(inst, position.frameIndex || 0, view, rect);
       if (!ctx) return null;
@@ -1189,7 +1207,7 @@
 
     // Tile mode: the context of every cell showing an image, in cell order.
     _cellContexts(tiles) {
-      const rect = this.area.getBoundingClientRect();
+      const rect = DV.ownRect(this.area);
       const st = this.c.viewerImageState;
       return tiles.cellRects().map((_, i) => this._cellContext(tiles, i, rect, st)).filter(Boolean);
     }
@@ -1304,9 +1322,15 @@
         return { record, imgPts: record.points.map(ctx.toImage) };
       });
       if (this.pending) entries.push({ record: this.pending.record, imgPts: this.pending.record.points.map(ctx.toImage) });
-      this.groups = buildDisplayList(entries, { project: ctx.projection.toScreen, areaWidth: ctx.rect.width, areaHeight: ctx.rect.height, selectedId: this.selectedId });
+      this.groups = buildDisplayList(entries, { project: ctx.projection.toScreen, areaWidth: ctx.rect.width, areaHeight: ctx.rect.height, selectedId: this.selectedId, noteOf: this._versionNotes() });
       drawGroupsSvg(this.svg, this.groups);
       this._paintPanel(ctx, records);
+    }
+
+    // Of a measurement with several versions (record.versionOf), each says so on its label.
+    _versionNotes() {
+      const all = this.store() ? this.store().list() : [];
+      return all.some((r) => r.versionOf) ? (r) => versionNote(r, all) : null;
     }
 
     // Tile mode: each cell's records (and the drawing or drag on its image) in the cell's own <g>, clipped to the cell.
@@ -1371,7 +1395,7 @@
         const q = ctx.projection.toScreen(p);
         return [q[0] - x, q[1] - y];
       };
-      return offsetGroups(buildDisplayList(entries, { project, areaWidth: w, areaHeight: h, selectedId }), x, y);
+      return offsetGroups(buildDisplayList(entries, { project, areaWidth: w, areaHeight: h, selectedId, noteOf: this._versionNotes() }), x, y);
     }
 
     // Snapshot / Save Image: the committed measurements of what the pane shows, no handles or half-drawn shapes.
@@ -1394,7 +1418,7 @@
       if (!ctx) return;
       const entries = this.visibleRecords(ctx).map((record) => ({ record, imgPts: record.points.map(ctx.toImage) }));
       if (!entries.length) return;
-      drawGroupsCanvas(ctx2d, buildDisplayList(entries, { project: ctx.projection.toScreen, areaWidth: ctx.rect.width, areaHeight: ctx.rect.height }));
+      drawGroupsCanvas(ctx2d, buildDisplayList(entries, { project: ctx.projection.toScreen, areaWidth: ctx.rect.width, areaHeight: ctx.rect.height, noteOf: this._versionNotes() }));
     }
 
     // ---- ROI statistics from the resident GPU texture ----
@@ -1407,9 +1431,10 @@
         if (!isRoi(r.type)) continue;
         if (source === null) source = (typeof c._resolveGpuProbeSource === "function" && c._resolveGpuProbeSource()) || false;
         const meta = source ? source.meta : null;
-        const sig = source && meta
+        const mark = typeof c.shownContentMark === "function" ? c.shownContentMark() : "";
+        const sig = mark + (source && meta
           ? `${source.kind}:${meta.width}x${meta.height}:${meta.lossless ? 1 : 0}${meta.downsampled ? 1 : 0}:${source.layer == null ? "" : source.layer}:${r.geom}`
-          : `none:${r.geom}`;
+          : `none:${r.geom}`);
         if (r.statsSig === sig) continue;
         let stats = null;
         try {
@@ -1450,7 +1475,7 @@
 
     // An MPR ROI: the pane's pixel centres inside the ROI -> nearest voxel -> one region read per volume layer.
     _sampleVolume(ctx, record, source) {
-      const toVoxel = globalFn("pxpVoxelFromPatientPoint");
+      const toVoxel = globalFn("pxpVoxelAt");
       const fromPixel = globalFn("plgPatientPointFromPixel");
       if (!toVoxel || !fromPixel) return null;
       const meta = source.meta;
@@ -1467,12 +1492,9 @@
         for (let px = x0; px < x1; px += stride) {
           if (!contains(px + 0.5, py + 0.5)) continue;
           const v = toVoxel(meta, fromPixel(ctx.basis, px + 0.5, py + 0.5));
-          const vx = Math.round(v.x);
-          const vy = Math.round(v.y);
-          const vz = Math.round(v.z);
-          if (vx < 0 || vy < 0 || vz < 0 || vx >= meta.width || vy >= meta.height || vz >= meta.depth) continue;
-          if (!byLayer.has(vz)) byLayer.set(vz, []);
-          byLayer.get(vz).push([vx, vy]);
+          if (!v) continue;
+          if (!byLayer.has(v.z)) byLayer.set(v.z, []);
+          byLayer.get(v.z).push([v.x, v.y]);
         }
       }
       const out = [];
@@ -1544,7 +1566,9 @@
         this.setAttribute("aria-pressed", this.getAttribute("data-measure-tool") === tool ? "true" : "false");
       });
       $("#btn-tool-measure .measure-tool-icon").html(iconSvg(tool || this.lastTool)); // eslint-disable-line no-undef
-      $("#btn-tool-measure").attr("title", `Measure: ${TOOLS[tool || this.lastTool].label} (${TOOLS[tool || this.lastTool].key}) — draw on the image; Delete removes the selected one`); // eslint-disable-line no-undef
+      const ownKey = TOOLS[tool || this.lastTool].key;
+      const key = DV.viewerConfig ? DV.viewerConfig.keyFor(ownKey) : ownKey;
+      $("#btn-tool-measure").attr("title", `Measure: ${TOOLS[tool || this.lastTool].label}${key ? ` (${key})` : ""} — draw on the image; Delete removes the selected one`); // eslint-disable-line no-undef
       const list = $list[0];
       const listDoc = list.ownerDocument;
       while (list.firstChild) list.removeChild(list.firstChild);
@@ -1562,8 +1586,10 @@
         li.textContent = ctx.mode === "mpr" ? "No measurements on this plane." : ctx.mode === "slide" ? "No measurements on this slide." : "No measurements on this image.";
         list.appendChild(li);
       }
+      const all = this.store() ? this.store().list() : records;
       for (const r of records) {
         const d = describe(r);
+        const note = [r.readOnly && r.owner ? r.owner : "", versionNote(r, all)].filter(Boolean).join(", ");
         const li = listDoc.createElement("li");
         li.className = `measure-list-row${r.id === this.selectedId ? " selected" : ""}`;
         const pick = listDoc.createElement("button");
@@ -1575,7 +1601,7 @@
         const text = listDoc.createElement("span");
         text.className = "measure-list-text";
         const detail = d.lines.join(" · ");
-        text.textContent = `${detail ? `${TOOLS[r.type].label}: ${detail}` : TOOLS[r.type].label}${r.readOnly && r.owner ? ` (${r.owner})` : ""}`;
+        text.textContent = `${detail ? `${TOOLS[r.type].label}: ${detail}` : TOOLS[r.type].label}${note ? ` (${note})` : ""}`;
         pick.appendChild(text);
         li.appendChild(pick);
         if (r.readOnly) {
@@ -1668,8 +1694,9 @@
     // ---- pointer ----
 
     _local(event) {
-      const rect = this.area.getBoundingClientRect();
-      return [event.clientX - rect.left, event.clientY - rect.top];
+      const rect = DV.ownRect(this.area);
+      const at = DV.ownPoint(event, this.doc);
+      return [at.x - rect.left, at.y - rect.top];
     }
 
     // From ViewportController's mousedown: true when a measuring tool took the press.
@@ -1966,6 +1993,8 @@
     toReference,
     newMeasurementId,
     MeasurementStore,
+    versionNote,
+    versionCount,
     makeProjection,
     shapePolylines,
     handlePoints,

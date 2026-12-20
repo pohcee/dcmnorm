@@ -1,0 +1,330 @@
+/**
+ * StudyArrival: what the viewer does while a study is still coming in, for a source that says so (studyState, "studychanged":
+ * src/core/storage/storage-source.js). Without one it isn't made.
+ *
+ *  - A change is applied in two steps. What is wrong on the screen now (an object replaced, withdrawn or removed) goes at
+ *    once, in the event itself, from everything that shows a study (src/viewer/study-views.js). Then, one run at a time per
+ *    study, the metadata is read again where it has something new, and panes, series panel and prefetch take what came. What
+ *    the reader is doing stays: pane contents, position, window, zoom, measurements.
+ *  - Every pane says when its study or its series isn't all there, or has an image that failed (.hud-arrival), with the
+ *    reason and "Try again" (.hud-failure, or beside the pane's own note). The status bar (#arrival-status) and the
+ *    series panel say how far the study has come. The wording comes from here (arrivalText, missingText) and from
+ *    load-status.js.
+ *  - The source is told what the panes show (demand): what of it isn't here is asked of the host.
+ */
+(function (DV, $) {
+
+// What a state (StudySource.studyState's, or one of its series) is called -> {text, title, failed}, or null when all of it is
+// here. what: "Study" | "Series"; of: what is counted. A study whose list isn't complete is incomplete whatever has come.
+function arrivalText(what, state, of = "image") {
+  if (!state) return { text: `${what} incomplete`, title: "", failed: 0 };
+  // An image whose details are only read again is here (renewing): a correction takes nothing back.
+  const here = state.complete + (state.renewing || 0);
+  if (state.done || state.whole) return null;
+  const failed = state.failed ? `, ${state.failed} failed` : "";
+  const images = (n) => `${n} ${of}${n === 1 ? "" : "s"}`;
+  const counted = here < state.total || state.failed ? `${here} of ${images(state.total)}${failed}` : `${images(here)} so far`;
+  const title = [state.failed ? DV.failureLines(state.failures) : "", `Not all ${of}s are here.`].filter(Boolean).join("\n");
+  return { text: `${what} incomplete: ${counted}`, title, failed: state.failed };
+}
+
+// Why an object isn't shown, for where it would be. which: "Image 3 of 8"; state: StudySource.instanceState's; again:
+// the reader can try it again (a button beside the words, which then don't also say that it is tried again). The
+// reason is in plain words; what a decoder said about it is in `state.error.detail`.
+function missingText(which, state, { again = false } = {}) {
+  const kind = state ? state.state : "arriving";
+  if (kind === "removed") return `${which} was removed from the study`;
+  if (kind !== "failed") return `${which} has not arrived yet`;
+  const error = state.error || {};
+  const verb = error.code === "DV_DATA_DAMAGED" ? "shown" : "loaded";
+  return `${which} could not be ${verb}: ${error.message || "it failed"}${error.retrying && !again ? ". Trying again." : ""}`;
+}
+
+class StudyArrival {
+  // studyUid: the opened study. onFirstSeries(entry): it had nothing to lay out until now.
+  constructor({ source, studyStore, grid, seriesPanel, hanging, studyUid, onFirstSeries }) {
+    Object.assign(this, { source, studyStore, grid, seriesPanel, hanging, studyUid, onFirstSeries });
+    this.closed = false;
+    this._states = new Map(); // study uid -> its state, until the next change
+    this._waiting = new Map(); // study uid -> {reload, sops} to apply
+    this._running = new Set();
+    this._applied = new Map(); // study uid -> the end of the latest run
+    DV.studyViews.rereading = this._rereading = (uid, sops, asked) => {
+      if (this._running.has(uid)) return { done: this._applied.get(uid), isKnown: true };
+      return typeof source.changing === "function" ? source.changing(uid, sops, asked) : null;
+    };
+    DV.studyViews.headerVersion = this._headerVersion = (uid, sop) =>
+      (typeof source.headerVersion === "function" ? source.headerVersion(uid, sop) : "");
+    this._positions = new Map(); // pane -> {series, at, direction} of the last look
+    source.on("studychanged", (event) => this._changed(event));
+    this._onDetails = (event) => {
+      if (event.type === "keydown" && event.key !== "Escape") return;
+      this._showDetails(event.type === "click" && $("#arrival-details").prop("hidden"));
+    };
+    $("#arrival-status").on("click keydown", this._onDetails);
+    seriesPanel.seriesTextOf = (uid, series) => this.seriesText(uid, series);
+    seriesPanel.arrivalOf = (uid) => this.stateOf(uid);
+    seriesPanel.loadTextOf = (uid) => DV.loadText(this.stateOf(uid), this.status);
+    seriesPanel.tryAgain = (uid, series) => source.tryAgain(uid, series.seriesInstanceUID);
+    this.status = new DV.LoadStatus({ say: (words) => $("#load-announced").text(words), onConnection: () => this.refresh() });
+    seriesPanel.patientLinesOf = (study) => grid.patientLinesOf(study);
+    const previous = grid.onPanesChanged;
+    grid.onPanesChanged = () => {
+      if (previous) previous();
+      this.panesChanged();
+    };
+  }
+
+  stateOf(studyUid) {
+    const known = this._states.get(studyUid);
+    if (known) return known;
+    const state = this.source.studyState(studyUid);
+    if (state) this._states.set(studyUid, state);
+    return state;
+  }
+
+  // ---- changes ----
+
+  _changed({ studyUid, layout, summary, replaced, reread, arrived, failed }) {
+    if (this.closed) return;
+    this._states.delete(studyUid);
+    if (replaced.size) {
+      this._tell("replaced", { studyUid, sops: replaced });
+      this.studyStore.dropReplacedPictures(replaced);
+    }
+    this.refresh();
+    const waiting = this._waiting.get(studyUid) || { reload: false, sops: new Set() };
+    waiting.reload = waiting.reload || layout || summary || replaced.size > 0 || reread.size > 0;
+    for (const set of [replaced, reread, arrived, failed]) for (const sop of set) waiting.sops.add(sop);
+    this._waiting.set(studyUid, waiting);
+    const isNew = !this._running.has(studyUid);
+    const applied = this._apply(studyUid);
+    if (isNew) this._applied.set(studyUid, applied);
+  }
+
+  async _apply(studyUid) {
+    if (this._running.has(studyUid)) return;
+    this._running.add(studyUid);
+    try {
+      while (!this.closed && this._waiting.has(studyUid)) {
+        const entry = this.studyStore.getEntry(studyUid);
+        // Not asked for by the viewer, or on its way: that answer has it.
+        if (!entry) {
+          this._waiting.delete(studyUid);
+          return;
+        }
+        await entry.loadPromise;
+        const { reload, sops } = this._waiting.get(studyUid);
+        this._waiting.delete(studyUid);
+        if (reload) await this.studyStore.reloadStudyMetadata(studyUid);
+        if (this.closed) return;
+        this._reloaded(entry, reload, sops);
+      }
+    } catch (error) {
+      if (!this.closed) console.warn("[viewer] a change of the study could not be applied", error && error.message ? error.message : error);
+    } finally {
+      this._running.delete(studyUid);
+    }
+  }
+
+  _reloaded(entry, reload, sops) {
+    const studyUid = entry.studyInstanceUID;
+    try {
+      if (reload && this.hanging.protocol) this.hanging.seriesArrived(entry);
+      else if (reload && this.hanging.unlaid && studyUid === this.studyUid && entry.seriesList.length) this.onFirstSeries(entry);
+    } catch (error) {
+      console.error("[viewer] what came could not be hung", error); // what shows the study is told all the same
+    }
+    if (reload && this.onReloaded) this.onReloaded(entry);
+    this.studyStore.enqueueArrived(studyUid, sops);
+    this._tell("reread", { studyUid, sops, entry, metadata: reload });
+    this.refresh();
+  }
+
+  _tell(what, change) {
+    const { grid, seriesPanel, studyStore, source } = this;
+    DV.studyViews.tell(what, { ...change, grid, seriesPanel, studyStore, source });
+  }
+
+  // ---- what is said ----
+
+  // Another series, image or pane: its label, and what it waits for.
+  panesChanged() {
+    if (this.closed) return;
+    this._labelPanes();
+    this._demandSoon();
+  }
+
+  // A pane went to another image, to or from a volume, or has got another overlay: what it waits for is something else.
+  viewChanged() {
+    if (!this.closed) this._demandSoon();
+  }
+
+  refresh() {
+    if (this.closed) return;
+    const state = this.stateOf(this.studyUid);
+    const text = DV.loadText(state, this.status);
+    this._say($("#arrival-status"), text);
+    const isWrong = !!text && (text.failed > 0 || text.kind === "offline");
+    $("#arrival-status").toggleClass("label-danger", !!text && text.failed > 0).toggleClass("label-warning", isWrong && !text.failed).toggleClass("label-default", !isWrong);
+    this.status.tell(state);
+    this._showDetails(!!text && !$("#arrival-details").prop("hidden"));
+    this._labelPanes();
+    this.seriesPanel.refreshArrival();
+    this._demandSoon();
+  }
+
+  // Every failure of the opened study, under the status bar's button.
+  _showDetails(open) {
+    const state = open ? this.stateOf(this.studyUid) : null;
+    const text = state ? DV.loadText(state, this.status) : null;
+    const lines = text ? [text.failed ? DV.failureLines(state.failures, Infinity) : "", "Not all images are here."].filter(Boolean).join("\n") : "";
+    $("#arrival-details").text(lines).prop("hidden", !lines);
+    $("#arrival-status").attr("aria-expanded", String(!!lines));
+  }
+
+  // Of one series: {text, title, failed, reason (why, "" for nothing failed), again (trying again can help), load (for
+  // its line, or null)}, or null when it is all here (the study may not be). One object of many frames is counted in
+  // frames: they can be seen before the object is whole.
+  seriesText(studyUid, series) {
+    const of = this._seriesState(studyUid, series);
+    if (!of || !(of.complete + (of.renewing || 0) < of.total || of.failed)) return null;
+    const counted = this._seriesCount(of, series);
+    if (!counted.text) return null;
+    const reason = of.failed ? DV.failureReason(of.failures) : "";
+    return { ...counted.text, reason, again: of.failures.some((f) => f.again), load: this.status.isOffline ? null : DV.seriesLoad(counted.of) };
+  }
+
+  _seriesState(studyUid, series) {
+    const state = this.stateOf(studyUid);
+    return (state && series && state.series.get(series.seriesInstanceUID)) || null;
+  }
+
+  _seriesCount(of, series) {
+    const image = of.total === 1 && !of.failed ? DV.getSeriesImageInstances(series)[0] : null;
+    const frames = image ? DV.getFrameCountForInstance(image) : 1;
+    if (frames <= 1) return { of, text: arrivalText("Series", of) };
+    let here = 0;
+    for (let i = 0; i < frames; i += 1) if (this.studyStore.imageArrived(image, i)) here += 1;
+    const inFrames = { ...of, complete: Math.min(here, frames - 1), total: frames };
+    return { of: of.renewing ? of : inFrames, text: arrivalText("Series", inFrames, "frame") };
+  }
+
+  _labelPanes() {
+    DV.eachPane(this.grid.controllers, "what is missing", (pane) => {
+      this._say(pane.$root.find(".hud-arrival"), this.paneText(pane));
+      this.labelFailure(pane);
+    });
+  }
+
+  // Why images of the pane's series failed, and "Try again" where that can help: under the pane's note when that is
+  // about the failure (ViewportController._sayNotHere, which asks for this too), else in its corner.
+  labelFailure(pane) {
+    const of = this._seriesState(pane.studyEntry && pane.studyEntry.studyInstanceUID, pane.selectedSeries);
+    const failures = of ? of.failures : [];
+    const isNoted = pane.waitsForImage && pane.$root.find(".viewer-not-here").attr("data-state") === "failed";
+    const selected = isNoted && !pane.mprController.active ? pane.getSelectedImageInstance() : null;
+    const own = selected ? failures.filter((f) => f.sop === selected.sopInstanceUID) : failures;
+    const isNotedAgain = isNoted && (pane.drawAgain || own.some((f) => f.again));
+    const isAgain = failures.some((f) => f.again);
+    pane.$root.find(".viewer-again").prop("hidden", !isNotedAgain);
+    const $line = pane.$root.find(".hud-failure").prop("hidden", !failures.length || (isNoted && (isNotedAgain || !isAgain)));
+    const { number } = failures[0] || {};
+    const reason = failures.length ? `${failures.length === 1 && number ? `Image ${number}: ` : ""}${DV.failureReason(failures)}` : "";
+    const $text = $line.find(".hud-failure-text");
+    if ($text.text() !== reason) $text.text(reason);
+    $text.attr("title", failures.length ? DV.failureLines(failures) : "");
+    $line.find(".hud-again").prop("hidden", !isAgain);
+    pane._sayAlert();
+  }
+
+  // Of a pane: its series where that isn't all here, else its study. An empty pane speaks for the opened study.
+  paneText(pane) {
+    const uid = pane.studyEntry ? pane.studyEntry.studyInstanceUID : this.studyUid;
+    return this.seriesText(uid, pane.selectedSeries) || arrivalText("Study", this.stateOf(uid));
+  }
+
+  _say($label, text) {
+    if ($label.text() !== (text ? text.text : "")) $label.text(text ? text.text : "");
+    $label.attr("title", text ? text.title : "").attr("data-failed", text && text.failed ? "true" : null).prop("hidden", !text);
+  }
+
+  // ---- demand ----
+
+  _demandSoon() {
+    if (!this.closed && typeof this.source.demand === "function") this.source.demand(() => this.shown());
+  }
+
+  // What the panes on the screen show and what comes next, as the source takes it (src/core/storage/demand.js demandOf). The
+  // active pane is the first one; a pane's direction is the way its last image differs from the one before.
+  shown() {
+    const { controllers, activeController } = this.grid;
+    const all = [activeController, ...controllers.filter((c) => c !== activeController)].filter((c) => c && !c.destroyed && c.studyEntry && c.selectedSeries);
+    // Not the ones behind a maximized pane; all of them while the viewer itself is hidden.
+    const seen = all.filter((c) => c.isOnScreen);
+    const panes = seen.length ? seen : all;
+    const pictures = [];
+    for (const entry of this.studyStore.entries.values()) {
+      if (!entry.loaded || !this.seriesPanel.isPanelExpanded(entry.studyInstanceUID)) continue;
+      for (const { representative: picture } of entry.seriesList) {
+        if (!picture || !picture.sopInstanceUID || !this.source.instanceState(entry.studyInstanceUID, picture.sopInstanceUID)) continue;
+        pictures.push({ studyUid: entry.studyInstanceUID, sop: picture.sopInstanceUID, frame: picture.frameIndex || 0, frames: DV.getFrameCountForInstance(picture) });
+      }
+    }
+    return { panes: panes.map((pane) => this._shownIn(pane)), pictures, next: this._nextSeries(panes) };
+  }
+
+  _shownIn(pane) {
+    const { studyInstanceUID } = pane.studyEntry;
+    const series = pane.selectedSeries.seriesInstanceUID;
+    const images = DV.getSeriesImageInstances(pane.selectedSeries).map((image) => ({ sop: image.sopInstanceUID, frames: DV.getFrameCountForInstance(image) }));
+    // A volume, and a slide (its levels and what is in view are known from all of its files), need the whole series.
+    const isWhole = pane.mprController.active || pane.mprController.buildingVolume || pane._slideOwnsPane() || !pane.getSelectedImageInstance();
+    const at = { image: pane.selectedSeriesImageIndex, frame: pane.selectedFrameIndex || 0 };
+    const before = this._positions.get(pane);
+    const isSame = before && before.series === pane.selectedSeries;
+    const went = isSame ? Math.sign(at.image - before.at.image || at.frame - before.at.frame) : 0;
+    const direction = went || (isSame ? before.direction : 1);
+    this._positions.set(pane, { series: pane.selectedSeries, at, direction });
+    const tiles = !isWhole && pane.tileMode && pane.tileMode.active ? pane.tileMode.shownPositions() : [];
+    const shown = isWhole ? [] : tiles.length ? tiles : [at];
+    // Nothing is fused over single images: both series, whole.
+    const overlay = pane._fusion && pane._fusion.overlay;
+    const fused = overlay ? [{ studyUid: studyInstanceUID, series }, { studyUid: overlay.studyEntry.studyInstanceUID, series: overlay.seriesInfo.seriesInstanceUID }] : [];
+    return { studyUid: studyInstanceUID, series, images, shown, direction, fused };
+  }
+
+  // The next series of the active pane's study that no pane shows and that isn't all here.
+  _nextSeries(panes) {
+    const [lead] = panes;
+    if (!lead) return null;
+    const shown = new Set(panes.flatMap((pane) => [pane.selectedSeries, ...(pane._fusion && pane._fusion.overlay ? [pane._fusion.overlay.seriesInfo] : [])]).map((series) => series.seriesInstanceUID));
+    const studyUid = lead.studyEntry.studyInstanceUID;
+    const state = this.stateOf(studyUid);
+    const isHere = ({ seriesInstanceUID }) => {
+      const of = state && state.series.get(seriesInstanceUID);
+      return !of || of.complete >= of.total;
+    };
+    const next = lead.studyEntry.seriesList.slice(lead.seriesIndex + 1).find((series) => !shown.has(series.seriesInstanceUID) && !isHere(series));
+    return next ? { studyUid, series: next.seriesInstanceUID } : null;
+  }
+
+  close() {
+    this.closed = true;
+    if (DV.studyViews.rereading === this._rereading) DV.studyViews.rereading = () => null;
+    if (DV.studyViews.headerVersion === this._headerVersion) DV.studyViews.headerVersion = () => "";
+    this._positions.clear();
+    $("#arrival-status").off("click keydown", this._onDetails);
+    this.status.close();
+    this._say($("#arrival-status"), null);
+    $("#arrival-details, #load-announced").text("");
+    $("#arrival-details").prop("hidden", true);
+    this._states.clear();
+    this._waiting.clear();
+  }
+}
+
+// What other files use.
+Object.assign(DV, { StudyArrival, arrivalText, missingText });
+if (typeof module !== "undefined" && module.exports) module.exports = { StudyArrival, arrivalText, missingText };
+})((globalThis.DV = globalThis.DV || {}), globalThis.DV.$);

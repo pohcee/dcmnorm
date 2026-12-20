@@ -8,7 +8,8 @@ name: Build and release
 #   push of a v*.*.* tag         the same plus the binding builds, then publish: GitHub release,
 #                                crates.io (`dcmnorm`, `dcmnorm-cli`, `dcmtalk` and the
 #                                `dcmnorm-*` library crates), PyPI (`dcmnorm` wheels), npm
-#                                (`dcmnorm` + `@dcmnorm/<platform>`) and Maven Central (`com.pohcee:dcmnorm` + `dcmnorm-natives`,
+#                                (`dcmnorm` + `@dcmnorm/<platform>`, `dcmnorm-wasm`, `dcmnorm-viewer`)
+#                                and Maven Central (`com.pohcee:dcmnorm` + `dcmnorm-natives`,
 #                                plus relocation POMs for the old `dcmnorm-java` names)
 #   workflow_dispatch            run on a ref by hand: builds the bindings too; on a tag ref it
 #                                publishes like a tag push
@@ -21,8 +22,9 @@ name: Build and release
 #
 # Every publishing job needs the tests, the package checks, every CLI build and every binding
 # build to pass. Each registry is switched on by its own repository variable (CRATES_PUBLISH,
-# PYPI_PUBLISH, NPM_PUBLISH, MAVEN_PUBLISH = "true") once its one-time setup is done:
-# packaging/README.md. crates.io, PyPI and npm use Trusted Publishing (OIDC, no token stored);
+# PYPI_PUBLISH, NPM_PUBLISH, MAVEN_PUBLISH = "true") once its one-time setup is done, and
+# dcmnorm-viewer on npm by VIEWER_PUBLISH as well: packaging/README.md. crates.io, PyPI and npm use
+# Trusted Publishing (OIDC, no token stored);
 # Maven Central uses a Central Portal token and a GPG key from secrets.
 
 on:
@@ -823,10 +825,13 @@ jobs:
       - name: Smoke, texture, video and C-FIND matching parity tests
         run: |
           node bindings/wasm/test/smoke.mjs
+          node bindings/wasm/test/registration.mjs
           node bindings/wasm/test/texture-parity.mjs
           node bindings/wasm/test/video-parity.mjs
           node bindings/wasm/test/movie-parity.mjs
           node bindings/wasm/test/find-matches-parity.mjs
+          node bindings/wasm/test/registration-parity.mjs
+          node bindings/wasm/test/frames-prefix.mjs
 
       - name: Install the independent DICOMDIR readers (pydicom, dcmtk)
         run: |
@@ -983,6 +988,7 @@ jobs:
         run: |
           set -euo pipefail
           node bindings/wasm/test/smoke.mjs
+          node bindings/wasm/test/registration.mjs
 
       - name: Package WASM release archive
         shell: bash
@@ -1058,6 +1064,42 @@ jobs:
         with:
           path: _site
 
+  build-viewer:
+    name: Viewer (npm package)
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
+    needs: [build-wasm]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Download the WASM package
+        uses: actions/download-artifact@v8
+        with:
+          name: wasm-pkg
+          path: bindings/wasm/pkg
+
+      - name: Build and check the package
+        working-directory: viewer
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run sync-wasm
+          node --test test/package-build.test.js
+          npm run build:package
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v7
+        with:
+          name: viewer-pkg
+          path: viewer/dist/package/**
+          if-no-files-found: error
+
   # --- Publish ----------------------------------------------------------------------------------
 
   github-release:
@@ -1110,12 +1152,32 @@ jobs:
           # grep -q would exit at the first match and fail tar with a write error under pipefail
           tar -tzf dist/linux.dcmnorm.tar.gz | grep -x './gemini-extension.json' > /dev/null
 
+      - name: Say how to install a pre-release
+        # npm has it under the `next` dist-tag (the npm jobs). Before the generated notes of the release.
+        if: contains(github.ref_name, '-')
+        run: |
+          cat > prerelease-notes.md <<'EOF'
+          This is a pre-release. On npm it has the `next` tag, so it has to be asked for:
+
+          ```bash
+          npm i dcmnorm-viewer@next
+          npm i dcmnorm@next
+          npm i dcmnorm-wasm@next
+          ```
+
+          It isn't on Maven Central.
+          EOF
+
       - name: Create GitHub release
         # Archives and .deb packages (each with a .sha256), versioned and "latest" names, the
         # Gemini CLI extension archives and the binding artifacts. The CLI-only wheels go to PyPI.
+        # A tag with "-" (v0.32.0-rc.1) is a pre-release: marked so on GitHub and never "Latest".
         uses: softprops/action-gh-release@v3
         with:
           generate_release_notes: true
+          body_path: ${{ contains(github.ref_name, '-') && 'prerelease-notes.md' || '' }}
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          make_latest: ${{ !contains(github.ref_name, '-') }}
           files: |
             dist/*.tar.gz
             dist/*.zip
@@ -1253,9 +1315,56 @@ jobs:
           case "$version" in *-*) tag=next ;; esac
           npm publish --provenance --access public --tag "$tag"
 
+  # Not in any other job's `needs:`, and neither is build-viewer: whatever is wrong with the viewer's package, the
+  # others and the site are published.
+  npm-viewer:
+    name: Publish the viewer to npm
+    if: startsWith(github.ref, 'refs/tags/') && vars.NPM_PUBLISH == 'true' && vars.VIEWER_PUBLISH == 'true'
+    needs: [npm, build-viewer]
+    runs-on: ubuntu-24.04
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/dcmnorm-viewer
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      - name: Update npm
+        # Trusted Publishing (OIDC) needs npm 11.5.1 or newer.
+        run: npm install -g npm@^11.5.1 && npm --version
+
+      - name: Download the viewer package
+        uses: actions/download-artifact@v8
+        with:
+          name: viewer-pkg
+          path: viewer-package
+
+      - name: Publish dcmnorm-viewer
+        working-directory: viewer-package
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          name=$(node -p "require('./package.json').name")
+          version=$(node -p "require('./package.json').version")
+          if npm view "$name@$version" version > /dev/null 2>&1; then
+            echo "$name@$version is already published"
+            exit 0
+          fi
+          tag=latest
+          case "$version" in *-*) tag=next ;; esac
+          npm publish --provenance --access public --tag "$tag"
+
   maven:
     name: Publish to Maven Central
-    if: startsWith(github.ref, 'refs/tags/') && vars.MAVEN_PUBLISH == 'true'
+    # Not for a tag with "-": Central has no pre-releases, so one would be the newest version there. No job needs this one.
+    if: startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-') && vars.MAVEN_PUBLISH == 'true'
     needs: [test, packages, crates, cli, macos, build-node, build-python, build-java]
     runs-on: ubuntu-24.04
     environment:
@@ -1377,8 +1486,9 @@ jobs:
     # The Claude plugin directory tracks the claude-plugin branch (plugin/ only; the repository is
     # over its download size limit). Point it at this release's plugin/, whose version pins
     # release-tag.sh just set; see scripts/update-plugin-branch.sh. The skill installs that
-    # version from PyPI, so this waits for everything PyPI publishing waits for.
-    if: startsWith(github.ref, 'refs/tags/')
+    # version from PyPI, so this waits for everything PyPI publishing waits for. A pre-release
+    # tag (with "-") leaves the branch where it is.
+    if: startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-')
     needs: [test, packages, crates, cli, macos, build-node, build-python, build-java]
     runs-on: ubuntu-24.04
     permissions:
@@ -1398,7 +1508,10 @@ jobs:
 
   deploy-wasm-demo:
     name: Deploy WASM demo site to GitHub Pages
-    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+    # Not for a pre-release tag (with "-"): the site keeps the last release.
+    if: >-
+      (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch')
+      && !(startsWith(github.ref, 'refs/tags/') && contains(github.ref_name, '-'))
     needs: [build-wasm]
     runs-on: ubuntu-24.04
     permissions:

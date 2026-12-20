@@ -736,11 +736,13 @@ test("frame op without a frame index: the no-span path, wholeRead and LOCAL_FILE
   assert.equal(rgb.sampleFormat, "rgb8");
 });
 
-test("frame op without a frame index: the file's reads are timed in readMs, not decodeMs", async () => {
+test("frame op without a frame index: the file's reads are timed in readMs, not decodeMs", async (t) => {
   const mr = files.find((f) => f.path === "DISC/DICOM/A1S2/I1").bytes;
   const env = F.memEnv(wasm);
   const SLOW_MS = 40;
-  const pause = new Int32Array(new SharedArrayBuffer(4));
+  // A clock that only the slow read moves: what is timed doesn't hang on how busy the machine is.
+  let clock = 1000;
+  t.mock.method(performance, "now", () => clock);
   let reads = 0;
   const handler = frameHandler({
     syncSource: (readable) => {
@@ -749,7 +751,7 @@ test("frame op without a frame index: the file's reads are timed in readMs, not 
         size: source.size,
         read: (offset, length) => {
           reads += 1;
-          if (reads === 1) Atomics.wait(pause, 0, 0, SLOW_MS); // a slow disk: the first read takes SLOW_MS
+          if (reads === 1) clock += SLOW_MS; // a slow disk: the first read takes SLOW_MS
           return source.read(offset, length);
         },
       };
@@ -758,9 +760,8 @@ test("frame op without a frame index: the file's reads are timed in readMs, not 
   const msg = { file: { id: "m", readable: { kind: "bytes", bytes: mr }, size: mr.length }, frameIndex: 1, span: null, pixel: null, values: null, output: "texture", icc: "apply", pixelDataOffset: -1 };
   const { result } = await handler.handle("frame", msg);
   assert.ok(reads > 0);
-  assert.ok(result.readMs >= SLOW_MS * 0.9, `readMs ${result.readMs}`);
   // The read time is not counted twice: decodeMs holds the export alone.
-  assert.ok(result.decodeMs < SLOW_MS * 0.9, `decodeMs ${result.decodeMs}`);
+  assert.deepEqual([result.readMs, result.decodeMs], [SLOW_MS, 0]);
 
   // The legacy route with a span: its header read (for singleFrameObject) is timed in readMs too.
   const lut = F.repoFile("modality_lut_sequence.dcm");
@@ -771,7 +772,7 @@ test("frame op without a frame index: the file's reads are timed in readMs, not 
       return {
         size: source.size,
         read: (offset, length) => {
-          if (offset === 0) Atomics.wait(pause, 0, 0, SLOW_MS); // the header read is the slow one
+          if (offset === 0) clock += SLOW_MS; // the header read is the slow one
           return source.read(offset, length);
         },
       };
@@ -779,8 +780,7 @@ test("frame op without a frame index: the file's reads are timed in readMs, not 
   });
   const legacy = (await legacyHandler.handle("frame", legacyMsg)).result;
   assert.equal(legacy.route, "legacy");
-  assert.ok(legacy.readMs >= SLOW_MS * 0.9, `legacy readMs ${legacy.readMs}`);
-  assert.ok(legacy.decodeMs < SLOW_MS * 0.9, `legacy decodeMs ${legacy.decodeMs}`);
+  assert.deepEqual([legacy.readMs, legacy.decodeMs], [SLOW_MS, 0]);
 });
 
 test("frame op: a bad span is FRAME_SPAN_INVALID; a codestream mismatch retries on the legacy route", async () => {
@@ -870,31 +870,12 @@ async function openLoggedAlpha(opts) {
 }
 
 const MR = { studyInstanceUID: "1.2.826.0.1.3680043.10.1512.1", sopInstanceUID: A1("2.1") }; // F.STUDY_A1 (F loads in test.before)
-// The 3-frame MR as RLE Lossless (the wasm build has no RLE encoder): literal runs only, one segment per byte plane
-// (high bytes, then low), one fragment per frame.
-function rleMultiframe() {
+// The 3-frame MR as RLE Lossless (the wasm build has no RLE encoder).
+async function rleMultiframe() {
+  const { rleFragments } = await import("../src/testing/synthetic.js");
   const document = wasm.datasetRead(bytesOf(A1("2.1")));
   const raw = Uint8Array.from(document.dataset.find((e) => e.tag === 0x7fe00010).value);
-  const frameBytes = 24 * 20 * 2;
-  const literal = (plane) => {
-    const out = [];
-    for (let at = 0; at < plane.length; at += 128) {
-      const run = plane.subarray(at, Math.min(plane.length, at + 128));
-      out.push(run.length - 1, ...run);
-    }
-    if (out.length % 2) out.push(0x80); // pad: a no-op packet
-    return out;
-  };
-  const fragments = [0, 1, 2].map((k) => {
-    const frame = raw.subarray(k * frameBytes, (k + 1) * frameBytes);
-    const high = literal(frame.filter((_, i) => i % 2 === 1));
-    const low = literal(frame.filter((_, i) => i % 2 === 0));
-    const header = new Uint32Array(16);
-    header[0] = 2;
-    header[1] = 64;
-    header[2] = 64 + high.length;
-    return Uint8Array.from([...new Uint8Array(header.buffer), ...high, ...low]);
-  });
+  const fragments = rleFragments(raw, 24 * 20 * 2);
   const dataset = document.dataset.map((e) => (e.tag === 0x7fe00010 ? { tag: e.tag, vr: "OB", value: { offsetTable: [], fragments } } : e));
   return wasm.datasetWrite({ transferSyntaxUid: "1.2.840.10008.1.2.5", pixelDataElementOffset: null, fileMeta: [], dataset }, {});
 }
@@ -909,7 +890,7 @@ const TRANSCODES = [
 
 test("imageTexture equals the old export", async () => {
   for (const [name, ts] of TRANSCODES) {
-    const bytes = name === "RLE" ? rleMultiframe() : F.transcodedMultiframe(wasm, ts);
+    const bytes = name === "RLE" ? await rleMultiframe() : F.transcodedMultiframe(wasm, ts);
     const { source, log } = openLogged([{ path: "MR/I1", bytes }]);
     await source.ready;
     for (const k of [0, 1, 2]) {
@@ -1271,6 +1252,7 @@ test("pool: a queued job's priority can be raised", async () => {
         },
       }),
   });
+  await pool.started;
   const block = pool.run("x", { tag: "block" }, { priority: "texture" });
   const background = pool.run("x", { tag: "background" }, { priority: "background" });
   const texture = pool.run("x", { tag: "texture" }, { priority: "texture" });

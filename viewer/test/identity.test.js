@@ -24,7 +24,7 @@ function fakeDoc(act) {
       fire: (t, ev) => handlers[t] && handlers[t](ev || {}),
     });
   };
-  ["dv-identity-modal", "dv-identity-name", "dv-identity-save", "dv-identity-cancel"].forEach(make);
+  ["dv-identity-modal", "dv-identity-name", "dv-identity-note", "dv-identity-save", "dv-identity-cancel"].forEach(make);
   const modal = els["dv-identity-modal"];
   Object.defineProperty(modal.style, "display", { get: () => modal._d, set: (v) => { modal._d = v; if (v === "block") Promise.resolve().then(() => act(els)); } });
   return { getElementById: (id) => els[id] || null, els };
@@ -112,4 +112,25 @@ test("local identity over a storage getter: looked up on use; a getter that thro
   blocked = false;
   id.set("Bo");
   assert.deepEqual(id.current(), { name: "Bo" });
+});
+
+test("ensure: an identity that can say why it has no name says it in the dialog, and only then", async () => {
+  const give = (els) => {
+    els["dv-identity-name"].value = "Ana";
+    els["dv-identity-save"].fire("click");
+  };
+  const doc = fakeDoc(give);
+  await DVIdentity.ensure({ current: () => null, note: () => "Nobody is signed in" }, { doc });
+  assert.equal(doc.els["dv-identity-note"].textContent, "Nobody is signed in");
+  assert.equal(doc.els["dv-identity-note"].hidden, false);
+  await DVIdentity.ensure({ current: () => null }, { doc });
+  assert.equal(doc.els["dv-identity-note"].textContent, "");
+  assert.equal(doc.els["dv-identity-note"].hidden, true);
+});
+
+test("dismiss: the open dialog ends as a cancelled one; without one it does nothing", async () => {
+  const doc = fakeDoc(() => DVIdentity.dismiss());
+  await assert.rejects(DVIdentity.ensure(DVIdentity.local(memStorage()), { doc }), (e) => e.name === "AbortError");
+  assert.equal(doc.els["dv-identity-modal"].style.display, "none");
+  DVIdentity.dismiss();
 });

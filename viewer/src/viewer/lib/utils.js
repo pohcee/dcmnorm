@@ -2,6 +2,7 @@
 // escapeHtml / escapeAttr). Only what the viewer calls: the query
 // parameters, the GPU-path decision and display-quality helpers, and the permission check. A host's session, API,
 // render-server, portal-state and form helpers are not part of this viewer.
+(function (DV) {
 
 // The page's query parameters (?coldstart, ?render=client|server, ...): name -> decoded value (undefined for a bare name).
 function getUrlParameters() {
@@ -128,105 +129,22 @@ function isLossyTransferSyntax(transferSyntaxUid) {
 // path). Every other lossy transfer syntax below still needs a real decode somewhere.
 var JPEG_BASELINE_TRANSFER_SYNTAX_UID = "1.2.840.10008.1.2.4.50";
 
-// Tooltip-only human-readable names for LOSSY_TRANSFER_SYNTAX_UIDS above, copied from that set's
-// own inline comments - NOT a general DICOM UID dictionary (dcmnorm-dictionary/src/uids.rs has
-// one, but it's Rust-only and not worth a new client/server round trip just for HUD text). Keep
-// this in sync with LOSSY_TRANSFER_SYNTAX_UIDS by hand - both live in the same file/section.
-var LOSSY_TRANSFER_SYNTAX_DESCRIPTIONS = {
-  "1.2.840.10008.1.2.4.50": "JPEG Baseline (Process 1)",
-  "1.2.840.10008.1.2.4.51": "JPEG Extended (Process 2 & 4)",
-  "1.2.840.10008.1.2.4.81": "JPEG-LS Near-lossless",
-  "1.2.840.10008.1.2.4.91": "JPEG 2000 (lossy)",
-  "1.2.840.10008.1.2.4.93": "JPEG 2000 Part 2 Multi-component (lossy)",
-  "1.2.840.10008.1.2.4.100": "MPEG2 Main Profile / Main Level",
-  "1.2.840.10008.1.2.4.101": "MPEG2 Main Profile / High Level",
-  "1.2.840.10008.1.2.4.102": "MPEG-4 AVC/H.264 High Profile",
-  "1.2.840.10008.1.2.4.103": "MPEG-4 AVC/H.264 BD-compatible High Profile",
-  "1.2.840.10008.1.2.4.104": "MPEG-4 AVC/H.264 High Profile for 2D Video",
-  "1.2.840.10008.1.2.4.105": "MPEG-4 AVC/H.264 High Profile for 3D Video",
-  "1.2.840.10008.1.2.4.106": "MPEG-4 AVC/H.264 Stereo High Profile",
-  "1.2.840.10008.1.2.4.107": "HEVC/H.265 Main Profile",
-  "1.2.840.10008.1.2.4.108": "HEVC/H.265 Main 10 Profile",
-  "1.2.840.10008.1.2.4.203": "High-Throughput JPEG 2000 (lossy)",
-};
-
-function describeTransferSyntax(uid) {
-  const normalized = String(uid || "").trim();
-  return LOSSY_TRANSFER_SYNTAX_DESCRIPTIONS[normalized] || normalized || "unknown";
-}
-
-// Combines every lossy/lossless signal the viewer has into the one compact HUD status a
-// radiologist actually needs (see decision #10) - checked in priority order, most-lossy first,
-// since e.g. a lossy SOURCE stays lossy regardless of how faithfully the texture pipeline
-// transports what's left of it. `mode` is "client" (GPU texture path) or "server" (fallback
-// per-frame JPEG path, always lossy/8-bit by construction - see studies.mprReformat/
-// studies.render). Returns { label, detail, className, title } for direct HUD rendering.
-// Badge text is intentionally a small fixed set of short, constant-length-ish tokens (not
-// free-form prose) so the HUD badge can use a fixed CSS width - it sits in a right-anchored
-// corner, and text-length-driven resizing was visibly distracting during rapid updates (e.g.
-// scrolling through a slice stack). The pipeline prefix (GPU/SRV) disambiguates the one case
-// where quality alone doesn't say which path rendered it: a lossy-source image reads "LOSSY" on
-// both pipelines, since neither can recover detail already discarded at the source.
-function classifyDisplayQuality({ mode, lossless, downsampled, sourceIsLossy, sourceTransferSyntaxUid, passthrough }) {
-  // const pipeline = mode === "server" ? "SRV" : "GPU";
-  // Normalized/carried through on every returned object below - lets a caller (e.g.
-  // ViewportController.isWindowLevelToolAvailable, which gates interactive W/L on NOT being
-  // server mode - a per-tick studies.render round trip is too slow to drag) branch on the same
-  // mode this function itself already resolved, instead of re-deriving it or matching display text.
-  const resolvedMode = mode === "server" ? "server" : "client";
-  // Checked BEFORE the mode branch (unlike before, when mode==="server" returned unconditionally
-  // without ever looking at sourceIsLossy) - a lossy SOURCE stays lossy no matter which pipeline
-  // rendered it, so both the server-JPEG path and the GPU-texture path must show the same "can
-  // never be better" badge instead of the server path always claiming a generic reducible
-  // "8-BIT" quality that a lossless-source image would eventually still upgrade past.
-  if (sourceIsLossy) {
-    return {
-      text: `LOSSY (SRC)`,
-      className: "hud-quality-lossy",
-      title: passthrough
-        ? `Native ${describeTransferSyntax(sourceTransferSyntaxUid)} - delivered unmodified at full source resolution, no server-side decode/re-encode`
-        : `Source transfer syntax: ${describeTransferSyntax(sourceTransferSyntaxUid)} (lossy)`,
-      mode: resolvedMode,
-      // finalQuality (all branches): nothing better will ever replace what's on screen - viewer
-      // metrics' "first lossless" milestone. A lossy source is final once it's shown without a
-      // server re-encode (GPU texture or byte-for-byte passthrough).
-      finalQuality: resolvedMode === "client" || !!passthrough,
-    };
-  }
-  if (mode === "server") {
-    return {
-      text: `LOSSY (8-BIT)`,
-      className: "hud-quality-lossy",
-      title: "8-bit windowed JPEG",
-      mode: resolvedMode,
-      finalQuality: false,
-    };
-  }
-  if (!lossless) {
-    return {
-      text: `LOSSY (QUANT)`,
-      className: "hud-quality-lossy",
-      title: "Bounded-error quantization (non-integer source values)",
-      mode: resolvedMode,
-      finalQuality: true,
-    };
-  }
-  if (downsampled) {
-    return {
-      text: `LOSSLESS (LO-RES)`,
-      className: "hud-quality-lossless",
-      title: "Lossless, reduced resolution (progressive load or capability-clamped)",
-      mode: resolvedMode,
-      finalQuality: false,
-    };
-  }
-  return {
-    text: `LOSSLESS`,
-    className: "hud-quality-lossless",
-    title: "Lossless, full resolution",
-    mode: resolvedMode,
-    finalQuality: true,
-  };
+// What kind of picture a pane shows: {picture, mode, finalQuality}. Nothing of it is written on the image; the pane has
+// `picture` as an attribute (ViewportController.updateQualityHud):
+//   "compressed"  the source itself lost something when it was compressed, whichever way it is drawn
+//   "rendered"    an 8-bit windowed JPEG that the source made (mode "server")
+//   "rounded"     pixel values that were quantized within a bound (non-integer source values)
+//   "reduced"     every value as stored, in a lower resolution (a progressive load, or what the GPU takes)
+//   "full"        every value as stored, in full resolution
+// mode: "server" or "client" (drawn from a GPU texture), which ViewportController.isWindowLevelToolAvailable goes by.
+// finalQuality: nothing better will replace what is on the screen (a host's metrics).
+function classifyDisplayQuality({ mode, lossless, downsampled, sourceIsLossy, passthrough }) {
+  const isServer = mode === "server";
+  const told = (picture, finalQuality) => ({ picture, mode: isServer ? "server" : "client", finalQuality });
+  if (sourceIsLossy) return told("compressed", !isServer || !!passthrough);
+  if (isServer) return told("rendered", false);
+  if (!lossless) return told("rounded", true);
+  return downsampled ? told("reduced", false) : told("full", true);
 }
 
 // ---- Permissions ----
@@ -241,7 +159,7 @@ var LEGACY_NON_ADMIN_PERMISSIONS = [
 
 // `cfg` defaults to the page's global `clientConfig` (pages that keep it in a local pass it).
 function hasPerm(perm, cfg) {
-  var c = cfg !== undefined ? cfg : typeof window !== "undefined" ? window.clientConfig : undefined;
+  var c = cfg !== undefined ? cfg : typeof window !== "undefined" ? DV.clientConfig : undefined;
   if (!c || typeof perm !== "string") return false;
   if (Array.isArray(c.Permissions)) return c.Permissions.indexOf(perm) >= 0;
   if (c.Admin) return true;
@@ -252,3 +170,8 @@ function hasPerm(perm, cfg) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = { hasPerm: hasPerm, getUrlParameters: getUrlParameters, classifyDisplayQuality: classifyDisplayQuality, isLossyTransferSyntax: isLossyTransferSyntax };
 }
+
+// What other files use.
+Object.assign(DV, { getUrlParameters, probeGpuTextureCapabilities, getGpuRenderModeOverride, resolveGpuRenderMode,
+  isLossyTransferSyntax, JPEG_BASELINE_TRANSFER_SYNTAX_UID, classifyDisplayQuality, hasPerm });
+})((globalThis.DV = globalThis.DV || {}));

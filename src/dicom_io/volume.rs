@@ -379,6 +379,21 @@ fn vectors_close(a: Vec3, b: Vec3, tolerance: f64) -> bool {
     norm3(sub3(a, b)) <= tolerance
 }
 
+/// A multi-valued DS without the empty values after its last one.
+fn without_trailing_empty(text: &str) -> &str {
+    text.trim_end_matches(|c: char| c == '\\' || c.is_whitespace())
+}
+
+/// The numbers of a multi-valued DS, or `None` when one of them isn't a finite number: leaving
+/// that one out would shift the others into its place. Empty values at the end shift nothing.
+fn parse_numbers(text: &str) -> Option<Vec<f64>> {
+    without_trailing_empty(text)
+        .split('\\')
+        .map(|part| part.trim().parse::<f64>().ok().filter(|v| v.is_finite()))
+        .collect()
+}
+
+/// An attribute's numbers; with one that can't be read the attribute counts as missing.
 fn read_multi_f64(
     object: &DefaultDicomObject,
     tag: Tag,
@@ -390,14 +405,24 @@ fn read_multi_f64(
     let text = element
         .to_str()
         .map_err(|_| VolumeError::MissingGeometry(attribute))?;
-    let values: Vec<f64> = text
-        .split('\\')
-        .filter_map(|part| part.trim().parse::<f64>().ok())
-        .collect();
-    if values.is_empty() {
-        return Err(VolumeError::MissingGeometry(attribute));
+    parse_numbers(&text).ok_or(VolumeError::MissingGeometry(attribute))
+}
+
+/// Whether `object` has `tag` with a value, readable or not.
+fn has_value(object: &dcmnorm_object::InMemDicomObject, tag: Tag) -> bool {
+    object.get(tag).is_some_and(|element| {
+        !element
+            .to_str()
+            .is_ok_and(|text| without_trailing_empty(&text).is_empty())
+    })
+}
+
+/// `PixelSpacing`'s `(row, column)` spacing, of finite numbers: two above 0.
+fn checked_spacing(values: &[f64]) -> Result<(f64, f64), VolumeError> {
+    match *values {
+        [row, col, ..] if row > 0.0 && col > 0.0 => Ok((row, col)),
+        _ => Err(VolumeError::MissingGeometry("PixelSpacing")),
     }
-    Ok(values)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -431,11 +456,11 @@ fn read_position(object: &DefaultDicomObject) -> Result<Vec3, VolumeError> {
 /// left implicit.
 #[cfg(not(target_arch = "wasm32"))]
 fn read_pixel_spacing(object: &DefaultDicomObject) -> Result<(f64, f64), VolumeError> {
-    let values = read_multi_f64(object, tags::PIXEL_SPACING, "PixelSpacing")?;
-    if values.len() < 2 {
-        return Err(VolumeError::MissingGeometry("PixelSpacing"));
-    }
-    Ok((values[0], values[1]))
+    checked_spacing(&read_multi_f64(
+        object,
+        tags::PIXEL_SPACING,
+        "PixelSpacing",
+    )?)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -726,13 +751,19 @@ fn functional_group_item(
         .or_else(|| lookup(tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE, 0))
 }
 
-fn multi_f64_in(item: &dcmnorm_object::InMemDicomObject, tag: Tag) -> Option<Vec<f64>> {
-    let text = item.get(tag)?.to_str().ok()?;
-    let values: Vec<f64> = text
-        .split('\\')
-        .filter_map(|part| part.trim().parse::<f64>().ok())
-        .collect();
-    (!values.is_empty()).then_some(values)
+/// `read_multi_f64` in a functional group's item: `None` when it has no value there.
+fn multi_f64_in(
+    item: &dcmnorm_object::InMemDicomObject,
+    tag: Tag,
+    attribute: &'static str,
+) -> Result<Option<Vec<f64>>, VolumeError> {
+    if !has_value(item, tag) {
+        return Ok(None);
+    }
+    item.get(tag)
+        .and_then(|element| parse_numbers(&element.to_str().ok()?))
+        .map(Some)
+        .ok_or(VolumeError::MissingGeometry(attribute))
 }
 
 /// Geometry of one frame: the Plane Position / Plane Orientation / Pixel Measures functional
@@ -742,14 +773,15 @@ pub(crate) fn frame_geometry(
     object: &DefaultDicomObject,
     frame_index: usize,
 ) -> Result<(Vec3, Vec3, Vec3, f64, f64), VolumeError> {
-    let from_group = |sequence: Tag, tag: Tag| {
+    let from_group = |sequence: Tag, tag: Tag, attribute: &'static str| {
         functional_group_item(object, frame_index, sequence)
-            .and_then(|item| multi_f64_in(item, tag))
+            .map_or(Ok(None), |item| multi_f64_in(item, tag, attribute))
     };
     let orientation = match from_group(
         tags::PLANE_ORIENTATION_SEQUENCE,
         tags::IMAGE_ORIENTATION_PATIENT,
-    ) {
+        "ImageOrientationPatient",
+    )? {
         Some(values) => values,
         None => read_multi_f64(
             object,
@@ -763,7 +795,11 @@ pub(crate) fn frame_geometry(
     let row_vector = normalize3([orientation[0], orientation[1], orientation[2]]);
     let col_vector = normalize3([orientation[3], orientation[4], orientation[5]]);
 
-    let position = match from_group(tags::PLANE_POSITION_SEQUENCE, tags::IMAGE_POSITION_PATIENT) {
+    let position = match from_group(
+        tags::PLANE_POSITION_SEQUENCE,
+        tags::IMAGE_POSITION_PATIENT,
+        "ImagePositionPatient",
+    )? {
         Some(values) => {
             if values.len() < 3 {
                 return Err(VolumeError::MissingGeometry("ImagePositionPatient"));
@@ -779,42 +815,48 @@ pub(crate) fn frame_geometry(
             let base = [base_values[0], base_values[1], base_values[2]];
             if number_of_frames(object) > 1 {
                 let normal = normalize3(cross3(row_vector, col_vector));
-                if let Ok(offsets) = read_multi_f64(
-                    object,
-                    tags::GRID_FRAME_OFFSET_VECTOR,
-                    "GridFrameOffsetVector",
-                ) {
-                    if let Some(&offset_mm) = offsets.get(frame_index) {
-                        add3(base, scale3(normal, offset_mm))
-                    } else {
-                        base
+                // Only an attribute that isn't there is passed over: one that can't be read would
+                // put the frames in the wrong place without a word.
+                let offset_mm = if has_value(object, tags::GRID_FRAME_OFFSET_VECTOR) {
+                    let attribute = "GridFrameOffsetVector";
+                    let offsets =
+                        read_multi_f64(object, tags::GRID_FRAME_OFFSET_VECTOR, attribute)?;
+                    if offsets.len() != number_of_frames(object) {
+                        return Err(VolumeError::MissingGeometry(attribute));
                     }
-                } else if let Ok(spacings) =
-                    read_multi_f64(object, tags::SPACING_BETWEEN_SLICES, "SpacingBetweenSlices")
-                {
-                    if let Some(&spacing_mm) =
-                        spacings.first().filter(|v| v.is_finite() && **v != 0.0)
-                    {
-                        add3(base, scale3(normal, spacing_mm * frame_index as f64))
-                    } else {
-                        base
-                    }
+                    offsets[frame_index]
+                } else if has_value(object, tags::SPACING_BETWEEN_SLICES) {
+                    let spacings = read_multi_f64(
+                        object,
+                        tags::SPACING_BETWEEN_SLICES,
+                        "SpacingBetweenSlices",
+                    )?;
+                    spacings[0] * frame_index as f64
                 } else {
-                    base
-                }
+                    0.0
+                };
+                add3(base, scale3(normal, offset_mm))
             } else {
                 base
             }
         }
     };
-    let spacing = match from_group(tags::PIXEL_MEASURES_SEQUENCE, tags::PIXEL_SPACING) {
+    let spacing = match from_group(
+        tags::PIXEL_MEASURES_SEQUENCE,
+        tags::PIXEL_SPACING,
+        "PixelSpacing",
+    )? {
         Some(values) => values,
         None => read_multi_f64(object, tags::PIXEL_SPACING, "PixelSpacing")?,
     };
-    if spacing.len() < 2 {
-        return Err(VolumeError::MissingGeometry("PixelSpacing"));
-    }
-    Ok((row_vector, col_vector, position, spacing[0], spacing[1]))
+    let (row_spacing_mm, col_spacing_mm) = checked_spacing(&spacing)?;
+    Ok((
+        row_vector,
+        col_vector,
+        position,
+        row_spacing_mm,
+        col_spacing_mm,
+    ))
 }
 
 pub(crate) struct FrameSource {
@@ -835,6 +877,39 @@ pub(crate) struct FileHeader {
     frame_of_reference_uid: Option<String>,
     series_instance_uid: Option<String>,
     study_instance_uid: Option<String>,
+}
+
+impl FileHeader {
+    /// The header of slices whose geometry is already known, one frame per position.
+    pub(crate) fn from_positions(
+        (rows, cols): (u16, u16),
+        (row_vector, col_vector): (Vec3, Vec3),
+        positions: &[Vec3],
+        (row_spacing_mm, col_spacing_mm): (f64, f64),
+    ) -> Self {
+        let (row_vector, col_vector) = (normalize3(row_vector), normalize3(col_vector));
+        Self {
+            frames: positions
+                .iter()
+                .enumerate()
+                .map(|(frame, &position)| FrameSource {
+                    file: 0,
+                    frame,
+                    row_vector,
+                    col_vector,
+                    position,
+                    row_spacing_mm,
+                    col_spacing_mm,
+                })
+                .collect(),
+            rows,
+            cols,
+            modality: None,
+            frame_of_reference_uid: None,
+            series_instance_uid: None,
+            study_instance_uid: None,
+        }
+    }
 }
 
 pub(crate) fn extract_file_header(
@@ -1286,8 +1361,25 @@ pub(crate) struct DeshearGrid {
     gantry_tilt_deg: f64,
     start_u: f64,
     start_v: f64,
-    new_cols: usize,
-    new_rows: usize,
+    pub(crate) new_cols: usize,
+    pub(crate) new_rows: usize,
+}
+
+impl DeshearGrid {
+    /// Gives `volume` the grid's geometry; its samples are the caller's.
+    pub(crate) fn apply(&self, volume: &mut Volume) {
+        volume.origin = add3(
+            add3(
+                volume.origin,
+                scale3(volume.row_vector, self.start_u * volume.col_spacing_mm),
+            ),
+            scale3(volume.col_vector, self.start_v * volume.row_spacing_mm),
+        );
+        volume.gantry_tilt_deg = self.gantry_tilt_deg;
+        volume.cols = self.new_cols as u32;
+        volume.rows = self.new_rows as u32;
+        volume.desheared = true;
+    }
 }
 
 /// `deshear_if_needed`'s grid, from the geometry alone (`volume.samples` is not read): `None`
@@ -1330,9 +1422,10 @@ pub(crate) fn deshear_grid(
     // slice still lands on exact pixel centres) and ends past the largest one.
     let start_u = min_du.floor();
     let start_v = min_dv.floor();
-    let new_cols = old_cols + (max_du.ceil() - start_u) as usize;
-    let new_rows = old_rows + (max_dv.ceil() - start_v) as usize;
-    if (new_cols * new_rows) as f64 > MAX_DESHEAR_PLANE_GROWTH * (old_cols * old_rows) as f64
+    let new_cols = old_cols.saturating_add((max_du.ceil() - start_u) as usize);
+    let new_rows = old_rows.saturating_add((max_dv.ceil() - start_v) as usize);
+    let plane = |cols: usize, rows: usize| cols as f64 * rows as f64;
+    if plane(new_cols, new_rows) > MAX_DESHEAR_PLANE_GROWTH * plane(old_cols, old_rows)
         || new_cols > u16::MAX as usize
         || new_rows > u16::MAX as usize
     {
@@ -1369,14 +1462,13 @@ pub(crate) fn deshear_if_needed(
         return Ok(());
     };
     let DeshearGrid {
-        offsets,
-        gantry_tilt_deg,
+        ref offsets,
         start_u,
         start_v,
         new_cols,
         new_rows,
+        ..
     } = grid;
-    volume.gantry_tilt_deg = gantry_tilt_deg;
     let n = positions.len();
     let old_cols = volume.cols as usize;
     let old_rows = volume.rows as usize;
@@ -1430,17 +1522,8 @@ pub(crate) fn deshear_if_needed(
         .enumerate()
         .for_each(deshear_slice);
 
-    volume.origin = add3(
-        add3(
-            volume.origin,
-            scale3(volume.row_vector, start_u * volume.col_spacing_mm),
-        ),
-        scale3(volume.col_vector, start_v * volume.row_spacing_mm),
-    );
+    grid.apply(volume);
     volume.samples = desheared;
-    volume.cols = new_cols as u32;
-    volume.rows = new_rows as u32;
-    volume.desheared = true;
     Ok(())
 }
 

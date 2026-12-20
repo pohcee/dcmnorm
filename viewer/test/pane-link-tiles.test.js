@@ -7,19 +7,23 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const { eachPane } = require("../src/viewer/study-views.js");
 
 function loadPaneLinkController(stubs = {}) {
-  const src = fs.readFileSync(path.join(__dirname, "../src/viewer/pane-link-controller.js"), "utf8") + "\n;this.PaneLinkController = PaneLinkController;";
+  const src = fs.readFileSync(path.join(__dirname, "../src/viewer/pane-link-controller.js"), "utf8");
   const ctx = {
     console,
-    FrameRegistry: class { onChange() {} },
-    plgResolvePaneBasis: () => null,
-    plgPaneLinkDescriptor: () => ({}),
-    plgPanesComparable: () => ({ mode: "fraction", matrix: null }),
-    ...stubs,
+    DV: {
+      eachPane,
+      FrameRegistry: class { onChange() {} },
+      plgResolvePaneBasis: () => null,
+      plgPaneLinkDescriptor: () => ({}),
+      plgPanesComparable: () => ({ mode: "fraction", matrix: null }),
+      ...stubs,
+    },
   };
   vm.runInNewContext(src, ctx, { filename: "pane-link-controller.js" });
-  return ctx.PaneLinkController;
+  return ctx.DV.PaneLinkController;
 }
 
 const fakePane = (extra = {}) => ({

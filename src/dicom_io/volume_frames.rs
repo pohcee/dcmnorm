@@ -6,8 +6,11 @@
 //!   file's compact header (the bytes before Pixel Data), with its checks and error messages;
 //! - [`pack_stored_layers`]: same-sized layers of stored values, each with its own rescale, packed
 //!   with the exact quantization rule of `pack_frame_stack_texture` / `pack_volume_texture`;
+//! - [`plan_volume_from_geometry`]: the same plan for slices a caller already holds decoded, and
+//!   [`VolumeFramePlan::build_volume`] their `Volume`;
 //! - [`finish_volume`]: the f32 `Volume` built from stored layers, desheared and/or downsampled,
-//!   then `pack_volume_texture` - what `build_volume_from_bytes` + `pack_volume_texture` give.
+//!   then `pack_volume_texture` - what `build_volume_from_bytes` + `pack_volume_texture` give;
+//! - [`finished_volume_size`]: how large that texture is, before any frame is decoded.
 //!
 //! A layer's modality value is `stored * slope + intercept` rounded to f32, exactly as
 //! `decode_frame_grayscale_values` (then `as f32`) gives it, so the textures are byte-equal.
@@ -19,12 +22,12 @@ use dcmnorm_dictionary::tags;
 
 use super::io::read_dicom_bytes;
 use super::texture_export::{
-    pack_volume_texture, window_or_range, ContentKind, PackedTexture, QuantizeRule, SampleStats,
-    TextureCompression, TextureExportError, TextureMeta,
+    downsampled_dims, pack_volume_texture, window_or_range, ContentKind, PackedTexture,
+    QuantizeRule, SampleStats, TextureCompression, TextureExportError, TextureMeta,
 };
 use super::volume::{
-    deshear_grid, deshear_if_needed, dot3, extract_file_header, plan_volume_from_headers, Volume,
-    VolumeError,
+    deshear_grid, deshear_if_needed, dot3, extract_file_header, plan_volume_from_headers,
+    FileHeader, Volume, VolumeError, VolumePlan,
 };
 
 type Vec3 = [f64; 3];
@@ -148,6 +151,108 @@ impl VolumeFramePlan {
             desheared: false,
         }
     }
+
+    /// The volume `build_volume` makes, without its samples: for a sheared stack its Rows and
+    /// Columns are the straightened grid's, larger than the plan's.
+    pub fn built_geometry(&self) -> Result<Volume, VolumeError> {
+        let mut volume = self.volume(Vec::new());
+        if let Some(grid) = deshear_grid(&volume, &self.positions)? {
+            grid.apply(&mut volume);
+        }
+        Ok(volume)
+    }
+
+    /// The `Volume` of the plan's slices: `samples` are their modality values, slice after slice
+    /// in plan order. A sheared stack is desheared, as `build_volume` does.
+    pub fn build_volume(
+        &self,
+        samples: Vec<f32>,
+        modality: Option<String>,
+    ) -> Result<Volume, VolumeError> {
+        let expected = u64::from(self.width) * u64::from(self.height) * u64::from(self.depth);
+        if samples.len() as u64 != expected || self.positions.len() != self.depth as usize {
+            return Err(VolumeError::InconsistentDimensions);
+        }
+        let mut volume = self.volume(samples);
+        volume.modality = modality;
+        deshear_if_needed(&mut volume, &self.positions)?;
+        Ok(volume)
+    }
+}
+
+/// The geometry of same-sized parallel slices whose pixels a caller already holds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SliceStackGeometry {
+    pub rows: u16,
+    pub cols: u16,
+    /// Direction as the column index increases (`ImageOrientationPatient[0..3]`).
+    pub row_vector: Vec3,
+    /// Direction as the row index increases (`ImageOrientationPatient[3..6]`).
+    pub col_vector: Vec3,
+    /// Each slice's `ImagePositionPatient`, in any order.
+    pub positions: Vec<Vec3>,
+    pub row_spacing_mm: f64,
+    pub col_spacing_mm: f64,
+}
+
+/// Largest size or distance (mm) a stack's geometry may have: ten times a patient. Damaged
+/// positions would otherwise size the grids of whoever works on the volume.
+const MAX_EXTENT_MM: f64 = 20_000.0;
+
+/// `build_volume`'s plan for `geometry`, with its checks and messages: at least two slices at
+/// different positions, a deshear that fits. `slices` gives each volume slice's index in
+/// `positions` as `frame`. Numbers no header could give (not finite, a spacing of 0, axes that are
+/// not at right angles, a stack larger than any patient) are refused here too.
+pub fn plan_volume_from_geometry(
+    geometry: &SliceStackGeometry,
+) -> Result<VolumeFramePlan, VolumeError> {
+    if geometry.rows == 0 || geometry.cols == 0 {
+        return Err(VolumeError::MissingGeometry("Rows/Columns"));
+    }
+    let length = |v: Vec3| dot3(v, v).sqrt();
+    let (row, col) = (geometry.row_vector, geometry.col_vector);
+    let (row_length, col_length) = (length(row), length(col));
+    if ![row_length, col_length]
+        .iter()
+        .all(|&l| l.is_finite() && l > 1e-6)
+    {
+        return Err(VolumeError::MissingGeometry("ImageOrientationPatient"));
+    }
+    if (dot3(row, col) / (row_length * col_length)).abs() > 1e-2 {
+        return Err(VolumeError::InconsistentGeometry(
+            "ImageOrientationPatient's row and column directions are not at right angles"
+                .to_owned(),
+        ));
+    }
+    let spacings = [geometry.row_spacing_mm, geometry.col_spacing_mm];
+    if !spacings.iter().all(|&s| s.is_finite() && s > 0.0) {
+        return Err(VolumeError::MissingGeometry("PixelSpacing"));
+    }
+    if geometry.positions.iter().flatten().any(|v| !v.is_finite()) {
+        return Err(VolumeError::MissingGeometry("ImagePositionPatient"));
+    }
+    let sizes = [
+        f64::from(geometry.rows) * geometry.row_spacing_mm,
+        f64::from(geometry.cols) * geometry.col_spacing_mm,
+    ];
+    if geometry
+        .positions
+        .iter()
+        .flatten()
+        .chain(&sizes)
+        .any(|v| v.abs() > MAX_EXTENT_MM)
+    {
+        return Err(VolumeError::InconsistentGeometry(format!(
+            "the stack reaches more than {MAX_EXTENT_MM} mm from the origin"
+        )));
+    }
+    let header = FileHeader::from_positions(
+        (geometry.rows, geometry.cols),
+        (row, col),
+        &geometry.positions,
+        (geometry.row_spacing_mm, geometry.col_spacing_mm),
+    );
+    frame_plan(&plan_volume_from_headers(std::slice::from_ref(&header))?)
 }
 
 /// `build_volume_from_bytes`'s plan from each file's compact header (`FrameIndex::header`, the
@@ -181,6 +286,11 @@ pub fn plan_volume_from_headers_bytes(headers: &[&[u8]]) -> Result<VolumeFramePl
             }
         }
     }
+    frame_plan(&plan)
+}
+
+/// The plan of `plan`'s frames, its spacing and shear questions answered.
+fn frame_plan(plan: &VolumePlan) -> Result<VolumeFramePlan, VolumeError> {
     let first = plan.frames[plan.kept[0]];
     let positions: Vec<Vec3> = plan
         .kept
@@ -307,6 +417,20 @@ pub fn pack_stored_layers(
         payload_bytes_stored: bytes,
     };
     Ok(PackedTexture { meta, payload })
+}
+
+/// The size (columns, rows, slices) of the texture [`finish_volume`] gives for `plan`, without its
+/// samples.
+pub fn finished_volume_size(
+    plan: &VolumeFramePlan,
+    target_max_dim: Option<u32>,
+) -> Result<(u32, u32, u32), VolumeError> {
+    if plan.positions.is_empty() {
+        return Err(VolumeError::Empty);
+    }
+    let built = plan.built_geometry()?;
+    let native = (built.cols, built.rows, plan.depth);
+    Ok(downsampled_dims(native, target_max_dim).unwrap_or(native))
 }
 
 /// The volume texture of `plan`'s slices from their stored layers (in plan order): the f32

@@ -15,6 +15,7 @@
  * Global `DVFindingsPanel` (classic script, after measurements.js, view-state.js and key-images.js):
  *   DVFindingsPanel.init({config, studyUid, grid, studyStore}) -> boolean
  *   DVFindingsPanel.showTab("series" | "findings" | "report") / currentTab / showMeasurements
+ *   DVFindingsPanel.open(id) -> Promise<boolean>: shows a measurement in the active pane
  *   DVFindingsPanel.enableTab("report"): the Report tab (src/viewer/report-tab.js) is there; until then "report" is not a tab
  *     (a remembered one reads as Series, the arrow keys skip it)
  * Pure helpers (node tests): imageLabel(record), seriesHeading(info), groupMeasurements(records, seriesInfo), findingsCount,
@@ -25,6 +26,7 @@
   else root.DVFindingsPanel = factory();
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
+  const DV = (globalThis.DV = globalThis.DV || {});
 
   const TAB_KEY = "dv-viewer-sidebar-tab";
   // The tabs there are, in order: Series and Findings always, the others only once enabled (enableTab: the Report tab,
@@ -120,57 +122,38 @@
   let tab = "series";
 
   const M = () => (typeof DVMeasurements !== "undefined" ? DVMeasurements : null); // eslint-disable-line no-undef
-  const KI = () => (typeof KeyImages !== "undefined" && KeyImages.isActive && KeyImages.isActive() ? KeyImages : null); // eslint-disable-line no-undef
+  const KI = () => (typeof DV.KeyImages !== "undefined" && DV.KeyImages.isActive && DV.KeyImages.isActive() ? DV.KeyImages : null); // eslint-disable-line no-undef
   const VR = () => (typeof ViewerReporting !== "undefined" ? ViewerReporting : null); // eslint-disable-line no-undef
   const status = (text) => {
-    if (typeof setStatusText === "function") setStatusText(text); // eslint-disable-line no-undef
+    if (typeof DV.setStatusText === "function") DV.setStatusText(text); // eslint-disable-line no-undef
   };
   const esc = (s) =>
     String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
-  const STYLE = `
-    .findings-section + .findings-section { border-top: 1px solid var(--border-color, #333); }
-    #findings-measurements { padding: 6px 8px 8px; font-size: 12px; }
-    .fm-head { font-weight: 600; display: flex; align-items: center; gap: 6px; }
-    .fm-head .measure-icon { color: #ffb547; }
-    .fm-hint { color: var(--text-muted, #999); margin-top: 6px; line-height: 1.4; }
-    .fm-series { margin-top: 8px; font-size: 11px; color: var(--text-muted, #999); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-      text-transform: none; border-bottom: 1px solid rgba(255,255,255,.06); padding-bottom: 2px; }
-    .fm-list { list-style: none; margin: 2px 0 0; padding: 0; }
-    .fm-row { display: flex; align-items: center; gap: 2px; border-radius: 3px; }
-    .fm-row.selected { background: rgba(255, 224, 102, 0.15); }
-    .fm-open { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 5px; padding: 3px 2px; background: none; border: 0; color: inherit;
-      text-align: left; border-radius: 3px; }
-    .fm-open:hover, .fm-open:focus { background: rgba(255,255,255,.06); outline: none; }
-    .fm-open .measure-icon { flex: 0 0 auto; color: #ffb547; }
-    .fm-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
-    .fm-where { flex: 0 0 auto; color: var(--text-muted, #999); font-size: 11px; font-variant-numeric: tabular-nums; }
-    .fm-owner { color: var(--text-muted, #999); font-size: 11px; }
-    .fm-act { flex: 0 0 auto; background: none; border: 0; color: var(--text-muted, #999); padding: 0 4px; line-height: 1; border-radius: 3px; }
-    .fm-act:hover, .fm-act:focus { color: #fff; background: rgba(255,255,255,.08); outline: none; }
-    .fm-del { font-size: 15px; }
-    .fm-del:hover, .fm-del:focus { color: #ff6b6b; }
-    .fm-insert { font-size: 11px; }
-  `;
-  function ensureStyle() {
-    if (document.getElementById("findings-panel-style")) return;
-    const el = document.createElement("style");
-    el.id = "findings-panel-style";
-    el.textContent = STYLE;
-    (document.head || document.documentElement).appendChild(el);
-  }
+  // The reader's tab is kept where the host says (stores.preferences), else in this browser.
+  const settings = () => (DV.viewerConfig ? DV.viewerConfig.storage() : window.localStorage);
+  let chosen = false; // the reader picked a tab in this session: neither the host nor a late answer takes it away
+  let opened = null; // the tab the host's config last opened
 
   function rememberedTab() {
     try {
-      return window.localStorage.getItem(TAB_KEY);
+      return settings().getItem(TAB_KEY);
     } catch (err) {
       return null;
     }
   }
-  const readTab = () => normalizeTab(rememberedTab());
+  // The tabs the host's config leaves; the one to show first: the host's (config.panels.open), else the reader's last.
+  const offeredTabs = () => tabs().filter((t) => !DV.viewerConfig || !DV.viewerConfig.panelOff(t));
+  function firstTab() {
+    const there = offeredTabs();
+    const asked = DV.viewerConfig ? DV.viewerConfig.openPanel(there) : null;
+    if (asked) return asked;
+    const remembered = normalizeTab(rememberedTab());
+    return there.includes(remembered) || !there.length ? remembered : there[0];
+  }
   function writeTab(value) {
     try {
-      window.localStorage.setItem(TAB_KEY, value);
+      settings().setItem(TAB_KEY, value);
     } catch (err) {
       /* private window, blocked storage: the tab is just not remembered */
     }
@@ -179,8 +162,8 @@
   function showTab(name, { remember = true } = {}) {
     tab = normalizeTab(name);
     for (const t of ["series", "findings", ...OPTIONAL_TABS]) {
-      const btn = document.getElementById(`sidebar-tab-${t}`);
-      const pane = document.getElementById(`sidebar-pane-${t}`);
+      const btn = DV.byId(`sidebar-tab-${t}`);
+      const pane = DV.byId(`sidebar-pane-${t}`);
       const on = t === tab;
       if (btn) {
         btn.classList.toggle("active", on);
@@ -189,7 +172,10 @@
       }
       if (pane) pane.hidden = !on;
     }
-    if (remember) writeTab(tab);
+    if (remember) {
+      chosen = true;
+      writeTab(tab);
+    }
     if (tab === "findings") render();
   }
 
@@ -220,7 +206,7 @@
   function updateCount(list) {
     const ki = KI();
     const n = findingsCount({ keyImages: ki ? ki.items().length : 0, measurements: (list || records()).length });
-    const el = document.querySelector("#sidebar-tab-findings .sidebar-tab-count");
+    const el = DV.root.querySelector("#sidebar-tab-findings .sidebar-tab-count");
     if (el && el.textContent !== `(${n})`) el.textContent = `(${n})`;
   }
 
@@ -230,12 +216,31 @@
     return `${tab}|${canInsert()}|${sel}|${list.map((r) => `${r.id}:${r.geom || 0}:${r.statsState || ""}:${r.text || ""}:${r.readOnly ? 1 : 0}`).join(",")}`;
   }
 
-  function render() {
+  const canMeasure = () => !DV.viewerConfig || !DV.viewerConfig.toolOff("measure");
+  function measureHint() {
+    if (!canMeasure()) return "No measurements.";
+    const key = DV.viewerConfig ? DV.viewerConfig.keyFor("M") : "M";
+    return `No measurements yet. Use the Measure tool${key ? ` (${esc(key)})` : ""}.`;
+  }
+
+  // The host's config changed, or its preferences came.
+  function configChanged() {
+    if (!ctx) return;
+    const asked = DV.viewerConfig.openPanel(offeredTabs());
+    if (asked && asked !== opened) showTab(asked, { remember: false });
+    else if (!offeredTabs().includes(tab) || !chosen) showTab(firstTab(), { remember: false });
+    opened = asked;
+    ctx.sig = "";
+    render();
+  }
+
+  // evenHidden: what was said there must not be found when the tab is opened either.
+  function render(evenHidden = false) {
     if (!ctx) return;
     const list = records();
     updateCount(list);
-    const host = document.getElementById("findings-measurements");
-    if (!host || tab !== "findings") return;
+    const host = DV.byId("findings-measurements");
+    if (!host || (tab !== "findings" && evenHidden !== true)) return;
     ctx.sig = signature(list);
     const Ms = M();
     const icon = (type) => (Ms && typeof Ms.iconSvg === "function" ? Ms.iconSvg(type) : "");
@@ -245,7 +250,7 @@
     const selected = c && c.measureOverlay ? c.measureOverlay.selectedId : null;
     const head = `<div class="fm-head">${icon("length")}<span>Measurements (${list.length})</span></div>`;
     if (!list.length) {
-      host.innerHTML = `${head}<div class="fm-hint">No measurements yet. Use the Measure tool (M).</div>`;
+      host.innerHTML = `${head}<div class="fm-hint">${measureHint()}</div>`;
       return;
     }
     const groups = groupMeasurements(list, seriesInfo);
@@ -256,8 +261,9 @@
             const d = Ms ? Ms.describe(r) : { short: "" };
             const text = d.short || label(r.type);
             const where = imageLabel(r);
-            const owner = r.readOnly && r.owner ? ` <span class="fm-owner">(${esc(r.owner)})</span>` : "";
-            const del = r.readOnly ? "" : `<button type="button" class="fm-act fm-del" data-fm-delete="${esc(r.id)}" aria-label="Delete ${esc(label(r.type))} ${esc(text)}" title="Delete">&times;</button>`;
+            const note = [r.readOnly && r.owner ? r.owner : "", Ms && Ms.versionNote ? Ms.versionNote(r, list) : ""].filter(Boolean).join(", ");
+            const owner = note ? ` <span class="fm-owner">(${esc(note)})</span>` : "";
+            const del = r.readOnly || !canMeasure() ? "" : `<button type="button" class="fm-act fm-del" data-fm-delete="${esc(r.id)}" aria-label="Delete ${esc(label(r.type))} ${esc(text)}" title="Delete">&times;</button>`;
             const ins = insert && Ms && Ms.isMeasurable(r.type)
               ? `<button type="button" class="fm-act fm-insert" data-fm-insert="${esc(r.id)}" aria-label="Insert ${esc(text)} into the report" title="Insert into report"><span class="glyphicon glyphicon-share-alt" aria-hidden="true"></span></button>`
               : "";
@@ -267,7 +273,7 @@
               </button>${ins}${del}</li>`;
           })
           .join("");
-        return `<div class="fm-group"><div class="fm-series" title="${esc(g.heading)}">${esc(g.heading)}</div><ul class="fm-list">${rows}</ul></div>`;
+        return `<div class="fm-group"><div class="fm-series" dir="auto" title="${esc(g.heading)}">${esc(g.heading)}</div><ul class="fm-list">${rows}</ul></div>`;
       })
       .join("");
   }
@@ -282,18 +288,22 @@
     });
   }
 
-  // Shows the measurement's image (the view it was drawn in) in the active pane, then selects it there.
-  async function openMeasurement(id) {
+  // Shows the measurement's image (the view it was drawn in) in the active pane, then selects it there. -> whether it
+  // is shown. `wanted`: asked while it loads, whether it is still to be.
+  async function openMeasurement(id, wanted = () => true) {
     const s = store();
     const r = s && s.get(id);
     const c = ctx.grid.activeController;
-    if (!r || !c) return;
+    if (!r || !c) return false;
+    const mine = ctx;
     if (!c.studyEntry || c.studyEntry.studyInstanceUID !== r.studyUid) {
       const entry = await ctx.studyStore.getOrLoadStudy(r.studyUid);
+      if (ctx !== mine || !wanted()) return false; // closed meanwhile
       const list = (entry && entry.seriesList) || [];
       let index = r.sopUid ? list.findIndex((x) => (x.instances || []).some((i) => i.sopInstanceUID === r.sopUid)) : -1;
       if (index < 0) index = list.findIndex((x) => x.seriesInstanceUID === r.seriesUid);
       await ctx.grid.activateSeriesInPane(ctx.grid.activeIndex, r.studyUid, Math.max(0, index));
+      if (ctx !== mine || !wanted()) return false;
     }
     const ref = DVViewState.buildReference({ // eslint-disable-line no-undef
       studyUid: r.studyUid,
@@ -306,9 +316,11 @@
       instanceNumber: r.space === "patient" ? undefined : r.instanceNumber,
       view: r.view || undefined,
     });
-    const shown = await c.applyViewState(ref);
+    const shown = await c.applyViewState(ref, { byReader: true });
+    if (ctx !== mine) return false;
     if (shown && c.measureOverlay) c.measureOverlay.select(id);
     scheduleRender();
+    return !!shown;
   }
 
   function deleteMeasurement(id) {
@@ -323,25 +335,26 @@
   function insertMeasurement(id) {
     const vr = VR();
     if (!vr || typeof vr.insertMeasurement !== "function") return;
+    const mine = ctx;
+    const say = (text) => { if (ctx === mine) status(text); };
     Promise.resolve(vr.insertMeasurement(id))
       .then((ok) => {
-        if (!ok) status("Not inserted: start the report first");
+        if (!ok) say("Not inserted: start the report first");
       })
-      .catch(() => status("Not inserted into the report"));
+      .catch(() => say("Not inserted into the report"));
   }
 
   function showMeasurements() {
     showTab("findings");
-    const el = document.getElementById("findings-measurements");
-    if (el && typeof el.scrollIntoView === "function") el.scrollIntoView({ block: "start" });
+    const el = DV.byId("findings-measurements");
+    if (el) DV.reveal(el, { block: "start" });
   }
 
   function init({ studyUid, grid, studyStore } = {}) {
     if (ctx || !studyUid || !grid || !studyStore) return !!ctx;
     ctx = { studyUid, grid, studyStore, sig: "", timer: null };
-    ensureStyle();
 
-    const tabBar = document.getElementById("sidebar-tabs");
+    const tabBar = DV.byId("sidebar-tabs");
     if (tabBar) {
       tabBar.addEventListener("click", (event) => {
         const btn = event.target.closest("[data-sidebar-tab]");
@@ -351,15 +364,15 @@
         if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
         event.preventDefault();
         event.stopPropagation(); // not the viewer's image navigation
-        const list = tabs();
+        const list = offeredTabs();
         const next = list[(list.indexOf(tab) + (event.key === "ArrowRight" ? 1 : list.length - 1)) % list.length];
         showTab(next);
-        const btn = document.getElementById(`sidebar-tab-${next}`);
+        const btn = DV.byId(`sidebar-tab-${next}`);
         if (btn) btn.focus();
       });
     }
 
-    const host = document.getElementById("findings-measurements");
+    const host = DV.byId("findings-measurements");
     if (host) {
       host.addEventListener("click", (event) => {
         const del = event.target.closest("[data-fm-delete]");
@@ -367,15 +380,20 @@
         const ins = event.target.closest("[data-fm-insert]");
         if (ins) return insertMeasurement(ins.getAttribute("data-fm-insert"));
         const open = event.target.closest("[data-fm-open]");
-        if (open) openMeasurement(open.getAttribute("data-fm-open")).catch((err) => status((err && err.message) || "Could not show the measurement"));
+        if (open) {
+          const mine = ctx;
+          openMeasurement(open.getAttribute("data-fm-open")).catch((err) => {
+            if (ctx === mine) status((err && err.message) || "Could not show the measurement");
+          });
+        }
         return undefined;
       });
     }
-    const showAll = document.getElementById("measure-show-all");
+    const showAll = DV.byId("measure-show-all");
     if (showAll) showAll.addEventListener("click", showMeasurements);
 
     const s = store();
-    if (s && typeof s.on === "function") s.on(scheduleRender);
+    const off = s && typeof s.on === "function" ? s.on(scheduleRender) : null;
     document.addEventListener("sb:findings-changed", scheduleRender);
     // What no event announces (the working set's silent replace, the report editor opening or closing, the pane's selection):
     // a cheap signature check, redrawing only when it changed.
@@ -385,19 +403,39 @@
       if (tab === "findings" && signature(list) !== ctx.sig) render();
     }, 1000);
 
-    showTab(readTab(), { remember: false });
+    chosen = false;
+    showTab(firstTab(), { remember: false });
+    opened = DV.viewerConfig ? DV.viewerConfig.openPanel(offeredTabs()) : null;
     onEnable = (name) => {
-      if (ctx && rememberedTab() === name) showTab(name, { remember: false });
+      if (ctx && !chosen && firstTab() === name) showTab(name, { remember: false });
+    };
+    ctx.off = () => {
+      if (typeof off === "function") off();
+      document.removeEventListener("sb:findings-changed", scheduleRender);
     };
     render();
     return true;
   }
 
+  // The viewer closes: its elements go with it.
+  function close() {
+    if (!ctx) return;
+    window.clearInterval(ctx.timer);
+    ctx.off();
+    ctx = null;
+    onEnable = null;
+    enabled.clear(); // the next session's sink says which optional tabs it has
+  }
+
   return Object.assign(api, {
     init,
+    close,
     showTab,
     currentTab: () => tab,
     showMeasurements,
+    refresh: () => render(true), // at once: the values shown are no longer the records'
+    open: openMeasurement,
+    configChanged,
     isActive: () => !!ctx,
   });
 });

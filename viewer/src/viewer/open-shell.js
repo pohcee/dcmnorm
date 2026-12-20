@@ -2,18 +2,21 @@
 // chooser and the summary of what was not read. DcmnormViewer.start (src/start.js) opens it and builds the viewer over
 // the source it resolves with.
 //
-//   DVLocalShell.open({ setStatus, provider? | source?, studyUid?, onOpenAgain?, frameIndexCache?, wholeReadMaxBytes? })
+//   DVLocalShell.open({ setStatus, provider? | source?, studyUid?, onOpenAgain?, offersOpen?, frameIndexCache?,
+//     wholeReadMaxBytes? })
 //       -> { opened: Promise<{ source, studyUid, provider }>, close() }   (provider: null for a host's source)
 //     source: DVStudySource.wasm over a StudyFileProvider (spec section 5.1, src/core/providers/, a module script the page
 //     loads first), with its patient chosen; studyUid: that patient's newest study (the others are its priors).
 //     provider: read it at once, without the pick screen (a host's own files); else the pickers below make one. A
-//     provider that can't be opened rejects `opened` (code "DV_NO_STUDIES" | "DV_PROVIDER_FAILED", cause); a failed pick
+//     provider that can't be opened rejects `opened` (code "DV_NO_STUDIES" | "DV_PROVIDER_FAILED" |
+//     "DV_WORKERS_UNAVAILABLE", cause); a failed pick
 //     only shows its message and the pickers again.
 //     source: a host's own StudySource, read at once like a provider (an instance, or { kind, options } made by
 //     DVStudySource.create): its optional `ready` is waited for (a rejection: DV_PROVIDER_FAILED); a `ready` with
 //     { patients } goes through the patient chooser like the WasmSource's; else the study opened is studyUid (default:
 //     the newest of source.studies(); none: DV_NO_STUDIES). src/start.js checks its shape first.
-//     onOpenAgain: what the top bar's "Open..." does once a study is open (default: reload the page).
+//     onOpenAgain: what the top bar's "Open..." does once a study is open (default: reload the page). offersOpen: false
+//     leaves the button out.
 //     frameIndexCache: passed to DVStudySource.wasm (a FrameIndexCache, or false: no frame-index cache).
 //     wholeReadMaxBytes: passed to DVStudySource.wasm (the largest file read whole; default 1 GiB).
 //     close(): removes every listener the shell added and closes a source it is still reading; `opened` then rejects
@@ -57,10 +60,10 @@
     archive: ["archive inside an archive", "archives inside archives"],
     other: ["other file", "other files"],
   };
-  var REASONS = { truncated: "cut short", unparseable: "not readable as DICOM", too_big: "too large", missing_uids: "missing its UIDs" };
+  var REASONS = { truncated: "cut short", unparseable: "not readable as DICOM", too_big: "too large", missing_uids: "missing its UIDs", pending: "still arriving", storage: "storage failed" };
 
   function $id(id) {
-    return document.getElementById(id);
+    return DV.byId(id);
   }
 
   function plural(n, word) {
@@ -68,7 +71,7 @@
   }
 
   function formatDate(d) {
-    return d && d.length === 8 ? d.slice(0, 4) + "-" + d.slice(4, 6) + "-" + d.slice(6, 8) : d || "";
+    return root.DVDateFormat ? root.DVDateFormat.format(d) : d || "";
   }
 
   function personName(pn) {
@@ -143,7 +146,7 @@
   function discHolds(content) {
     return (content.studies || []).map(function (s) {
       var what = (s && typeof s.description === "string" && s.description.trim()) || (s && Array.isArray(s.modalities) && s.modalities.join("/")) || "Study";
-      return [what, s && s.date].filter(Boolean).join(", ");
+      return [what, formatDate(s && s.date)].filter(Boolean).join(", ");
     }).join("; ");
   }
 
@@ -279,6 +282,7 @@
     el.textContent = text || "";
     el.className = "local-start-message" + (kind ? " " + kind : "");
     el.hidden = !text;
+    show("local-start-again", false); // of the message before
   }
 
   function errorText(err) {
@@ -405,10 +409,15 @@
     var opts = options || {};
     // The host gave what to open (a provider or a source): no pick screen, and a failure rejects `opened`.
     var hosted = !!(opts.provider || opts.source);
-    var setStatus = typeof opts.setStatus === "function" ? opts.setStatus : function () {};
     var busy = false;
     var current = null;
+    var tried = null; // what was picked last, for "Try again"
+    // After close() nothing here writes to the page any more: what still answers then (a picker, the files) finds
+    // another session's screen, or none.
     var closed = false;
+    function setStatus(text) {
+      if (!closed && typeof opts.setStatus === "function") opts.setStatus(text);
+    }
     var settled = false;
     var rejectOpened = null;
     // Every listener added here, for close(): [target, type, fn].
@@ -439,9 +448,9 @@
           hostFailed("DV_NO_STUDIES", null, none);
           return;
         }
-        document.body.classList.add("local-opened");
+        DV.root.classList.add("local-opened");
         show("local-start", false);
-        show("local-btn-open", true);
+        show("local-btn-open", opts.offersOpen !== false);
         var summary = summaryText(ready);
         var label = $id("local-files-status");
         if (label && summary) {
@@ -500,6 +509,7 @@
 
       function notThisDisc(source) {
         closeSource(source);
+        if (closed) return;
         current = null;
         busy = false;
         show("local-start-progress", false);
@@ -523,6 +533,7 @@
       function read(input, checkStudies) {
         if (busy || !input || closed) return;
         busy = true;
+        tried = input;
         setMessage("");
         show("local-start-choose", false);
         show("local-start-progress", true);
@@ -546,9 +557,16 @@
         current = source;
         debugSource = source;
         if (debugHook && source && source.requestLog === null) source.requestLog = [];
+        var startedAt = Date.now();
         if (typeof source.on === "function") source.on("progress", function (p) {
           if (!p) return;
-          if (p.phase === "index" && p.total) progress.textContent = "Reading the files... " + Math.round((100 * (p.done || 0)) / p.total) + "%";
+          // The viewer's own decoder, on a line where that takes time.
+          if (p.phase === "load") {
+            if (p.isDone) progress.textContent = reading;
+            else if (Date.now() - startedAt > 1000) {
+              progress.textContent = "Loading the viewer... " + (p.bytes / 1e6).toFixed(1) + " MB";
+            }
+          } else if (p.phase === "index" && p.total) progress.textContent = "Reading the files... " + Math.round((100 * (p.done || 0)) / p.total) + "%";
           else if (p.files) progress.textContent = "Looking at the files... " + plural(p.files, "file");
         });
         var whenReady = source.ready && typeof source.ready.then === "function" ? source.ready : Promise.resolve(null);
@@ -564,6 +582,7 @@
             return;
           }
           var go = function () {
+            if (closed) return;
             if (ready.patients.length === 1) opened(source, ready, ready.patients[0]);
             else choosePatient(source, ready);
           };
@@ -575,7 +594,7 @@
         }, function (error) {
           closeSource(source);
           current = null;
-          if (!closed) fail(error);
+          fail(error);
         });
       }
 
@@ -584,6 +603,8 @@
       function hostFailed(code, error, text) {
         if (!hosted || settled || closed) return;
         settled = true;
+        // A storage's errors are the host's own: it gets them as they are.
+        if (opts.keepsErrors && error) return reject(error);
         var failure = new Error(text || errorText(error), error ? { cause: error } : undefined);
         failure.code = code;
         reject(failure);
@@ -592,13 +613,30 @@
       // The pickers' path: the message and the pickers again (`opened` waits for a successful pick). The provider
       // path: the message, and `opened` rejects (hostFailed).
       function fail(error, text, code) {
+        if (closed) return;
         busy = false;
-        var message = text || (opts.source ? "The study could not be opened: " : "The files could not be read: ") + errorText(error);
+        // The viewer's own workers didn't start, or two of them failed: not the fault of what was opened, or of its
+        // provider. What went wrong there is the error's cause.
+        var noWorkers = !!error && error.code === "DV_WORKERS_UNAVAILABLE";
+        var workerFailed = !text && !!error && error.code === "LOCAL_WORKER_FAILED";
+        var what = opts.source ? "The study could not be opened: " : "The files could not be read: ";
+        var message = text || what + errorText(error);
+        if (noWorkers) {
+          message = "The viewer's own files could not be loaded. Check the connection, then try again.";
+        } else if (workerFailed) {
+          message = "The viewer stopped while it read the files (" + errorText(error) + ").";
+        }
+        if (noWorkers || workerFailed) console.warn("[viewer] " + errorText(error));
         show("local-start-progress", false);
         show("local-start-choose", !hosted);
         setMessage(message, "error");
-        setStatus("Ready");
-        hostFailed(code || "DV_PROVIDER_FAILED", error, message);
+        setStatus(hosted ? "" : "Ready"); // the pickers are
+        var ownFault = noWorkers || workerFailed;
+        // Where the same may go well the next time. A storage that refuses the study, or hasn't got it, has said its
+        // last word.
+        var mayPass = ownFault || (!!opts.keepsErrors && !!error && (!error.code || error.code === "DV_STORAGE_FAILED"));
+        show("local-start-again", mayPass && (hosted ? typeof opts.onTryAgain === "function" : !!tried));
+        hostFailed(code || (ownFault ? "DV_WORKERS_UNAVAILABLE" : "DV_PROVIDER_FAILED"), error, message);
       }
 
       // ---- pickers ---------------------------------------------------------------------------------------------------
@@ -622,7 +660,7 @@
           root.showDirectoryPicker({ id: disc ? "dv-disc" : "dv-local-viewer", mode: "read" }).then(function (handle) {
             begin({ files: handle });
           }, function (err) {
-            if (err && err.name === "AbortError") return; // closed the picker
+            if (closed || (err && err.name === "AbortError")) return; // closed the picker
             // Chromium refuses some folders (a drive root it takes for system files): the classic picker may take it.
             // The click that opened the picker may be too long ago for the browser to open another one now, so the
             // next click of the button opens the classic picker, and the page says so.
@@ -647,7 +685,7 @@
           }).then(function (files) {
             if (files.length) begin({ files: files });
           }, function (err) {
-            if (err && err.name === "AbortError") return;
+            if (closed || (err && err.name === "AbortError")) return;
             filesInput.click();
           });
         } else {
@@ -691,9 +729,20 @@
         var files = Array.prototype.slice.call((dt && dt.files) || []);
         if (files.length) begin({ files: files });
       });
-      // A file dropped anywhere else on the page must not navigate away from it.
-      listen(document, "dragover", function (event) { event.preventDefault(); });
-      listen(document, "drop", function (event) { event.preventDefault(); });
+      // What is dropped elsewhere on the viewer, and a file dropped where the page has nothing, must not navigate away.
+      // The page's own elements keep their drops.
+      var keep = function (event) {
+        var el = DV.eventElement(event);
+        var types = (event.dataTransfer && event.dataTransfer.types) || [];
+        if (el && (DV.root.contains(el) || Array.prototype.indexOf.call(types, "Files") >= 0)) event.preventDefault();
+      };
+      listen(document, "dragover", keep);
+      listen(document, "drop", keep);
+
+      listen($id("local-start-again"), "click", function () {
+        if (hosted) opts.onTryAgain();
+        else begin(tried);
+      });
 
       // ---- the top bar ----------------------------------------------------------------------------------------------
 
@@ -755,6 +804,7 @@
         listeners.length = 0;
         closeSource(current);
         current = null;
+        api.source = api.patient = debugSource = null;
         if (!settled && rejectOpened) rejectOpened(abortError());
       },
     };

@@ -1,7 +1,7 @@
 /**
  * ViewportKinds (docs/viewer.md "Tools by viewport kind") - which toolbar controls and keyboard shortcuts exist for each
  * kind of viewport: stack, tiles (tile mode), slide (whole slide viewport), mpr, 3d and document (pdf, sr, kos, pr or
- * nothing selected). A pure table (UMD, no DOM); the viewer reads it, the page's controls are the ids of app/index.html.
+ * nothing selected). A pure table (UMD, no DOM); the viewer reads it, the controls are the ids of src/shell/markup.js.
  *
  *   KINDS                      the six kinds
  *   TOOLBAR_CONTROLS           every control id of the toolbar row the table covers, in toolbar order
@@ -41,7 +41,7 @@
 (function (root, factory) {
   const api = factory();
   if (typeof module === "object" && module.exports) module.exports = api;
-  else root.ViewportKinds = api;
+  else root.DV.ViewportKinds = api;
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
 
@@ -202,9 +202,11 @@
         el.removeAttribute(KIND_HIDDEN);
       }
     };
-    TOOLBAR_CONTROLS.forEach((id) => apply(doc.getElementById(id), controlAllowed(kind, id, options)));
-    IMAGE_NAV_BUTTONS.forEach((id) => apply(doc.getElementById(id), controlAllowed(kind, IMAGE_NAV, options)));
-    Array.from(doc.querySelectorAll("[data-measure-tool]") || []).forEach((el) => {
+    const find = (id) => (DV.byId ? DV.byId(id, doc) : doc.getElementById(id));
+    TOOLBAR_CONTROLS.forEach((id) => apply(find(id), controlAllowed(kind, id, options)));
+    IMAGE_NAV_BUTTONS.forEach((id) => apply(find(id), controlAllowed(kind, IMAGE_NAV, options)));
+    const tools = (DV.scopeOf ? DV.scopeOf(doc) : doc).querySelectorAll("[data-measure-tool]");
+    Array.from(tools || []).forEach((el) => {
       const tool = el.getAttribute("data-measure-tool");
       apply(el, controlAllowed(kind, `measure:${tool}`, options));
     });

@@ -7,7 +7,8 @@
  * `controller.source` / `grid.source`.
  *
  * Kinds: a source is made by a factory registered for its kind. "wasm" is built in (DVStudySource.wasm,
- * src/core/decode/wasm-source.js: local files). A host registers its own, e.g. a remote source from its own repo, and
+ * src/core/decode/wasm-source.js: local files), and so is "storage" (src/core/storage/storage-source.js: a host's
+ * StudyStorage, what mount's `storage` option opens). A host registers its own, e.g. a remote source from its own repo, and
  * opens it with DcmnormViewer.start({ source: { kind, options } }) (src/start.js):
  *   DVStudySource.register(kind, factory)   factory(opts) -> a StudySource; a later register of the same kind replaces it
  *   DVStudySource.create(kind, opts)        -> factory(opts); throws for a kind nobody registered
@@ -24,17 +25,39 @@
  *   connect(opts), teardownForUnload, watchActivity(win), unwatchActivity(win), getAveragePingLatencyMs
  *   wsReady, requestCount, lastRequestId, stackSlabBytes, stackSlabMinBytes, bytesReceived, pingLatencySamplesMs
  *                                    (read-only, live)
- *   kind                             "wasm" (local files; capabilities metadata, render, imageTexture, imageStackTexture,
- *                                    mprVolumeTexture, pdf, histogram, textureFirst, addObjects, wsi; also ready, selectPatient,
- *                                    studies, priors, close), or a registered kind such as "remote"
+ *   studyState(studyUid), instanceState(studyUid, sopUid), contentVersion(studyUid, seriesUid, sopUid?), arrived(studyUid,
+ *   sopUid, frameIndex?), demand(items), tryAgain(studyUid, seriesUid?), related(studyUid), on("studychanged" |
+ *   "revoked", fn)
+ *                                    optional, together (the storage source has them): a study that is still arriving
+ *                                    (src/viewer/study-arrival.js). instanceState: {state, error?,
+ *                                    headed, local?}; headed false: what its metadata says isn't its current header;
+ *                                    local: the viewer saved it, and the storage doesn't list it (yet)
+ *   seriesContent(studyUid, seriesUid)  optional (the storage source has it): Map(sop -> what the host says of its content);
+ *                                    a kept registration whose images were replaced or removed since says so
+ *                                    (registration-controller.js)
+ *   kind                             "storage" (docs/viewer-host-contract.md section 2), "wasm" (local files; capabilities metadata, render, imageTexture, imageStackTexture,
+ *                                    mprVolumeTexture, pdf, histogram, textureFirst, addObjects, wsi, register; also ready,
+ *                                    selectPatient, studies, priors, close), or a registered kind such as "remote"
  *   addObjects(objects)              optional, gated on can("addObjects") (the WasmSource has it): StoredObjects (src/core/
  *                                    objects) just saved join the open study -> Promise<{added, skipped, failed}>: added [sop]; skipped [{sopInstanceUid,
  *                                    reason: "present" | "other_study" | "duplicate"}] (a SOP already there, or an object of another patient or
  *                                    study); failed [{sopInstanceUid, reason}] (could not be indexed: broken or not DICOM). The caller then asks the
  *                                    StudyStore to reloadStudyMetadata(studyUid).
+ *   dropObjects(studyUid, sops)      optional (both have it): objects of addObjects that the reader gave up leave the study, but for those
+ *                                    that the storage has, or that were opened. A source without studyState: the caller then asks the
+ *                                    StudyStore to reloadStudyMetadata(studyUid)
  *   isVideo(studyUid, sopUid), videoStatus(studyUid, sopUid)
  *                                    optional (the WasmSource has them, with studies.videoInfo): a video that the source decodes itself, and
  *                                    what its stream says (docs/viewer.md "Video")
+ *   samePatient(openStudyUid, studyUid)
+ *                                    optional -> boolean, at once: the source knows which studies are one patient's
+ *                                    (the host named them). true: that study may be shown beside the open one, whatever
+ *                                    their headers say, and where it is shown its own ID, name and birth date are too if
+ *                                    they differ. Anything else: it is refused. Asked again whenever a study is to be
+ *                                    shown, and while it is. Without it the headers are compared (hanging-protocol.js
+ *                                    studyRefusal)
+ *   headed(studyUid)                 optional, with samePatient -> boolean: whether a header of that study is here. Until it
+ *                                    is, nothing says that the study lacks a detail of the patient. Without it all have one
  *   capabilities / can(capability)   the frozen list of what the source can do; can of an unknown one is false
  *
  * Capabilities (DV_SOURCE_CAPABILITIES): metadata, render, imageTexture, imageStackTexture, mprVolumeTexture,
@@ -45,6 +68,23 @@
  * `movie`: a remote source with it answers studies.movie { studyInstanceUID, seriesInstanceUID, sopInstanceUID, viewportWidth,
  * viewportHeight, fps, windowCenter?, windowWidth? } -> { dataBytes } (an MP4). Without it the viewer draws
  * the frames and encodes them with dcmnorm-wasm (movie-save.js), as for local files.
+ * `register`: one series registered to another of the same patient (registration-controller.js, its only caller):
+ *   studies.register { studyInstanceUID, fixed, moving: { studyInstanceUID, seriesInstanceUID }, mode: "estimate" | "rigid",
+ *                      initialMatrix?, sameSide?, midline?, priority? }
+ *       -> { matrix, ... }: 16 numbers, row-major, moving -> fixed patient mm. "estimate" adds { type: "rigid" |
+ *          "translation", confidence (from 0.3 up it is used as it is, so a source confirms an estimate by a rigid
+ *          registration and keeps a bare one below: the panes then say "Not aligned"), qualityNote (why), engine, profiles,
+ *          qualityLabel, consistent }, "rigid" { quality, qualityLabel: "good" | "fair" | "poor", qualityNote, sideNote
+ *          (why nothing says that both are of one side, also when qualityNote says something else: the preview's line shows it;
+ *          null when that is settled), metric, normalizedMetric, engine, consistent }. Both may add { sharedMm, checkedPart: { from, to } }: how many mm of the
+ *          same anatomy the two series show, and where, a box in the fixed series' patient mm; the line in the pane says when
+ *          it shows another part. sameSide: the headers of both state the same side of the body. midline: they name a part in
+ *          the midline (a head, a spine). Without either, a source refuses a result that it can't tell from one to the other
+ *          side, as a left knee to a right one: an MR always, and a CT that isn't in HU (code REGISTRATION_SIDE_UNKNOWN). Two that state different sides
+ *          aren't asked about, nor are, by themselves, two studies that aren't provably of one patient.
+ *          Rejects with code REGISTRATION_NO_OVERLAP, REGISTRATION_TOO_FEW_SLICES, REGISTRATION_SIDE_UNKNOWN, SINGLE_IMAGE or another.
+ *          The controller cancels one that it no longer wants (cancel([promise.requestId])), and calls the optional
+ *          releaseRegistration() when the last pair it asked about has left the screen (the local source's worker ends).
  * `wsi`: the slide viewport's two actions (the slide viewport and tile layer read them only when can("wsi")):
  *   studies.wsiLayout { studyInstanceUID, seriesInstanceUID }
  *       -> { layout, sopByInputIndex }: layout is dcmnorm-wasm's describeWsiLayout (levels with their tile layouts, LABEL/OVERVIEW
@@ -62,6 +102,7 @@
  *
  * Plain global (classic script) like the other viewer modules; module.exports under node for tests.
  */
+(function (DV) {
 
 const DV_SOURCE_CAPABILITIES = Object.freeze([
   "metadata",
@@ -99,8 +140,15 @@ function createWasmStudySource(opts) {
   return impl.createWasmSource(opts);
 }
 
-// kind -> factory(opts). "wasm" is built in; a host registers its own (e.g. "remote").
-const dvSourceFactories = new Map([["wasm", createWasmStudySource]]);
+// A source over a host's StudyStorage: opts.storage, opts.studyUid (src/core/storage/storage-source.js, loaded the same way).
+function createStorageStudySource(opts) {
+  const impl = globalThis.DVStorageStudySource;
+  if (!impl) throw new Error("a storage needs src/core/storage/storage-source.js (a module script) loaded first");
+  return impl.createStorageSource(opts);
+}
+
+// kind -> factory(opts). "wasm" and "storage" are built in; a host registers its own (e.g. "remote").
+const dvSourceFactories = new Map([["wasm", createWasmStudySource], ["storage", createStorageStudySource]]);
 
 function registerStudySource(kind, factory) {
   if (typeof kind !== "string" || !kind.trim()) throw new Error("DVStudySource.register needs a kind (a non-empty string)");
@@ -129,3 +177,7 @@ if (typeof window !== "undefined") window.DVStudySource = DVStudySource;
 if (typeof module !== "undefined" && module.exports) {
   module.exports = { DVStudySource, DV_SOURCE_CAPABILITIES, DV_LOCAL_ONLY_CAPABILITIES, dvSourceCan };
 }
+
+// What other files use.
+Object.assign(DV, { dvSourceCan });
+})((globalThis.DV = globalThis.DV || {}));

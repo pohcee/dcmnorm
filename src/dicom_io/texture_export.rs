@@ -534,6 +534,22 @@ pub(crate) fn apply_compression(
     Ok((payload, payload_bytes_raw))
 }
 
+/// The size a volume of `native` (columns, rows, slices) is downsampled to so that none is over
+/// `target_max_dim`, or `None` when it fits (or no limit is given).
+pub(crate) fn downsampled_dims(
+    native: (u32, u32, u32),
+    target_max_dim: Option<u32>,
+) -> Option<(u32, u32, u32)> {
+    let max_dim = target_max_dim?.max(1);
+    let native_max = native.0.max(native.1).max(native.2);
+    if native_max <= max_dim {
+        return None;
+    }
+    let scale = max_dim as f64 / native_max as f64;
+    let target = |dim: u32| ((dim as f64 * scale).round() as u32).max(1);
+    Some((target(native.0), target(native.1), target(native.2)))
+}
+
 /// Packs `volume`'s own native voxel lattice (NOT a resampled oblique plane - see the module doc)
 /// into a lossless texture payload. If `target_max_dim` is set and any of the volume's own
 /// `cols`/`rows`/`num_slices` exceeds it, the whole grid is first proportionally downsampled (via
@@ -549,43 +565,39 @@ pub fn pack_volume_texture(
         return Err(TextureExportError::InvalidDimensions);
     }
 
-    let native_max = native_dims.0.max(native_dims.1).max(native_dims.2);
     // Borrowed unless downsampled - cloning a native-size volume here was a full extra copy of
     // every sample (1.26 GB for a 1,200-slice 512x512 CT) just to read it.
-    let (raw, dims, downsampled): (Cow<[f32]>, (u32, u32, u32), bool) = match target_max_dim {
-        Some(max_dim) if native_max > max_dim.max(1) => {
-            let scale = max_dim.max(1) as f64 / native_max as f64;
-            let target_cols = ((native_dims.0 as f64 * scale).round() as u32).max(1);
-            let target_rows = ((native_dims.1 as f64 * scale).round() as u32).max(1);
-            let target_slices = ((native_dims.2 as f64 * scale).round() as u32).max(1);
-            let resampled = resample_volume(
-                volume,
-                target_cols,
-                target_rows,
-                target_slices,
-                Interpolation::Trilinear,
-            );
-            (
-                Cow::Owned(resampled),
-                (target_cols, target_rows, target_slices),
-                true,
-            )
-        }
-        // An irregularly spaced stack has no uniform slice spacing to report, so it's resampled
-        // by position onto a uniform lattice with the same slice count (the texture's
-        // `slice_spacing_mm` is then exact instead of an average that stretches part of it).
-        _ if volume.has_irregular_spacing() => {
-            let resampled = resample_volume(
-                volume,
-                native_dims.0,
-                native_dims.1,
-                native_dims.2,
-                Interpolation::Trilinear,
-            );
-            (Cow::Owned(resampled), native_dims, false)
-        }
-        _ => (Cow::Borrowed(volume.samples.as_slice()), native_dims, false),
-    };
+    let (raw, dims, downsampled): (Cow<[f32]>, (u32, u32, u32), bool) =
+        match downsampled_dims(native_dims, target_max_dim) {
+            Some((target_cols, target_rows, target_slices)) => {
+                let resampled = resample_volume(
+                    volume,
+                    target_cols,
+                    target_rows,
+                    target_slices,
+                    Interpolation::Trilinear,
+                );
+                (
+                    Cow::Owned(resampled),
+                    (target_cols, target_rows, target_slices),
+                    true,
+                )
+            }
+            // An irregularly spaced stack has no uniform slice spacing to report, so it's resampled
+            // by position onto a uniform lattice with the same slice count (the texture's
+            // `slice_spacing_mm` is then exact instead of an average that stretches part of it).
+            _ if volume.has_irregular_spacing() => {
+                let resampled = resample_volume(
+                    volume,
+                    native_dims.0,
+                    native_dims.1,
+                    native_dims.2,
+                    Interpolation::Trilinear,
+                );
+                (Cow::Owned(resampled), native_dims, false)
+            }
+            _ => (Cow::Borrowed(volume.samples.as_slice()), native_dims, false),
+        };
 
     let expected = dims.0 as usize * dims.1 as usize * dims.2 as usize;
     if raw.len() != expected {

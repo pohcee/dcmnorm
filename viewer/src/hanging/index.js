@@ -1,0 +1,11 @@
+// The headless hanging module (docs/viewer-host-contract.md sections 6 and 9.2): the viewer's hanging protocols and
+// priors without a viewer, for a host's page, worker or Node server. No DOM, no WebGL, no request. vectors.json beside
+// it holds inputs and expected answers, for a host that picks priors with code of its own.
+import { hanging } from "./rules.js";
+
+// selectProtocol(study, protocols) -> the protocol; study: { modalities, bodyParts, description }.
+// selectPrior(current, related) -> the prior's row, or null; a study: { studyInstanceUID, studyDate, studyTime,
+// studyDescription, modalities, bodyParts? }.
+export const { selectProtocol, selectPrior } = hanging;
+export { validate, describe } from "./validate.js";
+export { planOpen } from "./plan-open.js";

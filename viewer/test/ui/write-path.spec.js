@@ -3,6 +3,8 @@ const os = require("node:os");
 const path = require("node:path");
 const { test, expect } = require("./fixtures");
 const { initPage, opfsStudy, startOnOpfs, addLength, opfsFiles, readStored, openFindings } = require("./write-helpers");
+const { storagePage } = require("./storage-page");
+const { addStation, surfacePage } = require("./station");
 
 // Saving from the real page (spec section 5.3 sinks, docs/viewer.md): the local viewer opened over a folder in the browser's
 // private file system (OPFS; Playwright can't drive the folder picker), so the page gets a DirectorySink. Measurements are
@@ -43,6 +45,9 @@ async function reload(page) {
 const badge = (page) => page.locator("#dv-save-badge");
 const saveButton = (page) => page.locator("#dv-btn-save");
 const prThumbs = (page) => page.locator(".thumb-item .thumb-modality", { hasText: /^PR$/ });
+// The save is done: closing the viewer would ask nothing about it.
+const closeAsksNothing = (page) =>
+  expect.poll(() => page.evaluate(() => DVStudySave.unsavedText())).toBe(""); // eslint-disable-line no-undef
 const dirtyTotal = (page) => page.evaluate(() => { const d = DVStudySave.state().dirty; return d.measurements + (d.keyImages ? 1 : 0) + (d.report ? 1 : 0); });
 
 test.describe("write path: Save", () => {
@@ -87,7 +92,7 @@ test.describe("write path: Save", () => {
     const { id } = await addLength(page);
     await saveButton(page).click();
     await expect(page.locator("#status-text")).toContainText("Saved 1 object");
-    await page.evaluate((rid) => studyStore.getMeasurementStore().update(rid, { points: [[6, 6], [30, 30]] }), id); // eslint-disable-line no-undef
+    await page.evaluate((rid) => DV.studyStore.getMeasurementStore().update(rid, { points: [[6, 6], [30, 30]] }), id); // eslint-disable-line no-undef
     await expect(badge(page)).toHaveText("1");
     await saveButton(page).click();
     await expect.poll(() => opfsFiles(page, FOLDER).then((f) => f.length)).toBe(2);
@@ -97,9 +102,70 @@ test.describe("write path: Save", () => {
     await startOnOpfs(page, FOLDER);
     await openFindings(page);
     await expect(page.locator("#findings-measurements .fm-row")).toHaveCount(1);
-    const points = await page.evaluate(() => studyStore.getMeasurementStore().list({}).map((r) => r.points)); // eslint-disable-line no-undef
+    const points = await page.evaluate(() => DV.studyStore.getMeasurementStore().list({}).map((r) => r.points)); // eslint-disable-line no-undef
     expect(points).toEqual([[[6, 6], [30, 30]]]);
     await expect(prThumbs(page)).toHaveCount(1);
+  });
+
+  test("saves from two computers that didn't know of each other are shown together, and one save makes one of them", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    const takeAway = (file) => page.evaluate(async ([folder, at]) => {
+      let dir = await (await navigator.storage.getDirectory()).getDirectoryHandle(folder);
+      const names = at.split("/");
+      for (const name of names.slice(0, -1)) dir = await dir.getDirectoryHandle(name);
+      const bytes = [...new Uint8Array(await (await (await dir.getFileHandle(names.at(-1))).getFile()).arrayBuffer())];
+      await dir.removeEntry(names.at(-1));
+      return bytes;
+    }, [FOLDER, file]);
+    const putBack = (file, bytes) => page.evaluate(async ([folder, at, list]) => {
+      let dir = await (await navigator.storage.getDirectory()).getDirectoryHandle(folder);
+      const names = at.split("/");
+      for (const name of names.slice(0, -1)) dir = await dir.getDirectoryHandle(name, { create: true });
+      const out = await (await dir.getFileHandle(names.at(-1), { create: true })).createWritable();
+      await out.write(new Uint8Array(list));
+      await out.close();
+    }, [FOLDER, file, bytes]);
+    const shown = () => page.evaluate(() => DV.studyStore.getMeasurementStore().list({}).map((r) => [r.id, !!r.readOnly]).sort()); // eslint-disable-line no-undef
+
+    // The one computer saves; the other one opens the study without that.
+    await startOnOpfs(page, FOLDER);
+    const one = await addLength(page);
+    await saveButton(page).click();
+    await expect(page.locator("#status-text")).toContainText("Saved 1 object");
+    await closeAsksNothing(page);
+    const [first] = await opfsFiles(page, FOLDER);
+    await page.evaluate(() => window.__session.close());
+    const bytes = await takeAway(first);
+    await reload(page);
+    await startOnOpfs(page, FOLDER);
+    const two = await addLength(page, { points: [[6, 6], [30, 30]] });
+    expect(await shown()).toEqual([[two.id, false]]);
+    await saveButton(page).click();
+    await expect(page.locator("#status-text")).toContainText("Saved 1 object");
+    await closeAsksNothing(page);
+    await page.evaluate(() => window.__session.close());
+    await putBack(first, bytes);
+
+    await reload(page);
+    await startOnOpfs(page, FOLDER);
+    const both = [[one.id, false], [two.id, false]].sort();
+    await expect(page.locator("#status-text")).toContainText("Measurements of two saves are shown together");
+    await expect.poll(shown).toEqual(both);
+    await expect(badge(page)).toHaveText("1");
+    expect(await opfsFiles(page, FOLDER)).toHaveLength(2); // opening saves nothing
+    await saveButton(page).click();
+    await expect(page.locator("#status-text")).toContainText("Saved 1 object");
+    await expect(badge(page)).toHaveText("");
+    expect(await opfsFiles(page, FOLDER)).toHaveLength(3);
+
+    await reload(page);
+    await startOnOpfs(page, FOLDER);
+    await expect.poll(shown).toEqual(both);
+    await expect(prThumbs(page)).toHaveCount(1);
+    await expect(badge(page)).toHaveText("");
+    await expect(page.locator("#status-text")).not.toContainText("shown together");
+    await openFindings(page);
+    await expect(page.locator("#findings-measurements .fm-row")).toHaveCount(2);
   });
 
   test("the draft survives a reload", async ({ page, consoleErrors }) => {
@@ -143,7 +209,8 @@ test.describe("write path: Save", () => {
   test("the name prompt asked again while the last one is still fading out stays open", async ({ page, consoleErrors }) => {
     await open(page, consoleErrors, { name: null });
     const asked = await page.evaluate(async () => {
-      // A host page's modal may fade (Bootstrap's .fade): its hidden.bs.modal comes ~300 ms after the hide.
+      await DcmnormViewer.start(); // the dialog is there with the viewer
+      // A modal may fade (Bootstrap's .fade): its hidden.bs.modal comes ~300 ms after the hide.
       document.getElementById("dv-identity-modal").classList.add("fade");
       const none = { current: () => null, set() {} };
       const first = DVIdentity.ensure(none).catch((e) => e.name);
@@ -166,6 +233,7 @@ test.describe("write path: Save", () => {
   test("the name prompt asked again after the modal hid but while its backdrop fades stays open", async ({ page, consoleErrors }) => {
     await open(page, consoleErrors, { name: null });
     const asked = await page.evaluate(async () => {
+      await DcmnormViewer.start(); // the dialog is there with the viewer
       const modal = document.getElementById("dv-identity-modal");
       modal.classList.add("fade");
       const none = { current: () => null, set() {} };
@@ -174,8 +242,8 @@ test.describe("write path: Save", () => {
       document.getElementById("dv-identity-cancel").click();
       const firstResult = await first;
       // The modal element is hidden first; the backdrop is still there, and hidden.bs.modal still to come.
-      for (let i = 0; i < 200 && $(modal).is(":visible"); i += 1) await new Promise((r) => setTimeout(r, 5));
-      const inBackdropPhase = !$(modal).is(":visible") && !!$(modal).data("bs.modal").$backdrop;
+      for (let i = 0; i < 200 && DV.$(modal).is(":visible"); i += 1) await new Promise((r) => setTimeout(r, 5));
+      const inBackdropPhase = !DV.$(modal).is(":visible") && !!DV.$(modal).data("bs.modal").$backdrop;
       window.__second = DVIdentity.ensure(none).then((who) => who.name, (e) => e.name);
       const early = await Promise.race([window.__second, new Promise((r) => setTimeout(() => r("pending"), 800))]);
       return { firstResult, inBackdropPhase, early };
@@ -238,8 +306,8 @@ test.describe("write path: Save", () => {
     }
     expect(last).toBeGreaterThanOrEqual(0);
     await items.nth(last).dblclick();
-    const selected = () => page.evaluate(() => { const e = studyStore.getEntry(getStudyUid()); return e.seriesList[e.selection.seriesIndex].id; }); // eslint-disable-line no-undef
-    const highlighted = () => page.evaluate(() => { const e = studyStore.getEntry(getStudyUid()); return Array.from(document.querySelectorAll(`.thumb-item[data-study-uid="${getStudyUid()}"].selected, .thumb-item[data-study-uid="${getStudyUid()}"].active`)).map((el) => e.seriesList[Number(el.dataset.index)].id); }); // eslint-disable-line no-undef
+    const selected = () => page.evaluate(() => { const e = DV.studyStore.getEntry(DV.getStudyUid()); return e.seriesList[e.selection.seriesIndex].id; }); // eslint-disable-line no-undef
+    const highlighted = () => page.evaluate(() => { const e = DV.studyStore.getEntry(DV.getStudyUid()); return Array.from(document.querySelectorAll(`.thumb-item[data-study-uid="${DV.getStudyUid()}"].selected, .thumb-item[data-study-uid="${DV.getStudyUid()}"].active`)).map((el) => e.seriesList[Number(el.dataset.index)].id); }); // eslint-disable-line no-undef
     const before = await selected();
     const markedBefore = await highlighted();
     await addLength(page, { seriesUid: before, index: 3 });
@@ -297,7 +365,7 @@ test.describe("write path: Save", () => {
     await expect(page.locator("#key-images-strip .kis-tile .kis-mark")).toHaveText("\u2713");
     await expect(page.locator("#key-images-strip .kis-tile.is-stored")).toHaveCount(1);
     await expect(badge(page)).toHaveText("");
-    expect(await page.evaluate(() => KeyImages.title().value)).toBe("113000");
+    expect(await page.evaluate(() => DV.KeyImages.title().value)).toBe("113000");
   });
 
   test("removing the last key image saves a tombstone: nothing comes back", async ({ page, consoleErrors }) => {
@@ -326,7 +394,7 @@ test.describe("write path: Save", () => {
   test("a sink without kos keeps key images hidden", async ({ page, consoleErrors }) => {
     await open(page, consoleErrors);
     await startOnOpfs(page, FOLDER, { sink: "fails" });
-    expect(await page.evaluate(() => KeyImages.isActive())).toBe(false);
+    expect(await page.evaluate(() => DV.KeyImages.isActive())).toBe(false);
     await page.locator("#viewport-grid").click({ position: { x: 20, y: 20 } });
     await page.keyboard.press("k");
     await expect(page.locator(".hud-key")).toHaveCount(0);
@@ -416,7 +484,7 @@ test.describe("write path: save image as DICOM", () => {
     await expect(dicomButton(page)).toBeHidden();
     // The toolbar does not paint again: the session's own refresh has to show the button.
     await page.evaluate(() => {
-      for (const c of viewportGrid.controllers) c._showSaveImageDicom = () => {}; // eslint-disable-line no-undef
+      for (const c of DV.viewportGrid.controllers) c._showSaveImageDicom = () => {}; // eslint-disable-line no-undef
     });
     expect(await page.evaluate(() => window.__activateSave())).toBe(true);
     await expect(dicomButton(page)).toBeVisible();
@@ -505,6 +573,44 @@ test.describe("write path: report", () => {
     await expect(srThumbs(page)).toHaveCount(1);
   });
 
+  // Two windows of one browser write two texts of one report that don't know of each other: nothing is saved before the
+  // reader has seen both and chosen.
+  // The save waits, the tab shows the other one, Join both, then it saves.
+  test("two texts of the report from two windows: Join both, it saves", async ({ page, context, consoleErrors }) => {
+    const second = await context.newPage();
+    for (const tab of [page, second]) {
+      await open(tab, tab === page ? consoleErrors : { allow() {} });
+      await startOnOpfs(tab, FOLDER);
+    }
+    for (const tab of [page, second]) await reportTab(tab).click();
+    const drafted = (text) =>
+      page.evaluate((t) => {
+        const drafts = Object.keys(localStorage).filter((k) => k.startsWith("dv-draft-v2:"));
+        return drafts.some((k) => localStorage.getItem(k).includes(t));
+      }, text);
+    await page.bringToFront();
+    await page.locator("#dv-report-findings").fill("Left lobe clear.");
+    await expect.poll(() => drafted("Left lobe clear.")).toBe(true);
+    await second.bringToFront();
+    await second.locator("#dv-report-findings").fill("Right lobe nodule.");
+    await second.locator("#dv-report-save").click();
+    await expect(second.locator("#status-text")).toContainText("The report isn't saved: there is another text of it");
+    expect(await opfsFiles(second, FOLDER)).toHaveLength(0);
+    const other = second.locator("#dv-report-others .report-tab-other");
+    await expect(other).toHaveCount(1);
+    await expect(other).toContainText("Another unsaved text of your report, from a draft");
+    await expect(other).toContainText("Left lobe clear.");
+    const shot = process.env.DV_UITEST_SHOT;
+    if (shot) await second.locator("#sidebar-pane-report").screenshot({ path: shot });
+    await other.getByRole("button", { name: "Join both" }).click();
+    await expect(second.locator("#dv-report-others")).toBeHidden();
+    await expect(second.locator("#dv-report-findings")).toHaveValue(/Right lobe nodule\.[\s\S]*Left lobe clear\./);
+    await second.locator("#dv-report-save").click();
+    await expect(second.locator("#status-text")).toContainText("Saved 1 object");
+    expect(await opfsFiles(second, FOLDER)).toHaveLength(1);
+    await second.close();
+  });
+
   // CodeRabbit 4903411864 (owner ruling): a list over 200 key images keeps every item and the panel says so.
   test("a key image list over 200 is kept whole and the panel says a save is refused until it has at most 200", async ({ page, consoleErrors }) => {
     await open(page, consoleErrors);
@@ -514,14 +620,14 @@ test.describe("write path: report", () => {
     await page.keyboard.press("k");
     await expect(page.locator("#key-images-strip .kis-tile")).toHaveCount(1);
     const count = await page.evaluate(() => {
-      const [one] = KeyImages.items();
-      KeyImages.setItems(Array.from({ length: 201 }, (_, i) => ({ ...one, id: `r${i}`, frame: i + 1 })));
-      return KeyImages.items().length;
+      const [one] = DV.KeyImages.items();
+      DV.KeyImages.setItems(Array.from({ length: 201 }, (_, i) => ({ ...one, id: `r${i}`, frame: i + 1 })));
+      return DV.KeyImages.items().length;
     });
     expect(count).toBe(201);
     await expect(page.locator("#key-images-strip .kis-over")).toContainText("201 key images, more than 200");
     await expect(page.locator("#key-images-strip .kis-count")).toHaveText("201");
-    await page.evaluate(() => KeyImages.setItems(KeyImages.items().slice(1)));
+    await page.evaluate(() => DV.KeyImages.setItems(DV.KeyImages.items().slice(1)));
     await expect(page.locator("#key-images-strip .kis-over")).toBeHidden();
   });
 
@@ -783,5 +889,333 @@ test.describe("write path: DownloadSink", () => {
     expect(await dirtyTotal(page)).toBe(0);
     expect(await page.evaluate(() => DVStudySave.state().downloaded)).toBe(false);
     await expect(page.locator("#dv-save-note")).toBeHidden();
+  });
+});
+
+// A host's own storage and sink (docs/viewer-host-contract.md section 10): what the sink only queued is in the study at once and
+// settles later.
+test.describe("write path: what is on its way to the server", () => {
+  const ALL = ["gsps", "kos", "sr", "sc", "reg", "pdf", "draft"];
+  const note = (page) => page.locator("#dv-save-note");
+  const status = (page) => page.locator("#status-text");
+  const question = (page) => page.locator("#viewer dialog[open]");
+  const inStudy = (page, sop) => page.evaluate((uid) => {
+    const { metadata } = DV.studyStore.getEntry(DV.getStudyUid()); // eslint-disable-line no-undef
+    return metadata.series.flatMap((s) => s.instances).filter((i) => i.SOPInstanceUID === uid).length;
+  }, sop);
+  const given = (page) => page.evaluate(() => window.__sink.given.map((o) => o.sopInstanceUid));
+  const say = (page, sop, state, error) => page.evaluate(([sopInstanceUid, s, e]) => window.__sink.say({ sopInstanceUid, state: s, ...(e ? { error: e } : {}) }), [sop, state, error]);
+
+  async function openQueued(page, { onStatus = true, screens = null } = {}) {
+    await storagePage(page);
+    if (screens) await addStation(page, { screens });
+    await page.evaluate(async ([kinds, says, stationed]) => {
+      const s = window.__s;
+      const drafts = new Map();
+      const sink = (window.__sink = {
+        drafts, given: [], listeners: new Set(), say: (what) => sink.listeners.forEach((fn) => fn(what)), answer: "queued",
+        host: {
+          kind: "test", capabilities: new Set(kinds),
+          store: async (objects) => {
+            sink.given.push(...objects);
+            return { stored: [], queued: [], failed: [], [sink.answer]: objects.map((o) => o.sopInstanceUid) };
+          },
+          saveDraft: async (uid, draft) => void (draft ? drafts.set(uid, JSON.stringify(draft)) : drafts.delete(uid)),
+          loadDraft: async (uid) => JSON.parse(drafts.get(uid) || "null"),
+        },
+      });
+      if (says) sink.host.onStatus = (fn) => (sink.listeners.add(fn), () => sink.listeners.delete(fn));
+      await s.arrive(s.made.objects.map((o) => o.sop));
+      const identity = { current: () => ({ name: "Ana" }) };
+      s.begin = () => s.open({ sink: sink.host, stores: { identity }, ...(stationed ? { station: window.__station.host } : {}) });
+      await s.begin();
+    }, [ALL, onStatus, !!screens]);
+    await expect.poll(() => page.evaluate(() => window.__s.level(0))).not.toBeNull();
+  }
+
+  test("a queued measurement counts as saved, says \"Saving...\", and settles when the sink says it is stored", async ({ page }) => {
+    await openQueued(page);
+    await addLength(page);
+    await expect(badge(page)).toHaveText("1");
+    await saveButton(page).click();
+    await expect(note(page)).toHaveText("Saving...");
+    await expect(badge(page)).toHaveText("");
+    const [sop] = await given(page);
+    expect(await inStudy(page, sop)).toBe(1);
+    await closeAsksNothing(page);
+    expect(await page.evaluate(() => window.__s.session.close())).toBe(true); // nobody is asked: it is safe
+    await page.evaluate(() => window.__s.begin());
+    await expect(note(page)).toHaveText("Saving...");
+    await expect.poll(() => inStudy(page, sop)).toBe(1); // from the draft: the storage doesn't list it
+    await expect(note(page)).toHaveText("Saving...");
+    await expect(badge(page)).toHaveText("");
+    await say(page, sop, "stored");
+    await expect(note(page)).toBeHidden();
+    await expect.poll(() => page.evaluate(() => window.__sink.drafts.size)).toBe(0);
+  });
+
+  test("one that fails later is unsaved again, with the reason, and Save sends the same object", async ({ page }) => {
+    await openQueued(page);
+    await addLength(page);
+    await saveButton(page).click();
+    await expect(note(page)).toHaveText("Saving...");
+    const [sop] = await given(page);
+    await say(page, sop, "failed", "the archive is full");
+    await expect(note(page)).toHaveText("Not saved: the archive is full");
+    await expect(status(page)).toContainText("the archive is full");
+    await expect(badge(page)).toHaveText("1");
+    await page.evaluate(() => (window.__sink.answer = "stored"));
+    await saveButton(page).click();
+    await expect(status(page)).toContainText("Saved 1 object");
+    await expect(note(page)).toBeHidden();
+    expect(await given(page)).toEqual([sop, sop]);
+    expect(await inStudy(page, sop)).toBe(1);
+  });
+
+  test("without onStatus it settles when the storage has the object, which is there once", async ({ page }) => {
+    await openQueued(page, { onStatus: false });
+    await addLength(page);
+    await saveButton(page).click();
+    await expect(note(page)).toHaveText("Saving...");
+    await openFindings(page);
+    const row = page.locator("#findings-measurements .fm-row");
+    await expect(row).toHaveCount(1);
+    const [sop] = await given(page);
+    await page.evaluate(async () => {
+      const s = window.__s;
+      const { bytes, dataset, sopInstanceUid, seriesUid } = window.__sink.given[0];
+      const value = (tag) => (dataset && dataset[tag] && dataset[tag].Value ? dataset[tag].Value[0] : undefined);
+      s.study.list([{ sop: sopInstanceUid, series: seriesUid, study: s.made.studyUid, sopClass: value("00080016"), transferSyntax: "1.2.840.10008.1.2.1", header: dataset, bytes, size: bytes.length, frames: 1 }], {});
+      await s.arrive(sopInstanceUid);
+    });
+    await expect(note(page)).toBeHidden();
+    expect(await inStudy(page, sop)).toBe(1);
+    await expect(row).toHaveCount(1);
+    await expect(badge(page)).toHaveText("");
+  });
+
+  test("closing with unsaved work that a draft keeps doesn't ask, nor does a revoked study, and the draft has the work", async ({ page }) => {
+    await openQueued(page);
+    await addLength(page);
+    await expect(badge(page)).toHaveText("1");
+    expect(await page.evaluate(() => window.__s.session.close())).toBe(true);
+    await expect(page.locator("dialog[open]")).toHaveCount(0);
+    expect(await page.evaluate(() => [...window.__sink.drafts.values()].join("").includes("length"))).toBe(true);
+    await page.evaluate(() => window.__s.begin());
+    await expect(badge(page)).toHaveText("1");
+    await page.evaluate(() => window.__s.study.revoke("signed-out"));
+    await expect.poll(() => page.evaluate(() => window.__s.closed && window.__s.closed.reason)).toBe("signed-out");
+    await expect(page.locator("dialog[open]")).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => [...window.__sink.drafts.values()].join("").includes("length"))).toBe(true);
+  });
+
+  test("with two windows the state of saving is in the one that has the top bar", async ({ page, context }) => {
+    await openQueued(page, { screens: ["2"] });
+    const other = await surfacePage(context, "2");
+    await addLength(page);
+    await saveButton(page).click();
+    await expect(note(page)).toHaveText("Saving...");
+    const [sop] = await given(page);
+    await say(page, sop, "failed", "the archive is full");
+    await expect(note(page)).toHaveText("Not saved: the archive is full");
+    await expect(other.locator("#dv-save-group, [data-mirror-of='dv-btn-save']")).toHaveCount(0);
+  });
+
+  // What the storage lists of an object that the sink was given.
+  const list = (page, n = 0) => page.evaluate(async (index) => {
+    const s = window.__s;
+    const { bytes, dataset, sopInstanceUid, seriesUid } = window.__sink.given[index];
+    s.study.list([{ sop: sopInstanceUid, series: seriesUid, study: s.made.studyUid, sopClass: dataset["00080016"].Value[0], transferSyntax: "1.2.840.10008.1.2.1", header: dataset, bytes, size: bytes.length, frames: 1 }], {});
+    await s.arrive(sopInstanceUid);
+  }, n);
+
+  test("closed and opened again while the storage lists it: shown as stored, and a later failure brings it back, for good", async ({ page }) => {
+    await openQueued(page);
+    await addLength(page);
+    await saveButton(page).click();
+    await expect(note(page)).toHaveText("Saving...");
+    const [sop] = await given(page);
+    await list(page);
+    expect(await page.evaluate(() => window.__s.session.close())).toBe(true);
+    await page.evaluate(() => window.__s.begin());
+    await expect.poll(() => inStudy(page, sop)).toBe(1);
+    await expect(note(page)).toBeHidden();
+    await expect(badge(page)).toHaveText("");
+    await say(page, sop, "failed", "the archive is full");
+    await expect(note(page)).toHaveText("Not saved: the archive is full");
+    await expect(badge(page)).toHaveText("1");
+    expect(await page.evaluate(() => window.__s.session.close({ ask: false }))).toBe(true);
+    await page.evaluate(() => window.__s.begin());
+    await expect(note(page)).toHaveText("Not saved: the archive is full");
+    await expect(badge(page)).toHaveText("1");
+    await saveButton(page).click();
+    await expect.poll(() => given(page)).toEqual([sop, sop]);
+    await say(page, sop, "stored");
+    await expect(note(page)).toBeHidden();
+    await expect.poll(() => page.evaluate(() => window.__sink.drafts.size)).toBe(0);
+  });
+
+  test("the computer's clock goes back between \"queued\" and \"failed\": it stays unsaved, and closing keeps it in the draft", async ({ page }) => {
+    await openQueued(page);
+    await addLength(page);
+    await saveButton(page).click();
+    await expect(note(page)).toHaveText("Saving...");
+    const [sop] = await given(page);
+    await expect.poll(() => page.evaluate(() => [...window.__sink.drafts.values()].join(""))).toContain('"state":"queued"');
+    await page.evaluate(() => {
+      const { now } = Date;
+      Date.now = () => now.call(Date) - 3000;
+    });
+    await say(page, sop, "failed", "the archive is full");
+    await expect(note(page)).toHaveText("Not saved: the archive is full");
+    await page.evaluate(async () => {
+      for (let i = 0; i < 3; i += 1) await DVStudySave.flushDraft();
+    });
+    await expect(note(page)).toHaveText("Not saved: the archive is full");
+    await expect(badge(page)).toHaveText("1");
+    expect(await page.evaluate(() => [...window.__sink.drafts.values()].join(""))).toContain('"state":"failed"');
+    expect(await page.evaluate(() => window.__s.session.close())).toBe(true);
+    await expect(page.locator("dialog[open]")).toHaveCount(0);
+    await page.evaluate(() => window.__s.begin());
+    await expect(note(page)).toHaveText("Not saved: the archive is full");
+    await expect(badge(page)).toHaveText("1");
+  });
+
+  test("files opened from disk: a discarded image leaves the study and the pane that shows it, also after reopening", async ({ page, consoleErrors }) => {
+    await open(page, consoleErrors);
+    await page.evaluate(() => {
+      const drafts = new Map();
+      window.__queueing = {
+        kind: "test", capabilities: new Set(["gsps", "sc"]), sent: [], say: null,
+        async store(objects) {
+          this.sent.push(...objects.map((o) => o.sopInstanceUid));
+          return { stored: [], queued: objects.map((o) => o.sopInstanceUid), failed: [] };
+        },
+        onStatus(fn) { this.say = fn; return () => {}; },
+        saveDraft: async (uid, draft) => void (draft ? drafts.set(uid, JSON.stringify(draft)) : drafts.delete(uid)),
+        loadDraft: async (uid) => JSON.parse(drafts.get(uid) || "null"),
+      };
+      window.__begin = async (name) => {
+        const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle(name);
+        window.__session = await window.DcmnormViewer.start({ provider: new window.DVProviders.DirectoryProvider(dir), sink: window.__queueing });
+      };
+    });
+    const saved = page.locator(".thumb-item", { hasText: "Saved Images" });
+    const picture = page.locator(".viewer-image:visible, .viewer-gpu-canvas:visible").first();
+    await page.evaluate((name) => window.__begin(name), FOLDER);
+    await expect(picture).toBeVisible({ timeout: 30000 });
+    await page.locator("#viewport-grid").click({ position: { x: 20, y: 20 } });
+    await page.locator("#btn-save-image-dicom").click();
+    await expect(saved).toHaveCount(1);
+    await page.evaluate(() => window.__queueing.say({ sopInstanceUid: window.__queueing.sent[0], state: "failed", error: "full" }));
+    await page.evaluate(() => DVStudySave.flushDraft());
+    await page.evaluate(() => window.__session.close({ ask: false }));
+    await page.evaluate((name) => window.__begin(name), FOLDER);
+    await expect(note(page)).toHaveText("Not saved: full");
+    await expect(saved).toHaveCount(1);
+    await saved.click();
+    await expect(picture).toBeVisible();
+    await page.locator("#dv-save-toggle").click();
+    page.once("dialog", (dialog) => dialog.accept());
+    await page.locator("#dv-save-discard").click();
+    await expect(status(page)).toContainText("Discarded 1 object");
+    await expect(saved).toHaveCount(0);
+    // The pane goes on: another series opens in it.
+    await page.locator(".thumb-item").first().click();
+    await expect(picture).toBeVisible();
+    await expect(badge(page)).toHaveText("");
+  });
+
+  test("an image closed while store() has it is kept, comes back as failed, and can be discarded", async ({ page }) => {
+    await openQueued(page);
+    await page.evaluate(() => {
+      const { store } = window.__sink.host;
+      window.__sink.host.store = async (objects) => {
+        const answer = await store(objects);
+        await new Promise((resolve) => (window.__sink.open = resolve));
+        return answer;
+      };
+    });
+    await page.locator("#viewport-grid").click({ position: { x: 20, y: 20 } });
+    await page.locator("#btn-save-image-dicom").click();
+    await expect.poll(() => given(page)).toHaveLength(1);
+    const [sop] = await given(page);
+    expect(await page.evaluate(() => [...window.__sink.drafts.values()].join(""))).toContain(sop);
+    const closing = page.evaluate(() => window.__s.session.close());
+    await expect(question(page)).toContainText("Your work is being saved.");
+    await question(page).getByRole("button", { name: /close/i }).click();
+    expect(await closing).toBe(true);
+    await page.evaluate(() => window.__sink.open());
+    await expect.poll(() => page.evaluate(() => [...window.__sink.drafts.values()].join(""))).toContain('"state":"queued"');
+    await say(page, sop, "failed", "the archive is full");
+    await expect.poll(() => page.evaluate(() => [...window.__sink.drafts.values()].join(""))).toContain('"state":"failed"');
+    await page.evaluate(() => window.__s.begin());
+    await expect(note(page)).toHaveText("Not saved: the archive is full");
+    await expect.poll(() => inStudy(page, sop)).toBe(1);
+    const saved = page.locator(".thumb-item", { hasText: "Saved Images" });
+    await expect(saved).toHaveCount(1);
+    await saved.click();
+    const discard = page.locator("#dv-save-discard");
+    await page.locator("#dv-save-toggle").click();
+    await expect(discard).toHaveText(/^Discard 1 object that could not be stored/);
+    const asked = [];
+    page.once("dialog", (dialog) => (asked.push(dialog.message()), dialog.dismiss()));
+    await discard.click();
+    expect(asked[0]).toMatch(/can't be brought back/);
+    await expect(badge(page)).toHaveText("1");
+    await page.locator("#dv-save-toggle").click();
+    page.once("dialog", (dialog) => dialog.accept());
+    await discard.click();
+    await expect(status(page)).toContainText("Discarded 1 object");
+    await expect(note(page)).toBeHidden();
+    await expect(badge(page)).toHaveText("");
+    await expect.poll(() => inStudy(page, sop)).toBe(0);
+    await expect(saved).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => window.__sink.drafts.size)).toBe(0);
+    expect(await page.evaluate(() => window.__s.session.close())).toBe(true);
+  });
+
+  test("two tabs on one study: the draft they share has the work of both, and what each was told", async ({ page, context }) => {
+    const second = await context.newPage();
+    const pages = [page, second];
+    for (const tab of pages) {
+      await openQueued(tab);
+      await tab.evaluate(async () => {
+        const shared = DVSinks.localDrafts(); // eslint-disable-line no-undef
+        Object.assign(window.__sink.host, { saveDraft: shared.saveDraft, loadDraft: shared.loadDraft });
+        await window.__s.session.close({ ask: false });
+        await window.__s.begin();
+      });
+      await expect.poll(() => tab.evaluate(() => window.__s.level(0))).not.toBeNull();
+    }
+    const outbox = () => page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("dv-draft-v2:")).flatMap((k) => Object.values(JSON.parse(localStorage.getItem(k)).users))
+      .flatMap((entry) => entry.outbox || []).map((item) => [item.sop, item.state, !!item.bytes]));
+    const sops = [];
+    for (const tab of pages) {
+      await tab.bringToFront();
+      await addLength(tab);
+      await saveButton(tab).click();
+      await expect(note(tab)).toHaveText("Saving...");
+      sops.push((await given(tab))[0]);
+    }
+    await expect.poll(outbox).toEqual(expect.arrayContaining(sops.map((sop) => [sop, "queued", true])));
+    expect(await outbox()).toHaveLength(2);
+    // The second tab hears what became of its own, the first one only of its own: the draft has both words.
+    await say(second, sops[1], "failed", "the archive is full");
+    await expect(badge(second)).toHaveText("1");
+    await say(page, sops[0], "stored");
+    await expect(note(page)).toBeHidden();
+    await expect.poll(outbox).toEqual([[sops[1], "failed", true]]);
+    // The first tab goes; the second one is left without a close, and opened again.
+    expect(await page.evaluate(() => window.__s.session.close())).toBe(true);
+    await second.close();
+    await page.evaluate(() => window.__s.begin());
+    await expect(note(page)).toHaveText("Not saved: the archive is full");
+    await expect(badge(page)).toHaveText("1");
+    await saveButton(page).click();
+    await expect.poll(() => given(page)).toEqual([sops[0], sops[1]]);
+    await say(page, sops[1], "stored");
+    await expect(note(page)).toBeHidden();
+    await expect.poll(outbox).toEqual([]);
   });
 });

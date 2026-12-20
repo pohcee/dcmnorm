@@ -336,7 +336,7 @@ in [the CLI docs](../../docs/cli.md#register-two-volumes).
     - `mask` (`'auto'` | `'none'`)
     - `roiMinMm` / `roiMaxMm`: a box in fixed patient coordinates
     - `histogramBins` (32), `maxSamples` (100000), `maxMemoryBytes` (256 MiB; a level that would
-      exceed it is coarsened)
+      exceed it is coarsened, and one that would need more than 16 mm fails the call)
   - Result fields:
     - `matrix`, `rotationDeg` and `translationMm` (of the matrix), `centerMm`
     - `metric`, `metricValue`, `initialMetricValue`, `normalizedMetric`, `overlapFraction`
@@ -344,8 +344,16 @@ in [the CLI docs](../../docs/cli.md#register-two-volumes).
       metric where both bodies are, so FOV truncation and cropping don't count against it) and
       `bodyOverlapFraction`, lowered when the result isn't a local optimum
     - `rotationAngleDeg`, `plausible`
-    - multi-start: `consistent` (another start converged within 3 mm; absent for one start) and
-      `starts[]`: `start` (`'matrix'` | `'translation'` | `'centroid'` | `'none'` | `'start-<n>'`),
+    - multi-start: `consistent` (absent for one start): true when a start that began 40 mm or more
+      from the best one converged within 3 mm of it, false when other starts ran and none of them
+      agrees. When only nearer ones agree, or no other start gave a result, and no start ended
+      elsewhere with a metric within a fifth of the best one's, a result that isn't "poor" has to be
+      found again from a little way off (12 to 25 mm, up to 45 mm in z) along x, y and z. False
+      doesn't mean wrong: scans with less than about 60 mm in common are too short for that test,
+      thin slabs and small parts often fail it, and it is false when the time limit ended the test
+      (`stopReason` is the result's own). True is no proof: two scans with no anatomy in common can
+      pass, above all two PET scans
+    - `starts[]`: `start` (`'matrix'` | `'translation'` | `'centroid'` | `'none'` | `'start-<n>'`),
       `matrix`, `normalizedMetric`, `quality`, `qualityLabel`, `rotationAngleDeg`, `plausible`,
       `agrees`, `refined`
     - `iterations`, `metricEvaluations`, `levels[]`, `initialization`
@@ -360,9 +368,17 @@ in [the CLI docs](../../docs/cli.md#register-two-volumes).
   - `options`: `fixedModality`, `movingModality`, `minOverlapMm` (60), `maxShiftMm`,
     `minOverlapFraction` (0.4: the smallest overlap is 40% of the shorter scan, 20 to
     `minOverlapMm`; when only `minOverlapMm` is given it is used exactly; 0 turns it off).
-  - Result: `matrix`, `translationMm`, `confidence` (0..1, calibrated so wrong answers stay below
-    0.3; below that, fall back to capture-on-link), `peakCorrelation`, `secondPeakCorrelation`,
-    `overlapMm`, `profiles`, `channelAgreement`, `xyCorrelation`, `minOverlapMm`, `timingMs`.
+  - Result: `matrix`, `translationMm`, `confidence`, `peakCorrelation`, `secondPeakCorrelation`
+    (the best score more than 20 mm from the answer, 0 when there is none), `overlapMm`,
+    `profiles`, `channelAgreement`, `xyCorrelation`, `minOverlapMm`, `timingMs`.
+  - `confidence` is 0..1. Below 0.3, fall back to capture-on-link. Most wrong answers stay below.
+    **Not so for short scans taken at different heights**, about 50 to 110 mm long and sharing
+    little or nothing: there more than half of the answers with 0.3 or more can be wrong, some with
+    1.0. Don't use the estimate alone there: check the result, or use capture-on-link. A wrong
+    answer can also have more when a small `maxShiftMm` left out the right one. It always stays
+    below 0.3 when the search was too narrow to tell: no shift more than 20 mm from the answer was
+    tried, or the answer is within 10 mm of the last one tried. Often low across modalities even
+    when right, because the body's outline alone may not tell one height from another.
 - `readSpatialRegistration(filePath): Promise<string>`
   - What it does: a Spatial Registration object (`.66.1`, or the pre/post matrices of a
     Deformable `.66.3`) as a JSON string.

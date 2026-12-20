@@ -146,6 +146,10 @@
   text-align: left;
 }
 
+.local-start-again {
+  margin-top: 16px;
+}
+
 .local-start-message.error {
   color: #ff7b72;
 }
@@ -234,6 +238,15 @@
   font-size: 12px;
   line-height: 1.25;
   color: var(--text-muted);
+  /* A long reason is cut after two lines: all of it is in the title. */
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.local-topbar .dv-save-note.dv-save-failed {
+  color: #ff7b72;
 }
 
 .local-topbar .dv-save-group .dropdown-menu a[aria-disabled="true"] {

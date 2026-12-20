@@ -9,6 +9,8 @@
 //   studies.mprVolumeTexture   {texture, dataBytes, seriesInstanceUID, volumeBuilt, volumeBuildMs}
 //   studies.histogram          {histograms: [dcmnorm FrameHistogram]}
 //   studies.videoInfo          {frames, declaredFrames, frameRate, codec, incomplete, damagedFrames}  (this source's own)
+//   studies.register           {mode, engine, type, matrix, ...}  (registration-match.js: one series registered to another, in a
+//                              worker of its own, registration-worker.js; offered when the source can start one)
 //   studies.cancel, ping       no-ops (cancel drops the named requests)
 // Which instance goes to which tier (colour passthrough, overlays, frame-stack limits, slabs, default window, texture size)
 // is viewer-core's rule (src/core/viewer-core, the same module render-server requires).
@@ -59,10 +61,16 @@ import viewerCore from "../viewer-core/index.js";
 import { FileListProvider } from "../providers/index.js";
 import { indexFiles, summarize, studySummary, wholeReadLimit } from "../index/file-index.js";
 import { createFrameIndexCache, frameIndexKey, isCacheable, availableIndexedDB } from "../index/frame-index-cache.js";
-import { createDecodePool } from "./decode-pool.js";
+import { createDecodePool, liveWorkers } from "./decode-pool.js";
+import { moduleWorkerFactory, registrationWorkerFactory } from "./module-worker.js";
+import { createRegistrar, registrationRequest, registrationSeries } from "./registration-jobs.js";
+import { checkSide } from "./registration-side.js";
 import { createTextureLru } from "./texture-lru.js";
 import { chooseRoute } from "./frame-route.js";
-import { assembleStack, frameValuesAt, stackMeta, volumeMeta, withAskedWindow, withPlanGeometry } from "./frame-texture.js";
+import { assembleStack, frameValuesAt, stackMeta, withAskedWindow } from "./frame-texture.js";
+import { asRgba, bySopFile, coded, fitDimensionsToViewport, frameCountOf, frameMessage, headerFiles, layerValues, renderMessage, renderOptions, sharedStored, storedLayerOf, storedLayers, wireFile } from "./frame-jobs.js";
+import { DEFAULT_MAX_VOLUME_BYTES, checkVolumeBytes, checkVolumeImages, volumeTexture } from "./volume-texture.js";
+import { WORKERS_UNAVAILABLE } from "../../errors.js";
 import { readRange } from "../providers/worker-readable.js";
 import { LocalVideos, VIDEO_TRANSFER_SYNTAXES, isVideo } from "./video-source.js";
 
@@ -72,7 +80,7 @@ const VC = viewerCore;
 
 // textureFirst: the files are here, so the viewer draws each stored image from its texture first and only (no
 // lossy render before it, no lossy prefetch); a remote source never has it (study-source.js DV_LOCAL_ONLY_CAPABILITIES).
-export const LOCAL_CAPABILITIES = Object.freeze(["metadata", "render", "imageTexture", "imageStackTexture", "mprVolumeTexture", "pdf", "histogram", "textureFirst", "addObjects", "wsi"]);
+export const LOCAL_CAPABILITIES = Object.freeze(["metadata", "render", "imageTexture", "imageStackTexture", "mprVolumeTexture", "pdf", "histogram", "textureFirst", "addObjects", "wsi", "register"]);
 
 // The interactive actions (render-server's RenderSocket.INTERACTIVE_ACTIONS).
 const INTERACTIVE_ACTIONS = Object.freeze(["studies.render", "studies.pdf", "studies.histogram", "studies.mprReformat"]);
@@ -92,18 +100,11 @@ const DEFAULT_PRIORITY = Object.freeze({
 
 // What the ready frame says about slabs (render-server's defaults, DV_STACK_SLAB_MB / DV_STACK_SLAB_MIN_MB).
 const STACK_SLAB_MIN_STACK_BYTES = 256 * 1024 * 1024;
-const DEFAULT_MAX_VOLUME_BYTES = 1024 ** 3;
 // Bytes a pixel of a colour frame-stack layer: the frame op's RGBA8 (the slab planner, study-store.js, reads it from
 // the source as colorTextureBytesPerPixel; render-server's RGB8 is 3).
 const COLOR_TEXTURE_BYTES_PER_PIXEL = 4;
 
 const HISTOGRAM_VIDEO_FRAMES = 48;
-
-function coded(code, message) {
-  const error = new Error(message);
-  error.code = code;
-  return error;
-}
 
 // render-server study-service.js's request helpers (transport, not rendering rules).
 function clampDimension(value, fallback) {
@@ -129,15 +130,6 @@ function askedFrame(instance, value) {
   const k = Number(value);
   if (Number.isInteger(k) && k >= 0 && k < count) return k;
   throw coded("LOCAL_FRAME_OUT_OF_RANGE", `there is no frame ${k + 1}, the video has ${count}`);
-}
-
-function fitDimensionsToViewport(sourceWidth, sourceHeight, viewportWidth, viewportHeight) {
-  const sw = Math.max(1, Math.round(Number(sourceWidth) || 0));
-  const sh = Math.max(1, Math.round(Number(sourceHeight) || 0));
-  const vw = Math.max(64, Math.round(Number(viewportWidth) || 0));
-  const vh = Math.max(64, Math.round(Number(viewportHeight) || 0));
-  const scale = Math.min(vw / sw, vh / sh);
-  return { width: Math.max(64, Math.min(vw, Math.round(sw * scale))), height: Math.max(64, Math.min(vh, Math.round(sh * scale))) };
 }
 
 function parseBulkDataUri(uri) {
@@ -167,64 +159,6 @@ function sliceFrameStackSources(sources, start, count) {
 
 // The frame op's routes, as stats.routes counts them.
 const FRAME_ROUTES = Object.freeze(["imagedecoder", "bitmap", "wasm", "legacy"]);
-
-// A file as a worker job carries it.
-const wireFile = (i) => ({ id: i.id, readable: i.readable, size: i.size, frames: i.frames });
-
-// A frame result's stored-layer description: {signed, slope, intercept}. A legacy result's samples are its export's, with
-// the export's rescale; else the frame's own values (NaN: 1 / 0).
-function storedLayerOf(result, values) {
-  const signed = result.sampleFormat === "int16";
-  if (result.route === "legacy" && result.texture) return { signed, slope: result.texture.rescaleSlope, intercept: result.texture.rescaleIntercept };
-  const v = values || {};
-  return { signed, slope: Number.isFinite(v.slope) ? v.slope : 1, intercept: Number.isFinite(v.intercept) ? v.intercept : 0 };
-}
-
-// {slope, intercept} every layer shares with one sample format, or null.
-function sharedStored(layers) {
-  const [first] = layers;
-  return layers.every((l) => l.signed === first.signed && l.slope === first.slope && l.intercept === first.intercept) ? { slope: first.slope, intercept: first.intercept } : null;
-}
-
-// StoredLayers (dcmnorm-wasm packStoredLayers / finishVolume) of `layers` ({signed, slope, intercept}) of width x height.
-function storedLayers(layers, width, height) {
-  const signed = layers.map((l) => l.signed);
-  return {
-    width,
-    height,
-    depth: layers.length,
-    signed: signed.every((x) => x === signed[0]) ? signed[0] : signed,
-    slopes: Float64Array.from(layers, (l) => l.slope),
-    intercepts: Float64Array.from(layers, (l) => l.intercept),
-  };
-}
-
-// A legacy colour result's RGB8 as RGBA8 (alpha 255), so a stack's colour layers share the frame op's format.
-function asRgba(result) {
-  if (result.sampleFormat !== "rgb8") return result;
-  const rgb = result.dataBytes;
-  const out = new Uint8Array((rgb.length / 3) * 4).fill(255);
-  for (let i = 0, p = 0; i < rgb.length; i += 3, p += 4) {
-    out[p] = rgb[i];
-    out[p + 1] = rgb[i + 1];
-    out[p + 2] = rgb[i + 2];
-  }
-  return { ...result, sampleFormat: "rgba8", dataBytes: out };
-}
-
-// Whether the header says colour (true), grey (false) or neither (null): the no-span path's `color` hint.
-function colorHint(metadata) {
-  const photometric = String((metadata && metadata.PhotometricInterpretation) || "").trim().toUpperCase();
-  if (photometric.startsWith("MONOCHROME")) return false;
-  if (photometric === "PALETTE COLOR" || photometric === "RGB" || photometric.startsWith("YBR") || Number(metadata && metadata.SamplesPerPixel) === 3) return true;
-  return null;
-}
-
-// The frame's span and pixel facts out of a frame index, or null (no index, or frames it couldn't locate).
-function spanOf(frameIndex, k) {
-  if (!frameIndex || !frameIndex.pixel || !frameIndex.spans || 2 * k + 1 >= frameIndex.spans.length) return null;
-  return [frameIndex.spans[2 * k], frameIndex.spans[2 * k + 1]];
-}
 
 // Layer order for a stack: `start` first, then outward (start + 1, start - 1, start + 2, ...).
 function outward(start, count) {
@@ -299,16 +233,7 @@ function frameHistograms(result, frameIndex, values, opts) {
 
 const cancelledError = () => coded("CANCELLED", "Request cancelled by the client before it finished");
 
-const frameCountOf = (metadata) => Math.max(1, Math.floor(Number(metadata && metadata.NumberOfFrames) || 1));
 const studyUidOf = (payload) => String(payload.studyInstanceUID || payload.studyUid || "").trim();
-
-function moduleWorkerFactory(opts) {
-  return () => {
-    const worker = new Worker(new URL("./decode-worker.js", import.meta.url), { type: "module" });
-    worker.postMessage({ op: "init", ...(opts.wasmModuleUrl ? { wasmModuleUrl: opts.wasmModuleUrl } : {}), ...(opts.wasmModule ? { wasmModule: opts.wasmModule } : {}) });
-    return worker;
-  };
-}
 
 export class WasmStudySource {
   static isInteractiveRequest(action, payload) {
@@ -322,13 +247,17 @@ export class WasmStudySource {
    * FileSystemDirectoryHandle | one .zip/.tar/.tgz File, wrapped by providerFor) with paths? (a dropped folder's paths);
    * signal? (aborts the listing); workers?, wholeReadMaxBytes? (1 GiB; maxInMemoryBytes is its alias, wholeReadMaxBytes wins),
    * maxVolumeBytes? (1 GiB: a volume's stored samples at 2 bytes a voxel, 4 when it is finished as f32), textureCacheBytes?,
-   * compression? (accepted; textures here are never gzipped), createWorker? (tests), wasmModuleUrl? /
+   * compression? (accepted; textures here are never gzipped), createWorker? (tests), createRegistrationWorker? (a source with
+   * its own createWorker and none of these can't register), registrationIdleMs? (30 s), wasmModuleUrl? /
    * wasmModule? (the worker's dcmnorm-wasm), frameIndexCache? (a FrameIndexCache, or false; default createFrameIndexCache()
-   * where IndexedDB exists, else false).
+   * where IndexedDB exists, else false), pool? (createWorkers: workers that the source has for as long as it is open,
+   * in place of its own).
    */
   constructor(opts = {}) {
     this.kind = "wasm";
-    this.capabilities = LOCAL_CAPABILITIES;
+    const createRegistrationWorker = opts.createRegistrationWorker || (opts.createWorker ? null : registrationWorkerFactory(opts));
+    this._registrar = createRegistrationWorker ? createRegistrar({ createWorker: createRegistrationWorker, idleMs: opts.registrationIdleMs }) : null;
+    this.capabilities = this._registrar ? LOCAL_CAPABILITIES : Object.freeze(LOCAL_CAPABILITIES.filter((c) => c !== "register"));
     this.wsReady = true;
     this.requestCount = 0;
     this.lastRequestId = null;
@@ -371,8 +300,19 @@ export class WasmStudySource {
       if (opts.signal.aborted) this._abort.abort();
       else opts.signal.addEventListener("abort", () => this._abort.abort(), { once: true });
     }
-    const createWorker = opts.createWorker || moduleWorkerFactory(opts);
-    this._pool = createDecodePool({ workers: opts.workers, createWorker });
+    // dcmnorm-wasm on its way to the workers, and {isDone} once one of them has it.
+    let isLoading = false;
+    let most = 0; // workers that load it themselves are not equally far
+    const onWasmProgress = (bytes) => {
+      if (bytes <= most) return;
+      most = bytes;
+      isLoading = true;
+      this._emit("progress", { phase: "load", bytes });
+    };
+    const createWorker = opts.createWorker || moduleWorkerFactory({ ...opts, onWasmProgress });
+    // opts.pool: workers that are the host session's (createWorkers), lent to this source.
+    this._pool = opts.pool ? opts.pool.lend(onWasmProgress) : createDecodePool({ workers: opts.workers, createWorker });
+    this._pool.started.then(() => isLoading && this._emit("progress", { phase: "load", isDone: true }), () => {});
     this._videos = new LocalVideos({ pool: this._pool, createWorker, blobOf: opts.blobOf, wireFile, stats: this.stats, limit: () => this.wholeReadMaxBytes });
     this.ready = this._build(opts);
     this.ready.then(
@@ -401,8 +341,10 @@ export class WasmStudySource {
     let salt;
     try {
       [version, salt] = await Promise.all([this._wasmVersion, this._frameIndexCache.salt()]);
-    } catch {
+    } catch (error) {
       this._wasmVersion = null;
+      // The headers need the same workers.
+      if (error.code === WORKERS_UNAVAILABLE) throw error;
     }
     if (!version || !salt) return items.map(() => null);
     return Promise.all(items.map((item) => frameIndexKey(item, version, salt).catch(() => null)));
@@ -509,6 +451,21 @@ export class WasmStudySource {
     return added;
   }
 
+  /** Objects of addObjects that the reader gave up: out of the study. What was opened stays. */
+  dropObjects(studyUid, sops) {
+    const open = this._requireIndex().studies.get(studyUid);
+    const given = new Set(sops || []);
+    const gone = open ? open.instances.filter((inst) => given.has(inst.sop) && /^added-/.test(String(inst.id))) : [];
+    if (!gone.length) return;
+    open.instances = open.instances.filter((inst) => !gone.includes(inst));
+    for (const inst of gone) this._index.files.delete(inst.id);
+    const modalityOf = (inst) => inst.metadata && inst.metadata.Modality;
+    const left = new Set(open.instances.map(modalityOf));
+    for (const inst of gone) if (!left.has(modalityOf(inst))) open.modalities.delete(modalityOf(inst));
+    this._loaded.delete(studyUid);
+    this._forgetWsiLayouts(studyUid);
+  }
+
   // ---- the StudySource surface ----------------------------------------------------------------------------------------
 
   can(capability) {
@@ -564,6 +521,7 @@ export class WasmStudySource {
   close() {
     this._abort.abort();
     this._videos.close();
+    if (this._registrar) this._registrar.close();
     this._pool.terminate();
     this._lru.clear();
     this._loaded.clear();
@@ -590,6 +548,7 @@ export class WasmStudySource {
   selectPatient(patientKey) {
     const patient = this._requireIndex().patients.find((p) => p.patientKey === patientKey);
     if (!patient) throw coded("LOCAL_PATIENT_NOT_FOUND", "no such patient in the opened files");
+    if (this._patient && this._patient !== patient) this.cancel([...this._pending.values()].filter((e) => e.action === "studies.register").map((e) => e.id));
     this._patient = patient;
   }
 
@@ -622,7 +581,7 @@ export class WasmStudySource {
     const hit = this._loaded.get(studyUid);
     if (hit) return { ...hit, fromCache: true };
     // render-server's row order: the study directory's `<sop>.dcm` files, sorted.
-    const instances = study.instances.slice().sort((a, b) => (`${a.sop}.dcm` < `${b.sop}.dcm` ? -1 : `${a.sop}.dcm` > `${b.sop}.dcm` ? 1 : 0));
+    const instances = study.instances.slice().sort((a, b) => bySopFile(a.sop, b.sop));
     const metadata = VC.buildStudyMetadata(studyUid, instances.map((i) => ({ filePath: i.path, metadata: i.metadata })));
     const loaded = { metadata, bySop: VC.indexInstancesBySop(metadata), files: new Map(instances.map((i) => [i.path, i])), generatedAt: Date.now() };
     this._loaded.set(studyUid, loaded);
@@ -668,36 +627,13 @@ export class WasmStudySource {
 
   // ---- frames -----------------------------------------------------------------------------------------------------------
 
-  // A `frame` job's message for frame k of an instance record.
-  _frameMsg(record, k, { output, targetMaxDim, icc }) {
-    const index = record.frameIndex;
-    const span = spanOf(index, k);
-    const msg = {
-      file: wireFile(record),
-      frameIndex: k,
-      span,
-      pixel: span ? index.pixel : null,
-      values: span ? frameValuesAt(index.values, k) : null,
-      output,
-      icc,
-      pixelDataOffset: index && Number.isFinite(index.pixelDataOffset) ? index.pixelDataOffset : -1,
-      wholeReadMaxBytes: this.wholeReadMaxBytes,
-    };
-    if (targetMaxDim != null) msg.targetMaxDim = targetMaxDim;
-    if (!span) {
-      const color = colorHint(record.metadata);
-      if (color != null) msg.color = color;
-    }
-    return msg;
-  }
-
   // The shared job for one frame: started once, joined by every request asking for the same frame while it runs.
   _frameJob(entry, record, k, opts) {
     if (entry.cancelled) throw cancelledError();
     const key = `${record.id}:${k}:${opts.output}:${opts.targetMaxDim ?? ""}:${opts.icc}`;
     let job = this._inflight.get(key);
     if (!job) {
-      const run = this._pool.run("frame", this._frameMsg(record, k, opts), { priority: entry.priority });
+      const run = this._pool.run("frame", frameMessage(record, k, { ...opts, wholeReadMaxBytes: this.wholeReadMaxBytes }), { priority: entry.priority });
       job = { key, id: run.jobId, index: record.frameIndex, holders: new Set(), promise: null };
       const forget = () => {
         if (this._inflight.get(key) === job) this._inflight.delete(key);
@@ -748,13 +684,21 @@ export class WasmStudySource {
       if (record.frameIndex !== used) return true;
       const item = { id: record.id, path: record.path, readable: record.readable, size: record.size, lastModified: record.lastModified };
       pending = this._readHeaders([item], { useOffsetTables: false, ignoreCache: true }).then(([r]) => {
+        // The file is still arriving or its storage fails: the index stays, and the next failure asks again.
+        const arriving = r && r.kind === "pending";
+        if (arriving || (r && r.reason === "storage")) {
+          this._reindexing.delete(record.id);
+          if (arriving) throw Object.assign(coded("DV_DATA_PENDING", `${r.needBytes} bytes of the file are needed to find its frames`), { needBytes: r.needBytes });
+          throw coded("DV_STORAGE_FAILED", "the stored file can't be read to find its frames");
+        }
         record.frameIndex = r && r.kind === "dicom" ? r.frameIndex || null : null;
       });
       this._reindexing.set(record.id, pending);
     }
     try {
       await pending;
-    } catch {
+    } catch (error) {
+      if (error && (error.code === "DV_DATA_PENDING" || error.code === "DV_STORAGE_FAILED")) throw error;
       return false;
     }
     return record.frameIndex !== used;
@@ -849,12 +793,18 @@ export class WasmStudySource {
     for (const fn of this._observers) this._call(fn, info);
   }
 
+  /** No pair that was registered is on screen any more: the registration's worker needn't keep its volumes. */
+  releaseRegistration() {
+    if (this._registrar) this._registrar.release();
+  }
+
   cancel(ids) {
     for (const id of (ids || []).filter(Boolean)) {
       const entry = this._pending.get(id);
       if (!entry || entry.cancelled) continue;
       entry.cancelled = true;
       for (const jobId of entry.jobs) this._dropJob(entry, jobId);
+      if (entry.registration) entry.registration.cancel();
       entry.reject(cancelledError());
     }
   }
@@ -897,6 +847,7 @@ export class WasmStudySource {
       "studies.videoInfo": this._videoInfo,
       "studies.wsiLayout": this._wsiLayout,
       "studies.wsiTile": this._wsiTile,
+      "studies.register": this._registrar && this._register,
     }[action];
     if (!handler) throw coded("LOCAL_UNSUPPORTED_ACTION", `${action} is not available for local files`);
     await this.ready;
@@ -952,15 +903,10 @@ export class WasmStudySource {
       ({ windowCenter = null, windowWidth = null } = VC.resolveDefaultWindowOptions({}, instance.metadata));
     }
     const startedAt = Date.now();
-    const options = { format, outputWidth: width, outputHeight: height, ...(windowCenter != null && windowWidth != null ? { windowCenter, windowWidth } : {}) };
+    const options = renderOptions({ format, width, height, windowCenter, windowWidth });
     // The one frame as its own object (only the header and its span read); no frame index: the file read whole.
     const record = this._recordOf(file.id);
-    const rendered = video ? await this._renderVideoFrame(entry, record, frameIndex, options) : await this._withReindex(record, () => {
-      const index = record.frameIndex;
-      const span = spanOf(index, frameIndex);
-      const msg = { file, frameIndex, span, pixel: span ? index.pixel : null, pixelDataOffset: index && Number.isFinite(index.pixelDataOffset) ? index.pixelDataOffset : -1, options, wholeReadMaxBytes: this.wholeReadMaxBytes };
-      return { promise: this._job(entry, "render", msg), index };
-    });
+    const rendered = video ? await this._renderVideoFrame(entry, record, frameIndex, options) : await this._renderFrame(entry, record, frameIndex, options);
     return {
       mimeType: rendered.mimeType,
       dataBytes: rendered.dataBytes,
@@ -979,6 +925,14 @@ export class WasmStudySource {
       fromCache: false,
       renderMs: Date.now() - startedAt,
     };
+  }
+
+  // {mimeType, width, height, dataBytes} of one frame by the worker's `render`; `options`: renderOptions'.
+  _renderFrame(entry, record, k, options) {
+    return this._withReindex(record, () => {
+      const index = record.frameIndex;
+      return { promise: this._job(entry, "render", renderMessage(record, k, options, this.wholeReadMaxBytes)), index };
+    });
   }
 
   async _renderVideoFrame(entry, record, k, options) {
@@ -1149,17 +1103,6 @@ export class WasmStudySource {
     }
   }
 
-  // Each layer's values as the frame was decoded (a re-index may have replaced an index): one frame's numbers. A legacy
-  // layer with no frame values (no frame index) takes its export's default window and invert.
-  _layerValues(layers, results) {
-    return layers.map((l, i) => {
-      const own = frameValuesAt(l.record.frameIndex && l.record.frameIndex.values, l.frameIndex);
-      const texture = results[i] && results[i].route === "legacy" ? results[i].texture : null;
-      if (own || !texture) return own;
-      return { slope: texture.rescaleSlope, intercept: texture.rescaleIntercept, windowCenter: texture.defaultWindowCenter, windowWidth: texture.defaultWindowWidth, windowFromRange: texture.defaultWindowFromRange, invert: !!texture.invert };
-    });
-  }
-
   /**
    * A frame stack from one `frame` job per layer, the displayed layer (`first`) queued first and then outward. Every
    * layer takes the frame op: one with no frame index or a legacy route (Modality LUT Sequence, ICC, a frame FrameDecoder
@@ -1178,7 +1121,7 @@ export class WasmStudySource {
     if (dims) {
       throw coded("FRAME_DIMENSION_MISMATCH", `Frame stack sources do not share the same dimensions (expected ${results[0].width}x${results[0].height}, found ${dims.width}x${dims.height}) - cannot build a shared frame-stack texture`);
     }
-    const values = this._layerValues(layers, results);
+    const values = layerValues(layers, results);
     const frameIndices = layers.map((l) => l.frameIndex);
     const parts = () => results.map((r) => r.dataBytes);
     if (colour[0]) return { texture: stackMeta(results, { values, frameIndices, window }), dataParts: parts() };
@@ -1190,6 +1133,11 @@ export class WasmStudySource {
     const packed = await this._job(entry, "stackPack", { samples, layers: storedLayers(stored, results[0].width, results[0].height), contentKind: "framestack" }, { transfer: [samples.buffer] });
     const texture = stackMeta(results, { values, frameIndices, window, rescales, packed: packed.texture });
     return { texture, dataBytes: packed.dataBytes };
+  }
+
+  // The instances of a series that a request for all of it is about.
+  _seriesInstances(loaded, series) {
+    return series.instances || [];
   }
 
   // render-server exportVolumeTexture over getOrBuildVolume's files (the series' image instances, in metadata order),
@@ -1204,52 +1152,79 @@ export class WasmStudySource {
     const series = (loaded.metadata.series || []).find((s) => String(s.SeriesInstanceUID) === seriesUid);
     if (!series) throw new Error("Requested series is not present in study metadata");
     const targetMaxDim = VC.resolveTextureMaxDim(payload);
-    const images = (series.instances || []).filter((instance) => VC.isRenderableImageInstance({ metadata: instance }));
-    const sliceCount = images.reduce((sum, instance) => sum + frameCountOf(instance), 0);
-    if (images.length < 1 || sliceCount < 2) throw coded("VOLUME_UNSUPPORTED", "not enough slices to build a volume: the series has fewer than 2 image instances or frames");
-    if (images.some((instance) => isVideo(instance))) throw coded("VOLUME_UNSUPPORTED", "unsupported for volume building: a video");
-    if (images.some((instance) => VC.isColorInstance(instance))) throw coded("VOLUME_UNSUPPORTED", "unsupported PhotometricInterpretation for volume building: a colour series (only MONOCHROME1/MONOCHROME2 are supported)");
-    const tooLarge = (voxels, bytesPerVoxel) => {
-      if (voxels * bytesPerVoxel > this.maxVolumeBytes) throw coded("VOLUME_UNSUPPORTED", `volume too large to open here: ${Math.round((voxels * bytesPerVoxel) / 1048576)} MB of voxels (limit ${Math.round(this.maxVolumeBytes / 1048576)} MB)`);
-    };
-    tooLarge((Number(images[0].Rows) || 0) * (Number(images[0].Columns) || 0) * sliceCount, 2);
+    const instances = this._seriesInstances(loaded, series);
+    const images = instances.filter((instance) => VC.isRenderableImageInstance({ metadata: instance }));
+    checkVolumeImages(images, { isVideo, maxBytes: this.maxVolumeBytes });
     const files = images.map((instance) => this._file(loaded, instance.filePath));
-    const window = VC.resolveDefaultWindowOptions(payload, series.instances[0] || null);
+    const window = VC.resolveDefaultWindowOptions(payload, instances[0] || null);
     const key = JSON.stringify(["volume", studyUid, seriesUid, targetMaxDim ?? null, window]);
     const out = await this._texture(entry, key, async () => {
       const startedAt = Date.now();
       const records = files.map((f) => this._recordOf(f.id));
-      const planFiles = records.map((r) => {
-        const offset = r.frameIndex && Number(r.frameIndex.pixelDataOffset);
-        return { id: r.id, readable: r.readable, pixelDataOffset: offset > 0 ? offset : null };
-      });
-      const plan = await this._job(entry, "volumePlan", { files: planFiles, wholeReadMaxBytes: this.wholeReadMaxBytes });
-      const voxels = plan.width * plan.height * plan.depth;
-      tooLarge(voxels, 2);
-      const layers = plan.slices.map(({ file, frame }) => ({ file: files[file], record: records[file], frameIndex: frame }));
-      const order = layers.map((_, i) => i);
-      const results = await this._framesOf(entry, layers, order, "pixels");
-      const bad = results.find((r) => r.sampleFormat !== "uint16" && r.sampleFormat !== "int16");
-      if (bad) throw coded("VOLUME_UNSUPPORTED", `unsupported PhotometricInterpretation for volume building: a ${bad.sampleFormat} slice (only MONOCHROME1/MONOCHROME2 are supported)`);
-      if (results.some((r) => r.width !== plan.width || r.height !== plan.height)) throw coded("VOLUME_UNSUPPORTED", "slices in this series do not all share the same Rows/Columns");
-      const values = this._layerValues(layers, results);
-      const stored = results.map((r, i) => storedLayerOf(r, values[i]));
-      const shared = sharedStored(stored);
-      const resample = plan.needsDeshear || plan.irregularSpacing || (targetMaxDim != null && Math.max(plan.width, plan.height, plan.depth) > Math.max(1, targetMaxDim));
-      const done = (texture, dataBytes) => ({ texture, dataBytes, volumeBuildMs: Date.now() - startedAt });
-      if (shared && !resample) return { texture: volumeMeta(results, { plan, rescale: shared, window }), dataParts: results.map((r) => r.dataBytes), volumeBuildMs: Date.now() - startedAt };
-      const samples = assembleStack(results);
-      const layersMsg = storedLayers(stored, plan.width, plan.height);
-      if (!resample) {
-        const packed = await this._job(entry, "stackPack", { samples, layers: layersMsg, contentKind: "volume", window }, { transfer: [samples.buffer] });
-        return done(withPlanGeometry(packed.texture, plan), packed.dataBytes);
-      }
-      tooLarge(voxels, 4);
-      const finished = await this._job(entry, "volumeFinish", { samples, plan, layers: layersMsg, targetMaxDim, window }, { transfer: [samples.buffer] });
-      return done(finished.texture, finished.dataBytes);
+      const plan = await this._planVolume(entry, records, seriesUid);
+      checkVolumeBytes(plan.width * plan.height * plan.depth, 2, this.maxVolumeBytes);
+      const built = await this._buildVolume(entry, { plan, files, records, window, targetMaxDim, seriesUid });
+      return { ...built, volumeBuildMs: Date.now() - startedAt };
     });
     const { volumeBuildMs, ...texture } = out;
     return { studyInstanceUID: studyUid, seriesInstanceUID: seriesUid, ...texture, volumeBuilt: true, volumeBuildMs: volumeBuildMs || 0 };
+  }
+
+  // dcmnorm-wasm planVolume's plan of a series' image records.
+  _planVolume(entry, records) {
+    return this._job(entry, "volumePlan", { files: headerFiles(records), wholeReadMaxBytes: this.wholeReadMaxBytes });
+  }
+
+  // {texture, dataBytes | dataParts} of a planned volume.
+  async _buildVolume(entry, { plan, files, records, window, targetMaxDim }) {
+    const layers = plan.slices.map(({ file, frame }) => ({ file: files[file], record: records[file], frameIndex: frame }));
+    const results = await this._framesOf(entry, layers, layers.map((_, i) => i), "pixels");
+    return volumeTexture(plan, layers, results, { window, targetMaxDim, maxBytes: this.maxVolumeBytes, job: (op, msg, opts) => this._job(entry, op, msg, opts) });
+  }
+
+  // One series registered to another of the same patient (registration-match.js), in the registration's own worker: the series'
+  // image records go there as they are, and their files are read and decoded there.
+  async _register(entry, payload) {
+    const { fixed, moving, mode, initialMatrix, sameSide, midline, priority } = registrationRequest(payload);
+    for (let attempt = 0; ; ) {
+      if (entry.cancelled) throw cancelledError();
+      const { records, isNow, watch } = await this._registrationSides(entry, [fixed, moving]);
+      // The files a series is made of name it for the worker: a study can gain images.
+      const [a, b] = records.map((list) => registrationSeries(list, list.map((r) => r.id).join(" "), { isVideo }));
+      checkSide(a, b, { mode, sameSide, midline }); // before anything is read
+      const used = new Map(records.flat().map((r) => [r.id, r.frameIndex]));
+      const message = { fixed: a, moving: b, mode, initialMatrix, sameSide, midline, wholeReadMaxBytes: this.wholeReadMaxBytes };
+      const run = this._registrar.run(message, { priority });
+      entry.registration = run;
+      const unwatch = watch(() => run.cancel());
+      try {
+        const result = await run.promise;
+        if (isNow()) return { mode, ...result, fixed, moving };
+      } catch (error) {
+        if (entry.cancelled || isNow()) {
+          const stale = error && error.code === "FRAME_SPAN_INVALID" && used.has(error.fileId);
+          if (!stale || attempt > 0 || !(await this._reindexOnce(this._recordOf(error.fileId), used.get(error.fileId)))) throw error;
+          attempt += 1;
+        }
+      } finally {
+        unwatch();
+      }
+      // Not what the two series are any more (an image of them came, went or was replaced, or a header says another side):
+      // run again on what they are now.
+    }
+  }
+
+  // The image records of the two sides, {studyInstanceUID, seriesInstanceUID} each -> {records: [[...], [...]], isNow() (they
+  // are still what the series are), watch(changed) -> unwatch (changed() when they may not be)}. Local files don't change.
+  async _registrationSides(entry, sides) {
+    const recordsOf = ({ studyInstanceUID, seriesInstanceUID }) => {
+      const loaded = this._load(studyInstanceUID);
+      const series = (loaded.metadata.series || []).find((s) => String(s.SeriesInstanceUID) === seriesInstanceUID);
+      if (!series) throw new Error("Requested series is not present in study metadata");
+      const images = (series.instances || []).filter((instance) => VC.isRenderableImageInstance({ metadata: instance }));
+      return images.map((instance) => this._recordOf(this._file(loaded, instance.filePath).id));
+    };
+    return { records: sides.map(recordsOf), isNow: () => true, watch: () => () => {} };
   }
 
   // A slide series' layout (levels, tile layouts, LABEL/OVERVIEW, optical paths) from the compact headers of its instances
@@ -1291,13 +1266,11 @@ export class WasmStudySource {
     const loaded = this._load(studyUid);
     const series = (loaded.metadata.series || []).find((s) => String(s.SeriesInstanceUID) === seriesUid);
     if (!series) throw new Error("Requested series is not present in study metadata");
-    const instances = series.instances || [];
+    const instances = this._seriesInstances(loaded, series);
     const records = instances.map((instance) => this._recordOf(this._file(loaded, instance.filePath).id));
-    const files = records.map((r) => {
-      const offset = r.frameIndex && Number(r.frameIndex.pixelDataOffset);
-      return { id: r.id, readable: r.readable, pixelDataOffset: offset > 0 ? offset : null };
-    });
-    const run = this._job(entry, "wsiLayout", { files, wholeReadMaxBytes: this.wholeReadMaxBytes });
+    const { wholeReadMaxBytes } = this;
+    const message = { files: headerFiles(records), seriesInstanceUid: seriesUid, wholeReadMaxBytes };
+    const run = this._job(entry, "wsiLayout", message);
     job.jobId = run.jobId;
     const { wholeRead, wholeReads, ...layout } = await run;
     const answer = { layout, sopByInputIndex: instances.map((instance) => String(instance.SOPInstanceUID)) };
@@ -1351,9 +1324,41 @@ export class WasmStudySource {
   }
 }
 
+/**
+ * Decode workers that one source after the other can have (opts.pool): {lend(onWasmProgress?) -> the pool of one
+ * source, started, terminate()}. They load dcmnorm-wasm once; what a source leaves of its work ends with it
+ * (decode-pool.js lend). opts: workers?, createWorker?, wasmModuleUrl?, wasmModule?.
+ */
+export function createWorkers(opts = {}) {
+  let hear = null; // the progress of loading the module, for the source that has them now
+  const onWasmProgress = (bytes) => hear && hear(bytes);
+  const createWorker = opts.createWorker || moduleWorkerFactory({ ...opts, onWasmProgress });
+  const pool = createDecodePool({ workers: opts.workers, createWorker });
+  return {
+    started: pool.started,
+    lend(onWasmProgress = null) {
+      hear = onWasmProgress;
+      return pool.lend();
+    },
+    terminate: () => pool.terminate(),
+  };
+}
+
 /** A WasmSource over `opts.files` (see the constructor). `ready` resolves with the patients when the index pass is done. */
 export function createWasmSource(opts) {
   return new WasmStudySource(opts);
 }
 
-if (typeof globalThis !== "undefined") globalThis.DVWasmStudySource = Object.freeze({ createWasmSource, WasmStudySource, LOCAL_CAPABILITIES, VIDEO_TRANSFER_SYNTAXES });
+// A debug check (window.__dvDecodePool.liveWorkers): a second open must not leave the first one's workers running.
+if (typeof globalThis !== "undefined" && !globalThis.__dvDecodePool) {
+  Object.defineProperty(globalThis, "__dvDecodePool", {
+    configurable: true,
+    value: Object.freeze({
+      get liveWorkers() {
+        return liveWorkers();
+      },
+    }),
+  });
+}
+
+if (typeof globalThis !== "undefined") globalThis.DVWasmStudySource = Object.freeze({ createWasmSource, createWorkers, WasmStudySource, LOCAL_CAPABILITIES, VIDEO_TRANSFER_SYNTAXES });

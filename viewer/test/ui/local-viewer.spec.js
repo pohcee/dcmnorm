@@ -143,7 +143,7 @@ test.describe("local viewer", () => {
     // No server code at all: no API or render-server host, no request helper, no render socket.
     expect(await page.evaluate(() => ["getApiHost", "getRenderWsHost", "request", "RenderSocket"].filter((name) => name in window))).toEqual([]);
     // Memory-only caches: no OPFS / IndexedDB pool.
-    expect(await page.evaluate(() => [opfsCache, opfsVolumeCache, opfsThumbnailCache].every((c) => c.memoryOnly === true))).toBe(true);
+    expect(await page.evaluate(() => [DV.opfsCache, DV.opfsVolumeCache, DV.opfsThumbnailCache].every((c) => c.memoryOnly === true))).toBe(true);
     if (process.env.DV_UITEST_LOCAL_SHOTS) await page.screenshot({ path: path.join(process.env.DV_UITEST_LOCAL_SHOTS, "local-start.png") });
     expectOnlySelf(requests);
   });
@@ -191,33 +191,33 @@ test.describe("local viewer", () => {
     await expect.poll(() => phantomThumb.locator(".series-thumb-media img").evaluate((el) => el.complete && el.naturalWidth > 0), { timeout: 30000 }).toBe(true);
 
     // The first pane renders an image.
-    await expect(page.locator(".hud-quality").first()).toHaveText(/lossless|lossy/i, { timeout: 30000 });
+    await expect(page.locator(".viewport-pane").first()).toHaveAttribute("data-picture", /./, { timeout: 30000 });
 
     // The CT phantom in pane 1: rendered on the GPU tier (dcmnorm-wasm's texture export).
     await phantomThumb.click();
     await expect(page.locator(".viewport-hud .hud-title").first()).toHaveText("Series 6");
-    await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0]._currentDisplayMode), { timeout: 30000 }).toBe("client");
+    await expect.poll(() => page.evaluate(() => DV.viewportGrid.controllers[0]._currentDisplayMode), { timeout: 30000 }).toBe("client");
     if (process.env.DV_UITEST_LOCAL_SHOTS) await page.screenshot({ path: path.join(process.env.DV_UITEST_LOCAL_SHOTS, "local-ct.png") });
     // MPR on the CT: the volume is built from local files (studies.mprVolumeTexture in the WasmSource).
     await expect(page.locator("#btn-tool-mpr-toggle")).toBeVisible();
-    await page.evaluate(() => viewportGrid.controllers[0].setMprView("coronal"));
-    await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0].mprController.active), { timeout: 30000 }).toBe(true);
-    await expect.poll(() => page.evaluate(() => !viewportGrid.controllers[0].mprController.buildingVolume), { timeout: 60000 }).toBe(true);
-    await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0].mprController.gpuMode), { timeout: 30000 }).toBeTruthy();
+    await page.evaluate(() => DV.viewportGrid.controllers[0].setMprView("coronal"));
+    await expect.poll(() => page.evaluate(() => DV.viewportGrid.controllers[0].mprController.active), { timeout: 30000 }).toBe(true);
+    await expect.poll(() => page.evaluate(() => !DV.viewportGrid.controllers[0].mprController.buildingVolume), { timeout: 60000 }).toBe(true);
+    await expect.poll(() => page.evaluate(() => DV.viewportGrid.controllers[0].mprController.gpuMode), { timeout: 30000 }).toBeTruthy();
     if (process.env.DV_UITEST_LOCAL_SHOTS) await page.screenshot({ path: path.join(process.env.DV_UITEST_LOCAL_SHOTS, "local-ct-mpr.png") });
-    await page.evaluate(() => viewportGrid.controllers[0].setMprView("stack"));
+    await page.evaluate(() => DV.viewportGrid.controllers[0].setMprView("stack"));
 
     // The PDF instance: drawn by pdf.js in the pane.
     const pdfThumb = page.locator(`.thumb-item[data-study-uid="${STUDY_A1}"]`, { has: page.locator(".thumb-title", { hasText: /^Series 5$/ }) });
     await pdfThumb.click();
     await expect(page.locator(".viewer-pdf .viewer-pdf-page canvas").first()).toBeVisible({ timeout: 30000 });
 
-    // Server-only features are absent (reading bar, notes, reporting, registration), and a document has no Save Movie.
+    // Server-only features are absent (reading bar, notes, reporting), and a document has no Save Movie.
     await expect(page.locator("#reading-bar")).toHaveCount(0);
     await expect(page.locator("#study-notes")).toHaveCount(0);
     await expect(page.locator(".viewer-shell")).not.toHaveClass(/report-open|report-editor-on/);
     await expect(page.locator("#report-panel")).toHaveCount(0);
-    expect(await page.evaluate(() => [studySource.kind, studySource.can("movie"), studySource.can("register"), studySource.can("server")])).toEqual(["wasm", false, false, false]);
+    expect(await page.evaluate(() => [DV.studySource.kind, DV.studySource.can("movie"), DV.studySource.can("register"), DV.studySource.can("server")])).toEqual(["wasm", false, true, false]);
     await expect(page.locator("#btn-save-movie")).toBeHidden();
     await expect(page.locator(".hud-registration:visible")).toHaveCount(0);
     expectOnlySelf(requests);
@@ -231,34 +231,34 @@ test.describe("local viewer", () => {
     const requests = await openLocal(page, context);
     await openFolder(page, folder("alpha"));
     await expect(page.locator("#local-start")).toBeHidden({ timeout: 30000 });
-    expect(await page.evaluate(() => studySource.can("textureFirst"))).toBe(true);
+    expect(await page.evaluate(() => DV.studySource.can("textureFirst"))).toBe(true);
     const pane = page.locator("#viewport-grid .viewport-pane").first();
     const phantomThumb = page.locator(`.thumb-item[data-study-uid="${STUDY_A1}"]`, { has: page.locator(".thumb-title", { hasText: /^Series 6$/ }) });
     await expect(phantomThumb).toBeVisible({ timeout: 30000 });
     // The first series (a CT) opened by itself: lossless from its first paint.
-    await expect(pane.locator(".hud-quality")).toHaveText(/^LOSSLESS$/, { timeout: 30000 });
+    await expect(pane).toHaveAttribute("data-picture", "full", { timeout: 30000 });
 
-    // Every text the pane's quality badge shows from the phantom's click on.
+    // Every kind of picture the pane shows from the phantom's click on.
     await page.evaluate(() => {
-      const badge = document.querySelector("#viewport-grid .viewport-pane .hud-quality");
-      window.__dvHudTexts = [];
-      new MutationObserver(() => window.__dvHudTexts.push(badge.textContent)).observe(badge, { childList: true, characterData: true, subtree: true });
+      const shown = document.querySelector("#viewport-grid .viewport-pane");
+      window.__dvPictures = [];
+      new MutationObserver(() => window.__dvPictures.push(shown.dataset.picture)).observe(shown, { attributes: true, attributeFilter: ["data-picture"] });
     });
     await phantomThumb.click();
     await expect(page.locator(".viewport-hud .hud-title").first()).toHaveText("Series 6");
-    await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0]._currentDisplayMode), { timeout: 30000 }).toBe("client");
+    await expect.poll(() => page.evaluate(() => DV.viewportGrid.controllers[0]._currentDisplayMode), { timeout: 30000 }).toBe("client");
     const box = await pane.locator(".viewport-area").boundingBox();
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     for (let n = 0; n < 14; n++) await page.mouse.wheel(0, 120);
-    await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0].selectedSeriesImageIndex), { timeout: 30000 }).toBe(11);
+    await expect.poll(() => page.evaluate(() => DV.viewportGrid.controllers[0].selectedSeriesImageIndex), { timeout: 30000 }).toBe(11);
     for (let n = 0; n < 6; n++) await page.mouse.wheel(0, -120);
-    await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0].selectedSeriesImageIndex), { timeout: 30000 }).toBe(5);
-    await expect(pane.locator(".hud-quality")).toHaveText(/^LOSSLESS$/);
+    await expect.poll(() => page.evaluate(() => DV.viewportGrid.controllers[0].selectedSeriesImageIndex), { timeout: 30000 }).toBe(5);
+    await expect(pane).toHaveAttribute("data-picture", "full");
     await expect(pane.locator(".viewer-image")).toBeHidden();
 
-    const hud = await page.evaluate(() => window.__dvHudTexts.filter(Boolean));
-    expect(hud.length).toBeGreaterThan(0);
-    expect(hud.filter((text) => /lossy/i.test(text)), "lossy HUD states").toEqual([]);
+    const pictures = await page.evaluate(() => window.__dvPictures.filter(Boolean));
+    expect(pictures.length).toBeGreaterThan(0);
+    expect(pictures.filter((what) => !["full", "reduced"].includes(what)), "pictures of other than the stored values").toEqual([]);
     const log = await page.evaluate(() => window.__dvSourceRequests);
     // The panes' textures came from the source (the request log works) ...
     expect(log.some((r) => r.action === "studies.imageTexture" || r.action === "studies.mprVolumeTexture")).toBe(true);
@@ -305,42 +305,42 @@ test.describe("local viewer", () => {
     await expect(pane.locator(".viewer-placeholder")).toBeHidden({ timeout: 30000 });
     await expect(page.locator(".viewport-hud .hud-title").first()).toHaveText("Series 6");
     await expect(page.locator("#status-text")).not.toHaveText(/This series is a video/);
-    await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0]._currentDisplayMode), { timeout: 30000 }).toBe("client");
+    await expect.poll(() => page.evaluate(() => DV.viewportGrid.controllers[0]._currentDisplayMode), { timeout: 30000 }).toBe("client");
     const box = await pane.locator(".viewport-area").boundingBox();
     const cx = box.x + box.width / 2;
     const cy = box.y + box.height / 2;
     await page.mouse.move(cx, cy);
     for (let n = 0; n < 14; n++) await page.mouse.wheel(0, 120);
-    await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0].selectedSeriesImageIndex), { timeout: 30000 }).toBe(11);
-    await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0]._currentDisplayMode), { timeout: 30000 }).toBe("client");
+    await expect.poll(() => page.evaluate(() => DV.viewportGrid.controllers[0].selectedSeriesImageIndex), { timeout: 30000 }).toBe(11);
+    await expect.poll(() => page.evaluate(() => DV.viewportGrid.controllers[0]._currentDisplayMode), { timeout: 30000 }).toBe("client");
 
     // Window/level by dragging.
-    await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0].isWindowLevelToolAvailable())).toBe(true);
+    await expect.poll(() => page.evaluate(() => DV.viewportGrid.controllers[0].isWindowLevelToolAvailable())).toBe(true);
     await page.keyboard.press("w");
-    await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0].viewerToolMode)).toBe("window");
-    const wlBefore = await page.evaluate(() => [viewportGrid.controllers[0].currentWindowCenter, viewportGrid.controllers[0].currentWindowWidth]);
+    await expect.poll(() => page.evaluate(() => DV.viewportGrid.controllers[0].viewerToolMode)).toBe("window");
+    const wlBefore = await page.evaluate(() => [DV.viewportGrid.controllers[0].currentWindowCenter, DV.viewportGrid.controllers[0].currentWindowWidth]);
     await page.mouse.move(cx, cy);
     await page.mouse.down();
     await page.mouse.move(cx + 120, cy - 60, { steps: 6 });
     await page.mouse.up();
-    expect(await page.evaluate(() => [viewportGrid.controllers[0].currentWindowCenter, viewportGrid.controllers[0].currentWindowWidth])).not.toEqual(wlBefore);
+    expect(await page.evaluate(() => [DV.viewportGrid.controllers[0].currentWindowCenter, DV.viewportGrid.controllers[0].currentWindowWidth])).not.toEqual(wlBefore);
 
     // MPR from the toolbar, then 3D (volume rendering) in the same pane.
     await page.locator("#btn-tool-mpr-toggle").click();
     await expect(page.locator("#mpr-tool-panel")).toBeVisible();
     await page.locator("#mpr-tool-panel button", { hasText: /^Coronal$/ }).click();
-    await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0].mprController.active), { timeout: 30000 }).toBe(true);
-    await expect.poll(() => page.evaluate(() => !viewportGrid.controllers[0].mprController.buildingVolume), { timeout: 60000 }).toBe(true);
-    await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0].mprController.gpuMode), { timeout: 30000 }).toBeTruthy();
+    await expect.poll(() => page.evaluate(() => DV.viewportGrid.controllers[0].mprController.active), { timeout: 30000 }).toBe(true);
+    await expect.poll(() => page.evaluate(() => !DV.viewportGrid.controllers[0].mprController.buildingVolume), { timeout: 60000 }).toBe(true);
+    await expect.poll(() => page.evaluate(() => DV.viewportGrid.controllers[0].mprController.gpuMode), { timeout: 30000 }).toBeTruthy();
     await page.locator("#btn-mpr-3d").click();
     await expect(pane.locator(".hud-subtitle")).toHaveText(/^3D · /, { timeout: 90000 });
     await expect(pane.locator(".viewer-mpr-building")).toBeHidden({ timeout: 90000 });
     await expect.poll(() => page.evaluate(() => {
-      const r = viewportGrid.controllers[0].mprController.gpuRenderer;
+      const r = DV.viewportGrid.controllers[0].mprController.gpuRenderer;
       return r && r._lastDraw ? r._lastDraw.method : null;
     }), { timeout: 30000 }).toBe("drawVolume");
     if (process.env.DV_UITEST_LOCAL_SHOTS) await page.screenshot({ path: path.join(process.env.DV_UITEST_LOCAL_SHOTS, "local-ct-3d.png") });
-    await page.evaluate(() => viewportGrid.controllers[0].setMprView("stack"));
+    await page.evaluate(() => DV.viewportGrid.controllers[0].setMprView("stack"));
 
     // The PDF.
     await thumb(5).click();
@@ -373,7 +373,7 @@ test.describe("local viewer", () => {
     await expect(phantomThumb).toBeVisible({ timeout: 30000 });
     await phantomThumb.click();
     await expect(page.locator(".viewport-hud .hud-title").first()).toHaveText("Series 6");
-    await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0]._currentDisplayMode), { timeout: 30000 }).toBe("client");
+    await expect.poll(() => page.evaluate(() => DV.viewportGrid.controllers[0]._currentDisplayMode), { timeout: 30000 }).toBe("client");
 
     // Skipped: Save Image / Save Movie download a file.
     const skip = new Set(["btn-save-image", "btn-save-image-dicom", "btn-save-movie"]);
@@ -394,7 +394,7 @@ test.describe("local viewer", () => {
     }
     expect(clicked.length, `clicked: ${clicked.join(", ")}`).toBeGreaterThan(10);
     // MPR may still be building from its button: let it settle before the console is checked.
-    await expect.poll(() => page.evaluate(() => viewportGrid.controllers.every((c) => !c.mprController || !c.mprController.buildingVolume)), { timeout: 60000 }).toBe(true);
+    await expect.poll(() => page.evaluate(() => DV.viewportGrid.controllers.every((c) => !c.mprController || !c.mprController.buildingVolume)), { timeout: 60000 }).toBe(true);
     expectOnlySelf(requests);
   });
   // The identity modal (src/viewer/identity.js): Esc is a cancel (the promise settles), a name + Enter resolves.
@@ -544,13 +544,13 @@ test.describe("local viewer", () => {
     });
     await expect(page.locator(".viewport-hud .hud-title").first()).toBeVisible({ timeout: 30000 });
     for (const view of ["axial", "coronal", "sagittal"]) {
-      await page.evaluate((v) => viewportGrid.controllers[0].setMprView(v), view);
-      await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0].mprController.active), { timeout: 30000 }).toBe(true);
-      await expect.poll(() => page.evaluate(() => !viewportGrid.controllers[0].mprController.buildingVolume), { timeout: 60000 }).toBe(true);
-      await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0].mprController.gpuMode), { timeout: 30000 }).toBeTruthy();
+      await page.evaluate((v) => DV.viewportGrid.controllers[0].setMprView(v), view);
+      await expect.poll(() => page.evaluate(() => DV.viewportGrid.controllers[0].mprController.active), { timeout: 30000 }).toBe(true);
+      await expect.poll(() => page.evaluate(() => !DV.viewportGrid.controllers[0].mprController.buildingVolume), { timeout: 60000 }).toBe(true);
+      await expect.poll(() => page.evaluate(() => DV.viewportGrid.controllers[0].mprController.gpuMode), { timeout: 30000 }).toBeTruthy();
       // This view's plane is the one drawn, from the 64-slice volume texture.
       await expect.poll(() => page.evaluate(() => {
-        const mpr = viewportGrid.controllers[0].mprController;
+        const mpr = DV.viewportGrid.controllers[0].mprController;
         const r = mpr.gpuRenderer;
         const last = r && r._lastDraw;
         return last && last.method === "drawPlane" && mpr.currentView === mpr.baseView ? [mpr.currentView, JSON.stringify(last.params.rowDir) === JSON.stringify(mpr.rowDir), r.volumeMeta.depth] : null;
@@ -714,7 +714,7 @@ test.describe("frame APIs in Chromium", () => {
   // The renderer draw the first pane shows now ("drawFrame", "drawStackFrame", "drawPlane", ...), or null.
   const lastDraw = (page) =>
     page.evaluate(() => {
-      const mpr = viewportGrid.controllers[0].mprController;
+      const mpr = DV.viewportGrid.controllers[0].mprController;
       const r = mpr && mpr.gpuRenderer;
       return r && r._lastDraw ? r._lastDraw.method : null;
     });
@@ -792,14 +792,14 @@ test.describe("frame APIs in Chromium", () => {
     const requests = await openLocal(page, context);
     await openFiles(page, JPEG_COLOUR.map(([name]) => repoFile(name)));
     await expect(page.locator("#local-start")).toBeHidden({ timeout: 30000 });
-    await expect(page.locator(".hud-quality").first()).toHaveText(/lossless|lossy/i, { timeout: 30000 });
+    await expect(page.locator(".viewport-pane").first()).toHaveAttribute("data-picture", /./, { timeout: 30000 });
 
     // Each frame through the decode worker's frame op (the viewer's own path: worker scope), against the texture export
     // over the same file's bytes, run here with the vendored dcmnorm-wasm.
     const items = JPEG_COLOUR.map(([name]) => ({ name, sop: jpegSops[name], b64: fs.readFileSync(repoFile(name)).toString("base64") }));
     const compared = await page.evaluate(async (list) => {
-      const jquery = document.querySelector('script[src*="vendor/jquery"]').src;
-      const wasm = await import(jquery.replace(/jquery-[^/]+\/jquery\.min\.js.*$/, "dcmnorm-wasm/dcmnorm_wasm.js"));
+      const pageScript = document.querySelector('script[src$="page.js"]').src; // app/page.js
+      const wasm = await import(new URL("vendor/dcmnorm-wasm/dcmnorm_wasm.js", pageScript).href);
       await wasm.default();
       const out = [];
       for (const { name, sop, b64 } of list) {
@@ -844,10 +844,10 @@ test.describe("frame APIs in Chromium", () => {
     // screenshot: the colour bars of the fixture are there (pixels whose channels are more than 24 apart).
     const pane = page.locator("#viewport-grid .viewport-pane").first();
     const seen = new Set();
-    await page.evaluate(() => viewportGrid.controllers[0].goToImageEdge("first"));
+    await page.evaluate(() => DV.viewportGrid.controllers[0].goToImageEdge("first"));
     for (let i = 0; i < JPEG_COLOUR.length; i += 1) {
-      if (i > 0) expect(await page.evaluate(() => viewportGrid.controllers[0].navigateSeriesImages(1))).toBe(true);
-      const sop = await page.evaluate(() => viewportGrid.controllers[0].getSelectedImageInstance().sopInstanceUID);
+      if (i > 0) expect(await page.evaluate(() => DV.viewportGrid.controllers[0].navigateSeriesImages(1))).toBe(true);
+      const sop = await page.evaluate(() => DV.viewportGrid.controllers[0].getSelectedImageInstance().sopInstanceUID);
       await expect(pane.locator(".hud-subtitle")).toContainText(`Image ${i + 1}/${JPEG_COLOUR.length}`, { timeout: 30000 });
       await expect.poll(async () => (await shotColours(page, firstPaneArea(page))).coloured, { timeout: 30000, message: `image ${sop} drawn` }).toBeGreaterThan(1000);
       seen.add(sop);
@@ -859,10 +859,10 @@ test.describe("frame APIs in Chromium", () => {
     const greyRequests = await openLocal(page, context);
     await openFiles(page, [greyJpeg.path]);
     await expect(page.locator("#local-start")).toBeHidden({ timeout: 30000 });
-    await expect(page.locator(".hud-quality").first()).toHaveText(/lossless|lossy/i, { timeout: 30000 });
+    await expect(page.locator(".viewport-pane").first()).toHaveAttribute("data-picture", /./, { timeout: 30000 });
     const grey = await page.evaluate(async ({ sop, b64 }) => {
-      const jquery = document.querySelector('script[src*="vendor/jquery"]').src;
-      const wasm = await import(jquery.replace(/jquery-[^/]+\/jquery\.min\.js.*$/, "dcmnorm-wasm/dcmnorm_wasm.js"));
+      const pageScript = document.querySelector('script[src$="page.js"]').src; // app/page.js
+      const wasm = await import(new URL("vendor/dcmnorm-wasm/dcmnorm_wasm.js", pageScript).href);
       await wasm.default();
       const bytes = Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
       const exported = wasm.exportFrameTexture(bytes, { frameIndex: 0, compression: "none" });
@@ -973,7 +973,7 @@ test.describe("frame APIs in Chromium", () => {
       await window.__hostSession.opened;
     });
     await expect(page.locator("#local-start")).toBeHidden();
-    await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0]._currentDisplayMode), { timeout: 30000 }).toBe("client");
+    await expect.poll(() => page.evaluate(() => DV.viewportGrid.controllers[0]._currentDisplayMode), { timeout: 30000 }).toBe("client");
     expect(await lastDraw(page)).toMatch(/^draw(Stack)?Frame$/);
     await expect.poll(async () => (await shotColours(page, firstPaneArea(page))).drawn, { timeout: 30000 }).toBeGreaterThan(1000);
     const stats = await page.evaluate(() => window.__dvSource.stats);
@@ -988,7 +988,7 @@ test.describe("frame APIs in Chromium", () => {
   const logOps = (page) =>
     page.evaluate(() => {
       window.__dvOps = [];
-      const pool = studySource._pool;
+      const pool = DV.studySource._pool;
       const run = pool.run.bind(pool);
       pool.run = (op, msg, opts) => {
         window.__dvOps.push(op);
@@ -999,9 +999,9 @@ test.describe("frame APIs in Chromium", () => {
   // The instance record of the opened enhanced file, for a volumePlan job of the test's own.
   const planOf = (page) =>
     page.evaluate(async () => {
-      const record = [...studySource._index.studies.values()].flatMap((s) => s.instances)[0];
+      const record = [...DV.studySource._index.studies.values()].flatMap((s) => s.instances)[0];
       const files = [{ id: record.id, readable: record.readable, pixelDataOffset: record.frameIndex ? record.frameIndex.pixelDataOffset : null }];
-      return studySource._pool.run("volumePlan", { files }, { priority: "interactive" }).then(
+      return DV.studySource._pool.run("volumePlan", { files }, { priority: "interactive" }).then(
         (plan) => ({ ok: true, irregularSpacing: plan.irregularSpacing, needsDeshear: plan.needsDeshear, depth: plan.depth }),
         (e) => ({ ok: false, code: e.code, message: e.message })
       );
@@ -1017,13 +1017,13 @@ test.describe("frame APIs in Chromium", () => {
     await expect(page.locator(".viewport-hud .hud-title").first()).toBeVisible({ timeout: 30000 });
     expect(await planOf(page)).toEqual({ ok: true, irregularSpacing: true, needsDeshear: false, depth: 24 });
     await logOps(page);
-    await page.evaluate(() => viewportGrid.controllers[0].setMprView("coronal"));
-    await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0].mprController.active), { timeout: 30000 }).toBe(true);
-    await expect.poll(() => page.evaluate(() => !viewportGrid.controllers[0].mprController.buildingVolume), { timeout: 60000 }).toBe(true);
-    await expect.poll(() => page.evaluate(() => viewportGrid.controllers[0].mprController.gpuMode), { timeout: 30000 }).toBeTruthy();
+    await page.evaluate(() => DV.viewportGrid.controllers[0].setMprView("coronal"));
+    await expect.poll(() => page.evaluate(() => DV.viewportGrid.controllers[0].mprController.active), { timeout: 30000 }).toBe(true);
+    await expect.poll(() => page.evaluate(() => !DV.viewportGrid.controllers[0].mprController.buildingVolume), { timeout: 60000 }).toBe(true);
+    await expect.poll(() => page.evaluate(() => DV.viewportGrid.controllers[0].mprController.gpuMode), { timeout: 30000 }).toBeTruthy();
     await expect.poll(() => lastDraw(page), { timeout: 30000 }).toBe("drawPlane");
     // The plane drew: the stack frame hidden while it was built is gone, the plane and its labels show.
-    expect(await page.evaluate(() => viewportGrid.controllers[0].$root.hasClass("mpr-awaiting-plane"))).toBe(false);
+    expect(await page.evaluate(() => DV.viewportGrid.controllers[0].$root.hasClass("mpr-awaiting-plane"))).toBe(false);
     await expect.poll(async () => (await shotColours(page, firstPaneArea(page))).drawn, { timeout: 30000 }).toBeGreaterThan(1000);
     const ops = await page.evaluate(() => window.__dvOps);
     expect(ops).toContain("volumePlan");
@@ -1053,9 +1053,9 @@ test.describe("frame APIs in Chromium", () => {
       expect(plan.message).toMatch(message);
       // What the viewer asks for: refused with the same code.
       const asked = await page.evaluate(async () => {
-        const c = viewportGrid.controllers[0];
+        const c = DV.viewportGrid.controllers[0];
         const inst = c.getSelectedImageInstance();
-        return studySource
+        return DV.studySource
           .wsRequest("studies.mprVolumeTexture", { studyInstanceUID: c.selectedSeries.studyInstanceUID || inst.studyInstanceUID, seriesInstanceUID: inst.seriesInstanceUID })
           .then(() => ({ ok: true }), (e) => ({ ok: false, code: e.code, message: e.message }));
       });
@@ -1065,7 +1065,7 @@ test.describe("frame APIs in Chromium", () => {
       // stack with the stack's own labels (never "Coronal" over an axial frame), the series is marked volume-unsupported
       // (MPR no longer offered for it), and the status line says why. The refusal is a console warning, never an error.
       const hud = () => page.evaluate(() => {
-        const $r = viewportGrid.controllers[0].$root;
+        const $r = DV.viewportGrid.controllers[0].$root;
         const t = (sel) => $r.find(sel).first().text();
         return {
           subtitle: t(".hud-subtitle"),
@@ -1074,19 +1074,19 @@ test.describe("frame APIs in Chromium", () => {
       });
       const before = await hud();
       expect(before.subtitle).not.toMatch(/Axial|Coronal|Sagittal/);
-      await page.evaluate(() => viewportGrid.controllers[0].setMprView("coronal"));
-      await expect.poll(() => page.evaluate(() => $("#status-text").text()), { timeout: 30000 }).toMatch(/^MPR is not available for this series: /);
-      expect(await page.evaluate(() => $("#status-text").text())).toMatch(new RegExp(message.source.replace(/^\^/, "")));
+      await page.evaluate(() => DV.viewportGrid.controllers[0].setMprView("coronal"));
+      await expect.poll(() => page.evaluate(() => DV.$("#status-text").text()), { timeout: 30000 }).toMatch(/^MPR is not available for this series: /);
+      expect(await page.evaluate(() => DV.$("#status-text").text())).toMatch(new RegExp(message.source.replace(/^\^/, "")));
       expect(await page.evaluate(() => {
-        const c = viewportGrid.controllers[0];
+        const c = DV.viewportGrid.controllers[0];
         const mpr = c.mprController;
-        return { active: mpr.active, building: mpr.buildingVolume, gpuMode: !!mpr.gpuMode, mprReformat: studySource.can("mprReformat"), offered: c.isMprAvailable(), cube: !!(c.orientationCube && c.orientationCube.canvas.style.display === "block") };
+        return { active: mpr.active, building: mpr.buildingVolume, gpuMode: !!mpr.gpuMode, mprReformat: DV.studySource.can("mprReformat"), offered: c.isMprAvailable(), cube: !!(c.orientationCube && c.orientationCube.canvas.style.display === "block") };
       })).toEqual({ active: false, building: false, gpuMode: false, mprReformat: false, offered: false, cube: false });
       await expect.poll(hud, { timeout: 30000 }).toEqual(before);
-      expect(await page.evaluate(() => viewportGrid.controllers[0].$root.hasClass("mpr-awaiting-plane"))).toBe(false);
+      expect(await page.evaluate(() => DV.viewportGrid.controllers[0].$root.hasClass("mpr-awaiting-plane"))).toBe(false);
       // Asked again (pane menu, toolbar, keyboard): not offered, nothing changes.
-      await page.evaluate(() => viewportGrid.controllers[0].setMprView("sagittal"));
-      expect(await page.evaluate(() => viewportGrid.controllers[0].mprController.active)).toBe(false);
+      await page.evaluate(() => DV.viewportGrid.controllers[0].setMprView("sagittal"));
+      expect(await page.evaluate(() => DV.viewportGrid.controllers[0].mprController.active)).toBe(false);
       expect(await hud()).toEqual(before);
       expect(await lastDraw(page)).toMatch(/^draw(Stack)?Frame$/);
       await expect.poll(async () => (await shotColours(page, firstPaneArea(page))).drawn, { timeout: 30000 }).toBeGreaterThan(1000);
@@ -1107,14 +1107,14 @@ test.describe("frame APIs in Chromium", () => {
     await startOn(page, "drift");
     await expect(page.locator(".viewport-hud .hud-title").first()).toBeVisible({ timeout: 30000 });
     const hud = () => page.evaluate(() => {
-      const $r = viewportGrid.controllers[0].$root;
+      const $r = DV.viewportGrid.controllers[0].$root;
       const t = (sel) => $r.find(sel).first().text();
       return [t(".hud-subtitle"), t(".hud-orientation-top"), t(".hud-orientation-right"), t(".hud-orientation-bottom"), t(".hud-orientation-left")];
     });
     const before = await hud();
     // Watch the pane while the volume loads.
     await page.evaluate(() => {
-      const c = viewportGrid.controllers[0];
+      const c = DV.viewportGrid.controllers[0];
       const mpr = c.mprController;
       const load = mpr._loadGpuVolume.bind(mpr);
       window.__hiddenWhileLoading = null;
@@ -1123,11 +1123,11 @@ test.describe("frame APIs in Chromium", () => {
         return load(...args);
       };
     });
-    await page.evaluate(() => viewportGrid.controllers[0].setMprView("3d"));
-    await expect.poll(() => page.evaluate(() => $("#status-text").text()), { timeout: 30000 }).toMatch(/^3D is not available for this series: inconsistent slice geometry/);
+    await page.evaluate(() => DV.viewportGrid.controllers[0].setMprView("3d"));
+    await expect.poll(() => page.evaluate(() => DV.$("#status-text").text()), { timeout: 30000 }).toMatch(/^3D is not available for this series: inconsistent slice geometry/);
     expect(await page.evaluate(() => window.__hiddenWhileLoading)).toBe(true);
     expect(await page.evaluate(() => {
-      const c = viewportGrid.controllers[0];
+      const c = DV.viewportGrid.controllers[0];
       return { active: c.mprController.active, awaiting: c.$root.hasClass("mpr-awaiting-plane") };
     })).toEqual({ active: false, awaiting: false });
     await expect.poll(hud, { timeout: 30000 }).toEqual(before);
@@ -1147,7 +1147,7 @@ test.describe("frame APIs in Chromium", () => {
     await startOn(page, "drift");
     await expect(page.locator(".viewport-hud .hud-title").first()).toBeVisible({ timeout: 30000 });
     await page.evaluate(() => {
-      const mpr = viewportGrid.controllers[0].mprController;
+      const mpr = DV.viewportGrid.controllers[0].mprController;
       const load = mpr._loadGpuVolume.bind(mpr);
       // The real build (not the cache look-up before it) is in flight until the test refuses it: the same pending load
       // rejects with VOLUME_UNSUPPORTED after the switch, so the stale activation's refusal path runs.
@@ -1158,23 +1158,23 @@ test.describe("frame APIs in Chromium", () => {
           reject(error);
         };
       }));
-      $("#status-text").text("");
+      DV.$("#status-text").text("");
     });
-    await page.evaluate(() => { viewportGrid.controllers[0].setMprView("coronal"); });
+    await page.evaluate(() => { DV.viewportGrid.controllers[0].setMprView("coronal"); });
     await expect.poll(() => page.evaluate(() => typeof window.__releaseVolume), { timeout: 30000 }).toBe("function");
-    expect(await page.evaluate(() => viewportGrid.controllers[0].$root.hasClass("mpr-awaiting-plane"))).toBe(true);
+    expect(await page.evaluate(() => DV.viewportGrid.controllers[0].$root.hasClass("mpr-awaiting-plane"))).toBe(true);
     await page.evaluate(() => {
-      const c = viewportGrid.controllers[0];
+      const c = DV.viewportGrid.controllers[0];
       return c._selectSeriesIndex(c.seriesIndex);
     });
     expect(await page.evaluate(() => {
-      const c = viewportGrid.controllers[0];
+      const c = DV.viewportGrid.controllers[0];
       return { active: c.mprController.active, building: c.mprController.buildingVolume, awaiting: c.$root.hasClass("mpr-awaiting-plane") };
     })).toEqual({ active: false, building: false, awaiting: false });
     // The old build now fails (the volume is refused): nothing about it on the status line.
     await page.evaluate(() => window.__releaseVolume());
     await page.waitForTimeout(500);
-    expect(await page.evaluate(() => $("#status-text").text())).not.toMatch(/MPR/);
+    expect(await page.evaluate(() => DV.$("#status-text").text())).not.toMatch(/MPR/);
     await expect.poll(async () => (await shotColours(page, firstPaneArea(page))).drawn, { timeout: 30000 }).toBeGreaterThan(1000);
     expect(consoleErrors.all, "console errors").toEqual([]);
     await page.evaluate(() => window.__hostSession.close());

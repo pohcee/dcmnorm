@@ -25,14 +25,37 @@ const TYPES = {
   ".map": "application/json",
 };
 
+// `?pieces=<name>`: the file comes in quarters, one for each GET /pieces/<name>.
+const lines = {};
+function sendPiece(line) {
+  line.quarters += 1;
+  for (const { res, body } of line.open) {
+    const at = (n) => Math.ceil((body.length * n) / 4);
+    res.write(body.subarray(at(line.quarters - 1), at(line.quarters)));
+    if (line.quarters === 4) res.end();
+  }
+}
+
 function handler(req, res) {
   let rel;
+  let pieces;
   try {
-    rel = decodeURIComponent(new URL(req.url, "http://x").pathname);
+    const url = new URL(req.url, "http://x");
+    rel = decodeURIComponent(url.pathname);
+    pieces = url.searchParams.get("pieces");
   } catch {
     res.writeHead(400).end();
     return;
   }
+  if (rel.startsWith("/pieces/")) {
+    const line = lines[rel.slice("/pieces/".length)];
+    if (line) sendPiece(line);
+    res.writeHead(204).end();
+    return;
+  }
+  // A browser with the cookie hold=<name> asks for that file and never gets an answer.
+  const hold = /(?:^|; )hold=([^;]+)/.exec(req.headers.cookie || "");
+  if (hold && path.basename(rel) === hold[1]) return;
   let file = path.join(APP, rel);
   if (file !== APP && !file.startsWith(APP + path.sep)) {
     res.writeHead(403).end();
@@ -45,6 +68,13 @@ function handler(req, res) {
       return;
     }
     res.writeHead(200, { "content-type": TYPES[path.extname(file).toLowerCase()] || "application/octet-stream", "cache-control": "no-store" });
+    if (pieces) {
+      const line = (lines[pieces] = lines[pieces] || { quarters: 0, open: [] });
+      res.write(body.subarray(0, Math.ceil((body.length * line.quarters) / 4)));
+      if (line.quarters >= 4) res.end();
+      line.open.push({ res, body });
+      return;
+    }
     res.end(body);
   });
 }
@@ -53,6 +83,9 @@ module.exports = async function globalSetup() {
   const server = http.createServer(handler);
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   process.env.DV_UITEST_PAGE = process.env.DV_UITEST_SITE ? "index.html" : "app/index.html";
+  // Where the viewer's app/ and src/ are on it: the root, or a built site's app-<hash>/.
+  const built = process.env.DV_UITEST_SITE && fs.readdirSync(APP).find((name) => /^app-[0-9a-f]+$/.test(name));
+  process.env.DV_UITEST_BASE = built ? `/${built}` : "";
   process.env.DV_UITEST_WEB = `http://127.0.0.1:${server.address().port}`;
   return async () => {
     await new Promise((resolve) => server.close(resolve));
