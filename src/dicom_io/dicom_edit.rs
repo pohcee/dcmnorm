@@ -3,6 +3,7 @@ use std::io::{self, ErrorKind};
 
 use dcmnorm_core::dictionary::{DataDictionary, DataDictionaryEntry, VirtualVr};
 use dcmnorm_core::header::Header;
+use dcmnorm_core::value::MAX_SEQUENCE_DEPTH;
 use dcmnorm_core::{PrimitiveValue, Tag, VR};
 use dcmnorm_dictionary::{tags, StandardDataDictionary};
 use dcmnorm_object::{DefaultDicomObject, FileMetaTable, InMemDicomObject, InMemElement};
@@ -155,6 +156,11 @@ pub fn parse_tag_path(key: &str) -> Result<Vec<DicomPathSegment>, io::Error> {
         }
     }
 
+    if segments.len() > MAX_SEQUENCE_DEPTH + 1 {
+        return Err(invalid_input(format!(
+            "invalid DICOM path: at most {MAX_SEQUENCE_DEPTH} sequences can be inside each other"
+        )));
+    }
     if !matches!(segments.last(), Some(DicomPathSegment::Leaf(_))) {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,

@@ -9,7 +9,7 @@
 use std::io::{Read, Write};
 
 use dcmnorm_core::header::{DataElement, HasLength, Header, Tag};
-use dcmnorm_core::value::{DataSetSequence, PixelFragmentSequence, Value, C};
+use dcmnorm_core::value::{DataSetSequence, PixelFragmentSequence, Value, C, MAX_SEQUENCE_DEPTH};
 use dcmnorm_core::{ops::AttributeOp, PrimitiveValue, VR};
 use dcmnorm_encoding::transfer_syntax::{Codec, TransferSyntax};
 use dcmnorm_parser::dataset::read::DataSetReaderOptions;
@@ -312,9 +312,35 @@ impl InMemDicomObject {
         Ok(())
     }
 
-    /// Whether every value is short enough to be written. Writing fails at one that isn't; this
-    /// tells before anything has been created or sent.
+    /// The first sequence that is inside [`MAX_SEQUENCE_DEPTH`] others, which only an object that
+    /// was built in memory can have: reading refuses it, and so does everything that writes.
+    ///
+    /// Such an object is dropped recursively all the same.
+    pub fn sequence_too_deep(&self) -> Option<Tag> {
+        fn find(object: &InMemDicomObject, depth: usize) -> Option<Tag> {
+            object.elements.iter().find_map(|element| {
+                let items = element.items()?;
+                if depth == MAX_SEQUENCE_DEPTH {
+                    return Some(element.tag());
+                }
+                items.iter().find_map(|item| find(item, depth + 1))
+            })
+        }
+        find(self, 0)
+    }
+
+    /// Whether every value is short enough to be written, and no sequence is too deep for it.
+    /// Writing fails at one that isn't; this tells before anything has been created or sent.
     pub fn check_value_lengths(&self) -> Result<(), WriteError> {
+        if let Some(tag) = self.sequence_too_deep() {
+            return Err(WriteError::Dataset {
+                source: dcmnorm_parser::dataset::write::SequenceTooDeepSnafu { tag }.build(),
+            });
+        }
+        self.check_lengths()
+    }
+
+    fn check_lengths(&self) -> Result<(), WriteError> {
         for element in &self.elements {
             match element.value() {
                 Value::Primitive(value) => {
@@ -322,7 +348,7 @@ impl InMemDicomObject {
                 }
                 Value::Sequence(sequence) => {
                     for item in sequence.items() {
-                        item.check_value_lengths()?;
+                        item.check_lengths()?;
                     }
                 }
                 Value::PixelSequence(pixels) => {

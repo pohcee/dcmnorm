@@ -9,6 +9,7 @@
 use crate::dataset::{DataToken, SeqTokenType};
 use crate::stateful::encode::StatefulEncoder;
 use dcmnorm_core::header::Header;
+use dcmnorm_core::value::MAX_SEQUENCE_DEPTH;
 use dcmnorm_core::{DataElementHeader, Length, Tag, VR};
 use dcmnorm_encoding::encode::EncodeTo;
 use dcmnorm_encoding::text::SpecificCharacterSet;
@@ -33,6 +34,13 @@ pub enum Error {
         charset: SpecificCharacterSet,
         backtrace: Backtrace,
     },
+    #[snafu(visibility(pub))]
+    #[snafu(display(
+        "Sequences nest too deeply: {} is inside {} others, the most that is written",
+        tag,
+        MAX_SEQUENCE_DEPTH
+    ))]
+    SequenceTooDeep { tag: Tag, backtrace: Backtrace },
     /// An element value token appeared without an introducing element header
     #[snafu(display("Unexpected token {:?} without element header", token))]
     UnexpectedToken {
@@ -279,6 +287,10 @@ where
     pub fn write(&mut self, token: DataToken) -> Result<()> {
         match token {
             DataToken::SequenceStart { tag, len, .. } => {
+                // each sequence around it has two tokens here: its own and the one of the open item
+                if self.seq_tokens.len() / 2 >= MAX_SEQUENCE_DEPTH {
+                    return SequenceTooDeepSnafu { tag }.fail();
+                }
                 match self.options.explicit_length_sq_item_strategy {
                     ExplicitLengthSqItemStrategy::SetUndefined => {
                         self.seq_tokens.push(SeqToken {

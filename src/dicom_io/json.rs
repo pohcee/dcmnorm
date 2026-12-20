@@ -1,4 +1,6 @@
+use dcmnorm_core::value::MAX_SEQUENCE_DEPTH;
 use dcmnorm_object::{DefaultDicomObject, FileMetaTableBuilder, InMemDicomObject};
+use serde::Deserialize;
 use serde_json::Value as JsonValue;
 
 use super::flat_json::{read_flat_json_value, write_flat_json_value};
@@ -7,6 +9,37 @@ use super::types::{
     DicomJsonBulkDataMode, DicomJsonError, DicomJsonFormat, DicomJsonReadOptions,
     DicomJsonWriteOptions,
 };
+
+/// Parses the JSON of a data set, as deep as [`MAX_SEQUENCE_DEPTH`] sequences make it and no deeper.
+/// (`serde_json::from_str` stops at 128 levels, which is some 40 sequences.)
+pub fn parse_json(json: &str) -> Result<JsonValue, DicomJsonError> {
+    /// A sequence takes three levels: its element, the array of its items and an item. What is
+    /// around the outermost one and the value of an innermost element take a few more.
+    const MAX_JSON_DEPTH: usize = 3 * MAX_SEQUENCE_DEPTH + 8;
+
+    let (mut depth, mut in_string, mut escaped) = (0usize, false, false);
+    for byte in json.bytes() {
+        match byte {
+            _ if escaped => escaped = false,
+            b'\\' if in_string => escaped = true,
+            b'"' => in_string = !in_string,
+            _ if in_string => {}
+            b'[' | b'{' => {
+                depth += 1;
+                if depth > MAX_JSON_DEPTH {
+                    return Err(DicomJsonError::SequenceTooDeep);
+                }
+            }
+            b']' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    let mut parser = serde_json::Deserializer::from_str(json);
+    parser.disable_recursion_limit();
+    let value = JsonValue::deserialize(&mut parser)?;
+    parser.end()?;
+    Ok(value)
+}
 
 pub fn read_dicom_json(json: &str) -> Result<DefaultDicomObject, DicomJsonError> {
     read_dicom_json_with_options(json, DicomJsonReadOptions::default())
@@ -52,7 +85,7 @@ pub fn read_dicom_json_with_options(
     json: &str,
     options: DicomJsonReadOptions<'_>,
 ) -> Result<DefaultDicomObject, DicomJsonError> {
-    let value: JsonValue = serde_json::from_str(json)?;
+    let value = parse_json(json)?;
     match options.format {
         DicomJsonFormat::Flat => read_flat_json_value(&value, options.bulk_data_source),
         DicomJsonFormat::Standard => read_standard_json_value(&value, options.bulk_data_source),

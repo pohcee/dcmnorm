@@ -439,6 +439,8 @@ datasetToJson(document: DatasetDocument, options?: DatasetToJsonOptions): string
   accepts either. Edit a document as plain data
   (add, replace or remove elements, sequences included); when writing, `type` can be left out
   (it follows from the VR and the value, and a single string or number is one value).
+- At most 64 sequences can be inside each other, in a source, a document and JSON; more are an
+  error.
 - `pixelDataElementOffset` is where the top-level PixelData element (its tag) starts in the
   source when the read left PixelData there; `null` when the source can't be spliced: a deflated
   data set, no File Meta Information, no PixelData, or PixelData loaded.

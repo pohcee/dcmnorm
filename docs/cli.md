@@ -239,6 +239,9 @@ converts back to DICOM with or without them:
 dcmnorm test/files/dx.dcm out.json --format standard --keys hex --omit-keyword-vm
 ```
 
+At most 64 sequences can be inside each other, in DICOM and in JSON. Real files stay far below
+that; a file with more is refused with an error, like any other that can't be read.
+
 ### Filter attributes
 
 Filter DICOM attributes before conversion (only filtered tags are parsed and emitted):

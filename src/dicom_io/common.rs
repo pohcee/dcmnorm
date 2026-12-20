@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use dcmnorm_core::dictionary::{DataDictionary, DataDictionaryEntry};
 use dcmnorm_core::header::Header;
 use dcmnorm_core::{DataElement, Tag};
@@ -8,21 +10,25 @@ use serde_json::{Map as JsonMap, Number as JsonNumber, Value as JsonValue};
 use super::types::{DicomJsonError, DicomJsonKeyStyle};
 
 pub(super) fn extract_transfer_syntax_from_flat(
-    entries: &JsonMap<String, JsonValue>,
+    entries: &BTreeMap<String, &JsonValue>,
 ) -> Option<String> {
-    entries.get("00020010").and_then(flat_string_value)
+    entries
+        .get("00020010")
+        .and_then(|value| flat_string_value(value))
 }
 
+/// The entries by the hex key of their tag. The values are borrowed: they hold all that is nested
+/// in them, and this is done at every level.
 pub(super) fn normalize_flat_json_entries(
     entries: &JsonMap<String, JsonValue>,
-) -> Result<JsonMap<String, JsonValue>, DicomJsonError> {
-    let mut normalized = JsonMap::new();
+) -> Result<BTreeMap<String, &JsonValue>, DicomJsonError> {
+    let mut normalized = BTreeMap::new();
 
     for (key, value) in entries {
         let tag = StandardDataDictionary
             .parse_tag(key)
             .ok_or_else(|| DicomJsonError::UnknownAttribute(key.clone()))?;
-        normalized.insert(tag_key(tag), value.clone());
+        normalized.insert(tag_key(tag), value);
     }
 
     Ok(normalized)
