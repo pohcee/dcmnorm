@@ -305,3 +305,44 @@ for (const [layout, later] of [["two series", false], ["nothing", false], ["two 
     expect(await shown()).toEqual(want);
   });
 }
+
+// The headers come one by one, so the series is there before the image of it that the host asked for.
+for (const moved of [false, true]) {
+  test(`a layout names an image whose header comes after the others': ${moved ? "a reader who scrolled meanwhile stays where they are" : "it is shown when it is here"}`, async ({ page }) => {
+    await storagePage(page, { list: false });
+    const { asked, others } = await page.evaluate(async () => {
+      const s = window.__s;
+      s.study.list([], { listing: "partial", summary: s.summary });
+      await s.open();
+      const { layout } = s.session;
+      const now = layout.get();
+      const image = s.made.stack[2];
+      const panes = [{ study: s.made.studyUid, series: image.series, sop: image.sop, view: "stack" }];
+      await layout.set({ ...now, screens: [{ screenId: now.screens[0].screenId, rows: 1, cols: 1, panes }] });
+      s.study.list(s.made.objects, { listing: "complete", summary: s.summary, header: false });
+      const sops = s.made.stack.map((o) => o.sop).filter((sop) => sop !== image.sop);
+      await s.arrive(sops.slice(1));
+      return { asked: image.sop, others: sops };
+    });
+    const shown = () => page.evaluate(() => window.__s.session.layout.get().screens[0].panes[0].sop);
+    const count = () => page.evaluate(() => (window.DV.viewportGrid.controllers[0].selectedSeries?.instances || []).length);
+    await expect.poll(count).toBe(3);
+    const first = await shown();
+    expect(others).toContain(first);
+    // Another that comes before it, in the series too.
+    await page.evaluate((sop) => window.__s.arrive(sop), others[0]);
+    await expect.poll(count).toBe(4);
+    if (moved) {
+      const isLast = await page.evaluate(() => window.DV.viewportGrid.controllers[0].selectedSeriesImageIndex === 3);
+      await page.evaluate((step) => window.DV.viewportGrid.controllers[0].navigateSeriesImages(step), isLast ? -1 : 1);
+      await expect.poll(shown).not.toBe(first);
+    }
+    const before = await shown();
+    await page.evaluate((sop) => window.__s.arrive(sop), asked);
+    await expect.poll(count).toBe(5);
+    const want = moved ? before : asked;
+    await expect.poll(shown).toBe(want);
+    await page.waitForTimeout(500);
+    expect(await shown()).toBe(want);
+  });
+}
