@@ -83,7 +83,8 @@ session.contract             // "1.1"
 ### Versions
 
 - 1.1: a reader's "Try again" names an object that the host failed for good once more in `demand` (§4), and the host
-  answers it with a change of that instance. A storage that says "1.0" isn't asked.
+  answers it with a change of that instance; with no answer in 30 s it is failed again. A storage that says "1.0" isn't
+  asked.
 - 1.0: the first.
 
 ## 3. Storage
@@ -251,8 +252,10 @@ interface DemandItem {
   that failed and isn't `retrying`. So the list is empty once the host can do no more for it.
 - But for a reader's "Try again" (1.1): an object that failed and isn't `retrying` is named once more, priority
   `interactive`, after the reader asked for it, whether a pane shows it or not. It stays in the lists until the host
-  answers with a change of that instance (bytes on their way, or `failed` again with its reason); then it is left out as
-  before. One press, one answer: the viewer never names it again by itself. There is no button, and so no such demand,
+  answers with a change of that instance (bytes on their way, or `failed` again with its reason) that the viewer asked
+  for after it sent that demand: an update in `changes()`, or a snapshot in which the instance is not as it was. Then it
+  is left out as before. With no answer 30 s after the press, it is `failed` again as the host last said, and the
+  reader may press again. One press, one answer: the viewer never names it again by itself. There is no button, and so no such demand,
   for an object whose error is `DV_ACCESS_DENIED`, `DV_STUDY_NOT_FOUND` or `DV_DATA_DAMAGED`, nor for one the host is
   `retrying`. A host MUST answer such an item with a change of the instance, `failed` again if it can do no more. A
   storage whose `contract` is "1.0" is never asked: the viewer offers no button for what it failed for good.

@@ -484,12 +484,13 @@ What a reader sees while a study is arriving:
   are all here and that doesn't decode is failed as well, until the host replaces it: "Image 2 of 40 could not be shown:
   its pixel data can't be decoded". What the decoder said is in the tooltip and in the console,
   never in the status bar.
-- Pane and series say why ("the server did not answer"), with **Try again** where that can change something: a header
-  or a file of the host's that the viewer couldn't read is read again, and what the host failed for good is asked of it
+- Pane and series say why ("the server did not answer"), with **Try again** where that can change something: a header or
+  a file of the host's that the viewer couldn't read is read again, and what the host failed for good is asked of it
   once more ([contract](viewer-host-contract.md#4-demand-what-the-viewer-is-waiting-for) 1.1, not of a storage that says
-  "1.0"), until it answers; the series panel's button does that for all of the series'. Nothing asks again by itself.
-  There is no button for what the host refuses (`DV_ACCESS_DENIED`, `DV_STUDY_NOT_FOUND`), for data that is damaged, nor
-  for what the host is already `retrying` ("Trying again." after its reason).
+  "1.0"), until it answers or for 30 s, after which it is failed again with the host's last reason; the series panel's
+  button does that for all of the series'. Nothing asks again by itself. There is no button for what the host refuses
+  (`DV_ACCESS_DENIED`, `DV_STUDY_NOT_FOUND`), for data that is damaged, nor for what the host is already `retrying`
+  ("Trying again." after its reason).
 - A pane lower than 220 px has no room for its note, the reasons and the button without covering its own lines and
   controls: it shows a small button in its top right corner instead, whose name and tooltip say all of it and which
   tries again where that can help. The series panel has the whole text.

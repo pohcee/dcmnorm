@@ -519,6 +519,93 @@ test("an event heard while changes() is under way, with an answer from before it
   source.close();
 });
 
+// Steps the mocked clock in small steps, letting what each step woke run.
+async function advance(t, ms) {
+  for (let left = ms; left > 0; left -= 100) {
+    t.mock.timers.tick(Math.min(100, left));
+    for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
+// A host failure tried again by the reader, with the clock mocked from the press on.
+async function pressed(t) {
+  const { storage, study, studyUid, stack } = K.listedStudy();
+  const object = stack[1];
+  const source = openSource(storage, studyUid, { timing: { poll: 60000, idle: 60000 } });
+  await source.ready;
+  study.fail(object.sop, { message: "the server did not answer", retrying: false });
+  await K.until(() => source.studyState(studyUid).failed === 1, "the failure");
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  assert.equal(source.tryAgain(studyUid), 1);
+  await advance(t, 200);
+  const named = () => (study.demands.at(-1) || []).some((item) => item.sop === object.sop);
+  assert.equal(named(), true, "asked for once more");
+  const state = () => source.instanceState(studyUid, object.sop);
+  return { source, study, studyUid, object, named, state };
+}
+
+test("a host that never answers the reader's Try again: after 30 s it is failed again, as the host last said, with its button", async (t) => {
+  const { source, studyUid, object, named, state } = await pressed(t);
+  source.news.length = 0;
+  await advance(t, 29600);
+  assert.equal(state().state, "arriving", "asked for up to 30 s");
+  await advance(t, 400);
+  assert.equal(state().state, "failed");
+  assert.equal(state().error.message, "the server did not answer");
+  assert.equal(source.studyState(studyUid).failures.find((f) => f.sop === object.sop).again, true, "it can be tried again");
+  assert.equal(named(), false, "not asked for any more");
+  assert.ok(source.news.some((event) => event.failed && event.failed.has(object.sop)), "told");
+  source.close();
+});
+
+test("a host that answers the reader's Try again at 29 s: its answer is shown", async (t) => {
+  const { source, study, object, named, state } = await pressed(t);
+  await advance(t, 28800);
+  assert.equal(state().state, "arriving");
+  study.fail(object.sop, { message: "still no answer", retrying: false });
+  await advance(t, 200);
+  assert.equal(state().state, "failed");
+  assert.equal(state().error.message, "still no answer");
+  assert.equal(named(), false);
+  await advance(t, 2000);
+  assert.equal(state().error.message, "still no answer");
+  source.close();
+});
+
+test("only an answer asked for after the demand ends the reader's Try again: not a call made before it, nor a full snapshot that is the same", async () => {
+  const { storage, study, studyUid, stack, single } = K.listedStudy();
+  const object = stack[1];
+  const source = openSource(storage, studyUid, { timing: { poll: 60000, idle: 60000 } });
+  await source.ready;
+  study.fail(object.sop, { message: "the server did not answer", retrying: false });
+  await K.until(() => source.studyState(studyUid).failed === 1, "the failure");
+  // A changes() that is under way before the press, and answers after the demand, with the object in it.
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  study.before = async (call) => call === "changes" && held;
+  study.fail(single.sop, { message: "another", retrying: false });
+  await K.tick(20);
+  study.fail(object.sop, { message: "the server did not answer", retrying: false });
+  assert.equal(source.tryAgain(studyUid, stack[0].series), 1);
+  await K.until(() => (study.demands.at(-1) || []).some((item) => item.sop === object.sop), "the demand");
+  study.before = async () => {};
+  release();
+  await K.until(() => source.studyState(studyUid).failures.some((f) => f.sop === single.sop), "the held answer");
+  await K.tick(100);
+  assert.equal(source.instanceState(studyUid, object.sop).state, "arriving", "an answer to a call made before the demand");
+  // A full snapshot after the demand, in which the object is as it was.
+  study.forget();
+  study.arrive(stack[0].sop);
+  await K.until(() => source.instanceState(studyUid, stack[0].sop).state === "complete", "the snapshot");
+  await K.tick(100);
+  assert.equal(source.instanceState(studyUid, object.sop).state, "arriving", "the same, in a full snapshot");
+  // The host's answer.
+  study.fail(object.sop, { message: "still no answer", retrying: false });
+  await K.until(() => source.instanceState(studyUid, object.sop).state === "failed", "the answer");
+  assert.equal(source.instanceState(studyUid, object.sop).error.message, "still no answer");
+  source.close();
+});
+
 test("a storage written for contract 1.0 isn't asked again for what it failed for good", async () => {
   const { storage, study, studyUid, single } = K.listedStudy();
   storage.contract = "1.0";

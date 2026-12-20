@@ -93,31 +93,35 @@ export class StudyCatalog {
    * Applies a StudySnapshot -> the difference (see _diff), or null for one older than what is applied. An instance that it
    * doesn't have any more was removed: a snapshot is all there is.
    */
-  applySnapshot(snapshot) {
+  applySnapshot(snapshot, { asked = 0 } = {}) {
     const revision = Number(snapshot && snapshot.revision);
     if (!Number.isFinite(revision) || revision < this.revision) return null;
     const instances = Array.isArray(snapshot.instances) ? snapshot.instances : [];
     const there = new Set(instances.map((i) => text(i && i.sop)));
     const gone = [...this.entries.values()].filter((e) => !there.has(e.sop) && e.state.bytes !== "removed").map((e) => ({ ...e.state, bytes: "removed" }));
     this.expected = { instances: count(snapshot.expected && snapshot.expected.instances), bytes: count(snapshot.expected && snapshot.expected.bytes) };
-    return this._apply(revision, { instances: [...instances, ...gone], listing: snapshot.listing, summary: snapshot.summary });
+    return this._apply(revision, { instances: [...instances, ...gone], listing: snapshot.listing, summary: snapshot.summary }, { asked, delta: false });
   }
 
-  /** Applies a StudyChanges -> the difference, or null for one older than what is applied. */
-  applyChanges(changes) {
+  /**
+   * Applies a StudyChanges -> the difference, or null for one older than what is applied. asked: how many demands had
+   * been sent when it was asked for (StudyLink.said); only what is asked for after a demand can answer it.
+   */
+  applyChanges(changes, { asked = 0 } = {}) {
     if (!changes) return null;
-    if (changes.full) return this.applySnapshot(changes.full);
+    if (changes.full) return this.applySnapshot(changes.full, { asked });
     const revision = Number(changes.revision);
     if (!Number.isFinite(revision) || revision < this.revision) return null;
-    return this._apply(revision, changes);
+    return this._apply(revision, changes, { asked, delta: true });
   }
 
   // {added, joined (added to a list that was complete), exchanged (another content), header, replaced, more, failed, removed,
-  // again (no longer failed), moved: [entry], listing, summary: boolean, any: boolean}
-  _apply(revision, { instances, listing, summary }) {
-    const diff = { added: [], joined: [], exchanged: [], header: [], replaced: [], more: [], failed: [], removed: [], again: [], moved: [], listing: false, summary: false };
+  // again (no longer failed), moved, answered (the host answered the reader's "Try again"): [entry], listing, summary:
+  // boolean, any: boolean}
+  _apply(revision, { instances, listing, summary }, opts) {
+    const diff = { added: [], joined: [], exchanged: [], header: [], replaced: [], more: [], failed: [], removed: [], again: [], moved: [], answered: [], listing: false, summary: false };
     this.revision = revision;
-    for (const given of Array.isArray(instances) ? instances : []) if (given && given.sop) this._instance(normalized(given), diff);
+    for (const given of Array.isArray(instances) ? instances : []) if (given && given.sop) this._instance(normalized(given), diff, opts);
     if ((listing === "complete" || listing === "partial") && listing !== this.listing) {
       this.listing = listing;
       diff.listing = true;
@@ -137,7 +141,7 @@ export class StudyCatalog {
     return diff;
   }
 
-  _instance(state, diff) {
+  _instance(state, diff, opts) {
     let entry = this.entries.get(state.sop);
     if (!entry) {
       entry = { sop: state.sop, state, content: state.content, version: 0, dropped: null, record: null, read: "none", damage: null, trouble: null, headerTrouble: null, undecoded: null, correctedAt: 0, lateHeader: 0, strange: false };
@@ -150,7 +154,12 @@ export class StudyCatalog {
     const prev = entry.state;
     const differ = bytesDiffer(prev, state);
     entry.state = state;
-    entry.askAgain = false; // the host's answer to the reader's "Try again", if it was asked
+    // The host's answer to the reader's "Try again": an update asked for after the demand that named it, which lists the
+    // instance as changed (changes()) or shows it changed (a snapshot). Anything else may be from before the host knew.
+    if (entry.askAgain && entry.askAgain.sent && entry.askAgain.sent <= opts.asked && (opts.delta || prev.bytes !== state.bytes || JSON.stringify(prev.error) !== JSON.stringify(state.error))) {
+      entry.askAgain = false;
+      diff.answered.push(entry);
+    }
     if (state.content !== undefined && text(state.content) !== text(entry.content)) {
       if (entry.content !== undefined) diff.exchanged.push(entry);
       entry.content = state.content;
