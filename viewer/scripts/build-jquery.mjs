@@ -9,7 +9,8 @@
 // engine changes documents; the tests give the same answers on the element alone. And jQuery's stores of what it knows
 // about elements are reachable, for jquery-private.js to empty them when the viewer closes, and the property it leaves
 // on window and document has a DV name. Bootstrap acts on data-dv-toggle, not data-toggle: the page's Bootstrap listens
-// on the document for data-toggle, and would act on the viewer's menus a second time.
+// on the document for data-toggle, and would act on the viewer's menus a second time. A dialog that has opened takes the
+// focus by takeFocus() (jquery-private.js), and not in any case.
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,6 +24,7 @@ const EDITS = [
   ["var L=new K,M=new K,", "var L=new K,M=new K;n._stores=[L,M];var "],
   ['expando:"jQuery"+', 'expando:"DVjQuery"+'],
 ];
+const FOCUS = ['d.$element.trigger("focus").trigger(f)', "d.takeFocus().trigger(f)"]; // with a transition and without
 
 export function buildJquery(root = ROOT) {
   let [jquery, bootstrap] = SOURCES.map((file) =>
@@ -34,7 +36,8 @@ export function buildJquery(root = ROOT) {
     if (jquery.split(from).length !== 2) throw new Error(`build-jquery: ${SOURCES[0]} has no single "${from}"`);
     jquery = jquery.replace(from, () => to);
   }
-  bootstrap = bootstrap.replaceAll("data-toggle", "data-dv-toggle");
+  if (bootstrap.split(FOCUS[0]).length !== 3) throw new Error(`build-jquery: ${SOURCES[1]} has no two "${FOCUS[0]}"`);
+  bootstrap = bootstrap.replaceAll(...FOCUS).replaceAll("data-toggle", "data-dv-toggle");
   return `// Made by scripts/build-jquery.mjs (npm run build:jquery) from these two, with the changes it names; their licences are in
 // the same folders:
 // @from "../../${SOURCES[0]}"

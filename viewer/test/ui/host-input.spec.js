@@ -200,6 +200,98 @@ test("a dialog of the viewer doesn't take the focus or the keys of a host's fiel
   }
 });
 
+// An open study whose active pane has a series that can be saved as a movie. Dialogs don't move: no transition ends by itself.
+async function movingPage(page) {
+  await controlsPage(page);
+  await page.evaluate(() => {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync("#viewer .modal .modal-dialog { transition: none !important; }");
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+  });
+  await page.evaluate(() => window.__host.open());
+  await expectImage(page);
+  await page
+    .locator("#viewer .thumb-item", { has: page.locator(".thumb-title", { hasText: /^Series 2$/ }) })
+    .first()
+    .click();
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const { activeController: c } = globalThis.DV.viewportGrid;
+        return c.isImageSelectionActive() && globalThis.DVMovieSave.canSave(c);
+      }),
+    )
+    .toBe(true);
+}
+
+// The dialog has gone out, and its element off the page.
+const expectGone = (page) =>
+  expect(page.locator("#hp-manage-modal, #hp-save-modal, #movie-save-modal")).toHaveCount(0);
+
+// A dialog comes in with a transition. Here it ends when the test says so: end() -> the dialog has sent "shown".
+async function heldDialog(page, which) {
+  await page.evaluate((name) => {
+    const { DV, DVHangingDialogs, DVHangingProtocols, DVMovieSave } = globalThis;
+    const { emulateTransitionEnd } = DV.$.fn;
+    DV.$.fn.emulateTransitionEnd = function (ms) {
+      return this.is(".modal-dialog") ? this : emulateTransitionEnd.call(this, ms);
+    };
+    const controller = DV.viewportGrid.activeController;
+    if (name === "manage") DVHangingDialogs.openManage({ store: DVHangingProtocols.createStore() });
+    else if (name === "save") [...document.querySelectorAll("#protocol-select-menu a")].find((a) => /^Save current/.test(a.textContent)).click();
+    else DVMovieSave.open(controller);
+  }, which);
+  const dialog = page.locator("#viewer .modal.in");
+  await expect(dialog, which).toBeVisible();
+  const end = () =>
+    dialog.evaluate(
+      (el) =>
+        new Promise((resolve) => {
+          globalThis.DV.$(el).one("shown.bs.modal", () => setTimeout(resolve));
+          globalThis.DV.$(el).find(".modal-dialog").trigger(globalThis.DV.$.support.transition.end);
+        }),
+    );
+  return { dialog, end };
+}
+
+test("the focus stays in a host's field that was gone to while a dialog of the viewer came in", async ({ page }) => {
+  test.setTimeout(90000);
+  await movingPage(page);
+  for (const which of ["manage", "save", "movie"]) {
+    for (const field of ["#host-text", "#host-field"]) {
+      const { dialog, end } = await heldDialog(page, which);
+      await page.locator("#host-text").fill("");
+      await focusOn(page, field);
+      await end();
+      await keysOf(page);
+      await page.keyboard.type("wm");
+      expect(await keysOf(page), which).toEqual(["w", "m"]);
+      if (field === "#host-text") await expect(page.locator(field)).toHaveValue("wm");
+      await page.keyboard.press("Escape");
+      await expect(dialog).toBeVisible();
+      await dialog.evaluate((el) => globalThis.DV.$(el).modal("hide"));
+      await expectGone(page);
+    }
+  }
+});
+
+test("a dialog of the viewer has the focus from its opening on, whatever had it before", async ({ page }) => {
+  test.setTimeout(90000);
+  await movingPage(page);
+  const has = (selector) => page.evaluate((s) => !!document.activeElement.closest(s), selector);
+  for (const [which, at] of [["manage", "#hp-manage-modal"], ["save", "#hp-save-name"], ["movie", "#movie-save-rate"]]) {
+    for (const before of ["#host-button", "#host-field", ""]) {
+      await focusOn(page, before);
+      const { end } = await heldDialog(page, which);
+      await expect.poll(() => has("#viewer .modal.in")).toBe(true);
+      await end();
+      expect(await has(`#viewer ${at}`), `${which}, from ${before || "the page"}`).toBe(true);
+      await page.keyboard.press("Escape");
+      await expectGone(page);
+    }
+  }
+});
+
 test("the open screen takes drops on the viewer, and files dropped on the bare page; no other", async ({ page }) => {
   await controlsPage(page);
   await page.evaluate(() => window.__host.mount({ provider: null }).catch(() => null));
