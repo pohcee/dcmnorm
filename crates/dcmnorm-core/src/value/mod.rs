@@ -31,6 +31,15 @@ pub type C<T> = SmallVec<[T; 2]>;
 /// Type alias for the in-memory pixel data fragment data.
 pub type InMemFragment = Vec<u8>;
 
+/// How many sequences can lie inside each other in a data set that is read or written: the most
+/// for one is inside `MAX_SEQUENCE_DEPTH - 1` others, and anything deeper is an error.
+///
+/// Items are read, written, copied and dropped recursively, so without a limit a small crafted
+/// file exhausts the stack, which ends the process. The number is a choice, not a measured
+/// boundary: real data sets have a handful of levels and structured reports somewhat more, so it
+/// leaves them ample room, and it is small for any stack in use.
+pub const MAX_SEQUENCE_DEPTH: usize = 64;
+
 /// A trait for a value that maps to a DICOM element data value.
 pub trait DicomValueType: HasLength {
     /// Retrieve the specific type of this value.

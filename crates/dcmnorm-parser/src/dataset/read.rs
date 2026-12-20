@@ -9,6 +9,7 @@ use crate::stateful::decode::{
     StatefulDecoder,
 };
 use dcmnorm_core::header::{DataElementHeader, Header, Length, SequenceItemHeader};
+use dcmnorm_core::value::MAX_SEQUENCE_DEPTH;
 use dcmnorm_core::{PrimitiveValue, Tag, VR};
 use dcmnorm_encoding::decode::adaptive_le::StandardAdaptiveVRLittleEndianDecoder;
 use dcmnorm_encoding::text::SpecificCharacterSet;
@@ -82,6 +83,13 @@ pub enum Error {
     InvalidElementLength { tag: Tag, len: u32, bytes_read: u64 },
     /// Invalid sequence item length {len:04X} at {bytes_read:#x}
     InvalidItemLength { len: u32, bytes_read: u64 },
+    #[snafu(display(
+        "Sequences nest too deeply: {} at {:#x} is inside {} others, the most that is read",
+        tag,
+        bytes_read,
+        MAX_SEQUENCE_DEPTH
+    ))]
+    SequenceTooDeep { tag: Tag, bytes_read: u64 },
     /// Cannot skip here: {context}
     SkipNotApplicable { context: &'static str },
     #[snafu(display("Could not skip {} value bytes for element tagged {}", len, tag))]
@@ -578,6 +586,9 @@ where
                             }
                         };
 
+                        if let Err(e) = self.check_sequence_depth(tag) {
+                            return Some(Err(e));
+                        }
                         self.in_sequence = true;
                         self.push_sequence_token(SeqTokenType::Sequence, len, false);
 
@@ -623,9 +634,11 @@ where
                         // treat other undefined length elements
                         // as data set sequences,
                         // discarding the VR in the process
-                        self.in_sequence = true;
-
                         let DataElementHeader { tag, len, vr } = header;
+                        if let Err(e) = self.check_sequence_depth(tag) {
+                            return Some(Err(e));
+                        }
+                        self.in_sequence = true;
                         self.push_sequence_token(SeqTokenType::Sequence, len, false);
                         if vr == VR::UN {
                             // PS3.5 6.2.2: an undefined-length UN holds a sequence encoded in
@@ -976,6 +989,21 @@ where
         Ok(None)
     }
 
+    /// Refuses the sequence `tag`, about to be entered, when it is inside [`MAX_SEQUENCE_DEPTH`]
+    /// others, and ends the reading then.
+    fn check_sequence_depth(&mut self, tag: Tag) -> Result<()> {
+        // each sequence around it has two tokens here: its own and the one of the open item
+        if self.seq_delimiters.len() / 2 < MAX_SEQUENCE_DEPTH {
+            return Ok(());
+        }
+        self.hard_break = true;
+        SequenceTooDeepSnafu {
+            tag,
+            bytes_read: self.parser.position(),
+        }
+        .fail()
+    }
+
     #[inline]
     fn push_sequence_token(&mut self, typ: SeqTokenType, len: Length, pixel_data: bool) {
         self.seq_delimiters.push(SeqToken {
@@ -1028,14 +1056,16 @@ where
 #[cfg(test)]
 mod tests {
     use super::{DataSetReader, DataToken, StatefulDecode};
-    use crate::dataset::read::{DataSetReaderOptions, OddLengthStrategy};
+    use crate::dataset::lazy_read::{Error as LazyError, LazyDataSetReader};
+    use crate::dataset::read::{DataSetReaderOptions, Error, OddLengthStrategy};
     use crate::stateful::decode::StatefulDecoder;
     use dcmnorm_core::header::{DataElementHeader, Length};
-    use dcmnorm_core::value::PrimitiveValue;
+    use dcmnorm_core::value::{PrimitiveValue, MAX_SEQUENCE_DEPTH};
     use dcmnorm_core::{Tag, VR};
     use dcmnorm_encoding::decode::basic::LittleEndianBasicDecoder;
     use dcmnorm_encoding::decode::{
         explicit_le::ExplicitVRLittleEndianDecoder, implicit_le::ImplicitVRLittleEndianDecoder,
+        implicit_le::StandardImplicitVRLittleEndianDecoder, DecodeFrom,
     };
     use dcmnorm_encoding::text::SpecificCharacterSet;
 
@@ -1842,6 +1872,83 @@ mod tests {
             "got: {:?}",
             token
         );
+    }
+
+    /// Sequences inside each other, nothing in the innermost item.
+    fn nested(depth: usize, explicit_vr: bool, defined: bool) -> Vec<u8> {
+        let header = if explicit_vr { 12 } else { 8 };
+        let mut data = Vec::new();
+        for level in 0..depth {
+            let inside = (depth - 1 - level) * (header + 8);
+            let length = |length: usize| match defined {
+                true => (length as u32).to_le_bytes(),
+                false => [0xFF; 4],
+            };
+            data.extend([0x40, 0x00, 0x30, 0xA7]);
+            if explicit_vr {
+                data.extend(b"SQ\0\0");
+            }
+            data.extend(length(inside + 8));
+            data.extend([0xFE, 0xFF, 0x00, 0xE0]);
+            data.extend(length(inside));
+        }
+        if !defined {
+            for _ in 0..depth {
+                data.extend([0xFE, 0xFF, 0x0D, 0xE0, 0, 0, 0, 0]);
+                data.extend([0xFE, 0xFF, 0xDD, 0xE0, 0, 0, 0, 0]);
+            }
+        }
+        data
+    }
+
+    fn decoder<D>(data: &[u8]) -> impl StatefulDecode + '_
+    where
+        D: Default + for<'a> DecodeFrom<&'a [u8]> + 'static,
+    {
+        let text = SpecificCharacterSet::default();
+        StatefulDecoder::new(data, D::default(), LittleEndianBasicDecoder, text)
+    }
+
+    /// Sequences are read up to a depth and refused beyond it.
+    fn check_depth<D>(explicit_vr: bool, defined: bool)
+    where
+        D: Default + for<'a> DecodeFrom<&'a [u8]> + 'static,
+    {
+        // two tokens for each sequence and two for its item
+        let data = nested(MAX_SEQUENCE_DEPTH, explicit_vr, defined);
+        let reader = DataSetReader::new(decoder::<D>(&data), Default::default());
+        assert_eq!(
+            reader.map(Result::unwrap).count(),
+            4 * MAX_SEQUENCE_DEPTH,
+            "{explicit_vr} {defined}"
+        );
+        let mut reader = LazyDataSetReader::new(decoder::<D>(&data));
+        for _ in 0..4 * MAX_SEQUENCE_DEPTH {
+            reader.advance().unwrap().unwrap();
+        }
+        assert!(reader.advance().is_none());
+
+        let data = nested(MAX_SEQUENCE_DEPTH + 1, explicit_vr, defined);
+        let mut reader = DataSetReader::new(decoder::<D>(&data), Default::default());
+        let mut lazy = LazyDataSetReader::new(decoder::<D>(&data));
+        for _ in 0..2 * MAX_SEQUENCE_DEPTH {
+            reader.next().unwrap().unwrap();
+            lazy.advance().unwrap().unwrap();
+        }
+        let refused = reader.next().unwrap();
+        assert!(matches!(refused, Err(Error::SequenceTooDeep { .. })));
+        assert!(reader.next().is_none(), "nothing comes after the error");
+        let refused = lazy.advance().unwrap();
+        assert!(matches!(refused, Err(LazyError::SequenceTooDeep { .. })));
+        assert!(lazy.advance().is_none());
+    }
+
+    #[test]
+    fn sequences_are_read_up_to_a_depth_and_refused_beyond_it() {
+        for defined in [true, false] {
+            check_depth::<ExplicitVRLittleEndianDecoder>(true, defined);
+            check_depth::<StandardImplicitVRLittleEndianDecoder>(false, defined);
+        }
     }
 
     /// Regression test for upstream dicom-rs 8c98b8a8 (LOOP_1 of Enet4/dicom-rs#768): stray item

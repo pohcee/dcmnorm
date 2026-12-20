@@ -18,6 +18,7 @@ use crate::stateful::decode::{
 };
 use crate::util::ReadSeek;
 use dcmnorm_core::header::{DataElementHeader, Header, Length, SequenceItemHeader};
+use dcmnorm_core::value::MAX_SEQUENCE_DEPTH;
 use dcmnorm_core::{Tag, VR};
 use dcmnorm_encoding::text::SpecificCharacterSet;
 use dcmnorm_encoding::transfer_syntax::TransferSyntax;
@@ -88,6 +89,18 @@ pub enum Error {
     /// Invalid sequence item length {len:04X} at {bytes_read:#x}
     InvalidItemLength {
         len: u32,
+        bytes_read: u64,
+        backtrace: Backtrace,
+    },
+
+    #[snafu(display(
+        "Sequences nest too deeply: {} at {:#x} is inside {} others, the most that is read",
+        tag,
+        bytes_read,
+        MAX_SEQUENCE_DEPTH
+    ))]
+    SequenceTooDeep {
+        tag: Tag,
         bytes_read: u64,
         backtrace: Backtrace,
     },
@@ -298,6 +311,21 @@ where
         }
         self.delimiter_check_pending = false;
         Ok(None)
+    }
+
+    /// Refuses the sequence `tag`, about to be entered, when it is inside [`MAX_SEQUENCE_DEPTH`]
+    /// others, and ends the reading then.
+    fn check_sequence_depth(&mut self, tag: Tag) -> Result<()> {
+        // each sequence around it has two tokens here: its own and the one of the open item
+        if self.seq_delimiters.len() / 2 < MAX_SEQUENCE_DEPTH {
+            return Ok(());
+        }
+        self.hard_break = true;
+        SequenceTooDeepSnafu {
+            tag,
+            bytes_read: self.parser.position(),
+        }
+        .fail()
     }
 
     #[inline]
@@ -529,6 +557,9 @@ where
                         );
                     };
 
+                    if let Err(e) = self.check_sequence_depth(tag) {
+                        return Some(Err(e));
+                    }
                     self.in_sequence = true;
                     self.push_sequence_token(SeqTokenType::Sequence, len, false);
 
@@ -562,9 +593,11 @@ where
                     // treat other undefined length elements
                     // as data set sequences,
                     // discarding the VR in the process
-                    self.in_sequence = true;
-
                     let DataElementHeader { tag, len, vr } = header;
+                    if let Err(e) = self.check_sequence_depth(tag) {
+                        return Some(Err(e));
+                    }
+                    self.in_sequence = true;
                     self.push_sequence_token(SeqTokenType::Sequence, len, false);
                     if vr == VR::UN {
                         // PS3.5 6.2.2: an undefined-length UN holds a sequence encoded in
