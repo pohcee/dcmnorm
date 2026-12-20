@@ -303,11 +303,15 @@ export function createDecodePool({ workers, createWorker, start = {}, limitOf = 
 
   const closed = () => toError({ code: "LOCAL_SOURCE_CLOSED", message: "the local source is closed" });
 
-  // A view of the pool for one owner (a study): the same functions, over its own jobs. Its terminate() ends those jobs
-  // alone; a worker that is at one of them is ended and started anew, the others stay, with their module loaded.
+  // A view of the pool for one owner (a study): the same functions, over its own jobs. A job is the owner's until it
+  // has left its worker, also when it was cancelled. Its terminate() ends those jobs alone; a worker that is at one of
+  // them is ended and started anew (with it what it had open for that job), the others stay, with their module loaded.
   function lend() {
-    const own = new Set(); // job ids
     let ended = false;
+    const ownJob = (id) => {
+      const job = jobs.get(id);
+      return job && job.owner === view ? job : null;
+    };
     const view = {
       size: count,
       started,
@@ -318,34 +322,32 @@ export function createDecodePool({ workers, createWorker, start = {}, limitOf = 
           return refused;
         }
         const promise = pool.run(op, msg, opts);
-        own.add(promise.jobId);
-        const forget = () => own.delete(promise.jobId);
-        promise.then(forget, forget);
+        const job = jobs.get(promise.jobId);
+        if (job) job.owner = view;
         return promise;
       },
-      cancel: (id) => own.has(id) && pool.cancel(id),
-      raise: (id, priority) => own.has(id) && pool.raise(id, priority),
-      pendingCount: (predicate = () => true) => pool.pendingCount((job) => own.has(job.id) && predicate(job)),
+      cancel: (id) => !!ownJob(id) && pool.cancel(id),
+      raise: (id, priority) => !!ownJob(id) && pool.raise(id, priority),
+      pendingCount: (predicate = () => true) => pool.pendingCount((job) => job.owner === view && predicate(job)),
       terminate() {
         if (ended) return;
         ended = true;
-        for (const id of own) {
-          const job = jobs.get(id);
-          if (!job) continue;
-          jobs.delete(id);
+        for (const job of [...jobs.values()]) {
+          if (job.owner !== view) continue;
+          jobs.delete(job.id);
           for (const list of [shared, ...slots.map((s) => s.queue)]) {
             const at = list.indexOf(job);
             if (at >= 0) list.splice(at, 1);
           }
-          const slot = slots.find((s) => s.current === job);
           if (!job.cancelled) job.reject(closed());
           job.cancelled = true;
-          if (!slot || terminated) continue;
+        }
+        for (const slot of slots) {
+          if (!slot.current || slot.current.owner !== view || terminated) continue;
           slot.current = null;
           endWorker(slot);
           begin(slot, tries);
         }
-        own.clear();
         dispatch();
       },
     };

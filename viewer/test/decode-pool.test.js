@@ -300,3 +300,16 @@ test("lent to one study after the other: a study's end ends its jobs alone, and 
   second.terminate();
   assert.deepEqual(made.map((w) => w.ended), [true, false, false]);
 });
+
+test("lent: a job cancelled while its worker is at it is still the study's: the study's end ends that worker", async (t) => {
+  const { pool, made } = poolOf(t, 1, (n) => (n === 0 ? "mute" : "good"));
+  await pool.started;
+  const first = pool.lend();
+  const running = first.run("a"); // the worker never answers it
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(first.cancel(running.jobId), true);
+  await assert.rejects(running, { code: "CANCELLED" });
+  first.terminate();
+  assert.equal(made[0].ended, true, "the worker at the old study's job is ended");
+  assert.equal(await pool.lend().run("b"), "b", "the next study's job doesn't wait behind it");
+});

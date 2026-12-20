@@ -447,6 +447,59 @@ test("close: every request ends, the handle is closed, no file is open and nothi
   assert.deepEqual([source._lru.size, source._records.size, source._loaded.size, source._links.size], [0, 0, 0, 0]);
 });
 
+// A worker that, while `slow`, is at a long job: it has the job's files open and doesn't answer. Ended, its files
+// close, as a browser closes what an ended worker had open.
+function slowWorkers() {
+  const make = K.inProcessWorker();
+  const state = { slow: false, at: 0 };
+  const createWorker = (index) => {
+    const inner = make(index);
+    const open = [];
+    return {
+      addEventListener: (type, fn) => inner.addEventListener(type, fn),
+      postMessage(msg, transfer) {
+        const parts = (msg.file && msg.file.readable && msg.file.readable.parts) || [];
+        if (!state.slow || !parts.length) return inner.postMessage(msg, transfer);
+        state.at += 1;
+        for (const part of parts) part.handle.createSyncAccessHandle().then((access) => open.push(access));
+      },
+      terminate() {
+        for (const access of open.splice(0)) access.close();
+        inner.terminate();
+      },
+    };
+  };
+  return { state, createWorker };
+}
+
+test("the next study on the same workers: the job of the one before that a worker is still at ends with it, and its files close", async () => {
+  const { createWorkers } = await import("../src/core/decode/wasm-source.js");
+  const { state, createWorker } = slowWorkers();
+  const workers = createWorkers({ workers: 1, createWorker });
+  try {
+    const a = K.listedStudy();
+    for (const object of a.objects) await a.study.arrive(object.sop);
+    const first = openSource(a.storage, a.studyUid, { pool: workers });
+    await first.ready;
+    state.slow = true;
+    const running = K.image(first, a.single);
+    await K.until(() => state.at === 1, "the long job");
+    await K.until(() => a.storage.disk.openHandles() > 0, "its files open");
+    first.cancel([running.requestId]); // scrolled on: the request ends, its job goes on in the worker
+    await assert.rejects(running, code("CANCELLED"));
+    first.close();
+    assert.equal(a.storage.disk.openHandles(), 0, "no file of the study before is open once it is closed");
+    state.slow = false;
+    const b = K.listedStudy();
+    for (const object of b.objects) await b.study.arrive(object.sop);
+    const next = openSource(b.storage, b.studyUid, { pool: workers });
+    await next.ready;
+    assert.equal(K.middle(await K.image(next, b.single)), b.single.levels[0], "the next study doesn't wait behind it");
+  } finally {
+    workers.terminate();
+  }
+});
+
 test("a handle that comes after close is given back", async () => {
   const { storage, study, studyUid } = K.listedStudy();
   study.before = (call) => (call === "open" ? K.tick(40) : undefined);
