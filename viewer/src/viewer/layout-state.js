@@ -225,7 +225,7 @@ class LayoutState {
       if (this._closed || controller.destroyed) return;
       const list = entry.seriesList;
       const index = DV.findSeriesIndexForInstance(list, String(wanted.series), wanted.sop ? String(wanted.sop) : null);
-      if (index < 0 && this._mayCome(entry)) {
+      if (index < 0 && this._mayCome(entry, wanted.series)) {
         controller.showReserved("Waiting for the series");
         controller.userAssigned = true;
         this._later.set(controller, { wanted, generation: this.hanging.generation });
@@ -264,10 +264,15 @@ class LayoutState {
   }
 
   // Whether a series that isn't in the study yet may still be listed: the storage is still listing it.
-  _mayCome(entry) {
+  // Whether the series `series` of the study may yet be laid out: the listing isn't complete, or it names the series and one
+  // of its instances is neither failed nor removed (its header is still to come).
+  _mayCome(entry, series) {
     const { source } = this.studyStore;
     const state = source && typeof source.studyState === "function" ? source.studyState(entry.studyInstanceUID) : null;
-    return !!state && state.listing !== "complete";
+    if (!state) return false;
+    if (state.listing !== "complete") return true;
+    const named = state.series instanceof Map ? state.series.get(String(series || "").split("#")[0]) : null;
+    return !!named && named.total > named.failed;
   }
 
   // The study was read again: a pane that waits for a series which is here now shows it, unless the panes were laid out anew
@@ -281,7 +286,7 @@ class LayoutState {
       }
       const entry = this.studyStore.getEntry(String(wanted.study || this.hanging.entry.studyInstanceUID));
       const isHere = !!entry && DV.findSeriesIndexForInstance(entry.seriesList, String(wanted.series), wanted.sop ? String(wanted.sop) : null) >= 0;
-      if (!isHere && entry && this._mayCome(entry)) continue;
+      if (!isHere && entry && this._mayCome(entry, wanted.series)) continue;
       this._later.delete(controller);
       controller.clearReserved();
       this._setPane(controller, wanted, () => this.changed()).finally(() => this.changed());

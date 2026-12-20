@@ -287,8 +287,9 @@ const off = session.on("layout-changed", (state) => {});
   reader's choice. Layouts are 1x1, 1x2, 1x3, 1x4, 2x2, 2x4 and 3x3 (rows x columns): anything else gets the smallest
   that holds it, or 3x3. `view` can ask for a stack, `"axial"`, `"coronal"`, `"sagittal"` and `"3d"`. Without a `study`
   a series is of the open one. A pane that can't show what was asked (a series that isn't there, another patient's
-  study) is `"failed"`. A series that the storage hasn't listed yet, while it is still listing the study, is waited for:
-  the pane is `"waiting"` and shows it when it comes, also when `set` was called before any series was there. No protocol
+  study) is `"failed"`. A series that the storage hasn't listed yet, while it is still listing the study, or one that the
+  listing names whose headers are still to come, is waited for: the pane is `"waiting"` and shows it when it comes, also
+  when `set` was called before any series was there. No protocol
   hangs the study after `set`. `set` resolves when every pane has its series, or waits for one; the pictures come after it.
 - `set` for a screen without a window, as one that another viewer has, resolves without an error and the state that it
   gives doesn't have that screen. No protocol is in force after it, so when the window comes (back) it is empty, with the

@@ -273,10 +273,11 @@ test("layout.set() with a stack over a pane with tiles: the stack", async ({ pag
 });
 
 // A host may lay the panes out at once, before the storage has listed a series: what it set is what is shown when they come.
-for (const layout of ["two series", "nothing"]) {
-  test(`a layout of ${layout} set before any series is here is kept when the series come, and no protocol hangs the study`, async ({ page }) => {
+// `later`: the listing is complete in one turn and the bytes (with them the headers) come in a later one.
+for (const [layout, later] of [["two series", false], ["nothing", false], ["two series", true]]) {
+  test(`a layout of ${layout} set before any series is here is kept when the series come${later ? ", listed before their bytes" : ""}, and no protocol hangs the study`, async ({ page }) => {
     await storagePage(page, { list: false });
-    const set = await page.evaluate(async (what) => {
+    const set = await page.evaluate(async ({ what, later }) => {
       const s = window.__s;
       s.study.list([], { listing: "partial", summary: s.summary });
       await s.open();
@@ -285,10 +286,15 @@ for (const layout of ["two series", "nothing"]) {
       const [stack, single] = [s.made.stack[2], s.made.single];
       const panes = what === "nothing" ? [null, null] : [{ study: s.made.studyUid, series: single.series, view: "stack" }, { study: s.made.studyUid, series: stack.series, sop: stack.sop, view: "stack" }];
       await l.set({ ...now, screens: [{ screenId: now.screens[0].screenId, rows: 1, cols: 2, panes }] });
-      s.study.list(s.made.objects, { listing: "complete", summary: s.summary });
+      s.study.list(s.made.objects, { listing: "complete", summary: s.summary, header: !later });
+      if (later) {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        const reserved = DV.viewportGrid.controllers.slice(0, 2).map((c) => c.$root.find(".viewer-not-here").text());
+        if (reserved.some((text) => /not in the study/.test(text))) throw new Error(`given up before the headers came: ${reserved}`);
+      }
       await s.arrive(s.made.objects.map((o) => o.sop));
       return panes.map((p) => p && [p.series, p.sop]);
-    }, layout);
+    }, { what: layout, later });
     const shown = () => page.evaluate(() => {
       const state = window.__s.session.layout.get();
       return { protocol: state.protocol || null, panes: state.screens[0].panes.map((p) => (p.series ? [p.series, p.sop] : null)) };
