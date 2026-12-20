@@ -239,6 +239,9 @@ converts back to DICOM with or without them:
 dcmnorm test/files/dx.dcm out.json --format standard --keys hex --omit-keyword-vm
 ```
 
+At most 64 sequences can be inside each other, in DICOM and in JSON. Real files stay far below
+that; a file with more is refused with an error, like any other that can't be read.
+
 ### Filter attributes
 
 Filter DICOM attributes before conversion (only filtered tags are parsed and emitted):
@@ -1169,9 +1172,6 @@ options to every path; errors for individual files are printed to stderr with th
 `dcmnorm` exits non-zero if any file fails. (`--mpr` repurposes the same file list to mean
 something different - combine every file into one volume instead of processing each
 independently - see [Render a Multiplanar Reformation (MPR)](#render-a-multiplanar-reformation-mpr).)
-
-At most 64 sequences can be inside each other, in DICOM and in JSON. Real files stay far below
-that; a file with more is refused with an error, like any other that can't be read.
 
 Give 3 or more files directly as positional arguments - no special flag needed, shell globs work
 as usual since the shell expands them into separate arguments before `dcmnorm` ever sees them:

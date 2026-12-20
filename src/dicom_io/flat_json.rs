@@ -388,7 +388,7 @@ fn flat_json_to_dicom_value(
             vr,
             &bytes,
             transfer_syntax_uid,
-            json.get("InlineBinary").is_some(),
+            json.get("InlineBinary").is_some_and(JsonValue::is_string),
         );
     }
 
