@@ -1904,7 +1904,10 @@ export class StorageStudySource extends WasmStudySource {
     return all.reduce((sum, stats) => Object.fromEntries(Object.entries(stats).map(([k, n]) => [k, n + (sum[k] || 0)])), {});
   }
 
-  /** The keys of the assets that weren't used because their store was too slow (contract 5.3), over the open studies. */
+  /**
+   * The keys of the assets that weren't used because their store was too slow (contract 5.3), over the open studies: of frames
+   * one for each frame that was read from the file, until that frame comes from the store.
+   */
   get preparedPassedOver() {
     return [...this._links.values()].flatMap(({ link }) => [...link.prepared.passedOver.values()]);
   }

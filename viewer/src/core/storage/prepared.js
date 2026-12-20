@@ -102,7 +102,10 @@ export class PreparedAssets {
     this.stats = { index: 0, thumb: 0, frames: 0, volume: 0, refused: 0, put: 0, stored: 0 };
     this._known = new Map(); // name -> {promise, at (when it was answered), asset, without (sops: about these it is no answer)}
     this._quietUntil = 0;
-    /** name -> key: what was made from the file because the store was too slow, or was left alone for having been. */
+    /**
+     * What was made from the file because the store was too slow, or was left alone for having been, and hasn't been taken
+     * from the store since: name and part (a frame's number) -> key.
+     */
     this.passedOver = new Map();
     this._slabs = new Map(); // name -> a slab whose frames are being collected
     this._queue = []; // {key, name, from, bytes, make}
@@ -157,15 +160,15 @@ export class PreparedAssets {
     this._quietUntil = Date.now() + QUIET_MS;
   }
 
-  _passOver(key) {
-    if (this.passedOver.size < MOST_KNOWN) this.passedOver.set(nameOf(key), key);
+  _passOver(key, part) {
+    if (this.passedOver.size < MOST_KNOWN) this.passedOver.set(`${nameOf(key)}\n${part}`, key);
     return null;
   }
 
   // The store's asset for `key` if it is made of what now() (fromOf, as of when it is called) says, else null.
-  async _find(key, now, limit) {
+  async _find(key, now, limit, part) {
     if (!this.canGet || !now()) return null;
-    if (this._isQuiet()) return this._passOver(key);
+    if (this._isQuiet()) return this._passOver(key, part);
     const name = nameOf(key);
     const fits = (asset) => !!asset && !asset.isBad && sameFrom(asset.from, now());
     let known = this._known.get(name);
@@ -175,7 +178,7 @@ export class PreparedAssets {
     const asset = known.at === null ? await orAfter(known.promise, limit, late) : known.asset;
     if (asset === late) {
       this._quiet();
-      return this._passOver(key);
+      return this._passOver(key, part);
     }
     if (fits(asset)) return asset;
     if (asset && !asset.isBad) this.stats.refused += 1;
@@ -184,10 +187,11 @@ export class PreparedAssets {
   }
 
   // read(asset, left()) -> what the asset gives, or null when there is none to use; left(): the ms of `limit` that are left.
-  // inTurn(run): runs the asking when it may. One that turns out to be damaged isn't used again.
-  async _use(key, now, read, { limit = this.timing.prepared, inTurn = (run) => run() } = {}) {
+  // inTurn(run): runs the asking when it may. part: which one of the asset's frames. One that turns out to be damaged isn't used
+  // again.
+  async _use(key, now, read, { limit = this.timing.prepared, inTurn = (run) => run(), part = "" } = {}) {
     const end = performance.now() + limit;
-    const asset = await inTurn(() => this._find(key, now, limit));
+    const asset = await inTurn(() => this._find(key, now, limit, part));
     if (!asset) return null;
     let out = null;
     try {
@@ -197,7 +201,7 @@ export class PreparedAssets {
       if (error.isSlow) {
         this._quiet();
         this._done.set(asset.name, JSON.stringify(asset.from)); // it has this one
-        return this._passOver(key);
+        return this._passOver(key, part);
       }
       asset.isBad = true;
       this._done.delete(asset.name);
@@ -207,6 +211,7 @@ export class PreparedAssets {
     if (this.closed || asset.isBad || !sameFrom(asset.from, now())) return null;
     this._done.set(asset.name, JSON.stringify(now()));
     this.stats[key.kind] += 1;
+    this.passedOver.delete(`${asset.name}\n${part}`);
     return out;
   }
 
@@ -244,7 +249,7 @@ export class PreparedAssets {
       if (meta.first !== slab.first || meta.count !== slab.count || !isFrameOf(meta, metadata)) throw new Error("other frames");
       const bytes = await this._bytes(asset, left(), ...frameRange(meta, k, size));
       return decodeFrame(meta, k, bytes, { values });
-    });
+    }, { part: k });
   }
 
   /**
