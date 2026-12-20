@@ -2921,6 +2921,7 @@
 .dv-viewer:not(#_) .viewport-hud-top-left, .dv-viewer:not(#_) .viewport-hud-bottom-left { max-width: 42%; }
 .dv-viewer:not(#_) .viewport-hud-bottom-left { bottom: 4px; left: 6px; }
 .dv-viewer:not(#_) .viewport-hud-bottom-right { bottom: 4px; right: 6px; max-width: 42%; text-align: right; }
+.dv-viewer:not(#_) .viewport-hud .hud-lossy:not([hidden]) { display: block; pointer-events: auto; }
 .dv-viewer:not(#_) .viewport-hud-orientation { font-weight: 700; font-size: 13px; letter-spacing: 0.02em; }
 .dv-viewer:not(#_) .viewport-hud-orientation-top { top: 4px; left: 50%; transform: translateX(-50%); }
 .dv-viewer:not(#_) .viewport-hud-orientation-bottom { bottom: 4px; left: 50%; transform: translateX(-50%); }
@@ -3103,6 +3104,7 @@
 .dv-viewer:not(#_) .slide-hud-mag-row { white-space: nowrap; }
 .dv-viewer:not(#_) .slide-hud-mag-row .slide-mag { font-weight: 600; }
 .dv-viewer:not(#_) .slide-hud-mag-row .slide-objective { color: #cfd8e6; }
+.dv-viewer:not(#_) .slide-hud-mag-row .slide-lossy:not([hidden]) { pointer-events: auto; margin-left: 4px; }
 .dv-viewer:not(#_) .slide-hud-value, .dv-viewer:not(#_) .slide-extra-btn { pointer-events: auto; padding: 0; border: none; background: none; color: inherit; font: inherit; text-shadow: inherit; text-align: right; white-space: nowrap; cursor: pointer; }
 .dv-viewer:not(#_) .slide-hud-value { color: #cfd8e6; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .dv-viewer:not(#_) .slide-hud-value:hover, .dv-viewer:not(#_) .slide-hud-value:focus-visible, .dv-viewer:not(#_) .slide-extra-btn:hover, .dv-viewer:not(#_) .slide-extra-btn:focus-visible { text-decoration: underline; }

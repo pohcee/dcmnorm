@@ -672,8 +672,14 @@ What a reader sees while a study is arriving:
   Panes that the hanging protocol left empty are filled when their series comes.
 - All of it holds for the windows on [other screens](#more-than-one-screen) too, at the same moment.
 
-Nothing on an image, in a menu or in the status bar says that a picture is compressed, reduced or not yet in full
-quality, also for files from disk. Nor are there settings for the viewer's caches.
+Nothing on an image, in a menu or in the status bar says that a picture is reduced or not yet in full quality, also for files from
+disk. Nor are there settings for the viewer's caches.
+
+**Compressed with loss.** An image that lost something to compression before the viewer got it has the word **Lossy** above its zoom,
+on a slide beside the magnification: its header says so (Lossy Image Compression, (0028,2110), is `01`, which stays when the file
+is decompressed later), or its file has a transfer syntax for compression with loss. A plane and a 3D view have it when any image of
+their series has, tiles when any that is shown has. Another image has no such word. A fused series isn't looked at: the word is about
+the pane's own.
 
 **Diagnostics.** For whoever looks into a slow study, **Info > Diagnostics** opens a row above the status bar: how long
 the start, the headers and the last image took, how many frames came out of prepared assets and how many out of files,
@@ -1118,7 +1124,7 @@ config: {
 - **`overlay`** replaces the text of all four corners (`tl`, `tr`, `bl`, `br`): `series`, `image`, `window`, `zoom` (a
   click on them still opens their menu), `patientName`, `patientId`, `patientBirthDate`, `studyDate`,
   `studyDescription`, `accession`. A prior's date, the registration, the link group, the fusion note and what is missing
-  or failed always stay.
+  or failed always stay, and so does "Lossy".
 - **`dateFormat`**: `YYYYMMDD`, `YYYY-MM-DD` (the default) or `MM/DD/YYYY`.
 - **`theme`**: the colours `primary`, `background`, `backgroundDeep`, `text`, `textMuted`, `border`, `card` and `bar`, and
   `font`, each a CSS value. A `text` or `textMuted` that can't be seen on `bar`, `background` or `card` is refused.
@@ -1934,6 +1940,7 @@ as fast as a small one.
 **The overlay** (top right and bottom right of the pane):
 - the magnification, "≈ 12×", is 10 / (µm per screen pixel), so 40× is 0.25 µm per pixel and 10× is 1 µm; "scanned 40×" is
   the ObjectiveLensPower when the slide has one. Both need PixelSpacing;
+- "Lossy" when a level was compressed with loss;
 - the level line, and, when the slide has more than one, pickers for the focal plane and the optical path (one optical
   path is shown at a time);
 - a scale bar in µm or mm, 1, 2 or 5 × 10ⁿ, the longest that fits in 120 CSS pixels;

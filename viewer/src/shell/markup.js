@@ -595,7 +595,8 @@ export const MARKUP = `
         <!-- W/L and zoom readouts: buttons that open the pane's W/L and zoom menus. -->
         <div class="viewport-hud viewport-hud-bottom-left"><button type="button" class="hud-windowlevel hud-value"
             data-hud-menu="windowLevel" title="Window/level: W/L tool, presets, invert and linked W/L"></button></div>
-        <div class="viewport-hud viewport-hud-bottom-right"><button type="button" class="hud-zoom hud-value"
+        <div class="viewport-hud viewport-hud-bottom-right"><span class="hud-lossy"
+            title="This image was once compressed with loss: fine detail and pixel values may differ from the original" hidden>Lossy</span><button type="button" class="hud-zoom hud-value"
             data-hud-menu="zoom" title="Zoom: zoom tool, fit, native resolution and linked zoom/pan"></button></div>
         <div class="viewport-hud viewport-hud-orientation viewport-hud-orientation-top hud-orientation-top"></div>
         <div class="viewport-hud viewport-hud-orientation viewport-hud-orientation-bottom hud-orientation-bottom"></div>
@@ -610,7 +611,8 @@ export const MARKUP = `
         <!-- Slide overlay (src/viewer/slide-hud.js): magnification, level, focal plane / optical path, scale bar, overview inset, LABEL / OVERVIEW. -->
         <div class="slide-hud hidden">
           <div class="slide-hud-lines">
-            <div class="slide-hud-mag-row"><span class="slide-mag"></span> <span class="slide-objective"></span></div>
+            <div class="slide-hud-mag-row"><span class="slide-mag"></span> <span class="slide-objective"></span>
+              <span class="slide-lossy" title="This slide was once compressed with loss: fine detail and pixel values may differ from the original" hidden>Lossy</span></div>
             <button type="button" class="slide-hud-value" data-hud-menu="slideLevel"></button>
             <button type="button" class="slide-hud-value" data-hud-menu="slideFocal" hidden></button>
             <button type="button" class="slide-hud-value" data-hud-menu="slidePath" hidden></button>

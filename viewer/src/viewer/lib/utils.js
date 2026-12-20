@@ -115,11 +115,20 @@ var LOSSY_TRANSFER_SYNTAX_UIDS = new Set([
   "1.2.840.10008.1.2.4.106", // MPEG-4 AVC/H.264 Stereo High Profile
   "1.2.840.10008.1.2.4.107", // HEVC/H.265 Main Profile
   "1.2.840.10008.1.2.4.108", // HEVC/H.265 Main 10 Profile
+  "1.2.840.10008.1.2.4.111", // JPEG XL, a JPEG recompressed
+  "1.2.840.10008.1.2.4.112", // JPEG XL (lossy)
   "1.2.840.10008.1.2.4.203", // High-Throughput JPEG 2000 (lossy)
 ]);
 
 function isLossyTransferSyntax(transferSyntaxUid) {
   return LOSSY_TRANSFER_SYNTAX_UIDS.has(String(transferSyntaxUid || "").trim());
+}
+
+// Whether the image lost something to compression once, by its header (DICOM JSON by keyword): it says so (Lossy Image Compression
+// "01", which stays when the file is decompressed later), or its file is stored with loss.
+function isLossyImage(metadata) {
+  if (!metadata) return false;
+  return String(metadata.LossyImageCompression || "").trim() === "01" || isLossyTransferSyntax(metadata.TransferSyntaxUID);
 }
 
 // The one lossy transfer syntax a browser can decode natively (a single JPEG fragment per frame,
@@ -161,10 +170,10 @@ function hasPerm(perm, cfg) {
 
 // Node tests load this file for the helpers.
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { hasPerm: hasPerm, getUrlParameters: getUrlParameters, classifyDisplayQuality: classifyDisplayQuality, isLossyTransferSyntax: isLossyTransferSyntax };
+  module.exports = { hasPerm: hasPerm, getUrlParameters: getUrlParameters, classifyDisplayQuality: classifyDisplayQuality, isLossyTransferSyntax: isLossyTransferSyntax, isLossyImage: isLossyImage };
 }
 
 // What other files use.
 Object.assign(DV, { getUrlParameters, probeGpuTextureCapabilities, getGpuRenderModeOverride, resolveGpuRenderMode,
-  isLossyTransferSyntax, JPEG_BASELINE_TRANSFER_SYNTAX_UID, classifyDisplayQuality, hasPerm });
+  isLossyTransferSyntax, isLossyImage, JPEG_BASELINE_TRANSFER_SYNTAX_UID, classifyDisplayQuality, hasPerm });
 })((globalThis.DV = globalThis.DV || {}));

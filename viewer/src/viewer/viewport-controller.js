@@ -1463,6 +1463,7 @@ class ViewportController {
     const modeChanged = nextMode !== this._currentDisplayMode;
     this._currentDisplayMode = nextMode;
     this.$root.attr("data-picture", status ? status.picture : null);
+    this.$root.find(".hud-lossy").prop("hidden", !(status && this._showsLossyImage()));
     // Window/Level availability depends on display mode (see isWindowLevelToolAvailable) - a
     // silent background GPU upgrade landing (server -> client) must re-enable the button without
     // waiting for the next full render's own toolbar sync, since a background upgrade's own
@@ -1475,6 +1476,20 @@ class ViewportController {
     // A paint (or a GPU upgrade landing) is when another image's measurements show, and when ROI statistics
     // become computable from the now-resident texture.
     this._renderMeasurements();
+  }
+
+  // Whether what the pane shows is, or is made from, an image that was compressed with loss: the image; in MPR and 3D any of the
+  // series, as each is in the volume; with tiles any of those that are shown.
+  _showsLossyImage() {
+    const selected = this.getSelectedImageInstance();
+    if (!selected) return false;
+    const isLossy = (image) => !!image && DV.isLossyImage(this.findInstanceMetadataBySop(image.seriesInstanceUID, image.sopInstanceUID));
+    if (this.mprController && this.mprController.active) return DV.getSeriesImageInstances(this.selectedSeries).some(isLossy);
+    const tiles = this.tileMode;
+    if (!tiles || !tiles.active) return isLossy(selected);
+    const images = DV.getSeriesImageInstances(this.selectedSeries);
+    const [rows, cols] = DVTileGrid.GRIDS[tiles.grid] || [1, 1];
+    return Array.from({ length: rows * cols }, (_, i) => tiles.cellPosition(i)).some((p) => p && isLossy(images[p.imageIndex]));
   }
 
   _renderMeasurements() {
@@ -6703,6 +6718,7 @@ class ViewportController {
     this.slideHud = new DVSlideHud.SlideHud({
       root: this.$root[0], slideViewport: this.slideViewport, source: this.source,
       studyUid: this.studyEntry && this.studyEntry.studyInstanceUID, seriesUid: series.seriesInstanceUID,
+      isLossy: (sop) => DV.isLossyImage(this.findInstanceMetadataBySop(series.seriesInstanceUID, sop)),
     });
     // No image line: a slide has no stack to move through, and its level line is the overlay's (slide-hud.js).
     this._setHud(DV.getSeriesDisplayLabel(series), "");

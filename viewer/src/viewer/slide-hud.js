@@ -3,16 +3,17 @@
  * (auto or pinned), the focal plane and optical path pickers, a scale bar, an overview inset and the LABEL / OVERVIEW
  * buttons. It lives in the pane's `.slide-hud` markup (src/shell/markup.js) and follows the slide viewport's draws.
  *
- *   new SlideHud({ root, slideViewport, source, studyUid, seriesUid })
+ *   new SlideHud({ root, slideViewport, source, studyUid, seriesUid, isLossy? })
  *       root            the pane element (its own document and window are used: the pane may be on another screen)
  *       slideViewport   the pane's SlideViewport (slide-viewport.js), open
  *       source          the StudySource (studies.render, for the LABEL / OVERVIEW pop-over)
  *       studyUid, seriesUid   of the slide
+ *       isLossy(sop)    whether that instance was compressed with loss
  *   update()            the lines, the scale bar and the inset follow the viewport's camera (called after every draw)
  *   destroy()           the overlay is emptied and hidden, a pop-over closed
  *
  * Lines (top right): `.slide-mag` "≈ 12×" and `.slide-objective` "scanned 40×" (two elements; the objective only when the
- * slide gives ObjectiveLensPower, the magnification only with PixelSpacing); `[data-hud-menu="slideLevel"]` "Level 2/4
+ * slide gives ObjectiveLensPower, the magnification only with PixelSpacing), `.slide-lossy` when a level is stored with loss; `[data-hud-menu="slideLevel"]` "Level 2/4
  * (1/16) · Auto" ("· Pinned" when a level is pinned); `[data-hud-menu="slideFocal"]` "Focal plane 1/2" and
  * `[data-hud-menu="slidePath"]` "Optical path: <description or identifier>", each only with more than one. The three
  * open their menu through the pane's HUD menu click (viewport-grid.js, viewport-context-menu.js).
@@ -40,12 +41,13 @@
 
   const model = () => globalThis.DVSlideModel;
   class SlideHud {
-    constructor({ root, slideViewport, source, studyUid, seriesUid = null }) {
+    constructor({ root, slideViewport, source, studyUid, seriesUid = null, isLossy = () => false }) {
       this.root = root;
       this.sv = slideViewport;
       this.source = source;
       this.studyUid = studyUid;
       this.seriesUid = seriesUid;
+      this.isLossy = isLossy;
       this.doc = root.ownerDocument;
       this.win = this.doc.defaultView || globalThis;
       this.el = root.querySelector(".slide-hud");
@@ -58,6 +60,7 @@
       this.magRow = q(".slide-hud-mag-row");
       this.magEl = q(".slide-mag");
       this.objectiveEl = q(".slide-objective");
+      this.lossyEl = q(".slide-lossy");
       this.levelEl = q('[data-hud-menu="slideLevel"]');
       this.focalEl = q('[data-hud-menu="slideFocal"]');
       this.pathEl = q('[data-hud-menu="slidePath"]');
@@ -128,7 +131,9 @@
       const hasObjective = objective != null && Number.isFinite(Number(objective));
       this.objectiveEl.hidden = !hasObjective;
       if (hasObjective) this.objectiveEl.textContent = `scanned ${Number(objective)}×`;
-      this.magRow.hidden = !magText && !hasObjective;
+      const lossy = slide.levels.some(({ sop }) => this.isLossy(sop));
+      this.lossyEl.hidden = !lossy;
+      this.magRow.hidden = !magText && !hasObjective && !lossy;
       // the level in use
       const levels = slide.levels;
       const pinned = this.sv.pinnedLevel;
