@@ -909,33 +909,38 @@ fn skip_undefined_length_value(
     little_endian: bool,
     steps: &mut usize,
 ) -> Result<usize, DicomJsonError> {
+    // Values of undefined length inside this one whose delimiter has not come yet.
+    let mut open = 0usize;
     while position + 8 <= source.len() {
         take_scan_step(steps)?;
         let tag = read_tag(source, position, little_endian)?;
         if tag == SEQUENCE_DELIMITATION_TAG || tag == ITEM_DELIMITATION_TAG {
-            return Ok(position);
+            if open == 0 {
+                return Ok(position);
+            }
+            open -= 1;
+            position += 8;
+            continue;
         }
 
         if tag == ITEM_TAG {
             let item_length = read_u32(source, position + 4, little_endian)? as usize;
             position += 8;
-            position = if item_length == u32::MAX as usize {
-                skip_undefined_length_value(source, position, explicit_vr, little_endian, steps)?
-                    + 8
+            if item_length == u32::MAX as usize {
+                open += 1;
             } else {
-                position + item_length
-            };
+                position += item_length;
+            }
             continue;
         }
 
         let header = parse_element_header(source, position, explicit_vr, little_endian)?;
         let value_offset = position + header.header_length;
-        position = if let Some(length) = header.length {
-            value_offset + length
-        } else {
-            skip_undefined_length_value(source, value_offset, explicit_vr, little_endian, steps)?
-                + 8
-        };
+        position = value_offset;
+        match header.length {
+            Some(length) => position += length,
+            None => open += 1,
+        }
     }
 
     Err(DicomJsonError::InvalidBulkDataUri(

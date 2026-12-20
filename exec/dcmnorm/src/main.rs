@@ -1641,8 +1641,8 @@ fn read_dicomdir_manifest(
     root: Option<&Path>,
 ) -> Result<(Vec<DicomdirEntry>, Option<String>), Box<dyn std::error::Error>> {
     let text = fs::read_to_string(manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
-    let value: JsonValue =
-        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", manifest.display()))?;
+    let value = dcmnorm::dicom_io::parse_dicom_json_value(&text)
+        .map_err(|e| format!("{}: {e}", manifest.display()))?;
     let (items, file_set_id) = match &value {
         JsonValue::Array(items) => (items.clone(), None),
         JsonValue::Object(object) => {
@@ -2724,7 +2724,7 @@ fn filter_json_output_to_tags(
     output: String,
     keep_tags: &[Tag],
 ) -> Result<String, Box<dyn std::error::Error>> {
-    let mut value: JsonValue = serde_json::from_str(&output)?;
+    let mut value = dcmnorm::dicom_io::parse_dicom_json_value(&output)?;
     let JsonValue::Object(ref mut map) = value else {
         return Ok(output);
     };

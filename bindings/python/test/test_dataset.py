@@ -275,6 +275,46 @@ def test_readme_sample():
             os.chdir(cwd)
 
 
+def test_sequences_that_nest_too_deeply_are_an_error():
+    def deep_file(depth):
+        item = b"\x40\x00\x30\xa7SQ\0\0\xff\xff\xff\xff\xfe\xff\x00\xe0\xff\xff\xff\xff"
+        end = b"\xfe\xff\x0d\xe0\0\0\0\0\xfe\xff\xdd\xe0\0\0\0\0"
+        return source[:pixels] + item * depth + end * depth
+
+    with open(fixture("mr_small.dcm"), "rb") as file:
+        source = file.read()
+    pixels = source.index(b"\xe0\x7f\x10\x00OW")
+
+    def too_deep(error):
+        return "nest too deeply" in str(error)
+
+    fine = dcmnorm.read(deep_file(64))
+    item, depth = dcmnorm.read(dcmnorm.write(fine)), 0
+    while Tag.ContentSequence in item:
+        item, depth = item.get_nested_dataset(Tag.ContentSequence), depth + 1
+    assert depth == 64
+    assert "0040A730" in json.loads(dcmnorm.to_dicom_json(fine))
+    one_more = fine.to_builder().set_sequence(Tag.ContentSequence, [fine]).build()
+    expect_error(Exception, lambda: dcmnorm.write(one_more), too_deep)
+    expect_error(Exception, lambda: dcmnorm.to_dicom_json(one_more), too_deep)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path, out = os.path.join(tmp, "deep.dcm"), os.path.join(tmp, "out.dcm")
+        for levels in (65,):
+            deep = deep_file(levels)
+            with open(path, "wb") as file:
+                file.write(deep)
+            for of in (lambda: deep, lambda: path, lambda: io.BytesIO(deep)):
+                expect_error(Exception, lambda: dcmnorm.read(of()), too_deep)
+                expect_error(Exception, lambda: dcmnorm.read(of(), until_pixel_data=True), too_deep)
+                expect_error(Exception, lambda: dcmnorm.to_dicom_json(of()), too_deep)
+            expect_error(Exception, lambda: dcmnorm.read_json(path), too_deep)
+            expect_error(Exception, lambda: dcmnorm.edit_tags(path, set={"PatientName": "A"}), too_deep)
+            text = '{"ContentSequence":[' * levels + "{}" + "]}" * levels
+            expect_error(Exception, lambda: dcmnorm.write_json(text, out), too_deep)
+            assert not os.path.exists(out)
+
+
 def main():
     for name, test in sorted(globals().items()):
         if name.startswith("test_") and callable(test):

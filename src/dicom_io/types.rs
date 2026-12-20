@@ -1,6 +1,7 @@
 use std::error::Error;
 use std::fmt;
 
+use dcmnorm_core::value::MAX_SEQUENCE_DEPTH;
 use dcmnorm_core::{Tag, VR};
 
 pub use dcmnorm_object::{ReadError, WithMetaError, WriteError};
@@ -473,14 +474,32 @@ pub enum DicomJsonError {
     PrepareMeta(WithMetaError),
     UnknownAttribute(String),
     InvalidJsonRoot,
-    InvalidJsonValue { keyword: String, message: String },
-    InvalidStandardElement { tag: String, message: String },
+    /// More than [`MAX_SEQUENCE_DEPTH`] sequences inside each other.
+    SequenceTooDeep,
+    InvalidJsonValue {
+        keyword: String,
+        message: String,
+    },
+    InvalidStandardElement {
+        tag: String,
+        message: String,
+    },
     InvalidBulkDataUri(String),
     MissingBulkDataSource(String),
-    BulkDataOutOfRange { uri: String, length: usize },
+    BulkDataOutOfRange {
+        uri: String,
+        length: usize,
+    },
     BulkDataNotFound(Tag),
-    UnsupportedBulkDataVr { tag: Tag, vr: VR },
-    InvalidBulkDataLength { tag: Tag, vr: VR, length: usize },
+    UnsupportedBulkDataVr {
+        tag: Tag,
+        vr: VR,
+    },
+    InvalidBulkDataLength {
+        tag: Tag,
+        vr: VR,
+        length: usize,
+    },
     UnsupportedTransferSyntax(String),
 }
 
@@ -495,6 +514,10 @@ impl fmt::Display for DicomJsonError {
                 write!(formatter, "unknown DICOM attribute keyword: {keyword}")
             }
             Self::InvalidJsonRoot => write!(formatter, "expected a JSON object at the root"),
+            Self::SequenceTooDeep => write!(
+                formatter,
+                "sequences nest too deeply: at most {MAX_SEQUENCE_DEPTH} can be inside each other"
+            ),
             Self::InvalidJsonValue { keyword, message } => {
                 write!(formatter, "invalid JSON value for {keyword}: {message}")
             }
@@ -539,6 +562,7 @@ impl Error for DicomJsonError {
             Self::PrepareMeta(error) => Some(error),
             Self::UnknownAttribute(_)
             | Self::InvalidJsonRoot
+            | Self::SequenceTooDeep
             | Self::InvalidJsonValue { .. }
             | Self::InvalidStandardElement { .. }
             | Self::InvalidBulkDataUri(_)

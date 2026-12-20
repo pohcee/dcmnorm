@@ -130,7 +130,8 @@ calls) there is no separate async API; run a call on your own background thread/
 DcmnormException`; a panic inside the native library (e.g. a severely malformed DICOM file
 hitting an edge case the parser does not expect) is also surfaced as `DcmnormException` rather
 than crashing the JVM - every entry point runs the actual dcmnorm call through Rust's
-`catch_unwind` first, mirroring `guarded()` in the Node/Python bindings.
+`catch_unwind` first, mirroring `guarded()` in the Node/Python bindings. At most 64 sequences can
+be inside each other; more are a `DcmnormException` too.
 
 - `Dcmnorm.readTags(filePath, List<String> tags) -> String` - JSON (flat, hex-keyed, bulk data as
   a URI reference) containing only the requested tags. Stops parsing right after the highest

@@ -69,6 +69,8 @@ frame.memoryview()                                         # shaped view; frame.
   `get_float`, `get_numbers`, `get_bytes`, `get_sequence`, `get_nested_dataset`,
   `get_person_name`, `get_bulk_data_ref`, `vr`, `tags`, `file_meta`, `transfer_syntax_uid`,
   `number_of_frames`, `frame_time_ms`, `pixel_aspect_ratio`; `tag in ds`, `ds[tag]`, iteration.
+  At most 64 sequences can be inside each other, in DICOM, JSON and a `DicomDataset`; more are an
+  error.
 - `to_dicom_json(source | dataset, include_tags=, exclude_tags=, bulk_data="uri" | "inline",
   bulk_data_uri_base=, bulk_data_uri_builder=, include_file_meta=, keyword_and_vm=)`: PS3.18
   Annex F JSON without reading PixelData.

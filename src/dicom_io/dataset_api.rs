@@ -694,7 +694,7 @@ pub fn document_to_dicom_json(
 ) -> Result<String, ApiError> {
     let (mut object, deferred) = if options.bulk_data_mode == DicomJsonBulkDataMode::Uri {
         let (dataset, deferred) =
-            tree_to_object(&document.dataset, &mut BulkRefHandling::Defer, true)?;
+            tree_to_object(&document.dataset, &mut BulkRefHandling::Defer, 0)?;
         (with_document_meta(document, dataset, None)?, Some(deferred))
     } else {
         (document_object(document, bulk_source)?, None)
@@ -771,7 +771,7 @@ fn document_object(
             big_endian,
             encapsulated,
         },
-        true,
+        0,
     )?;
     with_document_meta(document, dataset, None)
 }
