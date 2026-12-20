@@ -86,7 +86,8 @@ session.contract             // "1.1"
   answers it with a change of that instance; with no answer in 30 s it is failed again. A storage that says "1.0" isn't
   asked. `session.openStudy` (§7) came. With it `session.close()`, as `openStudy`, asks the reader for work that would be lost
   (§10.1), where before it asked only for an extension's objection; work that a draft keeps is written without a question. A
-  host that closes for reasons of its own passes `{ ask: false }`.
+  host that closes for reasons of its own passes `{ ask: false }`. An extension's (§9.3) `view.state().view` and
+  `view.open({ view }, { onMissing })`, what `annotations.list()` says beside `value`, and `on` came.
 - 1.0: never published. Everything not listed under 1.1 was already in it.
 
 ## 3. Storage
@@ -588,10 +589,11 @@ toolbar.add({ command, group, order? });   paneMenu.add({ command, order? });
 panels.add({ id, title, side: "left" | "right" | "top", mount(el), unmount(), resizable? });
 badges.add({ target: "series" | "study" | "pane", text(ref): string | null });
 overlay.add({ corner, text(pane): string | null });
-view.state();          // active study, series, image, frame, window, layout
-view.open(reference);  // show a saved reference: series, image, frame, window, measurement
+view.state();          // active study, series, image, frame, window, layout; view: how it is shown, to keep
+view.open(reference, { onMissing? });  // show a saved reference: series, image, frame, window, measurement, view
 view.capture(pane);    // what it shows, as an image
-annotations.list(); keyImages.list();
+annotations.list(); keyImages.list();     // annotations: kind, state, values and statistics with UCUM units, place
+on("annotations-changed" | "key-images-changed" | "view-changed", listener): () => void;   // -> ends it
 before("close" | "change-study", async () => boolean | string);   // false or a reason: ask the reader
 ```
 
@@ -605,6 +607,15 @@ before("close" | "change-study", async () => boolean | string);   // false or a 
   than 50 ms together, three times running.
 - `view.capture(place)` is a picture of that place, or null when the pane doesn't show it any more, or when one of its images
   changes, or may have changed, while it is made (3.2).
+- `view.state().view` is JSON with a `version` of its own, opaque to the host. With `view.open({ view })` the series and the image, the window,
+  zoom, pan, rotation and flips, a plane with its slab, a 3D view with its camera, preset and crop, and a slide's view are there
+  again. What it is of is shown exactly or not at all: an image, series or study that isn't here, or that the reference names
+  otherwise, opens nothing, so it never shows another study's or patient's images. How it was shown is restored part by part: an
+  older or damaged one doesn't throw, and `onMissing(parts)` names what couldn't be.
+- A number in `annotations.list()` is of the image that is here now. While it is waited for, or after it was withdrawn, replaced
+  or failed, `state` says so and there is none; `value` stays the viewer's text.
+- `on` tells after what changed can be read, once for a turn, and only when it reads otherwise than before. It ends when the
+  session closes and when the next study opens. A listener that throws is an error as any other.
 - `session.close()` resolves with false when the reader stays, and waits for the reader's answer; the reader is asked for an
   extension's objection and for work that no draft can keep (§10.1). `session.close({ ask: false })` asks nobody, and is what a
   host that closes for reasons of its own calls. `session.openStudy` (§7) likewise, with what was registered for

@@ -133,11 +133,20 @@ export const extension: ViewerExtension = {
   id: "host.panel",
   activate({ session, signal }) {
     signal.throwIfAborted();
-    const { commands, toolbar, paneMenu, panels, badges, overlay, view, annotations, keyImages, before } = session;
+    const { commands, toolbar, paneMenu, panels, badges, overlay, view, annotations, keyImages, before, on } = session;
     const run = async ({ window: from }: { window: Window }) => {
       from.focus();
       const state = view.state();
       if (state && (await view.open(state))) await view.capture(state.pane);
+      const kept = JSON.stringify(state?.view);
+      await view.open({ view: JSON.parse(kept) }, { onMissing: (parts) => console.warn(parts.includes("window"), state?.view?.version) });
+      const ended = on("annotations-changed", () => {
+        for (const { state: is, values, statistics, patient } of annotations.list()) {
+          console.log(is, values.map(({ name, value, unit }) => `${name} ${value.toFixed(1)} ${unit}`), patient?.points[0]?.[2]);
+          if (statistics?.state === "ready") console.log(statistics.mean, statistics.unit);
+        }
+      });
+      ended();
       await view.open({ measurement: annotations.list()[0]?.id });
     };
     commands.register({ id: "go", title: "Go", icon: "pencil", shortcut: "Shift+G", when: () => true, run });

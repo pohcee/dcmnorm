@@ -1,5 +1,6 @@
 // An extension of the viewer (docs/viewer.md "Extensions"): the reader writes notes about images, sees where there are
-// some, goes back to an image, and is asked before they are lost. It uses every place an extension can add to.
+// some, goes back to an image as it was shown, and is asked before they are lost. It uses every place an extension can
+// add to.
 //
 //   mount(element, { ..., extensions: [notes({ send })] })
 //     send(notes) -> Promise: where the host keeps them. [{ text, reference, picture? }]
@@ -10,6 +11,7 @@ const PANEL_STYLE = `
   ul { margin: 0; padding: 0 8px; list-style: none; }
   p { margin: 0; padding: 0 8px 8px; }
   li button { width: 100%; margin-bottom: 4px; text-align: left; }
+  li button[aria-current="true"] { font-weight: bold; }
 `;
 
 export function notes({ send }) {
@@ -21,6 +23,7 @@ export function notes({ send }) {
       let sending = false;
       let problem = "";
       let panel = null; // the panel's elements, while it is there
+      let unfollow = null; // ends following the view, while the panel is there
 
       const of = ({ study, series }) =>
         list.filter(({ reference: at }) => at.study === study && (!series || at.series === series));
@@ -57,6 +60,26 @@ export function notes({ send }) {
         show();
       }
 
+      // The whole view is in the reference: the zoom, a plane, a 3D camera.
+      async function goTo(reference) {
+        problem = "";
+        const onMissing = (parts) => {
+          problem = `Not as it was: ${parts.join(", ")}.`;
+        };
+        const shown = await session.view.open(reference, { onMissing });
+        if (!shown) problem = "The image is not in an open study.";
+        show();
+      }
+
+      // The notes of the image that is shown stand out.
+      function mark() {
+        const now = session.view.state();
+        [...panel.list.querySelectorAll("button")].forEach((button, i) => {
+          const { sop } = list[i].reference;
+          button.setAttribute("aria-current", String(!!sop && !!now && now.sop === sop));
+        });
+      }
+
       function show() {
         if (!panel) return;
         panel.problem.textContent = problem;
@@ -65,10 +88,11 @@ export function notes({ send }) {
             const item = document.createElement("li");
             const button = item.appendChild(document.createElement("button"));
             button.textContent = text;
-            button.addEventListener("click", () => session.view.open(reference));
+            button.addEventListener("click", () => goTo(reference));
             return item;
           }),
         );
+        mark();
       }
 
       session.commands.register({
@@ -108,9 +132,12 @@ export function notes({ send }) {
             event.preventDefault();
             add();
           });
+          // It ends with the study, and the panel is mounted again for the next one.
+          unfollow = session.on("view-changed", mark);
           show();
         },
         unmount() {
+          unfollow();
           panel = null;
         },
       });
