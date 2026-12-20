@@ -9,7 +9,8 @@
  *    panes are yet to come.
  *  - "study-complete", "study-incomplete" and "study-changed" are of a source that says what has come of its studies
  *    (studyState, "studychanged"), for each study that it has opened. Any other source has all of its study.
- *  - With each: {prepared, source, waited} of the study, where the source counts them (loadCounts).
+ *  - With each: {prepared, source, waited} of the study, where the source counts them (loadCounts), and {series, bytes}, how
+ *    many series it has so far and how large its files are that have come, where the source says it (studyState).
  */
 (function (DV) {
 
@@ -43,7 +44,13 @@ class LoadEvents {
 
   _tell(name, study, detail, keep = true) {
     const counts = typeof this.source.loadCounts === "function" ? this.source.loadCounts(study) : {};
-    this.events.emit(name, { study, ...detail, ...counts }, { keep });
+    this.events.emit(name, { study, ...detail, ...this._size(study), ...counts }, { keep });
+  }
+
+  _size(study) {
+    const state = typeof this.source.studyState === "function" ? this.source.studyState(study) : null;
+    if (!state || !state.series) return {};
+    return { series: [...state.series.values()].filter((one) => one.total > 0).length, bytes: state.size };
   }
 
   /**

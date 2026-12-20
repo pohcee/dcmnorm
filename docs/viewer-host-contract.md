@@ -92,7 +92,10 @@ session.contract             // "1.1"
   host that closes for reasons of its own passes `{ ask: false }`. An extension's (§9.3) `view.state().view` and
   `view.open({ view }, { onMissing })`, what `annotations.list()` says beside `value`, and `on` came, with `"study-opened"`.
   For work of the last moment (§10.2) `saveDraft` is given a third argument, `loadDraft` may give an array, and a sink may have
-  `lastDraftMaxBytes`; a sink without any of it works as before. `session.unsaved()` and `session.drafted()` came.
+  `lastDraftMaxBytes`; a sink without any of it works as before. `session.unsaved()` and `session.drafted()` came. For a host
+  that writes about what the reader sees: `session.on` (§8) tells of `annotations-changed`, `key-images-changed` and
+  `view-changed`, with what they are now; a kept view (§9.3) has the fusion; an annotation has `points` on its image, and its
+  numbers also as they are drawn (`shown`). The load events have `series` and `bytes`.
 - 1.0: never published. Everything not listed under 1.1 was already in it.
 
 ## 3. Storage
@@ -523,10 +526,18 @@ interface PaneState { study?: string; series?: string; sop?: string; frame?: num
 | `study-incomplete` | Loading ended with failures | `study`, `failed[]` |
 | `study-changed` | Objects were added to a list that had been complete, or replaced, while open | `study`, `added`, `replaced`: how many |
 | `layout-changed` | Layout, pane contents or active pane changed | `LayoutState` (as in `docs/viewer.md` "Layout") |
+| `annotations-changed` | Measurements or annotations changed | `study`, `annotations`: all of them, as `annotations.list()` (§9.3) |
+| `key-images-changed` | Key images changed | `study`, `keyImages`: all of them |
+| `view-changed` | Another active pane, image, plane or look | `study`, `series` and the rest of `view.state()` (§9.3) |
 | `closed` | The session ended | `reason` |
 
 - `first-image` and `layout-ready` mean drawn, after the frame was presented, not merely decoded. With a storage that is the
   stored image; where a source of the host's own gives a rendered picture first, it is that picture.
+- `annotations-changed`, `key-images-changed` and `view-changed` need no extension. A new listener is first told what there is once a
+  study is open, and each next study is told likewise; then only what differs from what the listener was told last, once for a
+  turn. Nothing comes after the session closed, or of a study once `openStudy` has left it.
+- Each load event (`study-opening` to `study-changed`) also has `series`, how many are known so far, and `bytes`, the size of the files
+  that are here; `study-opening` has neither, as nothing is known then.
 - Each event of a study also says where the data came from: `{ prepared, source, waited }`, as counts. That's how the host can
   tell whether prefetching works. They count the frames made ready to show since the study was opened, each once for each
   `content`: `prepared` from a prepared asset, `source` decoded from the file, and `waited` those of either that were to be shown
@@ -540,7 +551,7 @@ interface PaneState { study?: string; series?: string; sop?: string; frame?: num
 - A listener runs by itself: one that throws or takes long changes nothing for the viewer or for other listeners. One that is
   added late first hears the latest of each event that still holds, but for `study-changed` and `layout-changed`; listeners that
   are added together hear them in the order in which they happened.
-- Events carry UIDs, counts and times only, errors UIDs and counts only, never names, IDs or descriptions.
+- The load events carry UIDs, counts and times only, errors UIDs and counts only, never names, IDs or descriptions.
 
 ## 9. Customising
 
@@ -619,11 +630,16 @@ before("close" | "change-study", async () => boolean | string);   // false or a 
 - `view.capture(place)` is a picture of that place, or null when the pane doesn't show it any more, or when one of its images
   changes, or may have changed, while it is made (3.2).
 - `view.state().view` is JSON with a `version` of its own, opaque to the host. With `view.open({ view })` the series and the image, the window,
-  zoom, pan, rotation and flips, a plane with its slab, a 3D view with its camera, preset and crop, and a slide's view are there
-  again. What it is of is shown exactly or not at all: an image, series or study that isn't here, or that the reference names
+  zoom, pan, rotation and flips, a plane with its slab, a 3D view with its camera, preset and crop, a slide's view, and the colour map
+  and the series fused over it (which one, colour map, opacity, window) are there again. A fused series that isn't here or isn't the
+  same patient's is left out, and `"fusion"` is missing. Of a view of another `version` only the image is opened, and `"version"` is
+  missing. What it is of is shown exactly or not at all: an image, series or study that isn't here, or that the reference names
   otherwise, opens nothing, so it never shows another study's or patient's images. Nor does a plane or camera whose series is in
   another frame of reference now, or from which nothing of the volume can be seen: `"plane"` or `"camera"` is missing then. How it was shown is restored part by part: an
   older or damaged one doesn't throw, and `onMissing(parts)` names what couldn't be.
+- `annotations.list()` says where each is: `study`, `series`, `sop`, `frame`, `points` in image pixels and `patient` in mm. Each of its
+  numbers is there twice: as measured, with a UCUM unit, and in `shown` as the label on the image has it, so that what a host
+  writes is what the reader saw: `{ name: "length", value: 32.04, unit: "mm", shown: { text: "3.2 cm", value: 3.2, unit: "cm" } }`.
 - A number in `annotations.list()` is of the image that is here now. While it is waited for, or after it was withdrawn, replaced
   or failed, `state` says so and there is none; `value` stays the viewer's text. A replaced image goes from `"replaced"` to
   `"waiting"` to `"ready"`; `"withdrawn"` is only one that was taken away.

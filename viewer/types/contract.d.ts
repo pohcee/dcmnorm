@@ -463,7 +463,7 @@ export interface SavedView {
  */
 export type ViewPart =
   | "version" | "study" | "series" | "image" | "window" | "zoom" | "pan" | "rotation" | "invert" | "plane" | "slab"
-  | "camera" | "preset" | "crop" | "presentation" | "tiles" | "slide";
+  | "camera" | "preset" | "crop" | "presentation" | "fusion" | "tiles" | "slide";
 
 /** Any part of it: ViewPlace is one. Without `study` the one that was opened. `measurement` is an AnnotationSummary's id. */
 export interface ViewReference {
@@ -505,6 +505,11 @@ export interface AnnotationSummary {
   atDetector?: boolean;
   /** Of a region: of its pixel values. */
   statistics?: RegionStatistics;
+  /**
+   * Where it is on the image: [column, row] in pixels from the outer corner of the first one, on a slide of its largest level. The
+   * points of `patient`, in the same order. Absent in a plane, and where `state` isn't "ready".
+   */
+  points?: [number, number][];
   /** Where it is, in mm: a region's outline, or the points it was made of. Absent without a frame of reference. */
   patient?: { frameOfReference: string; points: [number, number, number][] };
 }
@@ -513,6 +518,12 @@ export interface AnnotationValue {
   value: number;
   /** UCUM. Without a pixel spacing lengths and areas are in pixels. */
   unit: "mm" | "mm2" | "um" | "um2" | "deg" | "{pixels}" | "{square pixels}";
+  /** As the label on the image has it: rounded, and in the label's unit (UCUM). `text`: "3.2 cm". */
+  shown: {
+    text: string;
+    value: number;
+    unit: "mm" | "cm" | "mm2" | "cm2" | "um" | "um2" | "deg" | "{pixels}" | "{square pixels}";
+  };
 }
 export type RegionStatistics =
   | {
@@ -525,6 +536,8 @@ export type RegionStatistics =
       count: number;
       /** UCUM: HU, SUV by body weight, or a PET's stored unit ("Bq/ml", ...); null: the values' unit isn't known. */
       unit: "[hnsf'U]" | "g/ml{SUVbw}" | "Bq/ml" | (string & {}) | null;
+      /** As the label on the image has them: "42.0", and its unit's text: "HU", "SUVbw", "" when it isn't known. */
+      shown: { mean: string; sd: string; min: string; max: string; unit: string };
       /** true: of a reduced or lossy image, or not of every pixel of the region. */
       approximate?: boolean;
       /** true: part of the region is outside the image and has no pixels. `values` has the area of all of it. */

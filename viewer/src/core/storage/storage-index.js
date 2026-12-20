@@ -281,12 +281,13 @@ export class StudyCatalog {
   }
 
   _tally(entries) {
-    const out = { total: 0, complete: 0, arriving: 0, renewing: 0, failed: 0, removed: 0, failures: [] };
+    const out = { total: 0, complete: 0, arriving: 0, renewing: 0, failed: 0, removed: 0, size: 0, failures: [] };
     for (const entry of entries) {
       const { state, error } = this.stateOf(entry);
       out[state] += 1;
       if (state === "arriving" && entry.state.bytes === "complete" && entry.read === "complete") out.renewing += 1;
       if (state !== "removed") out.total += 1;
+      if (state === "complete") out.size += entry.state.size || 0;
       if (state === "failed") out.failures.push({ sop: entry.sop, series: entry.state.series, number: entry.record ? entry.record.metadata.InstanceNumber : undefined, ...error, ...(this.canTry(entry) ? { again: true } : {}) });
     }
     return out;
@@ -296,7 +297,7 @@ export class StudyCatalog {
    * {complete: boolean, listing, total, complete count..., failures, series: Map(series -> the same)}. `done` is true only for
    * a study that the reader has all of, `whole` also for one whose details are being read again. `total` is at least
    * what the host expects. `renewing`: how many of `arriving` are here and only have their header read again. A failure
-   * with `again` is one that StorageSource.tryAgain can do something about.
+   * with `again` is one that StorageSource.tryAgain can do something about. `size`: of the files that are complete, in bytes.
    */
   studyState() {
     const bySeries = new Map();

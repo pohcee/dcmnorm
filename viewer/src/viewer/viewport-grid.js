@@ -908,7 +908,10 @@ class ViewportGrid {
       paneLink: this.paneLink,
     });
     controller.surfaceId = surface.id;
-    controller.onOverlayChanged = () => this._updatePatientLines();
+    controller.onOverlayChanged = () => {
+      this._updatePatientLines();
+      if (DV.viewerExtensions) DV.viewerExtensions.viewMayHaveChanged(controller);
+    };
     controller.onPainted = () => {
       if (this.onLayoutChanged) this.onLayoutChanged();
       if (this.onPanePainted) this.onPanePainted(controller);

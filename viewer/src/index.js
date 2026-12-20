@@ -281,8 +281,10 @@ export async function mount(element, options = {}) {
     followed(options.studyUid, session.opened);
     const { on } = session;
     session.on = (name, fn) => {
-      if (name !== "closed") return on(name, fn);
+      const isRead = viewerExtensions.EVENTS.includes(name);
+      if (name !== "closed" && !isRead) return on(name, fn);
       if (typeof fn !== "function") throw new TypeError("session.on needs a function");
+      if (isRead) return closing ? () => {} : viewerExtensions.hear(name, fn);
       if (ended) queueMicrotask(() => fn(ended));
       listeners.add(fn);
       return () => listeners.delete(fn);

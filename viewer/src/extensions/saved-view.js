@@ -5,6 +5,8 @@
 //     view,    view-state.js' view without `layout`; null for a slide
 //     slide,   SlideViewport.getSlideView(), or null
 //     tiles,   the grid of tiles, "2x2", or null: it is said, not restored
+//     fusion,  { base: the series' colour map or null, overlay: { study, series, sop, colormap, opacity, window, hidden } or
+//              null }, PaneFusion.kept(); null without colours, and in 3D, where none are drawn. Absent: it isn't known
 //     frameOfReference }  the image's, or null: a plane's and a camera's place is in it
 //
 // `version`, `study`, `series`, `sop` and `frame` mean the same in every version. What it is of is shown exactly or not at
@@ -14,7 +16,7 @@
 export const VERSION = 1;
 export const PARTS = Object.freeze([
   "version", "study", "series", "image", "window", "zoom", "pan", "rotation", "invert", "plane", "slab", "camera", "preset",
-  "crop", "presentation", "tiles", "slide",
+  "crop", "presentation", "fusion", "tiles", "slide",
 ]);
 
 const PLANES = ["axial", "coronal", "sagittal", "oblique", "3d"];
@@ -36,9 +38,9 @@ const areSwitches = (...all) => all.every((v) => typeof v === "boolean");
 const length = (v) => Math.hypot(...v);
 const dot = (a, b) => a.reduce((sum, x, i) => sum + x * b[i], 0);
 
-export function saveView({ study, series, sop = null, frame = null, view = null, slide = null, tiles = null, frameOfReference = null }) {
+export function saveView({ study, series, sop = null, frame = null, view = null, slide = null, tiles = null, fusion = null, frameOfReference = null }) {
   const { layout, ...shown } = view || {};
-  return { version: VERSION, study, series, sop, frame, view: view && !slide ? shown : null, slide, tiles, frameOfReference: isUid(frameOfReference) ? frameOfReference : null };
+  return { version: VERSION, study, series, sop, frame, view: view && !slide ? shown : null, slide, tiles, fusion, frameOfReference: isUid(frameOfReference) ? frameOfReference : null };
 }
 
 const isWithin = (v, most) => isNumber(v) && Math.abs(v) <= most;
@@ -107,6 +109,21 @@ function readShown(given, lacks) {
   return out;
 }
 
+// The colours, or null when they can't be told.
+function readFusion(given) {
+  const isName = (v) => typeof v === "string" && v.length <= 64;
+  const isBase = isObject(given) && (given.base === null || isName(given.base));
+  if (!isBase) return null;
+  const { base, overlay } = given;
+  if (overlay === null) return { base, overlay };
+  if (!isObject(overlay)) return null;
+  const { study, series, sop, colormap, opacity, window, hidden } = overlay;
+  const isPlaced = isUid(study) && isUid(series) && (sop === null || isUid(sop));
+  const isRange = window === null || (isObject(window) && isWithin(window.low, MAX_VALUE) && isWithin(window.width, MAX_VALUE) && window.width >= MIN_WIDTH);
+  if (!isPlaced || !isRange || !isName(colormap) || !isNumber(opacity) || opacity < 0 || opacity > 1 || !areSwitches(hidden)) return null;
+  return { base, overlay: { study, series, sop, colormap, opacity, window: window && { low: window.low, width: window.width }, hidden } };
+}
+
 const SLIDE_NUMBERS = ["centerX", "centerY", "focalPlane", "opticalPath", "rotation"];
 const isSlide = (s) =>
   isObject(s) && SLIDE_NUMBERS.every((name) => isWithin(s[name], MAX_PIXELS)) && isPositive(s.scale) && areSwitches(s.flipH, s.flipV) &&
@@ -114,8 +131,8 @@ const isSlide = (s) =>
 
 /**
  * What can be used of a saved view, whatever it is: never throws.
- * -> { place: { study, series, sop, frame }, each null when it isn't said, view, slide, frameOfReference, lacks: Set of
- *      PARTS }
+ * -> { place: { study, series, sop, frame }, each null when it isn't said, view, slide, fusion (undefined: not said),
+ *      frameOfReference, lacks: Set of PARTS }
  */
 export function readView(given) {
   const lacks = new Set();
@@ -138,14 +155,16 @@ export function readView(given) {
     return { place, view: null, slide: isSlide(saved.slide) ? saved.slide : null, frameOfReference: null, lacks };
   }
   const view = readShown(saved.view, lacks);
-  const { frameOfReference = undefined } = saved;
+  const { frameOfReference = undefined, fusion: colours } = saved;
+  const fusion = colours ? readFusion(colours) : colours;
+  if (colours && !fusion) lacks.add("fusion");
   // A place in a frame that can't be told is none.
   if (view && view.mpr && view.mpr.basis && frameOfReference !== null && !isUid(frameOfReference)) {
     lacks.add(placeName(view.mpr));
     delete view.mpr.basis;
     delete view.mpr.origin;
   }
-  return { place, view, slide: null, frameOfReference: isUid(frameOfReference) ? frameOfReference : null, lacks };
+  return { place, view, slide: null, fusion, frameOfReference: isUid(frameOfReference) ? frameOfReference : null, lacks };
 }
 
 const near = (a, b, by) => Math.abs(a - b) <= by;

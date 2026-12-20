@@ -351,27 +351,36 @@
 
   // ---- formatting ---------------------------------------------------------------------------------------------------
 
-  function formatLength(v, unit) {
-    if (unit === "um") return Math.round(v) < 1000 ? `${v < 10 ? v.toFixed(1) : Math.round(v)} µm` : `${(v / 1000).toFixed(2)} mm`;
-    if (unit === "px") return `${v.toFixed(1)} px`;
-    return v < 10 ? `${v.toFixed(1)} mm` : `${(v / 10).toFixed(1)} cm`;
+  // Rounded, and in the unit that is drawn: [digits, unit].
+  function roundedLength(v, unit) {
+    if (unit === "um") return Math.round(v) < 1000 ? [v < 10 ? v.toFixed(1) : `${Math.round(v)}`, "um"] : [(v / 1000).toFixed(2), "mm"];
+    if (unit === "px") return [v.toFixed(1), "px"];
+    return v < 10 ? [v.toFixed(1), "mm"] : [(v / 10).toFixed(1), "cm"];
   }
-  function formatArea(v, unit) {
-    if (unit === "um2") return Math.round(v) < 1e6 ? `${Math.round(v)} µm²` : `${(v / 1e6).toFixed(2)} mm²`;
-    if (unit === "px2") return `${Math.round(v)} px²`;
-    return v < 100 ? `${v.toFixed(1)} mm²` : `${(v / 100).toFixed(2)} cm²`;
+  function roundedArea(v, unit) {
+    if (unit === "um2") return Math.round(v) < 1e6 ? [`${Math.round(v)}`, "um2"] : [(v / 1e6).toFixed(2), "mm2"];
+    if (unit === "px2") return [`${Math.round(v)}`, "px2"];
+    return v < 100 ? [v.toFixed(1), "mm2"] : [(v / 100).toFixed(2), "cm2"];
   }
-  const formatAngle = (deg) => `${deg.toFixed(1)}°`;
+  const DRAWN_UNITS = { um: " µm", mm: " mm", cm: " cm", px: " px", um2: " µm²", mm2: " mm²", cm2: " cm²", px2: " px²", deg: "°" };
   function formatStat(v, digits = 1) {
     if (!Number.isFinite(v)) return "";
     return Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(digits);
   }
-  function formatValue(values) {
-    if (!values) return "";
-    if (values.unit === "deg") return formatAngle(values.value);
-    if (values.unit === "mm2" || values.unit === "um2" || values.unit === "px2") return formatArea(values.value, values.unit);
-    return formatLength(values.value, values.unit);
+  // computeValues' value as it is drawn: {text, value, unit}, "3.2 cm", 3.2, "cm".
+  function shownValue({ value, unit }) {
+    const rounded = unit === "deg" ? [value.toFixed(1), unit] : /2$/.test(unit) ? roundedArea(value, unit) : roundedLength(value, unit);
+    return { text: rounded[0] + DRAWN_UNITS[rounded[1]], value: Number(rounded[0]), unit: rounded[1] };
   }
+  const formatLength = (value, unit) => shownValue({ value, unit }).text;
+  const formatArea = formatLength;
+  const formatAngle = (value) => formatLength(value, "deg");
+  const formatValue = (values) => (values ? shownValue(values).text : "");
+  // statisticsOf's numbers as they are drawn, as texts, with the unit's ("" when it isn't known).
+  const shownStatistics = ({ mean, sd, min, max, digits, unit }) => {
+    const [a, b, c, d] = [mean, sd, min, max].map((v) => formatStat(v, digits));
+    return { mean: a, sd: b, min: c, max: d, unit };
+  };
   function qualifier(values) {
     if (!values || values.unit === "deg") return "";
     if (!values.calibrated) return " (uncalibrated)";
@@ -445,11 +454,11 @@
     let short = main;
     const s = statisticsOf(record, image);
     if (s) {
-      const u = s.unit ? ` ${s.unit}` : "";
-      const text = (v) => formatStat(v, s.digits);
-      lines.push(`${s.approximate ? "≈" : ""}Mean ${text(s.mean)}${u}  SD ${text(s.sd)}`);
-      lines.push(`Min ${text(s.min)}  Max ${text(s.max)}`);
-      short = `${main}, mean ${text(s.mean)}${u}`;
+      const shown = shownStatistics(s);
+      const u = shown.unit ? ` ${shown.unit}` : "";
+      lines.push(`${s.approximate ? "≈" : ""}Mean ${shown.mean}${u}  SD ${shown.sd}`);
+      lines.push(`Min ${shown.min}  Max ${shown.max}`);
+      short = `${main}, mean ${shown.mean}${u}`;
     } else if (record.statsState === "unavailable") {
       lines.push("No pixel statistics");
     } else if (record.statsState === "tiles") {
@@ -2113,6 +2122,8 @@
     ellipsePolygon,
     computeValues,
     statisticsOf,
+    shownValue,
+    shownStatistics,
     formatLength,
     formatArea,
     formatAngle,

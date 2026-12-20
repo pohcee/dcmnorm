@@ -119,6 +119,14 @@ test("a window that goes while its frame is waited for doesn't keep the rest fro
   assert.deepEqual(names(), ["study-laid-out", "first-image", "layout-ready"]);
 });
 
+test("with how many series there are so far, and how large the files are that have come", async () => {
+  const series = new Map([["1", { total: 2 }], ["2", { total: 1 }], ["3", { total: 0 }]]);
+  const { told, load } = setUp({ state: { series, size: 4096 } });
+  load.laidOut(3);
+  await settled();
+  assert.deepEqual(told, [["study-laid-out", { study: UID, series: 2, bytes: 4096, prepared: 2, source: 1, waited: 1 }]]);
+});
+
 test("complete, incomplete and changed: once for each state, with UIDs and counts and nothing of the failures' texts", async () => {
   const { told, names, source, load, events, state } = setUp();
   Object.assign(state, { total: 3, complete: 3, arriving: 0, done: true });

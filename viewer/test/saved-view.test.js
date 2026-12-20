@@ -30,6 +30,23 @@ test("what was saved is read back whole, through JSON", async () => {
   }
 });
 
+test("the colours: whole, none, not said, or damaged", async () => {
+  const { saveView, readView } = await load();
+  const overlay = { study: "1.2", series: "1.2.4", sop: "1.2.4.1", colormap: "hot", opacity: 0.4, window: { low: 0, width: 5 }, hidden: false };
+  const saved = (fusion) => through(saveView({ ...at, view: FLAT, fusion }));
+  for (const fusion of [null, { base: "hot", overlay: null }, { base: null, overlay }, { base: null, overlay: { ...overlay, sop: null, window: null } }]) {
+    const read = readView(saved(fusion));
+    assert.deepEqual([read.fusion, parts(read.lacks)], [fusion, []]);
+  }
+  const { fusion: none, ...older } = saved(null);
+  assert.deepEqual([readView(older).fusion, parts(readView(older).lacks)], [undefined, []], "an older one doesn't say");
+  for (const change of [{ study: "x" }, { series: null }, { sop: 5 }, { colormap: 5 }, { opacity: 2 }, { window: { low: 0, width: 0 } }, { hidden: 1 }]) {
+    const read = readView(saved({ base: null, overlay: { ...overlay, ...change } }));
+    assert.deepEqual([read.fusion, parts(read.lacks), read.view], [null, ["fusion"], FLAT], JSON.stringify(change));
+  }
+  for (const fusion of [5, {}, { base: 5, overlay: null }, { base: null }]) assert.deepEqual(parts(readView(saved(fusion)).lacks), ["fusion"]);
+});
+
 test("a slide has its own view, and a grid of tiles is said to be missing", async () => {
   const { saveView, readView } = await load();
   const slide = { centerX: 1, centerY: 2, scale: 0.5, focalPlane: 0, opticalPath: 0, rotation: 0, level: "auto", flipH: false, flipV: false };

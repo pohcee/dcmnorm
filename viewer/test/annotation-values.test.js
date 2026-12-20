@@ -51,11 +51,11 @@ test("a length, an angle and a mark: numbers with UCUM units, and where they are
   const of = await viewer();
   assert.deepEqual(of(), {
     id: "m1", type: "length", kind: "measurement", study: "1", series: "1.1", sop: "1.1.1", value: measurements.describe(record()).short,
-    state: "ready", values: [{ name: "length", value: 6, unit: "mm" }],
-    patient: { frameOfReference: "1.9", points: [[10, 20, 30], [16, 20, 30]] },
+    state: "ready", values: [{ name: "length", value: 6, unit: "mm", shown: { text: "6.0 mm", value: 6, unit: "mm" } }],
+    points: [[0.5, 0.5], [3.5, 0.5]], patient: { frameOfReference: "1.9", points: [[10, 20, 30], [16, 20, 30]] },
   });
   const angle = of({ type: "angle", points: [[4, 0], [0, 0], [0, 4]] });
-  assert.deepEqual(angle.values, [{ name: "angle", value: 90, unit: "deg" }]);
+  assert.deepEqual(angle.values, [{ name: "angle", value: 90, unit: "deg", shown: { text: "90.0°", value: 90, unit: "deg" } }]);
   assert.equal(angle.kind, "measurement");
   const cobb = of({ type: "cobb", points: [[0, 0], [4, 0], [0, 0], [0, 4]] });
   assert.deepEqual([cobb.kind, cobb.values[0].name, cobb.values[0].value], ["measurement", "angle", 90]);
@@ -69,8 +69,11 @@ test("a region has its area, its statistics with their unit, and its outline", a
   const stats = { mean: 40, sd: 5, min: 10, max: 80, n: 12 };
   const rect = of({ type: "rect", points: [[0.5, 0.5], [2.5, 1.5]], stats, statsState: "ready" });
   assert.equal(rect.kind, "region");
-  assert.deepEqual(rect.values, [{ name: "area", value: 16, unit: "mm2" }]);
-  assert.deepEqual(rect.statistics, { state: "ready", mean: 40, sd: 5, min: 10, max: 80, count: 12, unit: "[hnsf'U]" });
+  assert.deepEqual(rect.values, [{ name: "area", value: 16, unit: "mm2", shown: { text: "16.0 mm²", value: 16, unit: "mm2" } }]);
+  assert.deepEqual(rect.statistics, {
+    state: "ready", mean: 40, sd: 5, min: 10, max: 80, count: 12, unit: "[hnsf'U]", shown: { mean: "40.0", sd: "5.0", min: "10.0", max: "80.0", unit: "HU" },
+  });
+  assert.deepEqual(rect.points, [[0.5, 0.5], [2.5, 0.5], [2.5, 1.5], [0.5, 1.5]], "as in the patient, one by one");
   assert.deepEqual(rect.patient.points, [[10, 20, 30], [14, 20, 30], [14, 24, 30], [10, 24, 30]]);
   const ellipse = of({ type: "ellipse", points: [[0.5, 0.5], [4.5, 1.5]], stats: { ...stats, approximate: true } });
   assert.equal(ellipse.statistics.approximate, true);
@@ -104,7 +107,8 @@ test("without a spacing the values are pixels; without a frame of reference ther
   const none = { calibrated: false, rowMm: 1, colMm: 1 };
   const bare = await viewer({ headers: [{ SOPInstanceUID: "1.1.1", Modality: "DX" }] });
   const length = bare({ cal: none });
-  assert.deepEqual(length.values, [{ name: "length", value: 3, unit: "{pixels}" }]);
+  assert.deepEqual(length.values, [{ name: "length", value: 3, unit: "{pixels}", shown: { text: "3.0 px", value: 3, unit: "{pixels}" } }]);
+  assert.deepEqual(length.points, [[0.5, 0.5], [3.5, 0.5]], "there is one on the image all the same");
   assert.equal("patient" in length, false);
   assert.equal(bare({ type: "rect", cal: none, points: [[0, 0], [2, 2]] }).values[0].unit, "{square pixels}");
   const { FrameOfReferenceUID, ...unframed } = CT;
@@ -112,6 +116,35 @@ test("without a spacing the values are pixels; without a frame of reference ther
   const detector = { Modality: "DX", SOPInstanceUID: "1.1.1", ImagerPixelSpacing: ["4", "2"] };
   const projected = (await viewer({ headers: [detector] }))({ cal: { ...CAL, detector: true } });
   assert.deepEqual([projected.state, projected.atDetector], ["ready", true]);
+});
+
+test("what is shown is what the label has, rounded the same way and in the same unit", async () => {
+  const of = await viewer();
+  const stats = { mean: 99.96, sd: 12.345, min: -1024.4, max: 1e3 / 3, n: 12 };
+  const cases = [
+    ...[0.04, 4.96, 4.975, 5.2, 161.3].map((to) => ({ points: [[0, 0], [to, 0]] })),
+    { type: "angle", points: [[4, 0], [0, 0], [3, 1]] },
+    { type: "cobb", points: [[0, 0], [4, 0], [0, 0], [3, 1]] },
+    ...[[1, 1], [7, 7], [33.3, 21.7]].flatMap((to) => ["rect", "ellipse"].map((type) => ({ type, points: [[0, 0], to], stats }))),
+    { cal: { calibrated: false, rowMm: 1, colMm: 1 } },
+    { space: "slide", cal: { calibrated: true, rowMm: 0.0005, colMm: 0.0005 }, points: [[0, 0], [3000, 10]] },
+    { space: "slide", type: "rect", cal: { calibrated: true, rowMm: 0.0005, colMm: 0.0005 }, points: [[0, 0], [3000, 3000]] },
+  ];
+  const UNITS = { mm: "mm", cm: "cm", "µm": "um", "mm²": "mm2", "cm²": "cm2", "°": "deg", px: "{pixels}" };
+  for (const more of cases) {
+    const { lines } = measurements.describe(record(more), CT);
+    const made = await viewer({ headers: more.cal && !more.space ? [{ ...CT, PixelSpacing: undefined }] : [CT] }).then((as) => as(more));
+    const [{ shown }] = made.values;
+    const [, digits, unit] = /([\d.]+) ?([^\d\s(]+)/.exec(lines[0]);
+    assert.deepEqual([shown.value, shown.unit], [Number(digits), UNITS[unit]], lines.join(" | "));
+    assert.ok(lines[0].includes(shown.text), `${lines[0]}: ${shown.text}`);
+    if (!more.stats) continue;
+    const { mean, sd, min, max, unit: of } = made.statistics.shown;
+    assert.deepEqual(lines.slice(1), [`Mean ${mean} ${of}  SD ${sd}`, `Min ${min}  Max ${max}`]);
+  }
+  const rect = of({ type: "rect", points: [[0, 0], [2, 2]], stats });
+  assert.equal(rect.statistics.mean, 99.96, "as it is, beside it");
+  assert.equal(rect.statistics.shown.mean, "100.0");
 });
 
 test("of a frame its own place, and its number from 1", async () => {
@@ -130,6 +163,7 @@ test("in a plane: no image, its points where they are in the patient", async () 
   const plane = { origin: [7, 0, 0], rowDir: [0, 1, 0], colDir: [0, 0, -1] };
   const made = of({ type: "rect", space: "patient", plane, sopUid: null, cal: null, points: [[7, 1, -1], [7, 5, -3]] });
   assert.equal("sop" in made, false);
+  assert.equal("points" in made, false);
   assert.deepEqual([made.state, made.values[0].value], ["ready", 8]);
   assert.deepEqual(made.patient, { frameOfReference: "1.9", points: [[7, 1, -1], [7, 5, -1], [7, 5, -3], [7, 1, -3]] });
 });

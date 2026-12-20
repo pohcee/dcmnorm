@@ -1,7 +1,9 @@
 // dcmnorm-viewer: the viewer in an element of a page (docs/viewer.md "Embedding: the host API").
 import type {
+  AnnotationSummary,
   HostStation,
   Identity,
+  KeyImageSummary,
   Protocol,
   ProtocolScope,
   StoredObject,
@@ -10,6 +12,7 @@ import type {
   ViewerConfig,
   ViewerExtension,
   ViewerStores,
+  ViewPlace,
   WorkerReadable,
 } from "./contract.js";
 
@@ -74,6 +77,11 @@ export interface ViewerSession {
   on(event: "closed", listener: (event: { reason: ClosedReason }) => void): () => void;
   /** How far a study has come (docs/viewer.md "Events"). A listener that comes late first hears what still holds. */
   on<Name extends keyof LoadEventMap>(event: Name, listener: (event: LoadEventMap[Name]) => void): () => void;
+  /**
+   * First what there is, once a study is open, and so for each next study; then whenever it is another than the listener was
+   * told last, once for a turn. Nothing after the session is closed, or of a study that was left. -> takes the listener off.
+   */
+  on<Name extends keyof WorkEventMap>(event: Name, listener: (event: WorkEventMap[Name]) => void | Promise<void>): () => void;
   /** What is on the screens is another now, at most ten times a second. -> takes the listener off. */
   on(event: "layout-changed", listener: (state: LayoutState) => void): () => void;
   /** `set` and `applyProtocol` wait for a study that is being opened, and answer with what was applied. */
@@ -133,8 +141,13 @@ export interface ViewerSession {
   drafted(): Promise<boolean>;
 }
 
-/** With a storage: the frames made ready to show since the study was opened. Left out with other sources. */
+/** With a storage. Left out with other sources. */
 export interface LoadCounts {
+  /** How many series of the study are known so far. Not with "study-opening". */
+  series?: number;
+  /** The size of those of its files that are here. Not with "study-opening". */
+  bytes?: number;
+  // The frames made ready to show since the study was opened:
   /** From prepared assets. */
   prepared?: number;
   /** Decoded from their files. */
@@ -160,6 +173,14 @@ export interface LoadEventMap {
   /** `failed`: SOP Instance UIDs. */
   "study-incomplete": LoadEvent & { failed: string[] };
   "study-changed": LoadEvent & { added: number; replaced: number };
+}
+
+/** What the reader does with the study that is open (docs/viewer.md "Events"), each with all there is now. */
+export interface WorkEventMap {
+  "annotations-changed": { study: string | null; annotations: AnnotationSummary[] };
+  "key-images-changed": { study: string | null; keyImages: KeyImageSummary[] };
+  /** The active pane: another one, another image or plane, or another look of it. */
+  "view-changed": ViewPlace;
 }
 
 // ---- layout (docs/viewer.md "Layout") -------------------------------------------------------------------------------

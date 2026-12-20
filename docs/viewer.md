@@ -729,15 +729,35 @@ seconds, or the host hasn't given the window after 10 seconds. The event then co
 come again for a window that is opened later. `study-complete` and `study-incomplete` are also told
 of priors, and again when a study changed.
 
-With a storage each event also has `prepared`, `source` and `waited`: how many frames came from prepared assets and from
-their files so far, and how many of them had to be waited for. With prefetching at work `waited` stays 0, and with
-everything prepared `source` does.
+With a storage each event also has `series`, how many series of the study are known so far, and `bytes`, the size of those of its
+files that are here (both but for `study-opening`, when nothing is known yet); and `prepared`, `source` and `waited`: how many
+frames came from prepared assets and from their files so far, and how many of them had to be waited for. With prefetching at
+work `waited` stays 0, and with everything prepared `source` does.
 
-There are only UIDs, counts and times in an event. A listener is called by itself, later than what it tells of: what it
+There are only UIDs, counts and times in these events. A listener is called by itself, later than what it tells of: what it
 throws goes to the console, and nothing in the viewer waits for it. Listeners may be added after the event: `mount`
 resolves when the study has been asked for already, so a new listener first hears the last event of its name for each
 study, if that is still so (not `study-changed`). Listeners that are added together hear those in the order in which
 they happened.
+
+**What the reader does.** Three more tell of the study that is open what an [extension](#extensions) can read, with extensions or
+without, and have all of it, so nothing has to be asked for:
+
+| `name` | With |
+| --- | --- |
+| `annotations-changed` | `{ study, annotations }`: the list of [measurements](#measurements-as-values) |
+| `key-images-changed` | `{ study, keyImages }` |
+| `view-changed` | What the active pane shows: `{ pane, study, series, sop, frame, window, layout, view }`, as `view.state()` |
+
+```js
+session.on("annotations-changed", ({ study, annotations }) => panel.show(study, annotations));
+session.on("view-changed", ({ study, series }) => panel.mark(study, series));
+```
+
+A new listener is first told what there is once a study is open, and so it is of each next study. After that it is told when
+something is different from what it was told last, in a turn of its own, several changes of a turn once. `view-changed` comes for
+each step while the reader scrolls or drags. Nothing comes after the session is closed, nor of a study that `openStudy` has
+left. Each listener gets its own copy. These do have what the reader wrote (`text`), so treat them as the study's data.
 
 ### Testing a host's storage
 
@@ -1217,8 +1237,9 @@ const shown = await session.view.open({ view }, { onMissing: (parts) => console.
 
 It has the study, series, image and frame, the window, zoom, pan, rotation, flips and inversion; a plane's position,
 orientation and slab (thickness and mode); a 3D view's camera, preset, shading and crop; a slide's place, level, focal plane and
-optical path; and the frame of reference that a plane or camera is in. Not in it are fusion,
-links between panes and the layout. Read nothing in it but `version`, which is its own and changes when its form does.
+optical path; the colours (the series' colour map, the series that is fused over it with its colour map, opacity and window);
+and the frame of reference that a plane or camera is in. Not in it are links between panes and the layout.
+Read nothing in it but `version`, which is its own and changes when its form does.
 
 - What it is of is shown exactly, or nothing is opened and the answer is `false`: when the image, series or study isn't in the
   series list, when the text doesn't name its study and series, and when `study`, `series`, `sop` or `frame` is given beside it and
@@ -1229,8 +1250,11 @@ links between panes and the layout. Read nothing in it but `version`, which is i
   says so.
 - How it was shown is restored as far as possible. `onMissing(parts)` is called before `open` answers with the names of
   what isn't: `"version"` (of another version only the image is used), `"study"`, `"series"`, `"image"`, `"window"`, `"zoom"`,
-  `"pan"`, `"rotation"`, `"invert"`, `"plane"`, `"slab"`, `"camera"`, `"preset"`, `"crop"`, `"presentation"`, `"tiles"` (a grid of tiles: its first
+  `"pan"`, `"rotation"`, `"invert"`, `"plane"`, `"slab"`, `"camera"`, `"preset"`, `"crop"`, `"presentation"`, `"fusion"`, `"tiles"` (a grid of tiles: its first
   image is shown), `"slide"` (it has no such level, focal plane or optical path, or isn't a slide). It isn't called when nothing is missing. A damaged text doesn't throw.
+- `"fusion"` is missing when the series that was fused isn't here, is of another patient, still arrives (it is drawn over the image
+  once it has come), isn't registered to the pane's series any more, or when the browser can't draw it. The image is shown without
+  it. A view that was kept before fusion was in it leaves the pane's as it is; in 3D none is drawn, and none is kept.
 - A `window` beside it is used instead of its own.
 
 <a id="measurements-as-values"></a>**Measurements as values.** Each of `annotations.list()` has `id`, `type`, `study`, `series`, `sop`, `frame`, `text`
@@ -1240,9 +1264,12 @@ and `value`, the viewer's own text for it, and:
 | --- | --- |
 | `kind` | `"measurement"` (length, angles), `"region"` (ellipse, rectangle, freehand) or `"mark"` (arrow, text). |
 | `state` | `"ready"`, or why there are no numbers: `"waiting"`, `"withdrawn"`, `"replaced"`, `"failed"`. |
-| `values` | `[{ name: "length" \| "angle" \| "area", value, unit }]`, not rounded, with UCUM units: `mm`, `mm2`, `deg`; `um` and `um2` on a slide; `{pixels}` and `{square pixels}` without a pixel spacing. With `atDetector: true` they are known to be sizes on the detector, larger than in the patient. Without it they are by the spacing that the image states; of a projection image that isn't always a size in the patient. |
-| `statistics` | Of a region: `{ state: "ready", mean, sd, min, max, count, unit }`. In the unit that the viewer shows: `[hnsf'U]` (HU) for a CT, `g/ml{SUVbw}` for a PET whose SUV can be worked out, else the PET's stored unit (`Bq/ml`, ...), and `null` where none is known: the numbers are the image's own. `approximate: true`: of a reduced or lossy image, or not of every pixel of the region. `clipped: true`: part of the region is outside the image, and only the rest has values; `values` has the area of all of it. Otherwise only `state`, `"unavailable"` when there will be none. |
+| `values` | `[{ name: "length" \| "angle" \| "area", value, unit, shown }]`, not rounded, with UCUM units: `mm`, `mm2`, `deg`; `um` and `um2` on a slide; `{pixels}` and `{square pixels}` without a pixel spacing. With `atDetector: true` they are known to be sizes on the detector, larger than in the patient. Without it they are by the spacing that the image states; of a projection image that isn't always a size in the patient. `shown` is the number as the label on the image has it, rounded and in the label's unit: `{ text: "3.2 cm", value: 3.2, unit: "cm" }` beside `value: 32.04, unit: "mm"`. |
+| `statistics` | Of a region: `{ state: "ready", mean, sd, min, max, count, unit, shown }`. In the unit that the viewer shows: `[hnsf'U]` (HU) for a CT, `g/ml{SUVbw}` for a PET whose SUV can be worked out, else the PET's stored unit (`Bq/ml`, ...), and `null` where none is known: the numbers are the image's own. `approximate: true`: of a reduced or lossy image, or not of every pixel of the region. `clipped: true`: part of the region is outside the image, and only the rest has values; `values` has the area of all of it. `shown` has them as the label does, as texts: `{ mean: "42.0", sd: "5.1", min: "10.0", max: "80.0", unit: "HU" }`, with `""` for a unit that isn't known. Otherwise only `state`, `"unavailable"` when there will be none. |
+| `points` | `[[column, row], ...]` on the image, in pixels from the outer corner of its first one (its centre is `[0.5, 0.5]`); on a slide of its largest level. A region's outline, or the points it was made of: the same ones as in `patient`, in the same order. Absent in a plane, and without numbers. |
 | `patient` | `{ frameOfReference, points: [[x, y, z], ...] }` in mm: a region's outline, or the points it was made of. Absent without a frame of reference. |
+
+Write down `shown` and the report says what the reader saw; calculate with `value`.
 
 The numbers are always those of the image that is here. When a storage replaces, corrects or withdraws it they are gone at
 once; `value` stays, as text. An image that is replaced is `"replaced"` until the new one is here, then `"waiting"` until the

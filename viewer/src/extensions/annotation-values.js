@@ -11,17 +11,18 @@
 //   replaced   the image is another one now, which is still to come; or its pixel spacing isn't the one that it was
 //              measured with any more
 //   failed     the image can't be loaded
-// `value` is the viewer's text, whatever the state is.
+// `value` is the viewer's text, whatever the state is. `shown` is a number as that text and the label on the image have it: made by
+// the same functions (measurements.js shownValue, shownStatistics), so that what a host writes down is what the reader sees.
 
 /** UCUM, as in the viewer's own reports (src/core/objects/sr.js). Of pixel values: measurements.js statisticsOf. */
-const UNITS = { mm: "mm", mm2: "mm2", um: "um", um2: "um2", deg: "deg", px: "{pixels}", px2: "{square pixels}" };
+const UNITS = { mm: "mm", mm2: "mm2", cm: "cm", cm2: "cm2", um: "um", um2: "um2", deg: "deg", px: "{pixels}", px2: "{square pixels}" };
 const NAMES = { length: "length", angle: "angle", cobb: "angle", ellipse: "area", rect: "area", freehand: "area" };
 
 const firstOf = (value) => String(Array.isArray(value) ? (value[0] ?? "") : (value ?? "")).split("\\")[0].trim();
 const round = (v) => Math.round(v * 1000) / 1000 + 0; // µm; no -0
 
 export function createAnnotations({ DV, measurements = () => globalThis.DVMeasurements }) {
-  const places = new WeakMap(); // record -> { points, metadata, patient }: an outline has hundreds of points
+  const places = new WeakMap(); // record -> { points, metadata, image, patient }: an outline has hundreds of points
 
   // The instances a measurement is on: its image, or for a plane all of the series.
   function instancesOf(record, entry) {
@@ -61,7 +62,8 @@ export function createAnnotations({ DV, measurements = () => globalThis.DVMeasur
     const found = measurements().statisticsOf(record, metadata);
     if (!found) return { state: record.statsState === "unavailable" || record.space === "slide" ? "unavailable" : "waiting" };
     const { mean, sd, min, max, n, ucum, approximate, clipped } = found;
-    return { state: "ready", mean, sd, min, max, count: n, unit: ucum, ...(approximate ? { approximate } : {}), ...(clipped ? { clipped } : {}) };
+    const shown = measurements().shownStatistics(found);
+    return { state: "ready", mean, sd, min, max, count: n, unit: ucum, shown, ...(approximate ? { approximate } : {}), ...(clipped ? { clipped } : {}) };
   }
 
   // Its points in the patient, or null without a frame of reference.
@@ -69,8 +71,6 @@ export function createAnnotations({ DV, measurements = () => globalThis.DVMeasur
     const frameOfReference = firstOf(metadata.FrameOfReferenceUID);
     if (!frameOfReference) return null;
     const { outlinePoints, planeCoords } = measurements();
-    const isWhole = record.points.length >= (record.type === "rect" || record.type === "ellipse" ? 2 : 1);
-    if (!isWhole) return null;
     const given = (points) => ({ frameOfReference, points: points.map((p) => p.map(round)) });
     if (record.space === "patient") {
       const { plane } = record;
@@ -97,12 +97,25 @@ export function createAnnotations({ DV, measurements = () => globalThis.DVMeasur
     return given(points.map(([x, y]) => DV.plgPatientPointFromPixel(basis, x, y)));
   }
 
+  // Its points on the image, in pixels from the first one's outer corner: those that patientOf has, in the same order.
+  const imageOf = (record) => {
+    const { outlinePoints, UNCALIBRATED } = measurements();
+    return record.space === "patient" ? null : outlinePoints(record.type, record.points, record.cal || UNCALIBRATED).map((p) => p.map(round));
+  };
+
   function placeOf(record, metadata) {
+    const isWhole = record.points.length >= (record.type === "rect" || record.type === "ellipse" ? 2 : 1);
+    if (!isWhole) return {};
     const kept = places.get(record);
-    if (kept && kept.points === record.points && kept.metadata === metadata) return kept.patient;
-    const patient = patientOf(record, metadata);
-    places.set(record, { points: record.points, metadata, patient });
-    return patient;
+    if (kept && kept.points === record.points && kept.metadata === metadata) return kept;
+    const place = { points: record.points, metadata, image: imageOf(record), patient: patientOf(record, metadata) };
+    places.set(record, place);
+    return place;
+  }
+
+  function valueOf(record, values) {
+    const { text, value, unit } = measurements().shownValue(values);
+    return { name: NAMES[record.type], value: values.value, unit: UNITS[values.unit], shown: { text, value, unit: UNITS[unit] } };
   }
 
   return function summary(record) {
@@ -117,7 +130,7 @@ export function createAnnotations({ DV, measurements = () => globalThis.DVMeasur
     const kind = isRoi(record.type) ? "region" : TOOLS[record.type].kind || "mark";
     const values = isReady ? computeValues(record) : null;
     const atDetector = values && values.unit !== "deg" && isImage && isAtDetector(record, metadata);
-    const patient = isReady ? placeOf(record, metadata) : null;
+    const { image, patient } = isReady ? placeOf(record, metadata) : {};
     return {
       id: record.id,
       type: record.type,
@@ -129,9 +142,10 @@ export function createAnnotations({ DV, measurements = () => globalThis.DVMeasur
       ...(record.text ? { text: record.text } : {}),
       value: describe(record, metadata).short,
       state,
-      values: values ? [{ name: NAMES[record.type], value: values.value, unit: UNITS[values.unit] }] : [],
+      values: values ? [valueOf(record, values)] : [],
       ...(atDetector ? { atDetector: true } : {}),
       ...(kind === "region" ? { statistics: isReady ? statisticsOf(record, metadata) : { state } } : {}),
+      ...(image ? { points: image } : {}),
       ...(patient ? { patient } : {}),
     };
   };

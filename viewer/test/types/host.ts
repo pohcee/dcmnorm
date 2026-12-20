@@ -158,7 +158,9 @@ export const extension: ViewerExtension = {
       const ended = on("annotations-changed", () => {
         for (const { state: is, values, statistics, patient } of annotations.list()) {
           console.log(is, values.map(({ name, value, unit }) => `${name} ${value.toFixed(1)} ${unit}`), patient?.points[0]?.[2]);
-          if (statistics?.state === "ready") console.log(statistics.mean, statistics.unit, statistics.clipped, statistics.approximate);
+          const texts: string[] = values.map(({ shown }) => `${shown.text} ${shown.value.toFixed(1)} ${shown.unit}`);
+          if (statistics?.state === "ready") texts.push(`${statistics.shown.mean} ${statistics.shown.unit}`);
+          if (statistics?.state === "ready") console.log(texts, statistics.mean, statistics.unit, statistics.clipped, statistics.approximate);
         }
       });
       ended();
@@ -185,6 +187,13 @@ export async function show(element: Element, storage: StudyStorage, files: File[
     const session = await mount(element, { storage, studyUid: "1.2.3", sink, onOpen: () => console.log("the list of studies"), branding: { name: "A host", subtitle: "Studies of the archive", links: false } });
     const off = session.on("closed", ({ reason }) => reason === "signed-out" && element.remove());
     session.on("layout-ready", ({ study, ms, priors, prepared = 0, source = 0 }) => console.log(study, ms.toFixed(), priors.join(), prepared, source));
+    const offs = [
+      session.on("annotations-changed", ({ study, annotations }) => console.log(study, annotations.map((a) => [a.series, a.points?.[0]?.[0]]))),
+      session.on("key-images-changed", async ({ keyImages }) => console.log(keyImages[0]?.sop)),
+      session.on("view-changed", ({ study, series, view }) => localStorage.setItem(`${study} ${series}`, JSON.stringify(view))),
+    ];
+    offs.forEach((end) => end());
+    session.on("study-complete", ({ series = 0, bytes = 0 }) => console.log(series, bytes));
     session.on("study-incomplete", ({ failed }) => failed.forEach((sop) => console.warn(sop)));
     // @ts-expect-error there is no such event
     session.on("layout-redy", () => {});
