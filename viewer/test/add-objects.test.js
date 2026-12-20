@@ -336,7 +336,7 @@ test("positional holders follow their series after a reload: hanging plans of ev
     };
     const hc = Object.create(HangingController.prototype);
     Object.assign(hc, {
-      grid, generation: 0, entry, activeSeriesIndex: 1, priorEntry: null, priorStudy: null,
+      grid, generation: 0, _taken: new WeakMap(), entry, activeSeriesIndex: 1, priorEntry: null, priorStudy: null,
       mainPlan: [
         { studyUid: "1.2.3", study: "current", seriesIndex: 0, fuse: { seriesIndex: 2 } },
         { studyUid: "1.2.3", study: "current", seriesIndex: 1 },

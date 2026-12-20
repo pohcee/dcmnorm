@@ -251,6 +251,264 @@ test("a prior that the host refuses: the older one is hung on the other screen, 
   await expect(label).toHaveAttribute("title", /2024\S* can't be shown: not for you$/);
 });
 
+// The host lays out the main screen while a protocol is at work on the other one: what the protocol began there is finished.
+test.describe("the layout is set for the main screen only", () => {
+  // Lays out the screens "main" and "other" that are named, one pane each with the single image.
+  const set = (page, ...names) =>
+    page.evaluate((list) => {
+      const s = window.__s;
+      const { layout } = s.session;
+      const [main, other] = layout.get().screens.map(({ screenId }) => screenId);
+      const { series, sop } = s.made.single;
+      const panes = [{ study: s.made.studyUid, series, sop, view: "stack" }];
+      return layout.set({ screens: list.map((name) => ({ screenId: name === "main" ? main : other, rows: 1, cols: 1, panes })) });
+    }, names);
+  const arrivePrior = (page) =>
+    page.evaluate(() => {
+      const [prior] = window.__s.priors;
+      prior.list();
+      return prior.study.arriveTogether(prior.made.objects.map((o) => o.sop));
+    });
+  const onOther = (page) => page.evaluate(() => window.__s.session.layout.get().screens[1].panes[0]);
+  const isPrior = async (page) => (await onOther(page)).study === (await page.evaluate(() => window.__s.priors[0].made.studyUid));
+
+  // Open, compared with a prior that hasn't come, whose pane is on the other screen.
+  async function waiting(page) {
+    await ready(page);
+    await addPrior(page, { list: false });
+    await page.evaluate(async () => {
+      const s = window.__s;
+      await s.begin();
+    });
+    const other = await surfacePage(page.context(), "2");
+    await compare(page);
+    await expect(otherPane(other)).toContainText("The prior study has not arrived yet");
+    return other;
+  }
+
+  test("the prior is shown on the other one when it comes, and no protocol is told of", async ({ page }) => {
+    const other = await waiting(page);
+    const state = await set(page, "main");
+    expect(state.protocol).toBe(undefined);
+    expect(state.screens[1].panes[0].state).toBe("waiting");
+    await near(page, 230, "main");
+    await expect(otherPane(other)).toContainText("The prior study has not arrived yet");
+    await arrivePrior(page);
+    await near(page, 40);
+    expect(await isPrior(page)).toBe(true);
+    await expect(otherPane(other).locator(".hud-prior")).toContainText("PRIOR");
+    await near(page, 230, "main");
+    expect(await page.evaluate(() => window.__s.session.layout.get().protocol)).toBe(undefined);
+  });
+
+  test("set twice: the prior is shown on the other one all the same", async ({ page }) => {
+    await waiting(page);
+    await set(page, "main");
+    await set(page, "main");
+    await arrivePrior(page);
+    await near(page, 40);
+    expect(await isPrior(page)).toBe(true);
+  });
+
+  test("the layout is ready once the prior is there", async ({ page }) => {
+    await ready(page);
+    await addPrior(page, { list: false });
+    // The study is laid out on the two screens by a protocol that has the prior on the second.
+    await page.evaluate(() => {
+      const s = window.__s;
+      s.store = { load: async () => [s.protocol], list: () => [s.protocol], on: () => () => {}, refresh: async () => {} };
+      s.protocol = { id: "p1", name: "BESIDE", match: { modalities: ["CT"] }, scope: "personal", enabled: true, auto: true, layout: "1x1", screens: [{ layout: "1x1" }, { layout: "1x1" }], panes: [{ study: "current" }, { study: "prior", screen: 1 }], version: 1 };
+      return s.begin({ plugins: { protocolStore: s.store } }).then(() => {
+        s.ready = [];
+        s.session.on("layout-ready", (event) => s.ready.push(event));
+      });
+    });
+    const other = await surfacePage(page.context(), "2");
+    await expect(otherPane(other)).toContainText("The prior study has not arrived yet");
+    await set(page, "main");
+    await near(page, 230, "main");
+    await page.waitForTimeout(300);
+    expect(await page.evaluate(() => window.__s.ready)).toEqual([]);
+    await arrivePrior(page);
+    await near(page, 40);
+    await expect.poll(() => page.evaluate(() => window.__s.ready.length)).toBe(1);
+    const [told, uid] = await page.evaluate(() => [window.__s.ready[0].priors, window.__s.priors[0].made.studyUid]);
+    expect(told).toEqual([uid]);
+  });
+
+  test("while the priors are still looked up: the prior is shown on the other one", async ({ page }) => {
+    await ready(page);
+    await addPrior(page);
+    await page.evaluate(async () => {
+      const s = window.__s;
+      const { related } = s.storage;
+      const found = new Promise((resolve) => (s.found = resolve));
+      s.storage.related = (...args) => found.then(() => related.apply(s.storage, args));
+      const [prior] = s.priors;
+      await prior.study.arriveTogether(prior.made.objects.map((o) => o.sop));
+      await s.begin();
+    });
+    const other = await surfacePage(page.context(), "2");
+    await compare(page);
+    await expect(otherPane(other)).toContainText("Looking for prior");
+    await set(page, "main");
+    await page.evaluate(() => window.__s.found());
+    await near(page, 40);
+    expect(await isPrior(page)).toBe(true);
+    await near(page, 230, "main");
+  });
+
+  test("the host doesn't open the prior: the other screen says so", async ({ page }) => {
+    await ready(page);
+    await addPrior(page);
+    await page.evaluate(() => {
+      const s = window.__s;
+      const denied = new Promise((resolve) => (s.deny = resolve));
+      s.priors[0].study.before = async (call) => {
+        if (call !== "open") return;
+        await denied;
+        throw Object.assign(new Error("not for you"), { code: "DV_ACCESS_DENIED" });
+      };
+      return s.begin();
+    });
+    const other = await surfacePage(page.context(), "2");
+    await compare(page);
+    await expect(otherPane(other)).toContainText("Looking for prior");
+    await set(page, "main");
+    await page.evaluate(() => window.__s.deny());
+    await expect(otherPane(other)).toContainText("can't be shown: not for you");
+  });
+
+  for (const [what, names] of Object.entries({ "both screens are": ["main", "other"], "the other screen is": ["other"] })) {
+    test(`${what} named: the prior that comes isn't shown there`, async ({ page }) => {
+      await waiting(page);
+      await set(page, ...names);
+      await near(page, 230);
+      await arrivePrior(page);
+      await page.waitForTimeout(800);
+      await near(page, 230);
+      expect(await isPrior(page)).toBe(false);
+    });
+  }
+
+  test("and the other one later: the prior that comes isn't shown there", async ({ page }) => {
+    await waiting(page);
+    await set(page, "main");
+    await set(page, "other");
+    await arrivePrior(page);
+    await page.waitForTimeout(800);
+    await near(page, 230);
+    expect(await isPrior(page)).toBe(false);
+  });
+
+  test("and the reader fills the pane that waits: the prior that comes isn't shown there", async ({ page }) => {
+    await waiting(page);
+    await set(page, "main");
+    await page.evaluate(() => {
+      const { viewportGrid: grid } = window.DV;
+      return grid.activateSeriesInPane(1, window.__s.made.studyUid, grid.controllers[0].seriesIndex);
+    });
+    await near(page, 230);
+    await arrivePrior(page);
+    await page.waitForTimeout(800);
+    await near(page, 230);
+    expect(await isPrior(page)).toBe(false);
+  });
+
+  test("and a protocol is chosen then: it hangs every screen", async ({ page }) => {
+    await waiting(page);
+    await set(page, "main");
+    await compare(page);
+    await near(page, 40, "main");
+    expect(await page.evaluate(() => window.__s.session.layout.get().protocol.id)).toBe("builtin:compare");
+    await arrivePrior(page);
+    await near(page, 40);
+    expect(await isPrior(page)).toBe(true);
+  });
+
+  test("a pane of the main screen that waits for its own series isn't told of the prior", async ({ page }) => {
+    const other = await waiting(page);
+    await page.evaluate(() => {
+      const s = window.__s;
+      const { layout } = s.session;
+      const { summary } = s;
+      s.study.list([], { listing: "partial", summary });
+      const { screenId } = layout.get().screens[0];
+      return layout.set({ screens: [{ screenId, rows: 1, cols: 1, panes: [{ study: s.made.studyUid, series: "1.2.826.0.1.3680043.10.1512.98.7", view: "stack" }] }] });
+    });
+    await expect(page.locator("#viewer .viewport-pane").first()).toContainText("Waiting for the series");
+    await page.evaluate(() => window.__s.priors[0].study.list([], { listing: "complete", summary: window.__s.priors[0].summary }));
+    await expect(otherPane(other)).toContainText("The prior study has no images");
+    await expect(page.locator("#viewer .viewport-pane").first()).toContainText("Waiting for the series");
+  });
+
+  // The protocol has a plane on the other screen, whose volume is made until __s.give().
+  async function making(page, view) {
+    await ready(page);
+    await page.evaluate((plane) => {
+      const s = window.__s;
+      const protocol = { id: "p1", name: "BESIDE", match: { modalities: ["CT"] }, scope: "personal", enabled: true, auto: false, layout: "1x1", screens: [{ layout: "1x1" }, { layout: "1x1" }], panes: [{ study: "current", sameAsPane: 1 }, { study: "current", view: plane, screen: 1 }], version: 1 };
+      s.store = { load: async () => [protocol], list: () => [protocol], on: () => () => {}, refresh: async () => {} };
+      return s.begin({ plugins: { protocolStore: s.store } });
+    }, view);
+    await surfacePage(page.context(), "2");
+    await near(page, 120);
+    await page.evaluate(() => {
+      const s = window.__s;
+      const pane = window.DV.viewportGrid.controllers[1];
+      const { activateMpr } = pane;
+      const given = new Promise((resolve) => (s.give = resolve));
+      pane.activateMpr = async function (...args) {
+        delete pane.activateMpr;
+        s.isMaking = true;
+        await activateMpr.apply(this, args);
+        await given;
+      };
+      s.applied = s.session.layout.applyProtocol("p1");
+    });
+    await expect.poll(() => page.evaluate(() => !!window.__s.isMaking)).toBe(true);
+  }
+  const showsView = async (page, view) => {
+    await expect.poll(() => onOther(page), { timeout: 15000 }).toMatchObject({ view, state: "ready" });
+    await page.waitForTimeout(500);
+    expect(await onOther(page)).toMatchObject({ view, state: "ready" });
+  };
+
+  for (const view of ["axial", "3d"]) {
+    test(`while the protocol makes a view of the volume on the other one (${view}): it is shown there`, async ({ page }) => {
+      await making(page, view);
+      await set(page, "main");
+      await page.evaluate(() => window.__s.give());
+      await showsView(page, view);
+    });
+  }
+
+  test("the other screen is named with a plane of its own while the protocol makes one there: the host's stays", async ({ page }) => {
+    await making(page, "axial");
+    await page.evaluate(() => {
+      const s = window.__s;
+      const { layout } = s.session;
+      const { screenId } = layout.get().screens[1];
+      return layout.set({ screens: [{ screenId, rows: 1, cols: 1, panes: [{ study: s.made.studyUid, series: s.made.stack[0].series, view: "coronal" }] }] });
+    });
+    await page.evaluate(() => window.__s.give());
+    await showsView(page, "coronal");
+  });
+
+  test("the other screen's window is closed and opened again: it is empty, with the patient", async ({ page }) => {
+    await waiting(page);
+    await set(page, "main");
+    await page.evaluate(() => window.__station.windows["2"].close());
+    await expect.poll(() => page.evaluate(() => window.DV.viewportGrid.controllers.length)).toBe(1);
+    await page.locator("#viewer .surface-bar").getByRole("button", { name: "Open screen" }).click();
+    const other = await surfacePage(page.context(), "2");
+    await expect(other.locator("body")).toContainText("SYN-90");
+    await arrivePrior(page);
+    await page.waitForTimeout(800);
+    expect(await onOther(page)).toMatchObject({ state: "empty" });
+  });
+});
+
 test("series that come later fill the panes that are left empty on the other screen, and no other", async ({ page }) => {
   await ready(page);
   await page.evaluate(async () => {

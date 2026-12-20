@@ -117,8 +117,10 @@ function made({ refuse = [] } = {}) {
     entry: studies[1],
     protocol: { id: "builtin:ct", name: "CT" },
     released: 0,
+    generation: 0,
     release() {
       this.released += 1;
+      this.generation += 1;
       this.protocol = null;
     },
   };

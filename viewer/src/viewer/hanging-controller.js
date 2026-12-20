@@ -71,6 +71,11 @@ class HangingController {
     this.entry = null;
     this.summary = null;
     this.protocol = null; // what the panes were last hung by, for the menu's check mark
+    // After release() of some of the screens, until anything is hung again: the protocol that the others were hung by and
+    // what it still has to do there. { protocol, station: the screens it was fitted to, sections: the grid's surface -> its
+    // section }. A window that comes later isn't among them.
+    this.finishing = null;
+    this._taken = new WeakMap(); // pane -> how often a host has laid out its screen (release())
     this.unlaid = false; // the opened study has nothing on the panes yet, by a protocol or by a host's layout (release())
     this.activeSeriesIndex = null; // Compare to prior's series, so a later plan keeps it
     this.station = null; // { sections: viewer sections (primary + secondaries), calibration: [mmPerPx or null per section] }
@@ -91,8 +96,8 @@ class HangingController {
     this.hung = Promise.resolve(); // settles once the loads of the last hanging have, in every window; never rejects
     // SurfaceManager.start's `hanging`: screen(n) -> { layout, assignments } for secondary n (1-based), or null.
     this.surfaceInput = {
-      screen: (n) => {
-        const planned = this.secondaryPlans[n - 1];
+      screen: (n, surfaceId) => {
+        const planned = this.secondaryPlans[(this.finishing ? this._finishingSection(surfaceId) : n) - 1];
         return planned ? { layout: planned.layout, assignments: planned.assignments } : null;
       },
       apply: (controller, assignment) => this._apply(controller, assignment, this.generation),
@@ -135,6 +140,7 @@ class HangingController {
   async open({ entry, protocols }) {
     const generation = ++this.generation;
     this.unlaid = true;
+    this.finishing = null;
     this.entry = entry;
     this.summary = DV.studySummary(entry);
     this._readStation();
@@ -183,14 +189,30 @@ class HangingController {
     return "pending";
   }
 
-  // Fits this.protocol to the sections and plans every cell of every section: mainPlan (section 0) and secondaryPlans.
+  // The protocol that the panes are filled by: the one in force, or the one that still finishes some screens.
+  get _filling() {
+    return this.protocol || (this.finishing && this.finishing.protocol);
+  }
+
+  // The section that `finishing` has for the grid's surface `id`, -1 for a screen that it has nothing to do with.
+  _finishingSection(id) {
+    const section = this.finishing.sections.get(this.grid.surfaces.get(id));
+    return section == null ? -1 : section;
+  }
+
+  _isFollowing(surfaceId) {
+    return !this.finishing || this._finishingSection(surfaceId) >= 0;
+  }
+
+  // Fits the protocol to the sections and plans every cell of every section: mainPlan (section 0) and secondaryPlans.
   // An empty cell is { empty: true }. The fit never depends on the prior, so a re-plan once it is known keeps every layout.
   _plan() {
+    const { protocol, station } = this.finishing || this;
     // One WebGL context per window allows every screen full; one per pane keeps the old 14.
     const sharedContexts = typeof DV.gpuPaneContextsShared === "function" ? DV.gpuPaneContextsShared() : true;
     const { fit, sections } = DV.planSections({
-      protocol: this.protocol,
-      sectionCount: this.station ? this.station.sections : 1,
+      protocol,
+      sectionCount: station ? station.sections : 1,
       maxPanes: DV.hpStationPaneLimit(sharedContexts),
       current: { studyUid: this.entry.studyInstanceUID, seriesList: this.entry.seriesList },
       // Only a protocol that hangs a prior, as fitted, has its study loaded.
@@ -204,8 +226,8 @@ class HangingController {
       const refused = { empty: true, refused: this._withRefusals(this.priorRefused) };
       for (const cells of sections) cells.forEach((cell, i) => { if (cell.pending) cells[i] = refused; });
     }
-    this.mainPlan = sections[0] || [];
-    this.secondaryPlans = this.station ? fit.sections.slice(1).map((section, i) => ({ layout: section.layout, assignments: sections[i + 1] })) : [];
+    this.mainPlan = this._isFollowing(DV.ViewportGrid.MAIN_SURFACE) ? sections[0] || [] : [];
+    this.secondaryPlans = station ? fit.sections.slice(1).map((section, i) => ({ layout: section.layout, assignments: sections[i + 1] })) : [];
   }
 
   // The main grid's layout by the fit; one the grid does not know (a protocol saved by a newer page) is 1x1.
@@ -249,13 +271,15 @@ class HangingController {
     const index = this.grid.surfaceControllers(surfaceId).indexOf(controller);
     if (surfaceId === DV.ViewportGrid.MAIN_SURFACE) return this.mainPlan[index] || null;
     const surfaces = this.getSurfaceManager();
-    const planned = surfaces ? this.secondaryPlans[surfaces.sectionOf(surfaceId) - 1] : null;
+    const section = this.finishing ? this._finishingSection(surfaceId) : surfaces ? surfaces.sectionOf(surfaceId) : 0;
+    const planned = this.secondaryPlans[section - 1];
     return (planned && planned.assignments[index]) || null;
   }
 
   // Lays out and fills every pane by `protocol`. -> the first load (rejects when that load does).
   _hang(protocol, generation) {
     this.protocol = protocol;
+    this.finishing = null;
     this.unlaid = false;
     // The crosshair point and the panes' link groups belong to the panes as they were hung: a new
     // hanging starts with every pane in one group.
@@ -300,6 +324,8 @@ class HangingController {
   // the load; a pane already showing the series takes the rule at once when it differs (a re-hang applies or clears it).
   async _apply(controller, assignment, generation) {
     if (generation !== this.generation || !controller || controller.destroyed) return;
+    const taken = this._taken.get(controller);
+    const isStale = () => generation !== this.generation || taken !== this._taken.get(controller);
     if (assignment.pending) {
       if (!controller.isReserved) controller.showReserved(this._reservedMessage);
       return;
@@ -327,7 +353,7 @@ class HangingController {
         await this.grid.activateSeriesInPane(this.grid.controllers.indexOf(controller), assignment.studyUid, assignment.seriesIndex, undefined, {
           source: "protocol",
           prefetch: assignment.study === "prior" ? "series" : undefined,
-          isStale: () => generation !== this.generation,
+          isStale,
           display,
         });
       } catch (error) {
@@ -335,7 +361,7 @@ class HangingController {
         if (controller.isReserved && !controller.destroyed) controller.clearReserved();
         throw error;
       }
-      if (generation !== this.generation || controller.destroyed) return;
+      if (isStale() || controller.destroyed) return;
     }
     if (assignment.view === "3d") {
       // A 3D pane: the volume loads (a downsampled first frame when cold, mpr-controller.js), then the protocol's
@@ -344,10 +370,10 @@ class HangingController {
       const mpr = controller.mprController;
       if (!mpr.isVolumeRendering()) await controller.toggleVolumeRendering();
       if (controller.destroyed) return;
-      if (generation !== this.generation) {
+      if (isStale()) {
         // As below for MPR: a newer plan may not want this pane in 3D any more.
         const latest = this.assignmentOf(controller);
-        if (mpr.active && !(latest && latest.view === "3d")) controller.exitMpr();
+        if (!controller.userAssigned && mpr.active && !(latest && latest.view === "3d")) controller.exitMpr();
         return;
       }
       if (mpr.isVolumeRendering() && (assignment.preset || assignment.camera)) {
@@ -360,16 +386,16 @@ class HangingController {
       await controller.activateMpr(assignment.view);
       if (controller.destroyed) return;
       // Building the volume takes a while: a newer plan may not want this pane in MPR any more, and that plan's own fill
-      // could not tell, because MPR was not on yet when it ran.
-      if (generation !== this.generation) {
+      // could not tell, because MPR was not on yet when it ran. A pane that was filled by somebody else is theirs.
+      if (isStale()) {
         const latest = this.assignmentOf(controller);
-        if (controller.mprController.active && !(latest && latest.view)) controller.exitMpr();
+        if (!controller.userAssigned && controller.mprController.active && !(latest && latest.view)) controller.exitMpr();
       }
     } else if (showing && controller.mprController.active) {
       controller.exitMpr();
     }
     // `fuse`: the protocol's overlay on this pane's series, once it shows (never over a reader's own choice).
-    if (assignment.fuse && typeof DV.PaneFusion !== "undefined" && generation === this.generation && !controller.destroyed
+    if (assignment.fuse && typeof DV.PaneFusion !== "undefined" && !isStale() && !controller.destroyed
       && !controller.userAssigned && controller.studyEntry && controller.studyEntry.studyInstanceUID === assignment.studyUid) {
       const overlay = controller.studyEntry.seriesList[assignment.fuse.seriesIndex];
       const fusion = DV.PaneFusion.for(controller);
@@ -379,14 +405,15 @@ class HangingController {
 
   // ---- the prior ----
 
-  // The panes that wait for a prior say why, in every window. "No prior" is said only when that is known.
+  // The panes that wait for a prior say why, in every window, and not those that wait for what a host has laid out there.
+  // "No prior" is said only when that is known.
   _sayReserved(message) {
     this._reservedMessage = this._withRefusals(message);
     this._showReserved();
   }
 
   _showReserved() {
-    DV.eachPane(this.grid.controllers, "why a pane waits", (controller) => controller.isReserved && controller.showReserved(this._reservedMessage));
+    DV.eachPane(this.grid.controllers, "why a pane waits", (controller) => controller.isReserved && !controller.userAssigned && controller.showReserved(this._reservedMessage));
   }
 
   // The prior to hang: one that the host refused only when there is no other.
@@ -507,7 +534,7 @@ class HangingController {
     const usable = !refused && prior.seriesList.length > 0;
     this.priorEntry = usable ? prior : null;
     this.priorStudy = usable ? { studyUid: priorUid, seriesList: prior.seriesList } : null;
-    if (!this.protocol) return;
+    if (!this._filling) return;
     this._plan();
     const only = (assignment) => assignment.study === "prior" || !!assignment.refused;
     this._mainPanes().forEach((controller, i) => {
@@ -523,14 +550,14 @@ class HangingController {
 
   // Compare to prior, without one that can be compared.
   _sayNoPrior() {
-    if (!this.protocol || this.protocol.id !== HangingController.COMPARE_ID || this.relatedState !== "settled") return;
+    if (!this._filling || this._filling.id !== HangingController.COMPARE_ID || this.relatedState !== "settled") return;
     if (this.priorRefused) this.setStatus(this.priorRefused);
     else if (!this.priorRow) this.setStatus("No prior study to compare");
   }
 
   // Plans again with what is known of the prior: only a pane still reserved, and not the reader's, takes the answer.
   _fillReserved() {
-    if (!this.protocol) return;
+    if (!this._filling) return;
     const generation = this.generation;
     this._plan();
     this._mainPanes().forEach((controller, i) => {
@@ -547,7 +574,7 @@ class HangingController {
   // A study changed (study-arrival.js): panes the protocol left empty get what it now has for them. A pane that shows
   // something, or that the reader chose or emptied, stays; so does the layout.
   seriesArrived(entry) {
-    if (!this.protocol || this._closed) return;
+    if (!this._filling || this._closed) return;
     if (entry === this._priorToCome) {
       if (entry.seriesList.length === 0) {
         this._sayReserved(this.arriving(entry.studyInstanceUID) ? HangingController.PRIOR_TO_COME : HangingController.PRIOR_EMPTY);
@@ -628,15 +655,39 @@ class HangingController {
     if (this.summary) this.pick(DV.selectProtocol(this.summary, this.store.list()), { automatic: true });
   }
 
-  // Whoever laid the panes out themselves (session.layout.set): no protocol is in force, and nothing that is still on its
-  // way for one is shown.
-  release() {
+  // Whoever lays the panes out themselves (session.layout.set): no protocol is in force, and nothing that is still on its
+  // way for one is shown. surfaceIds: only on those of the grid's surfaces. On the others what the protocol has begun is
+  // finished, as a prior that is yet to come or a plane that is being made, until something is hung again.
+  release(surfaceIds = null) {
+    const rest = surfaceIds && this._filling ? this._sectionsBut(surfaceIds) : null;
+    if (rest && rest.size) {
+      this.finishing = { protocol: this._filling, station: this.finishing ? this.finishing.station : this.station, sections: rest };
+      this.protocol = null;
+      for (const id of surfaceIds) {
+        if (id === DV.ViewportGrid.MAIN_SURFACE) this.mainPlan = [];
+        for (const controller of this.grid.surfaceControllers(id)) this._taken.set(controller, (this._taken.get(controller) || 0) + 1);
+      }
+      this.renderMenu();
+      return;
+    }
     this.generation++;
+    this.finishing = null;
     this.unlaid = false;
     this.protocol = null;
     this.mainPlan = [];
     this.secondaryPlans = [];
     this.renderMenu();
+  }
+
+  // The surfaces that the protocol has hung, but for `surfaceIds`: the grid's surface -> its section.
+  _sectionsBut(surfaceIds) {
+    const surfaces = this.getSurfaceManager();
+    const out = new Map();
+    for (const [id, surface] of this.grid.surfaces) {
+      const section = this.finishing ? this._finishingSection(id) : id === DV.ViewportGrid.MAIN_SURFACE ? 0 : (surfaces && surfaces.sectionOf(id)) || -1;
+      if (section >= 0 && !surfaceIds.includes(id)) out.set(surface, section);
+    }
+    return out;
   }
 
   // The screens are others than the study was hung on (resolved: SurfaceManager.sections()): the protocol is fitted
@@ -716,6 +767,7 @@ class HangingController {
   // A protocol the reader just saved describes what is on screen: it is the active one now, with nothing to re-hang.
   markSaved(protocol) {
     this.protocol = protocol;
+    this.finishing = null;
     this.renderMenu();
   }
 

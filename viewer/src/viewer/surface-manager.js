@@ -756,7 +756,7 @@ class SurfaceManager {
 
   // The hanging plan for this screen, or null. A layout the grid does not know is 1x1.
   _planFor(surface) {
-    const planned = surface.section && this.hanging ? this.hanging.screen(surface.section) : null;
+    const planned = surface.section && this.hanging ? this.hanging.screen(surface.section, surface.id) : null;
     if (!planned || !Array.isArray(planned.assignments)) return null;
     const known = DV.ViewportGrid.PANE_COUNT_BY_LAYOUT[planned.layout];
     return { layout: known ? planned.layout : "1x1", assignments: planned.assignments };

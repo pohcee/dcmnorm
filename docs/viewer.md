@@ -337,18 +337,21 @@ const off = session.on("layout-changed", (state) => {});
   A pane that fails to follow a change of its images is blank and `"failed"` until the study has been read again.
   While a plane waits, nothing is read from the volume it had: no value under the pointer, no ROI statistics.
   `"partial"` is not given yet.
-- `set(state)` lays out the screens it names and leaves the others, which go on waiting for what they wait for. Of two calls
-  for one pane the last one counts, whichever is done first. It ends the protocol, and the panes count as the
-  reader's choice. Layouts are 1x1, 1x2, 1x3, 1x4, 2x2, 2x4 and 3x3 (rows x columns): anything else gets the smallest
+- `set(state)` lays out the screens it names and leaves the others, which go on waiting for what they wait for. What fills a
+  pane last counts, whichever is done first: another `set`, a protocol that is chosen, or a series that the reader puts there
+  while the first still loads. The panes it lays out count as the reader's choice. No protocol is in force after it, and `get()`
+  names none. What a protocol had begun on the screens that aren't named is finished: a prior that is still looked up or
+  still to come is shown in its pane when it is there, and a plane that is being made stays. That ends for a pane that the
+  reader fills, and for all of them when a protocol is chosen. Layouts are 1x1, 1x2, 1x3, 1x4, 2x2, 2x4 and 3x3 (rows x columns): anything else gets the smallest
   that holds it, or 3x3. `view` can ask for a stack, `"axial"`, `"coronal"`, `"sagittal"` and `"3d"`. Without a `study`
   a series is of the open one. A pane that can't show what was asked (a series that isn't there, another patient's
   study) is `"failed"`. A series that the storage hasn't listed yet, while it is still listing the study, or one that the
   listing names whose headers are still to come, is waited for: the pane is `"waiting"` and shows it when it comes, also
   when `set` was called before any series was there. An image (`sop`) whose header is still to come is waited for too, while
-  the pane shows another of the series; once the reader has done anything with that pane (a press, the wheel, a key, a tool),
-  also before its first picture is drawn or in a drag that began before `set`, it stays as it is. Alt, Shift, Control and Meta
-  alone don't count. No protocol
-  hangs the study after `set`. `set` resolves when every pane has its series, or waits for one; the pictures come after it.
+  the pane shows another of the series. Once the reader has done anything with that pane (a press, the wheel, a key, a tool),
+  or is in a drag that began before `set`, it stays as it is. An image or a plane that can be shown at once isn't shown
+  either when the reader begins before the first picture of the series is drawn. Alt, Shift, Control and Meta alone don't
+  count. No protocol hangs the study after `set`. `set` resolves when every pane has its series, or waits for one; the pictures come after it.
 - `set` for a screen without a window, as one that another viewer has, resolves without an error and the state that it
   gives doesn't have that screen. No protocol is in force after it, so when the window comes (back) it is empty, with the
   patient's details.

@@ -460,6 +460,144 @@ test.describe("the layout is set twice in a row", () => {
     });
   }
 
+  // What fills the pane after set() was called, while that still loads: a protocol, by its id or from the menu, or the reader.
+  const AFTER = {
+    "a protocol": () => window.__s.session.layout.applyProtocol("builtin:default"),
+    "a protocol from the menu": () => {
+      const { DV } = window;
+      DV.root.querySelector('#protocol-select-menu [data-protocol-id="builtin:default"]').click();
+    },
+    "the reader with another series": () => {
+      const { viewportGrid } = window.DV;
+      const { study, series } = window.__s.wants.single;
+      const index = viewportGrid.studyStore.getEntry(study).seriesList.findIndex((x) => x.seriesInstanceUID === series);
+      void viewportGrid.activateSeriesInPane(0, study, index);
+    },
+    "the reader with the same series": () => {
+      const { viewportGrid } = window.DV;
+      const { study, series } = window.__s.wants.first;
+      const index = viewportGrid.studyStore.getEntry(study).seriesList.findIndex((x) => x.seriesInstanceUID === series);
+      void viewportGrid.activateSeriesInPane(0, study, index);
+    },
+  };
+  const protocolOf = (page) => page.evaluate(() => (window.__s.session.layout.get().protocol || {}).id || null);
+  for (const [what, fill] of Object.entries(AFTER)) {
+    const name = what === "the reader with another series" ? "single" : "first";
+    const protocol = what.startsWith("a protocol") ? "builtin:default" : null;
+    for (const asked of ["second", "axial", "another"]) {
+      test(`${asked}, then ${what} fills the pane before the study is there${asked === "another" ? ", which can't be read" : ""}: ${name}`, async ({ page }) => {
+        await twice(page);
+        await page.evaluate((key) => {
+          window.__s.hold("study");
+          window.__s.first = window.__s.set(key);
+        }, asked);
+        await expect.poll(() => page.evaluate(() => window.__s.asked)).toBe(1);
+        await page.evaluate(fill);
+        await stays(page, name);
+        await page.evaluate(async (why) => {
+          window.__s.give(why);
+          await window.__s.first;
+        }, asked === "another" ? "not now" : undefined);
+        await stays(page, name);
+        expect(await protocolOf(page)).toBe(protocol);
+      });
+    }
+
+    for (const asked of ["second", "axial"]) {
+      test(`${asked}, then ${what} fills the pane before the first picture is drawn: ${name}`, async ({ page }) => {
+        await twice(page);
+        await page.evaluate((key) => {
+          window.__s.hold("picture");
+          return window.__s.set(key);
+        }, asked);
+        await expect.poll(() => page.evaluate(() => window.__s.asked)).toBeGreaterThan(0);
+        await page.evaluate(fill);
+        await page.evaluate(() => window.__s.give());
+        await stays(page, name);
+        expect(await protocolOf(page)).toBe(protocol);
+      });
+    }
+
+    test(`second, then ${what} fills the pane while it is on its way to its image: ${name}`, async ({ page }) => {
+      await twice(page);
+      await page.evaluate(() => window.__s.set("fourth"));
+      await stays(page, "fourth");
+      await page.evaluate(() => {
+        const s = window.__s;
+        const pane = window.DV.viewportGrid.controllers[0];
+        const { _selectSeriesIndex: select } = pane;
+        const given = new Promise((resolve) => (s.give = resolve));
+        pane._selectSeriesIndex = function (...args) {
+          delete pane._selectSeriesIndex;
+          return Promise.all([select.apply(this, args), given]);
+        };
+        return s.set("second");
+      });
+      await page.evaluate(fill);
+      await page.evaluate(() => window.__s.give());
+      await stays(page, name);
+    });
+  }
+
+  // What was asked for is here, and only the picture that the series begins with is late.
+  for (const asked of ["second", "axial"]) {
+    for (const what of ["turns the wheel", "chooses a tool"]) {
+      test(`${asked}, and the reader ${what} before the first picture of the series is drawn: the pane stays`, async ({ page }) => {
+        await twice(page);
+        await page.evaluate((key) => {
+          window.__s.hold("picture");
+          return window.__s.set(key);
+        }, asked);
+        await expect.poll(() => page.evaluate(() => window.__s.asked)).toBeGreaterThan(0);
+        const { sop: first } = await shown(page);
+        const box = await page.locator(".viewport-area").first().boundingBox();
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        if (what === "turns the wheel") {
+          // Two images on, where nobody sent the pane.
+          for (const n of [1, 2]) {
+            await page.mouse.wheel(0, 120);
+            await expect.poll(() => page.evaluate(() => window.DV.viewportGrid.controllers[0].selectedSeriesImageIndex)).toBe(n);
+          }
+        } else await page.locator("#btn-tool-window").click();
+        const before = await shown(page);
+        if (what === "turns the wheel") expect(before.sop).not.toBe(first);
+        const tool = await page.evaluate(() => window.DV.viewportGrid.controllers[0].viewerToolMode);
+        await page.evaluate(() => window.__s.give());
+        await expect.poll(() => shown(page)).toEqual({ ...before, state: "ready" });
+        await page.waitForTimeout(500);
+        expect(await shown(page)).toEqual({ ...before, state: "ready" });
+        expect(await page.evaluate(() => window.DV.viewportGrid.controllers[0].viewerToolMode)).toBe(tool);
+      });
+    }
+  }
+
+  test("second, and the reader turns the wheel while the pane is on its way to it: the pane stays", async ({ page }) => {
+    await twice(page);
+    await page.evaluate(() => window.__s.set("fourth"));
+    await stays(page, "fourth");
+    await page.evaluate(() => {
+      const s = window.__s;
+      const pane = window.DV.viewportGrid.controllers[0];
+      const { _selectSeriesIndex: select } = pane;
+      const given = new Promise((resolve) => (s.give = resolve));
+      pane._selectSeriesIndex = function (...args) {
+        delete pane._selectSeriesIndex;
+        return Promise.all([select.apply(this, args), given]);
+      };
+      return s.set("second");
+    });
+    const box = await page.locator(".viewport-area").first().boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    for (const n of [1, 2]) {
+      await page.mouse.wheel(0, 120);
+      await expect.poll(() => page.evaluate(() => window.DV.viewportGrid.controllers[0].selectedSeriesImageIndex)).toBe(n);
+    }
+    const { sop } = await shown(page);
+    await page.evaluate(() => window.__s.give());
+    await page.waitForTimeout(500);
+    expect((await shown(page)).sop).toBe(sop);
+  });
+
   // The older one is on its way from one image of the series to another, by the first.
   for (const newer of ["first", "axial"]) {
     test(`second, then ${newer} while the older one is on its way to its image: ${newer}`, async ({ page }) => {

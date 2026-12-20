@@ -6,7 +6,8 @@
  *       the page's own window first, then every other window that shows the study. No screens before it is laid out
  *   set(state) -> Promise<state as applied>
  *       lays out the screens that are named and there, pane by pane; the others stay as they are. The panes are the
- *       reader's then, and no protocol is in force. Resolves once every pane has its series, its pixels may come later
+ *       reader's then, and no protocol is in force; what one has begun on the other screens is finished. Resolves once
+ *       every pane has its series, its pixels may come later
  *   applyProtocol(id) -> Promise<state as applied>    as the Protocol menu does
  *   A PaneState: { study?, series?, sop?, frame? (from 0, of a file with several), view, state }
  *       view   "stack", "tiles", "slide", "document", "axial", "coronal", "sagittal", "oblique" or "3d"
@@ -82,7 +83,8 @@ class LayoutState {
     this._later = new Map();
     this._heard = new Map(); // document -> the targets that _onInput listens at, only while such an image is waited for
     this._onInput = (event) => this._endWait(event);
-    this._turns = new WeakMap(); // pane -> what it is filled for now: an object of its own for each _setPane()
+    this._turns = new WeakMap(); // pane -> what it is filled for now: {attempt}, one of its own for each _setPane()
+    this._released = 0; // how much of hanging.generation is set()'s own doing
     this._opened = new Promise((resolve, reject) => {
       this._settle = { resolve, reject };
     });
@@ -111,12 +113,17 @@ class LayoutState {
     this.grid = this.hanging = this.surfaces = this.studyStore = null;
   }
 
+  // Another number once a protocol was chosen, or the study was hung again: not after a set().
+  get _hanging() {
+    return this.hanging.generation - this._released;
+  }
+
   // Something of the layout may be another now.
   changed() {
     if (this._closed || !this._open) return;
     for (const check of [...this._waiting]) check();
     for (const [controller, { generation }] of [...this._later]) {
-      if (controller.destroyed || generation !== this.hanging.generation) this._later.delete(controller);
+      if (controller.destroyed || generation !== this._hanging) this._later.delete(controller);
     }
     this._listen();
     if (this._timer) return;
@@ -180,11 +187,12 @@ class LayoutState {
     await this._ready();
     const windows = this._windows();
     const at = (screenId) => windows.find((w) => w.screenId === String(screenId));
-    // The screens that aren't named stay as they are, and what their panes wait for stays awaited: the generation counts for
-    // a protocol that was chosen, not for this.
+    // The screens that aren't named stay as they are: what their panes wait for stays awaited, and what a protocol has begun
+    // there is finished.
+    const named = state.screens.map((screen) => at(screen && screen.screenId)).filter(Boolean);
     const { generation } = this.hanging;
-    this.hanging.release();
-    for (const waits of this._later.values()) if (waits.generation === generation) waits.generation = this.hanging.generation;
+    this.hanging.release(named.map(({ id }) => id));
+    this._released += this.hanging.generation - generation;
     const work = [];
     const selected = [];
     for (const screen of state.screens) {
@@ -233,16 +241,19 @@ class LayoutState {
     return !!entry && entry.seriesList.some((series) => (series.instances || []).some((inst) => inst.sopInstanceUID === String(sop)));
   }
 
-  // -> a function that tells whether the pane was filled anew since (_setPane).
+  // -> a function that tells whether the pane was filled anew since: by a newer _setPane(), a protocol, or the reader or an
+  // extension (claimForReader). A load of this pane's own turn claims it too: turn.attempt is the number of that.
   _staleness(controller) {
     const turn = this._turns.get(controller);
-    return () => this._turns.get(controller) !== turn;
+    const { _hanging: hanging } = this;
+    return () => this._closed || this._turns.get(controller) !== turn || this._hanging !== hanging || controller._readerAttempt !== turn.attempt;
   }
 
-  // Never rejects: a pane that can't show what was asked says so itself. onSelected(): its series is set. Called again for the
-  // pane, the call before does nothing more, however late its study or its picture comes.
+  // Never rejects: a pane that can't show what was asked says so itself. onSelected(): its series is set. What fills the pane
+  // last counts: once something else has, this does nothing more, however late its study or its picture comes.
   async _setPane(controller, wanted, onSelected) {
-    this._turns.set(controller, {});
+    const turn = { attempt: controller._readerAttempt };
+    this._turns.set(controller, turn);
     const isStale = this._staleness(controller);
     this._later.delete(controller);
     this._listen();
@@ -263,7 +274,7 @@ class LayoutState {
       if (index < 0 && this._mayCome(entry, wanted.series)) {
         controller.showReserved("Waiting for the series");
         controller.userAssigned = true;
-        this._later.set(controller, { wanted, generation: this.hanging.generation });
+        this._later.set(controller, { wanted, generation: this._hanging });
         return;
       }
       if (index < 0) throw new Error("This series is not in the study");
@@ -273,8 +284,9 @@ class LayoutState {
       if (!(controller.studyEntry === entry && controller.seriesIndex === index)) {
         const pane = this.grid.controllers.indexOf(controller);
         const loading = this.grid.activateSeriesInPane(pane, entry.studyInstanceUID, index);
+        turn.attempt = controller._readerAttempt;
         // From here on the reader works with this series, also before its first picture is drawn.
-        if (!plane) waits = this._waitForImage(controller, wanted, true);
+        waits = this._hearReader(controller, wanted);
         const there = () => controller.studyEntry === entry && controller.seriesIndex === index;
         await this._until(() => controller.destroyed || there(), loading);
         onSelected();
@@ -282,14 +294,14 @@ class LayoutState {
       } else controller.userAssigned = true;
       onSelected();
       if (this._closed || controller.destroyed || isStale() || controller.seriesIndex !== index) return;
+      if (waits && waits.isEnded) return;
       if (plane) await controller.setMprView(plane);
       else {
-        if (waits && (waits.isEnded || waits.shown.attempt !== controller._readerAttempt)) return;
         // A stack is no page of tiles; tiles are the reader's to open.
         if (wanted.view === "stack" && controller.tileMode && controller.tileMode.active) controller.setTileGrid("1x1");
         if (!wanted.sop) return;
         // Noted before anything is awaited: the image may come meanwhile.
-        this._waitForImage(controller, wanted);
+        if (!LayoutState.holds(controller.studyEntry, wanted.sop)) this._waitForImage(controller, wanted);
         await this._showInstance(controller, wanted);
       }
     } catch (error) {
@@ -302,25 +314,33 @@ class LayoutState {
         entry && series && entry.studyInstanceUID === uid && series.seriesInstanceUID === String(wanted.series);
       if (!shown) controller.showInstead(error.message, error.studyEntry);
     } finally {
-      // What was noted for the time of the loading only, on every way out.
-      if (waits && this._later.get(controller) === waits) {
-        this._later.delete(controller);
-        this._listen();
-      }
+      this._endHearing(controller, waits);
     }
   }
 
-  // Notes that the pane waits for the image `wanted.sop`, when its header isn't here. -> the entry of _later, or null. Not
+  // Notes that the pane waits for the image `wanted.sop`, whose header isn't here. -> the entry of _later. It is over at once
   // when the reader holds what the pane shows: a drag that began before set() only sends its moves and its release.
   _waitForImage(controller, wanted, isLoading = false) {
-    if (!wanted.sop || LayoutState.holds(controller.studyEntry, wanted.sop)) return null;
-    const waits = { wanted, generation: this.hanging.generation, shown: LayoutState._shownIn(controller), isLoading };
-    if (controller.isHeld) waits.isEnded = true;
+    const waits = { wanted, generation: this._hanging, shown: LayoutState._shownIn(controller), isLoading };
+    const isToCome = !!wanted.sop && !PLANES.includes(wanted.view) && !LayoutState.holds(controller.studyEntry, wanted.sop);
+    if (isToCome && controller.isHeld) waits.isEnded = true;
     else {
       this._later.set(controller, waits);
       this._listen();
     }
     return waits;
+  }
+
+  // Listens for the reader while the pane is on its way to what was asked for. -> the entry of _later, whose isEnded tells;
+  // _endHearing() takes it away.
+  _hearReader(controller, wanted) {
+    return this._waitForImage(controller, wanted, true);
+  }
+
+  _endHearing(controller, waits) {
+    if (!waits || this._later.get(controller) !== waits) return;
+    this._later.delete(controller);
+    this._listen();
   }
 
   // Whether a series that isn't in the study yet may still be listed: the storage is still listing it.
@@ -389,13 +409,13 @@ class LayoutState {
     for (const [controller, { wanted, generation, shown, isLoading }] of [...this._later]) {
       if (isLoading) continue; // _setPane shows it, once the first picture is there
       if (shown) {
-        const isLeft = controller.destroyed || generation !== this.hanging.generation || LayoutState._isLeft(controller, shown);
+        const isLeft = controller.destroyed || generation !== this._hanging || LayoutState._isLeft(controller, shown);
         if (!isLeft && !LayoutState.holds(controller.studyEntry, wanted.sop)) continue;
         this._later.delete(controller);
         if (!isLeft) this._showInstance(controller, wanted).catch((error) => console.warn("[layout] a pane could not show the image that was asked for:", error.message)).finally(() => this.changed());
         continue;
       }
-      if (controller.destroyed || generation !== this.hanging.generation || !controller.isReserved) {
+      if (controller.destroyed || generation !== this._hanging || !controller.isReserved) {
         this._later.delete(controller);
         continue;
       }
@@ -409,12 +429,19 @@ class LayoutState {
     this._listen();
   }
 
-  async _showInstance(controller, { series, sop, frame }) {
+  async _showInstance(controller, wanted) {
+    const { series, sop, frame } = wanted;
     const shown = LayoutState.paneState(controller);
     if (shown.sop === sop && (shown.frame || 0) === (Number(frame) || 0)) return;
     // Its frames count from 1.
     const study = controller.studyEntry.studyInstanceUID;
-    await controller.applyViewState({ study, series, sop, frame: (Number(frame) || 0) + 1 }, { isStale: this._staleness(controller) });
+    const isStale = this._staleness(controller);
+    const waits = LayoutState.holds(controller.studyEntry, sop) ? this._hearReader(controller, wanted) : null;
+    try {
+      await controller.applyViewState({ study, series, sop, frame: (Number(frame) || 0) + 1 }, { isStale: () => isStale() || !!(waits && waits.isEnded) });
+    } finally {
+      this._endHearing(controller, waits);
+    }
   }
 
   async applyProtocol(id) {
