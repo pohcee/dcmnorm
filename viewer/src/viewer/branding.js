@@ -1,8 +1,8 @@
 // The viewer's name, logo, help link and notice. A classic script; Node tests load it through the module.exports guard
 // below. applyBranding(root, overrides, isHosted) fills every [data-dv-brand=name|logo|help|home|notice|subtitle] element
-// under `root`, the start screen's [data-dv-start=title|lead|folder|files|drop|footer], and shows or hides the [data-dv-brand=links] (the project's) and [data-dv-brand=local] ones (what is only true
-// of files the person opens here): DcmnormViewer.start (src/start.js) does, with the host's `branding`. The page's title is
-// the page's own.
+// under `root`, the start screen's [data-dv-start=title|lead|folder|files|drop|footer], and shows or hides the
+// [data-dv-brand=links] (the project's) and [data-dv-brand=local] ones (what is only true of files the person opens here):
+// DcmnormViewer.start (src/start.js) does, with the host's `branding`. The page's title is the page's own.
 (function (root) {
   "use strict";
   var DV = (globalThis.DV = globalThis.DV || {});
