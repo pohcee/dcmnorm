@@ -1299,6 +1299,12 @@ test.describe("write path: a saved text that isn't true any more", () => {
   test("a corrected weight: the saved object's pane has the new value, and the region is to be saved again", async ({ page }) => {
     const { pane, mean } = await savedRegion(page);
     await expect(badge(page)).toHaveText("");
+    const { made, content } = await page.evaluate(() => ({
+      made: JSON.parse(window.__s.given[0].dataset["00992010"].Value[0]).measurements[0].made,
+      content: window.__s.study.snapshot().instances.find((i) => i.sop === window.__s.pet.sop).content,
+    }));
+    expect(made).toEqual({ factor: 0.05, unit: "SUVbw", content });
+    expect(content).toBeTruthy();
     await openSaved(page);
     await expect(pane).toContainText(`Mean ${mean.toFixed(2)} SUVbw`);
     await expect(stated(page)).toHaveCount(0);

@@ -18,10 +18,11 @@
  *     could not be read back is drawn as it was written.
  *   - A saved text says what was true then. Where it would now read otherwise (a corrected patient weight, an object from
  *     before its unit was written) the user's own record counts as changed and is saved again (planSeriesSave). Where that
- *     can't be told (its image isn't shown), an unchanged record keeps the text it has as long as that holds (putText).
+ *     can't be told (its image isn't shown), an unchanged record keeps the text it has as long as that holds (putText):
+ *     each text is saved with what its mean was made from (made).
  *
  * Global `DVMeasurementSave` (classic script, after measurements.js; utils.js hasPerm in the browser):
- *   DVMeasurementSave.init({studyUid, grid, studyStore}) | ownRecords | studyRecords | claimOwn(me) | releaseOwn(old)
+ *   DVMeasurementSave.init({studyUid, grid, studyStore, source}) | ownRecords | studyRecords | claimOwn(me) | releaseOwn(old)
  *   | workspaceRecords | applyRecords(list) | applyStored({id: sop}) | contentReplaced(sops) | replaceOwn(Map id -> record | null)
  *   | takeRemoved() | ownStored(metadata, me, {more, notes}) | forget(metadata) | hydrate({me, onDone}): other users'
  * The save itself is src/viewer/study-save.js (DVStudySave): it plans with planSeriesSave, builds the GSPS, stores them
@@ -176,6 +177,24 @@
     return out;
   }
 
+  // What a measurement is stored with that this viewer knows. Anything else (a later viewer's) it keeps as it is, as long as it
+  // writes the measurement and its text as they were (record.told.more).
+  const KNOWN = new Set(["id", "type", "series", "sop", "sopClass", "points", "frame", "frameCount", "instanceNumber", "seriesNumber", "modality",
+    "label", "text", "cal", "versionOf", "made", "more", "view", "createdAt", "image", "space", "plane"]);
+
+  // What a mean was made from, as it was stored, or undefined: {factor, unit, content?} (unitOf, contentOf).
+  function madeFrom(made) {
+    if (!isObj(made) || !Number.isFinite(made.factor) || typeof made.unit !== "string") return undefined;
+    return { factor: made.factor, unit: made.unit, ...(made.content && typeof made.content === "string" ? { content: made.content } : {}) };
+  }
+
+  // The text of a stored measurement, with what belongs to it (isTrue).
+  function toldOf(m) {
+    const more = isObj(m.more) ? m.more : Object.fromEntries(Object.entries(m).filter(([key]) => !KNOWN.has(key)));
+    const made = madeFrom(m.made);
+    return { of: Versions.markToken(m), text: String(m.label || ""), ...(made ? { made } : {}), ...(Object.keys(more).length ? { more } : {}) };
+  }
+
   const blankDerived = () => ({ stats: null, statsState: null, statsSig: null, geom: 1 });
 
   // What a stored measurement (the GSPS JSON or the working set) gives the store. gsps: the object it is in, if any.
@@ -200,7 +219,7 @@
       instanceNumber: m.instanceNumber,
       gsps: gsps || null,
     };
-    if (m.label) record.told = { of: Versions.markToken(m), text: String(m.label), ...(isObj(m.made) ? { made: m.made } : {}) };
+    record.told = toldOf(m);
     if (m.createdAt) record.createdAt = m.createdAt;
     if (typeof m.versionOf === "string" && m.versionOf) record.versionOf = m.versionOf;
     record.cal = isObj(m.cal) && m.cal.colMm > 0 && m.cal.rowMm > 0
@@ -461,13 +480,27 @@
     return { factor, unit };
   }
 
+  // The host's mark of the content of the image that `record` is on (StudySource.contentOf), "" from a source without marks.
+  function contentOf(record) {
+    const source = ctx && ctx.source;
+    return (source && typeof source.contentOf === "function" && source.contentOf(record.studyUid, record.sopUid)) || "";
+  }
+
+  // What a mean of now is made from.
+  function madeNow(record, md) {
+    const content = contentOf(record);
+    return { ...unitOf(md), ...(content ? { content } : {}) };
+  }
+
+  // How often the content was replaced since the study was opened, for what came without a mark.
   const contentsOf = (sop) => (ctx && ctx.contents.get(sop)) || 0;
 
   /**
-   * Whether the text that `record` came with (record.told: {of: the measurement's token, text, made: the factor and unit of
-   * its mean, where that is known, content: contentsOf its image}) still holds: all that it was made from is known to be the
-   * same. `made` isn't known of a text that an object has: then nothing may have changed since the study was opened, and the
-   * unit in the text is the one of now. A header that isn't here says nothing against it.
+   * Whether the text that `record` came with (record.told: {of: the measurement's token, text, made: what its mean was made
+   * from, content: contentsOf its image, more}) still holds: all that it was made from is known to be the same. The rescale isn't
+   * among it: it is the file's alone, also where a host corrects a header (dicom-json.js mergeHeader), so another one is
+   * another content. An object of an earlier version has no `made`: then nothing may have changed since the study was opened,
+   * and the unit in the text is the one of now. What isn't here, a header or a mark, says nothing against it.
    */
   function isTrue({ text, made, content }, record, md) {
     const value = / mean \S+(?: (.*))?$/.exec(text);
@@ -475,6 +508,8 @@
     const { studyArrival } = DV;
     if (record.outdated || (content || 0) !== contentsOf(record.sopUid)) return false;
     if (studyArrival && studyArrival.isCorrected(record.studyUid, record.sopUid)) return false;
+    const mark = made && made.content && contentOf(record);
+    if (mark && mark !== made.content) return false;
     if (!isHeader(md)) return true;
     const now = unitOf(md);
     const then = made || (ctx && ctx.units.get(record.sopUid));
@@ -483,17 +518,21 @@
   }
 
   /**
-   * Gives `req`, what a save or a draft writes of `record`, its text (label) and what the mean in it was made with (made).
+   * Gives `req`, what a save or a draft writes of `record`, its text (label) and what the mean in it was made from (made).
    * Where what it reads now can't be told (isCertain) that is the text it came with, if it still holds, else the one without a
    * mean: a missing number is right, a wrong one isn't.
    */
   function putText(req, record, md) {
-    if (!req.label) return;
     const told = record.told && record.told.of === tokenOf(record) ? record.told : null;
-    if (Measurements.isRoi(record.type) && record.stats && isHeader(md)) req.made = unitOf(md);
+    if (req.label) chooseText(req, record, md, told);
+    if (told && told.more && told.text === (req.label || "")) req.more = told.more;
+  }
+
+  function chooseText(req, record, md, told) {
+    if (Measurements.isRoi(record.type) && record.stats && isHeader(md)) req.made = madeNow(record, md);
     if (isCertain(record, md) || (!told && !record.outdated)) return;
     delete req.made;
-    if (told && isTrue(told, record, md)) {
+    if (told && told.text && isTrue(told, record, md)) {
       req.label = told.text;
       if (told.made) req.made = told.made;
     } else req.label = Measurements.describe({ ...record, stats: null }, md || undefined).short.slice(0, 128);
@@ -502,7 +541,7 @@
   // What a save wrote of each measurement: Map id -> record.told, once it is stored (applyStored).
   const toldIn = (plan) =>
     new Map(Object.values(plan).flatMap(({ measurements }) => measurements).map((m) => [String(m.id), {
-      of: Versions.markToken(m), text: m.label || "", made: m.made, content: contentsOf(m.sop),
+      of: Versions.markToken(m), text: m.label || "", made: m.made, more: m.more, content: contentsOf(m.sop),
     }]));
 
   // The factors and units that the study says, each image's first: a later one is a correction in this session.
@@ -697,7 +736,7 @@
       const there = s.get(m.id);
       const record = recordFromWorkspace(m, ctx.studyUid, { metadataFor: (sop) => index.get(sop) || null });
       if (there && (there.readOnly || Versions.markToken(m) === tokenOf(there))) {
-        // The draft knows what the text was made with, the object doesn't.
+        // The draft knows what the text was made from, an object of an earlier version doesn't.
         if (record && record.told && record.told.made && there.told && there.told.text === record.told.text && !there.told.made) there.told = record.told;
         continue;
       }
@@ -823,9 +862,10 @@
       });
   }
 
-  function init({ studyUid, grid, studyStore } = {}) {
+  // source: the StudySource, whose contentOf says which content an image has.
+  function init({ studyUid, grid, studyStore, source } = {}) {
     if (ctx || !studyUid || !studyStore || !Measurements) return !!ctx;
-    ctx = { studyUid, grid, studyStore, restoring: false, removed: new Map(), readBack: new Set(), units: new Map(), contents: new Map() };
+    ctx = { studyUid, grid, studyStore, source, restoring: false, removed: new Map(), readBack: new Set(), units: new Map(), contents: new Map() };
     noteUnits(entryMetadata());
     const s = store();
     if (s) {

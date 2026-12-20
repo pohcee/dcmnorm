@@ -334,7 +334,7 @@ function initStudyTools({ say }) {
   }
   // Measurements as working copies: every change goes to the save hook (src/viewer/hooks.js).
   try {
-    if (window.DVMeasurementSave && clientConfig) DVMeasurementSave.init({ studyUid: getStudyUid(), grid: viewportGrid, studyStore });
+    if (window.DVMeasurementSave && clientConfig) DVMeasurementSave.init({ studyUid: getStudyUid(), grid: viewportGrid, studyStore, source: studySource });
   } catch (error) {
     console.error("Error initializing the measurement save hook:", error);
   }

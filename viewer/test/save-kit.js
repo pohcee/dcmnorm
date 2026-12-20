@@ -137,7 +137,9 @@ async function viewer(opts = {}) {
     },
   };
   const grid = { controllers: [] };
-  MS.init({ studyUid: F.STUDY_A1, grid, studyStore });
+  // opts.contents: Map(sop -> the host's mark of its content), for a source that has marks.
+  if (opts.contents) source.contentOf = (_, uid) => opts.contents.get(uid) || "";
+  MS.init({ studyUid: F.STUDY_A1, grid, studyStore, source });
   const sink = opts.sink || fakeSink();
   const status = [];
   const downloads = [];

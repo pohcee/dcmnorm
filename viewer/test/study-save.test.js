@@ -372,22 +372,114 @@ test("a header that comes after the study was opened is no correction", async ()
   v.close();
 });
 
-test("a weight that was corrected while the study was closed: a draft's text knows its factor, an object's doesn't", async () => {
-  for (const [where, isKept] of [["draft", false], ["saved", true]]) {
-    const pet = { ...PET };
-    let v = await viewer({ patch: asPet(pet) });
-    v.add({ id: "r", type: "rect", sop: SOP().ct1, series: SER().ct });
-    look(v, "r", 50);
-    const [{ label }] = v.MS.workspaceRecords();
-    if (where === "saved") await v.SS.save();
-    else await v.SS.flushDraft();
-    const opts = where === "saved" ? { preload: v.sink.calls[0].objects } : { sink: K.fakeSink({ draft: JSON.parse(JSON.stringify(v.sink.draft)) }) };
-    v.close();
-    pet.weight = "100";
-    v = await viewer({ patch: asPet(pet), ...opts });
-    assert.equal(v.MS.workspaceRecords()[0].label, isKept ? label : without(label), where);
+// Saved objects with other measurement records in them.
+const altered = (objects, alter) => objects.map((o) => {
+  const dataset = structuredClone(o.dataset);
+  const json = JSON.parse(dataset["00992010"].Value[0]);
+  json.measurements.forEach(alter);
+  dataset["00992010"].Value[0] = JSON.stringify(json);
+  return { ...o, dataset, bytes: DVObjects.encodeObject({ ...o, dataset }).bytes };
+});
+
+// The study is closed and opened again (in a later session), with what its first session left: a saved region or a draft.
+async function closedAndOpened({ where = "saved", pet = { ...PET }, contents, between, alter = () => {} }) {
+  let v = await viewer({ patch: asPet(pet), contents });
+  v.add({ id: "r", type: "rect", sop: SOP().ct1, series: SER().ct });
+  v.add({ id: "other", sop: SOP().ct2, series: SER().ct });
+  look(v, "r", 50);
+  const { label } = v.MS.workspaceRecords().find((m) => m.id === "r");
+  assert.match(label, /mean 2\.50 SUVbw$/);
+  let opts;
+  if (where === "saved") {
+    await v.SS.save();
+    opts = { preload: altered(v.sink.calls[0].objects, alter) };
+  } else {
+    await v.SS.flushDraft();
+    opts = { sink: K.fakeSink({ draft: JSON.parse(JSON.stringify(v.sink.draft)) }) };
+  }
+  v.close();
+  between({ pet, contents });
+  v = await viewer({ patch: asPet(pet), contents, ...opts });
+  v.store.update("other", { points: [[1, 1], [5, 5]] });
+  await v.SS.save();
+  return { v, label, written: textsOf(v).r };
+}
+const marks = () => new Map([[SOP().ct1, "a1"], [SOP().ct2, "b1"]]);
+
+for (const where of ["saved", "draft"]) {
+  test(`what changed while the study was closed (${where}): the old number isn't written again`, async () => {
+    const between = {
+      "a weight": ({ pet }) => (pet.weight = "100"),
+      "a unit": ({ pet }) => (pet.units = "CNTS"),
+      "an image": ({ contents }) => contents.set(SOP().ct1, "a2"),
+    };
+    for (const [what, change] of Object.entries(between)) {
+      const { v, label, written } = await closedAndOpened({ where, contents: marks(), between: change });
+      assert.equal(written, without(label), what);
+      assert.equal(v.SS.state().dirty.measurements, 0);
+      look(v, "r", 60);
+      assert.equal(v.SS.state().dirty.measurements, 1, what);
+      v.close();
+    }
+    for (const contents of [marks(), undefined]) {
+      const { v, label, written } = await closedAndOpened({ where, contents, between: () => {} });
+      assert.equal(written, label);
+      v.close();
+    }
+    // A source that had marks and has none now, or the other image's: nothing is said against it.
+    for (const change of [({ contents }) => contents.clear(), ({ contents }) => contents.set(SOP().ct2, "b2")]) {
+      const { v, label, written } = await closedAndOpened({ where, contents: marks(), between: change });
+      assert.equal(written, label);
+      v.close();
+    }
+  });
+}
+
+test("what a mean was made from is in the saved object, and only with a mean", async () => {
+  const { v } = await closedAndOpened({ contents: marks(), between: () => {} });
+  const [r, other] = ["r", "other"].map((id) => recordsOfObj(v.sink.calls.at(-1).objects[0]).measurements.find((m) => m.id === id));
+  assert.deepEqual(r.made, { factor: 0.05, unit: "SUVbw", content: "a1" });
+  assert.equal("made" in other, false);
+  v.close();
+});
+
+test("an object of an earlier version, or with something else in that place, is treated as one that doesn't say it", async () => {
+  for (const made of [undefined, null, "x", {}, { factor: "0.05", unit: "SUVbw" }, { factor: 0.05 }]) {
+    const alter = (m) => {
+      if (m.id === "r") m.made = made;
+    };
+    const { v, label, written } = await closedAndOpened({ alter, contents: marks(), between: ({ pet }) => (pet.weight = "100") });
+    assert.equal(written, label, JSON.stringify(made));
     v.close();
   }
+});
+
+test("what a later viewer wrote beside a measurement is kept as long as the measurement and its text are", async () => {
+  const later = { v: 9, list: [1] };
+  const alter = (m) => Object.assign(m, { later });
+  const recordOf = (v, id) => recordsOfObj(v.sink.calls.at(-1).objects[0]).measurements.find((m) => m.id === id);
+  let { v } = await closedAndOpened({ alter, between: () => {} });
+  assert.deepEqual(recordOf(v, "r").later, later);
+  assert.equal("later" in recordOf(v, "other"), false, "edited");
+  // Also over a draft, and a second save.
+  assert.deepEqual(v.MS.workspaceRecords().find((m) => m.id === "r").more, { later });
+  v.store.update("other", { points: [[1, 1], [6, 6]] });
+  await v.SS.save();
+  assert.deepEqual(recordOf(v, "r").later, later);
+  // A record that comes from the draft alone.
+  await v.SS.flushDraft();
+  v.store.update("other", { points: [[1, 1], [7, 7]] });
+  await v.SS.flushDraft();
+  const draft = JSON.parse(JSON.stringify(v.sink.draft));
+  v.close();
+  v = await viewer({ patch: asPet(PET), sink: K.fakeSink({ draft }) });
+  await v.SS.save();
+  assert.deepEqual(recordOf(v, "r").later, later);
+  assert.equal("more" in recordOf(v, "r"), false);
+  v.close();
+  ({ v } = await closedAndOpened({ alter, between: ({ pet }) => (pet.weight = "100") }));
+  assert.equal("later" in recordOf(v, "r"), false, "its text is another one");
+  v.close();
 });
 
 test("what the mean was made with goes on over a save, a draft of a later session and back to the saved record", async () => {
@@ -414,8 +506,8 @@ test("what the mean was made with goes on over a save, a draft of a later sessio
   pet.weight = "100";
   assert.equal(await again(), without(label));
   v.close();
-  // The record is there from its object, and the draft comes later.
-  v = await viewer({ patch: asPet(pet), preload });
+  // The record is there from its object, which is of an earlier version, and the draft comes later.
+  v = await viewer({ patch: asPet(pet), preload: altered(preload, (m) => delete m.made) });
   const [record] = v.MS.workspaceRecords();
   assert.equal(record.label, label);
   v.MS.applyRecords([{ ...record, made: { factor: 0.05, unit: "SUVbw" } }]);

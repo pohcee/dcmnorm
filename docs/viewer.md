@@ -1610,12 +1610,18 @@ angle or an area the image's header is enough. "(detector)" that came or went is
 
 What a save writes of a region that you didn't change, on an image that you haven't shown, is the text it has, as long as everything that
 its mean was made from is known to be the same: the image's content, the SUV factor and the unit. If the image was replaced, or its header
-corrected so that the factor or the unit is another one, the text is written without a mean (and the region counts as a change once its
-image is shown). The same holds for drafts. A draft has the factor and the unit with the text. A presentation state has no standard place
-for them, so for a saved object the viewer goes by the first header that it has seen since the study was opened, and by the unit in the
-text: a weight that was corrected while the study was closed can't be noticed until the image is shown, and the old mean is written again.
-An image that was replaced while the study was closed isn't noticed either, for an object or for a draft. Of another user's measurements
-nothing is saved.
+corrected so that the factor or the unit is another one, the text is written without a mean, and the region counts as a change once its
+image is shown. The same holds for drafts. (A corrected rescale slope or intercept changes nothing: the viewer takes the rescale from the
+file alone, and another file is another content.)
+
+So that this is noticed also when it happened while the study was closed, each mean is saved with what it was made from: the factor, the
+unit, and the image's `content` as the storage gives it (`docs/viewer-host-contract.md` section 3). They are in the viewer's private
+record in the object, as a presentation state has no standard place for them, and in the draft. Without a `content` (files from disk, a
+storage that gives none) an image that was replaced while the study was closed isn't noticed until it is shown. The same goes for that and
+for a corrected weight with an object that an earlier version of the viewer saved: only a change since the study was opened is noticed, or
+another unit than the text says. A region that was saved without a unit loses its mean in a save that is made before its image is shown.
+What a later version of the viewer wrote beside a measurement stays in its record as long as the measurement and its text are written as
+they were. Of another user's measurements nothing is saved.
 
 **Supersession. Nothing is ever deleted.** A new save of the same kind (and, for measurements, the same image series)
 supersedes your previous one through the marker: the old file stays in the folder, and the viewer (and any reader that

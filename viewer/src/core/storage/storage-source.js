@@ -34,6 +34,7 @@
 //   changing(studyUid, sops, asked)   whether the host's latest word on these instances is yet to be applied, and when
 //   contentVersion(studyUid, seriesUid, sop?)  a text that changes when what was decoded from the instance is no longer its
 //                              content ("" until then; without studyUid: in whichever study it is); without sop: from the series, or when its list of instances changes
+//   contentOf(studyUid, sop)   the host's `content` of the instance, "" without one or when it was removed
 //   seriesContent(studyUid, seriesUid)  Map(sop -> the host's `content` of it) of the series' instances that have one, but
 //                              removed ones: a registration says when one it was made on was replaced or removed since
 //   arrived(studyUid, sop, frameIndex?)        whether a request for that frame (without one: the whole object) needs no waiting
@@ -1974,6 +1975,12 @@ export class StorageStudySource extends WasmStudySource {
     }
     // A series split for the viewer has "#<part>" after its UID.
     return link.catalog.seriesStamp(String(seriesUid || "").split("#")[0]);
+  }
+
+  contentOf(studyUid, sop) {
+    const link = this._openLink(studyUid);
+    const entry = link && link.catalog.entries.get(String(sop || ""));
+    return entry && entry.state.bytes !== "removed" && entry.content != null ? String(entry.content) : "";
   }
 
   seriesContent(studyUid, seriesUid) {

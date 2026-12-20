@@ -428,6 +428,42 @@ test("tried again and failed again: it is told again", async () => {
   await K.until(() => source.studyState(studyUid).failed === 1 && source.news.some((n) => n.failed && n.failed.has(single.sop)));
 });
 
+test("a corrected rescale in the host's header changes no number: that is the file's alone", async () => {
+  for (const isFirst of [true, false]) {
+    const { storage, study, studyUid, single } = K.listedStudy();
+    const correct = () => study.header(single.sop, T.corrected(single.header, { "00281052": "-1000", "00281053": "2", "0008103E": "CORRECTED" }));
+    if (isFirst) correct(); // before the file was read
+    await study.arrive(single.sop);
+    const source = openSource(storage, studyUid);
+    await source.ready;
+    assert.equal(K.middle(await K.image(source, single)), 230);
+    const content = source.contentOf(studyUid, single.sop);
+    if (!isFirst) correct();
+    const header = await K.until(async () => (await K.metadata(source, studyUid)).series.flatMap((s) => s.instances).find((i) => i.SOPInstanceUID === single.sop && i.SeriesDescription === "CORRECTED"));
+    assert.deepEqual([header.RescaleSlope, header.RescaleIntercept].map(Number), [1, 0]);
+    const { texture } = await K.image(source, single);
+    assert.deepEqual([texture.rescaleSlope, texture.rescaleIntercept], [1, 0]);
+    assert.equal(source.contentOf(studyUid, single.sop), content);
+  }
+});
+
+test("contentOf: the host's mark of an instance, another one once it is replaced, none once removed", async () => {
+  const { storage, study, studyUid, single } = K.listedStudy();
+  await study.arrive(single.sop);
+  const source = openSource(storage, studyUid);
+  await source.ready;
+  const of = () => source.contentOf(studyUid, single.sop);
+  const before = of();
+  assert.ok(before);
+  study.replace(single);
+  await K.until(() => of() !== before);
+  assert.ok(of());
+  study.remove(single.sop);
+  await K.until(() => of() === "");
+  assert.equal(source.contentOf(studyUid, "9.9"), "");
+  assert.equal(source.contentOf("9.9", single.sop), "");
+});
+
 test("what the host refuses, what is damaged, what the host tries again itself and what has another patient ID can't be tried again from here", async () => {
   const { storage, study, studyUid, single, stack, objects } = K.listedStudy();
   const source = openSource(storage, studyUid);
