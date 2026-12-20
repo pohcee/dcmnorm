@@ -589,14 +589,14 @@ test("remote-capable source drives gated paths", async (t) => {
     const inner = await openWasm();
     const remote = new FakeRemoteSource(inner, { without: ["mprVolumeTexture"] });
     remote._reformat = async () => {
-      throw new Error("render-server went away");
+      throw new Error("the source went away");
     };
     const statuses = [];
     const { pane } = await loadPane(remote, { seriesNumber: 6, mpr: true, statuses });
     assert.equal(await pane.mprController.activate("sagittal"), false);
     assert.equal(pane.mprController.active, false);
     assert.equal(pane.mprController.constructor.isMprAvailable(pane.selectedSeries, pane.findInstanceMetadataBySop), true);
-    assert.match(statuses.at(-1), /^MPR could not load this series' volume: render-server went away/);
+    assert.match(statuses.at(-1), /^MPR could not load this series' volume: the source went away/);
     inner.close();
   });
 
@@ -617,7 +617,7 @@ test("remote-capable source drives gated paths", async (t) => {
     assert.ok(!pane.$root.hasClass("mpr-awaiting-plane"), "the next series is not hidden");
     assert.equal(pane.mprController.buildingVolume, false);
     const before = statuses.length;
-    fail(new Error("render-server went away"));
+    fail(new Error("the source went away"));
     await activating;
     assert.deepEqual(statuses.slice(before), [], "nothing reported against the new series");
     inner.close();
@@ -632,7 +632,7 @@ test("remote-capable source drives gated paths", async (t) => {
     let failNext = false;
     remote._reformat = async (payload) => {
       if (gate) await gate;
-      if (failNext) throw new Error("render-server went away");
+      if (failNext) throw new Error("the source went away");
       return reformat(payload);
     };
     const statuses = [];
@@ -653,7 +653,7 @@ test("remote-capable source drives gated paths", async (t) => {
     m.setView("coronal");
     for (let i = 0; i < 200 && m.active; i += 1) await new Promise((r) => setTimeout(r, 5));
     assert.equal(m.active, false, "back to the stack");
-    assert.match(statuses.at(-1), /render-server went away/);
+    assert.match(statuses.at(-1), /the source went away/);
     inner.close();
   });
 
@@ -909,7 +909,7 @@ test("remote-capable source drives gated paths", async (t) => {
     let loads = 0;
     m._loadGpuVolume = async () => {
       loads += 1;
-      throw new Error("render-server went away");
+      throw new Error("the source went away");
     };
     m._drawGpuPlane();
     for (let i = 0; i < 5; i += 1) await tick();

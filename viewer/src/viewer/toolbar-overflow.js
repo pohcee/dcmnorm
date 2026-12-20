@@ -1,5 +1,5 @@
 /**
- * ToolbarOverflow (docs/workstation-architecture.md "Toolbar") - keeps #patient-info-bar on one row. When the
+ * ToolbarOverflow - keeps #patient-info-bar on one row. When the
  * patient details, the Documents button and the tools do not fit, the tools go into the "More tools" menu at the end of
  * the row, lowest priority first; then a long name is cut; then the patient details get a row of their own, which the
  * fields other than name and ID leave when it is too short for all; then the ID gets a line of its own. The name (its

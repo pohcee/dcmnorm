@@ -1,5 +1,5 @@
 /**
- * ViewportContextMenu (docs/workstation-architecture.md "Pane maximize and context menu") - the right-click
+ * ViewportContextMenu - the right-click
  * menu of a viewport pane: the tools, Measure and Transform submenus, Auto W/L, Reset view, Tiles (tile mode's grid),
  * key image, MPR, Maximize / Restore layout, Metadata and Save image.
  *
@@ -26,7 +26,7 @@
  * reset window, hide/show, remove). Each is a pure builder too (windowLevelItems, zoomItems, navigationItems,
  * linkItems) over the same state, and acts through the same controller methods and toolbar controls.
  *
- * Three surfaces (docs/workstation-architecture.md "Three surfaces"): every per-pane setting is reachable from
+ * Three surfaces: every per-pane setting is reachable from
  * the toolbar, this menu and the pane's HUD. The MPR / 3D settings are mprItems: the image line of an MPR or 3D pane
  * opens them (open({ only: "mpr" }), with the rotate tool and the link group), this menu has them as its
  * "MPR / 3D" submenu, the toolbar's MPR / 3D panel has the same controls; all three call the same ViewportController

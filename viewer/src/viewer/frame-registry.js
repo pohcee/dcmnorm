@@ -13,7 +13,7 @@
  *     always one frame). Two panes in one frame need no edge: identity.
  *
  * Edge sources, strongest first (FR_SOURCE_RANK): a DICOM REG object in the study ("dicom-reg"), a reader's manual
- * adjustment ("manual"), an accepted rigid 6-DOF result ("rigid", dcmnorm on render-server), an explicit capture
+ * adjustment ("manual"), an accepted rigid 6-DOF result ("rigid", registration-match.js), an explicit capture
  * ("captured": the panes' positions taken as corresponding), the automatic estimate ("auto"). setEdge never lets a
  * weaker source replace a stronger one unless forced (an explicit reader action). Where an edge came from and who made it
  * is kept on the edge (`stored`, `meta`) for the pane HUD.

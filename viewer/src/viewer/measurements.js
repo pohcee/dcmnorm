@@ -1,5 +1,5 @@
 /**
- * Measurement and annotation toolkit (part 1, plan task R3-01; docs/diagnostic-reporting.md 10.2).
+ * Measurement and annotation toolkit.
  *
  * Tools: length, angle, Cobb angle, ellipse / rectangle / freehand ROI (area + pixel statistics), arrow, text.
  * Every pane has one untransformed SVG overlay (.viewer-measurements) drawn in the pane's CSS pixels; shapes are

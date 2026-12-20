@@ -1,6 +1,5 @@
 /**
- * Measurements as working copies and as GSPS (part 2, plan task R3-02; docs/diagnostic-reporting.md 10.2, 11.3,
- * section 22). Every change of the user's own records is handed to the save hook,
+ * Measurements as working copies and as GSPS. Every change of the user's own records is handed to the save hook,
  * DVHooks.onMeasurementsChanged(records) (src/viewer/hooks.js; study-save.js listens to keep the draft, and a host may too),
  * as the working-set records workspaceRecords returns. Stored as one Grayscale Softcopy Presentation State per image series
  * (src/viewer/study-save.js, through the sink). MPR records stay working copies (a GSPS cannot point at a reformatted plane).

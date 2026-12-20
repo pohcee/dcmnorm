@@ -1,5 +1,5 @@
 /**
- * PaneRegistration (docs/workstation-architecture.md "Cross-pane linking" / "Registration") - fills the frame
+ * PaneRegistration - fills the frame
  * graph (frame-registry.js) that PaneLinkController links panes through, and shows each pane's registration state in
  * its HUD. Owned by PaneLinkController as `registration`; one per ViewportGrid.
  *
@@ -1322,7 +1322,7 @@ class PaneRegistration {
     });
   }
 
-  // "Save registration to study": store the pair first when needed, then the REG through the edge. One store per pair at
+  // "Save registration to study": store the pair first when needed, then the REG through the sink. One store per pair at
   // a time. Through the session's sink the saved REG joins the study and is read back as the pair's (own) edge.
   async saveToStudy(controller) {
     const panes = this._panes();

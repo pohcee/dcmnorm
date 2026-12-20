@@ -1,5 +1,5 @@
 /**
- * View-state serialisation for report smart references (docs/diagnostic-reporting.md 10.2; task R1-08).
+ * View-state serialisation for a report's smart references.
  * Pure: no DOM, no viewer globals. ViewportController.getViewState/applyViewState and the report adapter
  * (a report adapter) call these; the node tests exercise them directly.
  *
@@ -215,7 +215,7 @@
   }
 
   /**
-   * One smart reference (10.2) from what a pane shows. Only members SBR-1 allows are emitted; anything that would not
+   * One smart reference from what a pane shows. Only members SBR-1 allows are emitted; anything that would not
    * validate (a non-UID, a non-integer number) is dropped rather than sent.
    *   kind: "instance" | "frame" | "series" | "kos" | "snapshot" | ... (default: from frameCount/sop)
    *   frameIndex: 0-based (emitted 1-based as `frame`), frameCount: the instance's frames
@@ -240,7 +240,7 @@
     return ref;
   }
 
-  // `?ref=<reportId>:<refId>` (10.2: the worklist report dialog opens the viewer at a reference). Accepts the raw
+  // `?ref=<reportId>:<refId>` (a page that opens the viewer at a reference). Accepts the raw
   // value, a search string ("?a=1&ref=..."), or URLSearchParams. -> {reportId, refId} | null
   function parseRefParam(input) {
     let raw = input;
@@ -286,7 +286,7 @@
     return found;
   }
 
-  // The PNG size for a pane of cssWidth x cssHeight at devicePixelRatio, capped at maxDim on the long side (10.3).
+  // The PNG size for a pane of cssWidth x cssHeight at devicePixelRatio, capped at maxDim on the long side.
   function snapshotScale(cssWidth, cssHeight, devicePixelRatio, maxDim = 2048) {
     const dpr = isFiniteNumber(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1;
     const longSide = Math.max(1, Number(cssWidth) || 1, Number(cssHeight) || 1);

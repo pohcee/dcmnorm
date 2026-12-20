@@ -11,7 +11,7 @@ const require = (name) => {
 };
 
 (function (module, exports, require) {
-// viewer-core: the rendering decisions render-server and the browser viewer share (study metadata shape,
+// viewer-core: the rendering decisions that the viewer and a server of a host can share (study metadata shape,
 // default window, texture rules). Pure and isomorphic; see study-metadata.js and texture-rules.js.
 const studyMetadata = require("./study-metadata.js");
 const textureRules = require("./texture-rules.js");

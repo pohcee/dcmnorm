@@ -5,8 +5,8 @@ const { test, expect } = require("./fixtures");
 const { repoFile, openFolder, openFiles } = require("./write-helpers");
 
 // The local viewer (docs/viewer.md): app/index.html opens studies from files on
-// this computer with dcmnorm-wasm (WasmSource), with no sign-in, no API, no render-server and no network. The page is
-// served by the harness's static origin like every other page; the API and render-server of the run are never used.
+// this computer with dcmnorm-wasm (WasmSource), with no sign-in, no server and no network. The page is
+// served by the harness's static origin like every other page.
 // The files are synthetic (test/fixtures.mjs makeViewerFixtures): patient SYN-A (study A1: CTs, a
 // multi-frame MR, an RGB US, an MPEG-2 video, a PDF and a 12-slice CT phantom; prior study A2) and patient SYN-B, a
 // DICOMDIR listing only some files, viewer program files and a truncated file.
@@ -114,7 +114,6 @@ function expectOnlySelf(requests) {
   const origin = new URL(WEB()).origin;
   const outside = requests.filter((u) => !/^(blob|data):/.test(u) && new URL(u).origin !== origin);
   expect(outside, "requests that left the static origin").toEqual([]);
-  expect(requests.filter((u) => /:8888\/|:8890\/|\/api\/v1\/|\/render\/v1\//.test(u)), "API / render-server requests").toEqual([]);
 }
 
 test.describe("local viewer", () => {
@@ -136,11 +135,11 @@ test.describe("local viewer", () => {
     await expect(page.locator("#local-help-link")).toBeVisible();
     await expect(page.locator("#local-help-link")).toHaveAttribute("href", "https://github.com/pohcee/dcmnorm/blob/main/docs/viewer.md");
     await expect(page.locator("#local-help-link")).toHaveAttribute("target", "_blank");
-    // No portal navigation, no sign-in.
+    // No other pages to go to, no sign-in.
     await expect(page.locator("#nav-studies-link")).toHaveCount(0);
     await expect(page.locator("#perform-logout")).toHaveCount(0);
     expect(await page.evaluate(() => window.DV_MODE)).toBe("local");
-    // No server code at all: no API or render-server host, no request helper, no render socket.
+    // No code that asks a server for anything.
     expect(await page.evaluate(() => ["getApiHost", "getRenderWsHost", "request", "RenderSocket"].filter((name) => name in window))).toEqual([]);
     // Memory-only caches: no OPFS / IndexedDB pool.
     expect(await page.evaluate(() => [DV.opfsCache, DV.opfsVolumeCache, DV.opfsThumbnailCache].every((c) => c.memoryOnly === true))).toBe(true);

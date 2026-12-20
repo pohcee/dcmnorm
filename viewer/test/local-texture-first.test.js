@@ -2,7 +2,7 @@
 // Run: cd viewer && node --test test/local-texture-first.test.js   a source holding the study's files (the local viewer's
 // WasmSource, capability `textureFirst`) has each stored image drawn from its texture as the first and only paint - no
 // lossy studies.render first, no settle upgrade after, no lossy prefetch; the render action only where the texture
-// can't be drawn. Any other source (the cloud's) keeps the lossy-first strategy unchanged.
+// can't be drawn. Any other source (a remote one) keeps the lossy-first strategy unchanged.
 const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");
@@ -176,7 +176,7 @@ test("textureFirst: a texture that fails is rendered with the render action (onc
   assert.deepStrictEqual(timers, []);
 });
 
-test("textureFirst: an image the GPU tier doesn't draw (an overlay plane) is rendered, as in the cloud", async () => {
+test("textureFirst: an image the GPU tier doesn't draw (an overlay plane) is rendered, as with a remote source", async () => {
   const { pane, src, textures, upgrades } = await loadPane({ overlay: true });
   await pane._renderCurrentSeriesImage();
   assert.strictEqual(src.renders().length, 1);
@@ -184,7 +184,7 @@ test("textureFirst: an image the GPU tier doesn't draw (an overlay plane) is ren
   assert.deepStrictEqual(upgrades, []);
 });
 
-test("cloud (remote source, or one without can()): unchanged - lossy render first, then the GPU upgrade", async () => {
+test("a remote source, or one without can(): lossy render first, then the GPU upgrade", async () => {
   for (const kind of ["remote", "bare"]) {
     const { pane, src, timers, upgrades, textures, scrollTo } = await loadPane({ kind });
     await pane._renderCurrentSeriesImage();

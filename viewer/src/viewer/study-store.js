@@ -171,23 +171,22 @@ function getSeriesRank(seriesInfo) {
   return 6;
 }
 
-// Server codes meaning "these images can never share one frame-stack texture" (render-server's
-// exportFrameStackTexture): permanent, so the series goes to per-image textures and never asks again.
+// A source's codes meaning "these images can never share one frame-stack texture": permanent, so
+// the series goes to per-image textures and never asks again.
 // LOCAL_FILE_TOO_LARGE: the local source's stack export would read a file whole past its bound (each image then
 // decodes frame by frame).
 const STACK_UNSUPPORTED_CODES = new Set(["FRAME_DIMENSION_MISMATCH", "FRAME_STACK_MIXED", "COLOR_PASSTHROUGH_ELIGIBLE", "LOCAL_FILE_TOO_LARGE"]);
 
 // True when a multi-image series can be one frame-stack texture: every image shares Rows/Columns,
 // none carries a burned-in overlay or is JPEG-Baseline color (those stay on the passthrough/server
-// path by design), and color isn't mixed with grayscale - the same rules render-server's
-// exportFrameStackTexture enforces, checked from metadata so an ineligible series goes straight to
+// path by design), and color isn't mixed with grayscale - the same rules a source
+// enforces (viewer-core's), checked from metadata so an ineligible series goes straight to
 // per-image textures instead of paying for (and retrying) a request that's bound to be refused.
-// Frame stack size limits, in step with render-server's ws/study-service.js (a unit test
-// reads both): FRAME_STACK_DEFAULT_BYTES = its DEFAULT_MAX_FRAME_STACK_BYTES (what it allows a
-// request with no maxStackBytes, and this workstation's limit on an integrated, software or
-// unknown GPU), FRAME_STACK_CEILING_BYTES = its MAX_FRAME_STACK_BYTES_CEILING (never more,
-// whatever the workstation). Over the limit the server answers GPU_VOLUME_TOO_LARGE, so the viewer
-// decides it from metadata and never asks.
+// Frame stack size limits, in step with viewer-core's texture-rules.js: FRAME_STACK_DEFAULT_BYTES =
+// its DEFAULT_MAX_FRAME_STACK_BYTES (what a source allows a request with no maxStackBytes, and this
+// workstation's limit on an integrated, software or unknown GPU), FRAME_STACK_CEILING_BYTES = its
+// MAX_FRAME_STACK_BYTES_CEILING (never more, whatever the workstation). Over the limit the source
+// answers GPU_VOLUME_TOO_LARGE, so the viewer decides it from metadata and never asks.
 const FRAME_STACK_DEFAULT_BYTES = 768 * 1024 * 1024;
 const FRAME_STACK_CEILING_BYTES = 2 * 1024 * 1024 * 1024;
 const GPU_MAX_STACK_OVERRIDE_KEY = "dv-gpu-max-stack-mb";
@@ -211,7 +210,7 @@ function classifyGpuRenderer(renderer) {
 
 // Whether a study source holds the study's files (the capability `textureFirst`: the local viewer's WasmSource),
 // so the viewer draws each stored image from its texture as the first and only paint: no lossy render before it, no
-// lossy prefetch. Never assumed - a source without can() (the cloud's RenderSocket in a test) says no.
+// lossy prefetch. Never assumed - a source without can() says no.
 function studySourceDrawsStoredImage(source) {
   return !!(source && typeof source.can === "function" && source.can("textureFirst"));
 }
@@ -254,7 +253,7 @@ function resetGpuMaxStackBytes() {
 }
 
 // Bytes a colour pixel of a stack layer takes from the source: its own colorTextureBytesPerPixel
-// (the local WasmSource's RGBA8: 4), else render-server's RGB8 (3).
+// (the local WasmSource's RGBA8: 4), else RGB8's 3.
 function stackColorBytesPerPixel(source = stackSlabSource) {
   const n = Number(source && source.colorTextureBytesPerPixel);
   return n > 0 ? n : 3;
@@ -279,18 +278,17 @@ function instanceFrameStackExceedsLimit(raw, frameCount) {
 }
 
 // ---- Frame stacks in slabs ----
-// A stack over this workstation's limit used to go per frame / per image (~170 studies.imageTexture
-// requests for a DBT object, lossless at 50-71 s). When render-server's ready frame offers slabs
-// (RenderSocket.stackSlabBytes / stackSlabMinBytes), such a stack - and any stack of at least
-// stackSlabMinBytes, whose whole build took 14-16 s - is asked for in slabs instead: runs of
+// Where the source offers slabs (its stackSlabBytes / stackSlabMinBytes), a stack over this workstation's
+// limit - which would otherwise take a request for every frame or image - and any stack of at least
+// stackSlabMinBytes, whose whole build keeps the reader waiting, is asked for in slabs instead: runs of
 // slabFrames layers (studies.imageStackTexture frameStart + frameCount), the slab of the layer on
 // screen first, each shown as it lands (gpu-volume-renderer.js GpuSlabLayerReader). Within the
 // limit the GPU holds the whole stack ("full"); over it only a window of layers around the one on
 // screen ("window", half the limit, at least one slab). Each slab is its own browser-cache entry
-// (getGpuStackSlabCacheKey). A server that doesn't offer slabs: as before.
+// (getGpuStackSlabCacheKey). A source that doesn't offer slabs: the whole stack, or per frame / image over the limit.
 let stackSlabSource = null;
 
-// The render socket's slab offer, null when it makes none (an older render-server, DV_STACK_SLABS=0).
+// The source's slab offer, null when it makes none.
 function stackSlabSettings() {
   const socket = stackSlabSource;
   const slabBytes = Number(socket && socket.stackSlabBytes) || 0;
@@ -737,7 +735,7 @@ function buildSeriesEntry(metadata, series, sIndex, partInstances, allImageCount
     : (pdfInstances[0] || srInstances[0] || kosInstances[0] || prInstances[0] || instances[0] || null);
 
   // Tags for src/viewer/hanging-protocol.js, as read from the instance this entry opens on: series-level
-  // values are just one file's (render-server's buildStudyMetadata spreads a representative row), and a
+  // values are just one file's (viewer-core's buildStudyMetadata spreads a representative row), and a
   // virtual part may hold different objects from that row. Unprocessed apart from orientation; null when absent.
   const rawInstances = series.instances || [];
   const openingRecord = representative ? rawInstances.find((inst) => inst.SOPInstanceUID === representative.sopInstanceUID) : null;
@@ -1725,10 +1723,10 @@ class StudyStore {
   //   no seriesImageCache/thumbnailCache growth), and runQueue/runLosslessQueue never start on
   //   their own - the warmer drives the queues with drainHeadless(), one task at a time per lane,
   //   so it can stop between any two tasks.
-  // - priority: render-server work-scheduler class for every request (e.g. "background"), in
+  // - priority: the priority class for every request (e.g. "background"), in
   //   place of the per-task defaults.
   // - viewportSize: () => {width, height} for lossy renders, in place of the global
-  //   getViewportSize() (the viewer's primary pane; absent on the worklist).
+  //   getViewportSize() (the viewer's primary pane; a page without panes has none).
   constructor(source, options = {}) {
     this.source = source;
     // Whose ready frame says whether frame stacks come in slabs (stackSlabSettings).
@@ -1942,9 +1940,8 @@ class StudyStore {
   // loadTriggeredAt (performance.now() at whatever user action caused this call - thumbnail
   // click, accordion expand, or initial page load, optional) is only used to compute entry.initMs
   // below; it's ignored on a dedup hit (the fetch, and thus its Init time, already happened).
-  // options.coldStart: ask render-server to evict the study from its caches first, so the load is
-  // measured cold - benchmark runs only (viewer.html's `coldstart` URL param); the server honors
-  // it for admin sessions only.
+  // options.coldStart: ask the source to drop the study from its caches first, so the load is
+  // measured cold - benchmark runs only (the `coldstart` URL parameter). A source may ignore it.
   getOrLoadStudy(studyInstanceUID, loadTriggeredAt, { coldStart = false } = {}) {
     const existing = this.entries.get(studyInstanceUID);
     if (existing) return existing.loadPromise;
@@ -1973,10 +1970,10 @@ class StudyStore {
     // panel's Init segment (see _buildTimingHtmlForEntry). null when the caller has no such
     // timestamp (e.g. ViewportGrid's auto-populate-additional-pane path).
     entry.initMs = loadTriggeredAt != null ? Math.max(0, Math.round(metadataRequestedAt - loadTriggeredAt)) : null;
-    // The warmer's priority ("background") tells render-server this load is a warm, so a viewer joining it can say so.
+    // The warmer's priority ("background") tells the source that nobody waits for this load.
     entry.loadPromise = this.source.wsRequest("studies.metadata", { studyInstanceUID, ...(coldStart ? { coldStart: true } : {}), ...(this.priorityClass ? { priority: this.priorityClass } : {}) })
       .then(async (response) => {
-        // Storage v2: a replaced instance keeps its SOP UID, so outdated pixels go before any are read.
+        // A replaced instance keeps its SOP UID, so outdated pixels go before any are read.
         if (response.studyVersion && typeof dvBrowserCache !== "undefined") await dvBrowserCache.applyStudyVersion(studyInstanceUID, response.studyVersion);
         return response;
       })
@@ -1985,13 +1982,12 @@ class StudyStore {
         entry.seriesList = buildSeriesList(entry.metadata);
         entry.loaded = true;
         // Round-trip time for the whole studies.metadata request, as observed by the viewer -
-        // includes network latency plus whatever the server did (GCS retrieval + decompression
-        // on a cold fetch, or just a cache lookup), unlike retrieveMs/decompressMs below which
+        // includes network latency plus whatever the source did (getting and unpacking the
+        // study on a cold fetch, or just a cache lookup), unlike retrieveMs/decompressMs below which
         // are server-side-only and only present on a cold fetch.
         entry.metadataMs = Math.round(performance.now() - metadataRequestedAt);
         // Only present when this request actually retrieved+decompressed the study archive (a
-        // cold fetch) - see study-service.js's _buildMetadataFromGCS. Absent on a cache hit or
-        // when the study was already extracted on disk.
+        // cold fetch). Absent when the source had it already.
         entry.retrieveMs = response.retrieveMs ?? null;
         entry.decompressMs = response.decompressMs ?? null;
         // Viewer session metrics only (a host's ViewerMetrics): server-side parse tail of a cold load
@@ -2000,9 +1996,9 @@ class StudyStore {
         entry.fromCache = !!response.fromCache;
         entry.parseMs = response.parseMs ?? null;
         entry.archiveBytes = response.archiveBytes ?? null;
-        // this open joined a load already running on render-server ("warm" | "open" | "internal": who started it).
+        // this open joined a load that the source was already running ("warm" | "open" | "internal": who started it).
         entry.joinedLoad = response.joinedLoad || null;
-        // instances render-server couldn't read ({sopInstanceUID, reason}); the study opened without them.
+        // instances the source couldn't read ({sopInstanceUID, reason}); the study opened without them.
         entry.unreadable = Array.isArray(response.unreadable) ? response.unreadable : [];
         if (entry.unreadable.length > 0 && typeof document !== "undefined" && typeof CustomEvent === "function") {
           document.dispatchEvent(new CustomEvent("sb:study-unreadable", { detail: { studyInstanceUID, unreadable: entry.unreadable } }));
@@ -2256,7 +2252,7 @@ class StudyStore {
   }
 
   // Called from mpr-controller.js's _requestReformat when a reformat response reports
-  // volumeBuilt (see study-service.js's getOrBuildVolume/reformatPlane) - i.e. a fresh
+  // volumeBuilt - i.e. a fresh
   // server-side volume build just happened for this series, as opposed to reusing an
   // already-resident one.
   setSeriesVolumeBuilt(seriesInfo, volumeBuildMs) {
@@ -2780,7 +2776,7 @@ class StudyStore {
 
   // The server will never build this series' shared stack: a STACK_UNSUPPORTED_CODES refusal, or
   // GPU_VOLUME_TOO_LARGE (a MAMMOMAT tomosynthesis series of 70-100 full-field slices is over
-  // study-service.js's MAX_FRAME_STACK_BYTES). Never asked for again (losslessUnavailableKeys, and
+  // the limit). Never asked for again (losslessUnavailableKeys, and
   // stackEligible = false so panes go straight to single frames), and every image is queued as its
   // own lossless texture instead. Shared by the background queue and ViewportController.
   markSeriesStackUnavailable(entry, seriesInfo, seriesIndex) {
@@ -2859,8 +2855,8 @@ class StudyStore {
 
   // Reactive fallback for a multiframe instance (cine/tomosynthesis) whose own "stack-instance"
   // task failed with GPU_VOLUME_TOO_LARGE (see _runLosslessTask's catch handler) - packing every
-  // one of its frames into a single texture array exceeded the server's size ceiling
-  // (MAX_FRAME_STACK_BYTES, study-service.js), so there's no one shared asset that can ever cover
+  // one of its frames into a single texture array exceeded the stack size
+  // limit, so there's no one shared asset that can ever cover
   // this instance. Queues each frame for its own independent single-frame texture instead (the
   // same "frame" task type/kind enqueueSeriesForLosslessPrefetch already uses for a genuinely
   // single-frame instance, just with a real per-frame frameIndex instead of the implicit 0), so
@@ -2959,7 +2955,7 @@ class StudyStore {
   }
 
   // Slab `index` of a slab stack -> {texture, dataBytes} (uncompressed, decoded as every
-  // stack is before it is cached): from the browser cache, else from render-server (deduped with the
+  // stack is before it is cached): from the browser cache, else from the source (deduped with the
   // queue and other panes, written to the cache). null with cacheOnly when it isn't cached.
   async fetchStackSlab(entry, kind, instanceInfo, seriesInfo, plan, index, { priority = null, cacheOnly = false } = {}) {
     const range = stackSlabRange(plan, index);
@@ -3047,7 +3043,7 @@ class StudyStore {
     else this.markSeriesStackUnavailable(entry, seriesInfo, index);
   }
 
-  // Server work-scheduler class for a background lossless task (render-server ws/work-scheduler.js):
+  // The priority class of a background lossless task:
   // a series some pane is showing - any pane, a prior's too - gets "texture", ahead of lossy
   // prefetch, since its one texture supersedes every lossy frame of it; everything else
   // "background", after all other work.
@@ -3126,7 +3122,7 @@ class StudyStore {
             seriesInstanceUID: task.seriesInfo.seriesInstanceUID,
             sopInstanceUIDs: getSeriesImageInstances(task.seriesInfo).map((image) => image.sopInstanceUID),
             priority: this._losslessPriority(task),
-            // This workstation's limit; an older render-server ignores it and keeps 768 MiB.
+            // This workstation's limit.
             maxStackBytes: gpuMaxStackBytes(),
           };
       await this.dedupedGpuFetch(
@@ -3201,7 +3197,7 @@ class StudyStore {
         this._markSlabStackUnavailable(task.studyEntry, task.stackKind, task.instanceInfo, task.seriesInfo, task.seriesIndex, task.imageIndex);
         return;
       }
-      // VOLUME_UNSUPPORTED (render-server's tagVolumeError): the server
+      // VOLUME_UNSUPPORTED: the source
       // can never build this series into a volume (slice geometry its metadata didn't reveal).
       // Permanent - same treatment as the stack failures below: never retry it, and send the
       // series down the frame-stack / per-image tiers instead of leaving it on lossy JPEGs.
@@ -3209,7 +3205,7 @@ class StudyStore {
         this.markVolumeUnsupported(task.studyEntry, task.seriesInfo, task.seriesIndex);
         return;
       }
-      // FRAME_DIMENSION_MISMATCH (see study-service.js's exportFrameStackTexture) is permanent,
+      // FRAME_DIMENSION_MISMATCH is permanent,
       // not transient - this series' images will never share one texture array, so retrying the
       // same stack fetch on every future enqueueSeriesForLosslessPrefetch call would just fail
       // the same way forever. Recorded as unavailable (see losslessUnavailableKeys's own doc) and
@@ -3226,7 +3222,7 @@ class StudyStore {
         this.losslessUnavailableKeys.add(task.cacheKey);
         return;
       }
-      // GPU_VOLUME_TOO_LARGE (see study-service.js's MAX_FRAME_STACK_BYTES) on a "stack-instance"
+      // GPU_VOLUME_TOO_LARGE on a "stack-instance"
       // task is the multiframe counterpart of the FRAME_DIMENSION_MISMATCH case above - this one
       // instance's frames will never fit in a single texture array, permanent for as long as the
       // instance itself doesn't change, so retrying the same oversized stack fetch on every future
@@ -3303,8 +3299,8 @@ class StudyStore {
   // One background lane takes the rest: the lead study's next series as soon as nothing on screen
   // waits, everything else only once the viewer has been idle LOSSLESS_IDLE_MS (nothing on screen
   // queued or in flight, no pane render waiting). When the on-screen series change, every texture
-  // still coming for a series that left the screen (other than the next one) is cancelled -
-  // render-server drops it queued, stops it running and sends no body - and the queue's tasks go
+  // still coming for a series that left the screen (other than the next one) is cancelled
+  // - studies.cancel: the source drops or stops it, and nothing comes of it - and the queue's tasks go
   // back in the queue.
 
   // "<studyUID>|<seriesIndex>" of every series a pane shows (ViewportGrid._recomputeStudyVisibility:
@@ -3547,9 +3543,8 @@ class StudyStore {
     const { ref, seriesInfo } = task;
     // A PR-windowed reference is a different rendering of the same image than that image's own
     // plain thumbnail (or another PR's), so it can't share the OPFS cache slot keyed only by
-    // (study, series, sop, frame) - skip persistent caching for it and rely on the server's own
-    // per-window render cache instead (studies_render/study-service.js both key their cache by
-    // window too, so a repeat request is still cheap).
+    // (study, series, sop, frame) - skip persistent caching for it and ask the source each
+    // time instead.
     const windowed = ref.windowCenter != null && ref.windowWidth != null;
     this.setThumbnailInFlight(seriesInfo, true);
     try {
@@ -3661,7 +3656,7 @@ class StudyStore {
       this.markInstanceFrameCached(instanceInfo, task.frameIndex);
       return;
     }
-    // Same for a lossless texture already in the browser cache (the worklist warmer stores lossless only): the
+    // Same for a lossless texture already in the browser cache (a warmer may store lossless only): the
     // pane draws from it, so a lossy JPEG would be a server render for nothing.
     if (task.windowCenter == null && this._losslessCachedForImage(task, seriesInfo)) {
       this.markInstanceFrameCached(instanceInfo, task.frameIndex);

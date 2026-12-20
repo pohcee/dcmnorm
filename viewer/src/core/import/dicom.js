@@ -1,6 +1,6 @@
-// The import engine's DICOM work (docs/browser-built-ingest.md "Browser modules"): dcmnorm-wasm's typed dataset API
+// The import engine's DICOM work: dcmnorm-wasm's typed dataset API
 // over synchronous random-access sources, the header edit the server decided (`edits`), the splice that keeps Pixel Data
-// untouched, and each instance's header line `dicom` as the edge writes it.
+// untouched, and each instance's header line `dicom` (lineDicom).
 //
 // Nothing here touches the DOM, OPFS or FileReaderSync: a source is `{size, read(offset, length)}` (worker.js makes them over
 // Blobs with FileReaderSync; the Node tests over Buffers), so the same code runs in the worker and under `node --test`.
@@ -17,7 +17,7 @@ const PIXEL_DATA = 0x7fe00010;
 // A file that can't be spliced (deflated, no File Meta, no Pixel Data) is read and written whole: up to this size.
 export const WHOLE_FILE_MAX_BYTES = 256 * 1024 * 1024;
 
-// The VR of each attribute the server's `edits.set` can hold (shared-server/imports/reconcile.js EDIT_VR).
+// The VR of each attribute that `edits.set` can hold.
 export const EDIT_VR = Object.freeze({
   "00080020": "DA",
   "00080030": "TM",
@@ -174,8 +174,7 @@ export function strs(elements, tag) {
 
 /**
  * An element's whole value as one string, several values joined by a backslash (a PN as dcmnorm reads it: its groups joined by
- * "="): the server's flat form of a header line's value (shared-server ingest.js flatValueOf). The values a study is declared
- * with use it, so a multi-valued Patient ID or name compares whole on both sides and with what ingest stores.
+ * "="). The values a study is declared with use it, so a multi-valued Patient ID or name compares whole.
  */
 export function flat(elements, tag) {
   const e = element(elements, tag);
@@ -365,10 +364,10 @@ export function encapsulatedLength(source, offset) {
 }
 
 /**
- * The header line's `dicom` for an instance readable through `source` (the edited bytes): dcmnorm DICOM JSON with the edge's
+ * The header line's `dicom` for an instance readable through `source` (the edited bytes): dcmnorm DICOM JSON with the
  * options (`format: standard, keyStyle: hex, bulkData: uri, omitKeywordVm`, file meta included), offsets in BulkDataURI
  * relative to the instance, then header-format's cleanDicom (no Keyword/VM, no InlineBinary over 1 KB). A deflated instance
- * gets its bulk values inline (their offsets are in the inflated stream), as the edge's dropBulkDataUris leaves it.
+ * gets its bulk values inline (their offsets would be in the inflated stream, not in the file).
  */
 export function lineDicom(doc, source) {
   const deflated = (doc.transferSyntaxUid || "").trim() === DEFLATED;
@@ -416,7 +415,7 @@ export function editInstance({ source, readWhole, edits }) {
   applyEdits(full, edits);
   const out = wasm.datasetWrite(full, { bulkDataSource: bytes });
   const edited = bytesSource(out);
-  // A deflated file is read whole (its bulk values inline, as the edge's line has them); any other up to Pixel Data.
+  // A deflated file is read whole (its bulk values inline); any other up to Pixel Data.
   const deflated = (full.transferSyntaxUid || "").trim() === DEFLATED;
   const back = deflated ? wasm.datasetRead(out, { loadBulkData: true }) : wasm.datasetRead(out, { untilPixelData: true, loadBulkData: false });
   return { header: null, from: 0, whole: out, source: edited, doc: back, size: out.length };

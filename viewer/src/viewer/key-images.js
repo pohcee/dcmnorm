@@ -1,5 +1,5 @@
 /**
- * Key images (docs/diagnostic-reporting.md 11.4 and section 22): radiologists and technologists mark images (or
+ * Key images: radiologists and technologists mark images (or
  * single frames of a multi-frame image) of the study; every change hands the list to the save hook,
  * DVHooks.onKeyImagesChanged(list) (src/viewer/hooks.js; a no-op until a host or a later phase wires a sink), which may store
  * them in the study as a DICOM Key Object Selection (KOS).
@@ -45,8 +45,7 @@
 
   const MAX_ITEMS = 200;
 
-  // CID 7010 (the subset 11.4 offers); the titles a Key Object Selection can carry
-  // (api-server's reporting-workspace.test.js compares them).
+  // CID 7010 (a subset): the titles that a Key Object Selection can carry.
   const KOS_TITLES = Object.freeze([
     { value: "113000", meaning: "Of Interest" },
     { value: "113002", meaning: "For Referring Provider" },

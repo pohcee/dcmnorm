@@ -1,14 +1,14 @@
 /**
  * ViewportController - one instance per visible pane in the multi-viewport grid
- * (portal/viewer.html). Owns everything that used to be single-viewport globals:
+ * (viewport-grid.js). Owns everything of one viewport:
  * selected series/image/frame, zoom/pan/rotation/window-level state, Presentation
  * State resolution, multiframe playback, and the render pipeline (image/PDF/SR/
  * KOS/PR). Clones its DOM from the <template id="viewport-pane-template"> in
- * viewer.html and scopes per-pane lookups through this.$root instead of global
+ * src/shell/markup.js and scopes per-pane lookups through this.$root instead of global
  * ids, since several instances share the same markup shape at once.
  *
  * Toolbar chrome (buttons/sliders/menus) is NOT per-pane - there is exactly one
- * toolbar/tool-settings row shared by the whole grid (see viewer.html), matching
+ * toolbar/tool-settings row shared by the whole grid (src/shell/markup.js), matching
  * how radiology workstations keep per-viewport chrome to a minimal corner HUD and
  * drive everything else from a single global control surface acting on whichever
  * pane is "active" (this.isActivePane, set by ViewportGrid.setActive). Every
@@ -87,7 +87,7 @@ function vcIsColorImage(metadata) {
 }
 
 // A color instance eligible for the server's byte-for-byte JPEG-Baseline passthrough (see
-// study-service.js's renderInstance) doesn't need - and gains nothing from - the GPU texture
+// viewer-core's isColorPassthroughEligible) doesn't need - and gains nothing from - the GPU texture
 // pipeline: passthrough is strictly cheaper (zero decode) for that one case, and it's already a
 // one-shot DONE state, not a "pending upgrade." Every OTHER color instance - lossless, or
 // lossy-but-not-passthrough-eligible (JPEG Extended, JPEG2000 lossy, MPEG/H.264/HEVC video, ...) -
@@ -165,7 +165,7 @@ const VC_MODALITY_WINDOW_PRESETS = Object.freeze({
 // the displayed pixels' histogram, per image - see GpuVolumeRenderer.computeAutoWindow).
 const VC_WINDOW_LEVEL_DEFAULT_INDEX = -1;
 const VC_WINDOW_LEVEL_AUTO_INDEX = -3;
-// The image line's tooltip on a stack (portal/viewer.html has the same; an MPR / 3D pane sets its own).
+// The image line's tooltip on a stack (src/shell/markup.js has the same; an MPR / 3D pane sets its own).
 const VC_IMAGE_LINE_TITLE = "Image: scroll tool, first/last image, cine, MPR / 3D and this pane's link group";
 
 const VC_DEFAULT_WINDOW_LEVEL_BOUNDS = { centerMin: -2000, centerMax: 2000, widthMax: 4000 };
@@ -270,7 +270,7 @@ function vcComputeCropZoomPan(crop, columns, rows, boxWidth, boxHeight) {
   };
 }
 
-// --- Display rules (docs/hanging-screens.md section 7) - the geometry is src/viewer/display-geometry.js's ---
+// --- Display rules - the geometry is src/viewer/display-geometry.js's ---
 
 const VC_OPPOSITE_DIRECTION = Object.freeze({ A: "P", P: "A", R: "L", L: "R", H: "F", F: "H" });
 
@@ -533,7 +533,7 @@ class ViewportController {
   constructor({ index, studyStore, source, template, container, onSelectionChanged, onActivate, onInteraction, paneLink }) {
     this.index = index;
     this.studyStore = studyStore;
-    // The StudySource (study-source.js) every render-server request of this pane goes through.
+    // The StudySource (study-source.js) every request of this pane goes through.
     this.source = source;
     this.onSelectionChanged = onSelectionChanged || (() => {});
     this.onActivate = onActivate || (() => {});
@@ -572,7 +572,7 @@ class ViewportController {
       zoom: 1, panX: 0, panY: 0, window: 1, level: 0.5,
       rotation: 0, flipH: false, flipV: false, invert: false,
     };
-    // Display rule of a hanging protocol pane (docs/hanging-screens.md section 7; see "Display rules" below):
+    // Display rule of a hanging protocol pane (see "Display rules" below):
     // the rule in force for this pane's series, or null. _pendingDisplayRule is what setDisplayRule() left for the
     // next series selection (undefined: none). displayOverridden: the reader has zoomed/panned/rotated/flipped this
     // pane since the rule was applied, so it is not re-applied until the next series or a Reset.
@@ -768,7 +768,7 @@ class ViewportController {
   }
 
   // Enables/disables the shared toolbar's Series/Instance/Frame stepper buttons (#btn-nav-group
-  // in viewer.html) to reflect whether there's actually somewhere to go at each level for the
+  // in src/shell/markup.js) to reflect whether there's actually somewhere to go at each level for the
   // CURRENT selection - e.g. "next Instance" stays disabled on a series with only one image, or
   // "next Series" on the last series in the study. Unlike most of the rest of the toolbar (which
   // shows/hides by content kind), these buttons are always relevant enough to stay visible and
@@ -2351,8 +2351,7 @@ class ViewportController {
   // ---- MPR / 3D settings ----
   // One method per setting, called alike by the toolbar's MPR / 3D panel (ViewportGrid, volume-panel.js), the pane
   // menu's MPR / 3D submenu and the image line's menu (ViewportContextMenu.perform): each changes the MprController,
-  // then repaints the toolbar panel (the active pane's) and this pane's image line. docs/workstation-architecture.md
-  // "Three surfaces".
+  // then repaints the toolbar panel (the active pane's) and this pane's image line.
 
   _afterMprSetting() {
     this._updateMprToolControls();
@@ -2715,7 +2714,7 @@ class ViewportController {
   }
 
   // Unlike the rest of the shared toolbar, the Reset View affordance lives per-pane (a small
-  // icon in the HUD's top-right corner - see viewer.html) rather than in the single toolbar row,
+  // icon in the HUD's top-right corner - see src/shell/markup.js) rather than in the single toolbar row,
   // since it's cheap to show/hide correctly per pane and doesn't need "which pane is active" to
   // make sense - so this always updates, not gated on isActivePane.
   updateResetViewButton() {
@@ -2783,7 +2782,7 @@ class ViewportController {
     this._renderMeasurements();
   }
 
-  // ---- Display rules (docs/hanging-screens.md section 7) ----
+  // ---- Display rules ----
   // A hanging protocol pane's `display` ({orient, align, size}) becomes this pane's flip/rotation/zoom/pan through
   // DVDisplayGeometry.computeView over the shown image's DICOM attributes, written into viewerImageState, so both
   // render tiers (the <img> and the GPU canvas share applyViewerImageState's transform; a GPU upgrade landing only
@@ -3153,7 +3152,7 @@ class ViewportController {
     const mode = DV.viewerConfig && DV.viewerConfig.modeOff(wanted) ? this.getDefaultToolMode() : wanted;
     this.viewerToolMode = mode;
     // Drives the per-mode cursor (see the [data-tool-cursor] rules next to .viewport-area in
-    // viewer.html) - set unconditionally, unlike the toolbar DOM writes below, since each pane
+    // app/css/viewer.css) - set unconditionally, unlike the toolbar DOM writes below, since each pane
     // keeps its own tool mode independent of which pane is currently "active" (see isActivePane)
     // and its cursor should reflect that regardless.
     this.$root.find(".viewport-area").attr("data-tool-cursor", mode);
@@ -3323,7 +3322,7 @@ class ViewportController {
   }
 
   // A load that failed because nobody is waiting for it any more: the pane's window closed, or the page is being left and
-  // the render socket failed what was in flight (RenderSocket PAGE_UNLOADING).
+  // a remote source failed what was in flight (PAGE_UNLOADING).
   _loadAbandoned(error) {
     return this._paneWindowGone() || !!(error && error.code === "PAGE_UNLOADING");
   }
@@ -3498,7 +3497,7 @@ class ViewportController {
   // Nothing else in .viewport-area is drawn: the HUD text (series description, image/frame
   // position, W/L and zoom readouts, orientation letters, the "PRIOR <date>" label, the quality
   // badge), the cross-pane crosshair overlay, the hover probe, the orientation cube, the KOS
-  // caption - none of it is image content, and the snapshot a report embeds (10.3) must not
+  // caption - none of it is image content, and the snapshot a report embeds must not
   // carry text the report's own header already states. Save Image and captureSnapshot() share it.
   // `scale` multiplies the pane's CSS size (1 = Save Image's long-standing output).
   async composeViewportImageBlob({ scale = 1 } = {}) {
@@ -3582,7 +3581,7 @@ class ViewportController {
     return { canvas, width: canvas.width, height: canvas.height };
   }
 
-  // ---- Report smart references (docs/diagnostic-reporting.md 10.2/10.3; R1-08) ----
+  // ---- Report smart references ----
   // getViewState() / applyViewState(ref) / getActiveReference() / captureSnapshot() are what the
   // report adapter builds references from and opens them with. Pure
   // serialisation lives in view-state.js (DVViewState); nothing here runs unless reporting calls it.
@@ -3594,7 +3593,7 @@ class ViewportController {
     return index >= 0 ? this.studyEntry.seriesList[index] : null;
   }
 
-  // The pane's view (10.2), or null when it shows nothing. `layout` is the grid's (the pane does
+  // The pane's view, or null when it shows nothing. `layout` is the grid's (the pane does
   // not know it); the adapter passes it.
   getViewState({ layout } = {}) {
     if (!this.studyEntry || !this.selectedSeries) return null;
@@ -4267,7 +4266,7 @@ class ViewportController {
     this.updateWindowLevelPresetToolbar();
   }
 
-  // A pane torn down while a render was in flight (layout change, a reading-station window closing)
+  // A pane torn down while a render was in flight (layout change, a window on another screen closing)
   // ends quietly: no render for a destroyed pane, and a GPU renderer disposed mid-upload (rendererDisposed)
   // is not an error for any of the callers that log a failed render.
   async renderCurrentSeriesImage(overrideWindowCenter, overrideWindowWidth) {
@@ -4297,7 +4296,7 @@ class ViewportController {
       if (this.destroyed || !this.selectedSeries || (error && error.rendererDisposed)) return;
       if (this._paneWindowGone()) return; // closed or reloading: there is nothing to draw on
       // The local viewer's WasmSource refuses a video or an over-size file with a coded error: the pane and the
-      // status bar get a plain sentence instead of the technical message. The cloud viewer's errors are unchanged.
+      // status bar get a plain sentence instead of the technical message. Another source's errors are shown as they are.
       const plain = ViewportController.localLoadFailureText(error);
       if (plain) {
         this.showLoadFailure(plain);
@@ -4902,8 +4901,8 @@ class ViewportController {
   // = nothing local to draw, caller should fall through to the lossy path); ignored by every
   // other (silent, network-fetch-eligible) caller of this method.
   // The stored image drawn directly (a `textureFirst` source: the local viewer). The first render of a series
-  // starts its shared texture (volume, or the instance's / series' frame stack) in the background, as the cloud
-  // viewer's upgrade does; that draws the image current when it lands, and every later image is drawn from it by the
+  // starts its shared texture (volume, or the instance's / series' frame stack) in the background, as the upgrade
+  // from a lossy render does; that draws the image current when it lands, and every later image is drawn from it by the
   // resident fast paths above. Until then each image is drawn from its own texture, decoded from the local file - the
   // same pixels, lossless where the file is - so nothing waits for the whole series. The pane keeps what it shows
   // (the placeholder, or the previous image) until the texture is drawn.
@@ -5053,8 +5052,7 @@ class ViewportController {
     // stacks and layer orderings).
     const frameCount = DV.getFrameCountForInstance(selected);
     if (frameCount > 1 && whole) {
-      // Same permanent-failure handling as the "series" kind just below (GPU_VOLUME_TOO_LARGE -
-      // see study-service.js's MAX_FRAME_STACK_BYTES - instead of that kind's own
+      // Same permanent-failure handling as the "series" kind just below (GPU_VOLUME_TOO_LARGE instead of that kind's own
       // FRAME_DIMENSION_MISMATCH, since a single instance's own frames are always geometrically
       // uniform): losslessUnavailableKeys (shared with the background lossless-prefetch queue,
       // see study-store.js's _enqueuePerFrameLosslessFallbackForInstance) records it once, so
@@ -5095,7 +5093,7 @@ class ViewportController {
       // A multi-image series (unlike a real MPR volume's slices) isn't guaranteed geometrically
       // consistent - two DX/CR exposures with different collimation/crop in one series is common
       // and legitimately has mismatched Rows/Columns, which a shared texture array can never
-      // cover (see study-service.js's exportFrameStackTexture doc). That's permanent, not
+      // cover. That's permanent, not
       // transient - losslessUnavailableKeys (shared with the background lossless-prefetch queue,
       // see study-store.js) records it the first time any pane/queue discovers it, so every
       // later attempt (this pane on the next image, another pane, the next settle tick) skips
@@ -5150,9 +5148,8 @@ class ViewportController {
   // _performFrameStackUpgrade's own "instance" vs "series" kinds: a multiframe instance's stack
   // is keyed and laid out by its OWN frame index; a series-wide stack is keyed by series and laid
   // out by the same display order getSeriesImageInstances always returns (matching study-store.js's
-  // instanceOrderValue sort, which is also what the server was told to pack in - see
-  // study-service.js's exportFrameStackTexture doc for why layer order is the client's
-  // responsibility, not something re-derived independently on each side).
+  // instanceOrderValue sort, which is also what the source was told to pack in: the
+  // request lists the images in this order, so it isn't derived again on the other side).
   // A stack becomes current before its layers are uploaded: a layer counts as resident
   // only once the renderer has it (isStackLayerUploaded). _resolveStackLayer is the same mapping
   // without that check, for a caller that waits for the layer (whenStackLayerUploaded).
@@ -5405,10 +5402,10 @@ class ViewportController {
     else win.setTimeout(fn, 500);
   }
 
-  // studies.imageStackTexture's two payload shapes (see study-service.js's exportFrameStackTexture
-  // doc): `sopInstanceUID` alone for a multiframe instance's own frames, `sopInstanceUIDs` (plural,
-  // an ordered array) for a non-MPR-eligible multi-image series - the server infers which case
-  // from which field is present, so this is the one place that decision is made client-side.
+  // studies.imageStackTexture's two payload shapes: `sopInstanceUID` alone for a multiframe instance's own
+  // frames, `sopInstanceUIDs` (plural, an ordered array) for a non-MPR-eligible multi-image series - the
+  // server infers which case from which field is present, so this is the one place that decision is made
+  // client-side.
   _fetchGpuStackTexture(kind, selected, seriesInfo) {
     if (kind === "instance") {
       return this.source.wsRequest("studies.imageStackTexture", {
@@ -5434,9 +5431,8 @@ class ViewportController {
    * "instance" (stack = this ONE instance's frames, keyed/laid out by frame index - the cine/
    * tomosynthesis case) or "series" (stack = every image in the series, in display order).
    * Mirrors _renderCurrentSeriesImageViaGpu's own cache-then-fetch shape. On rejection (most
-   * notably GPU_VOLUME_TOO_LARGE - the stack exceeded the server's size ceiling, see
-   * study-service.js's own doc) this simply throws, same as any other background-upgrade
-   * failure - the caller (_scheduleGpuUpgrade's own .catch, or startMultiframePlayback's own
+   * notably GPU_VOLUME_TOO_LARGE - the stack exceeded the size limit) this simply throws, same as any
+   * other background-upgrade failure - the caller (_scheduleGpuUpgrade's own .catch, or startMultiframePlayback's own
    * trigger below) already treats that as "silently stay on today's proven server-side path,"
    * never a user-visible error.
    */

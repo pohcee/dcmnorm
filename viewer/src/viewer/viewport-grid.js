@@ -1,6 +1,6 @@
 /**
- * ViewportGrid - manages the 1x1/1x2/1x3/1x4/2x2/2x4/3x3 layout of ViewportController panes for
- * portal/viewer.html, coordinating them against the shared StudyStore/SeriesPanel:
+ * ViewportGrid - manages the 1x1/1x2/1x3/1x4/2x2/2x4/3x3 layout of ViewportController panes,
+ * coordinating them against the shared StudyStore/SeriesPanel:
  *  - creates/destroys ViewportControllers as the layout changes, preserving pane 0's
  *    content across a resize (it's never destroyed, only additional panes are added
  *    or removed)
@@ -13,7 +13,7 @@
  *  - recomputes StudyStore visibility tiers across every pane + expanded accordion
  *    panel whenever any pane's selection changes, so cache/prefetch priority reflects
  *    everything currently on screen, not just a single "the" active study
- *  - drives panes on more than one container (docs/multi-monitor-viewer.md): the page's
+ *  - drives panes on more than one container: the page's
  *    own grid ("main") plus one per secondary-screen surface window (addSurface), each with its
  *    own layout. Controllers stay in ONE flat list (main's first, then each surface's in the
  *    order they were added), each tagged with its surfaceId, so the active pane, the toolbar,
@@ -22,7 +22,7 @@
  *  - maximizes one pane per surface: double-click a pane (or its right-click menu,
  *    src/viewer/viewport-context-menu.js) and it fills that surface's grid; the others are only
  *    hidden by CSS, so their series, W/L, zoom and WebGL contexts stay as they were.
- *  - coordinates the panes' display rules (docs/hanging-screens.md section 7) across every surface: one
+ *  - coordinates the panes' display rules across every surface: one
  *    physical scale for all `size: "group"` panes (_refreshDisplay), the tissue-box cache they share, each screen's
  *    true-size calibration (setSurfaceCalibration), and back-to-back panes drawn without the gutter between them
  *    (paneJoins).
@@ -49,7 +49,7 @@ class ViewportGrid {
     this.surfaces = new Map();
     this.surfaces.set(ViewportGrid.MAIN_SURFACE, { id: ViewportGrid.MAIN_SURFACE, container: this.container, layout: null, controllers: [], maximized: null });
     // StudyInstanceUID of the study this viewer was opened for; a pane showing any other study
-    // (a prior) says so in its HUD (_updatePriorLabels). Set by viewer.html via setCurrentStudy.
+    // (a prior) says so in its HUD (_updatePriorLabels). Set by viewer-main.js via setCurrentStudy.
     this.currentStudyUid = null;
     // (studyEntry) => why that study may not go on screen, as the reader is told, or "". The patient-safety check that
     // SurfaceManager installs when there is more than one window (every window shows the same patient). Without it the
@@ -139,7 +139,7 @@ class ViewportGrid {
   }
 
   // The toolbar/tool-settings row above the grid is a single shared instance (not per-pane -
-  // see viewer.html) that always acts on whichever pane is currently active. Wired once here;
+  // see src/shell/markup.js) that always acts on whichever pane is currently active. Wired once here;
   // ViewportController's own methods already no-op unless they're the active pane, so a simple
   // dispatch-to-activeController is safe even if clicked while a pane transition is in flight.
   _wireGlobalToolbar() {
@@ -163,7 +163,7 @@ class ViewportGrid {
     });
     $("#btn-copy-instance-metadata").on("click", () => DV.copyInstanceMetadataJson());
 
-    // Explicit per-level Series/Instance/Frame stepping - see viewer.html's #btn-nav-group doc
+    // Explicit per-level Series/Instance/Frame stepping - see #btn-nav-group in src/shell/markup.js
     // and ViewportController.navigateSeries/navigateInstance/navigateSelectedImageFrames for how
     // each differs from the others and from scroll's own cascading behavior.
     $("#btn-nav-series-prev").on("click", () => dispatch((c) => c.navigateSeries(-1)));
@@ -777,7 +777,7 @@ class ViewportGrid {
   }
 
   // Only classes: the other panes keep their DOM, state and WebGL contexts and are hidden by CSS
-  // (viewer.html .viewport-grid-maximized); their ResizeObserver sees a zero size and skips the
+  // (app/css/viewer.css .viewport-grid-maximized); their ResizeObserver sees a zero size and skips the
   // render, and showing them again re-renders at their real size. The caller notifies.
   _setMaximized(surface, controller) {
     const previous = surface.maximized || null;
@@ -1294,7 +1294,7 @@ class ViewportGrid {
   // alone and stands down if the pane is the reader's by the time its study has loaded (to re-hang such a pane,
   // clear userAssigned first). With { isStale() } it also stands down when that says this fill was replaced, and with
   // { prefetch: "series" } only this series is queued, not the whole study: for a prior nobody asked for.
-  // { display } is the pane's display rule ({orient, align, size}, docs/hanging-screens.md section 7) for this
+  // { display } is the pane's display rule ({orient, align, size}, display-geometry.js) for this
   // series; a load without it (a thumbnail click, a drop) shows the series without a rule.
   async activateSeriesInPane(paneIndex, studyUid, seriesIndex, loadTriggeredAt, options) {
     const controller = this.controllers[paneIndex];
@@ -1338,7 +1338,7 @@ class ViewportGrid {
     if (refusal) throw Object.assign(new Error(refusal), { refused: true, studyEntry: entry });
   }
 
-  // ---- Display rules across panes (docs/hanging-screens.md section 7) ----
+  // ---- Display rules across panes ----
 
   // A screen's true-size calibration: millimetres per CSS pixel of surface `surfaceId` (ViewportGrid.MAIN_SURFACE for
   // this window), from the host's station (mmPerPx); null forgets it (96 dpi is assumed, "uncalibrated").
@@ -1423,7 +1423,7 @@ class ViewportGrid {
     return joins;
   }
 
-  // Classes pane-join-<side> (viewer.html: the pane reaches 1px into the 2px gap on that side, its neighbour the
+  // Classes pane-join-<side> (app/css/viewer.css: the pane reaches 1px into the 2px gap on that side, its neighbour the
   // other 1px, so the two images meet), per surface.
   _updatePaneJoins() {
     for (const surface of this.surfaces.values()) {

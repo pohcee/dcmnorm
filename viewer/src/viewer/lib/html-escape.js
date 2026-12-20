@@ -1,4 +1,4 @@
-// The portal's one HTML-escaping helper. Every value interpolated into an HTML string -
+// The viewer's one HTML-escaping helper. Every value interpolated into an HTML string -
 // DICOM tag values (PatientName, StudyDescription, ... come from modalities and PACS, so they are
 // attacker controlled), config fields, user names - goes through escapeHtml, in text and in
 // quoted attribute values alike. Where code only sets text, use .text() / textContent instead.

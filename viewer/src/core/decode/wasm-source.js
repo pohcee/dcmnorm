@@ -1,6 +1,6 @@
 // WasmSource (docs/viewer.md; spec section 5.1): the viewer's StudySource over local files. It answers the source actions
-// the local viewer offers from files the user opened, with dcmnorm-wasm in decode workers, in the shapes render-server answers
-// them (render-server ws/study-service.js + studies-handler.js), so the viewer's decoders take them unchanged:
+// the local viewer offers from files the user opened, with dcmnorm-wasm in decode workers, in the
+// shapes that the viewer's decoders take from every source, a remote one too:
 //   studies.metadata           {studyInstanceUID, metadata, fromCache, generatedAt}  (viewer-core buildStudyMetadata)
 //   studies.render             {mimeType, dataBytes, ..., width, height, windowCenter, windowWidth, passthrough: false}
 //   studies.pdf                {mimeType: "application/pdf", dataBytes, ...}
@@ -13,7 +13,7 @@
 //                              worker of its own, registration-worker.js; offered when the source can start one)
 //   studies.cancel, ping       no-ops (cancel drops the named requests)
 // Which instance goes to which tier (colour passthrough, overlays, frame-stack limits, slabs, default window, texture size)
-// is viewer-core's rule (src/core/viewer-core, the same module render-server requires).
+// is viewer-core's rule (src/core/viewer-core, which a remote source's server can use too).
 //
 // Frames: every instance record carries its frame index (file-index.js, from the header pass). A texture, a frame stack, a
 // histogram and a render are decoded frame by frame with the worker's `frame` op (render: its `render` op over the one
@@ -45,14 +45,14 @@
 // LOCAL_FILE_TOO_LARGE (a file over wholeReadMaxBytes, default 1 GiB, that has to be read whole: no frame index),
 // FRAME_SPAN_INVALID (a frame span still wrong after the re-index),
 // LOCAL_PATIENT_NOT_SELECTED / LOCAL_STUDY_NOT_FOUND / LOCAL_PATIENT_NOT_FOUND, LOCAL_UNSUPPORTED_ACTION; and
-// render-server's own (GPU_VOLUME_TOO_LARGE, STACK_SLAB_INVALID, VOLUME_UNSUPPORTED, FRAME_DIMENSION_MISMATCH,
+// those of every source (GPU_VOLUME_TOO_LARGE, STACK_SLAB_INVALID, VOLUME_UNSUPPORTED, FRAME_DIMENSION_MISMATCH,
 // FRAME_STACK_MIXED (a stack mixing colour and grey layers), COLOR_PASSTHROUGH_ELIGIBLE, CANCELLED).
 //
 // Decoded textures live in memory only, in an LRU (texture-lru.js). The one thing stored across visits is each file's frame
 // index (frame-index-cache.js, IndexedDB: byte offsets and pixel layout, keyed by a hash; never header bytes or metadata),
 // looked up and filled around the header pass (_readHeaders); `frameIndexCache: false` turns it off.
 // A volume too large (maxVolumeBytes, default 1 GiB: its stored samples at 2 bytes a voxel, or 4 when the worker has to
-// finish it as f32 voxels) is VOLUME_UNSUPPORTED, as render-server does over DV_VOLUME_MAX_MB: the viewer then uses its
+// finish it as f32 voxels) is VOLUME_UNSUPPORTED: the viewer then uses its
 // frame-stack / per-image tiers. A colour series is VOLUME_UNSUPPORTED too.
 //
 // Loaded as a module script; registers globalThis.DVWasmStudySource, which DVStudySource.wasm(opts) (study-source.js) uses.
@@ -82,11 +82,11 @@ const VC = viewerCore;
 // lossy render before it, no lossy prefetch); a remote source never has it (study-source.js DV_LOCAL_ONLY_CAPABILITIES).
 export const LOCAL_CAPABILITIES = Object.freeze(["metadata", "render", "imageTexture", "imageStackTexture", "mprVolumeTexture", "pdf", "histogram", "textureFirst", "addObjects", "wsi", "register"]);
 
-// The interactive actions (render-server's RenderSocket.INTERACTIVE_ACTIONS).
+// The actions that a reader waits for, unless the request says another priority.
 const INTERACTIVE_ACTIONS = Object.freeze(["studies.render", "studies.pdf", "studies.histogram", "studies.mprReformat"]);
 // The most requests the debug requestLog keeps (the most recent ones).
 const REQUEST_LOG_MAX = 10000;
-// render-server studies-handler.js DEFAULT_PRIORITY.
+// The priority of an action that is asked for without one.
 const DEFAULT_PRIORITY = Object.freeze({
   "studies.render": "interactive",
   "studies.pdf": "interactive",
@@ -98,15 +98,15 @@ const DEFAULT_PRIORITY = Object.freeze({
   "studies.wsiTile": "texture",
 });
 
-// What the ready frame says about slabs (render-server's defaults, DV_STACK_SLAB_MB / DV_STACK_SLAB_MIN_MB).
+// A frame stack of at least this many bytes is asked for in slabs, of viewer-core's default size.
 const STACK_SLAB_MIN_STACK_BYTES = 256 * 1024 * 1024;
 // Bytes a pixel of a colour frame-stack layer: the frame op's RGBA8 (the slab planner, study-store.js, reads it from
-// the source as colorTextureBytesPerPixel; render-server's RGB8 is 3).
+// the source as colorTextureBytesPerPixel; without it, RGB8's 3).
 const COLOR_TEXTURE_BYTES_PER_PIXEL = 4;
 
 const HISTOGRAM_VIDEO_FRAMES = 48;
 
-// render-server study-service.js's request helpers (transport, not rendering rules).
+// Reading a request: what is missing or out of range gets a value that can be used.
 function clampDimension(value, fallback) {
   const numeric = Number(value);
   if (!Number.isFinite(numeric) || numeric <= 0) return fallback;
@@ -122,7 +122,7 @@ function clampFrameIndex(value, frameCount) {
   return rounded;
 }
 
-// The frame that a request asks for. An image's is clamped, as render-server does; a frame that a video does not have is
+// The frame that a request asks for. An image's is clamped; a frame that a video does not have is
 // refused: its NumberOfFrames is often wrong, and one frame given for another would hide that.
 function askedFrame(instance, value) {
   const count = frameCountOf(instance.metadata);
@@ -140,7 +140,7 @@ function parseBulkDataUri(uri) {
   return Number.isFinite(offset) && Number.isFinite(length) && offset >= 0 && length > 0 ? { offset, length } : null;
 }
 
-// render-server's sliceFrameStackSources: the sources of layers start .. start+count-1.
+// The sources of layers start .. start+count-1.
 function sliceFrameStackSources(sources, start, count) {
   const out = [];
   let layer = 0;
@@ -170,7 +170,7 @@ function outward(start, count) {
   return order;
 }
 
-// render-server's dcmnorm histogram (histogram.rs histogram_from_values), over one frame's values: modality values for
+// One frame's histogram, counted as dcmnorm's own does (histogram.rs histogram_from_values): modality values for
 // grayscale, 0-255 per channel for colour.
 function histogramFromValues(frameIndex, channel, values, { binCount, minValue, maxValue }) {
   const bins = Math.max(1, Math.floor(binCount) || 256);
@@ -580,7 +580,7 @@ export class WasmStudySource {
     const study = this._study(studyUid);
     const hit = this._loaded.get(studyUid);
     if (hit) return { ...hit, fromCache: true };
-    // render-server's row order: the study directory's `<sop>.dcm` files, sorted.
+    // By `<sop>.dcm`, so the order doesn't depend on how the files were named or listed.
     const instances = study.instances.slice().sort((a, b) => bySopFile(a.sop, b.sop));
     const metadata = VC.buildStudyMetadata(studyUid, instances.map((i) => ({ filePath: i.path, metadata: i.metadata })));
     const loaded = { metadata, bySop: VC.indexInstancesBySop(metadata), files: new Map(instances.map((i) => [i.path, i])), generatedAt: Date.now() };
@@ -877,7 +877,7 @@ export class WasmStudySource {
     return { studyInstanceUID: studyUid, metadata: loaded.metadata, fromCache: loaded.fromCache, generatedAt: loaded.generatedAt };
   }
 
-  // render-server renderInstance (the classic tier). dcmnorm-wasm has no JPEG passthrough: passthrough is always false.
+  // studies.render: an image windowed to 8 bits. dcmnorm-wasm has no JPEG passthrough: passthrough is always false.
   async _render(entry, payload) {
     const { studyUid, sopUid, instance, file } = this._instance(payload);
     if (!VC.isRenderableImageInstance(instance)) {
@@ -985,7 +985,7 @@ export class WasmStudySource {
     return { mimeType: "application/pdf", dataBytes: bytes, studyInstanceUID: studyUid, sopInstanceUID: sopUid };
   }
 
-  // render-server exportImageTexture.
+  // studies.imageTexture: one frame's stored values.
   async _imageTexture(entry, payload) {
     const { studyUid, sopUid, instance, file } = this._instance(payload);
     await this._openVideo(instance, file);
@@ -1005,7 +1005,7 @@ export class WasmStudySource {
     return { studyInstanceUID: studyUid, sopInstanceUID: sopUid, seriesInstanceUID: instance.seriesUid, frameIndex, ...out };
   }
 
-  // render-server exportFrameStackTexture + _exportFrameStackTextureUncached.
+  // studies.imageStackTexture: the frames of an image, or the images of a series, as layers; all of them or one slab.
   async _imageStackTexture(entry, payload) {
     const studyUid = studyUidOf(payload);
     if (!studyUid) throw new Error("Missing studyInstanceUID");
@@ -1140,8 +1140,8 @@ export class WasmStudySource {
     return series.instances || [];
   }
 
-  // render-server exportVolumeTexture over getOrBuildVolume's files (the series' image instances, in metadata order),
-  // frame by frame: the plan from the files' compact headers (volumePlan), one `frame` job per slice, then the stored
+  // studies.mprVolumeTexture over the series' image instances, in metadata order, frame by frame:
+  // the plan from the files' compact headers (volumePlan), one `frame` job per slice, then the stored
   // layers assembled here (one shared rescale and sample format, nothing to resample), packed by the worker (stackPack:
   // mixed rescale) or finished there (volumeFinish: deshear, irregular spacing, downsample).
   async _volumeTexture(entry, payload) {
@@ -1298,7 +1298,7 @@ export class WasmStudySource {
     return { studyInstanceUID: studyUid, sopInstanceUID: sopUid, seriesInstanceUID: instance.seriesUid, frameIndex, texture: { ...result.texture }, dataBytes: result.texture.compression === "none" ? result.dataBytes.slice() : result.dataBytes };
   }
 
-  // render-server computeHistogram: one entry per frame (three for colour), over the modality values.
+  // studies.histogram: one entry per frame (three for colour), over the modality values.
   async _histogram(entry, payload) {
     const { studyUid, sopUid, instance, file } = this._instance(payload);
     await this._openVideo(instance, file);

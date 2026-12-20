@@ -27,7 +27,7 @@
  *    needs EXT_color_buffer_float or EXT_color_buffer_half_float) or, without either, in JS
  *    (gpuConvertSamplesToHalf). Half float is exact for integers up to |2048|; above that a
  *    value is within half-float rounding (step 2 up to 4096, so at most 1 HU off for CT up to
- *    3071 HU). docs/rendering-pipeline-contract.md "Client texture formats".
+ *    3071 HU).
  *
  * One context per window. By default every pane of a document shares that document's one
  * GpuSharedContext (below): its WebGL2 context lives on a detached canvas, each draw renders into the
@@ -652,8 +652,8 @@ class GpuVolumeRenderer {
    * a cine/multiframe instance's own frames), no cross-layer interpolation - unlike
    * uploadVolumeTexture's TEXTURE_3D, where trilinear blending across slices is the whole point,
    * this format makes no spatial-coherence claim at all (see dcmnorm's own ContentKind::FrameStack
-   * doc). Layer order is exactly the caller-supplied source order (see study-service.js's own
-   * exportFrameStackTexture doc) - this class doesn't reorder or infer anything about it. Same
+   * doc). Layer order is exactly the caller-supplied source order (a request
+   * lists its images in display order) - this class doesn't reorder or infer anything about it. Same
    * upload discipline as uploadVolumeTexture/uploadFrameTexture; call drawStackFrame afterward
    * with the desired `layer`.
    */
@@ -1504,7 +1504,7 @@ class GpuVolumeRenderer {
    * live WebGL contexts a page may hold (Chrome: ~16) well below what a busy 2x2+ MPR layout
    * could otherwise accumulate across pane switches if contexts were only garbage-collected.
    * Shared mode: its holds on registry textures are released and the window's context stays. */
-  // A pane can be torn down (layout change, a reading-station window closing) while one of the async
+  // A pane can be torn down (layout change, a window on another screen closing) while one of the async
   // uploads below is waiting on its decode: they check this before touching GL, so a late upload ends
   // with a recognisable error (rendererDisposed) the pane ignores instead of a TypeError on a null context.
   // The shared context being lost ends an upload the same way: its textures went with the context. `epoch`
@@ -1639,7 +1639,7 @@ class GpuVolumeRenderer {
   // The volume is R16F: the value is the STORED float (physical / valueScale, see
   // volumeMeta), not an integer sample - volumeMeta.rescaleSlope/effectiveIntercept are
   // valueScale/0 so the callers' shared formula stays right. Exact for |value| <= 2048, within
-  // half-float rounding above that (docs/rendering-pipeline-contract.md).
+  // half-float rounding above that.
   readVolumeValue(x, y, z) {
     const meta = this.volumeMeta;
     if (!this.volumeTexture || !meta || z < 0 || z >= meta.depth || x < 0 || y < 0 || x >= meta.width || y >= meta.height) {
@@ -2008,7 +2008,7 @@ function gpuConvertSamplesToHalf(source, sourceStart, count, slope, intercept, t
 // decoded uint16 sample (int16 is rebiased +32768, so intercept - 32768 * slope), or null when the
 // meta has no usable per-layer rescale (the single rescaleSlope/rescaleIntercept applies). The
 // wire's TextureMeta has one global pair today (dcmnorm bakes per-frame rescale into the
-// quantized samples), so this is null for every volume render-server sends now.
+// quantized samples), so this is null for every volume that a source sends now.
 function gpuRebiasedLayerRescale(meta) {
   const layers = meta && meta.layerRescale;
   if (!Array.isArray(layers) || layers.length !== meta.depth) return null;
@@ -2825,7 +2825,7 @@ function gpuConvertRgbSlab(meta, response, range, layerLength) {
 }
 
 // Brings a stack's layers in slab by slab for the chunked upload, like GpuBlobLayerReader does by
-// byte range: prepare(layer) fetches its slab (source.fetchSlab: the browser cache, else render-server)
+// byte range: prepare(layer) fetches its slab (source.fetchSlab: the browser cache, else the source)
 // and reads ahead the slabs of the next layers in the schedule's order (at most maxInFlight fetches, and
 // maxHeld slabs held, at once), take(layer) hands one layer over. While a slab is on its way the wait
 // also ends on wake() (the reader scrolled), so the upload can turn to the new layer's slab. A slab is
@@ -3066,7 +3066,7 @@ async function gpuRunChunkedLayerUpload({ schedule, uploadLayer, onLayerUploaded
   return true;
 }
 
-// The GPU could not hold the stack: the same code render-server uses for an oversized
+// The GPU could not hold the stack: the same code a source answers with for an oversized
 // stack, so the callers' existing fallback (per-image / per-frame textures) takes over; stackBytes
 // lets them lower this page's limit (study-store.js's lowerGpuMaxStackBytes).
 function stackOutOfMemoryError(meta, bytesPerSample) {

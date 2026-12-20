@@ -1,7 +1,6 @@
 /**
  * The viewer's caches of image data (frames, textures, thumbnails): memory only (docs/viewer.md: no OPFS, IndexedDB or
  * service-worker copy of study data; the one thing stored, the frame-index cache, holds offsets and pixel layout only).
- * Only the backend is kept (its OPFS pools, cross-page cache coordination and browser-cache settings were for the cloud viewer).
  *
  * Three pools, plain globals the viewer reads (study-store.js, viewport-controller.js, mpr-controller.js, fusion.js):
  *   opfsCache           lossy renders (frames)
