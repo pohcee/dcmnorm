@@ -12,7 +12,7 @@
  *     shows the pane's capture taken when it was marked; restored ones (reload, other workstation) show their series'
  *     thumbnail from the series panel until opened (then captured), else a placeholder. Removing a stored one takes it out
  *     of the study's newest note at the next save (a superseding KOS); the older KOS stays in the archive, hidden.
- *     Every redraw dispatches "sb:findings-changed" on document (the tab's count).
+ *     Every redraw dispatches "dv:findings-changed" on document (the tab's count).
  *   - Note title: one title for the whole note, Of Interest unless the reader picks another CID 7010 title in the
  *     header's chip (shown while there is a key image). It autosaves with the working set; the next save writes a superseding KOS.
  *   - Needs the `study.key_images` permission (hasPerm); independent of built-in reporting.
@@ -22,7 +22,7 @@
  *   KeyImages.toggleActive({ cell }?) -> boolean the K hotkey: (un)marks the active pane's image/frame (tile mode: tile
  *                                              `cell`, the one under the pointer, else the first tile)
  *   KeyImages.markState(controller, { cell }?) -> { shown, marked } | null   what toggleActive would (un)mark there
- *   KeyImages.list(studyUid?) -> ref[]           the marked ones as SBR-1 references
+ *   KeyImages.list(studyUid?) -> ref[]           the marked ones, in the reference shape that a report keeps
  *   KeyImages.items / setItems(list) / addItems(list) / setStored({"sop:frame": kosSop})   for a save sink
  *   KeyImages.title / setTitle({value, scheme, meaning} | null)   for a save sink (null until it has answered: no dropdown)
  *   KeyImages.on(cb) -> unsubscribe              cb("add" | "remove", ref)
@@ -499,7 +499,7 @@
     });
     // The Findings tab's count (findings-panel.js).
     try {
-      document.dispatchEvent(new CustomEvent("sb:findings-changed"));
+      document.dispatchEvent(new CustomEvent("dv:findings-changed"));
     } catch (err) {
       /* no CustomEvent */
     }

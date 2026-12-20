@@ -1614,7 +1614,7 @@ function findInstanceMetadataInStudy(studyMetadata, seriesInstanceUID, sopInstan
 
 // Report smart references: every image a Key Object Selection in `entry` points at,
 // in KOS then content order, deduplicated by sop+frame - what the report editor offers as key
-// images. Plain descriptors (a report adapter turns them into SBR-1 references):
+// images. Plain descriptors (a report adapter turns them into the reference shape that a report keeps):
 // { studyUid, seriesUid, sopUid, sopClass, frameIndex (0-based), frameCount, seriesNumber,
 //   instanceNumber, kosSop, title }. A referenced image not in this study is skipped.
 function collectKeyImageReferences(entry) {
@@ -2001,7 +2001,7 @@ class StudyStore {
         // instances the source couldn't read ({sopInstanceUID, reason}); the study opened without them.
         entry.unreadable = Array.isArray(response.unreadable) ? response.unreadable : [];
         if (entry.unreadable.length > 0 && typeof document !== "undefined" && typeof CustomEvent === "function") {
-          document.dispatchEvent(new CustomEvent("sb:study-unreadable", { detail: { studyInstanceUID, unreadable: entry.unreadable } }));
+          document.dispatchEvent(new CustomEvent("dv:study-unreadable", { detail: { studyInstanceUID, unreadable: entry.unreadable } }));
         }
         this._registerStudyForCacheProgress(entry);
         this._notifyMetrics((metrics) => metrics.onStudyLoaded(entry));

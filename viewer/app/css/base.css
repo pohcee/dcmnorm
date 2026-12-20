@@ -443,21 +443,6 @@ fieldset[disabled] .form-control,
   white-space: nowrap;
 }
 
-/* Icon group grows the title anchor consumes all slack space, so this
-   group and the chevron after it always pack flush against the right edge
-   regardless of which icons are present in a given row. */
-.log-icons {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex: 0 0 auto;
-  margin-left: 10px;
-}
-
-.log-icon {
-  flex: 0 0 auto;
-}
-
 .panel-title::after {
   content: '\e259'; /* glyphicon-chevron-down */
   font-family: 'Glyphicons Halflings';

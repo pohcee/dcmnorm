@@ -35,7 +35,7 @@
  *
  * Report references (toReference): length/angle/Cobb -> kind "measurement", ROIs -> kind "roi", with
  *   measurement: {type: "length"|"angle"|"ellipse"|"rect"|"freehand", valueMm | value, unit, points, stats?, gsps?}
- * exactly the SBR-1 shape a report model validates (stats.unit statisticsOf()'s; gsps: the SOP Instance UID of
+ * exactly the reference shape that a report keeps (stats.unit statisticsOf()'s; gsps: the SOP Instance UID of
  * the GSPS the record is stored in, src/viewer/measurement-save.js, cleared when it is edited). Arrows and text are
  * annotations only.
  *
@@ -54,7 +54,8 @@
 
   // ---- tools --------------------------------------------------------------------------------------------------------
 
-  // points: how many clicks/drag ends make one (0 = freehand path). refType: SBR-1 measurement.type (null = annotation).
+  // points: how many clicks/drag ends make one (0 = freehand path). refType: the reference's measurement.type (null =
+  // annotation).
   const TOOLS = Object.freeze({
     length: Object.freeze({ label: "Length", key: "M", points: 2, kind: "measurement", refType: "length" }),
     angle: Object.freeze({ label: "Angle", key: "G", points: 3, kind: "measurement", refType: "angle" }),
@@ -543,7 +544,7 @@
     return out;
   }
 
-  // ---- reference serialisation (SBR-1 10.2) ------------------------------------------------------------------------
+  // ---- the reference shape that a report keeps ----------------------------------------------------------------------
 
   function roundedPoints(pts, digits = 2) {
     return pts.map((p) => [round(p[0], digits), round(p[1], digits)]);
@@ -583,7 +584,7 @@
   }
 
   /**
-   * SBR-1 reference for a measurement/ROI record, or null for an arrow/text or an incomplete shape.
+   * The reference that a report keeps for a measurement/ROI record, or null for an arrow/text or an incomplete shape.
    *   id: reference id (default the record id), label: default describe().short, view: default the record's view.
    */
   function toReference(record, { id, label, view } = {}) {

@@ -394,7 +394,7 @@
 
     const s = store();
     const off = s && typeof s.on === "function" ? s.on(scheduleRender) : null;
-    document.addEventListener("sb:findings-changed", scheduleRender);
+    document.addEventListener("dv:findings-changed", scheduleRender);
     // What no event announces (the working set's silent replace, the report editor opening or closing, the pane's selection):
     // a cheap signature check, redrawing only when it changed.
     ctx.timer = window.setInterval(() => {
@@ -411,7 +411,7 @@
     };
     ctx.off = () => {
       if (typeof off === "function") off();
-      document.removeEventListener("sb:findings-changed", scheduleRender);
+      document.removeEventListener("dv:findings-changed", scheduleRender);
     };
     render();
     return true;

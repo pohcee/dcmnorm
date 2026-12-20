@@ -2547,8 +2547,6 @@
 .dv-viewer:not(#_) .panel-heading:hover { background-color: var(--card-bg); }
 .dv-viewer:not(#_) .panel-title { display: flex; align-items: center; }
 .dv-viewer:not(#_) .panel-title > a { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dv-viewer:not(#_) .log-icons { display: flex; align-items: center; gap: 10px; flex: 0 0 auto; margin-left: 10px; }
-.dv-viewer:not(#_) .log-icon { flex: 0 0 auto; }
 .dv-viewer:not(#_) .panel-title::after { content: '\e259'; font-family: "DV Glyphicons Halflings"; font-size: 14px; flex: 0 0 auto; margin-left: 10px; transition: transform 0.2s ease; }
 .dv-viewer:not(#_) .panel-heading:has(> .panel-title > a:not(.collapsed)) .panel-title::after { transform: rotate(180deg); }
 .dv-viewer:not(#_) .hidden { display: none !important; }
@@ -2601,15 +2599,6 @@
 .dv-viewer:not(#_) .report-tab-other-text { max-height: 180px; margin: 2px 0 6px; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .dv-viewer:not(#_) .report-tab-other-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .dv-viewer:not(#_) .report-tab-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
-.dv-viewer:not(#_) #btn-save-study .badge { margin-left: 4px; font-size: 10px; padding: 1px 5px; }
-.dv-viewer:not(#_) #btn-save-study .badge:empty { display: none; }
-.dv-viewer:not(#_) .study-save-status { flex: 0 0 auto; padding: 4px 8px; font-size: 12px; color: var(--text-muted, #999); }
-.dv-viewer:not(#_) .study-save-status[hidden] { display: none; }
-.dv-viewer:not(#_) .study-save-status .sss-text[data-kind="error"] { color: #e57373; }
-.dv-viewer:not(#_) .study-save-status .sss-text[data-kind="warn"] { color: #ffb547; }
-.dv-viewer:not(#_) .study-save-status .sss-text[data-kind="ok"] { color: #7ad27a; }
-.dv-viewer:not(#_) .study-save-status .sss-note { font-size: 11px; }
-.dv-viewer:not(#_) #btn-report-toggle .badge { margin-left: 4px; }
 .dv-viewer:not(#_) .viewer-card-viewport { grid-row: 3; grid-column: 2; display: grid; grid-template: auto minmax(0, 1fr) / auto minmax(0, 1fr) auto; position: relative; }
 .dv-viewer:not(#_) .viewport-stage { grid-area: 2 / 2; position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .dv-viewer:not(#_) .dv-panels { position: relative; display: flex; flex-direction: column; width: 280px; max-width: 40cqw; min-height: 0; background: var(--card-bg); border: 0 solid var(--border-color); }
@@ -2734,25 +2723,6 @@
 .dv-viewer:not(#_) .hp-manage-row .hp-manage-auto { margin: 0 8px 0 0; font-weight: normal; }
 .dv-viewer:not(#_) .patient-info-bar .meta-item { display: flex; align-items: baseline; gap: 5px; min-width: 0; max-width: 100%; }
 .dv-viewer:not(#_) .patient-info-bar .meta-label { color: var(--text-muted); white-space: nowrap; flex-shrink: 0; }
-.dv-viewer:not(#_) .patient-info-bar .study-completeness { align-items: center; color: var(--text-muted); }
-.dv-viewer:not(#_) .patient-info-bar .study-completeness .meta-value { color: inherit; }
-.dv-viewer:not(#_) .patient-info-bar .study-completeness.dv-sync-incomplete { color: #f0ad4e; }
-.dv-viewer:not(#_) .patient-info-bar .study-notes { align-items: center; }
-.dv-viewer:not(#_) .study-notes-btn { display: inline-flex; align-items: center; gap: 5px; padding: 1px 7px; border: 1px solid var(--border-color); border-radius: 3px; background: none; color: var(--text-light); }
-.dv-viewer:not(#_) .patient-info-bar .study-notes-btn .meta-value { color: inherit; }
-.dv-viewer:not(#_) .study-notes-btn.study-notes-empty { border-color: transparent; color: var(--text-muted); }
-.dv-viewer:not(#_) .study-notes-btn.study-notes-empty:hover, .dv-viewer:not(#_) .study-notes-btn.study-notes-empty:focus-visible { border-color: var(--border-color); color: var(--text-light); }
-.dv-viewer:not(#_) .study-notes-btn.study-notes-unread { background: #f0ad4e; border-color: #f0ad4e; color: #1c1c1c; font-weight: 600; animation: dv-study-notes-pulse 1.2s ease-in-out 5; }
-@keyframes dv-study-notes-pulse {
-  50% { box-shadow: 0 0 0 4px rgba(240, 173, 78, 0.45); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .dv-viewer:not(#_) .study-notes-btn.study-notes-unread { animation: none; }
-}
-.dv-viewer:not(#_) .sn-notes-list { max-height: 55cqh; overflow-y: auto; }
-.dv-viewer:not(#_) .sn-note { margin-bottom: 12px; }
-.dv-viewer:not(#_) .sn-note-source { font-size: 11px; font-style: italic; }
-.dv-viewer:not(#_) .sn-note-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .dv-viewer:not(#_) .patient-info-bar .meta-value { color: var(--text-light); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .dv-viewer:not(#_) .thumb-grid { display: grid; grid-template-columns: 1fr; gap: 4px; }
 .dv-viewer:not(#_) .studies-accordion { display: flex; flex-direction: column; gap: 0; }
@@ -3267,5 +3237,3 @@
 .dv-viewer:not(#_) #patient-info-bar [data-tb-slot="16"] { --tb-at: var(--tb-at-16); }
 .dv-viewer:not(#_) #patient-info-bar [data-tb-slot="17"] { --tb-at: var(--tb-at-17); }
 .dv-viewer:not(#_) #patient-info-bar [data-tb-slot="18"] { --tb-at: var(--tb-at-18); }
-.dv-viewer:not(#_) #patient-info-bar [data-tb-slot="19"] { --tb-at: var(--tb-at-19); }
-.dv-viewer:not(#_) #patient-info-bar [data-tb-slot="20"] { --tb-at: var(--tb-at-20); }

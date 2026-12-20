@@ -303,7 +303,7 @@ function sourceRelatedStudies(source) {
 // isLocal: files of this computer will be opened, not a host's source.
 function wirePage({ isLocal = true } = {}) {
   document.addEventListener("dv:study-metadata-changed", onStudyMetadataChanged);
-  document.addEventListener("sb:study-unreadable", onStudyUnreadable);
+  document.addEventListener("dv:study-unreadable", onStudyUnreadable);
   $(window).on("beforeunload.dvViewer", function () {
     if (studySource) studySource.teardownForUnload();
   });
@@ -311,7 +311,7 @@ function wirePage({ isLocal = true } = {}) {
   sayLocalFiles(isLocal);
   return function unwirePage() {
     document.removeEventListener("dv:study-metadata-changed", onStudyMetadataChanged);
-    document.removeEventListener("sb:study-unreadable", onStudyUnreadable);
+    document.removeEventListener("dv:study-unreadable", onStudyUnreadable);
     $(window).off(".dvViewer");
     statusTextOwner = null;
     unreadableByStudy.clear();

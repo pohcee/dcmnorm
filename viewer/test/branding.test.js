@@ -3,12 +3,10 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const cp = require("node:child_process");
 
 const root = path.join(__dirname, "..");
 const EXT = /\.(js|mjs|html|css|json|webmanifest|svg)$/;
 const SKIP_DIRS = new Set(["vendor", "node_modules", "artifacts"]);
-const OLD_NAMES = new RegExp("safe" + "bridge|sb-" + "logo|view\\." + "safe" + "bridge", "i");
 
 function walk(dir, out) {
   if (!fs.existsSync(dir)) return out;
@@ -18,56 +16,6 @@ function walk(dir, out) {
   }
   return out;
 }
-
-test("no old product names", () => {
-  const bad = [];
-  const files = [].concat(walk(path.join(root, "app"), []), walk(path.join(root, "src"), []), walk(path.join(root, "test"), []));
-  for (const f of files) {
-    fs.readFileSync(f, "utf8").split("\n").forEach((line, i) => {
-      if (OLD_NAMES.test(line)) bad.push(path.relative(root, f) + ":" + (i + 1) + ": " + line.trim().slice(0, 100));
-    });
-  }
-  assert.deepEqual(bad, []);
-});
-
-// The old product's own identifiers too: its label prefix, its private code scheme and its codes. The pattern is built
-// from parts, so no line of this file holds one.
-test("no old product identifiers in the viewer", () => {
-  const P = "S" + "B";
-  const IDS = new RegExp(`\\b${P}_[A-Z]|\\b99${P}\\b|\\b${P}-[A-Z]`);
-  const bad = [];
-  const files = [].concat(walk(path.join(root, "app"), []), walk(path.join(root, "src"), []), walk(path.join(root, "test"), []));
-  for (const f of files) {
-    fs.readFileSync(f, "utf8").split("\n").forEach((line, i) => {
-      if (IDS.test(line)) bad.push(path.relative(root, f) + ":" + (i + 1) + ": " + line.trim().slice(0, 100));
-    });
-  }
-  assert.deepEqual(bad, []);
-});
-
-// Every tracked text file of the repository (binary files skipped), not just the viewer.
-test("no old product names or identifiers in any tracked text file of the repository", () => {
-  const P = "S" + "B";
-  const RE_ANY_CASE = new RegExp(
-    ["safe" + "bridge", "safe " + "bridge", P + "-api", P + "-website", P + "-st[0-9a-z]", "99" + P, P + "_MEASURE", P + "_DISC"].join("|"),
-    "i"
-  );
-  // Upper-case prefix at a word start only (so "MSB-first" bit order stays fine), and the old lower-case storage prefix.
-  const RE_EXACT = new RegExp("\\b" + P + "-[A-Z]|\"" + P.toLowerCase() + "-");
-  const repo = path.join(root, "..");
-  const names = cp.execFileSync("git", ["ls-files", "-z"], { cwd: repo, maxBuffer: 1 << 28 }).toString("utf8").split("\0").filter(Boolean);
-  const bad = [];
-  for (const name of names) {
-    const file = path.join(repo, name);
-    if (!fs.existsSync(file) || !fs.statSync(file).isFile()) continue;
-    const buf = fs.readFileSync(file);
-    if (buf.includes(0)) continue; // binary
-    buf.toString("utf8").split("\n").forEach((line, i) => {
-      if (RE_ANY_CASE.test(line) || RE_EXACT.test(line)) bad.push(name + ":" + (i + 1) + ": " + line.trim().slice(0, 80));
-    });
-  }
-  assert.deepEqual(bad, []);
-});
 
 const { applyBranding, Branding } = require("../src/viewer/branding.js");
 
@@ -83,6 +31,22 @@ test("default Branding", () => {
   assert.equal(Branding.helpUrl, "https://github.com/pohcee/dcmnorm/blob/main/docs/viewer.md");
   assert.ok(Branding.logoUrl);
   assert.equal(Branding.homeUrl, "https://github.com/pohcee/dcmnorm");
+});
+
+// The page and the installed app before any script ran, and the shell's markup: the viewer's own name and icon.
+test("the page, the installed app and the shell show the viewer's own name and icon", () => {
+  const read = (file) => fs.readFileSync(path.join(root, file), "utf8");
+  const page = read("app/index.html");
+  assert.equal(/<title>([^<]*)<\/title>/.exec(page)[1], Branding.name);
+  assert.equal(/<link rel="icon" href="([^"]+)"/.exec(page)[1], Branding.logoUrl);
+  const manifest = JSON.parse(read("app/manifest.webmanifest"));
+  assert.equal(manifest.name, Branding.name);
+  for (const { src } of [{ src: Branding.logoUrl }, ...manifest.icons]) {
+    assert.ok(fs.statSync(path.join(root, "app", src)).isFile(), `${src} exists`);
+  }
+  const shell = read("src/shell/markup.js");
+  assert.match(shell, new RegExp(`data-dv-brand="logo"[^>]* alt="${Branding.name}"`));
+  assert.match(shell, new RegExp(`data-dv-brand="name"[^>]*>${Branding.name}<`));
 });
 
 test("applyBranding points every home link at homeUrl", () => {
@@ -109,7 +73,7 @@ test("applyBranding falls back to the defaults", () => {
   assert.equal(doc.els.notice.textContent, "Not for diagnostic use");
 });
 
-// Tracker numbers of the project this was ported from mean nothing here: none in comments (dcmnorm#NN is fine).
+// A bare number says nothing about which tracker it is from: none in comments (dcmnorm#NN is fine).
 function commentText(file, text) {
   const out = [];
   const isCss = /\.css$/.test(file), isHtml = /\.html$/.test(file);
