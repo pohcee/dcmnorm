@@ -58,7 +58,8 @@
  *   discardFailed() -> number   gives up what failed after it was sent and is no part's, and what the storage of a host without
  *     onStatus has all the same (the Save menu's Discard..., which asks first). -> how many
  *   unsavedText({onlyLost?}) -> string   what leaving the study would leave unsaved, for the question before it ("": nothing)
- *   wouldLose() -> boolean   whether the page's end, now, would lose work (session.unsaved()). A host may tell
+ *   wouldLose() -> boolean   whether the page's end, now, would lose work (session.unsaved()); a slide's marks, and without a
+ *                            sink every mark, are kept nowhere and count. A host may tell
  *                            this version by its name: it stays, with this meaning (else FEATURES of src/index.js)
  *   drafted() -> Promise<boolean>   what was changed so far is written now; once that is over: whether all of it is kept (session.drafted())
  *   keepDraft({ms?}) -> Promise   writes a pending draft and waits for it (5 s; no answer: failed), before onlyLost
@@ -1498,9 +1499,20 @@
   function wouldLose() {
     const c = ctx;
     const gap = (one, snap) => changes(one, snap) && !lastDraft(one, snap);
-    if (unsavedText({ onlyLost: true })) return true;
+    if (keptNowhere().length || unsavedText({ onlyLost: true })) return true;
     if (c && c.everOffered && pending(c) && canDraft(c) && gap(c, draftSnapshot(c))) return true;
     return [...closing].some(([one, snap]) => gap(one, snap));
+  }
+
+  // The reader's own marks that no save and no draft keeps: a slide's (measurement-save.js), and without a sink (no session here)
+  // every one. -> [record]
+  function keptNowhere() {
+    const c = ctx;
+    const studyStore = c ? c.studyStore : DV.studyStore;
+    const studyUid = c ? c.studyUid : typeof DV.getStudyUid === "function" ? DV.getStudyUid() : null;
+    if (!studyUid || !studyStore || typeof studyStore.getMeasurementStore !== "function") return [];
+    const store = studyStore.getMeasurementStore();
+    return store ? store.list({ studyUid }).filter((r) => !r.readOnly && (!c || r.space === "slide")) : [];
   }
 
   // Whether the stored draft is another one without `snap`: it has work, or a deletion, or the stored one still has what is gone.
@@ -1518,7 +1530,7 @@
     if (c && canDraft(c) && (c.draftTimer || (pending(c) && !c.writing))) writeDraft(c);
     for (const [one, snap] of closing) if (!one.writing) writeLast(one, snap);
     const all = [...(c ? [c] : []), ...closing.keys()].map((one) => ({ one, upTo: one.asked, chain: one.draftChain }));
-    const none = !!c && !canDraft(c) && !!unsavedText();
+    const none = (!!c && !canDraft(c) && !!unsavedText()) || keptNowhere().length > 0;
     await Promise.all(all.map(({ chain }) => chain));
     return !none && all.every(({ one, upTo }) => one.written >= upTo);
   }
@@ -2940,8 +2952,7 @@
   // ---- the host's save ----
 
   // A slide's measurements are in no save and no draft (measurement-save.js), so nothing else counts them.
-  const slideMarks = (c) => (c.studyStore && typeof c.studyStore.getMeasurementStore === "function"
-    ? c.studyStore.getMeasurementStore().list({ studyUid: c.studyUid }).filter((r) => r.space === "slide" && !r.readOnly) : []);
+  const slideMarks = () => keptNowhere().filter((r) => r.space === "slide");
 
   const finished = (reason, message, more) =>
     ({ saved: !reason, ...(reason ? { reason, message } : {}), stored: [], queued: [], failed: [], skipped: [], ...(more || {}) });
@@ -2950,10 +2961,11 @@
   function finish(studyUid) {
     const c = ctx;
     if (!c) {
-      const MS = measurementSave();
-      const marks = MS && typeof MS.ownRecords === "function" ? MS.ownRecords().length : 0;
+      const marks = keptNowhere();
       const error = "this viewer has nowhere to save to";
-      return Promise.resolve(marks ? finished("unavailable", `Not saved: ${error}`, { failed: [{ error }] }) : finished());
+      const skipped = marks.filter((r) => r.space === "slide").map(({ id }) => ({ part: "measurements", id, reason: "slide" }));
+      const failed = marks.length > skipped.length ? [{ error }] : [];
+      return Promise.resolve(marks.length ? finished("unavailable", `Not saved: ${error}`, { failed, skipped }) : finished());
     }
     if (studyUid && studyUid !== c.studyUid) return Promise.resolve(notOpen());
     c.finishing = c.finishing || finishNow(c);
@@ -2984,10 +2996,15 @@
     }
     c.finishing = null; // in the turn that decides: a later change is the next call's
     const result = done();
-    const slides = slideMarks(c).map(({ id }) => ({ part: "measurements", id, reason: "slide" }));
+    const slides = slideMarks().map(({ id }) => ({ part: "measurements", id, reason: "slide" }));
     result.skipped = [...result.skipped, ...slides];
-    const no = (reason, more) => finished(reason, c.status, { ...result, ...(more || {}) });
+    const no = (reason, more) => {
+      const out = finished(reason, c.status, { ...result, ...(more || {}) });
+      out.queued = out.queued.filter((sop) => !out.failed.some((f) => f.sopInstanceUid === sop)); // one or the other
+      return out;
+    };
     if (!left()) {
+      result.failed = []; // what failed is no work of the reader's any more (it was deleted meanwhile)
       if (!result.skipped.length) return finished("", "", result);
       const onSlide = `${plural(slides.length, "measurement")} on a slide not saved: a slide's measurements stay in the viewer`;
       return finished("unsavable", slides.length ? onSlide : c.status, result);
@@ -3000,7 +3017,7 @@
     if (failed.length) return no("failed", { failed });
     if (heldText(all())) return no("reader", { cancelled: true });
     if (all().some((p) => changedOf(p).savable && withheld(p, null))) return no("reader");
-    if (canSaveMore(null)) return no("changed", { cancelled: true });
+    if (canSaveMore(null)) return finished("changed", "Not saved: the work kept changing while it was saved; save again", { ...result, cancelled: true });
     return no("unsavable", result.skipped.length ? {} : { skipped: all().filter((p) => dirtyOf(p).unsavable).map((p) => notSaved(p, "unknown", "")) });
   }
 

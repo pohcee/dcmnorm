@@ -760,7 +760,11 @@ finish(session);
   `"unsavable"`, `"reader"` (it needs the reader: no name was given, earlier unsaved work was brought in and has to be looked at, there are two
   reports to choose from), `"unavailable"` (no sink, or `allow.save` is off), `"not-open"` and `"changed"` (the reader goes on
   changing it), and `message` says it in a sentence.
-- With nothing to save it settles at once. Calls at the same time are one save and get one answer; a change made meanwhile is saved too.
+- It waits for `session.opened` first. With nothing to save it settles at once. Calls at the same time are one save and get one
+  answer; a change made meanwhile is saved too.
+- It is about the reader's marks, key images, presentation states and report. A registration or a picture saved as DICOM is stored
+  when it is made, and isn't in the answer.
+- `reason` may have more values in a later minor version: a host takes one it doesn't know as "not saved".
 - It saves the open study and no other. `save({ study })` for a study that isn't open any more, or one that is left meanwhile, is
   `"not-open"`: that work is in its draft.
 - What can't be saved stays with the reader, so a host that goes on all the same loses it or leaves it as a draft: ask the reader.
@@ -837,7 +841,8 @@ to be a simple request (no header or method that asks for one).
 stored nor in a draft that the sink has confirmed nor one that it can take as the page goes, and a save that is under way. With
 `lastDraftMaxBytes` a change of a moment ago brings no question, unless the draft is larger than that (it has the objects that are on
 their way, too); without it, it does until its draft is written. Something deleted counts as a change: without a draft that knows of
-it, it would be there again. The browser's own store takes a last draft as long as the browser's storage can be reached. The host asks only when it is `true`:
+it, it would be there again. A measurement on a slide is kept by nothing, nor is any mark in a viewer without a sink: while there is one,
+`unsaved()` is `true` and `drafted()` `false`. The browser's own store takes a last draft as long as the browser's storage can be reached. The host asks only when it is `true`:
 
 ```js
 addEventListener("beforeunload", (event) => { if (session.unsaved()) event.preventDefault(); });

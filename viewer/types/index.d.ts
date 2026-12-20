@@ -140,22 +140,23 @@ export interface ViewerSession {
   /**
    * Whether the page's end, now, would lose work: for the host's question in `beforeunload`. Work is safe that is stored, that is in
    * a draft the sink has confirmed, or that the sink takes as the page goes (`StudySink.lastDraftMaxBytes`; the browser's own
-   * store does, while the browser's storage can be reached). Something deleted counts as a change. So with such a sink a change of a moment ago brings no question; with one that can't, it does until its draft
+   * store does, while the browser's storage can be reached). Something deleted counts as a change. A measurement on a slide, and
+   * without a sink any mark, is kept nowhere: `true` while there is one. So with such a sink a change of a moment ago brings no question; with one that can't, it does until its draft
    * is written. An extension isn't asked.
    */
   unsaved(): boolean;
   /**
    * Writes what no draft has yet to the draft now, without the usual pause, and settles once that is over: after another
    * window's lock was waited for, and the sink has answered. -> `true`: all of it is stored or in a draft; `false`: a draft
-   * couldn't be written. Never rejects. After `close()` or `openStudy` it is about the last write of the study that was left
+   * couldn't be written, or there is work that no draft keeps (as `unsaved()`). Never rejects. After `close()` or `openStudy` it is about the last write of the study that was left
    * too, and tries it again if it has failed. With a sink that never answers it never settles: race it with a limit of your own.
    */
   drafted(): Promise<boolean>;
   /**
    * Saves the study as the Save button does: measurements, key images, presentation states, the report. For a host with a step of
    * its own after which the work has to be in the study. Settles once everything is stored or safely on its way, or it is known why
-   * not; with nothing to save at once. Never rejects: the answer says it. Calls at the same time are one save. It is about the open
-   * study only: with `study` another one isn't saved ("not-open"). The reader may be asked for a name, as by the button. With a sink
+   * not; with nothing to save at once. It waits for `opened` first. Never rejects: the answer says it. Calls at the same time are one save. It is about the open
+   * study only: with `study` another one isn't saved ("not-open"). Registrations and pictures saved as DICOM aren't in it. The reader may be asked for a name, as by the button. With a sink
    * that never answers it never settles.
    */
   save(options?: { study?: string }): Promise<StudySaved>;
@@ -169,13 +170,14 @@ export interface StudySaved {
    * Why not. "failed": tried and not kept. "unsavable": something that can't be saved as it is. "reader": it needs the reader (no name
    * was given, earlier work was brought in, a report to choose, another reader's work). "unavailable": no sink, or saving is switched
    * off. "not-open": the study isn't open, or was left meanwhile (its work is in its draft). "changed": the reader goes on changing it.
+   * A later minor version may add others: one that a host doesn't know means "not saved".
    */
-  reason?: "failed" | "unsavable" | "reader" | "unavailable" | "not-open" | "changed";
+  reason?: "failed" | "unsavable" | "reader" | "unavailable" | "not-open" | "changed" | (string & {});
   /** The same in a sentence for the reader. With `reason` only. */
   message?: string;
   /** The SOP Instance UIDs that are with the sink now. */
   stored: string[];
-  /** Those that the sink has queued: kept, and on their way. */
+  /** Those that the sink has queued: kept, and on their way. None of them is in `failed`. */
   queued: string[];
   /** The reader's work that was tried and isn't in the study. Without `sopInstanceUid` it came to no object. */
   failed: { sopInstanceUid?: string; error: string; kind?: string }[];

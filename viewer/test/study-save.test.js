@@ -7357,6 +7357,17 @@ test("another user while the measurements can't say what changed: they stay on t
   v.close();
 });
 
+test("a mark in a plane keeps the image it was drawn over, through the draft", async () => {
+  const v = await viewer();
+  const plane = { origin: [0, 0, 0], rowDir: [1, 0, 0], colDir: [0, 1, 0] };
+  const record = { ...v.addMpr("p"), plane, planeSop: SOP().ct1 };
+  const kept = v.MS.toWorkspaceRecord(record, null);
+  assert.equal(kept.planeSop, SOP().ct1);
+  assert.equal(v.MS.recordFromWorkspace(kept, F.STUDY_A1).planeSop, SOP().ct1);
+  assert.equal("planeSop" in v.MS.recordFromWorkspace({ ...kept, planeSop: undefined }, F.STUDY_A1), false);
+  v.close();
+});
+
 // ---- the host's save (session.save()) ---------------------------------------------------------------------------------
 
 const NOTHING = { saved: true, stored: [], queued: [], failed: [], skipped: [] };
@@ -7510,17 +7521,105 @@ test("the host's save never saves another study, nor says saved of the one that 
   assert.deepEqual([left.stored, left.failed], [lastUids(v), []], "what was stored all the same");
 });
 
+// As in a viewer without a sink: no save session, the page's study store.
+async function withoutSink(v, fn) {
+  v.SS.close();
+  const DV = (globalThis.DV = globalThis.DV || {});
+  const was = [DV.studyStore, DV.getStudyUid];
+  Object.assign(DV, { studyStore: v.studyStore, getStudyUid: () => F.STUDY_A1 });
+  try {
+    await fn();
+  } finally {
+    [DV.studyStore, DV.getStudyUid] = was;
+  }
+}
+
+test("the host's save never says saved of a slide's measurements, also without a sink", async () => {
+  const v = await viewer();
+  await withoutSink(v, async () => {
+    v.store.add({ id: "s", type: "length", studyUid: F.STUDY_A1, seriesUid: SER().ct, sopUid: SOP().ct1, space: "slide", points: [[0, 0], [1, 1]] });
+    const out = await finish(v);
+    assert.equal(out.reason, "unavailable");
+    assert.deepEqual([out.skipped, out.failed], [[{ part: "measurements", id: "s", reason: "slide" }], []]);
+    assert.equal(v.SS.wouldLose(), true);
+    assert.equal(await v.SS.drafted(), false);
+  });
+  v.close();
+});
+
+test("without a sink an ordinary mark is kept nowhere: the page's end would lose it", async () => {
+  const v = await viewer();
+  await withoutSink(v, async () => {
+    assert.deepEqual([v.SS.wouldLose(), await v.SS.drafted()], [false, true]);
+    v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+    assert.deepEqual([v.SS.wouldLose(), await v.SS.drafted()], [true, false]);
+  });
+  v.close();
+});
+
+test("with a sink a slide's measurement is kept nowhere either", async () => {
+  const v = await viewer();
+  await v.SS.flushDraft();
+  assert.deepEqual([v.SS.wouldLose(), await v.SS.drafted()], [false, true]);
+  v.store.add({ id: "s", type: "length", studyUid: F.STUDY_A1, seriesUid: SER().ct, sopUid: SOP().ct1, space: "slide", points: [[0, 0], [1, 1]] });
+  assert.deepEqual([v.SS.wouldLose(), await v.SS.drafted()], [true, false]);
+  v.close();
+});
+
+test("the host's save of a mark that the reader deletes while its store fails: saved, with nothing failed", async () => {
+  const sink = fakeSink({ fail: () => "disk full" });
+  let open;
+  sink.gate = new Promise((resolve) => (open = resolve));
+  const v = await viewer({ sink });
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  const asked = finish(v);
+  while (!sink.calls.length) await tick(1);
+  v.store.remove("a");
+  open();
+  assert.deepEqual(await asked, NOTHING);
+  v.close();
+});
+
+test("the host's save: an object is in queued or in failed, never both", async () => {
+  const sink = queueSink();
+  sink.before = async (objects) => {
+    await tick(1);
+    if (sink.calls.length === 1) setTimeout(() => sink.tell(objects[0].sopInstanceUid, "failed", "no room"), 0);
+  };
+  const v = await viewer({ sink });
+  sink.fail = null;
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  const out = await finish(v);
+  const both = out.queued.filter((sop) => out.failed.some((f) => f.sopInstanceUid === sop));
+  assert.deepEqual(both, []);
+  v.close();
+});
+
+test("the host's save while the reader goes on changing: the reason, and no line of a save that went well", async () => {
+  const sink = fakeSink();
+  const v = await viewer({ sink });
+  let n = 0;
+  sink.gate = null;
+  const store = sink.store.bind(sink);
+  sink.store = async (objects, o) => {
+    const out = await store(objects, o);
+    v.add({ id: `more${(n += 1)}`, sop: SOP().ct2, series: SER().ct });
+    return out;
+  };
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  const out = await finish(v);
+  assert.deepEqual([out.reason, out.cancelled], ["changed", true]);
+  assert.doesNotMatch(out.message, /^Saved/);
+  v.close();
+});
+
 test("the host's save where nothing can be saved: done without work, else it says so", async () => {
   const v = await viewer();
-  v.SS.close(); // as in a viewer without a sink
-  globalThis.DVMeasurementSave = v.MS;
-  try {
+  await withoutSink(v, async () => {
     assert.deepEqual(await finish(v), NOTHING);
     v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
     const out = await finish(v);
     assert.deepEqual([out.reason, out.failed.length], ["unavailable", 1]);
-  } finally {
-    delete globalThis.DVMeasurementSave;
-  }
+  });
   v.close();
 });
