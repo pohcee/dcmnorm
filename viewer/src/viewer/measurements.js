@@ -647,6 +647,12 @@
   // "add" | "update" | "remove"; onAny's are told, with nothing, of the silent changes too. The working set
   // (measurement-save.js and its save hook) keeps this user's; other users' come back from the study's stored GSPS,
   // read-only.
+  // The points on an image as they are saved, to three decimals: what is measured here is what is measured of the saved one.
+  const storedPoints = (record, points) =>
+    record.space !== "patient" && record.space !== "slide" && Array.isArray(points)
+      ? { points: points.map((p) => Array.from(p, (v) => Math.round(v * 1000) / 1000)) }
+      : {};
+
   class MeasurementStore {
     constructor() {
       this.records = new Map();
@@ -680,7 +686,7 @@
 
     add(record) {
       if (!record || !TOOLS[record.type]) throw new Error("unknown measurement type");
-      const r = { ...record, id: record.id || newMeasurementId(), createdAt: record.createdAt || Date.now() };
+      const r = { ...record, ...storedPoints(record, record.points), id: record.id || newMeasurementId(), createdAt: record.createdAt || Date.now() };
       this.records.set(r.id, r);
       this._changed();
       this._emit("add", r);
@@ -695,7 +701,7 @@
     update(id, patch, { silent = false } = {}) {
       const r = this.records.get(id);
       if (!r) return null;
-      Object.assign(r, patch);
+      Object.assign(r, patch, storedPoints({ ...r, ...patch }, patch && patch.points));
       this._changed();
       if (!silent) this._emit("update", r);
       return r;

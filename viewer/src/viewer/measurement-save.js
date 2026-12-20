@@ -17,7 +17,8 @@
  *     an object draws the records as they read now, not the text that was saved (savedIn, isReadBack); one that could
  *     not be read back is drawn as it was written.
  *   - A saved text says what was true then. Where it would now read otherwise (a corrected patient weight, an object from
- *     before its unit was written) the user's own record counts as changed and is saved again (planSeriesSave).
+ *     before its unit was written) the user's own record counts as changed and is saved again (planSeriesSave). Where that
+ *     can't be told (its image isn't shown), an unchanged record keeps the text it has (record.told, storedOwnFrom texts).
  *
  * Global `DVMeasurementSave` (classic script, after measurements.js; utils.js hasPerm in the browser):
  *   DVMeasurementSave.init({studyUid, grid, studyStore}) | ownRecords | studyRecords | claimOwn(me) | releaseOwn(old)
@@ -166,6 +167,7 @@
     }
     const out = toRequestMeasurement(record, md);
     if (!out) return null;
+    keepText(out, record, md, toldOf(record));
     // Before the study's metadata is in, a restored record still has the facts it was saved with.
     if (!out.image || !out.image.rows || !out.image.columns) out.image = record.imageFacts || undefined;
     if (!out.image) delete out.image;
@@ -198,6 +200,7 @@
       instanceNumber: m.instanceNumber,
       gsps: gsps || null,
     };
+    if (m.label) record.told = { of: Versions.markToken(m), text: String(m.label) };
     if (m.createdAt) record.createdAt = m.createdAt;
     if (typeof m.versionOf === "string" && m.versionOf) record.versionOf = m.versionOf;
     record.cal = isObj(m.cal) && m.cal.colMm > 0 && m.cal.rowMm > 0
@@ -373,7 +376,7 @@
 
   /**
    * The user's own stored measurement GSPS (DVObjects.ownInForce(metadata, user, "gsps:")) -> planSeriesSave's storedOwn:
-   * [{sop, save, series, ids, images, texts}]. save: the save it was written in; series: the image series; ids: the record ids it
+   * [{sop, save, at, series, ids, images, texts}]. save: the save it was written in; at: when; series: the image series; ids: the record ids it
    * keeps; texts: [[what a record says (textKey), the text saved for it]]; images: the images its records are on (exactly what it references), as EmptyImage {sop, sopClass, image} with image = imageFacts of metadataFor(sop): what a tombstone over it references.
    */
   function storedOwnFrom(latest, { metadataFor } = {}) {
@@ -390,7 +393,7 @@
         seen.add(m.sop);
         images.push({ sop: m.sop, sopClass: m.sopClass, image: imageFacts(metadataFor ? metadataFor(m.sop) : null, null) });
       }
-      out.push({ sop: o.sop, save: typeof rec.saveId === "string" && rec.saveId ? rec.saveId : o.sop, series, ids: list.map((m) => String(m.id)), images, texts: list.map((m) => [textKey(m.id, Versions.markToken(m)), m.label]) });
+      out.push({ sop: o.sop, save: typeof rec.saveId === "string" && rec.saveId ? rec.saveId : o.sop, at: String(rec.savedAt || ""), series, ids: list.map((m) => String(m.id)), images, texts: list.map((m) => [textKey(m.id, Versions.markToken(m)), m.label]) });
     }
     return out;
   }
@@ -405,6 +408,14 @@
     return !!record.stats && Number.isFinite(record.stats.mean) && !record.stats.approximate;
   }
 
+  // The text that `record` came with (from a save or a draft), as long as it is still the same measurement.
+  const toldOf = (record) => (record.told && record.told.of === tokenOf(record) ? record.told.text : undefined);
+
+  // `req`, what is written of `record`, has the text `had` where the present one can't be told.
+  function keepText(req, record, md, had) {
+    if (had && !isCertain(record, md)) req.label = had;
+  }
+
   /**
    * What a save of the user's own measurements writes: one SeriesPlan entry (gsps.js planMeasurementGsps) per image series
    * that differs from what is stored.
@@ -414,7 +425,7 @@
    * Series S is in `plan` when one of its GSPS-able records is unsaved (gsps null) or reads otherwise now than the text
    * saved for it (as far as that can be told: isCertain), or when the ids of S's stored GSPS differ
    * from its GSPS-able ids now (a delete), or when S is stored in objects of several saves: one is to replace them all. Its
-   * entry: every GSPS-able record of S, the stored SOPs of S to supersede, and their images (a tombstone's, when none is left). A record that can't have a GSPS (MPR, colour, unknown size ...) goes to
+   * entry: every GSPS-able record of S (with the text saved for it, where it is unchanged and the present one can't be told), the stored SOPs of S to supersede, and their images (a tombstone's, when none is left). A record that can't have a GSPS (MPR, colour, unknown size ...) goes to
    * `unsavable` and never into `plan`. pending: the savable changes (unsaved records plus deleted ids; at least 1 per entry).
    * -> {plan, unsavable: [{id, reason}], pending}
    */
@@ -422,12 +433,10 @@
     const skipOf = gspsSkipFn(skip);
     const plan = {};
     const unsavable = [];
-    const texts = new Map(); // textKey -> the texts saved for it
-    for (const [key, text] of (storedOwn || []).flatMap((o) => (o && o.texts) || [])) texts.set(key, [...(texts.get(key) || []), text]);
-    const isOther = (r, text, md) => {
-      const was = text && texts.get(textKey(r.id, tokenOf(r)));
-      return !!was && !was.includes(text) && isCertain(r, md);
-    };
+    const texts = new Map(); // textKey -> the texts saved for it, the latest save's last
+    for (const { texts: said = [] } of (storedOwn || []).filter(Boolean).sort((a, b) => String(a.at || "").localeCompare(String(b.at || "")))) {
+      for (const [key, text] of said) texts.set(key, [...(texts.get(key) || []), text]);
+    }
     const current = new Map(); // series -> {measurements, ids, unsaved}
     for (const r of own || []) {
       if (!r || r.readOnly) continue;
@@ -441,9 +450,11 @@
       }
       if (!current.has(req.series)) current.set(req.series, { measurements: [], ids: new Set(), unsaved: 0 });
       const c = current.get(req.series);
+      const was = texts.get(textKey(r.id, tokenOf(r)));
+      if (!r.gsps || (was && req.label && !was.includes(req.label) && isCertain(r, md))) c.unsaved += 1;
+      keepText(req, r, md, (was && was.filter(Boolean).at(-1)) || toldOf(r));
       c.measurements.push(req);
       c.ids.add(String(r.id));
-      if (!r.gsps || isOther(r, req.label, md)) c.unsaved += 1;
     }
     const stored = new Map(); // series -> {sops, ids, images}
     for (const o of storedOwn || []) {

@@ -108,7 +108,127 @@ test("planSeriesSave: a saved record that reads otherwise now is a change, once 
   v.close();
 });
 
+test("what a save writes of an unchanged record whose numbers can't be told is the text that it has", async () => {
+  const v = await viewer();
+  const { MS } = v;
+  const ser = SER();
+  const index = MS.sopIndex(v.entry.metadata);
+  const metadataFor = (s) => index.get(s) || null;
+  const stats = { mean: 50, sd: 1, min: 0, max: 90, n: 4 };
+  const r = { ...v.add({ id: "r", type: "rect", sop: SOP().ct1, series: ser.ct }), gsps: "9.9.1" };
+  const key = `r\n${MS.tokenOf(r)}`;
+  const object = (sop, text, at) => ({ sop, save: sop, at, series: ser.ct, ids: ["r"], images: [], texts: [[key, text]] });
+  // Objects of two saves: a save replaces them, so each time there is something to write.
+  const written = (record, saved = [object("9.9.1", "its own", "2020-02"), object("9.9.0", "another's", "2020-01")], given = metadataFor) =>
+    MS.planSeriesSave([record], saved, { metadataFor: given }).plan[ser.ct].measurements[0].label;
+  const now = MS.toRequestMeasurement({ ...r, stats }, metadataFor(r.sopUid)).label;
+  assert.match(now, /mean 50\.0+ HU$/);
+  assert.equal(written({ ...r, stats }), now);
+  for (const unknown of [{ stats: null }, { stats: { ...stats, approximate: true } }, { stats, outdated: true }]) assert.equal(written({ ...r, ...unknown }), "its own", JSON.stringify(unknown));
+  const { image } = MS.toRequestMeasurement(r, metadataFor(r.sopUid));
+  assert.equal(written({ ...r, stats, imageFacts: image }, undefined, () => null), "its own", "its header isn't here");
+  assert.equal(written(r, [object("9.9.0", "another's", "2020-01"), object("9.9.1", undefined, "2020-02")]), "another's");
+  const edited = { ...r, gsps: null, points: [[1, 1], [5, 5]] };
+  assert.doesNotMatch(written(edited), /its own|another/, "it is another measurement now");
+  // With no object that says it (a draft's record): the text that it came with.
+  const told = { of: MS.tokenOf(edited), text: "of the draft" };
+  assert.equal(written({ ...edited, told }), "of the draft");
+  assert.equal(written({ ...edited, stats, told }), MS.toRequestMeasurement({ ...edited, stats }, metadataFor(r.sopUid)).label);
+  assert.doesNotMatch(written({ ...edited, told: { ...told, of: "x" } }), /draft/);
+  v.close();
+});
+
 // ---- the controller -----------------------------------------------------------------------------------------------
+
+// The regions of three sessions, each with the objects and the draft that the ones before it left. A region has numbers
+// only once its image has been shown.
+const STATS = (mean) => ({ stats: { mean, sd: 1, min: 0, max: 90, n: 4 }, statsState: "ok" });
+const look = (v, id, mean) => v.store.update(id, STATS(mean), { silent: true });
+const textsOf = (v) => Object.fromEntries(recordsOfObj(v.sink.calls.at(-1).objects[0]).measurements.map((m) => [m.id, m.label]));
+
+test("over three sessions: a region whose image isn't shown keeps its saved mean, and looking at it later is no change", async () => {
+  const { ct: series } = SER();
+  const { ct1, ct2 } = SOP();
+  let v = await viewer();
+  v.add({ id: "one", type: "rect", sop: ct1, series });
+  v.add({ id: "two", type: "rect", sop: ct2, series });
+  look(v, "one", 10);
+  look(v, "two", 20);
+  await v.SS.save();
+  const first = textsOf(v);
+  assert.match(first.two, /mean 20\.0+ HU$/);
+  const objects = [...v.sink.calls[0].objects];
+  v.close();
+
+  for (const [size, mean] of [[5, 10], [6, 11]]) {
+    v = await viewer({ preload: objects });
+    assert.equal(v.SS.state().dirty.measurements, 0);
+    look(v, "one", mean);
+    assert.equal(v.SS.state().dirty.measurements, 0);
+    v.store.update("one", { points: [[1, 1], [size, size]], stats: null });
+    look(v, "one", mean + 1);
+    assert.equal(v.SS.state().dirty.measurements, 1);
+    await v.SS.save();
+    assert.match(textsOf(v).one, new RegExp(`mean ${mean + 1}\\.0+ HU$`));
+    assert.equal(textsOf(v).two, first.two);
+    assert.equal(v.SS.state().dirty.measurements, 0);
+    look(v, "two", 20);
+    assert.equal(v.SS.state().dirty.measurements, 0);
+    objects.push(...v.sink.calls[0].objects);
+    v.close();
+  }
+  v = await viewer({ preload: objects });
+  look(v, "one", 12);
+  look(v, "two", 20);
+  assert.equal(v.SS.state().dirty.measurements, 0);
+  v.close();
+});
+
+test("a region that only a draft has keeps its mean until its image is shown, in the next draft and in a save", async () => {
+  const { ct: series } = SER();
+  let v = await viewer();
+  v.add({ id: "r", type: "rect", sop: SOP().ct1, series });
+  look(v, "r", 10);
+  let records = v.MS.workspaceRecords();
+  assert.match(records[0].label, /mean 10\.0+ HU$/);
+  const [{ label }] = records;
+  v.close();
+  for (let i = 0; i < 2; i++) {
+    v = await viewer();
+    v.store.add(v.MS.recordFromWorkspace(records[0], v.entry.metadata.series[0].instances[0].StudyInstanceUID));
+    records = v.MS.workspaceRecords();
+    assert.equal(records[0].label, label);
+    v.close();
+  }
+  v = await viewer();
+  v.store.add(v.MS.recordFromWorkspace(records[0], v.entry.metadata.series[0].instances[0].StudyInstanceUID));
+  await v.SS.save();
+  assert.equal(textsOf(v).r, label);
+  look(v, "r", 10);
+  assert.equal(v.SS.state().dirty.measurements, 0);
+  v.close();
+});
+
+test("a region is measured of the points that are saved: opened again it reads the same", async () => {
+  const { ct: series } = SER();
+  const drawn = [[1.50004, 1.50004], [5.49996, 5.49996]]; // rounded, its edges are on pixel centres
+  const image = { imageWidth: 32, imageHeight: 32, texWidth: 32, texHeight: 32 };
+  const pixels = (points) => JSON.stringify(globalThis.DVMeasurements.sampleImageRoi("rect", points, { ...image, read: (x, y, w, h) => Array.from({ length: w * h }, (_, i) => (x + (i % w)) * (y + Math.floor(i / w))) }));
+  let v = await viewer();
+  v.add({ id: "r", type: "rect", sop: SOP().ct1, series, points: drawn });
+  const measured = pixels(v.record("r").points);
+  assert.notEqual(measured, pixels(drawn));
+  await v.SS.save();
+  const { objects } = v.sink.calls[0];
+  v.store.update("r", { points: drawn.map(([x, y]) => [x + 1, y]) });
+  assert.deepEqual(v.record("r").points, [[2.5, 1.5], [6.5, 5.5]], "an edit too");
+  v.close();
+  v = await viewer({ preload: objects });
+  assert.equal(pixels(v.record("r").points), measured);
+  const plane = [[0.12345, 1, 2], [3, 4, 5]];
+  assert.deepEqual(v.store.add({ type: "length", space: "patient", points: plane }).points, plane);
+  v.close();
+});
 
 test("save stores one GSPS per series, adds it to the source, and the records come back saved and editable", async () => {
   const v = await viewer();
