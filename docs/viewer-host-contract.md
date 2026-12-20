@@ -612,7 +612,11 @@ onStatus?(listener: (s: { sopInstanceUid: string; state: "stored" | "failed"; er
   it replaces the local one and isn't shown twice.
 - Closing with something unsaved that no draft can keep (§10.2: the sink keeps none, or writing it failed) asks first; what a
   draft keeps is written to it, and the viewer closes without a question. The draft is written, and waited for up to 5 s, before
-  that is decided, while the study takes no more changes; a sink that doesn't answer by then counts as one that failed. On
+  that is decided, while the study takes no more changes; a sink that doesn't answer by then counts as one that failed. From
+  the moment the study is being left until it is, or the reader stays, the viewer's windows on other screens take no input and
+  say "Keeping your work..."; the viewer's page does the same while the draft is written, and the question there is modal. What
+  changed all the same while the question stood is written to the draft once the reader chose to leave, and the reader is asked
+  again if that write fails. On
   `revoked` nobody is asked: the draft is written as the viewer goes, and work whose draft can't be written is lost. Closing with something queued doesn't have to ask.
   Opening another study is the same; the work stays the draft of the study that was left.
 

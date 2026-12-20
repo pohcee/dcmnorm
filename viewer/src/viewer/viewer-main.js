@@ -41,6 +41,7 @@ let seriesPanel = null;
 let viewportGrid = null;
 // The viewer's windows on other screens, with a host's station - see src/viewer/surface-manager.js.
 let surfaceManager = null;
+DV.surfaceWindows = () => (surfaceManager ? surfaceManager.openWindows() : []); // for a cover as a study is left
 // What goes in which pane - see src/viewer/hanging-controller.js.
 let hangingController = null;
 // What a study that is still coming in changes and says - see src/viewer/study-arrival.js. Only with a source that tells.

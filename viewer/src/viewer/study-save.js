@@ -127,6 +127,9 @@
   // Status lines set, over the page's life: never reset by a close() and init() (a caller comparing it across a store
   // that outlived its controller must not see it go back).
   let statusCount = 0;
+  // The reader's changes to their work, over the page's life: a caller compares two counts to learn whether any came
+  // in between.
+  let editCount = 0;
 
   const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
   const num = (v) => (v === true ? 1 : typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
@@ -1880,7 +1883,10 @@
   // `touched`: the user changed their work (not a sync with what is stored): the session's work is the newer from now.
   function scheduleDraft(touched) {
     const c = ctx;
-    if (c && touched && !c.restoring) c.changedAt = Date.now();
+    if (c && touched && !c.restoring) {
+      c.changedAt = Date.now();
+      editCount += 1;
+    }
     if (!canDraft(c) || c.restoring) return;
     if (c.draftTimer) cancel(c.draftTimer);
     c.draftTimer = later(() => {
@@ -2943,6 +2949,7 @@
     unsavedText,
     flushDraft: () => writeDraft(),
     keepDraft,
+    edits: () => editCount,
     close,
     // The host's config changed: what may be saved now is offered, and what changed meanwhile is kept as a draft.
     refresh() {

@@ -621,6 +621,99 @@ test("a change that gets in while the work is kept is written too, and the reade
   expect(await page.evaluate(() => window.__s.writes)).toBeGreaterThanOrEqual(2);
 });
 
+// A length drawn in the window on screen 2: the length tool, then a drag of its own mouse over its first pane (away
+// from the tool's settings, which open at its top left).
+async function measureIn(other, from = [0.55, 0.6], to = [0.75, 0.8]) {
+  const box = await other.locator(".viewport-pane .viewport-area").first().boundingBox();
+  // The tool by script (its button is in a menu there); the drag is the reader's own.
+  await other.evaluate(() => {
+    const tool = document.querySelector('[data-measure-tool="length"]');
+    if (tool.getAttribute("aria-pressed") !== "true") tool.click();
+  });
+  await other.mouse.move(box.x + box.width * from[0], box.y + box.height * from[1]);
+  await other.mouse.down();
+  await other.mouse.move(box.x + box.width * to[0], box.y + box.height * to[1], { steps: 4 });
+  await other.mouse.up();
+}
+const records = (page) => page.evaluate(() => globalThis.DVMeasurementSave.studyRecords().length);
+const inert = (other) =>
+  other.evaluate(() => [...document.body.children].filter((el) => !el.classList.contains("dv-keeping")).every((el) => el.inert));
+
+test("the window on another screen takes no input while the work is kept, and says so", async ({ page, context }) => {
+  await ready(page, { station: true, options: { later: true } });
+  await withSink(page);
+  await slowDrafts(page, 1500, "ok", "ok");
+  const other = await surfacePage(context, "2");
+  await expect.poll(() => inWindow(other)).toBe("ALPHA");
+  await measureIn(other);
+  await expect.poll(() => records(page)).toBe(1);
+  await page.evaluate(() => {
+    window.__s.asked = window.__s.next("B");
+  });
+  await expect(other.locator(".dv-keeping")).toHaveText("Keeping your work...");
+  expect(await inert(other)).toBe(true);
+  await measureIn(other, [0.6, 0.55], [0.85, 0.7]);
+  expect(await records(page)).toBe(1);
+  expect(await page.evaluate(() => window.__s.asked)).toBe("true");
+  await expect.poll(() => inWindow(other)).toBe("BRAVO");
+  await expect(other.locator(".dv-keeping")).toHaveCount(0);
+  expect(await inert(other)).toBe(false);
+  expect(await draftRecords(page, "A")).toBe(1);
+});
+
+test("while the question stands the other windows take no input; what changed meanwhile is kept, or asked about again", async ({ page, context }) => {
+  await ready(page, { station: true, options: { later: true } });
+  await withSink(page);
+  await page.evaluate(() => {
+    window.__s.keep = { id: "keep", activate: ({ session }) => session.before("change-study", () => "keep me") };
+  });
+  await page.evaluate(() => {
+    const s = window.__s;
+    const { saveDraft } = s.sink;
+    s.writes = 0;
+    s.sink.saveDraft = async (uid, draft) => {
+      if (s.writes++) throw Object.assign(new Error("browser storage is full"), { code: "DV_DRAFT_QUOTA" });
+      return saveDraft(uid, draft);
+    };
+    return s.start({ sink: s.sink, stores: { identity: s.identity }, extensions: [s.keep] });
+  });
+  const other = await surfacePage(context, "2");
+  await expect.poll(() => inWindow(other)).toBe("ALPHA");
+  await measureIn(other);
+  await expect.poll(() => records(page)).toBe(1);
+  await page.evaluate(() => {
+    window.__s.asked = window.__s.next("B");
+  });
+  await expect(question(page)).toContainText("keep me");
+  await expect(question(page)).not.toContainText("isn't saved");
+  // The reader's own mouse on screen 2 does nothing; a change that gets in all the same (a script) is asked about.
+  await expect(other.locator(".dv-keeping")).toBeVisible();
+  expect(await inert(other)).toBe(true);
+  await measureIn(other, [0.6, 0.55], [0.85, 0.7]);
+  expect(await records(page)).toBe(1);
+  await page.evaluate(() => {
+    // The tools act on the active pane, the one on screen 2: a press without a move makes the page's first one active.
+    window.__s.measure([0.2, 0.2], [0.2, 0.2]);
+    window.__s.measure([0.2, 0.2], [0.4, 0.4]);
+  });
+  expect(await records(page)).toBe(2);
+  await page.locator("#viewer #extension-ask-go").click();
+  await expect(question(page)).toContainText("Leaving loses them: no draft can be kept.");
+  await page.locator("#viewer #extension-ask-stay").click();
+  expect(await page.evaluate(() => window.__s.asked)).toBe("false");
+  await shows(page, "A");
+  expect(await records(page)).toBe(2);
+  await expect(other.locator(".dv-keeping")).toHaveCount(0);
+  expect(await inert(other)).toBe(false);
+  // Leaving after all, by close(): asked about the objection, then nothing changed, so no second question.
+  await page.evaluate(() => {
+    window.__s.asked = window.__s.session.close();
+  });
+  await expect(question(page)).toContainText("Close the viewer?");
+  await page.locator("#viewer #extension-ask-go").click();
+  expect(await page.evaluate(() => window.__s.asked)).toBe(true);
+});
+
 test("a draft store that answers after 6 s: the question says that it hasn't answered", async ({ page }) => {
   test.setTimeout(60000);
   await ready(page, { options: { later: true } });

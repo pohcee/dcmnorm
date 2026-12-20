@@ -1115,6 +1115,13 @@ class SurfaceManager {
     return this._before ? [...there, ...this._before.list()] : there; // the host hasn't named its screens yet
   }
 
+  // The windows on other screens that are open now (opening or ready), for a cover over all of them.
+  openWindows() {
+    return this.surfaces
+      .filter((s) => s.window && ["ready", "opening"].includes(s.state) && !this._gone(s.window))
+      .map((s) => s.window);
+  }
+
   _changed() {
     this._say();
     this._renderBar();

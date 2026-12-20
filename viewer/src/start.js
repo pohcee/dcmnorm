@@ -376,9 +376,24 @@
           // The same files are opened on the same page, where the draft of this study is found again.
           var extensions = DV.viewerExtensions;
           if (!extensions) return leavePage();
+          // As openStudy(): the windows on other screens take no input until the study is left or the reader stays,
+          // and what changes while the question stands is written to the draft, or asked about again.
+          var held = extensions.holdWindows();
           return Promise.resolve(extensions.asksOnceDrafted("change-study", true)).then(function (asks) {
-            if (!asks) return leavePage();
-            return extensions.before("change-study", true).then(function (go) { if (go && !closed) leavePage(); });
+            if (!asks) {
+              held();
+              return leavePage();
+            }
+            var mark = extensions.edits();
+            return extensions.before("change-study", true).then(function (go) {
+              return go && extensions.confirmLeave("change-study", mark);
+            }).then(function (go) {
+              held();
+              if (go && !closed) leavePage();
+            });
+          }).catch(function (error) {
+            held();
+            throw error;
           });
         },
       });

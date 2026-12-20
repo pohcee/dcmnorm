@@ -319,17 +319,28 @@ export async function mount(element, options = {}) {
         return true;
       }
       // As close(): the reader is asked for work no draft can keep and for an extension's objection; work that a draft
-      // keeps is written as the study is left.
-      const asks = !(given && given.ask === false) && (await viewerExtensions.asksOnceDrafted("change-study", true));
-      check();
-      if (asks) {
-        const go = await viewerExtensions.before("change-study", true);
-        check(); // overtaken meanwhile: aborted, whatever the answer was
-        if (!go) return false;
+      // keeps is written as the study is left. The windows on other screens take no input until the study is left or
+      // the reader stays.
+      const held = viewerExtensions.holdWindows();
+      try {
+        const asks = !(given && given.ask === false) && (await viewerExtensions.asksOnceDrafted("change-study", true));
+        check();
+        if (asks) {
+          const mark = viewerExtensions.edits();
+          const go = await viewerExtensions.before("change-study", true);
+          check(); // overtaken meanwhile: aborted, whatever the answer was
+          if (!go) return false;
+          // What changed while the question stood is written to the draft, or asked about again.
+          const sure = await viewerExtensions.confirmLeave("change-study", mark);
+          check();
+          if (!sure) return false;
+        }
+        viewerExtensions.leave(); // while everything the panels are about is still there
+        check();
+        followed(studyUid, openStudy(studyUid));
+      } finally {
+        held();
       }
-      viewerExtensions.leave(); // while everything the panels are about is still there
-      check();
-      followed(studyUid, openStudy(studyUid));
       await session.opened;
       return true;
     };
@@ -339,9 +350,19 @@ export async function mount(element, options = {}) {
       // With nothing unsaved it is decided at once: a close() called by an extension as it is activated ends the
       // session before the next one is.
       let ask = !closing && !(given && given.ask === false) && viewerExtensions.asksOnceDrafted("close", true);
-      if (ask && typeof ask.then === "function") ask = await ask;
-      if (ask && !(await viewerExtensions.before("close", true))) return closing || false;
-      return shut("closed");
+      if (ask === false) return shut("closed");
+      const held = viewerExtensions.holdWindows(); // as openStudy()
+      try {
+        if (typeof ask.then === "function") ask = await ask;
+        if (ask) {
+          const mark = viewerExtensions.edits();
+          if (!(await viewerExtensions.before("close", true))) return closing || false;
+          if (!(await viewerExtensions.confirmLeave("close", mark))) return closing || false;
+        }
+        return shut("closed");
+      } finally {
+        held();
+      }
     };
     if (revoked) shut(revoked);
     return session;

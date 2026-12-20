@@ -294,12 +294,12 @@ function cover(dialog) {
   for (const [name, value] of Object.entries(px)) dialog.style[name] = `${value / zoom}px`;
 }
 
-// While the reader's work is kept as a draft, before the study is left: nothing of the viewer takes input (inert), and
-// a line says so, politely. Two leavings at once share it. -> the function that ends this one's part of it.
-let kept = null; // { count, made: the elements made inert, line }
-function keeping() {
-  const root = DV.root;
-  if (!root) return () => {};
+// While a study is left: nothing of a viewer window takes input (inert), and a line says "Keeping your work...",
+// politely. On the viewer's page its root is covered, in a window on another screen its body. Two leavings at once
+// share a cover. -> the function that ends this one's part of it.
+const covers = new Map(); // root -> { count, made: the elements made inert, line }
+function coverRoot(root) {
+  let kept = covers.get(root);
   if (!kept) {
     const made = [...root.children].filter((el) => !el.inert);
     for (const el of made) el.inert = true;
@@ -308,26 +308,50 @@ function keeping() {
     line.setAttribute("role", "status");
     line.setAttribute("aria-live", "polite");
     Object.assign(line.style, {
-      position: "absolute", left: "50%", top: "12px", transform: "translateX(-50%)", zIndex: "2147483000",
-      padding: "6px 12px", borderRadius: "4px", background: "rgba(20, 20, 20, 0.9)", color: "#fff",
-      font: "13px sans-serif",
+      position: root === DV.root ? "absolute" : "fixed", left: "50%", top: "12px", transform: "translateX(-50%)",
+      zIndex: "2147483000", padding: "6px 12px", borderRadius: "4px", background: "rgba(20, 20, 20, 0.9)",
+      color: "#fff", font: "13px sans-serif",
     });
     root.appendChild(line);
     line.textContent = "Keeping your work...";
     kept = { count: 0, made, line };
+    covers.set(root, kept);
   }
-  const mine = kept;
-  mine.count += 1;
+  kept.count += 1;
   let ended = false;
   return () => {
     if (ended) return;
     ended = true;
-    mine.count -= 1;
-    if (mine.count || kept !== mine) return;
-    kept = null;
-    for (const el of mine.made) el.inert = false;
-    mine.line.remove();
+    kept.count -= 1;
+    if (kept.count || covers.get(root) !== kept) return;
+    covers.delete(root);
+    for (const el of kept.made) el.inert = false;
+    kept.line.remove();
   };
+}
+
+// The bodies of the viewer's windows on other screens that are open now.
+function otherRoots() {
+  const windows = typeof DV.surfaceWindows === "function" ? DV.surfaceWindows() : [];
+  const roots = [];
+  for (const w of windows) {
+    try {
+      if (w && !w.closed && w.document && w.document.body) roots.push(w.document.body);
+    } catch {
+      // not ours to touch any more
+    }
+  }
+  return roots;
+}
+
+function coverAll(roots) {
+  const ends = roots.map(coverRoot);
+  return () => ends.forEach((end) => safely(end));
+}
+
+// Every viewer window: while the work is kept as a draft.
+function keeping() {
+  return coverAll([...(DV.root ? [DV.root] : []), ...otherRoots()]);
 }
 
 // What of the reader's work isn't saved, as a sentence, or "". lostOnly: only what no draft can keep.
@@ -580,6 +604,48 @@ const api = {
         done();
         return api.asks(moment, lostOnly);
       });
+  },
+
+  /**
+   * From the moment a study is being left until it is, or the reader stays: the viewer's windows on other screens take
+   * no input and say "Keeping your work..." (the question is asked on the viewer's page, where it is modal). -> the
+   * function that ends it.
+   */
+  holdWindows: () => coverAll(otherRoots()),
+
+  /** A mark of the reader's changes so far, for confirmLeave(). */
+  edits() {
+    const save = globalThis.DVStudySave;
+    return save && typeof save.edits === "function" ? save.edits() : 0;
+  },
+
+  /**
+   * After the reader chose to leave: what they changed since `mark` (edits(), taken as they were asked) is written to
+   * the draft first, and where no draft keeps it they are asked again. -> Promise<boolean>: go on.
+   */
+  async confirmLeave(moment, mark) {
+    const save = globalThis.DVStudySave;
+    const mine = session;
+    if (!mine || !save || typeof save.edits !== "function" || typeof save.keepDraft !== "function") return true;
+    while (save.edits() !== mark) {
+      mark = save.edits();
+      const done = keeping();
+      try {
+        await save.keepDraft().catch(() => {});
+      } finally {
+        done();
+      }
+      if (session !== mine) return true;
+      const work = unsaved(true);
+      if (!work) continue;
+      try {
+        if (!(await askReader(mine, moment, [{ reason: work }]))) return false;
+      } catch (error) {
+        // As before(): a failure of the dialog keeps nobody here.
+        warn(`the question before "${moment}" could not be asked again: ${why(error)}`);
+      }
+    }
+    return true;
   },
 
   /**
