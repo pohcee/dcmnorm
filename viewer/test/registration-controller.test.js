@@ -935,3 +935,40 @@ test("a source that can't register: neither Register automatically nor Rigid reg
   await tick();
   assert.equal(r.asked.length, 0);
 });
+
+test("an automatic registration goes when an image of either series comes, goes or is replaced, and is asked for again; a saved one stays", async () => {
+  for (const which of ["moving", "fixed"]) {
+    const r = rig();
+    const content = { [CURRENT]: "1", "2.25.2": "1" };
+    r.grid.source.contentVersion = (studyUid) => content[studyUid];
+    r.registration.update();
+    r.asked[0].resolve(good);
+    await tick();
+    assert.match(r.hud(), /^Registered: auto/);
+    r.registration.update();
+    assert.equal(r.asked.length, 1, "nothing changed: not asked again");
+    content[which === "moving" ? "2.25.2" : CURRENT] = "2";
+    r.registration.update();
+    assert.equal(r.asked.length, 2, which);
+    assert.match(r.hud(), /^Registering/);
+    r.asked[1].resolve(good);
+    await tick();
+    assert.match(r.hud(), /^Registered: auto/);
+  }
+  // Accepted by the reader: the reader's, as after a correction of the patient.
+  const r = rig();
+  const content = { [CURRENT]: "1", "2.25.2": "1" };
+  r.grid.source.contentVersion = (studyUid) => content[studyUid];
+  r.registration.update();
+  r.asked[0].resolve(good);
+  await tick();
+  r.registration.perform("rigid", r.prior);
+  r.asked[1].resolve(good);
+  await tick();
+  r.registration.perform("accept", r.prior);
+  await tick();
+  content["2.25.2"] = "2";
+  r.registration.update();
+  assert.equal(r.asked.length, 2);
+  assert.match(r.hud(), /^Registered: rigid/);
+});

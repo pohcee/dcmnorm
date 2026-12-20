@@ -190,34 +190,47 @@ test("linking off, or the study closed, ends a run at once with its worker", asy
   await expect.poll(() => registrationWorkers(page)).toBe(0);
 });
 
-test("over a host's storage: the prior's images are asked for and read, and it is aligned", async ({ page }) => {
-  test.setTimeout(120000);
+// The current study (2) and a prior (1, moved by `truth`) in a host's storage (src/testing's fake storage, in the page's
+// private file system), mounted, in two panes side by side, linking off. window.__s: {storage, current, prior, one, other (their
+// FakeStudy), session, demands: every demand() the viewer made}. `here`: whether the prior's bytes are there from the start.
+// -> {truth, R, K, objectsOf(n, seen)}: objectsOf makes study n's objects (another body: `seen` a transform) for the page.
+async function openStoragePair(page, { here = false } = {}) {
   test.skip(!!process.env.DV_UITEST_SITE, "src/testing is not a part of a built site");
   const K = await import("../storage-kit.mjs");
   const R = await import("../registration-fixtures.mjs");
   const truth = R.transform([0, 0, 4], [9, -7, 22]);
   const grid = { ...GRID, cols: 96, rows: 78, slices: 80 };
-  const studies = [[2, R.bodyVolume("CT", grid)], [1, R.bodyVolume("CT", grid, truth)]].map(([n, volume]) =>
-    R.bodyFiles(K.wasm, { volume, study: `${ORG}.${n}`, series: `${ORG}.${n}.1`, date: `2026110${n}`, seriesNumber: n })
-      .map((f) => K.objectOf(f.bytes))
-      .map(({ bytes, ...object }) => ({ ...object, base64: Buffer.from(bytes).toString("base64") })));
+  const objectsOf = (n, seen) => R.bodyFiles(K.wasm, { volume: R.bodyVolume("CT", grid, seen), study: `${ORG}.${n}`, series: `${ORG}.${n}.1`, date: `2026110${n}`, seriesNumber: n })
+    .map((f) => K.objectOf(f.bytes))
+    .map(({ bytes, ...object }) => ({ ...object, base64: Buffer.from(bytes).toString("base64") }));
+  const studies = [objectsOf(2), objectsOf(1, truth)];
   await hostPage(page);
-  await page.evaluate(async ({ root, studies }) => {
+  await page.evaluate(async ({ root, studies, here }) => {
     const { createFakeStorage } = await import(`${root}/src/testing/fake-storage.js`);
     const { opfsDisk } = await import(`${root}/src/testing/disks.js`);
     const { summaryOf } = await import(`${root}/src/testing/synthetic.js`);
     const storage = createFakeStorage({ disk: opfsDisk() });
-    const [current, prior] = studies.map((list) => list.map(({ base64, ...object }) => ({ ...object, bytes: Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)) })));
+    const unpack = (list) => list.map(({ base64, ...object }) => ({ ...object, bytes: Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)) }));
+    const [current, prior] = studies.map(unpack);
     const [one, other] = [current, prior].map((list) => storage.study(list[0].study));
     one.list(current, { listing: "complete", summary: summaryOf(current[0].study, current) });
     other.list(prior, { listing: "complete", summary: summaryOf(prior[0].study, prior) });
     for (const { sop } of current) await one.arrive(sop);
+    if (here) for (const { sop } of prior) await other.arrive(sop);
     storage.relate(current[0].study, [summaryOf(prior[0].study, prior)]);
-    window.__s = { storage, prior, other };
+    const demands = [];
+    const open = storage.open.bind(storage);
+    storage.open = async (...args) => {
+      const handle = await open(...args);
+      const demand = handle.demand.bind(handle);
+      handle.demand = (items) => (demands.push(JSON.parse(JSON.stringify(items))), demand(items));
+      return handle;
+    };
+    window.__s = { storage, current, prior, one, other, demands, unpack };
     const { mount } = await import(`${root}/src/index.js`);
     window.__s.session = await mount(document.getElementById("viewer"), { storage, studyUid: current[0].study });
     await window.__s.session.opened;
-  }, { root: process.env.DV_UITEST_BASE, studies });
+  }, { root: process.env.DV_UITEST_BASE, studies, here });
   await page.evaluate(() => { DV.viewportGrid.setLinkEnabled(false); DV.viewportGrid.setLayout("1x2"); });
   for (const [i, n] of [[0, 2], [1, 1]]) {
     await page.evaluate((index) => DV.viewportGrid.setActiveIndex(index), i);
@@ -227,6 +240,12 @@ test("over a host's storage: the prior's images are asked for and read, and it i
     await expect.poll(() => page.evaluate((index) => DV.viewportGrid.controllers[index].studyEntry?.studyInstanceUID, i), { timeout: 30000 }).toBe(`${ORG}.${n}`);
   }
   await page.evaluate(() => DV.viewportGrid.setActiveIndex(0));
+  return { truth, R, K, objectsOf };
+}
+
+test("over a host's storage: the prior's images are asked for and read, and it is aligned", async ({ page }) => {
+  test.setTimeout(120000);
+  const { truth, R } = await openStoragePair(page);
   // The prior's bytes are not there yet: linking asks for them, and the registration waits.
   await link(page);
   await expect(line(page)).toHaveText("Registering…", { timeout: 30000 });
@@ -237,6 +256,30 @@ test("over a host's storage: the prior's images are asked for and read, and it i
   const auto = await edge(page);
   expect(auto.type).toBe("rigid");
   expect(R.errorMm(auto.matrix, truth)).toBeLessThan(3);
+  await page.evaluate(() => window.__s.session.close());
+});
+
+test("over a host's storage: a registration that has finished goes when its prior's images are replaced, and is found again", async ({ page }) => {
+  test.setTimeout(150000);
+  const { truth, R, objectsOf } = await openStoragePair(page, { here: true });
+  await link(page);
+  await expect(line(page)).toHaveText(/^Registered: auto/, { timeout: 60000 });
+  expect(R.errorMm((await edge(page)).matrix, truth)).toBeLessThan(3);
+  // The same series, the same frame of reference, another body: 38 mm further.
+  const moved = R.transform([0, 0, 4], [9, -7, 60]);
+  const others = objectsOf(1, moved);
+  await page.evaluate(async (list) => {
+    const s = window.__s;
+    for (const object of s.unpack(list)) {
+      s.other.replace(object);
+      await s.other.arrive(object.sop);
+    }
+  }, others);
+  await expect.poll(async () => {
+    const found = await edge(page);
+    return found && found.source === "auto" ? Math.round(R.errorMm(found.matrix, moved)) : null;
+  }, { timeout: 90000 }).toBeLessThan(3);
+  await expect(line(page)).toHaveText(/^Registered: auto/);
   await page.evaluate(() => window.__s.session.close());
 });
 

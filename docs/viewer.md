@@ -1632,7 +1632,10 @@ itself and the line says **patient not confirmed**. The reader can still start t
 line keeps saying it. Studies with two different Patient IDs are never registered. When the patient or the side is corrected
 while a run is on, or after it, so that it wouldn't have been started, the run ends and the automatic registration goes. One
 that the reader accepted, or saved to the study, stays. The preview of a rigid registration stays open and says what was
-corrected; Enter no longer accepts it then, and where the two state different sides by now nothing does.
+corrected; Enter no longer accepts it then, and where the two state different sides by now nothing does. When an image of either
+series comes, goes or is replaced by other bytes after the automatic registration was found, it goes and runs again on the
+series as they are. A registration that the reader accepted, adjusted or saved, and a REG of the study, stay: they are the
+reader's word, or the study's, for the two frames of reference.
 
 - **Registered: auto**: dcmnorm found one rigid transform (shift and rotation), and runs that began 40 mm above and below
   it came back to it. Its tooltip names the two series it was found on and how many mm both of them cover.

@@ -15,7 +15,8 @@
  *      It runs only when the two studies are provably of one patient (_samePatient). Otherwise nothing runs
  *      by itself, and every line of the pair says "patient not confirmed", also after the reader's own Rigid or Adjust.
  *      When the patient or the side is corrected while it runs or afterwards, so that it wouldn't have been asked for, the run
- *      is cancelled and its edge dropped (_dropUnproven). What the reader accepted or saved stays. A rigid preview stays
+ *      is cancelled and its edge dropped (_dropUnproven), and so is a finished one when an image of either series comes, goes or
+ *      is replaced (_contentOf): it is run again. What the reader accepted or saved stays. A rigid preview stays
  *      too, but says it, and Enter no longer accepts it (_previewConcern).
  *      Two series whose files state different sides of the body (plgSideRelation) are never sent: "Not aligned · other
  *      side". The edge is one for all the series of two frames, so it keeps which two series it was found on and the part
@@ -305,7 +306,9 @@ class PaneRegistration {
     // cancelled at the source (_drop), and an answer that comes all the same is ignored.
     this._rigidRun = null;
     this._autoRuns = new Map(); // pairKey -> the automatic run
-    this._autoAsked = new Map(); // pairKey -> what its last automatic registration was asked for: { movingKey, fixedKey, told, pair }
+    // pairKey -> what its last automatic registration was asked for: { movingKey, fixedKey, sides, pair, content (of the two
+    // series when its edge was set, _contentOf; null before) }
+    this._autoAsked = new Map();
     this._asked = new Map(); // pairKey -> its last run, over or not, in the order asked: the source may hold the last one's volumes
     this._seriesSides = new WeakMap(); // a series' metadata -> what its files say of the side it shows
     this._regStudies = new Map(); // studyUid -> the metadata whose REG objects were read (a reload is read again)
@@ -477,10 +480,15 @@ class PaneRegistration {
   // The automatic runs and registrations of two series whose files now say less than when they were asked for (another patient,
   // the other side, no longer one side) go: these two series, not others of the same frames that the panes show by now. One that
   // the reader saved is the reader's, and stays.
+  // An automatic registration that was found on images that aren't those of the two series any more (one of them came, went
+  // or was replaced since: _contentOf) goes too, and is run again on what they are now.
   _dropUnproven(panes) {
-    [...this._autoAsked].forEach(([pairKey, { movingKey, fixedKey, sides, pair }]) => {
-      const now = this._filesSay(pair, panes);
-      if (!now || (now.onePatient && now.sides !== "other" && (!sides || now.sides === sides))) return;
+    [...this._autoAsked].forEach(([pairKey, asked]) => {
+      const { movingKey, fixedKey, sides, pair } = asked;
+      const isOther = asked.content != null && this._contentOf(pair) !== asked.content;
+      if (isOther) asked.content = null;
+      const now = isOther ? null : this._filesSay(pair, panes);
+      if (!isOther && (!now || (now.onePatient && now.sides !== "other" && (!sides || now.sides === sides)))) return;
       this._dropAuto(pairKey);
       const found = this.registry.getEdge(movingKey, fixedKey);
       if (!found || found.edge.source !== "auto" || found.edge.stored) return;
@@ -488,6 +496,20 @@ class PaneRegistration {
       if (status && status.state === "done") this.status.delete(pairKey);
       this.registry.removeEdge(movingKey, fixedKey);
     });
+  }
+
+  // What the source says of the content of two series ({ studyUid, seriesUid } each) now: it changes when one of their images
+  // comes, goes or is replaced. "" from a source whose files don't change (local files).
+  _contentOf(pair) {
+    const source = this.grid && this.grid.source;
+    if (!source || typeof source.contentVersion !== "function") return "";
+    return pair.map(({ studyUid, seriesUid }) => {
+      try {
+        return String(source.contentVersion(studyUid, seriesUid));
+      } catch (error) {
+        return "";
+      }
+    }).join(" ");
   }
 
   // Whether the grid's StudySource can do `capability` (study-source.js); none, or one without can, can.
@@ -737,7 +759,7 @@ class PaneRegistration {
     run.requestId = (asked && asked.requestId) || null;
     this._autoAsked.delete(pairKey);
     if (!refused) {
-      this._autoAsked.set(pairKey, { movingKey: moving.key, fixedKey: fixed.key, sides, pair: this._seriesPair(fixed, moving) });
+      this._autoAsked.set(pairKey, { movingKey: moving.key, fixedKey: fixed.key, sides, pair: this._seriesPair(fixed, moving), content: null });
     }
     return Promise.resolve(asked).then((result) => {
       if (this._autoRuns.get(pairKey) !== run) return; // dropped
@@ -762,6 +784,9 @@ class PaneRegistration {
           ...(rigid ? { label: result.qualityLabel || null, consistent: !!result.consistent, method: "rigid", ...frCheckedOn(result, series) } : {}),
         },
       }, { force });
+      // The source answers for the series as they are when it answers (a run on images that changed is run again there).
+      const asked = this._autoAsked.get(pairKey);
+      if (asked) asked.content = this._contentOf(asked.pair);
       this.status.set(pairKey, { state: "done", kind: "auto" });
     }).catch((error) => {
       if (this._autoRuns.get(pairKey) !== run) return; // dropped
