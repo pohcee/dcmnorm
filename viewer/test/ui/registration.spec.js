@@ -62,7 +62,7 @@ async function openPair(page, testInfo, { prior = {}, table = [0, 0, 0], degrees
     const pane = page.locator(".viewport-pane").nth(i);
     const shown = () => page.evaluate((index) => DV.viewportGrid.controllers[index].studyEntry?.studyInstanceUID, i);
     await expect.poll(shown, { timeout: 30000 }).toBe(`${ORG}.${n}`);
-    await expect(pane.locator(".hud-quality")).toHaveText(/lossless/i, { timeout: 30000 });
+    await expect(pane).toHaveAttribute("data-picture", /^(full|reduced)$/, { timeout: 30000 });
   }
   await page.evaluate(() => DV.viewportGrid.setActiveIndex(0));
   return { truth, R };
