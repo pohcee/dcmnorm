@@ -282,9 +282,9 @@ class StudyLink {
     if (event.type !== "changed") return;
     const revision = Number(event.revision);
     if (revision > this.hinted) this.hinted = revision;
-    // An event of something that is applied already is an old one. During a call it is only noted: however many come, the
-    // next call is one.
-    if (!Number.isFinite(revision) || (this.hinted > this.catalog.revision && !this._syncing)) this.sync();
+    // An event of something that is applied already is an old one. During a call it asks for one more after it: however
+    // many come, that is one call, and what the running call answers may be from before the event.
+    if (!Number.isFinite(revision) || this.hinted > this.catalog.revision) this.sync();
   }
 
   // Calls changes() once, or once more if one is running: what it answers may be from before the caller's reason to ask.

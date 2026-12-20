@@ -484,6 +484,41 @@ test("what the host called failed is asked for once more when the reader tries i
   source.close();
 });
 
+test("an event heard while changes() is under way, with an answer from before it, is applied at once and not with the next poll", async () => {
+  const { storage, study, studyUid, stack, single } = K.listedStudy();
+  // The host's changes() answers what it had when it was called, after `gate`.
+  let gate = Promise.resolve();
+  let heard = null;
+  const open = storage.open.bind(storage);
+  storage.open = async (...args) => {
+    const handle = await open(...args);
+    const changes = handle.changes.bind(handle);
+    const subscribe = handle.subscribe.bind(handle);
+    handle.subscribe = (listener) => subscribe((heard = listener));
+    handle.changes = async (since) => {
+      const answer = await changes(since);
+      await gate;
+      return answer;
+    };
+    return handle;
+  };
+  const source = openSource(storage, studyUid, { timing: { poll: 60000, idle: 60000 } });
+  await source.ready;
+  study.fail(stack[1].sop, { message: "first", retrying: false });
+  await K.until(() => source.studyState(studyUid).failed === 1, "the first");
+  // A call that brings nothing new (an event that names no revision), and an event while it is under way.
+  let release;
+  gate = new Promise((resolve) => (release = resolve));
+  heard({ type: "changed" });
+  await K.tick(30);
+  study.fail(single.sop, { message: "second", retrying: false });
+  await K.tick(30);
+  gate = Promise.resolve();
+  release();
+  await K.until(() => source.studyState(studyUid).failures.some((f) => f.sop === single.sop), "the event heard during the call", 1000);
+  source.close();
+});
+
 test("a storage written for contract 1.0 isn't asked again for what it failed for good", async () => {
   const { storage, study, studyUid, single } = K.listedStudy();
   storage.contract = "1.0";
