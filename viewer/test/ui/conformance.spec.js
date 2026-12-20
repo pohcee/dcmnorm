@@ -91,6 +91,12 @@ test("a change that no event tells of is found, and said where the viewer had to
   expect(result).toMatchObject({ ok: true, note: expect.stringMatching(/no event told the viewer/) });
 });
 
+test("a prepared store that answers late passes case 4, and the result says which frames were read from their files", async ({ page }) => {
+  test.setTimeout(150000);
+  const [result] = await run(page, { only: [4] }, { right: "its prepared store answers after 1.5 s" });
+  expect(result).toMatchObject({ ok: true, note: expect.stringMatching(/were read from their files: the prepared store didn't give them within a second/) });
+});
+
 test("the suite finds a viewer that keeps its study", async ({ page }) => {
   const [result] = await run(page, { only: [9], timeout: 3000 }, { viewer: "keptOpen" });
   expect(result).toMatchObject({ id: 9, ok: false, error: expect.stringMatching(/the element is empty/) });

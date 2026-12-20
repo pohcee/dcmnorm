@@ -3,13 +3,15 @@
 // is a function over conformance.js's Kit.
 
 import { opfsDisk } from "./disks.js";
-import { RULES } from "./rules.js";
+import { quoted, RULES } from "./rules.js";
 import { corrected, encapsulatedImage, jpegLosslessFragments, rleFragments, syntheticImage, uid } from "./synthetic.js";
 
 // The transfer syntaxes of case 4, and whether their frames are stored prepared. `as`: the syntax that dcmnorm-wasm writes in
 // its place, whose codestream is given its name: the viewer decodes both alike, and what else the standard asks of it (the
 // order of its packets) isn't there. `fragments`: written here.
 const HTJ2K = "1.2.840.10008.1.2.4.201";
+// What the viewer waits for a frame of the prepared store (docs/viewer-host-contract.md 5.3: "within a second").
+const SLOW_STORE_MS = 1000;
 const SYNTAXES = [
   ["1.2.840.10008.1.2.1", false], // Explicit VR Little Endian
   ["1.2.840.10008.1.2", false], // Implicit VR Little Endian
@@ -101,13 +103,32 @@ export async function preparedAndNot(kit) {
   await kit.host.prepare(kit.made.studyUid, await assetsOf(kit));
   await kit.open();
   const prepared = await pictures(kit);
-  const read = new Set(kit.handles.at(-1).flatMap((note) => note.read));
+  const notes = kit.handles.at(-1);
+  const read = new Set(notes.flatMap((note) => note.read));
+  // What the store gave for the frames of each instance, and how long it took, once it has answered (however late).
+  const asked = notes.flatMap((note) => note.asked).filter(({ key }) => key.kind === "frames");
+  const answers = await kit.within(() => Promise.all(asked.map(async ({ key, given }) => ({ sop: key.uid, ...(await given) }))), "the prepared store's get()");
+  const wasSlow = answers.some((a) => a.ms > SLOW_STORE_MS);
+  // A store that doesn't give the frames within a second has them read from the file, and isn't asked for some seconds (5.3):
+  // then the pixels below are what is checked. One that gave nothing for them, or gave them in time, has to have them used.
+  const late = [];
   for (const [i, [syntax, isStored]] of SYNTAXES.entries()) {
-    kit.check(!isStored || !read.has(objects[i].sop), `the image in ${syntax} comes from the prepared store, not from its file`);
+    if (!isStored || !read.has(objects[i].sop)) continue;
+    const of = answers.filter((a) => a.sop === objects[i].sop);
+    if (of.some((a) => a.has && a.ms > SLOW_STORE_MS) || (!of.length && wasSlow)) late.push(syntax);
+    else {
+      const put = "though host.prepare() was to put them in it (docs/viewer.md, the kit's host)";
+      const why = !of.length ? `was never asked for its frames, and wasn't slow, ${put}` : of.some((a) => a.has)
+        ? "gave its frames within a second, and the viewer didn't take them (do they fit the instance as the storage says it is now?)"
+        : `gave nothing for its frames, ${put}`;
+      kit.check(false, `the image in ${syntax} comes from the prepared store, not from its file: the store's get() ${why}; prepared opening (contract 11) isn't tried without them`, RULES.identical);
+    }
   }
+  if (late.length) kit.note(`the frames in ${late.join(", ")} were read from their files: the prepared store didn't give them within a second (${quoted(RULES.slowStore)})`);
   for (const [i, { what, width, height, data }] of unprepared.entries()) {
     const other = prepared[i];
-    kit.check(other.width === width && other.height === height && data.every((v, at) => v === other.data[at]), `${what} looks the same, prepared and not`, RULES.assetBytes);
+    const rule = late.some((syntax) => what.endsWith(` in ${syntax}`)) ? RULES.identical : RULES.assetBytes;
+    kit.check(other.width === width && other.height === height && data.every((v, at) => v === other.data[at]), `${what} looks the same, prepared and not`, rule);
   }
 }
 

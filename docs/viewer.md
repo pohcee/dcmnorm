@@ -693,7 +693,7 @@ later is noticed then.
 | Case | Needs | What it checks |
 | --- | --- | --- |
 | 1, 2, 3, 6, 7, 9 | the viewer | The cases of the [contract's list](viewer-host-contract.md#conformance-kit) under their numbers |
-| 4, 5 | the viewer, `prepare` | 4: one image in each transfer syntax looks the same with your prepared store and without one. 5: your store doesn't give an asset with another format, `content` or `headerContent`, and the viewer doesn't use one from a store that does |
+| 4, 5 | the viewer, `prepare` | 4: one image in each transfer syntax looks the same with your prepared store and without one; a frame your store gives too late (after a second) is read from its file, as the viewer does, and `note` names it, but one it doesn't give at all fails. 5: your store doesn't give an asset with another format, `content` or `headerContent`, and the viewer doesn't use one from a store that does |
 | `revision`, `changes`, `events` | | The revision rises with every change; `changes()` tells all of it from any revision on; an event comes after its change is stored |
 | `bytes`, `headers`, `summary` | | File, header and summary are the object's own, whole, and agree with each other |
 | `content` | the viewer, `replace` | Other bytes have another `content` |

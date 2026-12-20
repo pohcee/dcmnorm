@@ -82,12 +82,24 @@ function watched(storage, heard, { deaf = false, prepared } = {}) {
   };
   const open = async (studyUid, ...more) => {
     const handle = await storage.open(studyUid, ...more);
-    const note = { studyUid, handle, closed: false, read: [] };
+    const note = { studyUid, handle, closed: false, read: [], asked: [] };
     handles.push(note);
+    // The handle's own prepared store, whose get() answers are noted: { key, given: Promise of { has: whether it gave an asset,
+    // ms: how long it took } }.
+    const store = handle.prepared && {
+      get: (key, ...more) => {
+        const at = performance.now();
+        const answer = handle.prepared.get(key, ...more);
+        const took = (has) => ({ has, ms: performance.now() - at });
+        note.asked.push({ key, given: Promise.resolve(answer).then((asset) => took(!!asset), () => took(false)) });
+        return answer;
+      },
+      put: (...args) => handle.prepared.put(...args),
+    };
     // Over an object of its own: a Proxy of a frozen handle couldn't give other functions than that one has.
     return new Proxy({}, {
       get(own, name) {
-        if (name === "prepared" && prepared !== undefined) return prepared || undefined;
+        if (name === "prepared") return prepared !== undefined ? prepared || undefined : store || undefined;
         const value = handle[name];
         if (typeof value !== "function") return value;
         if (name === "subscribe" && deaf) return () => () => {};

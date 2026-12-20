@@ -44,6 +44,7 @@ export const RULES = Object.freeze({
   identical: ["11", "Prepared and unprepared opening draw identical pixels, for every supported transfer syntax."],
   assetBytes: ["5.3", "That the bytes are whole and undamaged is the host's promise, for assets as for files"],
   current: ["5.3", "The host returns an asset only if its format is in the list and its `from` is, as a whole, what the plan says now (5.1)"],
+  slowStore: ["5.3", "The viewer doesn't wait for a slow store: what isn't found and read within a second (a volume: each 16 MB of it) is made from the file, and nothing is asked of the store for some seconds."],
   noAsset: ["5.3", "`null` is always a legal answer"],
   notFound: ["11", "Thrown by the host from `open`; shown as they are"],
   closed: ["11", "After `close()` no file handle is left open, and a second `mount` works."],
