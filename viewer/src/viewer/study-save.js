@@ -2998,8 +2998,8 @@
     const result = done();
     const slides = slideMarks().map(({ id }) => ({ part: "measurements", id, reason: "slide" }));
     result.skipped = [...result.skipped, ...slides];
-    const no = (reason, more) => {
-      const out = finished(reason, c.status, { ...result, ...(more || {}) });
+    const no = (reason, more, message = c.status) => {
+      const out = finished(reason, message, { ...result, ...(more || {}) });
       out.queued = out.queued.filter((sop) => !out.failed.some((f) => f.sopInstanceUid === sop)); // one or the other
       return out;
     };
@@ -3017,7 +3017,7 @@
     if (failed.length) return no("failed", { failed });
     if (heldText(all())) return no("reader", { cancelled: true });
     if (all().some((p) => changedOf(p).savable && withheld(p, null))) return no("reader");
-    if (canSaveMore(null)) return finished("changed", "Not saved: the work kept changing while it was saved; save again", { ...result, cancelled: true });
+    if (canSaveMore(null)) return no("changed", { cancelled: true }, "Not saved: the work kept changing while it was saved; save again");
     return no("unsavable", result.skipped.length ? {} : { skipped: all().filter((p) => dirtyOf(p).unsavable).map((p) => notSaved(p, "unknown", "")) });
   }
 
