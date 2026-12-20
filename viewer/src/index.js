@@ -48,7 +48,7 @@ export const CONTRACT = "1.1";
  * What this viewer has of the optional things that a minor version of the contract doesn't tell apart
  * (docs/viewer-host-contract.md "Versions"). A name that is here once stays, with its meaning, for the major version.
  */
-export const FEATURES = Object.freeze(["draft-base", "kept-fusion", "shown-values", "pane-state", "annotation-links", "work-events", "start-screen", "disc"]);
+export const FEATURES = Object.freeze(["draft-base", "kept-fusion", "shown-values", "pane-state", "annotation-links", "work-events", "start-screen", "disc", "save"]);
 const STYLES = new URL("./shell/viewer.css", import.meta.url).href;
 const DV = (globalThis.DV = globalThis.DV || {});
 
@@ -351,6 +351,14 @@ export async function mount(element, options = {}) {
     };
     session.unsaved = () => viewerExtensions.wouldLose();
     session.drafted = () => viewerExtensions.drafted();
+    session.save = async (given) => {
+      const mine = open;
+      const study = (given && given.study) || mine.uid; // none with files that the reader opens
+      // While the study is being opened its draft, and what it has, aren't there yet.
+      await Promise.resolve(session.opened).catch(() => {});
+      const there = !closing && open === mine && !mine.failed && (!mine.uid || study === mine.uid);
+      return viewerExtensions.save(there, study);
+    };
     session.close = async (given) => {
       // The reader is asked for work that would be lost (no draft can keep it: the draft is written first, and waited
       // for up to 5 s) and for an extension's objection; work that a draft keeps is written as the study closes.

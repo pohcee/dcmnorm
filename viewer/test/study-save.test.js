@@ -7356,3 +7356,171 @@ test("another user while the measurements can't say what changed: they stay on t
   assert.match(v.SS.state().status, /Ana Lee's unsaved measurements could not be kept as a draft/);
   v.close();
 });
+
+// ---- the host's save (session.save()) ---------------------------------------------------------------------------------
+
+const NOTHING = { saved: true, stored: [], queued: [], failed: [], skipped: [] };
+// The answer, which a host decides by: lists, empty when there is nothing of it; `cancelled` is true or not there; and it is saved
+// when nothing is in `failed` and `skipped` and it wasn't cancelled, never otherwise.
+async function finish(v, uid = F.STUDY_A1) {
+  const out = await v.SS.finish(uid);
+  for (const name of ["stored", "queued", "failed", "skipped"]) assert.ok(Array.isArray(out[name]), name);
+  assert.ok(out.cancelled === true || !("cancelled" in out));
+  assert.equal(out.saved, !out.failed.length && !out.skipped.length && !out.cancelled);
+  assert.equal(out.saved, !out.reason);
+  assert.equal(out.saved, !out.message);
+  return out;
+}
+
+test("the host's save: with nothing to save it is done at once, and asks nobody for a name", async () => {
+  const identityApi = { ensure: () => assert.fail("asked") };
+  const v = await viewer({ identityApi });
+  assert.deepEqual(await finish(v), NOTHING);
+  assert.deepEqual(v.status, []);
+  assert.equal(v.sink.calls.length, 0);
+  v.close();
+});
+
+test("the host's save stores marks, key images and the report, and says what is stored and what is on its way", async () => {
+  const v = await withParts();
+  v.sink.queues = (o) => o.kind === "gsps";
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  v.ki.setItems([kiRef(SOP().ct1, SER().ct)]);
+  v.view.findings = "Text.";
+  const out = await finish(v);
+  const sent = v.sink.calls.flatMap((call) => call.objects);
+  const of = (gsps) => sent.filter((o) => (o.kind === "gsps") === gsps).map((o) => o.sopInstanceUid);
+  assert.equal(of(true).length, 1);
+  assert.ok(of(false).length >= 2);
+  assert.deepEqual(out, { saved: true, stored: of(false), queued: of(true), failed: [], skipped: [] });
+  assert.deepEqual(v.SS.state().dirty, CLEAN);
+  assert.deepEqual(await finish(v, undefined), NOTHING, "what is on its way isn't saved again");
+  v.close();
+});
+
+test("the host's save twice at once is one save; a change made meanwhile is in it", async () => {
+  const sink = fakeSink();
+  let open;
+  sink.gate = new Promise((resolve) => (open = resolve));
+  const v = await viewer({ sink });
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  const both = [finish(v), finish(v)];
+  while (!sink.calls.length) await tick(1);
+  v.add({ id: "b", sop: SOP().ct2, series: SER().ct });
+  open();
+  const [one, two] = await Promise.all(both);
+  assert.equal(one, two);
+  assert.equal(one.saved, true);
+  assert.equal(sink.calls.length, 2, "the first, and the change");
+  assert.equal(one.stored.length, 2);
+  assert.ok(v.record("a").gsps && v.record("b").gsps);
+  v.close();
+});
+
+test("the host's save while the reader's own runs waits for it, and stores nothing twice", async () => {
+  const v = await viewer();
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  const clicked = v.SS.save();
+  assert.equal((await finish(v)).saved, true);
+  await clicked;
+  assert.equal(v.sink.calls.length, 1);
+  v.close();
+});
+
+test("the host's save that the sink refuses says so, isn't tried again by itself, and the next one stores it", async () => {
+  let full = true;
+  const v = await viewer({ sink: fakeSink({ fail: () => (full ? "disk full" : null) }) });
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  const out = await finish(v);
+  const [sop] = lastUids(v);
+  assert.deepEqual([out.reason, out.stored], ["failed", []]);
+  assert.deepEqual(out.failed.map((f) => [f.sopInstanceUid, f.error]), [[sop, "disk full"]]);
+  assert.match(out.message, /disk full/);
+  assert.equal(v.sink.calls.length, 1);
+  full = false;
+  assert.equal((await finish(v)).saved, true);
+  v.close();
+});
+
+test("the host's save sends again what failed on its way", async () => {
+  const v = await viewer({ sink: queueSink() });
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  await finish(v);
+  const [sop] = lastUids(v);
+  v.sink.tell(sop, "failed", "no room");
+  const out = await finish(v);
+  assert.deepEqual([out.saved, out.queued], [true, [sop]]);
+  v.close();
+});
+
+test("the host's save names what can't be saved as it is, each time it is asked", async () => {
+  const v = await viewer();
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  v.addMpr("p");
+  const out = await finish(v);
+  assert.deepEqual([out.reason, out.stored.length], ["unsavable", 1]);
+  assert.deepEqual(out.skipped.map((s) => [s.part, s.id]), [["measurements", "p"]]);
+  assert.match(out.message, /1 measurement not saved/);
+  const again = await finish(v);
+  assert.deepEqual([again.reason, again.stored, again.skipped], ["unsavable", [], out.skipped]);
+  v.close();
+});
+
+test("the host's save tells of a slide's measurements, which the viewer never stores", async () => {
+  const v = await viewer();
+  v.store.add({ id: "s", type: "length", studyUid: F.STUDY_A1, seriesUid: SER().ct, sopUid: SOP().ct1, space: "slide", points: [[0, 0], [1, 1]] });
+  const out = await finish(v);
+  assert.equal(out.reason, "unsavable");
+  assert.deepEqual(out.skipped, [{ part: "measurements", id: "s", reason: "slide" }]);
+  assert.match(out.message, /slide/);
+  v.close();
+});
+
+test("the host's save needs the reader: no name given", async () => {
+  const abort = Object.assign(new Error("no name was given"), { name: "AbortError" });
+  const v = await viewer({ identityApi: { ensure: () => Promise.reject(abort) } });
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  assert.deepEqual(await finish(v), { ...NOTHING, saved: false, reason: "reader", message: "Not saved: no name was given", cancelled: true });
+  assert.equal(v.sink.calls.length, 0);
+  v.close();
+});
+
+test("the host's save when the name can't be had for another reason: `failed` has it, with no object", async () => {
+  const v = await viewer({ identityApi: { ensure: () => Promise.reject(new Error("offline")) } });
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  const out = await finish(v);
+  assert.deepEqual([out.reason, out.failed], ["failed", [{ error: "offline" }]]);
+  v.close();
+});
+
+test("the host's save never saves another study, nor says saved of the one that was left", async () => {
+  const sink = fakeSink();
+  let open;
+  sink.gate = new Promise((resolve) => (open = resolve));
+  const v = await viewer({ sink });
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  const other = await finish(v, "1.2.3");
+  assert.deepEqual([other.reason, other.cancelled, sink.calls.length], ["not-open", true, 0]);
+  const asked = finish(v);
+  while (!sink.calls.length) await tick(1);
+  v.close();
+  open();
+  const left = await asked;
+  assert.deepEqual([left.reason, left.cancelled], ["not-open", true]);
+  assert.deepEqual([left.stored, left.failed], [lastUids(v), []], "what was stored all the same");
+});
+
+test("the host's save where nothing can be saved: done without work, else it says so", async () => {
+  const v = await viewer();
+  v.SS.close(); // as in a viewer without a sink
+  globalThis.DVMeasurementSave = v.MS;
+  try {
+    assert.deepEqual(await finish(v), NOTHING);
+    v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+    const out = await finish(v);
+    assert.deepEqual([out.reason, out.failed.length], ["unavailable", 1]);
+  } finally {
+    delete globalThis.DVMeasurementSave;
+  }
+  v.close();
+});

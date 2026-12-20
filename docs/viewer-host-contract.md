@@ -100,7 +100,8 @@ session.features             // FEATURES of the package: see Versions
   numbers also as they are drawn (`shown`), the presentation state it is saved in and, in a plane, the view it was drawn in.
   `view.state(pane)` is of any pane, and the form of a kept view is part of the contract. The load events have `series` and `bytes`. For a page of the host's own that opens
   files of the reader's or is on a disc: `branding.start`, `branding.helpUrl: null`, `disc`, and other names for the files of
-  the build for such a page ([docs/viewer.md](viewer.md#the-package)).
+  the build for such a page ([docs/viewer.md](viewer.md#the-package)). `session.save()` (§10.1) is for a host with a step of its
+  own that finishes the study.
 
   Packages that all say "1.1" may have more or less of this. **`FEATURES`**, a list of names that `index.js` exports, the global
   `DcmnormViewer` has and `session.features` is, says which parts there are. A name is never taken away or given another
@@ -117,6 +118,7 @@ session.features             // FEATURES of the package: see Versions
   | `work-events` | `annotations-changed`, `key-images-changed`, `view-changed` (§8) |
   | `start-screen` | `branding.start`, and `branding.helpUrl: null` |
   | `disc` | `disc`, and the `data-styles`, `data-wasm` and `data-pdf` of the script for a page opened from disk |
+  | `save` | `session.save()` (§10.1) |
 - 1.0: never published. Everything not listed under 1.1 was already in it.
 
 ## 3. Storage
@@ -734,6 +736,29 @@ onStatus?(listener: (s: { sopInstanceUid: string; state: "stored" | "failed"; er
   again if that write fails. On
   `revoked` nobody is asked: the draft is written as the viewer goes, and work whose draft can't be written is lost. Closing with something queued doesn't have to ask.
   Opening another study is the same; the work stays the draft of the study that was left.
+
+**When the host saves.** `await session.save()` does what the Save button does (measurements, key images, presentation states, the
+report) and settles once everything is stored or queued, or it is known why not. For a host with a step of its own after which the
+work has to be in the study:
+
+```js
+const { saved, message } = await session.save();
+if (!saved) return tell(message); // "1 measurement not saved (...)"
+finish(session);
+```
+
+- It never rejects. The answer is `{ saved, reason?, message?, stored, queued, failed, skipped, cancelled? }`. The four in the middle
+  are lists, empty when there is nothing of it: `stored` and `queued` the SOP Instance UIDs that the sink has stored or queued,
+  `failed` what was tried and not kept, `skipped` what can't be saved as it is (a distance measured in a reformatted plane or on a
+  slide). What is in `failed` or `skipped` is work that isn't in the study. `cancelled` is `true` or not there.
+- `saved` is `true` only with nothing in `failed` and `skipped` and not cancelled. Otherwise `reason` is one of `"failed"`,
+  `"unsavable"`, `"reader"` (it needs the reader: no name was given, earlier unsaved work was brought in and has to be looked at, there are two
+  reports to choose from), `"unavailable"` (no sink, or `allow.save` is off), `"not-open"` and `"changed"` (the reader goes on
+  changing it), and `message` says it in a sentence.
+- With nothing to save it settles at once. Calls at the same time are one save and get one answer; a change made meanwhile is saved too.
+- It saves the open study and no other. `save({ study })` for a study that isn't open any more, or one that is left meanwhile, is
+  `"not-open"`: that work is in its draft.
+- What can't be saved stays with the reader, so a host that goes on all the same loses it or leaves it as a draft: ask the reader.
 
 ### 10.2 Drafts
 

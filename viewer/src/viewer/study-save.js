@@ -34,6 +34,9 @@
  *     downloaded, else rewritten with the parts still dirty (every part, after a download). The identity, once ensure()
  *     gives it (or a later hydration finds it), claims the read-only records of that user's own stored GSPS before
  *     anything is planned: hydrated before the user was known, they must not read as deleted.
+ *   finish(studyUid?) -> Promise<{saved, reason?, message?, stored, queued, failed, skipped, cancelled?}>   the host's save
+ *     (session.save(), StudySaved in types/index.d.ts): save() of all parts until nothing is left that it could store, at most
+ *     three times, and what came of it. Calls at the same time share one. Never rejects.
  *   storeObjects(objects, {supersedes}) -> Promise<{stored, failed}>   one-off builder outputs (SC, REG): encoded, stored,
  *     added to the source and the metadata reloaded, like a save.
  *   saveImage(controller) -> Promise<{stored, failed, skipped}>   the controller's shown image (controller.captureRgb) as a
@@ -2934,6 +2937,73 @@
     return c.running;
   }
 
+  // ---- the host's save ----
+
+  // A slide's measurements are in no save and no draft (measurement-save.js), so nothing else counts them.
+  const slideMarks = (c) => (c.studyStore && typeof c.studyStore.getMeasurementStore === "function"
+    ? c.studyStore.getMeasurementStore().list({ studyUid: c.studyUid }).filter((r) => r.space === "slide" && !r.readOnly) : []);
+
+  const finished = (reason, message, more) =>
+    ({ saved: !reason, ...(reason ? { reason, message } : {}), stored: [], queued: [], failed: [], skipped: [], ...(more || {}) });
+  const notOpen = (more) => finished("not-open", "Not saved: the study isn't open", { ...(more || {}), cancelled: true });
+
+  function finish(studyUid) {
+    const c = ctx;
+    if (!c) {
+      const MS = measurementSave();
+      const marks = MS && typeof MS.ownRecords === "function" ? MS.ownRecords().length : 0;
+      const error = "this viewer has nowhere to save to";
+      return Promise.resolve(marks ? finished("unavailable", `Not saved: ${error}`, { failed: [{ error }] }) : finished());
+    }
+    if (studyUid && studyUid !== c.studyUid) return Promise.resolve(notOpen());
+    c.finishing = c.finishing || finishNow(c);
+    return c.finishing;
+  }
+
+  async function finishNow(c) {
+    const stored = new Set();
+    const queued = new Set();
+    let last = emptyResult();
+    let error = null;
+    const all = () => [...parts.values()];
+    const left = () => totalOf(state().dirty) > 0 || !!heldText(all());
+    const done = () => ({ stored: [...stored], queued: [...queued], failed: last.failed, skipped: last.skipped });
+    await c.ready; // what the draft has is the reader's work too
+    for (let n = 0; n < 3; n += 1) {
+      await whenIdle(c);
+      if (ctx !== c) return notOpen(done());
+      // The first one also when nothing of it can be stored: it finds out why, and the status line says so.
+      if (n ? !canSaveMore(null) : !left()) break;
+      const before = c.lastError;
+      last = await save();
+      for (const sop of last.stored) stored.add(sop);
+      for (const sop of last.queued || []) queued.add(sop);
+      if (ctx !== c) return notOpen(done());
+      error = c.lastError && c.lastError !== before && c.lastError.kind !== "draft" ? c.lastError.error : null;
+      if (last.cancelled || last.failed.length || error) break;
+    }
+    c.finishing = null; // in the turn that decides: a later change is the next call's
+    const result = done();
+    const slides = slideMarks(c).map(({ id }) => ({ part: "measurements", id, reason: "slide" }));
+    result.skipped = [...result.skipped, ...slides];
+    const no = (reason, more) => finished(reason, c.status, { ...result, ...(more || {}) });
+    if (!left()) {
+      if (!result.skipped.length) return finished("", "", result);
+      const onSlide = `${plural(slides.length, "measurement")} on a slide not saved: a slide's measurements stay in the viewer`;
+      return finished("unsavable", slides.length ? onSlide : c.status, result);
+    }
+    const failures = failedSent(c).map(({ sop, error: why }) => ({ sopInstanceUid: sop, error: why || "error" }));
+    const failed = [...result.failed, ...failures.filter((f) => !result.failed.some((r) => r.sopInstanceUid === f.sopInstanceUid))];
+    if (!failed.length && error) failed.push({ error: msg(error) });
+    if (!offered()) return no("unavailable", { failed: failed.length ? failed : [{ error: SWITCHED_OFF }] });
+    if (last.cancelled) return no("reader", { cancelled: true });
+    if (failed.length) return no("failed", { failed });
+    if (heldText(all())) return no("reader", { cancelled: true });
+    if (all().some((p) => changedOf(p).savable && withheld(p, null))) return no("reader");
+    if (canSaveMore(null)) return no("changed", { cancelled: true });
+    return no("unsavable", result.skipped.length ? {} : { skipped: all().filter((p) => dirtyOf(p).unsavable).map((p) => notSaved(p, "unknown", "")) });
+  }
+
   const storeObjects = (objects, { supersedes, picture = null } = {}) => storeOneOffs(objects, supersedes, undefined, picture);
 
   // what: as storeThrough's. picture: watchPicture()'s, of the picture that is stored: asked right before the sink gets it.
@@ -3432,6 +3502,7 @@
       started: false,
       running: null,
       follow: null,
+      finishing: null, // the host's save that runs (finish)
       saving: false,
       idleWaiters: [],
       objectsReady: null,
@@ -3575,6 +3646,8 @@
     ready: () => (ctx && ctx.ready) || Promise.resolve(),
     state,
     save,
+    finish,
+    notOpen,
     storeObjects,
     saveImage,
     storeRegistration,

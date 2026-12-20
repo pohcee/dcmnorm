@@ -25,7 +25,8 @@ export const CONTRACT: string;
 
 /** What an optional part of the contract is called in `FEATURES` (docs/viewer-host-contract.md "Versions"). */
 export type Feature =
-  | "draft-base" | "kept-fusion" | "shown-values" | "pane-state" | "annotation-links" | "work-events" | "start-screen" | "disc";
+  | "draft-base" | "kept-fusion" | "shown-values" | "pane-state" | "annotation-links" | "work-events" | "start-screen" | "disc"
+  | "save";
 
 /** The optional parts this viewer has. A viewer from before this list has none of them, and no `FEATURES`. */
 export const FEATURES: readonly Feature[];
@@ -150,6 +151,38 @@ export interface ViewerSession {
    * too, and tries it again if it has failed. With a sink that never answers it never settles: race it with a limit of your own.
    */
   drafted(): Promise<boolean>;
+  /**
+   * Saves the study as the Save button does: measurements, key images, presentation states, the report. For a host with a step of
+   * its own after which the work has to be in the study. Settles once everything is stored or safely on its way, or it is known why
+   * not; with nothing to save at once. Never rejects: the answer says it. Calls at the same time are one save. It is about the open
+   * study only: with `study` another one isn't saved ("not-open"). The reader may be asked for a name, as by the button. With a sink
+   * that never answers it never settles.
+   */
+  save(options?: { study?: string }): Promise<StudySaved>;
+}
+
+/** What `session.save()` did. The lists are always there, empty when there is nothing of it; what had nothing to save is in none. */
+export interface StudySaved {
+  /** Everything is stored or on its way: nothing in `failed` or `skipped`, and not `cancelled`. Never `true` otherwise. */
+  saved: boolean;
+  /**
+   * Why not. "failed": tried and not kept. "unsavable": something that can't be saved as it is. "reader": it needs the reader (no name
+   * was given, earlier work was brought in, a report to choose, another reader's work). "unavailable": no sink, or saving is switched
+   * off. "not-open": the study isn't open, or was left meanwhile (its work is in its draft). "changed": the reader goes on changing it.
+   */
+  reason?: "failed" | "unsavable" | "reader" | "unavailable" | "not-open" | "changed";
+  /** The same in a sentence for the reader. With `reason` only. */
+  message?: string;
+  /** The SOP Instance UIDs that are with the sink now. */
+  stored: string[];
+  /** Those that the sink has queued: kept, and on their way. */
+  queued: string[];
+  /** The reader's work that was tried and isn't in the study. Without `sopInstanceUid` it came to no object. */
+  failed: { sopInstanceUid?: string; error: string; kind?: string }[];
+  /** The reader's work that isn't in the study as it can't be saved as it is: of what (`part`), which mark (`id`), and why. */
+  skipped: { part: string; reason: string; id?: string; text?: string }[];
+  /** Only ever `true`: the study was left or kept changing, or it needs the reader. What isn't stored is still the reader's work. */
+  cancelled?: true;
 }
 
 /** With a storage. Left out with other sources. */

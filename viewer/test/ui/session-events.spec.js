@@ -135,6 +135,53 @@ test("an annotation names the presentation state it is saved in: none while unsa
   expect(second).not.toBe(first);
 });
 
+test("session.save() stores the open study's work, once however often it is called, and never another study's", async ({ page }) => {
+  await ready(page, { options: { later: true } });
+  await withSink(page);
+  const save = (given) => page.evaluate((one) => window.__s.session.save(one), given);
+  await page.evaluate(() => window.__s.start({ sink: window.__s.sink, stores: { identity: window.__s.identity } }));
+  await shown(page);
+  const [a, b] = await page.evaluate(() => [window.__s.uids.A, window.__s.uids.B]);
+  expect(await page.evaluate(() => window.__s.session.features.includes("save"))).toBe(true);
+  const nothing = { saved: true, stored: [], queued: [], failed: [], skipped: [] };
+  expect(await save()).toEqual(nothing);
+  await region(page);
+  expect(await save({ study: b })).toMatchObject({ saved: false, reason: "not-open", cancelled: true });
+  expect(await page.evaluate(() => window.__s.stored)).toEqual([]);
+  const [one, two] = await page.evaluate(() => Promise.all([window.__s.session.save(), window.__s.session.save()]));
+  expect(one).toMatchObject({ saved: true, stored: [expect.any(String)], failed: [], skipped: [] });
+  expect(two).toEqual(one);
+  expect(await page.evaluate(() => window.__s.stored)).toEqual([a]);
+
+  // Asked for in the turn in which the next study is asked for, or of a study that was left: that one isn't saved in its place.
+  await region(page);
+  const left = await page.evaluate(async (next) => {
+    const s = window.__s;
+    s.holdStore = new Promise((resolve) => (s.letGo = resolve));
+    const saving = s.session.save();
+    const going = s.session.openStudy(next, { ask: false });
+    await going;
+    s.letGo();
+    return saving;
+  }, b);
+  expect(left).toMatchObject({ saved: false, reason: "not-open", cancelled: true });
+  await shown(page);
+  expect(await save({ study: b })).toEqual(nothing);
+  expect(await save({ study: a })).toMatchObject({ saved: false, reason: "not-open" });
+  expect((await page.evaluate(() => window.__s.stored)).filter((uid) => uid !== a)).toEqual([]);
+  await page.evaluate(() => window.__s.session.close({ ask: false }));
+  expect(await save()).toMatchObject({ saved: false, reason: "not-open" });
+});
+
+test("session.save() without a sink: done when there is nothing, else it says that nothing can be saved", async ({ page }) => {
+  await ready(page);
+  await shown(page);
+  const save = () => page.evaluate(() => window.__s.session.save());
+  expect(await save()).toMatchObject({ saved: true });
+  await region(page);
+  expect(await save()).toMatchObject({ saved: false, reason: "unavailable", failed: [{ error: expect.any(String) }] });
+});
+
 test("nothing after the session is closed, also of what had just changed", async ({ page }) => {
   await open(page);
   await heard(page);

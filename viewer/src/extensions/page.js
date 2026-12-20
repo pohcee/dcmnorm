@@ -757,6 +757,12 @@ const api = {
    */
   holdWindows: () => coverAll(otherRoots()),
 
+  /** session.save() of the open study; `there`: whether `study` is the one (src/viewer/study-save.js finish). */
+  save(there, study) {
+    const save = globalThis.DVStudySave;
+    return there ? save.finish(study) : save.notOpen();
+  },
+
   /** Whether the page's end, now, would lose the reader's work (session.unsaved()). */
   wouldLose() {
     const save = globalThis.DVStudySave;
