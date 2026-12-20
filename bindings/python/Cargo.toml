@@ -25,7 +25,7 @@ ffmpeg-codec = ["dcmnorm/ffmpeg-codec"]
 ffmpeg-codec-linked = ["dcmnorm/ffmpeg-codec-linked"]
 
 [dependencies]
-dcmnorm = { path = "../..", default-features = false }
+dcmnorm = { path = "../..", default-features = false, features = ["render"] }
 dcmnorm-object = { path = "../../crates/dcmnorm-object" }
 # abi3-py39: one compiled extension works unmodified against any CPython >= 3.9 (stable ABI) -
 # the Python analog of napi-rs's own single-binary-per-platform story (see this crate's

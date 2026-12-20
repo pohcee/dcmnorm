@@ -496,6 +496,7 @@ fn wsi_layout_json_has_exactly_the_documented_keys() {
 /// Every output for one frame of a slide agrees on colour: the public frame render, the whole-file texture export
 /// and the lone-frame route (`single_frame_part10`, the optical path's profile promoted to the top level) all apply
 /// the frame's optical-path ICC profile; with ICC off the frame render is raw.
+#[cfg(feature = "render")]
 #[test]
 fn slide_frame_colour_agrees_across_routes() {
     use super::frame_decoder::single_frame_part10;

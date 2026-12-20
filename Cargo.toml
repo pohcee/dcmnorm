@@ -47,7 +47,13 @@ repository = "https://github.com/pohcee/dcmnorm"
 homepage = "https://github.com/pohcee/dcmnorm"
 
 [features]
-default = ["jpeg-ls-codec", "jpeg-xl-codec", "jpeg-xl-threads", "jpeg2000-openjpeg-encode", "video-codec", "video-h264", "video-hevc"]
+default = ["render", "jpeg-ls-codec", "jpeg-xl-codec", "jpeg-xl-threads", "jpeg2000-openjpeg-encode", "video-codec", "video-h264", "video-hevc"]
+# PNG/JPEG frame encoding, resizing (`image`), and ICC color-profile transforms (`moxcms`).
+# Consumers that only parse, transcode, or inspect DICOM (without rendering encoded images)
+# can omit this via `default-features = false` to drop `image`, `moxcms`, and `pxfm`. When
+# omitted, PNG/JPEG encoding, image resizing, and ICC profile application (when a profile is
+# present and `apply_icc_profile` is enabled) return `RenderError::FeatureDisabled`.
+render = ["dep:image", "dep:moxcms"]
 kakadu-ffi = []
 # Our own video codecs (crates/dcmnorm-video, pure Rust). video-codec reads and writes MPEG-2, and
 # writes H.264 and .mp4/.mov movies. video-h264 reads H.264, and video-hevc reads HEVC, which nothing
@@ -90,10 +96,10 @@ dcmnorm-transcode = { path = "crates/dcmnorm-transcode", version = "=0.32.0-rc.1
 dcmnorm-jpeg2000 = { path = "crates/dcmnorm-jpeg2000", version = "=0.32.0-rc.1" }
 dcmnorm-jpegls = { path = "crates/dcmnorm-jpegls", version = "=0.32.0-rc.1", optional = true }
 dcmnorm-video = { path = "crates/dcmnorm-video", version = "=0.32.0-rc.1", optional = true, default-features = false }
-image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+image = { version = "0.25", optional = true, default-features = false, features = ["jpeg", "png"] }
 # Scalar paths only: the SIMD ones round some samples differently from the wasm build, whose
 # textures must match the Node binding's byte for byte.
-moxcms = { version = "0.9.3", default-features = false, features = ["lut"] }
+moxcms = { version = "0.9.3", optional = true, default-features = false, features = ["lut"] }
 # float_roundtrip: parse JSON numbers to the exact f64 they were written from (FD values
 # round-trip through DICOM JSON bit for bit; the default parser can be off by one ulp).
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
