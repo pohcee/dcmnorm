@@ -4,7 +4,8 @@
 //   { version: 1, study, series, sop, frame,   the image; of a plane, a volume or tiles the one under it (the first one)
 //     view,    view-state.js' view without `layout`; null for a slide
 //     slide,   SlideViewport.getSlideView(), or null
-//     tiles }  the grid of tiles, "2x2", or null: it is said, not restored
+//     tiles,   the grid of tiles, "2x2", or null: it is said, not restored
+//     frameOfReference }  the image's, or null: a plane's and a camera's place is in it
 //
 // `version`, `study`, `series`, `sop` and `frame` mean the same in every version. What it is of is shown exactly or not at
 // all; how it was shown is restored part by part, and the parts that couldn't be are named (PARTS). Pure: node tests in
@@ -20,6 +21,10 @@ const PLANES = ["axial", "coronal", "sagittal", "oblique", "3d"];
 const PROJECTIONS = ["mip", "minip", "average"];
 const MAX_SLAB_MM = 50;
 const MAX_MM = 1e5; // farther from the origin than any patient is
+const MAX_PIXELS = 1e7; // more than the widest slide has
+const MAX_PAN = 1e5; // image pixels
+const MAX_VALUE = 1e9; // of a window: pixel values are far below
+const MIN_WIDTH = 1e-6;
 const UID = /^[0-9]+(\.[0-9]+)*$/;
 
 const isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
@@ -31,12 +36,13 @@ const areSwitches = (...all) => all.every((v) => typeof v === "boolean");
 const length = (v) => Math.hypot(...v);
 const dot = (a, b) => a.reduce((sum, x, i) => sum + x * b[i], 0);
 
-export function saveView({ study, series, sop = null, frame = null, view = null, slide = null, tiles = null }) {
+export function saveView({ study, series, sop = null, frame = null, view = null, slide = null, tiles = null, frameOfReference = null }) {
   const { layout, ...shown } = view || {};
-  return { version: VERSION, study, series, sop, frame, view: view && !slide ? shown : null, slide, tiles };
+  return { version: VERSION, study, series, sop, frame, view: view && !slide ? shown : null, slide, tiles, frameOfReference: isUid(frameOfReference) ? frameOfReference : null };
 }
 
-const isWindow = (w) => isObject(w) && isNumber(w.center) && isPositive(w.width);
+const isWithin = (v, most) => isNumber(v) && Math.abs(v) <= most;
+const isWindow = (w) => isObject(w) && isWithin(w.center, MAX_VALUE) && isWithin(w.width, MAX_VALUE) && w.width >= MIN_WIDTH;
 
 // Two directions that span a plane.
 function isBasis(basis) {
@@ -58,6 +64,9 @@ function readVolume(given, lacks) {
   return out;
 }
 
+/** What the place of a plane, or of a volume's camera, is called in PARTS. */
+export const placeName = (mpr) => (mpr.plane === "3d" ? "camera" : "plane");
+
 function readPlane(mpr, lacks) {
   const isVolume = isObject(mpr) && mpr.plane === "3d";
   if (!isObject(mpr) || !PLANES.includes(mpr.plane)) {
@@ -69,7 +78,7 @@ function readPlane(mpr, lacks) {
   if (isBasis(mpr.basis) && areNumbers(mpr.origin, 3) && mpr.origin.every((x) => Math.abs(x) <= MAX_MM)) {
     out.basis = mpr.basis;
     out.origin = mpr.origin;
-  } else lacks.add(isVolume ? "camera" : "plane");
+  } else lacks.add(placeName(mpr));
   if (isVolume) out.vr = readVolume(mpr.vr, lacks);
   else if (isNumber(mpr.slabMm) && mpr.slabMm >= 0 && mpr.slabMm <= MAX_SLAB_MM && PROJECTIONS.includes(mpr.projection)) {
     out.slabMm = mpr.slabMm;
@@ -90,7 +99,7 @@ function readShown(given, lacks) {
   };
   take("window", given.window === null || isWindow(given.window), "window");
   take("zoom", isPositive(given.zoom), "zoom");
-  take("pan", areNumbers(given.pan, 2), "pan");
+  take("pan", areNumbers(given.pan, 2) && given.pan.every((v) => isWithin(v, MAX_PAN)), "pan");
   take("rotation", [0, 90, 180, 270].includes(given.rotation) && areSwitches(given.flipH, given.flipV), "rotation", "flipH", "flipV");
   take("invert", areSwitches(given.invert), "invert");
   take("presentation", given.presentationState === null || isUid(given.presentationState), "presentationState");
@@ -100,12 +109,13 @@ function readShown(given, lacks) {
 
 const SLIDE_NUMBERS = ["centerX", "centerY", "focalPlane", "opticalPath", "rotation"];
 const isSlide = (s) =>
-  isObject(s) && SLIDE_NUMBERS.every((name) => isNumber(s[name])) && isPositive(s.scale) && areSwitches(s.flipH, s.flipV) &&
+  isObject(s) && SLIDE_NUMBERS.every((name) => isWithin(s[name], MAX_PIXELS)) && isPositive(s.scale) && areSwitches(s.flipH, s.flipV) &&
   (s.level === "auto" || (Number.isInteger(s.level) && s.level >= 0));
 
 /**
  * What can be used of a saved view, whatever it is: never throws.
- * -> { place: { study, series, sop, frame }, each null when it isn't said, view, slide, lacks: Set of PARTS }
+ * -> { place: { study, series, sop, frame }, each null when it isn't said, view, slide, frameOfReference, lacks: Set of
+ *      PARTS }
  */
 export function readView(given) {
   const lacks = new Set();
@@ -120,14 +130,22 @@ export function readView(given) {
   if ((sop !== null && !place.sop) || (frame !== null && !place.frame)) lacks.add("image");
   if (saved.version !== VERSION) {
     lacks.add("version");
-    return { place, view: null, slide: null, lacks };
+    return { place, view: null, slide: null, frameOfReference: null, lacks };
   }
   if (saved.tiles !== null) lacks.add("tiles");
   if (saved.slide !== null) {
     if (!isSlide(saved.slide)) lacks.add("slide");
-    return { place, view: null, slide: isSlide(saved.slide) ? saved.slide : null, lacks };
+    return { place, view: null, slide: isSlide(saved.slide) ? saved.slide : null, frameOfReference: null, lacks };
   }
-  return { place, view: readShown(saved.view, lacks), slide: null, lacks };
+  const view = readShown(saved.view, lacks);
+  const { frameOfReference = undefined } = saved;
+  // A place in a frame that can't be told is none.
+  if (view && view.mpr && view.mpr.basis && frameOfReference !== null && !isUid(frameOfReference)) {
+    lacks.add(placeName(view.mpr));
+    delete view.mpr.basis;
+    delete view.mpr.origin;
+  }
+  return { place, view, slide: null, frameOfReference: isUid(frameOfReference) ? frameOfReference : null, lacks };
 }
 
 const near = (a, b, by) => Math.abs(a - b) <= by;
@@ -163,6 +181,31 @@ export function lacking(wanted, now) {
   need("zoom", !!is && (!vr.spacingMm || (!!is.spacingMm && isSameSize(vr.spacingMm, is.spacingMm))));
   const isSameCrop = !!is && (vr.crop && is.crop ? allNear(vr.crop, is.crop, 1e-3) : !vr.crop && !is.crop);
   need("crop", is ? isSameCrop && !!vr.clip === !!is.clip : !vr.crop && !vr.clip);
+  return lacks;
+}
+
+/**
+ * Whether nothing of a volume can be seen in `mpr` (readView's, with its place).
+ * box: { center, halves: the half edges as three vectors }, mm; field: [width, height] of what the pane shows, mm
+ */
+export function missesVolume(mpr, { center, halves }, field) {
+  const [row, col] = mpr.basis.map(unit);
+  const normal = unit([row[1] * col[2] - row[2] * col[1], row[2] * col[0] - row[0] * col[2], row[0] * col[1] - row[1] * col[0]]);
+  const off = mpr.origin.map((v, i) => v - center[i]);
+  const isOut = (direction, seen) => Math.abs(dot(off, direction)) > halves.reduce((sum, half) => sum + Math.abs(dot(half, direction)), 0) + seen / 2;
+  // A camera sees all of the depth.
+  return isOut(row, field[0]) || isOut(col, field[1]) || (mpr.plane !== "3d" && isOut(normal, 0));
+}
+
+/** The parts of `wanted` (readView's slide) that the slide in the pane doesn't show (`now`: its getSlideView()). */
+export function lackingSlide(wanted, now) {
+  if (!now) return new Set(["slide"]);
+  const lacks = new Set();
+  const turn = Math.abs((((wanted.rotation - now.rotation) % 360) + 540) % 360 - 180);
+  if (["level", "focalPlane", "opticalPath"].some((name) => wanted[name] !== now[name])) lacks.add("slide");
+  if (!isSameSize(wanted.scale, now.scale)) lacks.add("zoom");
+  if (!["centerX", "centerY"].every((name) => near(wanted[name], now[name], Math.max(1, 2 / now.scale)))) lacks.add("pan");
+  if (!(turn < 0.1) || wanted.flipH !== now.flipH || wanted.flipV !== now.flipV) lacks.add("rotation");
   return lacks;
 }
 

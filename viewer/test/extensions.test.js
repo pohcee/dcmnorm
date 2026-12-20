@@ -589,6 +589,29 @@ test("who listens is told, until they end it, their extension is off, or the stu
   assert.deepEqual(told, []);
 });
 
+test("that a study is open is told with which one, also in the next study, until it is ended", async () => {
+  const told = [];
+  let session;
+  const { createRegistry } = await registry();
+  const reg = createRegistry({ view: {} });
+  reg.start([extension("a", (ctx) => void (session = ctx.session))]);
+  const off = session.on("study-opened", (detail) => {
+    told.push({ ...detail });
+    detail.studyUid = "changed";
+  });
+  session.on("study-opened", (detail) => told.push(detail));
+  session.on("view-changed", (...given) => told.push(given));
+  reg.tell("study-opened", { studyUid: "1.2" });
+  assert.deepEqual(told.splice(0), [{ studyUid: "1.2" }, { studyUid: "1.2" }], "each has its own");
+  reg.deafen();
+  assert.deepEqual([reg.hears("study-opened"), reg.hears("view-changed")], [true, false]);
+  off();
+  reg.tell("study-opened", { studyUid: "1.3" });
+  assert.deepEqual(told, [{ studyUid: "1.3" }]);
+  reg.close();
+  assert.equal(reg.hears("study-opened"), false);
+});
+
 test("a listener is told nothing but that it happened; one that ends another's, or its own, is taken at its word", async () => {
   const told = [];
   let off;

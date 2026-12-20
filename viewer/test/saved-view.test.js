@@ -39,6 +39,47 @@ test("a slide has its own view, and a grid of tiles is said to be missing", asyn
   assert.deepEqual(parts(readView(saveView({ ...at, slide: { ...slide, scale: -1 } })).lacks), ["slide"]);
 });
 
+test("a slide's parts that the pane doesn't show are named: another level, focal plane or optical path is another picture", async () => {
+  const { lackingSlide, inOrder } = await load();
+  const slide = { centerX: 100, centerY: 200, scale: 0.5, focalPlane: 1, opticalPath: 1, rotation: 350, level: 2, flipH: false, flipV: false };
+  const named = (change, wanted = slide) => inOrder(lackingSlide(wanted, { ...slide, ...change }));
+  assert.deepEqual(named({}), []);
+  assert.deepEqual(named({ rotation: -10 }), [], "the same turn");
+  for (const change of [{ level: "auto" }, { focalPlane: 0 }, { opticalPath: 0 }]) assert.deepEqual(named(change), ["slide"], JSON.stringify(change));
+  assert.deepEqual(named({ scale: 0.6 }), ["zoom"]);
+  assert.deepEqual(named({ centerY: 300 }), ["pan"]);
+  assert.deepEqual([named({ rotation: 80 }), named({ flipV: true })], [["rotation"], ["rotation"]]);
+  assert.deepEqual(inOrder(lackingSlide(slide, null)), ["slide"]);
+});
+
+test("a plane or a camera is kept with its frame of reference; in one that can't be told it has no place", async () => {
+  const { saveView, readView } = await load();
+  for (const [mpr, part] of [[PLANE, "plane"], [VOLUME, "camera"]]) {
+    const saved = saveView({ ...at, view: { ...FLAT, mpr }, frameOfReference: "1.9" });
+    assert.equal(readView(through(saved)).frameOfReference, "1.9");
+    assert.equal(readView({ ...saved, frameOfReference: null }).frameOfReference, null);
+    for (const frameOfReference of ["x", 5, undefined]) {
+      const read = readView({ ...saved, frameOfReference });
+      assert.deepEqual([parts(read.lacks), read.view.mpr.basis, read.view.mpr.origin], [[part], undefined, undefined]);
+    }
+  }
+  assert.deepEqual(parts(readView({ ...saveView({ ...at, view: FLAT }), frameOfReference: 5 }).lacks), [], "an image's isn't used");
+});
+
+test("whether a plane or a camera has anything of the volume before it", async () => {
+  const { missesVolume } = await load();
+  const box = { center: [0, 0, 0], halves: [[50, 0, 0], [0, 50, 0], [0, 0, 20]] };
+  const field = [100, 100];
+  const axial = (origin) => missesVolume({ plane: "axial", basis: [[1, 0, 0], [0, 1, 0]], origin }, box, field);
+  assert.deepEqual([axial([0, 0, 0]), axial([0, 0, 20]), axial([0, 0, 21])], [false, false, true]);
+  assert.deepEqual([axial([99, 0, 0]), axial([101, 0, 0]), axial([0, -101, 0])], [false, true, true]);
+  const s = Math.SQRT1_2;
+  const tilted = (z) => missesVolume({ plane: "oblique", basis: [[2, 0, 0], [0, s, s]], origin: [0, 0, z] }, box, field);
+  assert.deepEqual([tilted(60), tilted(75)], [false, true], "a turned one reaches farther");
+  const camera = (origin) => missesVolume({ plane: "3d", basis: [[1, 0, 0], [0, 1, 0]], origin }, box, field);
+  assert.deepEqual([camera([0, 0, 500]), camera([500, 0, 0])], [false, true]);
+});
+
 test("another version gives its place only", async () => {
   const { readView } = await load();
   for (const version of [0, 2, "1", undefined]) {
@@ -55,7 +96,11 @@ test("each damaged part is left out by its name, the others stay", async () => {
     ["window", { window: "wide" }, "window", null],
     ["zoom", { zoom: -1 }, "zoom", 1],
     ["zoom", { zoom: Infinity }, "zoom", 1],
+    ["window", { window: { center: 1e300, width: 1 } }, "window", null],
+    ["window", { window: { center: 0, width: 1e300 } }, "window", null],
+    ["window", { window: { center: 0, width: 1e-300 } }, "window", null],
     ["pan", { pan: [1] }, "pan", [0, 0]],
+    ["pan", { pan: [0, 1e9] }, "pan", [0, 0]],
     ["rotation", { rotation: 45 }, "rotation", 0],
     ["rotation", { flipH: "yes" }, "flipH", false],
     ["invert", { invert: 1 }, "invert", false],

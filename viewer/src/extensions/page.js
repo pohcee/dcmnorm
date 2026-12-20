@@ -12,10 +12,10 @@
 // them, and once a second.
 //
 // Who listens (session.on) is told once a turn, and only when what they would read is another than it was when they were
-// told last: the viewer's scripts say often that something may have changed.
+// told last: the viewer's scripts say often that something may have changed. That a study is open is told once, of each.
 import { viewerConfig } from "../config/apply.js";
 import { keyOfEvent } from "../config/schema.js";
-import { createRegistry } from "./registry.js";
+import { createRegistry, OPENED } from "./registry.js";
 import { clearCorners, cut, make, setBadges, setCorners } from "./texts.js";
 import { createView, placeIn } from "./view.js";
 
@@ -286,10 +286,9 @@ function mayHaveChanged(event) {
 
 function tell(mine, grid) {
   mine.telling = null;
-  const events = [...mine.changed];
-  mine.changed.clear();
-  for (const event of events) {
+  for (const event of [...mine.changed]) {
     if (session !== mine || mine.grid !== grid) return; // a listener closed the viewer, or left the study
+    mine.changed.delete(event); // until then who begins to listen to it is told too (onHear)
     safely(() => {
       const now = reads(mine, event);
       if (mine.said.get(event) === now) return;
@@ -299,9 +298,21 @@ function tell(mine, grid) {
   }
 }
 
+// The panels that start() asked for are there by then, and what asked for the study is done with it.
+function tellOpened(mine, grid) {
+  mine.opening = setTimeout(() => {
+    mine.opening = null;
+    if (session === mine && mine.grid === grid) safely(() => mine.registry.tell(OPENED, { studyUid: DV.getStudyUid() }));
+  }, 0);
+}
+
+// Whoever listens to this one, and is to be told only of what is another from now on.
+const heardNow = (mine, event) => event in READS && safely(() => mine.said.set(event, reads(mine, event)));
+
 function endEvents(mine) {
   clearTimeout(mine.telling);
-  mine.telling = null;
+  clearTimeout(mine.opening);
+  mine.telling = mine.opening = null;
   mine.changed.clear();
   mine.said.clear();
   mine.records();
@@ -463,6 +474,7 @@ const api = {
       view: null, // createView's
       changed: new Set(), // the events to look at
       telling: null,
+      opening: null, // the timer that says that the study is open
       said: new Map(), // event -> what was to be read when it was told last, or first listened to
       records: () => {}, // ends following the study's measurements
     };
@@ -495,7 +507,7 @@ const api = {
       onFail: ours(switchedOff),
       onLate: (id, what, error) => console.error(`[viewer] extension "${id}", which is off: ${what}:`, error),
       onChange: ours(paint),
-      onHear: ours((event) => isShown(mine) && !mine.changed.has(event) && safely(() => mine.said.set(event, reads(mine, event)))),
+      onHear: ours((event) => isShown(mine) && !mine.changed.has(event) && heardNow(mine, event)),
       onRemove: ours((item) => item.kind === "panel" && safely(() => removePanel(item))),
     });
     session = mine;
@@ -513,13 +525,14 @@ const api = {
     if (mine.started) {
       // Who began to listen between the two studies.
       for (const event of Object.keys(READS)) {
-        if (mine.registry.hears(event)) safely(() => mine.said.set(event, reads(mine, event)));
+        if (mine.registry.hears(event)) heardNow(mine, event);
       }
       if (mine.off.length) paintOff(mine);
       safely(() => {
         for (const [side, [width, height]] of mine.sizes) Object.assign(panelBox(side).style, { width, height });
       });
       paint();
+      tellOpened(mine, mine.grid);
       return;
     }
     mine.given = null;
@@ -538,6 +551,7 @@ const api = {
     }, EVERY_MS);
     mine.registry.start(given);
     paint();
+    if (session === mine) tellOpened(mine, mine.grid);
   },
 
   paint,
@@ -554,7 +568,7 @@ const api = {
 
   /**
    * The study is left for another one: the panels are unmounted, and nothing is said or asked of it any more. The
-   * extensions stay on; who listened to its events doesn't any more.
+   * extensions stay on; who listened to its events doesn't any more, but to "study-opened".
    */
   leave() {
     const mine = session;
