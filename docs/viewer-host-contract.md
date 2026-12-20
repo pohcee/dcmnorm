@@ -1,8 +1,9 @@
 # Viewer host contract: storage, loading and windows
 
-Status: **design, 2026-12-16.** What is built is in [viewer.md](viewer.md). Written against 0.30.2 plus video.
+Status: **contract 1.1, as built.** `dcmnorm-viewer` implements it from its first published version; how to use it is in
+[viewer.md](viewer.md). Contract 1.0 was never published: 1.1 is the first published version.
 
-This is what dcmnorm's viewer needs to offer, and may rely on, when a web application (**the host**) embeds it as its main
+This is what dcmnorm's viewer offers, and what it relies on, when a web application (**the host**) embeds it as its main
 viewer and supplies studies from its own storage, not from files the user opens.
 
 Type shapes below are normative in meaning, not in spelling. MUST / SHOULD / MAY are used in the usual sense.
@@ -26,26 +27,23 @@ change to this contract, made in dcmnorm for every host; not a patch, not a monk
 The viewer opens no network connection of any kind: no request, no WebSocket. It never asks for study data over the network and never deletes stored data. The host never interprets a prepared
 asset and never decodes pixels.
 
-### What exists today, and what is new
+### What it builds on
 
-The viewer opens files and archives from disk, but it already has the right seams: `StudyFileProvider`, `WorkerReadable`,
-`DVStudySource`, `StudySink`, plugins, and `addObjects` for a study that grows. This contract extends them.
+The viewer opens files and archives from disk through `StudyFileProvider`, `WorkerReadable`, `DVStudySource`, `StudySink`,
+plugins, and `addObjects` for a study that grows. This contract extends those seams:
 
-| | Today | Needed |
+| | With local files | With `storage` |
 | --- | --- | --- |
-| Study contents | `provider.list()` is read to the end before `ready` | A study that opens on its metadata and fills in (§3, §4) |
-| Headers | Parsed from every file on every open | Supplied by the host, or saved as a prepared asset (§3.3, §5) |
-| Decoded pixels | In the page's memory only | Prepared ahead, outside the viewer page, and read from storage (§5) |
+| Study contents | `provider.list()` is read to the end before `ready` | The study opens on its metadata and fills in (§3, §4) |
+| Headers | Parsed from every file on every open | Supplied by the host, or read from a prepared asset (§3.3, §5) |
+| Decoded pixels | In the page's memory only | Also prepared ahead, outside the viewer page, and read from storage (§5) |
 | Missing data | Not a state: a file is listed or it isn't | Pending, partial, failed, per instance (§3) |
 | Priors | Studies in the same provider | Found by the host across its whole store (§3.1) |
 | Deciding what is needed | Inside the running viewer | Also callable without a viewer (§6) |
-| Windows | Surface code kept, surface page not shipped | Shipped, with a defined host interface (§7) |
-| Loading state | Internal | Events the host can use (§8) |
-| Customising | Plugins for 4 things; the rest is fixed | Config, stores, extensions (§9) |
-| Markup | The host copies the viewer's page | The viewer builds its own (§2) |
-| Package | Not published | npm, same version as `dcmnorm-wasm` (§11) |
 
-The file-based provider stays as it is. A build that only opens local files implements none of this.
+`mount` builds the viewer's own markup (§2); its session has windows on other screens (§7), loading events (§8) and config,
+stores and extensions (§9); the package is on npm (§11). A page that only opens local files implements none of the storage
+side.
 
 ## 2. Starting
 
@@ -67,11 +65,11 @@ const session = await mount(document.querySelector("#viewer"), {
 session.contract             // "1.1"
 ```
 
-- `mount` builds all its own markup, loads its own styles, and puts both only under that element. Today a host has to copy
-  `app/index.html` with its scripts in the right order; that copy would have to be redone with every release.
+- `mount` builds all its own markup, loads its own styles, and puts both only under that element. A host copies no page of
+  the viewer's.
 - It takes the size of the element, which needs a height, and draws nothing outside it: a page can have a bar of its own
   above. Being one small widget among others isn't a goal.
-- `provider` (local files) is accepted instead of `storage`, as today. Both go through `mount`.
+- `provider` (local files) is accepted instead of `storage`. Both go through `mount`.
 - `session.close()` leaves the element empty and the page usable: a second `mount` on it works.
 - `storage.contract` and `session.contract` are `major.minor`. A different major MUST fail with `DV_CONTRACT_MISMATCH` before
   anything is drawn. A minor only adds optional things. What each minor changed is under [Versions](#versions).
@@ -89,7 +87,7 @@ session.contract             // "1.1"
   asked. `session.openStudy` (§7) came. With it `session.close()`, as `openStudy`, asks the reader for work that would be lost
   (§10.1), where before it asked only for an extension's objection; work that a draft keeps is written without a question. A
   host that closes for reasons of its own passes `{ ask: false }`.
-- 1.0: the first.
+- 1.0: never published. Everything not listed under 1.1 was already in it.
 
 ## 3. Storage
 
@@ -214,12 +212,12 @@ internally; the host does no conversion.
 - A header is complete but for the elements it marks as left out: a patient, visit, study, request, series, equipment or
   clinical trial attribute that is absent from it has been removed, and the viewer MUST NOT show the file's value for it.
 - If the host has no header for an instance, `header` stays `none` until the bytes are there; the viewer then parses the file
-  itself, as today.
+  itself, as it does a local file.
 
 ### 3.4 Reading bytes
 
 ```ts
-type WorkerReadable = /* today's file | opfs | bytes */ | {
+type WorkerReadable = /* a file | opfs | bytes, as for local files */ | {
   kind: "parts";
   size: number;                                               // of the whole Part 10 file
   parts: { at: number; handle: FileSystemFileHandle; offset: number; length: number }[];
@@ -275,7 +273,7 @@ interface DemandItem {
 ## 5. Preparing
 
 The expensive work (parsing headers, indexing frames, decompressing, building volumes) has to be possible **before a viewer
-exists**, in a page that shows no images. Today it's only reachable by running the viewer.
+exists**, in a page that shows no images.
 
 ### 5.1 Headless library
 
@@ -621,7 +619,7 @@ images (SC), reports (SR, PDF). Where they go is the host's `StudySink`: its own
 
 ### 10.1 Storing
 
-`store()` is as it is today, with one more outcome:
+`store()` is `StudySink`'s, with one more outcome:
 
 ```ts
 store(objects, opts): Promise<{ stored: string[]; queued: string[]; failed: { sopInstanceUid: string; error: string }[] }>;
@@ -667,7 +665,7 @@ onStatus?(listener: (s: { sopInstanceUid: string; state: "stored" | "failed"; er
 
 ### 10.2 Drafts
 
-`saveDraft` / `loadDraft` as today: work not yet saved, per user and study. The host treats a draft as opaque, so its format has a
+`saveDraft` / `loadDraft`: work not yet saved, per user and study. The host treats a draft as opaque, so its format has a
 version, and a newer viewer can read an older one. An older viewer leaves a newer draft alone.
 
 Several viewers may have one draft open. Every unsaved change in it names the version it was made from, and a deletion
@@ -746,27 +744,31 @@ host's CI runs both. What a host doesn't have to have (a prepared store: 4 and 5
 ## 12. Codecs
 
 The host has no server-side fallback for images: **what the viewer can't decode, the user can't see.** What a host without a
-server fallback needs:
+server fallback can rely on:
 
-| | State on `main` | Needed |
-| --- | --- | --- |
-| Native, RLE, JPEG (8/12-bit, lossless), JPEG-LS, JPEG 2000, HTJ2K, JPEG XL | Works | Keep |
-| JPEG 2000 speed | 576 ms per 8 MP 16-bit frame, 8 times HTJ2K | The SIMD build shipped; a target agreed after measuring |
-| MPEG-2, H.264 | Works, released | Tried on real GPUs and real device files |
-| HEVC | Works, released; what is refused is found when the stream is read ([cli.md](cli.md#video-transfer-syntaxes)) | Keep |
-| Deflated transfer syntax | Works, read whole | Keep; it can't be shown while partial |
-| Encapsulated PDF, structured reports | Works | Keep |
-| **Registering a prior to the current study** | In the wasm build: `estimateTranslation` and `registerVolumes`, with the same results as the native build, and `writeSpatialRegistration` for the result | Keep; run it in a worker of its own |
+| | State |
+| --- | --- |
+| Native, RLE, JPEG (8/12-bit, lossless), JPEG-LS, JPEG 2000, HTJ2K, JPEG XL | Works |
+| JPEG 2000 speed | 576 ms per 8 MP 16-bit frame, 8 times HTJ2K (open, §13) |
+| MPEG-2, H.264 | Works (open, §13) |
+| HEVC | Works; what is refused is found when the stream is read ([cli.md](cli.md#video-transfer-syntaxes)) |
+| Deflated transfer syntax | Works, read whole: it can't be shown while partial |
+| Encapsulated PDF, structured reports | Works |
+| **Registering a prior to the current study** | In the wasm build: `estimateTranslation` and `registerVolumes`, with the same results as the native build, and `writeSpatialRegistration` for the result; run in a worker of its own |
 
-`DV_CODEC_UNSUPPORTED` must be knowable from the header, so the host can act before anyone opens the study:
+`DV_CODEC_UNSUPPORTED` is knowable from the header, so the host can act before anyone opens the study:
 `canDecode(header, transferSyntax?): true | { code, detail }` in the headless library. The transfer syntax is the
 `InstanceState`'s: a DICOM JSON header has no File Meta to say it.
 
-## 13. Open points for dcmnorm
+## 13. Open points
+
+Not part of the contract; work that may change numbers above, not shapes.
 
 1. Is DICOM JSON per instance fast enough to turn into the viewer's model for a 5,000-instance study, or should `index` assets
-   be the normal route and headers only the first-contact one?
-2. Slab size for `frames`: one frame, or up to a texture upload's worth?
-3. Can preparer and viewer run from one build of the workers, so that "same code" holds by construction?
-4. Can the classic scripts with their globals go behind `mount` as they are, or do they need converting to modules first?
-5. Which parts of §9 does the present toolbar layout make hard?
+   be the normal route and headers only the first-contact one? Both work; neither is measured at that size.
+2. JPEG 2000 speed: no target agreed yet. To be set after measuring a SIMD build.
+3. MPEG-2 and H.264: to be tried on a range of real GPUs and real device files.
+
+Settled by the build: `frames` slabs hold up to 16 MiB, at least one frame each (§5.2); the preparer uses the viewer's own
+decode workers (§5.1); the viewer's classic scripts run behind `mount` as they are; §9 fits the toolbar (extensions' buttons
+go into "More tools" where there is no room).
