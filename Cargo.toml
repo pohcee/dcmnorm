@@ -100,9 +100,12 @@ image = { version = "0.25", optional = true, default-features = false, features 
 # Scalar paths only: the SIMD ones round some samples differently from the wasm build, whose
 # textures must match the Node binding's byte for byte.
 moxcms = { version = "0.9.3", optional = true, default-features = false, features = ["lut"] }
+serde = "1.0"
 # float_roundtrip: parse JSON numbers to the exact f64 they were written from (FD values
 # round-trip through DICOM JSON bit for bit; the default parser can be off by one ulp).
-serde_json = { version = "1.0", features = ["float_roundtrip"] }
+# unbounded_depth: to parse JSON as deep as a data set may be, which is more than the default limit;
+# the depth is checked before.
+serde_json = { version = "1.0", features = ["float_roundtrip", "unbounded_depth"] }
 jxl-oxide = { version = "0.10", optional = true }
 # Lossless JPEG XL encoding (JPEG XL Lossless, 1.2.840.10008.1.2.4.110): a pure-Rust modular encoder,
 # so the feature adds no C/C++ toolchain requirement (#3). jxl-oxide above decodes.

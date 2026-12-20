@@ -513,7 +513,8 @@ JSON everywhere else in this project.
 Every entry point runs through `catch_unwind` (see `guarded()` in `src/lib.rs`):
 DICOM files come from arbitrary, sometimes-malformed vendor equipment, and unlike
 a subprocess call, a panic in an in-process addon takes the whole host process
-down unless it's caught at the FFI boundary.
+down unless it's caught at the FFI boundary. A stack overflow can't be caught, so at most 64
+sequences can be inside each other, in DICOM, JSON and a `DicomDataset`; more are an ordinary error.
 
 ## Packaging
 

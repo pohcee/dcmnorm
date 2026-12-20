@@ -937,7 +937,7 @@ pub fn dataset_from_standard_json(json: &str) -> Result<InMemDicomObject, String
             _ => false,
         }
     }
-    let parsed: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let parsed = super::json::parse_json(json).map_err(|e| e.to_string())?;
     if has_bulk_data_uri(&parsed) {
         return Err(
             "BulkDataURI is not accepted here; give binary values as InlineBinary".to_owned(),
@@ -968,7 +968,7 @@ pub fn dataset_to_standard_json(dataset: &InMemDicomObject) -> Result<String, St
     )
     .map_err(|error| error.to_string())?;
     // The writer works on a file object; a C-FIND dataset has no file meta group.
-    let mut value: serde_json::Value = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+    let mut value = super::json::parse_json(&json).map_err(|e| e.to_string())?;
     if let Some(object) = value.as_object_mut() {
         object.retain(|key, _| !key.starts_with("0002"));
     }

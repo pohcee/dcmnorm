@@ -227,6 +227,58 @@ async function main() {
     await assert.rejects(d.writeHeader(deflated), (error) => error instanceof d.DcmnormError && error.kind === "InvalidArgument");
   }
 
+  // sequences inside each other: 64 at most, and more are an error that leaves the process alive
+  {
+    const deepFile = (depth) => {
+      const open = Buffer.concat([
+        Buffer.from([0x40, 0x00, 0x30, 0xa7]), Buffer.from("SQ\0\0"), Buffer.alloc(4, 0xff),
+        Buffer.from([0xfe, 0xff, 0x00, 0xe0]), Buffer.alloc(4, 0xff),
+      ]);
+      const close = Buffer.from([0xfe, 0xff, 0x0d, 0xe0, 0, 0, 0, 0, 0xfe, 0xff, 0xdd, 0xe0, 0, 0, 0, 0]);
+      return Buffer.concat([small, ...Array(depth).fill(open), ...Array(depth).fill(close)]);
+    };
+    const small = await d.writeHeader(await d.read(fixture("mr_small.dcm"), { untilPixelData: true }));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dcmnorm-nesting-"));
+    const file = path.join(dir, "deep.dcm");
+    const tooDeep = (error) => /nest too deeply/.test(error.message);
+    try {
+      const fine = await d.read(deepFile(64));
+      const back = await d.read(await d.toBuffer(fine));
+      let item = back;
+      let depth = 0;
+      while (item.has(Tag.ContentSequence)) {
+        item = item.getNestedDataset(Tag.ContentSequence);
+        depth++;
+      }
+      assert.strictEqual(depth, 64);
+      assert.ok((await d.writeHeader(fine)).length > 64 * 36);
+      const json = JSON.parse(await d.toDicomJson(deepFile(64)));
+      assert.ok(json["0040A730"]);
+      const one = d.DicomDataset.empty().toBuilder()
+        .setSequence(Tag.ContentSequence, [fine]).build();
+      await assert.rejects(d.toBuffer(one), tooDeep);
+      await assert.rejects(d.toDicomJson(one), tooDeep);
+      for (const levels of [65]) {
+        const deep = deepFile(levels);
+        fs.writeFileSync(file, deep);
+        for (const source of [deep, file, () => Readable.from([deep])]) {
+          const of = () => (typeof source === "function" ? source() : source);
+          await assert.rejects(d.read(of()), tooDeep);
+          await assert.rejects(d.read(of(), { untilPixelData: true }), tooDeep);
+          await assert.rejects(d.toDicomJson(of()), tooDeep);
+          await assert.rejects(d.transcodeTo(of(), TransferSyntax.ImplicitVRLittleEndian), tooDeep);
+        }
+        await assert.rejects(d.readJson(file), tooDeep);
+        await assert.rejects(d.editTags(file, { set: { PatientName: "A" } }), tooDeep);
+        assert.ok(fs.readFileSync(file).equals(deep), "left as it was");
+        const text = '{"ContentSequence":['.repeat(levels) + "{}" + "]}".repeat(levels);
+        await assert.rejects(d.writeJson(text, path.join(dir, "out.dcm")), tooDeep);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true });
+    }
+  }
+
   console.log("dataset tests passed");
 }
 

@@ -10,7 +10,7 @@
 
 use std::io::{Read, Seek, SeekFrom};
 
-use dcmnorm_core::value::{PixelFragmentSequence, Value as DicomValue};
+use dcmnorm_core::value::{PixelFragmentSequence, Value as DicomValue, MAX_SEQUENCE_DEPTH};
 use dcmnorm_core::{DataElement, Length, PrimitiveValue, Tag, VR};
 use dcmnorm_object::{DeferredValueLocation, DeferredValues, InMemDicomObject};
 
@@ -554,25 +554,33 @@ impl<'r, 's> BulkReader<'r, 's> {
     }
 }
 
+fn too_deep() -> ApiError {
+    ApiError::invalid_argument(format!(
+        "sequences nest too deeply: at most {MAX_SEQUENCE_DEPTH} can be inside each other"
+    ))
+}
+
 /// Turn `tree` back into an object (and, with [`BulkRefHandling::Defer`], the deferred
-/// locations of its references). `top_level` is whether this is the outermost data set, where
-/// only PixelData can be encapsulated.
+/// locations of its references). `depth` is how many sequences are around it: 0 for the outermost
+/// data set, the only one where PixelData can be encapsulated.
 pub(crate) fn tree_to_object(
     tree: &DatasetTree,
     handling: &mut BulkRefHandling<'_, '_, '_>,
-    top_level: bool,
+    depth: usize,
 ) -> Result<(InMemDicomObject, DeferredValues), ApiError> {
+    let top_level = depth == 0;
     let mut elements = Vec::with_capacity(tree.elements.len());
     let mut deferred = DeferredValues::default();
     for element in &tree.elements {
         let tag = tag_from_u32(element.tag);
         let vr = element.vr;
         let value: DicomValue<InMemDicomObject, Vec<u8>> = match &element.value {
+            TreeValue::Sequence(_) if depth == MAX_SEQUENCE_DEPTH => return Err(too_deep()),
             TreeValue::Sequence(items) => {
                 let mut objects = Vec::with_capacity(items.len());
                 let mut scopes = Vec::with_capacity(items.len());
                 for item in items {
-                    let (object, scope) = tree_to_object(item, handling, false)?;
+                    let (object, scope) = tree_to_object(item, handling, depth + 1)?;
                     objects.push(object);
                     scopes.push(scope);
                 }
@@ -984,11 +992,6 @@ impl<'a> Decoder<'a> {
     }
 
     fn tree(&mut self, depth: usize) -> Result<DatasetTree, ApiError> {
-        if depth > 64 {
-            return Err(ApiError::invalid_argument(
-                "binary data set nests too deeply",
-            ));
-        }
         let count = self.count()?;
         let mut elements = Vec::with_capacity(count);
         for _ in 0..count {
@@ -1051,6 +1054,7 @@ impl<'a> Decoder<'a> {
                         fragments,
                     }
                 }
+                8 if depth == MAX_SEQUENCE_DEPTH => return Err(too_deep()),
                 8 => {
                     let n = self.count()?;
                     TreeValue::Sequence(

@@ -317,6 +317,7 @@ dependencies = [
  "moxcms 0.9.3",
  "openjph-core",
  "rayon",
+ "serde",
  "serde_json",
  "uuid",
  "zune-core",

@@ -1,5 +1,5 @@
 use dcmnorm_core::header::EmptyObject;
-use dcmnorm_core::value::Value as DicomValue;
+use dcmnorm_core::value::{Value as DicomValue, MAX_SEQUENCE_DEPTH};
 use dcmnorm_core::{Length, PrimitiveValue, Tag, VR};
 use dcmnorm_dictionary::tags;
 use dcmnorm_object::{DefaultDicomObject, InMemDicomObject};
@@ -21,6 +21,9 @@ pub(super) fn write_standard_json_value(
     object: &DefaultDicomObject,
     options: DicomJsonWriteOptions<'_>,
 ) -> Result<JsonValue, DicomJsonError> {
+    if object.sequence_too_deep().is_some() {
+        return Err(DicomJsonError::SequenceTooDeep);
+    }
     let mut json = JsonMap::new();
 
     for element in object.meta().to_element_iter() {
@@ -98,6 +101,7 @@ pub(super) fn read_standard_json_value(
             element_json,
             bulk_data_source,
             transfer_syntax_uid.as_str(),
+            0,
         )?;
         let element = dcmnorm_core::DataElement::new(tag, vr, value);
 
@@ -423,18 +427,20 @@ fn read_standard_element(
     element_json: &JsonValue,
     bulk_data_source: Option<&[u8]>,
     transfer_syntax_uid: &str,
+    depth: usize,
 ) -> Result<(VR, DicomValue<InMemDicomObject>), DicomJsonError> {
-    let cleaned = clean_standard_element_json(tag_text, element_json)?;
-    let vr = standard_element_vr(tag_text, &cleaned)?;
-
-    let JsonValue::Object(object) = &cleaned else {
+    let JsonValue::Object(object) = element_json else {
         return Err(DicomJsonError::InvalidStandardElement {
             tag: tag_text.to_owned(),
             message: "expected an object".to_owned(),
         });
     };
+    let vr = standard_element_vr(tag_text, object)?;
 
     if vr == VR::SQ {
+        if depth == MAX_SEQUENCE_DEPTH {
+            return Err(DicomJsonError::SequenceTooDeep);
+        }
         let items = match object.get("Value") {
             Some(JsonValue::Array(items)) => items.as_slice(),
             None | Some(JsonValue::Null) => &[],
@@ -459,6 +465,7 @@ fn read_standard_element(
                 item_object,
                 bulk_data_source,
                 transfer_syntax_uid,
+                depth + 1,
             )?);
         }
 
@@ -487,8 +494,8 @@ fn read_standard_element(
         };
     }
 
-    let value_json = object.get("Value").cloned().unwrap_or(JsonValue::Null);
-    let primitive = standard_json_to_primitive(tag_text, vr, &value_json)?;
+    let value_json = object.get("Value").unwrap_or(&JsonValue::Null);
+    let primitive = standard_json_to_primitive(tag_text, vr, value_json)?;
     Ok((vr, primitive.into()))
 }
 
@@ -496,6 +503,7 @@ fn read_standard_dataset_object(
     object: &JsonMap<String, JsonValue>,
     bulk_data_source: Option<&[u8]>,
     transfer_syntax_uid: &str,
+    depth: usize,
 ) -> Result<InMemDicomObject, DicomJsonError> {
     let mut elements = Vec::with_capacity(object.len());
 
@@ -513,6 +521,7 @@ fn read_standard_dataset_object(
             element_json,
             bulk_data_source,
             transfer_syntax_uid,
+            depth,
         )?;
         elements.push(dcmnorm_core::DataElement::new(tag, vr, value));
     }
@@ -520,33 +529,10 @@ fn read_standard_dataset_object(
     Ok(InMemDicomObject::from_element_iter(elements))
 }
 
-fn clean_standard_element_json(
+fn standard_element_vr(
     tag_text: &str,
-    element_json: &JsonValue,
-) -> Result<JsonValue, DicomJsonError> {
-    let JsonValue::Object(object) = element_json else {
-        return Err(DicomJsonError::InvalidStandardElement {
-            tag: tag_text.to_owned(),
-            message: "expected an object".to_owned(),
-        });
-    };
-
-    let mut cleaned = object.clone();
-    cleaned.remove("Keyword");
-    cleaned.remove("keyword");
-    cleaned.remove("VM");
-    cleaned.remove("vm");
-    Ok(JsonValue::Object(cleaned))
-}
-
-fn standard_element_vr(tag_text: &str, element_json: &JsonValue) -> Result<VR, DicomJsonError> {
-    let JsonValue::Object(object) = element_json else {
-        return Err(DicomJsonError::InvalidStandardElement {
-            tag: tag_text.to_owned(),
-            message: "expected an object".to_owned(),
-        });
-    };
-
+    object: &JsonMap<String, JsonValue>,
+) -> Result<VR, DicomJsonError> {
     let Some(JsonValue::String(vr)) = object.get("vr") else {
         return Err(DicomJsonError::InvalidStandardElement {
             tag: tag_text.to_owned(),

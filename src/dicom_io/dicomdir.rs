@@ -227,8 +227,7 @@ impl DicomdirEntry {
         format: DicomJsonFormat,
         transfer_syntax_uid: Option<&str>,
     ) -> Result<Self, DicomdirError> {
-        let mut value: JsonValue =
-            serde_json::from_str(json).map_err(|e| DicomdirError::Json(DicomJsonError::from(e)))?;
+        let mut value: JsonValue = super::json::parse_json(json).map_err(DicomdirError::Json)?;
         strip_bulk_data_uris(&mut value);
         let object = match format {
             DicomJsonFormat::Flat => read_flat_json_value(&value, None),

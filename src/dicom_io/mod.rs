@@ -33,6 +33,8 @@ mod movie;
 #[cfg(all(test, feature = "video-codec", not(target_arch = "wasm32")))]
 mod movie_tests;
 mod mpeg;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod nesting_tests;
 mod redact;
 #[cfg(test)]
 mod redact_tests;
@@ -138,11 +140,11 @@ pub use io::{
     JPEG2000_CODEC_ENV_FLAG, JPEG2000_DEBUG_ENV_FLAG,
 };
 pub use json::{
-    dicom_file_to_json, read_dicom_json, read_dicom_json_full, read_dicom_json_full_with_source,
-    read_dicom_json_with_options, read_dicom_json_with_source, write_dataset_as_dicom_json,
-    write_dataset_as_dicom_json_full, write_dataset_as_dicom_json_with_options, write_dicom_json,
-    write_dicom_json_full, write_dicom_json_full_with_source, write_dicom_json_with_options,
-    write_dicom_json_with_source,
+    dicom_file_to_json, parse_json as parse_dicom_json_value, read_dicom_json,
+    read_dicom_json_full, read_dicom_json_full_with_source, read_dicom_json_with_options,
+    read_dicom_json_with_source, write_dataset_as_dicom_json, write_dataset_as_dicom_json_full,
+    write_dataset_as_dicom_json_with_options, write_dicom_json, write_dicom_json_full,
+    write_dicom_json_full_with_source, write_dicom_json_with_options, write_dicom_json_with_source,
 };
 #[cfg(feature = "video-codec")]
 pub use movie::{

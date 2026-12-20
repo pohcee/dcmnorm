@@ -2724,7 +2724,7 @@ fn filter_json_output_to_tags(
     output: String,
     keep_tags: &[Tag],
 ) -> Result<String, Box<dyn std::error::Error>> {
-    let mut value: JsonValue = serde_json::from_str(&output)?;
+    let mut value = dcmnorm::dicom_io::parse_dicom_json_value(&output)?;
     let JsonValue::Object(ref mut map) = value else {
         return Ok(output);
     };

@@ -18,6 +18,7 @@ use dcmnorm::dicom_io::{
     DatasetReadOptions, DatasetTree, DicomJsonBulkDataMode, DicomJsonExportOptions, DicomSource,
     TreeElement, TreeValue, WriteDocumentOptions, WriteHeaderOptions,
 };
+use dcmnorm_core::value::MAX_SEQUENCE_DEPTH;
 use dcmnorm_core::VR;
 use js_sys::{Array, ArrayBuffer, Function, Object, Reflect, Uint8Array};
 use wasm_bindgen::prelude::*;
@@ -644,8 +645,10 @@ fn js_to_document(value: &JsValue) -> Result<DatasetDocument, JsValue> {
 }
 
 fn js_to_tree(value: &JsValue, path: &str, depth: usize) -> Result<DatasetTree, JsValue> {
-    if depth > 64 {
-        return Err(argument_error(format!("{path}: sequences nest too deeply")));
+    if depth > MAX_SEQUENCE_DEPTH {
+        return Err(argument_error(format!(
+            "sequences nest too deeply: at most {MAX_SEQUENCE_DEPTH} can be inside each other"
+        )));
     }
     let elements = value
         .dyn_ref::<Array>()

@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use dcmnorm_core::dictionary::{DataDictionary, DataDictionaryEntry, VirtualVr};
 use dcmnorm_core::header::Header;
-use dcmnorm_core::value::{PrimitiveValue, Value};
+use dcmnorm_core::value::{PrimitiveValue, Value, MAX_SEQUENCE_DEPTH};
 use dcmnorm_core::{DataElement, Tag, VR};
 use dcmnorm_dictionary::{tags, StandardDataDictionary};
 use dcmnorm_object::{DefaultDicomObject, InMemDicomObject, InMemElement};
@@ -363,8 +363,6 @@ const ITEM: Tag = Tag(0xFFFE, 0xE000);
 const ITEM_END: Tag = Tag(0xFFFE, 0xE00D);
 const SEQUENCE_END: Tag = Tag(0xFFFE, 0xE0DD);
 const UNDEFINED: u32 = u32::MAX;
-/// Deeper than any real file, and well within the stack.
-const MAX_DEPTH: usize = 64;
 
 /// The value of `tag`, whose VR is unknown, without what goes, or `None` if it has to go as a whole:
 /// it seems to hold an icon image or former pixel data, but can't be read.
@@ -493,7 +491,7 @@ fn clean_items(
     depth: usize,
     unreadable: &mut Vec<Tag>,
 ) -> Option<Vec<u8>> {
-    if depth > MAX_DEPTH {
+    if depth > MAX_SEQUENCE_DEPTH {
         return None;
     }
     let former = holds_former_values(holder);

@@ -959,24 +959,30 @@ fn skip_probe_undefined_length_value(
     explicit_vr: bool,
     little_endian: bool,
 ) -> Result<usize, ProbeParseError> {
+    // Values of undefined length inside this one whose delimiter has not come yet.
+    let mut open = 0usize;
     while position + 8 <= source.len() {
         let tag = read_probe_tag(source, position, little_endian)?;
         if tag == SEQUENCE_DELIMITATION_TAG || tag == ITEM_DELIMITATION_TAG {
-            return Ok(position);
+            if open == 0 {
+                return Ok(position);
+            }
+            open -= 1;
+            position += 8;
+            continue;
         }
 
         if tag == ITEM_TAG {
             let item_length = read_probe_u32(source, position + 4, little_endian)? as usize;
             position += 8;
-            position = if item_length == u32::MAX as usize {
-                skip_probe_undefined_length_value(source, position, explicit_vr, little_endian)? + 8
-            } else {
-                let end = position.saturating_add(item_length);
-                if end > source.len() {
-                    return Err(ProbeParseError::NeedMore);
-                }
-                end
-            };
+            if item_length == u32::MAX as usize {
+                open += 1;
+                continue;
+            }
+            position = position.saturating_add(item_length);
+            if position > source.len() {
+                return Err(ProbeParseError::NeedMore);
+            }
             continue;
         }
 
@@ -989,7 +995,8 @@ fn skip_probe_undefined_length_value(
             }
             end
         } else {
-            skip_probe_undefined_length_value(source, value_offset, explicit_vr, little_endian)? + 8
+            open += 1;
+            value_offset
         };
     }
 

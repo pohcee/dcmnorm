@@ -1,6 +1,6 @@
 use dcmnorm_core::dictionary::{DataDictionary, DataDictionaryEntry, VirtualVr};
 use dcmnorm_core::header::EmptyObject;
-use dcmnorm_core::value::Value as DicomValue;
+use dcmnorm_core::value::{Value as DicomValue, MAX_SEQUENCE_DEPTH};
 use dcmnorm_core::{DataElement, Length, PrimitiveValue, Tag, VR};
 use dcmnorm_dictionary::{tags, StandardDataDictionary};
 use dcmnorm_object::{DefaultDicomObject, InMemDicomObject};
@@ -21,6 +21,9 @@ pub(super) fn write_flat_json_value(
     object: &DefaultDicomObject,
     options: DicomJsonWriteOptions<'_>,
 ) -> Result<JsonValue, DicomJsonError> {
+    if object.sequence_too_deep().is_some() {
+        return Err(DicomJsonError::SequenceTooDeep);
+    }
     let mut json = JsonMap::new();
 
     for element in object.meta().to_element_iter() {
@@ -91,6 +94,7 @@ pub(super) fn read_flat_json_value(
             default_vr,
             bulk_data_source,
             transfer_syntax_uid.as_str(),
+            0,
         )?;
         let element = DataElement::new(tag, vr, value);
 
@@ -345,8 +349,12 @@ fn flat_json_to_dicom_value(
     json: &JsonValue,
     bulk_data_source: Option<&[u8]>,
     transfer_syntax_uid: &str,
+    depth: usize,
 ) -> Result<DicomValue<InMemDicomObject>, DicomJsonError> {
     if vr == VR::SQ {
+        if depth == MAX_SEQUENCE_DEPTH {
+            return Err(DicomJsonError::SequenceTooDeep);
+        }
         let JsonValue::Array(items) = json else {
             return Err(invalid_json_value(
                 keyword,
@@ -367,6 +375,7 @@ fn flat_json_to_dicom_value(
                 object,
                 bulk_data_source,
                 transfer_syntax_uid,
+                depth + 1,
             )?);
         }
 
@@ -434,21 +443,23 @@ fn flat_json_element_to_dicom_parts(
     default_vr: VR,
     bulk_data_source: Option<&[u8]>,
     transfer_syntax_uid: &str,
+    depth: usize,
 ) -> Result<(VR, DicomValue<InMemDicomObject>), DicomJsonError> {
     let (parsed_vr, inner_value) =
         if let Some((vr, inner_value)) = extract_flat_typed_value(keyword, json)? {
             (vr, inner_value)
         } else {
-            (default_vr, json.clone())
+            (default_vr, json)
         };
 
     let value = flat_json_to_dicom_value(
         keyword,
         tag,
         parsed_vr,
-        &inner_value,
+        inner_value,
         bulk_data_source,
         transfer_syntax_uid,
+        depth,
     )?;
 
     let vr = match &value {
@@ -460,10 +471,13 @@ fn flat_json_element_to_dicom_parts(
     Ok((vr, value))
 }
 
-fn extract_flat_typed_value(
+/// The VR and the value of an element the writer wrapped with its VR: what is in `Value`, or for a
+/// bulk value the wrapper itself, which has its `InlineBinary` or `BulkDataURI`. Borrowed, as a
+/// sequence holds all that is nested in it.
+fn extract_flat_typed_value<'a>(
     keyword: &str,
-    json: &JsonValue,
-) -> Result<Option<(VR, JsonValue)>, DicomJsonError> {
+    json: &'a JsonValue,
+) -> Result<Option<(VR, &'a JsonValue)>, DicomJsonError> {
     let JsonValue::Object(object) = json else {
         return Ok(None);
     };
@@ -476,28 +490,18 @@ fn extract_flat_typed_value(
         .parse()
         .map_err(|_| invalid_json_value(keyword, "invalid VR in flattened element wrapper"))?;
 
-    if let Some(value) = object.get("InlineBinary") {
-        let mut bulk = JsonMap::new();
-        bulk.insert("InlineBinary".to_owned(), value.clone());
-        return Ok(Some((vr, JsonValue::Object(bulk))));
+    if object.contains_key("InlineBinary") || object.contains_key("BulkDataURI") {
+        return Ok(Some((vr, json)));
     }
 
-    if let Some(value) = object.get("BulkDataURI") {
-        let mut bulk = JsonMap::new();
-        bulk.insert("BulkDataURI".to_owned(), value.clone());
-        return Ok(Some((vr, JsonValue::Object(bulk))));
-    }
-
-    Ok(Some((
-        vr,
-        object.get("Value").cloned().unwrap_or(JsonValue::Null),
-    )))
+    Ok(Some((vr, object.get("Value").unwrap_or(&JsonValue::Null))))
 }
 
 fn read_flat_dataset_object(
     object: &JsonMap<String, JsonValue>,
     bulk_data_source: Option<&[u8]>,
     transfer_syntax_uid: &str,
+    depth: usize,
 ) -> Result<InMemDicomObject, DicomJsonError> {
     let object = normalize_flat_json_entries(object)?;
     let mut elements = Vec::new();
@@ -514,6 +518,7 @@ fn read_flat_dataset_object(
             default_vr,
             bulk_data_source,
             transfer_syntax_uid,
+            depth,
         )?;
         elements.push(DataElement::new(tag, vr, value));
     }

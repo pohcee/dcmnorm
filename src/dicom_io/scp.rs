@@ -159,8 +159,7 @@ pub fn find_request_json(
     naming: FindJsonNaming,
 ) -> Result<String, String> {
     let identifier = super::find_matching::dataset_to_standard_json(request.identifier)?;
-    let identifier: serde_json::Value =
-        serde_json::from_str(&identifier).map_err(|e| e.to_string())?;
+    let identifier = super::json::parse_json(&identifier).map_err(|e| e.to_string())?;
     let (sop_class, calling, called) = match naming {
         FindJsonNaming::CamelCase => ("sopClassUid", "callingAeTitle", "calledAeTitle"),
         FindJsonNaming::SnakeCase => ("sop_class_uid", "calling_ae_title", "called_ae_title"),
@@ -180,7 +179,7 @@ pub fn find_request_json(
 /// `error_comment` are read too. `status` and, for status 0, `matches` are required, so an empty object is an
 /// error and never a successful empty answer. Error messages start with `callback_name`.
 pub fn find_outcome_from_json(response: &str, callback_name: &str) -> Result<FindOutcome, String> {
-    let outcome: serde_json::Value = serde_json::from_str(response)
+    let outcome = super::json::parse_json(response)
         .map_err(|e| format!("{callback_name} must resolve to a JSON object string: {e}"))?;
     let outcome = outcome
         .as_object()

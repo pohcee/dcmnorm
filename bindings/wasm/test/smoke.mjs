@@ -693,6 +693,57 @@ async function main() {
     assert.strictEqual(unsupported(failing), "DV_VIDEO_IO");
   }
 
+  // Sequences inside each other: 64 at most, and more are an error after which the module still works.
+  {
+    const small = Buffer.from(datasetWriteHeader(datasetRead(readFixture("mr_small.dcm"), { untilPixelData: true })));
+    const deepFile = (depth) => {
+      const open = Buffer.concat([
+        Buffer.from([0x40, 0x00, 0x30, 0xa7]), Buffer.from("SQ\0\0"), Buffer.alloc(4, 0xff),
+        Buffer.from([0xfe, 0xff, 0x00, 0xe0]), Buffer.alloc(4, 0xff),
+      ]);
+      const close = Buffer.from([0xfe, 0xff, 0x0d, 0xe0, 0, 0, 0, 0, 0xfe, 0xff, 0xdd, 0xe0, 0, 0, 0, 0]);
+      return new Uint8Array(Buffer.concat([small, ...Array(depth).fill(open), ...Array(depth).fill(close)]));
+    };
+    const depthOf = (document) => {
+      let [elements, depth] = [document.dataset, 0];
+      for (;;) {
+        const sequence = elements.find((element) => element.tag === 0x0040a730);
+        if (!sequence) return depth;
+        [elements, depth] = [sequence.value[0], depth + 1];
+      }
+    };
+    const tooDeep = (error) => /nest too deeply/.test(error.message);
+    const fine = deepFile(64);
+    const document = datasetRead(fine);
+    assert.strictEqual(depthOf(document), 64);
+    assert.strictEqual(depthOf(datasetRead(datasetWrite(document))), 64);
+    assert.ok(datasetWriteHeader(document).length > 64 * 36);
+    assert.ok(datasetToJson(document).includes("0040A730"));
+    for (const format of ["flat", "standard"]) {
+      const json = readJson(fine, { format, keyStyle: "hex" });
+      assert.strictEqual(depthOf(datasetRead(writeJson(json, { format }))), 64);
+    }
+    assert.ok(editTags(fine, { set: { PatientName: "A" } }).length > 0);
+    assert.ok(transcode(fine, "1.2.840.10008.1.2").length > 0);
+    for (const levels of [65]) {
+      const deep = deepFile(levels);
+      assert.throws(() => datasetRead(deep), tooDeep);
+      assert.throws(() => datasetRead(deep, { untilPixelData: true }), tooDeep);
+      assert.throws(() => readJson(deep), tooDeep);
+      assert.throws(() => readTags(deep, ["ContentSequence"]), tooDeep);
+      assert.throws(() => editTags(deep, { set: { PatientName: "A" } }), tooDeep);
+      assert.throws(() => transcode(deep, "1.2.840.10008.1.2"), tooDeep);
+      const text = '{"ContentSequence":['.repeat(levels) + "{}" + "]}".repeat(levels);
+      assert.throws(() => writeJson(text), tooDeep);
+      let nested = [];
+      for (let level = 0; level < levels; level++) nested = [{ tag: 0x0040a730, vr: "SQ", value: [nested] }];
+      const built = { transferSyntaxUid: "1.2.840.10008.1.2.1", dataset: nested };
+      assert.throws(() => datasetWrite(built), tooDeep);
+      assert.throws(() => datasetToJson(built), tooDeep);
+    }
+    assert.strictEqual(depthOf(datasetRead(fine)), 64);
+  }
+
   console.log(
     `dcmnorm-wasm smoke test passed (v${version()}, ${syntaxes.length} transfer syntaxes, wasm ${(wasmBytes.length / 1024 / 1024).toFixed(2)} MiB)`,
   );
