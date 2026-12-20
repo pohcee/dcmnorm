@@ -14,7 +14,9 @@ Examples:
 
 This script:
   0) Fast-forwards onto origin
-  1) Computes the next SemVer tag from existing v* tags
+  1) Computes the next SemVer tag from the latest stable v* tag: pre-releases don't count. With
+     v0.31.0 and v0.32.0-rc.1, "minor --prerelease rc" is v0.32.0-rc.2, "minor" v0.32.0 and
+     "patch" v0.31.1, which must be cut from a branch without the work on 0.32.0
   2) Updates the crate versions (the workspace version in Cargo.toml and the crates' exact pins
      on each other), the Claude plugin/skill version pins and the binding package versions (npm
      package.json + loader, pyproject.toml, the Maven poms and relocation poms) via
@@ -35,8 +37,41 @@ require_clean_tree() {
     fi
 }
 
-latest_semver_tag() {
-    git tag --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' | head -n1 || true
+# Pre-releases don't count: they come before the version that they are named after.
+latest_stable_tag() {
+    git tag --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n1 || true
+}
+
+# The pre-release tags in HEAD's history of a version after $1 (X.Y.Z), highest first.
+later_prereleases_in_head() {
+    local tag
+    git tag --list 'v*-*' --merged HEAD --sort=-v:refname | while read -r tag; do
+        local base="${tag#v}"
+        base="${base%%-*}"
+        if [[ "$base" != "$1" && "$(printf '%s\n%s\n' "$1" "$base" | sort -V | tail -n1)" == "$base" ]]; then
+            echo "$tag"
+        fi
+    done
+}
+
+# <id>.<n> for the next pre-release $2 of the version $1: one more than the highest there is.
+next_prerelease() {
+    local version="$1"
+    local preid="$2"
+    local highest=0 tag id n
+    while read -r tag; do
+        [[ "$tag" =~ ^v[0-9.]+-([0-9A-Za-z-]+)\.([0-9]+)$ ]] || continue
+        id="${BASH_REMATCH[1]}"
+        n="${BASH_REMATCH[2]}"
+        if [[ "$id" > "$preid" ]]; then
+            echo "${tag} is there already: ${version}-${preid} would come before it" >&2
+            return 1
+        fi
+        if [[ "$id" == "$preid" ]] && ((10#$n > highest)); then
+            highest=$((10#$n))
+        fi
+    done < <(git tag --list "v${version}-*")
+    echo "${preid}.$((highest + 1))"
 }
 
 current_manifest_version() {
@@ -93,7 +128,9 @@ compute_next_version() {
 
     local next="${major}.${minor}.${patch}"
     if [[ -n "$preid" ]]; then
-        next="${next}-${preid}.1"
+        local pre
+        pre="$(next_prerelease "$next" "$preid")" || return 1
+        next="${next}-${pre}"
     fi
 
     echo "$next"
@@ -165,7 +202,7 @@ if git rev-parse --abbrev-ref '@{u}' >/dev/null 2>&1; then
     git merge --ff-only --quiet '@{u}'
 fi
 
-latest_tag="$(latest_semver_tag)"
+latest_tag="$(latest_stable_tag)"
 version_source="git tag"
 if [[ -z "$latest_tag" ]]; then
     manifest_version="$(current_manifest_version "Cargo.toml")"
@@ -185,8 +222,15 @@ if git rev-parse -q --verify "refs/tags/${next_tag}" >/dev/null; then
     exit 1
 fi
 
-echo "Current version (${version_source}): ${latest_tag}"
+echo "Latest release (${version_source}): ${latest_tag}"
 echo "Next tag:    ${next_tag}"
+
+# A fix of the last release while the next one is in pre-release.
+holds_more="$(later_prereleases_in_head "${next_version%%-*}" | sed -n 1p)"
+if [[ -n "$holds_more" ]]; then
+    echo "HEAD holds ${holds_more}, which is more than ${next_tag} should have: it must be cut from a"
+    echo "branch that holds the line of ${latest_tag} only (git switch -c <branch> ${latest_tag}, then the fixes)."
+fi
 
 # The wheels go to PyPI, whose versions only allow alpha/beta/rc prereleases; check before
 # changing any file.
@@ -195,6 +239,10 @@ python3 -c 'import sys; sys.path.insert(0, "packaging"); import package; print("
 if [[ "$dry_run" -eq 1 ]]; then
     echo "Dry run enabled. No tag created or pushed."
     exit 0
+fi
+
+if [[ -n "$holds_more" ]]; then
+    exit 1
 fi
 
 # The crates' version and their pins on each other, the Claude plugin's version and the version

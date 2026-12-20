@@ -67,6 +67,19 @@ To cut a release, run the local helper script:
 ./scripts/release-tag.sh patch --dry-run  # preview the computed next tag only
 ```
 
+The version is counted from the latest **stable** tag; pre-releases only count for the next pre-release. With
+`v0.31.0` and `v0.32.0-rc.1` there:
+
+| Command | Next tag |
+|---|---|
+| `minor --prerelease rc` | `v0.32.0-rc.2` |
+| `minor` | `v0.32.0`, the release itself |
+| `patch` | `v0.31.1`, a fix of the last release |
+
+That fix must be cut from a branch that holds 0.31.0's line only (`git switch -c <branch> v0.31.0`, then the fixes).
+Where HEAD holds the pre-release, the script says so: a dry run shows the tag all the same, a real run stops before it
+changes anything. A pre-release that would come before one that is there (`beta` after `rc`) is refused.
+
 The script first fast-forwards onto `origin`. It then updates versions in `Cargo.toml`,
 `exec/dcmnorm/Cargo.toml` and `exec/dcmtalk/Cargo.toml`, plus the Claude plugin's version, the
 version its skill installs and every binding package version (`bindings/node/package.json` and
