@@ -82,7 +82,7 @@ class LayoutState {
     this._later = new Map();
     this._heard = new Map(); // document -> the targets that _onInput listens at, only while such an image is waited for
     this._onInput = (event) => this._endWait(event);
-    this._round = 0; // counts the calls of set()
+    this._turns = new WeakMap(); // pane -> what it is filled for now: an object of its own for each _setPane()
     this._opened = new Promise((resolve, reject) => {
       this._settle = { resolve, reject };
     });
@@ -180,10 +180,11 @@ class LayoutState {
     await this._ready();
     const windows = this._windows();
     const at = (screenId) => windows.find((w) => w.screenId === String(screenId));
+    // The screens that aren't named stay as they are, and what their panes wait for stays awaited: the generation counts for
+    // a protocol that was chosen, not for this.
+    const { generation } = this.hanging;
     this.hanging.release();
-    this._later.clear();
-    this._listen();
-    this._round += 1;
+    for (const waits of this._later.values()) if (waits.generation === generation) waits.generation = this.hanging.generation;
     const work = [];
     const selected = [];
     for (const screen of state.screens) {
@@ -232,8 +233,19 @@ class LayoutState {
     return !!entry && entry.seriesList.some((series) => (series.instances || []).some((inst) => inst.sopInstanceUID === String(sop)));
   }
 
-  // Never rejects: a pane that can't show what was asked says so itself. onSelected(): its series is set.
+  // -> a function that tells whether the pane was filled anew since (_setPane).
+  _staleness(controller) {
+    const turn = this._turns.get(controller);
+    return () => this._turns.get(controller) !== turn;
+  }
+
+  // Never rejects: a pane that can't show what was asked says so itself. onSelected(): its series is set. Called again for the
+  // pane, the call before does nothing more, however late its study or its picture comes.
   async _setPane(controller, wanted, onSelected) {
+    this._turns.set(controller, {});
+    const isStale = this._staleness(controller);
+    this._later.delete(controller);
+    this._listen();
     if (!wanted || !wanted.series) {
       if (controller.studyEntry || controller.isReserved) {
         controller.showReserved("");
@@ -242,11 +254,10 @@ class LayoutState {
       controller.userAssigned = true;
       return;
     }
-    const round = this._round;
     let waits = null;
     try {
       const entry = await this.studyStore.getOrLoadStudy(String(wanted.study || this.hanging.entry.studyInstanceUID));
-      if (this._closed || controller.destroyed) return;
+      if (this._closed || controller.destroyed || isStale()) return;
       const list = entry.seriesList;
       const index = DV.findSeriesIndexForInstance(list, String(wanted.series), wanted.sop ? String(wanted.sop) : null);
       if (index < 0 && this._mayCome(entry, wanted.series)) {
@@ -263,14 +274,14 @@ class LayoutState {
         const pane = this.grid.controllers.indexOf(controller);
         const loading = this.grid.activateSeriesInPane(pane, entry.studyInstanceUID, index);
         // From here on the reader works with this series, also before its first picture is drawn.
-        if (!plane) waits = this._waitForImage(controller, wanted, round, true);
+        if (!plane) waits = this._waitForImage(controller, wanted, true);
         const there = () => controller.studyEntry === entry && controller.seriesIndex === index;
         await this._until(() => controller.destroyed || there(), loading);
         onSelected();
         await loading;
       } else controller.userAssigned = true;
       onSelected();
-      if (this._closed || controller.destroyed || controller.seriesIndex !== index) return;
+      if (this._closed || controller.destroyed || isStale() || controller.seriesIndex !== index) return;
       if (plane) await controller.setMprView(plane);
       else {
         if (waits && (waits.isEnded || waits.shown.attempt !== controller._readerAttempt)) return;
@@ -278,11 +289,11 @@ class LayoutState {
         if (wanted.view === "stack" && controller.tileMode && controller.tileMode.active) controller.setTileGrid("1x1");
         if (!wanted.sop) return;
         // Noted before anything is awaited: the image may come meanwhile.
-        this._waitForImage(controller, wanted, round);
+        this._waitForImage(controller, wanted);
         await this._showInstance(controller, wanted);
       }
     } catch (error) {
-      if (this._closed || controller.destroyed || error.name === "AbortError") return;
+      if (this._closed || controller.destroyed || isStale() || error.name === "AbortError") return;
       console.warn("[layout] a pane could not show what was asked:", error.message);
       // What the pane showed before isn't what was asked for, and may be another patient's.
       const { studyEntry: entry, selectedSeries: series } = controller;
@@ -300,10 +311,9 @@ class LayoutState {
   }
 
   // Notes that the pane waits for the image `wanted.sop`, when its header isn't here. -> the entry of _later, or null. Not
-  // when the panes were laid out anew since `round`, nor when the reader holds what the pane shows: a drag that began before
-  // set() only sends its moves and its release.
-  _waitForImage(controller, wanted, round, isLoading = false) {
-    if (!wanted.sop || round !== this._round || LayoutState.holds(controller.studyEntry, wanted.sop)) return null;
+  // when the reader holds what the pane shows: a drag that began before set() only sends its moves and its release.
+  _waitForImage(controller, wanted, isLoading = false) {
+    if (!wanted.sop || LayoutState.holds(controller.studyEntry, wanted.sop)) return null;
     const waits = { wanted, generation: this.hanging.generation, shown: LayoutState._shownIn(controller), isLoading };
     if (controller.isHeld) waits.isEnded = true;
     else {
@@ -373,7 +383,7 @@ class LayoutState {
   }
 
   // The study was read again: a pane that waits for a series or an image which is here now shows it, unless the panes were
-  // laid out anew since (another set(), a protocol), or the reader has begun with what it shows (_endWait, _isLeft).
+  // laid out anew since (another set() of its screen, a protocol), or the reader has begun with what it shows (_endWait, _isLeft).
   seriesCame() {
     if (this._closed) return;
     for (const [controller, { wanted, generation, shown, isLoading }] of [...this._later]) {
@@ -404,7 +414,7 @@ class LayoutState {
     if (shown.sop === sop && (shown.frame || 0) === (Number(frame) || 0)) return;
     // Its frames count from 1.
     const study = controller.studyEntry.studyInstanceUID;
-    await controller.applyViewState({ study, series, sop, frame: (Number(frame) || 0) + 1 });
+    await controller.applyViewState({ study, series, sop, frame: (Number(frame) || 0) + 1 }, { isStale: this._staleness(controller) });
   }
 
   async applyProtocol(id) {

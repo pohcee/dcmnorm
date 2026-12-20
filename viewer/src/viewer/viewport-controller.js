@@ -3774,7 +3774,8 @@ class ViewportController {
   // then the MPR plane, window and zoom/pan/rotation/flip/invert. Resolves true once rendered,
   // false when the reference is not in this study. Never broadcasts to linked panes.
   // `byReader`: the reader opened it, so the pane is theirs (claimForReader) once the reference is found.
-  async applyViewState(ref, { byReader = false } = {}) {
+  // `isStale()`: whether the pane was given something else to show since, asked after each wait for the image.
+  async applyViewState(ref, { byReader = false, isStale = () => false } = {}) {
     if (!ref || !this.studyEntry) return false;
     if (ref.study && ref.study !== this.studyEntry.studyInstanceUID) return false;
     const target = DVViewState.deserializeView(ref.view, {});
@@ -3818,7 +3819,7 @@ class ViewportController {
         const attempt = this._seriesSelectionCount;
         await selecting;
         // Another selection replaced this one while it loaded: its view is not put on what the pane shows now.
-        if (attempt !== this._seriesSelectionCount) return false;
+        if (attempt !== this._seriesSelectionCount || isStale()) return false;
       }
       // _selectSeriesIndex starts every series at its first document; the PR group shown is prLocation's.
       if (prLocation) {
@@ -3847,6 +3848,7 @@ class ViewportController {
             if (info.kind !== "other") await this._renderContainer(info.kind);
           }
         }
+        if (isStale()) return false;
       }
 
       // A slide (its base level is the one image): its saved view, else fitted. The 2D view state below does not apply.

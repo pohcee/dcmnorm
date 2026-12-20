@@ -337,7 +337,8 @@ const off = session.on("layout-changed", (state) => {});
   A pane that fails to follow a change of its images is blank and `"failed"` until the study has been read again.
   While a plane waits, nothing is read from the volume it had: no value under the pointer, no ROI statistics.
   `"partial"` is not given yet.
-- `set(state)` lays out the screens it names and leaves the others. It ends the protocol, and the panes count as the
+- `set(state)` lays out the screens it names and leaves the others, which go on waiting for what they wait for. Of two calls
+  for one pane the last one counts, whichever is done first. It ends the protocol, and the panes count as the
   reader's choice. Layouts are 1x1, 1x2, 1x3, 1x4, 2x2, 2x4 and 3x3 (rows x columns): anything else gets the smallest
   that holds it, or 3x3. `view` can ask for a stack, `"axial"`, `"coronal"`, `"sagittal"` and `"3d"`. Without a `study`
   a series is of the open one. A pane that can't show what was asked (a series that isn't there, another patient's
