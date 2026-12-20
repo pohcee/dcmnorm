@@ -365,8 +365,11 @@ export interface ExtensionSession {
   readonly view: {
     /** The active pane; null once the session has ended. */
     state(): ViewPlace | null;
-    /** Shows it in the active pane. -> whether it is shown: `false` for what isn't in a study that is open here. */
-    open(reference: ViewReference): Promise<boolean>;
+    /**
+     * Shows it in the active pane. -> whether it is shown: `false` for what isn't in a study that is open here.
+     * `onMissing` is told, before the answer, which parts of `reference.view` couldn't be restored, if there are any.
+     */
+    open(reference: ViewReference, options?: { onMissing?(parts: ViewPart[]): void }): Promise<boolean>;
     /**
      * What a pane shows, as a PNG: the active one, the one with that number, or the place given. null when the pane
      * doesn't show that study, series, image and frame any more, without an image, and without allow.exportImage.
@@ -375,6 +378,17 @@ export interface ExtensionSession {
   };
   readonly annotations: { list(): AnnotationSummary[] };
   readonly keyImages: { list(): KeyImageSummary[] };
+  /**
+   * Calls `listener`, once for all changes of a turn, when annotations.list(), keyImages.list() or view.state() of the
+   * active pane gives something else than before: they can be read in it. -> ends it. It also ends when the viewer closes
+   * and when another study is opened: for the next one, listen again, in the listener of "study-opened".
+   */
+  on(event: "annotations-changed" | "key-images-changed" | "view-changed", listener: () => void): () => void;
+  /**
+   * A study is open, the first one or the next, and what is read is of it. The only subscription that goes on with the next
+   * study: subscribe to the others in its listener. Not told to who subscribes after it.
+   */
+  on(event: "study-opened", listener: (opened: { studyUid: string }) => void): () => void;
   /** The answer `false` or a reason: the reader is asked. One that takes over 5 seconds is an error. */
   before(moment: "close" | "change-study", answer: () => boolean | string | Promise<boolean | string>): void;
 }
@@ -431,7 +445,25 @@ export interface ViewPlace extends Omit<PanePlace, "study" | "series"> {
   series: string | null;
   window: { center: number; width: number } | null;
   layout: string;
+  /** How the pane shows it, to be kept and given to view.open(). null for an empty pane. */
+  view: SavedView | null;
 }
+
+/**
+ * How a pane showed an image, a plane, a volume or a slide, with which one it is. JSON, the viewer's own: keep it as it is,
+ * and read nothing in it but `version`.
+ */
+export interface SavedView {
+  readonly version: number;
+  readonly [member: string]: unknown;
+}
+/**
+ * "study", "series" and "image": it isn't here, or the reference names another; then nothing was opened. "image" of a view that
+ * is shown: the pane waits for it. "plane" and "camera" when nothing was opened: the volume isn't there any more.
+ */
+export type ViewPart =
+  | "version" | "study" | "series" | "image" | "window" | "zoom" | "pan" | "rotation" | "invert" | "plane" | "slab"
+  | "camera" | "preset" | "crop" | "presentation" | "tiles" | "slide";
 
 /** Any part of it: ViewPlace is one. Without `study` the one that was opened. `measurement` is an AnnotationSummary's id. */
 export interface ViewReference {
@@ -441,6 +473,8 @@ export interface ViewReference {
   frame?: number | null;
   window?: { center: number; width: number } | null;
   measurement?: string | null;
+  /** A ViewPlace's. It names its image itself; one that is named beside it has to be the same. `window` goes before its own. */
+  view?: SavedView | null;
 }
 
 /** A measurement or an annotation of the opened study. */
@@ -453,9 +487,51 @@ export interface AnnotationSummary {
   sop?: string;
   frame?: number;
   text?: string;
-  /** As the viewer shows it: "3.2 cm". */
+  /** The viewer's text for it, "3.2 cm", whatever `state` is. For numbers see `values`. */
   value: string;
+  /** "measurement": a length or an angle. "region": with an area and statistics. "mark": an arrow or a text. */
+  kind: "measurement" | "region" | "mark";
+  /**
+   * "ready": the numbers are of the image that is here. Otherwise there are none. "waiting": the image, or a correction of
+   * it, hasn't come, or the reader hasn't seen the measurement on the one that came instead. "replaced": another image is to
+   * come instead, or has another pixel spacing than the measurement. "withdrawn": it was taken away. "failed": it can't be loaded.
+   */
+  state: "ready" | "waiting" | "withdrawn" | "replaced" | "failed";
+  values: AnnotationValue[];
+  /**
+   * true: lengths and areas are known to be those on the detector, larger than in the patient. Absent: they are by the spacing
+   * that the image states, which of a projection image isn't always one in the patient.
+   */
+  atDetector?: boolean;
+  /** Of a region: of its pixel values. */
+  statistics?: RegionStatistics;
+  /** Where it is, in mm: a region's outline, or the points it was made of. Absent without a frame of reference. */
+  patient?: { frameOfReference: string; points: [number, number, number][] };
 }
+export interface AnnotationValue {
+  name: "length" | "angle" | "area";
+  value: number;
+  /** UCUM. Without a pixel spacing lengths and areas are in pixels. */
+  unit: "mm" | "mm2" | "um" | "um2" | "deg" | "{pixels}" | "{square pixels}";
+}
+export type RegionStatistics =
+  | {
+      state: "ready";
+      mean: number;
+      sd: number;
+      min: number;
+      max: number;
+      /** How many pixels. */
+      count: number;
+      /** UCUM: HU, SUV by body weight, or a PET's stored unit ("Bq/ml", ...); null: the values' unit isn't known. */
+      unit: "[hnsf'U]" | "g/ml{SUVbw}" | "Bq/ml" | (string & {}) | null;
+      /** true: of a reduced or lossy image, or not of every pixel of the region. */
+      approximate?: boolean;
+      /** true: part of the region is outside the image and has no pixels. `values` has the area of all of it. */
+      clipped?: boolean;
+    }
+  /** "waiting" also while they are worked out, which is when the image is shown; "unavailable": there will be none. */
+  | { state: "waiting" | "withdrawn" | "replaced" | "failed" | "unavailable" };
 export interface KeyImageSummary {
   study: string;
   series: string;

@@ -12,7 +12,7 @@
  *
  * PET: SUVbw when the instance's own DICOM (study metadata) has weight, dose, half-life and
  * times (suv.js suvBodyWeightFactor), else Bq/ml when its Units say so, else the plain value.
- * pxpFormatProbeValue is the one place that decides.
+ * suv.js pixelUnit is the one place that decides, for the measurements too.
  *
  * Reuses mpr-controller.js's vec3 helpers (mprSub/mprDot) and pane-link-geometry.js's
  * plgScreenPointToPixel/plgPatientPointFromPixel - plain globals, safe to reference for the same
@@ -84,22 +84,18 @@ function pxpReadRawSampleAtScreenPoint(controller, clientX, clientY) {
   return raw == null ? null : { raw, meta: source.meta };
 }
 
-// CT: literally Hounsfield units by definition of the rescale. MR (arbitrary units) and anything
-// else: the same rescaled physical value with no unit claim attached.
+// CT: Hounsfield units, unless its Rescale Type says something else. MR (arbitrary units) and
+// anything else: the same rescaled physical value with no unit claim attached.
 // A volume (MPR) sample is the R16F texture's stored float (volumeMeta's rescaleSlope is
 // its power-of-two valueScale, effectiveIntercept 0), exact up to |2048| and within half-float
 // rounding above (at most 1 HU up to 3071 HU) - shown as-is, rounded like every other value.
 // PT with what suv.js needs in `metadata`: SUVbw, else Bq/ml when the units say so.
 function pxpFormatProbeValue(rawSample, meta, modality, metadata = null) {
   const physicalValue = rawSample * meta.rescaleSlope + meta.effectiveIntercept;
-  const rounded = Math.round(physicalValue);
-  const m = String(modality || "").trim().toUpperCase();
-  if (m === "PT" && metadata && typeof DV.suvBodyWeightFactor === "function") {
-    const suv = DV.suvBodyWeightFactor(metadata);
-    if (suv.factor > 0) return `SUVbw ${(physicalValue * suv.factor).toFixed(2)}`;
-    if (String(metadata.Units || "").toUpperCase() === "BQML") return `${rounded} Bq/ml`;
-  }
-  return m === "CT" ? `${rounded} HU` : `${rounded}`;
+  const { factor, unit, digits = 0 } = DV.pixelUnit(metadata, modality);
+  const value = digits ? (physicalValue * factor).toFixed(digits) : String(Math.round(physicalValue * factor));
+  if (unit === "SUVbw") return `SUVbw ${value}`;
+  return unit ? `${value} ${unit}` : value;
 }
 
 // Top-level entry point used by ViewportController's hover handler. Returns the formatted string

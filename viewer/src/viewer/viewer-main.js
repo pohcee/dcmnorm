@@ -334,7 +334,7 @@ function initStudyTools({ say }) {
   }
   // Measurements as working copies: every change goes to the save hook (src/viewer/hooks.js).
   try {
-    if (window.DVMeasurementSave && clientConfig) DVMeasurementSave.init({ studyUid: getStudyUid(), grid: viewportGrid, studyStore });
+    if (window.DVMeasurementSave && clientConfig) DVMeasurementSave.init({ studyUid: getStudyUid(), grid: viewportGrid, studyStore, source: studySource });
   } catch (error) {
     console.error("Error initializing the measurement save hook:", error);
   }
@@ -459,7 +459,7 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
     source: studySource,
     seriesPanel,
   });
-  if (events) loadEvents = new DV.LoadEvents({ events, source: studySource, grid: viewportGrid, studyUid: getStudyUid(), askedAt });
+  if (events) loadEvents = new DV.LoadEvents({ events, source: studySource, grid: viewportGrid, studyUid: getStudyUid(), askedAt, isFilling: () => !!surfaceManager && surfaceManager.isFilling });
   // Built-in protocols + the user's own: the host's protocolStore plugin, else localStorage.
   const plugins = DV.DcmnormViewer ? DV.DcmnormViewer.plugins() : {};
   const hangingStore = plugins.protocolStore || DVHangingProtocols.createStore();
@@ -491,7 +491,11 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
     station: station ? new DVHostStation.HostStation(station) : null,
     left,
     onSections: (sections) => { if (mine.live()) hangingController.stationResolved(sections); },
-    onChanged: () => { if (mine.live()) layoutState.changed(); },
+    onChanged: () => {
+      if (!mine.live()) return;
+      layoutState.changed();
+      if (loadEvents) loadEvents.lookSoon();
+    },
     onWindowClosed: () => { if (mine.live()) hangingController.keepCurrent(); },
     onChecked: () => { if (mine.live()) seriesPanel.recheck(); },
   });
@@ -623,18 +627,19 @@ if (DV.studyViews) {
   const redrawMeasurements = (grid) => {
     if (window.DVFindingsPanel) DVFindingsPanel.refresh();
     if (window.DVReportTab) DVReportTab.redraw();
-    if (grid.activeController && !grid.activeController.destroyed) grid.activeController._renderMeasurements(); // #measure-list
+    for (const pane of grid.controllers) if (!pane.destroyed) pane._renderMeasurements(); // its labels, and #measure-list
   };
   DV.studyViews.register({
     name: "the measurements' values",
     shows: ["#findings-measurements", "#dv-report-measurements", "#measure-list"],
     reread: ({ grid, metadata }) => metadata && redrawMeasurements(grid), // the series they are of
     replaced: ({ grid, studyStore, studyUid, sops }) => {
+      if (window.DVMeasurementSave) DVMeasurementSave.contentReplaced(sops);
       const store = studyStore.getMeasurementStore();
       const entry = studyStore.getEntry(studyUid);
       const series = new Set(((entry && entry.seriesList) || []).filter((s) => (s.instances || []).some((i) => sops.has(i.sopInstanceUID))).map((s) => s.seriesInstanceUID));
       for (const record of store ? store.list({ studyUid }) : []) {
-        if (record.space === "patient" ? series.has(record.seriesUid) : sops.has(record.sopUid)) store.update(record.id, { stats: null, statsSig: null, statsState: null }, { silent: true });
+        if (record.space === "patient" ? series.has(record.seriesUid) : sops.has(record.sopUid)) store.update(record.id, { stats: null, statsSig: null, statsState: null, outdated: true }, { silent: true });
       }
       redrawMeasurements(grid);
     },
@@ -653,7 +658,7 @@ if (DV.studyViews) {
   DV.studyViews.register({
     name: "what extensions say of a study",
     shows: [".dv-ext-corner", ".dv-ext-badges"],
-    reread: () => DV.viewerExtensions && DV.viewerExtensions.paint(),
+    reread: () => DV.viewerExtensions && DV.viewerExtensions.studyReread(),
     replaced: ({ studyUid, sops }) => DV.viewerExtensions && DV.viewerExtensions.studyReplaced(studyUid, sops),
   });
   // Registered here: the dialog's own file knows nothing of studies that change. What it shows and would save is not the

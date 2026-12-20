@@ -1392,6 +1392,12 @@ class ViewportController {
     return (info && info.instances[this.activeContainerInstanceIndex]) || null;
   }
 
+  // The reader has the picture in hand: a drag with a tool, or a measurement that isn't finished.
+  get isHeld() {
+    const { measureOverlay, slideViewport } = this;
+    return !!(this.dragState || (measureOverlay && measureOverlay.isEditing) || (slideViewport && slideViewport.isDragged));
+  }
+
   get isReserved() {
     return this._reservedMessage != null;
   }
@@ -1501,6 +1507,7 @@ class ViewportController {
 
   // Window/Level and zoom-factor readouts (bottom-left/bottom-right corners).
   _updateHudReadouts(nativeInfo) {
+    if (DV.viewerExtensions) DV.viewerExtensions.viewMayHaveChanged(this);
     // MPR and 3D: the zoom is the drawn plane's or the camera's, so the readout always comes from it.
     if (nativeInfo == null && this.mprController && this.mprController.active) nativeInfo = this.getNativeZoomInfo();
     // None on a slide: its overlay's magnification and scale bar say it, and the 2D zoom is not its camera's.
@@ -2750,6 +2757,7 @@ class ViewportController {
   }
 
   applyViewerImageState() {
+    if (DV.viewerExtensions) DV.viewerExtensions.viewMayHaveChanged(this);
     const flipXScale = this.viewerImageState.flipH ? -1 : 1;
     const flipYScale = this.viewerImageState.flipV ? -1 : 1;
     const transform = `translate(${this.viewerImageState.panX}px, ${this.viewerImageState.panY}px) `
@@ -3766,7 +3774,8 @@ class ViewportController {
   // then the MPR plane, window and zoom/pan/rotation/flip/invert. Resolves true once rendered,
   // false when the reference is not in this study. Never broadcasts to linked panes.
   // `byReader`: the reader opened it, so the pane is theirs (claimForReader) once the reference is found.
-  async applyViewState(ref, { byReader = false } = {}) {
+  // `isStale()`: whether the pane was given something else to show since, asked after each wait for the image.
+  async applyViewState(ref, { byReader = false, isStale = () => false } = {}) {
     if (!ref || !this.studyEntry) return false;
     if (ref.study && ref.study !== this.studyEntry.studyInstanceUID) return false;
     const target = DVViewState.deserializeView(ref.view, {});
@@ -3810,7 +3819,7 @@ class ViewportController {
         const attempt = this._seriesSelectionCount;
         await selecting;
         // Another selection replaced this one while it loaded: its view is not put on what the pane shows now.
-        if (attempt !== this._seriesSelectionCount) return false;
+        if (attempt !== this._seriesSelectionCount || isStale()) return false;
       }
       // _selectSeriesIndex starts every series at its first document; the PR group shown is prLocation's.
       if (prLocation) {
@@ -3839,6 +3848,7 @@ class ViewportController {
             if (info.kind !== "other") await this._renderContainer(info.kind);
           }
         }
+        if (isStale()) return false;
       }
 
       // A slide (its base level is the one image): its saved view, else fitted. The 2D view state below does not apply.
@@ -6003,6 +6013,35 @@ class ViewportController {
     $(svg).show();
   }
 
+  // The annotations of the presentation state in the pane on this image, but for those that the viewer saved and has read
+  // back: these are drawn as measurements, with what they read now (measurements.js visibleRecords).
+  _statedAnnotations(sop) {
+    const planned = this.activePresentationStatePlan && this.activePresentationStatePlan.perImage.get(sop);
+    const saves = window.DVMeasurementSave;
+    const isHere = (of) => !!of && !!saves && saves.isReadBack(of);
+    const all = planned ? planned.annotations : [];
+    return { drawn: all.filter((a) => !isHere(a.of)), here: all.filter((a) => isHere(a.of)).flatMap((a) => a.of) };
+  }
+
+  // Whether `record` is one that this pane's presentation state leaves to the measurements.
+  isRecordOfPresentationState(record) {
+    return this._statedAnnotations(record.sopUid).here.some(({ root }) => root === window.DVMeasurementSave.rootOf(record.id));
+  }
+
+  // Draws them. Where a measurement of the viewer's own is among them, its value is the one that was saved: said in a line.
+  _drawStatedAnnotations(sop, columns, rows) {
+    const { drawn } = this._statedAnnotations(sop);
+    this.renderPresentationStateAnnotations(drawn, columns, rows);
+    this.renderKosCaption("", drawn.some((a) => a.of) ? [{ value: "Values as saved. The measurement list has the values of now." }] : []);
+  }
+
+  // What was saved has been read back since the pane was drawn.
+  redrawPresentationStateAnnotations() {
+    const selected = this.activePresentationStatePlan && this.getSelectedImageInstance();
+    const metadata = selected && this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
+    if (metadata) this._drawStatedAnnotations(selected.sopInstanceUID, Number(metadata.Columns), Number(metadata.Rows));
+  }
+
   // Called after every render of the current image to draw that image's Presentation State
   // annotations, if any, and apply its displayed-area crop as the new zoom/pan baseline - once
   // per PR activation, and again whenever scrolling reaches an image whose own crop differs (a
@@ -6028,7 +6067,7 @@ class ViewportController {
     const columns = instanceMetadata ? Number(instanceMetadata.Columns) : NaN;
     const rows = instanceMetadata ? Number(instanceMetadata.Rows) : NaN;
 
-    this.renderPresentationStateAnnotations(planEntry ? planEntry.annotations : [], columns, rows);
+    this._drawStatedAnnotations(selectedInstance.sopInstanceUID, columns, rows);
 
     const crop = planEntry && planEntry.crop;
     const cropKey = crop ? `${crop.left},${crop.top},${crop.right},${crop.bottom}` : null;
@@ -6653,6 +6692,7 @@ class ViewportController {
     let shownZoom = null;
     this._slideWindowUnsubscribe = this.slideViewport.onChange((sv) => {
       if (this.onPainted) this.onPainted();
+      if (DV.viewerExtensions) DV.viewerExtensions.viewMayHaveChanged(this);
       this._syncSlideWindow();
       this.updateResetViewButton();
       // The zoom panel's 50% / 1x / 200% marks follow the slide's camera.
@@ -6762,6 +6802,7 @@ class ViewportController {
 
   // Tile mode went on, off or changed its grid: the pane, its toolbar (the "tiles" kind) and its overlays.
   _afterTileModeChange() {
+    if (DV.viewerExtensions) DV.viewerExtensions.viewMayHaveChanged(this);
     this.renderCurrentSeriesImage().catch((error) => {
       console.error(error);
       this.setStatusText(error.message || "Render failed");

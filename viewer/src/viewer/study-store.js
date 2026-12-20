@@ -1059,6 +1059,12 @@ function buildPresentationStatePlan(prMetadata) {
     }
   });
 
+  const drawnOn = new Map(); // image sop -> [{annotation, drawn: what the object says, as ofWhich takes it}]
+  const addAnnotation = (sop, annotation, drawn) => {
+    if (!plan.perImage.has(sop)) return;
+    if (!drawnOn.has(sop)) drawnOn.set(sop, []);
+    drawnOn.get(sop).push({ annotation, drawn });
+  };
   const annotationItems = Array.isArray(prMetadata.GraphicAnnotationSequence) ? prMetadata.GraphicAnnotationSequence : [];
   annotationItems.forEach((item) => {
     const itemRefs = Array.isArray(item.ReferencedImageSequence) ? item.ReferencedImageSequence : [];
@@ -1080,10 +1086,7 @@ function buildPresentationStatePlan(prMetadata) {
         justification: textItem.BoundingBoxTextHorizontalJustification || "LEFT",
         color,
       };
-      targets.forEach((sop) => {
-        const entry = plan.perImage.get(sop);
-        if (entry) entry.annotations.push(annotation);
-      });
+      targets.forEach((sop) => addAnnotation(sop, annotation, { text: annotation.text, at: topLeft }));
     });
 
     const graphicItems = Array.isArray(item.GraphicObjectSequence) ? item.GraphicObjectSequence : [];
@@ -1098,15 +1101,24 @@ function buildPresentationStatePlan(prMetadata) {
       for (let i = 0; i < pointCount; i++) {
         points.push([coords[i * 2], coords[i * 2 + 1]]);
       }
+      const drawn = { points };
       if (ellipse) points = prEllipsePolygon(points);
       if (!points) return;
       const annotation = { type: "polyline", points, color };
-      targets.forEach((sop) => {
-        const entry = plan.perImage.get(sop);
-        if (entry) entry.annotations.push(annotation);
-      });
+      targets.forEach((sop) => addAnnotation(sop, annotation, drawn));
     });
   });
+
+  // Of an object that the viewer saved an annotation's `of` says which measurements it may be of (the one, or all of the
+  // image where they can't be told apart), so that the pane can draw them as they read now.
+  const saves = globalThis.DVMeasurementSave;
+  const saved = saves && typeof saves.savedIn === "function" ? saves.savedIn(prMetadata) : null;
+  for (const [sop, list] of drawnOn) {
+    const here = saved && saved.get(sop);
+    const whose = here && saves.ofWhich(here, list.map(({ drawn }) => drawn));
+    const ofThe = (i) => (whose ? whose[i] && [whose[i]] : here);
+    plan.perImage.get(sop).annotations = list.map(({ annotation }, i) => (ofThe(i) ? { ...annotation, of: ofThe(i) } : annotation));
+  }
 
   return plan;
 }

@@ -4,7 +4,7 @@ import {
   studyFacts, latestOwn, ownInForce, ownObjects, replacedOwn, forgetScan, markerOf, recordsOf, seriesUidFor,
   nextInstanceNumber,
 } from "./common.js";
-import { planMeasurementGsps, measurementGspsSkip } from "./gsps.js";
+import { planMeasurementGsps, measurementGspsSkip, measurementShapes, measurementText } from "./gsps.js";
 import { buildKos, resolveKosReferences } from "./kos.js";
 import { buildSecondaryCapture } from "./sc.js";
 import { buildRegistration, regSetOf } from "./reg.js";
@@ -13,14 +13,14 @@ import { renderReportPdf, buildEncapsulatedPdf } from "./pdf.js";
 
 globalThis.DVObjects = {
   initObjects, encodeObject, studyFacts, latestOwn, ownInForce, ownObjects, replacedOwn, forgetScan, markerOf,
-  recordsOf, seriesUidFor, nextInstanceNumber, planMeasurementGsps, measurementGspsSkip, buildKos,
-  resolveKosReferences, buildSecondaryCapture, buildRegistration, regSetOf, buildReportSr, renderReportPdf,
+  recordsOf, seriesUidFor, nextInstanceNumber, planMeasurementGsps, measurementGspsSkip, measurementShapes,
+  measurementText, buildKos, resolveKosReferences, buildSecondaryCapture, buildRegistration, regSetOf, buildReportSr, renderReportPdf,
   buildEncapsulatedPdf,
 };
 
 export {
   initObjects, encodeObject, studyFacts, latestOwn, ownInForce, ownObjects, replacedOwn, forgetScan, markerOf,
-  recordsOf, seriesUidFor, nextInstanceNumber, planMeasurementGsps, measurementGspsSkip, buildKos,
-  resolveKosReferences, buildSecondaryCapture, buildRegistration, regSetOf, buildReportSr, renderReportPdf,
+  recordsOf, seriesUidFor, nextInstanceNumber, planMeasurementGsps, measurementGspsSkip, measurementShapes,
+  measurementText, buildKos, resolveKosReferences, buildSecondaryCapture, buildRegistration, regSetOf, buildReportSr, renderReportPdf,
   buildEncapsulatedPdf,
 };

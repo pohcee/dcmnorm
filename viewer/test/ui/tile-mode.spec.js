@@ -554,10 +554,10 @@ test("a length drawn in cell 3 shows in that cell, and in 1x1 on that image with
   await expect(pane.locator(".viewer-measurements")).toBeVisible();
   expect(inside(await shapesBox(page), rects[2])).toBe(true);
   const tileLabel = await pane.locator(".viewer-measurements .measure-label").textContent();
-  // The clicks land on the image points the cell's projection gives them.
+  // The clicks land on the image points the cell's projection gives them, to the three decimals that are kept and saved.
   const expected = await page.evaluate(([x, y]) => DV.viewportGrid.activeController.measureOverlay.context({ cell: 2 }).projection.toImage([x, y]), [rects[2].x + 30, rects[2].y + 40]);
-  expect(rec.points[0][0]).toBeCloseTo(expected[0], 6);
-  expect(rec.points[0][1]).toBeCloseTo(expected[1], 6);
+  expect(rec.points[0][0]).toBe(Math.round(expected[0] * 1000) / 1000);
+  expect(rec.points[0][1]).toBe(Math.round(expected[1] * 1000) / 1000);
   await page.keyboard.press("m"); // the measuring tool off: a double-click is the pane's again
   await page.mouse.dblclick(box.x + rects[2].x + 5, box.y + rects[2].y + rects[2].h - 5);
   await expect(pane.locator(".hud-subtitle")).toContainText("3/12");

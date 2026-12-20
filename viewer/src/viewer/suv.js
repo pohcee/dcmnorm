@@ -6,7 +6,8 @@
  *
  * Follows the QIBA / vendor-neutral recipe for the common case and refuses anything else, with the reason, so the
  * viewer shows Bq/ml instead of a wrong SUV:
- *  - Units (0054,1001) BQML; GML is already SUV (factor 1); anything else (CNTS, ...) has no SUV here.
+ *  - Units (0054,1001) BQML; GML is already SUV (factor 1) if it is one by body weight (SUV Type (0054,1006) BW or
+ *    none); anything else (CNTS, ...) has no SUV here.
  *  - DecayCorrection (0054,1102) START: the dose decays from the injection to the series start (SeriesDate/Time, else
  *    AcquisitionDate/Time); ADMIN: the images are already corrected to the injection, no decay; NONE refuses (each
  *    frame would need its own acquisition time).
@@ -14,6 +15,10 @@
  *    (0018,1074) Bq, RadionuclideHalfLife (0018,1075) s, RadiopharmaceuticalStartDateTime (0018,1078), else the series
  *    date with RadiopharmaceuticalStartTime (0018,1072) (an injection "after" the scan on that date is the day before).
  * No Philips/GE private scale factors, no SUVlbm/SUVbsa.
+ *
+ * pixelUnit() is the one place that says which unit an image's values are given in, and what they are multiplied by for
+ * it: of the hover readout, of a fused overlay's readout and the colour bar, and of the measurements wherever they are shown,
+ * handed out or written.
  */
 (function (DV) {
 function suvFirst(value) {
@@ -76,6 +81,8 @@ function suvBodyWeightFactor(metadata) {
   const modality = String(suvFirst(m.Modality) || "").toUpperCase();
   if (modality && modality !== "PT") return { factor: null, reason: "not PET" };
   const units = String(suvFirst(m.Units) || "").toUpperCase();
+  const type = String(suvFirst(m.SUVType) || "").toUpperCase();
+  if (units === "GML" && type && type !== "BW") return { factor: null, reason: `SUV of type ${type}, not by body weight` };
   if (units === "GML") return { factor: 1, unit: "SUVbw", details: { units } };
   if (units !== "BQML") return { factor: null, reason: units ? `units ${units}, not Bq/ml` : "no Units (0054,1001)" };
   const weightKg = suvNumber(m.PatientWeight);
@@ -112,10 +119,45 @@ function suvBodyWeightFactor(metadata) {
   };
 }
 
+// Units (0054,1001) -> [as it is shown, UCUM, digits]
+const PET_UNITS = {
+  BQML: ["Bq/ml", "Bq/ml"],
+  CNTS: ["counts", "{counts}"],
+  CPS: ["counts/s", "{counts}/s"],
+  GML: ["g/ml", "g/ml", 2],
+  CM2ML: ["cm²/ml", "cm2/ml", 2],
+  PCNT: ["%", "%"],
+  UMOLML: ["µmol/ml", "umol/ml"],
+  UMOLMINML: ["µmol/min/ml", "umol/min/ml"],
+  MGMINML: ["mg/min/ml", "mg/min/ml"],
+  MLMING: ["ml/min/g", "ml/min/g"],
+  MLG: ["ml/g", "ml/g"],
+};
+
+/**
+ * What the values of an image (the stored ones rescaled) are: -> { factor, unit, ucum, digits? }: value x factor is in
+ * `unit` ("SUVbw", "HU", "Bq/ml", ...; "" and null when it isn't known). digits: the decimals of small numbers.
+ * modality: where the metadata says none.
+ */
+function pixelUnit(metadata, modality = "") {
+  const m = metadata || {};
+  const kind = String(suvFirst(m.Modality) || modality || "").trim().toUpperCase();
+  const none = { factor: 1, unit: "", ucum: null };
+  if (kind === "CT") {
+    const isHu = /^(HU)?$/i.test(suvFirst(m.RescaleType) || "");
+    return isHu ? { factor: 1, unit: "HU", ucum: "[hnsf'U]" } : none;
+  }
+  if (kind !== "PT") return none;
+  const suv = suvBodyWeightFactor({ ...m, Modality: "PT" });
+  if (suv.factor > 0) return { factor: suv.factor, unit: "SUVbw", ucum: "g/ml{SUVbw}", digits: 2 };
+  const [unit, ucum, digits] = PET_UNITS[String(suvFirst(m.Units) || "").toUpperCase()] || ["", null];
+  return { factor: 1, unit, ucum, digits };
+}
+
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { suvBodyWeightFactor, suvParseDateTime, suvParseDt, suvNumber };
+  module.exports = { pixelUnit, suvBodyWeightFactor, suvParseDateTime, suvParseDt, suvNumber };
 }
 
 // What other files use.
-Object.assign(DV, { suvBodyWeightFactor });
+Object.assign(DV, { pixelUnit, suvBodyWeightFactor });
 })((globalThis.DV = globalThis.DV || {}));

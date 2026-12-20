@@ -1062,6 +1062,7 @@ class ViewportGrid {
     // Panes came or went (layout, surface): the group and the joins are recomputed.
     this._scheduleDisplayRefresh();
     this.onActiveControllerChanged(this.activeController);
+    if (DV.viewerExtensions) DV.viewerExtensions.panesMayHaveChanged();
     if (this.onPanesChanged) this.onPanesChanged();
     if (this.onLayoutChanged) this.onLayoutChanged();
   }
@@ -1180,6 +1181,7 @@ class ViewportGrid {
       console.warn("[viewport-grid] lossless prefetch queue paused", error && error.message ? error.message : error);
     });
     this.onActiveControllerChanged(this.activeController);
+    if (DV.viewerExtensions) DV.viewerExtensions.panesMayHaveChanged();
     if (this.onPanesChanged) this.onPanesChanged();
     if (this.onLayoutChanged) this.onLayoutChanged();
   }

@@ -1675,6 +1675,7 @@ class MprController {
   // otherwise it's exactly today's server round trip, untouched.
 
   _redrawOrRequest({ interpolation, settled }) {
+    if (DV.viewerExtensions) DV.viewerExtensions.viewMayHaveChanged(this.controller);
     if (this.isVolumeRendering()) {
       // No server path for 3D: nothing to draw until the volume is (again) on the GPU.
       if (this.gpuMode) this._drawGpuVolume(settled ? "full" : "interactive");
@@ -2278,6 +2279,7 @@ class MprController {
   _tellView() {
     const { controller } = this;
     if (controller && controller.onPainted) controller.onPainted();
+    if (DV.viewerExtensions) DV.viewerExtensions.viewMayHaveChanged(controller);
   }
 
   _sourceCanReformat() {

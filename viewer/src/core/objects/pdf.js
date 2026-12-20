@@ -20,7 +20,7 @@ import {
   isUid, randomUid, seriesUidFor, nextInstanceNumber, studyTzOf,
 } from "./common.js";
 import { writePdf } from "./pdf-writer.js";
-import { paragraphs, valueOf } from "./sr.js";
+import { paragraphs, statsUnit, valueOf } from "./sr.js";
 
 export const REPORT_TITLE = "Diagnostic Imaging Report";
 const DEFAULT_BRANDING = Object.freeze({ name: "dcmnorm Viewer", notice: "Not for diagnostic use" });
@@ -58,8 +58,9 @@ function valueText(m) {
   let out = v.unit === "deg" ? `${n}${unit}` : `${n} ${unit}`;
   const s = isObj(m.stats) ? m.stats : null;
   if (s && Number.isFinite(s.mean)) {
-    const u = s.unit || (m.modality === "CT" ? "HU" : "");
-    out += `; mean ${s.mean.toFixed(1)}${Number.isFinite(s.sd) ? ` ± ${s.sd.toFixed(1)}` : ""}${u ? ` ${u}` : ""}`;
+    const u = statsUnit(s, m.modality);
+    const digits = u === "SUVbw" ? 2 : 1;
+    out += `; mean ${s.mean.toFixed(digits)}${Number.isFinite(s.sd) ? ` ± ${s.sd.toFixed(digits)}` : ""}${u ? ` ${u}` : ""}`;
   }
   return out;
 }

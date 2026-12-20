@@ -27,11 +27,14 @@
 //   studyState(studyUid)       storage-index.js studyState(), or null for a study that isn't open
 //   instanceState(studyUid, sop)   storage-index.js stateOf(), and `headed`: its row is made of its current header, not only
 //                              of what the storage says (what a report says is in its header alone); `replaced` (only
-//                              when true): it has other bytes now, still to come (else what is to come was withdrawn or never came);
+//                              when true): it has other bytes now, still to come; `withdrawn` (only when true): the host took
+//                              its bytes back and has given none since;
 //                              `local: true` while the storage doesn't list it: the viewer saved it and shows its own copy (addObjects)
+//   untold(studyUid, sop)      whether it has something new of the instance that "studychanged" is yet to tell of
 //   changing(studyUid, sops, asked)   whether the host's latest word on these instances is yet to be applied, and when
 //   contentVersion(studyUid, seriesUid, sop?)  a text that changes when what was decoded from the instance is no longer its
 //                              content ("" until then; without studyUid: in whichever study it is); without sop: from the series, or when its list of instances changes
+//   contentOf(studyUid, sop)   the host's `content` of the instance, "" without one or when it was removed
 //   seriesContent(studyUid, seriesUid)  Map(sop -> the host's `content` of it) of the series' instances that have one, but
 //                              removed ones: a registration says when one it was made on was replaced or removed since
 //   arrived(studyUid, sop, frameIndex?)        whether a request for that frame (without one: the whole object) needs no waiting
@@ -43,7 +46,7 @@
 //   on("studychanged", fn)     {studyUid, layout: boolean (studies.metadata has something new), summary, replaced: Set(sop: what
 //                              is shown of it is wrong; also one that failed or was removed), reread: Set(sop), arrived: Set(sop),
 //                              failed: Set(sop), added: Set(sop: named after the list had been complete), exchanged: Set(sop: the
-//                              host says another content)}; merged over `gather` ms, but for `replaced`, `failed` and removals,
+//                              host says another content), corrected: Set(sop: its metadata is another)}; merged over `gather` ms, but for `replaced`, `failed` and removals,
 //                              which are told at once
 //   on("revoked", fn)          {studyUid, reason}, before anything is dropped
 //
@@ -431,7 +434,7 @@ class StudyLink {
   // ---- news ---------------------------------------------------------------------------------------------------------------
 
   _noNews() {
-    return { any: false, urgent: false, layout: false, summary: false, replaced: new Set(), reread: new Set(), arrived: new Set(), failed: new Set(), added: new Set(), exchanged: new Set() };
+    return { any: false, urgent: false, layout: false, summary: false, replaced: new Set(), reread: new Set(), arrived: new Set(), failed: new Set(), added: new Set(), exchanged: new Set(), corrected: new Set() };
   }
 
   _tell() {
@@ -448,6 +451,11 @@ class StudyLink {
     this._toldAt = Date.now();
     this._stopTimer("news");
     this.source._emit("studychanged", { studyUid: this.studyUid, ...told });
+  }
+
+  untold(sop) {
+    const { replaced, reread, arrived, failed, corrected } = this._news;
+    return [replaced, reread, arrived, failed, corrected].some((sops) => sops.has(sop));
   }
 
   _answered() {
@@ -1326,7 +1334,9 @@ export class StorageStudySource extends WasmStudySource {
     const before = shownMetadata(record.metadata);
     record.masked = false;
     this._placeRecord(link, entry, metadata);
-    if (shownMetadata(entry.record.metadata) !== before) news.any = news.layout = true;
+    if (shownMetadata(entry.record.metadata) === before) return;
+    news.any = news.layout = true;
+    news.corrected.add(entry.sop);
   }
 
   // The file's header and frame index (of what is there of it) have been read; `whole`: and that is all of it. readWith: the
@@ -1931,7 +1941,12 @@ export class StorageStudySource extends WasmStudySource {
   instanceState(studyUid, sop) {
     const link = this._openLink(studyUid);
     const entry = link && link.catalog.entries.get(String(sop || ""));
-    return entry ? { ...link.catalog.stateOf(entry), headed: !!entry.record && !entry.record.standIn, ...(entry.exchanged ? { replaced: true } : {}), ...(entry.listed ? {} : { local: true }) } : null;
+    return entry ? { ...link.catalog.stateOf(entry), headed: !!entry.record && !entry.record.standIn, ...(entry.exchanged ? { replaced: true } : entry.withdrawn ? { withdrawn: true } : {}), ...(entry.listed ? {} : { local: true }) } : null;
+  }
+
+  untold(studyUid, sop) {
+    const link = this._openLink(studyUid);
+    return !!link && link.untold(String(sop || ""));
   }
 
   /**
@@ -1968,6 +1983,12 @@ export class StorageStudySource extends WasmStudySource {
     }
     // A series split for the viewer has "#<part>" after its UID.
     return link.catalog.seriesStamp(String(seriesUid || "").split("#")[0]);
+  }
+
+  contentOf(studyUid, sop) {
+    const link = this._openLink(studyUid);
+    const entry = link && link.catalog.entries.get(String(sop || ""));
+    return entry && entry.state.bytes !== "removed" && entry.content != null ? String(entry.content) : "";
   }
 
   seriesContent(studyUid, seriesUid) {

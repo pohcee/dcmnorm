@@ -348,6 +348,281 @@ for (const moved of [false, true]) {
   });
 }
 
+// Two calls of set() for one pane: what the last one asked for is what it shows, whichever is done first.
+test.describe("the layout is set twice in a row", () => {
+  // Every image is here, and the pane shows another series. s.hold(what, n) holds the answer to the n-th time from now that
+  // the study ("study") or the first image of the series ("picture", every time) is asked for, until s.give(error).
+  async function twice(page) {
+    await storagePage(page);
+    await page.evaluate(async () => {
+      const s = window.__s;
+      const { stack, single, studyUid: study } = s.made;
+      await s.arrive(s.made.objects.map((o) => o.sop));
+      await s.open();
+      const { layout } = s.session;
+      const pane = () => window.DV.viewportGrid.controllers[0];
+      const { screenId } = layout.get().screens[0];
+      s.wants = {
+        second: { study, series: stack[1].series, sop: stack[1].sop, view: "stack" },
+        fourth: { study, series: stack[3].series, sop: stack[3].sop, view: "stack" },
+        first: { study, series: stack[0].series, sop: stack[0].sop, view: "stack" },
+        axial: { study, series: stack[0].series, view: "axial" },
+        single: { study, series: single.series, sop: single.sop, view: "stack" },
+        another: { study: "1.2.826.0.1.3680043.10.1512.99", series: "1.2.826.0.1.3680043.10.1512.99.1", view: "stack" },
+        nothing: null,
+      };
+      s.set = (name) => layout.set({ screens: [{ screenId, rows: 1, cols: 1, panes: [s.wants[name]] }] });
+      s.asked = 0;
+      s.hold = (what, nth = 1) => {
+        s.asked = 0;
+        const given = new Promise((resolve, reject) => (s.give = (error) => (error ? reject(new Error(error)) : resolve())));
+        given.catch(() => {});
+        const { studyStore, source } = pane();
+        const [on, name] = what === "study" ? [studyStore, "getOrLoadStudy"] : [source, "wsRequest"];
+        const real = on[name];
+        on[name] = function (...args) {
+          const isIt = what === "study" || (/^studies\.(render|image)/.test(args[0]) && JSON.stringify(args[1]).includes(`"${stack[0].sop}"`));
+          if (!isIt) return real.apply(this, args);
+          s.asked += 1;
+          if (what === "study" && s.asked !== nth) return real.apply(this, args);
+          return Object.assign(given.then(() => real.apply(this, args)), { requestId: `held-${s.asked}` });
+        };
+      };
+      s.shown = () => {
+        const { series, sop, view, state } = layout.get().screens[0].panes[0];
+        return { series, sop, view, state };
+      };
+      await s.set("single");
+    });
+    await expect.poll(() => shown(page)).toMatchObject({ state: "ready" });
+  }
+  const shown = (page) => page.evaluate(() => window.__s.shown());
+  const want = (page, name) => page.evaluate((key) => {
+    const { series, sop, view } = window.__s.wants[key] || { view: "stack" };
+    return { series, ...(sop ? { sop } : {}), view, state: series ? "ready" : "empty" };
+  }, name);
+  const stays = async (page, name) => {
+    const wanted = await want(page, name);
+    await expect.poll(() => shown(page)).toMatchObject(wanted);
+    await page.waitForTimeout(500);
+    expect(await shown(page)).toMatchObject(wanted);
+  };
+
+  const PAIRS = [["second", "fourth"], ["second", "axial"], ["axial", "second"], ["second", "nothing"]];
+  for (const [older, newer] of PAIRS) {
+    for (const nth of [1, 2]) {
+      if (nth === 2 && newer === "nothing") continue; // it asks for no study
+      test(`${older}, then ${newer}, and the study is there later for the ${nth === 1 ? "older" : "newer"} one: ${newer}`, async ({ page }) => {
+        await twice(page);
+        await page.evaluate(async ([a, b, n]) => {
+          const s = window.__s;
+          s.hold("study", n);
+          const sets = [s.set(a), s.set(b)];
+          await sets[2 - n];
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          s.give();
+          await Promise.all(sets);
+        }, [older, newer, nth]);
+        await stays(page, newer);
+      });
+    }
+  }
+
+  test("the older one's study can't be read, and that is known later: the pane shows what the newer one asked for", async ({ page }) => {
+    await twice(page);
+    await page.evaluate(async () => {
+      const s = window.__s;
+      s.hold("study");
+      const sets = [s.set("another"), s.set("fourth")];
+      await sets[1];
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      s.give("not now");
+      await Promise.all(sets);
+    });
+    await stays(page, "fourth");
+  });
+
+  // The older one has given the pane its series, and waits for the picture that the series begins with.
+  for (const [older, newer] of [["second", "fourth"], ["second", "axial"], ["axial", "fourth"], ["second", "first"]]) {
+    test(`${older}, then ${newer} before the first picture of the series is drawn: ${newer}`, async ({ page }) => {
+      await twice(page);
+      await page.evaluate((name) => {
+        window.__s.hold("picture");
+        return window.__s.set(name);
+      }, older);
+      await expect.poll(() => page.evaluate(() => window.__s.asked)).toBeGreaterThan(0);
+      await page.evaluate(async (name) => {
+        await window.__s.set(name);
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        window.__s.give();
+      }, newer);
+      await stays(page, newer);
+    });
+  }
+
+  // What fills the pane after set() was called, while that still loads: a protocol, by its id or from the menu, or the reader.
+  const AFTER = {
+    "a protocol": () => window.__s.session.layout.applyProtocol("builtin:default"),
+    "a protocol from the menu": () => {
+      const { DV } = window;
+      DV.root.querySelector('#protocol-select-menu [data-protocol-id="builtin:default"]').click();
+    },
+    "the reader with another series": () => {
+      const { viewportGrid } = window.DV;
+      const { study, series } = window.__s.wants.single;
+      const index = viewportGrid.studyStore.getEntry(study).seriesList.findIndex((x) => x.seriesInstanceUID === series);
+      void viewportGrid.activateSeriesInPane(0, study, index);
+    },
+    "the reader with the same series": () => {
+      const { viewportGrid } = window.DV;
+      const { study, series } = window.__s.wants.first;
+      const index = viewportGrid.studyStore.getEntry(study).seriesList.findIndex((x) => x.seriesInstanceUID === series);
+      void viewportGrid.activateSeriesInPane(0, study, index);
+    },
+  };
+  const protocolOf = (page) => page.evaluate(() => (window.__s.session.layout.get().protocol || {}).id || null);
+  for (const [what, fill] of Object.entries(AFTER)) {
+    const name = what === "the reader with another series" ? "single" : "first";
+    const protocol = what.startsWith("a protocol") ? "builtin:default" : null;
+    for (const asked of ["second", "axial", "another"]) {
+      test(`${asked}, then ${what} fills the pane before the study is there${asked === "another" ? ", which can't be read" : ""}: ${name}`, async ({ page }) => {
+        await twice(page);
+        await page.evaluate((key) => {
+          window.__s.hold("study");
+          window.__s.first = window.__s.set(key);
+        }, asked);
+        await expect.poll(() => page.evaluate(() => window.__s.asked)).toBe(1);
+        await page.evaluate(fill);
+        await stays(page, name);
+        await page.evaluate(async (why) => {
+          window.__s.give(why);
+          await window.__s.first;
+        }, asked === "another" ? "not now" : undefined);
+        await stays(page, name);
+        expect(await protocolOf(page)).toBe(protocol);
+      });
+    }
+
+    for (const asked of ["second", "axial"]) {
+      test(`${asked}, then ${what} fills the pane before the first picture is drawn: ${name}`, async ({ page }) => {
+        await twice(page);
+        await page.evaluate((key) => {
+          window.__s.hold("picture");
+          return window.__s.set(key);
+        }, asked);
+        await expect.poll(() => page.evaluate(() => window.__s.asked)).toBeGreaterThan(0);
+        await page.evaluate(fill);
+        await page.evaluate(() => window.__s.give());
+        await stays(page, name);
+        expect(await protocolOf(page)).toBe(protocol);
+      });
+    }
+
+    test(`second, then ${what} fills the pane while it is on its way to its image: ${name}`, async ({ page }) => {
+      await twice(page);
+      await page.evaluate(() => window.__s.set("fourth"));
+      await stays(page, "fourth");
+      await page.evaluate(() => {
+        const s = window.__s;
+        const pane = window.DV.viewportGrid.controllers[0];
+        const { _selectSeriesIndex: select } = pane;
+        const given = new Promise((resolve) => (s.give = resolve));
+        pane._selectSeriesIndex = function (...args) {
+          delete pane._selectSeriesIndex;
+          return Promise.all([select.apply(this, args), given]);
+        };
+        return s.set("second");
+      });
+      await page.evaluate(fill);
+      await page.evaluate(() => window.__s.give());
+      await stays(page, name);
+    });
+  }
+
+  // What was asked for is here, and only the picture that the series begins with is late.
+  for (const asked of ["second", "axial"]) {
+    for (const what of ["turns the wheel", "chooses a tool"]) {
+      test(`${asked}, and the reader ${what} before the first picture of the series is drawn: the pane stays`, async ({ page }) => {
+        await twice(page);
+        await page.evaluate((key) => {
+          window.__s.hold("picture");
+          return window.__s.set(key);
+        }, asked);
+        await expect.poll(() => page.evaluate(() => window.__s.asked)).toBeGreaterThan(0);
+        const { sop: first } = await shown(page);
+        const box = await page.locator(".viewport-area").first().boundingBox();
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        if (what === "turns the wheel") {
+          // Two images on, where nobody sent the pane.
+          for (const n of [1, 2]) {
+            await page.mouse.wheel(0, 120);
+            await expect.poll(() => page.evaluate(() => window.DV.viewportGrid.controllers[0].selectedSeriesImageIndex)).toBe(n);
+          }
+        } else await page.locator("#btn-tool-window").click();
+        const before = await shown(page);
+        if (what === "turns the wheel") expect(before.sop).not.toBe(first);
+        const tool = await page.evaluate(() => window.DV.viewportGrid.controllers[0].viewerToolMode);
+        await page.evaluate(() => window.__s.give());
+        await expect.poll(() => shown(page)).toEqual({ ...before, state: "ready" });
+        await page.waitForTimeout(500);
+        expect(await shown(page)).toEqual({ ...before, state: "ready" });
+        expect(await page.evaluate(() => window.DV.viewportGrid.controllers[0].viewerToolMode)).toBe(tool);
+      });
+    }
+  }
+
+  test("second, and the reader turns the wheel while the pane is on its way to it: the pane stays", async ({ page }) => {
+    await twice(page);
+    await page.evaluate(() => window.__s.set("fourth"));
+    await stays(page, "fourth");
+    await page.evaluate(() => {
+      const s = window.__s;
+      const pane = window.DV.viewportGrid.controllers[0];
+      const { _selectSeriesIndex: select } = pane;
+      const given = new Promise((resolve) => (s.give = resolve));
+      pane._selectSeriesIndex = function (...args) {
+        delete pane._selectSeriesIndex;
+        return Promise.all([select.apply(this, args), given]);
+      };
+      return s.set("second");
+    });
+    const box = await page.locator(".viewport-area").first().boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    for (const n of [1, 2]) {
+      await page.mouse.wheel(0, 120);
+      await expect.poll(() => page.evaluate(() => window.DV.viewportGrid.controllers[0].selectedSeriesImageIndex)).toBe(n);
+    }
+    const { sop } = await shown(page);
+    await page.evaluate(() => window.__s.give());
+    await page.waitForTimeout(500);
+    expect((await shown(page)).sop).toBe(sop);
+  });
+
+  // The older one is on its way from one image of the series to another, by the first.
+  for (const newer of ["first", "axial"]) {
+    test(`second, then ${newer} while the older one is on its way to its image: ${newer}`, async ({ page }) => {
+      await twice(page);
+      await page.evaluate(() => window.__s.set("fourth"));
+      await expect.poll(() => shown(page)).toMatchObject(await want(page, "fourth"));
+      await page.evaluate(async (name) => {
+        const s = window.__s;
+        const pane = window.DV.viewportGrid.controllers[0];
+        const { _selectSeriesIndex: select } = pane;
+        const given = new Promise((resolve) => (s.give = resolve));
+        pane._selectSeriesIndex = function (...args) {
+          delete pane._selectSeriesIndex;
+          return Promise.all([select.apply(this, args), given]);
+        };
+        await s.set("second");
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        await s.set(name);
+        s.give();
+      }, newer);
+      await stays(page, newer);
+    });
+  }
+});
+
 // The pane shows another image of the series while it waits for the one that the layout names. Once the reader has begun with
 // that image, it stays, with all they did to it. Pane 1 waits in the same way, or shows another series that is there.
 test.describe("a layout names an image that isn't here yet", () => {
@@ -498,6 +773,141 @@ test.describe("a layout names an image that isn't here yet", () => {
     });
   }
 
+  for (const key of ["Alt", "Shift", "Control", "Meta"]) {
+    test(`and ${key} is pressed alone: that is no input, and the image is shown when it comes`, async ({ page }) => {
+      const asked = await waiting(page);
+      await here(page);
+      await page.mouse.move(...(await centre(page, 0)));
+      await page.keyboard.press(key);
+      expect(await listeners(page)).toBe(6);
+      await comes(page, asked);
+      await expect.poll(async () => (await now(page)).sop).toBe(asked);
+    });
+  }
+
+  // The layout is set again while the button is down, so nothing but the drag's moves and its release come after it.
+  const HELD = {
+    "a pan drag": ["pan", false],
+    "a pan drag that is released before the image comes": ["pan", true],
+    "a measurement": ["measure-length", false],
+  };
+  for (const [what, [tool, isReleased]] of Object.entries(HELD)) {
+    test(`and the layout is set in the middle of ${what}: the pane stays as it is`, async ({ page }) => {
+      const asked = await waiting(page);
+      await here(page);
+      await page.evaluate((mode) => window.DV.viewportGrid.controllers[0].setViewerToolMode(mode), tool);
+      const { sop } = await now(page);
+      const [x, y] = await centre(page, 0);
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x + 20, y + 10, { steps: 3 });
+      await page.evaluate(() => window.__s.setAgain());
+      await page.mouse.move(x + 40, y + 20, { steps: 3 });
+      if (isReleased) await page.mouse.up();
+      const before = await now(page);
+      expect(before).toMatchObject({ sop, tool });
+      await comes(page, asked);
+      expect(await now(page)).toEqual(before);
+      if (tool === "measure-length") expect(await page.evaluate(() => window.DV.viewportGrid.controllers[0].isHeld)).toBe(true);
+      expect(await listeners(page)).toBe(0);
+    });
+  }
+
+  test("and the layout is set in the middle of a drag in the other pane: the image is shown when it comes", async ({ page }) => {
+    const asked = await waiting(page);
+    await here(page);
+    const [x, y] = await centre(page, 1);
+    await page.evaluate(() => window.DV.viewportGrid.controllers[1].setViewerToolMode("pan"));
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 20, y + 10, { steps: 3 });
+    await page.evaluate(() => window.__s.setAgain());
+    const [x0, y0] = await centre(page, 0);
+    await page.mouse.move(x0, y0, { steps: 3 });
+    await comes(page, asked);
+    await expect.poll(async () => (await now(page)).sop).toBe(asked);
+  });
+
+  // Four of the series are here, and the picture of the one that it begins with is only given with s.give(): the pane has its
+  // series and no picture yet.
+  async function beforeFirstPicture(page) {
+    await storagePage(page, { list: false });
+    const { asked, first } = await page.evaluate(async () => {
+      const s = window.__s;
+      const { stack } = s.made;
+      const [asked, first] = [stack[2].sop, stack[0].sop];
+      s.study.list([], { listing: "partial", summary: s.summary });
+      await s.open();
+      const { source } = window.DV.viewportGrid.controllers[0];
+      const { wsRequest } = source;
+      const given = new Promise((resolve) => (s.give = resolve));
+      s.held = 0;
+      source.wsRequest = function (action, payload, options) {
+        const ask = () => wsRequest.call(this, action, payload, options);
+        if (!/^studies\.(render|image)/.test(action) || !JSON.stringify(payload).includes(`"${first}"`)) return ask();
+        s.held += 1;
+        return Object.assign(given.then(ask), { requestId: `held-${s.held}` });
+      };
+      const { layout } = s.session;
+      const { screenId } = layout.get().screens[0];
+      const panes = [{ study: s.made.studyUid, series: stack[2].series, sop: asked, view: "stack" }];
+      await layout.set({ screens: [{ screenId, rows: 1, cols: 1, panes }] });
+      s.study.list(s.made.objects, { listing: "complete", summary: s.summary, header: false });
+      await s.study.arriveTogether(stack.map((o) => o.sop).filter((sop) => sop !== asked));
+      s.now = () => ({ sop: layout.get().screens[0].panes[0].sop, tool: window.DV.viewportGrid.controllers[0].viewerToolMode });
+      return { asked, first };
+    });
+    await expect.poll(() => count(page)).toBe(4);
+    await expect.poll(() => page.evaluate(() => window.__s.held)).toBeGreaterThan(0);
+    expect((await now(page)).sop).toBe(first);
+    expect(await page.evaluate(() => window.__s.level(0))).toBe(null);
+    return { asked, first };
+  }
+  const give = (page) => page.evaluate(() => window.__s.give());
+  const isDrawn = (page) => expect.poll(() => page.evaluate(() => window.__s.level(0))).not.toBe(null);
+
+  for (const isFirstLate of [false, true]) {
+    test(`and the reader turns the wheel before the first picture is drawn: the pane stays, ${isFirstLate ? "the first one being later than the image" : "the image being later than the first one"}`, async ({ page }) => {
+      const { asked, first } = await beforeFirstPicture(page);
+      await page.mouse.move(...(await centre(page, 0)));
+      await page.mouse.wheel(0, 120);
+      await expect.poll(async () => (await now(page)).sop).not.toBe(first);
+      await isDrawn(page);
+      const before = await now(page);
+      if (!isFirstLate) await give(page);
+      await comes(page, asked);
+      await give(page);
+      await page.waitForTimeout(300);
+      expect(await now(page)).toEqual(before);
+    });
+  }
+
+  for (const isFirstLate of [false, true]) {
+    test(`and the reader chooses a tool before the first picture is drawn: the pane stays, ${isFirstLate ? "the first one being later than the image" : "the image being later than the first one"}`, async ({ page }) => {
+      const { asked, first } = await beforeFirstPicture(page);
+      await page.locator("#btn-tool-window").click();
+      if (!isFirstLate) await give(page);
+      if (!isFirstLate) await isDrawn(page);
+      await comes(page, asked);
+      await give(page);
+      await isDrawn(page);
+      await page.waitForTimeout(300);
+      expect(await now(page)).toEqual({ sop: first, tool: "window" });
+    });
+  }
+
+  for (const isFirstLate of [false, true]) {
+    test(`and nobody touches the pane: the image is shown, ${isFirstLate ? "the first one being later" : "after the first one"}`, async ({ page }) => {
+      const { asked } = await beforeFirstPicture(page);
+      if (!isFirstLate) await give(page);
+      await comes(page, asked);
+      await give(page);
+      await expect.poll(async () => (await now(page)).sop).toBe(asked);
+      await page.waitForTimeout(300);
+      expect((await now(page)).sop).toBe(asked);
+    });
+  }
+
   test("and the one shown meanwhile is removed: the image is shown when it comes", async ({ page }) => {
     const asked = await waiting(page);
     await here(page);
@@ -572,6 +982,92 @@ test.describe("a layout names an image that isn't here yet", () => {
     expect(await sops(page)).toEqual([asked, before[1]]);
     expect(await page.evaluate(() => window.__s.heard)).toEqual([]);
   });
+
+  // Lays out the main screen only: one pane with the single image.
+  const setMain = (page) => page.evaluate(() => {
+    const s = window.__s;
+    const { study, series, sop } = { study: s.made.studyUid, ...s.made.single };
+    return s.session.layout.set({ screens: [{ screenId: s.session.layout.get().screens[0].screenId, rows: 1, cols: 1, panes: [{ study, series, sop, view: "stack" }] }] });
+  });
+  const single = (page) => page.evaluate(() => window.__s.made.single.sop);
+
+  test("and the layout is set for the main screen only: the other screen still waits for its image, and the main one doesn't", async ({ page }) => {
+    const { asked } = await onTwoScreens(page);
+    const before = await sops(page);
+    await page.evaluate((sop) => window.__s.arrive(sop), await single(page));
+    await setMain(page);
+    await expect.poll(() => sops(page)).toEqual([await single(page), before[1]]);
+    expect(await page.evaluate(() => [...window.__s.heard].sort())).toEqual(["keydown", "pointerdown", "wheel"]);
+    await page.evaluate((sop) => window.__s.arrive(sop), asked);
+    await expect.poll(() => sops(page)).toEqual([await single(page), asked]);
+    expect(await page.evaluate(() => window.__s.heard)).toEqual([]);
+  });
+
+  test("and the reader has begun on the other screen before the layout is set for the main one: that pane stays", async ({ page }) => {
+    const { asked, two } = await onTwoScreens(page);
+    const before = await sops(page);
+    await two.locator(".viewport-area").click();
+    await page.evaluate((sop) => window.__s.arrive(sop), await single(page));
+    await setMain(page);
+    await expect.poll(() => sops(page)).toEqual([await single(page), before[1]]);
+    await page.evaluate((sop) => window.__s.arrive(sop), asked);
+    await page.waitForTimeout(800);
+    expect(await sops(page)).toEqual([await single(page), before[1]]);
+  });
+
+  test("and a protocol was chosen before the layout is set for the main screen: the other one's wait is over", async ({ page }) => {
+    await onTwoScreens(page);
+    await page.evaluate(async () => {
+      const { layout } = window.__s.session;
+      const { screenId } = layout.get().screens[0];
+      await Promise.all([layout.applyProtocol("builtin:mpr-quad"), layout.set({ screens: [{ screenId, rows: 1, cols: 1, panes: [] }] })]);
+    });
+    await expect.poll(() => page.evaluate(() => window.__s.heard)).toEqual([]);
+  });
+
+  for (const isLate of [false, true]) {
+    test(`and the layout is set for the main screen while the other ${isLate ? "still reads the study" : "waits for its whole series"}: the other shows its image when it comes`, async ({ page }) => {
+      await storagePage(page, { list: false });
+      await addStation(page, { screens: ["2"] });
+      await page.evaluate(async (late) => {
+        const s = window.__s;
+        s.study.list([], { listing: "partial", summary: s.summary });
+        await s.open({ station: window.__station.host });
+        const { layout } = s.session;
+        for (const end = Date.now() + 8000; layout.get().screens.length < 2 && Date.now() < end; ) await new Promise((resolve) => setTimeout(resolve, 20));
+        const [one, two] = layout.get().screens.map(({ screenId }) => screenId);
+        const image = s.made.stack[2];
+        const ofTwo = { screens: [{ screenId: two, rows: 1, cols: 1, panes: [{ study: s.made.studyUid, series: image.series, sop: image.sop, view: "stack" }] }] };
+        const ofOne = { screens: [{ screenId: one, rows: 1, cols: 1, panes: [] }] };
+        if (late) {
+          const { studyStore } = window.DV.viewportGrid.controllers[0];
+          const { getOrLoadStudy } = studyStore;
+          let give = null;
+          const given = new Promise((resolve) => (give = resolve));
+          studyStore.getOrLoadStudy = function (...args) {
+            studyStore.getOrLoadStudy = getOrLoadStudy;
+            return given.then(() => getOrLoadStudy.apply(this, args));
+          };
+          const first = layout.set(ofTwo);
+          await layout.set(ofOne);
+          s.study.list(s.made.objects, { listing: "complete", summary: s.summary, header: false });
+          await s.arrive(s.made.stack.map((o) => o.sop).filter((sop) => sop !== image.sop));
+          for (const end = Date.now() + 8000; !studyStore.getEntry(s.made.studyUid).seriesList.some((x) => x.instances.length === 4) && Date.now() < end; ) await new Promise((resolve) => setTimeout(resolve, 20));
+          give();
+          await first;
+        } else {
+          await layout.set(ofTwo);
+          await layout.set(ofOne);
+          s.study.list(s.made.objects, { listing: "complete", summary: s.summary, header: false });
+        }
+        s.sops = () => layout.get().screens.map((screen) => screen.panes[0].sop);
+      }, isLate);
+      const asked = await page.evaluate(() => window.__s.made.stack[2].sop);
+      if (isLate) await expect.poll(async () => (await sops(page))[1]).not.toBe(asked);
+      await page.evaluate((sop) => window.__s.arrive(sop), asked);
+      await expect.poll(() => sops(page)).toEqual([undefined, asked]);
+    });
+  }
 
   test("and the other screen's window is closed: nothing listens in it any more, and the pane that is left shows the image", async ({ page }) => {
     const { asked } = await onTwoScreens(page);

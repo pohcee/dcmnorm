@@ -13,13 +13,17 @@
  *     replaces, together, as two computers may have saved without knowing of each other. One measurement that is in two
  *     of them with different contents is there as two versions (record.versionOf), unless one was made from the other
  *     (record-versions.js lineage). Another user's are shown read-only (record.readOnly, record.owner) by hydrate; the
- *     user's own by the save controller (measurement-part.js), which knows what isn't saved yet. The PR thumbnail
- *     itself shows the graphics through the regular presentation state renderer; in that view the overlay hides the
- *     records it already shows.
+ *     user's own by the save controller (measurement-part.js), which knows what isn't saved yet. A pane that shows such
+ *     an object draws the records as they read now, not what was saved of them (savedIn, ofWhich, isReadBack); one that
+ *     could not be read back is drawn as it was written.
+ *   - A saved text says what was true then. Where it would now read otherwise (a corrected patient weight, an object from
+ *     before its unit was written) the user's own record counts as changed and is saved again (planSeriesSave). Where that
+ *     can't be told (its image isn't shown), an unchanged record keeps the text it has as long as that holds (putText):
+ *     each text is saved with what its mean was made from (made).
  *
  * Global `DVMeasurementSave` (classic script, after measurements.js; utils.js hasPerm in the browser):
- *   DVMeasurementSave.init({studyUid, grid, studyStore}) | ownRecords | studyRecords | claimOwn(me) | releaseOwn(old)
- *   | workspaceRecords | applyRecords(list) | applyStored({id: sop}) | replaceOwn(Map id -> record | null)
+ *   DVMeasurementSave.init({studyUid, grid, studyStore, source}) | ownRecords | studyRecords | claimOwn(me) | releaseOwn(old)
+ *   | workspaceRecords | applyRecords(list) | applyStored({id: sop}) | contentReplaced(sops) | replaceOwn(Map id -> record | null)
  *   | takeRemoved() | ownStored(metadata, me, {more, notes}) | forget(metadata) | hydrate({me, onDone}): other users'
  * The save itself is src/viewer/study-save.js (DVStudySave): it plans with planSeriesSave, builds the GSPS, stores them
  * through the sink and calls applyStored / hydrate.
@@ -45,6 +49,8 @@
     const n = typeof v === "number" ? v : v === undefined || v === null || String(v).trim() === "" ? NaN : Number(v);
     return Number.isFinite(n) ? n : null;
   }
+  // What isn't text in the place of one (a damaged object's) counts as absent.
+  const textOf = (value) => (typeof value === "string" ? value : "");
   const firstString = (raw) => String(Array.isArray(raw) ? raw[0] || "" : raw == null ? "" : raw).split("\\")[0].trim();
   const int = (v) => {
     const n = firstNumber(v);
@@ -128,7 +134,7 @@
     if (frameCount && frameCount >= 1) out.frameCount = frameCount;
     out.points = (record.points || []).map((p) => [r3(p[0]), r3(p[1])]);
     if (record.type !== "text" && record.type !== "arrow" && Measurements) {
-      const label = Measurements.describe(record).short;
+      const label = Measurements.describe(record, md || undefined).short;
       if (label) out.label = label.slice(0, 128);
     }
     if (record.text) out.text = String(record.text).slice(0, 256);
@@ -137,7 +143,7 @@
     if (cal && cal.colMm > 0 && cal.rowMm > 0) {
       out.cal = { calibrated: !!cal.calibrated, colMm: cal.colMm, rowMm: cal.rowMm };
       if (cal.source) out.cal.source = String(cal.source).slice(0, 64);
-      if (cal.detector) out.cal.detector = true;
+      if (Measurements ? Measurements.isAtDetector(record, md || undefined) : cal.detector) out.cal.detector = true;
     }
     const inst = int(record.instanceNumber);
     if (inst !== undefined) out.instanceNumber = inst;
@@ -164,12 +170,31 @@
     }
     const out = toRequestMeasurement(record, md);
     if (!out) return null;
+    putText(out, record, md);
     // Before the study's metadata is in, a restored record still has the facts it was saved with.
     if (!out.image || !out.image.rows || !out.image.columns) out.image = record.imageFacts || undefined;
     if (!out.image) delete out.image;
     if (record.view && JSON.stringify(record.view).length <= MAX_VIEW_JSON) out.view = record.view;
     if (record.createdAt) out.createdAt = record.createdAt;
     return out;
+  }
+
+  // What a measurement is stored with that this viewer knows. Anything else (a later viewer's) it keeps as it is, as long as it
+  // writes the measurement and its text as they were (record.told.more).
+  const KNOWN = new Set(["id", "type", "series", "sop", "sopClass", "points", "frame", "frameCount", "instanceNumber", "seriesNumber", "modality",
+    "label", "text", "cal", "versionOf", "made", "more", "view", "createdAt", "image", "space", "plane"]);
+
+  // What a mean was made from, as it was stored, or undefined: {factor, unit, content?} (unitOf, contentOf).
+  function madeFrom(made) {
+    if (!isObj(made) || !Number.isFinite(made.factor) || typeof made.unit !== "string") return undefined;
+    return { factor: made.factor, unit: made.unit, ...(made.content && typeof made.content === "string" ? { content: made.content } : {}) };
+  }
+
+  // The text of a stored measurement, with what belongs to it (isTrue).
+  function toldOf(m) {
+    const more = isObj(m.more) ? m.more : Object.fromEntries(Object.entries(m).filter(([key]) => !KNOWN.has(key)));
+    const made = madeFrom(m.made);
+    return { of: Versions.markToken(m), text: textOf(m.label), ...(made ? { made } : {}), ...(Object.keys(more).length ? { more } : {}) };
   }
 
   const blankDerived = () => ({ stats: null, statsState: null, statsSig: null, geom: 1 });
@@ -186,7 +211,7 @@
       modality: m.modality || "",
       space: "image",
       points: m.points.map((p) => [Number(p[0]), Number(p[1])]),
-      text: m.text || "",
+      text: textOf(m.text),
       view: m.view || null,
       ...blankDerived(),
       sopUid: m.sop,
@@ -196,6 +221,7 @@
       instanceNumber: m.instanceNumber,
       gsps: gsps || null,
     };
+    record.told = toldOf(m);
     if (m.createdAt) record.createdAt = m.createdAt;
     if (typeof m.versionOf === "string" && m.versionOf) record.versionOf = m.versionOf;
     record.cal = isObj(m.cal) && m.cal.colMm > 0 && m.cal.rowMm > 0
@@ -218,7 +244,7 @@
       space: "patient",
       points: m.points.map((p) => [Number(p[0]), Number(p[1]), Number(p[2])]),
       plane: m.plane,
-      text: m.text || "",
+      text: textOf(m.text),
       view: m.view || null,
       ...blankDerived(),
       ...(m.createdAt ? { createdAt: m.createdAt } : {}),
@@ -240,6 +266,56 @@
     } catch (err) {
       return null;
     }
+  }
+
+  /** The measurements in one of the viewer's objects: Map image sop -> [{root, token}], or null for any other object. */
+  function savedIn(inst) {
+    const json = parseStored(inst);
+    if (!json) return null;
+    const out = new Map();
+    for (const m of json.measurements.filter(isObj)) out.set(m.sop, [...(out.get(m.sop) || []), { root: Versions.rootOf(m.id), token: Versions.markToken(m), m }]);
+    return out;
+  }
+
+  // How far a drawing is from being `points`: the largest difference of a coordinate.
+  const farthest = (drawn, points) =>
+    drawn.length === points.length ? Math.max(...points.flatMap((p, i) => [Math.abs(p[0] - drawn[i][0]), Math.abs(p[1] - drawn[i][1])])) : Infinity;
+
+  /**
+   * Which of an image's saved measurements (`list`, savedIn) each drawing of the object is of. drawn: [{points} | {text,
+   * at: [x, y]}], as the object has them. -> per drawing the measurement, or null for one of none that this viewer can
+   * read; null: they can't be told apart, as what is drawn isn't what the measurements say
+   */
+  function ofWhich(list, drawn) {
+    const { measurementShapes, measurementText } = globalThis.DVObjects || {};
+    if (!measurementShapes) return null;
+    const whose = drawn.map(() => null);
+    const take = (saved, distance) => {
+      let best = -1;
+      let least = Infinity;
+      drawn.forEach((d, i) => {
+        const far = whose[i] ? Infinity : distance(d);
+        if (far < least) [best, least] = [i, far];
+      });
+      if (best >= 0) whose[best] = saved;
+      return best >= 0;
+    };
+    for (const saved of list.filter(({ m }) => drawable(m))) {
+      const { m } = saved;
+      for (const { points } of measurementShapes(m)) {
+        const isTaken = take(saved, (d) => {
+          const far = d.points ? farthest(d.points, points) : Infinity;
+          return far < 0.01 ? far : Infinity; // written as 32 bit floats
+        });
+        if (!isTaken) return null;
+      }
+      const text = measurementText(m);
+      // Of several that say the same, the one beside the measurement.
+      const right = Math.max(...m.points.map((p) => p[0]));
+      const top = Math.min(...m.points.map((p) => p[1]));
+      if (text && !take(saved, (d) => (String(d.text || "").trim() === text ? Math.hypot(d.at[0] - right, d.at[1] - top) : Infinity))) return null;
+    }
+    return whose;
   }
 
   // The marker of one of the viewer's objects ({user, set, supersedes, ...}), or null.
@@ -362,8 +438,8 @@
 
   /**
    * The user's own stored measurement GSPS (DVObjects.ownInForce(metadata, user, "gsps:")) -> planSeriesSave's storedOwn:
-   * [{sop, save, series, ids, images}]. save: the save it was written in; series: the image series; ids: the record ids it
-   * keeps; images: the images its records are on (exactly what it references), as EmptyImage {sop, sopClass, image} with image = imageFacts of metadataFor(sop): what a tombstone over it references.
+   * [{sop, save, series, ids, images, texts}]. save: the save it was written in; series: the image series; ids: the record ids it
+   * keeps; texts: [[what a record says (textKey), the text saved for it]]; images: the images its records are on (exactly what it references), as EmptyImage {sop, sopClass, image} with image = imageFacts of metadataFor(sop): what a tombstone over it references.
    */
   function storedOwnFrom(latest, { metadataFor } = {}) {
     const out = [];
@@ -379,10 +455,126 @@
         seen.add(m.sop);
         images.push({ sop: m.sop, sopClass: m.sopClass, image: imageFacts(metadataFor ? metadataFor(m.sop) : null, null) });
       }
-      out.push({ sop: o.sop, save: typeof rec.saveId === "string" && rec.saveId ? rec.saveId : o.sop, series, ids: list.map((m) => String(m.id)), images });
+      out.push({ sop: o.sop, save: typeof rec.saveId === "string" && rec.saveId ? rec.saveId : o.sop, series, ids: list.map((m) => String(m.id)), images, texts: list.map((m) => [textKey(m.id, Versions.markToken(m)), textOf(m.label)]) });
     }
     return out;
   }
+
+  const textKey = (id, token) => `${Versions.rootOf(id)}\n${token}`;
+
+  // Whether `md` is all of the image's header: until that is here the study lists the image with a part of it. The source knows
+  // (StudySource.instanceState's headed). Of one that doesn't say it, a part has no Modality, or is a PET's without Units:
+  // a PET whose file has none then counts as a part for good.
+  function isWhole(md, studyUid, sopUid) {
+    if (!md) return false;
+    const source = ctx && ctx.source;
+    const state = source && typeof source.instanceState === "function" ? source.instanceState(studyUid, sopUid) : null;
+    if (state && typeof state.headed === "boolean") return state.headed && !(DV.studyArrival && DV.studyArrival.isBehind(studyUid, sopUid));
+    const modality = firstString(md.Modality);
+    return !!modality && (modality !== "PT" || !!firstString(md.Units));
+  }
+
+  // Enough of a header to say what exact numbers of the shown image are, or a length.
+  const isHeader = (md) => !!(md && firstString(md.Modality));
+
+  // What `record` reads now can be told: its image is here, and its numbers are exact.
+  function isCertain(record, md) {
+    const { studyArrival } = DV;
+    if (!isHeader(md) || record.outdated || (studyArrival && studyArrival.isBehind(record.studyUid, record.sopUid))) return false;
+    if (!Measurements.isRoi(record.type)) return true;
+    return !!record.stats && Number.isFinite(record.stats.mean) && !record.stats.approximate;
+  }
+
+  // The factor and the unit of the values of an image (suv.js), as far as its header says.
+  function unitOf(md) {
+    const { factor, unit } = DV.pixelUnit(md);
+    return { factor, unit };
+  }
+
+  // But for rounding: one that is corrected for decay may differ in its last digits from one browser to another.
+  const isSameFactor = (a, b) => Math.abs(a - b) <= 1e-6 * Math.max(Math.abs(a), Math.abs(b));
+
+  // The host's mark of the content of the image that `record` is on (StudySource.contentOf), "" from a source without marks.
+  function contentOf(record) {
+    const source = ctx && ctx.source;
+    return (source && typeof source.contentOf === "function" && source.contentOf(record.studyUid, record.sopUid)) || "";
+  }
+
+  // What a mean of now is made from.
+  function madeNow(record, md) {
+    const content = contentOf(record);
+    return { ...unitOf(md), ...(content ? { content } : {}) };
+  }
+
+  // How often the content was replaced since the study was opened, for what came without a mark.
+  const contentsOf = (sop) => (ctx && ctx.contents.get(sop)) || 0;
+
+  /**
+   * Whether the text that `record` came with (record.told: {of: the measurement's token, text, made: what its mean was made
+   * from, content: contentsOf its image, more}) still holds: all that it was made from is known to be the same. The rescale isn't
+   * among it: it is the file's alone, also where a host corrects a header (dicom-json.js mergeHeader), so another one is
+   * another content. An object of an earlier version has no `made`: then nothing may have changed since the study was opened,
+   * and the unit in the text is the one of now. What isn't here, a header or a mark, says nothing against it.
+   */
+  function isTrue({ text, made, content }, record, md) {
+    const value = / mean \S+(?: (.*))?$/.exec(text);
+    if (!value) return true;
+    const { studyArrival } = DV;
+    if (record.outdated || (content || 0) !== contentsOf(record.sopUid)) return false;
+    if (studyArrival && studyArrival.isCorrected(record.studyUid, record.sopUid)) return false;
+    const mark = made && made.content && contentOf(record);
+    if (mark && mark !== made.content) return false;
+    if (!isWhole(md, record.studyUid, record.sopUid)) return true;
+    const now = unitOf(md);
+    const then = made || (ctx && ctx.units.get(record.sopUid));
+    if (then && (!isSameFactor(then.factor, now.factor) || then.unit !== now.unit)) return false;
+    return !!made || (value[1] || "") === DV.pixelUnit(md, record.modality).unit;
+  }
+
+  /**
+   * Gives `req`, what a save or a draft writes of `record`, its text (label) and what the mean in it was made from (made).
+   * Where what it reads now can't be told (isCertain) that is the text it came with, if it still holds, else the one without a
+   * mean: a missing number is right, a wrong one isn't.
+   */
+  function putText(req, record, md) {
+    const told = record.told && record.told.of === tokenOf(record) ? record.told : null;
+    if (req.label) chooseText(req, record, md, told);
+    if (told && told.more && told.text === (req.label || "")) req.more = told.more;
+  }
+
+  function chooseText(req, record, md, told) {
+    if (Measurements.isRoi(record.type) && record.stats && isHeader(md)) req.made = madeNow(record, md);
+    if (isCertain(record, md) || (!told && !record.outdated)) return;
+    delete req.made;
+    if (told && told.text && isTrue(told, record, md)) {
+      req.label = told.text;
+      if (told.made) req.made = told.made;
+    } else req.label = Measurements.describe({ ...record, stats: null }, md || undefined).short.slice(0, 128);
+  }
+
+  // What a save wrote of each measurement: Map id -> record.told, once it is stored (applyStored).
+  const toldIn = (plan) =>
+    new Map(Object.values(plan).flatMap(({ measurements }) => measurements).map((m) => [String(m.id), {
+      of: Versions.markToken(m), text: m.label || "", made: m.made, more: m.more, content: contentsOf(m.sop),
+    }]));
+
+  // The factors and units that the study says, each image's first: a later one is a correction in this session.
+  function noteUnits(metadata) {
+    for (const series of (ctx && metadata && metadata.series) || []) {
+      for (const inst of series.instances || []) {
+        const sop = inst && firstString(inst.SOPInstanceUID);
+        if (sop && !ctx.units.has(sop) && isWhole(inst, ctx.studyUid, sop)) ctx.units.set(sop, unitOf(inst));
+      }
+    }
+  }
+
+  // The images' content was replaced: no text made of the old one holds.
+  function contentReplaced(sops) {
+    if (ctx) for (const sop of sops) ctx.contents.set(sop, contentsOf(sop) + 1);
+  }
+
+  // The same length, whether or not it is said to be the one on the detector.
+  const plain = (text) => text.replace(" (detector)", "");
 
   /**
    * What a save of the user's own measurements writes: one SeriesPlan entry (gsps.js planMeasurementGsps) per image series
@@ -390,9 +582,10 @@
    *   own: store records (ownRecords()); storedOwn: storedOwnFrom(...), each may say keep: it stays, whatever is saved.
    *   opts: {metadataFor(sop)} (the image's metadata, for imageFacts; else a restored record's imageFacts), {skip} (the
    *   measurementGspsSkip rule; default DVObjects').
-   * Series S is in `plan` when one of its GSPS-able records is unsaved (gsps null), or when the ids of S's stored GSPS differ
+   * Series S is in `plan` when one of its GSPS-able records is unsaved (gsps null) or reads otherwise now than the text
+   * saved for it (as far as that can be told: isCertain), or when the ids of S's stored GSPS differ
    * from its GSPS-able ids now (a delete), or when S is stored in objects of several saves: one is to replace them all. Its
-   * entry: every GSPS-able record of S, the stored SOPs of S to supersede, and their images (a tombstone's, when none is left). A record that can't have a GSPS (MPR, colour, unknown size ...) goes to
+   * entry: every GSPS-able record of S (with the text of putText), the stored SOPs of S to supersede, and their images (a tombstone's, when none is left). A record that can't have a GSPS (MPR, colour, unknown size ...) goes to
    * `unsavable` and never into `plan`. pending: the savable changes (unsaved records plus deleted ids; at least 1 per entry).
    * -> {plan, unsavable: [{id, reason}], pending}
    */
@@ -400,10 +593,13 @@
     const skipOf = gspsSkipFn(skip);
     const plan = {};
     const unsavable = [];
+    const texts = new Map(); // textKey -> the texts saved for it
+    for (const [key, text] of (storedOwn || []).flatMap((o) => (o && o.texts) || [])) texts.set(key, [...(texts.get(key) || []), plain(text)]);
     const current = new Map(); // series -> {measurements, ids, unsaved}
     for (const r of own || []) {
       if (!r || r.readOnly) continue;
-      const req = toRequestMeasurement(r, metadataFor && r.sopUid ? metadataFor(r.sopUid) : null);
+      const md = metadataFor && r.sopUid ? metadataFor(r.sopUid) : null;
+      const req = toRequestMeasurement(r, md);
       if (req && (!req.image || !req.image.rows || !req.image.columns) && isObj(r.imageFacts)) req.image = r.imageFacts;
       const reason = req ? skipOf(req) : "mpr";
       if (reason) {
@@ -412,9 +608,11 @@
       }
       if (!current.has(req.series)) current.set(req.series, { measurements: [], ids: new Set(), unsaved: 0 });
       const c = current.get(req.series);
+      const was = texts.get(textKey(r.id, tokenOf(r)));
+      if (!r.gsps || (was && req.label && !was.includes(plain(req.label)) && isCertain(r, md))) c.unsaved += 1;
+      putText(req, r, md);
       c.measurements.push(req);
       c.ids.add(String(r.id));
-      if (!r.gsps) c.unsaved += 1;
     }
     const stored = new Map(); // series -> {sops, ids, images}
     for (const o of storedOwn || []) {
@@ -466,9 +664,19 @@
     return ctx && typeof ctx.studyStore.getMeasurementStore === "function" ? ctx.studyStore.getMeasurementStore() : null;
   }
 
+  // Every saved measurement that has been on the page. It stays here when the user deletes or edits it: the object that has
+  // it doesn't bring the old one back.
+  const isReadBack = (of) => !!ctx && of.every(({ root, token }) => ctx.readBack.has(textKey(root, token)));
+
   function repaint() {
     const grid = ctx && ctx.grid;
-    DV.eachPane(grid && grid.controllers, "the measurements", (c) => typeof c._renderMeasurements === "function" && c._renderMeasurements());
+    const before = ctx ? ctx.readBack.size : 0;
+    for (const r of ctx ? studyRecords() : []) if (r.gsps) ctx.readBack.add(textKey(r.id, tokenOf(r)));
+    const isMore = !!ctx && ctx.readBack.size > before;
+    DV.eachPane(grid && grid.controllers, "the measurements", (c) => {
+      if (isMore && typeof c.redrawPresentationStateAnnotations === "function") c.redrawPresentationStateAnnotations();
+      if (typeof c._renderMeasurements === "function") c._renderMeasurements();
+    });
   }
 
   const ownRecords = () => {
@@ -521,6 +729,7 @@
   }
 
   function workspaceRecords() {
+    noteUnits(entryMetadata());
     const index = sopIndex(entryMetadata());
     const out = [];
     for (const r of ownRecords()) {
@@ -539,8 +748,12 @@
     for (const r of ownRecords()) if (!wanted.has(r.id)) s.remove(r.id, { silent: true });
     for (const m of list || []) {
       const there = s.get(m.id);
-      if (there && (there.readOnly || Versions.markToken(m) === tokenOf(there))) continue;
       const record = recordFromWorkspace(m, ctx.studyUid, { metadataFor: (sop) => index.get(sop) || null });
+      if (there && (there.readOnly || Versions.markToken(m) === tokenOf(there))) {
+        // The draft knows what the text was made from, an object of an earlier version doesn't.
+        if (record && record.told && record.told.made && there.told && there.told.text === record.told.text && !there.told.made) there.told = record.told;
+        continue;
+      }
       if (record && there) s.update(m.id, record, { silent: true });
       else if (record) s.add(record);
     }
@@ -575,7 +788,8 @@
 
   // The server's answer: which record is in which GSPS (an edited or deleted one is in none).
   // `owner` (lower-case user key), when given, is stamped on every record now in a GSPS: whose it is outlives a later edit.
-  function applyStored(map, owner) {
+  // told (toldIn), when given: what was written of them.
+  function applyStored(map, owner, told = new Map()) {
     const s = store();
     if (!s) return;
     const who = String(owner || "").toLowerCase();
@@ -583,12 +797,14 @@
       const sop = (map && map[r.id]) || null;
       if ((r.gsps || null) !== sop) s.update(r.id, { gsps: sop }, { silent: true });
       if (sop && who && r.owner !== who) s.update(r.id, { owner: who }, { silent: true });
+      if (sop && told.has(r.id) && told.get(r.id).of === tokenOf(r)) s.update(r.id, { told: told.get(r.id) }, { silent: true });
     }
     repaint();
   }
 
   // `me`'s stored measurements of the open study (storedLineage); more, notes: as there.
   function ownStored(metadata, me, { more, notes } = {}) {
+    noteUnits(metadata);
     const index = sopIndex(metadata);
     return storedLineage(metadata, String(me || "").toLowerCase(), {
       more,
@@ -660,9 +876,11 @@
       });
   }
 
-  function init({ studyUid, grid, studyStore } = {}) {
+  // source: the StudySource, whose contentOf says which content an image has.
+  function init({ studyUid, grid, studyStore, source } = {}) {
     if (ctx || !studyUid || !studyStore || !Measurements) return !!ctx;
-    ctx = { studyUid, grid, studyStore, restoring: false, removed: new Map() };
+    ctx = { studyUid, grid, studyStore, source, restoring: false, removed: new Map(), readBack: new Set(), units: new Map(), contents: new Map() };
+    noteUnits(entryMetadata());
     const s = store();
     if (s) {
       s.on((event, record) => {
@@ -703,6 +921,8 @@
     workspaceRecords,
     applyRecords,
     applyStored,
+    toldIn,
+    contentReplaced,
     replaceOwn,
     takeRemoved,
     ownStored,
@@ -710,6 +930,12 @@
     tokenOf,
     forget: (metadata) => isObj(metadata) && read.delete(metadata),
     hydrate,
+    savedIn,
+    ofWhich,
+    isReadBack,
+    rootOf: (id) => Versions.rootOf(id),
+    // fn() after any change of the store, its numbers too (they come when an image is drawn). -> ends it
+    onAny: (fn) => (store() ? store().onAny(fn) : () => {}),
     isActive: () => !!ctx,
   };
 });

@@ -5,7 +5,12 @@
 //     live     () -> whether the session it was made for is still there: after it, whatever is open then is not its own
 //     placeOf  (controller) -> the place it shows ({ study, series, sop, frame }), or null
 //
+//     open     (reference, signal, onMissing): onMissing(parts) is told, before open() answers, which parts of
+//              reference.view (saved-view.js) couldn't be restored, if any
+//
 // open() shows studies the reader can open here, no others: a reference that names another patient's finds nothing.
+import { createAnnotations } from "./annotation-values.js";
+import { inOrder, lacking, lackingSlide, missesVolume, placeName, readView, saveView } from "./saved-view.js";
 
 const isCount = (value) => Number.isInteger(value) && value >= 1;
 const isWindow = (w) => !!w && Number.isFinite(w.center) && Number.isFinite(w.width) && w.width > 0;
@@ -38,9 +43,52 @@ export function placeIn(DV, controller) {
   return { ...at, sop: (one && one.sopInstanceUID) || null };
 }
 
+const textOf = (value) => String(Array.isArray(value) ? (value[0] ?? "") : (value ?? "")).trim();
+
 export function createView({ DV, placeOf, live }) {
   const gridOf = () => (live() ? DV.viewportGrid : null);
   const allowed = (name) => DV.viewerConfig.allowed(name);
+
+  // How the pane shows it (saved-view.js). Of a plane, a volume or tiles the image is the one under it, which also says
+  // which part of a series that the viewer has split.
+  function viewOf(controller, place) {
+    const tiles = controller.tileMode && controller.tileMode.active ? controller.tileMode.grid : null;
+    const under = place.sop || !controller.isImageSelectionActive() ? null : controller.getSelectedImageInstance();
+    const many = !!under && DV.getFrameCountForInstance(under) > 1;
+    const slides = controller.slideViewport;
+    const header = DV.findInstanceMetadataInStudy(controller.studyEntry.metadata, place.series, place.sop || (under && under.sopInstanceUID));
+    return saveView({
+      ...place,
+      ...(under ? { sop: under.sopInstanceUID, frame: many ? controller.selectedFrameIndex + 1 : null } : {}),
+      view: tiles ? controller._tileCellView() : controller.getViewState(),
+      slide: slides && slides.active ? slides.getSlideView() : null,
+      tiles,
+      frameOfReference: header ? textOf(header.FrameOfReferenceUID) : null,
+    });
+  }
+
+  // Whether the kept plane, or the volume that the kept camera looked at, can't be seen in `series` of `entry` as it is now:
+  // it is in another frame of reference, where the place means nothing, or the volume is elsewhere.
+  function isGone(controller, entry, series, { view: { mpr, zoom }, frameOfReference }) {
+    if (!mpr || !mpr.basis) return false;
+    const images = DV.getSeriesImageInstances(series);
+    const headerOf = (uid, sop) => DV.findInstanceMetadataInStudy(entry.metadata, uid, sop);
+    const stated = new Set(images.map((i) => headerOf(i.seriesInstanceUID, i.sopInstanceUID)).map((h) => textOf(h && h.FrameOfReferenceUID)));
+    // (Of the study that is opened, which the pane may not have yet.)
+    const volume = controller.mprController.checkGeometry.call({ controller: { findInstanceMetadataBySop: headerOf } }, series);
+    if (!volume) return false; // no volume: the image is shown
+    if (stated.size !== 1 || !stated.has(frameOfReference || "")) return true;
+    if (!volume.extentHalfVectors) return false;
+    const { rowDir, colDir } = volume;
+    const depth = DV.mprNormalize(DV.mprCross(rowDir, colDir));
+    const thick = Number(textOf(headerOf(images[0].seriesInstanceUID, images[0].sopInstanceUID).SliceThickness)) || 0;
+    const halves = [...volume.extentHalfVectors, DV.mprScale(depth, Math.max(thick, 1) / 2)]; // to the outer slices' faces
+    const { width, height } = controller.getViewportSize();
+    const reach = (direction) => 2 * halves.reduce((sum, half) => sum + Math.abs(DV.mprDot(half, direction)), 0);
+    const fit = Math.max(reach(DV.mprNormalize(mpr.basis[0])) / width, reach(DV.mprNormalize(mpr.basis[1])) / height);
+    const perPixel = mpr.plane === "3d" ? (mpr.vr && mpr.vr.spacingMm) || fit : fit / Math.min(1, zoom);
+    return missesVolume(mpr, { center: volume.centerOriginHint, halves }, [width * perPixel, height * perPixel]);
+  }
 
   function state() {
     const grid = gridOf();
@@ -59,6 +107,7 @@ export function createView({ DV, placeOf, live }) {
       pane: grid.activeIndex,
       window: seen ? window : null,
       layout: grid.layout,
+      view: place ? viewOf(controller, place) : null,
     };
   }
 
@@ -73,8 +122,25 @@ export function createView({ DV, placeOf, live }) {
     return at;
   }
 
-  async function open(reference, signal) {
-    const { study, series, sop, frame, window, measurement } = reference || {};
+  // What a reference and the view in it name, or null when they name different things: a view is of its own image only.
+  function placeOfBoth(reference, saved, lacks) {
+    const place = {};
+    for (const name of ["study", "series", "sop", "frame"]) {
+      const [given, kept] = [reference[name], saved ? saved.place[name] : null];
+      if (given != null && kept != null && given !== kept) {
+        lacks.add(name === "sop" || name === "frame" ? "image" : name);
+        return null;
+      }
+      place[name] = given ?? kept ?? undefined;
+    }
+    if (!saved) return place;
+    // Nothing is guessed: without its study it would be looked for in the one that is open.
+    for (const name of ["study", "series"]) if (!place[name]) lacks.add(name);
+    return place.study && place.series ? place : null;
+  }
+
+  async function open(reference, signal, onMissing = () => {}) {
+    const { study, series, sop, frame, window, measurement, view } = reference || {};
     const grid = gridOf();
     if (!grid || !grid.activeController) return false;
     const wanted = () => gridOf() === grid && !(signal && signal.aborted);
@@ -83,30 +149,69 @@ export function createView({ DV, placeOf, live }) {
     if (measurement && globalThis.DVMeasurementSave.studyRecords().some((r) => r.id === measurement)) {
       return !!(await globalThis.DVFindingsPanel.open(measurement, wanted));
     }
+    const saved = view == null ? null : readView(view);
+    const lacks = saved ? saved.lacks : new Set();
+    const shown = await show(reference || {}, saved, lacks, wanted);
+    if (lacks.size && wanted()) onMissing(inOrder(lacks));
+    return shown;
+  }
+
+  async function show(reference, saved, lacks, wanted) {
+    const grid = gridOf();
+    const { window } = reference;
+    const place = placeOfBoth(reference, saved, lacks);
+    if (!place) return false;
+    const { study, series, sop, frame } = place;
     if (!study && !series && !sop) return false;
+    const none = (part) => {
+      if (saved) lacks.add(part);
+      return false;
+    };
     const uid = study || DV.getStudyUid();
-    if (uid !== DV.getStudyUid() && !grid.seriesPanel.panels.has(uid)) return false;
+    if (uid !== DV.getStudyUid() && !grid.seriesPanel.panels.has(uid)) return none("study");
 
     const controller = grid.activeController;
     const entry = await DV.studyStore.getOrLoadStudy(uid);
     const there = () => wanted() && !controller.destroyed && grid.activeController === controller;
     if (!there()) return false;
-    const index = seriesOf(entry, { series, sop, frame });
-    if (index < 0) return false;
+    let index = seriesOf(entry, place);
+    // A plane is of the whole series: without the image that was under it, it is the same plane.
+    const isWhole = !!saved && !!saved.view && !!saved.view.mpr;
+    if (index < 0 && isWhole) index = seriesOf(entry, { series });
+    if (index < 0) return none(seriesOf(entry, { series }) < 0 ? "series" : "image");
+    if (saved && saved.view && isGone(controller, entry, entry.seriesList[index], saved)) return none(placeName(saved.view.mpr));
     if (!controller.studyEntry || controller.studyEntry.studyInstanceUID !== uid) {
       await grid.activateSeriesInPane(grid.activeIndex, uid, index);
       if (!there() || !controller.studyEntry || controller.studyEntry.studyInstanceUID !== uid) return false;
     }
     const at = entry.seriesList[index];
     const ref = { study: uid, series: series || at.seriesInstanceUID };
-    if (sop) ref.sop = sop;
-    if (frame) ref.frame = frame;
-    if (window) ref.view = { window: { center: window.center, width: window.width } };
+    if (sop && seriesOf(entry, place) >= 0) ref.sop = sop;
+    if (ref.sop && frame) ref.frame = frame;
+    const asked = window ? { window: { center: window.center, width: window.width } } : null;
+    const how = saved && saved.view ? { ...saved.view, ...asked } : null;
+    if (how || asked) ref.view = how || asked;
+    if (saved && saved.slide) ref.slideView = saved.slide;
     // A grid of tiles has its own zoom and window.
     const untiled = controller._closeTileMode();
     const shown = await controller.applyViewState(ref, { byReader: true });
     if (untiled && !shown && gridOf() === grid && !controller.destroyed) controller._afterTileModeChange();
+    if (saved && there()) sayLacking(controller, saved, shown ? how : null, lacks);
     return !!shown;
+  }
+
+  function sayLacking(controller, saved, how, lacks) {
+    const slides = controller.slideViewport;
+    if (saved.slide) for (const part of lackingSlide(saved.slide, slides && slides.active ? slides.getSlideView() : null)) lacks.add(part);
+    if (controller.waitsForImage) lacks.add("image"); // the pane waits for it, and says so
+    if (!how) return;
+    const isPlane = controller.mprController && controller.mprController.active;
+    // The zoom and the rest of a plane are no image's.
+    if (how.mpr && !isPlane) {
+      controller.viewerImageState = { ...controller.viewerImageState, zoom: 1, panX: 0, panY: 0, rotation: 0, flipH: false, flipV: false };
+      controller.applyViewerImageState();
+    }
+    for (const part of lacking(how, controller.getViewState())) lacks.add(part);
   }
 
   // Whether the pane still shows what `place` names, and is not on its way to something else.
@@ -137,17 +242,8 @@ export function createView({ DV, placeOf, live }) {
     }
   }
 
-  const annotations = () =>
-    (live() ? globalThis.DVMeasurementSave.studyRecords() : []).map((r) => ({
-      id: r.id,
-      type: r.type,
-      study: r.studyUid,
-      series: r.seriesUid,
-      ...(r.sopUid && r.space !== "patient" ? { sop: r.sopUid } : {}),
-      ...(r.sopUid && r.space !== "patient" && r.frameCount > 1 ? { frame: r.frameIndex + 1 } : {}),
-      ...(r.text ? { text: r.text } : {}),
-      value: globalThis.DVMeasurements.describe(r).short,
-    }));
+  const summary = createAnnotations({ DV });
+  const annotations = () => (live() ? globalThis.DVMeasurementSave.studyRecords() : []).map(summary);
 
   const keyImages = () => {
     if (!live() || !allowed("keyImages")) return [];

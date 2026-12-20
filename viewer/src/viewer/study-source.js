@@ -32,6 +32,8 @@
  *                                    (src/viewer/study-arrival.js). instanceState: {state, error?,
  *                                    headed, local?}; headed false: what its metadata says isn't its current header;
  *                                    local: the viewer saved it, and the storage doesn't list it (yet)
+ *   contentOf(studyUid, sopUid)      optional (the storage source has it): what the host says of the instance's content, "" for
+ *                                    nothing; a saved measurement keeps it with its mean (measurement-save.js)
  *   seriesContent(studyUid, seriesUid)  optional (the storage source has it): Map(sop -> what the host says of its content);
  *                                    a kept registration whose images were replaced or removed since says so
  *                                    (registration-controller.js)

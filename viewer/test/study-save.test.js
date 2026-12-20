@@ -75,7 +75,549 @@ test("planSeriesSave: unsaved -> in plan; saved with the same ids -> empty; a st
   v.close();
 });
 
+test("planSeriesSave: a saved record that reads otherwise now is a change, once that can be told", async () => {
+  const v = await viewer();
+  const { MS } = v;
+  const ser = SER();
+  const sop = SOP();
+  const index = MS.sopIndex(v.entry.metadata);
+  const metadataFor = (s) => index.get(s) || null;
+  const stats = { mean: 50, sd: 1, min: 0, max: 90, n: 4 };
+  const line = { ...v.add({ id: "a", sop: sop.ct1, series: ser.ct }), gsps: "9.9.1" };
+  const region = { ...line, id: "r", type: "rect", stats };
+  const labelOf = (r) => MS.toRequestMeasurement(r, metadataFor(r.sopUid)).label;
+  const pending = (r, label, more = [], given = metadataFor) => {
+    const texts = [label, ...more].map((text) => [`${r.id}\n${MS.tokenOf(r)}`, text]);
+    return MS.planSeriesSave([r], [{ sop: "9.9.1", save: "s", series: ser.ct, ids: [r.id], images: [], texts }], { metadataFor: given }).pending;
+  };
+  assert.match(labelOf(region), /mean 50\.0+ HU$/);
+  assert.equal(pending(region, labelOf(region)), 0);
+  assert.equal(pending(region, labelOf(region).replace(" HU", "")), 1);
+  assert.equal(pending(region, "other", [labelOf(region)]), 0, "another object of the save has it right");
+  assert.equal(pending(line, "9.9 mm"), 1, "a length needs no numbers of the image");
+  for (const unknown of [{ stats: null }, { stats: { ...stats, approximate: true } }, { outdated: true }]) assert.equal(pending({ ...region, ...unknown }, "other"), 0, JSON.stringify(unknown));
+  const { image } = MS.toRequestMeasurement(line, metadataFor(line.sopUid));
+  assert.equal(pending({ ...line, imageFacts: image }, "9.9 mm", [], () => null), 0, "its image isn't here");
+  const { studyArrival } = globalThis.DV;
+  globalThis.DV.studyArrival = { isBehind: () => true };
+  try {
+    assert.equal(pending(region, "other"), 0, "its header is read again");
+  } finally {
+    globalThis.DV.studyArrival = studyArrival;
+  }
+  v.close();
+});
+
+test("what is written of a record whose numbers can't be told: the text that it came with, as long as all it was made from is the same", async () => {
+  const v = await viewer();
+  const { MS } = v;
+  const index = MS.sopIndex(v.entry.metadata);
+  const stats = { mean: 50, sd: 1, min: 0, max: 90, n: 4 };
+  const of = (r) => ({ ...r, told: { of: MS.tokenOf(r), text: "its own, mean 7.0 HU" } });
+  const r = of({ ...v.add({ id: "r", type: "rect", sop: SOP().ct1, series: SER().ct }), gsps: null });
+  const header = index.get(r.sopUid);
+  const { image } = MS.toRequestMeasurement(r, header);
+  // A save and a draft write the same.
+  const written = (record, md = header) => {
+    const { plan } = MS.planSeriesSave([{ ...record, imageFacts: image }], [], { metadataFor: () => md });
+    const [{ label }] = Object.values(plan)[0].measurements;
+    assert.equal(MS.toWorkspaceRecord(record, md).label, label);
+    return label;
+  };
+  const { told } = r;
+  const AREA = "16.0 mm²";
+  const KEPT = told.text;
+  const now = written({ ...r, stats });
+  assert.match(now, /mean 50\.0+ HU$/);
+  assert.equal(written(r), KEPT);
+  assert.equal(written({ ...r, stats: { ...stats, approximate: true } }), KEPT);
+  assert.equal(written(r, null), KEPT, "its header isn't here");
+  assert.equal(written({ ...r, stats }, { ...header, Modality: undefined }), KEPT, "nor all of it");
+  assert.equal(written(r, { ...header, Modality: "PT" }), KEPT, "nor what its values are");
+  assert.equal(written({ ...r, told: { ...told, of: "x" } }), AREA, "it is another measurement now");
+  for (const changed of [{ outdated: true }, { outdated: true, stats }]) assert.equal(written({ ...r, ...changed }), AREA);
+  assert.equal(written({ ...r, outdated: true }, null), AREA);
+  assert.equal(written({ ...r, outdated: true, stats, told: undefined }), AREA);
+  // What the text was made with.
+  for (const made of [{ factor: 2, unit: "HU" }, { factor: 1, unit: "" }]) assert.equal(written({ ...r, told: { ...told, made } }), AREA, JSON.stringify(made));
+  assert.equal(written({ ...r, told: { ...told, made: { factor: 1, unit: "HU" } } }), KEPT);
+  // Where that isn't known: the unit that it says.
+  for (const text of ["x, mean 7.0", "x, mean 7.0 Bq/ml"]) assert.equal(written({ ...r, told: { ...told, text } }), AREA, text);
+  assert.equal(written({ ...r, told: { ...told, text: "no number" } }), "no number");
+  // The source has another header that isn't read yet.
+  const { studyArrival } = globalThis.DV;
+  let isCorrected = false;
+  globalThis.DV.studyArrival = { isBehind: () => true, isCorrected: () => isCorrected };
+  try {
+    assert.equal(written(r), KEPT);
+    isCorrected = true;
+    assert.equal(written(r), AREA);
+  } finally {
+    globalThis.DV.studyArrival = studyArrival;
+  }
+  v.close();
+});
+
 // ---- the controller -----------------------------------------------------------------------------------------------
+
+// The regions of three sessions, each with the objects and the draft that the ones before it left. A region has numbers
+// only once its image has been shown.
+const STATS = (mean) => ({ stats: { mean, sd: 1, min: 0, max: 90, n: 4 }, statsState: "ok" });
+const look = (v, id, mean) => v.store.update(id, STATS(mean), { silent: true });
+const textsOf = (v) => Object.fromEntries(recordsOfObj(v.sink.calls.at(-1).objects[0]).measurements.map((m) => [m.id, m.label]));
+
+test("over three sessions: a region whose image isn't shown keeps its saved mean, and looking at it later is no change", async () => {
+  const { ct: series } = SER();
+  const { ct1, ct2 } = SOP();
+  let v = await viewer();
+  v.add({ id: "one", type: "rect", sop: ct1, series });
+  v.add({ id: "two", type: "rect", sop: ct2, series });
+  look(v, "one", 10);
+  look(v, "two", 20);
+  await v.SS.save();
+  const first = textsOf(v);
+  assert.match(first.two, /mean 20\.0+ HU$/);
+  const objects = [...v.sink.calls[0].objects];
+  v.close();
+
+  for (const [size, mean] of [[5, 10], [6, 11]]) {
+    v = await viewer({ preload: objects });
+    assert.equal(v.SS.state().dirty.measurements, 0);
+    look(v, "one", mean);
+    assert.equal(v.SS.state().dirty.measurements, 0);
+    v.store.update("one", { points: [[1, 1], [size, size]], stats: null });
+    look(v, "one", mean + 1);
+    assert.equal(v.SS.state().dirty.measurements, 1);
+    await v.SS.save();
+    assert.match(textsOf(v).one, new RegExp(`mean ${mean + 1}\\.0+ HU$`));
+    assert.equal(textsOf(v).two, first.two);
+    assert.equal(v.SS.state().dirty.measurements, 0);
+    look(v, "two", 20);
+    assert.equal(v.SS.state().dirty.measurements, 0);
+    objects.push(...v.sink.calls[0].objects);
+    v.close();
+  }
+  v = await viewer({ preload: objects });
+  look(v, "one", 12);
+  look(v, "two", 20);
+  assert.equal(v.SS.state().dirty.measurements, 0);
+  v.close();
+});
+
+test("a region that only a draft has keeps its mean until its image is shown, in the next draft and in a save", async () => {
+  const { ct: series } = SER();
+  let v = await viewer();
+  v.add({ id: "r", type: "rect", sop: SOP().ct1, series });
+  look(v, "r", 10);
+  let records = v.MS.workspaceRecords();
+  assert.match(records[0].label, /mean 10\.0+ HU$/);
+  const [{ label }] = records;
+  v.close();
+  for (let i = 0; i < 2; i++) {
+    v = await viewer();
+    v.store.add(v.MS.recordFromWorkspace(records[0], v.entry.metadata.series[0].instances[0].StudyInstanceUID));
+    records = v.MS.workspaceRecords();
+    assert.equal(records[0].label, label);
+    v.close();
+  }
+  v = await viewer();
+  v.store.add(v.MS.recordFromWorkspace(records[0], v.entry.metadata.series[0].instances[0].StudyInstanceUID));
+  await v.SS.save();
+  assert.equal(textsOf(v).r, label);
+  look(v, "r", 10);
+  assert.equal(v.SS.state().dirty.measurements, 0);
+  v.close();
+});
+
+test("a region is measured of the points that are saved: opened again it reads the same", async () => {
+  const { ct: series } = SER();
+  const drawn = [[1.50004, 1.50004], [5.49996, 5.49996]]; // rounded, its edges are on pixel centres
+  const image = { imageWidth: 32, imageHeight: 32, texWidth: 32, texHeight: 32 };
+  const pixels = (points) => JSON.stringify(globalThis.DVMeasurements.sampleImageRoi("rect", points, { ...image, read: (x, y, w, h) => Array.from({ length: w * h }, (_, i) => (x + (i % w)) * (y + Math.floor(i / w))) }));
+  let v = await viewer();
+  v.add({ id: "r", type: "rect", sop: SOP().ct1, series, points: drawn });
+  const measured = pixels(v.record("r").points);
+  assert.notEqual(measured, pixels(drawn));
+  await v.SS.save();
+  const { objects } = v.sink.calls[0];
+  v.store.update("r", { points: drawn.map(([x, y]) => [x + 1, y]) });
+  assert.deepEqual(v.record("r").points, [[2.5, 1.5], [6.5, 5.5]], "an edit too");
+  v.close();
+  v = await viewer({ preload: objects });
+  assert.equal(pixels(v.record("r").points), measured);
+  const plane = [[0.12345, 1, 2], [3, 4, 5]];
+  assert.deepEqual(v.store.add({ type: "length", space: "patient", points: plane }).points, plane);
+  v.close();
+});
+
+// The CT series as a PET one, with what `pet` says now.
+const PET = { weight: "50", units: "BQML", modality: "PT" };
+const asPet = (pet) => (metadata) => ({
+  ...metadata,
+  series: metadata.series.map((s) => ({
+    ...s,
+    instances: s.instances.map((i) => (i.SeriesInstanceUID !== SER().ct && s.seriesInstanceUID !== SER().ct ? i : {
+      ...i, Modality: pet.modality, Units: pet.units, PatientWeight: pet.weight, DecayCorrection: "ADMIN",
+      RadiopharmaceuticalInformationSequence: [{ RadionuclideTotalDose: "1000000" }],
+    })),
+  })),
+});
+const without = (text) => text.split(", mean")[0];
+
+// Regions on two images of a PET series, the second one's image not shown since the study, or the draft, was opened: "saved"
+// (in an object), "draft" (nowhere else). correct(changes): the header is another one now.
+async function twoRegions(where) {
+  const pet = { ...PET };
+  const regions = (v) => {
+    v.add({ id: "one", type: "rect", sop: SOP().ct1, series: SER().ct });
+    v.add({ id: "two", type: "rect", sop: SOP().ct2, series: SER().ct });
+    look(v, "one", 25);
+    look(v, "two", 50);
+  };
+  let v = await viewer({ patch: asPet(pet) });
+  regions(v);
+  const texts = Object.fromEntries(v.MS.workspaceRecords().map((m) => [m.id, m.label]));
+  assert.match(texts.two, /mean 2\.50 SUVbw$/);
+  const opts = { patch: asPet(pet) };
+  if (where === "saved") {
+    await v.SS.save();
+    opts.preload = v.sink.calls[0].objects;
+  } else {
+    await v.SS.flushDraft();
+    opts.sink = K.fakeSink({ draft: JSON.parse(JSON.stringify(v.sink.draft)) });
+  }
+  v.close();
+  v = await viewer(opts);
+  assert.deepEqual([v.record("one").stats, v.record("two").stats], [null, null]);
+  look(v, "one", 25);
+  const correct = async (changes) => {
+    Object.assign(pet, changes);
+    await v.studyStore.reloadStudyMetadata();
+  };
+  return { v, texts, correct, unsaved: () => v.SS.state().dirty.measurements, drafted: () => v.MS.workspaceRecords().find((m) => m.id === "two").label };
+}
+// Its image is replaced: what viewer-main.js does then.
+const replaced = (v, id) => {
+  v.MS.contentReplaced(new Set([v.record(id).sopUid]));
+  v.store.update(id, { stats: null, statsSig: null, statsState: null, outdated: true }, { silent: true });
+};
+const editOne = (v) => {
+  v.store.update("one", { points: [[1, 1], [5, 5]] });
+  look(v, "one", 25);
+};
+
+for (const where of ["saved", "draft"]) {
+  test(`an image is replaced while another one is shown (${where}): the region on it is written without the old number`, async () => {
+    const { v, texts, unsaved, drafted } = await twoRegions(where);
+    assert.equal(drafted(), texts.two);
+    replaced(v, "two");
+    assert.equal(drafted(), without(texts.two));
+    // Seen again, with loss: the old number doesn't come back.
+    v.store.update("two", { outdated: false, stats: { ...STATS(100).stats, approximate: true } }, { silent: true });
+    assert.equal(drafted(), without(texts.two));
+    editOne(v);
+    await v.SS.save();
+    assert.equal(textsOf(v).two, without(texts.two));
+    assert.equal(unsaved(), 0);
+    look(v, "two", 100);
+    assert.equal(unsaved(), 1);
+    await v.SS.save();
+    assert.match(textsOf(v).two, /mean 5\.00 SUVbw$/);
+    assert.equal(unsaved(), 0);
+    v.close();
+  });
+
+  for (const [what, changes] of [["weight", { weight: "100" }], ["Modality", { modality: "CT" }], ["Units", { units: "CNTS" }]]) {
+    test(`a corrected ${what} (${where}): the region on an image that isn't shown is written without the number of before`, async () => {
+      const { v, texts, correct, unsaved, drafted } = await twoRegions(where);
+      await correct(changes);
+      assert.equal(drafted(), without(texts.two));
+      if (where === "saved") assert.equal(unsaved(), 1, "only the region whose image is shown");
+      await v.SS.save();
+      const said = textsOf(v);
+      assert.equal(said.two, without(texts.two));
+      assert.notEqual(said.one, texts.one);
+      assert.match(said.one, /mean/);
+      assert.equal(unsaved(), 0);
+      look(v, "two", 50);
+      assert.equal(unsaved(), 1);
+      await v.SS.save();
+      assert.notEqual(textsOf(v).two, texts.two);
+      assert.match(textsOf(v).two, /mean/);
+      assert.equal(unsaved(), 0);
+      v.close();
+    });
+  }
+}
+
+test("a header that comes after the study was opened is no correction", async () => {
+  const pet = { ...PET };
+  let v = await viewer({ patch: asPet(pet) });
+  v.add({ id: "r", type: "rect", sop: SOP().ct1, series: SER().ct });
+  look(v, "r", 50);
+  await v.SS.save();
+  const [{ label }] = v.MS.workspaceRecords();
+  const preload = v.sink.calls[0].objects;
+  v.close();
+  pet.modality = undefined;
+  v = await viewer({ patch: asPet(pet), preload });
+  const drafted = () => v.MS.workspaceRecords()[0].label;
+  assert.equal(drafted(), label);
+  pet.modality = "PT";
+  await v.studyStore.reloadStudyMetadata();
+  assert.equal(drafted(), label);
+  pet.weight = "100";
+  await v.studyStore.reloadStudyMetadata();
+  assert.equal(drafted(), without(label));
+  v.close();
+});
+
+test("a PET whose file has no Units: the exact mean of the shown image is saved, also over a lossy one", async () => {
+  const pet = { ...PET, units: undefined };
+  const v = await viewer({ patch: asPet(pet) });
+  v.add({ id: "r", type: "rect", sop: SOP().ct1, series: SER().ct });
+  await v.SS.save();
+  assert.equal(textsOf(v).r, "16.0 mm²");
+  const unsaved = () => v.SS.state().dirty.measurements;
+  look(v, "r", 50);
+  assert.equal(unsaved(), 1);
+  await v.SS.save();
+  assert.match(textsOf(v).r, /mean 50\.0+$/);
+  assert.deepEqual(recordsOfObj(v.sink.calls.at(-1).objects[0]).measurements[0].made, { factor: 1, unit: "" });
+  assert.equal(unsaved(), 0);
+  // Saved while the numbers were lossy, then exact ones.
+  v.store.update("r", { points: [[1, 1], [6, 6]] });
+  v.store.update("r", { stats: { ...STATS(47).stats, approximate: true }, statsState: "ok" }, { silent: true });
+  await v.SS.save();
+  assert.match(textsOf(v).r, /mean 47\.0+$/);
+  look(v, "r", 50);
+  assert.equal(unsaved(), 1);
+  await v.SS.save();
+  assert.match(textsOf(v).r, /mean 50\.0+$/);
+  assert.equal(unsaved(), 0);
+  v.close();
+});
+
+test("whether a header is all there is the source's to say, where it can: one without Units can be, one with them needn't be", async () => {
+  const pet = { ...PET };
+  const v = await viewer({ patch: asPet(pet) });
+  v.add({ id: "r", type: "rect", sop: SOP().ct1, series: SER().ct });
+  look(v, "r", 50);
+  await v.SS.save();
+  const label = textsOf(v).r;
+  v.store.update("r", { stats: null }, { silent: true });
+  const drafted = () => v.MS.workspaceRecords()[0].label;
+  let headed;
+  v.source.instanceState = () => ({ state: "complete", headed });
+  for (const changes of [{ units: undefined }, { weight: "100" }]) {
+    Object.assign(pet, PET, changes);
+    await v.studyStore.reloadStudyMetadata();
+    headed = false;
+    assert.equal(drafted(), label, JSON.stringify(changes));
+    headed = true;
+    assert.equal(drafted(), without(label), JSON.stringify(changes));
+    const { studyArrival } = globalThis.DV;
+    globalThis.DV.studyArrival = { isBehind: () => true, isCorrected: () => false };
+    try {
+      assert.equal(drafted(), label, "it is here, but not in the study's metadata yet");
+    } finally {
+      globalThis.DV.studyArrival = studyArrival;
+    }
+  }
+  v.close();
+});
+
+// Saved objects with other measurement records in them.
+const altered = (objects, alter) => objects.map((o) => {
+  const dataset = structuredClone(o.dataset);
+  const json = JSON.parse(dataset["00992010"].Value[0]);
+  json.measurements.forEach(alter);
+  dataset["00992010"].Value[0] = JSON.stringify(json);
+  return { ...o, dataset, bytes: DVObjects.encodeObject({ ...o, dataset }).bytes };
+});
+
+// The study is closed and opened again (in a later session), with what its first session left: a saved region or a draft.
+async function closedAndOpened({ where = "saved", pet = { ...PET }, contents, between, alter = () => {} }) {
+  let v = await viewer({ patch: asPet(pet), contents });
+  v.add({ id: "r", type: "rect", sop: SOP().ct1, series: SER().ct });
+  v.add({ id: "other", sop: SOP().ct2, series: SER().ct });
+  look(v, "r", 50);
+  const { label } = v.MS.workspaceRecords().find((m) => m.id === "r");
+  assert.match(label, /mean 2\.50 SUVbw$/);
+  let opts;
+  if (where === "saved") {
+    await v.SS.save();
+    opts = { preload: altered(v.sink.calls[0].objects, alter) };
+  } else {
+    await v.SS.flushDraft();
+    opts = { sink: K.fakeSink({ draft: JSON.parse(JSON.stringify(v.sink.draft)) }) };
+  }
+  v.close();
+  between({ pet, contents });
+  v = await viewer({ patch: asPet(pet), contents, ...opts });
+  v.store.update("other", { points: [[1, 1], [5, 5]] });
+  await v.SS.save();
+  return { v, label, written: textsOf(v).r };
+}
+const marks = () => new Map([[SOP().ct1, "a1"], [SOP().ct2, "b1"]]);
+
+for (const where of ["saved", "draft"]) {
+  test(`what changed while the study was closed (${where}): the old number isn't written again`, async () => {
+    const between = {
+      "a weight": ({ pet }) => (pet.weight = "100"),
+      "a unit": ({ pet }) => (pet.units = "CNTS"),
+      "an image": ({ contents }) => contents.set(SOP().ct1, "a2"),
+    };
+    for (const [what, change] of Object.entries(between)) {
+      const { v, label, written } = await closedAndOpened({ where, contents: marks(), between: change });
+      assert.equal(written, without(label), what);
+      assert.equal(v.SS.state().dirty.measurements, 0);
+      look(v, "r", 60);
+      assert.equal(v.SS.state().dirty.measurements, 1, what);
+      v.close();
+    }
+    for (const contents of [marks(), undefined]) {
+      const { v, label, written } = await closedAndOpened({ where, contents, between: () => {} });
+      assert.equal(written, label);
+      v.close();
+    }
+    // A source that had marks and has none now, or the other image's: nothing is said against it.
+    for (const change of [({ contents }) => contents.clear(), ({ contents }) => contents.set(SOP().ct2, "b2")]) {
+      const { v, label, written } = await closedAndOpened({ where, contents: marks(), between: change });
+      assert.equal(written, label);
+      v.close();
+    }
+  });
+}
+
+test("what a mean was made from is in the saved object, and only with a mean", async () => {
+  const { v } = await closedAndOpened({ contents: marks(), between: () => {} });
+  const [r, other] = ["r", "other"].map((id) => recordsOfObj(v.sink.calls.at(-1).objects[0]).measurements.find((m) => m.id === id));
+  assert.deepEqual(r.made, { factor: 0.05, unit: "SUVbw", content: "a1" });
+  assert.equal("made" in other, false);
+  v.close();
+});
+
+test("an object of an earlier version, or with something else in that place, is treated as one that doesn't say it", async () => {
+  for (const made of [undefined, null, "x", {}, { factor: "0.05", unit: "SUVbw" }, { factor: 0.05 }]) {
+    const alter = (m) => {
+      if (m.id === "r") m.made = made;
+    };
+    const { v, label, written } = await closedAndOpened({ alter, contents: marks(), between: ({ pet }) => (pet.weight = "100") });
+    assert.equal(written, label, JSON.stringify(made));
+    v.close();
+  }
+});
+
+test("a label or a text that isn't text counts as absent: the rest is drafted and saved", async () => {
+  for (const junk of [5, { a: 1 }, ["x"], true]) {
+    for (const name of ["label", "text"]) {
+      const alter = (m) => {
+        if (m.id === "r") m[name] = junk;
+      };
+      const { v, label, written: text } = await closedAndOpened({ alter, between: () => {} });
+      const what = `${name} ${JSON.stringify(junk)}`;
+      assert.equal(text, name === "text" ? label : without(label), what);
+      assert.equal(v.record("r").text, "", what);
+      assert.equal(v.SS.state().dirty.measurements, 0, what);
+      const { length } = v.sink.calls;
+      v.add({ id: "new", sop: SOP().ct2, series: SER().ct });
+      assert.equal(v.SS.state().dirty.measurements, 1, what);
+      await v.SS.flushDraft();
+      assert.ok(entryOf(v.sink.draft, "ana").parts.measurements, what);
+      await v.SS.save();
+      assert.equal(v.sink.calls.length, length + 1, what);
+      const written = recordsOfObj(v.sink.calls.at(-1).objects[0]).measurements;
+      assert.deepEqual(written.map((m) => m.id).sort(), ["new", "other", "r"], what);
+      for (const m of written) for (const key of ["label", "text"]) assert.ok(m[key] === undefined || typeof m[key] === "string", what);
+      v.close();
+    }
+  }
+});
+
+test("a factor that differs by its rounding only is the same one", async () => {
+  for (const [weight, isSame] of [["50.0", true], ["50.00001", true], ["50.001", false]]) {
+    const { v, label, written } = await closedAndOpened({ between: ({ pet }) => (pet.weight = weight) });
+    assert.equal(written, isSame ? label : without(label), weight);
+    v.close();
+  }
+});
+
+test("what a later viewer wrote beside a measurement is kept as long as the measurement and its text are", async () => {
+  const later = { v: 9, list: [1] };
+  const alter = (m) => Object.assign(m, { later });
+  const recordOf = (v, id) => recordsOfObj(v.sink.calls.at(-1).objects[0]).measurements.find((m) => m.id === id);
+  let { v } = await closedAndOpened({ alter, between: () => {} });
+  assert.deepEqual(recordOf(v, "r").later, later);
+  assert.equal("later" in recordOf(v, "other"), false, "edited");
+  // Also over a draft, and a second save.
+  assert.deepEqual(v.MS.workspaceRecords().find((m) => m.id === "r").more, { later });
+  v.store.update("other", { points: [[1, 1], [6, 6]] });
+  await v.SS.save();
+  assert.deepEqual(recordOf(v, "r").later, later);
+  // A record that comes from the draft alone.
+  await v.SS.flushDraft();
+  v.store.update("other", { points: [[1, 1], [7, 7]] });
+  await v.SS.flushDraft();
+  const draft = JSON.parse(JSON.stringify(v.sink.draft));
+  v.close();
+  v = await viewer({ patch: asPet(PET), sink: K.fakeSink({ draft }) });
+  await v.SS.save();
+  assert.deepEqual(recordOf(v, "r").later, later);
+  assert.equal("more" in recordOf(v, "r"), false);
+  v.close();
+  ({ v } = await closedAndOpened({ alter, between: ({ pet }) => (pet.weight = "100") }));
+  assert.equal("later" in recordOf(v, "r"), false, "its text is another one");
+  v.close();
+});
+
+test("what the mean was made with goes on over a save, a draft of a later session and back to the saved record", async () => {
+  const pet = { ...PET };
+  let v = await viewer({ patch: asPet(pet) });
+  v.add({ id: "r", type: "rect", sop: SOP().ct1, series: SER().ct });
+  look(v, "r", 50);
+  await v.SS.save();
+  const label = textsOf(v).r;
+  const preload = v.sink.calls[0].objects;
+  v.store.update("r", { stats: null }, { silent: true });
+  assert.equal(v.MS.workspaceRecords()[0].label, label, "kept after the save that wrote it");
+  v.add({ id: "more", sop: SOP().ct2, series: SER().ct }); // for which there is a draft
+  let sink;
+  const again = async () => {
+    await v.SS.flushDraft();
+    sink = K.fakeSink({ draft: JSON.parse(JSON.stringify(v.sink.draft)) });
+    v.close();
+    v = await viewer({ patch: asPet(pet), preload, sink });
+    return v.MS.workspaceRecords().find((m) => m.id === "r").label;
+  };
+  assert.equal(await again(), label);
+  assert.equal(await again(), label);
+  pet.weight = "100";
+  assert.equal(await again(), without(label));
+  v.close();
+  // The record is there from its object, which is of an earlier version, and the draft comes later.
+  v = await viewer({ patch: asPet(pet), preload: altered(preload, (m) => delete m.made) });
+  const [record] = v.MS.workspaceRecords();
+  assert.equal(record.label, label);
+  v.MS.applyRecords([{ ...record, made: { factor: 0.05, unit: "SUVbw" } }]);
+  assert.equal(v.MS.workspaceRecords()[0].label, without(label));
+  v.close();
+});
+
+test("a text that differs in (detector) alone is no change, another length is", async () => {
+  const v = await viewer();
+  const r = { ...v.add({ id: "r", sop: SOP().ct1, series: SER().ct }), gsps: "9.9.1" };
+  r.cal = { ...r.cal, detector: true };
+  const index = v.MS.sopIndex(v.entry.metadata);
+  const metadataFor = (sop) => ({ ...index.get(sop), Modality: "DX", PixelSpacing: undefined, ImagerPixelSpacing: ["0.5", "0.5"] });
+  const { label } = v.MS.toRequestMeasurement(r, metadataFor(r.sopUid));
+  assert.match(label, / \(detector\)$/);
+  const pending = (text) => v.MS.planSeriesSave([r], [{ sop: "9.9.1", save: "s", series: r.seriesUid, ids: ["r"], images: [], texts: [[`r\n${v.MS.tokenOf(r)}`, text]] }], { metadataFor }).pending;
+  assert.equal(pending(label), 0);
+  assert.equal(pending(label.replace(" (detector)", "")), 0);
+  assert.equal(pending("9.9 mm"), 1);
+  v.close();
+});
 
 test("save stores one GSPS per series, adds it to the source, and the records come back saved and editable", async () => {
   const v = await viewer();
@@ -6266,4 +6808,85 @@ test("what the next save replaces makes Save possible: two saves of the key imag
   const w = await openWith([...one, ...two, made]);
   assert.deepEqual([w.SS.state().dirty, w.status.filter((t) => /key images/.test(t))], [CLEAN, []]);
   w.close();
+});
+
+// ---- a part whose changes can't be worked out ----
+
+const broken = (v, name, { dirty = true, build = false } = {}) => {
+  const part = { name, dirty: () => ({ savable: 1 }), build: () => ({ objects: [] }), draft: () => ({}), restore() {} };
+  const fail = () => { throw new TypeError("x is not a function"); };
+  v.SS.register({ ...part, ...(dirty ? { dirty: fail } : {}), ...(build ? { build: fail } : {}) });
+};
+
+for (const [name, noun] of [["measurements", "measurements"], ["keyImages", "key images"], ["report", "report"]]) {
+  test(`the ${noun} part can't say what changed: it counts as unsaved, the question comes, and a save says it and saves the rest`, async () => {
+    const v = await withParts();
+    assert.equal(v.SS.unsavedText(), "");
+    broken(v, name);
+    const st = v.SS.state();
+    assert.equal(Number(st.dirty[name]), 1);
+    assert.equal(st.unsavable, 1);
+    const asked = `What changed in your ${noun} can't be worked out: leaving loses it, as it can't be saved or kept as a draft.`;
+    for (const onlyLost of [true, false]) assert.equal(v.SS.unsavedText({ onlyLost }), asked);
+    const said = `Your ${noun} could not be saved, as the viewer can't tell what changed there`;
+    // Nothing else to save.
+    let result = await v.SS.save();
+    assert.equal(v.SS.state().status, said);
+    assert.deepEqual(result.skipped, [{ part: name, reason: "unknown", text: said }]);
+    assert.deepEqual([v.SS.state().lastError.kind, v.SS.state().lastError.error.message], [name, "x is not a function"]);
+    // The other parts.
+    if (name === "measurements") v.ki.setItems([kiRef(SOP().ct1, SER().ct)]);
+    else v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+    v.SS.changed();
+    assert.equal(v.SS.unsavedText({ onlyLost: true }), asked);
+    assert.equal(v.SS.unsavedText(), `1 change isn't saved. A draft keeps it for the next time the study is opened. ${asked}`);
+    result = await v.SS.save();
+    assert.equal(v.sink.calls.length, 1);
+    assert.deepEqual(result.skipped.map((s) => s.part), [name]);
+    assert.match(v.SS.state().status, new RegExp(`; ${said}$`));
+    assert.equal(v.SS.state().lastError.kind, name);
+    assert.equal(Number(v.SS.state().dirty[name]), 1, "still unsaved");
+    assert.equal(v.SS.unsavedText(), asked);
+    v.close();
+  });
+
+  test(`the ${noun} part can't be built: it stays unsaved, a save says it and saves the rest`, async () => {
+    const v = await withParts();
+    broken(v, name, { dirty: false, build: true });
+    const said = `Your ${noun} could not be saved (x is not a function)`;
+    await v.SS.save();
+    assert.equal(v.SS.state().status, said);
+    if (name === "measurements") v.ki.setItems([kiRef(SOP().ct1, SER().ct)]);
+    else v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+    await v.SS.save();
+    assert.equal(v.sink.calls.length, 1);
+    assert.match(v.SS.state().status, new RegExp(`; ${said.replace(/[()]/g, "\\$&")}$`));
+    assert.equal(Number(v.SS.state().dirty[name]), 1);
+    assert.equal(v.SS.state().lastError.kind, name);
+    v.close();
+  });
+}
+
+test("a part of another name that can't say what changed counts too", async () => {
+  const v = await withParts();
+  broken(v, "other");
+  assert.match(v.SS.unsavedText({ onlyLost: true }), /^What changed in your other work can't be worked out: leaving loses it/);
+  await v.SS.save();
+  assert.match(v.SS.state().status, /^Your other work could not be saved/);
+  v.close();
+});
+
+test("another user while the measurements can't say what changed: they stay on the page, under their user's name", async () => {
+  const o = hostViewerOpts("Ana Lee");
+  const v = await viewer({ sink: o.sink, identity: o.identity, identityApi: o.identityApi });
+  await tick(20);
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  broken(v, "measurements");
+  o.name = "Bo";
+  await v.studyStore.reloadStudyMetadata();
+  await tick(20);
+  assert.equal(v.SS.user(), "bo");
+  assert.equal(v.record("a").readOnly, true);
+  assert.match(v.SS.state().status, /Ana Lee's unsaved measurements could not be kept as a draft/);
+  v.close();
 });

@@ -86,7 +86,8 @@ session.contract             // "1.1"
   answers it with a change of that instance; with no answer in 30 s it is failed again. A storage that says "1.0" isn't
   asked. `session.openStudy` (§7) came. With it `session.close()`, as `openStudy`, asks the reader for work that would be lost
   (§10.1), where before it asked only for an extension's objection; work that a draft keeps is written without a question. A
-  host that closes for reasons of its own passes `{ ask: false }`.
+  host that closes for reasons of its own passes `{ ask: false }`. An extension's (§9.3) `view.state().view` and
+  `view.open({ view }, { onMissing })`, what `annotations.list()` says beside `value`, and `on` came, with `"study-opened"`.
 - 1.0: never published. Everything not listed under 1.1 was already in it.
 
 ## 3. Storage
@@ -178,6 +179,8 @@ interface StudyChanges {
   existing `reloadStudyMetadata` path, with its series remap.
 - An instance whose `content` changed has new bytes: drop what was decoded from the old ones. One whose `headerContent` changed has
   corrected attributes: read its header again, and update the patient details in every window.
+- The viewer keeps `content` inside the objects that it saves (with a measurement, as what it was made from), and those leave the
+  host: it must name no path, person or place.
 - Bytes that were once called `complete` under a `content` never differ. A host that finds complete bytes wrong gives the right
   ones another `content`, or drops every prepared asset that names the instance (5.3).
 - What was decoded from a `partial` instance is decoded again, or dropped, once the instance is `complete`: a damaged part may have
@@ -524,8 +527,11 @@ interface PaneState { study?: string; series?: string; sop?: string; frame?: num
   `content`: `prepared` from a prepared asset, `source` decoded from the file, and `waited` those of either that were to be shown
   or were asked for before their bytes were there.
 - `first-image` and `layout-ready` are told once for each opening; `layout-ready` not while a visible pane waits or can't show its
-  image. A pane in a window that is minimized, or in a tab in the background, isn't visible. `study-complete` and `study-incomplete` are told again when that changes, and for priors too; a failure that is
-  `retrying` hasn't ended.
+  image, nor while a window on another screen is still being opened and has yet to get its panes. A window that is blocked, closed
+  or failed doesn't hold it back, nor one whose page, or which itself, hasn't come within 10 seconds (`openSurface()` that
+  doesn't settle): the event is then told for the panes there are. A pane in a window that is minimized, or in a tab in the
+  background, isn't visible. `study-complete` and `study-incomplete` are told again when that changes, and for priors too; a
+  failure that is `retrying` hasn't ended.
 - A listener runs by itself: one that throws or takes long changes nothing for the viewer or for other listeners. One that is
   added late first hears the latest of each event that still holds, but for `study-changed` and `layout-changed`; listeners that
   are added together hear them in the order in which they happened.
@@ -588,10 +594,12 @@ toolbar.add({ command, group, order? });   paneMenu.add({ command, order? });
 panels.add({ id, title, side: "left" | "right" | "top", mount(el), unmount(), resizable? });
 badges.add({ target: "series" | "study" | "pane", text(ref): string | null });
 overlay.add({ corner, text(pane): string | null });
-view.state();          // active study, series, image, frame, window, layout
-view.open(reference);  // show a saved reference: series, image, frame, window, measurement
+view.state();          // active study, series, image, frame, window, layout; view: how it is shown, to keep
+view.open(reference, { onMissing? });  // show a saved reference: series, image, frame, window, measurement, view
 view.capture(pane);    // what it shows, as an image
-annotations.list(); keyImages.list();
+annotations.list(); keyImages.list();     // annotations: kind, state, values and statistics with UCUM units, place
+on("annotations-changed" | "key-images-changed" | "view-changed", listener): () => void;   // -> ends it
+on("study-opened", ({ studyUid }) => void): () => void;   // the first study and each next one
 before("close" | "change-study", async () => boolean | string);   // false or a reason: ask the reader
 ```
 
@@ -605,6 +613,22 @@ before("close" | "change-study", async () => boolean | string);   // false or a 
   than 50 ms together, three times running.
 - `view.capture(place)` is a picture of that place, or null when the pane doesn't show it any more, or when one of its images
   changes, or may have changed, while it is made (3.2).
+- `view.state().view` is JSON with a `version` of its own, opaque to the host. With `view.open({ view })` the series and the image, the window,
+  zoom, pan, rotation and flips, a plane with its slab, a 3D view with its camera, preset and crop, and a slide's view are there
+  again. What it is of is shown exactly or not at all: an image, series or study that isn't here, or that the reference names
+  otherwise, opens nothing, so it never shows another study's or patient's images. Nor does a plane or camera whose series is in
+  another frame of reference now, or from which nothing of the volume can be seen: `"plane"` or `"camera"` is missing then. How it was shown is restored part by part: an
+  older or damaged one doesn't throw, and `onMissing(parts)` names what couldn't be.
+- A number in `annotations.list()` is of the image that is here now. While it is waited for, or after it was withdrawn, replaced
+  or failed, `state` says so and there is none; `value` stays the viewer's text. A replaced image goes from `"replaced"` to
+  `"waiting"` to `"ready"`; `"withdrawn"` is only one that was taken away.
+- A region's statistics have the number and unit that the viewer shows and saves: SUV by body weight where it can be worked out,
+  else the stored unit, by the header of now. `approximate` (not of every pixel), `clipped` (part of the region is outside the image)
+  and `atDetector` (a size that isn't the patient's) are said apart.
+- `on` tells after what changed can be read, once for a turn, and only when it reads otherwise than before. It ends when the
+  session closes and when the next study opens. A listener that throws is an error as any other.
+- `"study-opened"` is told once for each study, the first one included, when its state can be read. It is the one subscription
+  that a change of study doesn't end. The session's `study-changed` (§8) is something else: objects of the open study.
 - `session.close()` resolves with false when the reader stays, and waits for the reader's answer; the reader is asked for an
   extension's objection and for work that no draft can keep (§10.1). `session.close({ ask: false })` asks nobody, and is what a
   host that closes for reasons of its own calls. `session.openStudy` (§7) likewise, with what was registered for

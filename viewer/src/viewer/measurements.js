@@ -35,7 +35,7 @@
  *
  * Report references (toReference): length/angle/Cobb -> kind "measurement", ROIs -> kind "roi", with
  *   measurement: {type: "length"|"angle"|"ellipse"|"rect"|"freehand", valueMm | value, unit, points, stats?, gsps?}
- * exactly the SBR-1 shape a report model validates (stats.unit "HU" for CT; gsps: the SOP Instance UID of
+ * exactly the SBR-1 shape a report model validates (stats.unit statisticsOf()'s; gsps: the SOP Instance UID of
  * the GSPS the record is stored in, src/viewer/measurement-save.js, cleared when it is edited). Arrows and text are
  * annotations only.
  *
@@ -43,8 +43,10 @@
  * in test/measurements.test.js; the overlay class needs a DOM and a ViewportController).
  */
 (function (root, factory) {
-  if (typeof module === "object" && module.exports) module.exports = factory(require("./view-state"), root);
-  else root.DVMeasurements = factory(root.DVViewState, root);
+  if (typeof module === "object" && module.exports) {
+    require("./suv"); // DV.pixelUnit
+    module.exports = factory(require("./view-state"), root);
+  } else root.DVMeasurements = factory(root.DVViewState, root);
 })(typeof globalThis !== "undefined" ? globalThis : this, function (ViewState, root) {
   "use strict";
   const DV = (globalThis.DV = globalThis.DV || {});
@@ -126,6 +128,9 @@
     return v.length >= 2 && v[0] > 0 && v[1] > 0 ? [v[0], v[1]] : null;
   }
 
+  const isSameSpacing = (a, b) => [0, 1].every((i) => Math.abs(a[i] - b[i]) <= 1e-6 * a[i]);
+  const hasText = (raw) => String(Array.isArray(raw) ? (raw[0] ?? "") : (raw ?? "")).trim() !== "";
+
   // Enhanced multi-frame objects carry PixelSpacing in PixelMeasuresSequence (per frame, else shared).
   function functionalGroupSpacing(md, frameIndex) {
     const perFrame = items(md.PerFrameFunctionalGroupsSequence)[Math.max(0, frameIndex || 0)];
@@ -165,9 +170,15 @@
    */
   function resolveCalibration(metadata, { frameIndex = 0, points = null } = {}) {
     const md = metadata && typeof metadata === "object" ? metadata : {};
-    const ps = spacingPair(md.PixelSpacing) || functionalGroupSpacing(md, frameIndex);
-    if (ps) return { calibrated: true, rowMm: ps[0], colMm: ps[1], source: "PixelSpacing" };
     const ips = spacingPair(md.ImagerPixelSpacing);
+    const own = spacingPair(md.PixelSpacing);
+    const ps = own || functionalGroupSpacing(md, frameIndex);
+    if (ps) {
+      // A projection image whose Pixel Spacing is the imager's and which names no calibration was never corrected to the
+      // patient (PS3.3 10.7.1.3).
+      const atDetector = own && ips && !hasText(md.PixelSpacingCalibrationType) && isSameSpacing(own, ips);
+      return { calibrated: true, rowMm: ps[0], colMm: ps[1], source: "PixelSpacing", ...(atDetector ? { detector: true } : {}) };
+    }
     if (ips) {
       const magnification = firstNumber(md.EstimatedRadiographicMagnificationFactor);
       if (magnification > 0) {
@@ -177,6 +188,13 @@
       return { calibrated: true, rowMm: ips[0], colMm: ips[1], source: "ImagerPixelSpacing", detector: true };
     }
     return ultrasoundRegionCalibration(md, points) || { ...UNCALIBRATED };
+  }
+
+  /** Whether lengths by the one are lengths by the other. */
+  function isSameCalibration(a, b) {
+    const [was, now] = [a || UNCALIBRATED, b || UNCALIBRATED];
+    const isNear = (x, y) => Math.abs(x - y) <= 1e-6 * Math.max(Math.abs(x), Math.abs(y));
+    return !!was.calibrated === !!now.calibrated && isNear(was.colMm, now.colMm) && isNear(was.rowMm, now.rowMm);
   }
 
   // ---- vectors (MPR) ------------------------------------------------------------------------------------------------
@@ -343,9 +361,9 @@
     return v < 100 ? `${v.toFixed(1)} mm²` : `${(v / 100).toFixed(2)} cm²`;
   }
   const formatAngle = (deg) => `${deg.toFixed(1)}°`;
-  function formatStat(v) {
+  function formatStat(v, digits = 1) {
     if (!Number.isFinite(v)) return "";
-    return Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(1);
+    return Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(digits);
   }
   function formatValue(values) {
     if (!values) return "";
@@ -359,12 +377,57 @@
     return values.detector ? " (detector)" : "";
   }
 
+  // Whether the lengths of `record` are known to be those on the detector: by the header that its image has now, as a record that
+  // was saved may not say it. `header` is of another spacing than the record, or isn't here: what the record says.
+  function isAtDetector(record, header = headerOf(record)) {
+    const cal = record.cal || UNCALIBRATED;
+    if (!header || record.space === "patient" || record.space === "slide") return !!cal.detector;
+    const now = resolveCalibration(header, { frameIndex: record.frameIndex || 0, points: record.points });
+    return !!(isSameCalibration(cal, now) ? now : cal).detector;
+  }
+
+  // The header that the study has now of the image that `record` is on; of a plane, of the first image of its series.
+  function headerOf(record) {
+    const entry = DV.studyStore && record.studyUid ? DV.studyStore.getEntry(record.studyUid) : null;
+    if (!entry || typeof DV.findInstanceMetadataInStudy !== "function") return null;
+    const of = (sop) => DV.findInstanceMetadataInStudy(entry.metadata, record.seriesUid, sop);
+    if (record.space !== "patient") return of(record.sopUid);
+    for (const series of entry.seriesList || []) {
+      if (series.seriesInstanceUID !== record.seriesUid) continue;
+      for (const { sopInstanceUID } of series.instances || []) {
+        const header = of(sopInstanceUID);
+        if (header) return header;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * The statistics of a region as everybody gets them: the label, the lists, an extension, a report, a saved object.
+   * -> {mean, sd, min, max, n, unit, ucum, digits?, approximate?, clipped?} in the unit that the hover readout has for
+   * the same image (suv.js pixelUnit: SUVbw, HU, Bq/ml, ...), or null when there are none.
+   * record.stats has the image's own values: what they are is asked of `header` here, when they are read, so that a
+   * corrected patient weight or modality counts at once, and for all of them.
+   */
+  function statisticsOf(record, header = headerOf(record)) {
+    const s = record && record.stats;
+    if (!s || !Number.isFinite(s.mean)) return null;
+    const { factor, unit, ucum, digits } = DV.pixelUnit(header, record.modality);
+    return {
+      mean: s.mean * factor, sd: s.sd * factor, min: s.min * factor, max: s.max * factor, n: s.n, unit, ucum,
+      ...(digits ? { digits } : {}),
+      ...(s.approximate ? { approximate: true } : {}),
+      ...(s.clipped ? { clipped: true } : {}),
+    };
+  }
+
   /**
    * What the overlay, the list and the reference label show.
    * -> {short, lines[], aria}
+   * header: the image's, if the caller has it (statisticsOf).
    *   short: one line ("3.2 cm", "Cobb 23.4°", "1.20 cm², mean 42.1 HU"); lines: the on-image label; aria: spoken text.
    */
-  function describe(record) {
+  function describe(record, header = undefined) {
     const tool = TOOLS[record.type] || { label: "Measurement" };
     if (record.type === "text") {
       const text = String(record.text || "");
@@ -373,17 +436,19 @@
     if (record.type === "arrow") return { short: record.text ? `Arrow: ${record.text}` : "Arrow", lines: record.text ? [record.text] : [], aria: "Arrow annotation" };
     const values = computeValues(record);
     if (!values) return { short: "", lines: [], aria: tool.label };
+    const image = header || headerOf(record);
+    values.detector = values.unit !== "deg" && isAtDetector(record, image);
     const main = `${record.type === "cobb" ? "Cobb " : ""}${formatValue(values)}${qualifier(values)}`;
     if (!isRoi(record.type)) return { short: main, lines: [main], aria: `${tool.label} ${main}` };
     const lines = [main];
     let short = main;
-    const s = record.stats;
-    if (s && Number.isFinite(s.mean)) {
+    const s = statisticsOf(record, image);
+    if (s) {
       const u = s.unit ? ` ${s.unit}` : "";
-      const approx = s.approximate ? "≈" : "";
-      lines.push(`${approx}Mean ${formatStat(s.mean)}${u}  SD ${formatStat(s.sd)}`);
-      lines.push(`Min ${formatStat(s.min)}  Max ${formatStat(s.max)}`);
-      short = `${main}, mean ${formatStat(s.mean)}${u}`;
+      const text = (v) => formatStat(v, s.digits);
+      lines.push(`${s.approximate ? "≈" : ""}Mean ${text(s.mean)}${u}  SD ${text(s.sd)}`);
+      lines.push(`Min ${text(s.min)}  Max ${text(s.max)}`);
+      short = `${main}, mean ${text(s.mean)}${u}`;
     } else if (record.statsState === "unavailable") {
       lines.push("No pixel statistics");
     } else if (record.statsState === "tiles") {
@@ -444,6 +509,9 @@
     return inside;
   }
 
+  // Whether a region with the bounds `b` has the place of a pixel beyond the image's edge, which has no value.
+  const leaves = (b, width, height) => b.minX < -0.5 || b.minY < -0.5 || b.maxX > width + 0.5 || b.maxY > height + 0.5;
+
   /**
    * Raw samples of the texels whose centres fall inside a 2D ROI. The texture may be smaller than the image (a coarse
    * progressive pass): texel (tx, ty)'s centre is image point ((tx + .5) * imageWidth / texWidth, ...).
@@ -485,6 +553,20 @@
   // Rect -> 4 corners (clockwise from top-left), ellipse -> 4 axis end points (the longer axis in mm first, as DICOM's
   // ELLIPSE graphic type wants), length 2, angle 3 (arm end, vertex, arm end), Cobb 4 (line 1, line 2), freehand the
   // polygon (not closed: the first point is not repeated).
+  // outlinePoints: of `pts` in the record's plane, not rounded. referencePoints: of the record, rounded.
+  function outlinePoints(type, pts, cal = UNCALIBRATED) {
+    if (type === "rect") return rectCorners(pts[0], pts[1]);
+    if (type !== "ellipse") return pts;
+    const b = bounds(pts.slice(0, 2));
+    const cx = (b.minX + b.maxX) / 2;
+    const cy = (b.minY + b.maxY) / 2;
+    const horizontal = [[b.minX, cy], [b.maxX, cy]];
+    const vertical = [[cx, b.minY], [cx, b.maxY]];
+    const hMm = (b.maxX - b.minX) * cal.colMm;
+    const vMm = (b.maxY - b.minY) * cal.rowMm;
+    return hMm >= vMm ? horizontal.concat(vertical) : vertical.concat(horizontal);
+  }
+
   function referencePoints(record) {
     let pts;
     let cal = record.cal || UNCALIBRATED;
@@ -496,17 +578,7 @@
     } else {
       pts = record.points;
     }
-    if (record.type === "rect") pts = rectCorners(pts[0], pts[1]);
-    else if (record.type === "ellipse") {
-      const b = bounds(pts.slice(0, 2));
-      const cx = (b.minX + b.maxX) / 2;
-      const cy = (b.minY + b.maxY) / 2;
-      const horizontal = [[b.minX, cy], [b.maxX, cy]];
-      const vertical = [[cx, b.minY], [cx, b.maxY]];
-      const hMm = (b.maxX - b.minX) * cal.colMm;
-      const vMm = (b.maxY - b.minY) * cal.rowMm;
-      pts = hMm >= vMm ? horizontal.concat(vertical) : vertical.concat(horizontal);
-    }
+    pts = outlinePoints(record.type, pts, cal);
     return roundedPoints(pts.slice(0, 1000));
   }
 
@@ -524,12 +596,11 @@
     else measurement.value = round(values.value, values.unit === "deg" ? 1 : 2);
     measurement.unit = values.unit;
     measurement.points = referencePoints(record);
-    if (isRoi(record.type) && record.stats && Number.isFinite(record.stats.mean)) {
-      const s = record.stats;
+    const s = isRoi(record.type) ? statisticsOf(record) : null;
+    if (s) {
       measurement.stats = { mean: round(s.mean, 2), sd: round(s.sd, 2), min: round(s.min, 2), max: round(s.max, 2) };
       if (values.unit === "mm2") measurement.stats.areaMm2 = round(values.value, 2);
-      // The statistics' unit ("HU" for CT): the SR's NUM unit.
-      if (typeof s.unit === "string" && s.unit) measurement.stats.unit = s.unit;
+      measurement.stats.unit = s.unit; // "" too: one without it is read as HU on a CT (sr.js statsUnit)
     }
     // The GSPS this measurement is stored in (measurement-save.js), until it is edited again.
     if (typeof record.gsps === "string" && record.gsps) measurement.gsps = record.gsps;
@@ -573,12 +644,29 @@
   }
 
   // Records for every study open in this viewer, in creation order. Listeners get (event, record):
-  // "add" | "update" | "remove". The working set (measurement-save.js and its save hook) keeps this user's; other
-  // users' come back from the study's stored GSPS, read-only.
+  // "add" | "update" | "remove"; onAny's are told, with nothing, of the silent changes too. The working set
+  // (measurement-save.js and its save hook) keeps this user's; other users' come back from the study's stored GSPS,
+  // read-only.
+  // The points on an image as they are saved, to three decimals: what is measured here is what is measured of the saved one.
+  const storedPoints = (record, points) =>
+    record.space !== "patient" && record.space !== "slide" && Array.isArray(points)
+      ? { points: points.map((p) => Array.from(p, (v) => Math.round(v * 1000) / 1000)) }
+      : {};
+
   class MeasurementStore {
     constructor() {
       this.records = new Map();
       this.listeners = new Set();
+      this.watchers = new Set();
+    }
+
+    onAny(fn) {
+      this.watchers.add(fn);
+      return () => this.watchers.delete(fn);
+    }
+
+    _changed() {
+      for (const fn of [...this.watchers]) fn();
     }
 
     _emit(event, record) {
@@ -598,8 +686,9 @@
 
     add(record) {
       if (!record || !TOOLS[record.type]) throw new Error("unknown measurement type");
-      const r = { ...record, id: record.id || newMeasurementId(), createdAt: record.createdAt || Date.now() };
+      const r = { ...record, ...storedPoints(record, record.points), id: record.id || newMeasurementId(), createdAt: record.createdAt || Date.now() };
       this.records.set(r.id, r);
+      this._changed();
       this._emit("add", r);
       return r;
     }
@@ -612,7 +701,8 @@
     update(id, patch, { silent = false } = {}) {
       const r = this.records.get(id);
       if (!r) return null;
-      Object.assign(r, patch);
+      Object.assign(r, patch, storedPoints({ ...r, ...patch }, patch && patch.points));
+      this._changed();
       if (!silent) this._emit("update", r);
       return r;
     }
@@ -622,6 +712,7 @@
       const r = this.records.get(id);
       if (!r) return false;
       this.records.delete(id);
+      this._changed();
       if (!silent) this._emit("remove", r);
       return true;
     }
@@ -1212,9 +1303,14 @@
       return tiles.cellRects().map((_, i) => this._cellContext(tiles, i, rect, st)).filter(Boolean);
     }
 
+    // A half-drawn shape, a drag or an open text field.
+    get isEditing() {
+      return !!(this.pending || this.drag || this.textInput);
+    }
+
     // Tile mode: what a drawing, drag or text field in progress is on ({ sopUid, frameIndex }), or null.
     _editTargetNow() {
-      if (!this.pending && !this.drag && !this.textInput) return null;
+      if (!this.isEditing) return null;
       return this._editTarget || null;
     }
 
@@ -1239,10 +1335,10 @@
       if (ctx.mode === "slide") return store.forImage(ctx.studyUid, ctx.sopUid, null).filter((r) => r.space === "slide");
       if (ctx.mode === "2d") {
         const list = store.forImage(ctx.studyUid, ctx.sopUid, ctx.frameIndex).filter((r) => r.space !== "slide");
-        // A presentation state shown in the pane (e.g. the measurement GSPS a save wrote) draws the saved
-        // records itself: only the ones changed since are drawn here.
+        // A presentation state shown in the pane draws what is in it. Of one that the viewer saved and has read back
+        // the records are drawn here instead, as they read now (viewport-controller.js leaves the saved ones out).
         const pr = !!(this.c.selectedSeries && this.c.selectedSeries.isPresentationStateReference);
-        return pr ? list.filter((r) => !r.gsps) : list;
+        return pr ? list.filter((r) => !r.gsps || this.c.isRecordOfPresentationState(r)) : list;
       }
       return store.forMpr(ctx.studyUid, ctx.seriesUid).filter((r) => isSamePlane(r.plane, ctx.basis));
     }
@@ -1315,6 +1411,7 @@
       if (this.pending && this.pending.record && !this._sameTarget(this.pending.record, ctx)) this.pending = null;
       if (this.drag && !this._sameTarget(this.drag.record, ctx)) this.drag = null;
       const records = this.visibleRecords(ctx);
+      this._seen(ctx, records);
       // A slide has no pixel read-back: its ROIs show the area only.
       if (!this.drag && !this.pending && ctx.mode !== "slide") this._ensureStats(ctx, records);
       const entries = records.map((r) => {
@@ -1325,6 +1422,26 @@
       this.groups = buildDisplayList(entries, { project: ctx.projection.toScreen, areaWidth: ctx.rect.width, areaHeight: ctx.rect.height, selectedId: this.selectedId, noteOf: this._versionNotes() });
       drawGroupsSvg(this.svg, this.groups);
       this._paintPanel(ctx, records);
+    }
+
+    // record.outdated: its image was replaced or withdrawn since (viewer-main.js). On the one that is there now the reader
+    // sees it again. If that has another pixel spacing the reader's own measurement is of that from then on, which is a change
+    // to be saved; another reader's stays what was stored.
+    _seen(ctx, records) {
+      if (!records.some((r) => r.outdated) || !this.c.pictureShown) return;
+      const { studyArrival } = DV;
+      for (const r of records) {
+        const isBehind = studyArrival && r.sopUid && studyArrival.isBehind(r.studyUid, r.sopUid); // it is read again soon
+        if (!r.outdated || isBehind) continue;
+        const cal = ctx.mode === "2d" && r.cal && !r.readOnly ? this._calibrate(ctx, r.points) : null;
+        if (!cal || isSameCalibration(r.cal, cal)) {
+          this.store().update(r.id, { outdated: false }, { silent: true });
+          continue;
+        }
+        this.store().update(r.id, { outdated: false, cal, geom: (r.geom || 0) + 1 }, { silent: true });
+        // Who listens draws again, which can't be done in the middle of a drawing.
+        Promise.resolve().then(() => this.store() && this.store().update(r.id, {}));
+      }
     }
 
     // Of a measurement with several versions (record.versionOf), each says so on its label.
@@ -1360,6 +1477,7 @@
       if (!this._clipId) this._clipId = `measure-cell-${++overlaySeq}`;
       for (const ctx of ctxs) {
         const records = this.visibleRecords(ctx);
+        this._seen(ctx, records);
         shown.push(...records);
         const entries = records.map((r) => {
           const record = this.drag && this.drag.id === r.id ? this.drag.record : r;
@@ -1454,6 +1572,7 @@
       const toPhysical = (raw) => raw * meta.rescaleSlope + meta.effectiveIntercept;
       let raws = null;
       let approximate = !meta.lossless || !!meta.downsampled;
+      let clipped = false;
       if (ctx.mode === "2d" && (source.kind === "frame" || source.kind === "stack")) {
         raws = sampleImageRoi(record.type, record.points, {
           imageWidth: ctx.imageWidth,
@@ -1463,14 +1582,19 @@
           read: (x, y, w, h) => renderer.readRegion(source.kind, x, y, w, h, source.layer),
         });
         if (meta.width < ctx.imageWidth || meta.height < ctx.imageHeight) approximate = true;
+        clipped = leaves(bounds(record.type === "freehand" ? record.points : record.points.slice(0, 2)), ctx.imageWidth, ctx.imageHeight);
       } else if (ctx.mode === "mpr" && source.kind === "volume") {
-        raws = this._sampleVolume(ctx, record, source);
+        const sampled = this._sampleVolume(ctx, record, source);
+        if (!sampled) return null;
+        raws = sampled.values;
+        clipped = sampled.clipped;
+        if (sampled.stride > 1) approximate = true;
         const voxelMm = Math.min(meta.colSpacingMm || Infinity, meta.rowSpacingMm || Infinity);
         if (ctx.basis.mmPerPxCol > voxelMm * 1.01) approximate = true;
       }
       if (!raws || !raws.length) return null;
       const stats = computeStats(raws.map(toPhysical));
-      return { ...stats, unit: ctx.modality === "CT" ? "HU" : "", approximate };
+      return { ...stats, approximate, clipped }; // the image's own values: statisticsOf() says what they are
     }
 
     // An MPR ROI: the pane's pixel centres inside the ROI -> nearest voxel -> one region read per volume layer.
@@ -1488,11 +1612,15 @@
       const y1 = Math.min(ctx.imageHeight, Math.ceil(b.maxY));
       const stride = Math.max(1, Math.ceil(Math.sqrt(((x1 - x0) * (y1 - y0)) / 250000)));
       const byLayer = new Map();
+      let clipped = leaves(b, ctx.imageWidth, ctx.imageHeight);
       for (let py = y0; py < y1; py += stride) {
         for (let px = x0; px < x1; px += stride) {
           if (!contains(px + 0.5, py + 0.5)) continue;
           const v = toVoxel(meta, fromPixel(ctx.basis, px + 0.5, py + 0.5));
-          if (!v) continue;
+          if (!v) {
+            clipped = true; // out of the volume
+            continue;
+          }
           if (!byLayer.has(v.z)) byLayer.set(v.z, []);
           byLayer.get(v.z).push([v.x, v.y]);
         }
@@ -1505,7 +1633,7 @@
         if (!region) return null;
         for (const [vx, vy] of cells) out.push(region[(vy - lb.minY) * w + (vx - lb.minX)]);
       }
-      return out;
+      return { values: out, clipped, stride };
     }
 
     // The slide in the pane closed: nothing half-drawn stays, and its measurements (never saved) go with the last pane showing it.
@@ -1665,7 +1793,7 @@
 
     // A tool or image change: a half-drawn shape, a drag or an open text field is dropped (the selection stays).
     abortEdit() {
-      const busy = !!(this.pending || this.drag || this.textInput);
+      const busy = this.isEditing;
       this._closeTextInput();
       this.pending = null;
       this.drag = null;
@@ -1972,6 +2100,8 @@
     isRoi,
     isMeasurable,
     resolveCalibration,
+    isAtDetector,
+    isSameCalibration,
     planeCoords,
     isSamePlane,
     measurePoints,
@@ -1981,6 +2111,7 @@
     polygonArea,
     ellipsePolygon,
     computeValues,
+    statisticsOf,
     formatLength,
     formatArea,
     formatAngle,
@@ -1989,6 +2120,7 @@
     roiContains,
     pointInPolygon,
     sampleImageRoi,
+    outlinePoints,
     referencePoints,
     toReference,
     newMeasurementId,

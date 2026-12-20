@@ -7,15 +7,18 @@
 // no text, no answer to `before` in time, a `text` or `when` that is slow again and again. From then on, and once
 // the registry is closed, it adds nothing, is told nothing, and what it had asked for isn't done.
 //
-//   createRegistry({ view, viewerKey, warn, onFail, onLate, onChange, onRemove, beforeMs, now }) -> registry
+//   createRegistry({ view, viewerKey, warn, onFail, onLate, onChange, onRemove, onHear, beforeMs,
+//                  now }) -> registry
 //     view       { state, open, capture, annotations, keyImages }: what ctx.session asks the viewer;
-//                open(reference, signal): the signal says that the one who asked is gone
+//                open(reference, signal, onMissing): the signal says that the one who asked is gone; onMissing(parts):
+//                what of a saved view couldn't be restored
 //     viewerKey  (key) -> the viewer's own command with that key, or null
 //     warn       (text): for the host, what was left out
 //     onFail     (id, what, error): the extension `id` was switched off
 //     onLate     (id, what, error): a failure of one that is off already
 //     onChange   (): items came or went
 //     onRemove   (item): that one went, its extension closed or switched off
+//     onHear     (event): somebody listens to it from now on
 //   registry.start(extensions)      activates them, each with a ctx of its own
 //   registry.list(kind)             "command", "toolbar", "menu", "panel", "badge", "overlay", "before"; by `order`
 //   registry.call(item, what, fn)   runs a function of the item's extension -> { ok, value }
@@ -25,6 +28,8 @@
 //                                   object, the same one for the passes that ask for the same things
 //   registry.keys, registry.rebind()   key -> command; rebind when the viewer's own keys have changed
 //   registry.asks(moment), registry.ask(moment)   -> Promise<[{ extension, reason }]>, the objections
+//   registry.hears(event), registry.tell(event, detail?)   whether one listens (session.on); tells all who do
+//   registry.deafen()               the study is left: nobody listens to anything any more but to "study-opened"
 //   registry.close()
 import { CORNERS, readKey } from "../config/schema.js";
 
@@ -36,6 +41,12 @@ export const SLOW_TIMES = 3;
 export const SIDES = Object.freeze(["left", "right", "top"]);
 export const TARGETS = Object.freeze(["series", "study", "pane"]);
 export const MOMENTS = Object.freeze(["close", "change-study"]);
+/**
+ * What session.on tells of: that the list, or what view.state() says, is another one now; and, with { studyUid }, that a
+ * study is open. Only who listens to the last one still does in the next study.
+ */
+export const OPENED = "study-opened";
+export const EVENTS = Object.freeze(["annotations-changed", "key-images-changed", "view-changed", OPENED]);
 
 const nothing = () => {};
 const isText = (value) => typeof value === "string" && value.trim() !== "";
@@ -71,6 +82,7 @@ export function createRegistry({
   onLate = nothing,
   onChange = nothing,
   onRemove = nothing,
+  onHear = nothing,
   beforeMs = BEFORE_MS,
   now = () => performance.now(),
 }) {
@@ -308,11 +320,27 @@ export function createRegistry({
       },
       view: {
         state: () => told(null, () => view.state()),
-        open: (reference) => asked(false, (signal) => view.open(copy(reference), signal)),
+        open: (reference, options) => {
+          const { onMissing } = options || {};
+          if (onMissing !== undefined) needFunction(onMissing, "view.open: onMissing");
+          const told = (parts) => onMissing && isOn(owner) && guard(owner, "onMissing of view.open", () => onMissing(copy(parts)));
+          return asked(false, (signal) => view.open(copy(reference), signal, told));
+        },
         capture: (pane) => asked(null, () => view.capture(copy(pane))),
       },
       annotations: { list: () => listed("annotations") },
       keyImages: { list: () => listed("keyImages") },
+      on: (event, listener) => {
+        if (!isOn(owner)) return nothing;
+        needOne(event, EVENTS, "on");
+        needFunction(listener, `on "${event}"`);
+        const item = Object.freeze({ kind: "listener", extension: owner.id, owner, order: 0, event, hear: (...detail) => listener(...detail) });
+        items.push(item);
+        onHear(event);
+        return () => {
+          items = items.filter((other) => other !== item);
+        };
+      },
       before: (moment, answer) => {
         if (!isOn(owner)) return;
         needOne(moment, MOMENTS, "before");
@@ -405,6 +433,17 @@ export function createRegistry({
       return keys;
     },
     rebind,
+    hears: (event) => items.some((item) => item.kind === "listener" && item.event === event),
+    // detail: what is told with it, an object of plain values: each gets its own.
+    tell(event, detail) {
+      for (const item of list("listener")) {
+        // One before it may have ended it.
+        if (item.event === event && items.includes(item)) call(item, `on "${event}"`, () => (detail ? item.hear({ ...detail }) : item.hear()));
+      }
+    },
+    deafen() {
+      items = items.filter((item) => item.kind !== "listener" || item.event === OPENED);
+    },
     asks: (moment) => items.some((item) => item.kind === "before" && item.moment === moment),
     async ask(moment) {
       const asked = list("before").filter((item) => item.moment === moment);

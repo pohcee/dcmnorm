@@ -338,6 +338,7 @@ test("a corrected header: the new values show, one that was removed is gone, and
     const m = await K.metadata(source, studyUid);
     return m.series.flatMap((s) => s.instances).every((i) => i.PatientName === "SYNTHETIC^CORRECTED") && m;
   });
+  await K.until(() => source.news.some((n) => n.corrected.has(single.sop)), "the news of the correction");
   assert.equal(metadata.PatientName, "SYNTHETIC^CORRECTED");
   assert.equal(metadata.series[0].instances[0].StudyDescription, undefined, "the file still has it, the host removed it");
   await K.until(() => source.news.some((n) => n.layout), "the news of it");
@@ -425,6 +426,42 @@ test("tried again and failed again: it is told again", async () => {
   source.tryAgain(studyUid);
   assert.equal(source.studyState(studyUid).failed, 0);
   await K.until(() => source.studyState(studyUid).failed === 1 && source.news.some((n) => n.failed && n.failed.has(single.sop)));
+});
+
+test("a corrected rescale in the host's header changes no number: that is the file's alone", async () => {
+  for (const isFirst of [true, false]) {
+    const { storage, study, studyUid, single } = K.listedStudy();
+    const correct = () => study.header(single.sop, T.corrected(single.header, { "00281052": "-1000", "00281053": "2", "0008103E": "CORRECTED" }));
+    if (isFirst) correct(); // before the file was read
+    await study.arrive(single.sop);
+    const source = openSource(storage, studyUid);
+    await source.ready;
+    assert.equal(K.middle(await K.image(source, single)), 230);
+    const content = source.contentOf(studyUid, single.sop);
+    if (!isFirst) correct();
+    const header = await K.until(async () => (await K.metadata(source, studyUid)).series.flatMap((s) => s.instances).find((i) => i.SOPInstanceUID === single.sop && i.SeriesDescription === "CORRECTED"));
+    assert.deepEqual([header.RescaleSlope, header.RescaleIntercept].map(Number), [1, 0]);
+    const { texture } = await K.image(source, single);
+    assert.deepEqual([texture.rescaleSlope, texture.rescaleIntercept], [1, 0]);
+    assert.equal(source.contentOf(studyUid, single.sop), content);
+  }
+});
+
+test("contentOf: the host's mark of an instance, another one once it is replaced, none once removed", async () => {
+  const { storage, study, studyUid, single } = K.listedStudy();
+  await study.arrive(single.sop);
+  const source = openSource(storage, studyUid);
+  await source.ready;
+  const of = () => source.contentOf(studyUid, single.sop);
+  const before = of();
+  assert.ok(before);
+  study.replace(single);
+  await K.until(() => of() !== before);
+  assert.ok(of());
+  study.remove(single.sop);
+  await K.until(() => of() === "");
+  assert.equal(source.contentOf(studyUid, "9.9"), "");
+  assert.equal(source.contentOf("9.9", single.sop), "");
 });
 
 test("what the host refuses, what is damaged, what the host tries again itself and what has another patient ID can't be tried again from here", async () => {
@@ -913,6 +950,55 @@ test("what joined the study after its list was complete, and what was exchanged,
   await K.until(() => source.instanceState(studyUid, other.sop).state === "complete", "the other one");
   await K.until(() => told("exchanged").length, "what was exchanged");
   assert.deepEqual(told("exchanged"), [other.sop], "once");
+});
+
+test("bytes that were taken back are told from others that are to come, until there are some again", async () => {
+  const { storage, study, studyUid, single } = K.listedStudy();
+  await study.arrive(single.sop);
+  const source = openSource(storage, studyUid);
+  await source.ready;
+  const said = () => {
+    const { state, withdrawn = false, replaced = false } = source.instanceState(studyUid, single.sop);
+    return { state, withdrawn, replaced };
+  };
+  const comes = (state) => K.until(() => said().state === state, state);
+  await comes("complete");
+  study.withdraw(single.sop);
+  await comes("arriving");
+  assert.deepEqual(said(), { state: "arriving", withdrawn: true, replaced: false });
+  await study.arrive(single.sop);
+  await comes("complete");
+  assert.equal(said().withdrawn, false);
+  study.replace(T.syntheticImage({ study: studyUid, series: single.series, sop: single.sop, seriesNumber: 3, levels: [77] }));
+  const seen = new Set();
+  const look = () => seen.add(JSON.stringify(said()));
+  await K.until(() => look() && said().replaced, "the exchange");
+  const arrived = study.arrive(single.sop);
+  await K.until(() => look() && said().state === "complete", "the other one");
+  await arrived;
+  assert.ok(![...seen].some((text) => JSON.parse(text).withdrawn), [...seen].join(" "));
+  source.close();
+});
+
+test("a correction of an image whose file hasn't come, not told of yet, can be asked for", async () => {
+  const { storage, study, studyUid, objects, single } = K.listedStudy();
+  const shown = objects.find((o) => o !== single);
+  await study.arrive(shown.sop);
+  const source = openSource(storage, studyUid);
+  await source.ready;
+  await K.image(source, shown); // as long as nothing was shown, all news is urgent
+  await K.until(() => objects.every((o) => !source.untold(studyUid, o.sop)), "all of it is told");
+  source.news.length = 0;
+  const { gather } = source.timing;
+  source.timing.gather = 1e6; // nothing is told from here on
+  study.header(single.sop, T.corrected(single.header, { "0008103E": "corrected" }));
+  await K.until(() => source.untold(studyUid, single.sop), "the question is answered with yes");
+  assert.equal(source.news.some((n) => n.corrected.has(single.sop)), false);
+  source.timing.gather = gather;
+  study.header(single.sop, T.corrected(single.header, { "0008103E": "corrected again" }));
+  await K.until(() => source.news.some((n) => n.corrected.has(single.sop)), "the news");
+  await K.until(() => !source.untold(studyUid, single.sop), "nothing is left untold");
+  source.close();
 });
 
 test("a prior of which only related() says whose it is has that name until its first header comes", async () => {

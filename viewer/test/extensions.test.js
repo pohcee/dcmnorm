@@ -58,7 +58,7 @@ test("ctx.session has what the contract names and nothing else, and can't be cha
   let ctx;
   await started([extension("host.a", (given) => (ctx = given))]);
   assert.deepEqual(Object.keys(ctx).sort(), ["session", "signal"]);
-  const names = ["annotations", "badges", "before", "commands", "keyImages", "overlay", "paneMenu", "panels", "toolbar", "view"];
+  const names = ["annotations", "badges", "before", "commands", "keyImages", "on", "overlay", "paneMenu", "panels", "toolbar", "view"];
   assert.deepEqual(Object.keys(ctx.session).sort(), names);
   assert.deepEqual(Object.keys(ctx.session.view).sort(), ["capture", "open", "state"]);
   for (const part of [ctx, ctx.session, ...Object.values(ctx.session)]) assert.ok(Object.isFrozen(part));
@@ -533,4 +533,124 @@ test("view.open is told when the one who asked is gone", async () => {
   assert.equal(signal.aborted, false);
   reg.close();
   assert.equal(signal.aborted, true);
+});
+
+test("view.open tells what of a saved view it couldn't restore, to the one who asked, while it is on", async () => {
+  let ctx;
+  const told = [];
+  const view = {
+    open: async (reference, signal, onMissing) => {
+      onMissing(["zoom"]);
+      return true;
+    },
+  };
+  const { reg, log } = await started([extension("host.a", (given) => void (ctx = given))], { view });
+  const { open } = ctx.session.view;
+  assert.equal(await open({}, { onMissing: (parts) => told.push(parts) }), true);
+  assert.deepEqual(told, [["zoom"]]);
+  assert.equal(await open({}), true);
+  assert.throws(() => open({}, { onMissing: "zoom" }), /onMissing/);
+  await open({}, { onMissing: () => { throw new Error("no"); } }); // prettier-ignore
+  assert.deepEqual(log.failed.map(({ id, error }) => [id, error]), [["host.a", "no"]]);
+  assert.deepEqual(reg.list("listener"), []);
+});
+
+test("who listens is told, until they end it, their extension is off, or the study is left", async () => {
+  const told = [];
+  const heard = [];
+  const sessions = {};
+  const keep = (id) => extension(id, ({ session }) => void (sessions[id] = session));
+  const { createRegistry } = await registry();
+  const reg = createRegistry({ view: {}, onHear: (event) => heard.push(event) });
+  reg.start([keep("a"), keep("b")]);
+  assert.equal(reg.hears("view-changed"), false);
+  const say = (text) => () => told.push(text);
+  const off = sessions.a.on("view-changed", say("a"));
+  sessions.b.on("view-changed", say("b"));
+  sessions.b.on("annotations-changed", say("b's"));
+  assert.deepEqual(heard, ["view-changed", "view-changed", "annotations-changed"]);
+  reg.tell("view-changed");
+  reg.tell("key-images-changed");
+  assert.deepEqual(told.splice(0), ["a", "b"]);
+  off();
+  off();
+  reg.tell("view-changed");
+  assert.deepEqual(told.splice(0), ["b"]);
+  reg.deafen();
+  assert.equal(reg.hears("view-changed") || reg.hears("annotations-changed"), false);
+  const again = sessions.b.on("view-changed", say("again"));
+  reg.tell("view-changed");
+  assert.deepEqual(told.splice(0), ["again"]);
+  reg.close();
+  reg.tell("view-changed");
+  again();
+  assert.equal(typeof sessions.b.on("view-changed", say("late")), "function");
+  assert.equal(reg.hears("view-changed"), false);
+  assert.deepEqual(told, []);
+});
+
+test("that a study is open is told with which one, also in the next study, until it is ended", async () => {
+  const told = [];
+  let session;
+  const { createRegistry } = await registry();
+  const reg = createRegistry({ view: {} });
+  reg.start([extension("a", (ctx) => void (session = ctx.session))]);
+  const off = session.on("study-opened", (detail) => {
+    told.push({ ...detail });
+    detail.studyUid = "changed";
+  });
+  session.on("study-opened", (detail) => told.push(detail));
+  session.on("view-changed", (...given) => told.push(given));
+  reg.tell("study-opened", { studyUid: "1.2" });
+  assert.deepEqual(told.splice(0), [{ studyUid: "1.2" }, { studyUid: "1.2" }], "each has its own");
+  reg.deafen();
+  assert.deepEqual([reg.hears("study-opened"), reg.hears("view-changed")], [true, false]);
+  off();
+  reg.tell("study-opened", { studyUid: "1.3" });
+  assert.deepEqual(told, [{ studyUid: "1.3" }]);
+  reg.close();
+  assert.equal(reg.hears("study-opened"), false);
+});
+
+test("a listener is told nothing but that it happened; one that ends another's, or its own, is taken at its word", async () => {
+  const told = [];
+  let off;
+  const { reg } = await started([
+    extension("a", ({ session }) => {
+      const own = session.on("view-changed", (...given) => {
+        told.push(["once", given]);
+        own();
+        off();
+      });
+      off = session.on("view-changed", () => told.push("ended"));
+      session.on("view-changed", () => told.push("last"));
+    }),
+  ]);
+  reg.tell("view-changed");
+  reg.tell("view-changed");
+  assert.deepEqual(told, [["once", []], "last", "last"]);
+});
+
+test("a listener that throws or rejects switches its own extension off; the others are told", async () => {
+  const told = [];
+  const bad = (id, listener) => extension(id, ({ session }) => void session.on("view-changed", listener));
+  const { reg, log } = await started([
+    bad("throws", () => { throw new Error("one"); }), // prettier-ignore
+    bad("rejects", async () => { throw new Error("two"); }), // prettier-ignore
+    bad("good", () => told.push("good")),
+  ]);
+  reg.tell("view-changed");
+  await tick();
+  reg.tell("view-changed");
+  assert.deepEqual(told, ["good", "good"]);
+  assert.deepEqual(log.failed.map(({ id, what }) => [id, what]), ["throws", "rejects"].map((id) => [id, 'on "view-changed"']));
+});
+
+test("an event that isn't one, or no function, is the extension's error", async () => {
+  const { log } = await started([
+    extension("a", ({ session }) => void session.on("zoomed", () => {})),
+    extension("b", ({ session }) => void session.on("view-changed")),
+  ]);
+  assert.deepEqual(log.failed.map(({ id }) => id), ["a", "b"]);
+  assert.match(log.failed[0].error, /annotations-changed.*key-images-changed.*view-changed/);
 });
