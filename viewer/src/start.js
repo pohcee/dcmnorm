@@ -427,9 +427,6 @@
         left = null; // they are the viewer's
         if (!opts.storage) return { studyUid: got.studyUid };
         return made.teardown.laidOut.then(function () { return { studyUid: got.studyUid }; });
-      }).then(function (got) {
-        if (study === made && typeof opts.onOpened === "function") opts.onOpened();
-        return got;
       });
       // A study that is left while it is being opened waits for nothing any more.
       made.begun = new Promise(function (resolve, reject) {
@@ -445,7 +442,14 @@
         if (root.console) root.console.error("The viewer failed to start:", error);
         setStatus((error && error.message) || "Failed to open the files");
       });
-      return made.begun;
+      // onOpened once it is open, before its `opened` resolves: what it does (an extension that closes the session) doesn't
+      // make that opening fail.
+      var told = made.begun.then(function (got) {
+        if (study === made && typeof opts.onOpened === "function") opts.onOpened();
+        return got;
+      });
+      told.catch(function () {}); // made.begun's handler has said it
+      return told;
     }
 
     // The reader's "Try again" after a failure that may pass: `made` is opened anew, and `opened` is that opening's. Of a
