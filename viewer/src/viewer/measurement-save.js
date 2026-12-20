@@ -49,6 +49,8 @@
     const n = typeof v === "number" ? v : v === undefined || v === null || String(v).trim() === "" ? NaN : Number(v);
     return Number.isFinite(n) ? n : null;
   }
+  // What isn't text in the place of one (a damaged object's) counts as absent.
+  const textOf = (value) => (typeof value === "string" ? value : "");
   const firstString = (raw) => String(Array.isArray(raw) ? raw[0] || "" : raw == null ? "" : raw).split("\\")[0].trim();
   const int = (v) => {
     const n = firstNumber(v);
@@ -192,7 +194,7 @@
   function toldOf(m) {
     const more = isObj(m.more) ? m.more : Object.fromEntries(Object.entries(m).filter(([key]) => !KNOWN.has(key)));
     const made = madeFrom(m.made);
-    return { of: Versions.markToken(m), text: String(m.label || ""), ...(made ? { made } : {}), ...(Object.keys(more).length ? { more } : {}) };
+    return { of: Versions.markToken(m), text: textOf(m.label), ...(made ? { made } : {}), ...(Object.keys(more).length ? { more } : {}) };
   }
 
   const blankDerived = () => ({ stats: null, statsState: null, statsSig: null, geom: 1 });
@@ -209,7 +211,7 @@
       modality: m.modality || "",
       space: "image",
       points: m.points.map((p) => [Number(p[0]), Number(p[1])]),
-      text: m.text || "",
+      text: textOf(m.text),
       view: m.view || null,
       ...blankDerived(),
       sopUid: m.sop,
@@ -242,7 +244,7 @@
       space: "patient",
       points: m.points.map((p) => [Number(p[0]), Number(p[1]), Number(p[2])]),
       plane: m.plane,
-      text: m.text || "",
+      text: textOf(m.text),
       view: m.view || null,
       ...blankDerived(),
       ...(m.createdAt ? { createdAt: m.createdAt } : {}),
@@ -453,7 +455,7 @@
         seen.add(m.sop);
         images.push({ sop: m.sop, sopClass: m.sopClass, image: imageFacts(metadataFor ? metadataFor(m.sop) : null, null) });
       }
-      out.push({ sop: o.sop, save: typeof rec.saveId === "string" && rec.saveId ? rec.saveId : o.sop, series, ids: list.map((m) => String(m.id)), images, texts: list.map((m) => [textKey(m.id, Versions.markToken(m)), m.label]) });
+      out.push({ sop: o.sop, save: typeof rec.saveId === "string" && rec.saveId ? rec.saveId : o.sop, series, ids: list.map((m) => String(m.id)), images, texts: list.map((m) => [textKey(m.id, Versions.markToken(m)), textOf(m.label)]) });
     }
     return out;
   }
@@ -589,7 +591,7 @@
     const plan = {};
     const unsavable = [];
     const texts = new Map(); // textKey -> the texts saved for it
-    for (const [key, text] of (storedOwn || []).flatMap((o) => (o && o.texts) || [])) texts.set(key, [...(texts.get(key) || []), plain(text || "")]);
+    for (const [key, text] of (storedOwn || []).flatMap((o) => (o && o.texts) || [])) texts.set(key, [...(texts.get(key) || []), plain(text)]);
     const current = new Map(); // series -> {measurements, ids, unsaved}
     for (const r of own || []) {
       if (!r || r.readOnly) continue;

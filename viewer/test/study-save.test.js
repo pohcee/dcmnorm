@@ -508,6 +508,30 @@ test("an object of an earlier version, or with something else in that place, is 
   }
 });
 
+test("a label or a text that isn't text counts as absent: the rest is drafted and saved", async () => {
+  for (const junk of [5, { a: 1 }, ["x"], true]) {
+    for (const name of ["label", "text"]) {
+      const alter = (m) => {
+        if (m.id === "r") m[name] = junk;
+      };
+      const { v } = await closedAndOpened({ alter, between: () => {} });
+      const what = `${name} ${JSON.stringify(junk)}`;
+      assert.equal(v.SS.state().dirty.measurements, 0, what);
+      const { length } = v.sink.calls;
+      v.add({ id: "new", sop: SOP().ct2, series: SER().ct });
+      assert.equal(v.SS.state().dirty.measurements, 1, what);
+      await v.SS.flushDraft();
+      assert.ok(entryOf(v.sink.draft, "ana").parts.measurements, what);
+      await v.SS.save();
+      assert.equal(v.sink.calls.length, length + 1, what);
+      const written = recordsOfObj(v.sink.calls.at(-1).objects[0]).measurements;
+      assert.deepEqual(written.map((m) => m.id).sort(), ["new", "other", "r"], what);
+      for (const m of written) for (const key of ["label", "text"]) assert.ok(m[key] === undefined || typeof m[key] === "string", what);
+      v.close();
+    }
+  }
+});
+
 test("what a later viewer wrote beside a measurement is kept as long as the measurement and its text are", async () => {
   const later = { v: 9, list: [1] };
   const alter = (m) => Object.assign(m, { later });
