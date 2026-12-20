@@ -20,7 +20,7 @@ const at = { study: "1.2", series: "1.2.3", sop: "1.2.3.4", frame: 2 };
 const through = (value) => JSON.parse(JSON.stringify(value));
 const parts = (lacks) => [...lacks].sort();
 
-test("the volumes of a series: an image of many frames is one each, single frames are one together", async () => {
+test("the volumes of a series: an image of many frames is one each, the single frames of each of its parts one together", async () => {
   const { volumesOf } = await load();
   const inst = (sop, frames) => ({ sopInstanceUID: sop, numberOfFrames: frames });
   const entry = { seriesList: [
@@ -28,8 +28,10 @@ test("the volumes of a series: an image of many frames is one each, single frame
     { seriesInstanceUID: "1.2", instances: [inst("d", 40), inst("e", 40)] },
     { seriesInstanceUID: "1.2", instances: [inst("f", 40)] },
     { seriesInstanceUID: "1.3", instances: [inst("g", 30)] },
+    { seriesInstanceUID: "1.5", instances: [inst("h", 1), inst("i", 1)] },
+    { seriesInstanceUID: "1.5", instances: [inst("j", 1), inst("k", 1)] },
   ] };
-  assert.deepEqual(["1.1", "1.2", "1.3", "1.4"].map((uid) => volumesOf(entry, uid)), [1, 3, 1, 0]);
+  assert.deepEqual(["1.1", "1.2", "1.3", "1.4", "1.5"].map((uid) => volumesOf(entry, uid)), [1, 3, 1, 0, 2], "a series split in two parts of single frames: two");
 });
 
 test("what was saved is read back whole, through JSON", async () => {
