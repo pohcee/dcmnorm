@@ -69,14 +69,13 @@ const MAX_TEXTURE_MAX_DIM = 4096;
 // _enqueuePerFrameLosslessFallbackForInstance) on rejection, never staying stuck on the lossy
 // per-tick JPEG path.
 //
-// This is only the DEFAULT, for a client that sends no `maxStackBytes` (every viewer
-// before it): a viewer sends its own workstation's limit (study-store.js's gpuMaxStackBytes - 2 GiB
-// on a discrete-class GPU, this default otherwise), so a capable workstation gets a whole MAMMOMAT
-// tomosynthesis series (0.8-1 GB) as one stack (~9.5 s to build here) instead of ~90 per-slice
-// textures (~3x slower end to end). MAX_FRAME_STACK_BYTES_CEILING caps whatever the client asks
-// for: memory here (the export buffer, its gzip and the byte-bounded texture cache) and a sane
-// upper bound on one WebGL texture array. study-store.js's FRAME_STACK_CEILING_BYTES mirrors the
-// ceiling.
+// This is only the DEFAULT, for a client that sends no `maxStackBytes`: the viewer sends its own
+// workstation's limit (study-store.js's gpuMaxStackBytes - 2 GiB on a discrete-class GPU, this
+// default otherwise), so a capable workstation gets a whole tomosynthesis series (0.8-1 GB) as one
+// stack (~9.5 s to build here) instead of ~90 per-slice textures (~3x slower end to end).
+// MAX_FRAME_STACK_BYTES_CEILING caps whatever the client asks for: memory here (the export buffer,
+// its gzip and the byte-bounded texture cache) and a sane upper bound on one WebGL texture array.
+// study-store.js's FRAME_STACK_CEILING_BYTES mirrors the ceiling.
 const DEFAULT_MAX_FRAME_STACK_BYTES = 768 * 1024 * 1024;
 const MAX_FRAME_STACK_BYTES_CEILING = 2 * 1024 * 1024 * 1024;
 

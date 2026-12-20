@@ -3,7 +3,7 @@
  * ViewportController (see its `mprController` field) rather than folded into that already-large
  * class. The volume itself is never built or held client-side - it's built and resampled
  * by the source (its `studies.mprReformat` action; dcmnorm's `dicom_io::volume` does it).
- * This class only tracks the current cut-plane basis (patient/LPS millimeters) and asks the server
+ * This class only tracks the current cut-plane basis (patient/LPS millimeters) and asks the source
  * to resample+encode it, exactly like the normal 2D path asks for a rendered frame - the response
  * is a normal JPEG/PNG, displayed on the SAME <img class="viewer-image"> element the 2D path
  * already uses (see ViewportController.setViewerImageSource), so no new image-rendering surface is
