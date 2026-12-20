@@ -17,7 +17,8 @@
  * No Philips/GE private scale factors, no SUVlbm/SUVbsa.
  *
  * pixelUnit() is the one place that says which unit an image's values are given in, and what they are multiplied by for
- * it: of the hover readout, and of the measurements wherever they are shown, handed out or written.
+ * it: of the hover readout, of a fused overlay's readout and the colour bar, and of the measurements wherever they are shown,
+ * handed out or written.
  */
 (function (DV) {
 function suvFirst(value) {

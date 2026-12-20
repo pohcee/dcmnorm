@@ -102,24 +102,17 @@ function fsnRound(value, digits) {
   return String(Math.round(value * f) / f);
 }
 
-// A physical value in the units a reader expects: SUVbw (2 decimals), HU, Bq/ml, else the plain number.
-function fsnFormatValue(physical, { modality, suvFactor = null, units = "" } = {}) {
+// A physical value in the unit that the pane's own readout has (suv.js pixelUnit); one without a unit is a plain number.
+function fsnFormatValue(physical, { factor = 1, unit = "", digits = 0 } = {}) {
   if (!Number.isFinite(physical)) return "";
-  const m = fsnModality(modality);
-  if (m === "PT" && suvFactor > 0) return `SUVbw ${(physical * suvFactor).toFixed(2)}`;
-  if (m === "CT") return `${Math.round(physical)} HU`;
-  if (m === "PT" && fsnModality(units) === "BQML") return `${Math.round(physical)} Bq/ml`;
-  return `${Math.abs(physical) < 10 ? fsnRound(physical, 2) : Math.round(physical)}`;
+  const value = physical * factor;
+  if (unit === "SUVbw") return `SUVbw ${value.toFixed(digits)}`;
+  if (unit) return `${digits ? value.toFixed(digits) : Math.round(value)} ${unit}`;
+  return `${Math.abs(value) < 10 ? fsnRound(value, 2) : Math.round(value)}`;
 }
 
 // The colour bar's unit label and the scale its edges are shown in.
-function fsnDisplayScale({ modality, suvFactor = null, units = "" }) {
-  const m = fsnModality(modality);
-  if (m === "PT" && suvFactor > 0) return { unit: "SUVbw", factor: suvFactor, digits: 1 };
-  if (m === "CT") return { unit: "HU", factor: 1, digits: 0 };
-  if (m === "PT" && fsnModality(units) === "BQML") return { unit: "Bq/ml", factor: 1, digits: 0 };
-  return { unit: "", factor: 1, digits: 0 };
-}
+const fsnDisplayScale = ({ factor = 1, unit = "", digits = 0 } = {}) => ({ unit, factor, digits: digits ? 1 : 0 });
 
 function fsnScaleLabel(value, scale) {
   const v = value * scale.factor;
@@ -483,7 +476,7 @@ class PaneFusion {
     const colormap = DV.cmDefaultColormap(modality);
     this.overlay = {
       studyEntry, seriesInfo, modality, label: DV.getSeriesDisplayLabel(seriesInfo),
-      units: String((metadata && metadata.Units) || ""), suv,
+      suv, // for the window it starts with; what its values are is read from the header of now
       colormap, lut: DV.cmBuildLookupTable(colormap), opacity: FSN_DEFAULT_OPACITY[modality] || 0.5,
       transparentBelow: DV.cmTransparentBelowDefault(modality), window: null,
       transform, renderer: null, state: "loading", message: "", downsampled: false, hidden: false,
@@ -878,7 +871,7 @@ class PaneFusion {
     const voxel = DV.pxpVoxelAt(meta, DV.frApplyPoint(ov.transform.inverse, point));
     const raw = voxel && ov.renderer.readVolumeValue(voxel.x, voxel.y, voxel.z);
     if (raw == null) return "";
-    const text = fsnFormatValue(raw * meta.rescaleSlope + meta.effectiveIntercept, { modality: ov.modality, suvFactor: ov.suv.factor, units: ov.units });
+    const text = fsnFormatValue(raw * meta.rescaleSlope + meta.effectiveIntercept, DV.pixelUnit(this._firstMetadata(ov.studyEntry, ov.seriesInfo), ov.modality));
     return text ? ` · ${ov.modality} ${text}` : "";
   }
 
@@ -1124,7 +1117,7 @@ class PaneFusion {
     const suv = fsnModality(modality) === "PT" ? DV.suvBodyWeightFactor(md) : { factor: null };
     return {
       low: center - width / 2, high: center + width / 2,
-      scale: fsnDisplayScale({ modality, suvFactor: suv.factor, units: md && md.Units }),
+      scale: fsnDisplayScale(DV.pixelUnit(md, modality)),
       reason: fsnModality(modality) === "PT" && !(suv.factor > 0) ? `No SUV: ${suv.reason}` : "",
     };
   }
@@ -1132,10 +1125,12 @@ class PaneFusion {
   _overlayScale() {
     const ov = this.overlay;
     if (!ov || !ov.window) return null;
+    const md = this._firstMetadata(ov.studyEntry, ov.seriesInfo);
+    const suv = ov.modality === "PT" ? DV.suvBodyWeightFactor(md) : { factor: null };
     return {
       low: ov.window.low, high: ov.window.low + ov.window.width,
-      scale: fsnDisplayScale({ modality: ov.modality, suvFactor: ov.suv.factor, units: ov.units }),
-      reason: ov.modality === "PT" && !(ov.suv.factor > 0) ? `No SUV: ${ov.suv.reason}` : "",
+      scale: fsnDisplayScale(DV.pixelUnit(md, ov.modality)),
+      reason: ov.modality === "PT" && !(suv.factor > 0) ? `No SUV: ${suv.reason}` : "",
     };
   }
 
