@@ -94,7 +94,7 @@ function resolveGpuRenderMode() {
 
 // Transfer syntaxes by what they say of loss (PS3.5 Table A-1, PS3.6 Annex A). Lossy by their process: JPEG Baseline and
 // Extended and the other DCT processes (retired ones too), JPEG-LS near-lossless, the MPEG-2, MPEG-4 AVC and HEVC video
-// codecs, and JPEG XL recompression of a JPEG. Lossless or lossy, which only Lossy Image Compression (0028,2110) tells:
+// codecs (their fragmentable forms too), and JPEG XL recompression of a JPEG. Lossless or lossy, which only Lossy Image Compression (0028,2110) tells:
 // JPEG 2000 (.91, .93), JPEG XL (.112), High-Throughput JPEG 2000 (.203) and their JPIP references. Every other syntax
 // (uncompressed, deflated, RLE, JPEG Lossless, JPEG-LS lossless, the lossless-only JPEG 2000, JPEG XL and HTJ2K ones)
 // is lossless. Keep LOSSY_TS in src/core/import/dicom.js equal to the first set (test/lossy-syntax.test.js).
@@ -122,6 +122,13 @@ var LOSSY_TRANSFER_SYNTAX_UIDS = new Set([
   "1.2.840.10008.1.2.4.106", // MPEG-4 AVC/H.264 Stereo High Profile
   "1.2.840.10008.1.2.4.107", // HEVC/H.265 Main Profile
   "1.2.840.10008.1.2.4.108", // HEVC/H.265 Main 10 Profile
+  "1.2.840.10008.1.2.4.100.1", // Fragmentable MPEG2 Main Profile / Main Level
+  "1.2.840.10008.1.2.4.101.1", // Fragmentable MPEG2 Main Profile / High Level
+  "1.2.840.10008.1.2.4.102.1", // Fragmentable MPEG-4 AVC/H.264 High Profile
+  "1.2.840.10008.1.2.4.103.1", // Fragmentable MPEG-4 AVC/H.264 BD-compatible High Profile
+  "1.2.840.10008.1.2.4.104.1", // Fragmentable MPEG-4 AVC/H.264 High Profile for 2D Video
+  "1.2.840.10008.1.2.4.105.1", // Fragmentable MPEG-4 AVC/H.264 High Profile for 3D Video
+  "1.2.840.10008.1.2.4.106.1", // Fragmentable MPEG-4 AVC/H.264 Stereo High Profile
   "1.2.840.10008.1.2.4.111", // JPEG XL JPEG Recompression (of a lossy JPEG)
 ]);
 var EITHER_TRANSFER_SYNTAX_UIDS = new Set([
