@@ -94,11 +94,38 @@ test("on the image that says so and on no other; with tiles, in a plane and in 3
   await expect(word(page)).toBeHidden();
 });
 
-for (const [name, ts, shown] of [["JPEG 2000 with loss", "1.2.840.10008.1.2.4.91", true], ["JPEG 2000 lossless", "1.2.840.10008.1.2.4.90", false]]) {
-  test(`a file that is stored as ${name} ${shown ? "has" : "hasn't"} it`, async ({ page }) => {
-    const bytes = F.transcodedMultiframe(wasm, ts);
-    write("files", `${ts}.dcm`, bytes);
-    await openFiles(page, [path.join(tmp, "files", `${ts}.dcm`)]);
+// One file per transfer syntax (PS3.5 Table A-1): lossy by its process, lossless, or either, which only (0028,2110) tells.
+// `as`: a syntax dcmnorm-wasm doesn't write, given to a file of one that codes the same (the name in its File Meta).
+const T = "1.2.840.10008.1.2";
+const renamed = (bytes, from, to) => {
+  const at = Buffer.from(bytes.subarray(0, 1024)).toString("latin1").indexOf(from);
+  bytes.set(Buffer.from(to, "latin1"), at);
+  return bytes;
+};
+for (const [ts, flag, shown, as] of [
+  [`${T}.1`, undefined, false],
+  [`${T}.4.50`, "00", true],
+  [`${T}.4.80`, undefined, false],
+  [`${T}.4.81`, undefined, true],
+  [`${T}.4.90`, undefined, false],
+  [`${T}.4.91`, undefined, false],
+  [`${T}.4.91`, "01", true],
+  [`${T}.4.110`, undefined, false],
+  [`${T}.4.112`, undefined, false, `${T}.4.110`],
+  [`${T}.4.112`, "01", true, `${T}.4.110`],
+  [`${T}.4.201`, undefined, false],
+  [`${T}.4.202`, undefined, false, `${T}.4.201`],
+  [`${T}.4.203`, undefined, false],
+  [`${T}.4.203`, "01", true],
+]) {
+  const said = flag === undefined ? "" : ` and (0028,2110) ${flag}`;
+  test(`a file stored as ${ts}${said} ${shown ? "has" : "hasn't"} it`, async ({ page }) => {
+    let bytes = F.transcodedMultiframe(wasm, as || ts);
+    if (as) bytes = renamed(bytes, as, ts);
+    if (flag !== undefined) bytes = wasm.editTags(bytes, { set: { LossyImageCompression: flag } });
+    const name = `${ts}${flag ? `-${flag}` : ""}.dcm`;
+    write("files", name, bytes);
+    await openFiles(page, [path.join(tmp, "files", name)]);
     await expect(pane(page)).toHaveAttribute("data-picture", /./, { timeout: 30000 });
     await (shown ? expect(word(page)).toBeVisible() : expect(word(page)).toBeHidden());
   });

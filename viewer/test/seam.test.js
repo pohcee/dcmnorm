@@ -97,6 +97,7 @@ async function loadPane(source, { seriesNumber, mpr = false, gpu = true, statuse
       VC_WINDOW_LEVEL_AUTO_INDEX: -2,
       classifyDisplayQuality: (q) => q,
       isLossyTransferSyntax: () => false,
+      lossySourceSyntax: () => null,
       setStatusText: (text) => statuses.push(text),
       opfsCache: opfs || { get: async () => null, set: async () => {} },
       ...(vr ? { GpuVolumeRenderer: class { drawVolume() {} }, vrDefaultPreset: () => null, vrStepMm: () => 1, vrPresetMinipFloor: () => 0, VR_REFERENCE_STEP_MM: 1 } : {}),

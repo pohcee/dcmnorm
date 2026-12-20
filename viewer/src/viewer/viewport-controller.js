@@ -1893,7 +1893,7 @@ class ViewportController {
     const instanceMetadata = this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
     const eligible = DV.resolveGpuRenderMode() && !vcHasOverlayPlane(instanceMetadata) && !vcColorPassthroughEligible(instanceMetadata);
     if (!eligible) return;
-    const sourceTransferSyntaxUid = instanceMetadata && instanceMetadata.TransferSyntaxUID;
+    const lossySourceSyntax = DV.lossySourceSyntax(instanceMetadata);
     const asked = this.askedWindow(selected);
     this._performFrameStackUpgrade({
       kind: "instance",
@@ -1901,7 +1901,7 @@ class ViewportController {
       requestFrameIndex: this.selectedFrameIndex,
       effectiveWindowCenter: asked ? asked.center : null,
       effectiveWindowWidth: asked ? asked.width : null,
-      sourceTransferSyntaxUid,
+      lossySourceSyntax,
     }).catch((error) => {
       console.warn("[viewer] cine frame-stack upgrade failed, staying on per-tick server render", error);
     });
@@ -3325,7 +3325,7 @@ class ViewportController {
     }
   }
 
-  setViewerImageSource(imageSrc, mimeType, { sourceTransferSyntaxUid, passthrough, paintSource } = {}) {
+  setViewerImageSource(imageSrc, mimeType, { lossySourceSyntax, passthrough, paintSource } = {}) {
     this.currentRenderedImageSrc = imageSrc;
     this.currentRenderedMimeType = mimeType || "image/jpeg";
     this._nothingShown(false);
@@ -3351,7 +3351,7 @@ class ViewportController {
     // file's own _renderCurrentSeriesImageViaGpu).
     this.updateQualityHud(DV.classifyDisplayQuality({
       mode: "server",
-      sourceIsLossy: DV.isLossyTransferSyntax(sourceTransferSyntaxUid),
+      sourceIsLossy: !!lossySourceSyntax,
       passthrough: !!passthrough,
     }), { paintSource });
   }
@@ -4538,7 +4538,7 @@ class ViewportController {
       !hasOverlayOverride &&
       !vcHasOverlayPlane(instanceMetadataForGpuCheck) &&
       !vcColorPassthroughEligible(instanceMetadataForGpuCheck);
-    const sourceTransferSyntaxUid = instanceMetadataForGpuCheck && instanceMetadataForGpuCheck.TransferSyntaxUID;
+    const lossySourceSyntax = DV.lossySourceSyntax(instanceMetadataForGpuCheck);
 
     // ?render=client: QA escape hatch - skip the server-first paint entirely and go straight to
     // the GPU path, same as this whole function used to unconditionally do, and the same meaning
@@ -4546,7 +4546,7 @@ class ViewportController {
     if (gpuUpgradeEligible && DV.getGpuRenderModeOverride() === true) {
       return this._renderCurrentSeriesImageViaGpu({
         selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, finishRenderUi,
-        sourceTransferSyntaxUid,
+        lossySourceSyntax,
       });
     }
 
@@ -4575,7 +4575,7 @@ class ViewportController {
           mode: "client",
           lossless: applied.lossless,
           downsampled: applied.downsampled,
-          sourceIsLossy: DV.isLossyTransferSyntax(sourceTransferSyntaxUid),
+          sourceIsLossy: !!lossySourceSyntax,
         }));
         finishRenderUi();
         return;
@@ -4628,7 +4628,7 @@ class ViewportController {
           mode: "client",
           lossless: stackMeta.lossless,
           downsampled: stackMeta.downsampled,
-          sourceIsLossy: DV.isLossyTransferSyntax(sourceTransferSyntaxUid),
+          sourceIsLossy: !!lossySourceSyntax,
         }));
         finishRenderUi();
         return;
@@ -4670,7 +4670,7 @@ class ViewportController {
           mode: "client",
           lossless: frameMeta.lossless,
           downsampled: frameMeta.downsampled,
-          sourceIsLossy: DV.isLossyTransferSyntax(sourceTransferSyntaxUid),
+          sourceIsLossy: !!lossySourceSyntax,
         }));
         finishRenderUi();
         return;
@@ -4707,7 +4707,7 @@ class ViewportController {
     if (!canUseMemoryCache || !this.studyStore.seriesImageCache[cacheKey] || gpuUpgradeEligible) blankFirst();
     if (gpuUpgradeEligible && this._freshSeriesSelection) {
       const handledFromCache = await this._performGpuUpgrade(
-        selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid, { cacheOnly: true }
+        selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, lossySourceSyntax, { cacheOnly: true }
       );
       if (this.destroyed) return;
       if (handledFromCache) {
@@ -4723,7 +4723,7 @@ class ViewportController {
       !(residentCheckSeriesInfo && DV.MprController.isSeriesEligible(residentCheckSeriesInfo))
     ) {
       const handledFromCache = await this._performGpuUpgrade(
-        selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid, { cacheOnly: true }
+        selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, lossySourceSyntax, { cacheOnly: true }
       );
       if (this.destroyed) return;
       if (handledFromCache) {
@@ -4737,7 +4737,7 @@ class ViewportController {
     // below is only the fallback where the texture can't be drawn (it failed), and then no GPU upgrade follows it.
     let storedImageFailed = false;
     if (gpuUpgradeEligible && this.drawsStoredImageDirectly()) {
-      const outcome = await this._renderStoredImage(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid);
+      const outcome = await this._renderStoredImage(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, lossySourceSyntax);
       if (outcome === true) {
         if (!this.destroyed) finishRenderUi();
         return;
@@ -4751,13 +4751,13 @@ class ViewportController {
       const cached = this.studyStore.seriesImageCache[cacheKey];
       if (this._lateLossyPictureUnwanted(selected, requestFrameIndex)) return;
       // An entry the prefetch (or an earlier paint) read from OPFS is a browser-cache image, like the OPFS path below.
-      this.setViewerImageSource(cached.imageSrc, cached.mimeType, { sourceTransferSyntaxUid, passthrough: cached.passthrough, paintSource: cached.origin === "opfs" ? "opfs" : "memory" });
+      this.setViewerImageSource(cached.imageSrc, cached.mimeType, { lossySourceSyntax, passthrough: cached.passthrough, paintSource: cached.origin === "opfs" ? "opfs" : "memory" });
       this.applyPresentationStateVisualsForCurrentImage(selected);
       this.currentWindowCenter = cached.windowCenter;
       this.currentWindowWidth = cached.windowWidth;
       this.updateOverlayToolbar(cached.overlays, cached.selectedOverlayIndex);
       finishRenderUi();
-      if (gpuUpgradeEligible && !storedImageFailed) this._dispatchGpuUpgrade(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid);
+      if (gpuUpgradeEligible && !storedImageFailed) this._dispatchGpuUpgrade(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, lossySourceSyntax);
       return;
     }
 
@@ -4788,13 +4788,13 @@ class ViewportController {
           passthrough: cachedFrame.passthrough,
         };
         if (this._lateLossyPictureUnwanted(selected, requestFrameIndex)) return;
-        this.setViewerImageSource(imageSrc, cachedFrame.mimeType, { sourceTransferSyntaxUid, passthrough: cachedFrame.passthrough, paintSource: "opfs" });
+        this.setViewerImageSource(imageSrc, cachedFrame.mimeType, { lossySourceSyntax, passthrough: cachedFrame.passthrough, paintSource: "opfs" });
         this.applyPresentationStateVisualsForCurrentImage(selected);
         this.currentWindowCenter = cachedFrame.windowCenter;
         this.currentWindowWidth = cachedFrame.windowWidth;
         this.updateOverlayToolbar(cachedFrame.overlays, cachedFrame.selectedOverlayIndex);
         finishRenderUi();
-        if (gpuUpgradeEligible && !storedImageFailed) this._dispatchGpuUpgrade(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid);
+        if (gpuUpgradeEligible && !storedImageFailed) this._dispatchGpuUpgrade(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, lossySourceSyntax);
         return;
       }
     }
@@ -4891,11 +4891,11 @@ class ViewportController {
     // starting from these 2D values.
     this.currentWindowCenter = response.windowCenter || null;
     this.currentWindowWidth = response.windowWidth || null;
-    this.setViewerImageSource(imageSrc, response.mimeType, { sourceTransferSyntaxUid, passthrough: response.passthrough, paintSource: "server" });
+    this.setViewerImageSource(imageSrc, response.mimeType, { lossySourceSyntax, passthrough: response.passthrough, paintSource: "server" });
     this.applyPresentationStateVisualsForCurrentImage(selected);
     this.updateOverlayToolbar(response.overlays, response.selectedOverlayIndex);
     finishRenderUi();
-    if (gpuUpgradeEligible && !storedImageFailed) this._dispatchGpuUpgrade(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid);
+    if (gpuUpgradeEligible && !storedImageFailed) this._dispatchGpuUpgrade(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, lossySourceSyntax);
   }
 
   // Consumes _freshSeriesSelection (see clearViewport's own doc and this field's own comment in
@@ -4905,16 +4905,16 @@ class ViewportController {
   // regardless of which image within it happened to be the first one shown. Every subsequent
   // render in the SAME series (scrolling, W/L drags) goes back through the normal debounced
   // path. Called from each of the three server-side landing points in renderCurrentSeriesImage.
-  _dispatchGpuUpgrade(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid) {
+  _dispatchGpuUpgrade(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, lossySourceSyntax) {
     if (this._freshSeriesSelection) {
       this._freshSeriesSelection = false;
-      this._performGpuUpgrade(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid).catch((error) => {
+      this._performGpuUpgrade(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, lossySourceSyntax).catch((error) => {
         if (!this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex)) return;
         console.warn("[viewer] immediate GPU upgrade failed, staying on server-side render", error);
       });
       return;
     }
-    this._scheduleGpuUpgrade(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid);
+    this._scheduleGpuUpgrade(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, lossySourceSyntax);
   }
 
   // Debounced trigger for the background GPU upgrade (see GPU_UPGRADE_SETTLE_MS) - called from
@@ -4923,14 +4923,14 @@ class ViewportController {
   // more than the ONE upgrade attempt for whatever the user actually settles on - every
   // intermediate slice flown past during the scroll itself never triggers anything beyond the
   // already-fast server render above.
-  _scheduleGpuUpgrade(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid) {
+  _scheduleGpuUpgrade(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, lossySourceSyntax) {
     if (this._gpuUpgradeTimer) {
       this.win.clearTimeout(this._gpuUpgradeTimer);
       this._gpuUpgradeTimer = null;
     }
     this._gpuUpgradeTimer = this.win.setTimeout(() => {
       this._gpuUpgradeTimer = null;
-      this._performGpuUpgrade(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid).catch((error) => {
+      this._performGpuUpgrade(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, lossySourceSyntax).catch((error) => {
         if (!this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex)) return;
         console.warn("[viewer] background GPU upgrade failed, staying on server-side render", error);
       });
@@ -4961,15 +4961,15 @@ class ViewportController {
   // same pixels, lossless where the file is - so nothing waits for the whole series. The pane keeps what it shows
   // (the placeholder, or the previous image) until the texture is drawn.
   // -> true: drawn; null: superseded (a newer selection's render draws); false: the texture failed (render instead).
-  async _renderStoredImage(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid) {
+  async _renderStoredImage(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, lossySourceSyntax) {
     const stillCurrent = () => this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex);
     if (this._freshSeriesSelection) {
       this._freshSeriesSelection = false;
-      this._startSeriesTexture(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid);
+      this._startSeriesTexture(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, lossySourceSyntax);
     }
     try {
       const drawn = await this._renderCurrentSeriesImageViaGpu({
-        selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, finishRenderUi: () => {}, sourceTransferSyntaxUid,
+        selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, finishRenderUi: () => {}, lossySourceSyntax,
       });
       // false only when the selection moved on, or the pane went into MPR or 3D, meanwhile: a load that lost the frame
       // slot while its image was still the wanted one loaded again, or threw.
@@ -4982,10 +4982,10 @@ class ViewportController {
     }
   }
 
-  _startSeriesTexture(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid) {
+  _startSeriesTexture(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, lossySourceSyntax) {
     if (!this._hasSeriesTexture(selected)) return;
     this._seriesTextureAskedFor = this._seriesTextureKey(selected);
-    this._performGpuUpgrade(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid).catch((error) => {
+    this._performGpuUpgrade(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, lossySourceSyntax).catch((error) => {
       if (!this.destroyed && this.isCurrentSeriesSelection(selected.seriesInstanceUID)) {
         console.warn("[viewer] the series texture did not load, drawing each image from its own", error);
       }
@@ -5077,7 +5077,7 @@ class ViewportController {
     return !!volumeMeta;
   }
 
-  async _performGpuUpgrade(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid, { cacheOnly = false } = {}) {
+  async _performGpuUpgrade(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, lossySourceSyntax, { cacheOnly = false } = {}) {
     if (!this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex)) return false;
     const seriesInfo = this._resolveGpuTierSeriesInfo(selected);
     const whole = this._seriesTextureArrived(selected, seriesInfo);
@@ -5118,7 +5118,7 @@ class ViewportController {
       if (!this.studyStore.losslessUnavailableKeys.has(instanceStackCacheKey)) {
         try {
           const stackHandled = await this._performFrameStackUpgrade({
-            kind: "instance", selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid, cacheOnly,
+            kind: "instance", selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, lossySourceSyntax, cacheOnly,
           });
           // Same "cacheOnly miss isn't a hard miss" reasoning as the "series" kind below - a
           // cacheOnly MISS here only means the STACK isn't in OPFS yet, not that THIS frame's own
@@ -5157,7 +5157,7 @@ class ViewportController {
       if (!this.studyStore.losslessUnavailableKeys.has(stackCacheKey)) {
         try {
           const stackHandled = await this._performFrameStackUpgrade({
-            kind: "series", selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid, cacheOnly,
+            kind: "series", selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, lossySourceSyntax, cacheOnly,
           });
           // A network attempt (cacheOnly false) that didn't throw either succeeded (true) or hit
           // one of _performFrameStackUpgrade's own rare "selection moved on" bails (false) - both
@@ -5191,7 +5191,7 @@ class ViewportController {
     return this._renderCurrentSeriesImageViaGpu({
       selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth,
       finishRenderUi: () => {},
-      sourceTransferSyntaxUid,
+      lossySourceSyntax,
       cacheOnly,
     });
   }
@@ -5496,7 +5496,7 @@ class ViewportController {
   // return value; renderCurrentSeriesImage's own early cache-only attempt (the
   // `gpuUpgradeEligible && this._freshSeriesSelection` block, right after the "already uploaded
   // to this pane" fast paths) uses it to decide whether to fall through to the lossy path.
-  async _performFrameStackUpgrade({ kind, selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, sourceTransferSyntaxUid, cacheOnly }) {
+  async _performFrameStackUpgrade({ kind, selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, lossySourceSyntax, cacheOnly }) {
     // Real home series, not the wrapper - see _resolveGpuTierSeriesInfo's own doc (same reasoning
     // as _performGpuUpgrade's identical fix, needed independently here since this method reads
     // its own seriesInfo rather than receiving _performGpuUpgrade's).
@@ -5609,7 +5609,7 @@ class ViewportController {
       mode: "client",
       lossless: stackMeta.lossless,
       downsampled: stackMeta.downsampled,
-      sourceIsLossy: DV.isLossyTransferSyntax(sourceTransferSyntaxUid),
+      sourceIsLossy: !!lossySourceSyntax,
     }));
     return true;
   }
@@ -5716,7 +5716,7 @@ class ViewportController {
   // or lost the slot every time while its frame was still the wanted one - see _performFrameStackUpgrade's own
   // doc on why the return value exists (renderCurrentSeriesImage's own early cache-only attempt,
   // renderCurrentSeriesImage's cache-only early-render block (the `gpuUpgradeEligible && this._freshSeriesSelection` check), uses it to decide whether to fall through to the lossy path).
-  async _renderCurrentSeriesImageViaGpu({ selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, finishRenderUi, sourceTransferSyntaxUid, cacheOnly }) {
+  async _renderCurrentSeriesImageViaGpu({ selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, finishRenderUi, lossySourceSyntax, cacheOnly }) {
     // The selection moved on, or the pane went into MPR or 3D while this loaded: the renderer is theirs now, and a 2D
     // slice drawn here would land over their view.
     const frameKey = this._frameKey(selected, requestFrameIndex);
@@ -5799,7 +5799,7 @@ class ViewportController {
       mode: "client",
       lossless: shownMeta.lossless,
       downsampled: shownMeta.downsampled,
-      sourceIsLossy: DV.isLossyTransferSyntax(sourceTransferSyntaxUid),
+      sourceIsLossy: !!lossySourceSyntax,
     }));
     finishRenderUi();
     return true;
@@ -6961,7 +6961,6 @@ class ViewportController {
     }
     const images = DV.getSeriesImageInstances(this.selectedSeries);
     const metadata = this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
-    const transferSyntax = metadata && metadata.TransferSyntaxUID;
     // A cell drawn from the source's windowed JPEG render (an overlay plane, a colour passthrough, no GPU) is 8-bit, as
     // in the 1x1 view; full-resolution textures are the stored values. The W/L drag stays the tiles' own (mode client).
     const [gridRows, gridCols] = DVTileGrid.GRIDS[tiles.grid] || [1, 1];
@@ -6971,7 +6970,7 @@ class ViewportController {
       if (p && images[p.imageIndex] && this._tileSource(images[p.imageIndex]).render) rendered = true;
     }
     const quality = DV.classifyDisplayQuality({
-      mode: rendered ? "server" : "client", lossless: true, downsampled: false, sourceIsLossy: DV.isLossyTransferSyntax(transferSyntax),
+      mode: rendered ? "server" : "client", lossless: true, downsampled: false, sourceIsLossy: !!DV.lossySourceSyntax(metadata),
     });
     this.updateQualityHud({ ...quality, mode: "client" });
   }

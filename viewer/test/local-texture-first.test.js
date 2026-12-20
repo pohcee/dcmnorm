@@ -63,6 +63,7 @@ async function loadPane({ kind = "textureFirst", mprEligible = true, overlay = f
       VC_WINDOW_LEVEL_AUTO_INDEX: -2,
       classifyDisplayQuality: (q) => q,
       isLossyTransferSyntax: () => false,
+      lossySourceSyntax: () => null,
       opfsCache: { get: async () => null, set: async () => {} },
     },
   });
