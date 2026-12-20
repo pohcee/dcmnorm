@@ -36,7 +36,31 @@ function sendPiece(line) {
   }
 }
 
+// A host's store of drafts, /drafts/<name>: GET gives {rev, drafts: [the stored one, then those kept beside it]}. POST ?on=<rev> stores
+// the body where that is still the state (409: it isn't), with &last it is kept beside the stored one then. Each answer takes
+// a round trip.
+const drafts = {};
+const ROUND_TRIP_MS = 40;
+async function draftStore(req, res, url) {
+  const store = (drafts[url.pathname] = drafts[url.pathname] || { rev: 0, drafts: [] });
+  const answer = (status, body) => setTimeout(() => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body)), ROUND_TRIP_MS);
+  if (req.method === "GET") return answer(200, store);
+  let text = "";
+  for await (const part of req) text += part;
+  const draft = JSON.parse(text);
+  const same = url.searchParams.get("on") === String(store.rev);
+  if (!same && !url.searchParams.has("last")) return answer(409, { rev: store.rev });
+  if (same) store.drafts = draft ? [draft] : [];
+  else if (draft) store.drafts.push(draft);
+  store.rev += 1;
+  return answer(200, { rev: store.rev });
+}
+
 function handler(req, res) {
+  if (req.url.startsWith("/drafts/")) {
+    draftStore(req, res, new URL(req.url, "http://x")).catch(() => res.writeHead(400).end());
+    return;
+  }
   let rel;
   let pieces;
   try {

@@ -186,6 +186,26 @@ test("every event is lost: the study still completes", async () => {
   await K.until(() => source.studyState(studyUid).done);
 });
 
+test("a document's title and order as the host gives them: told of when they change, also alone; what makes no sense is left out", async () => {
+  const { storage, study, studyUid, single, stack } = K.listedStudy();
+  const source = openSource(storage, studyUid);
+  await source.ready;
+  const told = (sop) => { const { title, order } = source.instanceState(studyUid, sop); return { title, order }; };
+  assert.equal("title" in source.instanceState(studyUid, single.sop), false);
+  await study.arrive(single.sop);
+  await K.until(() => source.instanceState(studyUid, single.sop).state === "complete");
+  source.news.length = 0;
+  study.entitle(single.sop, { title: "  Referral ", order: 2 });
+  await K.until(() => source.news.some((news) => news.layout));
+  assert.deepEqual(told(single.sop), { title: "Referral", order: 2 });
+  assert.equal(source.instanceState(studyUid, single.sop).state, "complete", "nothing is read again");
+  study.entitle(single.sop, { title: "", order: "x" });
+  await K.until(() => told(single.sop).title === undefined);
+  assert.equal(told(single.sop).order, undefined);
+  study.entitle(stack[0].sop, { order: 0 });
+  await K.until(() => told(stack[0].sop).order === 0);
+});
+
 test("an answer older than what is applied changes nothing, and calls never run side by side", async () => {
   const { storage, study, studyUid, single } = K.listedStudy();
   let running = 0;

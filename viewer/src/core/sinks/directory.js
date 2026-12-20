@@ -17,8 +17,12 @@ export class DirectorySink {
     this._request = null; // {used, promise}: the permission request a store() has not used yet
   }
 
-  saveDraft(studyUid, draft) {
-    return this.drafts.saveDraft(studyUid, draft);
+  get lastDraftMaxBytes() {
+    return this.drafts.lastDraftMaxBytes;
+  }
+
+  saveDraft(studyUid, draft, hint) {
+    return this.drafts.saveDraft(studyUid, draft, hint);
   }
 
   loadDraft(studyUid) {

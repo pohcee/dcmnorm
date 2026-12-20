@@ -131,6 +131,10 @@ export interface InstanceState {
   /** Fingerprint of the header as given. */
   headerContent?: string;
   error?: { code: string; message: string; retrying: boolean };
+  /** Of a document (an Encapsulated PDF, a Secondary Capture): what the documents window calls it, in place of what the object says. */
+  title?: string;
+  /** Of a document: its place in the documents window, lowest first. Those without one come after, in the study's order. */
+  order?: number;
 }
 
 /** A hint: the stored state is the truth, and events may be merged, repeated, late or lost (3.2). */
@@ -363,8 +367,11 @@ export interface ExtensionSession {
   /** A line in a corner of every pane with an image or a document. */
   readonly overlay: { add(line: { corner: Corner; text(pane: PanePlace): string | null }): void };
   readonly view: {
-    /** The active pane; null once the session has ended. */
-    state(): ViewPlace | null;
+    /**
+     * The active pane, the one with that number, or the place given. null when there is no such pane, when it doesn't show that
+     * study, series, image and frame any more, and once the session has ended.
+     */
+    state(pane?: number | PanePlace | ViewPlace): ViewPlace | null;
     /**
      * Shows it in the active pane. -> whether it is shown: `false` for what isn't in a study that is open here.
      * `onMissing` is told, before the answer, which parts of `reference.view` couldn't be restored, if there are any.
@@ -450,12 +457,110 @@ export interface ViewPlace extends Omit<PanePlace, "study" | "series"> {
 }
 
 /**
- * How a pane showed an image, a plane, a volume or a slide, with which one it is. JSON, the viewer's own: keep it as it is,
- * and read nothing in it but `version`.
+ * How a pane showed an image, a plane, a volume or a slide, with which one it is. Plain JSON: keep it as it is and give it back
+ * whole; it may be read. This is version 1. A member that goes or gets another meaning makes version 2, so ask for `version`
+ * first; members may be added to version 1. `study`, `series`, `sop` and `frame` mean the same in every version.
+ * Places in the patient are in mm, in DICOM's patient coordinates (x to the left, y to the back, z to the head).
  */
 export interface SavedView {
   readonly version: number;
-  readonly [member: string]: unknown;
+  readonly study: string;
+  readonly series: string;
+  /**
+   * The image. Of a plane or a volume the one that was under it, of a grid of tiles the first one, of a slide its largest level.
+   * null where that isn't known (the view of an annotation in a plane).
+   */
+  readonly sop: string | null;
+  /** From 1; null for an image with one frame. */
+  readonly frame: number | null;
+  /** The Frame of Reference UID that `view.mpr` is in; null when the images have none. */
+  readonly frameOfReference: string | null;
+  /** null for a slide, which has `slide`. Of a document nothing in it means anything. */
+  readonly view: SavedLook | null;
+  readonly slide: SavedSlide | null;
+  /** The grid of tiles, "2x2" (rows x columns), or null. It isn't restored. */
+  readonly tiles: string | null;
+  /** The colours; null without any, and in 3D. Absent where they aren't known: then view.open() leaves the pane's. */
+  readonly fusion?: {
+    /** The colour map of the series itself, or null for grey. */
+    readonly base: string | null;
+    readonly overlay: {
+      readonly study: string;
+      readonly series: string;
+      /** Its first image, or null. */
+      readonly sop: string | null;
+      readonly colormap: string;
+      /** 0 to 1. */
+      readonly opacity: number;
+      /** From `low` to `low + width`, in the series' own unit (of a PET the stored one, not SUV); null: not known yet. */
+      readonly window: { readonly low: number; readonly width: number } | null;
+      readonly hidden: boolean;
+    } | null;
+  } | null;
+}
+export interface SavedLook {
+  /** In the image's values (HU for a CT). null: none was given, and the image has its own. */
+  readonly window: { readonly center: number; readonly width: number } | null;
+  /** 1: as large as the pane allows. In 3D `mpr.vr.spacingMm` is the zoom. */
+  readonly zoom: number;
+  /**
+   * How far the picture is moved, right and down, from the middle of the pane: in image pixels at zoom 1, whatever the pane's size.
+   * Of a plane in the pixel spacing of the images it is made of.
+   */
+  readonly pan: readonly [number, number];
+  /** Degrees, clockwise, after the flips. */
+  readonly rotation: 0 | 90 | 180 | 270;
+  readonly flipH: boolean;
+  readonly flipV: boolean;
+  readonly invert: boolean;
+  /** The SOP Instance UID of the presentation state that was shown, or null. */
+  readonly presentationState: string | null;
+  /** null for an image as it is. */
+  readonly mpr: SavedPlane | null;
+}
+/** A plane through the volume, or a 3D view with its camera. */
+export interface SavedPlane {
+  /** "oblique": turned by the reader. */
+  readonly plane: "axial" | "coronal" | "sagittal" | "oblique" | "3d";
+  /** Unit vectors: to the right on the screen, down, and away from the reader (the first x the second), before rotation and flips. */
+  readonly basis: readonly [Vector, Vector, Vector];
+  /** The point in the middle of the picture, mm. */
+  readonly origin: Vector;
+  /** The thickness of the slab, mm; 0: none. */
+  readonly slabMm: number;
+  /** What is shown of the slab. */
+  readonly projection: "mip" | "minip" | "average";
+  /** The series it is made of. Absent when it isn't known. */
+  readonly seriesUid?: string;
+  /** Of "3d" only. */
+  readonly vr?: {
+    /** The viewer's name of it. */
+    readonly preset: string;
+    readonly shading: boolean;
+    /** The zoom: mm in the patient for one pixel of the pane. */
+    readonly spacingMm?: number;
+    /** [x0, y0, z0, x1, y1, z1], 0 to 1 along the volume's columns, rows and slices. Absent: all of it. */
+    readonly crop?: readonly [number, number, number, number, number, number];
+    /** It is cut at the plane of the same series in another pane; `flip`: the other side is shown. Absent: it isn't. */
+    readonly clip?: { readonly flip: boolean };
+  };
+}
+export type Vector = readonly [number, number, number];
+export interface SavedSlide {
+  /** The middle of the pane, in pixels of the largest level from the outer corner of its first one. */
+  readonly centerX: number;
+  readonly centerY: number;
+  /** Pixels of the pane for one of the largest level. */
+  readonly scale: number;
+  /** Which level is shown, from 0, the largest; "auto": the one that fits `scale`. */
+  readonly level: "auto" | number;
+  /** From 0. */
+  readonly focalPlane: number;
+  readonly opticalPath: number;
+  /** Degrees, clockwise, any angle. */
+  readonly rotation: number;
+  readonly flipH: boolean;
+  readonly flipV: boolean;
 }
 /**
  * "study", "series" and "image": it isn't here, or the reference names another; then nothing was opened. "image" of a view that
@@ -463,7 +568,7 @@ export interface SavedView {
  */
 export type ViewPart =
   | "version" | "study" | "series" | "image" | "window" | "zoom" | "pan" | "rotation" | "invert" | "plane" | "slab"
-  | "camera" | "preset" | "crop" | "presentation" | "tiles" | "slide";
+  | "camera" | "preset" | "crop" | "presentation" | "fusion" | "tiles" | "slide";
 
 /** Any part of it: ViewPlace is one. Without `study` the one that was opened. `measurement` is an AnnotationSummary's id. */
 export interface ViewReference {
@@ -505,14 +610,36 @@ export interface AnnotationSummary {
   atDetector?: boolean;
   /** Of a region: of its pixel values. */
   statistics?: RegionStatistics;
+  /**
+   * Where it is on the image: [column, row] in pixels from the outer corner of the first one, on a slide of its largest level. The
+   * points of `patient`, in the same order. Absent in a plane, and where `state` isn't "ready".
+   */
+  points?: [number, number][];
   /** Where it is, in mm: a region's outline, or the points it was made of. Absent without a frame of reference. */
   patient?: { frameOfReference: string; points: [number, number, number][] };
+  /**
+   * Of one in a plane: the view it was drawn in, or last moved in, for view.open({ view }). Absent on an image, which has `sop`
+   * and `frame`, and where `state` isn't "ready". `view.sop` is null, and `view.fusion` absent.
+   */
+  view?: SavedView;
+  /**
+   * The SOP Instance UID of the presentation state it is saved in, as it is now. Absent while it is unsaved: before the first
+   * save, after a change until the next one, and always in a plane or on a slide. A sink that answered "queued" has it already;
+   * it goes again if that fails.
+   */
+  presentationState?: string;
 }
 export interface AnnotationValue {
   name: "length" | "angle" | "area";
   value: number;
   /** UCUM. Without a pixel spacing lengths and areas are in pixels. */
   unit: "mm" | "mm2" | "um" | "um2" | "deg" | "{pixels}" | "{square pixels}";
+  /** As the label on the image has it: rounded, and in the label's unit (UCUM). `text`: "3.2 cm". */
+  shown: {
+    text: string;
+    value: number;
+    unit: "mm" | "cm" | "mm2" | "cm2" | "um" | "um2" | "deg" | "{pixels}" | "{square pixels}";
+  };
 }
 export type RegionStatistics =
   | {
@@ -525,6 +652,8 @@ export type RegionStatistics =
       count: number;
       /** UCUM: HU, SUV by body weight, or a PET's stored unit ("Bq/ml", ...); null: the values' unit isn't known. */
       unit: "[hnsf'U]" | "g/ml{SUVbw}" | "Bq/ml" | (string & {}) | null;
+      /** As the label on the image has them: "42.0", and its unit's text: "HU", "SUVbw", "" when it isn't known. */
+      shown: { mean: string; sd: string; min: string; max: string; unit: string };
       /** true: of a reduced or lossy image, or not of every pixel of the region. */
       approximate?: boolean;
       /** true: part of the region is outside the image and has no pixels. `values` has the area of all of it. */
@@ -618,6 +747,22 @@ export interface StoreResult {
   queued?: string[];
 }
 
+/** What a draft is written on top of. A sink may leave it alone; then the later write replaces the earlier one. */
+export interface DraftHint {
+  /**
+   * The draft that this one was made from, replaces and has all of: the very value that `loadDraft` gave or an earlier `saveDraft`
+   * was given. `null`: there was none. `undefined`: the viewer doesn't know what is stored. Where something else is stored by
+   * now, the sink rejects with the code `DV_DRAFT_CHANGED`, and the viewer reads, merges and writes again; a `last` one it
+   * keeps beside the stored one instead, for `loadDraft`.
+   */
+  base: unknown | null | undefined;
+  /**
+   * The page is going: nobody reads the answer, and only what the sink sends before `saveDraft` first waits gets out. Given only with
+   * `lastDraftMaxBytes`.
+   */
+  last?: true;
+}
+
 /** Where what the reader makes goes (docs/viewer.md "Sinks"). A kind that isn't in `capabilities` hides its UI. */
 export interface StudySink {
   kind: string;
@@ -628,8 +773,18 @@ export interface StudySink {
     opts?: { supersedes?: string[]; signal?: AbortSignal; sameSave?: boolean },
   ): Promise<StoreResult>;
   /** `null` removes it. A draft is opaque: one that is there isn't a sign of unsaved work (it may only remember deletions). */
-  saveDraft?(studyUid: string, draft: unknown | null): Promise<void>;
+  saveDraft?(studyUid: string, draft: unknown | null, hint?: DraftHint): Promise<void>;
+  /**
+   * The stored draft. Where `last` ones were kept beside it, an array: the stored one first (`null`: none), then those. The viewer
+   * merges them, and its next write replaces them all.
+   */
   loadDraft?(studyUid: string): Promise<unknown | null>;
+  /**
+   * The sink takes a `last` draft (DraftHint) of up to so many bytes, as JSON in UTF-8: what it can still send as the page goes
+   * (a `keepalive` request: less than 64 KiB, all that are under way together). Left out: it is never given one, and a change
+   * of the last moment is lost with the page.
+   */
+  readonly lastDraftMaxBytes?: number;
   /**
    * What became of queued objects. May come before store() has answered, more than once, or for an object of an earlier
    * session; "stored" is the last word. Each new listener is told at once the current state of every object the host still knows for

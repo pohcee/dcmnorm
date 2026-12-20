@@ -20,6 +20,20 @@ const at = { study: "1.2", series: "1.2.3", sop: "1.2.3.4", frame: 2 };
 const through = (value) => JSON.parse(JSON.stringify(value));
 const parts = (lacks) => [...lacks].sort();
 
+test("the volumes of a series: an image of many frames is one each, the single frames of each of its parts one together", async () => {
+  const { volumesOf } = await load();
+  const inst = (sop, frames) => ({ sopInstanceUID: sop, numberOfFrames: frames });
+  const entry = { seriesList: [
+    { seriesInstanceUID: "1.1", instances: [inst("a", 1), inst("b", 1), inst("c", 1)] },
+    { seriesInstanceUID: "1.2", instances: [inst("d", 40), inst("e", 40)] },
+    { seriesInstanceUID: "1.2", instances: [inst("f", 40)] },
+    { seriesInstanceUID: "1.3", instances: [inst("g", 30)] },
+    { seriesInstanceUID: "1.5", instances: [inst("h", 1), inst("i", 1)] },
+    { seriesInstanceUID: "1.5", instances: [inst("j", 1), inst("k", 1)] },
+  ] };
+  assert.deepEqual(["1.1", "1.2", "1.3", "1.4", "1.5"].map((uid) => volumesOf(entry, uid)), [1, 3, 1, 0, 2], "a series split in two parts of single frames: two");
+});
+
 test("what was saved is read back whole, through JSON", async () => {
   const { saveView, readView } = await load();
   for (const view of [FLAT, { ...FLAT, mpr: PLANE }, { ...FLAT, mpr: VOLUME }]) {
@@ -28,6 +42,54 @@ test("what was saved is read back whole, through JSON", async () => {
     assert.deepEqual(read.place, at);
     assert.deepEqual(read.view, view);
   }
+});
+
+// A host may read version 1 (types/contract.d.ts SavedView). A member may be added here; one that goes or gets another
+// meaning is version 2.
+test("version 1 has these members, made of what a pane says", async () => {
+  const { saveView, VERSION } = await load();
+  const { serializeView } = require("../src/viewer/view-state.js");
+  assert.equal(VERSION, 1);
+  const imageState = { zoom: 2, panX: 30, panY: -10, rotation: 90, flipH: true, flipV: false, invert: true };
+  const shown = (more) => serializeView({ imageState, fitScale: 0.5, window: { center: 40, width: 400 }, presentationState: null, layout: "2x2", ...more });
+  const image = { window: { center: 40, width: 400 }, zoom: 2, pan: [60, -20], rotation: 90, flipH: true, flipV: false, invert: true, presentationState: null, mpr: null };
+  const whole = { version: 1, ...at, view: image, slide: null, tiles: null, fusion: null, frameOfReference: "1.9" };
+  const saved = (more) => through(saveView({ ...at, view: shown(), fusion: null, frameOfReference: "1.9", ...more }));
+  assert.deepEqual(saved(), whole);
+  assert.deepEqual(saved({ view: shown({ window: null, presentationState: "1.5" }) }).view, { ...image, window: null, presentationState: "1.5" });
+
+  const place = { rowDir: [0, 1, 0], colDir: [0, 0, -1], origin: [7, 8, 9], slabMm: 4, projection: "minip", seriesUid: "1.2.3" };
+  const basis = [[0, 1, 0], [0, 0, -1], [-1, 0, 0]];
+  const mprOf = (mpr) => saved({ view: shown({ mpr }) }).view.mpr;
+  const plane = { plane: "sagittal", basis, origin: [7, 8, 9], slabMm: 4, projection: "minip", seriesUid: "1.2.3" };
+  assert.deepEqual(mprOf({ ...place, plane: "sagittal" }), plane);
+  const vr = { preset: "ct-bone", shading: true, spacingMm: 0.7, crop: null, clip: null };
+  const camera = { ...plane, plane: "3d", vr: { preset: "ct-bone", shading: true, spacingMm: 0.7 } };
+  assert.deepEqual(mprOf({ ...place, plane: "3d", vr }), camera);
+  const cut = { ...vr, crop: { min: [0, 0, 0.25], max: [1, 1, 1] }, clip: { flip: false } };
+  assert.deepEqual(mprOf({ ...place, plane: "3d", vr: cut }).vr, { ...camera.vr, crop: [0, 0, 0.25, 1, 1, 1], clip: { flip: false } });
+
+  const slide = { centerX: 1, centerY: 2, scale: 0.5, level: "auto", focalPlane: 0, opticalPath: 0, rotation: 0, flipH: false, flipV: false };
+  assert.deepEqual(saved({ slide }), { ...whole, view: null, slide });
+  const { fusion: none, ...unsaid } = whole;
+  assert.deepEqual(saved({ fusion: undefined }), unsaid, "colours that aren't known are no colours that are known to be none");
+});
+
+test("the colours: whole, none, not said, or damaged", async () => {
+  const { saveView, readView } = await load();
+  const overlay = { study: "1.2", series: "1.2.4", sop: "1.2.4.1", colormap: "hot", opacity: 0.4, window: { low: 0, width: 5 }, hidden: false };
+  const saved = (fusion) => through(saveView({ ...at, view: FLAT, fusion }));
+  for (const fusion of [null, { base: "hot", overlay: null }, { base: null, overlay }, { base: null, overlay: { ...overlay, sop: null, window: null } }]) {
+    const read = readView(saved(fusion));
+    assert.deepEqual([read.fusion, parts(read.lacks)], [fusion, []]);
+  }
+  const { fusion: none, ...older } = saved(null);
+  assert.deepEqual([readView(older).fusion, parts(readView(older).lacks)], [undefined, []], "an older one doesn't say");
+  for (const change of [{ study: "x" }, { series: null }, { sop: 5 }, { colormap: 5 }, { opacity: 2 }, { window: { low: 0, width: 0 } }, { hidden: 1 }]) {
+    const read = readView(saved({ base: null, overlay: { ...overlay, ...change } }));
+    assert.deepEqual([read.fusion, parts(read.lacks), read.view], [null, ["fusion"], FLAT], JSON.stringify(change));
+  }
+  for (const fusion of [5, {}, { base: 5, overlay: null }, { base: null }]) assert.deepEqual(parts(readView(saved(fusion)).lacks), ["fusion"]);
 });
 
 test("a slide has its own view, and a grid of tiles is said to be missing", async () => {

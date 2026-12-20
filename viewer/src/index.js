@@ -44,6 +44,11 @@ import { bindPage, discard, empty } from "./shell/jquery-private.js";
 
 /** The contract version this viewer implements. */
 export const CONTRACT = "1.1";
+/**
+ * What this viewer has of the optional things that a minor version of the contract doesn't tell apart
+ * (docs/viewer-host-contract.md "Versions"). A name that is here once stays, with its meaning, for the major version.
+ */
+export const FEATURES = Object.freeze(["draft-base", "kept-fusion", "shown-values", "pane-state", "annotation-links", "work-events", "start-screen", "disc", "save", "document-titles"]);
 const STYLES = new URL("./shell/viewer.css", import.meta.url).href;
 const DV = (globalThis.DV = globalThis.DV || {});
 
@@ -271,6 +276,7 @@ export async function mount(element, options = {}) {
     root.style.visibility = "";
     close = session.close;
     session.contract = CONTRACT;
+    session.features = FEATURES;
     // `opened` of the study: the extensions are started at the end of each opening that went well (onOpened above), also
     // after the reader's "Try again", whose opening is another promise.
     const followed = (uid, opening) => {
@@ -281,8 +287,10 @@ export async function mount(element, options = {}) {
     followed(options.studyUid, session.opened);
     const { on } = session;
     session.on = (name, fn) => {
-      if (name !== "closed") return on(name, fn);
+      const isRead = viewerExtensions.EVENTS.includes(name);
+      if (name !== "closed" && !isRead) return on(name, fn);
       if (typeof fn !== "function") throw new TypeError("session.on needs a function");
+      if (isRead) return closing ? () => {} : viewerExtensions.hear(name, fn);
       if (ended) queueMicrotask(() => fn(ended));
       listeners.add(fn);
       return () => listeners.delete(fn);
@@ -340,6 +348,16 @@ export async function mount(element, options = {}) {
       }
       await session.opened;
       return true;
+    };
+    session.unsaved = () => viewerExtensions.wouldLose();
+    session.drafted = () => viewerExtensions.drafted();
+    session.save = async (given) => {
+      const mine = open;
+      const study = (given && given.study) || mine.uid; // none with files that the reader opens
+      // While the study is being opened its draft, and what it has, aren't there yet.
+      await Promise.resolve(session.opened).catch(() => {});
+      const there = !closing && open === mine && !mine.failed && (!mine.uid || study === mine.uid);
+      return viewerExtensions.save(there, study);
     };
     session.close = async (given) => {
       // The reader is asked for work that would be lost (no draft can keep it: the draft is written first, and waited

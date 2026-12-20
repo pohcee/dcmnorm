@@ -2240,6 +2240,12 @@ body {
   text-align: right;
 }
 
+/* On an image that was compressed with loss only. It takes the pointer for its tooltip. */
+.viewport-hud .hud-lossy:not([hidden]) {
+  display: block;
+  pointer-events: auto;
+}
+
 .viewport-hud-orientation {
   font-weight: 700;
   font-size: 13px;
@@ -3406,6 +3412,7 @@ body.surface-page {
 .slide-hud-mag-row { white-space: nowrap; }
 .slide-hud-mag-row .slide-mag { font-weight: 600; }
 .slide-hud-mag-row .slide-objective { color: #cfd8e6; }
+.slide-hud-mag-row .slide-lossy:not([hidden]) { pointer-events: auto; margin-left: 4px; }
 .slide-hud-value, .slide-extra-btn {
   pointer-events: auto;
   padding: 0;

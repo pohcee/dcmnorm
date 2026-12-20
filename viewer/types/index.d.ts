@@ -1,7 +1,9 @@
 // dcmnorm-viewer: the viewer in an element of a page (docs/viewer.md "Embedding: the host API").
 import type {
+  AnnotationSummary,
   HostStation,
   Identity,
+  KeyImageSummary,
   Protocol,
   ProtocolScope,
   StoredObject,
@@ -10,6 +12,7 @@ import type {
   ViewerConfig,
   ViewerExtension,
   ViewerStores,
+  ViewPlace,
   WorkerReadable,
 } from "./contract.js";
 
@@ -19,6 +22,14 @@ export as namespace DcmnormViewer;
 
 /** The contract version this viewer implements (major.minor). */
 export const CONTRACT: string;
+
+/** What an optional part of the contract is called in `FEATURES` (docs/viewer-host-contract.md "Versions"). */
+export type Feature =
+  | "draft-base" | "kept-fusion" | "shown-values" | "pane-state" | "annotation-links" | "work-events" | "start-screen" | "disc"
+  | "save" | "document-titles";
+
+/** The optional parts this viewer has. A viewer from before this list has none of them, and no `FEATURES`. */
+export const FEATURES: readonly Feature[];
 
 /**
  * Builds the viewer in `element`, which needs a height, and starts it. One viewer at a time on a page. An error the
@@ -53,6 +64,8 @@ export interface MountOptions {
   stores?: ViewerStores;
   extensions?: ViewerExtension[];
   branding?: Branding;
+  /** Of a page on a patient disc, which sets `window.DV_DISC_CONTENT` (docs/viewer.md "A page on a disc"). */
+  disc?: DiscPage;
   /** `false`: none. Default: one in IndexedDB. */
   frameIndexCache?: FrameIndexCache | false;
   /** The largest file that is read whole, where a file has to be (default 1 GiB). */
@@ -62,6 +75,8 @@ export interface MountOptions {
 export interface ViewerSession {
   /** "1.1". */
   readonly contract: string;
+  /** `FEATURES`. */
+  readonly features: readonly Feature[];
   /** `false`: this browser can't run the viewer; the page says so. */
   readonly supported: boolean;
   /**
@@ -74,6 +89,11 @@ export interface ViewerSession {
   on(event: "closed", listener: (event: { reason: ClosedReason }) => void): () => void;
   /** How far a study has come (docs/viewer.md "Events"). A listener that comes late first hears what still holds. */
   on<Name extends keyof LoadEventMap>(event: Name, listener: (event: LoadEventMap[Name]) => void): () => void;
+  /**
+   * First what there is, once a study is open, and so for each next study; then whenever it is another than the listener was
+   * told last, once for a turn. Nothing after the session is closed, or of a study that was left. -> takes the listener off.
+   */
+  on<Name extends keyof WorkEventMap>(event: Name, listener: (event: WorkEventMap[Name]) => void | Promise<void>): () => void;
   /** What is on the screens is another now, at most ten times a second. -> takes the listener off. */
   on(event: "layout-changed", listener: (state: LayoutState) => void): () => void;
   /** `set` and `applyProtocol` wait for a study that is being opened, and answer with what was applied. */
@@ -117,10 +137,63 @@ export interface ViewerSession {
    * leaving).
    */
   close(options?: { ask?: boolean }): Promise<boolean>;
+  /**
+   * Whether the page's end, now, would lose work: for the host's question in `beforeunload`. Work is safe that is stored, that is in
+   * a draft the sink has confirmed, or that the sink takes as the page goes (`StudySink.lastDraftMaxBytes`; the browser's own
+   * store does, while the browser's storage can be reached). Something deleted counts as a change. A measurement on a slide, and
+   * without a sink any mark, is kept nowhere: `true` while there is one. So with such a sink a change of a moment ago brings no question; with one that can't, it does until its draft
+   * is written. An extension isn't asked.
+   */
+  unsaved(): boolean;
+  /**
+   * Writes what no draft has yet to the draft now, without the usual pause, and settles once that is over: after another
+   * window's lock was waited for, and the sink has answered. -> `true`: all of it is stored or in a draft; `false`: a draft
+   * couldn't be written, or there is work that no draft keeps (as `unsaved()`). Never rejects. After `close()` or `openStudy` it is about the last write of the study that was left
+   * too, and tries it again if it has failed. With a sink that never answers it never settles: race it with a limit of your own.
+   */
+  drafted(): Promise<boolean>;
+  /**
+   * Saves the study as the Save button does: measurements, key images, presentation states, the report. For a host with a step of
+   * its own after which the work has to be in the study. Settles once everything is stored or safely on its way, or it is known why
+   * not; with nothing to save at once. It waits for `opened` first. Never rejects: the answer says it. Calls at the same time are one save. It is about the open
+   * study only: with `study` another one isn't saved ("not-open"). Registrations and pictures saved as DICOM aren't in it. The reader may be asked for a name, as by the button. With a sink
+   * that never answers it never settles.
+   */
+  save(options?: { study?: string }): Promise<StudySaved>;
 }
 
-/** With a storage: the frames made ready to show since the study was opened. Left out with other sources. */
+/** What `session.save()` did. The lists are always there, empty when there is nothing of it; what had nothing to save is in none. */
+export interface StudySaved {
+  /** Everything is stored or on its way: nothing in `failed` or `skipped`, and not `cancelled`. Never `true` otherwise. */
+  saved: boolean;
+  /**
+   * Why not. "failed": tried and not kept. "unsavable": something that can't be saved as it is. "reader": it needs the reader (no name
+   * was given, earlier work was brought in, a report to choose, another reader's work). "unavailable": no sink, or saving is switched
+   * off. "not-open": the study isn't open, or was left meanwhile (its work is in its draft). "changed": the reader goes on changing it.
+   * A later minor version may add others: one that a host doesn't know means "not saved".
+   */
+  reason?: "failed" | "unsavable" | "reader" | "unavailable" | "not-open" | "changed" | (string & {});
+  /** The same in a sentence for the reader. With `reason` only. */
+  message?: string;
+  /** The SOP Instance UIDs that are with the sink now. */
+  stored: string[];
+  /** Those that the sink has queued: kept, and on their way. None of them is in `failed`. */
+  queued: string[];
+  /** The reader's work that was tried and isn't in the study. Without `sopInstanceUid` it came to no object. */
+  failed: { sopInstanceUid?: string; error: string; kind?: string }[];
+  /** The reader's work that isn't in the study as it can't be saved as it is: of what (`part`), which mark (`id`), and why. */
+  skipped: { part: string; reason: string; id?: string; text?: string }[];
+  /** Only ever `true`: the study was left or kept changing, or it needs the reader. What isn't stored is still the reader's work. */
+  cancelled?: true;
+}
+
+/** With a storage. Left out with other sources. */
 export interface LoadCounts {
+  /** How many series of the study are known so far. Not with "study-opening". */
+  series?: number;
+  /** The size of those of its files that are here. Not with "study-opening". */
+  bytes?: number;
+  // The frames made ready to show since the study was opened:
   /** From prepared assets. */
   prepared?: number;
   /** Decoded from their files. */
@@ -146,6 +219,14 @@ export interface LoadEventMap {
   /** `failed`: SOP Instance UIDs. */
   "study-incomplete": LoadEvent & { failed: string[] };
   "study-changed": LoadEvent & { added: number; replaced: number };
+}
+
+/** What the reader does with the study that is open (docs/viewer.md "Events"), each with all there is now. */
+export interface WorkEventMap {
+  "annotations-changed": { study: string | null; annotations: AnnotationSummary[] };
+  "key-images-changed": { study: string | null; keyImages: KeyImageSummary[] };
+  /** The active pane: another one, another image or plane, or another look of it. */
+  "view-changed": ViewPlace;
 }
 
 // ---- layout (docs/viewer.md "Layout") -------------------------------------------------------------------------------
@@ -191,14 +272,38 @@ export type ClosedReason = "closed" | "signed-out" | "access" | "storage-cleared
 export interface Branding {
   name?: string;
   logoUrl?: string;
-  helpUrl?: string;
-  /** Where the logo and the name lead. With a host that gives none, and no `links`, nowhere. */
+  /** `null`: no Help. */
+  helpUrl?: string | null;
+  /** Where the logo and the name lead. Left out: to the project where its `links` are shown, else nowhere. */
   homeUrl?: string;
   notice?: string;
   /** The line under the name. "", or left out by a host: none. */
   subtitle?: string;
   /** The viewer's version and the project's links in the top bar. Left out: shown only in a viewer without a host. */
   links?: boolean;
+  start?: StartTexts;
+}
+
+/** The texts of the start screen. Left out: the viewer's own. "": none, but a button always has one. */
+export interface StartTexts {
+  title?: string;
+  /** The line under the title. Left out with a host: none. */
+  lead?: string;
+  /** The button for a folder or disc. */
+  folder?: string;
+  /** The button for files. */
+  files?: string;
+  /** The field that files are dropped on. */
+  drop?: string;
+  /** The last line, after a lock. Left out with a host: none. */
+  footer?: string;
+}
+
+export interface DiscPage {
+  /** What the disc's drive is called. Default "dcmnorm images". */
+  label?: string;
+  /** The script that sets `window.DV_DISC_CONTENT`, from the top of the disc; the page is in the same folder. Default "VIEWER/DISC.JS". */
+  script?: string;
 }
 
 // ---- files ----------------------------------------------------------------------------------------------------------

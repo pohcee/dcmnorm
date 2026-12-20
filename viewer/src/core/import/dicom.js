@@ -32,14 +32,25 @@ export const EDIT_VR = Object.freeze({
   "00100040": "CS",
 });
 
-// Transfer syntaxes whose pixels were lossy-compressed on the source: the scan warning, and the Secondary Capture's
-// LossyImageCompression "01" (objects/sc.js) when the shown image has one of them.
+// Transfer syntaxes that are lossy by their process (PS3.5 Table A-1): the scan warning, and the Secondary Capture's
+// LossyImageCompression "01" (objects/sc.js) when the shown image has one of them. A syntax that may be lossless or lossy
+// (JPEG 2000 .91/.93, JPEG XL .112, HTJ2K .203) is lossy only by the header's (0028,2110) "01", which both also read.
+// Equal to src/viewer/lib/utils.js LOSSY_TRANSFER_SYNTAX_UIDS (test/lossy-syntax.test.js).
 export const LOSSY_TS = new Set([
   "1.2.840.10008.1.2.4.50",
   "1.2.840.10008.1.2.4.51",
+  "1.2.840.10008.1.2.4.52",
+  "1.2.840.10008.1.2.4.53",
+  "1.2.840.10008.1.2.4.54",
+  "1.2.840.10008.1.2.4.55",
+  "1.2.840.10008.1.2.4.56",
+  "1.2.840.10008.1.2.4.59",
+  "1.2.840.10008.1.2.4.60",
+  "1.2.840.10008.1.2.4.61",
+  "1.2.840.10008.1.2.4.62",
+  "1.2.840.10008.1.2.4.63",
+  "1.2.840.10008.1.2.4.64",
   "1.2.840.10008.1.2.4.81",
-  "1.2.840.10008.1.2.4.91",
-  "1.2.840.10008.1.2.4.93",
   "1.2.840.10008.1.2.4.100",
   "1.2.840.10008.1.2.4.101",
   "1.2.840.10008.1.2.4.102",
@@ -50,8 +61,13 @@ export const LOSSY_TS = new Set([
   "1.2.840.10008.1.2.4.107",
   "1.2.840.10008.1.2.4.108",
   "1.2.840.10008.1.2.4.111",
-  "1.2.840.10008.1.2.4.202",
-  "1.2.840.10008.1.2.4.203",
+  "1.2.840.10008.1.2.4.100.1",
+  "1.2.840.10008.1.2.4.101.1",
+  "1.2.840.10008.1.2.4.102.1",
+  "1.2.840.10008.1.2.4.103.1",
+  "1.2.840.10008.1.2.4.104.1",
+  "1.2.840.10008.1.2.4.105.1",
+  "1.2.840.10008.1.2.4.106.1",
 ]);
 
 export class EngineError extends Error {

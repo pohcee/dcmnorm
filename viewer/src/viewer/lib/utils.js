@@ -92,20 +92,27 @@ function resolveGpuRenderMode() {
   return probeGpuTextureCapabilities().eligible;
 }
 
-// DICOM transfer syntaxes that discard pixel data at acquisition/storage time - lossy at the
-// SOURCE, independent of how faithfully any downstream pipeline (GPU texture or server-side
-// JPEG) transports what's left. Not exhaustive of every registered UID (deliberately - this
-// drives a compact HUD indicator, not a legal/regulatory classification), but covers the
-// transfer syntaxes actually seen in clinical DICOM: JPEG Baseline/Extended, JPEG-LS near-
-// lossless, JPEG 2000 lossy variants, the MPEG-2/MPEG-4/HEVC video codecs, and lossy HTJ2K.
-// Everything NOT in this set (uncompressed VR, RLE, JPEG Lossless, JPEG-LS Lossless, JPEG 2000
-// Lossless, lossless HTJ2K) is treated as lossless by omission.
+// Transfer syntaxes by what they say of loss (PS3.5 Table A-1, PS3.6 Annex A). Lossy by their process: JPEG Baseline and
+// Extended and the other DCT processes (retired ones too), JPEG-LS near-lossless, the MPEG-2, MPEG-4 AVC and HEVC video
+// codecs (their fragmentable forms too), and JPEG XL recompression of a JPEG. Lossless or lossy, which only Lossy Image Compression (0028,2110) tells:
+// JPEG 2000 (.91, .93), JPEG XL (.112), High-Throughput JPEG 2000 (.203) and their JPIP references. Every other syntax
+// (uncompressed, deflated, RLE, JPEG Lossless, JPEG-LS lossless, the lossless-only JPEG 2000, JPEG XL and HTJ2K ones)
+// is lossless. Keep LOSSY_TS in src/core/import/dicom.js equal to the first set (test/lossy-syntax.test.js).
 var LOSSY_TRANSFER_SYNTAX_UIDS = new Set([
   "1.2.840.10008.1.2.4.50", // JPEG Baseline (Process 1)
   "1.2.840.10008.1.2.4.51", // JPEG Extended (Process 2 & 4)
+  "1.2.840.10008.1.2.4.52", // JPEG Extended (Process 3 & 5), retired
+  "1.2.840.10008.1.2.4.53", // JPEG Spectral Selection, Non-Hierarchical (Process 6 & 8), retired
+  "1.2.840.10008.1.2.4.54", // JPEG Spectral Selection, Non-Hierarchical (Process 7 & 9), retired
+  "1.2.840.10008.1.2.4.55", // JPEG Full Progression, Non-Hierarchical (Process 10 & 12), retired
+  "1.2.840.10008.1.2.4.56", // JPEG Full Progression, Non-Hierarchical (Process 11 & 13), retired
+  "1.2.840.10008.1.2.4.59", // JPEG Extended, Hierarchical (Process 16 & 18), retired
+  "1.2.840.10008.1.2.4.60", // JPEG Extended, Hierarchical (Process 17 & 19), retired
+  "1.2.840.10008.1.2.4.61", // JPEG Spectral Selection, Hierarchical (Process 20 & 22), retired
+  "1.2.840.10008.1.2.4.62", // JPEG Spectral Selection, Hierarchical (Process 21 & 23), retired
+  "1.2.840.10008.1.2.4.63", // JPEG Full Progression, Hierarchical (Process 24 & 26), retired
+  "1.2.840.10008.1.2.4.64", // JPEG Full Progression, Hierarchical (Process 25 & 27), retired
   "1.2.840.10008.1.2.4.81", // JPEG-LS Near-lossless
-  "1.2.840.10008.1.2.4.91", // JPEG 2000 (lossy)
-  "1.2.840.10008.1.2.4.93", // JPEG 2000 Part 2 Multi-component (lossy)
   "1.2.840.10008.1.2.4.100", // MPEG2 Main Profile / Main Level
   "1.2.840.10008.1.2.4.101", // MPEG2 Main Profile / High Level
   "1.2.840.10008.1.2.4.102", // MPEG-4 AVC/H.264 High Profile
@@ -115,11 +122,47 @@ var LOSSY_TRANSFER_SYNTAX_UIDS = new Set([
   "1.2.840.10008.1.2.4.106", // MPEG-4 AVC/H.264 Stereo High Profile
   "1.2.840.10008.1.2.4.107", // HEVC/H.265 Main Profile
   "1.2.840.10008.1.2.4.108", // HEVC/H.265 Main 10 Profile
-  "1.2.840.10008.1.2.4.203", // High-Throughput JPEG 2000 (lossy)
+  "1.2.840.10008.1.2.4.100.1", // Fragmentable MPEG2 Main Profile / Main Level
+  "1.2.840.10008.1.2.4.101.1", // Fragmentable MPEG2 Main Profile / High Level
+  "1.2.840.10008.1.2.4.102.1", // Fragmentable MPEG-4 AVC/H.264 High Profile
+  "1.2.840.10008.1.2.4.103.1", // Fragmentable MPEG-4 AVC/H.264 BD-compatible High Profile
+  "1.2.840.10008.1.2.4.104.1", // Fragmentable MPEG-4 AVC/H.264 High Profile for 2D Video
+  "1.2.840.10008.1.2.4.105.1", // Fragmentable MPEG-4 AVC/H.264 High Profile for 3D Video
+  "1.2.840.10008.1.2.4.106.1", // Fragmentable MPEG-4 AVC/H.264 Stereo High Profile
+  "1.2.840.10008.1.2.4.111", // JPEG XL JPEG Recompression (of a lossy JPEG)
+]);
+var EITHER_TRANSFER_SYNTAX_UIDS = new Set([
+  "1.2.840.10008.1.2.4.91", // JPEG 2000
+  "1.2.840.10008.1.2.4.93", // JPEG 2000 Part 2 Multi-component
+  "1.2.840.10008.1.2.4.94", // JPIP Referenced
+  "1.2.840.10008.1.2.4.95", // JPIP Referenced Deflate
+  "1.2.840.10008.1.2.4.112", // JPEG XL
+  "1.2.840.10008.1.2.4.203", // High-Throughput JPEG 2000
+  "1.2.840.10008.1.2.4.204", // JPIP HTJ2K Referenced
+  "1.2.840.10008.1.2.4.205", // JPIP HTJ2K Referenced Deflate
 ]);
 
+// Lossy by its syntax alone.
 function isLossyTransferSyntax(transferSyntaxUid) {
   return LOSSY_TRANSFER_SYNTAX_UIDS.has(String(transferSyntaxUid || "").trim());
+}
+
+const saysLossy = (metadata) => String(metadata.LossyImageCompression || "").trim() === "01";
+
+// The transfer syntax of a file stored with loss (lossy by its syntax, or one that may be either and the header says
+// "01"), else null: the image-quality HUD's "compressed", which is about the stored file, not the image's history.
+function lossySourceSyntax(metadata) {
+  if (!metadata) return null;
+  const ts = String(metadata.TransferSyntaxUID || "").trim();
+  if (LOSSY_TRANSFER_SYNTAX_UIDS.has(ts) || (EITHER_TRANSFER_SYNTAX_UIDS.has(ts) && saysLossy(metadata))) return ts;
+  return null;
+}
+
+// Whether the image lost something to compression once, by its header (DICOM JSON by keyword): it says so (Lossy Image Compression
+// "01", which stays when the file is decompressed later), or its file is stored with loss.
+function isLossyImage(metadata) {
+  if (!metadata) return false;
+  return saysLossy(metadata) || isLossyTransferSyntax(metadata.TransferSyntaxUID);
 }
 
 // The one lossy transfer syntax a browser can decode natively (a single JPEG fragment per frame,
@@ -161,10 +204,10 @@ function hasPerm(perm, cfg) {
 
 // Node tests load this file for the helpers.
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { hasPerm: hasPerm, getUrlParameters: getUrlParameters, classifyDisplayQuality: classifyDisplayQuality, isLossyTransferSyntax: isLossyTransferSyntax };
+  module.exports = { hasPerm: hasPerm, getUrlParameters: getUrlParameters, classifyDisplayQuality: classifyDisplayQuality, isLossyTransferSyntax: isLossyTransferSyntax, isLossyImage: isLossyImage, lossySourceSyntax: lossySourceSyntax };
 }
 
 // What other files use.
 Object.assign(DV, { getUrlParameters, probeGpuTextureCapabilities, getGpuRenderModeOverride, resolveGpuRenderMode,
-  isLossyTransferSyntax, JPEG_BASELINE_TRANSFER_SYNTAX_UID, classifyDisplayQuality, hasPerm });
+  isLossyTransferSyntax, isLossyImage, lossySourceSyntax, JPEG_BASELINE_TRANSFER_SYNTAX_UID, classifyDisplayQuality, hasPerm });
 })((globalThis.DV = globalThis.DV || {}));

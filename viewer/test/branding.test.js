@@ -103,6 +103,17 @@ test("with a host the logo and the name lead where the host says, or nowhere", (
   assert.equal(doc.els.home.attrs.href, "https://github.com/pohcee/dcmnorm");
 });
 
+test("without the project's links nothing in the top bar leads to it, with a host or without", () => {
+  const doc = fakeDoc(["home", "links", "help"]);
+  applyBranding(doc, { links: false, helpUrl: null });
+  assert.ok(!("href" in doc.els.home.attrs));
+  assert.equal(doc.els.links.hidden, true);
+  assert.equal(doc.els.help.hidden, true);
+  applyBranding(doc, { helpUrl: "" });
+  assert.equal(doc.els.home.attrs.href, "https://github.com/pohcee/dcmnorm");
+  assert.equal(doc.els.help.hidden, false);
+});
+
 test("the help link names the project's docs only where it leads there", () => {
   const doc = fakeDoc(["help"]);
   applyBranding(doc, {}, true);
@@ -122,7 +133,7 @@ test("the markup claims nothing before it is known whose viewer it is", () => {
   const html = fs.readFileSync(path.join(root, "src/shell/markup.js"), "utf8");
   assert.doesNotMatch(html, /DICOM studies from your computer/);
   for (const [tag] of html.matchAll(/<[^>]*data-dv-brand="(?:subtitle|links|local)"[^>]*>/g)) assert.match(tag, / hidden\b/, tag);
-  assert.match(html, /<p class="local-start-footer" data-dv-brand="local" hidden>/);
+  assert.match(html, /<p class="local-start-footer" data-dv-brand="local" data-dv-start="footer" hidden>/);
 });
 
 test("applyBranding sets name/notice/help/logo", () => {

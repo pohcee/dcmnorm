@@ -52,7 +52,11 @@ test("a study that arrives: each stage is told once it is so, with UIDs, counts 
   const [, ready, all] = (await told(page, "layout-ready"))[0];
   expect(all.every((n) => n !== null)).toBe(true);
   expect(ready.ms).toBeGreaterThanOrEqual(first.ms);
-  expect((await told(page, "study-complete"))[0][1]).toMatchObject({ study: uid, instances: await page.evaluate(() => window.__s.made.objects.length) });
+  const of = await page.evaluate(() => {
+    const { objects } = window.__s.made;
+    return { instances: objects.length, series: new Set(objects.map((o) => o.series)).size, bytes: objects.reduce((sum, o) => sum + o.bytes.length, 0) };
+  });
+  expect((await told(page, "study-complete"))[0][1]).toMatchObject({ study: uid, ...of });
   expect((await names(page)).length).toBe(5);
   expect(JSON.stringify(await told(page))).not.toContain("SYNTHETIC");
   // Who comes late hears it too.

@@ -2027,7 +2027,7 @@ class MprController {
   }
 
   // The first lossy DICOM transfer syntax UID found across the series' image instances (see
-  // src/viewer/lib/utils.js's isLossyTransferSyntax), or null if none are lossy - checked across every
+  // src/viewer/lib/utils.js's lossySourceSyntax), or null if none are lossy - checked across every
   // instance, not just the first, since nothing guarantees a series is internally consistent,
   // though in practice it always is. Returns the actual UID (not just a boolean) so the HUD
   // tooltip can name it, not just say "a lossy transfer syntax". Cheap enough to call once per
@@ -2037,8 +2037,8 @@ class MprController {
     const controller = this.controller;
     for (const image of DV.getSeriesImageInstances(seriesInfo)) {
       const metadata = controller.findInstanceMetadataBySop(image.seriesInstanceUID, image.sopInstanceUID);
-      const transferSyntaxUid = metadata && metadata.TransferSyntaxUID;
-      if (DV.isLossyTransferSyntax(transferSyntaxUid)) return transferSyntaxUid;
+      const lossy = DV.lossySourceSyntax(metadata);
+      if (lossy) return lossy;
     }
     return null;
   }

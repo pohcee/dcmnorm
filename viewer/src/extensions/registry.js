@@ -319,7 +319,7 @@ export function createRegistry({
         }),
       },
       view: {
-        state: () => told(null, () => view.state()),
+        state: (pane) => told(null, () => view.state(copy(pane))),
         open: (reference, options) => {
           const { onMissing } = options || {};
           if (onMissing !== undefined) needFunction(onMissing, "view.open: onMissing");

@@ -3,7 +3,7 @@
 // the source it resolves with.
 //
 //   DVLocalShell.open({ setStatus, provider? | source?, studyUid?, onOpenAgain?, offersOpen?, frameIndexCache?,
-//     wholeReadMaxBytes? })
+//     wholeReadMaxBytes?, disc? })
 //       -> { opened: Promise<{ source, studyUid, provider }>, close() }   (provider: null for a host's source)
 //     source: DVStudySource.wasm over a StudyFileProvider (spec section 5.1, src/core/providers/, a module script the page
 //     loads first), with its patient chosen; studyUid: that patient's newest study (the others are its priors).
@@ -45,7 +45,9 @@
 // from the page's own file:// address), and a chosen folder that isn't this disc is refused before anything is read:
 // its DICOMDIR's File-set ID (or its VIEWER/DISC.JS's discId) must be this disc's. A folder with neither (a sub-folder
 // such as DICOM/) is read, then kept only if a study in it is one of this disc's (`key` = SHA-256 of its Study Instance
-// UID, first 16 hex). Without DISC.JS (another builder's disc, an older one) nothing is checked, as before.
+// UID, first 16 hex). Without DISC.JS (another builder's disc, an older one) nothing is checked, as before. The host of
+// such a page says with open()'s `disc` what the drive is called (`label`) and where that script is on the disc
+// (`script`, from its top: "VIEWER/DISC.JS").
 (function (root) {
   "use strict";
 
@@ -113,6 +115,12 @@
 
   // AUTORUN.INF's label (scripts/build-disc-viewer.mjs, local/disc/AUTORUN.INF): what Windows Explorer names the drive.
   var DISC_LABEL = "dcmnorm images";
+  var DISC_SCRIPT = "VIEWER/DISC.JS";
+
+  // "VIEWER/DISC.JS" -> ["VIEWER", "DISC.JS"]
+  function pathParts(path) {
+    return String(path).split(/[\\/]/).filter(Boolean);
+  }
 
   // window.DV_DISC_CONTENT if it is one, else null.
   function discContent(value) {
@@ -122,8 +130,8 @@
   }
 
   // Where this page is: {drive: "D:"} on Windows (file:///D:/VIEWER/VIEWER.HTM), else {folder: <the disc's mount folder>}
-  // (file:///Volumes/DCMNORM/VIEWER/VIEWER.HTM -> "DCMNORM"); {} when it can't tell.
-  function discLocation(href) {
+  // (file:///Volumes/DCMNORM/VIEWER/VIEWER.HTM -> "DCMNORM"); {} when it can't tell. The page is beside the disc's script.
+  function discLocation(href, script) {
     var m = /^file:\/\/\/([A-Za-z]):[\/]/.exec(String(href || ""));
     if (m) return { drive: m[1].toUpperCase() + ":" };
     var path = /^file:\/\/[^/]*(\/[^?#]*)/.exec(String(href || ""));
@@ -131,15 +139,17 @@
     var parts = path[1].split("/").filter(Boolean).map(function (p) {
       try { return decodeURIComponent(p); } catch (e) { return p; }
     });
-    // The page is <disc>/VIEWER/VIEWER.HTM.
-    if (parts.length >= 3 && /^viewer$/i.test(parts[parts.length - 2])) return { folder: parts[parts.length - 3] };
-    return {};
+    parts.pop(); // the page
+    var dirs = pathParts(script || DISC_SCRIPT).slice(0, -1);
+    var top = parts.length - dirs.length;
+    var same = dirs.every(function (dir, i) { return (parts[top + i] || "").toLowerCase() === dir.toLowerCase(); });
+    return top > 0 && same ? { folder: parts[top - 1] } : {};
   }
 
   // "Choose drive D: (dcmnorm images)" / "Choose the disc DCMNORM".
-  function discPrompt(content, where) {
-    if (where && where.drive) return "Choose drive " + where.drive + " (" + DISC_LABEL + ")";
-    return "Choose the disc " + ((where && where.folder) || (content && content.volumeId) || DISC_LABEL);
+  function discPrompt(content, where, label) {
+    if (where && where.drive) return "Choose drive " + where.drive + " (" + (label || DISC_LABEL) + ")";
+    return "Choose the disc " + ((where && where.folder) || (content && content.volumeId) || label || DISC_LABEL);
   }
 
   // "MR BRAIN, 2026-12-01; CT CHEST, 2025-11-03" (the label's words: description and date; modalities when no description).
@@ -187,7 +197,8 @@
   }
 
   // What was chosen -> {dicomdir: File|null, discScript: File|null} at its top level.
-  function topFiles(input) {
+  function topFiles(input, script) {
+    var steps = pathParts(script || DISC_SCRIPT);
     var handle = input && input.files;
     if (handle && typeof handle.getFileHandle === "function") {
       var get = function (dir, name) {
@@ -195,7 +206,9 @@
       };
       return Promise.all([
         get(handle, "DICOMDIR"),
-        typeof handle.getDirectoryHandle === "function" ? handle.getDirectoryHandle("VIEWER").then(function (d) { return get(d, "DISC.JS"); }, function () { return null; }) : null,
+        steps.slice(0, -1).reduce(function (dir, name) {
+          return dir.then(function (d) { return d.getDirectoryHandle(name); });
+        }, Promise.resolve(handle)).then(function (d) { return get(d, steps[steps.length - 1]); }, function () { return null; }),
       ]).then(function (found) { return { dicomdir: found[0], discScript: found[1] }; });
     }
     var files = Array.prototype.slice.call((input && input.files) || []);
@@ -206,7 +219,7 @@
     var out = { dicomdir: null, discScript: null };
     paths.forEach(function (p, i) {
       if (/^DICOMDIR$/i.test(p)) out.dicomdir = files[i];
-      else if (/^VIEWER\/DISC\.JS$/i.test(p)) out.discScript = files[i];
+      else if (p.toLowerCase() === steps.join("/").toLowerCase()) out.discScript = files[i];
     });
     return Promise.resolve(out);
   }
@@ -224,8 +237,8 @@
 
   // Before reading anything: "match", "other" (not this disc: refuse) or "unknown" (nothing to compare at the top: read,
   // then checkDiscStudies).
-  function checkDiscChoice(input, content) {
-    return topFiles(input).then(function (top) {
+  function checkDiscChoice(input, content, script) {
+    return topFiles(input, script).then(function (top) {
       if (top.dicomdir) {
         return fileBytes(top.dicomdir, 16384).then(function (buf) {
           return readFileSetId(new Uint8Array(buf)) === content.fileSetId ? "match" : "other";
@@ -429,7 +442,8 @@
     }
     // The patient disc this page is on (VIEWER/DISC.JS), and where it is.
     var disc = discContent(root.DV_DISC_CONTENT);
-    var discWhere = disc ? discLocation(root.location && root.location.href) : null;
+    var discOf = opts.disc || {};
+    var discWhere = disc ? discLocation(root.location && root.location.href, discOf.script) : null;
 
     // The StudyFileProvider the study is read from (null for a host's source), for `opened`.
     var openedProvider = null;
@@ -514,7 +528,7 @@
         busy = false;
         show("local-start-progress", false);
         show("local-start-choose", true);
-        setMessage("That's not this disc. " + discPrompt(disc, discWhere) + ".", "error");
+        setMessage("That's not this disc. " + discPrompt(disc, discWhere, discOf.label) + ".", "error");
         setStatus("Ready");
       }
 
@@ -523,7 +537,7 @@
         if (!disc) return read(input, false);
         busy = true;
         setMessage("");
-        checkDiscChoice(input, disc).then(function (verdict) {
+        checkDiscChoice(input, disc, discOf.script).then(function (verdict) {
           if (verdict === "other") return notThisDisc(null);
           busy = false;
           read(input, verdict !== "match");
@@ -771,7 +785,7 @@
         var where = document.createElement("p");
         where.id = "disc-where";
         where.className = "local-disc-where";
-        where.textContent = discPrompt(disc, discWhere) + ".";
+        where.textContent = discPrompt(disc, discWhere, discOf.label) + ".";
         if (choose) {
           choose.insertBefore(where, choose.firstChild);
           choose.insertBefore(holds, where);

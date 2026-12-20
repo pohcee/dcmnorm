@@ -34,6 +34,9 @@
  *     downloaded, else rewritten with the parts still dirty (every part, after a download). The identity, once ensure()
  *     gives it (or a later hydration finds it), claims the read-only records of that user's own stored GSPS before
  *     anything is planned: hydrated before the user was known, they must not read as deleted.
+ *   finish(studyUid?) -> Promise<{saved, reason?, message?, stored, queued, failed, skipped, cancelled?}>   the host's save
+ *     (session.save(), StudySaved in types/index.d.ts): save() of all parts until nothing is left that it could store, at most
+ *     three times, and what came of it. Calls at the same time share one. Never rejects.
  *   storeObjects(objects, {supersedes}) -> Promise<{stored, failed}>   one-off builder outputs (SC, REG): encoded, stored,
  *     added to the source and the metadata reloaded, like a save.
  *   saveImage(controller) -> Promise<{stored, failed, skipped}>   the controller's shown image (controller.captureRgb) as a
@@ -55,6 +58,10 @@
  *   discardFailed() -> number   gives up what failed after it was sent and is no part's, and what the storage of a host without
  *     onStatus has all the same (the Save menu's Discard..., which asks first). -> how many
  *   unsavedText({onlyLost?}) -> string   what leaving the study would leave unsaved, for the question before it ("": nothing)
+ *   wouldLose() -> boolean   whether the page's end, now, would lose work (session.unsaved()); a slide's marks, and without a
+ *                            sink every mark, are kept nowhere and count. A host may tell
+ *                            this version by its name: it stays, with this meaning (else FEATURES of src/index.js)
+ *   drafted() -> Promise<boolean>   what was changed so far is written now; once that is over: whether all of it is kept (session.drafted())
  *   keepDraft({ms?}) -> Promise   writes a pending draft and waits for it (5 s; no answer: failed), before onlyLost
  *   register(part) | part(name) | changed() (a part's own change: rewrite the draft, redraw the badge) | flushDraft() | close()
  *   reportPart(view) -> the "report" part over the Report tab (src/viewer/report-tab.js registers it): one Comprehensive SR
@@ -89,7 +96,8 @@
  * downloaded?, outbox?, clean?}}}): one draft per study with each user's work under their own key ("" for work made
  * before any name was known), the current user's entry holding every part that has dirt (none: their entry is removed;
  * no entry left: saveDraft(uid, null)). A DV_DRAFT_TOO_LARGE or DV_DRAFT_QUOTA rejection is put on the status line and
- * in lastError (kind "draft"); the work stays in memory. A draft of a newer version of the viewer (v > 2) is neither
+ * in lastError (kind "draft"); the work stays in memory. What a page that goes hasn't written is handed to the sink in that
+ * turn ("as the page goes"). A draft of a newer version of the viewer (v > 2) is neither
  * read nor written over.
  * Unsaved work is never copied across users and never overwritten. At init the "" entry (and a v1 draft {v: 1, user?,
  * parts} without a user) is restored; once the user is known (at init, or named later) that work is theirs: it moves into
@@ -194,8 +202,10 @@
   const cancel = (id) => ((ctx && ctx.deps.clearTimeout) || clearTimeout)(id);
 
   // Of the study `c`: nothing once it is closed (the status line is the page's, or the next study's).
-  function setStatus(c, text) {
+  // waits: the line says that something is on its way, until it has arrived (renewLine).
+  function setStatus(c, text, waits = false) {
     if (!c || ctx !== c) return;
+    c.waits = waits;
     c.doneLine = null; // a later line wins over the one a save holds back
     ctx.status = text;
     statusCount += 1;
@@ -209,11 +219,12 @@
   }
 
   // The line that ends a save is shown when the save is done (settle): until then closing the viewer would still ask,
-  // so the status line may not say it is saved. Outside a save it is shown at once.
-  function sayDone(c, text) {
+  // so the status line may not say it is saved. Outside a save it is shown at once. line() -> [text, waits]: asked when it is
+  // shown, as what it says is on its way may have arrived while the draft was written.
+  function sayDone(c, line) {
     if (!c || ctx !== c) return;
-    if (c.saving) c.doneLine = text;
-    else setStatus(c, text);
+    if (c.saving) c.doneLine = line;
+    else setStatus(c, ...line());
   }
 
   function defaultSetStatus(text) {
@@ -886,7 +897,27 @@
 
   const DRAFT_VERSION = 2;
 
+  // What a store gave: one draft, or a list of the stored one and those that were kept beside it (handOver).
   function draftEntries(raw) {
+    if (!Array.isArray(raw)) return entriesOf(raw);
+    const out = dict();
+    raw.forEach((draft, n) => {
+      // Of the others' work a draft that was kept beside has only a copy, of an earlier time.
+      const own = n && isObj(draft) && Array.isArray(draft.own) ? draft.own : null;
+      for (const [key, entry] of Object.entries(entriesOf(draft))) {
+        if (own && !own.includes(key)) continue;
+        out[key] = out[key] ? joinEntries(out[key], entry) : entry;
+      }
+    });
+    return out;
+  }
+
+  function joinEntries(a, b) {
+    const items = Outbox.joined(a.outbox || [], b.outbox || []);
+    return { ...plain(mergeEntries(a, b)), ...(items.length ? { outbox: items } : {}) };
+  }
+
+  function entriesOf(raw) {
     const out = dict();
     if (!isObj(raw)) return out;
     // Work that a newer version of the viewer kept, in a form of its own: left as it is (readDraftEntries).
@@ -908,18 +939,50 @@
     return out;
   }
 
-  // -> the stored entries, or null when the read failed (not an empty draft: nothing may be written over it then).
-  async function readDraftEntries(c) {
+  // The entries of what the store gave, without what is over.
+  function currentEntries(c, raw) {
+    const entries = draftEntries(raw);
+    for (const key of Object.keys(entries)) {
+      entries[key] = Outbox.unexpired(entries[key], Date.now());
+      if (entries[key]) continue;
+      delete entries[key];
+      c.expired = true;
+    }
+    return entries;
+  }
+
+  // The stored draft as the store gives it, kept as what this window knows of it (c.stored).
+  async function loadStored(c) {
+    const raw = (await c.sink.loadDraft(c.studyUid)) || null;
+    c.stored = { raw, text: textOfDraft(raw) };
+    return raw;
+  }
+
+  // A draft as JSON, or null: a store may give a value that can't be written as that. It is read and written all the same.
+  function textOfDraft(draft) {
+    try {
+      return JSON.stringify(draft) || null;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  // One write, on top of `base`: what loadStored() gave for it. A store that has another one by now can refuse it (DV_DRAFT_CHANGED),
+  // and the caller reads again.
+  async function putDraft(c, draft, base) {
+    await c.sink.saveDraft(c.studyUid, draft, { base });
+    c.stored = { raw: draft, text: textOfDraft(draft) };
+  }
+  const CHANGED_TRIES = 5;
+  const changedThere = (error) => !!error && error.code === "DV_DRAFT_CHANGED";
+
+  // -> the stored entries, or null when the read failed (not an empty draft: nothing may be written over it then). `read`, if given,
+  // gets what they were read from.
+  async function readDraftEntries(c, read = {}) {
     if (!c.sink || typeof c.sink.loadDraft !== "function") return dict();
     try {
-      const entries = draftEntries(await c.sink.loadDraft(c.studyUid));
-      for (const key of Object.keys(entries)) {
-        entries[key] = Outbox.unexpired(entries[key], Date.now());
-        if (entries[key]) continue;
-        delete entries[key];
-        c.expired = true;
-      }
-      return entries;
+      read.raw = await loadStored(c);
+      return currentEntries(c, read.raw);
     } catch (error) {
       c.lastDraftReadError = error;
       if (error && error.code === "DV_DRAFT_NEWER") c.newerDraft = true;
@@ -1106,8 +1169,10 @@
     return locks && typeof locks.request === "function" ? locks : null;
   }
 
-  async function persistDraftNow(c, snap, { quiet = false } = {}) {
-    const entries = await readDraftEntries(c);
+  // `heard`: sop -> what putOutboxes gave in an earlier try of this write, which doesn't give it again.
+  async function persistDraftNow(c, snap, { quiet = false, heard = new Map() } = {}, tries = 1) {
+    const read = {};
+    const entries = await readDraftEntries(c, read);
     if (!entries) {
       // The stored draft could not be read: writing would replace every other user's entry. The work stays in memory.
       const error = c.newerDraft
@@ -1119,11 +1184,9 @@
       if (!quiet) draftProblem(c, error, !hasWork(snap.entry));
       return false;
     }
-    const outboxes = new Map(
-      Object.entries(entries).map(([user, e]) => [user, Array.isArray(e.outbox) ? e.outbox.filter(isObj) : []]),
-    );
     // Closed before the stored draft could be read: merged into it.
     if (c.entriesUnread && ctx !== c) c.entriesUnread = false;
+    const outboxes = outboxesOf(entries);
     if (c.entriesUnread) {
       // The first read that works since the one at open failed. The current user's own entry is brought into the
       // session once, as the open would have done, and replaced from then on (merging it into every write would bring
@@ -1142,6 +1205,51 @@
         if (snap.key === c.me) snap = draftSnapshot(c);
       }
     }
+    const { own, held, elsewhere } = putSnapshot(c, snap, entries, outboxes, c.out);
+    for (const item of elsewhere) heard.set(item.sop, item);
+    if (ctx === c && !offered()) {
+      // Switched off while the stored draft was read: the work stays in memory, and is written when it is on again.
+      c.lastDraftError = new Error(SWITCHED_OFF);
+      return false;
+    }
+    const news = [...c.out.values()].map((item) => [item, item.news]);
+    try {
+      await saveEntries(c, entries, read.raw);
+      for (const [item, said] of news) if (item.news === said && c.inDraft.has(item.sop)) item.news = null;
+      if (heard.size && ctx === c) heardElsewhere(c, [...heard.values()]);
+      // Only once written: a failed write leaves the unnamed entry to be moved (and removed) by the next one.
+      c.draftKey = snap.key;
+      // The base is this tab's own content: a stale part's carried-over copy may hold another tab's work, so that part
+      // keeps the base it had (none: none), never the copy.
+      const prior = c.ownBase.get(snap.key);
+      let base = own ? JSON.parse(JSON.stringify(own)) : null;
+      for (const n of snap.stale || []) {
+        if (!base || !base.parts || base.parts[n] === undefined) continue;
+        const was = prior && isObj(prior.parts) ? prior.parts[n] : undefined;
+        if (was === undefined) delete base.parts[n];
+        else base.parts[n] = JSON.parse(JSON.stringify(was));
+      }
+      if (base) c.ownBase.set(snap.key, base);
+      else c.ownBase.delete(snap.key);
+      if (c.lastError && c.lastError.kind === "draft") c.lastError = null;
+      if (held.size && ctx === c) heldWritten(c, held);
+      if (ctx === c && snap.key === c.me && !c.saving && !c.restoring) meetDraft(c, entries[snap.key]);
+      return true;
+    } catch (error) {
+      // Another window wrote since the read: read and merged again.
+      if (changedThere(error) && tries < CHANGED_TRIES) return persistDraftNow(c, snap, { quiet, heard }, tries + 1);
+      c.lastDraftError = error;
+      if (!quiet) draftProblem(c, error, !hasWork(snap.entry));
+      return false;
+    }
+  }
+
+  const outboxesOf = (entries) =>
+    new Map(Object.entries(entries).map(([user, e]) => [user, Array.isArray(e.outbox) ? e.outbox.filter(isObj) : []]));
+
+  // The snapshot into the stored entries (`entries`, changed here), with what is held for others and what is on its way (`items`). ->
+  // {own: this tab's own content of the entry, held (heldEntries), elsewhere (putOutboxes)}
+  function putSnapshot(c, snap, entries, outboxes, items) {
     const before = entries[snap.key];
     // This tab's own content of the entry: the snapshot, plus the last stored copy of a part whose draft could not be
     // made (older, but theirs) instead of that part leaving the entry.
@@ -1170,40 +1278,7 @@
     for (const [owner, h] of held) {
       entries[owner] = entries[owner] ? plain(mergeEntries(h.entry, entries[owner])) : h.entry;
     }
-    const elsewhere = putOutboxes(c, entries, outboxes);
-    if (ctx === c && !offered()) {
-      // Switched off while the stored draft was read: the work stays in memory, and is written when it is on again.
-      c.lastDraftError = new Error(SWITCHED_OFF);
-      return false;
-    }
-    const news = [...c.out.values()].map((item) => [item, item.news]);
-    try {
-      await saveEntries(c, entries);
-      for (const [item, said] of news) if (item.news === said && c.inDraft.has(item.sop)) item.news = null;
-      if (elsewhere.length && ctx === c) heardElsewhere(c, elsewhere);
-      // Only once written: a failed write leaves the unnamed entry to be moved (and removed) by the next one.
-      c.draftKey = snap.key;
-      // The base is this tab's own content: a stale part's carried-over copy may hold another tab's work, so that part
-      // keeps the base it had (none: none), never the copy.
-      const prior = c.ownBase.get(snap.key);
-      let base = own ? JSON.parse(JSON.stringify(own)) : null;
-      for (const n of snap.stale || []) {
-        if (!base || !base.parts || base.parts[n] === undefined) continue;
-        const was = prior && isObj(prior.parts) ? prior.parts[n] : undefined;
-        if (was === undefined) delete base.parts[n];
-        else base.parts[n] = JSON.parse(JSON.stringify(was));
-      }
-      if (base) c.ownBase.set(snap.key, base);
-      else c.ownBase.delete(snap.key);
-      if (c.lastError && c.lastError.kind === "draft") c.lastError = null;
-      if (held.size && ctx === c) heldWritten(c, held);
-      if (ctx === c && snap.key === c.me && !c.saving && !c.restoring) meetDraft(c, entries[snap.key]);
-      return true;
-    } catch (error) {
-      c.lastDraftError = error;
-      if (!quiet) draftProblem(c, error, !hasWork(snap.entry));
-      return false;
-    }
+    return { own, held, elsewhere: putOutboxes(c, entries, outboxes, items) };
   }
 
   // Another window's later work, in the user's entry of the draft (`entry`; null: none): where this window's is what
@@ -1279,11 +1354,18 @@
   // Draft writes run one after another (each reads the stored draft before writing it).
   // -> Promise<boolean>: whether this snapshot was written.
   function queueDraft(c, snap, opts) {
-    c.draftChain = c.draftChain.then(() => persistDraft(c, snap, opts)).catch((error) => {
+    const upTo = c.asked;
+    const write = async () => {
+      const written = await persistDraft(c, snap, opts);
+      if (written) c.written = Math.max(c.written, upTo);
+      return written;
+    };
+    c.writing += 1;
+    c.draftChain = c.draftChain.then(write).catch((error) => {
       if (root.console) root.console.warn("[save] the draft could not be written:", error);
       c.lastDraftError = error;
       return false;
-    });
+    }).finally(() => { c.writing -= 1; });
     return c.draftChain;
   }
 
@@ -1333,17 +1415,125 @@
   // The store has answered after all: the line doesn't say so any longer.
   function dropCopyNote(c) {
     if (ctx !== c || c.unanswered.size) return;
-    // A save that runs holds its own line (sayDone): the note goes from that one; the line shown now is left alone.
-    if (c.doneLine != null) {
-      c.doneLine = c.doneLine.replace(NO_COPY, "");
-      return;
-    }
+    if (c.doneLine) return; // the line of the save that runs is made when it is shown
     if (!NO_COPY.test(c.status)) return;
     const failed = c.status === c.failedLine;
-    setStatus(c, c.status.replace(NO_COPY, ""));
+    setStatus(c, c.status.replace(NO_COPY, ""), c.waits);
     if (failed) c.failedLine = c.status;
   }
   const NO_COPY = /; no copy is kept on this computer, as the draft store doesn't answer(: keep the viewer open until it is saved)?/;
+
+  // ---- as the page goes ----
+
+  // A write reads the stored draft first and waits for a lock, and a page that goes has no time for either. What isn't written by then
+  // is handed to the sink in the same turn, on top of what this window knows of the stored draft (c.stored), which goes with it: the
+  // sink replaces that one only, and keeps this one beside any other, for loadDraft to give both (draftEntries). A sink says with
+  // lastDraftMaxBytes that it can.
+
+  // Whether something was changed that no draft is known to have.
+  const pending = (c) => c.asked > c.written;
+
+  // -> {draft, base} for the sink, or null: the sink can't take it, or can't take one of that size
+  function lastDraft(c, snap) {
+    const most = Number(c.sink.lastDraftMaxBytes);
+    if (!(most > 0) || !canDraft(c) || c.newerDraft) return null;
+    const known = c.stored && c.stored.text ? c.stored : null;
+    const entries = currentEntries(c, known && JSON.parse(known.text));
+    const items = new Map();
+    for (const [sop, item] of c.out) {
+      Outbox.toDraft(item); // its bytes as text are kept with it
+      items.set(sop, { ...item }); // a copy: merging notes in it what a write would have done
+    }
+    const { held } = putSnapshot(c, snap, entries, outboxesOf(entries), items);
+    const draft = draftOf(entries);
+    const own = [...new Set([snap.key, ...held.keys(), ...[...items.values()].map((item) => item.user)])];
+    const last = { draft: draft && { ...draft, own }, base: known ? known.raw : undefined };
+    return new TextEncoder().encode(JSON.stringify(last.draft)).length <= most ? last : null;
+  }
+
+  function handOver(c, snap) {
+    if (c.handed === c.asked) return;
+    try {
+      const last = lastDraft(c, snap);
+      if (!last || (!last.draft && !last.base)) return;
+      const mark = (c.handed = c.asked);
+      const failed = () => { if (c.handed === mark) c.handed = -1; };
+      Promise.resolve(c.sink.saveDraft(c.studyUid, last.draft, { base: last.base, last: true })).catch(failed);
+    } catch (error) {
+      c.handed = -1;
+      if (root.console) root.console.warn("[save] the last draft could not be handed over:", error);
+    }
+  }
+
+  const closing = new Map(); // the closed studies whose last write isn't through, or has failed -> the snapshot it has
+  let leaving = false; // in the turn of beforeunload, and from pagehide on
+  let offPage = null;
+
+  function watchPage(win) {
+    if (offPage || !win || typeof win.addEventListener !== "function") return;
+    const going = () => {
+      leaving = true;
+      setTimeout(() => { leaving = false; }, 0); // the reader may stay
+    };
+    const gone = () => {
+      leaving = true;
+      if (ctx) lastWords(ctx);
+      for (const [c, snap] of closing) handOver(c, snap);
+    };
+    const back = () => { leaving = false; };
+    const on = [["beforeunload", going], ["pagehide", gone], ["pageshow", back]];
+    for (const [name, fn] of on) win.addEventListener(name, fn, { capture: true });
+    offPage = () => {
+      for (const [name, fn] of on) win.removeEventListener(name, fn, { capture: true });
+      offPage = null;
+      leaving = false;
+    };
+  }
+
+  function lastWords(c) {
+    if (pending(c) && canDraft(c) && !c.restoring) handOver(c, draftSnapshot(c));
+  }
+
+  // Whether leaving now, with no time to wait for anything, loses work: what unsavedText({onlyLost: true}) has, and a change that no
+  // draft is known to have and that can't be handed over either.
+  function wouldLose() {
+    const c = ctx;
+    const gap = (one, snap) => changes(one, snap) && !lastDraft(one, snap);
+    if (keptNowhere().length || unsavedText({ onlyLost: true })) return true;
+    if (c && c.everOffered && pending(c) && canDraft(c) && gap(c, draftSnapshot(c))) return true;
+    return [...closing].some(([one, snap]) => gap(one, snap));
+  }
+
+  // The reader's own marks that no save and no draft keeps: a slide's (measurement-save.js), and without a sink (no session here)
+  // every one. -> [record]
+  function keptNowhere() {
+    const c = ctx;
+    const studyStore = c ? c.studyStore : DV.studyStore;
+    const studyUid = c ? c.studyUid : typeof DV.getStudyUid === "function" ? DV.getStudyUid() : null;
+    if (!studyUid || !studyStore || typeof studyStore.getMeasurementStore !== "function") return [];
+    const store = studyStore.getMeasurementStore();
+    return store ? store.list({ studyUid }).filter((r) => !r.readOnly && (!c || r.space === "slide")) : [];
+  }
+
+  // Whether the stored draft is another one without `snap`: it has work, or a deletion, or the stored one still has what is gone.
+  function changes(c, snap) {
+    if (hasWork(snap.entry) || (snap.entry && nonEmpty(snap.entry.gone))) return true;
+    const there = c.stored && c.stored.text ? draftEntries(JSON.parse(c.stored.text))[snap.key] : null;
+    return hasWork(there);
+  }
+
+  // What was changed so far is written now, without its pause, and what couldn't be written is tried again, also of studies closed
+  // meanwhile. Over once each write is, however long it waits for another window's lock or for the store. -> Promise<boolean>: all of
+  // it is stored or in a draft
+  async function drafted() {
+    const c = ctx;
+    if (c && canDraft(c) && (c.draftTimer || (pending(c) && !c.writing))) writeDraft(c);
+    for (const [one, snap] of closing) if (!one.writing) writeLast(one, snap);
+    const all = [...(c ? [c] : []), ...closing.keys()].map((one) => ({ one, upTo: one.asked, chain: one.draftChain }));
+    const none = (!!c && !canDraft(c) && !!unsavedText()) || keptNowhere().length > 0;
+    await Promise.all(all.map(({ chain }) => chain));
+    return !none && all.every(({ one, upTo }) => one.written >= upTo);
+  }
 
   // Writes the current user's draft now: every part with dirt, or none (their entry removed) when no part has any.
   function writeDraft(c = ctx, opts) {
@@ -1352,6 +1542,7 @@
       cancel(c.draftTimer);
       c.draftTimer = null;
     }
+    c.asked += 1;
     return queueDraft(c, draftSnapshot(c), opts);
   }
 
@@ -1363,6 +1554,7 @@
   async function keepDraft({ ms = KEEP_DRAFT_MS } = {}) {
     const c = ctx;
     if (!canDraft(c) || !c.offered) return;
+    if (leaving) lastWords(c);
     let timer = null;
     const late = new Promise((resolve) => {
       timer = later(() => resolve("late"), ms);
@@ -1394,6 +1586,7 @@
       editCount += 1;
     }
     if (!canDraft(c) || c.restoring) return;
+    c.asked += 1;
     if (c.draftTimer) cancel(c.draftTimer);
     c.draftTimer = later(() => {
       if (ctx !== c) return;
@@ -1510,6 +1703,8 @@
     if (ctx !== c) return;
     if (failedSent(c).length) sayFailed(c);
     else if (c.sayOnceLoaded && (hasSavable(null) || kiOverNow())) setStatus(c, c.sayOnceLoaded);
+    const waiting = sentOf(c, c.me).filter(Outbox.onItsWay).length;
+    if (waiting && !c.status) setStatus(c, `Saving ${plural(waiting, "object")}...`, true);
     c.sayOnceLoaded = "";
     reviewSent(c);
     c.openLine = c.status;
@@ -1561,7 +1756,7 @@
     if (!said.length) return;
     const keep = !!c.status && (after || c.status === c.failedLine || c.status === c.openLine);
     const failed = !!c.status && c.status === c.failedLine;
-    setStatus(c, [...(keep ? [c.status] : []), ...said].join("; "));
+    setStatus(c, [...(keep ? [c.status] : []), ...said].join("; "), keep && c.waits);
     if (failed) c.failedLine = c.status;
   }
 
@@ -1998,14 +2193,23 @@
     c.failedLine = c.status;
   }
 
-  // The status line still says what failed: as it is now.
+  // The status line still says what failed, or that something is on its way: as it is now.
   function renewLine(c) {
     // While a save runs its own line comes when it is done (as tellSeveral).
-    if (ctx !== c || c.saving || !c.failedLine || c.status !== c.failedLine) return;
+    if (ctx !== c || c.saving || !(c.waits || (c.failedLine && c.status === c.failedLine))) return;
     const open = unsettled(c);
     const waiting = open.filter(Outbox.onItsWay).length;
     if (open.length > waiting) sayFailed(c);
-    else setStatus(c, waiting ? `Saving ${plural(waiting, "object")}...` : "Your earlier work is saved");
+    else if (!waiting) sayArrived(c);
+    else if (!c.waits) setStatus(c, `Saving ${plural(waiting, "object")}...`, true);
+  }
+
+  // Nothing is on its way or failed any more. What the study only lists may still fail while the sink has a word to say of it:
+  // then the line says neither.
+  function sayArrived(c) {
+    const unsure = !!c.offStatus && [...c.out.values()].some((item) => item.listedAt && item.state !== "stored");
+    setStatus(c, unsure ? "" : c.told ? `Saved ${plural(c.told, "object")}` : "Your earlier work is saved");
+    c.told = 0;
   }
 
   // What has no part and the draft has no room for: with the page it is gone.
@@ -2199,7 +2403,7 @@
       sentChanged(c);
       if (lost) watchDraft(c);
       if (c.started && lost) sayFailed(c);
-      else if (c.started && !unsettled(c).length) setStatus(c, "Your earlier work is saved");
+      else if (c.started && !unsettled(c).length) sayArrived(c);
       else renewLine(c);
       if (canDraft(c)) writeDraft(c);
     }
@@ -2303,18 +2507,21 @@
 
   // Every user's items into the entries about to be written: this session's, and what another tab's are in `stored`. -> this session's
   // that another tab was told something newer of
-  function putOutboxes(c, entries, stored) {
+  function putOutboxes(c, entries, stored, items) {
     if (c.draftKey === "" && c.me && stored.has("")) {
       stored.set(c.me, [...stored.get(""), ...(stored.get(c.me) || [])]);
       stored.delete("");
     }
-    return Outbox.mergeOutboxes(entries, stored, c.out, (sop) => c.settled.has(sop) || c.dropped.has(sop));
+    return Outbox.mergeOutboxes(entries, stored, items, (sop) => c.settled.has(sop) || c.dropped.has(sop));
   }
+
+  const draftOf = (entries) => (Object.keys(entries).length ? { v: DRAFT_VERSION, users: entries } : null);
 
   // The entries written. Without room for everything on its way, this session's images, registrations and host's objects are left out,
   // then all of this session's: the work itself is in the parts, so only what has no part is lost with the page (see loose).
-  async function saveEntries(c, entries) {
-    const put = (list) => c.sink.saveDraft(c.studyUid, Object.keys(list).length ? { v: DRAFT_VERSION, users: list } : null);
+  // `base`: what they were read from (putDraft).
+  async function saveEntries(c, entries, base) {
+    const put = (list) => putDraft(c, draftOf(list), base);
     const full = (error) => !!error && (error.code === "DV_DRAFT_TOO_LARGE" || error.code === "DV_DRAFT_QUOTA");
     let last = null;
     for (const keeps of [() => true, (item) => !!item.part || !c.out.has(item.sop), (item) => !c.out.has(item.sop)]) {
@@ -2347,10 +2554,19 @@
       const said = new Map([...c.words].filter(([sop]) => ctx !== c || !c.taken.has(sop)));
       c.words.clear();
       try {
-        const raw = said.size ? await c.sink.loadDraft(c.studyUid) : null;
-        if (!isObj(raw) || raw.v !== DRAFT_VERSION || !isObj(raw.users)) return;
-        const next = Outbox.applyToDraft(raw, said);
-        if (next !== undefined) await c.sink.saveDraft(c.studyUid, next);
+        for (let tries = 1; said.size; tries += 1) {
+          const given = await loadStored(c);
+          const raw = Array.isArray(given) ? draftOf(draftEntries(given)) : given;
+          if (!isObj(raw) || raw.v !== DRAFT_VERSION || !isObj(raw.users)) return;
+          const next = Outbox.applyToDraft(raw, said);
+          if (next === undefined) return;
+          try {
+            await putDraft(c, next, given);
+            return;
+          } catch (error) {
+            if (!changedThere(error) || tries >= CHANGED_TRIES) throw error;
+          }
+        }
       } catch (error) {
         for (const [sop, word] of said) if (!c.words.has(sop)) c.words.set(sop, word); // with the next one
         throw error;
@@ -2433,8 +2649,7 @@
     const said = noCopyNote(c);
     await inTime(c, writeDraft(c));
     if (ctx !== c || said || !noCopyNote(c)) return;
-    if (c.doneLine != null) c.doneLine += noCopyNote(c);
-    else setStatus(c, c.status + noCopyNote(c));
+    if (!c.doneLine) setStatus(c, c.status + noCopyNote(c), c.waits);
   }
 
   async function runSave(c, only) {
@@ -2462,7 +2677,7 @@
         skipped: [...selected.flatMap((p) => (dirtyOf(p).unsavable ? skippedOf(p) : [])), ...waiting()],
       });
       noteUnknown();
-      sayDone(c, describe(c, result, verbOf(c.sink)));
+      sayDone(c, () => [describe(c, result, verbOf(c.sink)) + noCopyNote(c), false]);
       await finishDraft(c);
       return result;
     }
@@ -2503,7 +2718,7 @@
       if (refused) return refused;
       const result = emptyResult({ skipped: [...unknownOf(selected).flatMap(({ part }) => skippedOf(part)), ...waiting()] });
       noteUnknown();
-      sayDone(c, describe(c, result, verbOf(c.sink)));
+      sayDone(c, () => [describe(c, result, verbOf(c.sink)) + noCopyNote(c), false]);
       await finishDraft(c);
       return result;
     }
@@ -2631,23 +2846,26 @@
     if (!failed.length) noteUnknown();
     if (!failed.length && buildError) c.lastError = buildError;
     const result = { stored: res.stored, ...queued, failed, skipped };
-    const { now: asItIs, late } = sinceAnswered(c, res.queued, result);
-    let text = describe(c, asItIs, verbOf(c.sink)) + note + (looseNote(c) || noCopyNote(c));
-    if (buildError && !skipped.some((x) => x.part === buildError.kind && x.reason === "error")) text += `; ${buildError.kind} could not be built (${msg(buildError.error)})`;
-    sayDone(c, text);
-    if (late) sayFailed(c);
+    const unbuilt = buildError && !skipped.some((x) => x.part === buildError.kind && x.reason === "error")
+      ? `; ${buildError.kind} could not be built (${msg(buildError.error)})`
+      : "";
+    sayDone(c, () => {
+      const asItIs = sinceAnswered(c, res.queued, result);
+      return [describe(c, asItIs, verbOf(c.sink)) + note + (looseNote(c) || noCopyNote(c)) + unbuilt, asItIs.queued.length > 0];
+    });
+    if (hasFailed(c, res.queued)) sayFailed(c);
     await finishDraft(c);
     return result;
   }
 
-  // What store() queued may have arrived or failed while the objects joined the study. -> {now: `result` as it is now, late: how
-  // many failed}
+  // What store() queued may have arrived or failed while the objects joined the study. -> `result` as it is now
   function sinceAnswered(c, sops, result) {
     const arrivedNow = sops.filter((sop) => !c.out.has(sop));
     const queued = sops.filter((sop) => c.out.has(sop) && c.out.get(sop).state !== "failed");
     c.told = unsettled(c).length ? Math.max(0, c.told - arrivedNow.length) : 0;
-    return { now: { ...result, stored: [...result.stored, ...arrivedNow], queued }, late: sops.length - arrivedNow.length - queued.length };
+    return { ...result, stored: [...result.stored, ...arrivedNow], queued };
   }
+  const hasFailed = (c, sops) => sops.some((sop) => c.out.has(sop) && c.out.get(sop).state === "failed");
 
   // Why a save (of the parts `only`; none: all) leaves this part's unsaved work where it is, or "".
   function withheld(p, only) {
@@ -2671,7 +2889,8 @@
   // a save ran waits there, so records are never released under a save that is storing them).
   function settle(c) {
     c.saving = false;
-    if (c.doneLine != null) setStatus(c, c.doneLine);
+    if (c.doneLine) setStatus(c, ...c.doneLine());
+    else if (c.waits) renewLine(c); // it was not renewed while the save ran
     tellSeveral(c, true);
     for (const wake of c.idleWaiters.splice(0)) wake();
   }
@@ -2730,6 +2949,78 @@
     return c.running;
   }
 
+  // ---- the host's save ----
+
+  // A slide's measurements are in no save and no draft (measurement-save.js), so nothing else counts them.
+  const slideMarks = () => keptNowhere().filter((r) => r.space === "slide");
+
+  const finished = (reason, message, more) =>
+    ({ saved: !reason, ...(reason ? { reason, message } : {}), stored: [], queued: [], failed: [], skipped: [], ...(more || {}) });
+  const notOpen = (more) => finished("not-open", "Not saved: the study isn't open", { ...(more || {}), cancelled: true });
+
+  function finish(studyUid) {
+    const c = ctx;
+    if (!c) {
+      const marks = keptNowhere();
+      const error = "this viewer has nowhere to save to";
+      const skipped = marks.filter((r) => r.space === "slide").map(({ id }) => ({ part: "measurements", id, reason: "slide" }));
+      const failed = marks.length > skipped.length ? [{ error }] : [];
+      return Promise.resolve(marks.length ? finished("unavailable", `Not saved: ${error}`, { failed, skipped }) : finished());
+    }
+    if (studyUid && studyUid !== c.studyUid) return Promise.resolve(notOpen());
+    c.finishing = c.finishing || finishNow(c);
+    return c.finishing;
+  }
+
+  async function finishNow(c) {
+    const stored = new Set();
+    const queued = new Set();
+    let last = emptyResult();
+    let error = null;
+    const all = () => [...parts.values()];
+    const left = () => totalOf(state().dirty) > 0 || !!heldText(all());
+    const done = () => ({ stored: [...stored], queued: [...queued], failed: last.failed, skipped: last.skipped });
+    await c.ready; // what the draft has is the reader's work too
+    for (let n = 0; n < 3; n += 1) {
+      await whenIdle(c);
+      if (ctx !== c) return notOpen(done());
+      // The first one also when nothing of it can be stored: it finds out why, and the status line says so.
+      if (n ? !canSaveMore(null) : !left()) break;
+      const before = c.lastError;
+      last = await save();
+      for (const sop of last.stored) stored.add(sop);
+      for (const sop of last.queued || []) queued.add(sop);
+      if (ctx !== c) return notOpen(done());
+      error = c.lastError && c.lastError !== before && c.lastError.kind !== "draft" ? c.lastError.error : null;
+      if (last.cancelled || last.failed.length || error) break;
+    }
+    c.finishing = null; // in the turn that decides: a later change is the next call's
+    const result = done();
+    const slides = slideMarks().map(({ id }) => ({ part: "measurements", id, reason: "slide" }));
+    result.skipped = [...result.skipped, ...slides];
+    const no = (reason, more, message = c.status) => {
+      const out = finished(reason, message, { ...result, ...(more || {}) });
+      out.queued = out.queued.filter((sop) => !out.failed.some((f) => f.sopInstanceUid === sop)); // one or the other
+      return out;
+    };
+    if (!left()) {
+      result.failed = []; // what failed is no work of the reader's any more (it was deleted meanwhile)
+      if (!result.skipped.length) return finished("", "", result);
+      const onSlide = `${plural(slides.length, "measurement")} on a slide not saved: a slide's measurements stay in the viewer`;
+      return finished("unsavable", slides.length ? onSlide : c.status, result);
+    }
+    const failures = failedSent(c).map(({ sop, error: why }) => ({ sopInstanceUid: sop, error: why || "error" }));
+    const failed = [...result.failed, ...failures.filter((f) => !result.failed.some((r) => r.sopInstanceUid === f.sopInstanceUid))];
+    if (!failed.length && error) failed.push({ error: msg(error) });
+    if (!offered()) return no("unavailable", { failed: failed.length ? failed : [{ error: SWITCHED_OFF }] });
+    if (last.cancelled) return no("reader", { cancelled: true });
+    if (failed.length) return no("failed", { failed });
+    if (heldText(all())) return no("reader", { cancelled: true });
+    if (all().some((p) => changedOf(p).savable && withheld(p, null))) return no("reader");
+    if (canSaveMore(null)) return no("changed", { cancelled: true }, "Not saved: the work kept changing while it was saved; save again");
+    return no("unsavable", result.skipped.length ? {} : { skipped: all().filter((p) => dirtyOf(p).unsavable).map((p) => notSaved(p, "unknown", "")) });
+  }
+
   const storeObjects = (objects, { supersedes, picture = null } = {}) => storeOneOffs(objects, supersedes, undefined, picture);
 
   // what: as storeThrough's. picture: watchPicture()'s, of the picture that is stored: asked right before the sink gets it.
@@ -2768,9 +3059,11 @@
     if (ctx !== c) return { stored: res.stored, ...queued, failed };
     c.lastError = null;
     noteFailures(c, encoded, failed, sup, [], picture);
-    const { now, late } = sinceAnswered(c, res.queued, { stored: res.stored, failed, skipped: [] });
-    sayDone(c, describe(c, now, verbOf(c.sink)) + note + (looseNote(c) || noCopyNote(c)));
-    if (late) sayFailed(c);
+    sayDone(c, () => {
+      const now = sinceAnswered(c, res.queued, { stored: res.stored, failed, skipped: [] });
+      return [describe(c, now, verbOf(c.sink)) + note + (looseNote(c) || noCopyNote(c)), now.queued.length > 0];
+    });
+    if (hasFailed(c, res.queued)) sayFailed(c);
     await finishDraft(c); // the objects themselves are kept until they are at the server
     return { stored: res.stored, ...queued, failed };
   }
@@ -3188,7 +3481,12 @@
       // (the parts of a host, `downloaded`)
       ownBase: new Map(),
       draftChain: Promise.resolve(),
+      writing: 0, // writes of the draft that aren't over
       draftTimer: null,
+      stored: null, // {raw, text}: the study's draft as the store last gave or took it, and as JSON (null: not read yet)
+      asked: 0, // how often something came that a draft has to have, and up to where one was written
+      written: 0,
+      handed: -1, // `asked` as the sink was last given the work in the turn the page went
       unanswered: new Set(), // what the draft store was asked and hasn't answered in time (inTime)
       out: new Map(), // what was sent and isn't at the server yet (see "on its way to the server")
       settled: new Set(), // the SOPs of it that are done with
@@ -3209,17 +3507,19 @@
       newerShown: false,
       expired: false, // the stored draft has an entry of which nothing is left to keep
       readingAgain: false, // showStudyAgain runs
-      doneLine: null, // the line that ends the save that runs, shown when it is done (sayDone)
+      doneLine: null, // makes the line that ends the save that runs, shown when it is done (sayDone)
       // The objects in force beside others that the reader was told of.
       toldSeveral: new Set(),
       // The registrations in force that the reader has seen, or was told of: a new one of the pair replaces them.
       regSeen: new Set(),
+      waits: false, // the status line says that something is on its way
       openLine: null, // the status line as the opening left it
       sayOnceLoaded: "",
       restoring: false,
       started: false,
       running: null,
       follow: null,
+      finishing: null, // the host's save that runs (finish)
       saving: false,
       idleWaiters: [],
       objectsReady: null,
@@ -3240,6 +3540,7 @@
       sayClosed: null,
     };
     ctx.closed = new Promise((resolve) => { ctx.sayClosed = resolve; });
+    watchPage(d.win || root);
     const ids = identityApi();
     ctx.identity = identity || (ids && typeof ids.forSession === "function" ? ids.forSession() : null);
     const MS = measurementSave();
@@ -3316,15 +3617,28 @@
     };
   }
 
+  // The last write of a study that is closed (`under`: it is under way already). It stays in `closing` until it has worked.
+  function writeLast(c, snap, under = false) {
+    closing.set(c, snap);
+    (under ? c.draftChain : queueDraft(c, snap, { quiet: true })).then(() => {
+      if (pending(c)) return;
+      closing.delete(c);
+      if (!ctx && !closing.size && offPage) offPage();
+    });
+  }
+
   function close() {
     const c = ctx;
     if (!c) return;
     // What changed in the last moment is written too: the work as it is now, after this returns.
+    const last = pending(c) && canDraft(c) && !c.restoring ? draftSnapshot(c) : null;
+    const timed = !!c.draftTimer;
+    if (last && leaving) handOver(c, last);
     if (c.draftTimer) {
       cancel(c.draftTimer);
       c.draftTimer = null;
-      if (canDraft(c) && !c.restoring) queueDraft(c, draftSnapshot(c));
     }
+    if (last) writeLast(c, last, !timed && c.writing > 0);
     if (c.watching) cancel(c.watching);
     listenClosed(c);
     for (const off of c.offs) {
@@ -3341,6 +3655,7 @@
     c.sayClosed();
     for (const wake of c.idleWaiters.splice(0)) wake(); // a name change waiting on a save gives up
     parts.clear();
+    if (!closing.size && offPage) offPage();
   }
 
   return {
@@ -3348,6 +3663,8 @@
     ready: () => (ctx && ctx.ready) || Promise.resolve(),
     state,
     save,
+    finish,
+    notOpen,
     storeObjects,
     saveImage,
     storeRegistration,
@@ -3365,6 +3682,8 @@
     flushDraft: () => writeDraft(),
     keepDraft,
     edits: () => editCount,
+    wouldLose,
+    drafted,
     close,
     // The host's config changed: what may be saved now is offered, and what changed meanwhile is kept as a draft.
     refresh() {

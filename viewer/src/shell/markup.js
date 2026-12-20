@@ -50,14 +50,14 @@ export const MARKUP = `
   <!-- The start screen (src/viewer/open-shell.js): the viewer's area while no study is open. -->
   <div id="local-start" class="local-start">
     <div class="local-start-card">
-      <h1>Open a study</h1>
-      <p class="local-start-lead" data-dv-brand="local" hidden>DICOM files, folders and patient discs open right here in your browser.</p>
+      <h1 data-dv-start="title">Open a study</h1>
+      <p class="local-start-lead" data-dv-brand="local" data-dv-start="lead" hidden>DICOM files, folders and patient discs open right here in your browser.</p>
       <div id="local-start-choose">
         <div class="local-start-actions">
-          <button type="button" class="btn btn-primary btn-lg" id="local-btn-folder"><span class="glyphicon glyphicon-folder-open"></span> Open folder or disc...</button>
-          <button type="button" class="btn btn-default btn-lg" id="local-btn-files"><span class="glyphicon glyphicon-file"></span> Open files...</button>
+          <button type="button" class="btn btn-primary btn-lg" id="local-btn-folder" data-dv-start="folder"><span class="glyphicon glyphicon-folder-open"></span> <span>Open folder or disc...</span></button>
+          <button type="button" class="btn btn-default btn-lg" id="local-btn-files" data-dv-start="files"><span class="glyphicon glyphicon-file"></span> <span>Open files...</span></button>
         </div>
-        <div id="local-drop" class="local-drop">Or drop files here</div>
+        <div id="local-drop" class="local-drop" data-dv-start="drop">Or drop files here</div>
         <input type="file" id="local-input-folder" webkitdirectory multiple hidden aria-label="Folder" />
         <input type="file" id="local-input-files" multiple hidden aria-label="Files" accept=".dcm,.zip,.tgz,.tar,application/dicom" />
       </div>
@@ -71,7 +71,7 @@ export const MARKUP = `
       <div id="local-start-message" class="local-start-message" role="status" hidden></div>
       <button type="button" class="btn btn-primary local-start-again" id="local-start-again" hidden>Try again</button>
       <div id="local-start-unsupported" class="local-start-message error" role="alert" hidden></div>
-      <p class="local-start-footer" data-dv-brand="local" hidden><span class="glyphicon glyphicon-lock"></span> Nothing is uploaded. The files are read in this browser and nothing of them is kept after you close the page.</p>
+      <p class="local-start-footer" data-dv-brand="local" data-dv-start="footer" hidden><span class="glyphicon glyphicon-lock"></span> <span>Nothing is uploaded. The files are read in this browser and nothing of them is kept after you close the page.</span></p>
     </div>
   </div>
 
@@ -596,7 +596,8 @@ export const MARKUP = `
         <div class="viewport-hud viewport-hud-bottom-left"><button type="button" class="hud-windowlevel hud-value"
             data-hud-menu="windowLevel" title="Window/level: W/L tool, presets, invert and linked W/L"></button></div>
         <div class="viewport-hud viewport-hud-bottom-right"><button type="button" class="hud-zoom hud-value"
-            data-hud-menu="zoom" title="Zoom: zoom tool, fit, native resolution and linked zoom/pan"></button></div>
+            data-hud-menu="zoom" title="Zoom: zoom tool, fit, native resolution and linked zoom/pan"></button><span class="hud-lossy"
+            title="This image was once compressed with loss: fine detail and pixel values may differ from the original" hidden>Lossy</span></div>
         <div class="viewport-hud viewport-hud-orientation viewport-hud-orientation-top hud-orientation-top"></div>
         <div class="viewport-hud viewport-hud-orientation viewport-hud-orientation-bottom hud-orientation-bottom"></div>
         <div class="viewport-hud viewport-hud-orientation viewport-hud-orientation-left hud-orientation-left"></div>
@@ -610,7 +611,8 @@ export const MARKUP = `
         <!-- Slide overlay (src/viewer/slide-hud.js): magnification, level, focal plane / optical path, scale bar, overview inset, LABEL / OVERVIEW. -->
         <div class="slide-hud hidden">
           <div class="slide-hud-lines">
-            <div class="slide-hud-mag-row"><span class="slide-mag"></span> <span class="slide-objective"></span></div>
+            <div class="slide-hud-mag-row"><span class="slide-mag"></span> <span class="slide-objective"></span>
+              <span class="slide-lossy" title="This slide was once compressed with loss: fine detail and pixel values may differ from the original" hidden>Lossy</span></div>
             <button type="button" class="slide-hud-value" data-hud-menu="slideLevel"></button>
             <button type="button" class="slide-hud-value" data-hud-menu="slideFocal" hidden></button>
             <button type="button" class="slide-hud-value" data-hud-menu="slidePath" hidden></button>

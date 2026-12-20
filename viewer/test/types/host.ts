@@ -1,6 +1,6 @@
 // A host written against the package's types (test/package-build.test.js compiles it; it never runs): a storage, a
 // prepared store, a station and a sink of its own, what it does with them today, and mistakes the types have to find.
-import { mount, load, CONTRACT } from "dcmnorm-viewer";
+import { mount, load, CONTRACT, FEATURES } from "dcmnorm-viewer";
 import type {
   AssetKey, DemandItem, HostStation, InstanceHeader, InstanceState, PreparedAsset, PreparedStore, StudyChanges,
   StudyEvent, StudyHandle, StudySink, StudySnapshot, StudyStorage, StudySummary, ViewerConfig, ViewerError,
@@ -79,7 +79,22 @@ export const sink: StudySink = {
     listener({ sopInstanceUid: "1.2.3", state: "failed", error: "the disk is full" });
     return () => {};
   },
+  lastDraftMaxBytes: 60000,
+  async loadDraft(studyUid) {
+    const { revision, drafts } = await (await fetch(`/drafts/${studyUid}`)).json();
+    const draft: unknown[] | null = drafts.length ? drafts : null;
+    if (draft) revisions.set(draft, revision);
+    else noDraft.set(studyUid, revision);
+    return draft;
+  },
+  async saveDraft(studyUid, draft, hint) {
+    const on = hint?.base ? revisions.get(hint.base as object) : hint?.base === null ? noDraft.get(studyUid) : "unknown";
+    const res = await fetch(`/drafts/${studyUid}?on=${on}${hint?.last ? "&last" : ""}`, { method: "POST", body: JSON.stringify(draft), keepalive: !!hint?.last });
+    if (res.status === 409) throw Object.assign(new Error("another draft is stored"), { code: "DV_DRAFT_CHANGED" });
+  },
 };
+const revisions = new WeakMap<object, string>();
+const noDraft = new Map<string, string>(); // study UID -> the revision at which it had no draft
 
 export const station: HostStation = {
   screens: async () => [{ id: "a", role: "primary", bounds: { left: 0, top: 0, width: 2560, height: 1440 } }],
@@ -139,11 +154,16 @@ export const extension: ViewerExtension = {
       const state = view.state();
       if (state && (await view.open(state))) await view.capture(state.pane);
       const kept = JSON.stringify(state?.view);
+      const mpr = view.state(1)?.view?.view?.mpr;
+      if (state && view.state(state)?.view?.version === 1) console.log(mpr?.basis[2][0], mpr?.vr?.crop?.[5], state.view?.fusion?.overlay?.window?.low, state.view?.slide?.scale);
+      for (const { view: drawnIn, presentationState } of annotations.list()) if (drawnIn) console.log(presentationState, await view.open({ view: drawnIn }));
       await view.open({ view: JSON.parse(kept) }, { onMissing: (parts) => console.warn(parts.includes("window"), state?.view?.version) });
       const ended = on("annotations-changed", () => {
         for (const { state: is, values, statistics, patient } of annotations.list()) {
           console.log(is, values.map(({ name, value, unit }) => `${name} ${value.toFixed(1)} ${unit}`), patient?.points[0]?.[2]);
-          if (statistics?.state === "ready") console.log(statistics.mean, statistics.unit, statistics.clipped, statistics.approximate);
+          const texts: string[] = values.map(({ shown }) => `${shown.text} ${shown.value.toFixed(1)} ${shown.unit}`);
+          if (statistics?.state === "ready") texts.push(`${statistics.shown.mean} ${statistics.shown.unit}`);
+          if (statistics?.state === "ready") console.log(texts, statistics.mean, statistics.unit, statistics.clipped, statistics.approximate);
         }
       });
       ended();
@@ -167,13 +187,22 @@ const isCoded = (error: unknown): error is ViewerError => error instanceof Error
 /** The study in the viewer: from a storage, or where that isn't there yet from the files. */
 export async function show(element: Element, storage: StudyStorage, files: File[]): Promise<string> {
   try {
-    const session = await mount(element, { storage, studyUid: "1.2.3", sink, onOpen: () => console.log("the list of studies"), branding: { name: "A host", subtitle: "Studies of the archive", links: false } });
+    const session = await mount(element, { storage, studyUid: "1.2.3", sink, onOpen: () => console.log("the list of studies"), branding: { name: "A host", subtitle: "Studies of the archive", links: false, helpUrl: null, start: { title: "Studies", footer: "" } }, disc: { label: "IMAGES", script: "APP/DISC.JS" } });
     const off = session.on("closed", ({ reason }) => reason === "signed-out" && element.remove());
     session.on("layout-ready", ({ study, ms, priors, prepared = 0, source = 0 }) => console.log(study, ms.toFixed(), priors.join(), prepared, source));
+    const offs = [
+      session.on("annotations-changed", ({ study, annotations }) => console.log(study, annotations.map((a) => [a.series, a.points?.[0]?.[0]]))),
+      session.on("key-images-changed", async ({ keyImages }) => console.log(keyImages[0]?.sop)),
+      session.on("view-changed", ({ study, series, view }) => localStorage.setItem(`${study} ${series}`, JSON.stringify(view))),
+    ];
+    offs.forEach((end) => end());
+    session.on("study-complete", ({ series = 0, bytes = 0 }) => console.log(series, bytes));
     session.on("study-incomplete", ({ failed }) => failed.forEach((sop) => console.warn(sop)));
     // @ts-expect-error there is no such event
     session.on("layout-redy", () => {});
     await session.opened.finally(off);
+    addEventListener("beforeunload", (event) => session.unsaved() && event.preventDefault());
+    if (!(await session.drafted())) console.warn("the draft could not be written");
     if (await session.openStudy("1.2.4")) await session.openStudy("1.2.5", { ask: false });
     // @ts-expect-error which study?
     session.openStudy();
@@ -202,7 +231,7 @@ export async function show(element: Element, storage: StudyStorage, files: File[
   off();
   session.windows.closeAll();
   if (!(await session.close())) await session.close({ ask: false });
-  return `${studyUid} ${CONTRACT}`;
+  return `${studyUid} ${CONTRACT} ${FEATURES.includes("draft-base") && session.features.length}`;
 }
 
 export async function prepare(handle: StudyHandle, signal: AbortSignal): Promise<void> {

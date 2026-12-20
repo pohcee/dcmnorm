@@ -13,6 +13,9 @@
 //
 // Who listens (session.on) is told once a turn, and only when what they would read is another than it was when they were
 // told last: the viewer's scripts say often that something may have changed. That a study is open is told once, of each.
+//
+// The host listens to the same (the session's own `on`, hear()), with extensions or without, and is given what there is to
+// read: first as it is, then whenever it is another, of one study after the other.
 import { viewerConfig } from "../config/apply.js";
 import { keyOfEvent } from "../config/schema.js";
 import { createRegistry, OPENED } from "./registry.js";
@@ -276,16 +279,45 @@ function paint() {
 const READS = { "annotations-changed": "annotations", "key-images-changed": "keyImages", "view-changed": "state" };
 const reads = (mine, event) => JSON.stringify(mine.view[READS[event]]());
 
+// What the host is given: the view has its study in it, if there is one.
+function payload(mine, event) {
+  const now = mine.view[READS[event]]();
+  return JSON.stringify(event === "view-changed" ? now : { study: DV.getStudyUid() || null, [READS[event]]: now });
+}
+
 // Something may have changed: `event` is told in a turn of its own, when all of it can be read.
 function mayHaveChanged(event) {
   const mine = session;
-  if (!isShown(mine) || !mine.registry.hears(event)) return;
-  mine.changed.add(event);
+  if (!mine || !mine.grid) return;
+  const isHeard = mine.started && mine.registry.hears(event);
+  if (isHeard) mine.changed.add(event);
+  if (mine.hosts[event].size) mine.hostChanged.add(event);
+  else if (!isHeard) return;
   mine.telling = mine.telling || setTimeout(tell, 0, mine, mine.grid);
+}
+
+function tellHost(mine, grid, event) {
+  mine.hostChanged.delete(event);
+  const now = payload(mine, event);
+  for (const listener of [...mine.hosts[event]]) {
+    if (session !== mine || mine.grid !== grid) return; // a listener closed the viewer, or left the study
+    if (listener.said === now || !mine.hosts[event].has(listener)) continue;
+    listener.said = now;
+    const failed = (error) => console.error(`[viewer] a listener of "${event}" failed:`, error);
+    try {
+      Promise.resolve(listener.fn(JSON.parse(now))).catch(failed);
+    } catch (error) {
+      failed(error);
+    }
+  }
 }
 
 function tell(mine, grid) {
   mine.telling = null;
+  for (const event of [...mine.hostChanged]) {
+    if (session !== mine || mine.grid !== grid) return;
+    safely(() => tellHost(mine, grid, event));
+  }
   for (const event of [...mine.changed]) {
     if (session !== mine || mine.grid !== grid) return; // a listener closed the viewer, or left the study
     mine.changed.delete(event); // until then who begins to listen to it is told too (onHear)
@@ -315,6 +347,8 @@ function endEvents(mine) {
   mine.telling = mine.opening = null;
   mine.changed.clear();
   mine.said.clear();
+  mine.hostChanged.clear();
+  for (const listeners of Object.values(mine.hosts)) for (const listener of listeners) listener.said = null;
   mine.records();
   mine.records = () => {};
 }
@@ -476,6 +510,9 @@ const api = {
       telling: null,
       opening: null, // the timer that says that the study is open
       said: new Map(), // event -> what was to be read when it was told last, or first listened to
+      hosts: Object.fromEntries(Object.keys(READS).map((event) => [event, new Set()])), // of { fn, said: what it was told last }
+      hostChanged: new Set(), // the events that the host's listeners may have to be told
+      followed: false,
       records: () => {}, // ends following the study's measurements
     };
     // What is asked of a study that is left has no answer any more.
@@ -518,10 +555,16 @@ const api = {
     const mine = session;
     if (!mine || mine.grid) return;
     const { given } = mine;
-    if (!mine.started && (given === undefined || given === null)) return;
     mine.grid = DV.viewportGrid;
     const records = DV.studyStore && DV.studyStore.getMeasurementStore();
     if (records) mine.records = records.onAny(() => mayHaveChanged("annotations-changed"));
+    if (!mine.followed) {
+      mine.followed = true;
+      // They may be allowed now, or not any more.
+      mine.unfollow.push(viewerConfig.onChange(() => mayHaveChanged("key-images-changed")));
+    }
+    for (const event of Object.keys(READS)) mayHaveChanged(event); // the host is told of each study that is opened
+    if (!mine.started && (given === undefined || given === null)) return;
     if (mine.started) {
       // Who began to listen between the two studies.
       for (const event of Object.keys(READS)) {
@@ -541,7 +584,6 @@ const api = {
       viewerConfig.onChange(() => {
         mine.registry.rebind();
         paint();
-        mayHaveChanged("key-images-changed"); // they may be allowed now, or not any more
       }),
       ...["onMeasurementsChanged", "onKeyImagesChanged"].map((name) => globalThis.DVHooks.add(name, paint)),
     );
@@ -555,6 +597,22 @@ const api = {
   },
 
   paint,
+
+  /** What the host can listen to here (session.on). */
+  EVENTS: Object.freeze(Object.keys(READS)),
+
+  /**
+   * The host listens to one of EVENTS: fn gets what there is to read as soon as a study is open, and each time it is
+   * another. -> a function that ends it.
+   */
+  hear(event, fn) {
+    const mine = session;
+    if (!mine) return () => {};
+    const listener = { fn, said: null };
+    mine.hosts[event].add(listener);
+    mayHaveChanged(event);
+    return () => void mine.hosts[event].delete(listener);
+  },
 
   /** What the pane shows may be another view now. Said often: it costs nothing while nobody listens. */
   viewMayHaveChanged(controller) {
@@ -595,8 +653,7 @@ const api = {
    */
   studyReplaced(studyUid, sops) {
     const mine = session;
-    if (!isShown(mine)) return;
-    safely(() => {
+    if (isShown(mine)) safely(() => {
       DV.eachPane(mine.grid.controllers, "what extensions said of an image", (controller) => {
         const place = mine.places.get(controller);
         if (place && place.study === studyUid) clearCorners(areaOf(controller));
@@ -617,7 +674,7 @@ const api = {
   /** The pane says it shows something else (or nothing): its lines are never those of another image. */
   paneShows(controller, anything) {
     const mine = session;
-    if (!mine || (!mine.started && !mine.given)) return;
+    if (!mine) return;
     safely(() => {
       const place = anything ? placeIn(DV, controller) : null;
       const was = mine.places.get(controller);
@@ -699,6 +756,24 @@ const api = {
    * function that ends it.
    */
   holdWindows: () => coverAll(otherRoots()),
+
+  /** session.save() of the open study; `there`: whether `study` is the one (src/viewer/study-save.js finish). */
+  save(there, study) {
+    const save = globalThis.DVStudySave;
+    return there ? save.finish(study) : save.notOpen();
+  },
+
+  /** Whether the page's end, now, would lose the reader's work (session.unsaved()). */
+  wouldLose() {
+    const save = globalThis.DVStudySave;
+    return !!save && typeof save.wouldLose === "function" && save.wouldLose();
+  },
+
+  /** What was changed so far is written to the draft now. -> Promise<boolean>, once that is over: it is kept (session.drafted()). */
+  async drafted() {
+    const save = globalThis.DVStudySave;
+    return !save || typeof save.drafted !== "function" || save.drafted();
+  },
 
   /** A mark of the reader's changes so far, for confirmLeave(). */
   edits() {

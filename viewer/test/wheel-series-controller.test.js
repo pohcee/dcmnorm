@@ -27,6 +27,7 @@ function load(names = {}) {
       VC_WINDOW_LEVEL_AUTO_INDEX: -2,
       classifyDisplayQuality: (q) => q,
       isLossyTransferSyntax: () => false,
+      lossySourceSyntax: () => null,
       setStatusText() {},
       opfsCache: { get: async () => null, set: async () => {} },
       MprController: { isSeriesEligible: () => false },
@@ -199,7 +200,7 @@ test("a 2D slice that loaded while the pane went into MPR or 3D is not drawn ove
     });
     return pane;
   };
-  const args = { selected, requestFrameIndex: 0, finishRenderUi() {}, sourceTransferSyntaxUid: null };
+  const args = { selected, requestFrameIndex: 0, finishRenderUi() {}, lossySourceSyntax: null };
   // MPR became active while the upload ran
   const late = make();
   renderer.uploadFrameTextureAuto = async () => { late.mprController.active = true; return (renderer.frameMeta = { lossless: true }); };
@@ -282,7 +283,7 @@ function slotPane(VC, renderer, state) {
   });
   return pane;
 }
-const frameArgs = (sop) => ({ selected: { seriesInstanceUID: "s", sopInstanceUID: sop }, requestFrameIndex: 0, finishRenderUi() {}, sourceTransferSyntaxUid: null });
+const frameArgs = (sop) => ({ selected: { seriesInstanceUID: "s", sopInstanceUID: sop }, requestFrameIndex: 0, finishRenderUi() {}, lossySourceSyntax: null });
 
 test("a held shared upload that the reader steps back from leaves the frame slot and its key agreeing: a window change draws the right frame", async () => {
   const VC = load();

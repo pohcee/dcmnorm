@@ -18,8 +18,12 @@ export class DownloadSink {
     this._now = now || (() => new Date());
   }
 
-  saveDraft(studyUid, draft) {
-    return this.drafts.saveDraft(studyUid, draft);
+  get lastDraftMaxBytes() {
+    return this.drafts.lastDraftMaxBytes;
+  }
+
+  saveDraft(studyUid, draft, hint) {
+    return this.drafts.saveDraft(studyUid, draft, hint);
   }
 
   loadDraft(studyUid) {

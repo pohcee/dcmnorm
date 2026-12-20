@@ -9,7 +9,7 @@
 //                                             script and one stylesheet to start from, two scripts that it loads itself
 //   dist/package/{package.json,README.md,LICENSE,NOTICE,licenses/}
 //
-// The same sources give the same files, byte for byte (the same Node version too, for classic/dcmnorm-wasm.js: zlib).
+// The same sources give the same files, byte for byte (the same Node version too, for classic/dcmnorm-wasm.js and pdf.js: zlib).
 // `npm publish` is the release workflow's, in that folder.
 import { copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, posix, relative, resolve, sep } from "node:path";
@@ -34,6 +34,14 @@ const ENTRIES = [
 const WASM = "app/vendor/dcmnorm-wasm";
 const PDFJS =
   /^(pdf(\.worker)?\.min\.js|standard_fonts\/.*\.(pfb|ttf)|iccs\/.*\.icc|wasm\/(jbig2|openjpeg|qcms_bg)\.wasm)$/;
+// Those of them that it asks a page opened from disk for: every other standard font is the computer's own there as
+// on a web server, and it reads ICC profiles only with a request of its own.
+const PDFJS_PACKED = [
+  "standard_fonts/FoxitDingbats.pfb",
+  "standard_fonts/FoxitSymbol.pfb",
+  "wasm/jbig2.wasm",
+  "wasm/openjpeg.wasm",
+];
 // Their code is in files made from them (src/shell/jquery.js, src/shell/viewer.css): only their licences are added.
 const MADE_FROM = ["app/vendor/jquery-2.1.3", "app/vendor/bootstrap-3.3.6", "app/vendor/fontawesome-free-5.0.6"];
 const MADE = new Set(["src/shell/jquery.js"]);
@@ -126,7 +134,7 @@ function manifestOf(root) {
 // What a page opened from disk can't do, and what it does instead (src/classic/): [file, the expression, its
 // replacement, the function of src/classic/wasm.js that it calls]. Each has to be there exactly once.
 const CLASSIC_EDITS = [
-  ["src/index.js", `new URL("./shell/viewer.css", import.meta.url)`, `new URL("dcmnorm-viewer.css", dvClassic.base)`],
+  ["src/index.js", `new URL("./shell/viewer.css", import.meta.url).href`, `dvClassic.addressOf("styles", "dcmnorm-viewer.css")`],
   ["src/shell/markup.js", `new URL("../../app/img/dcmnorm-icon.png", import.meta.url).href`, "dvClassic.logo"],
   [
     "src/viewer/branding.js",
@@ -227,8 +235,10 @@ async function buildClassic(root, version) {
   const licence = `/*! dcmnorm-viewer ${version}, Apache-2.0. Its other parts: NOTICE and licenses/, beside it. */\n`;
   const logo = dataUrl("image/png", "app/img/dcmnorm-icon.png");
   const main = `${licence}(function () {
+const dvScript = document.currentScript;
 const dvClassic = {
-  base: document.currentScript.src,
+  // A file of the viewer's: the one that the page names in the script's data-<part>, else \`name\`; from where the script is.
+  addressOf: (part, name) => new URL(dvScript.dataset[part] || name, dvScript.src || document.baseURI).href,
   urls: {},
   logo: ${JSON.stringify(logo)},
   workers: ${JSON.stringify(workers)},
@@ -243,11 +253,14 @@ ${page}})();
   const quiet = { logOverride: { "empty-import-meta": "silent" } };
   const library = await bundle(`${pdfjs}/pdf.min.js`, { globalName: "pdfjs", ...quiet });
   const worker = await bundle(`${pdfjs}/pdf.worker.min.js`, quiet);
+  const packed = (file) => deflateRawSync(readFileSync(join(root, file)), { level: 9 }).toString("base64");
+  const pdfFiles = Object.fromEntries(PDFJS_PACKED.map((file) => [basename(file), packed(`${pdfjs}/${file}`)]));
   const pdf = `${licence}globalThis.DV.classicParts.pdf = {
 library: function () {
 ${library}return pdfjs;
 },
 worker: ${JSON.stringify(worker)},
+files: ${JSON.stringify(pdfFiles)},
 };
 `;
 
@@ -255,7 +268,7 @@ worker: ${JSON.stringify(worker)},
     /url\(([^)]+\.woff2)\)/g,
     (all, ref) => `url(${dataUrl("font/woff2", resolveRef("src/shell/viewer.css", ref))})`,
   );
-  const wasm = deflateRawSync(readFileSync(join(root, WASM, "dcmnorm_wasm_bg.wasm")), { level: 9 }).toString("base64");
+  const wasm = packed(`${WASM}/dcmnorm_wasm_bg.wasm`);
   return {
     "dcmnorm-viewer.js": main,
     "dcmnorm-viewer.css": css,

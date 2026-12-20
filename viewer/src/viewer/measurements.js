@@ -29,7 +29,9 @@
  * Lengths, angles and areas are computed in millimetre space, so anisotropic pixels measure correctly.
  *
  * ROI statistics come from the resident GPU texture (ViewportController._resolveGpuProbeSource +
- * GpuVolumeRenderer.readRegion): raw samples -> rescale slope/intercept -> mean, sample SD, min, max (HU for CT).
+ * GpuVolumeRenderer.readRegion): raw samples -> rescale slope/intercept -> mean, sample SD, min, max (HU for CT). On a 2D
+ * image they are its own stored values (ViewportController.regionValueSource): a slice drawn from the series' volume loads its
+ * own texture first, and has no numbers meanwhile.
  * A pane still on the server-rendered (JPEG/PNG) tier, a colour image, or a PDF has no raw pixels in the browser:
  * the ROI then shows its area and "No pixel statistics" and its reference carries no stats.
  *
@@ -351,27 +353,36 @@
 
   // ---- formatting ---------------------------------------------------------------------------------------------------
 
-  function formatLength(v, unit) {
-    if (unit === "um") return Math.round(v) < 1000 ? `${v < 10 ? v.toFixed(1) : Math.round(v)} µm` : `${(v / 1000).toFixed(2)} mm`;
-    if (unit === "px") return `${v.toFixed(1)} px`;
-    return v < 10 ? `${v.toFixed(1)} mm` : `${(v / 10).toFixed(1)} cm`;
+  // Rounded, and in the unit that is drawn: [digits, unit].
+  function roundedLength(v, unit) {
+    if (unit === "um") return Math.round(v) < 1000 ? [v < 10 ? v.toFixed(1) : `${Math.round(v)}`, "um"] : [(v / 1000).toFixed(2), "mm"];
+    if (unit === "px") return [v.toFixed(1), "px"];
+    return v < 10 ? [v.toFixed(1), "mm"] : [(v / 10).toFixed(1), "cm"];
   }
-  function formatArea(v, unit) {
-    if (unit === "um2") return Math.round(v) < 1e6 ? `${Math.round(v)} µm²` : `${(v / 1e6).toFixed(2)} mm²`;
-    if (unit === "px2") return `${Math.round(v)} px²`;
-    return v < 100 ? `${v.toFixed(1)} mm²` : `${(v / 100).toFixed(2)} cm²`;
+  function roundedArea(v, unit) {
+    if (unit === "um2") return Math.round(v) < 1e6 ? [`${Math.round(v)}`, "um2"] : [(v / 1e6).toFixed(2), "mm2"];
+    if (unit === "px2") return [`${Math.round(v)}`, "px2"];
+    return v < 100 ? [v.toFixed(1), "mm2"] : [(v / 100).toFixed(2), "cm2"];
   }
-  const formatAngle = (deg) => `${deg.toFixed(1)}°`;
+  const DRAWN_UNITS = { um: " µm", mm: " mm", cm: " cm", px: " px", um2: " µm²", mm2: " mm²", cm2: " cm²", px2: " px²", deg: "°" };
   function formatStat(v, digits = 1) {
     if (!Number.isFinite(v)) return "";
     return Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(digits);
   }
-  function formatValue(values) {
-    if (!values) return "";
-    if (values.unit === "deg") return formatAngle(values.value);
-    if (values.unit === "mm2" || values.unit === "um2" || values.unit === "px2") return formatArea(values.value, values.unit);
-    return formatLength(values.value, values.unit);
+  // computeValues' value as it is drawn: {text, value, unit}, "3.2 cm", 3.2, "cm".
+  function shownValue({ value, unit }) {
+    const rounded = unit === "deg" ? [value.toFixed(1), unit] : /2$/.test(unit) ? roundedArea(value, unit) : roundedLength(value, unit);
+    return { text: rounded[0] + DRAWN_UNITS[rounded[1]], value: Number(rounded[0]), unit: rounded[1] };
   }
+  const formatLength = (value, unit) => shownValue({ value, unit }).text;
+  const formatArea = formatLength;
+  const formatAngle = (value) => formatLength(value, "deg");
+  const formatValue = (values) => (values ? shownValue(values).text : "");
+  // statisticsOf's numbers as they are drawn, as texts, with the unit's ("" when it isn't known).
+  const shownStatistics = ({ mean, sd, min, max, digits, unit }) => {
+    const [a, b, c, d] = [mean, sd, min, max].map((v) => formatStat(v, digits));
+    return { mean: a, sd: b, min: c, max: d, unit };
+  };
   function qualifier(values) {
     if (!values || values.unit === "deg") return "";
     if (!values.calibrated) return " (uncalibrated)";
@@ -445,11 +456,11 @@
     let short = main;
     const s = statisticsOf(record, image);
     if (s) {
-      const u = s.unit ? ` ${s.unit}` : "";
-      const text = (v) => formatStat(v, s.digits);
-      lines.push(`${s.approximate ? "≈" : ""}Mean ${text(s.mean)}${u}  SD ${text(s.sd)}`);
-      lines.push(`Min ${text(s.min)}  Max ${text(s.max)}`);
-      short = `${main}, mean ${text(s.mean)}${u}`;
+      const shown = shownStatistics(s);
+      const u = shown.unit ? ` ${shown.unit}` : "";
+      lines.push(`${s.approximate ? "≈" : ""}Mean ${shown.mean}${u}  SD ${shown.sd}`);
+      lines.push(`Min ${shown.min}  Max ${shown.max}`);
+      short = `${main}, mean ${shown.mean}${u}`;
     } else if (record.statsState === "unavailable") {
       lines.push("No pixel statistics");
     } else if (record.statsState === "tiles") {
@@ -1388,6 +1399,9 @@
       } else {
         const b = ctx.basis;
         record.plane = { origin: b.origin.slice(), rowDir: b.rowDir.slice(), colDir: b.colDir.slice(), normal: b.normal.slice(), spacingMm: b.mmPerPxCol };
+        // The image under the plane: of a series of several volumes it says which one the plane is in.
+        const under = this.c.getSelectedImageInstance && this.c.getSelectedImageInstance();
+        if (under) record.planeSop = under.sopInstanceUID;
       }
       return record;
     }
@@ -1546,9 +1560,20 @@
       const c = this.c;
       const store = this.store();
       let source = null;
+      let pending = false;
       for (const r of records) {
         if (!isRoi(r.type)) continue;
+        if (source === null && ctx.mode === "2d" && typeof c.regionValueSource === "function") {
+          source = c.regionValueSource() || false;
+          pending = !!source.pending;
+          if (pending || source.unavailable) source = false; // unavailable: no numbers, never another texture's
+        }
         if (source === null) source = (typeof c._resolveGpuProbeSource === "function" && c._resolveGpuProbeSource()) || false;
+        // The image's own values are on their way: no numbers yet, and none missing either.
+        if (pending) {
+          if (r.statsSig !== "pending") store.update(r.id, { stats: null, statsSig: "pending", statsState: null }, { silent: true });
+          continue;
+        }
         const meta = source ? source.meta : null;
         const mark = typeof c.shownContentMark === "function" ? c.shownContentMark() : "";
         const sig = mark + (source && meta
@@ -2113,6 +2138,8 @@
     ellipsePolygon,
     computeValues,
     statisticsOf,
+    shownValue,
+    shownStatistics,
     formatLength,
     formatArea,
     formatAngle,

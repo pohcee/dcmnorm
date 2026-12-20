@@ -150,3 +150,24 @@ test("one of three reports that is replaced or removed: the reader stays at it, 
   await step(-1);
   await expect(hud).toContainText("Instance 1/2");
 });
+
+test("the documents window has the host's titles and order, also when they change while it is open", async ({ page }) => {
+  await storagePage(page);
+  await page.evaluate(async () => {
+    const s = window.__s;
+    s.docs = [1, 2, 3].map((n) => s.pdf(n, `WORDS ${n}`));
+    s.study.list(s.docs);
+    s.study.entitle(s.docs[2].sop, { title: "Referral", order: 1 });
+    await s.arrive([...s.made.objects, ...s.docs].map((o) => o.sop));
+    await s.open();
+  });
+  const button = page.locator("#btn-documents");
+  await expect(button).toHaveText("Documents (4)"); // the study has a Secondary Capture too
+  const [popup] = await Promise.all([page.waitForEvent("popup"), button.click()]);
+  const heads = popup.locator("section h2");
+  await expect(heads).toHaveCount(4);
+  await expect(heads.first()).toHaveText(/Referral$/);
+  await page.evaluate(() => window.__s.study.entitle(window.__s.docs[1].sop, { title: "Consent", order: 0 }));
+  await expect(heads.first()).toHaveText(/Consent$/);
+  await expect(heads.nth(1)).toHaveText(/Referral$/);
+});

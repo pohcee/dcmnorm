@@ -322,6 +322,56 @@ test("localDrafts: a newer viewer's draft is handed over as it is, and neither r
   assert.ok(st.m.has("dv-draft-v1:1.2"));
 });
 
+test("localDrafts: a last draft can't be taken while the browser's storage can't be reached", () => {
+  const had = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const drafts = S.localDrafts();
+  const sink = new S.DownloadSink({ doc: {} });
+  const says = (get) => {
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, get });
+    return [drafts.lastDraftMaxBytes > 0, sink.lastDraftMaxBytes > 0];
+  };
+  try {
+    assert.deepEqual(says(() => { throw new Error("blocked"); }), [false, false]);
+    assert.deepEqual(says(() => null), [false, false]);
+    const st = memStorage();
+    assert.deepEqual(says(() => st), [true, true]);
+  } finally {
+    if (had) Object.defineProperty(globalThis, "localStorage", had);
+    else delete globalThis.localStorage;
+  }
+});
+
+test("localDrafts: the last draft of a page that goes replaces what it was made from, and is kept beside anything else", async () => {
+  const st = memStorage();
+  const [a, b] = [S.localDrafts(st), S.localDrafts(st)]; // two windows
+  assert.ok(a.lastDraftMaxBytes > 1e6);
+  const of = (n) => ({ v: 2, users: { ana: { parts: { m: n } } } });
+  assert.equal(await a.loadDraft("1.2"), null);
+  a.saveDraft("1.2", of(1), { base: null, last: true });
+  assert.deepEqual(JSON.parse(st.getItem("dv-draft-v2:1.2")), of(1), "before it returns");
+  const read = await a.loadDraft("1.2");
+  await b.saveDraft("1.2", of(2), { base: await b.loadDraft("1.2") });
+  a.saveDraft("1.2", of(3), { base: read, last: true });
+  a.saveDraft("1.2", of(4), { base: undefined, last: true });
+  a.saveDraft("1.2", null, { base: read, last: true });
+  const all = await b.loadDraft("1.2");
+  assert.deepEqual(all, [of(2), of(3), of(4)]);
+  // A write made from less is refused, one made from all of them replaces them.
+  await assert.rejects(b.saveDraft("1.2", of(5), { base: read }), (e) => e.code === "DV_DRAFT_CHANGED");
+  assert.deepEqual(await b.loadDraft("1.2"), all);
+  await b.saveDraft("1.2", of(6), { base: all });
+  assert.deepEqual(await a.loadDraft("1.2"), of(6));
+  assert.equal(st.m.size, 1);
+  // With none stored the list says so.
+  await b.saveDraft("1.2", null, { base: await b.loadDraft("1.2") });
+  a.saveDraft("1.2", of(7), { base: read, last: true });
+  assert.deepEqual(await b.loadDraft("1.2"), [null, of(7)]);
+  // What can't be read is replaced, as ever.
+  st.setItem("dv-draft-v2:1.3", "{");
+  await a.saveDraft("1.3", of(1), { base: await a.loadDraft("1.3") });
+  assert.deepEqual(await b.loadDraft("1.3"), of(1));
+});
+
 test("localDrafts", async () => {
   const st = memStorage();
   const d = S.localDrafts(st);

@@ -60,16 +60,18 @@ const session = await mount(document.querySelector("#viewer"), {
   stores,                    // protocols, registrations, preferences, identity (§9.2), optional
   extensions,                // host panels, commands, overlays (§9.3), optional
   sink,                      // StudySink (§10), optional: none means nothing can be saved
-  branding,                  // { name, logoUrl, homeUrl, helpUrl, notice, subtitle, links }, each optional
+  branding,                  // { name, logoUrl, homeUrl, helpUrl, notice, subtitle, links, start }, each optional
+  disc,                      // of a page on a patient disc: { label, script }, each optional
 });
 session.contract             // "1.1"
+session.features             // FEATURES of the package: see Versions
 ```
 
 - `mount` builds all its own markup, loads its own styles, and puts both only under that element. A host copies no page of
   the viewer's.
 - With a host the viewer MUST NOT say that the studies are on the person's computer or that nothing is uploaded: only the
   host knows. `branding.subtitle` is the host's own line in the top bar (none by default). The viewer's version and the
-  project's links are there only for `branding.links: true`; the version and the licences stay in Info > Diagnostics.
+  project's links are there only for `branding.links: true`, and `helpUrl: null` leaves out Help; the version and the licences stay in Info > Diagnostics.
 - It takes the size of the element, which needs a height, and draws nothing outside it: a page can have a bar of its own
   above. Being one small widget among others isn't a goal.
 - `provider` (local files) is accepted instead of `storage`. Both go through `mount`.
@@ -91,6 +93,33 @@ session.contract             // "1.1"
   (§10.1), where before it asked only for an extension's objection; work that a draft keeps is written without a question. A
   host that closes for reasons of its own passes `{ ask: false }`. An extension's (§9.3) `view.state().view` and
   `view.open({ view }, { onMissing })`, what `annotations.list()` says beside `value`, and `on` came, with `"study-opened"`.
+  For work of the last moment (§10.2) `saveDraft` is given a third argument, `loadDraft` may give an array, and a sink may have
+  `lastDraftMaxBytes`; a sink without any of it works as before. `session.unsaved()` and `session.drafted()` came. For a host
+  that writes about what the reader sees: `session.on` (§8) tells of `annotations-changed`, `key-images-changed` and
+  `view-changed`, with what they are now; a kept view (§9.3) has the fusion; an annotation has `points` on its image, and its
+  numbers also as they are drawn (`shown`), the presentation state it is saved in and, in a plane, the view it was drawn in.
+  `view.state(pane)` is of any pane, and the form of a kept view is part of the contract. The load events have `series` and `bytes`. For a page of the host's own that opens
+  files of the reader's or is on a disc: `branding.start`, `branding.helpUrl: null`, `disc`, and other names for the files of
+  the build for such a page ([docs/viewer.md](viewer.md#the-package)). `session.save()` (§10.1) is for a host with a step of its
+  own that finishes the study. An instance's `title` and `order` (§3.1) are for the documents window.
+
+  Packages that all say "1.1" may have more or less of this. **`FEATURES`**, a list of names that `index.js` exports, the global
+  `DcmnormViewer` has and `session.features` is, says which parts there are. A name is never taken away or given another
+  meaning within a major version; a package from before the list has no `FEATURES`, so import the module as a whole
+  (`import * as viewer`) and ask `viewer.FEATURES?.includes("draft-base")`.
+
+  | Name | |
+  | --- | --- |
+  | `draft-base` | `saveDraft`'s third argument with the draft a write is based on, arrays from `loadDraft`, `lastDraftMaxBytes`, `session.unsaved()` and `session.drafted()` (§10.2) |
+  | `kept-fusion` | a kept view (`view.state()`, `view.open`) has the fusion (§9.3) |
+  | `shown-values` | `shown` and `points` of an annotation (§9.3) |
+  | `pane-state` | `view.state(pane)`; a kept view of version 1 may be read (§9.3) |
+  | `annotation-links` | `presentationState` and `view` of an annotation (§9.3) |
+  | `work-events` | `annotations-changed`, `key-images-changed`, `view-changed` (§8) |
+  | `start-screen` | `branding.start`, and `branding.helpUrl: null` |
+  | `disc` | `disc`, and the `data-styles`, `data-wasm` and `data-pdf` of the script for a page opened from disk |
+  | `save` | `session.save()` (§10.1) |
+  | `document-titles` | `title` and `order` of an instance (§3.1) |
 - 1.0: never published. Everything not listed under 1.1 was already in it.
 
 ## 3. Storage
@@ -150,9 +179,13 @@ interface InstanceState {
   content?: string;                 // fingerprint of the file; changes if its bytes do
   headerContent?: string;           // fingerprint of the header as given; changes when an attribute is corrected
   error?: { code: string; message: string; retrying: boolean };
+  title?: string; order?: number;   // of a document: how the documents window calls it, and its place there
 }
 ```
 
+- `title` and `order` are the host's own words on an Encapsulated PDF or a Secondary Capture image, for the documents window only. Both
+  are optional and may change like the rest of the state. A title comes before the object's own. Documents with an `order` come first,
+  lowest first; the others after them in the study's order.
 - The viewer MUST lay out series, thumbnail placeholders and panes from a snapshot whose headers are ready and whose bytes are
   all `none`.
 - `listing: "partial"` is normal. The viewer MUST show the study as incomplete until it is `complete` **and** no instance is
@@ -521,10 +554,18 @@ interface PaneState { study?: string; series?: string; sop?: string; frame?: num
 | `study-incomplete` | Loading ended with failures | `study`, `failed[]` |
 | `study-changed` | Objects were added to a list that had been complete, or replaced, while open | `study`, `added`, `replaced`: how many |
 | `layout-changed` | Layout, pane contents or active pane changed | `LayoutState` (as in `docs/viewer.md` "Layout") |
+| `annotations-changed` | Measurements or annotations changed | `study`, `annotations`: all of them, as `annotations.list()` (§9.3) |
+| `key-images-changed` | Key images changed | `study`, `keyImages`: all of them |
+| `view-changed` | Another active pane, image, plane or look | `study`, `series` and the rest of `view.state()` (§9.3) |
 | `closed` | The session ended | `reason` |
 
 - `first-image` and `layout-ready` mean drawn, after the frame was presented, not merely decoded. With a storage that is the
   stored image; where a source of the host's own gives a rendered picture first, it is that picture.
+- `annotations-changed`, `key-images-changed` and `view-changed` need no extension. A new listener is first told what there is once a
+  study is open, and each next study is told likewise; then only what differs from what the listener was told last, once for a
+  turn. Nothing comes after the session closed, or of a study once `openStudy` has left it.
+- Each load event (`study-opening` to `study-changed`) also has `series`, how many are known so far, and `bytes`, the size of the files
+  that are here; `study-opening` has neither, as nothing is known then.
 - Each event of a study also says where the data came from: `{ prepared, source, waited }`, as counts. That's how the host can
   tell whether prefetching works. They count the frames made ready to show since the study was opened, each once for each
   `content`: `prepared` from a prepared asset, `source` decoded from the file, and `waited` those of either that were to be shown
@@ -538,7 +579,7 @@ interface PaneState { study?: string; series?: string; sop?: string; frame?: num
 - A listener runs by itself: one that throws or takes long changes nothing for the viewer or for other listeners. One that is
   added late first hears the latest of each event that still holds, but for `study-changed` and `layout-changed`; listeners that
   are added together hear them in the order in which they happened.
-- Events carry UIDs, counts and times only, errors UIDs and counts only, never names, IDs or descriptions.
+- The load events carry UIDs, counts and times only, errors UIDs and counts only, never names, IDs or descriptions.
 
 ## 9. Customising
 
@@ -597,7 +638,7 @@ toolbar.add({ command, group, order? });   paneMenu.add({ command, order? });
 panels.add({ id, title, side: "left" | "right" | "top", mount(el), unmount(), resizable? });
 badges.add({ target: "series" | "study" | "pane", text(ref): string | null });
 overlay.add({ corner, text(pane): string | null });
-view.state();          // active study, series, image, frame, window, layout; view: how it is shown, to keep
+view.state(pane?);     // active or that pane's study, series, image, frame, window, layout; view: how it is shown, to keep
 view.open(reference, { onMissing? });  // show a saved reference: series, image, frame, window, measurement, view
 view.capture(pane);    // what it shows, as an image
 annotations.list(); keyImages.list();     // annotations: kind, state, values and statistics with UCUM units, place
@@ -616,12 +657,23 @@ before("close" | "change-study", async () => boolean | string);   // false or a 
   than 50 ms together, three times running.
 - `view.capture(place)` is a picture of that place, or null when the pane doesn't show it any more, or when one of its images
   changes, or may have changed, while it is made (3.2).
-- `view.state().view` is JSON with a `version` of its own, opaque to the host. With `view.open({ view })` the series and the image, the window,
-  zoom, pan, rotation and flips, a plane with its slab, a 3D view with its camera, preset and crop, and a slide's view are there
-  again. What it is of is shown exactly or not at all: an image, series or study that isn't here, or that the reference names
+- `view.state(pane)` is of the pane that `view.capture(pane)` would take a picture of, and null where that gives none because the pane isn't
+  there or shows something else.
+- `view.state().view` is plain JSON with a `version` of its own. A host may read version 1: `SavedView` in the types, and the table in
+  [docs/viewer.md](viewer.md#saved-view-1). Taking a member away or giving it another meaning makes version 2; members may be added. With `view.open({ view })` the series and the image, the window,
+  zoom, pan, rotation and flips, a plane with its slab, a 3D view with its camera, preset and crop, a slide's view, and the colour map
+  and the series fused over it (which one, colour map, opacity, window) are there again. A fused series that isn't here or isn't the
+  same patient's is left out, and `"fusion"` is missing. Of a view of another `version` only the image is opened, and `"version"` is
+  missing. What it is of is shown exactly or not at all: an image, series or study that isn't here, or that the reference names
   otherwise, opens nothing, so it never shows another study's or patient's images. Nor does a plane or camera whose series is in
   another frame of reference now, or from which nothing of the volume can be seen: `"plane"` or `"camera"` is missing then. How it was shown is restored part by part: an
   older or damaged one doesn't throw, and `onMissing(parts)` names what couldn't be.
+- `annotations.list()` says where each is: `study`, `series`, `sop`, `frame`, `points` in image pixels and `patient` in mm. Each of its
+  numbers is there twice: as measured, with a UCUM unit, and in `shown` as the label on the image has it, so that what a host
+  writes is what the reader saw: `{ name: "length", value: 32.04, unit: "mm", shown: { text: "3.2 cm", value: 3.2, unit: "cm" } }`.
+- `presentationState` of an annotation is the SOP Instance UID of the presentation state it is saved in now, absent while it is
+  unsaved (also after a change, until the next save). One in a plane has `view`, the view it was drawn in, for `view.open({ view })`;
+  one on an image has `sop` and `frame`.
 - A number in `annotations.list()` is of the image that is here now. While it is waited for, or after it was withdrawn, replaced
   or failed, `state` says so and there is none; `value` stays the viewer's text. A replaced image goes from `"replaced"` to
   `"waiting"` to `"ready"`; `"withdrawn"` is only one that was taken away.
@@ -653,7 +705,7 @@ store(objects, opts): Promise<{ stored: string[]; queued: string[]; failed: { so
 onStatus?(listener: (s: { sopInstanceUid: string; state: "stored" | "failed"; error?: string }) => void): () => void;
 ```
 
-- **`queued`: safe on this computer, not at the server yet.** The viewer shows "Saving...", treats the work as kept (it doesn't offer
+- **`queued`: safe on this computer, not at the server yet.** The viewer shows "Saving...", also when the study is opened again, treats the work as kept (it doesn't offer
   to save it again), and settles on `onStatus`. Without this a lost connection means lost or doubtful work.
 - Saved and queued objects appear in the study at once through `addObjects`. When storage later reports the same SOP Instance UID,
   it replaces the local one and isn't shown twice.
@@ -690,6 +742,33 @@ onStatus?(listener: (s: { sopInstanceUid: string; state: "stored" | "failed"; er
   `revoked` nobody is asked: the draft is written as the viewer goes, and work whose draft can't be written is lost. Closing with something queued doesn't have to ask.
   Opening another study is the same; the work stays the draft of the study that was left.
 
+**When the host saves.** `await session.save()` does what the Save button does (measurements, key images, presentation states, the
+report) and settles once everything is stored or queued, or it is known why not. For a host with a step of its own after which the
+work has to be in the study:
+
+```js
+const { saved, message } = await session.save();
+if (!saved) return tell(message); // "1 measurement not saved (...)"
+finish(session);
+```
+
+- It never rejects. The answer is `{ saved, reason?, message?, stored, queued, failed, skipped, cancelled? }`. The four in the middle
+  are lists, empty when there is nothing of it: `stored` and `queued` the SOP Instance UIDs that the sink has stored or queued,
+  `failed` what was tried and not kept, `skipped` what can't be saved as it is (a distance measured in a reformatted plane or on a
+  slide). What is in `failed` or `skipped` is work that isn't in the study. `cancelled` is `true` or not there.
+- `saved` is `true` only with nothing in `failed` and `skipped` and not cancelled. Otherwise `reason` is one of `"failed"`,
+  `"unsavable"`, `"reader"` (it needs the reader: no name was given, earlier unsaved work was brought in and has to be looked at, there are two
+  reports to choose from), `"unavailable"` (no sink, or `allow.save` is off), `"not-open"` and `"changed"` (the reader goes on
+  changing it), and `message` says it in a sentence.
+- It waits for `session.opened` first. With nothing to save it settles at once. Calls at the same time are one save and get one
+  answer; a change made meanwhile is saved too.
+- It is about the reader's marks, key images, presentation states and report. A registration or a picture saved as DICOM is stored
+  when it is made, and isn't in the answer.
+- `reason` may have more values in a later minor version: a host takes one it doesn't know as "not saved".
+- It saves the open study and no other. `save({ study })` for a study that isn't open any more, or one that is left meanwhile, is
+  `"not-open"`: that work is in its draft.
+- What can't be saved stays with the reader, so a host that goes on all the same loses it or leaves it as a draft: ask the reader.
+
 ### 10.2 Drafts
 
 `saveDraft` / `loadDraft`: work not yet saved, per user and study. The host treats a draft as opaque, so its format has a
@@ -699,7 +778,84 @@ Several viewers may have one draft open. Every unsaved change in it names the ve
 names the version it deleted, so what came after what is told without the clock: no edit is lost and no deletion undone,
 and of two changes that don't know of each other both are kept. The viewer reads the draft, merges and writes: a store
 that is shared between computers should give `loadDraft` what was last written. A draft may hold only what is remembered
-of deletions (for 7 days): it isn't a sign of unsaved work.
+of deletions (for 7 days): it isn't a sign of unsaved work. A report has no such deletion: one that was cleared in one window, while
+another window's draft, or one kept beside the stored one, still has its text, may come back.
+
+**What a draft was made from.** `saveDraft(studyUid, draft, { base, last })`: `base` is what the viewer had read or written before,
+the very value that `loadDraft` gave or `saveDraft` was given (`null`: there was no draft; `undefined`: the viewer doesn't know what is
+stored). Where something else is stored by now, a sink can refuse the write with the code `DV_DRAFT_CHANGED`; the viewer reads, merges
+and writes again, up to five times. A sink that ignores the argument replaces what is there.
+
+**The last draft.** A change is written 500 ms after it was made, and a write reads first; a page that goes has no time for that. A sink
+that can send something as the page goes says up to which size with `lastDraftMaxBytes` (a `keepalive` request takes less than 64 KiB,
+together with the others under way). On `pagehide`, and in a `session.close({ ask: false })` that the host calls in `beforeunload` or
+`pagehide`, it is given what no draft has yet, with `last: true`, in that same turn: it sends it before it waits for anything. If
+`base` isn't what is stored any more, another window has written meanwhile, and nobody is left to read and merge. The sink then
+doesn't refuse it and doesn't replace what is stored, but keeps it beside that; until the next write `loadDraft` gives an array, the
+stored draft first (`null`: none), then those kept beside it. The viewer merges them, and its next write, whose `base` is that array,
+replaces them all. A `last` draft of `null` whose `base` isn't stored any more is dropped. The page may stay all the same, so an
+ordinary write can follow.
+
+A sink without `lastDraftMaxBytes` is never given a `last` draft, and a change of the last moment is lost there. A sink of a host whose
+server numbers the states of a draft:
+
+```js
+const revisions = new WeakMap(); // a draft, as it was given to or by the viewer -> its revision at the server
+const none = new Map(); // study UID -> the revision at which it had no draft
+const sink = {
+  // ...
+  lastDraftMaxBytes: 60000,
+  async loadDraft(studyUid) {
+    const { revision, drafts } = await (await fetch(`/drafts/${studyUid}`, { cache: "no-store" })).json();
+    const draft = drafts.length ? drafts : null; // [the stored one or null, ...those kept beside it]
+    if (draft) revisions.set(draft, revision);
+    else none.set(studyUid, revision);
+    return draft;
+  },
+  async saveDraft(studyUid, draft, { base, last }) {
+    const on = base === undefined ? "unknown" : base ? revisions.get(base) : none.get(studyUid);
+    const res = await fetch(`/drafts/${studyUid}?on=${on}${last ? "&last" : ""}`, {
+      method: "PUT", body: JSON.stringify(draft), keepalive: !!last,
+    });
+    if (res.status === 409) throw Object.assign(new Error("another draft is stored"), { code: "DV_DRAFT_CHANGED" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const { revision } = await res.json();
+    if (draft) revisions.set(draft, revision);
+    else none.set(studyUid, revision);
+  },
+};
+// The server, for a write on revision `on`: the one it has -> the draft replaces the stored one and those beside it; another one ->
+// with `last` the draft is added beside the stored one, without it 409. Each write that changes something makes a new revision.
+```
+
+The sink serves several studies, one after another, so a revision belongs to its study: with the one of another study a write could
+replace a draft that another window has stored.
+
+A host's sink that extends one of the viewer's own (`DirectorySink`, `DownloadSink`) and overrides `saveDraft` passes the third
+argument on: without it the write replaces whatever is stored.
+
+A request to another origin needs its preflight answered first, which a page that goes doesn't wait for: there the last draft has
+to be a simple request (no header or method that asks for one).
+
+`session.unsaved()` says whether the page's end, now, would lose work, for a host's question in `beforeunload`: work that is neither
+stored nor in a draft that the sink has confirmed nor one that it can take as the page goes, and a save that is under way. With
+`lastDraftMaxBytes` a change of a moment ago brings no question, unless the draft is larger than that (it has the objects that are on
+their way, too); without it, it does until its draft is written. Something deleted counts as a change: without a draft that knows of
+it, it would be there again. A measurement on a slide is kept by nothing, nor is any mark in a viewer without a sink: while there is one,
+`unsaved()` is `true` and `drafted()` `false`. The browser's own store takes a last draft as long as the browser's storage can be reached. The host asks only when it is `true`:
+
+```js
+addEventListener("beforeunload", (event) => { if (session.unsaved()) event.preventDefault(); });
+```
+
+`await session.drafted()` writes at once what no draft has yet, also what an earlier write has failed for, and says when that is over:
+`true` when all of it is stored or in a draft, `false` when a draft couldn't be written. After `close()` it is about the last write of
+the study that was left, too, which it tries again if it has failed; until it has worked the answer is `false`. It waits for another
+window's lock (at most 10 s) and for the sink, for ever if that never answers, so a host sets its own limit:
+
+```js
+const kept = await Promise.race([session.drafted(), new Promise((resolve) => setTimeout(resolve, 5000, false))]);
+```
 
 Until a queued object is settled the draft has it too (as long as §10.1 says). If no draft can be written, the save goes on and the
 reader is told to keep the viewer open. `saveDraft` and `loadDraft` should settle: one that doesn't is waited for at most 5 seconds.

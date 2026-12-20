@@ -3,7 +3,7 @@
 // after viewer-main.js; Node tests load it through the module.exports guard.
 //
 //   DcmnormViewer.start({ storage? | provider? | source?, studyUid?, station?, sink?, plugins?, branding?,
-//                         frameIndexCache?, wholeReadMaxBytes?, onOpen? })
+//                         frameIndexCache?, wholeReadMaxBytes?, disc?, onOpen? })
 //       -> Promise<{ close(): Promise<void>, openStudy(studyUid), opened, supported, on, layout, windows }>
 //     storage   a host's StudyStorage (docs/viewer-host-contract.md section 3; mount has checked it) with the studyUid to
 //               open: a source of the kind "storage" over it. `opened` resolves once the study is laid out, and rejects
@@ -113,6 +113,8 @@
   }
 
   // What this browser lacks of what the viewer needs: [] when it has everything.
+  // The build for a page opened from disk, whose workers are classic ones, doesn't ask about module workers
+  // (scripts/build-package.mjs).
   function missingFeatures(win) {
     var missing = [];
     if (!win || typeof win.WebGL2RenderingContext === "undefined") missing.push("WebGL 2");
@@ -375,6 +377,7 @@
         studyUid: made.uid,
         frameIndexCache: opts.frameIndexCache,
         wholeReadMaxBytes: opts.wholeReadMaxBytes,
+        disc: opts.disc,
         // A host's source that it made itself has ended with the failure.
         onTryAgain: opts.storage || opts.provider ? function () { tryAgain(made); } : null,
         // Another study of a host's storage is the host's to open, and its page not the viewer's to load again.

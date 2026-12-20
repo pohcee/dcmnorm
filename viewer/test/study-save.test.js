@@ -1820,6 +1820,395 @@ test("keepDraft: a draft that waits for its pause is written and waited for; one
   v.close();
 });
 
+// ---- the page goes ----
+
+// A store of drafts as a host has one: the stored draft and those kept beside it, and the state a write was made on told by the very
+// value. `calls`: what saveDraft was given.
+function draftStore(stored = []) {
+  const store = { drafts: stored, rev: 0, calls: [] };
+  store.sinkFor = (max = 60000) => {
+    const sink = fakeSink();
+    const revs = new WeakMap();
+    let none;
+    if (max) sink.lastDraftMaxBytes = max;
+    sink.loadDraft = async () => {
+      const given = store.drafts.length ? JSON.parse(JSON.stringify(store.drafts)) : null;
+      if (given) revs.set(given, store.rev);
+      else none = store.rev;
+      return given;
+    };
+    sink.saveDraft = (uid, draft, { base, last } = {}) => {
+      store.calls.push({ uid, draft, base, last });
+      const same = base !== undefined && (base ? revs.get(base) : none) === store.rev;
+      if (!same && !last) return Promise.reject(Object.assign(new Error("another one"), { code: "DV_DRAFT_CHANGED" }));
+      const copy = draft && JSON.parse(JSON.stringify(draft));
+      if (same) store.drafts = copy ? [copy] : [];
+      else if (copy) store.drafts.push(copy);
+      store.rev += 1;
+      if (same && draft) revs.set(draft, store.rev);
+      return Promise.resolve();
+    };
+    return sink;
+  };
+  return store;
+}
+const marksIn = (draft, user = "ana") => entryOf(draft, user).parts.measurements.records.map((r) => r.id).sort();
+const SLOW = { debounceMs: 60000 };
+const mr = (id) => ({ id, sop: SOP().mr, series: SER().mr });
+const ct = (id) => ({ id, sop: SOP().ct1, series: SER().ct });
+
+test("the page goes: what isn't written yet is handed to the sink in that turn, with what it was made from", async () => {
+  const store = draftStore();
+  const win = new EventTarget();
+  const v = await viewer({ sink: store.sinkFor(), win, ...SLOW });
+  v.add(ct("a"));
+  await v.SS.flushDraft();
+  win.dispatchEvent(new Event("pagehide"));
+  assert.equal(store.calls.length, 1, "nothing to hand over");
+  v.add(mr("b"));
+  assert.equal(v.SS.wouldLose(), false, "it goes with the page");
+  win.dispatchEvent(new Event("pagehide"));
+  const { uid, draft, base, last } = store.calls[1]; // no turn later
+  assert.deepEqual([uid, last, base], [F.STUDY_A1, true, store.calls[0].draft]);
+  assert.equal(base, store.calls[0].draft, "the very value");
+  assert.deepEqual(marksIn(draft), ["a", "b"]);
+  v.close();
+  assert.equal(store.calls.length, 2, "once");
+  await tick(20);
+  assert.equal(store.drafts.length, 1);
+  assert.deepEqual(marksIn(store.drafts[0]), ["a", "b"]);
+});
+
+for (const moment of ["beforeunload", "pagehide"]) {
+  test(`close() in ${moment}: the last draft is handed over before it returns`, async () => {
+    const store = draftStore();
+    const win = new EventTarget();
+    const v = await viewer({ sink: store.sinkFor(), win, ...SLOW });
+    v.add(ct("a"));
+    let calls = 0;
+    win.addEventListener(moment, () => {
+      v.close();
+      calls = store.calls.length;
+    });
+    win.dispatchEvent(new Event(moment));
+    assert.equal(calls, 1);
+    assert.deepEqual([store.calls[0].last, store.calls[0].base], [true, null]);
+    assert.deepEqual(marksIn(store.calls[0].draft), ["a"]);
+  });
+}
+
+test("closed just before the page goes: what its last write hasn't done yet is handed over, and after it nothing listens", async () => {
+  const store = draftStore();
+  const win = new EventTarget();
+  const sink = store.sinkFor();
+  const v = await viewer({ sink, win, ...SLOW });
+  const { loadDraft } = sink;
+  let answer;
+  sink.loadDraft = () => new Promise((resolve) => (answer = () => resolve(loadDraft())));
+  v.add(ct("a"));
+  v.close();
+  await tick(5);
+  assert.equal(v.SS.wouldLose(), false);
+  assert.equal(store.calls.length, 0);
+  win.dispatchEvent(new Event("pagehide"));
+  assert.deepEqual(store.calls.map((c) => [c.last, marksIn(c.draft)]), [[true, ["a"]]]);
+  answer();
+  await tick(20);
+  assert.equal(store.calls.length, 2, "the page stayed: written as any other");
+  assert.deepEqual(marksIn(store.drafts[0]), ["a"]);
+  win.dispatchEvent(new Event("pagehide"));
+  assert.equal(store.calls.length, 2);
+});
+
+test("the page goes before the stored draft was read: the sink is told that the viewer doesn't know it", async () => {
+  const store = draftStore([{ v: 2, users: { bo: { parts: { other: 1 }, changedAt: 1 } } }]);
+  const win = new EventTarget();
+  const sink = store.sinkFor();
+  sink.loadDraft = async () => Promise.reject(new Error("no answer"));
+  const v = await viewer({ sink, win, ...SLOW });
+  v.add(ct("a"));
+  win.dispatchEvent(new Event("pagehide"));
+  assert.deepEqual([store.calls[0].base, store.calls[0].last], [undefined, true]);
+  assert.equal(store.drafts.length, 2);
+  v.close();
+});
+
+test("a sink that can't take the last draft, or none of its size, isn't given one, and leaving asks until a draft has the change", async () => {
+  for (const max of [0, 200]) {
+    const store = draftStore();
+    const win = new EventTarget();
+    const v = await viewer({ sink: store.sinkFor(max), win, ...SLOW });
+    assert.equal(v.SS.wouldLose(), false);
+    v.add(ct("a"));
+    assert.equal(v.SS.wouldLose(), true);
+    win.dispatchEvent(new Event("pagehide"));
+    assert.equal(store.calls.length, 0);
+    await v.SS.flushDraft();
+    assert.equal(v.SS.wouldLose(), false);
+    v.add(mr("b"));
+    v.close();
+    assert.equal(v.SS.wouldLose(), true, "closed, and its last write isn't through");
+    await tick(20);
+    assert.equal(v.SS.wouldLose(), false);
+    assert.deepEqual(marksIn(store.drafts[0]), ["a", "b"]);
+  }
+});
+
+test("another window's newer draft and the last one of this window: both are there, and the next write has them as one", async () => {
+  const store = draftStore();
+  const win = new EventTarget();
+  const one = await viewer({ sink: store.sinkFor(), win, ...SLOW });
+  const two = await viewer({ sink: store.sinkFor(), ...SLOW });
+  two.add(mr("b"));
+  await two.SS.flushDraft();
+  one.add(ct("a"));
+  win.dispatchEvent(new Event("pagehide"));
+  one.close();
+  assert.deepEqual(store.drafts.map((d) => marksIn(d)), [["b"], ["a"]]);
+  await tick(20);
+  two.add({ id: "c", sop: SOP().ct2, series: SER().ct });
+  await two.SS.flushDraft();
+  assert.equal(store.drafts.length, 1);
+  assert.deepEqual(marksIn(store.drafts[0]), ["a", "b", "c"]);
+  two.close();
+});
+
+test("a draft kept beside the stored one: only its window's own user counts, and what is on its way is there once", async () => {
+  const part = (id) => ({ records: [{ id, type: "length", sopUid: SOP().ct1, seriesUid: SER().ct, studyUid: F.STUDY_A1, space: "image", points: [[1, 1], [9, 9]], frameIndex: 0 }] });
+  const item = (more) => ({ sop: "1.2.3", study: F.STUDY_A1, series: "1.2", kind: "gsps", part: null, state: "queued", supersedes: [], n: 1, at: Date.now(), ...more });
+  const store = draftStore([
+    { v: 2, users: { ana: { parts: { measurements: part("a") }, changedAt: 1, outbox: [item({ bytes: "AAAA", path: "x" })] } } },
+    { v: 2, own: ["ana"], users: { ana: { parts: { measurements: part("b") }, changedAt: 2, outbox: [item({ state: "failed", error: "full" })] }, bo: { parts: { measurements: part("z") }, changedAt: 1 } } },
+  ]);
+  const v = await viewer({ sink: store.sinkFor(), ...SLOW });
+  assert.deepEqual([v.record("a").id, v.record("b").id], ["a", "b"]);
+  await v.SS.flushDraft();
+  const { users } = store.drafts[0];
+  assert.deepEqual(Object.keys(users), ["ana"], "what another user had saved by then doesn't come back");
+  assert.deepEqual(users.ana.outbox.map((i) => [i.sop, i.state, i.bytes]), [["1.2.3", "failed", "AAAA"]]);
+  v.close();
+});
+
+test("drafted(): once the write is over, also one that waits for another window's lock, and of a study closed meanwhile", async () => {
+  const store = draftStore();
+  const locks = fakeLocks({});
+  const v = await viewer({ sink: store.sinkFor(), locks, ...SLOW });
+  assert.equal(await v.SS.drafted(), true);
+  let free;
+  locks.request(`dv-draft-v2:${F.STUDY_A1}`, { mode: "exclusive" }, () => new Promise((resolve) => (free = resolve)));
+  await tick();
+  v.add(ct("a"));
+  let over = null;
+  const first = v.SS.drafted().then((kept) => (over = kept));
+  await tick(20);
+  assert.deepEqual([over, store.calls.length], [null, 0], "it waits for the lock");
+  v.add(mr("b"));
+  v.close();
+  const second = v.SS.drafted();
+  free();
+  assert.deepEqual([await first, await second], [true, true]);
+  assert.deepEqual(marksIn(store.drafts[0]), ["a", "b"]);
+  assert.equal(await v.SS.drafted(), true);
+
+  const none = fakeSink();
+  delete none.saveDraft;
+  for (const sink of [none, fakeSink({ saveDraft: async () => Promise.reject(new Error("no")) })]) {
+    const w = await viewer({ sink, ...SLOW });
+    w.add(ct("a"));
+    assert.equal(await w.SS.drafted(), false);
+    assert.equal(w.SS.wouldLose(), true);
+    w.close();
+  }
+});
+
+test("DV_DRAFT_CHANGED: the draft is read, merged and written again, and after five times it isn't kept", async () => {
+  const store = draftStore();
+  const sink = store.sinkFor();
+  const other = { v: 2, users: { bo: { parts: { other: 1 }, changedAt: 1 } } };
+  const { loadDraft } = sink;
+  let between = 1;
+  sink.loadDraft = async () => {
+    const given = await loadDraft();
+    if (between-- > 0) Object.assign(store, { drafts: [other], rev: store.rev + 1 });
+    return given;
+  };
+  between = 0;
+  const v = await viewer({ sink, ...SLOW });
+  between = 1;
+  v.add(ct("a"));
+  await v.SS.flushDraft();
+  assert.equal(store.calls.length, 2);
+  assert.deepEqual(Object.keys(store.drafts[0].users).sort(), ["ana", "bo"]);
+  between = 99;
+  v.add(mr("b"));
+  await v.SS.flushDraft();
+  assert.equal(store.calls.length, 7);
+  assert.equal(v.SS.state().lastError.kind, "draft");
+  assert.equal(v.SS.wouldLose(), true);
+  v.close();
+});
+
+test("drafted(): a last write that failed, of a study closed meanwhile, isn't called kept, and is tried again", async () => {
+  for (const max of [60000, 0]) {
+    const store = draftStore();
+    const win = new EventTarget();
+    const sink = store.sinkFor(max);
+    const { saveDraft } = sink;
+    let fails = true;
+    sink.saveDraft = (...args) => (fails ? Promise.reject(new Error("no connection")) : saveDraft(...args));
+    const v = await viewer({ sink, win, ...SLOW });
+    v.add(ct("a"));
+    v.close();
+    await tick(20);
+    assert.equal(v.SS.wouldLose(), !max, "it can still go with the page, or can't");
+    assert.equal(await v.SS.drafted(), false);
+    assert.equal(await v.SS.drafted(), false, "for as long as it is");
+    fails = false;
+    assert.equal(await v.SS.drafted(), true);
+    assert.deepEqual(marksIn(store.drafts[0]), ["a"]);
+    assert.equal(v.SS.wouldLose(), false);
+    win.dispatchEvent(new Event("pagehide"));
+    assert.equal(store.calls.length, 1, "nothing is left to hand over");
+  }
+});
+
+test("drafted(): what couldn't be written is tried again, though nothing waits for its pause", async () => {
+  const store = draftStore();
+  const sink = store.sinkFor();
+  const { saveDraft } = sink;
+  let fails = true;
+  sink.saveDraft = (...args) => (fails ? Promise.reject(new Error("no connection")) : saveDraft(...args));
+  const v = await viewer({ sink, ...SLOW });
+  v.add(ct("a"));
+  await v.SS.flushDraft();
+  fails = false;
+  assert.equal(store.calls.length, 0);
+  assert.equal(await v.SS.drafted(), true);
+  assert.deepEqual(marksIn(store.drafts[0]), ["a"]);
+  v.close();
+});
+
+test("a deletion that no draft has yet counts as work that leaving loses", async () => {
+  const store = draftStore();
+  const v = await viewer({ sink: store.sinkFor(0), ...SLOW });
+  v.add(ct("a"));
+  await v.SS.flushDraft();
+  assert.equal(v.SS.wouldLose(), false);
+  v.store.remove("a");
+  assert.equal(v.SS.wouldLose(), true, "the mark would come back");
+  assert.equal(await v.SS.drafted(), true);
+  assert.equal(v.SS.wouldLose(), false);
+  v.close();
+});
+
+test("a store that gives a draft that can't be written as JSON: drafts are kept all the same", async () => {
+  const win = new EventTarget();
+  const sink = fakeSink();
+  const handed = [];
+  const { saveDraft } = sink;
+  sink.saveDraft = async (uid, draft, hint) => (hint && hint.last ? void handed.push([draft, hint]) : saveDraft(uid, draft));
+  sink.lastDraftMaxBytes = 60000;
+  sink.draft = { v: 2, rev: 1n, users: { bo: { parts: { other: 1 }, changedAt: 1 } } };
+  const v = await viewer({ sink, win, ...SLOW });
+  v.add(ct("a"));
+  assert.equal(v.SS.wouldLose(), false);
+  win.dispatchEvent(new Event("pagehide"));
+  assert.equal(handed[0][1].base, undefined, "what is stored isn't known");
+  assert.equal(await v.SS.drafted(), true);
+  assert.deepEqual(Object.keys(sink.draft.users).sort(), ["ana", "bo"]);
+  assert.equal(v.SS.state().lastError, null);
+  v.close();
+});
+
+test("a newer viewer's draft is stored: no last draft is handed over, and leaving asks", async () => {
+  for (const unread of [false, true]) {
+    const store = draftStore([{ v: 3, users: {} }]);
+    const win = new EventTarget();
+    const v = await viewer({ sink: store.sinkFor(), win, ...SLOW });
+    v.add(ct("a"));
+    if (unread) await v.SS.flushDraft();
+    assert.equal(v.SS.wouldLose(), true);
+    win.dispatchEvent(new Event("pagehide"));
+    v.close();
+    await tick(20);
+    win.dispatchEvent(new Event("pagehide"));
+    assert.deepEqual([store.calls.length, store.drafts], [0, [{ v: 3, users: {} }]]);
+    assert.equal(await v.SS.drafted(), false);
+  }
+});
+
+test("the reader stays: from the next turn after beforeunload, and from pageshow on, a write is one like any other", async () => {
+  for (const [goes, stays] of [["beforeunload", null], ["pagehide", "pageshow"]]) {
+    const store = draftStore();
+    const win = new EventTarget();
+    const v = await viewer({ sink: store.sinkFor(), win, ...SLOW });
+    win.dispatchEvent(new Event(goes));
+    if (stays) win.dispatchEvent(new Event(stays));
+    else await tick(1);
+    v.add(ct("a"));
+    v.close();
+    await tick(20);
+    assert.deepEqual(store.calls.map((c) => c.last), [undefined], goes);
+    assert.deepEqual(marksIn(store.drafts[0]), ["a"]);
+  }
+});
+
+// A sink that queues, over a store of drafts.
+function queueOver(store) {
+  const { loadDraft, saveDraft, lastDraftMaxBytes } = store.sinkFor();
+  return Object.assign(queueSink(), { loadDraft, saveDraft, lastDraftMaxBytes });
+}
+
+test("DV_DRAFT_CHANGED: what another window was told of an object is heard, though the first write was refused", async () => {
+  const store = draftStore();
+  const sink = queueOver(store);
+  const v = await viewer({ sink, ...SLOW });
+  v.add(ct("a"));
+  await v.SS.save();
+  await v.SS.flushDraft();
+  const there = JSON.parse(JSON.stringify(store.drafts[0]));
+  Object.assign(there.users.ana.outbox[0], { state: "failed", error: "the server refused it", at: Date.now() + 1 });
+  Object.assign(store, { drafts: [there], rev: store.rev + 1 });
+  const { saveDraft } = sink;
+  let refuse = 1;
+  sink.saveDraft = (uid, draft, hint) => {
+    if (refuse-- > 0) store.rev += 1; // another write, between the read and this one
+    return saveDraft(uid, draft, hint);
+  };
+  v.add(mr("b"));
+  await v.SS.flushDraft();
+  assert.equal(refuse, -1, "written again");
+  assert.ok(v.status.some((text) => /^Not saved: .*the server refused it/.test(text)), v.status.join(" | "));
+  v.close();
+});
+
+test("a status after the close, over a draft with another one beside it, and refused once: both as one, with the status", async () => {
+  const store = draftStore();
+  const sink = queueOver(store);
+  const v = await viewer({ sink, ...SLOW });
+  v.add(ct("a"));
+  await v.SS.save();
+  await v.SS.flushDraft();
+  const [sop] = v.sink.calls.at(-1).objects.map((o) => o.sopInstanceUid);
+  v.close();
+  await tick(20);
+  const beside = { v: 2, own: ["bo"], users: { bo: { parts: { other: 1 }, changedAt: 1 } } };
+  Object.assign(store, { drafts: [store.drafts[0], beside], rev: store.rev + 1 });
+  const { saveDraft } = sink;
+  let calls = 0;
+  sink.saveDraft = (uid, draft, hint) => {
+    calls += 1;
+    if (calls === 1) store.rev += 1;
+    return saveDraft(uid, draft, hint);
+  };
+  sink.tell(sop, "failed", "the disk is full");
+  await tick(20);
+  assert.equal(calls, 2);
+  assert.equal(store.drafts.length, 1);
+  assert.deepEqual(Object.keys(store.drafts[0].users).sort(), ["ana", "bo"]);
+  assert.deepEqual(store.drafts[0].users.ana.outbox.map((i) => [i.sop, i.state, i.error]), [[sop, "failed", "the disk is full"]]);
+});
+
 test("the follow-up save covers every waiting request's parts", async () => {
   let release;
   const gate = new Promise((r) => (release = r));
@@ -4404,6 +4793,83 @@ test("queued: counts as saved, is shown as \"Saving...\", and settles on the sta
   assert.equal(sink.listeners.size, 0);
 });
 
+test("two saves right after each other: the line says \"Saving...\" until the last object is there, and no longer", async () => {
+  const v = await withParts();
+  const { sink } = v;
+  // The first object arrives while the second save runs, the second one while that save waits for its draft.
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  await v.SS.save();
+  const [first] = lastUids(v);
+  assert.equal(v.status.at(-1), "Saving 1 object...");
+  v.add({ id: "b", sop: SOP().mr, series: SER().mr });
+  const { saveDraft } = sink;
+  let write;
+  const held = new Promise((resolve) => (write = resolve));
+  sink.before = () => {
+    sink.tell(first, "stored");
+    sink.saveDraft = (...args) => held.then(() => saveDraft.apply(sink, args));
+  };
+  const saving = v.SS.save();
+  await tick(50);
+  assert.deepEqual([v.SS.state().saving, v.SS.state().queued], [true, 1]);
+  sink.tell(lastUids(v)[0], "stored");
+  assert.equal(v.status.at(-1), "Saving 1 object...", "the save isn't done");
+  write();
+  await saving;
+  assert.equal(v.SS.state().queued, 0);
+  assert.equal(v.status.at(-1), "Saved 1 object");
+  v.close();
+});
+
+test("the object of one save arrives while the next save runs: nothing is called saved before that one is done", async () => {
+  const v = await withParts();
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  await v.SS.save();
+  const [sop] = lastUids(v);
+  v.add({ id: "b", sop: SOP().mr, series: SER().mr });
+  const saving = v.SS.save();
+  v.sink.tell(sop, "stored");
+  assert.notEqual(v.status.at(-1), "Saved 1 object", "a save is running");
+  await saving;
+  assert.equal(v.status.at(-1), "Saving 1 object...", "the second one's");
+  assert.equal(v.SS.state().queued, 1);
+  v.sink.tell(lastUids(v)[0], "stored");
+  assert.equal(v.status.at(-1), "Saved 2 objects");
+  v.close();
+});
+
+test("a study reopened with work on its way: the line says so until the host says it is stored, and never before", async () => {
+  const v = await withParts();
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  await v.SS.save();
+  const { objects } = v.sink.calls.at(-1);
+  const [sop] = lastUids(v);
+  await v.SS.flushDraft();
+  const draft = kept(v.sink.draft);
+  v.close();
+
+  const w = await withParts({ sink: queueSink({ draft: kept(draft) }) });
+  assert.equal(w.status.at(-1), "Saving 1 object...");
+  await w.studyStore.reloadStudyMetadata();
+  await tick(20);
+  assert.equal(w.status.at(-1), "Saving 1 object...", "the viewer's own copy of it says nothing");
+  w.sink.tell(sop, "stored");
+  assert.equal(w.status.at(-1), "Saved 1 object");
+  w.close();
+
+  const x = await withParts({ sink: queueSink({ draft: kept(draft) }) });
+  x.sink.tell(sop, "failed", "no room");
+  assert.match(x.status.at(-1), /^Not saved: .*no room/);
+  x.close();
+
+  // Listed, which with onStatus doesn't say that it is at the server.
+  const y = await withParts({ sink: queueSink({ draft: kept(draft) }), preload: objects });
+  assert.ok(!y.status.some((line) => /saved|Saving/i.test(line)), JSON.stringify(y.status));
+  y.sink.tell(sop, "stored");
+  assert.equal(y.status.at(-1), "Saved 1 object");
+  y.close();
+});
+
 // Every way to the sink: what makes the work, and which dirty it shows as when it fails later.
 const WAYS = {
   "measurements": { make: (v) => (v.add({ id: "a", sop: SOP().ct1, series: SER().ct }), v.SS.save()), dirty: { ...CLEAN, measurements: 1 } },
@@ -6888,5 +7354,272 @@ test("another user while the measurements can't say what changed: they stay on t
   assert.equal(v.SS.user(), "bo");
   assert.equal(v.record("a").readOnly, true);
   assert.match(v.SS.state().status, /Ana Lee's unsaved measurements could not be kept as a draft/);
+  v.close();
+});
+
+test("a mark in a plane keeps the image it was drawn over, through the draft", async () => {
+  const v = await viewer();
+  const plane = { origin: [0, 0, 0], rowDir: [1, 0, 0], colDir: [0, 1, 0] };
+  const record = { ...v.addMpr("p"), plane, planeSop: SOP().ct1 };
+  const kept = v.MS.toWorkspaceRecord(record, null);
+  assert.equal(kept.planeSop, SOP().ct1);
+  assert.equal(v.MS.recordFromWorkspace(kept, F.STUDY_A1).planeSop, SOP().ct1);
+  assert.equal("planeSop" in v.MS.recordFromWorkspace({ ...kept, planeSop: undefined }, F.STUDY_A1), false);
+  v.close();
+});
+
+// ---- the host's save (session.save()) ---------------------------------------------------------------------------------
+
+const NOTHING = { saved: true, stored: [], queued: [], failed: [], skipped: [] };
+// The answer, which a host decides by: lists, empty when there is nothing of it; `cancelled` is true or not there; and it is saved
+// when nothing is in `failed` and `skipped` and it wasn't cancelled, never otherwise.
+async function finish(v, uid = F.STUDY_A1) {
+  const out = await v.SS.finish(uid);
+  for (const name of ["stored", "queued", "failed", "skipped"]) assert.ok(Array.isArray(out[name]), name);
+  assert.ok(out.cancelled === true || !("cancelled" in out));
+  assert.equal(out.saved, !out.failed.length && !out.skipped.length && !out.cancelled);
+  assert.equal(out.saved, !out.reason);
+  assert.equal(out.saved, !out.message);
+  return out;
+}
+
+test("the host's save: with nothing to save it is done at once, and asks nobody for a name", async () => {
+  const identityApi = { ensure: () => assert.fail("asked") };
+  const v = await viewer({ identityApi });
+  assert.deepEqual(await finish(v), NOTHING);
+  assert.deepEqual(v.status, []);
+  assert.equal(v.sink.calls.length, 0);
+  v.close();
+});
+
+test("the host's save stores marks, key images and the report, and says what is stored and what is on its way", async () => {
+  const v = await withParts();
+  v.sink.queues = (o) => o.kind === "gsps";
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  v.ki.setItems([kiRef(SOP().ct1, SER().ct)]);
+  v.view.findings = "Text.";
+  const out = await finish(v);
+  const sent = v.sink.calls.flatMap((call) => call.objects);
+  const of = (gsps) => sent.filter((o) => (o.kind === "gsps") === gsps).map((o) => o.sopInstanceUid);
+  assert.equal(of(true).length, 1);
+  assert.ok(of(false).length >= 2);
+  assert.deepEqual(out, { saved: true, stored: of(false), queued: of(true), failed: [], skipped: [] });
+  assert.deepEqual(v.SS.state().dirty, CLEAN);
+  assert.deepEqual(await finish(v, undefined), NOTHING, "what is on its way isn't saved again");
+  v.close();
+});
+
+test("the host's save twice at once is one save; a change made meanwhile is in it", async () => {
+  const sink = fakeSink();
+  let open;
+  sink.gate = new Promise((resolve) => (open = resolve));
+  const v = await viewer({ sink });
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  const both = [finish(v), finish(v)];
+  while (!sink.calls.length) await tick(1);
+  v.add({ id: "b", sop: SOP().ct2, series: SER().ct });
+  open();
+  const [one, two] = await Promise.all(both);
+  assert.equal(one, two);
+  assert.equal(one.saved, true);
+  assert.equal(sink.calls.length, 2, "the first, and the change");
+  assert.equal(one.stored.length, 2);
+  assert.ok(v.record("a").gsps && v.record("b").gsps);
+  v.close();
+});
+
+test("the host's save while the reader's own runs waits for it, and stores nothing twice", async () => {
+  const v = await viewer();
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  const clicked = v.SS.save();
+  assert.equal((await finish(v)).saved, true);
+  await clicked;
+  assert.equal(v.sink.calls.length, 1);
+  v.close();
+});
+
+test("the host's save that the sink refuses says so, isn't tried again by itself, and the next one stores it", async () => {
+  let full = true;
+  const v = await viewer({ sink: fakeSink({ fail: () => (full ? "disk full" : null) }) });
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  const out = await finish(v);
+  const [sop] = lastUids(v);
+  assert.deepEqual([out.reason, out.stored], ["failed", []]);
+  assert.deepEqual(out.failed.map((f) => [f.sopInstanceUid, f.error]), [[sop, "disk full"]]);
+  assert.match(out.message, /disk full/);
+  assert.equal(v.sink.calls.length, 1);
+  full = false;
+  assert.equal((await finish(v)).saved, true);
+  v.close();
+});
+
+test("the host's save sends again what failed on its way", async () => {
+  const v = await viewer({ sink: queueSink() });
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  await finish(v);
+  const [sop] = lastUids(v);
+  v.sink.tell(sop, "failed", "no room");
+  const out = await finish(v);
+  assert.deepEqual([out.saved, out.queued], [true, [sop]]);
+  v.close();
+});
+
+test("the host's save names what can't be saved as it is, each time it is asked", async () => {
+  const v = await viewer();
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  v.addMpr("p");
+  const out = await finish(v);
+  assert.deepEqual([out.reason, out.stored.length], ["unsavable", 1]);
+  assert.deepEqual(out.skipped.map((s) => [s.part, s.id]), [["measurements", "p"]]);
+  assert.match(out.message, /1 measurement not saved/);
+  const again = await finish(v);
+  assert.deepEqual([again.reason, again.stored, again.skipped], ["unsavable", [], out.skipped]);
+  v.close();
+});
+
+test("the host's save tells of a slide's measurements, which the viewer never stores", async () => {
+  const v = await viewer();
+  v.store.add({ id: "s", type: "length", studyUid: F.STUDY_A1, seriesUid: SER().ct, sopUid: SOP().ct1, space: "slide", points: [[0, 0], [1, 1]] });
+  const out = await finish(v);
+  assert.equal(out.reason, "unsavable");
+  assert.deepEqual(out.skipped, [{ part: "measurements", id: "s", reason: "slide" }]);
+  assert.match(out.message, /slide/);
+  v.close();
+});
+
+test("the host's save needs the reader: no name given", async () => {
+  const abort = Object.assign(new Error("no name was given"), { name: "AbortError" });
+  const v = await viewer({ identityApi: { ensure: () => Promise.reject(abort) } });
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  assert.deepEqual(await finish(v), { ...NOTHING, saved: false, reason: "reader", message: "Not saved: no name was given", cancelled: true });
+  assert.equal(v.sink.calls.length, 0);
+  v.close();
+});
+
+test("the host's save when the name can't be had for another reason: `failed` has it, with no object", async () => {
+  const v = await viewer({ identityApi: { ensure: () => Promise.reject(new Error("offline")) } });
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  const out = await finish(v);
+  assert.deepEqual([out.reason, out.failed], ["failed", [{ error: "offline" }]]);
+  v.close();
+});
+
+test("the host's save never saves another study, nor says saved of the one that was left", async () => {
+  const sink = fakeSink();
+  let open;
+  sink.gate = new Promise((resolve) => (open = resolve));
+  const v = await viewer({ sink });
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  const other = await finish(v, "1.2.3");
+  assert.deepEqual([other.reason, other.cancelled, sink.calls.length], ["not-open", true, 0]);
+  const asked = finish(v);
+  while (!sink.calls.length) await tick(1);
+  v.close();
+  open();
+  const left = await asked;
+  assert.deepEqual([left.reason, left.cancelled], ["not-open", true]);
+  assert.deepEqual([left.stored, left.failed], [lastUids(v), []], "what was stored all the same");
+});
+
+// As in a viewer without a sink: no save session, the page's study store.
+async function withoutSink(v, fn) {
+  v.SS.close();
+  const DV = (globalThis.DV = globalThis.DV || {});
+  const was = [DV.studyStore, DV.getStudyUid];
+  Object.assign(DV, { studyStore: v.studyStore, getStudyUid: () => F.STUDY_A1 });
+  try {
+    await fn();
+  } finally {
+    [DV.studyStore, DV.getStudyUid] = was;
+  }
+}
+
+test("the host's save never says saved of a slide's measurements, also without a sink", async () => {
+  const v = await viewer();
+  await withoutSink(v, async () => {
+    v.store.add({ id: "s", type: "length", studyUid: F.STUDY_A1, seriesUid: SER().ct, sopUid: SOP().ct1, space: "slide", points: [[0, 0], [1, 1]] });
+    const out = await finish(v);
+    assert.equal(out.reason, "unavailable");
+    assert.deepEqual([out.skipped, out.failed], [[{ part: "measurements", id: "s", reason: "slide" }], []]);
+    assert.equal(v.SS.wouldLose(), true);
+    assert.equal(await v.SS.drafted(), false);
+  });
+  v.close();
+});
+
+test("without a sink an ordinary mark is kept nowhere: the page's end would lose it", async () => {
+  const v = await viewer();
+  await withoutSink(v, async () => {
+    assert.deepEqual([v.SS.wouldLose(), await v.SS.drafted()], [false, true]);
+    v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+    assert.deepEqual([v.SS.wouldLose(), await v.SS.drafted()], [true, false]);
+  });
+  v.close();
+});
+
+test("with a sink a slide's measurement is kept nowhere either", async () => {
+  const v = await viewer();
+  await v.SS.flushDraft();
+  assert.deepEqual([v.SS.wouldLose(), await v.SS.drafted()], [false, true]);
+  v.store.add({ id: "s", type: "length", studyUid: F.STUDY_A1, seriesUid: SER().ct, sopUid: SOP().ct1, space: "slide", points: [[0, 0], [1, 1]] });
+  assert.deepEqual([v.SS.wouldLose(), await v.SS.drafted()], [true, false]);
+  v.close();
+});
+
+test("the host's save of a mark that the reader deletes while its store fails: saved, with nothing failed", async () => {
+  const sink = fakeSink({ fail: () => "disk full" });
+  let open;
+  sink.gate = new Promise((resolve) => (open = resolve));
+  const v = await viewer({ sink });
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  const asked = finish(v);
+  while (!sink.calls.length) await tick(1);
+  v.store.remove("a");
+  open();
+  assert.deepEqual(await asked, NOTHING);
+  v.close();
+});
+
+test("the host's save: an object is in queued or in failed, never both", async () => {
+  const sink = queueSink();
+  sink.before = async (objects) => {
+    await tick(1);
+    if (sink.calls.length === 1) setTimeout(() => sink.tell(objects[0].sopInstanceUid, "failed", "no room"), 0);
+  };
+  const v = await viewer({ sink });
+  sink.fail = null;
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  const out = await finish(v);
+  const both = out.queued.filter((sop) => out.failed.some((f) => f.sopInstanceUid === sop));
+  assert.deepEqual(both, []);
+  v.close();
+});
+
+test("the host's save while the reader goes on changing: the reason, and no line of a save that went well", async () => {
+  const sink = fakeSink();
+  const v = await viewer({ sink });
+  let n = 0;
+  sink.gate = null;
+  const store = sink.store.bind(sink);
+  sink.store = async (objects, o) => {
+    const out = await store(objects, o);
+    v.add({ id: `more${(n += 1)}`, sop: SOP().ct2, series: SER().ct });
+    return out;
+  };
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  const out = await finish(v);
+  assert.deepEqual([out.reason, out.cancelled], ["changed", true]);
+  assert.doesNotMatch(out.message, /^Saved/);
+  v.close();
+});
+
+test("the host's save where nothing can be saved: done without work, else it says so", async () => {
+  const v = await viewer();
+  await withoutSink(v, async () => {
+    assert.deepEqual(await finish(v), NOTHING);
+    v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+    const out = await finish(v);
+    assert.deepEqual([out.reason, out.failed.length], ["unavailable", 1]);
+  });
   v.close();
 });

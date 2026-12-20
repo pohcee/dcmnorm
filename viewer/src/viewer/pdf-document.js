@@ -36,8 +36,8 @@
   var libraryPromise = null;
   // A page opened from disk can't import an ES module: the build for it sets root.DV_PDFJS_LOADER (src/classic/load.js),
   // which loads its classic-script copy of pdf.js with the worker in a blob worker, and resolves with the library. pdf.js
-  // then has no URL for its standard fonts, wasm or ICC profiles (a PDF that needs them draws with the browser's
-  // fallbacks).
+  // then has no URL for its standard fonts, wasm or ICC profiles: that loader gives it the fonts and the wasm itself, and
+  // a colour with an ICC profile is drawn as the device's.
   // Where pdf.js finds its own files: none with that loader.
   function assetBase() {
     return typeof root.DV_PDFJS_LOADER === "function" ? null : BASE_URL;

@@ -330,7 +330,9 @@ test("no timings and no cache until the reader turns Diagnostics on, and it cove
   await expect.poll(() => level(page)).toBe(40);
   const panel = page.locator("#viewer #diagnostics-panel");
   await expect(panel).toBeHidden();
-  await expect(page.locator("#viewer")).not.toContainText(/\d ms|cache|loss(y|less)/i);
+  // What the reader sees (innerText): the pane's hidden "Lossy" word, shown only on an image that was compressed with loss
+  // (this study's aren't), is in the page's text all the time.
+  expect(await page.locator("#viewer").innerText()).not.toMatch(/\d ms|cache|loss(y|less)/i);
   const item = page.locator("#viewer #btn-diagnostics");
   const turn = async () => {
     await page.locator("#viewer #btn-info-select > button").click();

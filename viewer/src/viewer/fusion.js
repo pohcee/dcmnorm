@@ -429,6 +429,27 @@ class PaneFusion {
     return !!(this.overlay || this.baseColormap);
   }
 
+  // The layers as a kept view has them (src/extensions/saved-view.js `fusion`), or null: none, or none drawn, as in 3D.
+  kept() {
+    const { mprController: mpr } = this.controller;
+    if (!this.active || (mpr && mpr.active && mpr.isVolumeRendering())) return null;
+    const ov = this.overlay && this.overlay.state !== "error" ? this.overlay : null;
+    if (!ov && !this.baseColormap) return null;
+    const image = ov && DV.getSeriesImageInstances(ov.seriesInfo)[0];
+    const overlay = ov && {
+      study: ov.studyEntry.studyInstanceUID, series: ov.seriesInfo.seriesInstanceUID, sop: (image && image.sopInstanceUID) || null,
+      colormap: ov.colormap, opacity: ov.opacity, window: ov.window && { low: ov.window.low, width: ov.window.width }, hidden: ov.hidden,
+    };
+    return { base: this.baseColormap, overlay };
+  }
+
+  // Whether the overlay is drawn where it belongs (or would be, hidden): its series is registered to the pane's, and confirmed.
+  isAligned() {
+    const ov = this.overlay;
+    const transform = ov && ov.state === "ready" ? this._transformFor(ov.studyEntry, ov.seriesInfo) : null;
+    return !!transform && !transform.unconfirmed;
+  }
+
   // ---- layers ----
 
   setBaseColormap(id) {
@@ -453,7 +474,8 @@ class PaneFusion {
     return this.removeOverlay();
   }
 
-  async startOverlay(studyEntry, seriesInfo) {
+  // look: { colormap, opacity, window, hidden } of an overlay that was kept (kept()); each left out: the modality's own.
+  async startOverlay(studyEntry, seriesInfo, look = {}) {
     const c = this.controller;
     const why = PaneFusion.unavailableReason(c, { overlay: true });
     if (why) return this._refuse(why);
@@ -473,13 +495,13 @@ class PaneFusion {
     const modality = fsnModality(seriesInfo.modality);
     const metadata = this._firstMetadata(studyEntry, seriesInfo);
     const suv = modality === "PT" ? DV.suvBodyWeightFactor(metadata) : { factor: null, reason: "not PET" };
-    const colormap = DV.cmDefaultColormap(modality);
+    const colormap = look.colormap && DV.cmFindColormap(look.colormap) ? look.colormap : DV.cmDefaultColormap(modality);
     this.overlay = {
       studyEntry, seriesInfo, modality, label: DV.getSeriesDisplayLabel(seriesInfo),
       suv, // for the window it starts with; what its values are is read from the header of now
-      colormap, lut: DV.cmBuildLookupTable(colormap), opacity: FSN_DEFAULT_OPACITY[modality] || 0.5,
-      transparentBelow: DV.cmTransparentBelowDefault(modality), window: null,
-      transform, renderer: null, state: "loading", message: "", downsampled: false, hidden: false,
+      colormap, lut: DV.cmBuildLookupTable(colormap), opacity: look.opacity ?? (FSN_DEFAULT_OPACITY[modality] || 0.5),
+      transparentBelow: DV.cmTransparentBelowDefault(modality), window: look.window ? { ...look.window } : null,
+      transform, renderer: null, state: "loading", message: "", downsampled: false, hidden: !!look.hidden,
     };
     // Said by the toast above already: the status bar / toast for a message is once per change (_announce).
     this._announced = unconfirmed;

@@ -5,12 +5,13 @@
 //     live     () -> whether the session it was made for is still there: after it, whatever is open then is not its own
 //     placeOf  (controller) -> the place it shows ({ study, series, sop, frame }), or null
 //
+//     state    (pane) and capture(pane): the active pane, or the one that is named by its number or by the place it shows
 //     open     (reference, signal, onMissing): onMissing(parts) is told, before open() answers, which parts of
 //              reference.view (saved-view.js) couldn't be restored, if any
 //
 // open() shows studies the reader can open here, no others: a reference that names another patient's finds nothing.
 import { createAnnotations } from "./annotation-values.js";
-import { inOrder, lacking, lackingSlide, missesVolume, placeName, readView, saveView } from "./saved-view.js";
+import { inOrder, lacking, lackingSlide, missesVolume, placeName, readView, saveView, volumesOf } from "./saved-view.js";
 
 const isCount = (value) => Number.isInteger(value) && value >= 1;
 const isWindow = (w) => !!w && Number.isFinite(w.center) && Number.isFinite(w.width) && w.width > 0;
@@ -63,6 +64,7 @@ export function createView({ DV, placeOf, live }) {
       view: tiles ? controller._tileCellView() : controller.getViewState(),
       slide: slides && slides.active ? slides.getSlideView() : null,
       tiles,
+      fusion: controller._fusion ? controller._fusion.kept() : null,
       frameOfReference: header ? textOf(header.FrameOfReferenceUID) : null,
     });
   }
@@ -90,10 +92,20 @@ export function createView({ DV, placeOf, live }) {
     return missesVolume(mpr, { center: volume.centerOriginHint, halves }, [width * perPixel, height * perPixel]);
   }
 
-  function state() {
+  // The pane that `pane` names: its number, or a place that it has to show still. Without one the active pane.
+  function paneOf(grid, pane) {
+    const place = pane && typeof pane === "object" ? pane : null;
+    const index = Number((place ? place.pane : pane) ?? grid.activeIndex);
+    const controller = index === grid.activeIndex ? grid.activeController : grid.controllers[index];
+    const isThere = () => !place || shows(controller, place);
+    return { index, controller, isThere };
+  }
+
+  function state(pane) {
     const grid = gridOf();
     if (!grid) return null;
-    const controller = grid.activeController;
+    const { index, controller, isThere } = paneOf(grid, pane);
+    if (pane != null && (!controller || !isThere())) return null;
     const place = controller && placeOf(controller);
     const [center, width] = controller ? [controller.currentWindowCenter, controller.currentWindowWidth] : [null, null];
     const window = { center: Number(center), width: Number(width) };
@@ -104,7 +116,7 @@ export function createView({ DV, placeOf, live }) {
       sop: null,
       frame: null,
       ...place,
-      pane: grid.activeIndex,
+      pane: index,
       window: seen ? window : null,
       layout: grid.layout,
       view: place ? viewOf(controller, place) : null,
@@ -177,6 +189,8 @@ export function createView({ DV, placeOf, live }) {
     let index = seriesOf(entry, place);
     // A plane is of the whole series: without the image that was under it, it is the same plane.
     const isWhole = !!saved && !!saved.view && !!saved.view.mpr;
+    // Of a series of several volumes, the one of a plane is told by its image: without it, it isn't known which.
+    if (isWhole && !sop && volumesOf(entry, series) > 1) return none("image");
     if (index < 0 && isWhole) index = seriesOf(entry, { series });
     if (index < 0) return none(seriesOf(entry, { series }) < 0 ? "series" : "image");
     if (saved && saved.view && isGone(controller, entry, entry.seriesList[index], saved)) return none(placeName(saved.view.mpr));
@@ -197,7 +211,46 @@ export function createView({ DV, placeOf, live }) {
     const shown = await controller.applyViewState(ref, { byReader: true });
     if (untiled && !shown && gridOf() === grid && !controller.destroyed) controller._afterTileModeChange();
     if (saved && there()) sayLacking(controller, saved, shown ? how : null, lacks);
+    if (shown && how && there()) await showFusion(controller, saved, lacks, there);
     return !!shown;
+  }
+
+  // The colours of the kept view, over the image or the plane that is shown. An overlay is of a study that the reader can open
+  // here, or there is none. One whose series is still arriving comes by itself later.
+  async function showFusion(controller, { view, fusion }, lacks, there) {
+    if (fusion === undefined || (view.mpr && view.mpr.plane === "3d")) return;
+    const { PaneFusion } = DV;
+    const { base, overlay } = fusion || {};
+    if (!base && !overlay) {
+      if (controller._fusion && controller._fusion.active) controller._fusion.stop();
+      return;
+    }
+    const missed = () => void lacks.add("fusion");
+    const layers = PaneFusion.for(controller);
+    const canColour = !PaneFusion.unavailableReason(controller);
+    layers.setBaseColormap(canColour ? base : null);
+    if (layers.baseColormap !== base) missed();
+    if (!overlay) return void (layers.overlay && layers.removeOverlay());
+    const isHere = overlay.study === DV.getStudyUid() || gridOf().seriesPanel.panels.has(overlay.study);
+    const entry = isHere ? await DV.studyStore.getOrLoadStudy(overlay.study) : null;
+    if (!there()) return;
+    const ofSeries = ((entry && entry.seriesList) || []).filter((s) => s.seriesInstanceUID === overlay.series);
+    const series = ofSeries.find((s) => (s.instances || []).some((i) => i.sopInstanceUID === overlay.sop)) || (ofSeries.length === 1 ? ofSeries[0] : null);
+    if (!series) {
+      if (layers.overlay) layers.removeOverlay();
+      return missed();
+    }
+    const started = layers.startOverlay(entry, series, overlay);
+    const shown = layers.overlay;
+    if (!shown || shown.seriesInfo !== series) {
+      if (shown) layers.removeOverlay(); // another one, that was there before
+      return missed();
+    }
+    if (shown.colormap !== overlay.colormap || layers.waitsFor()) missed();
+    if (layers.waitsFor()) return;
+    const isLoaded = await started;
+    if (!there()) return;
+    if (!isLoaded || layers.overlay !== shown || !layers.isAligned()) missed();
   }
 
   function sayLacking(controller, saved, how, lacks) {
@@ -225,17 +278,15 @@ export function createView({ DV, placeOf, live }) {
   async function capture(pane) {
     const grid = gridOf();
     if (!grid || !allowed("exportImage")) return null;
-    const place = pane && typeof pane === "object" ? pane : null;
-    const index = place ? place.pane : pane;
-    const controller = index === undefined || index === null ? grid.activeController : grid.controllers[index];
-    if (!controller || (place && !shows(controller, place))) return null;
+    const { controller, isThere } = paneOf(grid, pane);
+    if (!controller || !isThere()) return null;
     // The host may replace, withdraw or correct the image while it is encoded.
     const watched = DV.watchPicture(controller);
     try {
       const picture = await controller.captureSnapshot();
       if (!picture || (await watched.outdated())) return null;
       // Meanwhile the pane may have gone on, and pictures may have been switched off.
-      if (gridOf() !== grid || !allowed("exportImage") || (place && !shows(controller, place))) return null;
+      if (gridOf() !== grid || !allowed("exportImage") || !isThere()) return null;
       return picture.blob;
     } finally {
       watched.end();

@@ -165,6 +165,7 @@
       if (record.modality) out.modality = String(record.modality).slice(0, 16);
       if (record.view && JSON.stringify(record.view).length <= MAX_VIEW_JSON) out.view = record.view;
       if (record.createdAt) out.createdAt = record.createdAt;
+      if (record.planeSop) out.planeSop = record.planeSop;
       return out;
     }
     const out = toRequestMeasurement(record, md);
@@ -245,6 +246,7 @@
       plane: m.plane,
       text: textOf(m.text),
       view: m.view || null,
+      ...(typeof m.planeSop === "string" && m.planeSop ? { planeSop: m.planeSop } : {}),
       ...blankDerived(),
       ...(m.createdAt ? { createdAt: m.createdAt } : {}),
       ...(typeof m.versionOf === "string" && m.versionOf ? { versionOf: m.versionOf } : {}),

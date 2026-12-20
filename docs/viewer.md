@@ -89,7 +89,8 @@ const session = await mount(document.querySelector("#viewer"), {
   config,        // what the viewer shows and how it behaves (see "Configuration" below)
   stores,        // where the host keeps protocols, registrations, preferences, and who reads (see "Stores" below)
   extensions,    // what the host adds to the viewer: [{ id, activate(ctx) }] (see "Extensions" below)
-  branding,      // { name?, logoUrl?, helpUrl?, homeUrl?, notice?, subtitle?, links? } (see "The top bar" below)
+  branding,      // { name?, logoUrl?, helpUrl?, homeUrl?, notice?, subtitle?, links?, start? } (see "The top bar" below)
+  disc,          // { label?, script? }: of a page on a patient disc (see "A page on a disc" below)
   frameIndexCache,    // the built-in local source's frame-index cache: a FrameIndexCache, or false for none (default: IndexedDB)
   wholeReadMaxBytes,  // the largest file the built-in local source reads whole (default 1 GiB; see below)
 });
@@ -97,6 +98,7 @@ await session.opened;   // { studyUid } once a study is open (of a storage: once
 session.on("closed", ({ reason }) => {});  // the element is empty: "closed" (by close()), or why the storage took the study back
 session.on("layout-ready", ({ study, ms }) => {});  // how far the study has come: see "Events"; on() gives what takes the listener off
 session.contract        // "1.1": the host contract (major.minor) this viewer implements
+session.features        // FEATURES, which the package exports: which optional parts of it there are
 session.on("layout-changed", (state) => {});   // -> a function that takes the listener off (see "Layout")
 session.layout, session.windows                // see "Layout" and "More than one screen"
 session.configure({ dateFormat: "MM/DD/YYYY" });   // changes the config while the viewer runs
@@ -121,12 +123,22 @@ they are here, or the folder of [the package](#the-package), where that module i
 With any of these it can't know that, and says nothing of it, in the top bar, on the start screen or in the status bar.
 `branding` has the host's own:
 - **`name`**, **`logoUrl`** and **`homeUrl`**, where the two lead. Without a `homeUrl` they lead nowhere, unless `links` is
-  true: then to the project.
+  true: then to the project. On the viewer's own page `links: false` without a `homeUrl` is nowhere too.
 - **`subtitle`**, the line under the name. Left out or `""`: none.
 - **`links`**: true for the viewer's version and the links to the project ("GitHub", "dcmnorm toolkit"), which always lead
   there. Left out, a viewer with a host has none of them. (On the viewer's own page `false` hides them.)
-- **`helpUrl`**, where Help leads: else to this page.
+- **`helpUrl`**, where Help leads: else to this page. `null`: no Help.
 - **`notice`**: else "Not for diagnostic use".
+- **`start`**, the texts of the start screen, where the reader chooses files: `title`, `lead` (the line under it), `folder` and
+  `files` (the two buttons), `drop` (the field to drop files on) and `footer` (the last line). One that is left out is the
+  viewer's own; `""` is none, but a button always has a text. With a host the viewer has no `lead` and `footer` of its own.
+
+```js
+branding: { name: "Host View", links: false, helpUrl: null,
+  start: { title: "Your images", lead: "From your visit.", footer: "Questions? Ask the clinic." } }
+```
+
+Where the viewer names itself in a sentence ("This series is a video, which Host View can't play"), it is by `name`.
 
 **Info > Diagnostics** always has the viewer's version and a link to its licences, for a study that is open. The licence
 texts themselves are in the package's `NOTICE`, `LICENSE` and `licenses/`, which belong with the copy you serve.
@@ -353,6 +365,9 @@ const off = session.on("layout-changed", (state) => {});
   a volume is `"waiting"` until it is drawn, with the `view` that was chosen last.
   A pane that fails to follow a change of its images is blank and `"failed"` until the study has been read again.
   While a plane waits, nothing is read from the volume it had: no value under the pointer, no ROI statistics.
+  A region on a slice that is drawn from the volume, or on a layer of a stack held with loss or made smaller, has the numbers of
+  that image's own stored values, which are loaded for it (meanwhile it has none, and loaded again when they left the GPU): never
+  those of the volume or of such a stack. When they can't be loaded it says "No pixel statistics" until the image is shown again.
   `"partial"` is not given yet.
 - `set(state)` lays out the screens it names and leaves the others, which go on waiting for what they wait for. What fills a
   pane last counts, whichever is done first: another `set`, a protocol that is chosen, or a series that the reader puts there
@@ -435,8 +450,10 @@ interface StudySink {
   store(objects: StoredObject[], opts?: { supersedes?: string[]; signal?: AbortSignal; sameSave?: boolean })
     : Promise<{ stored: string[]; queued?: string[]; failed: { sopInstanceUid: string; error: string }[] }>;
   onStatus?(listener: (s: { sopInstanceUid: string; state: "stored" | "failed"; error?: string }) => void): () => void;
-  saveDraft?(studyUid: string, draft: unknown | null): Promise<void>;   // null removes it
+  saveDraft?(studyUid: string, draft: unknown | null,   // null removes it
+    hint?: { base: unknown | null | undefined; last?: true }): Promise<void>;
   loadDraft?(studyUid: string): Promise<unknown | null>;
+  readonly lastDraftMaxBytes?: number;   // it takes a `last` draft of that size as the page goes
 }
 ```
 
@@ -485,6 +502,8 @@ interface StudySink {
   UIDs, which for the viewer's own objects are UIDs it makes (or a series UID already in the study), so in practice they
   all pass that check.
 - Without `saveDraft` / `loadDraft` no draft is kept; the work lasts only for the page.
+- `hint` says what a draft was made from, so that a sink whose store is shared can refuse a write over a newer one, and that it is the
+  `last` one of a page that goes: [viewer-host-contract.md](viewer-host-contract.md) section 10.2, with an example. Both are optional.
 
 **Identity.** Who saves is the identity plugin's `current()`: `{name, id?}`, `null`, or a Promise of either. The key the
 viewer writes (a marker's `user`, a measurement record's `by`) is `(id || name).toLowerCase()`; the display name goes into
@@ -541,7 +560,7 @@ name may change in any release.
 
 | Entry point | File | |
 | --- | --- | --- |
-| `dcmnorm-viewer` | `index.js` | `mount`, `load`, `CONTRACT` (this section) |
+| `dcmnorm-viewer` | `index.js` | `mount`, `load`, `CONTRACT`, `FEATURES` (this section) |
 | `dcmnorm-viewer/prepare` | `prepare.js` | [Preparing without a viewer](#preparing-without-a-viewer) |
 | `dcmnorm-viewer/hanging` | `hanging.js` | [What to fetch first, without a viewer](#what-to-fetch-first-without-a-viewer); `dcmnorm-viewer/hanging/vectors.json` are its test vectors |
 | `dcmnorm-viewer/testing` | `testing.js` | [Testing a host's storage](#testing-a-hosts-storage) |
@@ -570,9 +589,35 @@ library compiled into the WebAssembly included: keep them with the copy you serv
 first PDF, `pdf.js` from beside it, with elements, and starts its workers from `blob:` addresses. What differs:
 - It needs `DecompressionStream` with `"deflate-raw"`, and no module workers.
 - A policy needs `blob:` in `worker-src` and `data:` in `font-src` and `img-src`, as above.
-- pdf.js has none of its own files there: a PDF that doesn't embed its fonts is drawn with the computer's, and a JPEG
-  2000 or JBIG2 picture in a PDF may be missing.
+- A PDF is drawn as on a web server, its JPEG 2000 and JBIG2 pictures and the standard symbol fonts included, but a colour
+  with an ICC profile is drawn as the device's.
 - `prepare`, `hanging` and `surface` are not in it: such a page has one window.
+
+The files may have other names, as a disc with names of 8.3 characters needs. The script can be called anything; its element
+names the others, from where the script is (or with a whole address):
+
+```html
+<script src="V.JS" data-styles="V.CSS" data-wasm="W.JS" data-pdf="P.JS"></script>
+```
+
+The workers, the fonts and the logo are inside these files.
+
+**A page on a disc.** A page that sets `window.DV_DISC_CONTENT` before `mount`, from a script on the disc, has the start
+screen say what the disc holds and which drive or folder to choose. A chosen folder that has another disc's DICOMDIR or script is
+refused. The script is one line, as the viewer reads it from the chosen folder too:
+
+```js
+window.DV_DISC_CONTENT = {"v":1,"discId":"...","fileSetId":"...","volumeId":"...","studies":[{"key":"...","date":"20261101","description":"CT CHEST","modalities":["CT"]}]};
+```
+
+`fileSetId` is the File-set ID of the disc's DICOMDIR, and a study's `key` the first 16 hex digits of the SHA-256 of its
+Study Instance UID. `mount`'s `disc` has the host's own names:
+- **`label`**, what the disc's drive is called: "Choose drive D: (Clinic images)". Default "dcmnorm images".
+- **`script`**, where that script is, from the top of the disc; the page is in the same folder. Default "VIEWER/DISC.JS".
+
+```js
+DcmnormViewer.mount(element, { disc: { label: "Clinic images", script: "APP/D.JS" } });
+```
 
 On a web server use the modules: a browser loads only what it needs of them, and can stream the WebAssembly.
 
@@ -630,8 +675,17 @@ What a reader sees while a study is arriving:
   Panes that the hanging protocol left empty are filled when their series comes.
 - All of it holds for the windows on [other screens](#more-than-one-screen) too, at the same moment.
 
-Nothing on an image, in a menu or in the status bar says that a picture is compressed, reduced or not yet in full
-quality, also for files from disk. Nor are there settings for the viewer's caches.
+Nothing on an image, in a menu or in the status bar says that a picture is reduced or not yet in full quality, also for files from
+disk. Nor are there settings for the viewer's caches.
+
+**Compressed with loss.** An image that lost something to compression before the viewer got it has the word **Lossy** under its zoom,
+on a slide beside the magnification: its header says so (Lossy Image Compression, (0028,2110), is `01`, which stays when the file
+is decompressed later), or its file has a transfer syntax whose process loses something (JPEG Baseline and Extended, JPEG-LS
+near-lossless, MPEG-2, MPEG-4 AVC and HEVC in either form, JPEG XL recompression of a JPEG). A syntax that may be lossless or lossy (JPEG 2000 `.91`/`.93`,
+JPEG XL `.112`, High-Throughput JPEG 2000 `.203`) gives the word only with that `01`; a lossless one (JPEG Lossless, JPEG-LS lossless,
+the lossless-only JPEG 2000, JPEG XL and HTJ2K syntaxes, RLE, deflate, uncompressed) never does by itself. A plane and a 3D view have it when any image of
+their series has, tiles when any that is shown has. Another image has no such word. A fused series isn't looked at: the word is about
+the pane's own.
 
 **Diagnostics.** For whoever looks into a slow study, **Info > Diagnostics** opens a row above the status bar: how long
 the start, the headers and the last image took, how many frames came out of prepared assets and how many out of files,
@@ -725,15 +779,35 @@ seconds, or the host hasn't given the window after 10 seconds. The event then co
 come again for a window that is opened later. `study-complete` and `study-incomplete` are also told
 of priors, and again when a study changed.
 
-With a storage each event also has `prepared`, `source` and `waited`: how many frames came from prepared assets and from
-their files so far, and how many of them had to be waited for. With prefetching at work `waited` stays 0, and with
-everything prepared `source` does.
+With a storage each event also has `series`, how many series of the study are known so far, and `bytes`, the size of those of its
+files that are here (both but for `study-opening`, when nothing is known yet); and `prepared`, `source` and `waited`: how many
+frames came from prepared assets and from their files so far, and how many of them had to be waited for. With prefetching at
+work `waited` stays 0, and with everything prepared `source` does.
 
-There are only UIDs, counts and times in an event. A listener is called by itself, later than what it tells of: what it
+There are only UIDs, counts and times in these events. A listener is called by itself, later than what it tells of: what it
 throws goes to the console, and nothing in the viewer waits for it. Listeners may be added after the event: `mount`
 resolves when the study has been asked for already, so a new listener first hears the last event of its name for each
 study, if that is still so (not `study-changed`). Listeners that are added together hear those in the order in which
 they happened.
+
+**What the reader does.** Three more tell of the study that is open what an [extension](#extensions) can read, with extensions or
+without, and have all of it, so nothing has to be asked for:
+
+| `name` | With |
+| --- | --- |
+| `annotations-changed` | `{ study, annotations }`: the list of [measurements](#measurements-as-values) |
+| `key-images-changed` | `{ study, keyImages }` |
+| `view-changed` | What the active pane shows: `{ pane, study, series, sop, frame, window, layout, view }`, as `view.state()` |
+
+```js
+session.on("annotations-changed", ({ study, annotations }) => panel.show(study, annotations));
+session.on("view-changed", ({ study, series }) => panel.mark(study, series));
+```
+
+A new listener is first told what there is once a study is open, and so it is of each next study. After that it is told when
+something is different from what it was told last, in a turn of its own, several changes of a turn once. `view-changed` comes for
+each step while the reader scrolls or drags. Nothing comes after the session is closed, nor of a study that `openStudy` has
+left. Each listener gets its own copy. These do have what the reader wrote (`text`), so treat them as the study's data.
 
 ### Testing a host's storage
 
@@ -1056,7 +1130,7 @@ config: {
 - **`overlay`** replaces the text of all four corners (`tl`, `tr`, `bl`, `br`): `series`, `image`, `window`, `zoom` (a
   click on them still opens their menu), `patientName`, `patientId`, `patientBirthDate`, `studyDate`,
   `studyDescription`, `accession`. A prior's date, the registration, the link group, the fusion note and what is missing
-  or failed always stay.
+  or failed always stay, and so does "Lossy".
 - **`dateFormat`**: `YYYYMMDD`, `YYYY-MM-DD` (the default) or `MM/DD/YYYY`.
 - **`theme`**: the colours `primary`, `background`, `backgroundDeep`, `text`, `textMuted`, `border`, `card` and `bar`, and
   `font`, each a CSS value. A `text` or `textMuted` that can't be seen on `bar`, `background` or `card` is refused.
@@ -1182,7 +1256,7 @@ and open `examples/extension/`.
 | `panels.add({ id, title, side, mount(el), unmount(), resizable? })` | A place at the `"left"`, `"right"` or `"top"` of the images, which get smaller by it. |
 | `badges.add({ target, text(ref) })` | A short text at a `"series"` (`{ study, series }`) or a `"study"` (`{ study }`) of the series list, or at a `"pane"`. `null`: none. |
 | `overlay.add({ corner, text(pane) })` | Text in a corner of every pane (`"tl"`, `"tr"`, `"bl"`, `"br"`), past the viewer's own there; `\n` starts another line. |
-| `view.state()` | What the active pane shows: `{ pane, study, series, sop, frame, window, layout, view }`. `view` is how it shows it, to keep ([below](#extensions-keep-a-view)). |
+| `view.state(pane?)` | What a pane shows, the active one or the one that is named as for `view.capture`, `null` when there is no such pane or it shows something else now: `{ pane, study, series, sop, frame, window, layout, view }`. `view` is how it shows it, to keep ([below](#extensions-keep-a-view)). |
 | `view.open(reference, { onMissing? })` | Shows it again in the active pane: any of `study`, `series`, `sop`, `frame`, `window`, a `view` that was kept, or a `measurement` by its id. Resolves with whether it is shown. |
 | `view.capture(pane?)` | What a pane shows, as a PNG `Blob`, without the text in its corners: the active one, the one with that number, or a place as `view.state()` or `text` gave it. `null` without an image, when the pane doesn't show that image any more, and when the image or the patient's details were replaced, corrected or withdrawn before the picture was made, or may have been (the host told of a change and didn't say within 5 s what it is). |
 | `annotations.list()`, `keyImages.list()` | The measurements, with their [values](#measurements-as-values), and the key images of the opened study. |
@@ -1213,8 +1287,33 @@ const shown = await session.view.open({ view }, { onMissing: (parts) => console.
 
 It has the study, series, image and frame, the window, zoom, pan, rotation, flips and inversion; a plane's position,
 orientation and slab (thickness and mode); a 3D view's camera, preset, shading and crop; a slide's place, level, focal plane and
-optical path; and the frame of reference that a plane or camera is in. Not in it are fusion,
-links between panes and the layout. Read nothing in it but `version`, which is its own and changes when its form does.
+optical path; the colours (the series' colour map, the series that is fused over it with its colour map, opacity and window);
+and the frame of reference that a plane or camera is in. Not in it are links between panes and the layout.
+
+<a id="saved-view-1"></a>It is plain JSON and may be read. This is version 1 (`SavedView` in the types). Ask for `version` first: when a member
+goes or gets another meaning it is 2; members may be added to version 1. Give it back whole.
+
+| | |
+| --- | --- |
+| `version` | `1` |
+| `study`, `series`, `sop`, `frame` | The image. Of a plane or a 3D view the one that was under it, of tiles the first one, of a slide its largest level. `sop` is `null` in an annotation's view. `frame` is from 1, `null` for an image with one frame. |
+| `frameOfReference` | The Frame of Reference UID that `view.mpr` is in, or `null`. |
+| `view` | How it was shown, below; `null` for a slide. Of a document nothing in it means anything. |
+| `slide` | `null`, or `{ centerX, centerY, scale, level, focalPlane, opticalPath, rotation, flipH, flipV }`: the middle of the pane in pixels of the largest level, pixels of the pane for one of those, the level (`"auto"`, or from 0, the largest), plane and path from 0, degrees clockwise. |
+| `tiles` | `null`, or the grid, `"2x2"` (rows x columns). |
+| `fusion` | `null`, or `{ base, overlay }`: the series' colour map or `null`, and `null` or `{ study, series, sop, colormap, opacity, window: { low, width } \| null, hidden }` of the series over it. Its window is in its stored unit. Absent where it isn't known. |
+
+| In `view` | |
+| --- | --- |
+| `window` | `{ center, width }` in the image's values (HU for a CT); `null`: none was given, the image has its own. |
+| `zoom` | `1` is as large as the pane allows. In 3D `spacingMm` is the zoom. |
+| `pan` | `[right, down]` from the middle of the pane, in image pixels, so that it is the same in a pane of another size. Of a plane in the pixel spacing of its images. |
+| `rotation`, `flipH`, `flipV` | 0, 90, 180 or 270 degrees clockwise, after the flips. |
+| `invert` | `true` or `false`. |
+| `presentationState` | The SOP Instance UID of the one that was shown, or `null`. |
+| `mpr` | `null` for an image, else a plane or a 3D view: `plane` (`"axial"`, `"coronal"`, `"sagittal"`, `"oblique"`, `"3d"`); `basis`, three unit vectors (right, down, and right x down); `origin`, the point in the middle of the picture; `slabMm`, 0 for none; `projection` (`"mip"`, `"minip"`, `"average"`); `seriesUid`, which may be absent; of `"3d"` only `vr`: `{ preset, shading, spacingMm?, crop?, clip? }`, where `spacingMm` is the zoom (mm for a pixel of the pane), `crop` is `[x0, y0, z0, x1, y1, z1]` from 0 to 1 along the volume's columns, rows and slices, and `clip` is `{ flip }` when it is cut at another pane's plane. |
+
+Vectors and points are in mm in DICOM's patient coordinates: x to the patient's left, y to the back, z to the head.
 
 - What it is of is shown exactly, or nothing is opened and the answer is `false`: when the image, series or study isn't in the
   series list, when the text doesn't name its study and series, and when `study`, `series`, `sop` or `frame` is given beside it and
@@ -1225,8 +1324,11 @@ links between panes and the layout. Read nothing in it but `version`, which is i
   says so.
 - How it was shown is restored as far as possible. `onMissing(parts)` is called before `open` answers with the names of
   what isn't: `"version"` (of another version only the image is used), `"study"`, `"series"`, `"image"`, `"window"`, `"zoom"`,
-  `"pan"`, `"rotation"`, `"invert"`, `"plane"`, `"slab"`, `"camera"`, `"preset"`, `"crop"`, `"presentation"`, `"tiles"` (a grid of tiles: its first
+  `"pan"`, `"rotation"`, `"invert"`, `"plane"`, `"slab"`, `"camera"`, `"preset"`, `"crop"`, `"presentation"`, `"fusion"`, `"tiles"` (a grid of tiles: its first
   image is shown), `"slide"` (it has no such level, focal plane or optical path, or isn't a slide). It isn't called when nothing is missing. A damaged text doesn't throw.
+- `"fusion"` is missing when the series that was fused isn't here, is of another patient, still arrives (it is drawn over the image
+  once it has come), isn't registered to the pane's series any more, or when the browser can't draw it. The image is shown without
+  it. A view that was kept before fusion was in it leaves the pane's as it is; in 3D none is drawn, and none is kept.
 - A `window` beside it is used instead of its own.
 
 <a id="measurements-as-values"></a>**Measurements as values.** Each of `annotations.list()` has `id`, `type`, `study`, `series`, `sop`, `frame`, `text`
@@ -1236,9 +1338,14 @@ and `value`, the viewer's own text for it, and:
 | --- | --- |
 | `kind` | `"measurement"` (length, angles), `"region"` (ellipse, rectangle, freehand) or `"mark"` (arrow, text). |
 | `state` | `"ready"`, or why there are no numbers: `"waiting"`, `"withdrawn"`, `"replaced"`, `"failed"`. |
-| `values` | `[{ name: "length" \| "angle" \| "area", value, unit }]`, not rounded, with UCUM units: `mm`, `mm2`, `deg`; `um` and `um2` on a slide; `{pixels}` and `{square pixels}` without a pixel spacing. With `atDetector: true` they are known to be sizes on the detector, larger than in the patient. Without it they are by the spacing that the image states; of a projection image that isn't always a size in the patient. |
-| `statistics` | Of a region: `{ state: "ready", mean, sd, min, max, count, unit }`. In the unit that the viewer shows: `[hnsf'U]` (HU) for a CT, `g/ml{SUVbw}` for a PET whose SUV can be worked out, else the PET's stored unit (`Bq/ml`, ...), and `null` where none is known: the numbers are the image's own. `approximate: true`: of a reduced or lossy image, or not of every pixel of the region. `clipped: true`: part of the region is outside the image, and only the rest has values; `values` has the area of all of it. Otherwise only `state`, `"unavailable"` when there will be none. |
+| `values` | `[{ name: "length" \| "angle" \| "area", value, unit, shown }]`, not rounded, with UCUM units: `mm`, `mm2`, `deg`; `um` and `um2` on a slide; `{pixels}` and `{square pixels}` without a pixel spacing. With `atDetector: true` they are known to be sizes on the detector, larger than in the patient. Without it they are by the spacing that the image states; of a projection image that isn't always a size in the patient. `shown` is the number as the label on the image has it, rounded and in the label's unit: `{ text: "3.2 cm", value: 3.2, unit: "cm" }` beside `value: 32.04, unit: "mm"`. |
+| `statistics` | Of a region: `{ state: "ready", mean, sd, min, max, count, unit, shown }`. In the unit that the viewer shows: `[hnsf'U]` (HU) for a CT, `g/ml{SUVbw}` for a PET whose SUV can be worked out, else the PET's stored unit (`Bq/ml`, ...), and `null` where none is known: the numbers are the image's own. `approximate: true`: of a reduced or lossy image, or not of every pixel of the region. `clipped: true`: part of the region is outside the image, and only the rest has values; `values` has the area of all of it. `shown` has them as the label does, as texts: `{ mean: "42.0", sd: "5.1", min: "10.0", max: "80.0", unit: "HU" }`, with `""` for a unit that isn't known. Otherwise only `state`, `"unavailable"` when there will be none. |
+| `points` | `[[column, row], ...]` on the image, in pixels from the outer corner of its first one (its centre is `[0.5, 0.5]`); on a slide of its largest level. A region's outline, or the points it was made of: the same ones as in `patient`, in the same order. Absent in a plane, and without numbers. |
 | `patient` | `{ frameOfReference, points: [[x, y, z], ...] }` in mm: a region's outline, or the points it was made of. Absent without a frame of reference. |
+| `view` | Of one in a plane: the [view](#extensions-keep-a-view) it was drawn in, or last moved in. `view.open({ view })` shows that plane again. Absent on an image, which has `sop` and `frame`, and without numbers. |
+| `presentationState` | The SOP Instance UID of the presentation state it is saved in now. Absent while it is unsaved: before the first save, after a change until the next one, and always in a plane or on a slide, which aren't saved in one. It is there as soon as the sink took the object (`stored` or `queued`), and goes if that fails later. |
+
+Write down `shown` and the report says what the reader saw; calculate with `value`.
 
 The numbers are always those of the image that is here. When a storage replaces, corrects or withdraws it they are gone at
 once; `value` stays, as text. An image that is replaced is `"replaced"` until the new one is here, then `"waiting"` until the
@@ -1329,8 +1436,10 @@ work is lost, with nobody left to tell.
 own (signing out, a timer, its page going) calls that. `session.openStudy` and "Open..." ask only what is there for
 `"change-study"`: an extension with something to lose needs both. The question is above every other dialog, the page's
 too, and while it stands only it can be used on that page. Neither is anybody asked when the browser closes the page;
-for that the page has `beforeunload`. Before anything else of the viewer goes, `unmount()` is called for each panel and
-`ctx.signal` is aborted. What an extension has running of its own (timers, requests, listeners on the page) it ends then.
+for that the page has `beforeunload`, and `session.unsaved()` says whether work would be lost;
+`await session.drafted()` says when the draft is written ([viewer-host-contract.md](viewer-host-contract.md) section 10.2).
+Before anything else of the viewer goes, `unmount()` is called for each panel and `ctx.signal` is aborted. What an extension
+has running of its own (timers, requests, listeners on the page) it ends then.
 
 **When one fails.** An error in any function of an extension that the viewer calls, also in a promise it gives back,
 switches that extension off: everything it added goes, its signal is aborted, and what it still calls does nothing. So
@@ -1584,6 +1693,9 @@ overwritten:
   on from the versions it took over, so a later save of either tab doesn't bring back what was changed or deleted.
   Without Web Locks, or when the lock is refused or not granted within 10 seconds (another tab's write that never
   finishes), the draft is written as before, without a lock.
+- A change of the last half second before the page goes is written as it goes (`pagehide`), without the lock and without reading
+  first. It replaces the stored draft only if that is still the one this tab last read or wrote; otherwise it is kept beside it, under
+  `dv-draft-last-v2:<StudyInstanceUID>`, is merged in whenever the draft is read, and goes with the next draft write.
 
 Deletions are remembered for 7 days, for a viewer that still has what was deleted, and so is the history of a saved
 version that the study alone can't tell (a state of it that was only ever in a draft). An entry may have nothing but
@@ -1834,6 +1946,7 @@ as fast as a small one.
 **The overlay** (top right and bottom right of the pane):
 - the magnification, "≈ 12×", is 10 / (µm per screen pixel), so 40× is 0.25 µm per pixel and 10× is 1 µm; "scanned 40×" is
   the ObjectiveLensPower when the slide has one. Both need PixelSpacing;
+- "Lossy" when a level was compressed with loss;
 - the level line, and, when the slide has more than one, pickers for the focal plane and the optical path (one optical
   path is shown at a time);
 - a scale bar in µm or mm, 1, 2 or 5 × 10ⁿ, the longest that fits in 120 CSS pixels;
@@ -2158,7 +2271,8 @@ the documents window, the study picker) goes through `DVDateFormat` (`src/viewer
 **Documents.** The patient bar shows **Documents (N)** when the study of the active pane holds Encapsulated PDFs or Secondary Capture
 images (`src/viewer/documents-window.js`). The button opens a window of its own: an empty same-origin popup that the viewer fills and
 drives, so it also exists in a viewer of local files. N is the number of rows the window lists: one per PDF or SC image, in the series
-list's order, titled by the document's own title, else its series description.
+list's order, titled by the document's own title, else its series description. A host's storage may give titles and an order of its own
+([viewer-host-contract.md](viewer-host-contract.md) section 3.1).
 
 - Its title and name carry the patient and the study: `Documents - SYNTHETIC ALPHA - CT CHEST, 2026-11-01`. At its top
   are the study's own patient and, where a source names the patient's studies, what of that isn't as in the open study
