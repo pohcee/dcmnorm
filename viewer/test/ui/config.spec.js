@@ -726,9 +726,10 @@ test.describe("what a hidden tool leaves on the panes", () => {
     await expect(page.locator(".vp-ctx-menu").first()).toBeVisible();
   });
 
-  test("nothing on an image says lossy or lossless, whatever it is", async ({ page }) => {
+  test("an image that wasn't compressed with loss says nothing of it", async ({ page }) => {
     await open(page);
-    await expect(pane(page)).not.toContainText(/loss/i);
+    await expect(pane(page).locator(".hud-lossy")).toBeHidden();
+    expect(await pane(page).evaluate((el) => el.innerText)).not.toMatch(/loss/i);
   });
 });
 

@@ -595,9 +595,9 @@ export const MARKUP = `
         <!-- W/L and zoom readouts: buttons that open the pane's W/L and zoom menus. -->
         <div class="viewport-hud viewport-hud-bottom-left"><button type="button" class="hud-windowlevel hud-value"
             data-hud-menu="windowLevel" title="Window/level: W/L tool, presets, invert and linked W/L"></button></div>
-        <div class="viewport-hud viewport-hud-bottom-right"><span class="hud-lossy"
-            title="This image was once compressed with loss: fine detail and pixel values may differ from the original" hidden>Lossy</span><button type="button" class="hud-zoom hud-value"
-            data-hud-menu="zoom" title="Zoom: zoom tool, fit, native resolution and linked zoom/pan"></button></div>
+        <div class="viewport-hud viewport-hud-bottom-right"><button type="button" class="hud-zoom hud-value"
+            data-hud-menu="zoom" title="Zoom: zoom tool, fit, native resolution and linked zoom/pan"></button><span class="hud-lossy"
+            title="This image was once compressed with loss: fine detail and pixel values may differ from the original" hidden>Lossy</span></div>
         <div class="viewport-hud viewport-hud-orientation viewport-hud-orientation-top hud-orientation-top"></div>
         <div class="viewport-hud viewport-hud-orientation viewport-hud-orientation-bottom hud-orientation-bottom"></div>
         <div class="viewport-hud viewport-hud-orientation viewport-hud-orientation-left hud-orientation-left"></div>
