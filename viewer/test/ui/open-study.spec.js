@@ -358,11 +358,11 @@ test("Try again on a study that openStudy couldn't open: nothing of it is drawn 
   const other = await surfacePage(context, "2");
   await expect.poll(() => inWindow(other)).toBe("ALPHA");
   await shows(page, "A");
-  // A window that is slow to go blank, of a host that hasn't named its screens for the next study yet.
+  // A window that is slow to go blank, on a screen that the host doesn't name for the next study: only the wait for the
+  // windows of the study before holds that study back, its own viewer has no window to wait for.
   await page.evaluate(() => {
-    const { host } = window.__station;
-    const { screens } = host;
-    host.screens = () => new Promise((resolve) => (window.__answer = async () => resolve(await screens())));
+    const { list } = window.__station;
+    window.__station.list = list.filter((screen) => screen.id !== "2");
   });
   await slowWindow(other, 900);
   // The reader presses Try again as soon as it is there: before the window has had time to go blank.
@@ -390,14 +390,10 @@ test("Try again on a study that openStudy couldn't open: nothing of it is drawn 
   expect(said).toBe("Error DV_STORAGE_FAILED");
   expect(message).toContain("the disk is busy");
   expect(opened).toEqual({ studyUid: await page.evaluate(() => window.__s.uids.C) });
-  // Nothing of C anywhere while the window still shows A; then the window shows C (it was blank in time, not closed).
-  expect(seen()).toEqual(["A", "C"]);
   expect(after).toBeGreaterThan(850);
   await shows(page, "C");
-  expect(await page.evaluate(() => window.__s.session.windows.list())).toEqual([{ screenId: "2", state: "blank" }]);
-  await page.evaluate(() => window.__answer());
-  await expect.poll(() => inWindow(other)).toBe("CHARLIE");
   expect(seen()).toEqual(["A", "C"]);
+  await expect.poll(() => other.isClosed()).toBe(true);
   expect(await page.evaluate(() => [window.__s.left("A"), window.__s.closed])).toEqual([NOTHING, null]);
 });
 
