@@ -104,6 +104,14 @@ const showSlide = async (page, n) => {
   }, { timeout: 30000 }).toBe(true);
 };
 const inPane = (page, run) => page.evaluate(`(${run})(globalThis.DV.viewportGrid.activeController)`);
+// 100 px to the right, with the tool that is chosen.
+const drag = async (page) => {
+  const box = await page.locator("#viewer .viewport-area").first().boundingBox();
+  await page.mouse.move(box.x + 200, box.y + 200);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 300, box.y + 200, { steps: 4 });
+  await page.mouse.up();
+};
 const volumeIsThere = (page) =>
   expect.poll(() => inPane(page, "(c) => c.mprController.active && !c.mprController.buildingVolume && !!c.mprController.gpuMode"), { timeout: 30000 }).toBe(true);
 
@@ -165,6 +173,60 @@ test.describe("a view that is kept", () => {
     flat(now.view.view.mpr).forEach((v, i) => expect(v).toBeCloseTo(flat(mpr)[i], 3));
     expect(now.view.view.mpr).toEqual({ ...mpr, basis: now.view.view.mpr.basis, origin: now.view.view.mpr.origin });
     expect(now.view.view.window).toEqual(kept.view.view.window);
+  });
+
+  test("an annotation in an oblique plane has the view it was drawn in, which opens that plane again", async ({ page }) => {
+    await openFiles(page);
+    const image = await state(page);
+    await inPane(page, '(c) => c.activateMpr("coronal")');
+    await volumeIsThere(page);
+    await inPane(page, "(c) => { c.mprController.rotate(25, 10); c.mprController.handleWheel(120); c.mprController.setSlabThickness(8); }");
+    const { view: drawnIn } = await state(page);
+    expect(drawnIn.view.mpr.plane).toBe("oblique");
+    await page.keyboard.press("m");
+    await drag(page);
+    const list = () => page.evaluate(() => window.__x.annotations.list());
+    await expect.poll(async () => (await list()).length).toBe(1);
+    const [{ view, study, series, sop }] = await list();
+    expect([view.study, view.series, sop]).toEqual([study, series, undefined]);
+    expect(view.view).toEqual(drawnIn.view);
+
+    await inPane(page, "(c) => { c.mprController.rotate(-40, 15); c.mprController.setSlabThickness(0); }");
+    expect((await state(page)).view.view.mpr).not.toEqual(view.view.mpr);
+    await inPane(page, "(c) => c.activateMpr(null)");
+    await selectSeries(page, ".1");
+    expect(await reopen(page, { view })).toEqual({ shown: true, missing: [] });
+    const { mpr } = (await state(page)).view.view;
+    const flat = (m) => [...m.basis.flat(), ...m.origin];
+    flat(mpr).forEach((v, i) => expect(v).toBeCloseTo(flat(view.view.mpr)[i], 3));
+    expect({ ...mpr, basis: 0, origin: 0 }).toEqual({ ...view.view.mpr, basis: 0, origin: 0 });
+    // One on an image has its image.
+    expect(await reopen(page, image)).toEqual({ shown: true, missing: [] });
+    await page.keyboard.press("m");
+    await drag(page);
+    await expect.poll(async () => (await list()).length).toBe(2);
+    expect((await list()).map((a) => ["view" in a, "sop" in a])).toEqual([[true, false], [false, true]]);
+  });
+
+  test("of the pane that is named: its number, or the place that it shows", async ({ page }) => {
+    await openFiles(page);
+    const of = (pane) => page.evaluate((at) => window.__x.view.state(at), pane);
+    await page.evaluate(() => globalThis.DV.viewportGrid.setLayout("1x2"));
+    await expect.poll(async () => (await state(page)).layout).toBe("1x2");
+    const active = await state(page);
+    expect(active.pane).toBe(0);
+    expect(await of(0)).toEqual(active);
+    expect(await of(null)).toEqual(active);
+    expect(await of(7)).toBe(null);
+    const other = await of(1);
+    expect([other.pane, other.layout]).toEqual([1, "1x2"]);
+    expect(other.series).not.toBe(active.series);
+    await inPane(page, "(c) => c.stepImageSelection(1)");
+    const now = await state(page);
+    expect(now.sop).not.toBe(active.sop);
+    expect(await of(active), "the pane shows another image").toBe(null);
+    expect(await of(now)).toEqual(now);
+    expect(await of(1)).toEqual(other);
   });
 
   test("3D: the camera, the preset, the zoom and the crop", async ({ page }) => {
@@ -586,11 +648,7 @@ test.describe("an extension is told", () => {
     expect(await told(page, "key-images-changed")).toEqual([]);
 
     await page.keyboard.press("m");
-    const box = await page.locator("#viewer .viewport-area").first().boundingBox();
-    await page.mouse.move(box.x + 200, box.y + 200);
-    await page.mouse.down();
-    await page.mouse.move(box.x + 300, box.y + 200, { steps: 4 });
-    await page.mouse.up();
+    await drag(page);
     const said = await told(page, "annotations-changed");
     const [made] = said.at(-1);
     expect(made).toMatchObject({ kind: "measurement", state: "ready", values: [{ name: "length", unit: "mm" }] });

@@ -168,6 +168,29 @@ test("in a plane: no image, its points where they are in the patient", async () 
   assert.deepEqual(made.patient, { frameOfReference: "1.9", points: [[7, 1, -1], [7, 5, -1], [7, 5, -3], [7, 1, -3]] });
 });
 
+test("in a plane: its view, to be opened again; on an image none", async () => {
+  const { readView } = await import("../src/extensions/saved-view.js");
+  const plane = { origin: [7, 0, 0], rowDir: [0, 1, 0], colDir: [0, 0, -1] };
+  const mpr = { plane: "oblique", basis: [[0, 1, 0], [0, 0, -1], [-1, 0, 0]], origin: [7, 0, 0], slabMm: 4, projection: "mip", seriesUid: "1.1" };
+  const view = { window: null, zoom: 1, pan: [0, 0], rotation: 0, flipH: false, flipV: false, invert: false, presentationState: null, layout: "1x1", mpr };
+  const drawn = { type: "rect", space: "patient", plane, view, sopUid: null, cal: null, points: [[7, 1, -1], [7, 5, -3]] };
+  const of = await viewer();
+  const { layout, ...shown } = view;
+  const kept = of(drawn).view;
+  assert.deepEqual(kept, { version: 1, study: "1", series: "1.1", sop: null, frame: null, view: shown, slide: null, tiles: null, frameOfReference: "1.9" });
+  assert.deepEqual([...readView(kept).lacks], []);
+  assert.equal("view" in of({ view: { ...view, mpr: null } }), false);
+  for (const view of [null, { ...shown, mpr: null }]) assert.equal("view" in of({ ...drawn, view }), false, "nothing is made up");
+  const late = await viewer({ states: { "1.1.1": { state: "arriving" } } });
+  assert.equal("view" in late(drawn), false, "the frame of reference may be another one");
+});
+
+test("the presentation state it is saved in, if it is", async () => {
+  const of = await viewer();
+  assert.equal(of({ gsps: "1.7" }).presentationState, "1.7");
+  for (const gsps of [null, undefined]) assert.equal("presentationState" in of({ gsps }), false);
+});
+
 test("a number is only ever the image's that is here: otherwise there is none, and why", async () => {
   const stats = { mean: 1, sd: 1, min: 1, max: 1, n: 1 };
   const cases = [

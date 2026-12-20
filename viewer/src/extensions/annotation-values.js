@@ -1,5 +1,5 @@
 // What an extension is told of a measurement (docs/viewer-host-contract.md section 9.3, AnnotationSummary): the viewer's
-// record (src/viewer/measurements.js) as values with their units, and where it is.
+// record (src/viewer/measurements.js) as values with their units, where it is, and which presentation state it is saved in.
 //
 //   createAnnotations({ DV }) -> (record) -> AnnotationSummary
 //
@@ -13,6 +13,7 @@
 //   failed     the image can't be loaded
 // `value` is the viewer's text, whatever the state is. `shown` is a number as that text and the label on the image have it: made by
 // the same functions (measurements.js shownValue, shownStatistics), so that what a host writes down is what the reader sees.
+import { saveView } from "./saved-view.js";
 
 /** UCUM, as in the viewer's own reports (src/core/objects/sr.js). Of pixel values: measurements.js statisticsOf. */
 const UNITS = { mm: "mm", mm2: "mm2", cm: "cm", cm2: "cm2", um: "um", um2: "um2", deg: "deg", px: "{pixels}", px2: "{square pixels}" };
@@ -113,6 +114,13 @@ export function createAnnotations({ DV, measurements = () => globalThis.DVMeasur
     return place;
   }
 
+  // The plane it was drawn in, to be opened again. Which image was under it and what was fused over it isn't known of it.
+  function viewOf(record, metadata) {
+    if (!record.view || !record.view.mpr) return null;
+    const { studyUid: study, seriesUid: series, view } = record;
+    return saveView({ study, series, view, frameOfReference: firstOf(metadata.FrameOfReferenceUID) });
+  }
+
   function valueOf(record, values) {
     const { text, value, unit } = measurements().shownValue(values);
     return { name: NAMES[record.type], value: values.value, unit: UNITS[values.unit], shown: { text, value, unit: UNITS[unit] } };
@@ -130,6 +138,7 @@ export function createAnnotations({ DV, measurements = () => globalThis.DVMeasur
     const kind = isRoi(record.type) ? "region" : TOOLS[record.type].kind || "mark";
     const values = isReady ? computeValues(record) : null;
     const atDetector = values && values.unit !== "deg" && isImage && isAtDetector(record, metadata);
+    const view = isReady && record.space === "patient" ? viewOf(record, metadata) : null;
     const { image, patient } = isReady ? placeOf(record, metadata) : {};
     return {
       id: record.id,
@@ -147,6 +156,8 @@ export function createAnnotations({ DV, measurements = () => globalThis.DVMeasur
       ...(kind === "region" ? { statistics: isReady ? statisticsOf(record, metadata) : { state } } : {}),
       ...(image ? { points: image } : {}),
       ...(patient ? { patient } : {}),
+      ...(view ? { view } : {}),
+      ...(record.gsps ? { presentationState: record.gsps } : {}),
     };
   };
 }

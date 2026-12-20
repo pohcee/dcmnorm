@@ -24,7 +24,8 @@ export as namespace DcmnormViewer;
 export const CONTRACT: string;
 
 /** What an optional part of the contract is called in `FEATURES` (docs/viewer-host-contract.md "Versions"). */
-export type Feature = "draft-base" | "kept-fusion" | "shown-values" | "work-events" | "start-screen" | "disc";
+export type Feature =
+  | "draft-base" | "kept-fusion" | "shown-values" | "pane-state" | "annotation-links" | "work-events" | "start-screen" | "disc";
 
 /** The optional parts this viewer has. A viewer from before this list has none of them, and no `FEATURES`. */
 export const FEATURES: readonly Feature[];

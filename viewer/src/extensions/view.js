@@ -5,6 +5,7 @@
 //     live     () -> whether the session it was made for is still there: after it, whatever is open then is not its own
 //     placeOf  (controller) -> the place it shows ({ study, series, sop, frame }), or null
 //
+//     state    (pane) and capture(pane): the active pane, or the one that is named by its number or by the place it shows
 //     open     (reference, signal, onMissing): onMissing(parts) is told, before open() answers, which parts of
 //              reference.view (saved-view.js) couldn't be restored, if any
 //
@@ -91,10 +92,20 @@ export function createView({ DV, placeOf, live }) {
     return missesVolume(mpr, { center: volume.centerOriginHint, halves }, [width * perPixel, height * perPixel]);
   }
 
-  function state() {
+  // The pane that `pane` names: its number, or a place that it has to show still. Without one the active pane.
+  function paneOf(grid, pane) {
+    const place = pane && typeof pane === "object" ? pane : null;
+    const index = Number((place ? place.pane : pane) ?? grid.activeIndex);
+    const controller = index === grid.activeIndex ? grid.activeController : grid.controllers[index];
+    const isThere = () => !place || shows(controller, place);
+    return { index, controller, isThere };
+  }
+
+  function state(pane) {
     const grid = gridOf();
     if (!grid) return null;
-    const controller = grid.activeController;
+    const { index, controller, isThere } = paneOf(grid, pane);
+    if (pane != null && (!controller || !isThere())) return null;
     const place = controller && placeOf(controller);
     const [center, width] = controller ? [controller.currentWindowCenter, controller.currentWindowWidth] : [null, null];
     const window = { center: Number(center), width: Number(width) };
@@ -105,7 +116,7 @@ export function createView({ DV, placeOf, live }) {
       sop: null,
       frame: null,
       ...place,
-      pane: grid.activeIndex,
+      pane: index,
       window: seen ? window : null,
       layout: grid.layout,
       view: place ? viewOf(controller, place) : null,
@@ -265,17 +276,15 @@ export function createView({ DV, placeOf, live }) {
   async function capture(pane) {
     const grid = gridOf();
     if (!grid || !allowed("exportImage")) return null;
-    const place = pane && typeof pane === "object" ? pane : null;
-    const index = place ? place.pane : pane;
-    const controller = index === undefined || index === null ? grid.activeController : grid.controllers[index];
-    if (!controller || (place && !shows(controller, place))) return null;
+    const { controller, isThere } = paneOf(grid, pane);
+    if (!controller || !isThere()) return null;
     // The host may replace, withdraw or correct the image while it is encoded.
     const watched = DV.watchPicture(controller);
     try {
       const picture = await controller.captureSnapshot();
       if (!picture || (await watched.outdated())) return null;
       // Meanwhile the pane may have gone on, and pictures may have been switched off.
-      if (gridOf() !== grid || !allowed("exportImage") || (place && !shows(controller, place))) return null;
+      if (gridOf() !== grid || !allowed("exportImage") || !isThere()) return null;
       return picture.blob;
     } finally {
       watched.end();

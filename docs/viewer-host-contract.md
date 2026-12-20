@@ -97,7 +97,8 @@ session.features             // FEATURES of the package: see Versions
   `lastDraftMaxBytes`; a sink without any of it works as before. `session.unsaved()` and `session.drafted()` came. For a host
   that writes about what the reader sees: `session.on` (§8) tells of `annotations-changed`, `key-images-changed` and
   `view-changed`, with what they are now; a kept view (§9.3) has the fusion; an annotation has `points` on its image, and its
-  numbers also as they are drawn (`shown`). The load events have `series` and `bytes`. For a page of the host's own that opens
+  numbers also as they are drawn (`shown`), the presentation state it is saved in and, in a plane, the view it was drawn in.
+  `view.state(pane)` is of any pane, and the form of a kept view is part of the contract. The load events have `series` and `bytes`. For a page of the host's own that opens
   files of the reader's or is on a disc: `branding.start`, `branding.helpUrl: null`, `disc`, and other names for the files of
   the build for such a page ([docs/viewer.md](viewer.md#the-package)).
 
@@ -111,6 +112,8 @@ session.features             // FEATURES of the package: see Versions
   | `draft-base` | `saveDraft`'s third argument with the draft a write is based on, arrays from `loadDraft`, `lastDraftMaxBytes`, `session.unsaved()` and `session.drafted()` (§10.2) |
   | `kept-fusion` | a kept view (`view.state()`, `view.open`) has the fusion (§9.3) |
   | `shown-values` | `shown` and `points` of an annotation (§9.3) |
+  | `pane-state` | `view.state(pane)`; a kept view of version 1 may be read (§9.3) |
+  | `annotation-links` | `presentationState` and `view` of an annotation (§9.3) |
   | `work-events` | `annotations-changed`, `key-images-changed`, `view-changed` (§8) |
   | `start-screen` | `branding.start`, and `branding.helpUrl: null` |
   | `disc` | `disc`, and the `data-styles`, `data-wasm` and `data-pdf` of the script for a page opened from disk |
@@ -628,7 +631,7 @@ toolbar.add({ command, group, order? });   paneMenu.add({ command, order? });
 panels.add({ id, title, side: "left" | "right" | "top", mount(el), unmount(), resizable? });
 badges.add({ target: "series" | "study" | "pane", text(ref): string | null });
 overlay.add({ corner, text(pane): string | null });
-view.state();          // active study, series, image, frame, window, layout; view: how it is shown, to keep
+view.state(pane?);     // active or that pane's study, series, image, frame, window, layout; view: how it is shown, to keep
 view.open(reference, { onMissing? });  // show a saved reference: series, image, frame, window, measurement, view
 view.capture(pane);    // what it shows, as an image
 annotations.list(); keyImages.list();     // annotations: kind, state, values and statistics with UCUM units, place
@@ -647,7 +650,10 @@ before("close" | "change-study", async () => boolean | string);   // false or a 
   than 50 ms together, three times running.
 - `view.capture(place)` is a picture of that place, or null when the pane doesn't show it any more, or when one of its images
   changes, or may have changed, while it is made (3.2).
-- `view.state().view` is JSON with a `version` of its own, opaque to the host. With `view.open({ view })` the series and the image, the window,
+- `view.state(pane)` is of the pane that `view.capture(pane)` would take a picture of, and null where that gives none because the pane isn't
+  there or shows something else.
+- `view.state().view` is plain JSON with a `version` of its own. A host may read version 1: `SavedView` in the types, and the table in
+  [docs/viewer.md](viewer.md#saved-view-1). Taking a member away or giving it another meaning makes version 2; members may be added. With `view.open({ view })` the series and the image, the window,
   zoom, pan, rotation and flips, a plane with its slab, a 3D view with its camera, preset and crop, a slide's view, and the colour map
   and the series fused over it (which one, colour map, opacity, window) are there again. A fused series that isn't here or isn't the
   same patient's is left out, and `"fusion"` is missing. Of a view of another `version` only the image is opened, and `"version"` is
@@ -658,6 +664,9 @@ before("close" | "change-study", async () => boolean | string);   // false or a 
 - `annotations.list()` says where each is: `study`, `series`, `sop`, `frame`, `points` in image pixels and `patient` in mm. Each of its
   numbers is there twice: as measured, with a UCUM unit, and in `shown` as the label on the image has it, so that what a host
   writes is what the reader saw: `{ name: "length", value: 32.04, unit: "mm", shown: { text: "3.2 cm", value: 3.2, unit: "cm" } }`.
+- `presentationState` of an annotation is the SOP Instance UID of the presentation state it is saved in now, absent while it is
+  unsaved (also after a change, until the next save). One in a plane has `view`, the view it was drawn in, for `view.open({ view })`;
+  one on an image has `sop` and `frame`.
 - A number in `annotations.list()` is of the image that is here now. While it is waited for, or after it was withdrawn, replaced
   or failed, `state` says so and there is none; `value` stays the viewer's text. A replaced image goes from `"replaced"` to
   `"waiting"` to `"ready"`; `"withdrawn"` is only one that was taken away.

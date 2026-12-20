@@ -30,7 +30,7 @@ const region = (page) => page.evaluate(() => {
   const image = c.getSelectedImageInstance();
   const metadata = DV.findInstanceMetadataInStudy(c.studyEntry.metadata, image.seriesInstanceUID, image.sopInstanceUID);
   const record = DV.studyStore.getMeasurementStore().add({
-    type: "rect", space: "image", studyUid: c.studyEntry.studyInstanceUID, seriesUid: image.seriesInstanceUID, sopUid: image.sopInstanceUID,
+    type: "rect", space: "image", studyUid: c.studyEntry.studyInstanceUID, seriesUid: image.seriesInstanceUID, sopUid: image.sopInstanceUID, sopClass: image.sopClassUID,
     frameIndex: 0, frameCount: 1, modality: "CT", points: [[2, 2], [6, 6]], cal: DVMeasurements.resolveCalibration(metadata), stats: null, statsState: null,
   });
   c._renderMeasurements();
@@ -106,6 +106,33 @@ test("each listener has its own copy, one that fails stops none, and one that is
   await page.evaluate(() => globalThis.DV.viewportGrid.setActiveIndex(1));
   expect((await heard(page)).map(([name]) => name)).toEqual(["last"]);
   await expect(page.evaluate(() => window.__s.session.on("view-changed"))).rejects.toThrow(/needs a function/);
+});
+
+test("an annotation names the presentation state it is saved in: none while unsaved, another one after the next save", async ({ page }) => {
+  await ready(page, { options: { later: true } });
+  await withSink(page);
+  await page.evaluate(() => window.__s.start({ sink: window.__s.sink, stores: { identity: window.__s.identity } }));
+  await shown(page);
+  await listen(page);
+  const savedIn = async () => {
+    const [{ annotations }] = of(await heard(page), "annotations-changed").slice(-1);
+    return annotations.map((a) => a.presentationState);
+  };
+  const save = async (n) => {
+    await page.locator("#dv-btn-save").click();
+    await expect.poll(() => page.evaluate(() => window.__s.stored.length)).toBe(n);
+  };
+  const id = await region(page);
+  expect(await savedIn()).toEqual([undefined]);
+  await save(1);
+  const [first] = await savedIn();
+  expect(first).toMatch(/^[0-9.]+$/);
+  await page.evaluate((one) => globalThis.DV.studyStore.getMeasurementStore().update(one, { points: [[1, 1], [6, 6]] }), id);
+  expect(await savedIn(), "changed").toEqual([undefined]);
+  await save(2);
+  const [second] = await savedIn();
+  expect(second).toMatch(/^[0-9.]+$/);
+  expect(second).not.toBe(first);
 });
 
 test("nothing after the session is closed, also of what had just changed", async ({ page }) => {

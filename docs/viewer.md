@@ -1244,7 +1244,7 @@ and open `examples/extension/`.
 | `panels.add({ id, title, side, mount(el), unmount(), resizable? })` | A place at the `"left"`, `"right"` or `"top"` of the images, which get smaller by it. |
 | `badges.add({ target, text(ref) })` | A short text at a `"series"` (`{ study, series }`) or a `"study"` (`{ study }`) of the series list, or at a `"pane"`. `null`: none. |
 | `overlay.add({ corner, text(pane) })` | Text in a corner of every pane (`"tl"`, `"tr"`, `"bl"`, `"br"`), past the viewer's own there; `\n` starts another line. |
-| `view.state()` | What the active pane shows: `{ pane, study, series, sop, frame, window, layout, view }`. `view` is how it shows it, to keep ([below](#extensions-keep-a-view)). |
+| `view.state(pane?)` | What a pane shows, the active one or the one that is named as for `view.capture`, `null` when there is no such pane or it shows something else now: `{ pane, study, series, sop, frame, window, layout, view }`. `view` is how it shows it, to keep ([below](#extensions-keep-a-view)). |
 | `view.open(reference, { onMissing? })` | Shows it again in the active pane: any of `study`, `series`, `sop`, `frame`, `window`, a `view` that was kept, or a `measurement` by its id. Resolves with whether it is shown. |
 | `view.capture(pane?)` | What a pane shows, as a PNG `Blob`, without the text in its corners: the active one, the one with that number, or a place as `view.state()` or `text` gave it. `null` without an image, when the pane doesn't show that image any more, and when the image or the patient's details were replaced, corrected or withdrawn before the picture was made, or may have been (the host told of a change and didn't say within 5 s what it is). |
 | `annotations.list()`, `keyImages.list()` | The measurements, with their [values](#measurements-as-values), and the key images of the opened study. |
@@ -1277,7 +1277,31 @@ It has the study, series, image and frame, the window, zoom, pan, rotation, flip
 orientation and slab (thickness and mode); a 3D view's camera, preset, shading and crop; a slide's place, level, focal plane and
 optical path; the colours (the series' colour map, the series that is fused over it with its colour map, opacity and window);
 and the frame of reference that a plane or camera is in. Not in it are links between panes and the layout.
-Read nothing in it but `version`, which is its own and changes when its form does.
+
+<a id="saved-view-1"></a>It is plain JSON and may be read. This is version 1 (`SavedView` in the types). Ask for `version` first: when a member
+goes or gets another meaning it is 2; members may be added to version 1. Give it back whole.
+
+| | |
+| --- | --- |
+| `version` | `1` |
+| `study`, `series`, `sop`, `frame` | The image. Of a plane or a 3D view the one that was under it, of tiles the first one, of a slide its largest level. `sop` is `null` in an annotation's view. `frame` is from 1, `null` for an image with one frame. |
+| `frameOfReference` | The Frame of Reference UID that `view.mpr` is in, or `null`. |
+| `view` | How it was shown, below; `null` for a slide. Of a document nothing in it means anything. |
+| `slide` | `null`, or `{ centerX, centerY, scale, level, focalPlane, opticalPath, rotation, flipH, flipV }`: the middle of the pane in pixels of the largest level, pixels of the pane for one of those, the level (`"auto"`, or from 0, the largest), plane and path from 0, degrees clockwise. |
+| `tiles` | `null`, or the grid, `"2x2"` (columns x rows). |
+| `fusion` | `null`, or `{ base, overlay }`: the series' colour map or `null`, and `null` or `{ study, series, sop, colormap, opacity, window: { low, width } \| null, hidden }` of the series over it. Its window is in its stored unit. Absent where it isn't known. |
+
+| In `view` | |
+| --- | --- |
+| `window` | `{ center, width }` in the image's values (HU for a CT); `null`: none was given, the image has its own. |
+| `zoom` | `1` is as large as the pane allows. In 3D `spacingMm` is the zoom. |
+| `pan` | `[right, down]` from the middle of the pane, in image pixels, so that it is the same in a pane of another size. Of a plane in the pixel spacing of its images. |
+| `rotation`, `flipH`, `flipV` | 0, 90, 180 or 270 degrees clockwise, after the flips. |
+| `invert` | `true` or `false`. |
+| `presentationState` | The SOP Instance UID of the one that was shown, or `null`. |
+| `mpr` | `null` for an image, else a plane or a 3D view: `plane` (`"axial"`, `"coronal"`, `"sagittal"`, `"oblique"`, `"3d"`); `basis`, three unit vectors (right, down, and right x down); `origin`, the point in the middle of the picture; `slabMm`, 0 for none; `projection` (`"mip"`, `"minip"`, `"average"`); `seriesUid`, which may be absent; of `"3d"` only `vr`: `{ preset, shading, spacingMm?, crop?, clip? }`, where `spacingMm` is the zoom (mm for a pixel of the pane), `crop` is `[x0, y0, z0, x1, y1, z1]` from 0 to 1 along the volume's columns, rows and slices, and `clip` is `{ flip }` when it is cut at another pane's plane. |
+
+Vectors and points are in mm in DICOM's patient coordinates: x to the patient's left, y to the back, z to the head.
 
 - What it is of is shown exactly, or nothing is opened and the answer is `false`: when the image, series or study isn't in the
   series list, when the text doesn't name its study and series, and when `study`, `series`, `sop` or `frame` is given beside it and
@@ -1306,6 +1330,8 @@ and `value`, the viewer's own text for it, and:
 | `statistics` | Of a region: `{ state: "ready", mean, sd, min, max, count, unit, shown }`. In the unit that the viewer shows: `[hnsf'U]` (HU) for a CT, `g/ml{SUVbw}` for a PET whose SUV can be worked out, else the PET's stored unit (`Bq/ml`, ...), and `null` where none is known: the numbers are the image's own. `approximate: true`: of a reduced or lossy image, or not of every pixel of the region. `clipped: true`: part of the region is outside the image, and only the rest has values; `values` has the area of all of it. `shown` has them as the label does, as texts: `{ mean: "42.0", sd: "5.1", min: "10.0", max: "80.0", unit: "HU" }`, with `""` for a unit that isn't known. Otherwise only `state`, `"unavailable"` when there will be none. |
 | `points` | `[[column, row], ...]` on the image, in pixels from the outer corner of its first one (its centre is `[0.5, 0.5]`); on a slide of its largest level. A region's outline, or the points it was made of: the same ones as in `patient`, in the same order. Absent in a plane, and without numbers. |
 | `patient` | `{ frameOfReference, points: [[x, y, z], ...] }` in mm: a region's outline, or the points it was made of. Absent without a frame of reference. |
+| `view` | Of one in a plane: the [view](#extensions-keep-a-view) it was drawn in, or last moved in. `view.open({ view })` shows that plane again. Absent on an image, which has `sop` and `frame`, and without numbers. |
+| `presentationState` | The SOP Instance UID of the presentation state it is saved in now. Absent while it is unsaved: before the first save, after a change until the next one, and always in a plane or on a slide, which aren't saved in one. It is there as soon as the sink took the object (`stored` or `queued`), and goes if that fails later. |
 
 Write down `shown` and the report says what the reader saw; calculate with `value`.
 

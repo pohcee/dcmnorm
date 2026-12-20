@@ -64,6 +64,17 @@ test("ctx.session has what the contract names and nothing else, and can't be cha
   for (const part of [ctx, ctx.session, ...Object.values(ctx.session)]) assert.ok(Object.isFrozen(part));
 });
 
+test("view.state() is asked of the pane that is named", async () => {
+  let session;
+  const asked = [];
+  const view = { state: (pane) => (asked.push(pane), { pane }) };
+  await started([extension("host.a", (ctx) => ({ session } = ctx) && undefined)], { view });
+  const place = { pane: 1, sop: "1.2" };
+  for (const pane of [undefined, 1, place]) session.view.state(pane);
+  assert.deepEqual(asked, [null, 1, place]);
+  assert.notEqual(asked[2], place);
+});
+
 test("what an extension is told is a copy: changing it changes nothing here", async () => {
   const held = { state: { study: "1", window: { center: 1, width: 2 } }, list: [{ id: "m" }] };
   let session;

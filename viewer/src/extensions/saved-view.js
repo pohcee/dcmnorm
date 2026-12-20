@@ -1,5 +1,7 @@
 // How a pane showed what it showed, as an extension keeps it and gives it back (docs/viewer-host-contract.md section 9.3:
-// view.state().view, view.open({ view })). JSON, the viewer's own: a host stores it and reads nothing in it but `version`.
+// view.state().view, an annotation's view, view.open({ view })). Plain JSON that a host keeps, and may read: of version 1 each
+// member keeps its name and meaning (types/contract.d.ts SavedView has the units). A member may be added in version 1; one
+// that goes or gets another meaning makes version 2.
 //
 //   { version: 1, study, series, sop, frame,   the image; of a plane, a volume or tiles the one under it (the first one)
 //     view,    view-state.js' view without `layout`; null for a slide
@@ -38,9 +40,11 @@ const areSwitches = (...all) => all.every((v) => typeof v === "boolean");
 const length = (v) => Math.hypot(...v);
 const dot = (a, b) => a.reduce((sum, x, i) => sum + x * b[i], 0);
 
-export function saveView({ study, series, sop = null, frame = null, view = null, slide = null, tiles = null, fusion = null, frameOfReference = null }) {
+export function saveView({ study, series, sop = null, frame = null, view = null, slide = null, tiles = null, fusion, frameOfReference = null }) {
   const { layout, ...shown } = view || {};
-  return { version: VERSION, study, series, sop, frame, view: view && !slide ? shown : null, slide, tiles, fusion, frameOfReference: isUid(frameOfReference) ? frameOfReference : null };
+  const colours = fusion === undefined ? {} : { fusion };
+  const frameOf = isUid(frameOfReference) ? frameOfReference : null;
+  return { version: VERSION, study, series, sop, frame, view: view && !slide ? shown : null, slide, tiles, ...colours, frameOfReference: frameOf };
 }
 
 const isWithin = (v, most) => isNumber(v) && Math.abs(v) <= most;

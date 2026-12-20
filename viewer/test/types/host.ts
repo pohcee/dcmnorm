@@ -154,6 +154,9 @@ export const extension: ViewerExtension = {
       const state = view.state();
       if (state && (await view.open(state))) await view.capture(state.pane);
       const kept = JSON.stringify(state?.view);
+      const mpr = view.state(1)?.view?.view?.mpr;
+      if (state && view.state(state)?.view?.version === 1) console.log(mpr?.basis[2][0], mpr?.vr?.crop?.[5], state.view?.fusion?.overlay?.window?.low, state.view?.slide?.scale);
+      for (const { view: drawnIn, presentationState } of annotations.list()) if (drawnIn) console.log(presentationState, await view.open({ view: drawnIn }));
       await view.open({ view: JSON.parse(kept) }, { onMissing: (parts) => console.warn(parts.includes("window"), state?.view?.version) });
       const ended = on("annotations-changed", () => {
         for (const { state: is, values, statistics, patient } of annotations.list()) {
