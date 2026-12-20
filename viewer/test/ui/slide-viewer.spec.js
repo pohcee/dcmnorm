@@ -1462,6 +1462,9 @@ for (const [times, what] of [[1, "is asked for again"], [Infinity, "says that it
   test(`a slide tile in view whose request somebody else cancelled ${what}`, async ({ page }) => {
     await openFolder(page, folder("slide"));
     await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+    // The pane's own resize render (scheduleViewportRender, 150 ms after its last resize while it opened) is a view change,
+    // which asks for a failed tile again: it is over before the count starts.
+    await page.waitForFunction(() => !DV.viewportGrid.activeController._resizeTimer);
     await page.evaluate(() => DV.viewportGrid.activeController.slideViewport._idleForTest());
     const out = await page.evaluate(async (n) => {
       const s = DV.viewportGrid.activeController.slideViewport;
