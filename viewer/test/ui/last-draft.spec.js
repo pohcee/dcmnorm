@@ -41,7 +41,8 @@ async function markAndLeave(page, x, how) {
   if (how !== "go") {
     await page.evaluate((name) => addEventListener(name, () => void window.__s.session.close({ ask: false })), how);
   }
-  return page.goto(`${WEB()}/package.json`);
+  // Another page of the same site, there on the built site too: the manifest beside the viewer's page.
+  return page.goto(new URL("manifest.webmanifest", `${WEB()}/${process.env.DV_UITEST_PAGE}`).href);
 }
 
 // ---- a host's store ----
