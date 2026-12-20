@@ -701,7 +701,8 @@ Several viewers may have one draft open. Every unsaved change in it names the ve
 names the version it deleted, so what came after what is told without the clock: no edit is lost and no deletion undone,
 and of two changes that don't know of each other both are kept. The viewer reads the draft, merges and writes: a store
 that is shared between computers should give `loadDraft` what was last written. A draft may hold only what is remembered
-of deletions (for 7 days): it isn't a sign of unsaved work.
+of deletions (for 7 days): it isn't a sign of unsaved work. A report has no such deletion: one that was cleared in one window, while
+another window's draft, or one kept beside the stored one, still has its text, may come back.
 
 **What a draft was made from.** `saveDraft(studyUid, draft, { base, last })`: `base` is what the viewer had read or written before,
 the very value that `loadDraft` gave or `saveDraft` was given (`null`: there was no draft; `undefined`: the viewer doesn't know what is
@@ -723,7 +724,7 @@ server numbers the states of a draft:
 
 ```js
 const revisions = new WeakMap(); // a draft, as it was given to or by the viewer -> its revision at the server
-let none = ""; // the revision at which there was no draft
+const none = new Map(); // study UID -> the revision at which it had no draft
 const sink = {
   // ...
   lastDraftMaxBytes: 60000,
@@ -731,11 +732,11 @@ const sink = {
     const { revision, drafts } = await (await fetch(`/drafts/${studyUid}`, { cache: "no-store" })).json();
     const draft = drafts.length ? drafts : null; // [the stored one or null, ...those kept beside it]
     if (draft) revisions.set(draft, revision);
-    else none = revision;
+    else none.set(studyUid, revision);
     return draft;
   },
   async saveDraft(studyUid, draft, { base, last }) {
-    const on = base === undefined ? "unknown" : base ? revisions.get(base) : none;
+    const on = base === undefined ? "unknown" : base ? revisions.get(base) : none.get(studyUid);
     const res = await fetch(`/drafts/${studyUid}?on=${on}${last ? "&last" : ""}`, {
       method: "PUT", body: JSON.stringify(draft), keepalive: !!last,
     });
@@ -743,12 +744,18 @@ const sink = {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const { revision } = await res.json();
     if (draft) revisions.set(draft, revision);
-    else none = revision;
+    else none.set(studyUid, revision);
   },
 };
 // The server, for a write on revision `on`: the one it has -> the draft replaces the stored one and those beside it; another one ->
 // with `last` the draft is added beside the stored one, without it 409. Each write that changes something makes a new revision.
 ```
+
+The sink serves several studies, one after another, so a revision belongs to its study: with the one of another study a write could
+replace a draft that another window has stored.
+
+A host's sink that extends one of the viewer's own (`DirectorySink`, `DownloadSink`) and overrides `saveDraft` passes the third
+argument on: without it the write replaces whatever is stored.
 
 A request to another origin needs its preflight answered first, which a page that goes doesn't wait for: there the last draft has
 to be a simple request (no header or method that asks for one).
@@ -756,15 +763,21 @@ to be a simple request (no header or method that asks for one).
 `session.unsaved()` says whether the page's end, now, would lose work, for a host's question in `beforeunload`: work that is neither
 stored nor in a draft that the sink has confirmed nor one that it can take as the page goes, and a save that is under way. With
 `lastDraftMaxBytes` a change of a moment ago brings no question, unless the draft is larger than that (it has the objects that are on
-their way, too); without it, it does until its draft is written. The host asks only when it is `true`:
+their way, too); without it, it does until its draft is written. Something deleted counts as a change: without a draft that knows of
+it, it would be there again. The browser's own store takes a last draft as long as the browser's storage can be reached. The host asks only when it is `true`:
 
 ```js
 addEventListener("beforeunload", (event) => { if (session.unsaved()) event.preventDefault(); });
 ```
 
-`await session.drafted()` writes what was changed so far at once and says when that is over, however long it waited for another window's
-lock (at most 10 s) or for the sink: `true` when all of it is stored or in a draft, `false` when the draft couldn't be written. After
-`close()` it waits for the last write of the study that was left.
+`await session.drafted()` writes at once what no draft has yet, also what an earlier write has failed for, and says when that is over:
+`true` when all of it is stored or in a draft, `false` when a draft couldn't be written. After `close()` it is about the last write of
+the study that was left, too, which it tries again if it has failed; until it has worked the answer is `false`. It waits for another
+window's lock (at most 10 s) and for the sink, for ever if that never answers, so a host sets its own limit:
+
+```js
+const kept = await Promise.race([session.drafted(), new Promise((resolve) => setTimeout(resolve, 5000, false))]);
+```
 
 Until a queued object is settled the draft has it too (as long as §10.1 says). If no draft can be written, the save goes on and the
 reader is told to keep the viewer open. `saveDraft` and `loadDraft` should settle: one that doesn't is waited for at most 5 seconds.

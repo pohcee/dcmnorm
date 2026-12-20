@@ -946,15 +946,24 @@
   // The stored draft as the store gives it, kept as what this window knows of it (c.stored).
   async function loadStored(c) {
     const raw = (await c.sink.loadDraft(c.studyUid)) || null;
-    c.stored = { raw, text: JSON.stringify(raw) };
+    c.stored = { raw, text: textOfDraft(raw) };
     return raw;
+  }
+
+  // A draft as JSON, or null: a store may give a value that can't be written as that. It is read and written all the same.
+  function textOfDraft(draft) {
+    try {
+      return JSON.stringify(draft) || null;
+    } catch (error) {
+      return null;
+    }
   }
 
   // One write, on top of `base`: what loadStored() gave for it. A store that has another one by now can refuse it (DV_DRAFT_CHANGED),
   // and the caller reads again.
   async function putDraft(c, draft, base) {
     await c.sink.saveDraft(c.studyUid, draft, { base });
-    c.stored = { raw: draft, text: JSON.stringify(draft) };
+    c.stored = { raw: draft, text: textOfDraft(draft) };
   }
   const CHANGED_TRIES = 5;
   const changedThere = (error) => !!error && error.code === "DV_DRAFT_CHANGED";
@@ -1152,7 +1161,8 @@
     return locks && typeof locks.request === "function" ? locks : null;
   }
 
-  async function persistDraftNow(c, snap, { quiet = false } = {}, tries = 1) {
+  // `heard`: sop -> what putOutboxes gave in an earlier try of this write, which doesn't give it again.
+  async function persistDraftNow(c, snap, { quiet = false, heard = new Map() } = {}, tries = 1) {
     const read = {};
     const entries = await readDraftEntries(c, read);
     if (!entries) {
@@ -1188,6 +1198,7 @@
       }
     }
     const { own, held, elsewhere } = putSnapshot(c, snap, entries, outboxes, c.out);
+    for (const item of elsewhere) heard.set(item.sop, item);
     if (ctx === c && !offered()) {
       // Switched off while the stored draft was read: the work stays in memory, and is written when it is on again.
       c.lastDraftError = new Error(SWITCHED_OFF);
@@ -1197,7 +1208,7 @@
     try {
       await saveEntries(c, entries, read.raw);
       for (const [item, said] of news) if (item.news === said && c.inDraft.has(item.sop)) item.news = null;
-      if (elsewhere.length && ctx === c) heardElsewhere(c, elsewhere);
+      if (heard.size && ctx === c) heardElsewhere(c, [...heard.values()]);
       // Only once written: a failed write leaves the unnamed entry to be moved (and removed) by the next one.
       c.draftKey = snap.key;
       // The base is this tab's own content: a stale part's carried-over copy may hold another tab's work, so that part
@@ -1218,7 +1229,7 @@
       return true;
     } catch (error) {
       // Another window wrote since the read: read and merged again.
-      if (changedThere(error) && tries < CHANGED_TRIES) return persistDraftNow(c, snap, { quiet }, tries + 1);
+      if (changedThere(error) && tries < CHANGED_TRIES) return persistDraftNow(c, snap, { quiet, heard }, tries + 1);
       c.lastDraftError = error;
       if (!quiet) draftProblem(c, error, !hasWork(snap.entry));
       return false;
@@ -1341,11 +1352,12 @@
       if (written) c.written = Math.max(c.written, upTo);
       return written;
     };
+    c.writing += 1;
     c.draftChain = c.draftChain.then(write).catch((error) => {
       if (root.console) root.console.warn("[save] the draft could not be written:", error);
       c.lastDraftError = error;
       return false;
-    });
+    }).finally(() => { c.writing -= 1; });
     return c.draftChain;
   }
 
@@ -1421,7 +1433,8 @@
   function lastDraft(c, snap) {
     const most = Number(c.sink.lastDraftMaxBytes);
     if (!(most > 0) || !canDraft(c) || c.newerDraft) return null;
-    const entries = currentEntries(c, c.stored && JSON.parse(c.stored.text));
+    const known = c.stored && c.stored.text ? c.stored : null;
+    const entries = currentEntries(c, known && JSON.parse(known.text));
     const items = new Map();
     for (const [sop, item] of c.out) {
       Outbox.toDraft(item); // its bytes as text are kept with it
@@ -1430,7 +1443,7 @@
     const { held } = putSnapshot(c, snap, entries, outboxesOf(entries), items);
     const draft = draftOf(entries);
     const own = [...new Set([snap.key, ...held.keys(), ...[...items.values()].map((item) => item.user)])];
-    const last = { draft: draft && { ...draft, own }, base: c.stored ? c.stored.raw : undefined };
+    const last = { draft: draft && { ...draft, own }, base: known ? known.raw : undefined };
     return new TextEncoder().encode(JSON.stringify(last.draft)).length <= most ? last : null;
   }
 
@@ -1448,7 +1461,7 @@
     }
   }
 
-  const closing = new Map(); // the closed studies whose last write isn't through -> the snapshot it has
+  const closing = new Map(); // the closed studies whose last write isn't through, or has failed -> the snapshot it has
   let leaving = false; // in the turn of beforeunload, and from pagehide on
   let offPage = null;
 
@@ -1481,17 +1494,26 @@
   // draft is known to have and that can't be handed over either.
   function wouldLose() {
     const c = ctx;
-    const gap = (one, snap) => hasWork(snap.entry) && !lastDraft(one, snap);
+    const gap = (one, snap) => changes(one, snap) && !lastDraft(one, snap);
     if (unsavedText({ onlyLost: true })) return true;
-    if (c && c.everOffered && pending(c) && unsavedText() && gap(c, draftSnapshot(c))) return true;
+    if (c && c.everOffered && pending(c) && canDraft(c) && gap(c, draftSnapshot(c))) return true;
     return [...closing].some(([one, snap]) => gap(one, snap));
   }
 
-  // What was changed so far is written now, without its pause; once that is over, however long it waits for another window's lock or
-  // for the store, also of studies closed meanwhile. -> Promise<boolean>: all of it is stored or in a draft
+  // Whether the stored draft is another one without `snap`: it has work, or a deletion, or the stored one still has what is gone.
+  function changes(c, snap) {
+    if (hasWork(snap.entry) || (snap.entry && nonEmpty(snap.entry.gone))) return true;
+    const there = c.stored && c.stored.text ? draftEntries(JSON.parse(c.stored.text))[snap.key] : null;
+    return hasWork(there);
+  }
+
+  // What was changed so far is written now, without its pause, and what couldn't be written is tried again, also of studies closed
+  // meanwhile. Over once each write is, however long it waits for another window's lock or for the store. -> Promise<boolean>: all of
+  // it is stored or in a draft
   async function drafted() {
     const c = ctx;
-    if (c && c.draftTimer && canDraft(c)) writeDraft(c);
+    if (c && canDraft(c) && (c.draftTimer || (pending(c) && !c.writing))) writeDraft(c);
+    for (const [one, snap] of closing) if (!one.writing) writeLast(one, snap);
     const all = [...(c ? [c] : []), ...closing.keys()].map((one) => ({ one, upTo: one.asked, chain: one.draftChain }));
     const none = !!c && !canDraft(c) && !!unsavedText();
     await Promise.all(all.map(({ chain }) => chain));
@@ -3356,6 +3378,7 @@
       // (the parts of a host, `downloaded`)
       ownBase: new Map(),
       draftChain: Promise.resolve(),
+      writing: 0, // writes of the draft that aren't over
       draftTimer: null,
       stored: null, // {raw, text}: the study's draft as the store last gave or took it, and as JSON (null: not read yet)
       asked: 0, // how often something came that a draft has to have, and up to where one was written
@@ -3489,24 +3512,28 @@
     };
   }
 
+  // The last write of a study that is closed (`under`: it is under way already). It stays in `closing` until it has worked.
+  function writeLast(c, snap, under = false) {
+    closing.set(c, snap);
+    (under ? c.draftChain : queueDraft(c, snap, { quiet: true })).then(() => {
+      if (pending(c)) return;
+      closing.delete(c);
+      if (!ctx && !closing.size && offPage) offPage();
+    });
+  }
+
   function close() {
     const c = ctx;
     if (!c) return;
     // What changed in the last moment is written too: the work as it is now, after this returns.
     const last = pending(c) && canDraft(c) && !c.restoring ? draftSnapshot(c) : null;
+    const timed = !!c.draftTimer;
     if (last && leaving) handOver(c, last);
     if (c.draftTimer) {
       cancel(c.draftTimer);
       c.draftTimer = null;
-      if (last) queueDraft(c, last);
     }
-    if (last) {
-      closing.set(c, last);
-      c.draftChain.then(() => {
-        closing.delete(c);
-        if (!ctx && !closing.size && offPage) offPage();
-      });
-    }
+    if (last) writeLast(c, last, !timed && c.writing > 0);
     if (c.watching) cancel(c.watching);
     listenClosed(c);
     for (const off of c.offs) {

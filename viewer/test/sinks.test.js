@@ -322,6 +322,25 @@ test("localDrafts: a newer viewer's draft is handed over as it is, and neither r
   assert.ok(st.m.has("dv-draft-v1:1.2"));
 });
 
+test("localDrafts: a last draft can't be taken while the browser's storage can't be reached", () => {
+  const had = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const drafts = S.localDrafts();
+  const sink = new S.DownloadSink({ doc: {} });
+  const says = (get) => {
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, get });
+    return [drafts.lastDraftMaxBytes > 0, sink.lastDraftMaxBytes > 0];
+  };
+  try {
+    assert.deepEqual(says(() => { throw new Error("blocked"); }), [false, false]);
+    assert.deepEqual(says(() => null), [false, false]);
+    const st = memStorage();
+    assert.deepEqual(says(() => st), [true, true]);
+  } finally {
+    if (had) Object.defineProperty(globalThis, "localStorage", had);
+    else delete globalThis.localStorage;
+  }
+});
+
 test("localDrafts: the last draft of a page that goes replaces what it was made from, and is kept beside anything else", async () => {
   const st = memStorage();
   const [a, b] = [S.localDrafts(st), S.localDrafts(st)]; // two windows

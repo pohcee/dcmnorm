@@ -65,7 +65,10 @@ export function localDrafts(storage) {
   const seenOf = (uid, base) => (isObject(base) ? seen.get(base) : (seenNone.get(uid) ?? NONE));
   const isStill = (s, uid, base) => base !== undefined && seenOf(uid, base) === textOf(s, uid);
   return {
-    lastDraftMaxBytes: MAX_DRAFT_CHARS,
+    /** 0 while the browser's storage can't be reached: nothing can be handed over then. */
+    get lastDraftMaxBytes() {
+      return resolve(storage) ? MAX_DRAFT_CHARS : 0;
+    },
     async saveDraft(studyUid, draft, hint) {
       const uid = draftUid(studyUid);
       // Not kept (never a silent no-op: a caller that hears "written" would let the work go).

@@ -84,15 +84,17 @@ export const sink: StudySink = {
     const { revision, drafts } = await (await fetch(`/drafts/${studyUid}`)).json();
     const draft: unknown[] | null = drafts.length ? drafts : null;
     if (draft) revisions.set(draft, revision);
+    else noDraft.set(studyUid, revision);
     return draft;
   },
   async saveDraft(studyUid, draft, hint) {
-    const on = hint?.base ? revisions.get(hint.base as object) : "";
+    const on = hint?.base ? revisions.get(hint.base as object) : hint?.base === null ? noDraft.get(studyUid) : "unknown";
     const res = await fetch(`/drafts/${studyUid}?on=${on}${hint?.last ? "&last" : ""}`, { method: "POST", body: JSON.stringify(draft), keepalive: !!hint?.last });
     if (res.status === 409) throw Object.assign(new Error("another draft is stored"), { code: "DV_DRAFT_CHANGED" });
   },
 };
 const revisions = new WeakMap<object, string>();
+const noDraft = new Map<string, string>(); // study UID -> the revision at which it had no draft
 
 export const station: HostStation = {
   screens: async () => [{ id: "a", role: "primary", bounds: { left: 0, top: 0, width: 2560, height: 1440 } }],
