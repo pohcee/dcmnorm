@@ -1,5 +1,5 @@
 /**
- * Hanging protocols: the viewer's copy of the user's own protocols. Design: docs/hanging-protocols.md, section 4.
+ * Hanging protocols: the viewer's copy of the user's own protocols.
  *
  * A protocol holds rules only (no PHI), so the list is kept in this browser's localStorage (key LOCAL_CACHE_KEY, personal
  * protocols; ids "local-..."). No request at all: Organisation protocols and an API client are not part of this

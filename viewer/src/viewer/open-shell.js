@@ -39,7 +39,7 @@
 // (app/sw.js, built by scripts/build-site.mjs) is registered when the page names it in
 // <meta name="dv-service-worker" content="sw.js">: only the built app does; app/index.html in git leaves it empty.
 //
-// The patient disc (owner's request 2026-12-07): a disc built by render-server carries VIEWER/DISC.JS, which sets
+// The patient disc: a disc with VIEWER/DISC.JS on it, which its builder writes and which sets
 // window.DV_DISC_CONTENT = {v: 1, discId, fileSetId, volumeId, studies: [{key, date, description, modalities}]}. With it
 // the start screen says what the disc holds and which drive to choose ("Choose drive D: (dcmnorm images)", the drive
 // from the page's own file:// address), and a chosen folder that isn't this disc is refused before anything is read:
@@ -292,7 +292,7 @@
   }
 
   // A dropped folder elsewhere than Chromium: its entries walked into files (paths kept separately: a File's
-  // webkitRelativePath cannot be set). The import page's rule (portal/js/import/import-page.js).
+  // webkitRelativePath cannot be set).
   function walkEntries(entries) {
     var files = [];
     var paths = [];

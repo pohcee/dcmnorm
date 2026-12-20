@@ -1,8 +1,7 @@
 /**
  * histogram-panel.js - toolbar-triggered pixel-value histogram (bar chart + stats) for the
- * currently selected instance, one frame at a time. Fetched via the studies.histogram
- * render-server action (study-service.js's computeHistogram), which in turn calls dcmnorm's
- * compute_frame_histogram/compute_instance_histograms over the same modality-LUT-applied
+ * currently selected instance, one frame at a time. Fetched via the source's
+ * studies.histogram action, which counts over the same modality-LUT-applied
  * grayscale values pixel-probe.js already reads for the hover readout - so e.g. a CT frame's
  * bins are in Hounsfield units, matching what the probe already shows for the same frame.
  *
@@ -14,7 +13,7 @@
  * them.
  *
  * Plain globals prefixed hgp*, following pixel-probe.js's own convention - safe to reference
- * here since every classic <script> tag in viewer.html has already executed by the time any of
+ * here since every script of the viewer has already run by the time any of
  * this runs. `hgpShowHistogram(controller)` is the sole entry point, called directly from
  * viewport-grid.js's `_wireGlobalToolbar()` (mirrors how that file dispatches to
  * `c.showSelectedInstanceMetadata()` for the neighboring "Metadata" button).

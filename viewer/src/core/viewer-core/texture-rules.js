@@ -15,8 +15,8 @@ const require = (name) => {
 // come from dcmnorm (Node or wasm), never from here.
 
 // The one lossy transfer syntax a browser can decode natively (single JPEG fragment per frame, no
-// temporal/inter-frame prediction) - mirrors src/viewer/lib/utils.js's JPEG_BASELINE_TRANSFER_SYNTAX_UID on
-// the client (the portal's classic scripts keep their own copy).
+// temporal/inter-frame prediction) - mirrors src/viewer/lib/utils.js's JPEG_BASELINE_TRANSFER_SYNTAX_UID
+// (the viewer's classic scripts can't import this module).
 const JPEG_BASELINE_TRANSFER_SYNTAX_UID = "1.2.840.10008.1.2.4.50";
 
 function isColorInstance(metadata) {
@@ -50,8 +50,8 @@ function parseOptionalFiniteNumber(value) {
 }
 
 // Floor/ceiling for a texture export's target-max-dimension (whichever of width/height/depth is
-// longest, post-downsample) - mirrors render-server's clampDimension ceiling for consistency, but with a much
-// lower floor: a "progressive" first-pass texture (see resolveTextureMaxDim) is deliberately tiny
+// longest, post-downsample) - the ceiling is that of a rendered image's size, the floor much
+// lower: a "progressive" first-pass texture (see resolveTextureMaxDim) is deliberately tiny
 // (tens of voxels/px) to transfer and decode near-instantly, nowhere near a 2D viewport's own
 // 64px floor.
 const MIN_TEXTURE_MAX_DIM = 8;
@@ -69,14 +69,13 @@ const MAX_TEXTURE_MAX_DIM = 4096;
 // _enqueuePerFrameLosslessFallbackForInstance) on rejection, never staying stuck on the lossy
 // per-tick JPEG path.
 //
-// This is only the DEFAULT, for a client that sends no `maxStackBytes` (every viewer
-// before it): a viewer sends its own workstation's limit (study-store.js's gpuMaxStackBytes - 2 GiB
-// on a discrete-class GPU, this default otherwise), so a capable workstation gets a whole MAMMOMAT
-// tomosynthesis series (0.8-1 GB) as one stack (~9.5 s to build here) instead of ~90 per-slice
-// textures (~3x slower end to end). MAX_FRAME_STACK_BYTES_CEILING caps whatever the client asks
-// for: memory here (the export buffer, its gzip and the byte-bounded texture cache) and a sane
-// upper bound on one WebGL texture array. study-store.js's FRAME_STACK_CEILING_BYTES mirrors the
-// ceiling (a portal unit test reads this file to keep them equal).
+// This is only the DEFAULT, for a client that sends no `maxStackBytes`: the viewer sends its own
+// workstation's limit (study-store.js's gpuMaxStackBytes - 2 GiB on a discrete-class GPU, this
+// default otherwise), so a capable workstation gets a whole tomosynthesis series (0.8-1 GB) as one
+// stack (~9.5 s to build here) instead of ~90 per-slice textures (~3x slower end to end).
+// MAX_FRAME_STACK_BYTES_CEILING caps whatever the client asks for: memory here (the export buffer,
+// its gzip and the byte-bounded texture cache) and a sane upper bound on one WebGL texture array.
+// study-store.js's FRAME_STACK_CEILING_BYTES mirrors the ceiling.
 const DEFAULT_MAX_FRAME_STACK_BYTES = 768 * 1024 * 1024;
 const MAX_FRAME_STACK_BYTES_CEILING = 2 * 1024 * 1024 * 1024;
 
@@ -160,8 +159,8 @@ function frameStackTooLargeError(frameCount, cols, rows, limit) {
   return createGpuVolumeTooLargeError(`Frame stack (${frameCount} frames at ${cols}x${rows}) exceeds the ${limit}-byte size limit`);
 }
 
-// Slab-addressable frame stacks: see render-server's study-service.js for the protocol. The slab size to aim for
-// is the server's slab size setting (default 48 MiB), passed in as `opts.slabTargetBytes`; without it, the default.
+// Slab-addressable frame stacks: a request with frameStart and frameCount gets those layers alone. The slab size
+// to aim for is the server's slab size setting (default 48 MiB), passed in as `opts.slabTargetBytes`; without it, the default.
 const DEFAULT_STACK_SLAB_TARGET_BYTES = 48 * 1024 * 1024;
 const STACK_SLAB_MAX_FACTOR = 2;
 

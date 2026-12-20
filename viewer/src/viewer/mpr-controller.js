@@ -2,12 +2,12 @@
  * MprController - per-pane Multiplanar Reformation (MPR) state/interaction, composed into a
  * ViewportController (see its `mprController` field) rather than folded into that already-large
  * class. The volume itself is never built or held client-side - it's built and resampled
- * server-side in Rust (dcmnorm's `dicom_io::volume`, via the render-server's `studies.mprReformat`
- * WS action). This class only tracks the current cut-plane basis (patient/LPS millimeters) and
- * asks the server to resample+encode it, exactly like the normal 2D path asks for a rendered
- * frame - the response is a normal JPEG/PNG, displayed on the SAME <img class="viewer-image">
- * element the 2D path already uses (see ViewportController.setViewerImageSource), so no new
- * image-rendering surface is needed for the reformatted plane itself.
+ * by the source (its `studies.mprReformat` action; dcmnorm's `dicom_io::volume` does it).
+ * This class only tracks the current cut-plane basis (patient/LPS millimeters) and asks the source
+ * to resample+encode it, exactly like the normal 2D path asks for a rendered frame - the response
+ * is a normal JPEG/PNG, displayed on the SAME <img class="viewer-image"> element the 2D path
+ * already uses (see ViewportController.setViewerImageSource), so no new image-rendering surface is
+ * needed for the reformatted plane itself.
  *
  * Reuses study-store.js's `splitDicomMultiValue` and viewport-controller.js's
  * `vcOrientationLabelForVector` (plain global functions, not ES module exports - safe to
@@ -130,7 +130,7 @@ class MprController {
     this.controller = controller; // the owning ViewportController
     this.active = false;
     // True only for the span of activate()'s own initial reformat request - the one most likely
-    // to trigger a cold server-side volume build (see study-service.js's getOrBuildVolume).
+    // to trigger a cold volume build in the source.
     // Drives the "Building MPR volume..." overlay and blocks further interaction until it clears
     // - see activate() and the interaction-entry methods' guards below.
     this.buildingVolume = false;
@@ -399,7 +399,7 @@ class MprController {
     const stillHere = () => activationToken === this._activationToken && this.active;
     let response;
     try {
-      // A pane's own first frame: ahead of the background texture work (render-server ws/work-scheduler.js).
+      // A pane's own first frame: ahead of the background texture work.
       response = await this._fetchGpuVolumeTexture(seriesInfo, targetMaxDim, { priority: "interactive" });
     } catch (error) {
       if (stillHere()) console.warn("[mpr] 3D: the downsampled first frame did not load, loading the full volume", error);
@@ -1362,7 +1362,7 @@ class MprController {
   // .viewport-area is resized - e.g. the layout changing (1x1/1x2/2x2) or the browser window
   // resizing. (#viewer-tool-settings used to grow/shrink in flow and resize the grid beneath it
   // too when its chevron opened/closed; it's a floating overlay now - see .viewer-tool-settings in
-  // viewer.html - so that no longer triggers a resize here at all.) Without this,
+  // app/css/viewer.css - so that no longer triggers a resize here at all.) Without this,
   // scheduleViewportRender's own renderCurrentSeriesImage() call (the plain 2D path, which knows
   // nothing about MPR) would fire instead and overwrite the current reformatted plane with a
   // normal 2D render of the selected instance - visually indistinguishable from MPR having

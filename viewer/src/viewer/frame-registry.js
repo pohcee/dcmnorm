@@ -1,5 +1,5 @@
 /**
- * frame-registry.js - the frame graph (story "current/prior registration"): 4x4 transforms between DICOM frames
+ * frame-registry.js - the frame graph of current/prior registration: 4x4 transforms between DICOM frames
  * of reference, so every linked consumer (scroll by position, reference lines, crosshair, zoom/pan recentre, MPR depth
  * and "Match plane", later fusion) converts a patient-space point or plane from one pane's frame into another's at
  * one place (pane-link-controller.js, through plgPanesComparable's `matrix`). Pure: no DOM, no requests.
@@ -13,7 +13,7 @@
  *     always one frame). Two panes in one frame need no edge: identity.
  *
  * Edge sources, strongest first (FR_SOURCE_RANK): a DICOM REG object in the study ("dicom-reg"), a reader's manual
- * adjustment ("manual"), an accepted rigid 6-DOF result ("rigid", dcmnorm on render-server), an explicit capture
+ * adjustment ("manual"), an accepted rigid 6-DOF result ("rigid", registration-match.js), an explicit capture
  * ("captured": the panes' positions taken as corresponding), the automatic estimate ("auto"). setEdge never lets a
  * weaker source replace a stronger one unless forced (an explicit reader action). Where an edge came from and who made it
  * is kept on the edge (`stored`, `meta`) for the pane HUD.

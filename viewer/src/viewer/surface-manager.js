@@ -444,6 +444,10 @@ class SurfaceManager {
     const isWanted = (s) => s.given || (!this._yielded && s.state !== "ready" && !s.asLeft);
     const wanted = this.surfaces.filter(isWanted);
     for (const s of this.surfaces) s.asLeft = false; // a change of the screens opens it, as any that was closed
+    // What was let go of (_letGo) and isn't opened again is the other viewer's to take, as any screen without a window is.
+    const left = this.surfaces.filter((s) => s.state === "opening" && !s.flight && !s.loading && !wanted.includes(s));
+    for (const s of left) s.state = "taken";
+    if (left.length) this._changed();
     return Promise.all(wanted.map((surface) => this._open(surface)));
   }
 

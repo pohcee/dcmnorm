@@ -1,5 +1,5 @@
 /**
- * ToolbarOverflow (docs/workstation-architecture.md "Toolbar") - keeps #patient-info-bar on one row. When the
+ * ToolbarOverflow - keeps #patient-info-bar on one row. When the
  * patient details, the Documents button and the tools do not fit, the tools go into the "More tools" menu at the end of
  * the row, lowest priority first; then a long name is cut; then the patient details get a row of their own, which the
  * fields other than name and ID leave when it is too short for all; then the ID gets a line of its own. The name (its
@@ -31,8 +31,6 @@ class ToolbarOverflow {
     { selector: "#btn-save-image-dicom" },
     { selector: "#btn-save-image" },
     { selector: "#btn-transform-select" },
-    // The muted "Notes" with no notes yet: its word leaves, the icon stays (title + aria-label say it all).
-    { selector: "#study-notes-btn.study-notes-empty .meta-value", hide: true },
     { selector: "#btn-info-select" },
     { selector: "#extension-tools" },
     { selector: "#btn-tool-crosshair-group" },
@@ -43,9 +41,6 @@ class ToolbarOverflow {
     { selector: "#btn-documents" },
     { selector: "#btn-tool-measure-group" },
     { selector: "#btn-tool-pan" },
-    // Before a reader loses the core tools, the empty notes entry leaves the row too (it comes back with the room, and
-    // as "Notes (N)" it is never listed here).
-    { selector: "#study-notes:has(> .study-notes-empty)", hide: true },
     { selector: "#btn-tool-zoom-group", core: true },
     { selector: "#btn-protocol-select", core: true },
     { selector: "#btn-layout-select", core: true },

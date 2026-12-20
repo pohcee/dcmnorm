@@ -1,4 +1,4 @@
-// The import engine's scan (docs/browser-built-ingest.md "Implementation contract" > Browser engine, `scan`): every
+// The import engine's scan (`scan`): every
 // candidate file's header read with dcmnorm-wasm (until Pixel Data, bulk values left in the file), grouped patient > study >
 // series > SOP; the declared patient values per study; counts, skipped kinds, warnings; one thumbnail per series when it is
 // cheap. A large file is never held in memory: headers are read through a synchronous source over Blob slices.

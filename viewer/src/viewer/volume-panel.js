@@ -1,5 +1,5 @@
 /**
- * The MPR panel's 3D pane controls (`#vr-pane-controls` in portal/viewer.html): standard views (A/P/L/R/S/I),
+ * The MPR panel's 3D pane controls (`#vr-pane-controls` in src/shell/markup.js): standard views (A/P/L/R/S/I),
  * the crop box (a cut from each patient side, src/viewer/volume-view.js) and the MPR clip plane. The state lives in the
  * active pane's MprController, changed through the pane's ViewportController methods of the same names; this file only
  * wires the controls (once, from ViewportGrid) and paints them from that state (from

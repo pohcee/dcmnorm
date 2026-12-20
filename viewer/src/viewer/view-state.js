@@ -1,9 +1,9 @@
 /**
- * View-state serialisation for report smart references (docs/diagnostic-reporting.md 10.2; task R1-08).
+ * View-state serialisation for a report's smart references.
  * Pure: no DOM, no viewer globals. ViewportController.getViewState/applyViewState and the report adapter
  * (a report adapter) call these; the node tests exercise them directly.
  *
- * `view` (exactly the SBR-1 shape a report model validates):
+ * `view` (part of the reference shape that a report keeps):
  *   { window: {center, width} | null, zoom, pan: [x, y], rotation: 0|90|180|270, flipH, flipV, invert,
  *     presentationState: "<GSPS SOP UID>" | null, layout: "<cols>x<rows>",
  *     mpr: {plane, basis: [row, col, normal], origin: [x, y, z], slabMm, projection, seriesUid, vr?} | null }
@@ -173,7 +173,7 @@
         zoom,
         panX: pan[0] * fit,
         panY: pan[1] * fit,
-        // Only the four the viewer can show (SBR-1 allows nothing else); anything else is no rotation.
+        // Only the four the viewer can show (a reference holds no other); anything else is no rotation.
         rotation: [0, 90, 180, 270].includes(v.rotation) ? v.rotation : 0,
         flipH: !!v.flipH,
         flipV: !!v.flipV,
@@ -215,8 +215,8 @@
   }
 
   /**
-   * One smart reference (10.2) from what a pane shows. Only members SBR-1 allows are emitted; anything that would not
-   * validate (a non-UID, a non-integer number) is dropped rather than sent.
+   * One smart reference from what a pane shows. Only members of the reference shape that a report keeps are
+   * emitted; a value that is not valid there (a non-UID, a non-integer number) is dropped rather than sent.
    *   kind: "instance" | "frame" | "series" | "kos" | "snapshot" | ... (default: from frameCount/sop)
    *   frameIndex: 0-based (emitted 1-based as `frame`), frameCount: the instance's frames
    */
@@ -240,7 +240,7 @@
     return ref;
   }
 
-  // `?ref=<reportId>:<refId>` (10.2: the worklist report dialog opens the viewer at a reference). Accepts the raw
+  // `?ref=<reportId>:<refId>` (a page that opens the viewer at a reference). Accepts the raw
   // value, a search string ("?a=1&ref=..."), or URLSearchParams. -> {reportId, refId} | null
   function parseRefParam(input) {
     let raw = input;
@@ -265,7 +265,7 @@
     return `${reportId}:${refId}`;
   }
 
-  // The reference `refId` in an SBR-1 canonical form (runs, list items, table cells, figures, addenda), or null.
+  // The reference `refId` in a report's canonical form (runs, list items, table cells, figures, addenda), or null.
   function findReference(canonical, refId) {
     let found = null;
     const visitRuns = (runs) => {
@@ -286,7 +286,7 @@
     return found;
   }
 
-  // The PNG size for a pane of cssWidth x cssHeight at devicePixelRatio, capped at maxDim on the long side (10.3).
+  // The PNG size for a pane of cssWidth x cssHeight at devicePixelRatio, capped at maxDim on the long side.
   function snapshotScale(cssWidth, cssHeight, devicePixelRatio, maxDim = 2048) {
     const dpr = isFiniteNumber(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1;
     const longSide = Math.max(1, Number(cssWidth) || 1, Number(cssHeight) || 1);

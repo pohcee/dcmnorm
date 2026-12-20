@@ -1,7 +1,6 @@
 // The viewer's shared helpers (plain globals, classic script; loaded after src/viewer/lib/html-escape.js, which has the escape helpers
 // escapeHtml / escapeAttr). Only what the viewer calls: the query
-// parameters, the GPU-path decision and display-quality helpers, and the permission check. A host's session, API,
-// render-server, portal-state and form helpers are not part of this viewer.
+// parameters, the GPU-path decision and display-quality helpers, and the permission check.
 (function (DV) {
 
 // The page's query parameters (?coldstart, ?render=client|server, ...): name -> decoded value (undefined for a bare name).
@@ -125,8 +124,8 @@ function isLossyTransferSyntax(transferSyntaxUid) {
 
 // The one lossy transfer syntax a browser can decode natively (a single JPEG fragment per frame,
 // no temporal/inter-frame prediction) - the server can serve its original bytes untouched instead
-// of decoding and re-encoding a fresh JPEG (see study-service.js's renderInstance passthrough
-// path). Every other lossy transfer syntax below still needs a real decode somewhere.
+// of decoding and re-encoding a fresh JPEG (see viewer-core's
+// isColorPassthroughEligible). Every other lossy transfer syntax below still needs a real decode somewhere.
 var JPEG_BASELINE_TRANSFER_SYNTAX_UID = "1.2.840.10008.1.2.4.50";
 
 // What kind of picture a pane shows: {picture, mode, finalQuality}. Nothing of it is written on the image; the pane has
@@ -150,20 +149,14 @@ function classifyDisplayQuality({ mode, lossless, downsampled, sourceIsLossy, pa
 // ---- Permissions ----
 // The client config's `Permissions` are the user's permission ids (viewer-main.js: the viewer's own config, view only,
 // unless a host passes its own). They only hide what the user cannot do. A config with no `Permissions`, only `Admin`:
-// an admin holds everything, anyone else the legacy non-admin set below.
-var LEGACY_NON_ADMIN_PERMISSIONS = [
-  "study.view", "study.download", "study.share", "study.send", "study.upload",
-  "worklist.claim", "worklist.mark_read", "worklist.hold", "worklist.notes",
-  "peer.review", "report.view", "ops.edge_status",
-];
+// an admin holds everything, anyone else nothing.
 
 // `cfg` defaults to the page's global `clientConfig` (pages that keep it in a local pass it).
 function hasPerm(perm, cfg) {
   var c = cfg !== undefined ? cfg : typeof window !== "undefined" ? DV.clientConfig : undefined;
   if (!c || typeof perm !== "string") return false;
   if (Array.isArray(c.Permissions)) return c.Permissions.indexOf(perm) >= 0;
-  if (c.Admin) return true;
-  return LEGACY_NON_ADMIN_PERMISSIONS.indexOf(perm) >= 0;
+  return !!c.Admin;
 }
 
 // Node tests load this file for the helpers.

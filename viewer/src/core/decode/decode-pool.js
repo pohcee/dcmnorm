@@ -1,10 +1,9 @@
 // The local viewer's decode workers (docs/viewer.md; spec section 5.2):
-// min(hardwareConcurrency - 2, 8) workers (at least 1), each with its own dcmnorm-wasm (decode-worker.js). Jobs run in the
-// viewer's priority order (interactive first, then thumbnail, texture, prefetch, background: render-server's work-scheduler
-// ranks, RenderSocket's PRIORITY_RANK), oldest first within one. The viewer's jobs have no affinity (each reads only its
-// own span or header); a job with an `affinity` key runs on the same worker, as long as that one is there. Keys that
-// are whole numbers (>= 0) go around the workers in turn (a video's segments, video-source.js), any other key to the
-// worker that its hash names.
+// min(hardwareConcurrency - 2, 8) workers (at least 1), each with its own dcmnorm-wasm (decode-worker.js). Jobs run in
+// the viewer's priority order (interactive first, then thumbnail, texture, prefetch, background), oldest first within
+// one. The viewer's jobs have no affinity (each reads only its own span or header); a job with an `affinity` key runs
+// on the same worker, as long as that one is there. Keys that are whole numbers (>= 0) go around the workers in turn (a
+// video's segments, video-source.js), any other key to the worker that its hash names.
 //
 // A queued job's priority can be raised (raise): a request of higher priority that joins a job already queued (a shared
 // frame job) moves it up.

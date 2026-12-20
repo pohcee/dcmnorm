@@ -3536,7 +3536,7 @@ mod tests {
         }
         let none: [&str; 0] = [];
         assert!(validate_file_id(&none).is_err());
-        assert!(validate_file_set_id("SB20261114ABCD").is_ok());
+        assert!(validate_file_set_id("FS20261114ABCD").is_ok());
         assert!(validate_file_set_id("").is_ok());
         assert!(validate_file_set_id("lower").is_err());
         assert!(validate_file_set_id("SEVENTEEN_CHARS_X").is_err());

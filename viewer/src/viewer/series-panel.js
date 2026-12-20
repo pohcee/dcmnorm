@@ -1,6 +1,5 @@
 /**
- * SeriesPanel - builds/owns the "Series" card's accordion of studies for
- * portal/viewer.html: one collapsible panel per related study (exact
+ * SeriesPanel - builds/owns the "Series" card's accordion of studies: one collapsible panel per related study (exact
  * PatientID+DOB match), current study expanded by default. A collapsed
  * panel shows only the lightweight search-result metadata (date/description/
  * modality); expanding it (Bootstrap's show.bs.collapse) triggers a full
@@ -282,7 +281,7 @@ class SeriesPanel {
 
   async _onExpand(summary, record) {
     // Captured even for the auto-expand-on-render call (isCurrent - see _buildPanel) where it
-    // ends up unused: that study's metadata was already requested by viewer.html's
+    // ends up unused: that study's metadata was already requested by viewer-main.js's
     // loadCurrentStudyAndRelated with its own trigger timestamp, so this getOrLoadStudy call
     // below hits the dedup path and ignores loadTriggeredAt entirely.
     const loadTriggeredAt = performance.now();
@@ -466,7 +465,7 @@ class SeriesPanel {
     $(`<span class='glyphicon ${glyph} series-thumb-icon'></span>`).appendTo(mediaElem);
   }
 
-  // Called by viewer.html glue whenever the active-in-viewport study changes, so the accordion
+  // Called by viewer-main.js whenever the active-in-viewport study changes, so the accordion
   // highlights the right thumbnail (.thumb-item is scoped by data-study-uid+data-index since
   // several studies' thumbnails can be in the DOM at once).
   isPanelExpanded(studyUid) {

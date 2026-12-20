@@ -318,7 +318,7 @@ export function tiltedPair(wasm) {
 }
 
 /**
- * A patient disc's DICOM part, laid out as a disc writer lays it out (docs/patient-disc.md D6): patient SYN-A's DICOM files of
+ * A patient disc's DICOM part, laid out as a disc writer lays it out: patient SYN-A's DICOM files of
  * makeViewerFixtures (both studies: CTs, MR, US, the MPEG-2 video as received, the PDF, the CT phantom) at
  * `DICOM/ST000001/SE000001/IM000001` (counters in study, series, instance order) and a DICOMDIR listing every one of them
  * (Referenced File IDs, a listing only: no record offsets). Paths are relative to the disc's root.

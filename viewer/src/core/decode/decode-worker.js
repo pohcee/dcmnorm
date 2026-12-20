@@ -84,7 +84,7 @@ function coded(code, message) {
   return error;
 }
 
-/** The texture export's result as render-server's toTextureResponsePayload shapes it: {texture (TextureMeta), dataBytes}. */
+/** The texture export's result as a source answers a texture action with it: {texture (TextureMeta), dataBytes}. */
 export function toTextureResponse(exported) {
   const { payload, data, ...texture } = exported;
   return { texture, dataBytes: payload || data };

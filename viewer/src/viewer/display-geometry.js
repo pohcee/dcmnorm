@@ -1,5 +1,5 @@
 /**
- * Display rules engine for hanging protocols (docs/hanging-screens.md section 7).
+ * Display rules engine for hanging protocols.
  *
  * Instance metadata + pane size + a pane's `display` rule ({orient, align, size}) -> the view, in
  * ViewportController.viewerImageState's own units: {zoom, panX, panY, rotation, flipH, flipV, notes}.
@@ -14,7 +14,7 @@
  *   lx = (x - W/2) * fit * fx,  ly = (y - H/2) * fit * fy
  *   sx = paneW/2 + panX + zoom * (lx cos - ly sin),  sy = paneH/2 + panY + zoom * (lx sin + ly cos)
  *
- * Orientation (7.1): Patient Orientation gives the patient directions of the stored row (towards the right) and column
+ * Orientation: Patient Orientation gives the patient directions of the stored row (towards the right) and column
  * (towards the bottom), reduced to their main letters (`FR` -> `F`); without it, ImageOrientationPatient does. Of the eight flips / quarter turns, the one that
  * maps them onto `orient` is chosen. Canonical form: without a quarter turn always flips only (a 180-degree turn is
  * written flipH + flipV, rotation 0); the four transposing cases are rotation 90 or 270 alone, else rotation 90 with
@@ -24,7 +24,7 @@
  * first, then ImagerPixelSpacing / EstimatedRadiographicMagnificationFactor, then ImagerPixelSpacing at the detector).
  * The CSS transform is a uniform scale, so anisotropic pixels are sized by their geometric mean spacing.
  *
- * Tissue box (7.3): tissueBoundingBox reads a small ImageData-like {width, height, data: RGBA} (the first server render
+ * Tissue box: tissueBoundingBox reads a small ImageData-like {width, height, data: RGBA} (the first server render
  * drawn into a canvas of at most 256 px); scaleBox turns the result into image pixels.
  *
  * UMD: `DVDisplayGeometry` in the browser (load after measurements.js), CommonJS under node

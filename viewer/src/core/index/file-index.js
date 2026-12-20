@@ -1,5 +1,5 @@
 // The local viewer's index pass (docs/viewer.md; spec section 4): what a set of local files holds, by
-// patient > study > series, with each instance's flat metadata (the rows render-server feeds buildStudyMetadata).
+// patient > study > series, with each instance's flat metadata (the rows of viewer-core's buildStudyMetadata).
 //
 // - Candidates come from a StudyFileProvider (spec section 5.1, src/core/providers/): its list() and a WorkerReadable per
 //   file. What a host opens is its own provider; a FileSystemDirectoryHandle, a File[] (paths from webkitRelativePath) or

@@ -25,7 +25,7 @@ export const OUT = "src/shell/viewer.css";
 export const SOURCES = [
   "app/vendor/bootstrap-3.3.6/css/bootstrap.min.css",
   "app/vendor/fontawesome-free-5.0.6/css/all.css",
-  "app/css/portal.css",
+  "app/css/base.css",
   "app/css/dv-brand.css",
   "app/css/viewer.css",
   "app/css/local.css",

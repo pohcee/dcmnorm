@@ -221,48 +221,6 @@ body {
   margin-top: 8px;
 }
 
-/* Save to study and its status line (working set; not part of this viewer). */
-#btn-save-study .badge {
-  margin-left: 4px;
-  font-size: 10px;
-  padding: 1px 5px;
-}
-
-#btn-save-study .badge:empty {
-  display: none;
-}
-
-.study-save-status {
-  flex: 0 0 auto;
-  padding: 4px 8px;
-  font-size: 12px;
-  color: var(--text-muted, #999);
-}
-
-.study-save-status[hidden] {
-  display: none;
-}
-
-.study-save-status .sss-text[data-kind="error"] {
-  color: #e57373;
-}
-
-.study-save-status .sss-text[data-kind="warn"] {
-  color: #ffb547;
-}
-
-.study-save-status .sss-text[data-kind="ok"] {
-  color: #7ad27a;
-}
-
-.study-save-status .sss-note {
-  font-size: 11px;
-}
-
-#btn-report-toggle .badge {
-  margin-left: 4px;
-}
-
 .viewer-card-viewport {
   grid-row: 3;
   grid-column: 2;
@@ -1016,52 +974,6 @@ body {
   white-space: nowrap;
   flex-shrink: 0;
 }
-
-/* Receiving / retrieving / incomplete: see renderStudyCompleteness. */
-.patient-info-bar .study-completeness { align-items: center; color: var(--text-muted); }
-.patient-info-bar .study-completeness .meta-value { color: inherit; }
-.patient-info-bar .study-completeness.dv-sync-incomplete { color: #f0ad4e; }
-
-/* Study notes (not part of this viewer): amber until the thread of the displayed study was opened;
-   muted "Notes" with no count when the study has none (a click adds the first). */
-.patient-info-bar .study-notes { align-items: center; }
-.study-notes-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 1px 7px;
-  border: 1px solid var(--border-color);
-  border-radius: 3px;
-  background: none;
-  color: var(--text-light);
-}
-.patient-info-bar .study-notes-btn .meta-value { color: inherit; }
-.study-notes-btn.study-notes-empty {
-  border-color: transparent;
-  color: var(--text-muted);
-}
-.study-notes-btn.study-notes-empty:hover,
-.study-notes-btn.study-notes-empty:focus-visible {
-  border-color: var(--border-color);
-  color: var(--text-light);
-}
-.study-notes-btn.study-notes-unread {
-  background: #f0ad4e;
-  border-color: #f0ad4e;
-  color: #1c1c1c;
-  font-weight: 600;
-  animation: study-notes-pulse 1.2s ease-in-out 5;
-}
-@keyframes study-notes-pulse {
-  50% { box-shadow: 0 0 0 4px rgba(240, 173, 78, 0.45); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .study-notes-btn.study-notes-unread { animation: none; }
-}
-.sn-notes-list { max-height: 55vh; overflow-y: auto; }
-.sn-note { margin-bottom: 12px; }
-.sn-note-source { font-size: 11px; font-style: italic; }
-.sn-note-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .patient-info-bar .meta-value {
   color: var(--text-light);

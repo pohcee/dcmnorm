@@ -1,5 +1,5 @@
 {
   "type": "module",
   "private": true,
-  "description": "The local viewer's source (#1512) is ES modules (module workers); this tells Node so for the unit tests."
+  "description": "The local viewer's source is ES modules (module workers); this tells Node so for the unit tests."
 }

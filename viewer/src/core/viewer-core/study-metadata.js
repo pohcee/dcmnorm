@@ -7,7 +7,7 @@ const require = (name) => {
 };
 
 (function (module, exports, require) {
-// viewer-core: the study metadata shape render-server answers studies.metadata with, built from flat-JSON
+// viewer-core: the study metadata that a source answers studies.metadata with, built from flat-JSON
 // rows (one per instance), and the instance predicates over it. Isomorphic and pure: no Node built-ins, no environment
 // variables, no dcmnorm; it requires only its viewer-core siblings. It is the
 // viewer's own (src/core/viewer-core/), an ES module wrapping a CommonJS body so a Node server can share it.

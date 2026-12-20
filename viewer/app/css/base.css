@@ -1,0 +1,461 @@
+/* The look that the viewer's other sheets build on: the colours, and Bootstrap's parts in them. */
+:root {
+  --primary-color: #007bff;
+  --bg-dark: #1a1a1a;
+  --bg-darker: #0d1117;
+  --text-light: #e6edf3;
+  --text-muted: #8b949e;
+  --border-color: #30363d;
+  --card-bg: #21262d;
+  --navbar-bg: #161b22;
+}
+
+/* Dark theme base */
+body {
+  background-color: var(--bg-dark);
+  color: var(--text-light);
+}
+
+/* Navbar dark theme */
+.navbar-default {
+  background-color: var(--navbar-bg);
+  border-color: var(--border-color);
+  min-height: 60px;
+}
+
+.navbar-default .navbar-brand {
+  color: var(--text-light) !important;
+  height: 60px;
+  padding: 18px 15px;
+  font-size: 22px;
+}
+
+.navbar-default .navbar-nav>li>a {
+  color: var(--text-light) !important;
+  padding-top: 20px;
+  padding-bottom: 20px;
+  font-size: 16px;
+}
+
+.navbar-default .navbar-nav>li>a:hover,
+.navbar-default .navbar-nav>li>a:focus {
+  color: var(--primary-color) !important;
+  background-color: rgba(0, 123, 255, 0.1) !important;
+}
+
+.navbar-default .navbar-nav>.active>a,
+.navbar-default .navbar-nav>.active>a:hover,
+.navbar-default .navbar-nav>.active>a:focus {
+  color: var(--primary-color) !important;
+  background-color: rgba(0, 123, 255, 0.15) !important;
+}
+
+/* Bootstrap's own .navbar-default rules turn an open dropdown's toggle light gray
+   (#e7e7e7 bg, #555 text) with nothing here overriding it for the dark theme - applies to any
+   dropdown of the bar. */
+.navbar-default .navbar-nav>.open>a,
+.navbar-default .navbar-nav>.open>a:hover,
+.navbar-default .navbar-nav>.open>a:focus {
+  color: var(--primary-color) !important;
+  background-color: rgba(0, 123, 255, 0.15) !important;
+}
+
+.navbar-default .navbar-toggle {
+  border-color: var(--border-color);
+}
+
+.navbar-default .navbar-toggle .icon-bar {
+  background-color: var(--text-light);
+}
+
+.dropdown-menu .divider {
+  background-color: var(--border-color);
+}
+
+/* Dropdown menus */
+.dropdown-menu {
+  background-color: var(--card-bg);
+  border: 1px solid var(--border-color);
+}
+
+.dropdown-menu>li>a {
+  color: var(--text-light);
+}
+
+.dropdown-menu>li>a:hover,
+.dropdown-menu>li>a:focus {
+  background-color: var(--primary-color);
+  color: white;
+}
+
+/* Tables */
+.table {
+  color: var(--text-light);
+  background-color: var(--card-bg);
+}
+
+.table>thead>tr>th {
+  border-bottom: 2px solid var(--border-color);
+  background-color: var(--navbar-bg);
+  color: var(--text-light);
+}
+
+.table>tbody>tr>td {
+  border-top: 1px solid var(--border-color);
+}
+
+.table-striped>tbody>tr:nth-of-type(odd) {
+  background-color: rgba(255, 255, 255, 0.05);
+}
+
+.table-hover>tbody>tr:hover {
+  background-color: rgba(0, 123, 255, 0.1);
+}
+
+/* Enhanced table row contrast */
+.table>tbody>tr {
+  background-color: var(--card-bg);
+}
+
+.table>tbody>tr:nth-of-type(even) {
+  background-color: rgba(255, 255, 255, 0.03);
+}
+
+/* Table cell padding and borders */
+.table>tbody>tr>td,
+.table>thead>tr>th {
+  border-color: var(--border-color);
+  padding: 12px 8px;
+}
+
+/* Forms */
+.form-control {
+  background-color: var(--card-bg);
+  border: 1px solid var(--border-color);
+  color: var(--text-light);
+}
+
+.form-control:focus {
+  background-color: var(--card-bg);
+  border-color: var(--primary-color);
+  color: var(--text-light);
+  box-shadow: 0 0 0 0.2rem rgba(0, 123, 255, 0.25);
+}
+
+.form-control::placeholder {
+  color: var(--text-muted);
+}
+
+/* Buttons */
+.btn-default {
+  background-color: var(--card-bg);
+  border-color: var(--border-color);
+  color: var(--text-light);
+}
+
+.btn-default:hover,
+.btn-default:focus {
+  background-color: var(--border-color);
+  border-color: var(--primary-color);
+  color: var(--text-light);
+}
+
+/* Bootstrap's default disabled opacity barely reads against this dark theme - dim explicitly. */
+.btn[disabled],
+.btn.disabled {
+  background-color: var(--card-bg);
+  border-color: var(--border-color);
+  color: var(--text-muted);
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.btn[disabled]:hover,
+.btn.disabled:hover {
+  background-color: var(--card-bg);
+  border-color: var(--border-color);
+}
+
+.btn-primary {
+  background-color: var(--primary-color);
+  border-color: var(--primary-color);
+}
+
+/* Success and warning buttons */
+.btn-success {
+  background-color: #28a745;
+  border-color: #28a745;
+}
+
+.btn-warning {
+  background-color: #fd7e14;
+  border-color: #fd7e14;
+}
+
+.btn-danger {
+  background-color: #dc3545;
+  border-color: #dc3545;
+}
+
+.btn-info {
+  background-color: #17a2b8;
+  border-color: #17a2b8;
+}
+
+/* Panels and wells */
+.panel {
+  background-color: var(--card-bg);
+  border: 1px solid var(--border-color);
+}
+
+.panel-default>.panel-heading {
+  background-color: var(--navbar-bg);
+  border-color: var(--border-color);
+  color: var(--text-light);
+}
+
+.well {
+  background-color: var(--card-bg);
+  border: 1px solid var(--border-color);
+}
+
+/* Modals */
+.modal-content {
+  background-color: var(--card-bg);
+  border: 1px solid var(--border-color);
+}
+
+.modal-header {
+  border-bottom: 1px solid var(--border-color);
+}
+
+.modal-footer {
+  border-top: 1px solid var(--border-color);
+}
+
+.modal-title {
+  color: var(--text-light);
+}
+
+/* List groups (Bootstrap's are white) */
+.list-group-item {
+  background-color: var(--bg-darker);
+  border-color: var(--border-color);
+  color: var(--text-light);
+}
+
+.list-group-item .text-muted {
+  color: var(--text-muted);
+}
+
+/* Close button */
+.close {
+  color: var(--text-light);
+  opacity: 0.8;
+}
+
+.close:hover,
+.close:focus {
+  color: var(--text-light);
+  opacity: 1;
+}
+
+/* Alert messages */
+.alert {
+  padding: 10px 15px;
+  margin-bottom: 10px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+}
+
+.alert-success {
+  color: #d4edda;
+  background-color: #155724;
+  border-color: #c3e6cb;
+}
+
+.alert-danger {
+  color: #f8d7da;
+  background-color: #721c24;
+  border-color: #f5c6cb;
+}
+
+/* Disabled form controls */
+.form-control:disabled,
+fieldset[disabled] .form-control,
+.form-control[readonly] {
+  background-color: var(--bg-darker);
+  border-color: var(--border-color);
+  color: var(--text-muted);
+  opacity: 0.8;
+}
+
+/* Input groups */
+.input-group-btn>.btn {
+  background-color: var(--card-bg);
+  border-color: var(--border-color);
+  color: var(--text-light);
+}
+
+.input-group-btn>.btn:hover {
+  background-color: var(--border-color);
+  border-color: var(--primary-color);
+}
+
+.input-group-btn>.btn {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
+/* Input group addons */
+.input-group-addon {
+  background-color: var(--card-bg);
+  border-color: var(--border-color);
+  color: var(--text-light);
+}
+
+/* Make the input-group button align properly */
+.input-group .form-control {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+/* Additional button group styling */
+.btn-group>.btn {
+  background-color: var(--card-bg);
+  border-color: var(--border-color);
+  color: var(--text-light);
+}
+
+.btn-group>.btn:hover {
+  background-color: var(--border-color);
+  border-color: var(--primary-color);
+}
+
+/* The dark-theme default above otherwise overrides any color variant (equal
+   selector specificity, but it comes later in the cascade) - keep colored
+   buttons colored even inside a .btn-group, e.g. status feedback buttons. */
+.btn-group>.btn-success,
+.btn-group>.btn-success:hover {
+  background-color: #28a745;
+  border-color: #28a745;
+  color: #fff;
+}
+
+.btn-group>.btn-danger,
+.btn-group>.btn-danger:hover {
+  background-color: #dc3545;
+  border-color: #dc3545;
+  color: #fff;
+}
+
+.btn-group>.btn-info,
+.btn-group>.btn-info:hover {
+  background-color: #17a2b8;
+  border-color: #17a2b8;
+  color: #fff;
+}
+
+/* Page header */
+.page-header {
+  border: none;
+  color: var(--text-light);
+  margin-top: 20px;
+  margin-bottom: 30px;
+  padding-bottom: 0;
+}
+
+.page-header h2 {
+  font-weight: 300;
+  letter-spacing: 0.5px;
+  margin: 0;
+  font-size: 32px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.page-header h2 small {
+  font-size: 18px;
+  color: var(--text-muted);
+  font-weight: 300;
+}
+
+/* Container and layout */
+.container-fluid,
+.container {
+  background-color: transparent;
+}
+
+.bg-white,
+.panel-body {
+  background-color: var(--card-bg) !important;
+}
+
+/* Button container sections */
+.text-right,
+.button-container,
+.form-actions,
+.panel-footer {
+  background-color: var(--bg-dark) !important;
+  padding: 30px 15px;
+  border: none;
+  min-height: 52px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+/* Panel footer styling */
+.panel-footer {
+  position: relative;
+}
+
+.panel-footer .alert {
+  margin-bottom: 10px;
+  float: left;
+  max-width: 60%;
+}
+
+.panel-footer .btn-group {
+  float: right;
+}
+
+/* Accordion arrow icons */
+.panel-heading {
+  transition: background-color 0.15s ease;
+}
+
+.panel-heading:hover {
+  background-color: var(--card-bg);
+}
+
+.panel-title {
+  display: flex;
+  align-items: center;
+}
+
+.panel-title > a {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.panel-title::after {
+  content: '\e259'; /* glyphicon-chevron-down */
+  font-family: 'Glyphicons Halflings';
+  font-size: 14px;
+  flex: 0 0 auto;
+  margin-left: 10px;
+  transition: transform 0.2s ease;
+}
+
+.panel-heading:has(> .panel-title > a:not(.collapsed)) .panel-title::after {
+  transform: rotate(180deg);
+}
+
+.hidden {
+  display: none !important;
+}

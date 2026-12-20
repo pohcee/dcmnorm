@@ -1,5 +1,5 @@
 /**
- * 3D pane view helpers (docs/workstation-architecture.md section 6). Pure: no DOM, no
+ * 3D pane view helpers. Pure: no DOM, no
  * viewer globals; MprController's "3d" view and the MPR panel's 3D section use them, test/volume-rendering.test.js
  * exercises them directly.
  *

@@ -423,6 +423,29 @@ test.describe("the layout is set for the main screen only", () => {
     expect(await priorCalls(page)).toBe(0);
   });
 
+  test("and what is on the screen is saved as a protocol: the window that is opened again gets the prior", async ({ page }) => {
+    await lookingUp(page, 1);
+    await set(page, "main");
+    await page.evaluate(() => window.__station.windows["2"].close());
+    await expect.poll(() => page.evaluate(() => window.DV.viewportGrid.controllers.length)).toBe(1);
+    await page.evaluate(() => window.__s.found());
+    await page.waitForTimeout(800);
+    await page.evaluate(() => {
+      const s = window.__s;
+      s.store.save = async (protocol) => ({ ...protocol, id: "p2", version: 1 });
+      s.priors[0].study.arriveTogether(s.priors[0].made.objects.map((o) => o.sop));
+    });
+    await page.evaluate(() => [...document.querySelectorAll("#viewer a[data-action=save]")].at(-1).click());
+    await page.locator("#viewer #hp-save-modal .hp-save-ok").click();
+    await expect.poll(() => page.evaluate(() => (window.__s.session.layout.get().protocol || {}).id)).toBe("p2");
+    expect(await priorCalls(page)).toBe(0);
+    await page.locator("#viewer .surface-bar").getByRole("button", { name: "Open screen" }).click();
+    await surfacePage(page.context(), "2");
+    await near(page, 40);
+    expect(await isPrior(page)).toBe(true);
+    expect(await priorCalls(page)).toBe(1);
+  });
+
   test("the window that waits for a prior that can't be opened now is closed: the host isn't asked again", async ({ page }) => {
     const other = await lookingUp(page, 1);
     await page.evaluate(() => {
@@ -732,6 +755,49 @@ test.describe("a window that the study is hung on is still being opened", () => 
     await open(page, "blocked");
     await isTold(page, ["first-image", "layout-ready"]);
   });
+
+  // Another viewer took one of the windows: this one opens none by itself, also not those that it let go of meanwhile.
+  for (const [what, away, back] of [
+    ["the viewer's element is taken out of the page and put back", () => (window.__home = document.getElementById("viewer").parentNode, window.__el = document.getElementById("viewer")).remove(), () => window.__home.append(window.__el)],
+    ["the page comes back from the browser's cache", () => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })), () => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }))],
+  ]) {
+    test(`none is after another viewer took one and ${what}: the layout is ready, and the screens can be opened`, async ({ page }) => {
+      await ready(page);
+      await addPrior(page, { list: false });
+      await page.evaluate(async () => {
+        const s = window.__s;
+        window.__station.set(["2", "3"]);
+        const protocol = { id: "p1", name: "BESIDE", match: { modalities: ["CT"] }, scope: "personal", enabled: true, auto: false, layout: "1x2", screens: [{ layout: "1x2" }, { layout: "1x1" }, { layout: "1x1" }], panes: [{ study: "current" }, { study: "prior" }, { study: "current", screen: 1 }, { study: "current", screen: 2 }], version: 1 };
+        s.store = { load: async () => [protocol], list: () => [protocol], on: () => () => {}, refresh: async () => {} };
+        await s.begin({ plugins: { protocolStore: s.store } });
+        s.ready = [];
+        s.session.on("layout-ready", (event) => s.ready.push(event));
+        await s.session.layout.applyProtocol("p1");
+      });
+      const three = await surfacePage(page.context(), "3");
+      await expect.poll(async () => (await shownIn(three)).image).toBe(true);
+      await expect(page.locator("#viewer .viewport-pane").nth(1)).toContainText("The prior study has not arrived yet");
+      expect(await page.evaluate(() => window.__s.ready)).toEqual([]);
+      await page.evaluate(() => {
+        window.__station.windows["2"].DVSurface.adopt(window, { studyUid: null, lost() {} });
+      });
+      const bar = page.locator("#viewer .surface-bar");
+      await expect(bar).toContainText("is used by another viewer");
+      await page.evaluate(away);
+      await page.waitForTimeout(600);
+      await page.evaluate(back);
+      await expect(bar).toContainText("are used by another viewer");
+      await page.evaluate(() => {
+        const [prior] = window.__s.priors;
+        prior.list();
+        return prior.study.arriveTogether(prior.made.objects.map((o) => o.sop));
+      });
+      await expect.poll(() => page.evaluate(() => window.__s.ready.length)).toBe(1);
+      await bar.getByRole("button", { name: /Open screens/ }).click();
+      await expect.poll(async () => (await shownIn(three)).image, { timeout: 15000 }).toBe(true);
+      await expect(bar).toBeHidden();
+    });
+  }
 
   for (const [what, end] of Object.entries({
     "the reader closes it": () => window.__station.windows["2"].close(),

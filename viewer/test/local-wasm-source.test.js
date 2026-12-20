@@ -1,5 +1,5 @@
 // WasmSource (src/core/decode/wasm-source.js): the viewer's source actions answered from local files with
-// dcmnorm-wasm, in the shapes render-server answers them (ws/study-service.js), with viewer-core's rules. The decode
+// dcmnorm-wasm, in the shapes that the viewer's decoders take, with viewer-core's rules. The decode
 // worker's logic runs in-process here through the same handler module (decode-worker.js createDecodeHandler) the module
 // worker wraps; the pool, priorities and the texture LRU are the browser's own.
 //
@@ -126,7 +126,7 @@ test("one patient: chosen without asking", async () => {
 
 // ---- actions ------------------------------------------------------------------------------------------------------
 
-test("studies.metadata deep-equals buildStudyMetadata over the same rows (render-server's order: by file name)", async () => {
+test("studies.metadata deep-equals buildStudyMetadata over the same rows (by file name)", async () => {
   const source = await openAlpha();
   const response = await source.wsRequest("studies.metadata", { studyInstanceUID: F.STUDY_A1 });
   const rows = files
@@ -302,7 +302,7 @@ test("studies.mprVolumeTexture: exportVolumeTexture's modality values over the s
   source.close();
 });
 
-test("studies.histogram: render-server's shape over the frame's modality values", async () => {
+test("studies.histogram: one histogram over the frame's modality values", async () => {
   const source = await openAlpha();
   const response = await source.wsRequest("studies.histogram", { studyInstanceUID: F.STUDY_A1, sopInstanceUID: A1("1.1"), frameIndex: 0, binCount: 64 });
   assert.equal(response.histograms.length, 1);
@@ -1197,7 +1197,7 @@ test("colour stacks are counted at RGBA8: the source's estimate and the page's s
   const stack = await source.wsRequest("studies.imageStackTexture", { ...US, maxStackBytes: 16 * 16 * 4 });
   assert.equal(stack.dataBytes.length, 16 * 16 * 4);
   source.close();
-  // The page's planner counts what its source says (render-server's RGB8 otherwise).
+  // The page's planner counts what its source says (RGB8 otherwise).
   const settings = { slabBytes: 4000, minStackBytes: 0 };
   const store = (src) => new ss.StudyStore({ wsReady: true, wsRequest: async () => ({}), ...src }, { headless: true });
   store({ colorTextureBytesPerPixel: 4 });

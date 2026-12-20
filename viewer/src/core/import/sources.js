@@ -1,4 +1,4 @@
-// Where the import engine's files come from (docs/browser-built-ingest.md "Browser modules" > sources.js): a folder
+// Where the import engine's files come from: a folder
 // (FileSystemDirectoryHandle), a File[] with paths, or one archive File (.zip, .tar, .tgz / .tar.gz). Every candidate comes out
 // as `{path, blob}`: a File, a slice of the archive (a stored zip entry), or a File in the OPFS spool (a deflated zip entry, a
 // tar entry: a .tgz has no random access, so its entries are spooled on the single pass).
