@@ -418,7 +418,7 @@ function sayLocalFiles(isLocal) {
 // LayoutState, teardown.surfaces session.windows' SurfaceManager. teardown({ next: true }): another study follows,
 // which has the page's WebGL context, with nothing of this one in it. left: what the teardown of the study before returned,
 // when this is the next one of the same session. isLocal: as of wirePage.
-function startViewer(source, studyUid, { station = null, events = null, askedAt = 0, left = null, isLocal = false } = {}) {
+function startViewer(source, studyUid, { station = null, events = null, askedAt = 0, left = null, isLocal = false, persistence = "browser" } = {}) {
   if (studyUid) openStudyUid = studyUid;
   const laidOut = {};
   laidOut.promise = new Promise((resolve, reject) => Object.assign(laidOut, { resolve, reject }));
@@ -460,9 +460,10 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
     seriesPanel,
   });
   if (events) loadEvents = new DV.LoadEvents({ events, source: studySource, grid: viewportGrid, studyUid: getStudyUid(), askedAt, isFilling: () => !!surfaceManager && surfaceManager.isFilling });
-  // Built-in protocols + the user's own: the host's protocolStore plugin, else localStorage.
+  // Built-in protocols + the user's own: the host's protocolStore plugin, else localStorage (with persistence "none" only
+  // read: what the reader saves is kept for the page).
   const plugins = DV.DcmnormViewer ? DV.DcmnormViewer.plugins() : {};
-  const hangingStore = plugins.protocolStore || DVHangingProtocols.createStore();
+  const hangingStore = plugins.protocolStore || DVHangingProtocols.createStore(persistence === "none" ? { keep: "page" } : {});
   const canOrg = () => (hangingStore.hasOrg || DV.hasPerm("viewer.protocols_org", clientConfig))
     && (!DV.viewerConfig || DV.viewerConfig.allowed("editOrgProtocols"));
   hangingController = new DV.HangingController({

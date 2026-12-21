@@ -180,6 +180,9 @@
   function start(options) {
     var opts = options || {};
     if (current) return Promise.reject(new Error("DcmnormViewer is already started: close() the running session first"));
+    if (opts.persistence !== undefined && opts.persistence !== "browser" && opts.persistence !== "none") {
+      return Promise.reject(new TypeError('DcmnormViewer.start: persistence is "browser" or "none", not ' + JSON.stringify(opts.persistence)));
+    }
     // The study that is open or being opened: { uid, source, shell, teardown, unwire, begun, end }. begun: a promise that
     // settles with `teardown` once the viewer runs, and is rejected when it doesn't come to that; end: rejects `opened`.
     var study = null;
@@ -344,7 +347,7 @@
     }) : null);
     // persistence "none": nothing of a study in the browser's own storage, so no frame indexes there unless the host gives a
     // cache of its own.
-    var frameIndexCache = opts.persistence === "none" && opts.frameIndexCache === undefined ? false : opts.frameIndexCache;
+    var frameIndexCache = opts.persistence === "none" && opts.frameIndexCache == null ? false : opts.frameIndexCache;
     current = { session: session, plugins: plugins, sink: hostSink, identity: identity, frameIndexCache: frameIndexCache || null };
 
     var missing = missingFeatures(root);
@@ -392,7 +395,8 @@
           var leavePage = function () {
             session.close({ ask: false }).then(function () { root.location.reload(); });
           };
-          // The same files are opened on the same page, where the draft of this study is found again.
+          // The same files are opened on the same page, where the draft of this study is found again (unless its drafts go
+          // with the page, persistence "none": then the reader is asked, as without drafts).
           var extensions = DV.viewerExtensions;
           if (!extensions) return leavePage();
           // As openStudy(): the windows on other screens take no input until the study is left or the reader stays,
@@ -436,6 +440,7 @@
         }
         made.teardown = DV.startViewer(got.source, got.studyUid, {
           station: opts.station || null, events: events, askedAt: askedAt, left: left, isLocal: !hosted,
+          persistence: opts.persistence === "none" ? "none" : "browser",
         });
         left = null; // they are the viewer's
         if (!opts.storage) return { studyUid: got.studyUid };

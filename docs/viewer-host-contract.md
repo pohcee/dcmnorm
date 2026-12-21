@@ -87,11 +87,22 @@ session.features             // FEATURES of the package: see Versions
 - `session.opened` resolves when the first snapshot has been laid out, not when pixels have arrived.
 - **`persistence: "none"`** is for a host that keeps nothing of a study on the computer once the session is over. The viewer then
   writes nothing that is of a study or its patient to the page's own storage (localStorage, IndexedDB, OPFS, Cache Storage):
-  no frame-index cache (unless the host gives a `frameIndexCache` of its own), and no draft of its own. The drafts go to the
-  host's sink (§10.2) when it has `saveDraft`; the default sink of local files keeps them in the page's memory, so they last
-  as long as the page. What the viewer keeps of the reader, not of a study, still persists: the name (`dv-identity-name`), the
-  side panel's tab and the protocols' local cache, or the host's `stores` for them. The host's own sink, stores and storage
-  are the host's. Any other value than `"browser"` and `"none"` rejects `mount` with a `TypeError`.
+  - No frame-index cache, unless the host gives a `frameIndexCache` of its own (`false` or `null`: none).
+  - No draft of its own. The drafts go to the host's sink (§10.2) when it has `saveDraft`. The default sink of local files keeps
+    them in the page's memory and says so (`draftsOutlivePage: false`), so they count as nothing kept: while the reader has
+    unsaved work `session.unsaved()` is `true` and `drafted()` `false`, and closing, Open... and another study ask the reader
+    first, as with a sink that keeps no drafts.
+  - A hanging protocol the reader saves (it has words of the study's descriptions) is kept in the page's memory, beside those
+    stored before, which are still read. A host's `protocolStore` is the host's.
+  - What the viewer keeps of the reader, not of a study, still persists: the name (`dv-identity-name`) and the side panel's tab,
+    or the host's `stores` for them.
+  - It is about the browser's storage only. What the reader saves on purpose still goes where it goes: the default sink
+    downloads the objects or writes them to the folder the reader opened, and Save Image, Save Movie and Save as DICOM download.
+    A host that wants no files on the computer either passes `sink: null` (or a sink of its own) and `config.allow` with
+    `save`, `exportImage` and the other saving features off.
+
+  The host's own sink, stores and storage are the host's. Any other value than `"browser"` and `"none"` rejects `mount` (and
+  `DcmnormViewer.start`) with a `TypeError`.
 - The viewer fetches no study data of its own over a storage or a host source: the host reads the bytes (§3.4) and answers the
   source's requests, so headers and credentials of a session are the host's, in its own fetches.
 
@@ -855,7 +866,8 @@ stored nor in a draft that the sink has confirmed nor one that it can take as th
 `lastDraftMaxBytes` a change of a moment ago brings no question, unless the draft is larger than that (it has the objects that are on
 their way, too); without it, it does until its draft is written. Something deleted counts as a change: without a draft that knows of
 it, it would be there again. A measurement on a slide is kept by nothing, nor is any mark in a viewer without a sink: while there is one,
-`unsaved()` is `true` and `drafted()` `false`. The browser's own store takes a last draft as long as the browser's storage can be reached. The host asks only when it is `true`:
+`unsaved()` is `true` and `drafted()` `false`. The same goes for work that is only in the draft of a sink whose `draftsOutlivePage` is
+`false` (its drafts go with the page, as those of `persistence: "none"`, §2). The browser's own store takes a last draft as long as the browser's storage can be reached. The host asks only when it is `true`:
 
 ```js
 addEventListener("beforeunload", (event) => { if (session.unsaved()) event.preventDefault(); });

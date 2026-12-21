@@ -490,10 +490,12 @@ test("defaultSinkFor with persistence \"none\": drafts in this page's memory, ne
       const sink = S.defaultSinkFor(provider, win, { persistence: "none" });
       await sink.saveDraft("1.2.3", { v: 2, users: { "": { parts: {} } } });
       assert.deepEqual(await sink.loadDraft("1.2.3"), { v: 2, users: { "": { parts: {} } } }, sink.kind);
-      assert.ok(sink.lastDraftMaxBytes > 0);
+      assert.equal(sink.lastDraftMaxBytes, 0, "nothing to hand over as the page goes");
+      assert.equal(sink.draftsOutlivePage, false);
       assert.equal(await S.defaultSinkFor(provider, win, { persistence: "none" }).loadDraft("1.2.3"), null, "each sink its own");
     }
     assert.equal(stored.m.size, 0);
+    assert.equal(S.defaultSinkFor(null, win).draftsOutlivePage, true);
     await S.defaultSinkFor(null, win).saveDraft("1.2.3", { v: 2, users: {} });
     assert.equal(stored.m.size, 1, "by default in localStorage");
   } finally {

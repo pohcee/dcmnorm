@@ -786,6 +786,11 @@ export interface StudySink {
    */
   readonly lastDraftMaxBytes?: number;
   /**
+   * `false`: the drafts go with the page (as with mount's `persistence: "none"`), so work only in them counts as unsaved for
+   * `session.unsaved()` and leaving asks. Left out: they outlive it.
+   */
+  readonly draftsOutlivePage?: boolean;
+  /**
    * What became of queued objects. May come before store() has answered, more than once, or for an object of an earlier
    * session; "stored" is the last word. Each new listener is told at once the current state of every object the host still knows for
    * the open study, "stored" included. With it, storage listing a queued object settles nothing: opened again, the study shows

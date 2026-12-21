@@ -61,8 +61,18 @@ export function memoryStorage() {
   };
 }
 
-/** localDrafts over memoryStorage(): the drafts of a session that keeps nothing in the browser (mount's persistence "none"). */
-export const memoryDrafts = () => localDrafts(memoryStorage());
+/**
+ * localDrafts over memoryStorage(): the drafts of a session that keeps nothing in the browser (mount's persistence "none").
+ * They go with the page: `draftsOutlivePage` is false, so work in them counts as lost when the page or the study is left,
+ * and no `last` draft is handed over (lastDraftMaxBytes 0).
+ */
+export function memoryDrafts() {
+  const drafts = localDrafts(memoryStorage());
+  return Object.defineProperties(drafts, {
+    lastDraftMaxBytes: { value: 0, enumerable: true },
+    draftsOutlivePage: { value: false, enumerable: true },
+  });
+}
 
 /**
  * {saveDraft(studyUid, draft, {base, last}), loadDraft(studyUid), lastDraftMaxBytes} over a Storage (default: localStorage, looked up

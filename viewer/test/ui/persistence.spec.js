@@ -54,21 +54,25 @@ const kept = (page) => page.evaluate(async () => {
   return { local, idb: records.join("\n"), opfs: opfs.join("\n"), caches: (await caches.keys()).join("\n") };
 });
 
-async function draw(page, options) {
+// kept: whether the draft outlives the page (by default) or not (persistence "none").
+async function draw(page, options, kept) {
   await hostPage(page);
   await page.evaluate((given) => window.__host.mount(given), options);
   await expectImage(page);
   const { study } = await region(page);
-  // The draft is written now, whatever keeps it.
-  expect(await page.evaluate(() => window.__host.session.drafted())).toBe(true);
-  expect(await page.evaluate(() => window.__host.session.unsaved())).toBe(false);
+  // The draft is written now, whatever keeps it; one that goes with the page keeps nothing past it.
+  expect(await page.evaluate(() => window.__host.session.drafted())).toBe(kept);
+  expect(await page.evaluate(() => window.__host.session.unsaved())).toBe(!kept);
   return study;
 }
 
 test("the browser's own storage keeps the draft, and with persistence \"none\" nothing of the study", async ({ page }) => {
-  const study = await draw(page, {});
+  const study = await draw(page, {}, true);
+  await page.evaluate(() => window.__host.session.hanging.saveCurrentAs({ name: "Mine kept" }));
   const before = await kept(page);
   expect(before.local, "the draft, by default in localStorage").toContain(study);
+  expect(before.local, "a saved protocol, by default in localStorage").toContain("Mine kept");
+  expect(before.idb, "frame indexes, by default in IndexedDB").not.toBe("");
   expect(await page.evaluate(() => window.__host.session.features.includes("persistence"))).toBe(true);
   await page.evaluate(async () => {
     await window.__host.session.close({ ask: false });
@@ -81,12 +85,17 @@ test("the browser's own storage keeps the draft, and with persistence \"none\" n
     }
   });
 
-  const again = await draw(page, { persistence: "none" });
+  // null is no cache either, as false.
+  const again = await draw(page, { persistence: "none", frameIndexCache: null }, false);
   expect(again).toBe(study);
-  // The reader's work stays for the session, in memory.
+  // The reader's work stays while the study is open, in memory.
   expect(await page.evaluate(() => globalThis.DV.studyStore.getMeasurementStore().list().length)).toBe(1);
+  // A protocol the reader saves is there for the page, not in localStorage (it has words of the study's descriptions).
+  const saved = await page.evaluate(() => window.__host.session.hanging.saveCurrentAs({ name: "Mine for now" }));
+  expect(saved).toMatchObject({ name: "Mine for now" });
   await page.evaluate(() => window.__host.session.close({ ask: false }));
   const after = await kept(page);
+  expect(after.local).not.toContain("Mine for now");
   for (const [where, text] of Object.entries(after)) expect(text, where).not.toContain(study);
   expect(after.idb, "no frame indexes").toBe("");
   expect(after.local).not.toContain("dv-draft");
@@ -97,4 +106,31 @@ test("persistence takes \"none\" or \"browser\", and nothing else", async ({ pag
   const mount = (persistence) => page.evaluate((p) => window.__host.mount({ persistence: p }).then(() => "mounted", (e) => `${e.name}: ${e.message}`), persistence);
   expect(await mount("disk")).toMatch(/^TypeError: .*persistence/);
   expect(await mount("browser")).toBe("mounted");
+  await page.evaluate(() => window.__host.session.close({ ask: false }));
+  // The page's own DcmnormViewer.start refuses it as mount does.
+  expect(await page.evaluate(() => globalThis.DV.DcmnormViewer.start({ persistence: "off" }).then(() => "started", (e) => `${e.name}: ${e.message}`)))
+    .toMatch(/^TypeError: .*persistence/);
+});
+
+test("with persistence \"none\" leaving asks, as without drafts: Open..., close(), and the page's end", async ({ page }) => {
+  await draw(page, { persistence: "none" }, false);
+  const question = page.locator("#viewer #extension-ask");
+  // Open... would load the page again: the reader is asked first, and stays.
+  const url = page.url();
+  await page.locator("#viewer #local-btn-open").click();
+  await expect(question).toBeVisible();
+  await expect(page.locator("#viewer #extension-ask-list")).toContainText("kept only while the study is open on this page");
+  await expect(page.locator("#viewer #extension-ask-list")).not.toContainText("A draft keeps");
+  await page.locator("#viewer #extension-ask-stay").click();
+  await expect(question).toBeHidden();
+  expect(page.url()).toBe(url);
+  expect(await page.evaluate(() => globalThis.DV.studyStore.getMeasurementStore().list().length)).toBe(1);
+  // close() asks too, and the reader stays.
+  const closing = page.evaluate(() => window.__host.session.close());
+  await expect(question).toBeVisible();
+  await page.locator("#viewer #extension-ask-stay").click();
+  expect(await closing).toBe(false);
+  // A host's beforeunload question has unsaved() to go by.
+  expect(await page.evaluate(() => window.__host.session.unsaved())).toBe(true);
+  expect(await page.evaluate(() => window.__host.session.close({ ask: false }))).toBe(true);
 });

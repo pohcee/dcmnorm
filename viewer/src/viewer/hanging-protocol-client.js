@@ -6,7 +6,9 @@
  * viewer. The built-ins come from hanging-protocol.js. Blocked or full storage keeps the list for this page only.
  *
  * Global `DVHangingProtocols` (classic script); module.exports for node tests.
- *   createStore({ storage? }) -> { load, refresh, list, save, update, remove, reorder, on }
+ *   createStore({ storage?, keep? }) -> { load, refresh, list, save, update, remove, reorder, on }
+ *   keep: "page" reads the protocols stored before and keeps what changes only in this page's memory (mount's
+ *   persistence "none": a saved protocol has words of the study's descriptions).
  *   load / refresh resolve the list and never reject.
  *   reorder(scope, ids): the whole group's ids in their new order; resolves the new list.
  *   save/update/remove reject with an Error { status, code, message, errors?, protocol? }. errorMessage(err) -> display text.
@@ -38,10 +40,19 @@
   }
 
   const LOCAL_CACHE_KEY = `${CACHE_PREFIX}local`;
+  // What stores with keep "page" wrote, for as long as the page is there.
+  const PAGE_WRITTEN = new Map();
 
   // The store: what a protocol server would do for a personal protocol (id, scope, version, order), in this browser.
   function createLocalStore(opts) {
-    const storage = () => (opts.storage !== undefined ? opts.storage : (typeof localStorage !== "undefined" ? localStorage : null)); // eslint-disable-line no-undef
+    const stored = () => (opts.storage !== undefined ? opts.storage : (typeof localStorage !== "undefined" ? localStorage : null)); // eslint-disable-line no-undef
+    // keep "page": what is written stays in the page's memory (PAGE_WRITTEN), over what the storage had.
+    const written = PAGE_WRITTEN;
+    const inPage = {
+      getItem: (key) => (written.has(key) ? written.get(key) : stored() ? stored().getItem(key) : null),
+      setItem: (key, value) => void written.set(key, String(value)),
+    };
+    const storage = () => (opts.keep === "page" ? inPage : stored());
     const listeners = [];
     let current = null;
     const read = () => {

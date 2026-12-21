@@ -1635,8 +1635,8 @@ digits in components joined by single dots (`^[0-9]+(\.[0-9]+)*$`: no leading, t
 two segments come from the data. An existing file is never overwritten; the one exception is an empty (0-byte) file,
 which is not a DICOM file and is what a failed earlier write can leave.
 
-**Drafts.** (With `persistence: "none"` the drafts of the folder and download sinks are kept in the page's memory instead, and
-last as long as the page.) Work not saved yet is kept in localStorage under `dv-draft-v2:<StudyInstanceUID>` and restored when the same
+**Drafts.** (With `persistence: "none"` the drafts of the folder and download sinks are kept in the page's memory instead:
+they count as nothing kept, so leaving the study or the page asks first, as without drafts.) Work not saved yet is kept in localStorage under `dv-draft-v2:<StudyInstanceUID>` and restored when the same
 study opens again. Each user's work is kept under their own name (`{v: 2, users: {<user key>: {parts, changedAt, gone?,
 previousReport?, downloaded?}}}`, where `<user key>` is the identity's `(id || name).toLowerCase()`: an identity with an
 `id` is kept under its id), so several people can leave unsaved work on one study in the same browser. A draft holds, per

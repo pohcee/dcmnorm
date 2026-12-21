@@ -856,6 +856,9 @@
   const REGISTRATIONS = { key: "registrationStore", off: "storing registrations was switched off" };
   const switchedOff = (list) => list.map((o) => ({ sopInstanceUid: o && o.sopInstanceUid, error: SWITCHED_OFF, kind: o && o.kind }));
   const canDraft = (c) => offered() && !!(c && c.sink && typeof c.sink.saveDraft === "function" && typeof c.sink.loadDraft === "function");
+  // A draft that is there after the page and the study are left: not of a sink whose drafts go with the page
+  // (draftsOutlivePage: false, the memory drafts of persistence "none"). Work only in such a draft is lost by leaving.
+  const keepsDraft = (c) => canDraft(c) && c.sink.draftsOutlivePage !== false;
 
   function draftProblem(c, error, clearing) {
     const code = error && error.code;
@@ -1530,7 +1533,7 @@
     if (c && canDraft(c) && (c.draftTimer || (pending(c) && !c.writing))) writeDraft(c);
     for (const [one, snap] of closing) if (!one.writing) writeLast(one, snap);
     const all = [...(c ? [c] : []), ...closing.keys()].map((one) => ({ one, upTo: one.asked, chain: one.draftChain }));
-    const none = (!!c && !canDraft(c) && !!unsavedText()) || keptNowhere().length > 0;
+    const none = (!!c && !keepsDraft(c) && !!unsavedText()) || keptNowhere().length > 0;
     await Promise.all(all.map(({ chain }) => chain));
     return !none && all.every(({ one, upTo }) => one.written >= upTo);
   }
@@ -2626,7 +2629,7 @@
     const st = state();
     const unknown = unknownOf([...parts.values()]);
     const n = totalOf(st.dirty) - unknown.length;
-    const lost = !canDraft(c) || c.newerDraft || c.unavailableShown || !!(c.lastError && c.lastError.kind === "draft") || c.unanswered.size > 0 || (!!st.dirty.objects && loose(c).length > 0);
+    const lost = !keepsDraft(c) || c.newerDraft || c.unavailableShown || !!(c.lastError && c.lastError.kind === "draft") || c.unanswered.size > 0 || (!!st.dirty.objects && loose(c).length > 0);
     const said = [];
     if (c.saving || c.sending.size) said.push("Your work is being saved.");
     else if (n && (lost || !onlyLost)) {
@@ -2634,7 +2637,9 @@
       const error = c.lastError && c.lastError.kind === "draft" ? c.lastError.error : null;
       const gone = error && error.code === "DV_DRAFT_TIMEOUT"
         ? `The draft store hasn't answered: leaving may lose ${it}.`
-        : `Leaving loses ${it}: no draft can be kept.`;
+        : canDraft(c) && !keepsDraft(c)
+          ? `Leaving loses ${it}: unsaved work is kept only while the study is open on this page.`
+          : `Leaving loses ${it}: no draft can be kept.`;
       said.push(`${plural(n, "change")} ${n === 1 ? "isn't" : "aren't"} saved. ${lost ? gone : `A draft keeps ${it} for the next time the study is opened.`}`);
     }
     if (unknown.length) said.push(`What changed in your ${unknown.map(({ part }) => workOf(part)).join(" and ")} can't be worked out: leaving loses it, as it can't be saved or kept as a draft.`);
