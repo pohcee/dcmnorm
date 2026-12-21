@@ -72,3 +72,30 @@ test("a series refused as a stack and as a volume stays so when its study is rea
   assert.deepEqual([series.stackEligible, series.parallelStack], asMade, "other content may well do");
   store.close();
 }));
+
+test("a thumbnail still queued when its study is read again is made all the same", (t) => withDocument(async () => {
+  const { source, store } = made();
+  const metadata = source.wsRequest;
+  const asked = [];
+  source.wsRequest = async (kind, payload) => {
+    if (kind !== "studies.render") return metadata(kind, payload);
+    asked.push(payload.sopInstanceUID);
+    return { dataBytes: new Uint8Array([1, 2, 3]), mimeType: "image/jpeg" };
+  };
+  t.mock.method(URL, "createObjectURL", () => "blob:thumbnail");
+  t.mock.method(URL, "revokeObjectURL", () => {});
+  store.headless = true; // nothing is fetched ahead
+  const entry = await store.getOrLoadStudy(STUDY);
+  store.headless = false;
+  source.wsReady = false; // the thumbnail waits in the queue
+  const [series] = entry.seriesList;
+  const thumbnail = store.loadThumbnail(entry, series);
+  assert.equal(store.queue.length, 1);
+  await store.reloadStudyMetadata(STUDY); // as a series' arrival does
+  source.wsReady = true;
+  await store.runQueue();
+  const outcome = await Promise.race([thumbnail, new Promise((resolve) => setTimeout(() => resolve("never settled"), 1000))]);
+  assert.deepEqual(outcome, { imageSrc: "blob:thumbnail", mimeType: "image/jpeg" });
+  assert.deepEqual(asked, ["8.1"]);
+  store.close();
+}));
