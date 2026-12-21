@@ -67,7 +67,7 @@ import { createRegistrar, registrationRequest, registrationSeries } from "./regi
 import { checkSide } from "./registration-side.js";
 import { createTextureLru } from "./texture-lru.js";
 import { chooseRoute } from "./frame-route.js";
-import { assembleStack, frameValuesAt, stackMeta, withAskedWindow } from "./frame-texture.js";
+import { assembleInTurns, frameValuesAt, stackMeta, withAskedWindow } from "./frame-texture.js";
 import { asRgba, bySopFile, coded, fitDimensionsToViewport, frameCountOf, frameMessage, headerFiles, layerValues, renderMessage, renderOptions, sharedStored, storedLayerOf, storedLayers, wireFile } from "./frame-jobs.js";
 import { DEFAULT_MAX_VOLUME_BYTES, checkVolumeBytes, checkVolumeImages, volumeTexture } from "./volume-texture.js";
 import { WORKERS_UNAVAILABLE } from "../../errors.js";
@@ -865,9 +865,10 @@ export class WasmStudySource {
     const out = cached || (await produce());
     if (!cached && key !== null) this._lru.set(key, out, out.dataParts ? out.dataParts.reduce((n, part) => n + part.length, 0) : (out.dataBytes && out.dataBytes.length) || 0);
     const { dataParts, ...rest } = out;
+    // Copied in turns: a volume's copy in one task would hold the page.
     let dataBytes;
-    if (dataParts) dataBytes = assembleStack(dataParts.map((part) => ({ dataBytes: part })));
-    else dataBytes = out.texture && out.texture.compression === "none" ? out.dataBytes.slice() : out.dataBytes;
+    if (dataParts) dataBytes = await assembleInTurns(dataParts);
+    else dataBytes = out.texture && out.texture.compression === "none" ? await assembleInTurns([out.dataBytes]) : out.dataBytes;
     return { ...rest, texture: { ...out.texture }, dataBytes };
   }
 
@@ -1129,7 +1130,7 @@ export class WasmStudySource {
     const rescales = stored.map(({ slope, intercept }) => ({ slope, intercept }));
     if (sharedStored(stored)) return { texture: stackMeta(results, { values, frameIndices, window, rescales }), dataParts: parts() };
     // Layers whose rescale or sample format (uint16 / int16) differs: packed by the worker with the export's rule.
-    const samples = assembleStack(results);
+    const samples = await assembleInTurns(results.map((r) => r.dataBytes));
     const packed = await this._job(entry, "stackPack", { samples, layers: storedLayers(stored, results[0].width, results[0].height), contentKind: "framestack" }, { transfer: [samples.buffer] });
     const texture = stackMeta(results, { values, frameIndices, window, rescales, packed: packed.texture });
     return { texture, dataBytes: packed.dataBytes };

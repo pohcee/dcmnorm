@@ -208,6 +208,35 @@ export function assembleStack(results) {
   return out;
 }
 
+// How much assembleInTurns copies in one task (bytes): a whole volume is hundreds of MB, and one copy of it would hold the
+// page for tens of milliseconds.
+export const ASSEMBLE_TURN_BYTES = 16 * 1024 * 1024;
+
+/**
+ * assembleStack's buffer of `parts` (Uint8Arrays), copied ASSEMBLE_TURN_BYTES at a time with the page's turn between two
+ * copies (a task each). Small ones are copied at once.
+ */
+export async function assembleInTurns(parts, { turnBytes = ASSEMBLE_TURN_BYTES } = {}) {
+  const total = parts.reduce((n, part) => n + part.byteLength, 0);
+  const out = new Uint8Array(total);
+  let at = 0;
+  let inTurn = 0;
+  for (const part of parts) {
+    for (let from = 0; from < part.byteLength;) {
+      if (inTurn >= turnBytes) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        inTurn = 0;
+      }
+      const length = Math.min(part.byteLength - from, turnBytes - inTurn);
+      out.set(from === 0 && length === part.byteLength ? part : part.subarray(from, from + length), at);
+      at += length;
+      from += length;
+      inTurn += length;
+    }
+  }
+  return out;
+}
+
 /**
  * TextureMeta (contentKind "framestack") for same-sized layers (assembleStack's buffer), as
  * pack_dicom_frame_stack_texture gives it: the stack's window is `window`, else the first layer's VOI, else the span
