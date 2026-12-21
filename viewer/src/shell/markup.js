@@ -269,6 +269,7 @@ export const MARKUP = `
             <li><a href="#" data-layout="2x2">2 x 2</a></li>
             <li><a href="#" data-layout="2x4">2 x 4</a></li>
             <li><a href="#" data-layout="3x3">3 x 3</a></li>
+            <li><a href="#" data-layout="4x4">4 x 4</a></li>
           </ul>
         </div>
         <!-- Hanging protocols (src/viewer/hanging-controller.js fills the menu). -->

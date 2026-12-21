@@ -201,11 +201,11 @@ const HP_MONTH_WORDS = new Set([
 // Rules match any word by substring, so these would match nearly anything ("with" also matches "without").
 const HP_FILLER_WORDS = new Set(["with", "and", "the", "for", "without"]);
 const HP_SAVED_DESCRIPTION_WORDS = 4;
-// Per screen (the largest layout, 3x3); a protocol holds at most HP_MAX_TOTAL_PANES, every screen (at most 4) full.
+// Per screen (the largest layout, 4x4); a protocol holds at most HP_MAX_TOTAL_PANES in all (four full 3x3 screens).
 // The old 14 came from WebGL alone (one context per pane, ~16 per browser process: 9 + 9 lost the 2 oldest). Since
 // a window's panes share one context, so a station shows up to 36; with one context per pane again (?gpuShared=0, or a
 // shared context that failed to start) fitToStation is given HP_MAX_PANES_PER_PANE_CONTEXTS (hpStationPaneLimit).
-const HP_MAX_PANES = 9;
+const HP_MAX_PANES = 16;
 const HP_MAX_TOTAL_PANES = 36;
 const HP_MAX_PANES_PER_PANE_CONTEXTS = 14;
 
@@ -215,7 +215,7 @@ function hpStationPaneLimit(sharedContexts = true) {
 }
 const HP_LAYOUT_BY_PANE_COUNT = { 1: "1x1", 2: "1x2", 3: "1x3", 4: "2x2", 8: "2x4" };
 // ViewportGrid's layouts as [rows, columns], in the order "the smallest layout holding n panes" tries them (2x2 before 1x4).
-const HP_LAYOUT_SHAPES = { "1x1": [1, 1], "1x2": [1, 2], "1x3": [1, 3], "2x2": [2, 2], "1x4": [1, 4], "2x4": [2, 4], "3x3": [3, 3] };
+const HP_LAYOUT_SHAPES = { "1x1": [1, 1], "1x2": [1, 2], "1x3": [1, 3], "2x2": [2, 2], "1x4": [1, 4], "2x4": [2, 4], "3x3": [3, 3], "4x4": [4, 4] };
 
 const hpText = (value) => String(Array.isArray(value) ? value.join(" ") : value == null ? "" : value).trim();
 
@@ -431,7 +431,8 @@ const hpLayoutCells = (layout) => hpLayoutShape(layout)[0] * hpLayoutShape(layou
 const hpLayoutOfShape = (rows, columns) => Object.keys(HP_LAYOUT_SHAPES)
   .find((name) => HP_LAYOUT_SHAPES[name][0] === rows && HP_LAYOUT_SHAPES[name][1] === columns) || null;
 // The smallest known layout holding count panes; the largest when none does.
-const hpSmallestLayout = (count) => Object.keys(HP_LAYOUT_SHAPES).find((name) => hpLayoutCells(name) >= count) || "3x3";
+const HP_LARGEST_LAYOUT = "4x4";
+const hpSmallestLayout = (count) => Object.keys(HP_LAYOUT_SHAPES).find((name) => hpLayoutCells(name) >= count) || HP_LARGEST_LAYOUT;
 const hpIsPriorPane = (pane) => !!pane && pane.study === "prior";
 // A pane that says which series it wants, rather than only following another pane.
 const HP_PLACEMENT_MEMBERS = new Set(["study", "sameAsPane", "screen", "display"]);
@@ -457,7 +458,7 @@ function hpDropPanes(indexes, panes, keep) {
 
 // A section of the smallest layout holding the panes, in order; its cells after them stay empty.
 function hpSectionInOrder(indexes, panes) {
-  const kept = hpDropPanes(indexes, panes, hpLayoutCells("3x3"));
+  const kept = hpDropPanes(indexes, panes, hpLayoutCells(HP_LARGEST_LAYOUT));
   const layout = hpSmallestLayout(kept.length);
   return { layout, cells: Array.from({ length: hpLayoutCells(layout) }, (_, k) => (k < kept.length ? kept[k] : null)) };
 }
@@ -1364,7 +1365,7 @@ function buildProtocolFromPanes({ name, study, panes, layout, link, scope, scree
     auto: true,
     match,
     layout: multiScreen ? savedScreens[0].layout
-      : layout || (savedScreens[0] && savedScreens[0].layout) || HP_LAYOUT_BY_PANE_COUNT[selectors.length] || "3x3",
+      : layout || (savedScreens[0] && savedScreens[0].layout) || HP_LAYOUT_BY_PANE_COUNT[selectors.length] || (selectors.length > hpLayoutCells("3x3") ? HP_LARGEST_LAYOUT : "3x3"),
     link: !!link,
     panes: selectors,
   };

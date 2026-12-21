@@ -804,6 +804,25 @@ test("validate accepts every built-in and a layout saved from the screen, and na
   }
 });
 
+test("4x4: a layout of the grid and of a protocol, which keeps sixteen panes saved from one screen", () => {
+  assert.equal(ViewportGrid.PANE_COUNT_BY_LAYOUT["4x4"], 16);
+  assert.deepEqual(HP.HP_LAYOUT_SHAPES["4x4"], [4, 4]);
+  assert.equal(HP.HP_MAX_PANES, 16, "a screen holds the largest layout");
+  // Every layout of the grid is one that a protocol may name, and the other way round.
+  assert.deepEqual(Object.keys(ViewportGrid.PANE_COUNT_BY_LAYOUT).sort(), Object.keys(HP.HP_LAYOUT_SHAPES).sort());
+  for (const [name, [rows, cols]] of Object.entries(HP.HP_LAYOUT_SHAPES)) assert.equal(ViewportGrid.PANE_COUNT_BY_LAYOUT[name], rows * cols, name);
+  const series = { modality: "CT", seriesDescription: "AXIAL" };
+  const panes = Array.from({ length: 17 }, () => ({ study: "current", series }));
+  const saved = HP.buildProtocolFromPanes({ name: "Sixteen", study: { modalities: ["CT"] }, panes });
+  assert.equal(saved.layout, "4x4");
+  assert.equal(saved.panes.length, 16, "the 17th is past the largest layout");
+  assert.deepEqual(H.validate(saved), { valid: true, errors: [] });
+  const good = { name: "P", scope: "org", layout: "4x4", match: {}, panes: [{ study: "current" }] };
+  assert.deepEqual(H.validate(good).errors, []);
+  assert.deepEqual(H.validate({ ...good, screens: [{ layout: "4x4" }, { layout: "4x4" }] }).errors, []);
+  assert.equal(H.validate({ ...good, layout: "4x5" }).valid, false);
+});
+
 test("describe says what a protocol is for and what it hangs", () => {
   const of = (id) => H.describe(HP.BUILTIN_PROTOCOLS.find((p) => p.id === `builtin:${id}`));
   assert.equal(of("ct"), "CT, PT: 1x2; the main series, the prior's series like pane 1");

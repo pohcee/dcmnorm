@@ -1468,6 +1468,11 @@ body {
   grid-template-rows: repeat(3, 1fr);
 }
 
+.viewport-grid-4x4 {
+  grid-template-columns: repeat(4, 1fr);
+  grid-template-rows: repeat(4, 1fr);
+}
+
 /* Back-to-back panes (ViewportGrid.paneJoins): two images aligned towards each other (the chest walls of
    a right and a left view) meet without the gutter - each pane reaches 1px into the 2px gap on the joined side.
    Every other gap, and so every other layout, is unchanged; the active ring (::after, inset 0) moves with the

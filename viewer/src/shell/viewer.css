@@ -2790,6 +2790,7 @@
 .dv-viewer:not(#_) .viewport-grid-2x2 { grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; }
 .dv-viewer:not(#_) .viewport-grid-2x4 { grid-template-columns: repeat(4, 1fr); grid-template-rows: 1fr 1fr; }
 .dv-viewer:not(#_) .viewport-grid-3x3 { grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 1fr); }
+.dv-viewer:not(#_) .viewport-grid-4x4 { grid-template-columns: repeat(4, 1fr); grid-template-rows: repeat(4, 1fr); }
 .dv-viewer:not(#_) .viewport-grid > .viewport-pane.pane-join-right { margin-right: -1px; }
 .dv-viewer:not(#_) .viewport-grid > .viewport-pane.pane-join-left { margin-left: -1px; }
 .dv-viewer:not(#_) .viewport-grid > .viewport-pane.pane-join-bottom { margin-bottom: -1px; }

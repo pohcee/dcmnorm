@@ -739,7 +739,7 @@ class HangingController {
 
   // The open study is on a pane of the main window, at least one, after its panes became other ones without anybody
   // choosing their contents: the screens changed, a window closed, another layout was chosen. An empty pane takes it,
-  // else the last one that the reader did not fill, else one pane more than the layout has (with nine: the last).
+  // else the last one that the reader did not fill, else one pane more than the layout has (with sixteen: the last).
   keepCurrent() {
     const { grid, entry } = this;
     if (this._closed || !entry || !entry.seriesList.length) return;

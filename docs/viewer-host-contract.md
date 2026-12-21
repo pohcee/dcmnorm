@@ -101,7 +101,7 @@ session.features             // FEATURES of the package: see Versions
   `view.state(pane)` is of any pane, and the form of a kept view is part of the contract. The load events have `series` and `bytes`. For a page of the host's own that opens
   files of the reader's or is on a disc: `branding.start`, `branding.helpUrl: null`, `disc`, and other names for the files of
   the build for such a page ([docs/viewer.md](viewer.md#the-package)). `session.save()` (§10.1) is for a host with a step of its
-  own that finishes the study. An instance's `title` and `order` (§3.1) are for the documents window.
+  own that finishes the study. An instance's `title` and `order` (§3.1) are for the documents window. The 4x4 layout came.
 
   Packages that all say "1.1" may have more or less of this. **`FEATURES`**, a list of names that `index.js` exports, the global
   `DcmnormViewer` has and `session.features` is, says which parts there are. A name is never taken away or given another
@@ -120,6 +120,7 @@ session.features             // FEATURES of the package: see Versions
   | `disc` | `disc`, and the `data-styles`, `data-wasm` and `data-pdf` of the script for a page opened from disk |
   | `save` | `session.save()` (§10.1) |
   | `document-titles` | `title` and `order` of an instance (§3.1) |
+  | `layout-4x4` | the 4x4 layout: of `session.layout` (§8, a viewer without it gives 3x3 for 4 rows and 4 columns) and of a protocol's `layout` and `screens` (§9.2) |
 - 1.0: never published. Everything not listed under 1.1 was already in it.
 
 ## 3. Storage

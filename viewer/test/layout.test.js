@@ -9,7 +9,7 @@ const { SessionEvents } = require("../src/viewer/session-events.js");
 // session.layout (docs/viewer-host-contract.md section 8) over a grid, a hanging and windows of the test's own; in the
 // page it is test/ui/layout.spec.js.
 
-const GRIDS = { "1x1": 1, "1x2": 2, "1x3": 3, "1x4": 4, "2x2": 4, "2x4": 8, "3x3": 9 };
+const GRIDS = { "1x1": 1, "1x2": 2, "1x3": 3, "1x4": 4, "2x2": 4, "2x4": 8, "3x3": 9, "4x4": 16 };
 Object.assign(DV, {
   ViewportKinds,
   ViewportGrid: { MAIN_SURFACE: "main", PANE_COUNT_BY_LAYOUT: GRIDS },
@@ -143,8 +143,8 @@ function made({ refuse = [] } = {}) {
 test("the smallest grid that holds what was asked", () => {
   const grid = (rows, cols) => LayoutState.gridFor(rows, cols, Object.keys(GRIDS));
   assert.deepEqual(
-    [[1, 1], [1, 2], [2, 1], [1, 5], [2, 3], [3, 1], [3, 3], [4, 4], [0, 0]].map(([r, c]) => grid(r, c)),
-    ["1x1", "1x2", "2x2", "3x3", "2x4", "3x3", "3x3", "3x3", "1x1"],
+    [[1, 1], [1, 2], [2, 1], [1, 5], [2, 3], [3, 1], [3, 3], [3, 4], [4, 1], [4, 4], [5, 5], [0, 0]].map(([r, c]) => grid(r, c)),
+    ["1x1", "1x2", "2x2", "4x4", "2x4", "3x3", "3x3", "4x4", "4x4", "4x4", "4x4", "1x1"],
   );
 });
 

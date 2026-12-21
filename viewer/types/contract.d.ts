@@ -677,7 +677,7 @@ export interface Identity {
 
 export type ProtocolScope = "builtin" | "org" | "personal";
 /** Rows x columns. */
-export type ProtocolLayout = "1x1" | "1x2" | "1x3" | "2x2" | "1x4" | "2x4" | "3x3";
+export type ProtocolLayout = "1x1" | "1x2" | "1x3" | "2x2" | "1x4" | "2x4" | "3x3" | "4x4";
 export type Plane = "axial" | "coronal" | "sagittal";
 
 /** Rules only: never UIDs, dates or patient data. `validate` (dcmnorm-viewer/hanging) checks one. */

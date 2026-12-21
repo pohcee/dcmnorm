@@ -1,5 +1,5 @@
 /**
- * ViewportGrid - manages the 1x1/1x2/1x3/1x4/2x2/2x4/3x3 layout of ViewportController panes,
+ * ViewportGrid - manages the 1x1/1x2/1x3/1x4/2x2/2x4/3x3/4x4 layout of ViewportController panes,
  * coordinating them against the shared StudyStore/SeriesPanel:
  *  - creates/destroys ViewportControllers as the layout changes, preserving pane 0's
  *    content across a resize (it's never destroyed, only additional panes are added
@@ -29,7 +29,7 @@
  */
 (function (DV, $) {
 class ViewportGrid {
-  static PANE_COUNT_BY_LAYOUT = { "1x1": 1, "1x2": 2, "1x3": 3, "1x4": 4, "2x2": 4, "2x4": 8, "3x3": 9 };
+  static PANE_COUNT_BY_LAYOUT = { "1x1": 1, "1x2": 2, "1x3": 3, "1x4": 4, "2x2": 4, "2x4": 8, "3x3": 9, "4x4": 16 };
   static MAIN_SURFACE = "main";
 
   constructor({ container, template, studyStore, source, seriesPanel, onActiveControllerChanged }) {
