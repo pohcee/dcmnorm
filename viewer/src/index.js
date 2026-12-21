@@ -48,7 +48,7 @@ export const CONTRACT = "1.1";
  * What this viewer has of the optional things that a minor version of the contract doesn't tell apart
  * (docs/viewer-host-contract.md "Versions"). A name that is here once stays, with its meaning, for the major version.
  */
-export const FEATURES = Object.freeze(["draft-base", "kept-fusion", "shown-values", "pane-state", "annotation-links", "work-events", "start-screen", "disc", "save", "document-titles", "layout-4x4"]);
+export const FEATURES = Object.freeze(["draft-base", "kept-fusion", "shown-values", "pane-state", "annotation-links", "work-events", "start-screen", "disc", "save", "document-titles", "layout-4x4", "persistence"]);
 const STYLES = new URL("./shell/viewer.css", import.meta.url).href;
 const DV = (globalThis.DV = globalThis.DV || {});
 
@@ -62,7 +62,11 @@ function coded(code, message) {
   return Object.assign(new Error(message), { code });
 }
 
+const PERSISTENCE = ["browser", "none"];
+
 function checkOptions(options) {
+  if (options.persistence !== undefined && !PERSISTENCE.includes(options.persistence))
+    throw new TypeError(`persistence is "browser" or "none", not ${JSON.stringify(options.persistence)}`);
   const { storage } = options;
   if (!storage) return;
   if (options.provider || options.source) throw new TypeError("mount takes one of storage, provider and source");

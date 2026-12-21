@@ -38,7 +38,9 @@
 //               sink, stores, plugins or extensions of a host the viewer says nothing of local files and uploads, and shows
 //               the project's version and links only for `links: true`.
 //     frameIndexCache  passed to DVStudySource.wasm: a FrameIndexCache (src/core/index/frame-index-cache.js), or false
-//               (no frame-index cache); default: the IndexedDB one.
+//               (no frame-index cache); default: the IndexedDB one, none with persistence "none".
+//     persistence  "browser" (default) or "none": nothing of a study goes to the page's own storage (no frame-index cache
+//               unless the host gives one, the default sink's drafts in memory). A host's sink and stores are the host's.
 //     onOpen    what "Open..." in the top bar does; null: there is no such button, and so it is without one over a storage.
 //     renew     called by openStudy() for mount: the page has nothing of the old study any more, and the markup is to be
 //               made anew.
@@ -340,7 +342,10 @@
     var identity = plugins.identity || (root.DVIdentity ? root.DVIdentity.local(function () {
       return DV.viewerConfig ? DV.viewerConfig.storage() : root.localStorage;
     }) : null);
-    current = { session: session, plugins: plugins, sink: hostSink, identity: identity, frameIndexCache: opts.frameIndexCache || null };
+    // persistence "none": nothing of a study in the browser's own storage, so no frame indexes there unless the host gives a
+    // cache of its own.
+    var frameIndexCache = opts.persistence === "none" && opts.frameIndexCache === undefined ? false : opts.frameIndexCache;
+    current = { session: session, plugins: plugins, sink: hostSink, identity: identity, frameIndexCache: frameIndexCache || null };
 
     var missing = missingFeatures(root);
     if (missing.length) {
@@ -375,7 +380,7 @@
         source: made.source,
         keepsErrors: !!opts.storage,
         studyUid: made.uid,
-        frameIndexCache: opts.frameIndexCache,
+        frameIndexCache: frameIndexCache,
         wholeReadMaxBytes: opts.wholeReadMaxBytes,
         disc: opts.disc,
         // A host's source that it made itself has ended with the failure.
@@ -422,7 +427,7 @@
           throw abortError();
         }
         if (opts.sink === undefined && got.provider && root.DVSinks && current && current.session === session) {
-          current.sink = root.DVSinks.defaultSinkFor(got.provider, root);
+          current.sink = root.DVSinks.defaultSinkFor(got.provider, root, { persistence: opts.persistence });
         }
         if (!opts.storage) {
           // The study is known only now: what `ms` counts from is never before the event.

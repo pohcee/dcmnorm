@@ -46,6 +46,24 @@ function resolve(storage) {
   }
 }
 
+/** A Storage of this page's memory: gone with the page, never in the browser's storage. */
+export function memoryStorage() {
+  const kept = new Map();
+  return {
+    getItem: (key) => (kept.has(key) ? kept.get(key) : null),
+    setItem: (key, value) => void kept.set(String(key), String(value)),
+    removeItem: (key) => void kept.delete(String(key)),
+    clear: () => kept.clear(),
+    key: (n) => [...kept.keys()][n] ?? null,
+    get length() {
+      return kept.size;
+    },
+  };
+}
+
+/** localDrafts over memoryStorage(): the drafts of a session that keeps nothing in the browser (mount's persistence "none"). */
+export const memoryDrafts = () => localDrafts(memoryStorage());
+
 /**
  * {saveDraft(studyUid, draft, {base, last}), loadDraft(studyUid), lastDraftMaxBytes} over a Storage (default: localStorage, looked up
  * on use), the draft part of a sink (types/contract.d.ts StudySink). saveDraft(uid, null) removes; without `base` it replaces

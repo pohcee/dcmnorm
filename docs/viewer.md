@@ -93,6 +93,7 @@ const session = await mount(document.querySelector("#viewer"), {
   disc,          // { label?, script? }: of a page on a patient disc (see "A page on a disc" below)
   frameIndexCache,    // the built-in local source's frame-index cache: a FrameIndexCache, or false for none (default: IndexedDB)
   wholeReadMaxBytes,  // the largest file the built-in local source reads whole (default 1 GiB; see below)
+  persistence,        // "browser" (default) or "none": nothing of a study in the browser's storage (docs/viewer-host-contract.md section 2)
 });
 await session.opened;   // { studyUid } once a study is open (of a storage: once it is laid out, images may still be missing)
 session.on("closed", ({ reason }) => {});  // the element is empty: "closed" (by close()), or why the storage took the study back
@@ -1634,7 +1635,8 @@ digits in components joined by single dots (`^[0-9]+(\.[0-9]+)*$`: no leading, t
 two segments come from the data. An existing file is never overwritten; the one exception is an empty (0-byte) file,
 which is not a DICOM file and is what a failed earlier write can leave.
 
-**Drafts.** Work not saved yet is kept in localStorage under `dv-draft-v2:<StudyInstanceUID>` and restored when the same
+**Drafts.** (With `persistence: "none"` the drafts of the folder and download sinks are kept in the page's memory instead, and
+last as long as the page.) Work not saved yet is kept in localStorage under `dv-draft-v2:<StudyInstanceUID>` and restored when the same
 study opens again. Each user's work is kept under their own name (`{v: 2, users: {<user key>: {parts, changedAt, gone?,
 previousReport?, downloaded?}}}`, where `<user key>` is the identity's `(id || name).toLowerCase()`: an identity with an
 `id` is kept under its id), so several people can leave unsaved work on one study in the same browser. A draft holds, per
