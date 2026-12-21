@@ -111,7 +111,8 @@ session.features             // FEATURES of the package: see Versions
   brand's name is not shown; the logo is, small at the row's start, only when `branding.logoUrl` is given. Save is the row's
   one save control: the toolbar's Save as DICOM is its menu's "Save this image to the study". What doesn't fit on the row goes
   into More tools first, as it does with the top bar; a row that is too narrow for the patient's details and the core tools
-  gives the details a row of their own. `"full"` (the default) is the viewer as before. Any other value rejects `mount` with
+  gives the details a row of their own. The start screen (no study open, or one that couldn't be opened) begins under the
+  row, so Help and Open... stay usable there. `"full"` (the default) is the viewer as before. Any other value rejects `mount` with
   a `TypeError`.
 - **`session.statusSlot()`** gives the host an element at the right end of the status bar's row, for its own controls (the
   next study, what is left to read ...) instead of a bar of its own below the viewer. The status bar is always one thin row
@@ -534,7 +535,8 @@ session.on("windows-closed", ({ reason, screen }) => {});   // "reader" (screen:
   (closing the owner already does, rule 5) and the bar doesn't say a screen was closed; the next study of the session opens
   them again. `windows-closed` tells the host, which closes its own companion windows, and the owner's page if it wants to.
   A study that opens, and a window of the set that the reader brings up, bring the others up too (`focusAll`, with the one
-  the reader brought up last); the focusing that causes brings nothing up again. Without it windows close one at a time,
+  the reader brought up last); the focusing that causes brings nothing up again, and neither does a window that gets the
+  focus while a series is dragged onto it from another window. Without it windows close one at a time,
   with the bar, as before.
 - A screen is called "Screen 2", "Screen 3" ... by its place among the host's screens: a reader never sees the host's id of
   a screen or the name of its window. A window the browser blocked is named in the bar ("Screen 3 couldn't open: allow
@@ -554,7 +556,8 @@ The host places windows and remembers the station. The viewer decides what is in
    says which studies are (§3 `related`), and a pane whose study has another ID, birth date or name than the open one
    shows them; for files their Patient ID, its issuer and the birth date are compared.
 2. A surface blanks itself within 1 s when the owner is gone or shows another study.
-3. Changing the study blanks all surfaces **before** the next study's first image is drawn in any window.
+3. Changing the study blanks all surfaces and the viewer's own window, each seen on its screen (a frame drawn), **before**
+   anything of the next study is drawn in any window.
 4. Every window that the viewer opens shows which patient it is: name, ID and date of birth, whatever the host's settings. The
    owner's own page always shows the name; a host whose `patientBar` (§9) leaves out the ID or the date of birth shows them
    itself, beside the viewer.
@@ -572,7 +575,8 @@ session.openStudy(studyUid: string, options?: { ask?: boolean }): Promise<boolea
   session, its sink, stores, extensions, listeners and windows stay; the host isn't asked again for windows that are there.
 - It MUST release the previous study's handles, textures and workers' memory, and obey rule 3. The workers and the WebGL
   context themselves may stay, with nothing of that study in them. Nothing of the next study is drawn, in any window,
-  before every window is seen to be blank (one that isn't within 1 s is closed) and before the listeners of
+  before every window, the viewer's own included, is seen to be blank (one on another screen that isn't within 1 s is
+  closed) and before the listeners of
   `study-opening` were called, so a host that shows something of the study beside the viewer takes it away there. What the
   previous study's storage, files or decoders still answer changes nothing.
 - It asks first what `close()` asks (§9.3 `before("change-study")`, §10.1: work that no draft can keep), and resolves with false

@@ -202,8 +202,9 @@ try {
   images, findings and the report (as a draft, if it isn't saved), priors, fusion and registrations, a playing movie,
   open dialogs and menus, the documents window, and everything that was being read or decoded. Nothing that answers later
   changes anything.
-- **In between nothing is shown.** The next study is drawn only after every window was seen to be blank; one that can't
-  show that within a second is closed. The host's listeners of `"study-opening"` have been called before, too.
+- **In between nothing is shown.** The next study is drawn only after every window, the page's own included, was seen to
+  be blank (it has drawn a frame without the study before); one on another screen that can't show that within a second is
+  closed, and the page's own is waited for a second at most (a page that draws no frames is on no screen). The host's listeners of `"study-opening"` have been called before, too.
   **What a host shows of the study beside the viewer, its page's title and an extension's dialog included, is the
   host's to take away in that event.**
 - **Then it opens as a first study does:** the hanging protocol and the priors, and the events from `"study-opening"` on,
@@ -319,8 +320,8 @@ session.windows.focusAll();  // brings them up, the viewer's own window last
    lacks one, the corner says which.
 2. A surface blanks itself within a second when its owner is gone, or has another study open than the surface shows. It
    looks five times a second, by itself; it doesn't depend on the owner telling it.
-3. All surfaces are blank before anything of the next study is drawn in any window. A window that can't show within a
-   second that it is blank is closed.
+3. All surfaces, and the page's own window, are blank before anything of the next study is drawn in any window. A window
+   on another screen that can't show within a second that it is blank is closed.
 4. Every window says who the patient is: name, ID and date of birth, as far as the study has them, in the toolbar, or in
    a line of their own where the toolbar doesn't show all of them in full. No image is there before that is. No setting
    takes it away. A study without a name and an ID says that.
