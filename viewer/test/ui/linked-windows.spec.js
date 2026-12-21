@@ -144,3 +144,56 @@ test("a screen the hanging leaves with nothing says so plainly", async ({ page, 
   expect(await two.evaluate(() => document.body.innerText)).not.toMatch(/render/i);
   await page.evaluate(() => window.__host.session.close());
 });
+
+test("a series dragged from the viewer's window onto another screen's pane is shown there; the drag brings no window up", async ({ page, context }) => {
+  await openSet(page, context);
+  const two = await surfacePage(context, "2");
+  await showsImage(two);
+  const paneText = () => two.evaluate(() => document.querySelector(".viewport-area").innerText);
+  // A series that screen 2 doesn't show.
+  const before = await paneText();
+  const chosen = await page.evaluate((shown) => {
+    const items = [...document.querySelectorAll("#viewer .thumb-item")];
+    const i = items.findIndex((el) => !shown.includes(el.querySelector(".thumb-label, .thumb-desc, .thumb-title")?.innerText || el.innerText.split("\n")[0]));
+    return i;
+  }, before);
+  expect(chosen).toBeGreaterThanOrEqual(0);
+  await page.evaluate(() => {
+    window.__order = [];
+    const note = (w, name) => {
+      const own = w.focus.bind(w);
+      w.focus = () => {
+        window.__order.push(name);
+        own();
+      };
+    };
+    note(window, "main");
+    for (const [id, w] of Object.entries(window.__station.windows)) note(w, id);
+  });
+  await page.waitForTimeout(700); // what bringing the set up at the start caused is over
+  // The drag, as the browser gives it across windows: it starts on the thumbnail here, the other window may get the focus
+  // as the pointer comes over it, the drop is there, and the drag ends here.
+  const said = await page.evaluate(async (index) => {
+    const thumb = document.querySelectorAll("#viewer .thumb-item")[index];
+    const here = new DataTransfer();
+    thumb.dispatchEvent(new DragEvent("dragstart", { bubbles: true, dataTransfer: here }));
+    const payload = here.getData("application/json");
+    const w = window.__station.windows["2"];
+    const there = new w.DataTransfer();
+    there.setData("application/json", payload);
+    const area = w.document.querySelector(".viewport-area");
+    w.dispatchEvent(new w.Event("focus"));
+    for (const type of ["dragenter", "dragover", "drop"]) area.dispatchEvent(new w.DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: there }));
+    thumb.dispatchEvent(new DragEvent("dragend", { bubbles: true, dataTransfer: here }));
+    return JSON.parse(payload);
+  }, chosen);
+  expect(Number.isInteger(said.seriesIndex)).toBe(true);
+  // Shown on screen 2, in its pane; the set is still open; and nothing was brought up by the drag.
+  await expect.poll(paneText).toMatch(new RegExp(`^Series ${said.seriesIndex + 1}\\n`));
+  expect(before).not.toMatch(new RegExp(`^Series ${said.seriesIndex + 1}\\n`));
+  await showsImage(two);
+  expect(await page.evaluate(() => window.__host.session.windows.list().map((s) => s.state))).toEqual(["open", "open"]);
+  expect(await page.evaluate(() => window.__order)).toEqual([]);
+  expect(await page.evaluate(() => window.__closed)).toEqual([]);
+  await page.evaluate(() => window.__host.session.close());
+});

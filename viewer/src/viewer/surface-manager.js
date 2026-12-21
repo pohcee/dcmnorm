@@ -1207,9 +1207,11 @@ class SurfaceManager {
   }
 
   // A window of the set got the focus. Linked: the reader brought one up, and the others come with it; a focus that
-  // focusAll() caused, or one soon after, isn't one (no ping-pong between the windows).
+  // focusAll() caused, or one soon after, isn't one (no ping-pong between the windows). Nor is one during a drag of a
+  // series onto another screen: the windows stay as they are under the pointer until it is dropped.
   _focused(w) {
     if (!this.linked || this._stopped || Date.now() < this._raising) return;
+    if (typeof DV.currentThumbnailDrag === "function" && DV.currentThumbnailDrag()) return;
     if (!this.openWindows().length) return;
     this.focusAll(w);
   }
