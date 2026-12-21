@@ -126,12 +126,26 @@ test.describe("a colour JPEG cine in the local viewer", () => {
     await page.locator("#btn-multiframe-play").click();
     await page.waitForTimeout(300);
     await page.locator("#btn-multiframe-play").click();
-    await expect.poll(() => page.evaluate(() => window.__playback.length)).toBe(2);
+    await expect.poll(() => page.evaluate(() => window.__playback.at(-1).started)).toBe(false);
     const told = await page.evaluate(() => window.__playback);
     expect(told[0]).toMatchObject({ playing: true, panes: 1, started: true, sop, clock: true });
     expect(told[0].fps).toBeGreaterThan(0);
-    expect(told[1]).toMatchObject({ playing: false, panes: 0, started: false, sop });
+    // In between only its buffering changes (started stays true); the last is the stop.
+    expect(told.slice(1, -1).every((d) => d.started && d.sop === sop)).toBe(true);
+    expect(told.at(-1)).toMatchObject({ playing: false, panes: 0, started: false, sop, buffering: false });
     expect(await page.evaluate(() => DcmnormViewer.session.features.includes("playback"))).toBe(true);
+  });
+
+  test("a host hears the stop when the session closes while a cine plays, and buffering while it waits", async ({ page }, testInfo) => {
+    await openCine(page, testInfo);
+    await page.locator("#btn-multiframe-play").click();
+    await expect.poll(async () => (await state(page)).shown, { timeout: 15000 }).toBeGreaterThan(3);
+    await page.evaluate(() => DcmnormViewer.session.close());
+    await expect.poll(() => page.evaluate(() => window.__playback.at(-1))).toMatchObject({ playing: false, panes: 0, started: false, buffering: false });
+    const told = await page.evaluate(() => window.__playback);
+    // Play started buffering (nothing decoded ahead yet), then it moved.
+    expect(told[0]).toMatchObject({ playing: true, started: true, buffering: true });
+    expect(told.some((d) => d.started && d.buffering === false)).toBe(true);
   });
 
   test("a long one is read in slabs ahead of the playhead and keeps a window on the GPU; it plays and loops", async ({ page }, testInfo) => {
