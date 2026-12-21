@@ -5,6 +5,7 @@ import type {
   AssetSource,
   DemandPriority,
   DicomJson,
+  Feature,
   InstanceHeader,
   InstanceState,
   PreparedAsset,
@@ -12,8 +13,11 @@ import type {
 } from "./contract.js";
 
 export type {
-  AssetKey, AssetSource, DemandPriority, DicomJson, InstanceHeader, InstanceState, PreparedAsset, StudyHandle,
+  AssetKey, AssetSource, DemandPriority, DicomJson, Feature, InstanceHeader, InstanceState, PreparedAsset, StudyHandle,
 };
+
+/** The optional parts this viewer has: the same list as the main entry point's, for a worker with no document. */
+export const FEATURES: readonly Feature[];
 
 /** The kinds this build makes. */
 export type PreparedKind = "index" | "thumb" | "frames" | "volume";

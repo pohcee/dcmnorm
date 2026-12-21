@@ -26,6 +26,8 @@ import { indexParts, isVideo, seriesOf } from "./series-assets.js";
 
 export * from "./formats.js";
 export { WORKERS_UNAVAILABLE } from "../errors.js";
+// The same list as the viewer's: a worker checks for "mpr-volumes" here, with no document.
+export { FEATURES } from "../features.js";
 export { decodeFrame, decodeIndex, decodeThumb, decodeVolume, frameRange } from "./assets.js";
 
 const VC = viewerCore;

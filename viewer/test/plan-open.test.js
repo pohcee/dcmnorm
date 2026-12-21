@@ -866,5 +866,5 @@ test("the module's selectProtocol and selectPrior are the viewer's own", () => {
   assert.equal(H.selectPrior, HP.selectPrior);
   for (const { name, current, related, prior } of vectors.priors)
     assert.equal(H.selectPrior(current, related)?.studyInstanceUID ?? null, prior, name);
-  assert.deepEqual(Object.keys(H).sort(), ["describe", "planOpen", "selectPrior", "selectProtocol", "validate"]);
+  assert.deepEqual(Object.keys(H).sort(), ["FEATURES", "describe", "planOpen", "selectPrior", "selectProtocol", "validate"]);
 });

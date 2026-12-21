@@ -126,7 +126,8 @@ session.features             // FEATURES of the package: see Versions
   `persistence: "none"` (§2).
 
   Packages that all say "1.1" may have more or less of this. **`FEATURES`**, a list of names that `index.js` exports, the global
-  `DcmnormViewer` has and `session.features` is, says which parts there are. A name is never taken away or given another
+  `DcmnormViewer` has and `session.features` is, says which parts there are. `prepare.js` and `hanging.js` export the same
+  list, for a worker that has no document to load `index.js` in (`mpr-volumes`, say, before it plans a volume). A name is never taken away or given another
   meaning within a major version; a package from before the list has no `FEATURES`, so import the module as a whole
   (`import * as viewer`) and ask `viewer.FEATURES?.includes("draft-base")`.
 

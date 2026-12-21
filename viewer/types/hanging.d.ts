@@ -5,9 +5,12 @@
 // In a page or a worker (not in Node) it leaves four names on globalThis, which its own parts find each other by:
 // DVPrivateTags, DVStudyStoreApi, DVHangingRules and DVSeriesParts. A host neither uses nor changes them. A viewer on
 // the same page isn't affected.
-import type { DemandItem, DicomJson, Protocol, StudySummary } from "./contract.js";
+import type { DemandItem, DicomJson, Feature, Protocol, StudySummary } from "./contract.js";
 
-export type { DemandItem, DicomJson, Protocol, ProtocolPane, StudySummary } from "./contract.js";
+export type { DemandItem, DicomJson, Feature, Protocol, ProtocolPane, StudySummary } from "./contract.js";
+
+/** The optional parts this viewer has: the same list as the main entry point's, for a worker with no document. */
+export const FEATURES: readonly Feature[];
 
 export interface StationSummary {
   /** "primary" and "viewer" screens show images; others aren't counted. */
