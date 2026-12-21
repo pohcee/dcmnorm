@@ -203,12 +203,15 @@ class GpuVolumeRenderer {
   // the upload failed or this slot holds something else by then.
   async _adoptFillingTexture(kind, entry, onFilling, isWanted) {
     if (this.disposed) return null;
-    this._releaseTexture(kind);
-    this._registry.retain(entry, this);
-    this._slotEntries[kind] = entry;
-    this[`${kind}Texture`] = entry.texture;
-    this[`${kind}Meta`] = entry.meta;
-    this._forgetLastDraw(GPU_DRAW_METHOD_BY_KIND[kind]);
+    // A slot that holds it already (this pane's other load of it) keeps it: let go, it could be the last holder.
+    if (this._slotEntries[kind] !== entry) {
+      this._releaseTexture(kind);
+      this._registry.retain(entry, this);
+      this._slotEntries[kind] = entry;
+      this[`${kind}Texture`] = entry.texture;
+      this[`${kind}Meta`] = entry.meta;
+      this._forgetLastDraw(GPU_DRAW_METHOD_BY_KIND[kind]);
+    }
     entry.fillers.set(this, onFilling);
     gpuNotify(() => onFilling(entry.meta));
     const done = await entry.ready;
@@ -2661,10 +2664,17 @@ class GpuTextureRegistry {
     if (!entry.owners.delete(owner) || entry.owners.size > 0) return false;
     if (entry.key != null && this._keyed.get(entry.key) === entry) this._keyed.delete(entry.key);
     this._unkeyed.delete(entry);
+    const filling = entry.state === "filling";
     entry.state = "released";
     const texture = entry.texture;
     entry.texture = null;
     if (texture) this._destroy(texture, entry);
+    // Nobody holds a texture still being filled: its upload stops, and a pane waiting for it whole gets null.
+    if (filling) {
+      entry.fillers.clear();
+      entry._start(null);
+      entry._resolve(null);
+    }
     return true;
   }
 

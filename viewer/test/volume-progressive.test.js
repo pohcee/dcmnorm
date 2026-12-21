@@ -205,3 +205,32 @@ test("a volume's layers are put together in turns of ASSEMBLE_TURN_BYTES, the sa
     globalThis.setTimeout = realSetTimeout;
   }
 });
+
+test("one pane's two loads of a volume going up: the second takes what the first fills, and the upload goes to the end", async () => {
+  const registry = new GpuTextureRegistry();
+  const decodes = { n: 0 };
+  const r = pane(registry, { decodes });
+  const first = r.uploadVolumeTexture(META, new Uint8Array(0), { textureKey: "one", onFilling: () => {}, focusLayer: 0 });
+  await registry.get("one").started;
+  let told = 0;
+  const second = r.uploadVolumeTexture(META, new Uint8Array(0), { textureKey: "one", onFilling: () => { told += 1; }, focusLayer: 0 });
+  const [a, b] = await Promise.all([first, second]);
+  assert.ok(a && a === b, "the same whole volume");
+  assert.ok(!("filled" in a));
+  assert.equal(decodes.n, 1);
+  assert.ok(told >= 1);
+  assert.equal(registry.get("one").owners.size, 1);
+});
+
+test("the last pane that holds a volume going up lets it go: a pane waiting for it whole gets null and uploads its own", async () => {
+  const registry = new GpuTextureRegistry();
+  const uploader = pane(registry, { convert: () => busy(8) });
+  const uploading = uploader.uploadVolumeTexture({ ...META, depth: 64 }, new Uint8Array(0), { textureKey: "gone", onFilling: () => {}, focusLayer: 0 });
+  const entry = registry.get("gone");
+  await entry.started;
+  const waiting = entry.ready;
+  uploader._releaseTexture("volume");
+  assert.equal(await waiting, null);
+  assert.equal(await uploading, null);
+  assert.equal(registry.get("gone"), null);
+});
