@@ -160,6 +160,29 @@
     if (typeof DV.setStatusText === "function") DV.setStatusText(text);
   }
 
+  // This page's own window has drawn a frame without the study that was left (renew), as a window on another screen is
+  // waited for (src/surface/index.js presented()): two frames. Until then it may still show that study on its screen,
+  // and nothing of the next one may be drawn in any window. A hidden page shows nothing; one whose frames don't come
+  // within BLANK_MS (an element of a page that isn't on a screen, which the browser draws no frames for) isn't on one.
+  function ownWindowBlank() {
+    var doc = root.document;
+    if (!doc || doc.hidden || typeof root.requestAnimationFrame !== "function") return Promise.resolve();
+    var limit = (DV.SurfaceManager && DV.SurfaceManager.BLANK_MS) || 1000;
+    return new Promise(function (resolve) {
+      var timer = null;
+      var done = function () {
+        root.clearTimeout(timer);
+        doc.removeEventListener("visibilitychange", done);
+        resolve();
+      };
+      timer = root.setTimeout(done, limit);
+      doc.addEventListener("visibilitychange", done);
+      root.requestAnimationFrame(function () {
+        root.requestAnimationFrame(done);
+      });
+    });
+  }
+
   function abortError(text) {
     var error = new Error(text || "the viewer was closed");
     error.name = "AbortError";
@@ -426,9 +449,9 @@
           });
         },
       });
-      // Nothing of the next study is drawn before every window is seen to show nothing of the one before, and the host's
-      // listeners have heard that another one is opened.
-      var cleared = isNext ? Promise.all([left ? left.blanked() : null, events.told()]) : null;
+      // Nothing of the next study is drawn before every window, this page's own too, is seen to show nothing of the one
+      // before, and the host's listeners have heard that another one is opened.
+      var cleared = isNext ? Promise.all([left ? left.blanked() : null, events.told(), ownWindowBlank()]) : null;
       var opened = made.shell.opened.then(function (got) {
         return cleared ? cleared.then(function () { return got; }) : got;
       }).then(function (got) {
