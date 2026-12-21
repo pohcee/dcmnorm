@@ -929,6 +929,8 @@ class ViewportController {
     if (this.tileMode && this.tileMode.active) return this.tileMode.isDrawn;
     if (this._slideOwnsPane()) return !!this.slideViewport && this.slideViewport.isDrawn;
     if (this.$root.hasClass("mpr-awaiting-plane") || this.mprController._coarseVolume) return false;
+    // A plane of a volume still going up, not yet all in: the rest of it is still to come.
+    if (this.mprController.showsPartialPlane()) return false;
     const picture = this.$root.find(".viewer-image")[0];
     if (picture.style.display !== "none") {
       if (picture.complete) return picture.naturalWidth > 0;

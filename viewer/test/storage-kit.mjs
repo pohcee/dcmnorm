@@ -61,8 +61,8 @@ export async function storedStudy(files, { arrive = true } = {}) {
   return { storage, study, studyUid, objects };
 }
 
-/** Everything that the preparer plans for the study as it is now, made -> PreparedAsset[]. */
-export async function preparedOf({ storage, study, studyUid }, opts = {}) {
+/** Everything that the preparer plans for the study as it is now, made -> PreparedAsset[]. `volumes`: plan's. */
+export async function preparedOf({ storage, study, studyUid }, { volumes, ...opts } = {}) {
   const { createPreparer } = await import("../src/prepare/index.js");
   const preparer = createPreparer({ workers: 2, createWorker: inProcessWorker(), ...opts });
   const handle = await storage.open(studyUid);
@@ -70,7 +70,7 @@ export async function preparedOf({ storage, study, studyUid }, opts = {}) {
     const { instances, listing } = study.snapshot();
     const headers = instances.map(({ sop }) => ({ sop, dicom: study._item(sop).given }));
     const assets = [];
-    for (const item of preparer.plan(instances, headers, listing)) assets.push(...(await preparer.run(item, { handle })));
+    for (const item of preparer.plan(instances, headers, listing, { volumes })) assets.push(...(await preparer.run(item, { handle })));
     return assets;
   } finally {
     handle.close();

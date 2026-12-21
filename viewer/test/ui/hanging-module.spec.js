@@ -22,6 +22,7 @@ const inWorker = (page) =>
       }
       postMessage({
         exports: Object.keys(hanging).sort(),
+        hasVolumes: hanging.FEATURES.includes("mpr-volumes"),
         dom: typeof document,
         ran: vectors.planOpen.length + vectors.priors.length,
         wrong,
@@ -43,7 +44,8 @@ test("the headless hanging module answers its vectors in a worker, without a DOM
   test.skip(!!process.env.DV_UITEST_SITE, "src/hanging is not a part of a built site");
   await page.goto(`${process.env.DV_UITEST_WEB}/src/hanging/vectors.json`);
   const result = await inWorker(page);
-  expect(result.exports).toEqual(["describe", "planOpen", "selectPrior", "selectProtocol", "validate"]);
+  expect(result.exports).toEqual(["FEATURES", "describe", "planOpen", "selectPrior", "selectProtocol", "validate"]);
+  expect(result.hasVolumes).toBe(true); // a worker asks it, with no document to load the viewer in
   expect(result.dom).toBe("undefined");
   expect(result.ran).toBeGreaterThan(15);
   expect(result.wrong).toEqual([]);

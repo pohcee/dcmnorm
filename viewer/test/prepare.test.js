@@ -475,6 +475,56 @@ test("volume: only one that isn't its frames in order, with the viewer's own byt
   assert.deepEqual(byKind(small.plan(study.instances, study.headers, LISTED), "volume"), []);
 });
 
+test("volume asked for MPR (`volumes`): also one that is its frames in order, with the viewer's own bytes", async (t) => {
+  const preparer = preparerOf(t);
+  const shape = { frames: 10, rows: 24, cols: 20 };
+  const cases = {
+    "a multi-frame object": [F.enhancedVolume(wasm, { ...shape, ts: HTJ2K })],
+    "a rescale for each frame": [F.enhancedVolume(wasm, { ...shape, slopes: [1, 2] })],
+    "single images, uncompressed": F.gridStack(wasm, {}),
+    "single images, JPEG 2000": F.gridStack(wasm, {}).map((f) => ({ ...f, bytes: wasm.transcode(f.bytes, J2K) })),
+  };
+  for (const [name, files] of Object.entries(cases)) {
+    const study = studyOf(files);
+    const series = study.instances[0].series;
+    assert.deepEqual(byKind(planOf(preparer, study), "volume"), [], `${name}: not unless asked`);
+    assert.deepEqual(byKind(preparer.plan(study.instances, study.headers, LISTED, { volumes: ["another"] }), "volume"), [], name);
+    assert.deepEqual(byKind(preparer.plan(study.instances, study.headers, LISTED, { volumes: "all" }), "volume"), [], name);
+    for (const volumes of ["mpr", [series], new Set([series])]) {
+      const items = byKind(preparer.plan(study.instances, study.headers, LISTED, { volumes }), "volume");
+      assert.equal(items.length, 1, `${name}: ${JSON.stringify([...[].concat(volumes)])}`);
+    }
+    // Not from a partial listing, as any volume.
+    assert.deepEqual(byKind(preparer.plan(study.instances, study.headers, "partial", { volumes: "mpr" }), "volume"), [], name);
+    const [item] = byKind(preparer.plan(study.instances, study.headers, LISTED, { volumes: "mpr" }), "volume");
+    const [asset] = await runs(preparer, item, study);
+    assert.deepEqual(asset.key, { kind: "volume", uid: series }, name);
+    assert.equal(asset.format, "volume/1");
+    assert.ok(item.memoryBytes >= 2 * item.produces[0].bytes && item.memoryBytes < 4 * item.produces[0].bytes + 64 * 1024 * 1024, name);
+    const source = await sourceOf(t, files);
+    const of = { studyInstanceUID: JSON.parse(wasm.readJson(files[0].bytes)).StudyInstanceUID, seriesInstanceUID: series };
+    const asked = await source.wsRequest("studies.mprVolumeTexture", { ...of, targetMaxDim: 2048 });
+    const volume = P.decodeVolume(asset.meta, asset.bytes);
+    assert.deepEqual(volume.texture, JSON.parse(JSON.stringify(asked.texture)), name);
+    const askedBytes = asked.dataParts ? Buffer.concat(asked.dataParts.map((p) => Buffer.from(p.buffer, p.byteOffset, p.byteLength))) : asked.dataBytes;
+    same(volume.dataBytes, askedBytes, name);
+    assert.deepEqual([volume.texture.width, volume.texture.height, volume.texture.depth], [item.size.width, item.size.height, item.size.depth], name);
+  }
+  // A tilted one is planned as before, asked for or not: one asset, the same.
+  const tilted = studyOf([F.enhancedVolume(wasm, { ...shape, tilt: 20 })]);
+  assert.deepEqual(byKind(preparer.plan(tilted.instances, tilted.headers, LISTED, { volumes: "mpr" }), "volume"), byKind(planOf(preparer, tilted), "volume"));
+  // An inverted one (MONOCHROME1): the viewer never takes it, so none is planned for MPR.
+  const inverted = studyOf(F.gridStack(wasm, {}).map((f) => {
+    const dicom = headerOf(f.bytes);
+    return { ...f, dicom: { ...dicom, "00280004": { vr: "CS", Value: ["MONOCHROME1"] } } };
+  }));
+  assert.deepEqual(byKind(preparer.plan(inverted.instances, inverted.headers, LISTED, { volumes: "mpr" }), "volume"), []);
+  // Over the viewer's limit there is none, asked for or not.
+  const small = preparerOf(t, { maxVolumeBytes: 1000 });
+  const grid = studyOf(F.gridStack(wasm, {}));
+  assert.deepEqual(byKind(small.plan(grid.instances, grid.headers, LISTED, { volumes: "mpr" }), "volume"), []);
+});
+
 test("index: the header pass's answer with the host's header, the volume's plan, the slide's layout", async (t) => {
   const preparer = preparerOf(t);
   const direct = Worker.createDecodeHandler(F.memEnv(wasm));

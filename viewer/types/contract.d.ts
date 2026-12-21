@@ -800,3 +800,8 @@ export interface StudySink {
     listener: (status: { sopInstanceUid: string; state: "stored" | "failed"; error?: string }) => void,
   ): () => void;
 }
+
+/** What an optional part of the contract is called in `FEATURES` (docs/viewer-host-contract.md "Versions"). */
+export type Feature =
+  | "draft-base" | "kept-fusion" | "shown-values" | "pane-state" | "annotation-links" | "work-events" | "start-screen" | "disc"
+  | "save" | "document-titles" | "layout-4x4" | "persistence" | "playback" | "mpr-volumes";

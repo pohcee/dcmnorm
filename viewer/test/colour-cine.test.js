@@ -384,8 +384,8 @@ test("playback: each pane's start, stop and buffering is told, with whether any 
 test("the session's events have \"playback\", and the package names the feature", async () => {
   const { SessionEvents } = require("../src/viewer/session-events.js");
   assert.ok(SessionEvents.NAMES.includes("playback"));
-  const source = fs.readFileSync(path.join(__dirname, "../src/index.js"), "utf8");
-  assert.match(/export const FEATURES = Object\.freeze\((\[[^\]]*\])\)/.exec(source)[1], /"playback"/);
+  const { FEATURES } = require("../src/features.js");
+  assert.ok(FEATURES.includes("playback"));
 });
 
 // ---- a study of many loops ------------------------------------------------------------------------------------------

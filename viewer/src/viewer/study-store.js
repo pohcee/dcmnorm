@@ -2091,15 +2091,20 @@ class StudyStore {
     entry.seriesList = newList;
     if (entry.selection && entry.selection.seriesIndex >= 0) entry.selection = { ...entry.selection, seriesIndex: to(entry.selection.seriesIndex) };
     if (Array.isArray(entry.visibleSeries)) entry.visibleSeries = entry.visibleSeries.map(to).filter((index) => index >= 0);
+    // A thumbnail's task names its series itself, not by position: it stays while the series does, and one that goes is
+    // answered (null), for its picture waits on it.
+    const kept = new Set(newList.map((series) => series.id));
     const remapQueue = (queue, keys) => {
       for (let i = queue.length - 1; i >= 0; i -= 1) {
         const task = queue[i];
         if (task.studyEntry !== entry) continue;
-        const index = to(task.seriesIndex);
+        const isThumbnail = task.type === "thumbnail";
+        const index = isThumbnail ? (kept.has(task.seriesInfo.id) ? 0 : -1) : to(task.seriesIndex);
         if (index < 0) {
           queue.splice(i, 1);
           keys.delete(task.cacheKey);
-        } else task.seriesIndex = index;
+          if (task.deferred) task.deferred.resolve(null);
+        } else if (!isThumbnail) task.seriesIndex = index;
       }
     };
     remapQueue(this.queue, this.queuedKeys);
@@ -3862,6 +3867,8 @@ class StudyStore {
   close() {
     this.closed = true;
     this.headless = true;
+    // A picture asked for and still queued is answered (none): nothing waits for ever on a store that is closed.
+    for (const task of this.queue) if (task.deferred) task.deferred.resolve(null);
     this.queue.length = 0;
     this.losslessQueue.length = 0;
     for (const picture of [...this.thumbnailCache.values(), ...Object.values(this.seriesImageCache)]) {
@@ -3883,8 +3890,16 @@ class StudyStore {
       }
       this.queue.splice(i, 1);
       this.queuedKeys.delete(task.cacheKey);
-      if (task.type === "thumbnail" ? this.thumbnailCache.has(task.cacheKey) : this.seriesImageCache[task.cacheKey]) continue;
-      if (this.inFlightKeys.has(task.cacheKey)) continue;
+      if (task.type === "thumbnail" ? this.thumbnailCache.has(task.cacheKey) : this.seriesImageCache[task.cacheKey]) {
+        // Its picture was made meanwhile: what waits on the task has it.
+        if (task.deferred) task.deferred.resolve(this.thumbnailCache.get(task.cacheKey));
+        continue;
+      }
+      if (this.inFlightKeys.has(task.cacheKey)) {
+        // Another task makes the same picture now (loadThumbnail asks once per key, so not one of its own): answered.
+        if (task.deferred) task.deferred.resolve(null);
+        continue;
+      }
       return task;
     }
     return null;

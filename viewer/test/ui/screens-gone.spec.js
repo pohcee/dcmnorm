@@ -35,8 +35,11 @@ async function fourScreens(page, { show, at = [0.5, 0.5] }) {
     const windows = window.__station.windows;
     // The panes are in the order in which the windows were there, whichever of them that was.
     const last = () => grid.controllers.find((pane) => pane.doc === windows["4"].document);
+    // Made before the first await: the page's policy lets code given as text run only in the task that evaluate() began
+    // (the panes' series may take more than one).
+    const showOn = new Function(`return (${how})`)();
     for (const n of grid.controllers.keys()) await grid.activateSeriesInPane(n, s.made.studyUid, grid.controllers[0].seriesIndex);
-    const answer = await new Function(`return (${how})`)()(last());
+    const answer = await showOn(last());
     // The grey level at that place of the last screen's picture, or null where there is none.
     s.last = () => {
       const { body, defaultView } = windows["4"].document;

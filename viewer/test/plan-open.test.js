@@ -660,8 +660,21 @@ test("a prior without headers yet is named, with nothing to order; a study witho
       candidates: [summaryOf(prior)],
       protocols: [],
     }),
-    { priors: [PRI], order: [], priorOrder: { [PRI]: [] } },
+    { priors: [PRI], order: [], priorOrder: { [PRI]: [] }, volumes: {} },
   );
+});
+
+test("volumes: the series a pane shows in MPR or 3D, by study, once each; none without such a pane", () => {
+  const current = ctStudy(CUR, "20260601");
+  const headers = current.map(dicomJson);
+  const view = (v) => ({ study: "current", view: v });
+  const protocol = (panes, layout) => ({ id: "personal:v", scope: "personal", name: "Views", enabled: true, auto: true, match: { modalities: ["CT"] }, layout, link: false, panes });
+  const planned = (protocols) => H.planOpen({ current: { summary: summaryOf(current), headers }, candidates: [], protocols });
+  assert.deepEqual(planned([]).volumes, {});
+  const mpr = planned([protocol([view("axial"), view("coronal"), view("sagittal"), view("3d")], "2x2")]);
+  const stack = mpr.order.find((item) => item.priority === "interactive");
+  const uid = current.find((row) => row.SOPInstanceUID === stack.sop).SeriesInstanceUID;
+  assert.deepEqual(mpr.volumes, { [CUR]: [uid] });
 });
 
 test("a prior of another patient, by its headers, is not hung, and its pane takes the next series", () => {
@@ -853,5 +866,5 @@ test("the module's selectProtocol and selectPrior are the viewer's own", () => {
   assert.equal(H.selectPrior, HP.selectPrior);
   for (const { name, current, related, prior } of vectors.priors)
     assert.equal(H.selectPrior(current, related)?.studyInstanceUID ?? null, prior, name);
-  assert.deepEqual(Object.keys(H).sort(), ["describe", "planOpen", "selectPrior", "selectProtocol", "validate"]);
+  assert.deepEqual(Object.keys(H).sort(), ["FEATURES", "describe", "planOpen", "selectPrior", "selectProtocol", "validate"]);
 });

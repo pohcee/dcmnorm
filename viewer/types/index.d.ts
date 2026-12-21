@@ -1,6 +1,7 @@
 // dcmnorm-viewer: the viewer in an element of a page (docs/viewer.md "Embedding: the host API").
 import type {
   AnnotationSummary,
+  Feature,
   HostStation,
   Identity,
   KeyImageSummary,
@@ -22,11 +23,6 @@ export as namespace DcmnormViewer;
 
 /** The contract version this viewer implements (major.minor). */
 export const CONTRACT: string;
-
-/** What an optional part of the contract is called in `FEATURES` (docs/viewer-host-contract.md "Versions"). */
-export type Feature =
-  | "draft-base" | "kept-fusion" | "shown-values" | "pane-state" | "annotation-links" | "work-events" | "start-screen" | "disc"
-  | "save" | "document-titles" | "layout-4x4" | "persistence" | "playback";
 
 /** The optional parts this viewer has. A viewer from before this list has none of them, and no `FEATURES`. */
 export const FEATURES: readonly Feature[];

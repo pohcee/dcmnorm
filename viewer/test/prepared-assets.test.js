@@ -27,7 +27,8 @@ function openSource(...args) {
 }
 
 // The worker jobs by op, over every source opened with `env`.
-function counted() {
+// `frameMs`: each frame job waits that long before the worker has it (a decoder slower than the store).
+function counted({ frameMs = 0 } = {}) {
   const ops = {};
   const decoding = () => ["header", "frame", "render", "volumePlan", "volumeFinish", "wsiLayout"].reduce((n, op) => n + (ops[op] || 0), 0);
   const createWorker = () => {
@@ -35,7 +36,8 @@ function counted() {
     return {
       postMessage(msg, transfer) {
         ops[msg.op] = (ops[msg.op] || 0) + 1;
-        worker.postMessage(msg, transfer);
+        if (frameMs && msg.op === "frame") setTimeout(() => worker.postMessage(msg, transfer), frameMs);
+        else worker.postMessage(msg, transfer);
       },
       addEventListener: (...args) => worker.addEventListener(...args),
       terminate: () => worker.terminate(),
@@ -618,6 +620,95 @@ test("a corrected header doesn't take away what the file said: its spacing, its 
     assert.deepEqual(await row(), { ...others, StudyDescription });
     source.close();
   }
+});
+
+test("a series' MPR volume that the host prepared (`volumes`): MPR opens on it, its build stopped, the same bytes", async () => {
+  const stacks = {
+    "JPEG 2000 slices": F.gridStack(K.wasm, {}).map((f) => K.wasm.transcode(f.bytes, J2K)),
+    "uncompressed slices": F.gridStack(K.wasm, {}).map((f) => f.bytes),
+    "a multi-frame object with a rescale for each frame": [F.enhancedVolume(K.wasm, { frames: 10, rows: 24, cols: 20, ts: HTJ2K, slopes: [1, 2] }).bytes],
+  };
+  for (const [name, files] of Object.entries(stacks)) {
+    const stored = await K.storedStudy(files);
+    const { storage, study, studyUid, objects } = stored;
+    const of = { studyInstanceUID: studyUid, seriesInstanceUID: objects[0].series, targetMaxDim: 2048 };
+    const expected = await openSource(storage, studyUid).wsRequest("studies.mprVolumeTexture", of);
+    const assets = await K.preparedOf(stored, { volumes: [objects[0].series] });
+    assert.equal(assets.filter((a) => a.key.kind === "volume").length, 1, name);
+    study.prepared.add(...assets);
+    // The build begins at once, alongside the store's answer: one slower than it (frames from the store or decoded) loses.
+    study.prepared.before = (call, key) => (call === "get" && key.kind === "frames" ? new Promise((resolve) => setTimeout(resolve, 300)) : undefined);
+    const worker = counted({ frameMs: 300 });
+    const source = openSource(storage, studyUid, { createWorker: worker.createWorker });
+    const got = await source.wsRequest("studies.mprVolumeTexture", of);
+    assertSame({ volume: got }, { volume: expected });
+    assert.equal(worker.ops.volumeFinish || 0, 0, `${name}: the build was stopped: ${JSON.stringify(worker.ops)}`);
+    assert.deepEqual([source.preparedStats.volume, source.preparedStats.refused], [1, 0], name);
+  }
+  // One the viewer had to build itself is not offered: the store has the frames.
+  const stored = await K.storedStudy(stacks["JPEG 2000 slices"]);
+  stored.study.prepared.takes = true;
+  const source = openSource(stored.storage, stored.studyUid);
+  await source.wsRequest("studies.mprVolumeTexture", { studyInstanceUID: stored.studyUid, seriesInstanceUID: stored.objects[0].series, targetMaxDim: 2048 });
+  await K.tick(50);
+  assert.deepEqual(stored.study.prepared.offered.filter((a) => a.key.kind === "volume"), []);
+});
+
+test("a prepared MPR volume that fits but can't be read: the build that was stopped for it is made after all", async () => {
+  const stored = await K.storedStudy(F.gridStack(K.wasm, {}).map((f) => K.wasm.transcode(f.bytes, J2K)));
+  const { storage, study, studyUid, objects } = stored;
+  const of = { studyInstanceUID: studyUid, seriesInstanceUID: objects[0].series, targetMaxDim: 2048 };
+  const expected = await openSource(storage, studyUid).wsRequest("studies.mprVolumeTexture", of);
+  study.prepared.add(...(await K.preparedOf(stored, { volumes: [objects[0].series] })));
+  study.prepared.before = (call, key) => (call === "get" && key.kind === "frames" ? new Promise((resolve) => setTimeout(resolve, 300)) : undefined);
+  // Its bytes come short: it is found and fits, and the read fails.
+  const { get } = study.prepared.store;
+  study.prepared.store.get = async (key, formats) => {
+    const given = await get(key, formats);
+    if (!given || key.kind !== "volume") return given;
+    const { handle } = given.readable;
+    const file = await handle.getFile();
+    return { ...given, readable: { kind: "opfs", handle: { getFile: async () => ({ size: file.size, slice: () => new Blob([new Uint8Array(1)]) }) } } };
+  };
+  const source = openSource(storage, studyUid);
+  const subs = [];
+  const subEntry = source._subEntry;
+  source._subEntry = function (entry) {
+    const sub = subEntry.call(this, entry);
+    subs.push(sub);
+    return sub;
+  };
+  const got = await source.wsRequest("studies.mprVolumeTexture", of);
+  assertSame({ volume: got }, { volume: expected });
+  assert.deepEqual([source.preparedStats.volume || 0, source.preparedStats.refused], [0, 1]);
+  assert.equal(subs.length, 1);
+  assert.equal(subs[0].cancelled, true, "the build was stopped once the store's volume was found to fit");
+});
+
+test("a series in order with no volume prepared: its build doesn't wait for the store, and a slow store isn't let be", async () => {
+  const stored = await K.storedStudy(F.gridStack(K.wasm, {}).map((f) => f.bytes));
+  const { storage, study, studyUid, objects } = stored;
+  study.prepared.add(...(await K.preparedOf(stored))); // no `volumes`: frames and the rest, no volume
+  let asked = 0;
+  // The store takes 3 s to say it has no volume; the lookup gives it up after 1 s.
+  study.prepared.before = (call, key) => {
+    if (call !== "get" || key.kind !== "volume") return undefined;
+    asked += 1;
+    return new Promise((resolve) => setTimeout(resolve, 3000));
+  };
+  const worker = counted();
+  const source = openSource(storage, studyUid, { createWorker: worker.createWorker, timing: { prepared: 1000 } });
+  await source.ready;
+  const startedAt = performance.now();
+  const got = await source.wsRequest("studies.mprVolumeTexture", { studyInstanceUID: studyUid, seriesInstanceUID: objects[0].series, targetMaxDim: 2048 });
+  const ms = performance.now() - startedAt;
+  assert.ok(got.dataBytes.byteLength > 0);
+  assert.equal(asked, 1, "the store was asked");
+  assert.ok(ms < 1000, `built in ${Math.round(ms)} ms, without waiting for the store's answer`);
+  assert.ok(worker.ops.frame > 0, "built from the files");
+  await K.tick(1200); // the lookup gives up meanwhile
+  const readers = [...source._links.values()].map(({ link }) => link.prepared);
+  assert.ok(readers.every((reader) => !reader._isQuiet()), "the store is asked for its other assets as before");
 });
 
 test("a volume that is given up while it is read is read from the store the next time", async () => {

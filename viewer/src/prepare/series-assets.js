@@ -62,13 +62,34 @@ export function frameSlabs(metadata, frames) {
 
 /**
  * The volume that is stored for a series with this plan (withFinishedSize), or null: one that is its slices in order is its
- * frames. {targetMaxDim (undefined: as large as it is), whole, size: [width, height, depth] of it as it is and as stored}.
+ * frames, unless `ordinary` (the host asked for the series' MPR volume, or the viewer looks for one): then it is that
+ * volume, as it is. {targetMaxDim (undefined: as large as it is), whole, size: [width, height, depth] of it as it is and as
+ * stored, ordinary: whether it is its slices in order}.
  */
-export function storedVolume(plan) {
+export function storedVolume(plan, { ordinary = false } = {}) {
+  const isSize = (size) => Array.isArray(size) && size.length === 3 && size.every((n) => Number.isInteger(n) && n > 0);
   const { whole, limited } = plan.finished || {};
-  if (![whole, limited].every((size) => Array.isArray(size) && size.length === 3 && size.every((n) => n > 0))) return null;
+  if (![whole, limited].every(isSize)) {
+    const size = [plan.width, plan.height, plan.depth];
+    // A plan without `finished` that would need one is one whose finished size couldn't be worked out: never as it is.
+    const isInOrder = !plan.finished && !plan.needsDeshear && !plan.irregularSpacing && Math.max(...size) <= VOLUME_MAX_DIM;
+    return ordinary && isInOrder && isSize(size) ? { targetMaxDim: undefined, whole: size, size, ordinary: true } : null;
+  }
   const isLarge = Math.max(...whole) > VOLUME_MAX_DIM;
-  return isLarge ? { targetMaxDim: VOLUME_MAX_DIM, whole, size: limited } : { targetMaxDim: undefined, whole, size: whole };
+  return isLarge ? { targetMaxDim: VOLUME_MAX_DIM, whole, size: limited, ordinary: false } : { targetMaxDim: undefined, whole, size: whole, ordinary: false };
+}
+
+/**
+ * Which series a host asks the MPR volume of (plan's `volumes`): "mpr", every series that makes one; a list (any
+ * iterable) of Series Instance UIDs, those; anything else, none. -> (seriesUid) -> whether it is asked for.
+ */
+export function volumesAskedFor(volumes) {
+  if (volumes === "mpr") return () => true;
+  if (volumes && typeof volumes !== "string" && typeof volumes[Symbol.iterator] === "function") {
+    const uids = new Set(Array.from(volumes, String));
+    return (uid) => uids.has(String(uid));
+  }
+  return () => false;
 }
 
 const isNear = (a, b) => Math.abs(a - b) <= 1e-6 * Math.max(1, Math.abs(b));
