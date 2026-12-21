@@ -1570,8 +1570,10 @@ on the stored volume, a read and an upload with nothing to build; `FEATURES` has
 However the volume comes (stored, built, or from the host's server), it goes to the GPU once per window, whatever number of
 panes show it, in short tasks (no task of the upload holds the page for long), from the slice the pane looks at outward. A
 plane is drawn as far as its slices are in while the rest comes; an axial pane on image 1 of an axial stack keeps showing that
-image meanwhile, as it is the same plane. A pane counts as showing its content (`first-image`, `layout-ready`) once its plane is
-whole.
+image meanwhile, as it is the same plane. Until the volume is whole the pane says "Loading planes…", and its planes can't be
+moved, scrolled, thickened or windowed, as while a volume is built. A pane counts as showing its content (`first-image`,
+`layout-ready`) once its plane is whole. A series whose slices are in order and whose volume the host may have prepared is
+built at once, and the store asked meanwhile: a stored volume that fits stops the build.
 
 ```js
 const { volumes } = planOpen({ current: { summary, headers: dicomJson }, candidates, protocols, station });

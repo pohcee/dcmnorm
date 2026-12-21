@@ -135,6 +135,19 @@ test("an upload that fails while panes hold its texture: every slot that took it
   assert.equal(registry.get("k"), null, "a later ask uploads it again");
 });
 
+test("an upload without a key that fails as it fills: the slot is emptied, its entry with it", async () => {
+  const deleted = [];
+  const registry = new GpuTextureRegistry({ destroy: (texture) => deleted.push(texture) });
+  let slabs = 0;
+  const r = pane(registry, { convert: () => { if (++slabs === 2) throw new Error("lost"); } });
+  r.gl = fakeGl({ deleteTexture: (texture) => deleted.push(texture) });
+  await assert.rejects(r.uploadVolumeTexture(META, new Uint8Array(0), { onFilling: () => {}, focusLayer: 0 }), /lost/);
+  assert.equal(r.volumeTexture, null);
+  assert.equal(r.volumeMeta, null);
+  assert.equal(r._slotEntries.volume, null);
+  assert.equal(deleted.length, 1, "deleted once");
+});
+
 test("an upload nobody holds any more stops between two tasks; a pane that waited without onFilling gets it whole", async () => {
   const registry = new GpuTextureRegistry();
   const uploader = pane(registry);
@@ -186,6 +199,28 @@ test("a volume's texture made ahead is the one its upload takes; another size, o
   assert.equal(r._takeVolumeSpare("b", { width: 4, height: 4, depth: 4 }), null);
   // Without a shared context there is nothing to reserve.
   assert.equal(pane(null).reserveVolumeTexture("k", { width: 4, height: 4, depth: 4 }), false);
+});
+
+test("a reserved texture goes when the renderer that reserved it lets it go or is disposed, not another's", () => {
+  const deleted = [];
+  const home = { lost: false, epoch: 1, volumeSpare: null, gl: null, detach() {} };
+  const [mine, other] = [pane(null), pane(null)];
+  mine.gl = other.gl = home.gl = fakeGl({ deleteTexture: (texture) => deleted.push(texture) });
+  mine._shared = other._shared = home;
+  mine.reserveVolumeTexture("k", { width: 4, height: 4, depth: 4 });
+  const reserved = home.volumeSpare.texture;
+  other.releaseVolumeSpare();
+  mine.releaseVolumeSpare("another key");
+  assert.equal(home.volumeSpare && home.volumeSpare.texture, reserved, "not the other pane's, nor another key's");
+  mine.releaseVolumeSpare("k");
+  assert.equal(home.volumeSpare, null);
+  assert.ok(deleted.includes(reserved));
+  mine.reserveVolumeTexture("k", { width: 4, height: 4, depth: 4 });
+  const again = home.volumeSpare.texture;
+  mine._stackLayerWaiters = [];
+  mine.dispose();
+  assert.equal(home.volumeSpare, null);
+  assert.ok(deleted.includes(again));
 });
 
 test("a volume's layers are put together in turns of ASSEMBLE_TURN_BYTES, the same bytes as in one go", async () => {

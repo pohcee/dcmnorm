@@ -3734,6 +3734,8 @@ class StudyStore {
   close() {
     this.closed = true;
     this.headless = true;
+    // A picture asked for and still queued is answered (none): nothing waits for ever on a store that is closed.
+    for (const task of this.queue) if (task.deferred) task.deferred.resolve(null);
     this.queue.length = 0;
     this.losslessQueue.length = 0;
     for (const picture of [...this.thumbnailCache.values(), ...Object.values(this.seriesImageCache)]) {
@@ -3754,7 +3756,11 @@ class StudyStore {
         if (task.deferred) task.deferred.resolve(this.thumbnailCache.get(task.cacheKey));
         continue;
       }
-      if (this.inFlightKeys.has(task.cacheKey)) continue;
+      if (this.inFlightKeys.has(task.cacheKey)) {
+        // Another task makes the same picture now (loadThumbnail asks once per key, so not one of its own): answered.
+        if (task.deferred) task.deferred.resolve(null);
+        continue;
+      }
       return task;
     }
     return null;

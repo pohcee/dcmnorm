@@ -460,11 +460,11 @@ class GpuVolumeRenderer {
         },
       });
     } catch (error) {
-      if (!progressive || !keyed) gl.deleteTexture(texture);
       if (progressive && !keyed && this.volumeTexture === texture) {
-        this.volumeTexture = null;
+        // The slot holds it (an entry of its own where there is a registry): emptied as any slot is.
+        this._releaseTexture("volume");
         this.volumeMeta = null;
-      }
+      } else if (!progressive || !keyed) gl.deleteTexture(texture);
       throw error;
     }
     if (conversion === null) {
@@ -504,8 +504,9 @@ class GpuVolumeRenderer {
   // The context sets up a new texture's storage (clears it) the first time it is used, all of it at once: a software GPU
   // takes a fifth of a second for a 512x512x400 volume. reserveVolumeTexture(key, size) makes the texture of an upload
   // that is about to come and uses it once (a layer cleared), so that this happens while the volume is still being read;
-  // the upload of `key` of that size takes it. One per window (shared context), dropped after VOLUME_SPARE_MS untaken, or
-  // when another is reserved. -> whether one is there for the key.
+  // the upload of `key` of that size takes it. One per window (shared context), dropped after VOLUME_SPARE_MS untaken,
+  // when another is reserved, or when the renderer that reserved it lets it go (releaseVolumeSpare) or is disposed.
+  // -> whether one is there for the key.
   static VOLUME_SPARE_MS = 15000;
 
   reserveVolumeTexture(key, { width, height, depth } = {}) {
@@ -532,7 +533,7 @@ class GpuVolumeRenderer {
       gl.deleteFramebuffer(fbo);
     }
     gl.flush();
-    const made = { key, texture, width, height, depth, epoch: home.epoch };
+    const made = { key, texture, width, height, depth, epoch: home.epoch, owner: this };
     home.volumeSpare = made;
     setTimeout(() => { if (home.volumeSpare === made) GpuVolumeRenderer._dropVolumeSpare(home); }, GpuVolumeRenderer.VOLUME_SPARE_MS);
     return true;
@@ -547,6 +548,15 @@ class GpuVolumeRenderer {
     if (spare.epoch === home.epoch && !home.lost && spare.width === width && spare.height === height && spare.depth === depth) return spare.texture;
     if (spare.epoch === home.epoch && !home.lost) this.gl.deleteTexture(spare.texture);
     return null;
+  }
+
+  // The texture this renderer reserved (for `key`, or any), dropped: its upload won't come (the fetch failed, the pane
+  // left the volume or closed). Not one another renderer of the window reserved.
+  releaseVolumeSpare(key) {
+    const home = this._shared;
+    const spare = home && home.volumeSpare;
+    if (!spare || spare.owner !== this || (key && spare.key !== key)) return;
+    GpuVolumeRenderer._dropVolumeSpare(home);
   }
 
   static _dropVolumeSpare(home) {
@@ -1800,6 +1810,7 @@ class GpuVolumeRenderer {
     if (typeof this.releaseFusionResources === "function") this.releaseFusionResources(); // lookup textures
     const gl = this.gl;
     for (const kind of ["volume", "frame", "stack"]) this._releaseTexture(kind);
+    this.releaseVolumeSpare();
     this._stackUploadToken++;
     if (this._stackSchedule && this._stackSchedule.close) this._stackSchedule.close();
     if (this._stackReader && this._stackReader.close) this._stackReader.close();

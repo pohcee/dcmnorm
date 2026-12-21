@@ -99,3 +99,15 @@ test("a thumbnail still queued when its study is read again is made all the same
   assert.deepEqual(asked, ["8.1"]);
   store.close();
 }));
+
+test("a thumbnail still queued when the store closes is answered (none)", async () => {
+  const { source, store } = made();
+  store.headless = true;
+  const entry = await store.getOrLoadStudy(STUDY);
+  store.headless = false;
+  source.wsReady = false;
+  const thumbnail = store.loadThumbnail(entry, entry.seriesList[0]);
+  store.close();
+  const outcome = await Promise.race([thumbnail, new Promise((resolve) => setTimeout(() => resolve("never settled"), 1000))]);
+  assert.equal(outcome, null);
+});

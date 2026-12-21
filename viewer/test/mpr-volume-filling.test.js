@@ -143,6 +143,80 @@ test("the volume's size as the series' images give it: the size of the texture r
   };
   assert.deepEqual({ ...mpr._expectedVolumeSize(seriesOf([{ Rows: 512, Columns: 256 }, { Rows: 512, Columns: 256 }, { Rows: 512, Columns: 256 }])) }, { width: 256, height: 512, depth: 3 });
   assert.deepEqual({ ...mpr._expectedVolumeSize(seriesOf([{ Rows: 64, Columns: 64, NumberOfFrames: 40 }])) }, { width: 64, height: 64, depth: 40 }, "an enhanced object's frames");
+  assert.deepEqual({ ...mpr._expectedVolumeSize(seriesOf([{ Rows: 64, Columns: 64, NumberOfFrames: 40 }, { Rows: 64, Columns: 64, NumberOfFrames: 30 }])) }, { width: 64, height: 64, depth: 70 }, "several enhanced objects: all their frames");
   assert.equal(mpr._expectedVolumeSize(seriesOf([{ Rows: 512, Columns: 512 }, { Rows: 256, Columns: 256 }])), null, "no one size");
   assert.equal(mpr._expectedVolumeSize(seriesOf([{ Rows: 512, Columns: 512 }])), null, "one image is no volume");
+});
+
+// A series put into an MPR pane already open (or a lost context): _reloadSelectedVolume loads the volume with no
+// "building" state of its own. While it goes up the pane says so, and its planes stay where they are.
+test("a reload's volume going up: the pane says it loads its planes and nothing moves them until it is whole", async () => {
+  const { mpr, renderer, meta, draws, series } = axialPane();
+  const note = { display: "none", text: "Building MPR volume\u2026" };
+  mpr.controller.$root.find = (selector) => {
+    if (selector === ".viewer-mpr-building") return { length: 1, css(_, value) { note.display = value; } };
+    if (selector === ".viewer-mpr-building-label") return { length: 1, text(value) { if (value === undefined) return note.text; note.text = value; } };
+    return { length: 0, css() {}, text() {} };
+  };
+  Object.assign(mpr.controller, {
+    studyStore: { setSeriesVolumeBuilt() {} },
+    updateQualityHud() {},
+  });
+  Object.assign(mpr, {
+    buildingVolume: false,
+    windowCenter: 40,
+    windowWidth: 400,
+    _activationToken: 1,
+    _volumeReload: null,
+    _volumeReloadFailedUid: null,
+    _residentVolumeSeriesUid: null,
+    _lastPlaneDraw: null,
+    ensureGpuRenderer: () => renderer,
+    _gpuVolumeCacheKey: () => "volume-key",
+    _imageMarks: () => [],
+    _findLossySourceTransferSyntax: () => null,
+    adoptSharedGpuTexture: async () => null,
+    _getCachedGpuVolumeTexture: async () => ({ meta: { depth: 100 }, dataBytes: new Uint8Array(0) }),
+    isVolumeRendering: () => false,
+  });
+  let finish;
+  renderer.uploadVolumeTexture = (texture, bytes, { onFilling }) => {
+    renderer.volumeMeta = meta;
+    meta.filled = [8, 15];
+    onFilling(meta);
+    return new Promise((resolve) => { finish = resolve; });
+  };
+  mpr._reloadSelectedVolume();
+  for (let i = 0; i < 5 && !finish; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(finish, "the upload began");
+  assert.equal(draws.length, 1, "the plane is drawn as far as it is in");
+  assert.equal(note.display, "flex");
+  assert.equal(note.text, "Loading planes\u2026");
+  assert.equal(mpr.planesLocked(), true);
+  const before = [...mpr.origin];
+  mpr.handleWheel(120);
+  mpr.setSlabThickness(10);
+  assert.deepEqual([...mpr.origin], before, "the wheel moves no plane");
+  assert.equal(mpr.slabThicknessMm, 0, "nor the slab");
+  delete meta.filled;
+  finish(meta);
+  for (let i = 0; i < 5 && mpr._filling; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(mpr._filling, null);
+  assert.equal(mpr.planesLocked(), false);
+  assert.equal(note.display, "none", "whole: the note goes");
+});
+
+test("an older load that ends late leaves the newer load's volume going up alone", () => {
+  const { mpr, renderer, meta, series } = axialPane();
+  mpr.buildingVolume = false;
+  mpr.isVolumeRendering = () => false;
+  const onFilling = mpr._fillingHandler(series, mpr._volumeId(series), () => true);
+  renderer.volumeMeta = meta;
+  meta.filled = [8, 15];
+  onFilling(meta);
+  assert.equal(mpr.fillingPlanes(), true);
+  mpr._endFilling("another series@1");
+  assert.equal(mpr.fillingPlanes(), true, "not that load's");
+  mpr._endFilling(mpr._volumeId(series));
+  assert.equal(mpr.fillingPlanes(), false);
 });
