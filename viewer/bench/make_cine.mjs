@@ -2,7 +2,7 @@
 // written native and transcoded to JPEG baseline (1.2.840.10008.1.2.4.50) with dcmnorm-wasm, so its frames are as costly to
 // decode as a real loop of that size.
 //   node bench/make_cine.mjs <out.dcm> [--frames 150] [--rows 600] [--cols 800] [--fps 30] [--ts 1.2.840.10008.1.2.4.50]
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -91,5 +91,6 @@ const dataset = [
 ].sort((a, b) => a.tag - b.tag);
 const native = wasm.datasetWrite({ transferSyntaxUid: "1.2.840.10008.1.2.1", pixelDataElementOffset: null, fileMeta: [], dataset }, {});
 const bytes = ts === "1.2.840.10008.1.2.1" ? native : wasm.transcode(native, ts);
+mkdirSync(dirname(out), { recursive: true });
 writeFileSync(out, bytes);
 console.log(JSON.stringify({ out, frames, rows, cols, fps, ts, bytes: bytes.length }));

@@ -11,11 +11,12 @@
 //                     ended): what a reader sees while frames are still being decoded
 //   firstMoveMs       from Play until the first frame after the one it started at is drawn (a cine that isn't a video
 //                     buffers about a second of decoded frames first)
-//   firstPassSkipped  frames of the first pass that were never drawn (a video's clock drops what it is late for)
+//   firstPassComplete whether the playhead came round within the recording; if not, the pass is the recording
+//   firstPassSkipped  frames of the first pass (as far as it went) that the playhead went past without drawing them
 //   stalls, stalledMs times playing waited for a frame not decoded yet, and how long in all (the clock's own counts)
 //   reach90Ms         from Play until the frames drawn in a second first reach 90 % of nominalFps, null for never
 //   steadyFps         frames drawn per second over the last half of the recording
-//   longestGapMs      the longest time without a new frame
+//   longestGapMs      the longest time without a new frame, from Play to the end of the recording
 import { chromium } from "@playwright/test";
 import { basename, resolve } from "node:path";
 import { cpus } from "node:os";
@@ -75,19 +76,24 @@ for (const file of args) {
       await new Promise((done) => setTimeout(done, seconds * 1000));
       c.stopMultiframePlayback();
       const total = seconds * 1000;
-      // The first pass: until the playhead reaches (or passes) the frame it started at again.
+      // The first pass: until the playhead reaches (or passes) the frame it started at again. One that didn't come round
+      // before the recording ended is incomplete: its time is the recording's, and only the frames it went past count as
+      // skipped.
       let passEnd = drawn.length;
       let travelled = 0;
+      let complete = false;
       for (let i = 0, prev = start; i < drawn.length; i += 1) {
         travelled += (drawn[i][1] - prev + count) % count;
         prev = drawn[i][1];
         if (travelled >= count) {
           passEnd = i + 1;
+          complete = true;
           break;
         }
       }
-      const passMs = passEnd > 0 ? drawn[passEnd - 1][0] : total;
+      const passMs = complete ? drawn[passEnd - 1][0] : total;
       const passFrames = new Set(drawn.slice(0, passEnd).map(([, f]) => f));
+      const passed = complete ? count : travelled; // frames the playhead went past (the last drawn one included)
       let reach90Ms = null;
       for (let i = 0, j = 0; i < drawn.length; i += 1) {
         while (drawn[i][0] - drawn[j][0] > 1000) j += 1;
@@ -97,12 +103,14 @@ for (const file of args) {
         }
       }
       const late = drawn.filter(([t]) => t >= total / 2).length;
+      // From Play to the first new frame, between frames, and from the last to the end of the recording.
+      const times = [0, ...drawn.map(([t]) => t), total];
       let longestGapMs = 0;
-      for (let i = 1; i < drawn.length; i += 1) longestGapMs = Math.max(longestGapMs, drawn[i][0] - drawn[i - 1][0]);
+      for (let i = 1; i < times.length; i += 1) longestGapMs = Math.max(longestGapMs, times[i] - times[i - 1]);
       const r1 = (v) => Math.round(v * 10) / 10;
       const clock = c.playbackClock;
       return {
-        frames: count, nominalFps: r1(fps), firstMoveMs: drawn.length ? Math.round(drawn[0][0]) : null, firstPassFps: r1((passEnd / passMs) * 1000), firstPassMs: Math.round(passMs), firstPassSkipped: count - passFrames.size,
+        frames: count, nominalFps: r1(fps), firstMoveMs: drawn.length ? Math.round(drawn[0][0]) : null, firstPassFps: r1((passEnd / passMs) * 1000), firstPassMs: Math.round(passMs), firstPassComplete: complete, firstPassSkipped: passed - passFrames.size,
         reach90Ms, steadyFps: r1(late / (total / 2000)), longestGapMs: Math.round(longestGapMs), drawn: drawn.length,
         stalls: clock && clock.stalls !== undefined ? clock.stalls : null, stalledMs: clock && clock.stalledMs !== undefined ? Math.round(clock.stalledMs) : null,
         skipped: clock ? clock.skipped : null, stack: !!c._stackTextureKey, clock: clock ? clock.constructor.name : null,

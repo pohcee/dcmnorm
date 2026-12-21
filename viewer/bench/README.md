@@ -106,7 +106,8 @@ taskset -c 0-3 node bench/video.mjs clip.dcm --cores 4    # as on a computer wit
 ```
 
 Opens each file in the viewer itself and plays it from the first frame, with nothing decoded yet: at its own rate, then at
-120 fps. One JSON line per file: the frames shown per second and dropped, the longest time without a new picture, the decode
+120 fps. One JSON line per file: the frames shown per second, dropped (none since playing stalls instead of dropping) and the
+stalls (how many, and how long in all), the longest time without a new picture, the decode
 workers alive (`workers`) and how many of them were busy on average (`workersBusy`), the decoding time per frame and the JS
 heap. Videos to play are made locally; none is in the repository beyond the small test clips.
 
@@ -123,7 +124,9 @@ H.264 (High Profile by x264 with B-frames and open groups of 30 pictures, 300 fr
 29.9 fps shown in each of three runs, 0.6-0.7 workers busy, 16-17 ms a frame, and 29.9 with two workers; 1920x1080 at
 27 Mbit/s 26.2 fps in one run, 36 ms a frame.
 
-With 4 cores the software WebGL shares those cores with the decoding.
+With 4 cores the software WebGL shares those cores with the decoding. These were measured while playing still dropped the
+frames it was late for; now it waits for them, so where decoding is slower than the rate the shown rate is decoding's and the
+difference is stalls.
 
 `node bench/movie.mjs clip.dcm ...` saves each file's movie through the Save Movie dialog. One JSON line per file: the time,
 the movie's size, and the memory of the page's process (its workers included) before and at its most. On the same machine,
@@ -132,6 +135,7 @@ the movie's size, and the memory of the page's process (its workers included) be
 ## Cine
 
 ```sh
+mkdir -p $BENCH_DATA/cine
 node bench/make_cine.mjs $BENCH_DATA/cine/us_jpeg.dcm            # 150 frames of 800x600 colour JPEG baseline at 30 fps
 node bench/cine.mjs $BENCH_DATA/cine/us_jpeg.dcm [--seconds 12] [--opens 2] [--cores n] [--gpu]
 taskset -c 0,1 node bench/cine.mjs $BENCH_DATA/cine/us_jpeg.dcm --cores 2   # as on a computer with 2 cores
@@ -142,7 +146,7 @@ JPEG baseline). `cine.mjs` opens a file in the viewer itself in one browser prof
 ones have its frame index), presses Play as soon as the first frame is drawn, and records every new frame drawn. One JSON line
 per open: `openMs`, `firstMoveMs` (from Play until the next frame is drawn: buffering included), `firstPassFps` (frames drawn
 per second from Play until the playhead first comes round to where it started), `firstPassSkipped` (frames of that pass never
-drawn), `stalls` and `stalledMs` (times, and how long in all, playing waited for a frame after it had started), `reach90Ms` (from Play until a second holds 90 % of the nominal
+drawn; `firstPassComplete` false when it didn't come round before the end), `stalls` and `stalledMs` (times, and how long in all, playing waited for a frame after it had started), `reach90Ms` (from Play until a second holds 90 % of the nominal
 rate; 1000 is the earliest it can be), `steadyFps` (the last half of the recording), `longestGapMs`, and whether it played from
 the frame stack (`stack`) by the clock (`clock`).
 
