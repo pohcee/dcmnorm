@@ -217,6 +217,41 @@ test.describe("a colour JPEG cine in the local viewer", () => {
     await expect(pane(page).locator(".viewer-video-note")).toHaveText(/^Frame 1 is damaged and can't be shown: .+\.$/);
   });
 
+  test("a frame that couldn't be shown (a worker out of memory) is asked for again on the next Play and shows", async ({ page }, testInfo) => {
+    // Frame 5 fails for a reason that may pass until window.__healed: black in the stack, which is whole on the GPU.
+    await page.addInitScript(() => {
+      const wait = setInterval(() => {
+        if (!globalThis.DVWasmStudySource) return;
+        clearInterval(wait);
+        const proto = DVWasmStudySource.WasmStudySource.prototype;
+        const { _frame } = proto;
+        proto._frame = function (entry, file, frameIndex, ...rest) {
+          if (frameIndex === 5 && !window.__healed) return Promise.reject(new Error("RuntimeError: memory access out of bounds: out of memory"));
+          return _frame.call(this, entry, file, frameIndex, ...rest);
+        };
+      }, 1);
+    });
+    await openCine(page, testInfo);
+    const unshown = () => page.evaluate(() => {
+      const c = DV.viewportGrid.controllers[0];
+      const image = c.getSelectedImageInstance();
+      const damage = c.source.frameDamage(image.studyInstanceUID, image.sopInstanceUID);
+      return { stack: !!c._stackTextureKey, frames: damage ? damage.unshownFrames.map((f) => f.frameIndex) : [] };
+    });
+    await expect.poll(unshown, { timeout: 20000 }).toEqual({ stack: true, frames: [5] });
+    (await quarter(page, 5)).forEach((v) => expect(v).toBeLessThan(4));
+    await expect(pane(page).locator(".viewer-video-note")).toHaveText(/^Frame 6 couldn't be shown: .+\.$/);
+    // The cause passed: Play asks for it again and its layer shows the picture, with no note.
+    await page.evaluate(() => (window.__healed = true));
+    await page.locator("#btn-multiframe-play").click();
+    // Well within the 10 s after which it would be asked for again anyway.
+    await expect.poll(async () => (await unshown()).frames, { timeout: 4000 }).toEqual([]);
+    await page.locator("#btn-multiframe-play").click();
+    await expect.poll(async () => Math.max(...(await quarter(page, 5))), { timeout: 10000 }).toBeGreaterThan(20);
+    await expect(pane(page).locator(".viewer-video-note")).toBeHidden();
+    expect((await state(page)).renders).toBe(0);
+  });
+
   test("a long one is read in slabs ahead of the playhead and keeps a window on the GPU; it plays and loops", async ({ page }, testInfo) => {
     // 64 KiB slabs (a frame is 48 KiB as RGBA8: one frame a slab) and a GPU limit that holds a window of it only.
     await openCine(page, testInfo, { frames: 60, slabKb: 64, stackMb: 1 });
