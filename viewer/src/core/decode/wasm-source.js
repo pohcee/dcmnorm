@@ -68,7 +68,7 @@ import { createRegistrar, registrationRequest, registrationSeries } from "./regi
 import { checkSide } from "./registration-side.js";
 import { createTextureLru } from "./texture-lru.js";
 import { chooseRoute } from "./frame-route.js";
-import { assembleStack, frameValuesAt, stackMeta, withAskedWindow } from "./frame-texture.js";
+import { assembleStack, frameValuesAt, image2dMeta, stackMeta, withAskedWindow } from "./frame-texture.js";
 import { asRgba, bySopFile, coded, fitDimensionsToViewport, frameCountOf, frameMessage, headerFiles, layerValues, renderMessage, renderOptions, sharedStored, storedLayerOf, storedLayers, wireFile } from "./frame-jobs.js";
 import { DEFAULT_MAX_VOLUME_BYTES, checkVolumeBytes, checkVolumeImages, volumeTexture } from "./volume-texture.js";
 import { WORKERS_UNAVAILABLE } from "../../errors.js";
@@ -234,12 +234,23 @@ function frameHistograms(result, frameIndex, values, opts) {
 
 const cancelledError = () => coded("CANCELLED", "Request cancelled by the client before it finished");
 
-// A frame op's failure that says nothing of the frame's bytes: the request, the storage or the workers failed, or there is no
-// decoder for the file at all. Anything else is the frame's own (a stack shows it black: _stackLayers).
-const NOT_FRAME_DAMAGE = new Set(["CANCELLED", "DV_DATA_PENDING", "DV_STORAGE_FAILED", "DV_WORKERS_UNAVAILABLE", "DV_CODEC_UNSUPPORTED",
-  "LOCAL_WORKER_FAILED", "LOCAL_SOURCE_CLOSED", "LOCAL_FILE_TOO_LARGE", "LOCAL_FRAME_OUT_OF_RANGE"]);
-const isFrameDamage = (error) => !!error && !error.cancelled && !NOT_FRAME_DAMAGE.has(error.code);
-// What the pane says of a damaged frame: the decoder's words, short.
+// How a frame of a stack that failed is taken (_stackLayers):
+// - damage, what says that the frame's own bytes are bad: the decoder's failure on them ("codec", "output_size"), a frame
+//   span still wrong after the re-index (FRAME_SPAN_INVALID), DV_DATA_DAMAGED. A black layer, remembered for the session;
+// - the request's own end: cancelled, data still on its way, the host's storage failing (DV_STORAGE_FAILED: its own state
+//   and retries), no workers or no decoder for the file at all, the source closed. The stack fails, as any request does;
+// - anything else is passing (a worker that trapped or ran out of memory and was replaced, a File that couldn't be read,
+//   an error with no code of ours): tried once more; when that fails too, a black layer that is not remembered, so that
+//   a later request decodes it again.
+const DAMAGE_CODES = new Set(["codec", "output_size", "FRAME_SPAN_INVALID", "DV_DATA_DAMAGED"]);
+const REQUEST_CODES = new Set(["CANCELLED", "DV_DATA_PENDING", "DV_STORAGE_FAILED", "DV_WORKERS_UNAVAILABLE", "DV_CODEC_UNSUPPORTED", "LOCAL_SOURCE_CLOSED",
+  "LOCAL_FILE_TOO_LARGE", "LOCAL_FRAME_OUT_OF_RANGE"]);
+const failureKind = (error) => {
+  const code = error && typeof error.code === "string" ? error.code : null;
+  if (!error || error.cancelled || REQUEST_CODES.has(code) || (code && code.startsWith("unsupported:"))) return "request";
+  return DAMAGE_CODES.has(code) ? "damage" : "passing";
+};
+// What the pane says of the frame: the decoder's words, short.
 const damageReason = (error) => {
   const text = String((error && error.message) || error || "").trim().replace(/\s+/g, " ");
   return !text ? "it can't be decoded" : text.length > 120 ? `${text.slice(0, 117)}...` : text;
@@ -249,6 +260,17 @@ function blackLayer(like) {
   const data = new Uint8Array(like.dataBytes.length);
   if (like.sampleFormat === "rgba8") for (let i = 3; i < data.length; i += 4) data[i] = 255;
   return { ...like, dataBytes: data };
+}
+// Colour layers as RGBA8 (a stack's and a texture's colour format).
+const colourLayers = (layers) => layers.map((r) => (r.sampleFormat === "rgb8" ? asRgba(r) : r));
+// The shape of a black layer of frame `frameIndex` from its file's header alone, when no frame of the request decoded:
+// colour RGBA8, grey stored 16 bits (signed with PixelRepresentation 1).
+function headerLayer(metadata, frameIndex) {
+  const width = Number(metadata.Columns) || 0;
+  const height = Number(metadata.Rows) || 0;
+  if (VC.isColorInstance(metadata)) return blackLayer({ frameIndex, route: "wasm", width, height, sampleFormat: "rgba8", dataBytes: { length: width * height * 4 } });
+  const sampleFormat = Number(metadata.PixelRepresentation) === 1 ? "int16" : "uint16";
+  return { ...blackLayer({ frameIndex, route: "wasm", width, height, sampleFormat, dataBytes: { length: width * height * 2 } }), storedMin: 0, storedMax: 0 };
 }
 
 const studyUidOf = (payload) => String(payload.studyInstanceUID || payload.studyUid || "").trim();
@@ -297,6 +319,8 @@ export class WasmStudySource {
     // file id -> {frames: Map(frameIndex -> reason), black (a black layer of its shape)}: frames of a stack that could not be
     // decoded this session (_stackLayers). Each is a black layer from then on and is not decoded again.
     this._damaged = new Map();
+    // file id -> Map(frameIndex -> reason): frames of a stack that couldn't be decoded the last time, for a passing reason.
+    this._unshown = new Map();
     this._listeners = new Map();
     this._observers = [];
     this._pending = new Map();
@@ -884,7 +908,7 @@ export class WasmStudySource {
   async _texture(entry, key, produce) {
     const cached = key === null ? undefined : this._lru.get(key);
     const out = cached || (await produce());
-    if (!cached && key !== null) this._lru.set(key, out, out.dataParts ? out.dataParts.reduce((n, part) => n + part.length, 0) : (out.dataBytes && out.dataBytes.length) || 0);
+    if (!cached && key !== null && !(out.texture && out.texture.incomplete)) this._lru.set(key, out, out.dataParts ? out.dataParts.reduce((n, part) => n + part.length, 0) : (out.dataBytes && out.dataBytes.length) || 0);
     const { dataParts, ...rest } = out;
     let dataBytes;
     if (dataParts) dataBytes = assembleStack(dataParts.map((part) => ({ dataBytes: part })));
@@ -1019,7 +1043,27 @@ export class WasmStudySource {
     const window = color ? {} : VC.resolveDefaultWindowOptions(payload, instance.metadata);
     const key = isVideo(instance.metadata) ? null : JSON.stringify(["image", studyUid, sopUid, frameIndex, targetMaxDim ?? null, window]);
     const out = await this._texture(entry, key, async () => {
-      const result = await this._frame(entry, file, frameIndex, { output: "texture", targetMaxDim, icc: "apply" });
+      // A frame of a multiframe image (a cine) whose bytes are damaged is black, as a stack's layer is (_stackLayers), and
+      // said in the pane's note; it isn't decoded again. Any other failure, and a single image's, stays the request's.
+      const cineFrame = !isVideo(instance.metadata) && frameCountOf(instance.metadata) > 1;
+      let result = null;
+      let error = null;
+      if (!cineFrame || !this._damaged.get(file.id)?.frames.has(frameIndex)) {
+        try {
+          result = await this._frame(entry, file, frameIndex, { output: "texture", targetMaxDim, icc: "apply" });
+        } catch (failure) {
+          if (!cineFrame || failureKind(failure) !== "damage") throw failure;
+          error = failure;
+        }
+      }
+      if (!result) {
+        const record = this._recordOf(file.id);
+        if (error) this._noteDamage(file.id, frameIndex, error, headerLayer(record.metadata, frameIndex));
+        const layers = await this._stackLayers(entry, [{ file, record, frameIndex }], [0]);
+        const [layer] = colourLayers(layers);
+        const texture = image2dMeta(layer, { values: frameValuesAt(record.frameIndex && record.frameIndex.values, frameIndex), frameIndex, window });
+        return { texture: layers.incomplete ? { ...texture, incomplete: true } : texture, dataBytes: layer.dataBytes };
+      }
       return { texture: withAskedWindow(result.texture, window), dataBytes: result.dataBytes };
     });
     return { studyInstanceUID: studyUid, sopInstanceUID: sopUid, seriesInstanceUID: instance.seriesUid, frameIndex, ...out };
@@ -1121,38 +1165,68 @@ export class WasmStudySource {
     }
   }
 
-  // A stack's layers, as _framesOf, but a layer whose frame can't be decoded (its bytes are damaged) does not fail the
-  // stack: it comes as a black layer of the others' shape, and the frame is remembered (this._damaged: frameDamage) so
-  // that it is never decoded again. Only when no layer decodes, or the request itself fails (cancelled, the storage, the
-  // workers), does the stack fail.
+  // A stack's layers, as _framesOf, but a frame that fails does not fail the stack (failureKind): a damaged one is a black
+  // layer, remembered (this._damaged: frameDamage) and never decoded again; a passing failure is tried once more, and
+  // then a black layer that isn't remembered (this._unshown) and leaves the stack uncached (texture.incomplete), so a
+  // later request decodes it again. With no layer decoded, the black layer's shape is the header's. Only the request's
+  // own end (cancelled, pending, no workers, no decoder) fails it, once every layer has settled.
   async _stackLayers(entry, layers, order) {
     const known = (l) => this._damaged.get(l.file.id)?.frames.has(l.frameIndex);
+    const decode = (i) => this._frame(entry, layers[i].file, layers[i].frameIndex, { output: "texture" });
     const jobs = new Array(layers.length);
-    for (const i of order) if (!known(layers[i])) jobs[i] = this._frame(entry, layers[i].file, layers[i].frameIndex, { output: "texture" });
-    const settled = await Promise.allSettled(Array.from(jobs, (job) => job || null));
-    const failed = settled.find((s) => s.status === "rejected" && !isFrameDamage(s.reason));
-    const good = settled.find((s) => s.status === "fulfilled" && s.value);
-    // The shape of a black layer: a decoded one's, else (a slab of damaged frames only, asked again) the one kept for them.
-    const like = good ? good.value : layers.map((l) => this._damaged.get(l.file.id)?.black).find(Boolean);
-    if (failed || !like || entry.cancelled) {
+    for (const i of order) if (!known(layers[i])) jobs[i] = decode(i);
+    let settled = await Promise.allSettled(Array.from(jobs, (job) => job || null));
+    const failRequest = () => {
+      const failed = settled.find((s) => s.status === "rejected" && failureKind(s.reason) === "request");
+      if (!failed && !entry.cancelled) return;
       if (!entry.cancelled) for (const jobId of entry.jobs) this._dropJob(entry, jobId);
-      if (entry.cancelled) throw cancelledError();
-      throw failed ? failed.reason : (settled.find((s) => s.status === "rejected") || {}).reason || coded("DV_DATA_DAMAGED", "no frame of the stack can be decoded");
+      throw entry.cancelled ? cancelledError() : failed.reason;
+    };
+    failRequest();
+    // Passing failures: once more (a worker that trapped has been replaced by now).
+    const again = settled.map((s, i) => (s.status === "rejected" && failureKind(s.reason) === "passing" ? i : -1)).filter((i) => i >= 0);
+    if (again.length > 0) {
+      const retried = await Promise.allSettled(again.map(decode));
+      settled = settled.slice();
+      again.forEach((i, k) => (settled[i] = retried[k]));
+      failRequest();
     }
-    return settled.map((s, i) => {
-      if (s.status === "fulfilled" && s.value) return s.value;
+    const good = settled.find((s) => s.status === "fulfilled" && s.value);
+    const like = good ? good.value : layers.map((l) => this._damaged.get(l.file.id)?.black).find(Boolean) || headerLayer(layers[0].record.metadata, layers[0].frameIndex);
+    let incomplete = false;
+    const out = settled.map((s, i) => {
       const { file, frameIndex } = layers[i];
-      if (s.status === "rejected") {
-        if (!this._damaged.has(file.id)) this._damaged.set(file.id, { frames: new Map(), black: blackLayer(like) });
-        this._damaged.get(file.id).frames.set(frameIndex, damageReason(s.reason));
+      if (s.status === "fulfilled" && s.value) {
+        this._unshown.get(file.id)?.delete(frameIndex);
+        return s.value;
       }
-      return blackLayer(like);
+      if (s.status === "rejected") {
+        const kind = failureKind(s.reason);
+        if (kind === "damage") {
+          this._noteDamage(file.id, frameIndex, s.reason, like);
+        } else {
+          if (!this._unshown.has(file.id)) this._unshown.set(file.id, new Map());
+          this._unshown.get(file.id).set(frameIndex, damageReason(s.reason));
+          incomplete = true;
+        }
+      }
+      return { ...blackLayer(like), frameIndex };
     });
+    if (incomplete) out.incomplete = true;
+    return out;
+  }
+
+  // Frame `frameIndex` of file `id` is damaged (for the session); `like`: a layer of its shape, for its black layer.
+  _noteDamage(id, frameIndex, error, like) {
+    if (!this._damaged.has(id)) this._damaged.set(id, { frames: new Map(), black: blackLayer(like) });
+    this._damaged.get(id).frames.set(frameIndex, damageReason(error));
+    this._unshown.get(id)?.delete(frameIndex);
   }
 
   /**
-   * Frames of an instance that could not be decoded this session (a stack shows each as a black layer): {damagedFrames:
-   * [{frameIndex, reason}]}, as videoStatus says them, or null when there is none.
+   * Frames of an instance that a stack shows as black layers: {damagedFrames, unshownFrames} ([{frameIndex, reason}] each),
+   * or null when there is none. damagedFrames: their bytes are damaged (for the session); unshownFrames: they couldn't be
+   * decoded the last time they were asked for, for another reason (a later request tries again).
    */
   frameDamage(studyUid, sopUid) {
     const loaded = this._loaded.get(studyUid);
@@ -1164,9 +1238,10 @@ export class WasmStudySource {
     } catch {
       return null;
     }
-    const damaged = this._damaged.get(id);
-    if (!damaged || damaged.frames.size === 0) return null;
-    return { damagedFrames: [...damaged.frames].map(([frameIndex, reason]) => ({ frameIndex, reason })).sort((a, b) => a.frameIndex - b.frameIndex) };
+    const listed = (map) => [...(map || [])].map(([frameIndex, reason]) => ({ frameIndex, reason })).sort((a, b) => a.frameIndex - b.frameIndex);
+    const damagedFrames = listed(this._damaged.get(id)?.frames);
+    const unshownFrames = listed(this._unshown.get(id));
+    return damagedFrames.length || unshownFrames.length ? { damagedFrames, unshownFrames } : null;
   }
 
   /**
@@ -1177,6 +1252,12 @@ export class WasmStudySource {
    */
   async _stackFromFrames(entry, layers, { window, first }) {
     const raw = await this._stackLayers(entry, layers, outward(first, layers.length));
+    const out = await this._stackOfLayers(entry, layers, raw, window);
+    // A layer black for a passing reason: the stack is not kept (here or by the viewer), so a later request decodes it again.
+    return raw.incomplete ? { ...out, texture: { ...out.texture, incomplete: true } } : out;
+  }
+
+  async _stackOfLayers(entry, layers, raw, window) {
     const colour = raw.map((r) => r.sampleFormat === "rgba8" || r.sampleFormat === "rgb8");
     if (colour.some((c) => c !== colour[0])) {
       const at = colour.indexOf(!colour[0]);

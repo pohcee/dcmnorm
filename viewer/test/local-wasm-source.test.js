@@ -1065,9 +1065,12 @@ test("a stale span is re-indexed once", async () => {
   assert.deepEqual(Array.from(instance.frameIndex.spans), Array.from(good.spans));
   await cache.idle();
   assert.equal((await cache.get(key)).method, "scan", "the cache entry is replaced");
-  // Once per file: a span gone stale again is not re-indexed a second time.
+  // Once per file: a span gone stale again is not re-indexed a second time. The frame of this multiframe image is then
+  // damaged: black, and said (frameDamage).
   instance.frameIndex = shifted(instance.frameIndex);
-  await assert.rejects(source.wsRequest("studies.imageTexture", { ...MR, frameIndex: 2 }), { code: "FRAME_SPAN_INVALID" });
+  const black = await source.wsRequest("studies.imageTexture", { ...MR, frameIndex: 2 });
+  assert.ok(Buffer.from(black.dataBytes).every((v) => v === 0));
+  assert.deepEqual(source.frameDamage(MR.studyInstanceUID, MR.sopInstanceUID).damagedFrames.map((f) => f.frameIndex), [2]);
   assert.equal(headers().length, before + 1);
   source.close();
 });

@@ -5510,25 +5510,64 @@ class ViewportController {
     }
     if (!first) return null;
     let primed = { index: firstIndex, response: first };
+    const readsAhead = () => kind === "instance" && (this._isLocalVideo(selected) || (!!this.playbackTimer && this._cinePlaysByClock(selected)));
     const slabs = {
       isSlabStackSource: true,
       depth: plan.totalFrames,
       slabFrames: plan.slabFrames,
       slots: plan.residency === "window" ? plan.slots : null,
       // A video's slabs take long to decode, and several workers do it at once: more of them are asked for ahead.
-      // So do a cine's that is opened to play by the clock (the timer is set by then: the slabs are opened after a wait):
-      // its frames are decoded slab by slab ahead of the playhead. A multiframe image opened to be scrolled keeps the few.
-      ...(kind === "instance" && (this._isLocalVideo(selected) || (this.playbackTimer && this._cinePlaysByClock(selected))) ? { maxInFlight: 4, maxHeld: 5 } : {}),
+      // So do a cine's while it plays by the clock: its frames are decoded slab by slab ahead of the playhead. Asked at each
+      // step (the slab reader reads these), so a stack opened by scrolling reads more ahead once Play is pressed.
+      get maxInFlight() {
+        return readsAhead() ? 4 : undefined;
+      },
+      get maxHeld() {
+        return readsAhead() ? 5 : undefined;
+      },
       fetchSlab: (index) => {
         if (primed && primed.index === index) {
           const response = primed.response;
           primed = null;
           return Promise.resolve(response);
         }
-        return fetchSlab(index);
+        return fetchSlab(index).catch((error) => this._slabFrameByFrame(kind, selected, seriesInfo, plan, index, error));
       },
     };
     return { meta: { ...first.texture, depth: plan.totalFrames, frameStart: DV.stackSlabRange(plan, firstIndex).start }, slabs };
+  }
+
+  // A slab that failed as a whole (not refused for good, not cancelled): its frames asked for one by one, so that only a frame
+  // that fails again is black (the others' shape) and the stack stays. When none comes, or their numbers can't share one
+  // slab (another sample format or rescale), the slab's own error stands and the renderer drops the stack as before.
+  async _slabFrameByFrame(kind, selected, seriesInfo, plan, index, error) {
+    const permanent = DV.SLAB_STACK_PERMANENT_CODES.has(error && error.code) || DV.STACK_UNSUPPORTED_CODES.has(error && error.code);
+    if (!error || permanent || error.code === "CANCELLED" || error.uploadCancelled || error.rendererDisposed || !this.studyEntry) throw error;
+    const range = DV.stackSlabRange(plan, index);
+    const single = { ...plan, slabFrames: 1, slabCount: plan.totalFrames };
+    const instanceInfo = kind === "instance" ? selected : null;
+    const frames = await Promise.allSettled(Array.from({ length: range.count }, (_, i) => this.studyStore.fetchStackSlab(this.studyEntry, kind, instanceInfo, seriesInfo, single, range.start + i)));
+    const good = frames.filter((f) => f.status === "fulfilled" && f.value && f.value.texture && f.value.dataBytes).map((f) => f.value);
+    const first = good[0];
+    if (!first) throw error;
+    const same = (r) => r.texture.sampleFormat === first.texture.sampleFormat && r.dataBytes.length === first.dataBytes.length
+      && r.texture.rescaleSlope === first.texture.rescaleSlope && r.texture.rescaleIntercept === first.texture.rescaleIntercept
+      && (!r.texture.compression || r.texture.compression === "none");
+    if (!good.every(same)) throw error;
+    const layerBytes = first.dataBytes.length;
+    const dataBytes = new Uint8Array(layerBytes * range.count);
+    const perLayer = ["layerWindowCenters", "layerWindowWidths", "layerWindowFromRange", "layerInvert"];
+    const texture = { ...first.texture, depth: range.count, frameStart: range.start, incomplete: good.length < range.count || good.some((r) => r.texture.incomplete) || undefined };
+    for (const key of perLayer) if (Array.isArray(first.texture[key])) texture[key] = [];
+    frames.forEach((f, i) => {
+      const r = f.status === "fulfilled" && f.value && good.includes(f.value) ? f.value : null;
+      if (r) dataBytes.set(r.dataBytes, i * layerBytes);
+      else if (first.texture.sampleFormat === "rgba8") for (let p = i * layerBytes + 3; p < (i + 1) * layerBytes; p += 4) dataBytes[p] = 255;
+      for (const key of perLayer) if (texture[key]) texture[key].push((r || first).texture[key][0]);
+      if (r && r.texture.lossless === false) texture.lossless = false;
+    });
+    console.warn(`[viewer] frame stack slab ${range.start}+${range.count} failed whole; its frames came one by one (${range.count - good.length} black)`, error);
+    return { texture, dataBytes, frameStart: range.start };
   }
 
   _markSlabStackUnavailable(kind, selected, seriesInfo) {

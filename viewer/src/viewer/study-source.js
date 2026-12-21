@@ -51,9 +51,9 @@
  *   isVideo(studyUid, sopUid), videoStatus(studyUid, sopUid)
  *                                    optional (the WasmSource has them, with studies.videoInfo): a video that the source decodes itself, and
  *                                    what its stream says (docs/viewer.md "Video")
- *   frameDamage(studyUid, sopUid)    optional (the WasmSource has it): frames of a multiframe image that could not be decoded into its
- *                                    stack this session (each is black there) -> {damagedFrames: [{frameIndex, reason}]} or null
- *                                    (docs/viewer.md "Cine")
+ *   frameDamage(studyUid, sopUid)    optional (the WasmSource has it): frames of a multiframe image shown black -> {damagedFrames
+ *                                    (their bytes, for the session), unshownFrames (another reason, tried again later)}, each
+ *                                    [{frameIndex, reason}], or null (docs/viewer.md "Cine")
  *   samePatient(openStudyUid, studyUid)
  *                                    optional -> boolean, at once: the source knows which studies are one patient's
  *                                    (the host named them). true: that study may be shown beside the open one, whatever

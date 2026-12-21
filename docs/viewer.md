@@ -2100,10 +2100,14 @@ waits until the frames of about the next second are decoded (all of a shorter lo
 the GPU), and should decoding fall behind it stalls on the frame that isn't there and goes on once a little is decoded ahead
 again. A local video plays the same way. While it waits the frame count in the toolbar pulses (its attribute
 `data-buffering`), the pane has the attribute `data-buffering`, and the `playback` event says `buffering: true` (a cine whose
-frames are all decoded already starts without it). A frame that can't be decoded (its JPEG is damaged) is black in the stack,
-the other frames of its slab are decoded as usual and it plays on; a note over the picture names that frame and the decoder's
-reason (on the other frames it lists the damaged ones), as for a video. The frame is remembered for the session
-(`source.frameDamage(studyUid, sopUid)`: `{damagedFrames: [{frameIndex, reason}]}` or null) and not decoded again.
+frames are all decoded already starts without it). A frame whose bytes can't be decoded (its JPEG is damaged) is black in the stack
+and on its own, the other frames of its slab are decoded as usual and it plays on; a note over the picture names that frame
+and the decoder's reason (on the other frames it lists the damaged ones), as for a video. Such a frame is remembered for the
+session and not decoded again. A frame that fails for another reason (a decode worker that ran out of memory, a file that
+couldn't be read) is tried once more; failing again it is black with the note "Frame N couldn't be shown", is not
+remembered, and nothing that holds it is kept, so a later request decodes it again. `source.frameDamage(studyUid, sopUid)`
+gives `{damagedFrames, unshownFrames}` (each `[{frameIndex, reason}]`) or null. A slab that still fails as a whole is asked
+for frame by frame, so only its frames that fail again are black and the stack stays.
 
 Ahead of time the viewer decodes the colour JPEG cines of a study only near the reader: the stacks of the open loop and of
 the next two in series order, within half of the page's texture cache (a pane still decodes any loop it opens). While a pane

@@ -222,6 +222,9 @@ function colourPassthrough(metadata, source = stackSlabSource) {
   return typeof DV.vcColorPassthroughEligible === "function" && !!DV.vcColorPassthroughEligible(metadata, source);
 }
 
+// JPEG baseline and extended: the transfer syntaxes of a colour JPEG cine (StudyStore._isCineLoop).
+const CINE_JPEG_SYNTAXES = new Set(["1.2.840.10008.1.2.4.50", "1.2.840.10008.1.2.4.51"]);
+
 let gpuMaxStackBytesCache = null;
 
 // This workstation's frame stack limit, sent as maxStackBytes with every studies.imageStackTexture
@@ -3297,12 +3300,15 @@ class StudyStore {
 
   // ---- Colour JPEG cines and playback ----
 
-  // A colour JPEG baseline multiframe image of a source that draws the stored image: no passthrough, so every frame is decoded
-  // into its stack (a remote source passes it through and builds none).
+  // An 8-bit colour JPEG (baseline or extended) multiframe image of a source that draws the stored image: every frame is
+  // decoded into its stack (a remote source passes a baseline one through and builds none).
   _isCineLoop(instanceInfo, metadata) {
     if (!studySourceDrawsStoredImage(this.source) || getFrameCountForInstance(instanceInfo) <= 1 || !metadata) return false;
     if (typeof DV.vcHasOverlayPlane === "function" && DV.vcHasOverlayPlane(metadata)) return false;
-    return typeof DV.vcColorPassthroughEligible === "function" && !!DV.vcColorPassthroughEligible(metadata);
+    if (typeof DV.vcIsColorImage !== "function" || !DV.vcIsColorImage(metadata)) return false;
+    // 8-bit colour JPEG baseline or extended (the preparer's colour JPEG cine too: frameDecodeMsPerMb).
+    const ts = String(metadata.TransferSyntaxUID || "").trim();
+    return CINE_JPEG_SYNTAXES.has(ts) && (Number(metadata.BitsAllocated) || 8) === 8;
   }
 
   // Which colour JPEG cines of `entry` the queue builds ahead (CINE_PREFETCH_LOOPS' doc): the open one (the selection's, or

@@ -22,11 +22,18 @@ test.before(async () => {
   wasm = await F.loadWasm();
 });
 
-async function openClip(t, clip) {
+// `fail(op, msg)`: called before each job a worker runs; what it throws is that job's answer (a worker that traps, a read
+// that fails).
+async function openClip(t, clip, { fail = null } = {}) {
+  const handlerOf = () => {
+    const handler = Worker.createDecodeHandler(F.memEnv(wasm));
+    if (!fail) return handler;
+    return { ...handler, handle: (op, msg, using) => (fail(op, msg), handler.handle(op, msg, using)), dispose: handler.dispose };
+  };
   const source = W.createWasmSource({
     files: [new F.MemFile(clip.bytes, clip.path)],
     workers: 2,
-    createWorker: () => Worker.createInProcessWorker(Worker.createDecodeHandler(F.memEnv(wasm))),
+    createWorker: () => Worker.createInProcessWorker(handlerOf()),
     frameIndexCache: false,
   });
   t.after(() => source.close());
@@ -98,6 +105,83 @@ test("WasmSource: a damaged frame of a colour JPEG cine is a black layer, the st
   F.assertBytesEqual(layersOf(alone), black, "frame 3 alone");
   assert.equal(source.stats.decodes - before, 5);
 });
+
+test("WasmSource: the first request is a one-frame slab of a damaged frame: black from the header, remembered", async (t) => {
+  const clip = F.colourClip(wasm, { frames: 6, rows: 32, cols: 48, ts: JPEG_BASELINE });
+  const source = await openClip(t, { ...clip, bytes: F.damageJpegFrame(clip.bytes, 3) });
+  const of = { studyInstanceUID: clip.study, sopInstanceUID: clip.sop };
+  const alone = await source.wsRequest("studies.imageStackTexture", { ...of, frameStart: 3, frameCount: 1 });
+  assert.equal(alone.frameCount, 1);
+  assert.equal(alone.texture.sampleFormat, "rgba8");
+  assert.deepEqual([alone.texture.width, alone.texture.height, alone.texture.depth], [48, 32, 1]);
+  const black = Buffer.alloc(48 * 32 * 4);
+  for (let i = 3; i < black.length; i += 4) black[i] = 255;
+  F.assertBytesEqual(Buffer.from((alone.dataParts || [alone.dataBytes])[0]), black, "frame 3");
+  assert.deepEqual(source.frameDamage(clip.study, clip.sop).damagedFrames.map((f) => f.frameIndex), [3]);
+  assert.equal(alone.texture.incomplete, undefined, "damage is for good: the slab may be kept");
+  // The frame's own texture (a pane's first paint of it) is black too, with no other decode of it.
+  const before = source.stats.decodes;
+  const texture = await source.wsRequest("studies.imageTexture", { ...of, frameIndex: 3 });
+  assert.equal(texture.texture.sampleFormat, "rgba8");
+  F.assertBytesEqual(Buffer.from(texture.dataBytes), black, "frame 3's texture");
+  assert.equal(source.stats.decodes, before);
+});
+
+test("WasmSource: a damaged frame's own texture, asked for first, is black and the damage is said", async (t) => {
+  const clip = F.colourClip(wasm, { frames: 6, rows: 32, cols: 48, ts: JPEG_BASELINE });
+  const source = await openClip(t, { ...clip, bytes: F.damageJpegFrame(clip.bytes, 0) });
+  const texture = await source.wsRequest("studies.imageTexture", { studyInstanceUID: clip.study, sopInstanceUID: clip.sop, frameIndex: 0 });
+  assert.deepEqual([texture.texture.width, texture.texture.height], [48, 32]);
+  assert.ok(Buffer.from(texture.dataBytes).every((v, i) => (i % 4 === 3 ? v === 255 : v === 0)));
+  assert.deepEqual(source.frameDamage(clip.study, clip.sop).damagedFrames.map((f) => f.frameIndex), [0]);
+});
+
+// A frame job of frame `k` that fails as `error()` does, `times` times (Infinity: always).
+const failing = (k, times, error) => {
+  let left = times;
+  return (op, msg) => {
+    if (op === "frame" && msg.frameIndex === k && left > 0) {
+      left -= 1;
+      throw error();
+    }
+  };
+};
+const outOfMemory = () => new Error("RuntimeError: memory access out of bounds: out of memory");
+// A File that can't be read (moved, replaced, a drive taken out): a DOMException, whose code is a number.
+const unreadable = () => Object.assign(new Error("The requested file could not be read"), { name: "NotReadableError", code: 8 });
+
+for (const [what, error] of [["a worker that runs out of memory", outOfMemory], ["a file read that fails", unreadable]]) {
+  test(`WasmSource: ${what} is tried again, and the frame is decoded`, async (t) => {
+    const clip = F.colourClip(wasm, { frames: 6, rows: 32, cols: 48, ts: JPEG_BASELINE });
+    const source = await openClip(t, clip, { fail: failing(2, 1, error) });
+    const stack = await source.wsRequest("studies.imageStackTexture", { studyInstanceUID: clip.study, sopInstanceUID: clip.sop });
+    const layerBytes = 48 * 32 * 4;
+    const layer = Buffer.from(stack.dataBytes.subarray(2 * layerBytes, 3 * layerBytes));
+    assert.ok(layer.some((v, i) => i % 4 !== 3 && v > 0), "frame 2 is decoded");
+    assert.equal(source.frameDamage(clip.study, clip.sop), null);
+    assert.equal(stack.texture.incomplete, undefined);
+  });
+
+  test(`WasmSource: ${what} twice: black, said not to be damage, not remembered nor kept, decoded on a later request`, async (t) => {
+    const clip = F.colourClip(wasm, { frames: 6, rows: 32, cols: 48, ts: JPEG_BASELINE });
+    const source = await openClip(t, clip, { fail: failing(2, 2, error) });
+    const of = { studyInstanceUID: clip.study, sopInstanceUID: clip.sop };
+    const first = await source.wsRequest("studies.imageStackTexture", of);
+    const layerBytes = 48 * 32 * 4;
+    assert.ok(Buffer.from(first.dataBytes.subarray(2 * layerBytes, 3 * layerBytes)).every((v, i) => (i % 4 === 3 ? v === 255 : v === 0)), "black");
+    assert.equal(first.texture.incomplete, true, "not to be kept");
+    const said = source.frameDamage(clip.study, clip.sop);
+    assert.deepEqual(said.damagedFrames, []);
+    assert.deepEqual(said.unshownFrames.map((f) => f.frameIndex), [2]);
+    // Asked again (nothing kept it): decoded now, and nothing is said any more.
+    const before = source.stats.decodes;
+    const again = await source.wsRequest("studies.imageStackTexture", of);
+    assert.ok(source.stats.decodes > before, "decoded again, not from the texture cache");
+    assert.ok(Buffer.from(again.dataBytes.subarray(2 * layerBytes, 3 * layerBytes)).some((v, i) => i % 4 !== 3 && v > 0));
+    assert.equal(again.texture.incomplete, undefined);
+    assert.equal(source.frameDamage(clip.study, clip.sop), null);
+  });
+}
 
 // ---- the viewer's rule ----------------------------------------------------------------------------------------------
 
@@ -377,4 +461,51 @@ test("many colour JPEG loops: while a cine plays nothing else is decoded ahead o
   await store.drainHeadless();
   assert.deepEqual([...new Set(asked)].sort((a, b) => a - b), [0, 1, 2]);
   assert.equal(source.stats.decodes, 3 * 8);
+});
+
+test("a slab that fails whole is asked for frame by frame: only a frame that fails again is black, and the stack stays", async () => {
+  const { DV } = viewerContext();
+  const pane = Object.create(DV.ViewportController.prototype);
+  const plan = { totalFrames: 8, slabFrames: 4, slabCount: 2, residency: "full", slots: 8 };
+  const layer = (frame) => ({ texture: { width: 2, height: 1, depth: 1, sampleFormat: "rgba8", compression: "none" }, dataBytes: new Uint8Array(8).fill(frame + 1), frameStart: frame });
+  const asked = [];
+  pane.studyEntry = { studyInstanceUID: "1.2", seriesList: [] };
+  pane.studyStore = {
+    fetchStackSlab: async (entry, kind, instanceInfo, seriesInfo, p, index) => {
+      asked.push([p.slabFrames, index]);
+      if (p.slabFrames === 4) throw Object.assign(new Error("the workers went away"), { code: "LOCAL_WORKER_FAILED" });
+      if (index === 6) throw new Error("still failing");
+      return layer(index);
+    },
+  };
+  const selected = { studyInstanceUID: "1.2", seriesInstanceUID: "us", sopInstanceUID: "a" };
+  const slab = await pane._slabFrameByFrame("instance", selected, null, plan, 1, new Error("x"));
+  assert.deepEqual(asked.map(([n, i]) => `${n}:${i}`), ["1:4", "1:5", "1:6", "1:7"]);
+  assert.equal(slab.texture.depth, 4);
+  assert.equal(slab.texture.frameStart, 4);
+  assert.equal(slab.texture.incomplete, true, "a black layer: not kept");
+  assert.deepEqual([...slab.dataBytes], [...Array(8).fill(5), ...Array(8).fill(6), 0, 0, 0, 255, 0, 0, 0, 255, ...Array(8).fill(8)]);
+  // Refused for good, or cancelled: the slab's own error stands (the per-frame fallback of the whole stack takes over).
+  for (const code of ["GPU_VOLUME_TOO_LARGE", "CANCELLED"]) {
+    const refused = Object.assign(new Error(code), { code });
+    await assert.rejects(pane._slabFrameByFrame("instance", selected, null, plan, 0, refused), (e) => e === refused);
+  }
+  // No frame comes: the slab's error stands.
+  pane.studyStore.fetchStackSlab = async () => {
+    throw new Error("nothing");
+  };
+  const whole = new Error("whole");
+  await assert.rejects(pane._slabFrameByFrame("instance", selected, null, plan, 0, whole), (e) => e === whole);
+});
+
+test("a colour JPEG cine for the prefetch cap: 8-bit baseline or extended, of a source that draws the stored image", async () => {
+  const { DV } = viewerContext();
+  const { store } = await storeWith(DV, textureFirst);
+  const cine = (meta) => store._isCineLoop({ numberOfFrames: 150, sopInstanceUID: meta.SOPInstanceUID }, meta);
+  assert.equal(cine(colourJpeg("a")), true);
+  assert.equal(cine(colourJpeg("b", { TransferSyntaxUID: "1.2.840.10008.1.2.4.51" })), true);
+  assert.equal(cine(colourJpeg("c", { TransferSyntaxUID: "1.2.840.10008.1.2.4.70" })), false);
+  assert.equal(cine(colourJpeg("d", { SamplesPerPixel: 1, PhotometricInterpretation: "MONOCHROME2" })), false);
+  const far = await storeWith(DV, remote());
+  assert.equal(far.store._isCineLoop({ numberOfFrames: 150 }, colourJpeg("a")), false);
 });

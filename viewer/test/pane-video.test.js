@@ -113,3 +113,10 @@ test("CineClock: ready says whether it would move at once, without moving", () =
   assert.equal(clock.due(0, 0), 1);
   assert.equal(clock.ready(() => false), true, "playing: it moves on its own time");
 });
+
+test("the note of a frame that couldn't be shown this time is not one of damage", () => {
+  const s = status({ damagedFrames: [{ frameIndex: 1, reason: "decode failed" }], unshownFrames: [{ frameIndex: 4, reason: "out of memory" }] });
+  assert.equal(V.note(s, 4), "Frame 5 couldn't be shown: out of memory.");
+  assert.equal(V.note(s, 1), "Frame 2 is damaged and can't be shown: decode failed.");
+  assert.equal(V.note(s, 0), "Frame 2 is damaged and can't be shown. Frame 5 couldn't be shown.");
+});

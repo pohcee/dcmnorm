@@ -2832,18 +2832,26 @@ function gpuConvertRgbSlab(meta, response, range, layerLength) {
 // let go once all its layers went up, or when more than maxHeld are held (the one farthest from the
 // layer on screen). A failed slab rejects the next prepare (error.slabFetchFailed).
 class GpuSlabLayerReader {
-  constructor(source, { schedule, convert, maxInFlight = source.maxInFlight || 2, maxHeld = source.maxHeld || 3 }) {
+  // maxInFlight / maxHeld: fixed when given, else the source's own at each step (a pane that starts playing reads more ahead).
+  constructor(source, { schedule, convert, maxInFlight, maxHeld }) {
+    this._limits = { maxInFlight, maxHeld };
     this.source = source;
     this.schedule = schedule;
     this.convert = convert;
     this.slabFrames = Math.max(1, Math.floor(source.slabFrames) || 1);
     this.depth = schedule.depth;
-    this.maxInFlight = Math.max(1, maxInFlight);
-    this.maxHeld = Math.max(1, maxHeld);
     this.slabs = new Map(); // index -> { promise, data, taken }
     this.failure = null;
     this.closed = false;
     this._wakers = [];
+  }
+
+  get maxInFlight() {
+    return Math.max(1, this._limits.maxInFlight || this.source.maxInFlight || 2);
+  }
+
+  get maxHeld() {
+    return Math.max(1, this._limits.maxHeld || this.source.maxHeld || 3);
   }
 
   slabOf(layer) {

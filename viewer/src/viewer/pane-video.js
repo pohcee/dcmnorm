@@ -8,7 +8,8 @@
  *                                         its rate. True when the frame count changed
  *   note(status, frameIndex)              the sentence about damage for the frame on screen, or null: a damaged frame is
  *                                         black, so that frame is named with its reason; on a good frame the others are
- *                                         listed, with a cut-short stream and a wrong NumberOfFrames
+ *                                         listed, with a cut-short stream and a wrong NumberOfFrames; unshownFrames (optional):
+ *                                         frames that couldn't be shown this time, named and listed the same way
  *   damageOf(status, frameIndex)          why that frame is damaged, or null, with its frame numbers as the pane counts
  *   CineClock(frame, count, fps, now)     which frame of a cine (a video or any other) is due at a time; no frame is ever
  *                                         skipped. It buffers about a second ahead before it starts and stalls when
@@ -56,9 +57,15 @@
     if (!status) return null;
     const reason = damageOf(status, frameIndex);
     if (reason !== null) return `Frame ${frameIndex + 1} is damaged and can't be shown: ${reason}.`;
+    // A frame that couldn't be decoded this time, for a reason other than its bytes (unshownFrames: a later request tries again).
+    const unshown = status.unshownFrames || [];
+    const here = unshown.find((f) => f.frameIndex === frameIndex);
+    if (here) return `Frame ${frameIndex + 1} couldn't be shown: ${here.reason}.`;
     const parts = [];
     const damaged = status.damagedFrames.map((f) => f.frameIndex + 1);
     if (damaged.length) parts.push(damaged.length === 1 ? `Frame ${damaged[0]} is damaged and can't be shown.` : `${damaged.length} frames are damaged and can't be shown: ${list(damaged)}.`);
+    const missed = unshown.map((f) => f.frameIndex + 1);
+    if (missed.length) parts.push(missed.length === 1 ? `Frame ${missed[0]} couldn't be shown.` : `${missed.length} frames couldn't be shown: ${list(missed)}.`);
     if (status.incomplete) parts.push(`This video is incomplete: ${status.incomplete}.`);
     if (status.declaredFrames != null && status.declaredFrames !== status.frames) parts.push(`The file says ${status.declaredFrames} frames, the video has ${status.frames}.`);
     return parts.length ? parts.join(" ") : null;

@@ -203,6 +203,20 @@ test.describe("a colour JPEG cine in the local viewer", () => {
     expect(damage.damagedFrames.map((f) => f.frameIndex)).toEqual([10]);
   });
 
+  test("a damaged first frame in a slab of its own, the first one asked for: black from the header, and the stack stays", async ({ page }, testInfo) => {
+    // A GPU limit under the stack: it comes in 64 KiB slabs of one frame, kept as a window; frame 0's slab comes first.
+    await openCine(page, testInfo, { damaged: 0, slabKb: 64, stackMb: 1 });
+    await watchFrames(page);
+    await page.locator("#btn-multiframe-play").click();
+    await expect.poll(async () => (await state(page)).shown, { timeout: 20000 }).toBeGreaterThan(FRAMES + 5);
+    const playing = await state(page);
+    expect(playing).toMatchObject({ playing: true, clock: true, stack: true, renders: 0, skipped: 0 });
+    expect(inTurn(playing.drawn, FRAMES), `${playing.drawn}`).toBe(true);
+    await page.locator("#btn-multiframe-play").click();
+    (await quarter(page, 0)).forEach((v) => expect(v).toBeLessThan(4));
+    await expect(pane(page).locator(".viewer-video-note")).toHaveText(/^Frame 1 is damaged and can't be shown: .+\.$/);
+  });
+
   test("a long one is read in slabs ahead of the playhead and keeps a window on the GPU; it plays and loops", async ({ page }, testInfo) => {
     // 64 KiB slabs (a frame is 48 KiB as RGBA8: one frame a slab) and a GPU limit that holds a window of it only.
     await openCine(page, testInfo, { frames: 60, slabKb: 64, stackMb: 1 });
