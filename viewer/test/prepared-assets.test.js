@@ -976,9 +976,11 @@ test("prepared and not are the same for every kind of grey and for a palette", a
 });
 
 test("prepared and not are the same for syntaxes that nothing here writes", async () => {
-  for (const name of ["sc_jpeg_lossless.dcm", "bad_sequence.dcm"]) await assertPreparedSame([F.repoFile(name)], name);
+  for (const name of ["sc_jpeg_lossless.dcm", "bad_sequence.dcm", "jpeg_extended_12bit.dcm", "ct_jpeg_extended_12bit_3f.dcm"]) {
+    await assertPreparedSame([F.repoFile(name)], name);
+  }
   // Those whose frames are decoded as fast as they are read: their index and their picture alone are prepared.
-  for (const name of ["mr_rle.dcm", "jpeg_extended_12bit.dcm"]) await assertPreparedSame([F.repoFile(name)], name, { isStored: false });
+  for (const name of ["mr_rle.dcm"]) await assertPreparedSame([F.repoFile(name)], name, { isStored: false });
 });
 
 test("the codestreams that the testing kit writes are what they say", async () => {

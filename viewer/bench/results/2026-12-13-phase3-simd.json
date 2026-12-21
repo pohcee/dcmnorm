@@ -1,7 +1,7 @@
 {
  "date": "2026-12-13",
  "experiment": "spec section 7.6: the simd128 bundle (bindings/wasm/build.sh --simd) against the plain bundle (build.sh)",
- "machine": "claude-dev: AMD Ryzen 9 9950X 16-Core Processor (lscpu model name), 12 cores, 24 GB, Linux; Node v22.24.0. Not the reference laptop; both bundles measured on this machine, alternating, 3 rounds each; 1-minute load average 0.2-1.6",
+ "machine": "test machine: AMD Ryzen 9 9950X 16-Core Processor (lscpu model name), 12 cores, 24 GB, Linux; Node v22.24.0. Not the reference laptop; both bundles measured on this machine, alternating, 3 rounds each; 1-minute load average 0.2-1.6",
  "builds": {
   "plain": "profile wasm-release (opt-level s, codecs + dcmnorm at 3), wasm-opt v134 -O3; vendored by npm run sync-wasm (app/vendor/dcmnorm-wasm)",
   "simd": "profile wasm-release-simd (inherits wasm-release, opt-level 3), RUSTFLAGS=\"-C target-feature=+simd128\", wasm-opt v134 -O3 --enable-simd (bindings/wasm/pkg-simd); dcmnorm-jpeg keeps platform_independent; 129,310 SIMD instructions in the module (0 in the plain one)",

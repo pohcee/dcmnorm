@@ -1020,6 +1020,7 @@ class GpuVolumeRenderer {
         return samples.subarray(start, start + layerLength);
       },
       layerReader,
+      rewrite: (response, range) => gpuConvertGraySlab(stackMetaRef, response, range, layerLength),
     });
     if (onDecoded && samples && !decodeWasFree) onDecoded(samples, effectiveIntercept);
     return this.stackMeta;
@@ -1092,8 +1093,31 @@ class GpuVolumeRenderer {
       layerReader: slabSource
         ? (schedule) => new GpuSlabLayerReader(slabSource, { schedule, convert: (response, range) => gpuConvertRgbSlab(meta, response, range, layerLength) })
         : fromFile ? (schedule) => new GpuBlobLayerReader(rawBytes, { layerBytes: layerLength, schedule, convert: (bytes) => bytes }) : null,
+      rewrite: (response, range) => gpuConvertRgbSlab(meta, response, range, layerLength),
     });
     return this.stackMeta;
+  }
+
+  // Whether rewriteStackLayers can write into the current stack: every layer of it is on the GPU (not a window of it).
+  canRewriteStackLayers() {
+    const r = this._stackRewrite;
+    return !!(r && !this.disposed && this.stackTexture === r.texture);
+  }
+
+  // Layers range.start..+range.count of the current stack written again from `response` ({texture, dataBytes}: a slab of that
+  // range): a frame that couldn't be shown when the stack went up (black in it), asked for again. Panes that share the stack
+  // see it too. -> false when the stack is no longer current or is a window (a window's slabs are asked for again anyway).
+  rewriteStackLayers(range, response) {
+    if (!this.canRewriteStackLayers()) return false;
+    const { texture, rewrite, format, type, alignment, meta } = this._stackRewrite;
+    if (range.start < 0 || range.start + range.count > meta.depth) return false;
+    const data = rewrite(response, range);
+    const gl = this.gl;
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, texture);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, alignment);
+    for (let i = 0; i < range.count; i++) gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, range.start + i, meta.width, meta.height, 1, format, type, data.layer(i));
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
+    return true;
   }
 
   // A stack another pane finished uploading under `key`: current at once, every layer in. A stack still being
@@ -1216,9 +1240,12 @@ class GpuVolumeRenderer {
   // UNPACK_ALIGNMENT are set again for every layer: other uploads/draws on this context run in between.
   // `slots`: only that many layers on the GPU, a window around the layer on screen (see
   // GpuStackLayerSchedule); null for the whole stack.
-  async _uploadStackLayersChunked(meta, { token, firstLayer, isStillRelevant, onResident, textureKey, internalFormat, format, type, alignment, filter, stackMeta, layerData, layerReader, slots = null }) {
+  // `rewrite(response, range)`: a slab's {layer(i)} as this stack's layers (gpuConvertGraySlab / gpuConvertRgbSlab), kept for
+  // rewriteStackLayers once the whole stack is on the GPU.
+  async _uploadStackLayersChunked(meta, { token, firstLayer, isStillRelevant, onResident, textureKey, internalFormat, format, type, alignment, filter, stackMeta, layerData, layerReader, slots = null, rewrite = null }) {
     const gl = this.gl;
     const texture = gl.createTexture();
+    this._stackRewrite = null;
     const schedule = new GpuStackLayerSchedule(meta.depth, firstLayer, { slots });
     schedule.setPlaying(this._stackPlaying);
     const allocated = { ...meta, depth: schedule.slots };
@@ -1286,6 +1313,7 @@ class GpuVolumeRenderer {
       throw stackUploadCancelledError();
     }
     if (entry) this._registry.markReady(entry);
+    if (rewrite && !schedule.windowed) this._stackRewrite = { texture, rewrite, format, type, alignment, meta };
     console.log(`[gpu-volume] stack upload: ${meta.width}x${meta.height}x${meta.depth} in ${slices + 1} slices, ${(performance.now() - startedAt).toFixed(0)}ms`);
   }
 
@@ -3186,18 +3214,26 @@ function gpuConvertRgbSlab(meta, response, range, layerLength) {
 // let go once all its layers went up, or when more than maxHeld are held (the one farthest from the
 // layer on screen). A failed slab rejects the next prepare (error.slabFetchFailed).
 class GpuSlabLayerReader {
-  constructor(source, { schedule, convert, maxInFlight = source.maxInFlight || 2, maxHeld = source.maxHeld || 3 }) {
+  // maxInFlight / maxHeld: fixed when given, else the source's own at each step (a pane that starts playing reads more ahead).
+  constructor(source, { schedule, convert, maxInFlight, maxHeld }) {
+    this._limits = { maxInFlight, maxHeld };
     this.source = source;
     this.schedule = schedule;
     this.convert = convert;
     this.slabFrames = Math.max(1, Math.floor(source.slabFrames) || 1);
     this.depth = schedule.depth;
-    this.maxInFlight = Math.max(1, maxInFlight);
-    this.maxHeld = Math.max(1, maxHeld);
     this.slabs = new Map(); // index -> { promise, data, taken }
     this.failure = null;
     this.closed = false;
     this._wakers = [];
+  }
+
+  get maxInFlight() {
+    return Math.max(1, this._limits.maxInFlight || this.source.maxInFlight || 2);
+  }
+
+  get maxHeld() {
+    return Math.max(1, this._limits.maxHeld || this.source.maxHeld || 3);
   }
 
   slabOf(layer) {
