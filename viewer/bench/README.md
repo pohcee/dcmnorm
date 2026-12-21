@@ -129,6 +129,38 @@ With 4 cores the software WebGL shares those cores with the decoding.
 the movie's size, and the memory of the page's process (its workers included) before and at its most. On the same machine,
 1,200 frames of 1024x768 took 100 s at a load of 26, made 33 MB, and the page went from 701 to 1,052 MB.
 
+## Cine
+
+```sh
+node bench/make_cine.mjs $BENCH_DATA/cine/us_jpeg.dcm            # 150 frames of 800x600 colour JPEG baseline at 30 fps
+node bench/cine.mjs $BENCH_DATA/cine/us_jpeg.dcm [--seconds 12] [--opens 2] [--cores n] [--gpu]
+taskset -c 0,1 node bench/cine.mjs $BENCH_DATA/cine/us_jpeg.dcm --cores 2   # as on a computer with 2 cores
+```
+
+`make_cine.mjs` writes a synthetic ultrasound-like loop (speckle in a fan, a moving arc and a colour box; 22 MB as YBR_FULL_422
+JPEG baseline). `cine.mjs` opens a file in the viewer itself in one browser profile `--opens` times (the first is cold, the next
+ones have its frame index), presses Play as soon as the first frame is drawn, and records every new frame drawn. One JSON line
+per open: `openMs`, `firstPassFps` (frames drawn per second until the playhead first comes round to where it started),
+`firstPassSkipped` (frames of that pass the clock dropped), `reach90Ms` (from Play until a second holds 90 % of the nominal
+rate; 1000 is the earliest it can be), `steadyFps` (the last half of the recording), `longestGapMs`, and whether it played from
+the frame stack (`stack`) by the clock (`clock`).
+
+A Ryzen 9 9950X (12 cores, no GPU: WebGL in software), 2026-12-21, the file above at 30 fps, medians of the cold and second
+open. "Before" is v0.34.0, where a colour JPEG baseline image is rendered frame by frame (decoded, windowed, encoded to JPEG
+again and decoded by the page) with a window of 24 frames prefetched; "after" plays it from the frame stack by the clock:
+
+| | First pass, fps | Skipped | Reaches 90 % | Steady, fps | Opening |
+|---|---|---|---|---|---|
+| 2 cores (`taskset -c 0,1 --cores 2`), before | 17.1 | 0 | 9.4 s | 24.3-25.2 | 395 ms |
+| 2 cores, after | 28.3-28.7 | 6-8 | 1.1 s | 30.2 | 350 ms |
+| 2 cores, the page told it has 12 (`--cores 12`), before | 27.5-28.2 | 0 | 1.0-1.5 s | 30.3 | 900 ms |
+| 2 cores, told 12, after | 28.1-28.5 | 7-9 | 1.2 s | 30.2 | 590-660 ms |
+| 12 cores, before | 30.1-30.3 | 0 | 1.0 s | 30.3 | 260-330 ms |
+| 12 cores, after | 29.5 | 2 | 1.0 s | 30.2 | 175-220 ms |
+
+The frames skipped after are those of the first second, while the first slabs are decoded; before, a frame that came late
+held the next ones back instead (no frame is dropped, but the loop slows down: 17 fps on 2 cores, for good on a slower one).
+
 ## Stages (per file, in `run.mjs`)
 
 | Stage | Measures |
