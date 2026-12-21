@@ -63,8 +63,10 @@ const session = await mount(document.querySelector("#viewer"), {
   branding,                  // { name, logoUrl, homeUrl, helpUrl, notice, subtitle, links, start }, each optional
   disc,                      // of a page on a patient disc: { label, script }, each optional
   persistence,               // "browser" (default) or "none": nothing of a study in the browser's own storage, optional
+  chrome,                    // "full" (default) or "compact": no top bar, optional
 });
 session.contract             // "1.1"
+session.statusSlot()         // the host's element in the status bar's row
 session.features             // FEATURES of the package: see Versions
 ```
 
@@ -103,6 +105,21 @@ session.features             // FEATURES of the package: see Versions
 
   The host's own sink, stores and storage are the host's. Any other value than `"browser"` and `"none"` rejects `mount` (and
   `DcmnormViewer.start`) with a `TypeError`.
+- **`chrome: "compact"`** is for a host that shows the viewer as its whole page, with bars of its own. There is no top bar:
+  the notice (when there is one: `config.notice` `""` is none), Save with its count and menu, Help (an icon; `helpUrl: null`
+  leaves it out) and Open... (where there is one) are at the end of the toolbar's row, in that order, with the same ids. The
+  brand's name is not shown; the logo is, small at the row's start, only when `branding.logoUrl` is given. Save is the row's
+  one save control: the toolbar's Save as DICOM is its menu's "Save this image to the study". What doesn't fit on the row goes
+  into More tools first, as it does with the top bar; a row that is too narrow for the patient's details and the core tools
+  gives the details a row of their own. `"full"` (the default) is the viewer as before. Any other value rejects `mount` with
+  a `TypeError`.
+- **The status bar** takes no room while it says nothing (no label, no text, nothing shown in the host's slot), with either
+  chrome, and is one thin row (30 px) when it does: the panes get the room that is left. Its live regions stay in the
+  document while it is empty.
+- **`session.statusSlot()`** gives the host an element at the right end of the status bar's row, for its own controls (the
+  next study, what is left to read ...) instead of a bar of its own below the viewer. The row shows while the slot has an
+  element in it that isn't `hidden` or `display: none`, or text. It is the same element for the whole session, also after
+  `openStudy`, and its content is the host's: the viewer neither styles nor reads it. After `close()` it throws.
 - The viewer fetches no study data of its own over a storage or a host source: the host reads the bytes (§3.4) and answers the
   source's requests, so headers and credentials of a session are the host's, in its own fetches.
 
@@ -144,6 +161,8 @@ session.features             // FEATURES of the package: see Versions
   | `document-titles` | `title` and `order` of an instance (§3.1) |
   | `layout-4x4` | the 4x4 layout: of `session.layout` (§8, a viewer without it gives 3x3 for 4 rows and 4 columns) and of a protocol's `layout` and `screens` (§9.2) |
   | `persistence` | `mount`'s `persistence: "none"` (§2); a viewer without it ignores the option and keeps drafts and frame indexes in the browser |
+  | `compact-chrome` | `mount`'s `chrome: "compact"`, and a status bar that takes no room while it says nothing (§2); a viewer without it ignores the option and shows its top bar |
+  | `status-slot` | `session.statusSlot()` (§2) |
 - 1.0: never published. Everything not listed under 1.1 was already in it.
 
 ## 3. Storage

@@ -2566,9 +2566,9 @@
   .dv-viewer:not(#_) .dv-brand-subtitle, .dv-viewer:not(#_) .dv-pill { display: none; }
 }
 /* app/css/viewer.css */
-.dv-viewer:not(#_) { position: relative; contain: strict; container: dv-viewer / size; height: 100%; background: var(--bg-darker); color: var(--text-light); font-family: var(--dv-font, "Helvetica Neue", Helvetica, Arial, sans-serif); outline: none; }
+.dv-viewer:not(#_) { --dv-top-h: 70px; --dv-start-top: 60px; --dv-status-h: 30px; position: relative; contain: strict; container: dv-viewer / size; height: 100%; background: var(--bg-darker); color: var(--text-light); font-family: var(--dv-font, "Helvetica Neue", Helvetica, Arial, sans-serif); outline: none; }
 .dv-viewer:not(#_) [data-dv-off] { display: none !important; }
-.dv-viewer:not(#_) .viewer-shell { display: grid; grid-template-columns: 180px minmax(0, 1fr); grid-template-rows: auto auto 1fr; gap: 0; height: calc(100% - 100px); margin-top: 70px; padding: 0; }
+.dv-viewer:not(#_) .viewer-shell { display: grid; grid-template-columns: 180px minmax(0, 1fr); grid-template-rows: auto auto 1fr; gap: 0; height: calc(100% - var(--dv-top-h) - var(--dv-status-h)); margin-top: var(--dv-top-h); padding: 0; }
 .dv-viewer:not(#_) .viewer-turned { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 1036; max-width: 420px; padding: 10px 14px; border: 1px solid #f0ad4e; border-radius: 4px; background: #6b4510; color: #fff; font-size: 14px; }
 .dv-viewer:not(#_) .viewer-shell.no-sidebar { grid-template-columns: 0 minmax(0, 1fr); }
 .dv-viewer:not(#_) .viewer-card { background: var(--card-bg); overflow: hidden; display: flex; flex-direction: column; min-height: 0; height: 100%; }
@@ -3040,21 +3040,42 @@
 .dv-viewer:not(#_) .surface-area { position: relative; flex: 1; min-height: 0; display: flex; }
 .dv-viewer:not(#_) .surface-area > .viewport-grid { flex: 1; min-width: 0; min-height: 0; }
 .dv-viewer:not(#_) .surface-cover { flex: 1; align-items: center; justify-content: center; color: var(--text-muted); font-size: 16px; }
-.dv-viewer:not(#_) .viewer-statusbar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 1035; height: 30px; padding: 0 10px; background: var(--navbar-bg); border-top: 1px solid var(--border-color); color: var(--text-light); display: flex; align-items: center; gap: 10px; font-size: 12px; }
+.dv-viewer:not(#_) .viewer-statusbar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 1035; height: var(--dv-status-h); padding: 0 10px; background: var(--navbar-bg); border-top: 1px solid var(--border-color); color: var(--text-light); display: flex; align-items: center; gap: 10px; font-size: 12px; }
 .dv-viewer:not(#_) .viewer-statusbar .status-left, .dv-viewer:not(#_) .viewer-statusbar .status-right { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .dv-viewer:not(#_) .viewer-statusbar .status-left { flex: 0 0 auto; }
 .dv-viewer:not(#_) .viewer-statusbar .status-right { flex: 1 1 auto; justify-content: flex-end; overflow: visible; white-space: nowrap; }
 .dv-viewer:not(#_) .viewer-statusbar .status-text { max-width: min(44cqw, 520px); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .dv-viewer:not(#_) .viewer-statusbar .label { font-size: 11px; }
 .dv-viewer:not(#_) .viewer-statusbar .label[hidden] { display: none; }
-.dv-viewer:not(#_) .viewer-shell.diagnostics-open { height: calc(100% - 100px - 110px); }
-.dv-viewer:not(#_) .diagnostics-panel { position: fixed; right: 0; bottom: 30px; left: 0; z-index: 1034; height: 110px; border-top: 1px solid var(--border-color); background: var(--card-bg); color: var(--text-light); font-size: 11px; line-height: 1.5; }
+.dv-viewer:not(#_).dv-status-empty { --dv-status-h: 0px; }
+.dv-viewer:not(#_).dv-status-empty .viewer-statusbar { padding-top: 0; padding-bottom: 0; border-top-width: 0; overflow: hidden; }
+.dv-viewer:not(#_) .viewer-statusbar .status-slot { display: flex; align-items: center; gap: 8px; min-width: 0; white-space: nowrap; }
+.dv-viewer:not(#_) .viewer-statusbar .status-slot:empty { display: none; }
+.dv-viewer:not(#_).dv-chrome-compact { --dv-top-h: 0px; --dv-start-top: 0px; }
+.dv-viewer:not(#_).dv-chrome-compact > .navbar { display: none; }
+.dv-viewer:not(#_) .dv-chrome-end { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; padding-left: 10px; border-left: 1px solid var(--border-color); }
+.dv-viewer:not(#_) .dv-chrome-end:not(:has(> :not([hidden]))) { display: none; }
+.dv-viewer:not(#_) .dv-chrome-end [hidden], .dv-viewer:not(#_) .dv-chrome-end .dv-save-group .dropdown-menu [hidden] { display: none !important; }
+.dv-viewer:not(#_) .dv-chrome-end .local-not-diagnostic { max-width: 220px; overflow: hidden; font-size: 11px; font-weight: 500; color: rgba(240, 173, 78, 0.85); white-space: nowrap; text-overflow: ellipsis; }
+.dv-viewer:not(#_) .dv-chrome-end .local-topbar-help { display: inline-flex; align-items: center; justify-content: center; min-width: 28px; height: var(--tb-h); color: var(--text-muted); font-size: var(--tb-icon); }
+.dv-viewer:not(#_) .dv-chrome-end .local-topbar-help:hover, .dv-viewer:not(#_) .dv-chrome-end .local-topbar-help:focus { color: #fff; text-decoration: none; }
+.dv-viewer:not(#_) .dv-chrome-end .dv-chrome-label { display: none; }
+.dv-viewer:not(#_) .dv-chrome-end .dv-save-group .badge { margin-left: 2px; background-color: #f0ad4e; color: #222; }
+.dv-viewer:not(#_) .dv-chrome-end .dv-save-group .badge:empty { display: none; }
+.dv-viewer:not(#_) .dv-chrome-end .dv-save-note { max-width: 220px; font-size: 12px; line-height: 1.25; color: var(--text-muted); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.dv-viewer:not(#_) .dv-chrome-end .dv-save-note.dv-save-failed { color: #ff7b72; }
+.dv-viewer:not(#_) .dv-chrome-end .dv-save-group .dropdown-menu a[aria-disabled="true"] { cursor: default; color: var(--text-muted); }
+.dv-viewer:not(#_) #patient-info-bar[data-dv-chrome="compact"] #btn-save-image-dicom { display: none !important; }
+.dv-viewer:not(#_) .dv-chrome-logo { display: inline-flex; flex: none; }
+.dv-viewer:not(#_) .dv-chrome-logo .dv-brand-icon { width: 24px; height: 24px; border-radius: 5px; }
+.dv-viewer:not(#_) .viewer-shell.diagnostics-open { height: calc(100% - var(--dv-top-h) - var(--dv-status-h) - 110px); }
+.dv-viewer:not(#_) .diagnostics-panel { position: fixed; right: 0; bottom: var(--dv-status-h); left: 0; z-index: 1034; height: 110px; border-top: 1px solid var(--border-color); background: var(--card-bg); color: var(--text-light); font-size: 11px; line-height: 1.5; }
 .dv-viewer:not(#_) .diagnostics-panel[hidden] { display: none; }
 @container dv-viewer (max-width: 900px) or (max-height: 560px) {
-  .dv-viewer:not(#_) .viewer-shell.diagnostics-open:not(.no-sidebar) { height: calc(100% - 100px); }
+  .dv-viewer:not(#_) .viewer-shell.diagnostics-open:not(.no-sidebar) { height: calc(100% - var(--dv-top-h) - var(--dv-status-h)); }
   .dv-viewer:not(#_) .viewer-shell:not(.no-sidebar) > .diagnostics-panel { position: relative; inset: auto; z-index: 3; grid-row: 3; grid-column: 1; height: auto; min-height: 0; overflow: hidden; border-top: 0; }
   .dv-viewer:not(#_) .viewer-shell:not(.no-sidebar) > .diagnostics-panel .diagnostics-table { flex-direction: column; gap: 8px; }
-  .dv-viewer:not(#_) .viewer-shell.diagnostics-open.no-sidebar { height: calc(100% - 100px - 54px); }
+  .dv-viewer:not(#_) .viewer-shell.diagnostics-open.no-sidebar { height: calc(100% - var(--dv-top-h) - var(--dv-status-h) - 54px); }
   .dv-viewer:not(#_) .viewer-shell.no-sidebar > .diagnostics-panel { height: 54px; }
 }
 .dv-viewer:not(#_) .diagnostics-panel > .close { position: absolute; top: 2px; right: 18px; z-index: 1; color: var(--text-light); opacity: 0.8; }
@@ -3132,7 +3153,7 @@
 .dv-viewer:not(#_) .local-topbar-help { color: var(--text-muted); font-size: 13px; }
 .dv-viewer:not(#_) .local-topbar-help:hover, .dv-viewer:not(#_) .local-topbar-help:focus { color: #fff; text-decoration: none; }
 .dv-viewer:not(#_) .local-topbar #local-btn-open { margin-left: 8px; }
-.dv-viewer:not(#_) .local-start { position: fixed; top: 60px; bottom: 30px; left: 0; right: 0; z-index: 1020; display: flex; align-items: center; justify-content: center; padding: 24px; background: var(--bg-darker); overflow: auto; }
+.dv-viewer:not(#_) .local-start { position: fixed; top: var(--dv-start-top, 60px); bottom: var(--dv-status-h, 30px); left: 0; right: 0; z-index: 1020; display: flex; align-items: center; justify-content: center; padding: 24px; background: var(--bg-darker); overflow: auto; }
 .dv-viewer:not(#_) .local-start-card { width: min(640px, 100%); text-align: center; }
 .dv-viewer:not(#_) .local-start-card h1 { margin: 0 0 8px; font-size: 30px; font-weight: 600; }
 .dv-viewer:not(#_) .local-start-lead { color: var(--text-muted); font-size: 16px; margin-bottom: 24px; }

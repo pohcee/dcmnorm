@@ -94,6 +94,7 @@ const session = await mount(document.querySelector("#viewer"), {
   frameIndexCache,    // the built-in local source's frame-index cache: a FrameIndexCache, or false for none (default: IndexedDB)
   wholeReadMaxBytes,  // the largest file the built-in local source reads whole (default 1 GiB; see below)
   persistence,        // "browser" (default) or "none": nothing of a study in the browser's storage (docs/viewer-host-contract.md section 2)
+  chrome,             // "full" (default) or "compact": no top bar, its controls at the end of the toolbar's row (section 2 of the contract)
 });
 await session.opened;   // { studyUid } once a study is open (of a storage: once it is laid out, images may still be missing)
 session.on("closed", ({ reason }) => {});  // the element is empty: "closed" (by close()), or why the storage took the study back
@@ -103,6 +104,7 @@ session.features        // FEATURES, which the package exports: which optional p
 session.on("layout-changed", (state) => {});   // -> a function that takes the listener off (see "Layout")
 session.layout, session.windows                // see "Layout" and "More than one screen"
 session.configure({ dateFormat: "MM/DD/YYYY" });   // changes the config while the viewer runs
+session.statusSlot().append(myControls);           // the host's controls in the viewer's status bar row (section 2 of the contract)
 await session.openStudy(uid);   // with a storage: goes on with another study of it (see "The next study"); -> true, or false when the reader stays
 await session.close();  // closes the viewer (decode workers ended, listeners removed) and leaves the element empty; -> true, or false when work would be lost or an extension objected, and the reader stays (close({ ask: false }) asks nobody)
 ```

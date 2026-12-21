@@ -3362,6 +3362,13 @@
     const downloadItem = get("dv-save-download");
     const discardItem = get("dv-save-discard");
     const note = get("dv-save-note");
+    // With chrome "compact" (src/index.js) Save is on the toolbar's row, and the toolbar's Save as DICOM (hidden there by the
+    // sheet) is this item of its menu: one save control. Offered when the button itself would be shown.
+    const imageItem = get("dv-save-image");
+    const offersImage = () => {
+      const image = get("btn-save-image-dicom");
+      return !!group.closest(".dv-chrome-end") && !!image && image.style.display !== "none" && !image.hasAttribute("data-dv-off");
+    };
     let token = 0;
     const setHidden = (el, hidden) => {
       if (el) el.hidden = !!hidden;
@@ -3394,6 +3401,11 @@
         image.style.display = !(png && png.style.display !== "none" && can("sc")) ? "none" : "";
       }
       button.title = (st.saving ? "Saving..." : total ? `Save ${plural(total, "change")} to the study` : "Save your work to the study") + heldNote;
+      if (imageItem) {
+        setHidden(imageItem, !offersImage());
+        imageItem.classList.toggle("disabled", st.saving);
+        imageItem.setAttribute("aria-disabled", st.saving ? "true" : "false");
+      }
       setHidden(downloadItem, !st.downloadFallback);
       setHidden(discardItem, !st.discardable);
       if (discardItem) {
@@ -3441,6 +3453,10 @@
     });
     listen(downloadItem, () => {
       if (!c.saving) downloadInstead().then(notify, notify);
+    });
+    listen(imageItem, () => {
+      const image = get("btn-save-image-dicom");
+      if (image && !c.saving && offersImage()) image.click();
     });
     listen(discardItem, () => {
       const ask = c.saving ? "" : discardQuestion(c);

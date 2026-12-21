@@ -48,7 +48,7 @@ export const CONTRACT = "1.1";
  * What this viewer has of the optional things that a minor version of the contract doesn't tell apart
  * (docs/viewer-host-contract.md "Versions"). A name that is here once stays, with its meaning, for the major version.
  */
-export const FEATURES = Object.freeze(["draft-base", "kept-fusion", "shown-values", "pane-state", "annotation-links", "work-events", "start-screen", "disc", "save", "document-titles", "layout-4x4", "persistence"]);
+export const FEATURES = Object.freeze(["draft-base", "kept-fusion", "shown-values", "pane-state", "annotation-links", "work-events", "start-screen", "disc", "save", "document-titles", "layout-4x4", "persistence", "compact-chrome", "status-slot"]);
 const STYLES = new URL("./shell/viewer.css", import.meta.url).href;
 const DV = (globalThis.DV = globalThis.DV || {});
 
@@ -63,10 +63,13 @@ function coded(code, message) {
 }
 
 const PERSISTENCE = ["browser", "none"];
+const CHROMES = ["full", "compact"];
 
 function checkOptions(options) {
   if (options.persistence !== undefined && !PERSISTENCE.includes(options.persistence))
     throw new TypeError(`persistence is "browser" or "none", not ${JSON.stringify(options.persistence)}`);
+  if (options.chrome !== undefined && !CHROMES.includes(options.chrome))
+    throw new TypeError(`chrome is "full" or "compact", not ${JSON.stringify(options.chrome)}`);
   const { storage } = options;
   if (!storage) return;
   if (options.provider || options.source) throw new TypeError("mount takes one of storage, provider and source");
@@ -85,11 +88,40 @@ function checkOptions(options) {
   }
 }
 
+// chrome "compact" (docs/viewer-host-contract.md section 2): no top bar. What of it a reader uses is at the end of the
+// toolbar's row, in this order: the notice, what Save says, Save, Help, Open... The logo is at the row's start only when
+// the host's branding gives one. The elements are moved, not copied: their ids, their handlers and branding.js's
+// [data-dv-brand] work as in the top bar.
+const COMPACT_END = ["local-topbar-notice", "dv-save-note", "dv-save-group", "local-help-link", "local-btn-open"];
+
+function classesOf(chrome) {
+  return chrome.compact ? `${CLASSES} dv-chrome-compact` : CLASSES;
+}
+
+function shape(root, chrome) {
+  if (!chrome.compact) return;
+  const bar = root.querySelector("#patient-info-bar");
+  const end = document.createElement("div");
+  end.className = "dv-chrome-end";
+  end.id = "dv-chrome-end";
+  for (const id of COMPACT_END) {
+    const el = root.querySelector(`#${id}`);
+    if (el) end.append(el);
+  }
+  bar.append(end);
+  bar.setAttribute("data-dv-chrome", "compact"); // copied with the row to another screen (ToolbarMirror)
+  const home = chrome.logo && root.querySelector(".dv-brand-home");
+  if (home) {
+    home.classList.add("dv-chrome-logo");
+    bar.prepend(home);
+  }
+}
+
 // The viewer's element, hidden until its styles are there. Style attributes are set through the style object: a policy
 // without 'unsafe-inline' refuses them in HTML text.
-function build() {
+function build(chrome) {
   const root = document.createElement("div");
-  root.className = CLASSES;
+  root.className = classesOf(chrome);
   root.style.visibility = "hidden";
   root.tabIndex = -1; // takes the focus, not in the order of Tab
   root.innerHTML = MARKUP.replaceAll(' style="', ' data-dv-style="');
@@ -101,15 +133,53 @@ function build() {
     for (const template of parent.querySelectorAll("template")) apply(template.content);
   };
   apply(root);
+  shape(root, chrome);
   return root;
 }
 
 // The markup as new in the same element: nothing of a study that was open is left in it, whatever wrote it there. The
-// styles stay loaded.
-function renew(root) {
+// styles stay loaded. The host's slot in the status bar is the same element, with what the host put in it.
+function renew(root, chrome) {
+  const slot = root.querySelector("#dv-status-slot");
+  if (slot) slot.remove();
   empty(root, "link");
-  root.className = CLASSES;
-  root.append(...build().childNodes);
+  root.className = classesOf(chrome);
+  const made = build(chrome);
+  const fresh = slot && made.querySelector("#dv-status-slot");
+  if (fresh) fresh.replaceWith(slot);
+  root.append(...made.childNodes);
+}
+
+// The status bar takes no room while it says nothing: no label or text shown, nothing in the host's slot. It stays in the
+// document (height 0, not display none), so that its live regions are read when they say something. The class is on the
+// viewer's element, whose sheet gives .viewer-shell the room that is left.
+function saysNothing(bar) {
+  const shown = (el) =>
+    !el.hidden && el.style.display !== "none" && !el.classList.contains("sr-only") && !el.hasAttribute("data-dv-off");
+  const says = (el) =>
+    shown(el) &&
+    (el.id === "dv-status-slot"
+      ? [...el.childNodes].some((n) => (n.nodeType === 1 ? shown(n) : n.nodeType === 3 && n.textContent.trim()))
+      : !!el.textContent.trim());
+  return ![...bar.querySelectorAll(".status-left > *, .status-right > *")].some(says);
+}
+
+function watchStatus(root) {
+  let observer = null;
+  const check = () => {
+    const bar = root.querySelector(".viewer-statusbar");
+    root.classList.toggle("dv-status-empty", !!bar && saysNothing(bar));
+  };
+  const watch = () => {
+    if (observer) observer.disconnect();
+    const bar = root.querySelector(".viewer-statusbar");
+    if (!bar) return;
+    observer = new MutationObserver(check);
+    observer.observe(bar, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["hidden", "style", "class", "data-dv-off"] });
+    check();
+  };
+  watch();
+  return { watch, stop: () => observer && observer.disconnect() };
 }
 
 // What a press in the viewer does before anything in it has the press.
@@ -195,10 +265,17 @@ export async function mount(element, options = {}) {
   checkOptions(options);
   mounted = element;
   const askedAt = performance.now();
-  let root = build();
+  const chrome = {
+    compact: options.chrome === "compact",
+    logo: !!(options.branding && options.branding.logoUrl),
+  };
+  let root = build(chrome);
   let unbind = null;
+  let status = null;
   // Lets go of everything: a host may keep the closed session.
   const unmount = () => {
+    if (status) status.stop();
+    status = null;
     viewerExtensions.close();
     viewerConfig.close();
     if (unbind) unbind();
@@ -220,6 +297,7 @@ export async function mount(element, options = {}) {
     DV.root = root;
     if (DV.isTurned()) throw coded(UNSUPPORTED, TURNED);
     takePresses(root);
+    status = watchStatus(root);
     unbind = bindPage();
     const plugins = viewerConfig.open(root, options);
     viewerExtensions.open(options.extensions);
@@ -272,7 +350,8 @@ export async function mount(element, options = {}) {
       onRevoked: (reason) => (close ? shut(reason) : (revoked = reason)),
       renew: () => {
         unbind();
-        renew(root);
+        renew(root, chrome);
+        status.watch();
         unbind = bindPage();
         viewerConfig.renew();
       },
@@ -352,6 +431,12 @@ export async function mount(element, options = {}) {
       }
       await session.opened;
       return true;
+    };
+    // The host's element in the status bar (docs/viewer-host-contract.md section 2): its controls share that row. The same
+    // element for the whole session, also across openStudy(); the row shows while it holds something shown.
+    session.statusSlot = () => {
+      if (closing) throw new Error("the viewer is closed");
+      return root.querySelector("#dv-status-slot");
     };
     session.unsaved = () => viewerExtensions.wouldLose();
     session.drafted = () => viewerExtensions.drafted();

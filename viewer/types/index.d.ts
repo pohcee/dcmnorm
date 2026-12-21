@@ -26,7 +26,7 @@ export const CONTRACT: string;
 /** What an optional part of the contract is called in `FEATURES` (docs/viewer-host-contract.md "Versions"). */
 export type Feature =
   | "draft-base" | "kept-fusion" | "shown-values" | "pane-state" | "annotation-links" | "work-events" | "start-screen" | "disc"
-  | "save" | "document-titles" | "layout-4x4" | "persistence";
+  | "save" | "document-titles" | "layout-4x4" | "persistence" | "compact-chrome" | "status-slot";
 
 /** The optional parts this viewer has. A viewer from before this list has none of them, and no `FEATURES`. */
 export const FEATURES: readonly Feature[];
@@ -73,6 +73,12 @@ export interface MountOptions {
    * one is given here, the default sink's drafts in memory). Any other value rejects with a TypeError.
    */
   persistence?: "browser" | "none";
+  /**
+   * "full" (default): the top bar. "compact": none; the notice, Save, Help and Open... are at the end of the toolbar's row,
+   * the logo at its start only when `branding.logoUrl` is given, and Save as DICOM is in Save's menu. Any other value
+   * rejects with a TypeError.
+   */
+  chrome?: "full" | "compact";
   /** The largest file that is read whole, where a file has to be (default 1 GiB). */
   wholeReadMaxBytes?: number;
 }
@@ -150,6 +156,11 @@ export interface ViewerSession {
    * is written. An extension isn't asked.
    */
   unsaved(): boolean;
+  /**
+   * The host's element at the right end of the status bar's row, for its own controls. The row shows while it holds an
+   * element that is shown, or text; the same element for the whole session. Throws after `close()`.
+   */
+  statusSlot(): HTMLElement;
   /**
    * Writes what no draft has yet to the draft now, without the usual pause, and settles once that is over: after another
    * window's lock was waited for, and the sink has answered. -> `true`: all of it is stored or in a draft; `false`: a draft
