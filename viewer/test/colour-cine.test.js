@@ -498,6 +498,123 @@ test("a slab that fails whole is asked for frame by frame: only a frame that fai
   await assert.rejects(pane._slabFrameByFrame("instance", selected, null, plan, 0, whole), (e) => e === whole);
 });
 
+test("a slab failure that isn't about a frame stands: no frame-by-frame requests (storage, data pending, workers, closed, server)", async () => {
+  const { DV } = viewerContext();
+  const pane = Object.create(DV.ViewportController.prototype);
+  const plan = { totalFrames: 8, slabFrames: 4, slabCount: 2, residency: "full", slots: 8 };
+  let asked = 0;
+  pane.studyEntry = { studyInstanceUID: "1.2", seriesList: [] };
+  pane.studyStore = { fetchStackSlab: async () => (asked++, null) };
+  const selected = { studyInstanceUID: "1.2", seriesInstanceUID: "us", sopInstanceUID: "a" };
+  const failures = [
+    ...["DV_STORAGE_FAILED", "DV_DATA_PENDING", "DV_WORKERS_UNAVAILABLE", "LOCAL_SOURCE_CLOSED", "DV_ACCESS_DENIED"].map((code) => Object.assign(new Error(code), { code })),
+    Object.assign(new Error("bad gateway"), { status: 502 }),
+    Object.assign(new Error("timed out"), { name: "TimeoutError" }),
+    Object.assign(new Error("timed out"), { code: "ETIMEDOUT" }),
+  ];
+  for (const error of failures) {
+    await assert.rejects(pane._slabFrameByFrame("instance", selected, null, plan, 0, error), (e) => e === error, error.message);
+  }
+  assert.equal(asked, 0, "not one 1-frame request");
+  // A frame's own failure (a worker that went away, a trap, a file read) still falls back frame by frame.
+  for (const error of [Object.assign(new Error("w"), { code: "LOCAL_WORKER_FAILED" }), new Error("unreachable"), Object.assign(new Error("r"), { name: "NotReadableError", code: 8 })]) {
+    assert.equal(DV.vcNotAboutAFrame(error), false, error.message);
+  }
+});
+
+// A pane showing a multiframe image whose whole stack is on the GPU, with frame 2 unshown until `recovered`.
+function unshownPane(DV, { rewritable = true } = {}) {
+  const pane = Object.create(DV.ViewportController.prototype);
+  const timers = [];
+  const state = { recovered: false, asked: [], written: [], rendered: 0 };
+  const selected = { studyInstanceUID: "1.2", seriesInstanceUID: "us", sopInstanceUID: "a" };
+  const renderer = {
+    canRewriteStackLayers: () => rewritable,
+    rewriteStackLayers: (range, response) => (state.written.push([range.start, range.count, response.dataBytes[0]]), true),
+  };
+  Object.assign(pane, {
+    source: { frameDamage: () => (state.recovered ? null : { damagedFrames: [], unshownFrames: [{ frameIndex: 2, reason: "out of memory" }] }) },
+    studyEntry: { studyInstanceUID: "1.2", seriesList: [] },
+    studyStore: {
+      fetchStackSlab: async (entry, kind, instanceInfo, seriesInfo, plan, index) => {
+        state.asked.push([kind, plan.slabFrames, index]);
+        state.recovered = true;
+        return { texture: { width: 2, height: 1, depth: 1, sampleFormat: "rgba8", compression: "none" }, dataBytes: new Uint8Array(8).fill(9), frameStart: index };
+      },
+    },
+    mprController: { gpuRenderer: renderer },
+    _stackTextureKey: "stack-a",
+    _paneStackKey: () => "stack-a",
+    _resolveGpuTierSeriesInfo: () => null,
+    _currentDisplayMode: "2d",
+    selectedFrameIndex: 0,
+    playbackTimer: null,
+    win: { setTimeout: (fn, ms) => (timers.push({ fn, ms }), timers.length), clearTimeout: () => {} },
+    $root: { find: () => ({ text: () => ({ prop() {} }) }), attr() {} },
+    getSelectedImageInstance: () => selected,
+    getSelectedImageFrameCount: () => 6,
+    _isLocalVideo: () => false,
+    renderCurrentSeriesImage: async () => { state.rendered++; },
+  });
+  return { pane, timers, state };
+}
+
+test("a frame that couldn't be shown in a stack whole on the GPU is asked for again after a while, and written into its layer", async () => {
+  const { DV } = viewerContext();
+  const { pane, timers, state } = unshownPane(DV);
+  pane.updateVideoNote();
+  assert.match(pane._videoNote, /Frame 3 couldn't be shown/);
+  assert.equal(timers.length, 1, "a retry is set");
+  assert.equal(timers[0].ms, DV.ViewportController.UNSHOWN_RETRY_MS);
+  assert.equal(DV.ViewportController.UNSHOWN_RETRY_MS, 10000);
+  pane.updateVideoNote();
+  assert.equal(timers.length, 1, "one at a time");
+  timers[0].fn();
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(state.asked, [["instance", 1, 2]], "frame 3 alone, as a 1-frame slab");
+  assert.deepEqual(state.written, [[2, 1, 9]], "its layer written over the black one");
+  assert.equal(state.rendered, 1, "and the pane drawn again");
+  assert.equal(pane._videoNote, null, "the note is gone");
+});
+
+test("a frame that couldn't be shown is asked for again on the next Play; not when the stack is a window, or it fails again", async () => {
+  const { DV } = viewerContext();
+  {
+    const { pane, state } = unshownPane(DV);
+    Object.assign(pane, {
+      playbackFps: 30,
+      win: { setInterval: () => 1, clearInterval() {}, setTimeout: () => 1, clearTimeout() {} },
+      findInstanceMetadataBySop: () => null,
+      _triggerImmediateFrameStackUpgrade() {},
+      updateMultiframeControls() {},
+      drawsStoredImageDirectly: () => false,
+    });
+    pane.startMultiframePlayback();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(state.asked, [["instance", 1, 2]]);
+    assert.deepEqual(state.written, [[2, 1, 9]]);
+    assert.equal(state.rendered, 0, "playing: the next tick draws it");
+    pane.stopMultiframePlayback();
+  }
+  {
+    // A window on the GPU asks for its slabs again as it comes back to them: nothing here.
+    const { pane, state } = unshownPane(DV, { rewritable: false });
+    assert.equal(await pane._retryUnshownFrames(), false);
+    assert.deepEqual(state.asked, []);
+  }
+  {
+    // It fails again (an incomplete texture, or a rejection): nothing written, and a later retry is set again.
+    const { pane, timers, state } = unshownPane(DV);
+    pane.studyStore.fetchStackSlab = async () => ({ texture: { width: 2, height: 1, depth: 1, sampleFormat: "rgba8", incomplete: true }, dataBytes: new Uint8Array(8) });
+    assert.equal(await pane._retryUnshownFrames(), false);
+    pane.studyStore.fetchStackSlab = async () => { throw new Error("out of memory"); };
+    assert.equal(await pane._retryUnshownFrames(), false);
+    assert.deepEqual(state.written, []);
+    assert.equal(timers.length, 1, "tried again later");
+  }
+});
+
 test("a colour JPEG cine for the prefetch cap: 8-bit baseline or extended, of a source that draws the stored image", async () => {
   const { DV } = viewerContext();
   const { store } = await storeWith(DV, textureFirst);

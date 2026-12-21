@@ -195,3 +195,25 @@ test("a context that is lost, or still drawn into, is not kept for the next stud
     assert.equal(shared.renew(), false);
   }
 });
+
+test("rewriteStackLayers writes a slab's layers again into the current stack whole on the GPU, never into another or a window", () => {
+  const writes = [];
+  const gl = new Proxy({ texSubImage3D: (...args) => writes.push([args[4], args[10][0]]) }, {
+    get: (target, name) => (name in target ? target[name] : typeof name === "string" && /^[A-Z_0-9]+$/.test(name) ? 1 : () => ({})),
+  });
+  const r = stubRenderer(null);
+  r.gl = gl;
+  const texture = {};
+  const meta = { width: 2, height: 1, depth: 4, sampleFormat: "rgba8" };
+  const response = { texture: { width: 2, height: 1, depth: 1, sampleFormat: "rgba8", compression: "none" }, dataBytes: new Uint8Array(8).fill(7) };
+  // No stack, or another one current now: nothing.
+  assert.equal(r.canRewriteStackLayers(), false);
+  r._stackRewrite = { texture, rewrite: (res, range) => ({ layer: (i) => res.dataBytes.subarray(i * 8, (i + 1) * 8) }), format: 1, type: 1, alignment: 1, meta };
+  r.stackTexture = {};
+  assert.equal(r.rewriteStackLayers({ start: 2, count: 1 }, response), false);
+  r.stackTexture = texture;
+  assert.equal(r.canRewriteStackLayers(), true);
+  assert.equal(r.rewriteStackLayers({ start: 9, count: 1 }, response), false, "outside the stack");
+  assert.equal(r.rewriteStackLayers({ start: 2, count: 1 }, response), true);
+  assert.deepEqual(writes, [[2, 7]], "layer 2, from the slab's bytes");
+});

@@ -46,6 +46,20 @@ function vcParseBackslashStrings(value) {
   return String(value).split("\\");
 }
 
+// A failure of a stack slab that isn't about any of its frames: the host's storage failed or hasn't the data yet, no decode
+// worker could be started, the source was closed, the study is gone or denied, or (a remote source) the server failed or the
+// request timed out. Asking for the slab's frames one by one would fail the same way.
+const VC_NOT_A_FRAME_CODES = new Set(["DV_DATA_PENDING", "DV_STORAGE_FAILED", "DV_WORKERS_UNAVAILABLE", "LOCAL_SOURCE_CLOSED", "DV_STUDY_NOT_FOUND",
+  "DV_ACCESS_DENIED", "DV_LOAD_FAILED", "DV_CODEC_UNSUPPORTED"]);
+function vcNotAboutAFrame(error) {
+  if (!error) return false;
+  if (VC_NOT_A_FRAME_CODES.has(error.code)) return true;
+  if (error.name === "TimeoutError" || error.name === "AbortError") return true;
+  if (typeof error.code === "string" && /TIMEOUT|TIMEDOUT|ECONN|NETWORK/i.test(error.code)) return true;
+  const status = Number(error.status || error.statusCode);
+  return status >= 500 || status === 408 || status === 429;
+}
+
 // Whether `metadata` (a per-instance DICOM JSON dataset, as returned by studies.metadata) has
 // any burned-in DICOM overlay plane (group 6000-601E, even groups only per PS3.3 C.9.2 - checked
 // via each group's own OverlayRows tag, xx10, as a cheap presence proxy for the whole group)
@@ -582,6 +596,9 @@ const SCROLL_DRAG_PIXELS_PER_STEP = 15;
 // ---- ViewportController ----
 
 class ViewportController {
+  // How long a frame that couldn't be shown stays black before it is asked for again (_retryUnshownFrames).
+  static UNSHOWN_RETRY_MS = 10000;
+
   constructor({ index, studyStore, source, template, container, onSelectionChanged, onActivate, onInteraction, paneLink }) {
     this.index = index;
     this.studyStore = studyStore;
@@ -1461,6 +1478,8 @@ class ViewportController {
   destroy() {
     // Async render work still in flight for this pane (a GPU upload) checks this and stops quietly.
     this.destroyed = true;
+    if (this._unshownRetryTimer) this.win.clearTimeout(this._unshownRetryTimer);
+    this._unshownRetryTimer = null;
     if (this._resizeObserver) this._resizeObserver.disconnect();
     if (this._gpuUpgradeTimer) {
       this.win.clearTimeout(this._gpuUpgradeTimer);
@@ -1992,6 +2011,7 @@ class ViewportController {
     }
     this.stopMultiframePlayback();
     this._triggerImmediateFrameStackUpgrade();
+    this._retryUnshownFrames();
     const fps = this.playbackFps || 15;
     // A cine played from its frame stack (_cinePlaysByClock: a local video too) goes by the clock (CineClock) and never
     // skips a frame: it buffers about a second of decoded frames before it moves and stalls when decoding falls behind.
@@ -2076,11 +2096,57 @@ class ViewportController {
     } else if (selected && typeof DVPaneVideo !== "undefined" && this.source && typeof this.source.frameDamage === "function") {
       const damage = this.source.frameDamage(selected.studyInstanceUID, selected.sopInstanceUID);
       if (damage) text = DVPaneVideo.note({ ...damage, incomplete: null, declaredFrames: null }, this.selectedFrameIndex);
+      if (damage && damage.unshownFrames && damage.unshownFrames.length && !this._unshownRetryTimer) {
+        this._unshownRetryTimer = this.win.setTimeout(() => {
+          this._unshownRetryTimer = null;
+          this._retryUnshownFrames();
+        }, ViewportController.UNSHOWN_RETRY_MS);
+      }
     }
     const el = this.$root.find(".viewer-video-note");
     if (text === this._videoNote) return; // the same text again would be read out again (role="status")
     this._videoNote = text;
     el.text(text || "").prop("hidden", !text);
+  }
+
+  // The frames of the multiframe image on screen that couldn't be shown (the source's frameDamage().unshownFrames: black in
+  // its stack, for a reason that may pass) asked for again, each as a 1-frame slab, and written over its black layer once it
+  // decodes. A stack that is a window around the frame on screen asks for its slabs again as the window comes back to them;
+  // one that is whole on the GPU never would, so this does it: on the next Play, and UNSHOWN_RETRY_MS after the note named
+  // them (updateVideoNote), so the note's "tried again" is true. One retry at a time; the note is updated after it.
+  async _retryUnshownFrames() {
+    if (this._unshownRetrying || this.destroyed || !this.studyEntry || !this.source || typeof this.source.frameDamage !== "function") return false;
+    const selected = this.getSelectedImageInstance();
+    if (!selected) return false;
+    const damage = this.source.frameDamage(selected.studyInstanceUID, selected.sopInstanceUID);
+    const frames = ((damage && damage.unshownFrames) || []).map((f) => f.frameIndex).filter(Number.isInteger);
+    const renderer = this.mprController.gpuRenderer;
+    const seriesInfo = this._resolveGpuTierSeriesInfo(selected);
+    const stackKey = this._paneStackKey("instance", selected, seriesInfo);
+    const current = () => !this.destroyed && this._stackTextureKey === stackKey && renderer.canRewriteStackLayers();
+    if (!frames.length || !renderer || !current()) return false;
+    const count = this.getSelectedImageFrameCount();
+    const single = { totalFrames: count, frameBytes: 0, slabFrames: 1, slabCount: count, residency: "full", slots: count };
+    this._unshownRetrying = true;
+    let wrote = false;
+    try {
+      for (const frame of frames) {
+        if (frame < 0 || frame >= count) continue;
+        const response = await this.studyStore.fetchStackSlab(this.studyEntry, "instance", selected, seriesInfo, single, frame).catch(() => null);
+        if (!current()) return wrote;
+        if (!response || !response.texture || !response.dataBytes || response.texture.incomplete) continue;
+        try {
+          if (renderer.rewriteStackLayers({ start: frame, count: 1 }, response)) wrote = true;
+        } catch (error) {
+          console.warn(`[viewer] frame ${frame} came again but can't go into its stack`, error);
+        }
+      }
+    } finally {
+      this._unshownRetrying = false;
+    }
+    if (wrote && !this.playbackTimer && !this.destroyed) await this.renderCurrentSeriesImage().catch(() => {});
+    if (!this.destroyed) this.updateVideoNote();
+    return wrote;
   }
 
   toggleMultiframePlayback() {
@@ -5540,9 +5606,12 @@ class ViewportController {
   // A slab that failed as a whole (not refused for good, not cancelled): its frames asked for one by one, so that only a frame
   // that fails again is black (the others' shape) and the stack stays. When none comes, or their numbers can't share one
   // slab (another sample format or rescale), the slab's own error stands and the renderer drops the stack as before.
+  // A failure that isn't about a frame (vcNotAboutAFrame: storage or data not there yet, no workers, the source closed, a
+  // server error or a timeout) stands as it is: each of the slab's frames would fail the same way, once per pass.
   async _slabFrameByFrame(kind, selected, seriesInfo, plan, index, error) {
     const permanent = DV.SLAB_STACK_PERMANENT_CODES.has(error && error.code) || DV.STACK_UNSUPPORTED_CODES.has(error && error.code);
     if (!error || permanent || error.code === "CANCELLED" || error.uploadCancelled || error.rendererDisposed || !this.studyEntry) throw error;
+    if (vcNotAboutAFrame(error)) throw error;
     const range = DV.stackSlabRange(plan, index);
     const single = { ...plan, slabFrames: 1, slabCount: plan.totalFrames };
     const instanceInfo = kind === "instance" ? selected : null;
@@ -7616,6 +7685,6 @@ if (DV.studyViews) {
 }
 
 // What other files use.
-Object.assign(DV, { closeMetadataDialog, vcHasOverlayPlane, vcIsColorImage, vcColorPassthroughEligible, vcOnPlayback, VC_WINDOW_LEVEL_DEFAULT_INDEX,
+Object.assign(DV, { closeMetadataDialog, vcHasOverlayPlane, vcNotAboutAFrame, vcIsColorImage, vcColorPassthroughEligible, vcOnPlayback, VC_WINDOW_LEVEL_DEFAULT_INDEX,
   VC_WINDOW_LEVEL_AUTO_INDEX, vcOrientationLabelForVector, ViewportController, copyInstanceMetadataJson });
 })((globalThis.DV = globalThis.DV || {}), globalThis.DV.$);

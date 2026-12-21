@@ -2105,9 +2105,13 @@ and on its own, the other frames of its slab are decoded as usual and it plays o
 and the decoder's reason (on the other frames it lists the damaged ones), as for a video. Such a frame is remembered for the
 session and not decoded again. A frame that fails for another reason (a decode worker that ran out of memory, a file that
 couldn't be read) is tried once more; failing again it is black with the note "Frame N couldn't be shown", is not
-remembered, and nothing that holds it is kept, so a later request decodes it again. `source.frameDamage(studyUid, sopUid)`
-gives `{damagedFrames, unshownFrames}` (each `[{frameIndex, reason}]`) or null. A slab that still fails as a whole is asked
-for frame by frame, so only its frames that fail again are black and the stack stays.
+remembered, and nothing that holds it is kept, so a later request decodes it again. While the pane shows that image, such a
+frame is asked for again on the next Play and about every 10 s, and its layer of the stack is written over once it decodes
+(a stack that is only a window on the GPU asks for its slabs again as the window comes back to them).
+`source.frameDamage(studyUid, sopUid)` gives `{damagedFrames, unshownFrames}` (each `[{frameIndex, reason}]`) or null. A
+slab that still fails as a whole is asked for frame by frame, so only its frames that fail again are black and the stack
+stays; not when the failure isn't about a frame (the storage failed or hasn't the data yet, no decode worker, the source
+closed, a server error or timeout): the slab's own error stands, as before.
 
 Ahead of time the viewer decodes the colour JPEG cines of a study only near the reader: the stacks of the open loop and of
 the next two in series order, within half of the page's texture cache (a pane still decodes any loop it opens). While a pane
