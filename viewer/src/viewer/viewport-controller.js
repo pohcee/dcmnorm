@@ -120,8 +120,18 @@ const vcPlayback = {
     if (!what && !was) return;
     if (what) this.playing.set(controller, what);
     else this.playing.delete(controller);
-    const { fps, clock, ...where } = what || was;
-    const detail = { playing: this.playing.size > 0, panes: this.playing.size, started: !!what, ...where, ...(what ? { fps, clock } : {}) };
+    this._tell(what || was, !!what);
+  },
+  // A playing pane's cine began or ended waiting for decoded frames: told with started still true.
+  buffer(controller, on) {
+    const what = this.playing.get(controller);
+    if (!what || !!what.buffering === on) return;
+    what.buffering = on;
+    this._tell(what, true);
+  },
+  _tell(what, started) {
+    const { fps, clock, buffering, ...where } = what;
+    const detail = { playing: this.playing.size > 0, panes: this.playing.size, started, ...where, ...(started ? { fps, clock } : {}), buffering: started && !!buffering };
     if (this.listener) {
       try {
         this.listener(detail);
@@ -675,7 +685,7 @@ class ViewportController {
     this.activeContainerInstanceIndex = 0;
     this.playbackTimer = null;
     this.playbackRenderInFlight = false;
-    this.playbackClock = null; // a cine's (DVPaneVideo.PlaybackClock or CineClock), from its last start
+    this.playbackClock = null; // a cine's DVPaneVideo.CineClock, from its last start
     this.playbackFps = 15;
     this._resizeTimer = null;
     this._resizeObserver = null;
@@ -1897,7 +1907,12 @@ class ViewportController {
     const isMultiframe = frameCount > 1;
     $("#multiframe-controls").toggle(isMultiframe);
     this._updateSaveMovieButton();
-    $("#multiframe-frame-label").text(`Frame ${Math.min(this.selectedFrameIndex + 1, frameCount)}/${frameCount}${this.playbackTimer && this._buffering ? " (buffering)" : ""}`);
+    // Buffering changes the label's look, not its text: a longer one would move the toolbar's controls while they are used.
+    const buffering = !!this.playbackTimer && !!this._buffering;
+    $("#multiframe-frame-label")
+      .text(`Frame ${Math.min(this.selectedFrameIndex + 1, frameCount)}/${frameCount}`)
+      .attr("data-buffering", buffering ? "" : null)
+      .attr("title", buffering ? "Buffering" : null);
     $("#btn-multiframe-play").toggleClass("active", !!this.playbackTimer);
     $("#btn-multiframe-play .glyphicon")
       .toggleClass("glyphicon-play", !this.playbackTimer)
@@ -1910,10 +1925,12 @@ class ViewportController {
     $("#multiframe-fps").prop("disabled", !isMultiframe);
   }
 
-  // "Buffering" on the pane (data-buffering) and in the frame label while a cine waits for decoded frames.
+  // "Buffering" on the pane (data-buffering), in the frame label and in the playback event while a cine waits for decoded
+  // frames.
   _showBuffering(on) {
     if (this._buffering === on) return;
     this._buffering = on;
+    vcPlayback.buffer(this, on);
     if (this.$root) this.$root.attr("data-buffering", on ? "" : null);
     this.updateMultiframeControls();
   }
@@ -1969,17 +1986,12 @@ class ViewportController {
     this.stopMultiframePlayback();
     this._triggerImmediateFrameStackUpgrade();
     const fps = this.playbackFps || 15;
-    // A cine played from its frame stack (_cinePlaysByClock) goes by the clock. A local video drops the frames it is late
-    // for (PlaybackClock); any other cine never skips one (CineClock): it buffers about a second of decoded frames before it
-    // moves and stalls when decoding falls behind. Anything else shows every frame, however long each takes. The timer runs
-    // twice as often as the clock, so that a frame is not late by a whole tick.
+    // A cine played from its frame stack (_cinePlaysByClock: a local video too) goes by the clock (CineClock) and never
+    // skips a frame: it buffers about a second of decoded frames before it moves and stalls when decoding falls behind.
+    // Anything else shows every frame, however long each takes. The timer runs twice as often as the clock, so that a frame
+    // is not late by a whole tick.
     const selected = this.getSelectedImageInstance();
-    const now = performance.now();
-    const clock = !this._cinePlaysByClock(selected)
-      ? null
-      : this._isLocalVideo(selected)
-        ? new DVPaneVideo.PlaybackClock(this.selectedFrameIndex, frameCount, fps, now)
-        : new DVPaneVideo.CineClock(this.selectedFrameIndex, frameCount, fps, now);
+    const clock = this._cinePlaysByClock(selected) ? new DVPaneVideo.CineClock(this.selectedFrameIndex, frameCount, fps, performance.now()) : null;
     this.playbackClock = clock;
     if (clock && DV.resolveGpuRenderMode()) this.mprController.ensureGpuRenderer().setStackPlaying(true);
     const intervalMs = clock ? Math.max(4, 500 / fps) : Math.max(16, Math.round(1000 / fps));
@@ -2000,7 +2012,10 @@ class ViewportController {
           this.playbackRenderInFlight = false;
         });
     }, intervalMs);
-    vcPlayback.set(this, selected ? { study: selected.studyInstanceUID, series: selected.seriesInstanceUID, sop: selected.sopInstanceUID, fps, clock: !!clock } : {});
+    const buffering = !!clock && clock.buffering;
+    vcPlayback.set(this, selected ? { study: selected.studyInstanceUID, series: selected.seriesInstanceUID, sop: selected.sopInstanceUID, fps, clock: !!clock, buffering } : { buffering });
+    this._buffering = null;
+    this._showBuffering(buffering);
     this.updateMultiframeControls();
   }
 
@@ -2018,14 +2033,14 @@ class ViewportController {
 
   // The next frame of a cine played by the clock to draw, or null. Once its stack is there only frames that are in it are
   // drawn: one decoded for itself would take the time of a worker that is needed for those to come.
-  // A CineClock waits instead: for the layers of its stack, for the whole stack while it is still being opened, and, with
-  // no stack coming, for nothing (each frame is then drawn for itself and the next tick waits for that draw).
+  // The clock waits for the layers of its stack, for the whole stack while it is still being opened, and, with no stack
+  // coming, for nothing (each frame is then drawn for itself and the next tick waits for that draw).
   _dueClockFrame(clock, selected) {
     const renderer = this.mprController.gpuRenderer;
     const stackKey = this._paneStackKey("instance", selected);
     const inStack = renderer && renderer.stackTexture && this._stackTextureKey === stackKey;
     if (!inStack) {
-      if (clock instanceof DVPaneVideo.CineClock && this._stackUpgradeInFlightKey === stackKey) return clock.due(performance.now(), this.selectedFrameIndex, () => false);
+      if (this._stackUpgradeInFlightKey === stackKey) return clock.due(performance.now(), this.selectedFrameIndex, () => false);
       return clock.due(performance.now(), this.selectedFrameIndex);
     }
     const layers = renderer.stackMeta.residentLayers || clock.count;

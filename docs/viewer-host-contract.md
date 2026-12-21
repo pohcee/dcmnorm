@@ -581,7 +581,7 @@ interface PaneState { study?: string; series?: string; sop?: string; frame?: num
 | `study-incomplete` | Loading ended with failures | `study`, `failed[]` |
 | `study-changed` | Objects were added to a list that had been complete, or replaced, while open | `study`, `added`, `replaced`: how many |
 | `layout-changed` | Layout, pane contents or active pane changed | `LayoutState` (as in `docs/viewer.md` "Layout") |
-| `playback` | A pane's cine started or stopped | `playing` (any pane), `panes` (how many), `started` (this pane), `study`, `series`, `sop`; `fps` and `clock` when it started |
+| `playback` | A pane's cine started, stopped, or began or ended buffering | `playing` (any pane), `panes` (how many), `started` (this pane plays), `study`, `series`, `sop`, `buffering` (this pane waits for decoded frames); `fps` and `clock` while it plays |
 | `annotations-changed` | Measurements or annotations changed | `study`, `annotations`: all of them, as `annotations.list()` (§9.3) |
 | `key-images-changed` | Key images changed | `study`, `keyImages`: all of them |
 | `view-changed` | Another active pane, image, plane or look | `study`, `series` and the rest of `view.state()` (§9.3) |
@@ -609,8 +609,10 @@ interface PaneState { study?: string; series?: string; sop?: string; frame?: num
   are added together hear them in the order in which they happened.
 - `playback` is for a host that works in the background (preparing, downloading the next studies): while `playing`, it SHOULD
   make way, as with the preparer's `setLimits` (§5.1), since a cine's frames are decoded on the same cores. A pane that
-  closes, or a study that is left, is told as stopped. Of a study the latest is kept, so a listener that comes later hears
-  whether one plays now.
+  closes, a study that is left and a session that is closed are told as stopped (the stop is the one event still told after
+  `close()`). A playing pane that begins or ends waiting for decoded frames is told again with `started` true and its
+  `buffering`; a host may use it to make way harder while a cine buffers. Of a study the latest is kept, so a listener that
+  comes later hears whether one plays now.
 - The load events carry UIDs, counts and times only, errors UIDs and counts only, never names, IDs or descriptions.
 
 ## 9. Customising

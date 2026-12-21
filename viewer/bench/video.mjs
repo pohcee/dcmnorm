@@ -49,11 +49,11 @@ for (const file of args) {
         const t0 = performance.now();
         await new Promise((done) => setTimeout(done, seconds * 1000));
         const took = (performance.now() - t0) / 1000;
-        const { shown, skipped, waits } = clock;
+        const { shown, skipped, stalls, stalledMs } = clock;
         c.stopMultiframePlayback();
         const video = c.source.stats.video;
         return {
-          frames: c.getSelectedImageFrameCount(), askedFps: Math.round(c.playbackFps * 100) / 100, shownFps: Math.round((shown / took) * 10) / 10, dropped: skipped, waits, longestGapMs: Math.round(longest),
+          frames: c.getSelectedImageFrameCount(), askedFps: Math.round(c.playbackFps * 100) / 100, shownFps: Math.round((shown / took) * 10) / 10, dropped: skipped, stalls, stalledMs: Math.round(stalledMs), longestGapMs: Math.round(longest),
           decoded: video.frames - before.frames, decodeMsPerFrame: Math.round(((video.decodeMs - before.decodeMs) / Math.max(1, video.frames - before.frames)) * 10) / 10,
           workers: __dvDecodePool.liveWorkers, workersBusy: Math.round(((video.decodeMs - before.decodeMs) / 1000 / took) * 10) / 10,
           heapMb: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null,

@@ -2078,8 +2078,9 @@ workers, without the browser's own video player.
 - **Memory.** A video is held as a [frame stack](../viewer/src/viewer/gpu-volume-renderer.js) like any multi-frame image:
   a short one whole, a longer one as a window of frames around the shown one that moves with it. So the textures don't
   grow with the length of the video. Decoded frames are not kept besides, and the file's bytes are read as they are needed.
-- **Playing** starts at the file's own rate and goes by the clock. A frame that isn't decoded in time is dropped, and
-  the page stays responsive. While a video plays, most of the window is decoded ahead of the picture, at the end of the
+- **Playing** starts at the file's own rate and goes by the clock, as any cine does (see "Cine"): it buffers about a second
+  of decoded frames first, and a frame that isn't decoded in time is waited for (a stall), never dropped. The page stays
+  responsive. While a video plays, most of the window is decoded ahead of the picture, at the end of the
   video from the start again, since playing loops. Scrolling, the frame steppers and the keys go to any frame, both ways.
 - **Damage.** A damaged frame is black, and a note over the picture names it and the reason. On the good frames, which
   play as usual, the note lists the damaged ones found so far, and says when the stream is cut short or NumberOfFrames is
@@ -2094,15 +2095,17 @@ where the source has the files or the host's storage (`textureFirst`: the local 
 unless it has an overlay plane: its frames are decoded once, in the decode workers, into the pane's frame stack (a colour JPEG
 by the browser's own JPEG decoder where it is faithful, else dcmnorm-wasm's; never decoded, windowed and encoded again), and
 playing goes by the clock from there. A long one is read in slabs ahead of the playhead and kept as a window, as a video is.
-Unlike a video's, this clock never skips a frame: on Play (and when the reader moves to another frame while it plays) it
+This clock never skips a frame: on Play (and when the reader moves to another frame while it plays) it
 waits until the frames of about the next second are decoded (all of a shorter loop, at most half of the window that fits on
 the GPU), and should decoding fall behind it stalls on the frame that isn't there and goes on once a little is decoded ahead
-again. While it waits the frame label says "(buffering)" and the pane has the attribute `data-buffering`. A remote source
+again. A local video plays the same way. While it waits the frame count in the toolbar pulses (its attribute
+`data-buffering`), the pane has the attribute `data-buffering`, and the `playback` event says `buffering: true`. A remote source
 keeps its own route: a colour JPEG baseline image that it sends as it is (its passthrough) is shown frame by frame from what
 it sends, each one in turn.
 
-`session.on("playback", fn)` (feature `playback`) tells a host when a pane's cine starts or stops: `{ playing, panes, started,
-study, series, sop }`, with `fps` and `clock` when it started. `playing` is whether any pane plays, `panes` how many. A host
+`session.on("playback", fn)` (feature `playback`) tells a host when a pane's cine starts or stops, and when a playing one
+begins or ends buffering: `{ playing, panes, started, study, series, sop, buffering }`, with `fps` and `clock` while it plays.
+The stop is told also when the session closes. `playing` is whether any pane plays, `panes` how many. A host
 that prepares or downloads in the background can make way while one plays (`setLimits` of its preparer, fewer lanes of its
 own). The latest of each study is kept, so a listener that comes later hears whether one plays now.
 

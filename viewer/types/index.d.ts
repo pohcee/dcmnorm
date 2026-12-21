@@ -88,9 +88,11 @@ export interface PlaybackEvent {
   study?: string;
   series?: string;
   sop?: string;
-  /** Of a pane that started: the rate it plays at, and whether it goes by the clock (dropping the frames it is late for). */
+  /** Of a pane that started: the rate it plays at, and whether it goes by the clock (buffering, never skipping a frame). */
   fps?: number;
   clock?: boolean;
+  /** Whether the pane waits for decoded frames now (before it moves, or stalled); told again, `started` true, when it changes. */
+  buffering: boolean;
 }
 
 export interface ViewerSession {

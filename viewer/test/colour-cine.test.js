@@ -225,16 +225,16 @@ test("a cine of the stack never skips a frame: it buffers while the stack opens 
   assert.equal(pane._buffering, false);
 });
 
-test("a local video still goes by its own clock (PlaybackClock), which drops what it is late for", () => {
+test("a local video goes by the same clock: it never skips a frame either", () => {
   const { DV } = viewerContext();
   const video = { ...textureFirst, isVideo: () => true };
   const { pane } = paneOf(DV, video, colourJpeg("v"));
   pane.startMultiframePlayback();
-  assert.equal(pane.playbackClock.constructor.name, "PlaybackClock");
+  assert.equal(pane.playbackClock.constructor.name, "CineClock");
   pane.stopMultiframePlayback();
 });
 
-test("playback: each pane's start and stop is told, with whether any plays; a later listener is told how many play", () => {
+test("playback: each pane's start, stop and buffering is told, with whether any plays; a later listener is told how many play", () => {
   const { DV } = viewerContext();
   const told = [];
   assert.equal(DV.vcOnPlayback((detail) => told.push(detail)), 0);
@@ -245,13 +245,19 @@ test("playback: each pane's start and stop is told, with whether any plays; a la
   a.stopMultiframePlayback();
   a.stopMultiframePlayback(); // stopped already: nothing to tell
   assert.equal(DV.vcOnPlayback((detail) => told.push(detail)), 1);
+  // b's frames come: it stops buffering (told, with started still true), then again waits.
+  b._showBuffering(false);
+  b._showBuffering(false); // the same: nothing to tell
+  b._showBuffering(true);
   b.stopMultiframePlayback();
   DV.vcOnPlayback(null);
   assert.deepEqual(JSON.parse(JSON.stringify(told)), [
-    { playing: true, panes: 1, started: true, study: "1.2", series: "us", sop: "a", fps: 30, clock: true },
-    { playing: true, panes: 2, started: true, study: "1.2", series: "us", sop: "b", fps: 30, clock: true },
-    { playing: true, panes: 1, started: false, study: "1.2", series: "us", sop: "a" },
-    { playing: false, panes: 0, started: false, study: "1.2", series: "us", sop: "b" },
+    { playing: true, panes: 1, started: true, study: "1.2", series: "us", sop: "a", fps: 30, clock: true, buffering: true },
+    { playing: true, panes: 2, started: true, study: "1.2", series: "us", sop: "b", fps: 30, clock: true, buffering: true },
+    { playing: true, panes: 1, started: false, study: "1.2", series: "us", sop: "a", buffering: false },
+    { playing: true, panes: 1, started: true, study: "1.2", series: "us", sop: "b", fps: 30, clock: true, buffering: false },
+    { playing: true, panes: 1, started: true, study: "1.2", series: "us", sop: "b", fps: 30, clock: true, buffering: true },
+    { playing: false, panes: 0, started: false, study: "1.2", series: "us", sop: "b", buffering: false },
   ]);
   // Restarting a pane that plays is a stop and a start; with no listener nothing fails.
   a.startMultiframePlayback();
