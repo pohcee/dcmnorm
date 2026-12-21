@@ -12,7 +12,8 @@
 //   studies.register           {mode, engine, type, matrix, ...}  (registration-match.js: one series registered to another, in a
 //                              worker of its own, registration-worker.js; offered when the source can start one)
 //   studies.cancel, ping       no-ops (cancel drops the named requests)
-// Which instance goes to which tier (colour passthrough, overlays, frame-stack limits, slabs, default window, texture size)
+// Which instance goes to which tier (overlays, frame-stack limits, slabs, default window, texture size; this source has no
+// colour JPEG passthrough, so a colour JPEG baseline image is a texture and a stack like any other colour image)
 // is viewer-core's rule (src/core/viewer-core, which a remote source's server can use too).
 //
 // Frames: every instance record carries its frame index (file-index.js, from the header pass). A texture, a frame stack, a
@@ -992,10 +993,9 @@ export class WasmStudySource {
     if (!VC.isRenderableImageInstance(instance)) throw new Error("Selected SOP instance is not image-renderable (missing pixel data)");
     const frameIndex = askedFrame(instance, payload.frameIndex);
     const targetMaxDim = VC.resolveTextureMaxDim(payload);
+    // A colour JPEG baseline image too: this source has no passthrough (studies.render decodes it as well), so its texture
+    // is the one decode of it there is (the browser's JPEG decoder where it is faithful, else dcmnorm-wasm's).
     const color = VC.isColorInstance(instance.metadata);
-    if (color && VC.isColorPassthroughEligible(instance.metadata)) {
-      throw coded("COLOR_PASSTHROUGH_ELIGIBLE", `SOP instance ${sopUid} is JPEG-Baseline color with no overlay - it belongs to the renderInstance passthrough path, not the GPU texture pipeline`);
-    }
     const window = color ? {} : VC.resolveDefaultWindowOptions(payload, instance.metadata);
     const key = isVideo(instance.metadata) ? null : JSON.stringify(["image", studyUid, sopUid, frameIndex, targetMaxDim ?? null, window]);
     const out = await this._texture(entry, key, async () => {
@@ -1061,10 +1061,8 @@ export class WasmStudySource {
       shown = askedFrame(instance, payload.frameIndex);
     }
 
+    // Colour JPEG baseline frames too (no passthrough here): each decoded once into its RGBA8 layer, as a video's are.
     const color = VC.isColorInstance(representative);
-    if (color && VC.isColorPassthroughEligible(representative)) {
-      throw coded("COLOR_PASSTHROUGH_ELIGIBLE", "Frame stack's representative instance is JPEG-Baseline color with no overlay - it belongs to the renderInstance passthrough path, not the GPU texture pipeline");
-    }
     const totalFrames = sources.reduce((total, s) => total + (s.frameIndices ? s.frameIndices.length : 1), 0);
     const rows = Number(representative.Rows) || 0;
     const cols = Number(representative.Columns) || 0;

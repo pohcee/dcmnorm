@@ -215,6 +215,13 @@ function studySourceDrawsStoredImage(source) {
   return !!(source && typeof source.can === "function" && source.can("textureFirst"));
 }
 
+// The colour JPEG passthrough rule (ViewportController's vcColorPassthroughEligible) for `source`, the store's (the page's
+// open source) when none is given: never for a source that draws the stored image. False where the viewer's rule isn't
+// loaded (a test of the store alone).
+function colourPassthrough(metadata, source = stackSlabSource) {
+  return typeof DV.vcColorPassthroughEligible === "function" && !!DV.vcColorPassthroughEligible(metadata, source);
+}
+
 let gpuMaxStackBytesCache = null;
 
 // This workstation's frame stack limit, sent as maxStackBytes with every studies.imageStackTexture
@@ -345,7 +352,7 @@ function isFrameStackEligible(rawInstances, imageInstances) {
     if (dims == null) dims = key;
     else if (key !== dims) return false;
     if (typeof DV.vcHasOverlayPlane === "function" && DV.vcHasOverlayPlane(raw)) return false;
-    if (typeof DV.vcColorPassthroughEligible === "function" && DV.vcColorPassthroughEligible(raw)) return false;
+    if (colourPassthrough(raw)) return false;
     const isColor = typeof DV.vcIsColorImage === "function" ? !!DV.vcIsColorImage(raw) : false;
     if (color == null) color = isColor;
     else if (isColor !== color) return false;
@@ -2194,7 +2201,7 @@ class StudyStore {
           const instanceMetadata = findInstanceMetadataInStudy(entry.metadata, instanceInfo.seriesInstanceUID, instanceInfo.sopInstanceUID);
           losslessExempt =
             (typeof DV.vcHasOverlayPlane === "function" && DV.vcHasOverlayPlane(instanceMetadata)) ||
-            (typeof DV.vcColorPassthroughEligible === "function" && DV.vcColorPassthroughEligible(instanceMetadata));
+            colourPassthrough(instanceMetadata, this.source || undefined);
         }
         const state = {
           key: instanceKey, seriesIndex, instanceIndex, kind: instanceInfo.kind,
@@ -2467,13 +2474,16 @@ class StudyStore {
 
   // True when this series will be shown from a lossless GPU texture (volume, frame stack, or a
   // multiframe instance's own stack), so lossy JPEGs only need to cover the user's surroundings
-  // until it lands. Non-GPU clients render everything server-side: full prefetch.
-  _isLosslessCovered(seriesInfo) {
+  // until it lands. Non-GPU clients render everything server-side: full prefetch. A multiframe instance that never gets
+  // its stack (an overlay plane, a colour JPEG the source passes through: _instanceDrawnFromTexture) isn't covered: all of
+  // its frames are prefetched, so that a cine of it has them all ahead and not a window around the playhead.
+  _isLosslessCovered(seriesInfo, entry = null) {
     if (typeof DV.resolveGpuRenderMode !== "function" || !DV.resolveGpuRenderMode()) return false;
     if (typeof DV.MprController !== "undefined" && DV.MprController.isSeriesEligible(seriesInfo)) return true;
     const images = getSeriesImageInstances(seriesInfo);
     if (images.length > 1) return seriesInfo.stackEligible !== false;
-    return images.length === 1 && getFrameCountForInstance(images[0]) > 1;
+    if (images.length !== 1 || getFrameCountForInstance(images[0]) <= 1) return false;
+    return !entry || this._instanceDrawnFromTexture(entry, images[0]);
   }
 
   // The (imageIndex, frameIndex) units to prefetch lossy for a lossless-covered series: a window
@@ -2501,7 +2511,7 @@ class StudyStore {
     const seriesInfo = entry.seriesList[seriesIndex];
     if (!seriesInfo) return;
     entry.selection = { ...entry.selection, seriesIndex, imageIndex, frameIndex };
-    if (!this._isLosslessCovered(seriesInfo)) return;
+    if (!this._isLosslessCovered(seriesInfo, entry)) return;
     this.enqueueSeriesForPrefetch(entry, seriesInfo, seriesIndex);
     this.reprioritizeQueue();
     this.runQueue().catch((error) => console.warn("[study-store] prefetch window slide failed", error && error.message ? error.message : error));
@@ -2524,7 +2534,7 @@ class StudyStore {
 
     const images = alreadyLosslessCovered ? [] : getSeriesImageInstances(seriesInfo);
     // Lossless-covered series: only a window around the current position.
-    const win = images.length > 0 && this._isLosslessCovered(seriesInfo) ? this._prefetchWindow(entry, seriesInfo, seriesIndex, images) : null;
+    const win = images.length > 0 && this._isLosslessCovered(seriesInfo, entry) ? this._prefetchWindow(entry, seriesInfo, seriesIndex, images) : null;
     // A source holding the files: an image the pane draws from its texture is never rendered lossy ahead of time.
     const drawnFromTexture = images.length > 0 && studySourceDrawsStoredImage(this.source) && typeof DV.resolveGpuRenderMode === "function" && DV.resolveGpuRenderMode();
     images.forEach((instanceInfo, imageIndex) => {
@@ -2549,7 +2559,7 @@ class StudyStore {
   _instanceDrawnFromTexture(entry, instanceInfo) {
     const metadata = findInstanceMetadataInStudy(entry.metadata, instanceInfo.seriesInstanceUID, instanceInfo.sopInstanceUID);
     if (typeof DV.vcHasOverlayPlane === "function" && DV.vcHasOverlayPlane(metadata)) return false;
-    if (typeof DV.vcColorPassthroughEligible === "function" && DV.vcColorPassthroughEligible(metadata)) return false;
+    if (colourPassthrough(metadata, this.source || undefined)) return false;
     return true;
   }
 
@@ -2729,7 +2739,7 @@ class StudyStore {
       const metadata = findInstanceMetadataInStudy(entry.metadata, instanceInfo.seriesInstanceUID, instanceInfo.sopInstanceUID);
       if (
         (typeof DV.vcHasOverlayPlane === "function" && DV.vcHasOverlayPlane(metadata)) ||
-        (typeof DV.vcColorPassthroughEligible === "function" && DV.vcColorPassthroughEligible(metadata))
+        colourPassthrough(metadata, this.source || undefined)
       ) {
         return;
       }
@@ -2834,7 +2844,7 @@ class StudyStore {
       const metadata = findInstanceMetadataInStudy(entry.metadata, instanceInfo.seriesInstanceUID, instanceInfo.sopInstanceUID);
       if (
         (typeof DV.vcHasOverlayPlane === "function" && DV.vcHasOverlayPlane(metadata)) ||
-        (typeof DV.vcColorPassthroughEligible === "function" && DV.vcColorPassthroughEligible(metadata))
+        colourPassthrough(metadata, this.source || undefined)
       ) {
         return;
       }

@@ -1,0 +1,132 @@
+const fs = require("node:fs");
+const path = require("node:path");
+const { test, expect } = require("./fixtures");
+const { openFiles } = require("./write-helpers");
+
+// A colour JPEG baseline cine (an ultrasound loop) in the local viewer: its frames are decoded once, in the decode workers, into
+// the pane's frame stack, and it plays from there by the clock as a video does; no frame is rendered (decoded, windowed and
+// encoded again) for the pane (the series list's thumbnail is). The session tells a host when a pane's cine starts and stops ("playback").
+
+const SIZE = { rows: 96, cols: 128 };
+const FRAMES = 40;
+const pane = (page) => page.locator("#viewport-grid .viewport-pane").first();
+
+async function openCine(page, testInfo, { frames = FRAMES, stackMb, slabKb } = {}) {
+  const F = await import(path.join(__dirname, "../fixtures.mjs"));
+  const wasm = await F.loadWasm();
+  const file = testInfo.outputPath("cine.dcm");
+  fs.writeFileSync(file, F.colourClip(wasm, { frames, ...SIZE, ts: "1.2.840.10008.1.2.4.50" }).bytes);
+  if (stackMb) await page.addInitScript((mb) => localStorage.setItem("dv-gpu-max-stack-mb", String(mb)), stackMb);
+  await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
+  // Every action the page asks of its source, and what the session tells of playback.
+  await page.waitForFunction(() => !!globalThis.DVWasmStudySource);
+  await page.evaluate((kb) => {
+    window.__actions = [];
+    const proto = DVWasmStudySource.WasmStudySource.prototype;
+    const { wsRequest } = proto;
+    proto.wsRequest = function (action, ...args) {
+      if (kb) this.stackSlabBytes = kb * 1024;
+      // The series list's thumbnail (220x120) is a render of its own; the pane's are counted.
+      const thumb = args[0] && args[0].viewportWidth === 220 && args[0].viewportHeight === 120;
+      if (!thumb) window.__actions.push(action);
+      return wsRequest.call(this, action, ...args);
+    };
+  }, slabKb || 0);
+  await openFiles(page, [file]);
+  await expect(pane(page)).toHaveAttribute("data-picture", /./, { timeout: 30000 });
+  await page.evaluate(() => {
+    window.__playback = [];
+    DcmnormViewer.session.on("playback", (detail) => window.__playback.push(detail));
+  });
+  return F;
+}
+
+const state = (page) =>
+  page.evaluate(() => {
+    const c = DV.viewportGrid.controllers[0];
+    const clock = c.playbackClock;
+    return {
+      frame: c.selectedFrameIndex, count: c.getSelectedImageFrameCount(), playing: !!c.playbackTimer, stack: !!c._stackTextureKey,
+      clock: !!clock, shown: clock ? clock.shown : 0, skipped: clock ? clock.skipped : 0, renders: window.__actions.filter((a) => a === "studies.render").length,
+    };
+  });
+
+// The mean colour of the bottom right quarter of the pane's picture at frame k: the quarter that tells the frame.
+const quarter = (page, k) =>
+  page.evaluate(async (k) => {
+    const c = DV.viewportGrid.controllers[0];
+    c.selectedFrameIndex = k;
+    await c.renderCurrentSeriesImage();
+    const canvas = c.$root.find(".viewer-gpu-canvas")[0];
+    const image = c.getSelectedImageInstance();
+    const metadata = c.findInstanceMetadataBySop(image.seriesInstanceUID, image.sopInstanceUID);
+    // Where the image is on the canvas: its corners through the pane's view.
+    const copy = document.createElement("canvas");
+    copy.width = canvas.width;
+    copy.height = canvas.height;
+    const g = copy.getContext("2d");
+    g.drawImage(canvas, 0, 0);
+    const { data, width, height } = g.getImageData(0, 0, copy.width, copy.height);
+    // The picture fills the pane's width or height, centred; the clip is 4:3. Sample the middle of its bottom right quarter.
+    const scale = Math.min(width / metadata.Columns, height / metadata.Rows);
+    const left = (width - metadata.Columns * scale) / 2;
+    const top = (height - metadata.Rows * scale) / 2;
+    const sum = [0, 0, 0];
+    let n = 0;
+    for (let y = top + metadata.Rows * scale * 0.65; y < top + metadata.Rows * scale * 0.85; y += 2) {
+      for (let x = left + metadata.Columns * scale * 0.65; x < left + metadata.Columns * scale * 0.85; x += 2) {
+        const i = (Math.floor(y) * width + Math.floor(x)) * 4;
+        for (let ch = 0; ch < 3; ch++) sum[ch] += data[i + ch];
+        n += 1;
+      }
+    }
+    return sum.map((v) => v / n);
+  }, k);
+
+test.describe("a colour JPEG cine in the local viewer", () => {
+  test("plays from its frame stack by the clock, every frame as the file has it, and none is rendered", async ({ page }, testInfo) => {
+    const F = await openCine(page, testInfo);
+    await page.locator("#btn-multiframe-play").click();
+    await expect.poll(async () => (await state(page)).stack, { timeout: 15000 }).toBe(true);
+    await page.waitForTimeout(1500);
+    const playing = await state(page);
+    expect(playing).toMatchObject({ playing: true, clock: true, count: FRAMES, renders: 0 });
+    expect(playing.shown).toBeGreaterThan(10);
+    await page.locator("#btn-multiframe-play").click();
+    expect((await state(page)).playing).toBe(false);
+    // Each frame is its own: the grey of the quarter that tells the frame, within what JPEG leaves of it.
+    for (const k of [0, 3, 17, FRAMES - 1]) {
+      const want = F.clipColour(k, SIZE.rows - 1, SIZE.cols - 1, SIZE);
+      const got = await quarter(page, k);
+      got.forEach((v, ch) => expect(Math.abs(v - want[ch]), `frame ${k}: ${got} against ${want}`).toBeLessThan(10));
+    }
+    expect((await state(page)).renders).toBe(0);
+  });
+
+  test("the session tells when a pane's cine starts and stops", async ({ page }, testInfo) => {
+    await openCine(page, testInfo);
+    const sop = await page.evaluate(() => DV.viewportGrid.controllers[0].getSelectedImageInstance().sopInstanceUID);
+    await page.locator("#btn-multiframe-play").click();
+    await page.waitForTimeout(300);
+    await page.locator("#btn-multiframe-play").click();
+    await expect.poll(() => page.evaluate(() => window.__playback.length)).toBe(2);
+    const told = await page.evaluate(() => window.__playback);
+    expect(told[0]).toMatchObject({ playing: true, panes: 1, started: true, sop, clock: true });
+    expect(told[0].fps).toBeGreaterThan(0);
+    expect(told[1]).toMatchObject({ playing: false, panes: 0, started: false, sop });
+    expect(await page.evaluate(() => DcmnormViewer.session.features.includes("playback"))).toBe(true);
+  });
+
+  test("a long one is read in slabs ahead of the playhead and keeps a window on the GPU; it plays and loops", async ({ page }, testInfo) => {
+    // 64 KiB slabs (a frame is 48 KiB as RGBA8: one frame a slab) and a GPU limit that holds a window of it only.
+    await openCine(page, testInfo, { frames: 60, slabKb: 64, stackMb: 1 });
+    await page.locator("#btn-multiframe-play").click();
+    await page.waitForTimeout(5000);
+    const playing = await state(page);
+    expect(playing).toMatchObject({ playing: true, clock: true, renders: 0 });
+    // Around the end and on: frames shown and dropped together are the time that passed (15 fps, with no rate in the file).
+    expect(playing.shown + playing.skipped).toBeGreaterThan(60);
+    expect(playing.shown).toBeGreaterThan(20);
+    await page.locator("#btn-multiframe-play").click();
+  });
+});

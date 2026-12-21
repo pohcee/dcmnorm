@@ -101,6 +101,7 @@ session.on("layout-ready", ({ study, ms }) => {});  // how far the study has com
 session.contract        // "1.1": the host contract (major.minor) this viewer implements
 session.features        // FEATURES, which the package exports: which optional parts of it there are
 session.on("layout-changed", (state) => {});   // -> a function that takes the listener off (see "Layout")
+session.on("playback", ({ playing, panes }) => {});  // a pane's cine started or stopped (see "Cine")
 session.layout, session.windows                // see "Layout" and "More than one screen"
 session.configure({ dateFormat: "MM/DD/YYYY" });   // changes the config while the viewer runs
 await session.openStudy(uid);   // with a storage: goes on with another study of it (see "The next study"); -> true, or false when the reader stays
@@ -1579,8 +1580,13 @@ functions checks the asset against its `meta` and throws `DV_ASSET_INVALID` for 
 series attributes are in no asset but the index.
 
 Not planned, so these are still decoded from the file when a study opens: frames that decode about as fast as a copy is read
-(uncompressed, deflated, RLE, 8-bit and 12-bit JPEG), images with an overlay plane, colour JPEG baseline, the tiles of a whole
-slide image, and videos. `formats()` has no `video`.
+(uncompressed, deflated, RLE, 8-bit grey and 12-bit JPEG, a colour JPEG still), images with an overlay plane, the tiles of a
+whole slide image, and videos. `formats()` has no `video`. The frames of an 8-bit colour JPEG baseline or extended cine (a
+multi-frame instance, such as an ultrasound loop) are planned, as `frames/1` RGBA8 like any colour frames: its `savesMs` for
+each byte is low (they decode fast and are about 25 times the file's size), so a host that ranks within a budget prepares them
+last, and one that has them plays the cine from its first frame without a decode. They are as this browser decodes the
+codestream (its own JPEG decoder where it gives the colours DICOM means, else dcmnorm-wasm's), the same as the viewer in the
+same browser draws.
 
 `run` rejects with `DV_DATA_PENDING` (bytes or a header that aren't there yet; `needBytes` where it is known),
 `DV_STORAGE_FAILED`, `DV_DATA_DAMAGED`, `DV_PLAN_MISMATCH` (the files are not what their headers said: plan again),
@@ -2079,6 +2085,25 @@ workers, without the browser's own video player.
   wrong. Damage inside a frame is only found when that frame is decoded.
 
 `viewer/bench/video.mjs` measures playing (see [`viewer/bench/README.md`](../viewer/bench/README.md#video)).
+
+### Cine
+
+Any other multi-frame image (an ultrasound loop of colour JPEG baseline frames, an angiography run) plays as a video does
+where the source has the files or the host's storage (`textureFirst`: the local files, a storage) and the page has WebGL 2,
+unless it has an overlay plane: its frames are decoded once, in the decode workers, into the pane's frame stack (a colour JPEG
+by the browser's own JPEG decoder where it is faithful, else dcmnorm-wasm's; never decoded, windowed and encoded again), and
+playing goes by the clock from there. A long one is read in slabs ahead of the playhead and kept as a window, as a video is.
+While the first slabs are still being decoded, a frame that isn't there in time is dropped, so playing keeps its rate; once
+they are there every frame is shown. A remote source keeps its own route: a colour JPEG baseline image that it sends as it is
+(its passthrough) is shown frame by frame from what it sends.
+
+`session.on("playback", fn)` (feature `playback`) tells a host when a pane's cine starts or stops: `{ playing, panes, started,
+study, series, sop }`, with `fps` and `clock` when it started. `playing` is whether any pane plays, `panes` how many. A host
+that prepares or downloads in the background can make way while one plays (`setLimits` of its preparer, fewer lanes of its
+own). The latest of each study is kept, so a listener that comes later hears whether one plays now.
+
+`viewer/bench/cine.mjs` measures a cine's first pass and how soon it plays at its rate (see
+[`viewer/bench/README.md`](../viewer/bench/README.md#cine)).
 
 **Interfaces** (local source, additive): `isVideo(studyUid, sopUid)`; `studies.videoInfo {studyInstanceUID,
 sopInstanceUID}` gives `{frames, declaredFrames, frameRate, codec, incomplete, damagedFrames: [{frameIndex, reason}]}`;

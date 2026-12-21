@@ -98,9 +98,44 @@ function vcIsColorImage(metadata) {
 // reports (see classifyDisplayQuality), so serving one is exactly as honest as doing so for
 // grayscale today. Overlay presence is excluded separately by the existing vcHasOverlayPlane
 // check at every call site below, so it isn't duplicated here.
-function vcColorPassthroughEligible(metadata) {
+// `source`: the pane's study source. A source that draws the stored image (`textureFirst`: the files or a host's storage
+// are in this page, studySourceDrawsStoredImage) has no passthrough: for it a colour JPEG is decoded once, in the decode
+// workers, into the frame stack like any other colour image, and a cine of it plays from that stack by the clock. Without
+// a source the rule is the remote one.
+function vcColorPassthroughEligible(metadata, source) {
+  if (source && DV.studySourceDrawsStoredImage(source)) return false;
   return vcIsColorImage(metadata)
     && String((metadata && metadata.TransferSyntaxUID) || "").trim() === DV.JPEG_BASELINE_TRANSFER_SYNTAX_UID;
+}
+
+// The panes that play a cine now, and who is told: { playing (any pane), panes (how many), started (this pane: true, it
+// started; false, it stopped) } and the pane's study, series and sop, with fps and clock (whether it plays by the clock) when
+// it started, whenever one starts or stops (viewer-main.js makes it the session's "playback" event, so that a host
+// can make way for it: docs/viewer-host-contract.md section 8). One set for the page: the panes of every window are here.
+const vcPlayback = {
+  playing: new Map(), // controller -> what it plays
+  listener: null,
+  set(controller, what) {
+    const was = this.playing.get(controller);
+    if (!what && !was) return;
+    if (what) this.playing.set(controller, what);
+    else this.playing.delete(controller);
+    const { fps, clock, ...where } = what || was;
+    const detail = { playing: this.playing.size > 0, panes: this.playing.size, started: !!what, ...where, ...(what ? { fps, clock } : {}) };
+    if (this.listener) {
+      try {
+        this.listener(detail);
+      } catch (error) {
+        console.warn("[viewer] the playback listener failed", error);
+      }
+    }
+  },
+};
+
+// DV.vcOnPlayback(fn): fn is told of every start and stop of a pane's cine (vcPlayback); null: no one. -> the panes playing now.
+function vcOnPlayback(fn) {
+  vcPlayback.listener = typeof fn === "function" ? fn : null;
+  return vcPlayback.playing.size;
 }
 
 // A window's center or width as text: whole, with decimals for a window narrower than 1 (an image of small values).
@@ -1130,7 +1165,7 @@ class ViewportController {
       if (this.destroyed || !now || this.mprController.active || this._freshSeriesSelection || !this.drawsStoredImageDirectly()) return;
       if (this._seriesTextureAskedFor === this._seriesTextureKey(now) || !this.studyStore.imageArrived(now, this.selectedFrameIndex)) return;
       const metadata = this.findInstanceMetadataBySop(now.seriesInstanceUID, now.sopInstanceUID);
-      if (!DV.resolveGpuRenderMode() || vcHasOverlayPlane(metadata) || vcColorPassthroughEligible(metadata)) return;
+      if (!DV.resolveGpuRenderMode() || vcHasOverlayPlane(metadata) || vcColorPassthroughEligible(metadata, this.source)) return;
       this._startSeriesTexture(now, this.selectedFrameIndex, null, null, metadata && metadata.TransferSyntaxUID);
     });
   }
@@ -1880,6 +1915,7 @@ class ViewportController {
       this.win.clearInterval(this.playbackTimer);
       this.playbackTimer = null;
     }
+    vcPlayback.set(this, null);
     this.playbackRenderInFlight = false;
     if (this.mprController && this.mprController.gpuRenderer) this.mprController.gpuRenderer.setStackPlaying?.(false);
     this.updateMultiframeControls();
@@ -1898,7 +1934,7 @@ class ViewportController {
     if (!selected || !this.studyStore.imageArrived(selected)) return;
     if (this._stackTextureKey === this._paneStackKey("instance", selected)) return; // already resident/in flight
     const instanceMetadata = this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
-    const eligible = DV.resolveGpuRenderMode() && !vcHasOverlayPlane(instanceMetadata) && !vcColorPassthroughEligible(instanceMetadata);
+    const eligible = DV.resolveGpuRenderMode() && !vcHasOverlayPlane(instanceMetadata) && !vcColorPassthroughEligible(instanceMetadata, this.source);
     if (!eligible) return;
     const lossySourceSyntax = DV.lossySourceSyntax(instanceMetadata);
     const asked = this.askedWindow(selected);
@@ -1923,16 +1959,17 @@ class ViewportController {
     this.stopMultiframePlayback();
     this._triggerImmediateFrameStackUpgrade();
     const fps = this.playbackFps || 15;
-    // A local video goes by the clock and drops the frames it is late for; anything else shows every frame, however long
-    // each takes. The timer runs twice as often as the clock, so that a frame is not late by a whole tick.
+    // A cine played from its frame stack (_cinePlaysByClock: a local video, or any image whose frames are decoded once into
+    // the stack) goes by the clock and drops the frames it is late for; anything else shows every frame, however long each
+    // takes. The timer runs twice as often as the clock, so that a frame is not late by a whole tick.
     const selected = this.getSelectedImageInstance();
-    const clock = this._isLocalVideo(selected) ? new DVPaneVideo.PlaybackClock(this.selectedFrameIndex, frameCount, fps, performance.now()) : null;
+    const clock = this._cinePlaysByClock(selected) ? new DVPaneVideo.PlaybackClock(this.selectedFrameIndex, frameCount, fps, performance.now()) : null;
     this.playbackClock = clock;
     if (clock && DV.resolveGpuRenderMode()) this.mprController.ensureGpuRenderer().setStackPlaying(true);
     const intervalMs = clock ? Math.max(4, 500 / fps) : Math.max(16, Math.round(1000 / fps));
     this.playbackTimer = this.win.setInterval(() => {
       if (this.playbackRenderInFlight) return;
-      const next = clock ? this._dueVideoFrame(clock, selected) : (this.selectedFrameIndex + 1) % frameCount;
+      const next = clock ? this._dueClockFrame(clock, selected) : (this.selectedFrameIndex + 1) % frameCount;
       if (next === null) return;
       this.playbackRenderInFlight = true;
       this.selectedFrameIndex = next;
@@ -1946,12 +1983,25 @@ class ViewportController {
           this.playbackRenderInFlight = false;
         });
     }, intervalMs);
+    vcPlayback.set(this, selected ? { study: selected.studyInstanceUID, series: selected.seriesInstanceUID, sop: selected.sopInstanceUID, fps, clock: !!clock } : {});
     this.updateMultiframeControls();
   }
 
-  // The next frame of a playing video to draw, or null. Once its stack is there only frames that are in it are drawn: one
-  // decoded for itself would take the time of a worker that is needed for those to come.
-  _dueVideoFrame(clock, selected) {
+  // Whether a cine of `selected` plays by the clock from the pane's frame stack, as a video does: a local video, and in a
+  // source that draws the stored image (`textureFirst`) on a GPU client any multiframe image whose frames go to the stack
+  // (no overlay plane: vcColorPassthroughEligible is false there, so a colour JPEG's too). Its frames are decoded once, in
+  // the decode workers, and what decoding doesn't keep up with is dropped, never waited for frame by frame.
+  _cinePlaysByClock(selected) {
+    if (!selected || typeof DVPaneVideo === "undefined") return false;
+    if (this._isLocalVideo(selected)) return true;
+    if (!this.drawsStoredImageDirectly() || !DV.resolveGpuRenderMode()) return false;
+    const metadata = this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
+    return !!metadata && !vcHasOverlayPlane(metadata) && !vcColorPassthroughEligible(metadata, this.source);
+  }
+
+  // The next frame of a cine played by the clock to draw, or null. Once its stack is there only frames that are in it are
+  // drawn: one decoded for itself would take the time of a worker that is needed for those to come.
+  _dueClockFrame(clock, selected) {
     const renderer = this.mprController.gpuRenderer;
     const inStack = renderer && renderer.stackTexture && this._stackTextureKey === this._paneStackKey("instance", selected);
     if (!inStack) return clock.due(performance.now(), this.selectedFrameIndex);
@@ -4544,7 +4594,7 @@ class ViewportController {
       DV.resolveGpuRenderMode() &&
       !hasOverlayOverride &&
       !vcHasOverlayPlane(instanceMetadataForGpuCheck) &&
-      !vcColorPassthroughEligible(instanceMetadataForGpuCheck);
+      !vcColorPassthroughEligible(instanceMetadataForGpuCheck, this.source);
     const lossySourceSyntax = DV.lossySourceSyntax(instanceMetadataForGpuCheck);
 
     // ?render=client: QA escape hatch - skip the server-first paint entirely and go straight to
@@ -5409,7 +5459,8 @@ class ViewportController {
       slabFrames: plan.slabFrames,
       slots: plan.residency === "window" ? plan.slots : null,
       // A video's slabs take long to decode, and several workers do it at once: more of them are asked for ahead.
-      ...(this._isLocalVideo(selected) && kind === "instance" ? { maxInFlight: 4, maxHeld: 5 } : {}),
+      // So do a cine's that plays by the clock: its frames are decoded slab by slab ahead of the playhead.
+      ...(kind === "instance" && this._cinePlaysByClock(selected) ? { maxInFlight: 4, maxHeld: 5 } : {}),
       fetchSlab: (index) => {
         if (primed && primed.index === index) {
           const response = primed.response;
@@ -6895,7 +6946,7 @@ class ViewportController {
   // windowed (rendered at the grid's window) unless it is colour; else { render: false } (studies.imageTexture) ...
   _tileSource(instance) {
     const metadata = this.findInstanceMetadataBySop(instance.seriesInstanceUID, instance.sopInstanceUID);
-    const render = !DV.resolveGpuRenderMode() || vcHasOverlayPlane(metadata) || vcColorPassthroughEligible(metadata);
+    const render = !DV.resolveGpuRenderMode() || vcHasOverlayPlane(metadata) || vcColorPassthroughEligible(metadata, this.source);
     return { render, windowed: render && !vcIsColorImage(metadata) };
   }
 
@@ -7468,6 +7519,6 @@ if (DV.studyViews) {
 }
 
 // What other files use.
-Object.assign(DV, { closeMetadataDialog, vcHasOverlayPlane, vcIsColorImage, vcColorPassthroughEligible, VC_WINDOW_LEVEL_DEFAULT_INDEX,
+Object.assign(DV, { closeMetadataDialog, vcHasOverlayPlane, vcIsColorImage, vcColorPassthroughEligible, vcOnPlayback, VC_WINDOW_LEVEL_DEFAULT_INDEX,
   VC_WINDOW_LEVEL_AUTO_INDEX, vcOrientationLabelForVector, ViewportController, copyInstanceMetadataJson });
 })((globalThis.DV = globalThis.DV || {}), globalThis.DV.$);

@@ -157,6 +157,12 @@ test("uncompressed frames are not planned, nor what decodes as fast as it reads"
   }
   for (const ts of [HTJ2K, J2K, JPEG_LS]) assert.equal(planned(transcoded(multi, ts)), 1, ts);
   assert.equal(planned({ bytes: F.repoFile("sc_jpeg_lossless.dcm") }), 1);
+  // An 8-bit colour JPEG cine (an ultrasound loop): its frames as the stack's RGBA8 layers. A still (sc_jpeg_baseline above)
+  // and grey 8-bit JPEG are not stored.
+  for (const ts of ["1.2.840.10008.1.2.4.50"]) {
+    assert.equal(planned(F.colourClip(wasm, { frames: 4, rows: 32, cols: 48, ts })), 1, `colour cine ${ts}`);
+    assert.equal(planned(transcoded(multi, ts)), 0, `grey ${ts}`);
+  }
   // What the viewer doesn't draw from a texture, or not all at once.
   const overlaid = F.colourClip(wasm, { frames: 3, rows: 16, cols: 16, overlay: true, ts: HTJ2K });
   assert.equal(planned(overlaid), 0, "an overlay plane");
@@ -305,7 +311,7 @@ test("frames: the samples and the texture of the file's own decode, byte for byt
     }
   }
   assert.deepEqual([...routes].sort(), ["legacy", "prepared"]);
-  for (const n of [201, 90, 80, 203, 91, 81, 70]) assert.ok(seen.has(`1.2.840.10008.1.2.4.${n}`), String(n));
+  for (const n of [201, 90, 80, 203, 91, 81, 70, 50]) assert.ok(seen.has(`1.2.840.10008.1.2.4.${n}`), String(n));
 });
 
 // An instance of `frames` HTJ2K frames of 1024x1024 (2 MiB each: 8 to a slab), and a worker that gives blank ones.

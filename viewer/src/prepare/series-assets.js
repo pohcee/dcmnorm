@@ -21,15 +21,35 @@ export const DECODE_MS_PER_MB = new Map([
   ...[110, 111, 112].map((n) => [n, 30]), // JPEG XL
 ].map(([n, ms]) => [`1.2.840.10008.1.2.4.${n}`, ms]));
 
+// The frames of an 8-bit colour JPEG baseline or extended cine (an ultrasound loop: a multi-frame instance), as RGBA8, the
+// frame stack's layers. Their decode is cheap beside the others' (4.3 ms for an 800x600 frame, 1.8 MiB of RGBA, on one
+// desktop core: about 2.5 ms a MiB), so a host that ranks by savesMs for each byte stores them last; one that has them plays
+// the cine from its first frame without a decode. A colour JPEG still and 8-bit grey JPEG are not stored: one decode of a
+// still at opening is cheap, and grey decodes about as fast as a stored copy of twice its size reads.
+const COLOUR_JPEG_TS = new Set(["1.2.840.10008.1.2.4.50", "1.2.840.10008.1.2.4.51"]);
+const COLOUR_JPEG_MS_PER_MB = 2.5;
+
+/**
+ * What a MiB of an instance's decoded frames takes to decode, or undefined: they are not stored. DECODE_MS_PER_MB, and an
+ * 8-bit colour JPEG cine. `frames`: how many the instance has (its NumberOfFrames).
+ */
+export function frameDecodeMsPerMb(metadata, frames = Number(metadata && metadata.NumberOfFrames) || 1) {
+  const ts = metadata && metadata.TransferSyntaxUID;
+  if (DECODE_MS_PER_MB.has(ts)) return DECODE_MS_PER_MB.get(ts);
+  const isColourJpegCine = COLOUR_JPEG_TS.has(ts) && frames > 1 && Number(metadata.SamplesPerPixel) === 3 && Number(metadata.BitsAllocated) === 8;
+  return isColourJpegCine ? COLOUR_JPEG_MS_PER_MB : undefined;
+}
+
 export const isVideo = (metadata) => VIDEO_TRANSFER_SYNTAXES.has(metadata && metadata.TransferSyntaxUID);
 
 /**
  * The slabs that an instance's decoded frames are stored in: [{first, count, bytes}], none for frames that aren't
- * stored. `metadata`: its flat metadata, with TransferSyntaxUID and SOPClassUID.
+ * stored. `metadata`: its flat metadata, with TransferSyntaxUID and SOPClassUID. A colour JPEG cine is stored too: only a
+ * source that draws the stored image reads prepared frames, and it has no passthrough.
  */
 export function frameSlabs(metadata, frames) {
-  if (!DECODE_MS_PER_MB.has(metadata.TransferSyntaxUID) || metadata.SOPClassUID === WSI_SOP_CLASS_UID) return [];
-  if (VC.hasOverlayPlane(metadata) || VC.isColorPassthroughEligible(metadata)) return [];
+  if (frameDecodeMsPerMb(metadata, frames) === undefined || metadata.SOPClassUID === WSI_SOP_CLASS_UID) return [];
+  if (VC.hasOverlayPlane(metadata)) return [];
   const frameBytes = Number(metadata.Rows) * Number(metadata.Columns) * (VC.isColorInstance(metadata) ? 4 : 2);
   return slabsOf(frames, frameBytes).map(([first, count]) => ({ first, count, bytes: count * frameBytes }));
 }

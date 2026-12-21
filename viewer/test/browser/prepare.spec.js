@@ -17,6 +17,8 @@ test.beforeAll(async () => {
     colour: F.colourClip(wasm, { frames: 3, rows: 48, cols: 64, ts: HTJ2K }),
     tilted: F.enhancedVolume(wasm, { frames: 12, rows: 64, cols: 48, tilt: 20, ts: HTJ2K, slopes: [1, 2] }),
     lut: { bytes: F.repoFile("dx2.dcm") },
+    // A colour JPEG baseline cine: its frames as this browser's decode of them (the browser's JPEG decoder where faithful).
+    jpegCine: F.colourClip(wasm, { frames: 3, rows: 48, cols: 64, ts: "1.2.840.10008.1.2.4.50" }),
   };
   studies = Object.entries(files).map(([name, { bytes }]) => {
     const flat = JSON.parse(wasm.readJson(bytes));
@@ -160,13 +162,14 @@ test("every asset is what the viewer's source makes of the plain file", async ({
   expect(result.locked).toEqual([]);
   expect(result.ended.workers).toBeGreaterThanOrEqual(2);
   expect(result.ended.terminated).toBe(result.ended.workers);
-  expect(result.sizes).toEqual([true, true, true, true]);
+  expect(result.sizes).toEqual([true, true, true, true, true]);
   expect(result.differ).toEqual([]);
   expect(result.kinds).toEqual({
     grey: ["frames", "index", "thumb"],
     colour: ["frames", "index", "thumb"],
     tilted: ["frames", "index", "thumb", "volume"],
     lut: expect.arrayContaining(["index", "thumb"]),
+    jpegCine: ["frames", "index", "thumb"],
   });
 });
 

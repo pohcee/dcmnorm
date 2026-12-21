@@ -144,6 +144,7 @@ session.features             // FEATURES of the package: see Versions
   | `document-titles` | `title` and `order` of an instance (§3.1) |
   | `layout-4x4` | the 4x4 layout: of `session.layout` (§8, a viewer without it gives 3x3 for 4 rows and 4 columns) and of a protocol's `layout` and `screens` (§9.2) |
   | `persistence` | `mount`'s `persistence: "none"` (§2); a viewer without it ignores the option and keeps drafts and frame indexes in the browser |
+  | `playback` | `session.on("playback")` (§8): a pane's cine started or stopped; a prepared colour JPEG cine's frames (§5.1) |
 - 1.0: never published. Everything not listed under 1.1 was already in it.
 
 ## 3. Storage
@@ -374,7 +375,9 @@ interface PreparedAsset {
 ```
 
 - `plan` MUST leave out what isn't worth storing. Uncompressed frames are the main case: reading them from the source file is
-  as fast as reading a copy.
+  as fast as reading a copy. An 8-bit colour JPEG baseline or extended cine (a multi-frame instance) is planned (feature
+  `playback`), as `frames/1` RGBA8, with a low `savesMs` for its bytes; its frames are what the browser that prepares them
+  decodes (the viewer draws the same in that browser).
 - `headers` are `{ sop, dicom }` as `handle.headers` gives them. `plan` leaves out what it can't judge yet: an instance without a
   header, and the `index` of a series that lacks the header or `headerContent` of any instance. Plan again when there are more.
 - `listing` is the study's (`StudySnapshot.listing`). An `index` and a `volume` are of a whole series, so they are planned from a
@@ -578,6 +581,7 @@ interface PaneState { study?: string; series?: string; sop?: string; frame?: num
 | `study-incomplete` | Loading ended with failures | `study`, `failed[]` |
 | `study-changed` | Objects were added to a list that had been complete, or replaced, while open | `study`, `added`, `replaced`: how many |
 | `layout-changed` | Layout, pane contents or active pane changed | `LayoutState` (as in `docs/viewer.md` "Layout") |
+| `playback` | A pane's cine started or stopped | `playing` (any pane), `panes` (how many), `started` (this pane), `study`, `series`, `sop`; `fps` and `clock` when it started |
 | `annotations-changed` | Measurements or annotations changed | `study`, `annotations`: all of them, as `annotations.list()` (§9.3) |
 | `key-images-changed` | Key images changed | `study`, `keyImages`: all of them |
 | `view-changed` | Another active pane, image, plane or look | `study`, `series` and the rest of `view.state()` (§9.3) |
@@ -603,6 +607,10 @@ interface PaneState { study?: string; series?: string; sop?: string; frame?: num
 - A listener runs by itself: one that throws or takes long changes nothing for the viewer or for other listeners. One that is
   added late first hears the latest of each event that still holds, but for `study-changed` and `layout-changed`; listeners that
   are added together hear them in the order in which they happened.
+- `playback` is for a host that works in the background (preparing, downloading the next studies): while `playing`, it SHOULD
+  make way, as with the preparer's `setLimits` (§5.1), since a cine's frames are decoded on the same cores. A pane that
+  closes, or a study that is left, is told as stopped. Of a study the latest is kept, so a listener that comes later hears
+  whether one plays now.
 - The load events carry UIDs, counts and times only, errors UIDs and counts only, never names, IDs or descriptions.
 
 ## 9. Customising

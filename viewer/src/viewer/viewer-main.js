@@ -513,6 +513,9 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
   const windowsReady = surfaceManager.prepare().catch((error) => {
     console.warn("[screens] the other screens are not used:", error && error.message ? error.message : error);
   });
+  // A pane's cine starts or stops: the session's "playback" (docs/viewer-host-contract.md section 8), kept, so that a listener
+  // that comes later hears whether one plays now.
+  if (events && DV.vcOnPlayback) DV.vcOnPlayback((detail) => events.emit("playback", detail, { keep: true }));
   const unfollow = [
     DV.viewerConfig && DV.viewerConfig.onChange((changed) => followConfig(mine, changed)),
     DVDateFormat.onChange(() => followDateFormat(mine)),
@@ -591,6 +594,8 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
       () => DV.diagnostics.close(),
       () => source && typeof source.close === "function" && source.close(),
       () => viewportGrid && viewportGrid.destroy(),
+      // After the panes: a cine that played until now is told to have stopped.
+      () => DV.vcOnPlayback && DV.vcOnPlayback(null),
       () => studyStore && studyStore.close(),
       () => DV.closeHistogram(),
       () => DV.closeMetadataDialog(),
