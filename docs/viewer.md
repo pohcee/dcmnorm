@@ -1567,6 +1567,12 @@ frames in order: pass `plan(instances, headers, listing, { volumes })` with `"mp
 Series Instance UIDs to prepare (`planOpen(...).volumes[studyUid]`, from `dcmnorm-viewer/hanging`). The viewer then opens MPR
 on the stored volume, a read and an upload with nothing to build; `FEATURES` has `mpr-volumes` where both do this.
 
+However the volume comes (stored, built, or from the host's server), it goes to the GPU once per window, whatever number of
+panes show it, in short tasks (no task of the upload holds the page for long), from the slice the pane looks at outward. A
+plane is drawn as far as its slices are in while the rest comes; an axial pane on image 1 of an axial stack keeps showing that
+image meanwhile, as it is the same plane. A pane counts as showing its content (`first-image`, `layout-ready`) once its plane is
+whole.
+
 ```js
 const { volumes } = planOpen({ current: { summary, headers: dicomJson }, candidates, protocols, station });
 for (const item of preparer.plan(instances, headers, listing, { volumes: volumes[studyUid] })) { /* ... */ }
