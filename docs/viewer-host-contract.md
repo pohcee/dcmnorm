@@ -144,6 +144,7 @@ session.features             // FEATURES of the package: see Versions
   | `document-titles` | `title` and `order` of an instance (§3.1) |
   | `layout-4x4` | the 4x4 layout: of `session.layout` (§8, a viewer without it gives 3x3 for 4 rows and 4 columns) and of a protocol's `layout` and `screens` (§9.2) |
   | `persistence` | `mount`'s `persistence: "none"` (§2); a viewer without it ignores the option and keeps drafts and frame indexes in the browser |
+  | `mpr-volumes` | the preparer's `plan(..., { volumes })` and `planOpen`'s `volumes` (§5.1, §6): the volume of a series that will be opened in MPR or 3D is prepared also where it is its frames in order, and the viewer opens MPR on it. A viewer without it builds such a volume from the frames; a preparer without it ignores the option |
 - 1.0: never published. Everything not listed under 1.1 was already in it.
 
 ## 3. Storage
@@ -346,7 +347,7 @@ A separate entry point (`dcmnorm-viewer/prepare`), with no DOM, WebGL or global 
 const preparer = createPreparer({ workers?: number, maxMemoryBytes?: number });
 
 preparer.formats();                                           // { index: "index/1", thumb: "thumb/1", ... }
-preparer.plan(instances, headers, listing?): PrepareItem[];   // what is worth preparing, with estimates
+preparer.plan(instances, headers, listing?, { volumes? }?): PrepareItem[];   // what is worth preparing, with estimates
 preparer.run(item, { handle, priority, signal }): Promise<PreparedAsset[]>;
 preparer.setLimits({ workers, maxMemoryBytes });              // may be called while working
 preparer.close();
@@ -377,6 +378,12 @@ interface PreparedAsset {
   as fast as reading a copy.
 - `headers` are `{ sop, dicom }` as `handle.headers` gives them. `plan` leaves out what it can't judge yet: an instance without a
   header, and the `index` of a series that lacks the header or `headerContent` of any instance. Plan again when there are more.
+- `volumes` names the series that will be opened in MPR or 3D: `"mpr"` for every series that makes a volume, or a list of
+  Series Instance UIDs (`planOpen`'s `volumes` for the study, §6). Their `volume` is planned also where it is just their frames in
+  order (key without `params`, format `volume/1`, the same layout and `meta` as any volume), so MPR opens on it with nothing to
+  build: a read and an upload. Without it only a volume that isn't the frames in order is planned (§5.2). It takes about twice
+  its `bytes` while it is made (`memoryBytes`), and it counts against `maxVolumeBytes` as any volume. The viewer doesn't `put`
+  such a volume itself: the store has the frames it is made of.
 - `listing` is the study's (`StudySnapshot.listing`). An `index` and a `volume` are of a whole series, so they are planned from a
   `"complete"` listing only; left out, it counts as not complete. `thumb` and `frames` are planned from a partial one too.
 - A `failed` or `removed` instance is left out of the plan, and out of `from`. When it arrives later, the plan has the same keys
@@ -419,7 +426,7 @@ interface PreparedAsset {
 | `index` | Everything the viewer derives from headers for a series, and the frame index of each instance | Opening without parsing a file |
 | `thumb` | The series thumbnail, as the JPEG the series list draws | The series list |
 | `frames` | Decoded stored samples (u16 / i16 / RGBA8) with fixed stride, in slabs, and their stored range | Upload to a texture with no decode |
-| `volume` | The finished volume when it isn't just the frames in order (tilted or downsampled) | MPR, 3D |
+| `volume` | The finished volume when it isn't just the frames in order (tilted or downsampled), and the volume of a series the host asks for (`volumes`, §5.1) | MPR, 3D |
 | `video` | Sample table and codec parameters | Starting playback and seeking |
 
 `video` isn't made yet, and `formats()` doesn't have it: the decoder's table is an opaque state of one wasm build, and its size
@@ -476,6 +483,7 @@ planOpen({
   priors: string[];                              // studies that will be hung, best first
   order: DemandItem[];                           // current study first image to last; same shape as §4
   priorOrder: Record<string, DemandItem[]>;
+  volumes: Record<string, string[]>;             // by study: the series a pane shows in MPR or 3D (`mpr-volumes`)
 }
 
 interface StationSummary {
@@ -484,6 +492,8 @@ interface StationSummary {
 ```
 
 The list is in fetch order. A host follows the list, not `priority`, which only says how the viewer would ask for the item.
+`volumes` is what to pass the preparer's `plan` for each study (§5.1): with it, a protocol that opens a series in MPR or 3D
+opens on a prepared volume.
 
 `StudySummary` is the type of §3.1. Once there are headers of the current study, they decide, as they do in the viewer;
 its summary is used only while there are none.

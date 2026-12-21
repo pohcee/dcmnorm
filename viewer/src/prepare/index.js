@@ -355,6 +355,8 @@ export function createPreparer(opts = {}) {
     /**
      * What is worth preparing (plan.js). `headers`: an iterable of {sop, dicom}, or the DICOM JSON by SOP Instance UID.
      * `listing`: the study's, as its state says it: an index and a volume are planned from a "complete" one only.
+     * opts: volumes? ("mpr", or Series Instance UIDs: planOpen's `volumes`): the series that will be opened in MPR or 3D,
+     * whose volume is planned also where it is just their frames in order.
      */
     plan,
 

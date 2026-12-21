@@ -1481,7 +1481,7 @@ and `DVSeriesParts`. A viewer on the same page is not affected.
 ```js
 import { planOpen, selectPrior, selectProtocol, validate, describe } from "dcmnorm-viewer/hanging";
 
-const { priors, order, priorOrder } = planOpen({
+const { priors, order, priorOrder, volumes } = planOpen({
   current: { summary, headers },           // headers: DICOM JSON (PS3.18 F.2)
   candidates: [otherStudySummary],         // the patient's other studies
   priorHeaders: { [studyUid]: headers },   // of the candidates whose headers you have
@@ -1496,6 +1496,8 @@ const { priors, order, priorOrder } = planOpen({
   prior.
 - Once you give headers of the current study, they choose its protocol and prior, as in the viewer; its summary is used
   only while there are none. So keep the study-level attributes (Study Date, Study Description) in the headers.
+- `volumes`: by study, the series that a pane will show in MPR or 3D, whose volume is worth preparing (the preparer's
+  `volumes`, [Preparing without a viewer](#preparing-without-a-viewer)). Empty when no pane has a view.
 - `priors`: the studies that will be hung, at most one today. Empty when the protocol for the study shows no prior, when
   no candidate fits, or when the prior's headers don't have the same Patient ID and birth date.
 - `order`: the current study's images, the one needed first at the top. `priorOrder[uid]` is the prior's, empty until
@@ -1560,6 +1562,16 @@ default). Plan again when more headers are there: an instance without one is lef
 the `headerContent` of every instance of its series. An `index` and a `volume` are planned only when `listing` is
 `"complete"`, the study's own word for it; without that argument they are not.
 
+A series that will be opened in MPR or 3D (a hanging protocol's view pane) is worth its volume even where that is just its
+frames in order: pass `plan(instances, headers, listing, { volumes })` with `"mpr"` (every series that makes a volume) or the
+Series Instance UIDs to prepare (`planOpen(...).volumes[studyUid]`, from `dcmnorm-viewer/hanging`). The viewer then opens MPR
+on the stored volume, a read and an upload with nothing to build; `FEATURES` has `mpr-volumes` where both do this.
+
+```js
+const { volumes } = planOpen({ current: { summary, headers: dicomJson }, candidates, protocols, station });
+for (const item of preparer.plan(instances, headers, listing, { volumes: volumes[studyUid] })) { /* ... */ }
+```
+
 An instance that is `failed` or `removed` is left out of the plan and of every `from`. When it arrives later, the same keys are planned with another `from`: a
 stored asset stands for an item only when the two are the same as a whole. The series of an instance is its
 `InstanceState`'s, also when the files name another one. An instance whose header can't be true (more frames than its file
@@ -1571,7 +1583,7 @@ read whole is an unreadable instance in its series' index.
 | `index/1` | series | each instance's flat metadata (the file's with the host's header merged in) and frame index, the volume plan, a slide's layout | `decodeIndex(meta, bytes)` |
 | `thumb/1` | series, `params`: the picture's SOP | the JPEG the series list draws. A series that is listed in several parts has one for each. | `decodeThumb(meta, bytes)` |
 | `frames/1` | SOP, `params`: `"<first frame>+<count>"` | decoded samples (uint16 or int16 stored values, RGBA8 for colour) of at most 16 MiB of frames, one after the other with a fixed stride | `frameRange(meta, k)` gives the [offset, length] of frame `k`; `decodeFrame(meta, k, thoseBytes, {values})` |
-| `volume/1` | series, `params`: `"2048"` if downsampled to that | the finished volume, where it isn't the frames in order: tilted, unevenly spaced, or larger than 2048 on a side | `decodeVolume(meta, bytes)` |
+| `volume/1` | series, `params`: `"2048"` if downsampled to that | the finished volume, where it isn't the frames in order: tilted, unevenly spaced, or larger than 2048 on a side; and a series' volume as it is, where `volumes` asks for it | `decodeVolume(meta, bytes)` |
 
 `values` is the instance's `frameIndex.values` from its index; a grey frame can't be read without them. Each of these
 functions checks the asset against its `meta` and throws `DV_ASSET_INVALID` for one that is cut short or damaged.

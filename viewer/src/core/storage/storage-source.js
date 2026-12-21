@@ -1802,8 +1802,9 @@ export class StorageStudySource extends WasmStudySource {
 
   async _buildVolume(entry, volume) {
     const { plan, records, window, targetMaxDim, seriesUid } = volume;
-    // The one that is stored, if it is as large as the one that is asked for.
-    const stored = storedVolume(plan);
+    // The one that is stored, if it is as large as the one that is asked for: also one that is the slices in order, which a
+    // host prepares for a series it knows will be opened in MPR (plan's `volumes`).
+    const stored = storedVolume(plan, { ordinary: true });
     const isSameSize = !!stored && (stored.targetMaxDim === undefined ? targetMaxDim == null || targetMaxDim >= Math.max(...stored.whole) : stored.targetMaxDim === targetMaxDim);
     const { link } = records[0].owner;
     const now = () => (isSameSize && link.catalog.listing === "complete" ? fromOf(link.catalog.heldEntries(seriesUid)) : null);
@@ -1817,7 +1818,8 @@ export class StorageStudySource extends WasmStudySource {
       const isAsked = window.windowCenter != null && window.windowWidth != null;
       return { ...found, texture: isAsked ? { ...withAskedWindow(found.texture, window), defaultWindowFromRange: false } : found.texture };
     }
-    const from = now();
+    // Only one that isn't the slices in order is offered: the store has the frames of the others.
+    const from = stored && !stored.ordinary ? now() : null;
     const stamp = link.catalog.seriesStamp(seriesUid);
     const built = await super._buildVolume(entry, volume);
     if (from && link.catalog.seriesStamp(seriesUid) === stamp && JSON.stringify(own) === JSON.stringify(window) && JSON.stringify(now()) === JSON.stringify(from)) link.prepared.offerVolume(seriesUid, stored.targetMaxDim, built, from);

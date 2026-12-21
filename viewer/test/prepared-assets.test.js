@@ -620,6 +620,36 @@ test("a corrected header doesn't take away what the file said: its spacing, its 
   }
 });
 
+test("a series' MPR volume that the host prepared (`volumes`): MPR opens on it, no frame decoded, the same bytes", async () => {
+  const stacks = {
+    "JPEG 2000 slices": F.gridStack(K.wasm, {}).map((f) => K.wasm.transcode(f.bytes, J2K)),
+    "uncompressed slices": F.gridStack(K.wasm, {}).map((f) => f.bytes),
+    "a multi-frame object with a rescale for each frame": [F.enhancedVolume(K.wasm, { frames: 10, rows: 24, cols: 20, ts: HTJ2K, slopes: [1, 2] }).bytes],
+  };
+  for (const [name, files] of Object.entries(stacks)) {
+    const stored = await K.storedStudy(files);
+    const { storage, study, studyUid, objects } = stored;
+    const of = { studyInstanceUID: studyUid, seriesInstanceUID: objects[0].series, targetMaxDim: 2048 };
+    const expected = await openSource(storage, studyUid).wsRequest("studies.mprVolumeTexture", of);
+    const assets = await K.preparedOf(stored, { volumes: [objects[0].series] });
+    assert.equal(assets.filter((a) => a.key.kind === "volume").length, 1, name);
+    study.prepared.add(...assets);
+    const worker = counted();
+    const source = openSource(storage, studyUid, { createWorker: worker.createWorker });
+    const got = await source.wsRequest("studies.mprVolumeTexture", of);
+    assertSame({ volume: got }, { volume: expected });
+    assert.equal(worker.ops.frame || 0, 0, `${name}: ${JSON.stringify(worker.ops)}`);
+    assert.deepEqual([source.preparedStats.volume, source.preparedStats.refused], [1, 0], name);
+  }
+  // One the viewer had to build itself is not offered: the store has the frames.
+  const stored = await K.storedStudy(stacks["JPEG 2000 slices"]);
+  stored.study.prepared.takes = true;
+  const source = openSource(stored.storage, stored.studyUid);
+  await source.wsRequest("studies.mprVolumeTexture", { studyInstanceUID: stored.studyUid, seriesInstanceUID: stored.objects[0].series, targetMaxDim: 2048 });
+  await K.tick(50);
+  assert.deepEqual(stored.study.prepared.offered.filter((a) => a.key.kind === "volume"), []);
+});
+
 test("a volume that is given up while it is read is read from the store the next time", async () => {
   const stored = await K.storedStudy(tilted());
   const { storage, study, studyUid, objects } = stored;

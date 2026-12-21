@@ -35,6 +35,8 @@ export interface OpenPlan {
   order: DemandItem[];
   /** By Study Instance UID; empty until there are headers of it. */
   priorOrder: Record<string, DemandItem[]>;
+  /** By Study Instance UID: the series a pane shows in MPR or 3D, whose volume is worth preparing (Preparer.plan's `volumes`). */
+  volumes: Record<string, string[]>;
 }
 
 /** What the viewer will show and in which order it needs it. The same input always gives the same answer. */

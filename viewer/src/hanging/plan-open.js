@@ -144,7 +144,8 @@ function studyOrder(entry, { shown, lead, withNext, whole }) {
  * priorHeaders: study UID -> headers. protocols: the organisation's and the reader's (the built-ins are always there).
  * complete: UIDs of the studies whose every instance is among the headers given; their items are all instances.
  * station: { screens: [{ role }] }, the ones that show images being "primary" and "viewer"; none is one screen.
- * -> { priors, order, priorOrder }
+ * -> { priors, order, priorOrder, volumes }: volumes, by study, the series that a pane shows in MPR or 3D (Series Instance
+ * UIDs, in pane order), whose volume is worth preparing (the preparer's plan option `volumes`).
  */
 export function planOpen({ current, candidates, priorHeaders, protocols, station, complete } = {}) {
   const { summary: given, headers } = current || {};
@@ -152,7 +153,7 @@ export function planOpen({ current, candidates, priorHeaders, protocols, station
   const entry = loadStudy(given && given.studyInstanceUID, headers, isComplete);
   // With headers, the viewer's own summary of them and nothing else: it knows no other when it opens the study.
   const summary = entry ? hanging.studySummary(entry) : { ...given, description: given && given.studyDescription };
-  const nothing = { priors: [], order: [], priorOrder: {} };
+  const nothing = { priors: [], order: [], priorOrder: {}, volumes: {} };
   if (entry && entry.seriesList.length === 0) return nothing;
 
   const protocol = hanging.selectProtocol(summary, listOf(protocols));
@@ -178,7 +179,7 @@ export function planOpen({ current, candidates, priorHeaders, protocols, station
   const priors =
     hangsPrior && (awaited || (prior && sections.flat().some((a) => a.study === "prior"))) ? [priorUid] : [];
   const priorOrder = Object.fromEntries(priors.map((uid) => [uid, []]));
-  if (!entry) return { priors, order: [], priorOrder };
+  if (!entry) return { priors, order: [], priorOrder, volumes: {} };
 
   // Cells in pane order, the main screen's first, each with whether its pane is the protocol's prior one: those are
   // filled last, once the prior is known (or known to be missing, when they take a series of the current study).
@@ -209,5 +210,18 @@ export function planOpen({ current, candidates, priorHeaders, protocols, station
       whole: false,
     });
   }
-  return { priors, order, priorOrder };
+  return { priors, order, priorOrder, volumes: volumesOf(cells, { current: entry, prior: priors.length && !awaited ? prior : null }) };
+}
+
+// The series that a pane shows in MPR or 3D, by study: what a host prepares the volume of (the preparer's `volumes`).
+function volumesOf(cells, studies) {
+  const out = {};
+  for (const { assignment } of cells) {
+    const study = studies[assignment.study];
+    const series = assignment.view && study ? study.seriesList[assignment.seriesIndex] : null;
+    if (!series || series.slide) continue;
+    const list = (out[study.studyInstanceUID] = out[study.studyInstanceUID] || []);
+    if (!list.includes(series.seriesInstanceUID)) list.push(series.seriesInstanceUID);
+  }
+  return out;
 }
