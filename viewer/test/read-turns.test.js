@@ -76,3 +76,18 @@ test("a read asked for `ahead` goes before the reads of its priority that wait, 
   assert.ok(begun.lastIndexOf("pane") < at, begun.join());
   assert.ok(at < 10, `the lookup waited for ${at} reads`);
 });
+
+test("reads asked for `ahead` don't take the turn of the oldest read", async () => {
+  const { turns, begun, ask } = setUp();
+  const request = { priority: "texture" };
+  const behind = ask("behind", { priority: "background" }, 1);
+  const build = ask("build", request, 40);
+  const lookup = Promise.all(Array.from({ length: 30 }, () => turns.take(request, async () => {
+    begun.push("lookup");
+    await tick(1);
+  }, { ahead: true })));
+  await Promise.all([behind, build, lookup]);
+  assert.ok(begun.indexOf("behind") < 12, `the oldest read waited for ${begun.indexOf("behind")} reads`);
+  assert.ok(begun.lastIndexOf("lookup") < 35, begun.join());
+  assert.ok(begun.indexOf("build") < begun.lastIndexOf("lookup"), "the oldest turn still goes to the build meanwhile");
+});

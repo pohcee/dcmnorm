@@ -17,7 +17,7 @@ export class ReadTurns {
   /** isAhead() -> whether an image is being read that goes first. */
   constructor(isAhead) {
     this.isAhead = isAhead;
-    this._queue = []; // {request, read, resolve, reject}, the oldest first
+    this._queue = []; // {request, read, resolve, reject, ahead}, the oldest first
     this._running = 0;
     this._begun = 0;
     this._timer = null;
@@ -31,9 +31,8 @@ export class ReadTurns {
   take(request, read, { ahead = false } = {}) {
     return new Promise((resolve, reject) => {
       if (!this._queue.length && !this._running) this._begunAt = performance.now();
-      const item = { request, read, resolve, reject };
-      if (ahead) this._queue.unshift(item);
-      else this._queue.push(item);
+      // Queued by age whatever `ahead` says, so that the turn of the oldest read is never taken by one asked for ahead.
+      this._queue.push({ request, read, resolve, reject, ahead });
       // Not at once: the image of the pane that asks for its series is asked for right after it.
       this._look(0);
     });
@@ -56,7 +55,9 @@ export class ReadTurns {
   _next() {
     this._begun += 1;
     let at = 0;
-    if (this._begun % OLDEST_EVERY) this._queue.forEach(({ request }, i) => { if (rankOf(request) < rankOf(this._queue[at].request)) at = i; });
+    // The most urgent, of those the first asked for ahead, else the oldest; every OLDEST_EVERY-th turn the oldest of all.
+    const before = (a, b) => rankOf(a.request) < rankOf(b.request) || (rankOf(a.request) === rankOf(b.request) && a.ahead && !b.ahead);
+    if (this._begun % OLDEST_EVERY) this._queue.forEach((item, i) => { if (before(item, this._queue[at])) at = i; });
     return this._queue.splice(at, 1)[0];
   }
 
