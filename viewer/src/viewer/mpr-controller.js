@@ -1891,6 +1891,11 @@ class MprController {
     if (this.currentView !== "axial" || !this._axialUsesNativeBasis || this.origin !== this._axialOrigin || this.slabThicknessMm > 0) return false;
     if (c.selectedSeriesImageIndex !== 0 || c.selectedFrameIndex > 0) return false;
     if (c.$root.hasClass("mpr-awaiting-plane")) return false;
+    // A series still arriving has no volume yet: the pane waits for it, and says what is missing.
+    const { studyEntry, selectedSeries, source } = c;
+    const study = studyEntry && source && typeof source.studyState === "function" ? source.studyState(studyEntry.studyInstanceUID) : null;
+    const series = study && selectedSeries ? study.series.get(selectedSeries.seriesInstanceUID) : null;
+    if (series && !series.done) return false;
     try {
       return !!c.showsItsContent;
     } catch (error) {
