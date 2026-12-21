@@ -18,7 +18,7 @@
 
   <groupId>com.pohcee</groupId>
   <artifactId>dcmnorm</artifactId>
-  <version>0.33.0</version>
+  <version>0.34.0</version>
   <packaging>jar</packaging>
 
   <name>dcmnorm</name>
