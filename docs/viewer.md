@@ -253,6 +253,9 @@ const station = {
 await mount(element, { provider, station });
 session.windows.list();      // [{ screenId, state: "open" | "blank" | "closed" }], the "viewer" screens
 session.windows.closeAll();  // closes them; after session.close(), those that no later viewer has
+session.windows.focusAll();  // brings them up, the viewer's own window last
+// mount(element, { ..., windows: { linked: true } }): one set. Closing one closes all, bringing one up brings all;
+// session.on("windows-closed", ({ reason, screen }) => {}) tells the host (docs/viewer-host-contract.md section 7)
 ```
 
 - **The page in the windows** is `viewer/src/surface/index.html` (in the package `dcmnorm-viewer/surface/index.html`, the
@@ -265,7 +268,8 @@ session.windows.closeAll();  // closes them; after session.close(), those that n
   page loaded again, takes them over when `openSurface` returns them, which is what opening by name does (above); so no
   window is opened anew, and nothing can be blocked. `session.openStudy` keeps them: `openSurface` isn't called for a
   window that is there, nor `focus()` when nothing was opened. A screen whose window the reader closed stays without one,
-  with the bar that says so; one that `screens()` doesn't name any more loses its window.
+  with the bar that says so (linked windows: the whole set is closed, without the bar, and the next study opens them
+  again); one that `screens()` doesn't name any more loses its window.
 - **Two viewers and one window.** A viewer on another page of the host (a second tab) finds the same windows by their
   names, and takes them: they go blank, the first viewer stops drawing there at once and says in its bar that another
   viewer uses the screen. Only its "Open screen" takes the window back, never a change of the screens: until then a
@@ -274,8 +278,9 @@ session.windows.closeAll();  // closes them; after session.close(), those that n
   ever closes windows that are its own.
 - **Screens that don't show.** Without a window (blocked, failed, closed by the reader) the study is on the others, and
   a bar in the viewer says which screen is missing, with a button that opens it. A window that the reader closes doesn't
-  lay the others out again until the next hanging. A screen that the hanging has nothing for stays empty, with the
-  patient's details. `screens()` and `openSurface()` are waited for 2 s each; what comes later is used when it comes, and
+  lay the others out again until the next hanging. A screen that the hanging has nothing for gets the current study's
+  series that no screen shows; with none left its panes say "Nothing to show here. Drag a series here.", under the
+  patient's details. Screens are named by their place ("Screen 2"), never by the host's ids or the windows' names. `screens()` and `openSurface()` are waited for 2 s each; what comes later is used when it comes, and
   of several answers the one to the latest question. For support the console has one line of it, with counts and no
   names: `[screens] 2 other screens: 1 in use, 1 blocked by the browser`.
 - **A window that could not be loaded.** When its script or its stylesheet is refused, it is asked for once more; that

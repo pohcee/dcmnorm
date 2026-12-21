@@ -65,9 +65,10 @@
 //   "layout-changed" with layout.get().
 //   layout: { get(), set(state), applyProtocol(id) } (src/viewer/layout-state.js). set and applyProtocol wait for a study
 //   that is being opened, and reject with an AbortError once the session is closed.
-//   windows: { list() -> [{ screenId, state: "open" | "blank" | "closed" }], closeAll() }, for the screens of `station`
-//   other than this page's. close() leaves the windows open and blank for the next session; closeAll() closes them, also
-//   after close(): then those that no later session has.
+//   windows: { list() -> [{ screenId, state: "open" | "blank" | "closed" }], closeAll(), focusAll() }, for the screens of
+//   `station` other than this page's. close() leaves the windows open and blank for the next session; closeAll() closes
+//   them, also after close(): then those that no later session has. focusAll() brings them up, this page's last. With
+//   opts.windows.linked they are one set (surface-manager.js): "windows-closed" tells when it was closed.
 //   openStudy(studyUid), with a storage: the session goes on with that study. Everything of the one that is open ends as
 //   by close(), at once; the host, its sink, stores, listeners and windows stay. The new one is opened as the first was,
 //   but nothing of it is drawn before every window is seen to be blank (a second at most; one that isn't is closed) and
@@ -305,6 +306,11 @@
           if (running()) study.teardown.surfaces.closeAll();
           if (left) left.close();
         },
+        // The other screens' windows first, this page's last: a set behind another application comes back.
+        focusAll: function () {
+          if (running()) study.teardown.surfaces.focusAll();
+          else root.focus();
+        },
       }),
       close: function () {
         if (!closed) {
@@ -441,6 +447,7 @@
         made.teardown = DV.startViewer(got.source, got.studyUid, {
           station: opts.station || null, events: events, askedAt: askedAt, left: left, isLocal: !hosted,
           persistence: opts.persistence === "none" ? "none" : "browser",
+          linkedWindows: !!(opts.windows && opts.windows.linked),
         });
         left = null; // they are the viewer's
         if (!opts.storage) return { studyUid: got.studyUid };

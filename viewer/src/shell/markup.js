@@ -639,7 +639,7 @@ export const MARKUP = `
         <!-- Encapsulated PDF pages, drawn by src/viewer/pdf-document.js (pdf.js) so the pane keeps its mouse events. -->
         <div class="viewer-pdf" role="document" aria-label="DICOM PDF"></div>
         <div class="viewer-sr"></div>
-        <div class="viewer-placeholder">Select an instance to render.</div>
+        <div class="viewer-placeholder">Nothing to show here. Drag a series here.</div>
         <div class="viewer-kos-caption" style="display:none;"></div>
         <div class="viewer-video-note" role="status" hidden></div>
         <!-- The image that should be here and isn't (ViewportController._showNotHere). -->
@@ -759,7 +759,8 @@ export const MARKUP = `
     </div>
   </div>
 
-  <div class="viewer-statusbar">
+  <!-- Copied, live, into every other screen's window (ToolbarMirror): one bottom row in all of them, shown or not together. -->
+  <div class="viewer-statusbar" id="dv-statusbar">
     <div class="status-left">
       <span id="ws-status" class="label label-default" hidden></span>
       <button type="button" id="arrival-status" class="label label-default" aria-expanded="false" aria-controls="arrival-details"

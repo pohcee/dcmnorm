@@ -3050,6 +3050,15 @@ body.surface-page {
   min-height: 0;
 }
 
+/* The status bar's copy (ToolbarMirror): the window's bottom row, as high as the viewer's own, in the flow here. */
+.surface-status {
+  flex: none;
+}
+
+.surface-status > .viewer-statusbar {
+  position: relative;
+}
+
 .surface-cover {
   flex: 1;
   align-items: center;
@@ -3114,7 +3123,8 @@ body.dv-status-empty {
   --dv-status-h: 0px;
 }
 
-body.dv-status-empty .viewer-statusbar {
+.viewer-statusbar[data-dv-empty] {
+  height: 0;
   padding-top: 0;
   padding-bottom: 0;
   border-top-width: 0;

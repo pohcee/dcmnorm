@@ -48,7 +48,7 @@ export const CONTRACT = "1.1";
  * What this viewer has of the optional things that a minor version of the contract doesn't tell apart
  * (docs/viewer-host-contract.md "Versions"). A name that is here once stays, with its meaning, for the major version.
  */
-export const FEATURES = Object.freeze(["draft-base", "kept-fusion", "shown-values", "pane-state", "annotation-links", "work-events", "start-screen", "disc", "save", "document-titles", "layout-4x4", "persistence", "compact-chrome", "status-slot"]);
+export const FEATURES = Object.freeze(["draft-base", "kept-fusion", "shown-values", "pane-state", "annotation-links", "work-events", "start-screen", "disc", "save", "document-titles", "layout-4x4", "persistence", "compact-chrome", "status-slot", "linked-windows"]);
 const STYLES = new URL("./shell/viewer.css", import.meta.url).href;
 const DV = (globalThis.DV = globalThis.DV || {});
 
@@ -70,6 +70,9 @@ function checkOptions(options) {
     throw new TypeError(`persistence is "browser" or "none", not ${JSON.stringify(options.persistence)}`);
   if (options.chrome !== undefined && !CHROMES.includes(options.chrome))
     throw new TypeError(`chrome is "full" or "compact", not ${JSON.stringify(options.chrome)}`);
+  const { windows } = options;
+  if (windows !== undefined && (windows === null || typeof windows !== "object" || ("linked" in windows && typeof windows.linked !== "boolean")))
+    throw new TypeError("windows is { linked: boolean }");
   const { storage } = options;
   if (!storage) return;
   if (options.provider || options.source) throw new TypeError("mount takes one of storage, provider and source");
@@ -151,8 +154,9 @@ function renew(root, chrome) {
 }
 
 // The status bar takes no room while it says nothing: no label or text shown, nothing in the host's slot. It stays in the
-// document (height 0, not display none), so that its live regions are read when they say something. The class is on the
-// viewer's element, whose sheet gives .viewer-shell the room that is left.
+// document (height 0, not display none), so that its live regions are read when they say something. It has
+// data-dv-empty then, which its copy in every other screen's window has too (ToolbarMirror), so the bottom row is shown in
+// all of them or in none; the viewer's element has the class dv-status-empty, whose sheet gives .viewer-shell the room.
 function saysNothing(bar) {
   const shown = (el) =>
     !el.hidden && el.style.display !== "none" && !el.classList.contains("sr-only") && !el.hasAttribute("data-dv-off");
@@ -168,13 +172,16 @@ function watchStatus(root) {
   let observer = null;
   const check = () => {
     const bar = root.querySelector(".viewer-statusbar");
-    root.classList.toggle("dv-status-empty", !!bar && saysNothing(bar));
+    const empty = !!bar && saysNothing(bar);
+    root.classList.toggle("dv-status-empty", empty);
+    if (bar) bar.toggleAttribute("data-dv-empty", empty);
   };
   const watch = () => {
     if (observer) observer.disconnect();
     const bar = root.querySelector(".viewer-statusbar");
     if (!bar) return;
     observer = new MutationObserver(check);
+    // Not data-dv-empty: that is this one's own answer.
     observer.observe(bar, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["hidden", "style", "class", "data-dv-off"] });
     check();
   };

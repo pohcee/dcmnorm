@@ -11,6 +11,7 @@
 //                                        window, once none of this owner's elements is in it any more
 //     handle.root                        the one element of the page: whatever goes into the window goes in here
 //     handle.toolbar, .tools, .container   the elements in it for the toolbar's copy, its panels and the panes
+//     handle.status                      the element for the status bar's copy, the window's bottom row
 //     handle.show({ studyUid, patient, details })   uncovers the window. patient: one line of text saying who it is.
 //                                        details: which of "name", "id" and "dob" the study has. The page writes the
 //                                        line where the toolbar's copy doesn't show every one of them
@@ -72,9 +73,10 @@ function renew(message) {
   const area = make("surface-area", content);
   const tools = make("surface-tools", area);
   const container = make("viewport-grid", area);
+  const status = make("surface-status", content);
   const cover = make("surface-cover", root, "status");
   cover.textContent = message;
-  view = { root, content, toolbar, patientLine, tools, container, cover };
+  view = { root, content, toolbar, patientLine, tools, container, status, cover };
   setCovered(true);
   for (const el of [...html.children]) if (el !== body && el !== document.head) el.remove();
   body.replaceChildren(root);
@@ -191,13 +193,14 @@ function adopt(ownerWindow, lease) {
   };
   ownerWindow.addEventListener("pagehide", onLeave);
   renew("Loading...");
-  const { root, toolbar, tools, container } = view;
+  const { root, toolbar, tools, container, status } = view;
   const mine = () => !!owner && owner.handle === handle;
   const handle = {
     root,
     toolbar,
     tools,
     container,
+    status,
     get live() {
       return mine();
     },

@@ -418,7 +418,7 @@ function sayLocalFiles(isLocal) {
 // LayoutState, teardown.surfaces session.windows' SurfaceManager. teardown({ next: true }): another study follows,
 // which has the page's WebGL context, with nothing of this one in it. left: what the teardown of the study before returned,
 // when this is the next one of the same session. isLocal: as of wirePage.
-function startViewer(source, studyUid, { station = null, events = null, askedAt = 0, left = null, isLocal = false, persistence = "browser" } = {}) {
+function startViewer(source, studyUid, { station = null, events = null, askedAt = 0, left = null, isLocal = false, persistence = "browser", linkedWindows = false } = {}) {
   if (studyUid) openStudyUid = studyUid;
   const laidOut = {};
   laidOut.promise = new Promise((resolve, reject) => Object.assign(laidOut, { resolve, reject }));
@@ -499,6 +499,8 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
     },
     onWindowClosed: () => { if (mine.live()) hangingController.keepCurrent(); },
     onChecked: () => { if (mine.live()) seriesPanel.recheck(); },
+    linked: linkedWindows,
+    onSetClosed: (detail) => { if (events) events.emit("windows-closed", detail); },
   });
   seriesPanel.refusalOf = (entry) => (viewportGrid && viewportGrid.studyGuard ? viewportGrid.studyGuard(entry) : "");
   layoutState = new DV.LayoutState({

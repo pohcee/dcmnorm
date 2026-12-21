@@ -3039,6 +3039,8 @@
 .dv-viewer:not(#_) .surface-patient[hidden] { display: none; }
 .dv-viewer:not(#_) .surface-area { position: relative; flex: 1; min-height: 0; display: flex; }
 .dv-viewer:not(#_) .surface-area > .viewport-grid { flex: 1; min-width: 0; min-height: 0; }
+.dv-viewer:not(#_) .surface-status { flex: none; }
+.dv-viewer:not(#_) .surface-status > .viewer-statusbar { position: relative; }
 .dv-viewer:not(#_) .surface-cover { flex: 1; align-items: center; justify-content: center; color: var(--text-muted); font-size: 16px; }
 .dv-viewer:not(#_) .viewer-statusbar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 1035; height: var(--dv-status-h); padding: 0 10px; background: var(--navbar-bg); border-top: 1px solid var(--border-color); color: var(--text-light); display: flex; align-items: center; gap: 10px; font-size: 12px; }
 .dv-viewer:not(#_) .viewer-statusbar .status-left, .dv-viewer:not(#_) .viewer-statusbar .status-right { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -3048,7 +3050,7 @@
 .dv-viewer:not(#_) .viewer-statusbar .label { font-size: 11px; }
 .dv-viewer:not(#_) .viewer-statusbar .label[hidden] { display: none; }
 .dv-viewer:not(#_).dv-status-empty { --dv-status-h: 0px; }
-.dv-viewer:not(#_).dv-status-empty .viewer-statusbar { padding-top: 0; padding-bottom: 0; border-top-width: 0; overflow: hidden; }
+.dv-viewer:not(#_) .viewer-statusbar[data-dv-empty] { height: 0; padding-top: 0; padding-bottom: 0; border-top-width: 0; overflow: hidden; }
 .dv-viewer:not(#_) .viewer-statusbar .status-slot { display: flex; align-items: center; gap: 8px; min-width: 0; white-space: nowrap; }
 .dv-viewer:not(#_) .viewer-statusbar .status-slot:empty { display: none; }
 .dv-viewer:not(#_).dv-chrome-compact { --dv-top-h: 0px; --dv-start-top: 0px; }

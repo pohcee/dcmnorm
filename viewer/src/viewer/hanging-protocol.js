@@ -1165,6 +1165,32 @@ function planSections({
   return { fit, sections: sectionAssignments(fit, plan) };
 }
 
+// A screen other than the first that the plan leaves with nothing at all (a protocol puts the prior there and there is
+// none, or the study has fewer series than panes) is never left blank: its panes get the current study's diagnostic
+// series that no screen shows, in list order. A screen with something on it, or with a pane that waits for the prior,
+// stays as planned. sections: planSections' sections (cells; section 0 is the page's own). current: { studyUid,
+// seriesList }. -> new sections, the same cells where nothing changed.
+function fillEmptySections(sections, current) {
+  const list = (current && current.seriesList) || [];
+  if (!current || !list.length) return sections;
+  const shown = new Set();
+  for (const cells of sections) {
+    for (const cell of cells || []) {
+      if (cell && cell.studyUid === current.studyUid && Number.isInteger(cell.seriesIndex)) shown.add(cell.seriesIndex);
+    }
+  }
+  const isBare = (cell) => !cell || (cell.empty && !cell.refused && !cell.pending);
+  return sections.map((cells, i) => {
+    if (i === 0 || !cells || !cells.length || !cells.every(isBare)) return cells;
+    return cells.map((cell) => {
+      const index = list.findIndex((series, at) => !shown.has(at) && classifySeries(series).diagnostic);
+      if (index < 0) return cell;
+      shown.add(index);
+      return { study: "current", studyUid: current.studyUid, seriesIndex: index, extra: true };
+    });
+  });
+}
+
 const protocolHangsPrior = (protocol) => ((protocol && protocol.panes) || []).some(hpIsPriorPane);
 
 // Same patient by study metadata: PatientID and PatientBirthDate, both present and equal, and no other issuer of the
@@ -1379,7 +1405,7 @@ const rules = {
   classifySeries, isForProcessing: hpIsForProcessing, hpPlaneFromOrientation, rankDiagnosticSeries, selectProtocol,
   protocolCandidates, studySummary, spineLevels, selectPrior, planHanging, buildProtocolFromPanes,
   protocolScreens, paneScreen, paneDisplay, fitToStation, sectionAssignments, planSections, protocolHangsPrior,
-  isSamePatient, patientProblem, refusedText, studyRefusal, otherDetails, detailLines,
+  fillEmptySections, isSamePatient, patientProblem, refusedText, studyRefusal, otherDetails, detailLines,
   BUILTIN_PROTOCOLS, hpStationPaneLimit, hpDirections, hpLayoutCells, HP_LAYOUT_SHAPES,
   HP_DISPLAY_SIZES, HP_MAX_PANES, HP_MAX_TOTAL_PANES, HP_MAX_PANES_PER_PANE_CONTEXTS,
 };
@@ -1387,7 +1413,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = rules;
 if (isModule) globalThis.DVHangingRules = rules;
 // What other files use.
 else Object.assign(DV, { BUILTIN_PROTOCOLS, hpStationPaneLimit, classifySeries, hpIsForProcessing, selectProtocol,
-  protocolCandidates, studySummary, planSections, protocolHangsPrior, selectPrior, buildProtocolFromPanes, hpHangable,
+  protocolCandidates, studySummary, planSections, fillEmptySections, protocolHangsPrior, selectPrior, buildProtocolFromPanes, hpHangable,
   isSamePatient, patientProblem, refusedText, studyRefusal, otherDetails, detailLines, hpPlaneFromOrientation });
 // At a file's top level `this` is undefined only in an ES module (a bundler keeps to that too). That one leaves no DV.
 })(this === undefined ? {} : (globalThis.DV = globalThis.DV || {}), this === undefined);

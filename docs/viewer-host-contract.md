@@ -163,6 +163,7 @@ session.features             // FEATURES of the package: see Versions
   | `persistence` | `mount`'s `persistence: "none"` (§2); a viewer without it ignores the option and keeps drafts and frame indexes in the browser |
   | `compact-chrome` | `mount`'s `chrome: "compact"`, and a status bar that takes no room while it says nothing (§2); a viewer without it ignores the option and shows its top bar |
   | `status-slot` | `session.statusSlot()` (§2) |
+  | `linked-windows` | `mount`'s `windows: { linked: true }`, `session.windows.focusAll()` and the `windows-closed` event (§7) |
 - 1.0: never published. Everything not listed under 1.1 was already in it.
 
 ## 3. Storage
@@ -526,8 +527,25 @@ interface HostStation {
 interface ViewerWindows {                        // session.windows
   list(): { screenId: string; state: "open" | "blank" | "closed" }[];
   closeAll(): void;
+  focusAll(): void;                              // the other screens' windows first, the owner's last
 }
+session.on("windows-closed", ({ reason, screen }) => {});   // "reader" (screen: "Screen 2" ...) or "host" (closeAll())
 ```
+
+- **`mount({ windows: { linked: true } })`** makes the windows one set. The reader closing any surface closes the others
+  (closing the owner already does, rule 5) and the bar doesn't say a screen was closed; the next study of the session opens
+  them again. `windows-closed` tells the host, which closes its own companion windows, and the owner's page if it wants to.
+  A study that opens, and a window of the set that the reader brings up, bring the others up too (`focusAll`, with the one
+  the reader brought up last); the focusing that causes brings nothing up again. Without it windows close one at a time,
+  with the bar, as before.
+- A screen is called "Screen 2", "Screen 3" ... by its place among the host's screens: a reader never sees the host's id of
+  a screen or the name of its window. A window the browser blocked is named in the bar ("Screen 3 couldn't open: allow
+  pop-ups for this site", with "Open screen 3").
+- Every surface has the owner's toolbar row and status bar, copied live: with `chrome: "compact"` the toolbar row is the
+  first row of every window and the bottom row is shown in all of them or in none, with the host's slot in it (a click on
+  its copy is a click on the host's own element).
+- A surface that the hanging leaves with nothing (a protocol puts the prior there and there is none) gets the current
+  study's series that no screen shows; a pane with nothing says "Nothing to show here. Drag a series here."
 
 The host places windows and remembers the station. The viewer decides what is in them.
 

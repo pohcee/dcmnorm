@@ -232,6 +232,10 @@ class HangingController {
       const refused = { empty: true, refused: this._withRefusals(this.priorRefused) };
       for (const cells of sections) cells.forEach((cell, i) => { if (cell.pending) cells[i] = refused; });
     }
+    if (station && typeof DV.fillEmptySections === "function") {
+      const filled = DV.fillEmptySections(sections, { studyUid: this.entry.studyInstanceUID, seriesList: this.entry.seriesList });
+      filled.forEach((cells, i) => (sections[i] = cells));
+    }
     this.mainPlan = this._isFollowing(DV.ViewportGrid.MAIN_SURFACE) ? sections[0] || [] : [];
     this.secondaryPlans = station ? fit.sections.slice(1).map((section, i) => ({ layout: section.layout, assignments: sections[i + 1] })) : [];
     // Only a protocol that hangs a prior, as fitted, has its study loaded.

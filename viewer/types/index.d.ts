@@ -26,7 +26,7 @@ export const CONTRACT: string;
 /** What an optional part of the contract is called in `FEATURES` (docs/viewer-host-contract.md "Versions"). */
 export type Feature =
   | "draft-base" | "kept-fusion" | "shown-values" | "pane-state" | "annotation-links" | "work-events" | "start-screen" | "disc"
-  | "save" | "document-titles" | "layout-4x4" | "persistence" | "compact-chrome" | "status-slot";
+  | "save" | "document-titles" | "layout-4x4" | "persistence" | "compact-chrome" | "status-slot" | "linked-windows";
 
 /** The optional parts this viewer has. A viewer from before this list has none of them, and no `FEATURES`. */
 export const FEATURES: readonly Feature[];
@@ -79,6 +79,12 @@ export interface MountOptions {
    * rejects with a TypeError.
    */
   chrome?: "full" | "compact";
+  /**
+   * `linked: true`: the windows of the station are one set. The reader closing one closes all of them (the bar doesn't say
+   * so, and the host hears "windows-closed"); a study that opens and a window the reader brings up bring the others up too.
+   * Anything but an object with a boolean `linked` rejects with a TypeError.
+   */
+  windows?: { linked?: boolean };
   /** The largest file that is read whole, where a file has to be (default 1 GiB). */
   wholeReadMaxBytes?: number;
 }
@@ -107,6 +113,11 @@ export interface ViewerSession {
   on<Name extends keyof WorkEventMap>(event: Name, listener: (event: WorkEventMap[Name]) => void | Promise<void>): () => void;
   /** What is on the screens is another now, at most ten times a second. -> takes the listener off. */
   on(event: "layout-changed", listener: (state: LayoutState) => void): () => void;
+  /**
+   * The set of windows was closed: by the reader closing one of a linked set (`screen`: which, "Screen 2" ...), or by
+   * `windows.closeAll()` ("host"). For a host that closes windows of its own with them. -> takes the listener off.
+   */
+  on(event: "windows-closed", listener: (event: { reason: "reader" | "host"; screen?: string }) => void): () => void;
   /** `set` and `applyProtocol` wait for a study that is being opened, and answer with what was applied. */
   readonly layout: {
     get(): LayoutState;
@@ -118,6 +129,8 @@ export interface ViewerSession {
     list(): { screenId: string; state: "open" | "blank" | "closed" }[];
     /** Closes them; after `close()` those that no later session has. */
     closeAll(): void;
+    /** Brings them to the front: the other screens' windows first, this page's last. */
+    focusAll(): void;
   };
   /** Changes the config: what `partial` names, the rest stays. `null` puts the viewer's own back (ViewerConfig). */
   configure(partial: ViewerConfig): void;
