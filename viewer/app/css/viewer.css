@@ -1,8 +1,8 @@
 /* The viewer's element (src/index.js), as large as the page's element it is in, and nothing of the viewer is outside
    it: `contain` makes it what `position: fixed` refers to, and clips. Its size is what vh, vw and the width conditions
    of these sheets are about (scripts/build-css.mjs): without a padding, which those would leave out. The room of the
-   top bar and the status bar is .viewer-shell's: --dv-top-h and --dv-status-h, 0 without a top bar (mount's chrome
-   "compact") and while the status bar says nothing (src/index.js). It takes the focus of a press (src/index.js), and
+   top bar and the status bar is .viewer-shell's: --dv-top-h (0 without a top bar: mount's chrome "compact") and
+   --dv-status-h. It takes the focus of a press (src/index.js), and
    shows no ring. */
 body {
   --dv-top-h: 70px;
@@ -3116,19 +3116,6 @@ body.surface-page {
 
 .viewer-statusbar .label[hidden] {
   display: none;
-}
-
-/* Nothing to say (src/index.js): no room. Still in the document, so its live regions are read when they speak. */
-body.dv-status-empty {
-  --dv-status-h: 0px;
-}
-
-.viewer-statusbar[data-dv-empty] {
-  height: 0;
-  padding-top: 0;
-  padding-bottom: 0;
-  border-top-width: 0;
-  overflow: hidden;
 }
 
 /* The host's own controls (session.statusSlot()), at the row's end. */

@@ -153,42 +153,6 @@ function renew(root, chrome) {
   root.append(...made.childNodes);
 }
 
-// The status bar takes no room while it says nothing: no label or text shown, nothing in the host's slot. It stays in the
-// document (height 0, not display none), so that its live regions are read when they say something. It has
-// data-dv-empty then, which its copy in every other screen's window has too (ToolbarMirror), so the bottom row is shown in
-// all of them or in none; the viewer's element has the class dv-status-empty, whose sheet gives .viewer-shell the room.
-function saysNothing(bar) {
-  const shown = (el) =>
-    !el.hidden && el.style.display !== "none" && !el.classList.contains("sr-only") && !el.hasAttribute("data-dv-off");
-  const says = (el) =>
-    shown(el) &&
-    (el.id === "dv-status-slot"
-      ? [...el.childNodes].some((n) => (n.nodeType === 1 ? shown(n) : n.nodeType === 3 && n.textContent.trim()))
-      : !!el.textContent.trim());
-  return ![...bar.querySelectorAll(".status-left > *, .status-right > *")].some(says);
-}
-
-function watchStatus(root) {
-  let observer = null;
-  const check = () => {
-    const bar = root.querySelector(".viewer-statusbar");
-    const empty = !!bar && saysNothing(bar);
-    root.classList.toggle("dv-status-empty", empty);
-    if (bar) bar.toggleAttribute("data-dv-empty", empty);
-  };
-  const watch = () => {
-    if (observer) observer.disconnect();
-    const bar = root.querySelector(".viewer-statusbar");
-    if (!bar) return;
-    observer = new MutationObserver(check);
-    // Not data-dv-empty: that is this one's own answer.
-    observer.observe(bar, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["hidden", "style", "class", "data-dv-off"] });
-    check();
-  };
-  watch();
-  return { watch, stop: () => observer && observer.disconnect() };
-}
-
 // What a press in the viewer does before anything in it has the press.
 function takePresses(root) {
   root.addEventListener(
@@ -278,11 +242,8 @@ export async function mount(element, options = {}) {
   };
   let root = build(chrome);
   let unbind = null;
-  let status = null;
   // Lets go of everything: a host may keep the closed session.
   const unmount = () => {
-    if (status) status.stop();
-    status = null;
     viewerExtensions.close();
     viewerConfig.close();
     if (unbind) unbind();
@@ -304,7 +265,6 @@ export async function mount(element, options = {}) {
     DV.root = root;
     if (DV.isTurned()) throw coded(UNSUPPORTED, TURNED);
     takePresses(root);
-    status = watchStatus(root);
     unbind = bindPage();
     const plugins = viewerConfig.open(root, options);
     viewerExtensions.open(options.extensions);
@@ -358,7 +318,6 @@ export async function mount(element, options = {}) {
       renew: () => {
         unbind();
         renew(root, chrome);
-        status.watch();
         unbind = bindPage();
         viewerConfig.renew();
       },
@@ -440,7 +399,7 @@ export async function mount(element, options = {}) {
       return true;
     };
     // The host's element in the status bar (docs/viewer-host-contract.md section 2): its controls share that row. The same
-    // element for the whole session, also across openStudy(); the row shows while it holds something shown.
+    // element for the whole session, also across openStudy(); the row is always there, in every window.
     session.statusSlot = () => {
       if (closing) throw new Error("the viewer is closed");
       return root.querySelector("#dv-status-slot");

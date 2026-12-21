@@ -7,16 +7,13 @@ const { hostPage, expectImage } = require("./host-page");
 const box = (page, selector) => page.locator(`#viewer ${selector}`).first().boundingBox();
 const shellHeight = async (page) => (await box(page, ".viewer-card-viewport")).height;
 
-// A host's own source: nothing of local files is said in the status bar. The synthetic files have one that can't be read,
-// which the status bar says (#local-files-status): files without one say nothing.
+// A host's own source: nothing of local files is said in the status bar.
 async function openHosted(page, options = {}) {
   await page.evaluate(async (given) => {
     const { source } = await window.__host.slow("A");
     await window.__host.open({ source, ...given });
   }, options);
   await expectImage(page);
-  await expect(page.locator("#viewer #local-files-status")).toBeVisible();
-  await page.evaluate(() => (document.querySelector("#viewer #local-files-status").hidden = true));
 }
 
 test.describe("compact chrome", () => {
@@ -134,46 +131,46 @@ test.describe("compact chrome", () => {
 });
 
 test.describe("status bar", () => {
-  test("takes no room while it says nothing, and a thin row when it does", async ({ page }) => {
+  test("one thin row, whatever it says: the panes don't change size as a status comes and goes", async ({ page }) => {
     await hostPage(page);
     await openHosted(page, { chrome: "compact" });
     const status = page.locator("#viewer .viewer-statusbar");
-    await expect.poll(async () => (await status.boundingBox())?.height ?? 0).toBe(0);
+    const height = async () => (await status.boundingBox())?.height ?? 0;
+    expect(await height()).toBe(30);
     const tall = await shellHeight(page);
-
     await page.evaluate(() => globalThis.DV.$("#status-text").text("Something to say"));
-    await expect.poll(async () => (await status.boundingBox())?.height ?? 0).toBe(30);
     await expect(page.locator("#viewer #status-text")).toBeVisible();
-    await expect.poll(() => shellHeight(page)).toBe(tall - 30);
-
-    await page.evaluate(() => globalThis.DV.$("#status-text").text(""));
-    await expect.poll(async () => (await status.boundingBox())?.height ?? 0).toBe(0);
-    await expect.poll(() => shellHeight(page)).toBe(tall);
+    expect(await height()).toBe(30);
+    expect(await shellHeight(page)).toBe(tall);
     await page.evaluate(() => window.__host.session.close());
   });
 
-  test("the host's slot: its controls in the status bar's row, which shows while the slot has something", async ({ page }) => {
+  test("the host's slot: its controls in the status bar's row, the same element after openStudy", async ({ page }) => {
     await hostPage(page);
     await openHosted(page);
     const status = page.locator("#viewer .viewer-statusbar");
-    await expect.poll(async () => (await status.boundingBox())?.height ?? 0).toBe(0);
-    await page.evaluate(() => {
-      const slot = window.__host.session.statusSlot();
+    const slot = await page.evaluate(() => {
       const button = document.createElement("button");
       button.textContent = "Next study";
       button.id = "host-next";
-      slot.append(button);
+      window.__host.session.statusSlot().append(button);
+      return window.__host.session.statusSlot() === button.parentElement;
     });
+    expect(slot).toBe(true);
     await expect(status.locator("#host-next")).toBeVisible();
-    await expect.poll(async () => (await status.boundingBox())?.height ?? 0).toBe(30);
     const [row, button] = [await status.boundingBox(), await box(page, "#host-next")];
+    expect(row.height).toBe(30);
     expect(button.y).toBeGreaterThanOrEqual(row.y);
     expect(button.y + button.height).toBeLessThanOrEqual(row.y + row.height);
-
-    await page.evaluate(() => (document.getElementById("host-next").hidden = true));
-    await expect.poll(async () => (await status.boundingBox())?.height ?? 0).toBe(0);
-    await page.evaluate(() => (document.getElementById("host-next").hidden = false));
-    await expect.poll(async () => (await status.boundingBox())?.height ?? 0).toBe(30);
     await page.evaluate(() => window.__host.session.close());
+    const error = await page.evaluate(() => {
+      try {
+        window.__host.session.statusSlot();
+        return "";
+      } catch (e) {
+        return e.message;
+      }
+    });
+    expect(error).toBe("the viewer is closed");
   });
 });

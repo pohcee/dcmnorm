@@ -109,22 +109,17 @@ test("a blocked window: the bar names the screen by its place and says how to al
   await page.evaluate(() => window.__host.session.close());
 });
 
-test("compact: the toolbar row and the bottom row are the same in every window, shown or not together", async ({ page, context }) => {
+test("compact: the toolbar row and the bottom row are the same in every window", async ({ page, context }) => {
   await openSet(page, context, { mount: { chrome: "compact" } });
   const two = await surfacePage(context, "2");
   await showsImage(two);
   await expect.poll(() => toolbarRow(two)).toEqual(await toolbarRow(page));
   expect((await toolbarRow(page)).top).toBe(0);
 
-  // The synthetic files have one that can't be read, which the status bar says: in every window.
+  // The bottom row: the same in every window, with what the viewer's own says.
   await expect.poll(() => bottomRow(two)).toEqual({ height: 30, fromBottom: 0 });
   expect(await bottomRow(page)).toEqual({ height: 30, fromBottom: 0 });
   await expect(two.locator("#local-files-status")).toHaveText(/unreadable/);
-
-  // Nothing to say: no bottom row anywhere.
-  await page.evaluate(() => (document.querySelector("#viewer #local-files-status").hidden = true));
-  await expect.poll(() => bottomRow(two)).toEqual({ height: 0, fromBottom: 0 });
-  expect(await bottomRow(page)).toEqual({ height: 0, fromBottom: 0 });
 
   // The host's controls in the slot: on every screen, and a click on a copy is a click on the host's own.
   await page.evaluate(() => {
@@ -134,7 +129,7 @@ test("compact: the toolbar row and the bottom row are the same in every window, 
     button.addEventListener("click", () => (window.__nextClicks = (window.__nextClicks || 0) + 1));
     window.__host.session.statusSlot().append(button);
   });
-  await expect.poll(() => bottomRow(two)).toEqual({ height: 30, fromBottom: 0 });
+  await expect(two.locator("#host-next")).toBeVisible();
   await two.locator("#host-next").click();
   await expect.poll(() => page.evaluate(() => window.__nextClicks)).toBe(1);
   await page.evaluate(() => window.__host.session.close());

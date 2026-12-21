@@ -3049,8 +3049,6 @@
 .dv-viewer:not(#_) .viewer-statusbar .status-text { max-width: min(44cqw, 520px); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .dv-viewer:not(#_) .viewer-statusbar .label { font-size: 11px; }
 .dv-viewer:not(#_) .viewer-statusbar .label[hidden] { display: none; }
-.dv-viewer:not(#_).dv-status-empty { --dv-status-h: 0px; }
-.dv-viewer:not(#_) .viewer-statusbar[data-dv-empty] { height: 0; padding-top: 0; padding-bottom: 0; border-top-width: 0; overflow: hidden; }
 .dv-viewer:not(#_) .viewer-statusbar .status-slot { display: flex; align-items: center; gap: 8px; min-width: 0; white-space: nowrap; }
 .dv-viewer:not(#_) .viewer-statusbar .status-slot:empty { display: none; }
 .dv-viewer:not(#_).dv-chrome-compact { --dv-top-h: 0px; --dv-start-top: 0px; }

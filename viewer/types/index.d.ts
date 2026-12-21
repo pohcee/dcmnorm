@@ -170,8 +170,9 @@ export interface ViewerSession {
    */
   unsaved(): boolean;
   /**
-   * The host's element at the right end of the status bar's row, for its own controls. The row shows while it holds an
-   * element that is shown, or text; the same element for the whole session. Throws after `close()`.
+   * The host's element at the right end of the status bar's row, for its own controls: in that row instead of a bar of
+   * its own. The row is always there, one thin row (30 px), in every window of the session (a copy on other screens, whose
+   * clicks are clicks on the host's own elements). The same element for the whole session. Throws after `close()`.
    */
   statusSlot(): HTMLElement;
   /**

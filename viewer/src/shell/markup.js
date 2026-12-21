@@ -759,7 +759,7 @@ export const MARKUP = `
     </div>
   </div>
 
-  <!-- Copied, live, into every other screen's window (ToolbarMirror): one bottom row in all of them, shown or not together. -->
+  <!-- Copied, live, into every other screen's window (ToolbarMirror): the same bottom row in all of them. -->
   <div class="viewer-statusbar" id="dv-statusbar">
     <div class="status-left">
       <span id="ws-status" class="label label-default" hidden></span>

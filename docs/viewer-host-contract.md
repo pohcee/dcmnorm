@@ -113,13 +113,11 @@ session.features             // FEATURES of the package: see Versions
   into More tools first, as it does with the top bar; a row that is too narrow for the patient's details and the core tools
   gives the details a row of their own. `"full"` (the default) is the viewer as before. Any other value rejects `mount` with
   a `TypeError`.
-- **The status bar** takes no room while it says nothing (no label, no text, nothing shown in the host's slot), with either
-  chrome, and is one thin row (30 px) when it does: the panes get the room that is left. Its live regions stay in the
-  document while it is empty.
 - **`session.statusSlot()`** gives the host an element at the right end of the status bar's row, for its own controls (the
-  next study, what is left to read ...) instead of a bar of its own below the viewer. The row shows while the slot has an
-  element in it that isn't `hidden` or `display: none`, or text. It is the same element for the whole session, also after
-  `openStudy`, and its content is the host's: the viewer neither styles nor reads it. After `close()` it throws.
+  next study, what is left to read ...) instead of a bar of its own below the viewer. The status bar is always one thin row
+  (30 px), with either chrome, so the panes never change size as a status comes and goes. The slot is the same element for
+  the whole session, also after `openStudy`, and its content is the host's: the viewer neither styles nor reads it. On
+  other screens it is in a live copy of the row (§7). After `close()` it throws.
 - The viewer fetches no study data of its own over a storage or a host source: the host reads the bytes (§3.4) and answers the
   source's requests, so headers and credentials of a session are the host's, in its own fetches.
 
@@ -161,7 +159,7 @@ session.features             // FEATURES of the package: see Versions
   | `document-titles` | `title` and `order` of an instance (§3.1) |
   | `layout-4x4` | the 4x4 layout: of `session.layout` (§8, a viewer without it gives 3x3 for 4 rows and 4 columns) and of a protocol's `layout` and `screens` (§9.2) |
   | `persistence` | `mount`'s `persistence: "none"` (§2); a viewer without it ignores the option and keeps drafts and frame indexes in the browser |
-  | `compact-chrome` | `mount`'s `chrome: "compact"`, and a status bar that takes no room while it says nothing (§2); a viewer without it ignores the option and shows its top bar |
+  | `compact-chrome` | `mount`'s `chrome: "compact"` (§2); a viewer without it ignores the option and shows its top bar |
   | `status-slot` | `session.statusSlot()` (§2) |
   | `linked-windows` | `mount`'s `windows: { linked: true }`, `session.windows.focusAll()` and the `windows-closed` event (§7) |
 - 1.0: never published. Everything not listed under 1.1 was already in it.
@@ -542,8 +540,8 @@ session.on("windows-closed", ({ reason, screen }) => {});   // "reader" (screen:
   a screen or the name of its window. A window the browser blocked is named in the bar ("Screen 3 couldn't open: allow
   pop-ups for this site", with "Open screen 3").
 - Every surface has the owner's toolbar row and status bar, copied live: with `chrome: "compact"` the toolbar row is the
-  first row of every window and the bottom row is shown in all of them or in none, with the host's slot in it (a click on
-  its copy is a click on the host's own element).
+  first row of every window, and every window has the same bottom row with the host's slot in it (a click on its copy is a
+  click on the host's own element).
 - A surface that the hanging leaves with nothing (a protocol puts the prior there and there is none) gets the current
   study's series that no screen shows; a pane with nothing says "Nothing to show here. Drag a series here."
 
