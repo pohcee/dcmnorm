@@ -1580,13 +1580,14 @@ functions checks the asset against its `meta` and throws `DV_ASSET_INVALID` for 
 series attributes are in no asset but the index.
 
 Not planned, so these are still decoded from the file when a study opens: frames that decode about as fast as a copy is read
-(uncompressed, deflated, RLE, 8-bit grey and 12-bit JPEG, a colour JPEG still), images with an overlay plane, the tiles of a
-whole slide image, and videos. `formats()` has no `video`. The frames of an 8-bit colour JPEG baseline or extended cine (a
+(uncompressed, deflated, RLE, 8-bit grey JPEG, a colour JPEG still), images with an overlay plane, the tiles of a whole
+slide image, and videos. `formats()` has no `video`. The frames of an 8-bit colour JPEG baseline or extended cine (a
 multi-frame instance, such as an ultrasound loop) are planned, as `frames/1` RGBA8 like any colour frames: its `savesMs` for
 each byte is low (they decode fast and are about 25 times the file's size), so a host that ranks within a budget prepares them
 last, and one that has them plays the cine from its first frame without a decode. They are as this browser decodes the
 codestream (its own JPEG decoder where it gives the colours DICOM means, else dcmnorm-wasm's), the same as the viewer in the
-same browser draws.
+same browser draws. 12-bit grey JPEG extended frames (1.2.840.10008.1.2.4.51, stills too) are planned as well, as `frames/1`
+like other grey frames, with a `savesMs` a little higher than a colour cine's.
 
 `run` rejects with `DV_DATA_PENDING` (bytes or a header that aren't there yet; `needBytes` where it is known),
 `DV_STORAGE_FAILED`, `DV_DATA_DAMAGED`, `DV_PLAN_MISMATCH` (the files are not what their headers said: plan again),
@@ -2093,9 +2094,12 @@ where the source has the files or the host's storage (`textureFirst`: the local 
 unless it has an overlay plane: its frames are decoded once, in the decode workers, into the pane's frame stack (a colour JPEG
 by the browser's own JPEG decoder where it is faithful, else dcmnorm-wasm's; never decoded, windowed and encoded again), and
 playing goes by the clock from there. A long one is read in slabs ahead of the playhead and kept as a window, as a video is.
-While the first slabs are still being decoded, a frame that isn't there in time is dropped, so playing keeps its rate; once
-they are there every frame is shown. A remote source keeps its own route: a colour JPEG baseline image that it sends as it is
-(its passthrough) is shown frame by frame from what it sends.
+Unlike a video's, this clock never skips a frame: on Play (and when the reader moves to another frame while it plays) it
+waits until the frames of about the next second are decoded (all of a shorter loop, at most half of the window that fits on
+the GPU), and should decoding fall behind it stalls on the frame that isn't there and goes on once a little is decoded ahead
+again. While it waits the frame label says "(buffering)" and the pane has the attribute `data-buffering`. A remote source
+keeps its own route: a colour JPEG baseline image that it sends as it is (its passthrough) is shown frame by frame from what
+it sends, each one in turn.
 
 `session.on("playback", fn)` (feature `playback`) tells a host when a pane's cine starts or stops: `{ playing, panes, started,
 study, series, sop }`, with `fps` and `clock` when it started. `playing` is whether any pane plays, `panes` how many. A host

@@ -13,6 +13,9 @@
  *   PlaybackClock(frame, count, fps, now) which frame is due at a time. A frame that could not be drawn in time is
  *                                         skipped, so that a video keeps its speed. due(now, current, isReady) -> the frame
  *                                         to draw, or null; shown, skipped and waits count
+ *   CineClock(frame, count, fps, now)     the same for a cine that isn't a video: no frame is ever skipped. It buffers about a
+ *                                         second ahead before it starts and stalls when decoding falls behind (buffering,
+ *                                         waitingFor); shown, stalls, stalledMs and firstMoveAt count
  */
 (function (root, factory) {
   const api = factory();
@@ -130,5 +133,86 @@
     }
   }
 
-  return Object.freeze({ isVideo, needsOpen, applyInfo, note, damageOf, PlaybackClock });
+  // How much a cine buffers before its clock starts, and after a stall before it goes on.
+  const BUFFER_SECONDS = 1;
+  const REBUFFER_SHARE = 0.25;
+
+  // The clock of a cine that isn't a video (a colour JPEG loop, an angiography run): every frame is shown, none is dropped.
+  // Its clock starts once the frames ahead are decoded for about a second of playing (the whole loop if it is shorter;
+  // at most maxLead frames: what the stack holds ahead); when the next frame isn't decoded in time it stalls (buffering)
+  // until a quarter of that is decoded again, and goes on from there. A frame that comes late because drawing took long is
+  // shown next, and the clock goes on from it: it never catches up by skipping.
+  class CineClock {
+    constructor(frame, count, fps, now) {
+      this.count = count;
+      this.fps = fps;
+      this.period = 1000 / fps;
+      this.shown = 0;
+      this.skipped = 0; // always: nothing is dropped
+      this.stalls = 0; // times it had to wait for a frame once it was playing
+      this.stalledMs = 0;
+      this.startedAt = now;
+      this.firstMoveAt = null; // when the first frame after the one it started at was shown
+      this.at(frame, now);
+    }
+
+    at(frame, now, share = 1) {
+      this.frame = frame;
+      this.buffering = true;
+      this.bufferSince = now;
+      this.bufferShare = share; // 1: the whole lead, else part of it
+      this.nextAt = null;
+      this.waitingFor = null;
+    }
+
+    _need(maxLead) {
+      const lead = Math.max(1, Math.min(this.count - 1, Math.ceil(this.fps * BUFFER_SECONDS), maxLead));
+      return this.bufferShare >= 1 ? lead : Math.max(1, Math.ceil(lead * this.bufferShare));
+    }
+
+    // Whether `need` frames after the current one are ready; the first that isn't is waitingFor.
+    _covered(need, isReady) {
+      for (let i = 1; i <= need; i += 1) {
+        const frame = (this.frame + i) % this.count;
+        if (!isReady(frame)) {
+          this.waitingFor = frame;
+          return false;
+        }
+      }
+      this.waitingFor = null;
+      return true;
+    }
+
+    _show(now) {
+      this.frame = (this.frame + 1) % this.count;
+      this.shown += 1;
+      if (this.firstMoveAt === null) this.firstMoveAt = now;
+      // On time: the next one a period later. Late (drawing took long): the clock goes on from now.
+      this.nextAt = this.nextAt !== null && now - this.nextAt < this.period ? this.nextAt + this.period : now + this.period;
+      return this.frame;
+    }
+
+    // The frame to draw at `now`, or null. `current` is the pane's own frame: when the reader moved it, playing buffers again
+    // from there. maxLead: the most frames ahead that can be ready at once.
+    due(now, current, isReady = () => true, maxLead = this.count - 1) {
+      if (current !== this.frame) this.at(current, now);
+      if (this.buffering) {
+        if (!this._covered(this._need(maxLead), isReady)) return null;
+        if (this.firstMoveAt !== null || this.shown > 0) this.stalledMs += now - this.bufferSince;
+        this.buffering = false;
+        return this._show(now);
+      }
+      if (now < this.nextAt) return null;
+      const next = (this.frame + 1) % this.count;
+      if (!isReady(next)) {
+        this.stalls += 1;
+        this.at(this.frame, now, REBUFFER_SHARE);
+        this.waitingFor = next;
+        return null;
+      }
+      return this._show(now);
+    }
+  }
+
+  return Object.freeze({ isVideo, needsOpen, applyInfo, note, damageOf, PlaybackClock, CineClock });
 });

@@ -675,7 +675,7 @@ class ViewportController {
     this.activeContainerInstanceIndex = 0;
     this.playbackTimer = null;
     this.playbackRenderInFlight = false;
-    this.playbackClock = null; // a local video's (DVPaneVideo.PlaybackClock), from its last start
+    this.playbackClock = null; // a cine's (DVPaneVideo.PlaybackClock or CineClock), from its last start
     this.playbackFps = 15;
     this._resizeTimer = null;
     this._resizeObserver = null;
@@ -1897,7 +1897,7 @@ class ViewportController {
     const isMultiframe = frameCount > 1;
     $("#multiframe-controls").toggle(isMultiframe);
     this._updateSaveMovieButton();
-    $("#multiframe-frame-label").text(`Frame ${Math.min(this.selectedFrameIndex + 1, frameCount)}/${frameCount}`);
+    $("#multiframe-frame-label").text(`Frame ${Math.min(this.selectedFrameIndex + 1, frameCount)}/${frameCount}${this.playbackTimer && this._buffering ? " (buffering)" : ""}`);
     $("#btn-multiframe-play").toggleClass("active", !!this.playbackTimer);
     $("#btn-multiframe-play .glyphicon")
       .toggleClass("glyphicon-play", !this.playbackTimer)
@@ -1910,12 +1910,22 @@ class ViewportController {
     $("#multiframe-fps").prop("disabled", !isMultiframe);
   }
 
+  // "Buffering" on the pane (data-buffering) and in the frame label while a cine waits for decoded frames.
+  _showBuffering(on) {
+    if (this._buffering === on) return;
+    this._buffering = on;
+    if (this.$root) this.$root.attr("data-buffering", on ? "" : null);
+    this.updateMultiframeControls();
+  }
+
   stopMultiframePlayback() {
     if (this.playbackTimer) {
       this.win.clearInterval(this.playbackTimer);
       this.playbackTimer = null;
     }
     vcPlayback.set(this, null);
+    this._buffering = false;
+    if (this.$root) this.$root.attr("data-buffering", null);
     this.playbackRenderInFlight = false;
     if (this.mprController && this.mprController.gpuRenderer) this.mprController.gpuRenderer.setStackPlaying?.(false);
     this.updateMultiframeControls();
@@ -1959,17 +1969,24 @@ class ViewportController {
     this.stopMultiframePlayback();
     this._triggerImmediateFrameStackUpgrade();
     const fps = this.playbackFps || 15;
-    // A cine played from its frame stack (_cinePlaysByClock: a local video, or any image whose frames are decoded once into
-    // the stack) goes by the clock and drops the frames it is late for; anything else shows every frame, however long each
-    // takes. The timer runs twice as often as the clock, so that a frame is not late by a whole tick.
+    // A cine played from its frame stack (_cinePlaysByClock) goes by the clock. A local video drops the frames it is late
+    // for (PlaybackClock); any other cine never skips one (CineClock): it buffers about a second of decoded frames before it
+    // moves and stalls when decoding falls behind. Anything else shows every frame, however long each takes. The timer runs
+    // twice as often as the clock, so that a frame is not late by a whole tick.
     const selected = this.getSelectedImageInstance();
-    const clock = this._cinePlaysByClock(selected) ? new DVPaneVideo.PlaybackClock(this.selectedFrameIndex, frameCount, fps, performance.now()) : null;
+    const now = performance.now();
+    const clock = !this._cinePlaysByClock(selected)
+      ? null
+      : this._isLocalVideo(selected)
+        ? new DVPaneVideo.PlaybackClock(this.selectedFrameIndex, frameCount, fps, now)
+        : new DVPaneVideo.CineClock(this.selectedFrameIndex, frameCount, fps, now);
     this.playbackClock = clock;
     if (clock && DV.resolveGpuRenderMode()) this.mprController.ensureGpuRenderer().setStackPlaying(true);
     const intervalMs = clock ? Math.max(4, 500 / fps) : Math.max(16, Math.round(1000 / fps));
     this.playbackTimer = this.win.setInterval(() => {
       if (this.playbackRenderInFlight) return;
       const next = clock ? this._dueClockFrame(clock, selected) : (this.selectedFrameIndex + 1) % frameCount;
+      this._showBuffering(!!clock && clock.buffering === true && next === null);
       if (next === null) return;
       this.playbackRenderInFlight = true;
       this.selectedFrameIndex = next;
@@ -1990,7 +2007,7 @@ class ViewportController {
   // Whether a cine of `selected` plays by the clock from the pane's frame stack, as a video does: a local video, and in a
   // source that draws the stored image (`textureFirst`) on a GPU client any multiframe image whose frames go to the stack
   // (no overlay plane: vcColorPassthroughEligible is false there, so a colour JPEG's too). Its frames are decoded once, in
-  // the decode workers, and what decoding doesn't keep up with is dropped, never waited for frame by frame.
+  // the decode workers, ahead of the clock.
   _cinePlaysByClock(selected) {
     if (!selected || typeof DVPaneVideo === "undefined") return false;
     if (this._isLocalVideo(selected)) return true;
@@ -2001,10 +2018,16 @@ class ViewportController {
 
   // The next frame of a cine played by the clock to draw, or null. Once its stack is there only frames that are in it are
   // drawn: one decoded for itself would take the time of a worker that is needed for those to come.
+  // A CineClock waits instead: for the layers of its stack, for the whole stack while it is still being opened, and, with
+  // no stack coming, for nothing (each frame is then drawn for itself and the next tick waits for that draw).
   _dueClockFrame(clock, selected) {
     const renderer = this.mprController.gpuRenderer;
-    const inStack = renderer && renderer.stackTexture && this._stackTextureKey === this._paneStackKey("instance", selected);
-    if (!inStack) return clock.due(performance.now(), this.selectedFrameIndex);
+    const stackKey = this._paneStackKey("instance", selected);
+    const inStack = renderer && renderer.stackTexture && this._stackTextureKey === stackKey;
+    if (!inStack) {
+      if (clock instanceof DVPaneVideo.CineClock && this._stackUpgradeInFlightKey === stackKey) return clock.due(performance.now(), this.selectedFrameIndex, () => false);
+      return clock.due(performance.now(), this.selectedFrameIndex);
+    }
     const layers = renderer.stackMeta.residentLayers || clock.count;
     const next = clock.due(performance.now(), this.selectedFrameIndex, (frame) => renderer.isStackLayerUploaded(frame), Math.floor(layers / 2));
     if (next === null && clock.waitingFor !== null) renderer.prioritizeStackLayer(clock.waitingFor);

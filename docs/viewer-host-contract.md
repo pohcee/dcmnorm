@@ -377,7 +377,7 @@ interface PreparedAsset {
 - `plan` MUST leave out what isn't worth storing. Uncompressed frames are the main case: reading them from the source file is
   as fast as reading a copy. An 8-bit colour JPEG baseline or extended cine (a multi-frame instance) is planned (feature
   `playback`), as `frames/1` RGBA8, with a low `savesMs` for its bytes; its frames are what the browser that prepares them
-  decodes (the viewer draws the same in that browser).
+  decodes (the viewer draws the same in that browser). 12-bit grey JPEG extended frames are planned too, with a low `savesMs`.
 - `headers` are `{ sop, dicom }` as `handle.headers` gives them. `plan` leaves out what it can't judge yet: an instance without a
   header, and the `index` of a series that lacks the header or `headerContent` of any instance. Plan again when there are more.
 - `listing` is the study's (`StudySnapshot.listing`). An `index` and a `volume` are of a whole series, so they are planned from a

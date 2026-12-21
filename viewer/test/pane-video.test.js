@@ -81,3 +81,64 @@ test("however slow decoding is, playing goes on from the frame that it waits for
   assert.ok(clock.shown >= 80, `${clock.shown} shown`); // 4 each 400 ms and a little
   assert.ok(clock.skipped > 400, `${clock.skipped} dropped`);
 });
+
+// ---- CineClock: a cine that isn't a video never skips a frame --------------------------------------------------------
+
+// Plays `ms` of a 30 fps cine in ticks of `tick` ms; ready(frame, now) says what is decoded. Returns the frames drawn.
+function play(clock, ms, ready, tick = 5, from = 0) {
+  const drawn = [];
+  for (let now = from; now <= from + ms; now += tick) {
+    const frame = clock.due(now, clock.frame, (f) => ready(f, now));
+    if (frame !== null) drawn.push(frame);
+  }
+  return drawn;
+}
+
+test("CineClock: it waits until about a second ahead is decoded, then moves at its rate", () => {
+  const clock = new V.CineClock(0, 90, 30, 0);
+  // Frames come in one per 20 ms from 0 (decoding 50 fps): 30 ahead are there at 600 ms.
+  const drawn = play(clock, 2000, (f, now) => f <= now / 20);
+  assert.equal(clock.firstMoveAt, 600);
+  assert.equal(drawn[0], 1);
+  assert.equal(clock.skipped, 0);
+  assert.equal(clock.stalls, 0);
+  // From 600 ms on, one frame each 33.3 ms: 1400 ms of 30 fps.
+  assert.ok(Math.abs(drawn.length - 1400 / (1000 / 30)) <= 1, `${drawn.length}`);
+  assert.deepEqual(drawn, drawn.map((_, i) => i + 1), "each frame in turn");
+});
+
+test("CineClock: a loop shorter than a second waits for all of it", () => {
+  const clock = new V.CineClock(0, 10, 30, 0);
+  assert.equal(clock.due(0, 0, (f) => f < 9), null);
+  assert.equal(clock.waitingFor, 9);
+  assert.equal(clock.buffering, true);
+  assert.equal(clock.due(5, 0, () => true), 1);
+  assert.equal(clock.buffering, false);
+});
+
+test("CineClock: when decoding falls behind it stalls, buffers a little and goes on; nothing is dropped", () => {
+  const clock = new V.CineClock(0, 300, 30, 0);
+  // Decoding runs at 20 fps once the first second is there: playing at 30 catches up with it again and again.
+  const decoded = (now) => 30 + Math.max(0, now - 1000) / 50;
+  const drawn = play(clock, 8000, (f, now) => f <= decoded(now), 5, 1000);
+  assert.equal(clock.skipped, 0);
+  assert.ok(clock.stalls > 0);
+  assert.ok(clock.stalledMs > 0);
+  assert.deepEqual(drawn, drawn.map((_, i) => i + 1), "each frame in turn, none left out");
+  // The rate it keeps is decoding's: 20 fps for the 8 s, never past the last decoded frame (190).
+  assert.ok(drawn.length > 190 - 15 && drawn.length <= 190, `${drawn.length}`);
+});
+
+test("CineClock: the reader moving the frame buffers from there", () => {
+  const clock = new V.CineClock(0, 100, 30, 0);
+  play(clock, 500, () => true);
+  assert.equal(clock.due(600, 50, (f) => f !== 52), null);
+  assert.equal(clock.frame, 50);
+  assert.equal(clock.waitingFor, 52);
+  assert.equal(clock.due(610, 50, () => true), 51);
+});
+
+test("CineClock: maxLead caps how far ahead it waits for (a slab window holds only so many)", () => {
+  const clock = new V.CineClock(0, 300, 30, 0);
+  assert.equal(clock.due(0, 0, (f) => f <= 8, 8), 1);
+});

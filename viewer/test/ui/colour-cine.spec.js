@@ -4,8 +4,8 @@ const { test, expect } = require("./fixtures");
 const { openFiles } = require("./write-helpers");
 
 // A colour JPEG baseline cine (an ultrasound loop) in the local viewer: its frames are decoded once, in the decode workers, into
-// the pane's frame stack, and it plays from there by the clock as a video does; no frame is rendered (decoded, windowed and
-// encoded again) for the pane (the series list's thumbnail is). The session tells a host when a pane's cine starts and stops ("playback").
+// the pane's frame stack, and it plays from there by the clock, every frame in turn (it waits for one not decoded yet); no
+// frame is rendered (decoded, windowed and encoded again) for the pane (the series list's thumbnail is). The session tells a host when a pane's cine starts and stops ("playback").
 
 const SIZE = { rows: 96, cols: 128 };
 const FRAMES = 40;
@@ -47,9 +47,23 @@ const state = (page) =>
     const clock = c.playbackClock;
     return {
       frame: c.selectedFrameIndex, count: c.getSelectedImageFrameCount(), playing: !!c.playbackTimer, stack: !!c._stackTextureKey,
-      clock: !!clock, shown: clock ? clock.shown : 0, skipped: clock ? clock.skipped : 0, renders: window.__actions.filter((a) => a === "studies.render").length,
+      clock: !!clock, shown: clock ? clock.shown : 0, skipped: clock ? clock.skipped : 0, stalls: clock ? clock.stalls : 0,
+      buffering: c.$root[0].hasAttribute("data-buffering"), drawn: window.__drawn || [],
+      renders: window.__actions.filter((a) => a === "studies.render").length,
     };
   });
+
+// Each frame the pane draws, in turn (window.__drawn).
+const watchFrames = (page) =>
+  page.evaluate(() => {
+    const c = DV.viewportGrid.controllers[0];
+    const draw = c.renderCurrentSeriesImage.bind(c);
+    window.__drawn = [];
+    c.renderCurrentSeriesImage = (...args) => (window.__drawn.push(c.selectedFrameIndex), draw(...args));
+  });
+
+// No frame left out: each drawn frame is the last one again (a redraw) or the one after it (around the loop).
+const inTurn = (drawn, count) => drawn.every((f, i) => i === 0 || f === drawn[i - 1] || f === (drawn[i - 1] + 1) % count);
 
 // The mean colour of the bottom right quarter of the pane's picture at frame k: the quarter that tells the frame.
 const quarter = (page, k) =>
@@ -86,12 +100,15 @@ const quarter = (page, k) =>
 test.describe("a colour JPEG cine in the local viewer", () => {
   test("plays from its frame stack by the clock, every frame as the file has it, and none is rendered", async ({ page }, testInfo) => {
     const F = await openCine(page, testInfo);
+    await watchFrames(page);
     await page.locator("#btn-multiframe-play").click();
     await expect.poll(async () => (await state(page)).stack, { timeout: 15000 }).toBe(true);
     await page.waitForTimeout(1500);
     const playing = await state(page);
-    expect(playing).toMatchObject({ playing: true, clock: true, count: FRAMES, renders: 0 });
+    expect(playing).toMatchObject({ playing: true, clock: true, count: FRAMES, renders: 0, skipped: 0 });
     expect(playing.shown).toBeGreaterThan(10);
+    // Every frame, in turn: it waits for one that isn't decoded yet rather than leaving it out.
+    expect(inTurn(playing.drawn, FRAMES), `${playing.drawn}`).toBe(true);
     await page.locator("#btn-multiframe-play").click();
     expect((await state(page)).playing).toBe(false);
     // Each frame is its own: the grey of the quarter that tells the frame, within what JPEG leaves of it.
@@ -120,13 +137,13 @@ test.describe("a colour JPEG cine in the local viewer", () => {
   test("a long one is read in slabs ahead of the playhead and keeps a window on the GPU; it plays and loops", async ({ page }, testInfo) => {
     // 64 KiB slabs (a frame is 48 KiB as RGBA8: one frame a slab) and a GPU limit that holds a window of it only.
     await openCine(page, testInfo, { frames: 60, slabKb: 64, stackMb: 1 });
+    await watchFrames(page);
     await page.locator("#btn-multiframe-play").click();
-    await page.waitForTimeout(5000);
+    // Around the end and on (15 fps, with no rate in the file), every frame in turn and none left out.
+    await expect.poll(async () => (await state(page)).shown, { timeout: 20000 }).toBeGreaterThan(65);
     const playing = await state(page);
-    expect(playing).toMatchObject({ playing: true, clock: true, renders: 0 });
-    // Around the end and on: frames shown and dropped together are the time that passed (15 fps, with no rate in the file).
-    expect(playing.shown + playing.skipped).toBeGreaterThan(60);
-    expect(playing.shown).toBeGreaterThan(20);
+    expect(playing).toMatchObject({ playing: true, clock: true, renders: 0, skipped: 0 });
+    expect(inTurn(playing.drawn, 60), `${playing.drawn}`).toBe(true);
     await page.locator("#btn-multiframe-play").click();
   });
 });

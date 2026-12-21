@@ -180,6 +180,60 @@ test("a cine plays by the clock from its stack where it gets one: a colour JPEG 
   }
 });
 
+test("a cine of the stack never skips a frame: it buffers while the stack opens and waits for layers not uploaded", () => {
+  const { DV } = viewerContext();
+  const { pane, timers } = paneOf(DV, textureFirst, colourJpeg("a"));
+  const shown = [];
+  pane._paneStackKey = (kind, selected) => `${kind}:${selected.sopInstanceUID}`;
+  pane.renderCurrentSeriesImage = () => (shown.push(pane.selectedFrameIndex), Promise.resolve());
+  pane.startMultiframePlayback();
+  const clock = pane.playbackClock;
+  assert.equal(clock.constructor.name, "CineClock");
+  const selected = pane.getSelectedImageInstance();
+  // The stack is being opened: nothing is ready yet, the pane buffers.
+  pane._stackUpgradeInFlightKey = "instance:a";
+  assert.equal(pane._dueClockFrame(clock, selected), null);
+  assert.equal(clock.buffering, true);
+  timers[0].fn();
+  assert.equal(pane._buffering, true);
+  // It is up, with frames 0..4 uploaded: the window is 8 layers, so it waits for 4 ahead and then goes.
+  const asked = [];
+  let uploaded = 5;
+  pane.mprController.gpuRenderer = {
+    stackTexture: {}, stackMeta: { residentLayers: 8 },
+    isStackLayerUploaded: (f) => f < uploaded, prioritizeStackLayer: (f) => asked.push(f),
+  };
+  pane._stackTextureKey = "instance:a";
+  pane._stackUpgradeInFlightKey = null;
+  assert.equal(pane._dueClockFrame(clock, selected), 1);
+  assert.equal(clock.buffering, false);
+  // Frame 5 isn't up when 4 is due: the clock stalls, asks for it and shows nothing until it is there.
+  pane.selectedFrameIndex = 1;
+  for (let f = 2; f <= 4; f += 1) {
+    clock.nextAt = 0;
+    assert.equal(pane._dueClockFrame(clock, selected), f);
+    pane.selectedFrameIndex = f;
+  }
+  clock.nextAt = 0;
+  assert.equal(pane._dueClockFrame(clock, selected), null);
+  assert.equal(clock.stalls, 1);
+  assert.deepEqual(asked, [5]);
+  uploaded = 7;
+  assert.equal(pane._dueClockFrame(clock, selected), 5);
+  assert.equal(clock.skipped, 0);
+  pane.stopMultiframePlayback();
+  assert.equal(pane._buffering, false);
+});
+
+test("a local video still goes by its own clock (PlaybackClock), which drops what it is late for", () => {
+  const { DV } = viewerContext();
+  const video = { ...textureFirst, isVideo: () => true };
+  const { pane } = paneOf(DV, video, colourJpeg("v"));
+  pane.startMultiframePlayback();
+  assert.equal(pane.playbackClock.constructor.name, "PlaybackClock");
+  pane.stopMultiframePlayback();
+});
+
 test("playback: each pane's start and stop is told, with whether any plays; a later listener is told how many play", () => {
   const { DV } = viewerContext();
   const told = [];

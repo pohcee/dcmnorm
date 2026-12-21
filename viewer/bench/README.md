@@ -140,8 +140,9 @@ taskset -c 0,1 node bench/cine.mjs $BENCH_DATA/cine/us_jpeg.dcm --cores 2   # as
 `make_cine.mjs` writes a synthetic ultrasound-like loop (speckle in a fan, a moving arc and a colour box; 22 MB as YBR_FULL_422
 JPEG baseline). `cine.mjs` opens a file in the viewer itself in one browser profile `--opens` times (the first is cold, the next
 ones have its frame index), presses Play as soon as the first frame is drawn, and records every new frame drawn. One JSON line
-per open: `openMs`, `firstPassFps` (frames drawn per second until the playhead first comes round to where it started),
-`firstPassSkipped` (frames of that pass the clock dropped), `reach90Ms` (from Play until a second holds 90 % of the nominal
+per open: `openMs`, `firstMoveMs` (from Play until the next frame is drawn: buffering included), `firstPassFps` (frames drawn
+per second from Play until the playhead first comes round to where it started), `firstPassSkipped` (frames of that pass never
+drawn), `stalls` and `stalledMs` (times, and how long in all, playing waited for a frame after it had started), `reach90Ms` (from Play until a second holds 90 % of the nominal
 rate; 1000 is the earliest it can be), `steadyFps` (the last half of the recording), `longestGapMs`, and whether it played from
 the frame stack (`stack`) by the clock (`clock`).
 
@@ -160,6 +161,17 @@ again and decoded by the page) with a window of 24 frames prefetched; "after" pl
 
 The frames skipped after are those of the first second, while the first slabs are decoded; before, a frame that came late
 held the next ones back instead (no frame is dropped, but the loop slows down: 17 fps on 2 cores, for good on a slower one).
+
+Since then the clock of a cine that isn't a video never skips a frame: it buffers about a second of decoded frames on Play and
+stalls, rather than drops, when decoding falls behind. The same machine and file, three opens on 2 cores, two otherwise:
+
+| | Play to first move | First pass, fps (from Play) | Skipped | Stalls | Reaches 90 % | Steady, fps | Opening |
+|---|---|---|---|---|---|---|---|
+| 2 cores (`--cores 2`) | 418-431 ms | 27.6-27.8 | 0 | 0 | 1.3 s | 30.0-30.2 | 345-391 ms |
+| 2 cores, told 12 | 384-416 ms | 27.2-27.7 | 0 | 0 | 1.3-1.5 s | 30.0-30.2 | 653-669 ms |
+| 12 cores | 178-208 ms | 29.0-29.1 | 0 | 0 | 1.0-1.1 s | 30.0-30.2 | 198-231 ms |
+
+The first pass counts the buffering: 150 frames in 5.4 s on 2 cores, of which 0.4 s is the wait before the first move.
 
 ## Stages (per file, in `run.mjs`)
 

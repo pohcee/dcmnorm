@@ -9,7 +9,10 @@
 //   nominalFps        the rate it plays at
 //   firstPassFps      frames drawn per second until the playhead first came back to where it started (or the recording
 //                     ended): what a reader sees while frames are still being decoded
-//   firstPassSkipped  frames of the first pass that were never drawn (the clock dropped them)
+//   firstMoveMs       from Play until the first frame after the one it started at is drawn (a cine that isn't a video
+//                     buffers about a second of decoded frames first)
+//   firstPassSkipped  frames of the first pass that were never drawn (a video's clock drops what it is late for)
+//   stalls, stalledMs times playing waited for a frame not decoded yet, and how long in all (the clock's own counts)
 //   reach90Ms         from Play until the frames drawn in a second first reach 90 % of nominalFps, null for never
 //   steadyFps         frames drawn per second over the last half of the recording
 //   longestGapMs      the longest time without a new frame
@@ -97,10 +100,12 @@ for (const file of args) {
       let longestGapMs = 0;
       for (let i = 1; i < drawn.length; i += 1) longestGapMs = Math.max(longestGapMs, drawn[i][0] - drawn[i - 1][0]);
       const r1 = (v) => Math.round(v * 10) / 10;
+      const clock = c.playbackClock;
       return {
-        frames: count, nominalFps: r1(fps), firstPassFps: r1((passEnd / passMs) * 1000), firstPassMs: Math.round(passMs), firstPassSkipped: count - passFrames.size,
+        frames: count, nominalFps: r1(fps), firstMoveMs: drawn.length ? Math.round(drawn[0][0]) : null, firstPassFps: r1((passEnd / passMs) * 1000), firstPassMs: Math.round(passMs), firstPassSkipped: count - passFrames.size,
         reach90Ms, steadyFps: r1(late / (total / 2000)), longestGapMs: Math.round(longestGapMs), drawn: drawn.length,
-        stack: !!c._stackTextureKey, clock: !!c.playbackClock,
+        stalls: clock && clock.stalls !== undefined ? clock.stalls : null, stalledMs: clock && clock.stalledMs !== undefined ? Math.round(clock.stalledMs) : null,
+        skipped: clock ? clock.skipped : null, stack: !!c._stackTextureKey, clock: clock ? clock.constructor.name : null,
       };
     }, seconds);
     console.log(JSON.stringify({ file: basename(file), open: open === 0 ? "cold" : "again", openMs, ...result, cpus: `${cpus()[0].model}, ${cpus().length}`, hardwareConcurrency: await page.evaluate(() => navigator.hardwareConcurrency) }));
