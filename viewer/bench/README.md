@@ -57,7 +57,7 @@ node bench/frame-node.mjs --dump out/ app/vendor/dcmnorm-wasm $BENCH_DATA/tomo/t
 
 simd128 bundle (`bindings/wasm/build.sh --simd`, spec section 7.6): not shipped: HTJ2K 78.7 -> 56.0 ms
 (-28.9%), JPEG-LS 122.9 -> 120.8 ms (-1.7%, the rule needs -20% on both), outputs byte-identical, gzipped
-.wasm +0.5% (claude-dev, `results/2026-12-13-phase3-simd.json`).
+.wasm +0.5% (the 12-core test machine below, `results/2026-12-13-phase3-simd.json`).
 
 `--smoke` uses only `test/files/wsi.dcm` and `test/files/ct.dcm`, skips cache eviction, OPFS and the
 warm pipelines, and exits non-zero unless every stage returns finite numbers and each dataset has
@@ -111,7 +111,7 @@ stalls (how many, and how long in all), the longest time without a new picture, 
 workers alive (`workers`) and how many of them were busy on average (`workersBusy`), the decoding time per frame and the JS
 heap. Videos to play are made locally; none is in the repository beyond the small test clips.
 
-claude-dev (Ryzen 9 9950X, 12 cores, no GPU: WebGL in software; 2026-12-15, MPEG-2 at 30 fps, about 10 Mbit/s at 1024x768).
+A 12-core test machine (Ryzen 9 9950X, no GPU: WebGL in software; 2026-12-15, MPEG-2 at 30 fps, about 10 Mbit/s at 1024x768).
 The machine was shared, with a load of 12 to 35, hence the ranges:
 
 | | Shown, 8 workers | Workers busy | Decoding per frame | Shown, 4 cores (2 workers) |
@@ -150,8 +150,8 @@ drawn; `firstPassComplete` false when it didn't come round before the end), `sta
 rate; 1000 is the earliest it can be), `steadyFps` (the last half of the recording), `longestGapMs`, and whether it played from
 the frame stack (`stack`) by the clock (`clock`).
 
-A Ryzen 9 9950X (12 cores, no GPU: WebGL in software), 2026-12-21, the file above at 30 fps, medians of the cold and second
-open. "Before" is v0.34.0, where a colour JPEG baseline image is rendered frame by frame (decoded, windowed, encoded to JPEG
+History, superseded by the second table below (the clock no longer skips frames): a Ryzen 9 9950X (12 cores, no GPU: WebGL
+in software), 2026-12-21, the file above at 30 fps, medians of the cold and second open. "Before" is v0.34.0, where a colour JPEG baseline image is rendered frame by frame (decoded, windowed, encoded to JPEG
 again and decoded by the page) with a window of 24 frames prefetched; "after" plays it from the frame stack by the clock:
 
 | | First pass, fps | Skipped | Reaches 90 % | Steady, fps | Opening |
@@ -251,13 +251,13 @@ immediately without eviction.
 Recorded 2026-12-13: `results/2026-12-13-phase3.json` (`run.mjs`) and `results/2026-12-13-phase3-gates.txt` (`gates.mjs
 --baseline results/2026-12-11-full.json`).
 
-**Machine: claude-dev, not the reference laptop.** A VM with 12 of the 16 cores of an AMD Ryzen 9 9950X (lscpu model
+**Machine: a 12-core test machine, not the reference laptop.** A VM with 12 of the 16 cores of an AMD Ryzen 9 9950X (lscpu model
 name) and 24 GB, Linux, Node v22.24.0, headless Chromium with no GPU: WebGL is ANGLE on SwiftShader (software). The
 section 3 values (and the 2026-12-11 baseline) are the reference laptop's (Intel Meteor Lake, Mesa GPU), so the verdicts
 below are read against section 3 with that caveat: decode-bound numbers compare fairly, upload-bound ones (G5) carry
 the software GL. The owner may re-run on the laptop (`BENCH_MACHINE="reference laptop" node bench/run.mjs ...`).
 
-| Gate | Dataset, measure | Section 3 | Gate | Measured (claude-dev) | Verdict |
+| Gate | Dataset, measure | Section 3 | Gate | Measured (test machine) | Verdict |
 |---|---|---|---|---|---|
 | G1 | `tomo_htj2k.dcm` `decode_framedecoder.mean` | 333 ms | <= 120 ms | 70.8 ms | PASS |
 | G2 | `tomo_jls.dcm` `decode_framedecoder.mean` | 358 ms | <= 120 ms | 125 ms | FAIL (recorded, not blocking) |
@@ -298,5 +298,5 @@ Decisions this phase's numbers rest on:
   213 -> 200 ms (about 190 ms), gzipped .wasm +9% (rule: <= 115%), on the reference laptop under load
   (`results/2026-12-12-phase3-codec.json`). The JPEG-LS lookup table is kept for <= 8-bit data.
 - **Task 11 (simd128 bundle):** not shipped: HTJ2K 78.7 -> 56.0 ms (-28.9%), JPEG-LS 122.9 -> 120.8 ms (-1.7%); the
-  rule needs -20% on both (claude-dev, `results/2026-12-13-phase3-simd.json`).
+  rule needs -20% on both (the test machine, `results/2026-12-13-phase3-simd.json`).
 

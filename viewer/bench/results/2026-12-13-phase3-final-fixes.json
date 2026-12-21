@@ -1,6 +1,6 @@
 {
   "machine": {
-    "label": "claude-dev",
+    "label": "test machine",
     "cpu": "AMD Ryzen 9 9950X 16-Core Processor",
     "cores": 12,
     "memGB": 24,

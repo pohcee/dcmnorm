@@ -1,6 +1,6 @@
 {
   "machine": {
-    "label": "claude-dev (VM: 12 of 16 cores of an AMD Ryzen 9 9950X, 24 GB; software GL, SwiftShader; not the reference laptop)",
+    "label": "test machine (VM: 12 of 16 cores of an AMD Ryzen 9 9950X, 24 GB; software GL, SwiftShader; not the reference laptop)",
     "cpu": "AMD Ryzen 9 9950X 16-Core Processor",
     "cores": 12,
     "memGB": 24,
