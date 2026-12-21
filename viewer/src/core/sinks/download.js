@@ -22,6 +22,11 @@ export class DownloadSink {
     return this.drafts.lastDraftMaxBytes;
   }
 
+  /** False when the drafts go with the page (memoryDrafts). */
+  get draftsOutlivePage() {
+    return this.drafts.draftsOutlivePage !== false;
+  }
+
   saveDraft(studyUid, draft, hint) {
     return this.drafts.saveDraft(studyUid, draft, hint);
   }

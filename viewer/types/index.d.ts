@@ -26,7 +26,7 @@ export const CONTRACT: string;
 /** What an optional part of the contract is called in `FEATURES` (docs/viewer-host-contract.md "Versions"). */
 export type Feature =
   | "draft-base" | "kept-fusion" | "shown-values" | "pane-state" | "annotation-links" | "work-events" | "start-screen" | "disc"
-  | "save" | "document-titles";
+  | "save" | "document-titles" | "layout-4x4" | "persistence";
 
 /** The optional parts this viewer has. A viewer from before this list has none of them, and no `FEATURES`. */
 export const FEATURES: readonly Feature[];
@@ -68,6 +68,11 @@ export interface MountOptions {
   disc?: DiscPage;
   /** `false`: none. Default: one in IndexedDB. */
   frameIndexCache?: FrameIndexCache | false;
+  /**
+   * "browser" (default) or "none": the viewer keeps nothing of a study in the page's own storage (no frame-index cache unless
+   * one is given here, the default sink's drafts in memory). Any other value rejects with a TypeError.
+   */
+  persistence?: "browser" | "none";
   /** The largest file that is read whole, where a file has to be (default 1 GiB). */
   wholeReadMaxBytes?: number;
 }

@@ -93,6 +93,7 @@ const session = await mount(document.querySelector("#viewer"), {
   disc,          // { label?, script? }: of a page on a patient disc (see "A page on a disc" below)
   frameIndexCache,    // the built-in local source's frame-index cache: a FrameIndexCache, or false for none (default: IndexedDB)
   wholeReadMaxBytes,  // the largest file the built-in local source reads whole (default 1 GiB; see below)
+  persistence,        // "browser" (default) or "none": nothing of a study in the browser's storage (docs/viewer-host-contract.md section 2)
 });
 await session.opened;   // { studyUid } once a study is open (of a storage: once it is laid out, images may still be missing)
 session.on("closed", ({ reason }) => {});  // the element is empty: "closed" (by close()), or why the storage took the study back
@@ -374,8 +375,8 @@ const off = session.on("layout-changed", (state) => {});
   while the first still loads. The panes it lays out count as the reader's choice. No protocol is in force after it, and `get()`
   names none. What a protocol had begun on the screens that aren't named is finished: a prior that is still looked up or
   still to come is shown in its pane when it is there, and a plane that is being made stays. That ends for a pane that the
-  reader fills, and for all of them when a protocol is chosen. Layouts are 1x1, 1x2, 1x3, 1x4, 2x2, 2x4 and 3x3 (rows x columns): anything else gets the smallest
-  that holds it, or 3x3. `view` can ask for a stack, `"axial"`, `"coronal"`, `"sagittal"` and `"3d"`. Without a `study`
+  reader fills, and for all of them when a protocol is chosen. Layouts are 1x1, 1x2, 1x3, 1x4, 2x2, 2x4, 3x3 and 4x4 (rows x columns): anything else gets the smallest
+  that holds it, or 4x4. `view` can ask for a stack, `"axial"`, `"coronal"`, `"sagittal"` and `"3d"`. Without a `study`
   a series is of the open one. A pane that can't show what was asked (a series that isn't there, another patient's
   study) is `"failed"`. A series that the storage hasn't listed yet, while it is still listing the study, or one that the
   listing names whose headers are still to come, is waited for: the pane is `"waiting"` and shows it when it comes, also
@@ -1634,7 +1635,8 @@ digits in components joined by single dots (`^[0-9]+(\.[0-9]+)*$`: no leading, t
 two segments come from the data. An existing file is never overwritten; the one exception is an empty (0-byte) file,
 which is not a DICOM file and is what a failed earlier write can leave.
 
-**Drafts.** Work not saved yet is kept in localStorage under `dv-draft-v2:<StudyInstanceUID>` and restored when the same
+**Drafts.** (With `persistence: "none"` the drafts of the folder and download sinks are kept in the page's memory instead:
+they count as nothing kept, so leaving the study or the page asks first, as without drafts.) Work not saved yet is kept in localStorage under `dv-draft-v2:<StudyInstanceUID>` and restored when the same
 study opens again. Each user's work is kept under their own name (`{v: 2, users: {<user key>: {parts, changedAt, gone?,
 previousReport?, downloaded?}}}`, where `<user key>` is the identity's `(id || name).toLowerCase()`: an identity with an
 `id` is kept under its id), so several people can leave unsaved work on one study in the same browser. A draft holds, per
@@ -2318,6 +2320,10 @@ Such a range is not a window that anybody set: a saved measurement or view of th
   (see [More than one screen](#more-than-one-screen)). Dialogs (metadata, saving, the histogram) and the status line are
   in the page's own window, also for a pane on another screen. `session.layout` doesn't set oblique planes, tiles or
   zoom and window; a pane with tiles that it sets to `"stack"` shows one image again.
+- **Panes.** The largest layout is 4x4: 16 panes on a screen, which share one WebGL context. A hanging protocol holds at
+  most 16 panes on a screen and 36 in all; one saved from more is cut there. Where the panes can't share a context (it
+  failed to start) a protocol hangs at most 14, but a 4x4 that the reader or `session.layout.set` chooses has its 16, and
+  a browser that keeps about 16 contexts may then lose the oldest of them.
 - **Thumbnails.** When a series' thumbnail is replaced while the page is open (a reload adds a THUMBNAIL level, a
   key image's picture changes), the earlier picture's object URL is not revoked: an image on the page may still show
   it. Each is one small JPEG, held until the page closes.

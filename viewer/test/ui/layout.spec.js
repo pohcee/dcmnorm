@@ -74,6 +74,23 @@ test("one window: get, set and the event", async ({ page }) => {
   await expect.poll(async () => (await get(page)).screens, { timeout: 20000 }).toEqual(now.screens);
   // The smallest grid there is that holds it.
   expect((await set(page, { screens: [{ screenId, rows: 2, cols: 3, panes: [] }] })).screens[0]).toMatchObject({ rows: 2, cols: 4 });
+  // 4x4 is the largest: sixteen panes, and what is larger gets it.
+  expect(await page.evaluate(() => window.__host.session.features.includes("layout-4x4"))).toBe(true);
+  const sixteen = await set(page, { screens: [{ screenId, rows: 4, cols: 4, panes: [{ study: A1, series: many.uid, view: "stack" }] }] });
+  expect(sixteen.screens[0]).toMatchObject({ rows: 4, cols: 4 });
+  expect(sixteen.screens[0].panes).toHaveLength(16);
+  await expect(page.locator("#viewer .viewport-pane")).toHaveCount(16);
+  await expect(page.locator("#viewer .viewport-grid-4x4")).toHaveCount(1);
+  expect((await set(page, { screens: [{ screenId, rows: 5, cols: 6, panes: [] }] })).screens[0]).toMatchObject({ rows: 4, cols: 4 });
+  // The reader's Layout menu has it too, and its panes are laid out four by four.
+  await set(page, { screens: [{ screenId, rows: 1, cols: 1, panes: [] }] });
+  await page.locator("#btn-layout-select .dropdown-toggle").click();
+  await page.locator('#layout-select-menu [data-layout="4x4"]').click();
+  await expect(page.locator("#viewer .viewport-pane")).toHaveCount(16);
+  await expect.poll(async () => (await get(page)).screens[0]).toMatchObject({ rows: 4, cols: 4 });
+  const boxes = await page.locator("#viewer .viewport-pane").evaluateAll((panes) => panes.map((p) => p.getBoundingClientRect()).map((r) => [Math.round(r.left), Math.round(r.top)]));
+  expect(new Set(boxes.map(([x]) => x)).size).toBe(4);
+  expect(new Set(boxes.map(([, y]) => y)).size).toBe(4);
 
   const events = await page.evaluate(() => {
     window.__off();

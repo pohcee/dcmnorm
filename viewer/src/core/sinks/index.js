@@ -7,16 +7,20 @@
 // stored. The sinks here write files and ignore it: the markers inside the objects carry it.
 import { DirectorySink } from "./directory.js";
 import { DownloadSink } from "./download.js";
-import { localDrafts } from "./drafts.js";
+import { localDrafts, memoryDrafts } from "./drafts.js";
 import { safeUidSegment } from "./path.js";
 
-/** A DirectorySink when the provider has a directory handle and the window can write files, else a DownloadSink. */
-export function defaultSinkFor(provider, win = globalThis) {
+/**
+ * A DirectorySink when the provider has a directory handle and the window can write files, else a DownloadSink.
+ * persistence: "none" keeps their drafts in this page's memory (memoryDrafts), not in localStorage.
+ */
+export function defaultSinkFor(provider, win = globalThis, { persistence } = {}) {
   const canWrite = !!(win && win.FileSystemFileHandle && win.FileSystemFileHandle.prototype && win.FileSystemFileHandle.prototype.createWritable);
-  if (provider && provider.directoryHandle && canWrite) return new DirectorySink(provider.directoryHandle);
-  return new DownloadSink({ doc: win && win.document });
+  const drafts = persistence === "none" ? memoryDrafts() : undefined;
+  if (provider && provider.directoryHandle && canWrite) return new DirectorySink(provider.directoryHandle, { drafts });
+  return new DownloadSink({ doc: win && win.document, drafts });
 }
 
-globalThis.DVSinks = { DirectorySink, DownloadSink, localDrafts, defaultSinkFor, safeUidSegment };
+globalThis.DVSinks = { DirectorySink, DownloadSink, localDrafts, memoryDrafts, defaultSinkFor, safeUidSegment };
 
-export { DirectorySink, DownloadSink, localDrafts, safeUidSegment };
+export { DirectorySink, DownloadSink, localDrafts, memoryDrafts, safeUidSegment };

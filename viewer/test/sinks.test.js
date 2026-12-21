@@ -479,3 +479,27 @@ test("failure cleanup does not remove a file that became non-empty concurrently"
   assert.match(r.failed[0].error, /write failed/);
   assert.deepEqual([...h.tree()["dcmnorm-viewer/1.2.3/1.2.9.dcm"]], [9, 9]);
 });
+
+test("defaultSinkFor with persistence \"none\": drafts in this page's memory, never in localStorage", async () => {
+  const stored = memStorage();
+  const had = globalThis.localStorage;
+  globalThis.localStorage = stored;
+  try {
+    const win = { document: {}, FileSystemFileHandle: { prototype: { createWritable() {} } } };
+    for (const provider of [null, { directoryHandle: fake.fakeDirectory() }]) {
+      const sink = S.defaultSinkFor(provider, win, { persistence: "none" });
+      await sink.saveDraft("1.2.3", { v: 2, users: { "": { parts: {} } } });
+      assert.deepEqual(await sink.loadDraft("1.2.3"), { v: 2, users: { "": { parts: {} } } }, sink.kind);
+      assert.equal(sink.lastDraftMaxBytes, 0, "nothing to hand over as the page goes");
+      assert.equal(sink.draftsOutlivePage, false);
+      assert.equal(await S.defaultSinkFor(provider, win, { persistence: "none" }).loadDraft("1.2.3"), null, "each sink its own");
+    }
+    assert.equal(stored.m.size, 0);
+    assert.equal(S.defaultSinkFor(null, win).draftsOutlivePage, true);
+    await S.defaultSinkFor(null, win).saveDraft("1.2.3", { v: 2, users: {} });
+    assert.equal(stored.m.size, 1, "by default in localStorage");
+  } finally {
+    if (had === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = had;
+  }
+});

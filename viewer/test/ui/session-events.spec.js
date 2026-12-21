@@ -173,6 +173,39 @@ test("session.save() stores the open study's work, once however often it is call
   expect(await save()).toMatchObject({ saved: false, reason: "not-open" });
 });
 
+test("session.save() with a sink that only queues: what it queued is in the answer, kept, and not stored twice", async ({ page }) => {
+  await ready(page, { options: { later: true } });
+  await withSink(page);
+  await page.evaluate(() => {
+    const s = window.__s;
+    const store = s.sink.store;
+    s.sink.store = async (objects) => {
+      await store(objects);
+      return { stored: [], queued: objects.map((o) => o.sopInstanceUid), failed: [] };
+    };
+    return s.start({ sink: s.sink, stores: { identity: s.identity } });
+  });
+  await shown(page);
+  await region(page);
+  const first = await page.evaluate(() => window.__s.session.save());
+  expect(first).toMatchObject({ saved: true, stored: [], queued: [expect.stringMatching(/^[0-9.]+$/)], failed: [], skipped: [] });
+  expect(await page.evaluate(() => window.__s.session.unsaved())).toBe(false);
+  expect(await page.evaluate(() => window.__s.session.save())).toEqual({ saved: true, stored: [], queued: [], failed: [], skipped: [] });
+  expect(await page.evaluate(() => window.__s.stored.length)).toBe(1);
+});
+
+test("session.save() while allow.save is off: \"unavailable\", and the sink is given nothing", async ({ page }) => {
+  await ready(page, { options: { later: true } });
+  await withSink(page);
+  await page.evaluate(() => window.__s.start({ sink: window.__s.sink, stores: { identity: window.__s.identity }, config: { allow: { save: false } } }));
+  await shown(page);
+  const save = () => page.evaluate(() => window.__s.session.save());
+  expect(await save()).toEqual({ saved: true, stored: [], queued: [], failed: [], skipped: [] });
+  await region(page);
+  expect(await save()).toMatchObject({ saved: false, reason: "unavailable", message: expect.any(String), stored: [], queued: [], failed: [{ error: expect.any(String) }] });
+  expect(await page.evaluate(() => window.__s.stored)).toEqual([]);
+});
+
 test("session.save() without a sink: done when there is nothing, else it says that nothing can be saved", async ({ page }) => {
   await ready(page);
   await shown(page);

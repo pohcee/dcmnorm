@@ -677,7 +677,7 @@ export interface Identity {
 
 export type ProtocolScope = "builtin" | "org" | "personal";
 /** Rows x columns. */
-export type ProtocolLayout = "1x1" | "1x2" | "1x3" | "2x2" | "1x4" | "2x4" | "3x3";
+export type ProtocolLayout = "1x1" | "1x2" | "1x3" | "2x2" | "1x4" | "2x4" | "3x3" | "4x4";
 export type Plane = "axial" | "coronal" | "sagittal";
 
 /** Rules only: never UIDs, dates or patient data. `validate` (dcmnorm-viewer/hanging) checks one. */
@@ -785,6 +785,11 @@ export interface StudySink {
    * of the last moment is lost with the page.
    */
   readonly lastDraftMaxBytes?: number;
+  /**
+   * `false`: the drafts go with the page (as with mount's `persistence: "none"`), so work only in them counts as unsaved for
+   * `session.unsaved()` and leaving asks. Left out: they outlive it.
+   */
+  readonly draftsOutlivePage?: boolean;
   /**
    * What became of queued objects. May come before store() has answered, more than once, or for an object of an earlier
    * session; "stored" is the last word. Each new listener is told at once the current state of every object the host still knows for
