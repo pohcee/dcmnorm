@@ -129,6 +129,59 @@ With 4 cores the software WebGL shares those cores with the decoding.
 the movie's size, and the memory of the page's process (its workers included) before and at its most. On the same machine,
 1,200 frames of 1024x768 took 100 s at a load of 26, made 33 MB, and the page went from 701 to 1,052 MB.
 
+## MPR
+
+```sh
+node bench/mpr.mjs [--slices 400] [--size 512] [--runs 3] [--syntaxes htj2k,native] [--states cold,frames,volume] [--modes protocol,toolbar]
+BENCH_CPUS=0,1 taskset -c 0,1 node bench/mpr.mjs ...     # as on a computer with 2 cores
+```
+
+Opens a synthetic CT (`make_ct.mjs`: 400 axial slices of 512 x 512, 16-bit signed, uncompressed and HTJ2K lossless, made once
+under `$BENCH_OUT/mpr-ct`) from a host's storage (`src/testing/fake-storage.js`, the page's private file system) in the
+viewer itself (`mpr.html`, `mpr-page.js`). Mode `protocol`: a host's protocol opens it as axial, coronal and sagittal panes;
+`toolbar`: it opens as a stack and MPR is chosen on it once the layout is ready. States: `cold` (nothing prepared), `frames`
+(what the preparer plans by default: index, thumbnails, decoded frames) and `volume` (that and the series' MPR volume, plan's
+`volumes: "mpr"`). One JSON line per syntax, mode and state, the medians of the runs: `firstImageMs` (the viewer's `first-image`),
+`planesMs` (until every MPR pane draws its whole plane from the volume on the GPU; `toolbar`: from the click), `layoutReadyMs`,
+`uploadMb` (what the page gave WebGL to upload), `volumeTextures` (3D textures made), `longestTaskMs` (the longest task of the
+main thread from `study-opening` to `planesMs`; `longTaskAt` in each run lists them, ms from mount), and `steps` (when the MPR
+steps began and ended).
+
+A Ryzen 9 9950X (12 cores, no GPU: WebGL in software), 2026-12-21, medians of 3 runs, before (the stored volume read, but the
+volume uploaded in one go, every pane waiting for it whole) and after (uploaded in tasks of 20 ms from the slice looked at,
+each pane drawing as far as its slices are in, the stack's image of the axial plane shown meanwhile):
+
+| Cores | Mode | Syntax | State | First image (ms) | All planes (ms) | Longest task (ms) |
+|---|---|---|---|---|---|---|
+| 12 | protocol | HTJ2K | cold | 1755 -> 1192 | 1698 -> 1613 | 778 -> 84 |
+| 12 | protocol | HTJ2K | frames | 1211 -> 191 | 1161 -> 934 | 799 -> 81 |
+| 12 | protocol | HTJ2K | volume | 1071 -> 185 | 1021 -> 870 | 782 -> 79 |
+| 12 | protocol | uncompressed | cold | 1546 -> 1121 | 1480 -> 1500 | 743 -> 82 |
+| 12 | protocol | uncompressed | frames | 1178 -> 190 | 1131 -> 845 | 808 -> 79 |
+| 12 | protocol | uncompressed | volume | 1174 -> 180 | 1117 -> 827 | 834 -> 77 |
+| 12 | toolbar | HTJ2K | cold | 528 -> 460 | 1219 -> 984 | 764 -> 89 |
+| 12 | toolbar | HTJ2K | frames | 164 -> 165 | 953 -> 668 | 775 -> 74 |
+| 12 | toolbar | HTJ2K | volume | 164 -> 158 | 890 -> 650 | 765 -> 73 |
+| 12 | toolbar | uncompressed | cold | 440 -> 559 | 1131 -> 1200 | 740 -> 113 |
+| 12 | toolbar | uncompressed | frames | 180 -> 195 | 911 -> 717 | 783 -> 88 |
+| 12 | toolbar | uncompressed | volume | 163 -> 173 | 837 -> 733 | 770 -> 81 |
+| 2 | protocol | HTJ2K | cold | 4853 -> 3445 | 4694 -> 4926 | 1804 -> 113 |
+| 2 | protocol | HTJ2K | frames | 2705 -> 350 | 2577 -> 2691 | 1918 -> 114 |
+| 2 | protocol | HTJ2K | volume | 2541 -> 334 | 2402 -> 2406 | 1950 -> 107 |
+| 2 | protocol | uncompressed | cold | 4179 -> 2696 | 4028 -> 4195 | 1793 -> 116 |
+| 2 | protocol | uncompressed | frames | 2842 -> 349 | 2712 -> 2786 | 1936 -> 109 |
+| 2 | protocol | uncompressed | volume | 2443 -> 370 | 2310 -> 2447 | 1903 -> 112 |
+| 2 | toolbar | HTJ2K | cold | 872 -> 860 | 3821 -> 3933 | 1761 -> 165 |
+| 2 | toolbar | HTJ2K | frames | 291 -> 301 | 2210 -> 2241 | 1798 -> 114 |
+| 2 | toolbar | HTJ2K | volume | 283 -> 284 | 1971 -> 1887 | 1808 -> 100 |
+| 2 | toolbar | uncompressed | cold | 653 -> 633 | 3188 -> 3133 | 1724 -> 99 |
+| 2 | toolbar | uncompressed | frames | 312 -> 298 | 2357 -> 2250 | 1813 -> 98 |
+| 2 | toolbar | uncompressed | volume | 327 -> 309 | 1914 -> 1934 | 1794 -> 108 |
+
+One volume texture (200 MB) in every case, one upload for the three panes. The long tasks left are the viewer's own opening
+(its first 50 to 150 ms) and, at about 55 ms, the first plane draw; no task of the upload is. In software WebGL the GPU's
+work is the CPU's: on 2 cores the upload's tasks and the GPU's share them, so the planes are whole no sooner than before.
+
 ## Stages (per file, in `run.mjs`)
 
 | Stage | Measures |
