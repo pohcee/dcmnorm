@@ -19,7 +19,7 @@ import { checkVolumeBytes, checkVolumeImages } from "../core/decode/volume-textu
 import { canDecodeWith, transferSyntaxOf, valueOf } from "./can-decode.js";
 import { withFinishedSize } from "../core/decode/volume-size.js";
 import { MAX_FRAMES, THUMB_VIEWPORT, framesKey, indexKey, thumbBytes, thumbKey, volumeKey } from "./formats.js";
-import { DECODE_MS_PER_MB, frameDecodeMsPerMb, frameSlabs, isVideo, storedVolume } from "./series-assets.js";
+import { frameDecodeMsPerMb, frameSlabs, isVideo, storedVolume } from "./series-assets.js";
 
 const VC = viewerCore;
 const MIB = 1024 * 1024;
@@ -267,7 +267,8 @@ export function createPlanner(wasm, { maxVolumeBytes }) {
     checkVolumeBytes(voxels, 4, maxVolumeBytes);
     const [width, height, depth] = stored.size;
     const bytes = width * height * depth * 2;
-    const rateOf = (image) => DECODE_MS_PER_MB.get(image.metadata.TransferSyntaxUID) || READ_MS_PER_MB;
+    // Each image's decode rate as its frames are ranked (a 12-bit grey JPEG extended slice's too), else the read rate.
+    const rateOf = (image) => frameDecodeMsPerMb(image.metadata, 1) || READ_MS_PER_MB;
     const rate = images.reduce((most, image) => Math.max(most, rateOf(image)), 0);
     const grid = plan.needsDeshear ? stored.whole.reduce((n, side) => n * side) * DESHEAR_BYTES : 0;
     return [{

@@ -13,7 +13,8 @@
  *   CineClock(frame, count, fps, now)     which frame of a cine (a video or any other) is due at a time; no frame is ever
  *                                         skipped. It buffers about a second ahead before it starts and stalls when
  *                                         decoding falls behind. due(now, current, isReady, maxLead) -> the frame to draw,
- *                                         or null; buffering, waitingFor; shown, stalls, stalledMs and firstMoveAt count
+ *                                         or null; ready(isReady, maxLead): whether it would move at once; buffering,
+ *                                         waitingFor; shown, stalls, stalledMs and firstMoveAt count
  */
 (function (root, factory) {
   const api = factory();
@@ -120,6 +121,11 @@
       // On time: the next one a period later. Late (drawing took long): the clock goes on from now.
       this.nextAt = this.nextAt !== null && now - this.nextAt < this.period ? this.nextAt + this.period : now + this.period;
       return this.frame;
+    }
+
+    // Whether it would move at once: not buffering, or the frames it buffers are ready (it waits for none of them).
+    ready(isReady = () => true, maxLead = this.count - 1) {
+      return !this.buffering || this._covered(this._need(maxLead), isReady);
     }
 
     // The frame to draw at `now`, or null. `current` is the pane's own frame: when the reader moved it, playing buffers again

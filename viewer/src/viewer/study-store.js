@@ -1722,6 +1722,12 @@ class StudyStore {
   static LOSSLESS_BACKGROUND_LANE = "background";
   static LOSSLESS_IDLE_MS = 3000;
   static LOSSLESS_IDLE_POLL_MS = 500;
+  // A colour JPEG cine of a source that draws the stored image (_isCineLoop) has every frame decoded into its stack, and an
+  // echo study may hold dozens of them: the queue builds the stacks of the open one and the next ones in series order only,
+  // CINE_PREFETCH_LOOPS in all, within CINE_PREFETCH_CACHE_SHARE of the page's texture cache (_cineLoopPlan). A pane still
+  // builds the stack of any cine it opens itself.
+  static CINE_PREFETCH_LOOPS = 3;
+  static CINE_PREFETCH_CACHE_SHARE = 0.5;
   static PDF_CACHE_FRAME_INDEX = 0;
   static THUMBNAIL_CACHE_FRAME_INDEX = -1;
 
@@ -1815,6 +1821,11 @@ class StudyStore {
     this.instanceFrameFallbackProgress = new Map();
     // Slab stacks: stack cache key -> slab indices the queue has cached.
     this.stackSlabProgress = new Map();
+    // The cines playing now ({study, series, sop}, setPlaying): while one plays, nothing else is fetched or decoded ahead of
+    // time (_heldForPlayback); that cine's own work goes on.
+    this.playing = [];
+    // entry -> its _cineLoopPlan, and the last plan's signature of what it allows (_replanCineLoops).
+    this._cineLoopPlans = new WeakMap();
 
     // cacheKey -> in-flight fetch Promise, shared by EVERY caller that fetches lossless texture
     // bytes - the background queue above AND every per-pane upgrade path (mpr-controller.js's
@@ -2474,16 +2485,18 @@ class StudyStore {
 
   // True when this series will be shown from a lossless GPU texture (volume, frame stack, or a
   // multiframe instance's own stack), so lossy JPEGs only need to cover the user's surroundings
-  // until it lands. Non-GPU clients render everything server-side: full prefetch. A multiframe instance that never gets
-  // its stack (an overlay plane, a colour JPEG the source passes through: _instanceDrawnFromTexture) isn't covered: all of
-  // its frames are prefetched, so that a cine of it has them all ahead and not a window around the playhead.
+  // until it lands. Non-GPU clients render everything server-side: full prefetch. A colour JPEG multiframe instance that the
+  // source passes through never gets its stack, so it isn't covered: all of its frames are prefetched, so that a cine of it
+  // has them all ahead and not a window around the playhead. (One with an overlay plane keeps the window: each of its frames
+  // is a server render.)
   _isLosslessCovered(seriesInfo, entry = null) {
     if (typeof DV.resolveGpuRenderMode !== "function" || !DV.resolveGpuRenderMode()) return false;
     if (typeof DV.MprController !== "undefined" && DV.MprController.isSeriesEligible(seriesInfo)) return true;
     const images = getSeriesImageInstances(seriesInfo);
     if (images.length > 1) return seriesInfo.stackEligible !== false;
     if (images.length !== 1 || getFrameCountForInstance(images[0]) <= 1) return false;
-    return !entry || this._instanceDrawnFromTexture(entry, images[0]);
+    if (!entry) return true;
+    return !colourPassthrough(findInstanceMetadataInStudy(entry.metadata, images[0].seriesInstanceUID, images[0].sopInstanceUID), this.source || undefined);
   }
 
   // The (imageIndex, frameIndex) units to prefetch lossy for a lossless-covered series: a window
@@ -2511,6 +2524,7 @@ class StudyStore {
     const seriesInfo = entry.seriesList[seriesIndex];
     if (!seriesInfo) return;
     entry.selection = { ...entry.selection, seriesIndex, imageIndex, frameIndex };
+    this._replanCineLoops(entry);
     if (!this._isLosslessCovered(seriesInfo, entry)) return;
     this.enqueueSeriesForPrefetch(entry, seriesInfo, seriesIndex);
     this.reprioritizeQueue();
@@ -2744,9 +2758,12 @@ class StudyStore {
         return;
       }
       const frameCount = getFrameCountForInstance(instanceInfo);
+      // A colour JPEG cine: only one the plan takes, and only as many of its slabs as it takes.
+      const cineSlabs = this._isCineLoop(instanceInfo, metadata) ? this._cineLoopPlan(entry).allowed.get(instanceInfo.sopInstanceUID) || 0 : Infinity;
+      if (cineSlabs === 0) return;
       const slabPlan = frameCount > 1 ? this.frameStackSlabPlan(entry, "instance", instanceInfo, null) : null;
       if (slabPlan) {
-        this._pushStackSlabLosslessTasks(entry, seriesInfo, seriesIndex, imageIndex, "instance", instanceInfo, slabPlan);
+        this._pushStackSlabLosslessTasks(entry, seriesInfo, seriesIndex, imageIndex, "instance", instanceInfo, slabPlan, cineSlabs);
       } else if (frameCount > 1 && this.markInstanceStackUnavailableIfOversized(entry, instanceInfo)) {
         this._pushPerFrameLosslessTasks(entry, seriesInfo, seriesIndex, imageIndex, instanceInfo);
       } else if (frameCount > 1) {
@@ -2991,10 +3008,10 @@ class StudyStore {
 
   // A slab stack's queue tasks: one "stack-slab" task per slab, in layer order (the panes ask
   // for theirs, nearest the layer on screen, themselves), each fetched into the browser cache.
-  _pushStackSlabLosslessTasks(entry, seriesInfo, seriesIndex, imageIndex, kind, instanceInfo, plan) {
+  _pushStackSlabLosslessTasks(entry, seriesInfo, seriesIndex, imageIndex, kind, instanceInfo, plan, limit = Infinity) {
     const baseKey = this._stackSlabBaseKey(entry, kind, instanceInfo, seriesInfo);
     if (this.losslessUnavailableKeys.has(baseKey)) return;
-    for (let slab = 0; slab < plan.slabCount; slab++) {
+    for (let slab = 0; slab < Math.min(plan.slabCount, limit); slab++) {
       const range = stackSlabRange(plan, slab);
       this._pushLosslessTask(entry, seriesInfo, seriesIndex, "stack-slab", imageIndex, {
         instanceInfo: kind === "instance" ? instanceInfo : null,
@@ -3266,7 +3283,7 @@ class StudyStore {
         i -= 1;
         continue;
       }
-      if (!match(task)) continue;
+      if (this._heldForPlayback(task) || !match(task)) continue;
       this.losslessQueue.splice(i, 1);
       this.losslessQueuedKeys.delete(task.cacheKey);
       return task;
@@ -3275,7 +3292,107 @@ class StudyStore {
   }
 
   _losslessTaskRunnable(task) {
-    return !this.losslessInFlightKeys.has(task.cacheKey) && !this.losslessUnavailableKeys.has(task.cacheKey);
+    return !this.losslessInFlightKeys.has(task.cacheKey) && !this.losslessUnavailableKeys.has(task.cacheKey) && this._cineTaskAllowed(task);
+  }
+
+  // ---- Colour JPEG cines and playback ----
+
+  // A colour JPEG baseline multiframe image of a source that draws the stored image: no passthrough, so every frame is decoded
+  // into its stack (a remote source passes it through and builds none).
+  _isCineLoop(instanceInfo, metadata) {
+    if (!studySourceDrawsStoredImage(this.source) || getFrameCountForInstance(instanceInfo) <= 1 || !metadata) return false;
+    if (typeof DV.vcHasOverlayPlane === "function" && DV.vcHasOverlayPlane(metadata)) return false;
+    return typeof DV.vcColorPassthroughEligible === "function" && !!DV.vcColorPassthroughEligible(metadata);
+  }
+
+  // Which colour JPEG cines of `entry` the queue builds ahead (CINE_PREFETCH_LOOPS' doc): the open one (the selection's, or
+  // the first after it in series order) and the next ones, while their stacks fit in CINE_PREFETCH_CACHE_SHARE of the
+  // page's texture cache. -> {allowed: Map(sop -> how many of its slabs, Infinity: its whole stack), signature}.
+  _cineLoopPlan(entry) {
+    const sel = entry.selection || {};
+    const at = { series: Math.max(0, sel.seriesIndex ?? 0), image: Math.max(0, sel.imageIndex ?? 0) };
+    const cache = typeof DV.opfsVolumeCache !== "undefined" && DV.opfsVolumeCache && DV.opfsVolumeCache.maxSizeBytes > 0 ? DV.opfsVolumeCache.maxSizeBytes : 1024 * 1024 * 1024;
+    const budget = Math.floor(cache * StudyStore.CINE_PREFETCH_CACHE_SHARE);
+    const key = `${at.series}|${at.image}|${budget}|${gpuMaxStackBytes()}`;
+    const known = this._cineLoopPlans.get(entry);
+    if (known && known.key === key && known.seriesList === entry.seriesList && known.metadata === entry.metadata) return known;
+    // The study's cines, in series order: found again only when its series or metadata changed.
+    let loops = known && known.seriesList === entry.seriesList && known.metadata === entry.metadata ? known.loopList : null;
+    if (!loops) {
+      loops = [];
+      (entry.seriesList || []).forEach((seriesInfo, seriesIndex) => {
+        getSeriesImageInstances(seriesInfo).forEach((instanceInfo, imageIndex) => {
+          if (getFrameCountForInstance(instanceInfo) <= 1) return;
+          const metadata = findInstanceMetadataInStudy(entry.metadata, instanceInfo.seriesInstanceUID, instanceInfo.sopInstanceUID);
+          if (this._isCineLoop(instanceInfo, metadata)) loops.push({ seriesIndex, imageIndex, instanceInfo, metadata });
+        });
+      });
+    }
+    const open = loops.findIndex((l) => l.seriesIndex > at.series || (l.seriesIndex === at.series && l.imageIndex >= at.image));
+    const allowed = new Map();
+    let left = budget;
+    for (const loop of open < 0 ? [] : loops.slice(open, open + StudyStore.CINE_PREFETCH_LOOPS)) {
+      const frameBytes = (Number(loop.metadata.Rows) || 0) * (Number(loop.metadata.Columns) || 0) * stackColorBytesPerPixel(this.source);
+      const plan = this.frameStackSlabPlan(entry, "instance", loop.instanceInfo, null);
+      let slabs = 0;
+      if (plan) {
+        slabs = Math.max(0, Math.min(plan.slabCount, Math.floor(left / Math.max(1, plan.slabFrames * frameBytes))));
+        left -= slabs * plan.slabFrames * frameBytes;
+      } else {
+        const whole = frameBytes * getFrameCountForInstance(loop.instanceInfo);
+        if (whole <= left) {
+          slabs = Infinity;
+          left -= whole;
+        }
+      }
+      allowed.set(loop.instanceInfo.sopInstanceUID, slabs);
+    }
+    const signature = [...allowed].map(([sop, n]) => `${sop}:${n}`).join(",");
+    const result = { key, seriesList: entry.seriesList, metadata: entry.metadata, loopList: loops, loops: new Set(loops.map((l) => l.instanceInfo.sopInstanceUID)), allowed, signature };
+    this._cineLoopPlans.set(entry, result);
+    return result;
+  }
+
+  // Whether the plan still takes a queued task of a colour JPEG cine (any other task: yes). One it no longer takes leaves the
+  // queue; it is queued again when the plan takes it again (_replanCineLoops).
+  _cineTaskAllowed(task) {
+    const sop = task.instanceInfo && task.instanceInfo.sopInstanceUID;
+    if (!sop || !task.studyEntry || !studySourceDrawsStoredImage(this.source)) return true;
+    const plan = this._cineLoopPlan(task.studyEntry);
+    if (!plan.loops.has(sop)) return true;
+    const slabs = plan.allowed.get(sop) || 0;
+    return task.type === "stack-slab" ? task.slabIndex < slabs : slabs > 0;
+  }
+
+  // The selection moved: when that changes which cines are built ahead, the ones it takes now are queued.
+  _replanCineLoops(entry) {
+    if (!studySourceDrawsStoredImage(this.source) || !entry.loaded) return;
+    const before = this._cineLoopPlans.get(entry);
+    const plan = this._cineLoopPlan(entry);
+    if (!before || before.signature === plan.signature) return;
+    entry.seriesList.forEach((seriesInfo, seriesIndex) => {
+      if (getSeriesImageInstances(seriesInfo).some((image) => plan.allowed.get(image.sopInstanceUID) > 0)) this.enqueueSeriesForLosslessPrefetch(entry, seriesInfo, seriesIndex);
+    });
+    this._sortLosslessQueue();
+    this.runLosslessQueue().catch((error) => console.warn("[study-store] lossless prefetch queue failed", error && error.message ? error.message : error));
+  }
+
+  // The cines playing now (ViewportController's vcPlayback): [{study, series, sop}]. While one plays, the queues fetch and
+  // decode nothing else ahead of time, so that the workers are its; when the last one stops they go on.
+  setPlaying(playing) {
+    const was = this.playing.length > 0;
+    this.playing = (playing || []).filter((p) => p && p.sop).map(({ study, series, sop }) => ({ study, series, sop }));
+    if (!was || this.playing.length > 0 || this.headless || this.closed) return;
+    this.runQueue().catch((error) => console.warn("[study-store] prefetch queue failed", error && error.message ? error.message : error));
+    this.runLosslessQueue().catch((error) => console.warn("[study-store] lossless prefetch queue failed", error && error.message ? error.message : error));
+  }
+
+  // Whether a queued task (lossy or lossless) waits for the cines playing now to stop: anything but the work of one of them.
+  _heldForPlayback(task) {
+    if (this.playing.length === 0) return false;
+    const study = task.studyEntry ? task.studyEntry.studyInstanceUID : task.studyInstanceUID;
+    const sop = task.sopInstanceUID || (task.instanceInfo && task.instanceInfo.sopInstanceUID) || (task.ref && task.ref.sopInstanceUID);
+    return !this.playing.some((p) => p.study === study && p.sop === sop);
   }
 
   // One task on a lane. A cancelled one (task.requeue, see _runLosslessTask) goes back in the queue
@@ -3399,7 +3516,7 @@ class StudyStore {
       const task = this._takeLosslessTask(offScreen);
       if (task) return { task };
     }
-    const waiting = this.losslessQueue.some((task) => offScreen(task) && this._losslessTaskRunnable(task));
+    const waiting = this.losslessQueue.some((task) => offScreen(task) && this._losslessTaskRunnable(task) && !this._heldForPlayback(task));
     return waiting ? { waitMs: StudyStore.LOSSLESS_IDLE_POLL_MS } : null;
   }
 
@@ -3444,7 +3561,7 @@ class StudyStore {
     const paneKeys = new Set();
     let offScreenWork = false;
     for (const task of this.losslessQueue) {
-      if (!this._losslessTaskRunnable(task)) continue;
+      if (!this._losslessTaskRunnable(task) || this._heldForPlayback(task)) continue;
       const key = losslessTaskSeriesKey(task);
       if (onScreen.has(key)) paneKeys.add(key);
       else offScreenWork = true;
@@ -3751,8 +3868,14 @@ class StudyStore {
   }
 
   _dequeueTask() {
-    while (this.queue.length > 0) {
-      const task = this.queue.shift();
+    for (let i = 0; i < this.queue.length; ) {
+      const task = this.queue[i];
+      // A task that waits for the cines playing now stays queued (setPlaying runs the queue again once they stop).
+      if (this._heldForPlayback(task)) {
+        i += 1;
+        continue;
+      }
+      this.queue.splice(i, 1);
       this.queuedKeys.delete(task.cacheKey);
       if (task.type === "thumbnail" ? this.thumbnailCache.has(task.cacheKey) : this.seriesImageCache[task.cacheKey]) continue;
       if (this.inFlightKeys.has(task.cacheKey)) continue;
@@ -3811,7 +3934,8 @@ class StudyStore {
           continue;
         }
         const losslessTask = this._dequeueLosslessTask();
-        if (!losslessTask) continue;
+        // Nothing to take: what is left waits for a cine to stop (_heldForPlayback), or both queues are empty now.
+        if (!losslessTask) return;
         await this._runLosslessLaneTask(losslessTask);
       }
     };

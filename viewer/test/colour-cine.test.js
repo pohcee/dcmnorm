@@ -68,6 +68,37 @@ test("WasmSource: a colour JPEG baseline cine is a frame stack of RGBA8 layers, 
   assert.notDeepEqual(at(0, 28, 40), at(1, 28, 40));
 });
 
+test("WasmSource: a damaged frame of a colour JPEG cine is a black layer, the stack still comes, and it isn't decoded again", async (t) => {
+  const clip = F.colourClip(wasm, { frames: 6, rows: 32, cols: 48, ts: JPEG_BASELINE });
+  const source = await openClip(t, { ...clip, bytes: F.damageJpegFrame(clip.bytes, 3) });
+  const of = { studyInstanceUID: clip.study, sopInstanceUID: clip.sop };
+  assert.equal(source.frameDamage(clip.study, clip.sop), null, "nothing known before a decode");
+  const layerBytes = 48 * 32 * 4;
+  const layersOf = (stack) => Buffer.concat((stack.dataParts || [stack.dataBytes]).map((p) => Buffer.from(p.buffer, p.byteOffset, p.byteLength)));
+  // A slab of frames 2..4 (the one with the damaged frame), then the whole stack.
+  const slab = await source.wsRequest("studies.imageStackTexture", { ...of, frameStart: 2, frameCount: 3 });
+  assert.equal(slab.frameCount, 3);
+  const slabLayers = layersOf(slab);
+  const black = Buffer.alloc(layerBytes);
+  for (let i = 3; i < layerBytes; i += 4) black[i] = 255;
+  F.assertBytesEqual(slabLayers.subarray(layerBytes, 2 * layerBytes), black, "frame 3 is black");
+  assert.ok(slabLayers.subarray(0, layerBytes).some((v, i) => i % 4 !== 3 && v > 0), "frame 2 is decoded");
+  const damage = source.frameDamage(clip.study, clip.sop);
+  assert.equal(damage.damagedFrames.length, 1);
+  assert.equal(damage.damagedFrames[0].frameIndex, 3);
+  assert.ok(damage.damagedFrames[0].reason.length > 0);
+  // The whole stack: every other frame is decoded, frame 3 is black again without another decode of it.
+  const before = source.stats.decodes;
+  const stack = await source.wsRequest("studies.imageStackTexture", of);
+  assert.equal(stack.frameCount, 6);
+  F.assertBytesEqual(layersOf(stack).subarray(3 * layerBytes, 4 * layerBytes), black, "frame 3 is black in the stack");
+  assert.equal(source.stats.decodes - before, 5, "the five good frames only");
+  // A slab of the damaged frame alone, asked again (a window let it go): black, with no decode.
+  const alone = await source.wsRequest("studies.imageStackTexture", { ...of, frameStart: 3, frameCount: 1 });
+  F.assertBytesEqual(layersOf(alone), black, "frame 3 alone");
+  assert.equal(source.stats.decodes - before, 5);
+});
+
 // ---- the viewer's rule ----------------------------------------------------------------------------------------------
 
 const colourJpeg = (sop, extra = {}) => ({
@@ -124,7 +155,7 @@ test("lossy prefetch: a cine that gets its stack is covered (a window), one pass
   const far = await storeWith(DV, remote());
   assert.equal(far.store._isLosslessCovered(far.entry.seriesList[0], far.entry), false, "passed through: never a stack");
   const overlaid = await storeWith(DV, textureFirst, [colourJpeg("o", { OverlayRows: 600, PhotometricInterpretation: "MONOCHROME2", SamplesPerPixel: 1 })]);
-  assert.equal(overlaid.store._isLosslessCovered(overlaid.entry.seriesList[0], overlaid.entry), false, "an overlay plane");
+  assert.equal(overlaid.store._isLosslessCovered(overlaid.entry.seriesList[0], overlaid.entry), true, "an overlay plane: a window, as before");
   // Without the entry (as before): the multiframe rule alone.
   assert.equal(far.store._isLosslessCovered(far.entry.seriesList[0]), true);
 });
@@ -240,22 +271,23 @@ test("playback: each pane's start, stop and buffering is told, with whether any 
   assert.equal(DV.vcOnPlayback((detail) => told.push(detail)), 0);
   const a = paneOf(DV, textureFirst, colourJpeg("a")).pane;
   const b = paneOf(DV, textureFirst, colourJpeg("b", { TransferSyntaxUID: "1.2.840.10008.1.2.4.201" })).pane;
+  // a's stack is being opened: it starts buffering. b has no stack coming (each frame is drawn for itself): it doesn't.
+  a._stackUpgradeInFlightKey = a._paneStackKey("instance", a.getSelectedImageInstance());
   a.startMultiframePlayback();
   b.startMultiframePlayback();
   a.stopMultiframePlayback();
   a.stopMultiframePlayback(); // stopped already: nothing to tell
   assert.equal(DV.vcOnPlayback((detail) => told.push(detail)), 1);
-  // b's frames come: it stops buffering (told, with started still true), then again waits.
+  // b is not buffering: told nothing; then it waits (told, with started still true).
   b._showBuffering(false);
-  b._showBuffering(false); // the same: nothing to tell
   b._showBuffering(true);
+  b._showBuffering(true); // the same: nothing to tell
   b.stopMultiframePlayback();
   DV.vcOnPlayback(null);
   assert.deepEqual(JSON.parse(JSON.stringify(told)), [
     { playing: true, panes: 1, started: true, study: "1.2", series: "us", sop: "a", fps: 30, clock: true, buffering: true },
-    { playing: true, panes: 2, started: true, study: "1.2", series: "us", sop: "b", fps: 30, clock: true, buffering: true },
+    { playing: true, panes: 2, started: true, study: "1.2", series: "us", sop: "b", fps: 30, clock: true, buffering: false },
     { playing: true, panes: 1, started: false, study: "1.2", series: "us", sop: "a", buffering: false },
-    { playing: true, panes: 1, started: true, study: "1.2", series: "us", sop: "b", fps: 30, clock: true, buffering: false },
     { playing: true, panes: 1, started: true, study: "1.2", series: "us", sop: "b", fps: 30, clock: true, buffering: true },
     { playing: false, panes: 0, started: false, study: "1.2", series: "us", sop: "b", buffering: false },
   ]);
@@ -270,4 +302,79 @@ test("the session's events have \"playback\", and the package names the feature"
   assert.ok(SessionEvents.NAMES.includes("playback"));
   const source = fs.readFileSync(path.join(__dirname, "../src/index.js"), "utf8");
   assert.match(/export const FEATURES = Object\.freeze\((\[[^\]]*\])\)/.exec(source)[1], /"playback"/);
+});
+
+// ---- a study of many loops ------------------------------------------------------------------------------------------
+
+// An echo study of `loops` colour JPEG cines of one series (small frames: this is about how many are decoded), opened by
+// a WasmSource and a headless store of the viewer's context; the store counts nothing itself, the source counts decodes.
+async function manyLoops(t, { loops = 12, frames = 8, cacheBytes } = {}) {
+  const clips = Array.from({ length: loops }, (_, i) => F.colourClip(wasm, { frames, rows: 32, cols: 48, ts: JPEG_BASELINE, instance: i + 1 }));
+  const source = W.createWasmSource({
+    files: clips.map((clip) => new F.MemFile(clip.bytes, clip.path)),
+    workers: 2,
+    createWorker: () => Worker.createInProcessWorker(Worker.createDecodeHandler(F.memEnv(wasm))),
+    frameIndexCache: false,
+  });
+  t.after(() => source.close());
+  const { patients } = await source.ready;
+  source.selectPatient(patients[0].patientKey);
+  const { DV } = viewerContext();
+  if (cacheBytes) DV.opfsVolumeCache = { maxSizeBytes: cacheBytes };
+  const store = new DV.StudyStore(source, { headless: true });
+  const entry = await store.getOrLoadStudy(clips[0].study);
+  // Each multiframe image is a series part of its own: one loop each, in instance order.
+  const sops = entry.seriesList.flatMap((series) => DV.getSeriesImageInstances(series).map((image) => image.sopInstanceUID));
+  assert.equal(sops.length, loops);
+  // Which loops had frames decoded: a stack request names its instance.
+  const asked = [];
+  const { wsRequest } = source;
+  source.wsRequest = function (action, payload) {
+    if (action === "studies.imageStackTexture") asked.push(sops.indexOf(payload.sopInstanceUID));
+    return wsRequest.call(this, action, payload);
+  };
+  return { source, store, entry, sops, asked };
+}
+
+test("many colour JPEG loops: the queue builds the open one and the next two, not every loop of the study", async (t) => {
+  const { source, store, entry, asked } = await manyLoops(t);
+  store.initializeStudyPrefetchQueue(entry);
+  assert.equal(await store.drainHeadless(), true);
+  assert.deepEqual([...new Set(asked)].sort((a, b) => a - b), [0, 1, 2]);
+  assert.equal(source.stats.decodes, 3 * 8, "three loops of 8 frames, decoded once each");
+  // The reader opens loop 6: it and the two after it are queued and built, nothing before it again.
+  asked.length = 0;
+  store.slidePrefetchWindow(entry.studyInstanceUID, 6, 0, 0);
+  assert.equal(await store.drainHeadless(), true);
+  assert.deepEqual([...new Set(asked)].sort((a, b) => a - b), [6, 7, 8]);
+  assert.equal(source.stats.decodes, 6 * 8);
+  // At the last loop there is none after it.
+  asked.length = 0;
+  store.slidePrefetchWindow(entry.studyInstanceUID, 11, 0, 0);
+  await store.drainHeadless();
+  assert.deepEqual([...new Set(asked)], [11]);
+});
+
+test("many colour JPEG loops: what is built ahead stays within half of the page's texture cache", async (t) => {
+  // A loop is 8 x 48 x 32 RGBA8 = 48 KiB; half of this cache holds two and a half of them: two are built.
+  const { source, store, entry, asked } = await manyLoops(t, { cacheBytes: 5 * 48 * 1024 });
+  store.initializeStudyPrefetchQueue(entry);
+  await store.drainHeadless();
+  assert.deepEqual([...new Set(asked)].sort((a, b) => a - b), [0, 1]);
+  assert.equal(source.stats.decodes, 2 * 8);
+});
+
+test("many colour JPEG loops: while a cine plays nothing else is decoded ahead of time; its own work goes on", async (t) => {
+  const { source, store, entry, sops, asked } = await manyLoops(t);
+  store.setPlaying([{ study: entry.studyInstanceUID, series: entry.seriesList[1].seriesInstanceUID, sop: sops[1] }]);
+  store.initializeStudyPrefetchQueue(entry);
+  await store.drainHeadless();
+  assert.deepEqual(asked, [1], "the playing loop's stack only");
+  assert.equal(source.stats.decodes, 8);
+  assert.ok(store.losslessQueue.length > 0, "the others wait in the queue");
+  // It stops: the others are built.
+  store.setPlaying([]);
+  await store.drainHeadless();
+  assert.deepEqual([...new Set(asked)].sort((a, b) => a - b), [0, 1, 2]);
+  assert.equal(source.stats.decodes, 3 * 8);
 });

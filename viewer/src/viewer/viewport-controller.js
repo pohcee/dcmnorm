@@ -120,7 +120,14 @@ const vcPlayback = {
     if (!what && !was) return;
     if (what) this.playing.set(controller, what);
     else this.playing.delete(controller);
+    this._hold(controller);
     this._tell(what || was, !!what);
+  },
+  // Each study store of a pane that played or plays holds its own prefetch while any cine plays (StudyStore.setPlaying).
+  _hold(controller) {
+    const stores = new Set([controller, ...this.playing.keys()].map((c) => c && c.studyStore).filter((store) => store && typeof store.setPlaying === "function"));
+    const playing = [...this.playing.values()];
+    for (const store of stores) store.setPlaying(playing);
   },
   // A playing pane's cine began or ended waiting for decoded frames: told with started still true.
   buffer(controller, on) {
@@ -2012,7 +2019,9 @@ class ViewportController {
           this.playbackRenderInFlight = false;
         });
     }, intervalMs);
-    const buffering = !!clock && clock.buffering;
+    // Buffering from the start only when the frames it buffers aren't there already (a host is told of it).
+    const readiness = clock ? this._clockReadiness(clock, selected) : null;
+    const buffering = !!clock && !clock.ready(readiness.isReady, readiness.maxLead);
     vcPlayback.set(this, selected ? { study: selected.studyInstanceUID, series: selected.seriesInstanceUID, sop: selected.sopInstanceUID, fps, clock: !!clock, buffering } : { buffering });
     this._buffering = null;
     this._showBuffering(buffering);
@@ -2036,28 +2045,38 @@ class ViewportController {
   // The clock waits for the layers of its stack, for the whole stack while it is still being opened, and, with no stack
   // coming, for nothing (each frame is then drawn for itself and the next tick waits for that draw).
   _dueClockFrame(clock, selected) {
+    const { isReady, maxLead, renderer } = this._clockReadiness(clock, selected);
+    const next = clock.due(performance.now(), this.selectedFrameIndex, isReady, maxLead);
+    if (renderer && next === null && clock.waitingFor !== null) renderer.prioritizeStackLayer(clock.waitingFor);
+    return next;
+  }
+
+  // What the clock of `selected` waits for: {isReady(frame), maxLead, renderer (null: no stack is current)}.
+  _clockReadiness(clock, selected) {
     const renderer = this.mprController.gpuRenderer;
     const stackKey = this._paneStackKey("instance", selected);
     const inStack = renderer && renderer.stackTexture && this._stackTextureKey === stackKey;
-    if (!inStack) {
-      if (this._stackUpgradeInFlightKey === stackKey) return clock.due(performance.now(), this.selectedFrameIndex, () => false);
-      return clock.due(performance.now(), this.selectedFrameIndex);
-    }
+    if (!inStack) return { isReady: this._stackUpgradeInFlightKey === stackKey ? () => false : () => true, maxLead: clock.count - 1, renderer: null };
     const layers = renderer.stackMeta.residentLayers || clock.count;
-    const next = clock.due(performance.now(), this.selectedFrameIndex, (frame) => renderer.isStackLayerUploaded(frame), Math.floor(layers / 2));
-    if (next === null && clock.waitingFor !== null) renderer.prioritizeStackLayer(clock.waitingFor);
-    return next;
+    return { isReady: (frame) => renderer.isStackLayerUploaded(frame), maxLead: Math.floor(layers / 2), renderer };
   }
 
   _isLocalVideo(selected) {
     return typeof DVPaneVideo !== "undefined" && !!selected && DVPaneVideo.isVideo(this.source, selected.studyInstanceUID, selected.sopInstanceUID);
   }
 
-  // Says what is damaged or missing in the video on screen (nothing for anything else). Damage is found as the frames are
-  // decoded, so this is asked again with every paint.
+  // Says what is damaged or missing in the video on screen, or which frames of another multiframe image on screen could not
+  // be decoded into its stack (each is black there: the source's frameDamage). Damage is found as the frames are decoded, so
+  // this is asked again with every paint.
   updateVideoNote() {
     const selected = this._currentDisplayMode ? this.getSelectedImageInstance() : null;
-    const text = this._isLocalVideo(selected) ? DVPaneVideo.note(this.source.videoStatus(selected.studyInstanceUID, selected.sopInstanceUID), this.selectedFrameIndex) : null;
+    let text = null;
+    if (this._isLocalVideo(selected)) {
+      text = DVPaneVideo.note(this.source.videoStatus(selected.studyInstanceUID, selected.sopInstanceUID), this.selectedFrameIndex);
+    } else if (selected && typeof DVPaneVideo !== "undefined" && this.source && typeof this.source.frameDamage === "function") {
+      const damage = this.source.frameDamage(selected.studyInstanceUID, selected.sopInstanceUID);
+      if (damage) text = DVPaneVideo.note({ ...damage, incomplete: null, declaredFrames: null }, this.selectedFrameIndex);
+    }
     const el = this.$root.find(".viewer-video-note");
     if (text === this._videoNote) return; // the same text again would be read out again (role="status")
     this._videoNote = text;
@@ -5497,8 +5516,9 @@ class ViewportController {
       slabFrames: plan.slabFrames,
       slots: plan.residency === "window" ? plan.slots : null,
       // A video's slabs take long to decode, and several workers do it at once: more of them are asked for ahead.
-      // So do a cine's that plays by the clock: its frames are decoded slab by slab ahead of the playhead.
-      ...(kind === "instance" && this._cinePlaysByClock(selected) ? { maxInFlight: 4, maxHeld: 5 } : {}),
+      // So do a cine's that is opened to play by the clock (the timer is set by then: the slabs are opened after a wait):
+      // its frames are decoded slab by slab ahead of the playhead. A multiframe image opened to be scrolled keeps the few.
+      ...(kind === "instance" && (this._isLocalVideo(selected) || (this.playbackTimer && this._cinePlaysByClock(selected))) ? { maxInFlight: 4, maxHeld: 5 } : {}),
       fetchSlab: (index) => {
         if (primed && primed.index === index) {
           const response = primed.response;

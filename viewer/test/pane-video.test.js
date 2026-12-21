@@ -102,3 +102,14 @@ test("CineClock: maxLead caps how far ahead it waits for (a slab window holds on
   const clock = new V.CineClock(0, 300, 30, 0);
   assert.equal(clock.due(0, 0, (f) => f <= 8, 8), 1);
 });
+
+test("CineClock: ready says whether it would move at once, without moving", () => {
+  const clock = new V.CineClock(0, 60, 30, 0);
+  assert.equal(clock.ready((f) => f <= 10), false, "a second ahead is 30 frames");
+  assert.equal(clock.ready(() => true), true);
+  assert.equal(clock.ready((f) => f <= 4, 4), true, "maxLead 4");
+  assert.equal(clock.frame, 0);
+  assert.equal(clock.shown, 0);
+  assert.equal(clock.due(0, 0), 1);
+  assert.equal(clock.ready(() => false), true, "playing: it moves on its own time");
+});

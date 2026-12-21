@@ -612,7 +612,7 @@ interface PaneState { study?: string; series?: string; sop?: string; frame?: num
   closes, a study that is left and a session that is closed are told as stopped (the stop is the one event still told after
   `close()`). A playing pane that begins or ends waiting for decoded frames is told again with `started` true and its
   `buffering`; a host may use it to make way harder while a cine buffers. Of a study the latest is kept, so a listener that
-  comes later hears whether one plays now.
+  comes later hears whether one plays now. The viewer itself holds its own prefetch while one plays.
 - The load events carry UIDs, counts and times only, errors UIDs and counts only, never names, IDs or descriptions.
 
 ## 9. Customising

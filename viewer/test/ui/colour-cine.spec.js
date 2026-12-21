@@ -11,17 +11,22 @@ const SIZE = { rows: 96, cols: 128 };
 const FRAMES = 40;
 const pane = (page) => page.locator("#viewport-grid .viewport-pane").first();
 
-async function openCine(page, testInfo, { frames = FRAMES, stackMb, slabKb } = {}) {
+async function openCine(page, testInfo, { frames = FRAMES, stackMb, slabKb, damaged = null, holdStacks = false } = {}) {
   const F = await import(path.join(__dirname, "../fixtures.mjs"));
   const wasm = await F.loadWasm();
   const file = testInfo.outputPath("cine.dcm");
-  fs.writeFileSync(file, F.colourClip(wasm, { frames, ...SIZE, ts: "1.2.840.10008.1.2.4.50" }).bytes);
+  const clip = F.colourClip(wasm, { frames, ...SIZE, ts: "1.2.840.10008.1.2.4.50" }).bytes;
+  fs.writeFileSync(file, damaged === null ? clip : F.damageJpegFrame(clip, damaged));
   if (stackMb) await page.addInitScript((mb) => localStorage.setItem("dv-gpu-max-stack-mb", String(mb)), stackMb);
   await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
   // Every action the page asks of its source, and what the session tells of playback.
   await page.waitForFunction(() => !!globalThis.DVWasmStudySource);
-  await page.evaluate((kb) => {
+  await page.evaluate(({ kb, hold }) => {
     window.__actions = [];
+    // holdStacks: no frame stack is answered until window.__releaseStacks() (a cine then waits for its frames).
+    let release = null;
+    const held = hold ? new Promise((resolve) => (release = resolve)) : null;
+    window.__releaseStacks = () => release && release();
     const proto = DVWasmStudySource.WasmStudySource.prototype;
     const { wsRequest } = proto;
     proto.wsRequest = function (action, ...args) {
@@ -29,9 +34,10 @@ async function openCine(page, testInfo, { frames = FRAMES, stackMb, slabKb } = {
       // The series list's thumbnail (220x120) is a render of its own; the pane's are counted.
       const thumb = args[0] && args[0].viewportWidth === 220 && args[0].viewportHeight === 120;
       if (!thumb) window.__actions.push(action);
+      if (held && action === "studies.imageStackTexture") return held.then(() => wsRequest.call(this, action, ...args));
       return wsRequest.call(this, action, ...args);
     };
-  }, slabKb || 0);
+  }, { kb: slabKb || 0, hold: holdStacks });
   await openFiles(page, [file]);
   await expect(pane(page)).toHaveAttribute("data-picture", /./, { timeout: 30000 });
   await page.evaluate(() => {
@@ -120,6 +126,22 @@ test.describe("a colour JPEG cine in the local viewer", () => {
     expect((await state(page)).renders).toBe(0);
   });
 
+  test("a cine whose frames are all there already starts without buffering", async ({ page }, testInfo) => {
+    await openCine(page, testInfo);
+    // Play once until its stack is up, stop, and play again.
+    await page.locator("#btn-multiframe-play").click();
+    await expect.poll(async () => (await state(page)).stack, { timeout: 15000 }).toBe(true);
+    await page.locator("#btn-multiframe-play").click();
+    await expect.poll(() => page.evaluate(() => window.__playback.at(-1).started)).toBe(false);
+    await page.evaluate(() => (window.__playback = []));
+    await page.locator("#btn-multiframe-play").click();
+    await expect.poll(async () => (await state(page)).shown).toBeGreaterThan(3);
+    await page.locator("#btn-multiframe-play").click();
+    await expect.poll(() => page.evaluate(() => window.__playback.at(-1).started)).toBe(false);
+    const told = await page.evaluate(() => window.__playback);
+    expect(told.map((d) => [d.started, d.buffering])).toEqual([[true, false], [false, false]]);
+  });
+
   test("the session tells when a pane's cine starts and stops", async ({ page }, testInfo) => {
     await openCine(page, testInfo);
     const sop = await page.evaluate(() => DV.viewportGrid.controllers[0].getSelectedImageInstance().sopInstanceUID);
@@ -137,8 +159,11 @@ test.describe("a colour JPEG cine in the local viewer", () => {
   });
 
   test("a host hears the stop when the session closes while a cine plays, and buffering while it waits", async ({ page }, testInfo) => {
-    await openCine(page, testInfo);
+    await openCine(page, testInfo, { holdStacks: true });
     await page.locator("#btn-multiframe-play").click();
+    // Its stack isn't there yet: it waits.
+    await expect.poll(() => page.evaluate(() => window.__playback.length)).toBeGreaterThan(0);
+    await page.evaluate(() => window.__releaseStacks());
     await expect.poll(async () => (await state(page)).shown, { timeout: 15000 }).toBeGreaterThan(3);
     await page.evaluate(() => DcmnormViewer.session.close());
     await expect.poll(() => page.evaluate(() => window.__playback.at(-1))).toMatchObject({ playing: false, panes: 0, started: false, buffering: false });
@@ -146,6 +171,36 @@ test.describe("a colour JPEG cine in the local viewer", () => {
     // Play started buffering (nothing decoded ahead yet), then it moved.
     expect(told[0]).toMatchObject({ playing: true, started: true, buffering: true });
     expect(told.some((d) => d.started && d.buffering === false)).toBe(true);
+  });
+
+  test("a damaged frame is black with a note naming it, and the cine plays on past it", async ({ page }, testInfo) => {
+    // 64 KiB slabs: frame 10 is a slab of its own, which still comes, with that layer black.
+    await openCine(page, testInfo, { damaged: 10, slabKb: 64 });
+    await watchFrames(page);
+    await page.locator("#btn-multiframe-play").click();
+    // Around the loop and on past frame 10, every frame in turn.
+    await expect.poll(async () => (await state(page)).shown, { timeout: 20000 }).toBeGreaterThan(FRAMES + 5);
+    const playing = await state(page);
+    expect(playing).toMatchObject({ playing: true, clock: true, stack: true, renders: 0, skipped: 0 });
+    expect(inTurn(playing.drawn, FRAMES), `${playing.drawn}`).toBe(true);
+    await page.locator("#btn-multiframe-play").click();
+    const note = pane(page).locator(".viewer-video-note");
+    // On the damaged frame: it is black, and the note names it with why.
+    const black = await quarter(page, 10);
+    black.forEach((v) => expect(v).toBeLessThan(4));
+    await expect(note).toBeVisible();
+    await expect(note).toHaveText(/^Frame 11 is damaged and can't be shown: .+\.$/);
+    // On another frame: the picture is there and the note lists the damaged one.
+    const good = await quarter(page, 12);
+    expect(Math.max(...good)).toBeGreaterThan(20);
+    await expect(note).toHaveText("Frame 11 is damaged and can't be shown.");
+    // Remembered: playing again decodes it no more.
+    const damage = await page.evaluate(() => {
+      const c = DV.viewportGrid.controllers[0];
+      const image = c.getSelectedImageInstance();
+      return c.source.frameDamage(image.studyInstanceUID, image.sopInstanceUID);
+    });
+    expect(damage.damagedFrames.map((f) => f.frameIndex)).toEqual([10]);
   });
 
   test("a long one is read in slabs ahead of the playhead and keeps a window on the GPU; it plays and loops", async ({ page }, testInfo) => {
