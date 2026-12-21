@@ -98,9 +98,61 @@ function vcIsColorImage(metadata) {
 // reports (see classifyDisplayQuality), so serving one is exactly as honest as doing so for
 // grayscale today. Overlay presence is excluded separately by the existing vcHasOverlayPlane
 // check at every call site below, so it isn't duplicated here.
-function vcColorPassthroughEligible(metadata) {
+// `source`: the pane's study source. A source that draws the stored image (`textureFirst`: the files or a host's storage
+// are in this page, studySourceDrawsStoredImage) has no passthrough: for it a colour JPEG is decoded once, in the decode
+// workers, into the frame stack like any other colour image, and a cine of it plays from that stack by the clock. Without
+// a source the rule is the remote one.
+function vcColorPassthroughEligible(metadata, source) {
+  if (source && DV.studySourceDrawsStoredImage(source)) return false;
   return vcIsColorImage(metadata)
     && String((metadata && metadata.TransferSyntaxUID) || "").trim() === DV.JPEG_BASELINE_TRANSFER_SYNTAX_UID;
+}
+
+// The panes that play a cine now, and who is told: { playing (any pane), panes (how many), started (this pane: true, it
+// started; false, it stopped) } and the pane's study, series and sop, with fps and clock (whether it plays by the clock) when
+// it started, whenever one starts or stops (viewer-main.js makes it the session's "playback" event, so that a host
+// can make way for it: docs/viewer-host-contract.md section 8). One set for the page: the panes of every window are here.
+const vcPlayback = {
+  playing: new Map(), // controller -> what it plays
+  listener: null,
+  set(controller, what) {
+    const was = this.playing.get(controller);
+    if (!what && !was) return;
+    if (what) this.playing.set(controller, what);
+    else this.playing.delete(controller);
+    this._hold(controller);
+    this._tell(what || was, !!what);
+  },
+  // Each study store of a pane that played or plays holds its own prefetch while any cine plays (StudyStore.setPlaying).
+  _hold(controller) {
+    const stores = new Set([controller, ...this.playing.keys()].map((c) => c && c.studyStore).filter((store) => store && typeof store.setPlaying === "function"));
+    const playing = [...this.playing.values()];
+    for (const store of stores) store.setPlaying(playing);
+  },
+  // A playing pane's cine began or ended waiting for decoded frames: told with started still true.
+  buffer(controller, on) {
+    const what = this.playing.get(controller);
+    if (!what || !!what.buffering === on) return;
+    what.buffering = on;
+    this._tell(what, true);
+  },
+  _tell(what, started) {
+    const { fps, clock, buffering, ...where } = what;
+    const detail = { playing: this.playing.size > 0, panes: this.playing.size, started, ...where, ...(started ? { fps, clock } : {}), buffering: started && !!buffering };
+    if (this.listener) {
+      try {
+        this.listener(detail);
+      } catch (error) {
+        console.warn("[viewer] the playback listener failed", error);
+      }
+    }
+  },
+};
+
+// DV.vcOnPlayback(fn): fn is told of every start and stop of a pane's cine (vcPlayback); null: no one. -> the panes playing now.
+function vcOnPlayback(fn) {
+  vcPlayback.listener = typeof fn === "function" ? fn : null;
+  return vcPlayback.playing.size;
 }
 
 // A window's center or width as text: whole, with decimals for a window narrower than 1 (an image of small values).
@@ -640,7 +692,7 @@ class ViewportController {
     this.activeContainerInstanceIndex = 0;
     this.playbackTimer = null;
     this.playbackRenderInFlight = false;
-    this.playbackClock = null; // a local video's (DVPaneVideo.PlaybackClock), from its last start
+    this.playbackClock = null; // a cine's DVPaneVideo.CineClock, from its last start
     this.playbackFps = 15;
     this._resizeTimer = null;
     this._resizeObserver = null;
@@ -1130,7 +1182,7 @@ class ViewportController {
       if (this.destroyed || !now || this.mprController.active || this._freshSeriesSelection || !this.drawsStoredImageDirectly()) return;
       if (this._seriesTextureAskedFor === this._seriesTextureKey(now) || !this.studyStore.imageArrived(now, this.selectedFrameIndex)) return;
       const metadata = this.findInstanceMetadataBySop(now.seriesInstanceUID, now.sopInstanceUID);
-      if (!DV.resolveGpuRenderMode() || vcHasOverlayPlane(metadata) || vcColorPassthroughEligible(metadata)) return;
+      if (!DV.resolveGpuRenderMode() || vcHasOverlayPlane(metadata) || vcColorPassthroughEligible(metadata, this.source)) return;
       this._startSeriesTexture(now, this.selectedFrameIndex, null, null, metadata && metadata.TransferSyntaxUID);
     });
   }
@@ -1862,7 +1914,12 @@ class ViewportController {
     const isMultiframe = frameCount > 1;
     $("#multiframe-controls").toggle(isMultiframe);
     this._updateSaveMovieButton();
-    $("#multiframe-frame-label").text(`Frame ${Math.min(this.selectedFrameIndex + 1, frameCount)}/${frameCount}`);
+    // Buffering changes the label's look, not its text: a longer one would move the toolbar's controls while they are used.
+    const buffering = !!this.playbackTimer && !!this._buffering;
+    $("#multiframe-frame-label")
+      .text(`Frame ${Math.min(this.selectedFrameIndex + 1, frameCount)}/${frameCount}`)
+      .attr("data-buffering", buffering ? "" : null)
+      .attr("title", buffering ? "Buffering" : null);
     $("#btn-multiframe-play").toggleClass("active", !!this.playbackTimer);
     $("#btn-multiframe-play .glyphicon")
       .toggleClass("glyphicon-play", !this.playbackTimer)
@@ -1875,11 +1932,24 @@ class ViewportController {
     $("#multiframe-fps").prop("disabled", !isMultiframe);
   }
 
+  // "Buffering" on the pane (data-buffering), in the frame label and in the playback event while a cine waits for decoded
+  // frames.
+  _showBuffering(on) {
+    if (this._buffering === on) return;
+    this._buffering = on;
+    vcPlayback.buffer(this, on);
+    if (this.$root) this.$root.attr("data-buffering", on ? "" : null);
+    this.updateMultiframeControls();
+  }
+
   stopMultiframePlayback() {
     if (this.playbackTimer) {
       this.win.clearInterval(this.playbackTimer);
       this.playbackTimer = null;
     }
+    vcPlayback.set(this, null);
+    this._buffering = false;
+    if (this.$root) this.$root.attr("data-buffering", null);
     this.playbackRenderInFlight = false;
     if (this.mprController && this.mprController.gpuRenderer) this.mprController.gpuRenderer.setStackPlaying?.(false);
     this.updateMultiframeControls();
@@ -1898,7 +1968,7 @@ class ViewportController {
     if (!selected || !this.studyStore.imageArrived(selected)) return;
     if (this._stackTextureKey === this._paneStackKey("instance", selected)) return; // already resident/in flight
     const instanceMetadata = this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
-    const eligible = DV.resolveGpuRenderMode() && !vcHasOverlayPlane(instanceMetadata) && !vcColorPassthroughEligible(instanceMetadata);
+    const eligible = DV.resolveGpuRenderMode() && !vcHasOverlayPlane(instanceMetadata) && !vcColorPassthroughEligible(instanceMetadata, this.source);
     if (!eligible) return;
     const lossySourceSyntax = DV.lossySourceSyntax(instanceMetadata);
     const asked = this.askedWindow(selected);
@@ -1923,16 +1993,19 @@ class ViewportController {
     this.stopMultiframePlayback();
     this._triggerImmediateFrameStackUpgrade();
     const fps = this.playbackFps || 15;
-    // A local video goes by the clock and drops the frames it is late for; anything else shows every frame, however long
-    // each takes. The timer runs twice as often as the clock, so that a frame is not late by a whole tick.
+    // A cine played from its frame stack (_cinePlaysByClock: a local video too) goes by the clock (CineClock) and never
+    // skips a frame: it buffers about a second of decoded frames before it moves and stalls when decoding falls behind.
+    // Anything else shows every frame, however long each takes. The timer runs twice as often as the clock, so that a frame
+    // is not late by a whole tick.
     const selected = this.getSelectedImageInstance();
-    const clock = this._isLocalVideo(selected) ? new DVPaneVideo.PlaybackClock(this.selectedFrameIndex, frameCount, fps, performance.now()) : null;
+    const clock = this._cinePlaysByClock(selected) ? new DVPaneVideo.CineClock(this.selectedFrameIndex, frameCount, fps, performance.now()) : null;
     this.playbackClock = clock;
     if (clock && DV.resolveGpuRenderMode()) this.mprController.ensureGpuRenderer().setStackPlaying(true);
     const intervalMs = clock ? Math.max(4, 500 / fps) : Math.max(16, Math.round(1000 / fps));
     this.playbackTimer = this.win.setInterval(() => {
       if (this.playbackRenderInFlight) return;
-      const next = clock ? this._dueVideoFrame(clock, selected) : (this.selectedFrameIndex + 1) % frameCount;
+      const next = clock ? this._dueClockFrame(clock, selected) : (this.selectedFrameIndex + 1) % frameCount;
+      this._showBuffering(!!clock && clock.buffering === true && next === null);
       if (next === null) return;
       this.playbackRenderInFlight = true;
       this.selectedFrameIndex = next;
@@ -1946,30 +2019,64 @@ class ViewportController {
           this.playbackRenderInFlight = false;
         });
     }, intervalMs);
+    // Buffering from the start only when the frames it buffers aren't there already (a host is told of it).
+    const readiness = clock ? this._clockReadiness(clock, selected) : null;
+    const buffering = !!clock && !clock.ready(readiness.isReady, readiness.maxLead);
+    vcPlayback.set(this, selected ? { study: selected.studyInstanceUID, series: selected.seriesInstanceUID, sop: selected.sopInstanceUID, fps, clock: !!clock, buffering } : { buffering });
+    this._buffering = null;
+    this._showBuffering(buffering);
     this.updateMultiframeControls();
   }
 
-  // The next frame of a playing video to draw, or null. Once its stack is there only frames that are in it are drawn: one
-  // decoded for itself would take the time of a worker that is needed for those to come.
-  _dueVideoFrame(clock, selected) {
-    const renderer = this.mprController.gpuRenderer;
-    const inStack = renderer && renderer.stackTexture && this._stackTextureKey === this._paneStackKey("instance", selected);
-    if (!inStack) return clock.due(performance.now(), this.selectedFrameIndex);
-    const layers = renderer.stackMeta.residentLayers || clock.count;
-    const next = clock.due(performance.now(), this.selectedFrameIndex, (frame) => renderer.isStackLayerUploaded(frame), Math.floor(layers / 2));
-    if (next === null && clock.waitingFor !== null) renderer.prioritizeStackLayer(clock.waitingFor);
+  // Whether a cine of `selected` plays by the clock from the pane's frame stack, as a video does: a local video, and in a
+  // source that draws the stored image (`textureFirst`) on a GPU client any multiframe image whose frames go to the stack
+  // (no overlay plane: vcColorPassthroughEligible is false there, so a colour JPEG's too). Its frames are decoded once, in
+  // the decode workers, ahead of the clock.
+  _cinePlaysByClock(selected) {
+    if (!selected || typeof DVPaneVideo === "undefined") return false;
+    if (this._isLocalVideo(selected)) return true;
+    if (!this.drawsStoredImageDirectly() || !DV.resolveGpuRenderMode()) return false;
+    const metadata = this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
+    return !!metadata && !vcHasOverlayPlane(metadata) && !vcColorPassthroughEligible(metadata, this.source);
+  }
+
+  // The next frame of a cine played by the clock to draw, or null. Once its stack is there only frames that are in it are
+  // drawn: one decoded for itself would take the time of a worker that is needed for those to come.
+  // The clock waits for the layers of its stack, for the whole stack while it is still being opened, and, with no stack
+  // coming, for nothing (each frame is then drawn for itself and the next tick waits for that draw).
+  _dueClockFrame(clock, selected) {
+    const { isReady, maxLead, renderer } = this._clockReadiness(clock, selected);
+    const next = clock.due(performance.now(), this.selectedFrameIndex, isReady, maxLead);
+    if (renderer && next === null && clock.waitingFor !== null) renderer.prioritizeStackLayer(clock.waitingFor);
     return next;
+  }
+
+  // What the clock of `selected` waits for: {isReady(frame), maxLead, renderer (null: no stack is current)}.
+  _clockReadiness(clock, selected) {
+    const renderer = this.mprController.gpuRenderer;
+    const stackKey = this._paneStackKey("instance", selected);
+    const inStack = renderer && renderer.stackTexture && this._stackTextureKey === stackKey;
+    if (!inStack) return { isReady: this._stackUpgradeInFlightKey === stackKey ? () => false : () => true, maxLead: clock.count - 1, renderer: null };
+    const layers = renderer.stackMeta.residentLayers || clock.count;
+    return { isReady: (frame) => renderer.isStackLayerUploaded(frame), maxLead: Math.floor(layers / 2), renderer };
   }
 
   _isLocalVideo(selected) {
     return typeof DVPaneVideo !== "undefined" && !!selected && DVPaneVideo.isVideo(this.source, selected.studyInstanceUID, selected.sopInstanceUID);
   }
 
-  // Says what is damaged or missing in the video on screen (nothing for anything else). Damage is found as the frames are
-  // decoded, so this is asked again with every paint.
+  // Says what is damaged or missing in the video on screen, or which frames of another multiframe image on screen could not
+  // be decoded into its stack (each is black there: the source's frameDamage). Damage is found as the frames are decoded, so
+  // this is asked again with every paint.
   updateVideoNote() {
     const selected = this._currentDisplayMode ? this.getSelectedImageInstance() : null;
-    const text = this._isLocalVideo(selected) ? DVPaneVideo.note(this.source.videoStatus(selected.studyInstanceUID, selected.sopInstanceUID), this.selectedFrameIndex) : null;
+    let text = null;
+    if (this._isLocalVideo(selected)) {
+      text = DVPaneVideo.note(this.source.videoStatus(selected.studyInstanceUID, selected.sopInstanceUID), this.selectedFrameIndex);
+    } else if (selected && typeof DVPaneVideo !== "undefined" && this.source && typeof this.source.frameDamage === "function") {
+      const damage = this.source.frameDamage(selected.studyInstanceUID, selected.sopInstanceUID);
+      if (damage) text = DVPaneVideo.note({ ...damage, incomplete: null, declaredFrames: null }, this.selectedFrameIndex);
+    }
     const el = this.$root.find(".viewer-video-note");
     if (text === this._videoNote) return; // the same text again would be read out again (role="status")
     this._videoNote = text;
@@ -4544,7 +4651,7 @@ class ViewportController {
       DV.resolveGpuRenderMode() &&
       !hasOverlayOverride &&
       !vcHasOverlayPlane(instanceMetadataForGpuCheck) &&
-      !vcColorPassthroughEligible(instanceMetadataForGpuCheck);
+      !vcColorPassthroughEligible(instanceMetadataForGpuCheck, this.source);
     const lossySourceSyntax = DV.lossySourceSyntax(instanceMetadataForGpuCheck);
 
     // ?render=client: QA escape hatch - skip the server-first paint entirely and go straight to
@@ -5403,23 +5510,64 @@ class ViewportController {
     }
     if (!first) return null;
     let primed = { index: firstIndex, response: first };
+    const readsAhead = () => kind === "instance" && (this._isLocalVideo(selected) || (!!this.playbackTimer && this._cinePlaysByClock(selected)));
     const slabs = {
       isSlabStackSource: true,
       depth: plan.totalFrames,
       slabFrames: plan.slabFrames,
       slots: plan.residency === "window" ? plan.slots : null,
       // A video's slabs take long to decode, and several workers do it at once: more of them are asked for ahead.
-      ...(this._isLocalVideo(selected) && kind === "instance" ? { maxInFlight: 4, maxHeld: 5 } : {}),
+      // So do a cine's while it plays by the clock: its frames are decoded slab by slab ahead of the playhead. Asked at each
+      // step (the slab reader reads these), so a stack opened by scrolling reads more ahead once Play is pressed.
+      get maxInFlight() {
+        return readsAhead() ? 4 : undefined;
+      },
+      get maxHeld() {
+        return readsAhead() ? 5 : undefined;
+      },
       fetchSlab: (index) => {
         if (primed && primed.index === index) {
           const response = primed.response;
           primed = null;
           return Promise.resolve(response);
         }
-        return fetchSlab(index);
+        return fetchSlab(index).catch((error) => this._slabFrameByFrame(kind, selected, seriesInfo, plan, index, error));
       },
     };
     return { meta: { ...first.texture, depth: plan.totalFrames, frameStart: DV.stackSlabRange(plan, firstIndex).start }, slabs };
+  }
+
+  // A slab that failed as a whole (not refused for good, not cancelled): its frames asked for one by one, so that only a frame
+  // that fails again is black (the others' shape) and the stack stays. When none comes, or their numbers can't share one
+  // slab (another sample format or rescale), the slab's own error stands and the renderer drops the stack as before.
+  async _slabFrameByFrame(kind, selected, seriesInfo, plan, index, error) {
+    const permanent = DV.SLAB_STACK_PERMANENT_CODES.has(error && error.code) || DV.STACK_UNSUPPORTED_CODES.has(error && error.code);
+    if (!error || permanent || error.code === "CANCELLED" || error.uploadCancelled || error.rendererDisposed || !this.studyEntry) throw error;
+    const range = DV.stackSlabRange(plan, index);
+    const single = { ...plan, slabFrames: 1, slabCount: plan.totalFrames };
+    const instanceInfo = kind === "instance" ? selected : null;
+    const frames = await Promise.allSettled(Array.from({ length: range.count }, (_, i) => this.studyStore.fetchStackSlab(this.studyEntry, kind, instanceInfo, seriesInfo, single, range.start + i)));
+    const good = frames.filter((f) => f.status === "fulfilled" && f.value && f.value.texture && f.value.dataBytes).map((f) => f.value);
+    const first = good[0];
+    if (!first) throw error;
+    const same = (r) => r.texture.sampleFormat === first.texture.sampleFormat && r.dataBytes.length === first.dataBytes.length
+      && r.texture.rescaleSlope === first.texture.rescaleSlope && r.texture.rescaleIntercept === first.texture.rescaleIntercept
+      && (!r.texture.compression || r.texture.compression === "none");
+    if (!good.every(same)) throw error;
+    const layerBytes = first.dataBytes.length;
+    const dataBytes = new Uint8Array(layerBytes * range.count);
+    const perLayer = ["layerWindowCenters", "layerWindowWidths", "layerWindowFromRange", "layerInvert"];
+    const texture = { ...first.texture, depth: range.count, frameStart: range.start, incomplete: good.length < range.count || good.some((r) => r.texture.incomplete) || undefined };
+    for (const key of perLayer) if (Array.isArray(first.texture[key])) texture[key] = [];
+    frames.forEach((f, i) => {
+      const r = f.status === "fulfilled" && f.value && good.includes(f.value) ? f.value : null;
+      if (r) dataBytes.set(r.dataBytes, i * layerBytes);
+      else if (first.texture.sampleFormat === "rgba8") for (let p = i * layerBytes + 3; p < (i + 1) * layerBytes; p += 4) dataBytes[p] = 255;
+      for (const key of perLayer) if (texture[key]) texture[key].push((r || first).texture[key][0]);
+      if (r && r.texture.lossless === false) texture.lossless = false;
+    });
+    console.warn(`[viewer] frame stack slab ${range.start}+${range.count} failed whole; its frames came one by one (${range.count - good.length} black)`, error);
+    return { texture, dataBytes, frameStart: range.start };
   }
 
   _markSlabStackUnavailable(kind, selected, seriesInfo) {
@@ -6895,7 +7043,7 @@ class ViewportController {
   // windowed (rendered at the grid's window) unless it is colour; else { render: false } (studies.imageTexture) ...
   _tileSource(instance) {
     const metadata = this.findInstanceMetadataBySop(instance.seriesInstanceUID, instance.sopInstanceUID);
-    const render = !DV.resolveGpuRenderMode() || vcHasOverlayPlane(metadata) || vcColorPassthroughEligible(metadata);
+    const render = !DV.resolveGpuRenderMode() || vcHasOverlayPlane(metadata) || vcColorPassthroughEligible(metadata, this.source);
     return { render, windowed: render && !vcIsColorImage(metadata) };
   }
 
@@ -7468,6 +7616,6 @@ if (DV.studyViews) {
 }
 
 // What other files use.
-Object.assign(DV, { closeMetadataDialog, vcHasOverlayPlane, vcIsColorImage, vcColorPassthroughEligible, VC_WINDOW_LEVEL_DEFAULT_INDEX,
+Object.assign(DV, { closeMetadataDialog, vcHasOverlayPlane, vcIsColorImage, vcColorPassthroughEligible, vcOnPlayback, VC_WINDOW_LEVEL_DEFAULT_INDEX,
   VC_WINDOW_LEVEL_AUTO_INDEX, vcOrientationLabelForVector, ViewportController, copyInstanceMetadataJson });
 })((globalThis.DV = globalThis.DV || {}), globalThis.DV.$);

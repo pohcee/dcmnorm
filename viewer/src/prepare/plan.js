@@ -4,8 +4,9 @@
 //
 // Left out, because the viewer has nothing to gain from them or never asks for them:
 // - frames that take no longer to decode than a stored copy takes to read (DECODE_MS_PER_MB): uncompressed ones above
-//   all, in a deflated file too, and RLE and 8-bit JPEG;
-// - frames the viewer doesn't draw from a texture: an image with an overlay plane, a colour JPEG baseline image;
+//   all, in a deflated file too, and RLE and 8-bit JPEG, but for a colour JPEG cine (frameDecodeMsPerMb: it and 12-bit
+//   grey JPEG extended are stored);
+// - frames the viewer doesn't draw from a texture: an image with an overlay plane;
 // - the tiles of a whole slide image: the viewer reads the few it shows;
 // - videos, whole: their decoder's place in a stream is a state of one build of dcmnorm-wasm, and nothing says its size
 //   before the file is read;
@@ -18,7 +19,7 @@ import { checkVolumeBytes, checkVolumeImages } from "../core/decode/volume-textu
 import { canDecodeWith, transferSyntaxOf, valueOf } from "./can-decode.js";
 import { withFinishedSize } from "../core/decode/volume-size.js";
 import { MAX_FRAMES, THUMB_VIEWPORT, framesKey, indexKey, thumbBytes, thumbKey, volumeKey } from "./formats.js";
-import { DECODE_MS_PER_MB, frameSlabs, isVideo, storedVolume } from "./series-assets.js";
+import { frameDecodeMsPerMb, frameSlabs, isVideo, storedVolume } from "./series-assets.js";
 
 const VC = viewerCore;
 const MIB = 1024 * 1024;
@@ -106,7 +107,7 @@ function framesOf(state, metadata) {
 // The fewest bytes a frame takes in the file; 0 where nothing is known of it (deflated whole, a video).
 function leastFrameBytes(metadata) {
   const ts = metadata.TransferSyntaxUID;
-  if (DECODE_MS_PER_MB.has(ts)) return MIN_CODED_FRAME_BYTES;
+  if (frameDecodeMsPerMb(metadata) !== undefined) return MIN_CODED_FRAME_BYTES;
   if (!NATIVE.has(ts) || !hasSize(metadata)) return 0;
   const subsampled = /_42[02]/.test(String(metadata.PhotometricInterpretation));
   const samples = subsampled ? 1.5 : Number(metadata.SamplesPerPixel) || 1;
@@ -226,7 +227,7 @@ export function createPlanner(wasm, { maxVolumeBytes }) {
 
   function framesItems(image) {
     const { state, metadata } = image;
-    const rate = DECODE_MS_PER_MB.get(metadata.TransferSyntaxUID);
+    const rate = frameDecodeMsPerMb(metadata, image.frames);
     const slabs = frameSlabs(metadata, image.frames).map(({ first, count, bytes }) => ({
       key: framesKey(state.sop, first, count),
       bytes,
@@ -243,14 +244,14 @@ export function createPlanner(wasm, { maxVolumeBytes }) {
 
   function thumbItem(series, image) {
     const { state, metadata } = image;
-    const { Rows, Columns, TransferSyntaxUID } = metadata;
+    const { Rows, Columns } = metadata;
     const { width, height } = fitDimensionsToViewport(Columns, Rows, THUMB_VIEWPORT.width, THUMB_VIEWPORT.height);
     const colour = VC.isColorInstance(metadata);
     const frameBytes = Number(Rows) * Number(Columns) * (colour ? 4 : 2);
     return {
       produces: [{ key: thumbKey(series, state.sop), bytes: thumbBytes(width, height, colour) }],
       needs: [state.sop],
-      savesMs: RENDER_MS + (DECODE_MS_PER_MB.get(TransferSyntaxUID) || READ_MS_PER_MB) * (frameBytes / MIB),
+      savesMs: RENDER_MS + (frameDecodeMsPerMb(metadata) || READ_MS_PER_MB) * (frameBytes / MIB),
       memoryBytes: RENDER_MEMORY + RENDER_COPIES * frameBytes,
       from: contentOf([image]),
     };
@@ -266,7 +267,8 @@ export function createPlanner(wasm, { maxVolumeBytes }) {
     checkVolumeBytes(voxels, 4, maxVolumeBytes);
     const [width, height, depth] = stored.size;
     const bytes = width * height * depth * 2;
-    const rateOf = (image) => DECODE_MS_PER_MB.get(image.metadata.TransferSyntaxUID) || READ_MS_PER_MB;
+    // Each image's decode rate as its frames are ranked (a 12-bit grey JPEG extended slice's too), else the read rate.
+    const rateOf = (image) => frameDecodeMsPerMb(image.metadata, 1) || READ_MS_PER_MB;
     const rate = images.reduce((most, image) => Math.max(most, rateOf(image)), 0);
     const grid = plan.needsDeshear ? stored.whole.reduce((n, side) => n * side) * DESHEAR_BYTES : 0;
     return [{

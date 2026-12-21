@@ -685,9 +685,9 @@ export function clipColour(k, r, c, { rows, cols }) {
  * clipColour, or with `overlay` grey ones (the mean of the three) with one graphic overlay plane over the top left
  * quarter. No frame rate. Written native, then transcoded to `ts`. {path, bytes, kind, sop, study, series, patient}.
  */
-export function colourClip(wasm, { frames = 30, rows = 96, cols = 128, ts = "1.2.840.10008.1.2.1", overlay = false } = {}) {
+export function colourClip(wasm, { frames = 30, rows = 96, cols = 128, ts = "1.2.840.10008.1.2.1", overlay = false, instance = 1 } = {}) {
   const series = `${STUDY_CLIP}.1`;
-  const sop = `${series}.1`;
+  const sop = `${series}.${instance}`;
   const samples = overlay ? 1 : 3;
   const px = new Uint8Array(frames * rows * cols * samples);
   const bits = new Uint8Array(2 * Math.ceil((rows * cols) / 16));
@@ -703,7 +703,7 @@ export function colourClip(wasm, { frames = 30, rows = 96, cols = 128, ts = "1.2
     el(0x60000100, "US", 1), el(0x60000102, "US", 0), el(0x60003000, "OW", bits),
   ];
   const document = doc([
-    ...common({ ...ALPHA, study: STUDY_CLIP, series, sop, sopClass: "1.2.840.10008.5.1.4.1.1.3.1", modality: "US", number: 1, seriesNumber: 1, date: "20261206", description: "CLIP SYNTHETIC" }),
+    ...common({ ...ALPHA, study: STUDY_CLIP, series, sop, sopClass: "1.2.840.10008.5.1.4.1.1.3.1", modality: "US", number: instance, seriesNumber: 1, date: "20261206", description: "CLIP SYNTHETIC" }),
     el(0x00280002, "US", samples),
     el(0x00280004, "CS", overlay ? "MONOCHROME2" : "RGB"),
     ...(overlay ? [] : [el(0x00280006, "US", 0)]),
@@ -719,7 +719,31 @@ export function colourClip(wasm, { frames = 30, rows = 96, cols = 128, ts = "1.2
   ]);
   const native = wasm.datasetWrite(document, {});
   const bytes = ts === "1.2.840.10008.1.2.1" ? native : wasm.transcode(native, ts);
-  return { path: "CLIP/I1", bytes, kind: "dicom", sop, study: STUDY_CLIP, series, patient: "A" };
+  return { path: `CLIP/I${instance}`, bytes, kind: "dicom", sop, study: STUDY_CLIP, series, patient: "A" };
+}
+
+/**
+ * A copy of encapsulated DICOM `bytes` (one fragment per frame) whose frame `k` is no JPEG any more: the markers after its
+ * SOI are overwritten, its length kept, so the file and its frame index still read.
+ */
+export function damageJpegFrame(bytes, k) {
+  const out = Uint8Array.from(bytes);
+  const items = [];
+  for (let i = out.length - 8; i >= 0 && items.length === 0; i -= 1) {
+    // The Pixel Data element (7FE0,0010) OB with undefined length.
+    if (out[i] === 0xe0 && out[i + 1] === 0x7f && out[i + 2] === 0x10 && out[i + 3] === 0x00 && out[i + 4] === 0x4f && out[i + 5] === 0x42) {
+      let at = i + 12;
+      while (at + 8 <= out.length && out[at] === 0xfe && out[at + 1] === 0xff && out[at + 2] === 0x00 && out[at + 3] === 0xe0) {
+        const length = out[at + 4] | (out[at + 5] << 8) | (out[at + 6] << 16) | (out[at + 7] << 24);
+        items.push({ at: at + 8, length });
+        at += 8 + length;
+      }
+    }
+  }
+  const item = items[k + 1]; // the first item is the offset table
+  if (!item || out[item.at] !== 0xff || out[item.at + 1] !== 0xd8) throw new Error(`no JPEG fragment for frame ${k}`);
+  out.fill(0x11, item.at + 2, item.at + Math.min(item.length, 64));
+  return out;
 }
 
 /**

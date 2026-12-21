@@ -22,6 +22,7 @@ async function studies() {
     "signed and unsigned images": { files: htj2k(F.mixedSlopeStack(wasm, { signed: [false, true] })), images: 2 },
     "a tilted volume": { files: [F.enhancedVolume(wasm, { ...shape, tilt: 20 }).bytes], images: 2, volume: true },
     "a colour clip": { files: [F.colourClip(wasm, { frames: 3, rows: 32, cols: 40, ts: HTJ2K }).bytes], images: 3 },
+    "a colour JPEG baseline cine": { files: [F.colourClip(wasm, { frames: 4, rows: 32, cols: 48, ts: "1.2.840.10008.1.2.4.50" }).bytes], images: 4 },
   };
   for (const one of Object.values(made)) {
     one.objects = one.files.map((bytes) => {
@@ -89,7 +90,8 @@ async function screens(page, { images, volume }) {
     }, { timeout: 15000, intervals: [250] }).toBe(true);
     shots[name] = last;
   };
-  await expect(page.locator("#viewer .viewport-pane").first()).toHaveAttribute("data-picture", /^(full|reduced)$/, { timeout: 30000 });
+  // A lossy file's stored image (JPEG baseline) is "compressed": what the file has, all of it.
+  await expect(page.locator("#viewer .viewport-pane").first()).toHaveAttribute("data-picture", /^(full|reduced|compressed)$/, { timeout: 30000 });
   await take("image 1");
   for (let i = 2; i <= images; i += 1) {
     await page.evaluate(() => window.__s.scroll());
@@ -107,7 +109,7 @@ async function screens(page, { images, volume }) {
   return shots;
 }
 
-const NAMES = ["a grey stack", "a multi-frame object with a rescale for each frame", "a window for each frame", "signed and unsigned images", "a tilted volume", "a colour clip"];
+const NAMES = ["a grey stack", "a multi-frame object with a rescale for each frame", "a window for each frame", "signed and unsigned images", "a tilted volume", "a colour clip", "a colour JPEG baseline cine"];
 for (const name of NAMES) {
   test(`${name}: the same on the screen prepared and not, and no decode call when it is`, async ({ page }) => {
     test.setTimeout(120000);

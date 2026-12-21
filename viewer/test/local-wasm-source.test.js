@@ -1065,9 +1065,12 @@ test("a stale span is re-indexed once", async () => {
   assert.deepEqual(Array.from(instance.frameIndex.spans), Array.from(good.spans));
   await cache.idle();
   assert.equal((await cache.get(key)).method, "scan", "the cache entry is replaced");
-  // Once per file: a span gone stale again is not re-indexed a second time.
+  // Once per file: a span gone stale again is not re-indexed a second time. The frame of this multiframe image is then
+  // damaged: black, and said (frameDamage).
   instance.frameIndex = shifted(instance.frameIndex);
-  await assert.rejects(source.wsRequest("studies.imageTexture", { ...MR, frameIndex: 2 }), { code: "FRAME_SPAN_INVALID" });
+  const black = await source.wsRequest("studies.imageTexture", { ...MR, frameIndex: 2 });
+  assert.ok(Buffer.from(black.dataBytes).every((v) => v === 0));
+  assert.deepEqual(source.frameDamage(MR.studyInstanceUID, MR.sopInstanceUID).damagedFrames.map((f) => f.frameIndex), [2]);
   assert.equal(headers().length, before + 1);
   source.close();
 });
@@ -1502,8 +1505,9 @@ test("studies.wsiTile applies the optical path's ICC profile exactly once: it eq
   const want = Worker.toTextureResponse(wasm.exportFrameTextureRgb(bytes, { frameIndex: 0, compression: "none" }));
   assert.deepEqual(tile.texture, want.texture);
   F.assertBytesEqual(tile.dataBytes, want.dataBytes, "wsiTile vs exportFrameTextureRgb");
-  // (studies.imageTexture refuses this JPEG colour slide for the passthrough route; wsiTile has no such refusal.)
-  await assert.rejects(source.wsRequest("studies.imageTexture", { studyInstanceUID: study.studyUid, sopInstanceUID: sop, frameIndex: 0 }), { code: "COLOR_PASSTHROUGH_ELIGIBLE" });
+  // studies.imageTexture of the same frame (this source has no colour JPEG passthrough): the same bytes, the profile once.
+  const texture = await source.wsRequest("studies.imageTexture", { studyInstanceUID: study.studyUid, sopInstanceUID: sop, frameIndex: 0 });
+  F.assertBytesEqual(texture.dataBytes, tile.dataBytes, "imageTexture vs wsiTile");
   // The profile does something here (else equality proves nothing): the frame with icc "ignore" is another picture, and a second
   // pass of the profile over the applied one would be a third.
   const ignored = (await frameHandler().handle("frame", frameJob(bytes, 0, { icc: "ignore" }).msg)).result;

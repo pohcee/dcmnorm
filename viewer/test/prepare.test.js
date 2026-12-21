@@ -152,11 +152,20 @@ test("uncompressed frames are not planned, nor what decodes as fast as it reads"
   for (const ts of ["1.2.840.10008.1.2", "1.2.840.10008.1.2.1.98", DEFLATED, "1.2.840.10008.1.2.8.1"]) {
     assert.equal(planned(transcoded(multi, ts)), 0, ts);
   }
-  for (const name of ["mr_rle.dcm", "sc_jpeg_baseline.dcm", "jpeg_extended_12bit.dcm"]) {
+  for (const name of ["mr_rle.dcm", "sc_jpeg_baseline.dcm"]) {
     assert.equal(planned({ bytes: F.repoFile(name) }), 0, name);
   }
   for (const ts of [HTJ2K, J2K, JPEG_LS]) assert.equal(planned(transcoded(multi, ts)), 1, ts);
   assert.equal(planned({ bytes: F.repoFile("sc_jpeg_lossless.dcm") }), 1);
+  // 12-bit grey JPEG extended, a still and a multi-frame (encoded by another toolkit: dcmnorm doesn't encode it).
+  assert.equal(planned({ bytes: F.repoFile("jpeg_extended_12bit.dcm") }), 1);
+  assert.equal(planned({ bytes: F.repoFile("ct_jpeg_extended_12bit_3f.dcm") }), 1);
+  // An 8-bit colour JPEG cine (an ultrasound loop): its frames as the stack's RGBA8 layers. A still (sc_jpeg_baseline above)
+  // and grey 8-bit JPEG are not stored.
+  for (const ts of ["1.2.840.10008.1.2.4.50"]) {
+    assert.equal(planned(F.colourClip(wasm, { frames: 4, rows: 32, cols: 48, ts })), 1, `colour cine ${ts}`);
+    assert.equal(planned(transcoded(multi, ts)), 0, `grey ${ts}`);
+  }
   // What the viewer doesn't draw from a texture, or not all at once.
   const overlaid = F.colourClip(wasm, { frames: 3, rows: 16, cols: 16, overlay: true, ts: HTJ2K });
   assert.equal(planned(overlaid), 0, "an overlay plane");
@@ -266,7 +275,7 @@ function frameFiles() {
   out.push(["per-frame rescale", F.enhancedVolume(wasm, { ...enhanced, ts: HTJ2K, slopes: [1, 2] }).bytes]);
   out.push(["per-frame window", F.perFrameWindows(wasm, { frames: 5, rows: 8, cols: 16, ts: HTJ2K }).bytes]);
   out.push(["no window", F.perFrameWindows(wasm, { frames: 5, rows: 8, cols: 16, ts: HTJ2K, windows: false }).bytes]);
-  const names = ["sc_jpeg_lossless", "dx2", "wsi_ybr", "mr_jpegls_lossless", "modality_lut_sequence", "ct"];
+  const names = ["sc_jpeg_lossless", "dx2", "wsi_ybr", "mr_jpegls_lossless", "modality_lut_sequence", "ct", "jpeg_extended_12bit", "ct_jpeg_extended_12bit_3f"];
   for (const name of names) out.push([name, F.repoFile(`${name}.dcm`)]);
   return out;
 }
@@ -305,7 +314,7 @@ test("frames: the samples and the texture of the file's own decode, byte for byt
     }
   }
   assert.deepEqual([...routes].sort(), ["legacy", "prepared"]);
-  for (const n of [201, 90, 80, 203, 91, 81, 70]) assert.ok(seen.has(`1.2.840.10008.1.2.4.${n}`), String(n));
+  for (const n of [201, 90, 80, 203, 91, 81, 70, 50, 51]) assert.ok(seen.has(`1.2.840.10008.1.2.4.${n}`), String(n));
 });
 
 // An instance of `frames` HTJ2K frames of 1024x1024 (2 MiB each: 8 to a slab), and a worker that gives blank ones.

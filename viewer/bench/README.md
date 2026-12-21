@@ -57,7 +57,7 @@ node bench/frame-node.mjs --dump out/ app/vendor/dcmnorm-wasm $BENCH_DATA/tomo/t
 
 simd128 bundle (`bindings/wasm/build.sh --simd`, spec section 7.6): not shipped: HTJ2K 78.7 -> 56.0 ms
 (-28.9%), JPEG-LS 122.9 -> 120.8 ms (-1.7%, the rule needs -20% on both), outputs byte-identical, gzipped
-.wasm +0.5% (claude-dev, `results/2026-12-13-phase3-simd.json`).
+.wasm +0.5% (the 12-core test machine below, `results/2026-12-13-phase3-simd.json`).
 
 `--smoke` uses only `test/files/wsi.dcm` and `test/files/ct.dcm`, skips cache eviction, OPFS and the
 warm pipelines, and exits non-zero unless every stage returns finite numbers and each dataset has
@@ -106,11 +106,12 @@ taskset -c 0-3 node bench/video.mjs clip.dcm --cores 4    # as on a computer wit
 ```
 
 Opens each file in the viewer itself and plays it from the first frame, with nothing decoded yet: at its own rate, then at
-120 fps. One JSON line per file: the frames shown per second and dropped, the longest time without a new picture, the decode
+120 fps. One JSON line per file: the frames shown per second, dropped (none since playing stalls instead of dropping) and the
+stalls (how many, and how long in all), the longest time without a new picture, the decode
 workers alive (`workers`) and how many of them were busy on average (`workersBusy`), the decoding time per frame and the JS
 heap. Videos to play are made locally; none is in the repository beyond the small test clips.
 
-claude-dev (Ryzen 9 9950X, 12 cores, no GPU: WebGL in software; 2026-12-15, MPEG-2 at 30 fps, about 10 Mbit/s at 1024x768).
+A 12-core test machine (Ryzen 9 9950X, no GPU: WebGL in software; 2026-12-15, MPEG-2 at 30 fps, about 10 Mbit/s at 1024x768).
 The machine was shared, with a load of 12 to 35, hence the ranges:
 
 | | Shown, 8 workers | Workers busy | Decoding per frame | Shown, 4 cores (2 workers) |
@@ -123,11 +124,58 @@ H.264 (High Profile by x264 with B-frames and open groups of 30 pictures, 300 fr
 29.9 fps shown in each of three runs, 0.6-0.7 workers busy, 16-17 ms a frame, and 29.9 with two workers; 1920x1080 at
 27 Mbit/s 26.2 fps in one run, 36 ms a frame.
 
-With 4 cores the software WebGL shares those cores with the decoding.
+With 4 cores the software WebGL shares those cores with the decoding. These were measured while playing still dropped the
+frames it was late for; now it waits for them, so where decoding is slower than the rate the shown rate is decoding's and the
+difference is stalls.
 
 `node bench/movie.mjs clip.dcm ...` saves each file's movie through the Save Movie dialog. One JSON line per file: the time,
 the movie's size, and the memory of the page's process (its workers included) before and at its most. On the same machine,
 1,200 frames of 1024x768 took 100 s at a load of 26, made 33 MB, and the page went from 701 to 1,052 MB.
+
+## Cine
+
+```sh
+mkdir -p $BENCH_DATA/cine
+node bench/make_cine.mjs $BENCH_DATA/cine/us_jpeg.dcm            # 150 frames of 800x600 colour JPEG baseline at 30 fps
+node bench/cine.mjs $BENCH_DATA/cine/us_jpeg.dcm [--seconds 12] [--opens 2] [--cores n] [--gpu]
+taskset -c 0,1 node bench/cine.mjs $BENCH_DATA/cine/us_jpeg.dcm --cores 2   # as on a computer with 2 cores
+```
+
+`make_cine.mjs` writes a synthetic ultrasound-like loop (speckle in a fan, a moving arc and a colour box; 22 MB as YBR_FULL_422
+JPEG baseline). `cine.mjs` opens a file in the viewer itself in one browser profile `--opens` times (the first is cold, the next
+ones have its frame index), presses Play as soon as the first frame is drawn, and records every new frame drawn. One JSON line
+per open: `openMs`, `firstMoveMs` (from Play until the next frame is drawn: buffering included), `firstPassFps` (frames drawn
+per second from Play until the playhead first comes round to where it started), `firstPassSkipped` (frames of that pass never
+drawn; `firstPassComplete` false when it didn't come round before the end), `stalls` and `stalledMs` (times, and how long in all, playing waited for a frame after it had started), `reach90Ms` (from Play until a second holds 90 % of the nominal
+rate; 1000 is the earliest it can be), `steadyFps` (the last half of the recording), `longestGapMs`, and whether it played from
+the frame stack (`stack`) by the clock (`clock`).
+
+History, superseded by the second table below (the clock no longer skips frames): a Ryzen 9 9950X (12 cores, no GPU: WebGL
+in software), 2026-12-21, the file above at 30 fps, medians of the cold and second open. "Before" is v0.34.0, where a colour JPEG baseline image is rendered frame by frame (decoded, windowed, encoded to JPEG
+again and decoded by the page) with a window of 24 frames prefetched; "after" plays it from the frame stack by the clock:
+
+| | First pass, fps | Skipped | Reaches 90 % | Steady, fps | Opening |
+|---|---|---|---|---|---|
+| 2 cores (`taskset -c 0,1 --cores 2`), before | 17.1 | 0 | 9.4 s | 24.3-25.2 | 395 ms |
+| 2 cores, after | 28.3-28.7 | 6-8 | 1.1 s | 30.2 | 350 ms |
+| 2 cores, the page told it has 12 (`--cores 12`), before | 27.5-28.2 | 0 | 1.0-1.5 s | 30.3 | 900 ms |
+| 2 cores, told 12, after | 28.1-28.5 | 7-9 | 1.2 s | 30.2 | 590-660 ms |
+| 12 cores, before | 30.1-30.3 | 0 | 1.0 s | 30.3 | 260-330 ms |
+| 12 cores, after | 29.5 | 2 | 1.0 s | 30.2 | 175-220 ms |
+
+The frames skipped after are those of the first second, while the first slabs are decoded; before, a frame that came late
+held the next ones back instead (no frame is dropped, but the loop slows down: 17 fps on 2 cores, for good on a slower one).
+
+Since then the clock of a cine that isn't a video never skips a frame: it buffers about a second of decoded frames on Play and
+stalls, rather than drops, when decoding falls behind. The same machine and file, three opens on 2 cores, two otherwise:
+
+| | Play to first move | First pass, fps (from Play) | Skipped | Stalls | Reaches 90 % | Steady, fps | Opening |
+|---|---|---|---|---|---|---|---|
+| 2 cores (`--cores 2`) | 418-431 ms | 27.6-27.8 | 0 | 0 | 1.3 s | 30.0-30.2 | 345-391 ms |
+| 2 cores, told 12 | 384-416 ms | 27.2-27.7 | 0 | 0 | 1.3-1.5 s | 30.0-30.2 | 653-669 ms |
+| 12 cores | 178-208 ms | 29.0-29.1 | 0 | 0 | 1.0-1.1 s | 30.0-30.2 | 198-231 ms |
+
+The first pass counts the buffering: 150 frames in 5.4 s on 2 cores, of which 0.4 s is the wait before the first move.
 
 ## Stages (per file, in `run.mjs`)
 
@@ -203,13 +251,13 @@ immediately without eviction.
 Recorded 2026-12-13: `results/2026-12-13-phase3.json` (`run.mjs`) and `results/2026-12-13-phase3-gates.txt` (`gates.mjs
 --baseline results/2026-12-11-full.json`).
 
-**Machine: claude-dev, not the reference laptop.** A VM with 12 of the 16 cores of an AMD Ryzen 9 9950X (lscpu model
+**Machine: a 12-core test machine, not the reference laptop.** A VM with 12 of the 16 cores of an AMD Ryzen 9 9950X (lscpu model
 name) and 24 GB, Linux, Node v22.24.0, headless Chromium with no GPU: WebGL is ANGLE on SwiftShader (software). The
 section 3 values (and the 2026-12-11 baseline) are the reference laptop's (Intel Meteor Lake, Mesa GPU), so the verdicts
 below are read against section 3 with that caveat: decode-bound numbers compare fairly, upload-bound ones (G5) carry
 the software GL. The owner may re-run on the laptop (`BENCH_MACHINE="reference laptop" node bench/run.mjs ...`).
 
-| Gate | Dataset, measure | Section 3 | Gate | Measured (claude-dev) | Verdict |
+| Gate | Dataset, measure | Section 3 | Gate | Measured (test machine) | Verdict |
 |---|---|---|---|---|---|
 | G1 | `tomo_htj2k.dcm` `decode_framedecoder.mean` | 333 ms | <= 120 ms | 70.8 ms | PASS |
 | G2 | `tomo_jls.dcm` `decode_framedecoder.mean` | 358 ms | <= 120 ms | 125 ms | FAIL (recorded, not blocking) |
@@ -250,5 +298,5 @@ Decisions this phase's numbers rest on:
   213 -> 200 ms (about 190 ms), gzipped .wasm +9% (rule: <= 115%), on the reference laptop under load
   (`results/2026-12-12-phase3-codec.json`). The JPEG-LS lookup table is kept for <= 8-bit data.
 - **Task 11 (simd128 bundle):** not shipped: HTJ2K 78.7 -> 56.0 ms (-28.9%), JPEG-LS 122.9 -> 120.8 ms (-1.7%); the
-  rule needs -20% on both (claude-dev, `results/2026-12-13-phase3-simd.json`).
+  rule needs -20% on both (the test machine, `results/2026-12-13-phase3-simd.json`).
 

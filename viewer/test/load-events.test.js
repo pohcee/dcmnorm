@@ -216,6 +216,22 @@ test("who listens late hears what has been, in order, and not a change that is o
   assert.equal(got.length, 2);
 });
 
+test("close(): of what is still queued only a cine's stop is told, so a host hears playing: false when the session closes", async () => {
+  const events = new SessionEvents();
+  const got = [];
+  events.on("playback", (detail) => got.push(detail.playing));
+  events.on("study-changed", () => got.push("changed"));
+  events.emit("playback", { study: "1", playing: true, panes: 1, started: true }, { keep: true });
+  events.emit("study-changed", { study: "1", added: 1, replaced: 0 });
+  events.emit("playback", { study: "1", playing: false, panes: 0, started: false }, { keep: true });
+  events.close();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(got, [false]);
+  events.emit("playback", { study: "1", playing: true, panes: 1, started: true });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(got, [false], "nothing after close");
+});
+
 test("told(): the listeners have had everything until then; forgetAll(): the next study's listeners hear nothing of the last", async () => {
   const events = new SessionEvents();
   const got = [];

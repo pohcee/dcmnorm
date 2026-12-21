@@ -99,7 +99,10 @@ class MemoryCacheManager {
     return value ? { dataBytes: value.dataBytes, meta: value.meta, fromCache: true } : null;
   }
 
+  // A texture with a layer that couldn't be decoded this time (meta.incomplete: black for a passing reason) is not kept, so
+  // that it is asked for again.
   setEntry(cacheKey, dataBytes, meta, options = {}) {
+    if (meta && meta.incomplete) return Promise.resolve();
     if (dataBytes instanceof Uint8Array && dataBytes.length) this._write(cacheKey, { dataBytes, meta }, dataBytes.length, !!options.overwrite);
     return Promise.resolve();
   }

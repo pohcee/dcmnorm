@@ -2643,6 +2643,14 @@
 .dv-viewer:not(#_) .multiframe-controls { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .dv-viewer:not(#_) .multiframe-fps-input { width: 70px; height: 36px; padding: 4px 6px; border: 1px solid var(--border-color); border-radius: 4px; background: var(--bg-darker); color: var(--text-light); font-size: 14px; }
 .dv-viewer:not(#_) .multiframe-frame-label { font-size: 13px; color: var(--text-muted); min-width: 90px; text-align: right; }
+.dv-viewer:not(#_) .multiframe-frame-label[data-buffering] { animation: dv-frame-buffering 1s ease-in-out infinite alternate; }
+@keyframes dv-frame-buffering {
+  from { opacity: 1; }
+  to { opacity: 0.35; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dv-viewer:not(#_) .multiframe-frame-label[data-buffering] { animation: none; opacity: 0.5; }
+}
 .dv-viewer:not(#_) .viewer-tool-settings { border-bottom: 1px solid var(--border-color); background: var(--navbar-bg); display: none; position: absolute; top: 0; left: 0; right: 0; z-index: 20; padding: 8px 10px; gap: 10px; flex-wrap: wrap; align-items: center; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); }
 .dv-viewer:not(#_) .viewer-tool-settings.visible { display: flex; }
 .dv-viewer:not(#_) .viewer-tool-panel { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 240px; color: var(--text-light); font-size: 14px; }

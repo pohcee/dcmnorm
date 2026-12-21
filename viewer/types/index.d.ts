@@ -26,7 +26,7 @@ export const CONTRACT: string;
 /** What an optional part of the contract is called in `FEATURES` (docs/viewer-host-contract.md "Versions"). */
 export type Feature =
   | "draft-base" | "kept-fusion" | "shown-values" | "pane-state" | "annotation-links" | "work-events" | "start-screen" | "disc"
-  | "save" | "document-titles" | "layout-4x4" | "persistence";
+  | "save" | "document-titles" | "layout-4x4" | "persistence" | "playback";
 
 /** The optional parts this viewer has. A viewer from before this list has none of them, and no `FEATURES`. */
 export const FEATURES: readonly Feature[];
@@ -77,6 +77,24 @@ export interface MountOptions {
   wholeReadMaxBytes?: number;
 }
 
+/** The session's "playback" event. */
+export interface PlaybackEvent {
+  /** Whether a pane, of any window, plays a cine now. */
+  playing: boolean;
+  /** How many panes play one. */
+  panes: number;
+  /** The pane this is about: true, it started; false, it stopped. */
+  started: boolean;
+  study?: string;
+  series?: string;
+  sop?: string;
+  /** Of a pane that started: the rate it plays at, and whether it goes by the clock (buffering, never skipping a frame). */
+  fps?: number;
+  clock?: boolean;
+  /** Whether the pane waits for decoded frames now (before it moves, or stalled); told again, `started` true, when it changes. */
+  buffering: boolean;
+}
+
 export interface ViewerSession {
   /** "1.1". */
   readonly contract: string;
@@ -101,6 +119,12 @@ export interface ViewerSession {
   on<Name extends keyof WorkEventMap>(event: Name, listener: (event: WorkEventMap[Name]) => void | Promise<void>): () => void;
   /** What is on the screens is another now, at most ten times a second. -> takes the listener off. */
   on(event: "layout-changed", listener: (state: LayoutState) => void): () => void;
+  /**
+   * A pane's cine started or stopped (feature "playback"): a host may make way for it (fewer workers of its own while
+   * `playing`). The latest of each study is kept: a listener that comes later hears whether one plays now. -> takes the
+   * listener off.
+   */
+  on(event: "playback", listener: (event: PlaybackEvent) => void): () => void;
   /** `set` and `applyProtocol` wait for a study that is being opened, and answer with what was applied. */
   readonly layout: {
     get(): LayoutState;

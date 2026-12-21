@@ -166,7 +166,7 @@
       return read(canvas);
     };
 
-    if (DV.vcHasOverlayPlane(metadata) || DV.vcColorPassthroughEligible(metadata) || typeof DV.GpuVolumeRenderer === "undefined" || !DV.resolveGpuRenderMode()) { // eslint-disable-line no-undef
+    if (DV.vcHasOverlayPlane(metadata) || DV.vcColorPassthroughEligible(metadata, source) || typeof DV.GpuVolumeRenderer === "undefined" || !DV.resolveGpuRenderMode()) { // eslint-disable-line no-undef
       const shown = overlay === -1 ? { showOverlays: false } : overlay != null ? { overlayIndex: overlay } : {};
       return {
         count,
