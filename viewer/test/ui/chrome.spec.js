@@ -1,8 +1,8 @@
 const { test, expect } = require("./fixtures");
 const { hostPage, expectImage } = require("./host-page");
 
-// mount's `chrome: "compact"` (no top bar: its controls are at the end of the toolbar's row), the status bar that takes no
-// room while it says nothing, and the host's slot in it (session.statusSlot()). docs/viewer-host-contract.md section 2.
+// mount's `chrome: "compact"` (no top bar: its controls are at the end of the toolbar's row), the status bar that is
+// always one thin row, and the host's slot in it (session.statusSlot()). docs/viewer-host-contract.md section 2.
 
 const box = (page, selector) => page.locator(`#viewer ${selector}`).first().boundingBox();
 const shellHeight = async (page) => (await box(page, ".viewer-card-viewport")).height;
@@ -17,6 +17,36 @@ async function openHosted(page, options = {}) {
 }
 
 test.describe("compact chrome", () => {
+  // Nothing open yet: the start screen is under the row, and Help and Open... on it are there to use.
+  for (const width of [1280, 760]) {
+    test(`the start screen leaves the toolbar's row free at ${width} px: Help and Open... can be used`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 800 });
+      await hostPage(page);
+      await page.evaluate(async () => {
+        const { mount } = await import(window.__host.module);
+        window.__host.session = await mount(document.getElementById("viewer"), { chrome: "compact" });
+      });
+      const start = page.locator("#viewer #local-start");
+      await expect(start).toBeVisible();
+      const row = await box(page, "#patient-info-bar");
+      await expect.poll(async () => (await start.boundingBox()).y).toBeGreaterThanOrEqual(row.y + row.height - 1);
+      // What is at the middle of each control that shows is the control itself, not the start screen. Help always shows;
+      // Open... once files were opened (the start screen comes back over a study that could not be opened).
+      await expect(page.locator("#viewer #local-help-link")).toBeVisible();
+      const reachable = () => page.evaluate(() => ["local-help-link", "local-btn-open"].map((one) => {
+        const el = document.querySelector(`#viewer #${one}`);
+        if (!el.checkVisibility()) return `${one} hidden`;
+        const r = el.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return `${one} ${!!hit && el.contains(hit) ? "reachable" : "covered"}`;
+      }));
+      expect(await reachable()).toEqual(["local-help-link reachable", "local-btn-open hidden"]);
+      await page.evaluate(() => document.querySelector("#viewer #local-btn-open").removeAttribute("hidden"));
+      expect(await reachable()).toEqual(["local-help-link reachable", "local-btn-open reachable"]);
+      await page.evaluate(() => window.__host.session.close());
+    });
+  }
+
   test("no top bar: notice, Save, Help and Open are on the toolbar's row, with one save control", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await hostPage(page);

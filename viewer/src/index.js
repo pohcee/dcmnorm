@@ -120,6 +120,29 @@ function shape(root, chrome) {
   }
 }
 
+// Compact: the start screen (no study open) begins under the toolbar's row, not over it, so that what the row has of
+// the top bar (Help, Open...) is there to use. The row's height changes with the width (it may take two lines) and with
+// the bar above it about other screens: its bottom is followed. -> what stops that.
+function followRow(root, chrome) {
+  if (!chrome.compact || typeof ResizeObserver !== "function") return () => {};
+  const bar = root.querySelector("#patient-info-bar");
+  if (!bar) return () => {};
+  const place = () => {
+    const below = bar.getBoundingClientRect().bottom - root.getBoundingClientRect().top;
+    root.style.setProperty("--dv-start-top", `${Math.max(0, Math.round(below))}px`);
+  };
+  const observer = new ResizeObserver(place);
+  observer.observe(root);
+  observer.observe(bar);
+  const surfaceBar = new MutationObserver(place); // the bar about other screens comes and goes above the row
+  surfaceBar.observe(root.querySelector(".viewer-shell") || root, { childList: true });
+  place();
+  return () => {
+    observer.disconnect();
+    surfaceBar.disconnect();
+  };
+}
+
 // The viewer's element, hidden until its styles are there. Style attributes are set through the style object: a policy
 // without 'unsafe-inline' refuses them in HTML text.
 function build(chrome) {
@@ -265,7 +288,15 @@ export async function mount(element, options = {}) {
     DV.root = root;
     if (DV.isTurned()) throw coded(UNSUPPORTED, TURNED);
     takePresses(root);
-    unbind = bindPage();
+    const bindAll = () => {
+      const offPage = bindPage();
+      const offRow = followRow(root, chrome);
+      return () => {
+        offPage();
+        offRow();
+      };
+    };
+    unbind = bindAll();
     const plugins = viewerConfig.open(root, options);
     viewerExtensions.open(options.extensions);
     const listeners = new Set(); // of "closed"
@@ -318,7 +349,7 @@ export async function mount(element, options = {}) {
       renew: () => {
         unbind();
         renew(root, chrome);
-        unbind = bindPage();
+        unbind = bindAll();
         viewerConfig.renew();
       },
     });
