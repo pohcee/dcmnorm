@@ -1704,9 +1704,10 @@ export class StorageStudySource extends WasmStudySource {
   }
 
   // Runs a read of the store for `entry`: at once, or for a stack or a volume when its turn comes (read-turns.js).
-  _inTurn(entry, read) {
+  // `ahead`: before the reads of the same priority that are waiting (a volume's lookup, ahead of the build beside it).
+  _inTurn(entry, read, { ahead = false } = {}) {
     if (entry.action !== "studies.imageStackTexture" && entry.action !== "studies.mprVolumeTexture") return read();
-    return this._turns.take(entry, read).then((found) => {
+    return this._turns.take(entry, read, { ahead }).then((found) => {
       if (entry.cancelled) throw cancelledError();
       return found;
     });
@@ -1832,8 +1833,8 @@ export class StorageStudySource extends WasmStudySource {
 
   // The volume built, and the store's looked for at the same time: the store's when it has one that fits (the build stops as
   // soon as that is known, before its bytes are read; it begins again if they can't be read), else the one built. The
-  // store's being slow lets it be for this lookup only (not for every asset), and once the build is done the lookup stops
-  // at its next piece.
+  // lookup's reads go ahead of the build's, which are queued first. The store's being slow lets it be for this lookup only
+  // (not for every asset), and once the build is done the lookup stops at its next piece.
   async _buildOrFind(entry, volume, { stored, link, isFit, now, asFound }) {
     const build = this._subEntry(entry);
     let isBuilt = false;
@@ -1849,7 +1850,7 @@ export class StorageStudySource extends WasmStudySource {
       build.cancel();
     };
     const looking = link.prepared.volume(volume.seriesUid, { targetMaxDim: stored.targetMaxDim, isFit, mayQuiet: false, onFit },
-      (read) => this._inTurn(entry, read), () => (isBuilt ? null : now()));
+      (read) => this._inTurn(entry, read, { ahead: true }), () => (isBuilt ? null : now()));
     looking.catch(() => {});
     const first = await Promise.race([building.then(() => "built", () => "built"), looking.then(() => "looked", () => "looked")]);
     if (first === "looked" || isStopped) {

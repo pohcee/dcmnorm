@@ -2335,8 +2335,9 @@ class MprController {
       const size = this._expectedVolumeSize(seriesInfo);
       if (size) this.gpuRenderer.reserveVolumeTexture(cacheKey, size);
     }
-    // What was reserved for it goes when no upload will take it: the fetch failed, or the pane moved on meanwhile.
-    const letSpareGo = () => { if (this.gpuRenderer && typeof this.gpuRenderer.releaseVolumeSpare === "function") this.gpuRenderer.releaseVolumeSpare(cacheKey); };
+    // What was reserved for it goes when no upload will take it: the fetch failed (every load of it fails with it). A load
+    // that is merely stale leaves it: another load of this pane may be about to take it, and a pane that moved on lets it
+    // go itself (deactivate, abandon).
     let fullResponse;
     try {
       fullResponse = await this.controller.studyStore.dedupedGpuFetch(
@@ -2345,13 +2346,10 @@ class MprController {
         (response) => this._cacheGpuVolumeTexture(cacheKey, response),
       );
     } catch (error) {
-      letSpareGo();
+      if (this.gpuRenderer && typeof this.gpuRenderer.releaseVolumeSpare === "function") this.gpuRenderer.releaseVolumeSpare(cacheKey);
       throw error;
     }
-    if (!stillRelevant()) {
-      letSpareGo();
-      return null;
-    }
+    if (!stillRelevant()) return null;
     return this._applyGpuVolumeTexture(seriesInfo, fullResponse, draw, stillRelevant, showFilling);
   }
 
