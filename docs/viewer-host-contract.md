@@ -163,6 +163,7 @@ session.features             // FEATURES of the package: see Versions
   | `compact-chrome` | `mount`'s `chrome: "compact"` (§2); a viewer without it ignores the option and shows its top bar |
   | `status-slot` | `session.statusSlot()` (§2) |
   | `linked-windows` | `mount`'s `windows: { linked: true }`, `session.windows.focusAll()` and the `windows-closed` event (§7) |
+  | `quiet-open` | a study that the host opens comes on the screen in one step: no start screen, black panes, their first images together (§8) |
 - 1.0: never published. Everything not listed under 1.1 was already in it.
 
 ## 3. Storage
@@ -643,6 +644,22 @@ interface PaneState { study?: string; series?: string; sop?: string; frame?: num
   added late first hears the latest of each event that still holds, but for `study-changed` and `layout-changed`; listeners that
   are added together hear them in the order in which they happened.
 - The load events carry UIDs, counts and times only, errors UIDs and counts only, never names, IDs or descriptions.
+
+### 8.1 Opening without flashes (`quiet-open`)
+
+A study that the host opens (`mount` with a `storage`, `provider` or `source`, and `openStudy`) comes on the screen in one
+step, the same in every window:
+- The start screen is never shown; it is there only when the reader is to choose files, or to say that the study could not
+  be opened. The viewer's element is its dark background from its first frame, and then the viewer with its bars.
+- A pane is black while it waits, as it is behind an image: no grey grid, no text and no image yet. A pane that waits
+  longer than 400 ms gets a thin moving line at its foot; nothing that comes and goes again within that time is shown.
+- The panes of an opening come together, in one frame in every window: once every pane that is to show something shows it
+  or says why it can't; at the latest 300 ms after the first of them could, then with what there is, and the others as they
+  come; and 2.5 s after the panes were laid out whatever happens. A pane that waits for a prior isn't waited for; a window on
+  another screen that is still being opened is, within the 10 s of §7.
+- `first-image` and `layout-ready` are told when the images are on the screen, so not before they come together.
+- The host's part: its page is dark from its first byte (`<meta name="color-scheme" content="dark">` and a dark background
+  on `html` in the page itself, not in a style sheet that comes later), so that no white frame comes before the viewer's.
 
 ## 9. Customising
 

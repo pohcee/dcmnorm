@@ -180,6 +180,15 @@ on the same element or another, works. From the call of `close()` on, nothing of
 page or in the next session, also when the source answers late: its requests are left without an answer, and the
 source's events are not heard any more.
 
+### Opening a study
+
+What a reader sees when a study is opened is the viewer, at once with its bars, and black panes that get their first
+images together (host contract §8.1, feature `quiet-open`): never the start screen, a grey grid or text that comes and
+goes. A pane that waits longer than 400 ms has a thin moving line at its foot. The panes wait for each other 300 ms at
+most after the first could show its image, and 2.5 s in all; one that waits for a prior isn't waited for. The windows on
+other screens do the same, in the same frame. The page of the host is best dark from its first byte (`color-scheme:
+dark` and a dark background in the page itself).
+
 ### The next study
 
 With a `storage` the session can go on with another study, without a new `mount` and without loading the page again:

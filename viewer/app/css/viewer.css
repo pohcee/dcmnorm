@@ -1675,6 +1675,47 @@ body {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary-color) 60%, transparent), 0 0 0 4px color-mix(in srgb, var(--primary-color) 15%, transparent);
 }
 
+/* Before an open's panes are laid out the grid is one black area, as its panes will be: not the grey of its gaps. */
+.viewport-grid:empty {
+  background: #000;
+}
+
+/* quiet-open (DV.RevealGate, load-events.js): while an open's panes are veiled each is its black background only;
+   what it says and draws is there, hidden, and comes in one frame with the others. A pane that takes a while shows a
+   thin line at its foot, never before 400 ms, so a quick open shows no line at all. */
+.dv-veiled .viewport-area > * {
+  visibility: hidden !important;
+}
+
+.dv-veiled .viewport-area::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 30%;
+  height: 2px;
+  background: rgba(150, 170, 190, 0.45);
+  opacity: 0;
+  pointer-events: none;
+  animation: dv-pane-wait 1.6s ease-in-out 400ms infinite;
+}
+
+@keyframes dv-pane-wait {
+  0% { opacity: 1; transform: translateX(-100%); }
+  100% { opacity: 1; transform: translateX(340%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dv-veiled .viewport-area::after {
+    width: 100%;
+    animation: dv-pane-wait-still 0s linear 400ms forwards;
+  }
+
+  @keyframes dv-pane-wait-still {
+    to { opacity: 1; }
+  }
+}
+
 .viewport-area {
   position: relative;
   /* Pure black, not the app's dark-navy theme color - this is the radiology-reading-room
@@ -3065,6 +3106,13 @@ body.surface-page {
   justify-content: center;
   color: var(--text-muted);
   font-size: 16px;
+  /* What it says comes only when it stays (quiet-open): a cover of a moment, between two studies, is black. */
+  animation: dv-cover-say 0s 400ms both;
+}
+
+@keyframes dv-cover-say {
+  from { visibility: hidden; }
+  to { visibility: visible; }
 }
 
 .viewer-statusbar {

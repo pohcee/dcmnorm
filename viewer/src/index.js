@@ -48,7 +48,7 @@ export const CONTRACT = "1.1";
  * What this viewer has of the optional things that a minor version of the contract doesn't tell apart
  * (docs/viewer-host-contract.md "Versions"). A name that is here once stays, with its meaning, for the major version.
  */
-export const FEATURES = Object.freeze(["draft-base", "kept-fusion", "shown-values", "pane-state", "annotation-links", "work-events", "start-screen", "disc", "save", "document-titles", "layout-4x4", "persistence", "compact-chrome", "status-slot", "linked-windows"]);
+export const FEATURES = Object.freeze(["draft-base", "kept-fusion", "shown-values", "pane-state", "annotation-links", "work-events", "start-screen", "disc", "save", "document-titles", "layout-4x4", "persistence", "compact-chrome", "status-slot", "linked-windows", "quiet-open"]);
 const STYLES = new URL("./shell/viewer.css", import.meta.url).href;
 const DV = (globalThis.DV = globalThis.DV || {});
 
@@ -143,12 +143,11 @@ function followRow(root, chrome) {
   };
 }
 
-// The viewer's element, hidden until its styles are there. Style attributes are set through the style object: a policy
-// without 'unsafe-inline' refuses them in HTML text.
+// The viewer's element; cover() keeps it its dark background until its styles are there. Style attributes are set
+// through the style object: a policy without 'unsafe-inline' refuses them in HTML text.
 function build(chrome) {
   const root = document.createElement("div");
   root.className = classesOf(chrome);
-  root.style.visibility = "hidden";
   root.tabIndex = -1; // takes the focus, not in the order of Tab
   root.innerHTML = MARKUP.replaceAll(' style="', ' data-dv-style="');
   const apply = (parent) => {
@@ -174,6 +173,22 @@ function renew(root, chrome) {
   const fresh = slot && made.querySelector("#dv-status-slot");
   if (fresh) fresh.replaceWith(slot);
   root.append(...made.childNodes);
+}
+
+// Until its styles are there the viewer's element is its dark background alone, from the first frame: no frame of the
+// host's page shows through, and nothing of the markup unstyled. Set through the style object (a policy without
+// 'unsafe-inline' refuses style attributes in HTML text). -> what uncovers it, once.
+function cover(root) {
+  const children = [...root.children];
+  root.style.background = DARK;
+  root.style.colorScheme = "dark";
+  for (const child of children) child.style.visibility = "hidden";
+  root.setAttribute("data-dv-loading", "");
+  return () => {
+    root.removeAttribute("data-dv-loading");
+    root.style.background = root.style.colorScheme = "";
+    for (const child of children) child.style.visibility = "";
+  };
 }
 
 // What a press in the viewer does before anything in it has the press.
@@ -213,13 +228,15 @@ async function loadStyles(root, signal) {
   await loadAll([address], make, opts);
 }
 
-// The root is hidden until the viewer starts. On a slow line that takes long enough to say what goes on.
+const DARK = "#0d1117"; // the viewer's --bg-darker
+
+// The root is covered until the viewer starts. On a slow line that takes long enough to say what goes on.
 function sayLoading(root) {
   const note = document.createElement("p");
   note.setAttribute("role", "status");
   note.style.cssText =
     "visibility: visible; position: absolute; margin: 0; padding: 24px; font: 14px/1.5 sans-serif; color: #c9d1d9; " +
-    "background: #0d1117";
+    `background: ${DARK}`;
   note.textContent = "Loading the viewer...";
   const timer = setTimeout(() => root.append(note), SLOW_MS);
   return () => {
@@ -275,6 +292,7 @@ export async function mount(element, options = {}) {
   };
   try {
     element.replaceChildren(root);
+    const shown = cover(root);
     const isLoaded = sayLoading(root);
     const loading = new AbortController();
     try {
@@ -353,7 +371,7 @@ export async function mount(element, options = {}) {
         viewerConfig.renew();
       },
     });
-    root.style.visibility = "";
+    shown();
     close = session.close;
     session.contract = CONTRACT;
     session.features = FEATURES;

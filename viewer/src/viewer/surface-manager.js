@@ -550,6 +550,11 @@ class SurfaceManager {
     return this.surfaces.some((s) => s.state === "opening" && !s.isUnanswered);
   }
 
+  // Whether a window that is there is yet to have its panes, or to give them their series.
+  get isHanging() {
+    return this.surfaces.some((s) => this._live(s) && (s.isHanging || (!!this.hanging && !!this.entry && !s.filled)));
+  }
+
   // A window that comes when nobody here waits for it. After close() it stays, as the others do: it is nobody's, and
   // blank. Of a screen that is gone it goes, unless the screen is there again and has the same window.
   _unwanted(surface, w) {
@@ -815,6 +820,7 @@ class SurfaceManager {
     if (surface.filled || !this._live(surface) || !this.entry) return;
     const planned = this._planFor(surface) || { layout: "1x1", assignments: [] };
     surface.filled = true;
+    surface.isHanging = true; // from its first pane on, until they have their series
     try {
       // The toolbar's copy, the patient, the panes: in this order, so that no image is there before its patient.
       this._mirror(surface);
@@ -823,6 +829,7 @@ class SurfaceManager {
       this.grid.addSurface(surface.id, surface.handle.container, planned.layout);
     } catch (error) {
       console.warn("[screens] screen", surface.screen.id, "could not be filled:", reason(error));
+      surface.isHanging = false;
       this._release(surface);
       surface.state = "failed";
       this._sectionsLate();
@@ -830,7 +837,12 @@ class SurfaceManager {
     }
     surface.hungLayout = planned.layout;
     this._changed();
-    await this._applyPanes(surface, planned.assignments);
+    try {
+      await this._applyPanes(surface, planned.assignments);
+    } finally {
+      surface.isHanging = false;
+      this._changed();
+    }
   }
 
   _show(surface) {

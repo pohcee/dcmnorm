@@ -458,6 +458,7 @@
         }
         if (!studyUid) {
           var none = patient ? "No study of this patient could be opened." : "The source has no study to open.";
+          show("local-start", true);
           setMessage(none, "error");
           hostFailed("DV_NO_STUDIES", null, none);
           return;
@@ -550,6 +551,7 @@
         tried = input;
         setMessage("");
         show("local-start-choose", false);
+        if (hosted) show("local-start", false); // Try again: the viewer as it was, quiet, while it is opened again
         show("local-start-progress", true);
         var progress = $id("local-start-progress-text");
         var reading = input.source ? "Opening the study..." : "Reading the files...";
@@ -643,6 +645,7 @@
         if (noWorkers || workerFailed) console.warn("[viewer] " + errorText(error));
         show("local-start-progress", false);
         show("local-start-choose", !hosted);
+        show("local-start", true);
         setMessage(message, "error");
         setStatus(hosted ? "" : "Ready"); // the pickers are
         var ownFault = noWorkers || workerFailed;
@@ -767,13 +770,16 @@
         closeSource(current);
       });
 
-      show("local-start", true);
       if (hosted) {
-        // A host's own files or source: read at once, no pick screen.
+        // A host's own files or source: read at once, no pick screen, and no start screen either (quiet-open): the
+        // viewer is there at once as it will be, its panes black until their images come together. The start screen
+        // comes only to say that the study couldn't be opened.
+        show("local-start", false);
         show("local-start-choose", false);
         read(opts.source ? { source: opts.source } : { provider: opts.provider }, false);
         return;
       }
+      show("local-start", true);
       show("local-start-choose", true);
       setStatus("Open studies from this computer");
       if (disc) {
