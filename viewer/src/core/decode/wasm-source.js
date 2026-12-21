@@ -663,6 +663,25 @@ export class WasmStudySource {
     return job;
   }
 
+  // A part of `entry`'s work that can be stopped alone (cancel()); it stops with the request too. Its jobs are the request's
+  // as well, and a frame job that another request (or the rest of this one) holds keeps running when it is stopped.
+  _subEntry(entry) {
+    let stopped = false;
+    const sub = Object.create(entry, { cancelled: { get: () => stopped || entry.cancelled } });
+    const jobs = [];
+    jobs.push = (...ids) => {
+      entry.jobs.push(...ids);
+      return Array.prototype.push.apply(jobs, ids);
+    };
+    sub.jobs = jobs;
+    sub.cancel = () => {
+      if (stopped) return;
+      stopped = true;
+      for (const jobId of jobs) this._dropJob(sub, jobId);
+    };
+    return sub;
+  }
+
   // A request lets go of a job: a shared frame job still wanted by another request keeps running.
   _dropJob(entry, jobId) {
     if (this._videos.drop(entry, jobId)) return;

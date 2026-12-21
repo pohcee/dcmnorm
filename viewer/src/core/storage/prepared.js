@@ -166,7 +166,8 @@ export class PreparedAssets {
   }
 
   // The store's asset for `key` if it is made of what now() (fromOf, as of when it is called) says, else null.
-  async _find(key, now, limit) {
+  // mayQuiet false: a late answer is passed over without the store being let be for every other asset (quiet).
+  async _find(key, now, limit, mayQuiet = true) {
     if (!this.canGet || !now()) return null;
     if (this._isQuiet()) return this._passOver(key);
     const name = nameOf(key);
@@ -177,7 +178,7 @@ export class PreparedAssets {
     const late = {};
     const asset = known.at === null ? await orAfter(known.promise, limit, late) : known.asset;
     if (asset === late) {
-      this._quiet();
+      if (mayQuiet) this._quiet();
       return this._passOver(key);
     }
     if (fits(asset)) return asset;
@@ -188,9 +189,9 @@ export class PreparedAssets {
 
   // read(asset, left()) -> what the asset gives, or null when there is none to use; left(): the ms of `limit` that are left.
   // inTurn(run): runs the asking when it may. One that turns out to be damaged isn't used again.
-  async _use(key, now, read, { limit = this.timing.prepared, inTurn = (run) => run() } = {}) {
+  async _use(key, now, read, { limit = this.timing.prepared, inTurn = (run) => run(), mayQuiet = true } = {}) {
     const end = performance.now() + limit;
-    const asset = await inTurn(() => this._find(key, now, limit));
+    const asset = await inTurn(() => this._find(key, now, limit, mayQuiet));
     if (!asset) return null;
     let out = null;
     try {
@@ -198,7 +199,7 @@ export class PreparedAssets {
     } catch (error) {
       if (error.code === "CANCELLED") throw error; // whoever asked has gone: nothing is wrong with the asset
       if (error.isSlow) {
-        this._quiet();
+        if (mayQuiet) this._quiet();
         this._done.set(asset.name, JSON.stringify(asset.from)); // it has this one
         return this._passOver(key);
       }
@@ -254,11 +255,14 @@ export class PreparedAssets {
    * The volume {texture, dataBytes} of `series`, or null. isFit(texture): whether it is the one that was planned. inTurn(read):
    * runs each read of a piece when it may.
    */
-  volume(series, { targetMaxDim, isFit }, inTurn, now) {
+  // mayQuiet false: one looked for alongside the build of the same volume, which goes on when the store is slow.
+  // onFit(): the store has one that fits, and its bytes are read next.
+  volume(series, { targetMaxDim, isFit, mayQuiet = true, onFit = null }, inTurn, now) {
     return this._use(volumeKey(series, targetMaxDim), now, async (asset) => {
       const { meta, size } = asset;
       checkVolume(meta, size);
       if (!isFit(meta.texture)) throw new Error("another volume than the one planned");
+      if (onFit) onFit();
       const bytes = new Uint8Array(size);
       for (let at = 0; at < size; at += VOLUME_PIECE_BYTES) {
         const length = Math.min(VOLUME_PIECE_BYTES, size - at);
@@ -266,7 +270,7 @@ export class PreparedAssets {
         if (this.closed || asset.isBad || !sameFrom(asset.from, now())) return null;
       }
       return decodeVolume(meta, bytes);
-    }, { inTurn });
+    }, { inTurn, mayQuiet });
   }
 
   // ---- offering ----------------------------------------------------------------------------------------------------------

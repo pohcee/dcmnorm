@@ -383,8 +383,12 @@ interface PreparedAsset {
   Series Instance UIDs (`planOpen`'s `volumes` for the study, §6). Their `volume` is planned also where it is just their frames in
   order (key without `params`, format `volume/1`, the same layout and `meta` as any volume), so MPR opens on it with nothing to
   build: a read and an upload. Without it only a volume that isn't the frames in order is planned (§5.2). It takes about twice
-  its `bytes` while it is made (`memoryBytes`), and it counts against `maxVolumeBytes` as any volume. The viewer doesn't `put`
-  such a volume itself: the store has the frames it is made of.
+  its `bytes` while it is made (`memoryBytes`), and it counts against `maxVolumeBytes` as any volume: at 4 bytes a voxel, what
+  is held while it is made, so a series between a quarter and a half of `maxVolumeBytes` opens in MPR but isn't prepared. A
+  MONOCHROME1 series' volume isn't planned this way (the viewer would not take it). The viewer doesn't `put` such a volume
+  itself: the store has the frames it is made of. A viewer that opens such a series begins its own build at once and asks the
+  store meanwhile; a volume found that fits stops the build. A store slow to answer for it is passed over for that volume
+  only: its other assets are still asked for (not the pause of §5.3).
 - `listing` is the study's (`StudySnapshot.listing`). An `index` and a `volume` are of a whole series, so they are planned from a
   `"complete"` listing only; left out, it counts as not complete. `thumb` and `frames` are planned from a partial one too.
 - A `failed` or `removed` instance is left out of the plan, and out of `from`. When it arrives later, the plan has the same keys

@@ -504,6 +504,12 @@ test("volume asked for MPR (`volumes`): also one that is its frames in order, wi
   // A tilted one is planned as before, asked for or not: one asset, the same.
   const tilted = studyOf([F.enhancedVolume(wasm, { ...shape, tilt: 20 })]);
   assert.deepEqual(byKind(preparer.plan(tilted.instances, tilted.headers, LISTED, { volumes: "mpr" }), "volume"), byKind(planOf(preparer, tilted), "volume"));
+  // An inverted one (MONOCHROME1): the viewer never takes it, so none is planned for MPR.
+  const inverted = studyOf(F.gridStack(wasm, {}).map((f) => {
+    const dicom = headerOf(f.bytes);
+    return { ...f, dicom: { ...dicom, "00280004": { vr: "CS", Value: ["MONOCHROME1"] } } };
+  }));
+  assert.deepEqual(byKind(preparer.plan(inverted.instances, inverted.headers, LISTED, { volumes: "mpr" }), "volume"), []);
   // Over the viewer's limit there is none, asked for or not.
   const small = preparerOf(t, { maxVolumeBytes: 1000 });
   const grid = studyOf(F.gridStack(wasm, {}));

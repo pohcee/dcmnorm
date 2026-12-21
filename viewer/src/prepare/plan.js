@@ -263,8 +263,11 @@ export function createPlanner(wasm, { maxVolumeBytes }) {
     if (!plan) return [];
     const stored = storedVolume(plan, { ordinary });
     if (!stored) return [];
+    // An inverted one (MONOCHROME1) is never taken (isVolumeOfPlan): it isn't made only for the slices to be in order.
+    if (stored.ordinary && images.some((image) => String(image.metadata.PhotometricInterpretation || "").trim() === "MONOCHROME1")) return [];
     const { targetMaxDim } = stored;
     const voxels = plan.width * plan.height * plan.depth;
+    // 4 bytes a voxel: what is held while it is made, its source (decoded frames, or the finished volume) and the volume.
     checkVolumeBytes(voxels, 4, maxVolumeBytes);
     const [width, height, depth] = stored.size;
     const bytes = width * height * depth * 2;
