@@ -209,6 +209,8 @@ class SurfaceManager {
   static BLANK_MS = 1000; // for a window to show that it is blank
   static OPEN_MS = 2000; // for the host to open the windows, before the study is drawn without them
   static POLL_MS = 250;
+  static RAISE_MS = 600; // the focus events of bringing the set up come within this
+  static MOVE_MS = 100; // a focus this soon after a window of the set lost it is a move inside the set
 
   // ---- pure ----
 
@@ -260,12 +262,18 @@ class SurfaceManager {
       const list = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : names[0];
       parts.push(`${list} ${names.length > 1 ? many : one}`);
     };
-    const blocked = "could not open: the browser blocked the window";
-    say("blocked", `${blocked}.`, `${blocked}s.`);
+    const blocked = "couldn't open: allow pop-ups for this site.";
+    say("blocked", blocked, blocked);
     say("failed", "did not load.", "did not load.");
     say("closed", "was closed.", "were closed.");
     say("taken", "is used by another viewer.", "are used by another viewer.");
     return parts.length ? { text: parts.join(" "), help: screens.some((s) => s.state === "blocked") } : null;
+  }
+
+  // What a reader calls the screen at `index` among the host's other screens: by its place, the page's own being the
+  // first. Never the host's id or the name of its window, which mean nothing to a reader.
+  static screenName(index) {
+    return `Screen ${index + 2}`;
   }
 
   // ---- owner ----
@@ -273,8 +281,11 @@ class SurfaceManager {
   // station: a DVHostStation.HostStation, or null. left: the LeftWindows of the study before in the same session, or
   // null. onSections(sections()): the usable screens changed after the study was hung. onChanged(): a window opened,
   // closed, blanked or was filled. onWindowClosed(): one that showed the study is gone; what the others show is as it
-  // was. onChecked(): the studies were asked about again, whether they may show.
-  constructor({ grid, studyStore, source, station, left, onSections, onChanged, onWindowClosed, onChecked }) {
+  // was. onChecked(): the studies were asked about again, whether they may show. linked: the windows are one set
+  // (mount's windows.linked): the reader closing one closes all of them, the bar never says that one was closed, and
+  // they come to the front together (focusAll). onSetClosed({ reason, screen? }): the set was closed, by the reader
+  // ("reader": closed screen `screen`, "Screen 2" ...) or by closeAll() ("host").
+  constructor({ grid, studyStore, source, station, left, onSections, onChanged, onWindowClosed, onChecked, linked, onSetClosed }) {
     this.grid = grid;
     this.studyStore = studyStore;
     this.source = source;
@@ -283,6 +294,10 @@ class SurfaceManager {
     this.onChanged = onChanged || (() => {});
     this.onWindowClosed = onWindowClosed || (() => {});
     this.onChecked = onChecked || (() => {});
+    this.linked = !!linked;
+    this.onSetClosed = onSetClosed || (() => {});
+    this._raising = 0; // until when (ms) a focus is this one's own bringing the set up, not the reader's
+    this._blurred = -Infinity; // when (ms) a window of the set last lost the focus
     this.primary = DVHostStation.MAIN;
     // { screen, id (the grid's), section, state, given, asLeft (both: _surface), window, handle, doc, lease, mirror,
     //   filled, hungLayout, attempt, flight, isUnanswered, loading, late, lateDoc, isOpener }
@@ -326,11 +341,17 @@ class SurfaceManager {
     const onPageShow = (event) => {
       if (event.persisted && !this._stopped) this._openAll().then(() => this._relay());
     };
+    const onFocus = () => this._focused(window);
+    const onBlur = () => this._blur();
     window.addEventListener("pagehide", onPageHide);
     window.addEventListener("pageshow", onPageShow);
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("blur", onBlur);
     this._off.push(
       () => window.removeEventListener("pagehide", onPageHide),
       () => window.removeEventListener("pageshow", onPageShow),
+      () => window.removeEventListener("focus", onFocus),
+      () => window.removeEventListener("blur", onBlur),
       DVDateFormat.onChange(() => this._showAll()),
     );
     if (DV.viewerConfig) this._off.push(DV.viewerConfig.onChange(() => DV.eachOne(this.surfaces, "the host's config", (s) => this._paint(s))));
@@ -418,7 +439,8 @@ class SurfaceManager {
       section: 0,
       state,
       given, // the window that the study before had there, until it is taken
-      asLeft: !!was && !given, // nobody has asked for it: it stays without a window
+      // Nobody has asked for it: it stays without a window. Linked: the set the reader closed comes back with the next study.
+      asLeft: !!was && !given && !this.linked,
       window: failed,
       handle: null,
       doc: null,
@@ -531,6 +553,11 @@ class SurfaceManager {
   // is given up, at the latest PAGE_MS after the host gave it, or when the host hasn't given it by then.
   get isFilling() {
     return this.surfaces.some((s) => s.state === "opening" && !s.isUnanswered);
+  }
+
+  // Whether a window that is there is yet to have its panes, or to give them their series.
+  get isHanging() {
+    return this.surfaces.some((s) => this._live(s) && (s.isHanging || (!!this.hanging && !!this.entry && !s.filled)));
   }
 
   // A window that comes when nobody here waits for it. After close() it stays, as the others do: it is nobody's, and
@@ -695,6 +722,7 @@ class SurfaceManager {
 
   _ready(surface) {
     surface.state = "ready";
+    this._listenFocus(surface);
     this.grid.attachDocument(surface.doc);
     this.source.watchActivity(surface.window);
     this._changed();
@@ -754,6 +782,11 @@ class SurfaceManager {
   // null, apply(controller, assignment) -> Promise }.
   start(hanging) {
     this.hanging = hanging;
+    // Linked: a study that opens brings the set up, once.
+    if (this.linked && this._raisedFor !== this.entry) {
+      this._raisedFor = this.entry;
+      this.focusAll();
+    }
     this._renderBar();
     return Promise.all(this.surfaces.filter((s) => s.state === "ready" && !s.filled).map((s) => this._fill(s)));
   }
@@ -792,6 +825,7 @@ class SurfaceManager {
     if (surface.filled || !this._live(surface) || !this.entry) return;
     const planned = this._planFor(surface) || { layout: "1x1", assignments: [] };
     surface.filled = true;
+    surface.isHanging = true; // from its first pane on, until they have their series
     try {
       // The toolbar's copy, the patient, the panes: in this order, so that no image is there before its patient.
       this._mirror(surface);
@@ -800,6 +834,7 @@ class SurfaceManager {
       this.grid.addSurface(surface.id, surface.handle.container, planned.layout);
     } catch (error) {
       console.warn("[screens] screen", surface.screen.id, "could not be filled:", reason(error));
+      surface.isHanging = false;
       this._release(surface);
       surface.state = "failed";
       this._sectionsLate();
@@ -807,7 +842,12 @@ class SurfaceManager {
     }
     surface.hungLayout = planned.layout;
     this._changed();
-    await this._applyPanes(surface, planned.assignments);
+    try {
+      await this._applyPanes(surface, planned.assignments);
+    } finally {
+      surface.isHanging = false;
+      this._changed();
+    }
   }
 
   _show(surface) {
@@ -900,6 +940,10 @@ class SurfaceManager {
         this._forgetWindow(surface);
         surface.state = state;
         if (state === "taken") this._yielded = true;
+        if (state === "closed" && this.linked) {
+          this._setClosed("reader", surface);
+          return;
+        }
         this._windowGone();
       } else if (!this._sameDocument(surface)) {
         this._release(surface);
@@ -975,11 +1019,11 @@ class SurfaceManager {
 
   // This page's toolbar row with the patient's details, live on the surface (src/viewer/toolbar-mirror.js).
   _mirror(surface) {
-    const { toolbar, tools } = surface.handle;
+    const { toolbar, tools, status } = surface.handle;
     surface.mirror = new DV.ToolbarMirror({
       ownerDoc: document,
       surfaceWin: surface.window,
-      slots: { toolbar, tools },
+      slots: { toolbar, tools, status },
       onLayout: (layout) => this.setScreenLayout(surface, layout),
       onBeforeAction: () => this._activateOn(surface),
     });
@@ -1047,6 +1091,8 @@ class SurfaceManager {
       quietly(() => DV.GpuSharedContext.release(surface.doc));
     }
     if (surface.window) quietly(() => this.source.unwatchActivity(surface.window));
+    if (surface.focusOff) quietly(() => surface.focusOff());
+    surface.focusOff = null;
     if (surface.handle) quietly(() => surface.handle.release());
     surface.mirror = surface.handle = surface.doc = surface.lease = null;
     surface.filled = false;
@@ -1121,13 +1167,99 @@ class SurfaceManager {
     return this._left;
   }
 
-  // Closes every window; the viewer goes on in its own.
-  closeAll() {
+  // Closes every window; the viewer goes on in its own. by: "host" (session.windows.closeAll()) or "reader" (linked: the
+  // reader closed `screen`).
+  closeAll(by = "host", screen = null) {
+    const had = this.surfaces.some((s) => s.window && !this._gone(s.window)) || (!!this._before && this._before.windows.size > 0);
     this._closeGone();
     this.surfaces.forEach((surface) => this._drop(surface));
     this.surfaces = [];
     this._changed();
     this.onWindowClosed();
+    if (had || by === "reader") this._tellSetClosed(by, screen);
+  }
+
+  _tellSetClosed(why, screen) {
+    try {
+      this.onSetClosed(screen ? { reason: why, screen } : { reason: why });
+    } catch (error) {
+      console.warn("[screens] a listener of the windows' closing threw:", reason(error));
+    }
+  }
+
+  // Linked: the reader closed one window of the set, which closes the others. Every screen stays without a window
+  // (state "closed", no bar): "Open screens" isn't offered for a set the reader closed; the next study of the session
+  // opens them again.
+  _setClosed(by, surface) {
+    const index = this.surfaces.indexOf(surface);
+    const screen = SurfaceManager.screenName(index < 0 ? 0 : index);
+    for (const s of this.surfaces) {
+      if (s === surface) continue;
+      this._release(s);
+      s.state = "closed";
+      this._closeWindow(s);
+    }
+    this._changed();
+    this.onWindowClosed();
+    this._tellSetClosed(by, screen);
+  }
+
+  // ---- coming to the front together ----
+
+  // Brings every window of the set up: the other screens' first, this page's last, so that a set behind another
+  // application comes back with the reader's window in front. first: a window to focus last instead (the one the
+  // reader clicked). The focus events this causes are not the reader's.
+  focusAll(last = window) {
+    this._raising = Date.now() + SurfaceManager.RAISE_MS;
+    // The host's own windows first: what the reader brought up comes last, and keeps the keyboard.
+    if (this.station && !this._yielded && this.surfaces.length) this.station.focus();
+    const order = [...this.openWindows(), window].filter((w) => w !== last);
+    order.push(last);
+    for (const w of order) {
+      try {
+        if (!w.closed) w.focus();
+      } catch {
+        // gone, or of another origin
+      }
+    }
+  }
+
+  // A window of the set got the focus. Linked: the set came back from behind another application, and the others come
+  // with it. A move from one window of the set to another (a focus within MOVE_MS of a blur in the set) brings nothing
+  // up: the reader's screens are all in view, and each focus() would make a title bar blink. A focus that focusAll()
+  // caused, or one soon after, isn't the reader's (no ping-pong between the windows). Nor is one during a drag of a
+  // series onto another screen: the windows stay as they are under the pointer until it is dropped.
+  _focused(w) {
+    if (!this.linked || this._stopped || Date.now() < this._raising) return;
+    if (Date.now() - this._blurred <= SurfaceManager.MOVE_MS) return;
+    if (typeof DV.currentThumbnailDrag === "function" && DV.currentThumbnailDrag()) return;
+    if (!this.openWindows().length) return;
+    this.focusAll(w);
+  }
+
+  _blur() {
+    this._blurred = Date.now();
+  }
+
+  _listenFocus(surface) {
+    const w = surface.window;
+    if (!w || surface.focusOff) return;
+    const onFocus = () => this._focused(w);
+    const onBlur = () => this._blur();
+    try {
+      w.addEventListener("focus", onFocus);
+      w.addEventListener("blur", onBlur);
+      surface.focusOff = () => {
+        try {
+          w.removeEventListener("focus", onFocus);
+          w.removeEventListener("blur", onBlur);
+        } catch {
+          // gone
+        }
+      };
+    } catch {
+      // of another origin
+    }
   }
 
   // ---- what the host and the reader see ----
@@ -1177,8 +1309,10 @@ class SurfaceManager {
 
   _renderBar() {
     if (this._stopped) return;
-    const name = (s) => (/^\d+$/.test(s.screen.id) ? `Screen ${s.screen.id}` : `Screen "${s.screen.id}"`);
-    const model = SurfaceManager.barModel(this.surfaces.map((s) => ({ name: name(s), state: s.state })));
+    // Linked: a window the reader closed closed the set, which the bar doesn't tell of; a blocked one it does.
+    const told = this.surfaces.map((s, i) => ({ name: SurfaceManager.screenName(i), state: s.state }))
+      .filter((s) => !(this.linked && s.state === "closed"));
+    const model = SurfaceManager.barModel(told);
     if (this._bar) this._bar.remove();
     this._bar = null;
     if (!model) this._barDismissed = null;
@@ -1195,8 +1329,8 @@ class SurfaceManager {
     bar.setAttribute("role", "alert");
     make("span", "glyphicon glyphicon-warning-sign", "", bar);
     make("span", "surface-bar-text", model.text, bar);
-    const gone = this.surfaces.filter((s) => s.state !== "ready" && s.state !== "opening").length;
-    const label = gone > 1 ? "Open screens" : "Open screen";
+    const gone = told.filter((s) => s.state !== "ready" && s.state !== "opening");
+    const label = gone.length > 1 ? "Open screens" : `Open ${gone[0].name.toLowerCase()}`;
     const open = make("button", "btn btn-warning btn-sm surface-bar-open", label, bar);
     open.addEventListener("click", () => this.openScreens());
     if (model.help) {

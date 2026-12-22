@@ -65,9 +65,10 @@
 //   "layout-changed" with layout.get().
 //   layout: { get(), set(state), applyProtocol(id) } (src/viewer/layout-state.js). set and applyProtocol wait for a study
 //   that is being opened, and reject with an AbortError once the session is closed.
-//   windows: { list() -> [{ screenId, state: "open" | "blank" | "closed" }], closeAll() }, for the screens of `station`
-//   other than this page's. close() leaves the windows open and blank for the next session; closeAll() closes them, also
-//   after close(): then those that no later session has.
+//   windows: { list() -> [{ screenId, state: "open" | "blank" | "closed" }], closeAll(), focusAll() }, for the screens of
+//   `station` other than this page's. close() leaves the windows open and blank for the next session; closeAll() closes
+//   them, also after close(): then those that no later session has. focusAll() brings them up, this page's last. With
+//   opts.windows.linked they are one set (surface-manager.js): "windows-closed" tells when it was closed.
 //   openStudy(studyUid), with a storage: the session goes on with that study. Everything of the one that is open ends as
 //   by close(), at once; the host, its sink, stores, listeners and windows stay. The new one is opened as the first was,
 //   but nothing of it is drawn before every window is seen to be blank (a second at most; one that isn't is closed) and
@@ -157,6 +158,29 @@
 
   function setStatus(text) {
     if (typeof DV.setStatusText === "function") DV.setStatusText(text);
+  }
+
+  // This page's own window has drawn a frame without the study that was left (renew), as a window on another screen is
+  // waited for (src/surface/index.js presented()): two frames. Until then it may still show that study on its screen,
+  // and nothing of the next one may be drawn in any window. A hidden page shows nothing; one whose frames don't come
+  // within BLANK_MS (an element of a page that isn't on a screen, which the browser draws no frames for) isn't on one.
+  function ownWindowBlank() {
+    var doc = root.document;
+    if (!doc || doc.hidden || typeof root.requestAnimationFrame !== "function") return Promise.resolve();
+    var limit = (DV.SurfaceManager && DV.SurfaceManager.BLANK_MS) || 1000;
+    return new Promise(function (resolve) {
+      var timer = null;
+      var done = function () {
+        root.clearTimeout(timer);
+        doc.removeEventListener("visibilitychange", done);
+        resolve();
+      };
+      timer = root.setTimeout(done, limit);
+      doc.addEventListener("visibilitychange", done);
+      root.requestAnimationFrame(function () {
+        root.requestAnimationFrame(done);
+      });
+    });
   }
 
   function abortError(text) {
@@ -305,6 +329,11 @@
           if (running()) study.teardown.surfaces.closeAll();
           if (left) left.close();
         },
+        // The other screens' windows first, this page's last: a set behind another application comes back.
+        focusAll: function () {
+          if (running()) study.teardown.surfaces.focusAll();
+          else root.focus();
+        },
       }),
       close: function () {
         if (!closed) {
@@ -420,9 +449,9 @@
           });
         },
       });
-      // Nothing of the next study is drawn before every window is seen to show nothing of the one before, and the host's
-      // listeners have heard that another one is opened.
-      var cleared = isNext ? Promise.all([left ? left.blanked() : null, events.told()]) : null;
+      // Nothing of the next study is drawn before every window, this page's own too, is seen to show nothing of the one
+      // before, and the host's listeners have heard that another one is opened.
+      var cleared = isNext ? Promise.all([left ? left.blanked() : null, events.told(), ownWindowBlank()]) : null;
       var opened = made.shell.opened.then(function (got) {
         return cleared ? cleared.then(function () { return got; }) : got;
       }).then(function (got) {
@@ -441,6 +470,7 @@
         made.teardown = DV.startViewer(got.source, got.studyUid, {
           station: opts.station || null, events: events, askedAt: askedAt, left: left, isLocal: !hosted,
           persistence: opts.persistence === "none" ? "none" : "browser",
+          linkedWindows: !!(opts.windows && opts.windows.linked),
         });
         left = null; // they are the viewer's
         if (!opts.storage) return { studyUid: got.studyUid };

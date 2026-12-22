@@ -50,6 +50,8 @@ let studyArrival = null;
 let layoutState = null;
 // What the host is told of how far the study has come - see src/viewer/load-events.js.
 let loadEvents = null;
+// The open's panes come on the screen together (load-events.js RevealGate).
+let revealGate = null;
 
 // owner: whoever wrote this status (any object), so it can take back only its own (clearStatusTextOf); any other write,
 // owned or not, makes the status no longer theirs.
@@ -214,6 +216,7 @@ async function loadCurrentStudyAndRelated({ live, say, laidOut }, windowsReady) 
   if (studyArrival) studyArrival.refresh();
   laidOut.resolve();
   if (loadEvents) loadEvents.laidOut(entry.metadata.series.reduce((n, series) => n + series.instances.length, 0));
+  if (revealGate) revealGate.laidOut();
 
   studyStore.runQueue().catch((error) => {
     console.warn("[viewer] prefetch queue failed", error && error.message ? error.message : error);
@@ -418,7 +421,7 @@ function sayLocalFiles(isLocal) {
 // LayoutState, teardown.surfaces session.windows' SurfaceManager. teardown({ next: true }): another study follows,
 // which has the page's WebGL context, with nothing of this one in it. left: what the teardown of the study before returned,
 // when this is the next one of the same session. isLocal: as of wirePage.
-function startViewer(source, studyUid, { station = null, events = null, askedAt = 0, left = null, isLocal = false, persistence = "browser" } = {}) {
+function startViewer(source, studyUid, { station = null, events = null, askedAt = 0, left = null, isLocal = false, persistence = "browser", linkedWindows = false } = {}) {
   if (studyUid) openStudyUid = studyUid;
   const laidOut = {};
   laidOut.promise = new Promise((resolve, reject) => Object.assign(laidOut, { resolve, reject }));
@@ -460,6 +463,7 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
     seriesPanel,
   });
   if (events) loadEvents = new DV.LoadEvents({ events, source: studySource, grid: viewportGrid, studyUid: getStudyUid(), askedAt, isFilling: () => !!surfaceManager && surfaceManager.isFilling });
+  revealGate = new DV.RevealGate({ grid: viewportGrid, isFilling: () => !!surfaceManager && (surfaceManager.isFilling || surfaceManager.isHanging) });
   // Built-in protocols + the user's own: the host's protocolStore plugin, else localStorage (with persistence "none" only
   // read: what the reader saves is kept for the page).
   const plugins = DV.DcmnormViewer ? DV.DcmnormViewer.plugins() : {};
@@ -496,9 +500,12 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
       if (!mine.live()) return;
       layoutState.changed();
       if (loadEvents) loadEvents.lookSoon();
+      if (revealGate) revealGate.check();
     },
     onWindowClosed: () => { if (mine.live()) hangingController.keepCurrent(); },
     onChecked: () => { if (mine.live()) seriesPanel.recheck(); },
+    linked: linkedWindows,
+    onSetClosed: (detail) => { if (events) events.emit("windows-closed", detail); },
   });
   seriesPanel.refusalOf = (entry) => (viewportGrid && viewportGrid.studyGuard ? viewportGrid.studyGuard(entry) : "");
   layoutState = new DV.LayoutState({
@@ -553,6 +560,7 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
       if (pageLeaving || !mine.live()) return;
       console.error("Initialization error:", error);
       mine.say(error.message || "Failed to initialize viewer");
+      if (revealGate) revealGate.reveal(); // what the panes say of it
       layoutState.fail(error);
       laidOut.reject(error);
     }
@@ -589,6 +597,7 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
       () => DV.ViewportContextMenu && DV.ViewportContextMenu.close(),
       () => studyArrival && studyArrival.close(),
       () => loadEvents && loadEvents.close(),
+      () => revealGate && revealGate.close(),
       () => hangingController && hangingController.close(),
       () => DV.toolbarOverflow && DV.toolbarOverflow.destroy(),
       () => DV.diagnostics.close(),
@@ -612,7 +621,7 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
     if (!configOfHost) clientConfig = VIEWER_CLIENT_CONFIG;
     openStudyUid = "";
     studySource = studyStore = seriesPanel = viewportGrid = surfaceManager = hangingController = layoutState = studyArrival = null;
-    loadEvents = null;
+    loadEvents = revealGate = null;
     DV.toolbarOverflow = DV.diagnostics = null;
     return windows;
   }

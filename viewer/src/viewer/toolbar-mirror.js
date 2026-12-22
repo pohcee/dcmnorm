@@ -26,6 +26,8 @@
  *  - Before a control acts, onBeforeAction (SurfaceManager) makes a pane of this surface the active pane when
  *    the active pane is on another window: a toolbar on screen 2 acts on what screen 2 shows. Not before Documents
  *    (OF_ACTIVE_PANE): its button names the active pane's study's number of them, and opens those.
+ *  - The status bar (#dv-statusbar) is a third root: every window has the same bottom row, and a click on a host's
+ *    control in it (session.statusSlot()) clicks the owner's.
  *  - Not mirrored: an element whose id is in EXCLUDE_IDS (the primary's alone; none today): an empty, hidden placeholder
  *    keeps the element paths aligned.
  *  - More tools (src/viewer/toolbar-overflow.js) is per window: this creates a ToolbarOverflow for the clone, in
@@ -41,6 +43,8 @@ class ToolbarMirror {
   static ROOTS = [
     { id: "patient-info-bar", slot: "toolbar" },
     { id: "viewer-tool-settings", slot: "tools" },
+    // The status bar, with the host's slot (session.statusSlot()): the same bottom row in every window.
+    { id: "dv-statusbar", slot: "status" },
   ];
   static EXCLUDE_IDS = [];
   static OF_ACTIVE_PANE = ["btn-documents"];

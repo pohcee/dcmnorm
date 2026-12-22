@@ -6,6 +6,8 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; worker-src 'self' blob:; style-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'none'" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>dcmnorm Viewer</title>
+  <!-- Dark from the first frame: the browser's own colours too, before css/page.css. -->
+  <meta name="color-scheme" content="dark" />
   <!-- The installed app: its manifest, and the service worker a build names here (src/viewer/open-shell.js registers
        it; empty in git, so this page registers none). -->
   <link rel="manifest" href="manifest.webmanifest" />

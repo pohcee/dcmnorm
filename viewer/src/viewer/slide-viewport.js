@@ -181,6 +181,8 @@
     get active() { return this._active; }
     get loading() { return !!this._loading; }
     get isDragged() { return !!this._drag; }
+    // Something of the slide is on the screen: its first draw is done (finer tiles may follow).
+    get hasDrawn() { return this._active && this._drawn; }
     // Every tile in view is on the screen.
     get isDrawn() { return this._active && this._drawn && !this._queue.length && !this._inflight.size && !this._errors.size; }
     get pendingSeries() { return this._pendingSeries; }

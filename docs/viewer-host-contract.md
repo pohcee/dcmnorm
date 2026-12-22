@@ -63,8 +63,10 @@ const session = await mount(document.querySelector("#viewer"), {
   branding,                  // { name, logoUrl, homeUrl, helpUrl, notice, subtitle, links, start }, each optional
   disc,                      // of a page on a patient disc: { label, script }, each optional
   persistence,               // "browser" (default) or "none": nothing of a study in the browser's own storage, optional
+  chrome,                    // "full" (default) or "compact": no top bar, optional
 });
 session.contract             // "1.1"
+session.statusSlot()         // the host's element in the status bar's row
 session.features             // FEATURES of the package: see Versions
 ```
 
@@ -103,6 +105,22 @@ session.features             // FEATURES of the package: see Versions
 
   The host's own sink, stores and storage are the host's. Any other value than `"browser"` and `"none"` rejects `mount` (and
   `DcmnormViewer.start`) with a `TypeError`.
+- **`chrome: "compact"`** is for a host that shows the viewer as its whole page, with bars of its own. There is no top bar:
+  the notice (when there is one: `config.notice` `""` is none), Save with its count and menu, Help (an icon; `helpUrl: null`
+  leaves it out) and Open... (where there is one) are at the end of the toolbar's row, in that order, with the same ids. The
+  brand's name is not shown; the logo is, small at the row's start, only when `branding.logoUrl` is given. Save is the row's
+  one save control: the toolbar's Save as DICOM is its menu's "Save this image to the study". What doesn't fit on the row goes
+  into More tools first, as it does with the top bar; a row that is too narrow for the patient's details and the core tools
+  gives the details a row of their own. The start screen (no study open, or one that couldn't be opened) begins under the
+  row, so Help and Open... stay usable there. `"full"` (the default) is the viewer as before. Any other value rejects `mount` with
+  a `TypeError`.
+- **`session.statusSlot()`** gives the host an element at the right end of the status bar's row, for its own controls (the
+  next study, what is left to read ...) instead of a bar of its own below the viewer. The status bar is always one thin row
+  (30 px), with either chrome, so the panes never change size as a status comes and goes. The slot is the same element for
+  the whole session, also after `openStudy`, and its content is the host's: the viewer neither styles nor reads it, and
+  never empties it. **What in it is of the study that is left (its patient, accession, a "next" that names it) is the
+  host's to take away in `study-opening`**, as everything else it shows beside the viewer (§7, the next study); it is
+  shown in every window. On other screens it is in a live copy of the row (§7). After `close()` it throws.
 - The viewer fetches no study data of its own over a storage or a host source: the host reads the bytes (§3.4) and answers the
   source's requests, so headers and credentials of a session are the host's, in its own fetches.
 
@@ -145,6 +163,10 @@ session.features             // FEATURES of the package: see Versions
   | `document-titles` | `title` and `order` of an instance (§3.1) |
   | `layout-4x4` | the 4x4 layout: of `session.layout` (§8, a viewer without it gives 3x3 for 4 rows and 4 columns) and of a protocol's `layout` and `screens` (§9.2) |
   | `persistence` | `mount`'s `persistence: "none"` (§2); a viewer without it ignores the option and keeps drafts and frame indexes in the browser |
+  | `compact-chrome` | `mount`'s `chrome: "compact"` (§2); a viewer without it ignores the option and shows its top bar |
+  | `status-slot` | `session.statusSlot()` (§2) |
+  | `linked-windows` | `mount`'s `windows: { linked: true }`, `session.windows.focusAll()` and the `windows-closed` event (§7) |
+  | `quiet-open` | a study that the host opens comes on the screen in one step: no start screen, black panes, their first images together (§8) |
   | `playback` | `session.on("playback")` (§8): a pane's cine started or stopped; a prepared colour JPEG cine's frames (§5.1) |
   | `mpr-volumes` | the preparer's `plan(..., { volumes })` and `planOpen`'s `volumes` (§5.1, §6): the volume of a series that will be opened in MPR or 3D is prepared also where it is its frames in order, and the viewer opens MPR on it. A viewer without it builds such a volume from the frames; a preparer without it ignores the option |
 - 1.0: never published. Everything not listed under 1.1 was already in it.
@@ -525,8 +547,28 @@ interface HostStation {
 interface ViewerWindows {                        // session.windows
   list(): { screenId: string; state: "open" | "blank" | "closed" }[];
   closeAll(): void;
+  focusAll(): void;                              // the host's (station.focus), the other screens', the owner's last
 }
+session.on("windows-closed", ({ reason, screen }) => {});   // "reader" (screen: "Screen 2" ...) or "host" (closeAll())
 ```
+
+- **`mount({ windows: { linked: true } })`** makes the windows one set. The reader closing any surface closes the others
+  (closing the owner already does, rule 5) and the bar doesn't say a screen was closed; the next study of the session opens
+  them again. `windows-closed` tells the host, which closes its own companion windows, and the owner's page if it wants to.
+  A study that opens, and a window of the set that the reader brings up from behind another application, bring the others
+  up too (`focusAll`: the host's own windows through `station.focus()` first, the one the reader brought up last, so it
+  keeps the keyboard). The reader moving from one window of the set to another (a focus within 100 ms of another of its
+  windows losing it) brings nothing up; nor does the focusing `focusAll` causes, or a window that gets the focus while a
+  series is dragged onto it from another window. Without it windows close one at a time,
+  with the bar, as before.
+- A screen is called "Screen 2", "Screen 3" ... by its place among the host's screens: a reader never sees the host's id of
+  a screen or the name of its window. A window the browser blocked is named in the bar ("Screen 3 couldn't open: allow
+  pop-ups for this site", with "Open screen 3").
+- Every surface has the owner's toolbar row and status bar, copied live: with `chrome: "compact"` the toolbar row is the
+  first row of every window, and every window has the same bottom row with the host's slot in it (a click on its copy is a
+  click on the host's own element).
+- A surface that the hanging leaves with nothing (a protocol puts the prior there and there is none) gets the current
+  study's series that no screen shows; a pane with nothing says "Nothing to show here. Drag a series here."
 
 The host places windows and remembers the station. The viewer decides what is in them.
 
@@ -537,7 +579,8 @@ The host places windows and remembers the station. The viewer decides what is in
    says which studies are (§3 `related`), and a pane whose study has another ID, birth date or name than the open one
    shows them; for files their Patient ID, its issuer and the birth date are compared.
 2. A surface blanks itself within 1 s when the owner is gone or shows another study.
-3. Changing the study blanks all surfaces **before** the next study's first image is drawn in any window.
+3. Changing the study blanks all surfaces and the viewer's own window, each seen on its screen (a frame drawn; the viewer's
+   own window is waited for at most 1 s), **before** anything of the next study is drawn in any window.
 4. Every window that the viewer opens shows which patient it is: name, ID and date of birth, whatever the host's settings. The
    owner's own page always shows the name; a host whose `patientBar` (§9) leaves out the ID or the date of birth shows them
    itself, beside the viewer.
@@ -555,7 +598,8 @@ session.openStudy(studyUid: string, options?: { ask?: boolean }): Promise<boolea
   session, its sink, stores, extensions, listeners and windows stay; the host isn't asked again for windows that are there.
 - It MUST release the previous study's handles, textures and workers' memory, and obey rule 3. The workers and the WebGL
   context themselves may stay, with nothing of that study in them. Nothing of the next study is drawn, in any window,
-  before every window is seen to be blank (one that isn't within 1 s is closed) and before the listeners of
+  before every window, the viewer's own included, is seen to be blank (one on another screen that isn't within 1 s is
+  closed) and before the listeners of
   `study-opening` were called, so a host that shows something of the study beside the viewer takes it away there. What the
   previous study's storage, files or decoders still answer changes nothing.
 - It asks first what `close()` asks (§9.3 `before("change-study")`, §10.1: work that no draft can keep), and resolves with false
@@ -629,6 +673,27 @@ interface PaneState { study?: string; series?: string; sop?: string; frame?: num
   `buffering`; a host may use it to make way harder while a cine buffers. Of a study the latest is kept, so a listener that
   comes later hears whether one plays now. The viewer itself holds its own prefetch while one plays.
 - The load events carry UIDs, counts and times only, errors UIDs and counts only, never names, IDs or descriptions.
+
+### 8.1 Opening without flashes (`quiet-open`)
+
+A study that the host opens (`mount` with a `storage`, `provider` or `source`, and `openStudy`) comes on the screen in one
+step, the same in every window:
+- The start screen is never shown; it is there only when the reader is to choose files, or to say that the study could not
+  be opened. The viewer's element is its dark background from its first frame, and then the viewer with its bars.
+- A pane is black while it waits, as it is behind an image: no grey grid, no text and no image yet. A pane that waits
+  longer than 400 ms gets a thin moving line at its foot, fading in over 300 ms; once there it stays 400 ms at least,
+  fading out over the images' foot if they come sooner. A cover on another screen says what it waits for only after 1 s.
+- The status row says nothing of the open unless it is still going after 1 s ("Opening the study..."). Nothing that
+  comes and goes again within an open is shown.
+- What needs the reader is shown at once: a host's files of more than one patient bring up the patient chooser, on the
+  start screen, and the chosen patient's study opens as above.
+- The panes of an opening come together, in one frame in every window: once every pane that is to show something shows it
+  or says why it can't; at the latest 300 ms after the first of them could, then with what there is, and the others as they
+  come; and 2.5 s after the panes were laid out whatever happens. A pane that waits for a prior isn't waited for; a window on
+  another screen that is still being opened is, within the 10 s of §7.
+- `first-image` and `layout-ready` are told when the images are on the screen, so not before they come together.
+- The host's part: its page is dark from its first byte (`<meta name="color-scheme" content="dark">` and a dark background
+  on `html` in the page itself, not in a style sheet that comes later), so that no white frame comes before the viewer's.
 
 ## 9. Customising
 

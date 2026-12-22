@@ -61,10 +61,16 @@ function coded(code, message) {
 }
 
 const PERSISTENCE = ["browser", "none"];
+const CHROMES = ["full", "compact"];
 
 function checkOptions(options) {
   if (options.persistence !== undefined && !PERSISTENCE.includes(options.persistence))
     throw new TypeError(`persistence is "browser" or "none", not ${JSON.stringify(options.persistence)}`);
+  if (options.chrome !== undefined && !CHROMES.includes(options.chrome))
+    throw new TypeError(`chrome is "full" or "compact", not ${JSON.stringify(options.chrome)}`);
+  const { windows } = options;
+  if (windows !== undefined && (windows === null || typeof windows !== "object" || ("linked" in windows && typeof windows.linked !== "boolean")))
+    throw new TypeError("windows is { linked: boolean }");
   const { storage } = options;
   if (!storage) return;
   if (options.provider || options.source) throw new TypeError("mount takes one of storage, provider and source");
@@ -83,12 +89,63 @@ function checkOptions(options) {
   }
 }
 
-// The viewer's element, hidden until its styles are there. Style attributes are set through the style object: a policy
-// without 'unsafe-inline' refuses them in HTML text.
-function build() {
+// chrome "compact" (docs/viewer-host-contract.md section 2): no top bar. What of it a reader uses is at the end of the
+// toolbar's row, in this order: the notice, what Save says, Save, Help, Open... The logo is at the row's start only when
+// the host's branding gives one. The elements are moved, not copied: their ids, their handlers and branding.js's
+// [data-dv-brand] work as in the top bar.
+const COMPACT_END = ["local-topbar-notice", "dv-save-note", "dv-save-group", "local-help-link", "local-btn-open"];
+
+function classesOf(chrome) {
+  return chrome.compact ? `${CLASSES} dv-chrome-compact` : CLASSES;
+}
+
+function shape(root, chrome) {
+  if (!chrome.compact) return;
+  const bar = root.querySelector("#patient-info-bar");
+  const end = document.createElement("div");
+  end.className = "dv-chrome-end";
+  end.id = "dv-chrome-end";
+  for (const id of COMPACT_END) {
+    const el = root.querySelector(`#${id}`);
+    if (el) end.append(el);
+  }
+  bar.append(end);
+  bar.setAttribute("data-dv-chrome", "compact"); // copied with the row to another screen (ToolbarMirror)
+  const home = chrome.logo && root.querySelector(".dv-brand-home");
+  if (home) {
+    home.classList.add("dv-chrome-logo");
+    bar.prepend(home);
+  }
+}
+
+// Compact: the start screen (no study open) begins under the toolbar's row, not over it, so that what the row has of
+// the top bar (Help, Open...) is there to use. The row's height changes with the width (it may take two lines) and with
+// the bar above it about other screens: its bottom is followed. -> what stops that.
+function followRow(root, chrome) {
+  if (!chrome.compact || typeof ResizeObserver !== "function") return () => {};
+  const bar = root.querySelector("#patient-info-bar");
+  if (!bar) return () => {};
+  const place = () => {
+    const below = bar.getBoundingClientRect().bottom - root.getBoundingClientRect().top;
+    root.style.setProperty("--dv-start-top", `${Math.max(0, Math.round(below))}px`);
+  };
+  const observer = new ResizeObserver(place);
+  observer.observe(root);
+  observer.observe(bar);
+  const surfaceBar = new MutationObserver(place); // the bar about other screens comes and goes above the row
+  surfaceBar.observe(root.querySelector(".viewer-shell") || root, { childList: true });
+  place();
+  return () => {
+    observer.disconnect();
+    surfaceBar.disconnect();
+  };
+}
+
+// The viewer's element; cover() keeps it its dark background until its styles are there. Style attributes are set
+// through the style object: a policy without 'unsafe-inline' refuses them in HTML text.
+function build(chrome) {
   const root = document.createElement("div");
-  root.className = CLASSES;
-  root.style.visibility = "hidden";
+  root.className = classesOf(chrome);
   root.tabIndex = -1; // takes the focus, not in the order of Tab
   root.innerHTML = MARKUP.replaceAll(' style="', ' data-dv-style="');
   const apply = (parent) => {
@@ -99,15 +156,37 @@ function build() {
     for (const template of parent.querySelectorAll("template")) apply(template.content);
   };
   apply(root);
+  shape(root, chrome);
   return root;
 }
 
 // The markup as new in the same element: nothing of a study that was open is left in it, whatever wrote it there. The
-// styles stay loaded.
-function renew(root) {
+// styles stay loaded. The host's slot in the status bar is the same element, with what the host put in it.
+function renew(root, chrome) {
+  const slot = root.querySelector("#dv-status-slot");
+  if (slot) slot.remove();
   empty(root, "link");
-  root.className = CLASSES;
-  root.append(...build().childNodes);
+  root.className = classesOf(chrome);
+  const made = build(chrome);
+  const fresh = slot && made.querySelector("#dv-status-slot");
+  if (fresh) fresh.replaceWith(slot);
+  root.append(...made.childNodes);
+}
+
+// Until its styles are there the viewer's element is its dark background alone, from the first frame: no frame of the
+// host's page shows through, and nothing of the markup unstyled. Set through the style object (a policy without
+// 'unsafe-inline' refuses style attributes in HTML text). -> what uncovers it, once.
+function cover(root) {
+  const children = [...root.children];
+  root.style.background = DARK;
+  root.style.colorScheme = "dark";
+  for (const child of children) child.style.visibility = "hidden";
+  root.setAttribute("data-dv-loading", "");
+  return () => {
+    root.removeAttribute("data-dv-loading");
+    root.style.background = root.style.colorScheme = "";
+    for (const child of children) child.style.visibility = "";
+  };
 }
 
 // What a press in the viewer does before anything in it has the press.
@@ -147,13 +226,15 @@ async function loadStyles(root, signal) {
   await loadAll([address], make, opts);
 }
 
-// The root is hidden until the viewer starts. On a slow line that takes long enough to say what goes on.
+const DARK = "#0d1117"; // the viewer's --bg-darker
+
+// The root is covered until the viewer starts. On a slow line that takes long enough to say what goes on.
 function sayLoading(root) {
   const note = document.createElement("p");
   note.setAttribute("role", "status");
   note.style.cssText =
     "visibility: visible; position: absolute; margin: 0; padding: 24px; font: 14px/1.5 sans-serif; color: #c9d1d9; " +
-    "background: #0d1117";
+    `background: ${DARK}`;
   note.textContent = "Loading the viewer...";
   const timer = setTimeout(() => root.append(note), SLOW_MS);
   return () => {
@@ -193,7 +274,11 @@ export async function mount(element, options = {}) {
   checkOptions(options);
   mounted = element;
   const askedAt = performance.now();
-  let root = build();
+  const chrome = {
+    compact: options.chrome === "compact",
+    logo: !!(options.branding && options.branding.logoUrl),
+  };
+  let root = build(chrome);
   let unbind = null;
   // Lets go of everything: a host may keep the closed session.
   const unmount = () => {
@@ -205,6 +290,7 @@ export async function mount(element, options = {}) {
   };
   try {
     element.replaceChildren(root);
+    const shown = cover(root);
     const isLoaded = sayLoading(root);
     const loading = new AbortController();
     try {
@@ -218,7 +304,15 @@ export async function mount(element, options = {}) {
     DV.root = root;
     if (DV.isTurned()) throw coded(UNSUPPORTED, TURNED);
     takePresses(root);
-    unbind = bindPage();
+    const bindAll = () => {
+      const offPage = bindPage();
+      const offRow = followRow(root, chrome);
+      return () => {
+        offPage();
+        offRow();
+      };
+    };
+    unbind = bindAll();
     const plugins = viewerConfig.open(root, options);
     viewerExtensions.open(options.extensions);
     const listeners = new Set(); // of "closed"
@@ -270,12 +364,12 @@ export async function mount(element, options = {}) {
       onRevoked: (reason) => (close ? shut(reason) : (revoked = reason)),
       renew: () => {
         unbind();
-        renew(root);
-        unbind = bindPage();
+        renew(root, chrome);
+        unbind = bindAll();
         viewerConfig.renew();
       },
     });
-    root.style.visibility = "";
+    shown();
     close = session.close;
     session.contract = CONTRACT;
     session.features = FEATURES;
@@ -350,6 +444,12 @@ export async function mount(element, options = {}) {
       }
       await session.opened;
       return true;
+    };
+    // The host's element in the status bar (docs/viewer-host-contract.md section 2): its controls share that row. The same
+    // element for the whole session, also across openStudy(); the row is always there, in every window.
+    session.statusSlot = () => {
+      if (closing) throw new Error("the viewer is closed");
+      return root.querySelector("#dv-status-slot");
     };
     session.unsaved = () => viewerExtensions.wouldLose();
     session.drafted = () => viewerExtensions.drafted();

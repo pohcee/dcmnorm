@@ -112,3 +112,26 @@ test("a protocol picked by itself has the open study on the first screen; one as
   const both = { layout: "1x2", panes: [{ study: "current" }, prior] };
   assert.deepEqual(plan(both, { currentOnMain: true }), plan(both, {}));
 });
+
+// A screen the plan leaves with nothing (no prior for the protocol's prior screen) gets the current study's series that
+// no screen shows; never the render wording of an empty pane.
+test("a screen with nothing planned gets the current study's series no screen shows", () => {
+  const { fillEmptySections } = require("../src/viewer/hanging-protocol.js");
+  const current = {
+    studyUid: "1",
+    seriesList: [{ modality: "CT" }, { modality: "SR" }, { modality: "CT" }, { modality: "MR" }],
+  };
+  const empty = { empty: true };
+  const shown = { study: "current", studyUid: "1", seriesIndex: 0 };
+  const filled = fillEmptySections([[shown], [empty, empty, empty]], current);
+  assert.deepEqual(filled[1].map((cell) => cell.seriesIndex), [2, 3, undefined]);
+  assert.equal(filled[1][2], empty); // nothing left: the pane stays empty
+  assert.equal(filled[0][0], shown);
+  // Waiting for the prior, refused, or with something on it: as planned.
+  for (const cells of [[{ pending: true }, empty], [{ empty: true, refused: "x" }], [shown, empty]]) {
+    const same = fillEmptySections([[], cells], current);
+    assert.equal(same[1], cells);
+  }
+  // The page's own screen is never filled here.
+  assert.equal(fillEmptySections([[empty]], current)[0][0], empty);
+});

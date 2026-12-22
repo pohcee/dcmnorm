@@ -17,7 +17,7 @@ function ownPageIsThere() {
   const off = (el) => (el.getAttribute("data-dv-autostart") || "").toLowerCase() === "false";
   if (window.DV_AUTOSTART === false || off(document.documentElement) || off(document.body)) return true;
   const root = document.querySelector("#viewer > .dv-viewer");
-  return !!root && root.style.visibility !== "hidden";
+  return !!root && !root.hasAttribute("data-dv-loading");
 }
 
 function waitForOwnPage(page) {

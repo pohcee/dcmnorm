@@ -55,6 +55,8 @@ class ViewportGrid {
     // SurfaceManager installs when there is more than one window (every window shows the same patient). Without it the
     // main grid takes any study, and another window's panes none.
     this.studyGuard = null;
+    // The panes show nothing yet (veil/unveil).
+    this.veiled = false;
     // (studyEntry) => { text, title } to say beside the date of a prior, or null (HangingController).
     this.priorNote = null;
     // Optional hook called after any pane/selection change (layout, active pane, series switch).
@@ -727,7 +729,36 @@ class ViewportGrid {
     if (!id || id === ViewportGrid.MAIN_SURFACE) return;
     if (this.surfaces.has(id)) this.removeSurface(id);
     this.surfaces.set(id, { id, container: $(containerEl), layout: null, controllers: [], maximized: null });
+    if (this.veiled) $(containerEl).addClass("dv-veiled");
     this.setSurfaceLayout(id, layout || "1x1");
+  }
+
+  // An open's panes show their background only, in every window, until they show their first images together
+  // (DV.RevealGate, load-events.js): what a pane says and draws is there, hidden, and comes in one frame.
+  veil() {
+    this.veiled = true;
+    this._veiledAt = performance.now();
+    for (const surface of this.surfaces.values()) surface.container.removeClass("dv-lingering").addClass("dv-veiled");
+  }
+
+  unveil() {
+    if (!this.veiled) return;
+    this.veiled = false;
+    // The panes' line (app/css/viewer.css) comes at LINE_MS: one that is there stays LINE_MS at least, fading out.
+    const LINE_MS = 400;
+    const lined = performance.now() - this._veiledAt - LINE_MS;
+    const linger = lined > 100 && lined < LINE_MS;
+    for (const surface of this.surfaces.values()) {
+      surface.container.removeClass("dv-veiled");
+      if (linger) surface.container.addClass("dv-lingering");
+    }
+    if (linger) {
+      clearTimeout(this._lingering);
+      this._lingering = setTimeout(() => {
+        for (const surface of this.surfaces.values()) surface.container.removeClass("dv-lingering");
+      }, LINE_MS);
+    }
+    if (this.onPanePainted) this.onPanePainted(null); // what is on the screen now: the panes as they are
   }
 
   // Destroys a surface's panes (releasing their WebGL contexts) and forgets it. The active pane

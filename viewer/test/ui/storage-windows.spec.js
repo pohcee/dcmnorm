@@ -732,12 +732,13 @@ test.describe("a window that the study is hung on is still being opened", () => 
 
   for (const [what, how] of Object.entries({ "its page comes late": "page", "the host gives it late": "window" })) {
     test(`${what}: the layout is ready once it shows its image too`, async ({ page }) => {
-      await open(page, how, 4000);
+      // Late by far: the page's panes come before it, after their hold of 300 ms (quiet-open), also on a slow machine.
+      await open(page, how, 6000);
       await isTold(page, ["first-image", "layout-ready"]);
       const [first, all] = await told(page);
-      expect(first[1]).toBeLessThan(4000);
+      expect(first[1]).toBeLessThan(6000);
       expect(all).toEqual(["layout-ready", expect.any(Number), expect.any(Number), expect.any(Number)]);
-      expect(all[1]).toBeGreaterThanOrEqual(4000);
+      expect(all[1]).toBeGreaterThanOrEqual(6000);
     });
   }
 

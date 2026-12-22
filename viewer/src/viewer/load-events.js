@@ -89,7 +89,7 @@ class LoadEvents {
       this._look.isStale = true;
       return;
     }
-    const isShown = (c) => !c.destroyed && c.showsItsContent;
+    const isShown = (c) => !c.destroyed && c.showsItsContent && !this.grid.veiled; // veiled: on the screen, nothing
     const panes = this._panes();
     const shown = panes.filter(isShown);
     if (!shown.length || (this._isFirstTold && (shown.length < panes.length || this.isFilling()))) return;
@@ -155,7 +155,81 @@ class LoadEvents {
   }
 }
 
+// quiet-open (docs/viewer-host-contract.md section 8): an open's panes come on the screen together. The grid is veiled
+// from the start (ViewportGrid.veil: each pane is its black background, with a thin line once it takes a while); once the
+// study is laid out it is unveiled, in one task and so in the same frame in every window, when every pane that is to
+// show something shows it (or says why it can't), HOLD_MS after the first one does, or MAX_MS after the panes were laid
+// out, whichever comes first. A pane that waits for a prior is not waited for.
+class RevealGate {
+  static HOLD_MS = 300;
+  static MAX_MS = 2500;
+
+  // isFilling(): a window on another screen is yet to get its panes.
+  constructor({ grid, isFilling = () => false }) {
+    Object.assign(this, { grid, isFilling });
+    this.done = false;
+    this._laidOut = false;
+    this._timers = [];
+    this._first = false;
+    grid.veil();
+    const painted = grid.onPanePainted;
+    grid.onPanePainted = (controller) => {
+      if (painted) painted(controller);
+      this.check();
+    };
+    const changed = grid.onPanesChanged;
+    grid.onPanesChanged = () => {
+      if (changed) changed();
+      this.check();
+    };
+  }
+
+  // The panes have their series.
+  laidOut() {
+    if (this.done || this._laidOut) return;
+    this._laidOut = true;
+    this._after(RevealGate.MAX_MS);
+    // Each frame too: not every kind of pane says when it is drawn (a slide, tiles), and this lasts MAX_MS at most.
+    const frame = () => {
+      if (this.done) return;
+      this.check();
+      this._frame = requestAnimationFrame(frame);
+    };
+    frame();
+  }
+
+  check() {
+    if (this.done || !this._laidOut) return;
+    const panes = this.grid.controllers.filter((c) => !c.destroyed && c.isOnScreen && (c.selectedSeries || c.loadFailed) && !c.isReserved);
+    // A slide is there with its first draw: its finer tiles come as they would anyway.
+    const slide = (c) => c.selectedSeries && c.selectedSeries.slide && c.slideViewport && c.slideViewport.hasDrawn;
+    const ready = panes.filter((c) => c.loadFailed || c.showsItsContent || slide(c));
+    if (ready.length && !this._first) {
+      this._first = true;
+      this._after(RevealGate.HOLD_MS);
+    }
+    if (ready.length === panes.length && !this.isFilling()) this.reveal();
+  }
+
+  reveal() {
+    if (this.done) return;
+    this.close();
+    this.grid.unveil();
+  }
+
+  _after(ms) {
+    this._timers.push(setTimeout(() => this.reveal(), ms));
+  }
+
+  close() {
+    this.done = true;
+    if (this._frame) cancelAnimationFrame(this._frame);
+    this._timers.forEach(clearTimeout);
+    this._timers = [];
+  }
+}
+
 // What other files use.
-Object.assign(DV, { LoadEvents });
-if (typeof module !== "undefined" && module.exports) module.exports = { LoadEvents };
+Object.assign(DV, { LoadEvents, RevealGate });
+if (typeof module !== "undefined" && module.exports) module.exports = { LoadEvents, RevealGate };
 })((globalThis.DV = globalThis.DV || {}));

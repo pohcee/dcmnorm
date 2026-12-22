@@ -60,8 +60,8 @@
 /* The start screen: the viewer's area while no study is open (nothing of an image under it). */
 .local-start {
   position: fixed;
-  top: 60px;
-  bottom: 30px;
+  top: var(--dv-start-top, 60px);
+  bottom: var(--dv-status-h, 30px);
   left: 0;
   right: 0;
   z-index: 1020;

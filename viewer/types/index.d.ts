@@ -69,6 +69,18 @@ export interface MountOptions {
    * one is given here, the default sink's drafts in memory). Any other value rejects with a TypeError.
    */
   persistence?: "browser" | "none";
+  /**
+   * "full" (default): the top bar. "compact": none; the notice, Save, Help and Open... are at the end of the toolbar's row,
+   * the logo at its start only when `branding.logoUrl` is given, and Save as DICOM is in Save's menu. Any other value
+   * rejects with a TypeError.
+   */
+  chrome?: "full" | "compact";
+  /**
+   * `linked: true`: the windows of the station are one set. The reader closing one closes all of them (the bar doesn't say
+   * so, and the host hears "windows-closed"); a study that opens and a window the reader brings up bring the others up too.
+   * Anything but an object with a boolean `linked` rejects with a TypeError.
+   */
+  windows?: { linked?: boolean };
   /** The largest file that is read whole, where a file has to be (default 1 GiB). */
   wholeReadMaxBytes?: number;
 }
@@ -116,6 +128,11 @@ export interface ViewerSession {
   /** What is on the screens is another now, at most ten times a second. -> takes the listener off. */
   on(event: "layout-changed", listener: (state: LayoutState) => void): () => void;
   /**
+   * The set of windows was closed: by the reader closing one of a linked set (`screen`: which, "Screen 2" ...), or by
+   * `windows.closeAll()` ("host"). For a host that closes windows of its own with them. -> takes the listener off.
+   */
+  on(event: "windows-closed", listener: (event: { reason: "reader" | "host"; screen?: string }) => void): () => void;
+  /**
    * A pane's cine started or stopped (feature "playback"): a host may make way for it (fewer workers of its own while
    * `playing`). The latest of each study is kept: a listener that comes later hears whether one plays now. -> takes the
    * listener off.
@@ -132,6 +149,8 @@ export interface ViewerSession {
     list(): { screenId: string; state: "open" | "blank" | "closed" }[];
     /** Closes them; after `close()` those that no later session has. */
     closeAll(): void;
+    /** Brings them to the front: the other screens' windows first, this page's last. */
+    focusAll(): void;
   };
   /** Changes the config: what `partial` names, the rest stays. `null` puts the viewer's own back (ViewerConfig). */
   configure(partial: ViewerConfig): void;
@@ -170,6 +189,12 @@ export interface ViewerSession {
    * is written. An extension isn't asked.
    */
   unsaved(): boolean;
+  /**
+   * The host's element at the right end of the status bar's row, for its own controls: in that row instead of a bar of
+   * its own. The row is always there, one thin row (30 px), in every window of the session (a copy on other screens, whose
+   * clicks are clicks on the host's own elements). The same element for the whole session. Throws after `close()`.
+   */
+  statusSlot(): HTMLElement;
   /**
    * Writes what no draft has yet to the draft now, without the usual pause, and settles once that is over: after another
    * window's lock was waited for, and the sink has answered. -> `true`: all of it is stored or in a draft; `false`: a draft

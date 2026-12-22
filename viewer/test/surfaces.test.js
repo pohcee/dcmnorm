@@ -100,9 +100,13 @@ test("the patient line: never empty, the date as the viewer writes dates", () =>
 test("the bar", () => {
   const bar = (...states) => SurfaceManager.barModel(states.map((state, i) => ({ name: `Screen ${i + 2}`, state })));
   assert.equal(bar("ready", "opening"), null);
-  assert.deepEqual(bar("blocked", "ready"), { text: "Screen 2 could not open: the browser blocked the window.", help: true });
+  assert.deepEqual(bar("blocked", "ready"), { text: "Screen 2 couldn't open: allow pop-ups for this site.", help: true });
+  assert.deepEqual(bar("blocked", "blocked"), { text: "Screen 2 and Screen 3 couldn't open: allow pop-ups for this site.", help: true });
   assert.deepEqual(bar("closed", "closed"), { text: "Screen 2 and Screen 3 were closed.", help: false });
-  assert.match(bar("failed", "blocked").text, /^Screen 3 could not open.*Screen 2 did not load\.$/);
+  assert.match(bar("failed", "blocked").text, /^Screen 3 couldn't open.*Screen 2 did not load\.$/);
+  // A screen is named by its place, never by the host's id or its window's name.
+  assert.equal(SurfaceManager.screenName(0), "Screen 2");
+  assert.equal(SurfaceManager.screenName(4), "Screen 6");
 });
 
 const PATIENT = { PatientID: "SYN-A", PatientBirthDate: "19700101" };

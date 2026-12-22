@@ -7,7 +7,7 @@
 //     of
 //                        patient B); -> what session.opened gives. The session is .session
 //     .mount(options)    the same, and doesn't wait for the study
-//     .provider(patient) the study's files
+//     .provider(patient) the study's files; "AB": both patients' in one provider
 //     .slow(patient)     the options of a source of the host's own over them, whose answers can be held (docs/viewer.md
 //                        "A host's own StudySource"): .hold(stage) and .release(stage) with a stage of STAGES
 //   expectImage(page)                     an image of the open study is on screen
@@ -71,7 +71,9 @@ function hostScript({ given, root }) {
     module: `${root}/src/index.js`,
     async provider(patient = "A") {
       const { FileListProvider } = await import(`${root}/src/core/providers/index.js`);
-      return new FileListProvider(files[patient].files, { paths: files[patient].paths });
+      // "AB": both patients' files in one provider.
+      const of = [...patient].map((p) => files[p]);
+      return new FileListProvider(of.flatMap((f) => f.files), { paths: of.flatMap((f) => f.paths) });
     },
     async mount({ patient = "A", ...options } = {}) {
       const { mount } = await import(this.module);

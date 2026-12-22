@@ -187,7 +187,7 @@ const isCoded = (error: unknown): error is ViewerError => error instanceof Error
 /** The study in the viewer: from a storage, or where that isn't there yet from the files. */
 export async function show(element: Element, storage: StudyStorage, files: File[]): Promise<string> {
   try {
-    const session = await mount(element, { storage, studyUid: "1.2.3", sink, onOpen: () => console.log("the list of studies"), branding: { name: "A host", subtitle: "Studies of the archive", links: false, helpUrl: null, start: { title: "Studies", footer: "" } }, disc: { label: "IMAGES", script: "APP/DISC.JS" } });
+    const session = await mount(element, { storage, studyUid: "1.2.3", sink, onOpen: () => console.log("the list of studies"), branding: { name: "A host", subtitle: "Studies of the archive", links: false, helpUrl: null, start: { title: "Studies", footer: "" } }, disc: { label: "IMAGES", script: "APP/DISC.JS" }, chrome: "compact", windows: { linked: true } });
     const off = session.on("closed", ({ reason }) => reason === "signed-out" && element.remove());
     session.on("layout-ready", ({ study, ms, priors, prepared = 0, source = 0 }) => console.log(study, ms.toFixed(), priors.join(), prepared, source));
     const offs = [
@@ -203,6 +203,9 @@ export async function show(element: Element, storage: StudyStorage, files: File[
     await session.opened.finally(off);
     addEventListener("beforeunload", (event) => session.unsaved() && event.preventDefault());
     if (!(await session.drafted())) console.warn("the draft could not be written");
+    if (session.features.includes("status-slot")) session.statusSlot().append(document.createElement("button"));
+    session.windows.focusAll();
+    session.on("windows-closed", ({ reason, screen }) => console.log(reason === "reader" ? screen : "host"));
     if (await session.openStudy("1.2.4")) await session.openStudy("1.2.5", { ask: false });
     // @ts-expect-error which study?
     session.openStudy();

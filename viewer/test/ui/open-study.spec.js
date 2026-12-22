@@ -23,7 +23,9 @@ async function watch(context) {
     const look = () => {
       const said = document.body ? text(document.body) : "";
       const who = new Set([...said.matchAll(/ALPHA|BRAVO|CHARLIE/g)].map((m) => m[0][0]));
+      const named = [...who].sort().join("");
       const context = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+      const levels = [];
       for (const el of document.querySelectorAll(".viewer-gpu-canvas, .viewer-image")) {
         const width = el.naturalWidth || el.width;
         const style = getComputedStyle(el);
@@ -31,23 +33,25 @@ async function watch(context) {
         context.drawImage(el, width / 2, (el.naturalHeight || el.height) / 2, 1, 1, 0, 0, 1, 1);
         const [level, , , alpha] = context.getImageData(0, 0, 1, 1).data;
         if (alpha && level > 20) who.add(level < 100 ? "A" : level < 175 ? "B" : "C");
+        if (alpha && level > 20) levels.push(level);
       }
-      return [...who].sort().join("");
+      return { who: [...who].sort().join(""), named, levels: levels.join(",") };
     };
-    const tell = (who) => {
-      if (who === last || !window.__saw) return;
-      last = who;
-      window.__saw({ t: performance.timeOrigin + performance.now(), window: name(), who });
+    const tell = ({ who, named, levels = "" }) => {
+      const key = `${who}/${named}/${levels}`;
+      if (key === last || !window.__saw) return;
+      last = key;
+      window.__saw({ t: performance.timeOrigin + performance.now(), window: name(), who, named, levels });
     };
     const frame = () => {
       tell(look());
       requestAnimationFrame(frame);
     };
     requestAnimationFrame(frame);
-    window.addEventListener("pagehide", () => tell(""));
+    window.addEventListener("pagehide", () => tell({ who: "", named: "" }));
   });
   // What was on the screens, all windows together, in order: "A", "", "B"; "AB" must not be there.
-  return () => {
+  const all = () => {
     const now = {};
     const out = [];
     for (const { window: w, who } of seen.slice().sort((a, b) => a.t - b.t)) {
@@ -57,7 +61,14 @@ async function watch(context) {
     }
     return out.filter(Boolean);
   };
+  all.raw = () => seen.slice().sort((a, b) => a.t - b.t);
+  return all;
 }
+// Every change of every window, in order: "<ms> <window>:<who>(<named in its text>)[<grey levels of its images>]".
+const changes = (seen) => {
+  const raw = seen.raw();
+  return raw.map(({ t, window: w, who, named, levels }) => `${Math.round(t - raw[0].t)}ms ${w}:${who}(${named})[${levels}]`);
+};
 
 const NOTHING = { html: false, handles: 0, entries: false, caches: false, saving: false };
 const shows = (page, who, timeout = 15000) => expect.poll(() => page.evaluate(() => {
@@ -146,6 +157,29 @@ for (const [what, ms] of [["that is slow to go blank", 700], ["that never says i
     expect(seen()).toEqual(["A", "B"]);
   });
 }
+
+// The viewer's own window shows the study that is left until it has drawn a frame without it. A window of another screen
+// that showed the next study before then would show both patients at once, on two screens: it waits for that frame too.
+test("the viewer's own window that is slow to show that it is blank: nothing of the next study is drawn on another screen before", async ({ page, context }) => {
+  const seen = await watch(context);
+  await ready(page, { station: true });
+  const other = await surfacePage(context, "2");
+  await expect.poll(() => inWindow(other)).toBe("ALPHA");
+  await shows(page, "A");
+  await slowWindow(page, 900);
+  const asked = await page.evaluate(() => {
+    window.__s.next("C").then((said) => (window.__said = said));
+    return performance.timeOrigin + performance.now();
+  });
+  const drawn = await other.evaluate(() => new Promise((resolve) => {
+    const look = () => (document.body.innerText.includes("CHARLIE") ? resolve(performance.timeOrigin + performance.now()) : requestAnimationFrame(look));
+    look();
+  }));
+  expect(drawn - asked).toBeGreaterThan(850);
+  await expect.poll(() => page.evaluate(() => window.__said)).toBe("true");
+  await shows(page, "C");
+  expect(seen(), changes(seen).join(" ")).toEqual(["A", "C"]);
+});
 
 test("a window that is slow to go blank, and another call meanwhile: the last study waits for it too", async ({ page, context }) => {
   const seen = await watch(context);
@@ -241,7 +275,47 @@ test("one call after the other: the last one wins, and nothing of the others is 
   // Back to the one that is being left: the question that would leave it is of no interest any more.
   expect(await nextAll(page, ["B", "C"])).toEqual(["AbortError", "true"]);
   expect(await page.evaluate(() => [...window.__s.storage.opened].map((h) => h.studyUid))).toEqual([await page.evaluate(() => window.__s.uids.C)]);
-  expect(seen().join(" ")).not.toMatch(/[ABC]{2}/);
+  expect(seen().join(" "), changes(seen).join(" ")).not.toMatch(/[ABC]{2}/);
+});
+
+test("a screen that is being filled with a series of its own when the next study is asked for: nothing of that series is drawn after", async ({ page, context }) => {
+  const seen = await watch(context);
+  await ready(page, { station: true, options: { later: true } });
+  // The series that only screen 2 shows (the plan leaves it empty, and it is filled with the study's other series) take
+  // their time: their bytes come when the test says so, after the next study was asked for.
+  await page.evaluate(() => {
+    const s = window.__s;
+    const held = new Set(s.objects.A.slice(3).map((o) => o.sop));
+    const study = s.of("A");
+    const readable = study.readable.bind(study);
+    s.asked = 0;
+    s.gate = new Promise((resolve) => (s.let = resolve));
+    study.readable = async (sop) => {
+      if (held.has(sop)) {
+        s.asked += 1;
+        await s.gate;
+      }
+      return readable(sop);
+    };
+    s.start();
+  });
+  await shows(page, "A");
+  const other = await surfacePage(context, "2");
+  await expect.poll(() => inWindow(other)).toBe("ALPHA");
+  await expect.poll(() => page.evaluate(() => window.__s.asked)).toBeGreaterThan(0);
+  const said = await page.evaluate(async () => {
+    const s = window.__s;
+    const first = s.next("B");
+    const second = s.next("C");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    s.let();
+    return [await first, await second].join(" ");
+  });
+  expect(said).toBe("AbortError true");
+  await shows(page, "C");
+  await expect.poll(() => inWindow(other)).toBe("CHARLIE");
+  await page.waitForTimeout(800);
+  expect(seen(), changes(seen).join(" ")).toEqual(["A", "C"]);
 });
 
 test("the same study again: nothing changes", async ({ page }) => {

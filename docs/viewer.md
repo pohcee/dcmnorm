@@ -94,6 +94,7 @@ const session = await mount(document.querySelector("#viewer"), {
   frameIndexCache,    // the built-in local source's frame-index cache: a FrameIndexCache, or false for none (default: IndexedDB)
   wholeReadMaxBytes,  // the largest file the built-in local source reads whole (default 1 GiB; see below)
   persistence,        // "browser" (default) or "none": nothing of a study in the browser's storage (docs/viewer-host-contract.md section 2)
+  chrome,             // "full" (default) or "compact": no top bar, its controls at the end of the toolbar's row (section 2 of the contract)
 });
 await session.opened;   // { studyUid } once a study is open (of a storage: once it is laid out, images may still be missing)
 session.on("closed", ({ reason }) => {});  // the element is empty: "closed" (by close()), or why the storage took the study back
@@ -104,6 +105,7 @@ session.on("layout-changed", (state) => {});   // -> a function that takes the l
 session.on("playback", ({ playing, panes }) => {});  // a pane's cine started or stopped (see "Cine")
 session.layout, session.windows                // see "Layout" and "More than one screen"
 session.configure({ dateFormat: "MM/DD/YYYY" });   // changes the config while the viewer runs
+session.statusSlot().append(myControls);           // the host's controls in the viewer's status bar row (section 2 of the contract)
 await session.openStudy(uid);   // with a storage: goes on with another study of it (see "The next study"); -> true, or false when the reader stays
 await session.close();  // closes the viewer (decode workers ended, listeners removed) and leaves the element empty; -> true, or false when work would be lost or an extension objected, and the reader stays (close({ ask: false }) asks nobody)
 ```
@@ -179,6 +181,17 @@ on the same element or another, works. From the call of `close()` on, nothing of
 page or in the next session, also when the source answers late: its requests are left without an answer, and the
 source's events are not heard any more.
 
+### Opening a study
+
+What a reader sees when a study is opened is the viewer, at once with its bars, and black panes that get their first
+images together (host contract §8.1, feature `quiet-open`): never the start screen, a grey grid or text that comes and
+goes. A pane that waits longer than 400 ms has a thin moving line at its foot, which once there stays 400 ms at least;
+the status row says "Opening the study..." only when that takes more than a second. Files of two patients bring up the
+patient chooser at once. The panes wait for each other 300 ms at
+most after the first could show its image, and 2.5 s in all; one that waits for a prior isn't waited for. The windows on
+other screens do the same, in the same frame. The page of the host is best dark from its first byte (`color-scheme:
+dark` and a dark background in the page itself).
+
 ### The next study
 
 With a `storage` the session can go on with another study, without a new `mount` and without loading the page again:
@@ -201,8 +214,9 @@ try {
   images, findings and the report (as a draft, if it isn't saved), priors, fusion and registrations, a playing movie,
   open dialogs and menus, the documents window, and everything that was being read or decoded. Nothing that answers later
   changes anything.
-- **In between nothing is shown.** The next study is drawn only after every window was seen to be blank; one that can't
-  show that within a second is closed. The host's listeners of `"study-opening"` have been called before, too.
+- **In between nothing is shown.** The next study is drawn only after every window, the page's own included, was seen to
+  be blank (it has drawn a frame without the study before); one on another screen that can't show that within a second is
+  closed, and the page's own is waited for a second at most (a page that draws no frames is on no screen). The host's listeners of `"study-opening"` have been called before, too.
   **What a host shows of the study beside the viewer, its page's title and an extension's dialog included, is the
   host's to take away in that event.**
 - **Then it opens as a first study does:** the hanging protocol and the priors, and the events from `"study-opening"` on,
@@ -252,6 +266,10 @@ const station = {
 await mount(element, { provider, station });
 session.windows.list();      // [{ screenId, state: "open" | "blank" | "closed" }], the "viewer" screens
 session.windows.closeAll();  // closes them; after session.close(), those that no later viewer has
+session.windows.focusAll();  // brings them up, the viewer's own window last
+// mount(element, { ..., windows: { linked: true } }): one set. Closing one closes all, bringing one up from behind
+// another application brings all (moving between them brings none up);
+// session.on("windows-closed", ({ reason, screen }) => {}) tells the host (docs/viewer-host-contract.md section 7)
 ```
 
 - **The page in the windows** is `viewer/src/surface/index.html` (in the package `dcmnorm-viewer/surface/index.html`, the
@@ -264,7 +282,8 @@ session.windows.closeAll();  // closes them; after session.close(), those that n
   page loaded again, takes them over when `openSurface` returns them, which is what opening by name does (above); so no
   window is opened anew, and nothing can be blocked. `session.openStudy` keeps them: `openSurface` isn't called for a
   window that is there, nor `focus()` when nothing was opened. A screen whose window the reader closed stays without one,
-  with the bar that says so; one that `screens()` doesn't name any more loses its window.
+  with the bar that says so (linked windows: the whole set is closed, without the bar, and the next study opens them
+  again); one that `screens()` doesn't name any more loses its window.
 - **Two viewers and one window.** A viewer on another page of the host (a second tab) finds the same windows by their
   names, and takes them: they go blank, the first viewer stops drawing there at once and says in its bar that another
   viewer uses the screen. Only its "Open screen" takes the window back, never a change of the screens: until then a
@@ -273,8 +292,9 @@ session.windows.closeAll();  // closes them; after session.close(), those that n
   ever closes windows that are its own.
 - **Screens that don't show.** Without a window (blocked, failed, closed by the reader) the study is on the others, and
   a bar in the viewer says which screen is missing, with a button that opens it. A window that the reader closes doesn't
-  lay the others out again until the next hanging. A screen that the hanging has nothing for stays empty, with the
-  patient's details. `screens()` and `openSurface()` are waited for 2 s each; what comes later is used when it comes, and
+  lay the others out again until the next hanging. A screen that the hanging has nothing for gets the current study's
+  series that no screen shows; with none left its panes say "Nothing to show here. Drag a series here.", under the
+  patient's details. Screens are named by their place ("Screen 2"), never by the host's ids or the windows' names. `screens()` and `openSurface()` are waited for 2 s each; what comes later is used when it comes, and
   of several answers the one to the latest question. For support the console has one line of it, with counts and no
   names: `[screens] 2 other screens: 1 in use, 1 blocked by the browser`.
 - **A window that could not be loaded.** When its script or its stylesheet is refused, it is asked for once more; that
@@ -313,8 +333,8 @@ session.windows.closeAll();  // closes them; after session.close(), those that n
    lacks one, the corner says which.
 2. A surface blanks itself within a second when its owner is gone, or has another study open than the surface shows. It
    looks five times a second, by itself; it doesn't depend on the owner telling it.
-3. All surfaces are blank before anything of the next study is drawn in any window. A window that can't show within a
-   second that it is blank is closed.
+3. All surfaces, and the page's own window, are blank before anything of the next study is drawn in any window. A window
+   on another screen that can't show within a second that it is blank is closed.
 4. Every window says who the patient is: name, ID and date of birth, as far as the study has them, in the toolbar, or in
    a line of their own where the toolbar doesn't show all of them in full. No image is there before that is. No setting
    takes it away. A study without a name and an ID says that.

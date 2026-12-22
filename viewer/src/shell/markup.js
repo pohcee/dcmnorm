@@ -1,4 +1,5 @@
-// The viewer's markup: the top bar, the open screen, the toolbar, the panes' template, the dialogs and the status bar.
+// The viewer's markup: the top bar (none with mount's chrome "compact": src/index.js moves its controls into the
+// toolbar's row), the open screen, the toolbar, the panes' template, the dialogs and the status bar.
 // mount() (src/index.js) puts it in its element, for every page that shows the viewer, app/index.html included. Adding
 // a part: write its HTML here. `style="..."` is fine here (mount applies it through the style object, so a policy
 // without 'unsafe-inline' takes it) but not in HTML made by a script; no <script> and no <style>. Bootstrap's menus and
@@ -26,23 +27,25 @@ export const MARKUP = `
         </div>
       </div>
       <span class="local-not-diagnostic" id="local-topbar-notice" data-dv-brand="notice">Not for diagnostic use</span>
-      <a href="https://github.com/pohcee/dcmnorm/blob/main/docs/viewer.md" data-dv-brand="help" target="_blank" rel="noopener noreferrer" class="local-topbar-help" id="local-help-link" title="How this viewer works (opens the dcmnorm docs)"><span class="glyphicon glyphicon-question-sign"></span> Help</a>
+      <a href="https://github.com/pohcee/dcmnorm/blob/main/docs/viewer.md" data-dv-brand="help" target="_blank" rel="noopener noreferrer" class="local-topbar-help" id="local-help-link" aria-label="Help" title="How this viewer works (opens the dcmnorm docs)"><span class="glyphicon glyphicon-question-sign" aria-hidden="true"></span> <span class="dv-chrome-label">Help</span></a>
       <!-- Save (src/viewer/study-save.js shows it once a study opens with a sink; DcmnormViewer.sink() null keeps it hidden). -->
       <span id="dv-save-note" class="dv-save-note" hidden></span>
       <div class="btn-group dv-save-group" id="dv-save-group" hidden>
-        <button type="button" class="btn btn-default btn-sm" id="dv-btn-save" title="Save your work to the study">
-          <span class="glyphicon glyphicon-floppy-disk"></span> Save <span class="badge" id="dv-save-badge"></span>
+        <button type="button" class="btn btn-default btn-sm" id="dv-btn-save" aria-label="Save" title="Save your work to the study">
+          <span class="glyphicon glyphicon-floppy-disk"></span> <span class="dv-chrome-label">Save</span> <span class="badge" id="dv-save-badge"></span>
         </button>
         <button type="button" class="btn btn-default btn-sm dropdown-toggle" data-dv-toggle="dropdown" id="dv-save-toggle" aria-haspopup="true" aria-expanded="false"
           aria-label="Save options" title="Save options"><span class="caret"></span></button>
         <ul class="dropdown-menu dropdown-menu-right" role="menu" id="dv-save-menu">
+          <!-- With chrome "compact" (src/index.js) the toolbar's Save as DICOM is here, so the row has one save control. -->
+          <li role="presentation"><a href="#" role="menuitem" id="dv-save-image" hidden>Save this image to the study</a></li>
           <li role="presentation"><a href="#" role="menuitem" id="dv-save-name">Set your name&hellip;</a></li>
           <li role="presentation"><a href="#" role="menuitem" id="dv-save-download" hidden>Download instead</a></li>
           <li role="presentation"><a href="#" role="menuitem" id="dv-save-discard" hidden>Discard what could not be stored&hellip;</a></li>
         </ul>
       </div>
-      <button type="button" class="btn btn-default btn-sm" id="local-btn-open" hidden title="Close these files and open others">
-        <span class="glyphicon glyphicon-folder-open"></span> Open...
+      <button type="button" class="btn btn-default btn-sm" id="local-btn-open" aria-label="Open..." hidden title="Close these files and open others">
+        <span class="glyphicon glyphicon-folder-open"></span> <span class="dv-chrome-label">Open...</span>
       </button>
     </div>
   </nav>
@@ -636,7 +639,7 @@ export const MARKUP = `
         <!-- Encapsulated PDF pages, drawn by src/viewer/pdf-document.js (pdf.js) so the pane keeps its mouse events. -->
         <div class="viewer-pdf" role="document" aria-label="DICOM PDF"></div>
         <div class="viewer-sr"></div>
-        <div class="viewer-placeholder">Select an instance to render.</div>
+        <div class="viewer-placeholder">Nothing to show here. Drag a series here.</div>
         <div class="viewer-kos-caption" style="display:none;"></div>
         <div class="viewer-video-note" role="status" hidden></div>
         <!-- The image that should be here and isn't (ViewportController._showNotHere). -->
@@ -756,7 +759,8 @@ export const MARKUP = `
     </div>
   </div>
 
-  <div class="viewer-statusbar">
+  <!-- Copied, live, into every other screen's window (ToolbarMirror): the same bottom row in all of them. -->
+  <div class="viewer-statusbar" id="dv-statusbar">
     <div class="status-left">
       <span id="ws-status" class="label label-default" hidden></span>
       <button type="button" id="arrival-status" class="label label-default" aria-expanded="false" aria-controls="arrival-details"
@@ -769,6 +773,8 @@ export const MARKUP = `
     </div>
     <div class="status-right">
       <span class="status-text" id="status-text" aria-live="polite"></span>
+      <!-- The host's own controls (session.statusSlot(), src/index.js): in this row, not in a bar of their own. -->
+      <div class="status-slot" id="dv-status-slot"></div>
     </div>
   </div>
 `;

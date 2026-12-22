@@ -1,8 +1,13 @@
 /* The viewer's element (src/index.js), as large as the page's element it is in, and nothing of the viewer is outside
    it: `contain` makes it what `position: fixed` refers to, and clips. Its size is what vh, vw and the width conditions
    of these sheets are about (scripts/build-css.mjs): without a padding, which those would leave out. The room of the
-   top bar and the status bar is .viewer-shell's. It takes the focus of a press (src/index.js), and shows no ring. */
+   top bar and the status bar is .viewer-shell's: --dv-top-h (0 without a top bar: mount's chrome "compact") and
+   --dv-status-h. It takes the focus of a press (src/index.js), and
+   shows no ring. */
 body {
+  --dv-top-h: 70px;
+  --dv-start-top: 60px;
+  --dv-status-h: 30px;
   position: relative;
   contain: strict;
   container: dv-viewer / size;
@@ -24,8 +29,8 @@ body {
   /* The bar about other screens (.surface-bar, usually absent: no height), the patient details and tools, the cards. */
   grid-template-rows: auto auto 1fr;
   gap: 0;
-  height: calc(100% - 100px);
-  margin-top: 70px; /* the top bar's; 30 px below are the status bar's */
+  height: calc(100% - var(--dv-top-h) - var(--dv-status-h));
+  margin-top: var(--dv-top-h); /* the top bar's; below is the status bar's */
   padding: 0;
 }
 
@@ -1688,6 +1693,65 @@ body {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary-color) 60%, transparent), 0 0 0 4px color-mix(in srgb, var(--primary-color) 15%, transparent);
 }
 
+/* Before an open's panes are laid out the grid is one black area, as its panes will be: not the grey of its gaps. */
+.viewport-grid:empty {
+  background: #000;
+}
+
+/* quiet-open (DV.RevealGate, load-events.js): while an open's panes are veiled each is its black background only;
+   what it says and draws is there, hidden, and comes in one frame with the others. A pane that takes a while shows a
+   thin line at its foot: never before 400 ms, and fading in over 300 ms, so an open that ends near 400 ms shows
+   next to nothing of it. Once it is there it stays 400 ms at least (dv-lingering, ViewportGrid.unveil), over the
+   images' foot if they come sooner. */
+.dv-veiled .viewport-area > * {
+  visibility: hidden !important;
+}
+
+.dv-veiled .viewport-area::after,
+.dv-lingering .viewport-area::after {
+  content: "";
+  position: absolute;
+  z-index: 5;
+  left: 0;
+  bottom: 0;
+  width: 30%;
+  height: 2px;
+  background: rgba(150, 170, 190, 0.45);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.dv-veiled .viewport-area::after {
+  animation: dv-pane-show 300ms linear 400ms forwards, dv-pane-wait 1.6s ease-in-out 400ms infinite;
+}
+
+/* Once there, it stays a moment after the images came: at the pane's foot, fading out. */
+.dv-lingering .viewport-area::after {
+  opacity: 1;
+  animation: dv-pane-show 400ms linear reverse forwards;
+}
+
+@keyframes dv-pane-show {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes dv-pane-wait {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(340%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dv-veiled .viewport-area::after,
+  .dv-lingering .viewport-area::after {
+    width: 100%;
+  }
+
+  .dv-veiled .viewport-area::after {
+    animation: dv-pane-show 300ms linear 400ms forwards;
+  }
+}
+
 .viewport-area {
   position: relative;
   /* Pure black, not the app's dark-navy theme color - this is the radiology-reading-room
@@ -3063,12 +3127,29 @@ body.surface-page {
   min-height: 0;
 }
 
+/* The status bar's copy (ToolbarMirror): the window's bottom row, as high as the viewer's own, in the flow here. */
+.surface-status {
+  flex: none;
+}
+
+.surface-status > .viewer-statusbar {
+  position: relative;
+}
+
 .surface-cover {
   flex: 1;
   align-items: center;
   justify-content: center;
   color: var(--text-muted);
   font-size: 16px;
+  /* What it says comes only when it stays (quiet-open): after 1 s, fading in, so that a cover of a moment, between two
+     studies, is black. */
+  animation: dv-cover-say 300ms linear 1s both;
+}
+
+@keyframes dv-cover-say {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 .viewer-statusbar {
@@ -3077,7 +3158,7 @@ body.surface-page {
   right: 0;
   bottom: 0;
   z-index: 1035;
-  height: 30px;
+  height: var(--dv-status-h);
   padding: 0 10px;
   background: var(--navbar-bg);
   border-top: 1px solid var(--border-color);
@@ -3122,16 +3203,135 @@ body.surface-page {
   display: none;
 }
 
+/* The host's own controls (session.statusSlot()), at the row's end. */
+.viewer-statusbar .status-slot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.viewer-statusbar .status-slot:empty {
+  display: none;
+}
+
+/* Without a top bar (mount's chrome "compact", src/index.js): its controls are at the end of the toolbar's row. */
+body.dv-chrome-compact {
+  --dv-top-h: 0px;
+  --dv-start-top: 0px;
+}
+
+body.dv-chrome-compact > .navbar {
+  display: none;
+}
+
+.dv-chrome-end {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  padding-left: 10px;
+  border-left: 1px solid var(--border-color);
+}
+
+.dv-chrome-end:not(:has(> :not([hidden]))) {
+  display: none;
+}
+
+.dv-chrome-end [hidden],
+.dv-chrome-end .dv-save-group .dropdown-menu [hidden] {
+  display: none !important;
+}
+
+.dv-chrome-end .local-not-diagnostic {
+  max-width: 220px;
+  overflow: hidden;
+  font-size: 11px;
+  font-weight: 500;
+  color: rgba(240, 173, 78, 0.85);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Help: an icon of the row's size; its name is its aria-label. */
+.dv-chrome-end .local-topbar-help {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: var(--tb-h);
+  color: var(--text-muted);
+  font-size: var(--tb-icon);
+}
+
+.dv-chrome-end .local-topbar-help:hover,
+.dv-chrome-end .local-topbar-help:focus {
+  color: #fff;
+  text-decoration: none;
+}
+
+.dv-chrome-end .dv-chrome-label {
+  display: none;
+}
+
+.dv-chrome-end .dv-save-group .badge {
+  margin-left: 2px;
+  background-color: #f0ad4e;
+  color: #222;
+}
+
+.dv-chrome-end .dv-save-group .badge:empty {
+  display: none;
+}
+
+.dv-chrome-end .dv-save-note {
+  max-width: 220px;
+  font-size: 12px;
+  line-height: 1.25;
+  color: var(--text-muted);
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.dv-chrome-end .dv-save-note.dv-save-failed {
+  color: #ff7b72;
+}
+
+.dv-chrome-end .dv-save-group .dropdown-menu a[aria-disabled="true"] {
+  cursor: default;
+  color: var(--text-muted);
+}
+
+/* Save is the row's one save control: Save as DICOM is in its menu (src/viewer/study-save.js). */
+#patient-info-bar[data-dv-chrome="compact"] #btn-save-image-dicom {
+  display: none !important;
+}
+
+/* The host's logo, when its branding gives one: small, at the row's start. */
+.dv-chrome-logo {
+  display: inline-flex;
+  flex: none;
+}
+
+.dv-chrome-logo .dv-brand-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+}
+
 /* Diagnostics (src/viewer/diagnostics.js): a row of its own above the status bar, whose height .viewer-shell gives. In a
    small viewer it takes the series column's place instead, so that the panes keep their room (below). */
 .viewer-shell.diagnostics-open {
-  height: calc(100% - 100px - 110px);
+  height: calc(100% - var(--dv-top-h) - var(--dv-status-h) - 110px);
 }
 
 .diagnostics-panel {
   position: fixed;
   right: 0;
-  bottom: 30px;
+  bottom: var(--dv-status-h);
   left: 0;
   z-index: 1034;
   height: 110px;
@@ -3148,7 +3348,7 @@ body.surface-page {
 
 @container dv-viewer (max-width: 900px) or (max-height: 560px) {
   .viewer-shell.diagnostics-open:not(.no-sidebar) {
-    height: calc(100% - 100px);
+    height: calc(100% - var(--dv-top-h) - var(--dv-status-h));
   }
 
   .viewer-shell:not(.no-sidebar) > .diagnostics-panel {
@@ -3170,7 +3370,7 @@ body.surface-page {
 
   /* Without a series column: a low row of its own, which scrolls. */
   .viewer-shell.diagnostics-open.no-sidebar {
-    height: calc(100% - 100px - 54px);
+    height: calc(100% - var(--dv-top-h) - var(--dv-status-h) - 54px);
   }
 
   .viewer-shell.no-sidebar > .diagnostics-panel {
