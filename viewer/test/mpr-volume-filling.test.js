@@ -148,10 +148,10 @@ test("the volume's size as the series' images give it: the size of the texture r
   assert.equal(mpr._expectedVolumeSize(seriesOf([{ Rows: 512, Columns: 512 }])), null, "one image is no volume");
 });
 
-// A series put into an MPR pane already open (or a lost context): _reloadSelectedVolume loads the volume with no
-// "building" state of its own. While it goes up the pane says so, and its planes stay where they are.
-test("a reload's volume going up: the pane says it loads its planes and nothing moves them until it is whole", async () => {
-  const { mpr, renderer, meta, draws, series } = axialPane();
+// A pane in MPR whose volume _reloadSelectedVolume loads (no "building" state of its own); its note recorded, the upload
+// left going up until `settle` is called: (meta) resolves it, (null, error) rejects it.
+async function reloadingPane() {
+  const { mpr, renderer, meta, draws } = axialPane();
   const note = { display: "none", text: "Building MPR volume\u2026" };
   mpr.controller.$root.find = (selector) => {
     if (selector === ".viewer-mpr-building") return { length: 1, css(_, value) { note.display = value; } };
@@ -175,23 +175,34 @@ test("a reload's volume going up: the pane says it loads its planes and nothing 
     _gpuVolumeCacheKey: () => "volume-key",
     _imageMarks: () => [],
     _findLossySourceTransferSyntax: () => null,
+    _forgetCoarseVolume() {},
     adoptSharedGpuTexture: async () => null,
     _getCachedGpuVolumeTexture: async () => ({ meta: { depth: 100 }, dataBytes: new Uint8Array(0) }),
     isVolumeRendering: () => false,
   });
-  let finish;
+  let settle;
   renderer.uploadVolumeTexture = (texture, bytes, { onFilling }) => {
     renderer.volumeMeta = meta;
     meta.filled = [8, 15];
     onFilling(meta);
-    return new Promise((resolve) => { finish = resolve; });
+    return new Promise((resolve, reject) => { settle = (value, error) => (error ? reject(error) : resolve(value)); });
   };
   mpr._reloadSelectedVolume();
-  for (let i = 0; i < 5 && !finish; i += 1) await new Promise((resolve) => setImmediate(resolve));
-  assert.ok(finish, "the upload began");
-  assert.equal(draws.length, 1, "the plane is drawn as far as it is in");
+  for (let i = 0; i < 5 && !settle; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(settle, "the upload began");
   assert.equal(note.display, "flex");
   assert.equal(note.text, "Loading planes\u2026");
+  const settled = async () => {
+    for (let i = 0; i < 5 && mpr._filling; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
+  return { mpr, meta, draws, note, settle: (...args) => settle(...args), settled };
+}
+
+// A series put into an MPR pane already open (or a lost context): _reloadSelectedVolume loads the volume with no
+// "building" state of its own. While it goes up the pane says so, and its planes stay where they are.
+test("a reload's volume going up: the pane says it loads its planes and nothing moves them until it is whole", async () => {
+  const { mpr, meta, draws, note, settle, settled } = await reloadingPane();
+  assert.equal(draws.length, 1, "the plane is drawn as far as it is in");
   assert.equal(mpr.planesLocked(), true);
   const before = [...mpr.origin];
   mpr.handleWheel(120);
@@ -199,11 +210,25 @@ test("a reload's volume going up: the pane says it loads its planes and nothing 
   assert.deepEqual([...mpr.origin], before, "the wheel moves no plane");
   assert.equal(mpr.slabThicknessMm, 0, "nor the slab");
   delete meta.filled;
-  finish(meta);
-  for (let i = 0; i < 5 && mpr._filling; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  settle(meta);
+  await settled();
   assert.equal(mpr._filling, null);
   assert.equal(mpr.planesLocked(), false);
   assert.equal(note.display, "none", "whole: the note goes");
+});
+
+test("\"Loading planes\" never outlives its load: not an upload that fails, nor a context lost while it goes up", async () => {
+  const failed = await reloadingPane();
+  failed.settle(null, new Error("context lost"));
+  await failed.settled();
+  assert.equal(failed.mpr._filling, null);
+  assert.equal(failed.note.display, "none", "the upload failed: the note goes");
+
+  const lost = await reloadingPane();
+  lost.mpr.controller._gpuFrameTextureKey = "frame";
+  lost.mpr._handleGpuContextLost();
+  assert.equal(lost.mpr.fillingPlanes(), false);
+  assert.equal(lost.note.display, "none", "the context is lost: the note goes at once");
 });
 
 test("an older load that ends late leaves the newer load's volume going up alone", () => {

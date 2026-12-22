@@ -1747,6 +1747,8 @@ class MprController {
     const controller = this.controller;
     this._residentVolumeSeriesUid = null;
     this._filling = null;
+    // The volume that was going up is gone with the context: so is its "Loading planes" note.
+    this._sayLoadingPlanes();
     this._lastPlaneDraw = null;
     this._volumeOutOfDate = false;
     this._forgetCoarseVolume();
@@ -2099,16 +2101,21 @@ class MprController {
     // In MPR (whoever asked for the volume: the pane draws its plane either way) it is shown as it goes up.
     const onFilling = this.active && stillRelevant && showFilling ? this._fillingHandler(seriesInfo, volumeId, stillRelevant) : undefined;
     this._fillingSized = false;
-    const volumeMeta = response.adopted || await renderer.uploadVolumeTexture(response.texture, response.dataBytes, {
-      textureKey: cacheKey,
-      isWanted: stillRelevant,
-      onFilling,
-      focusLayer: onFilling ? this._focusLayer(response.texture) : undefined,
-      onDecoded: (samples, effectiveIntercept) =>
-        this._cacheDecodedGpuVolumeTexture(cacheKey, response.texture, samples, effectiveIntercept),
-    });
-    // Whole now (or never shown while it filled), unless another load of the pane fills the slot now.
-    this._endFilling(volumeId);
+    let volumeMeta;
+    try {
+      volumeMeta = response.adopted || await renderer.uploadVolumeTexture(response.texture, response.dataBytes, {
+        textureKey: cacheKey,
+        isWanted: stillRelevant,
+        onFilling,
+        focusLayer: onFilling ? this._focusLayer(response.texture) : undefined,
+        onDecoded: (samples, effectiveIntercept) =>
+          this._cacheDecodedGpuVolumeTexture(cacheKey, response.texture, samples, effectiveIntercept),
+      });
+    } finally {
+      // Whole now, never shown while it filled, or failed (a lost context, a GL error): no "Loading planes" outlives the
+      // load, unless another load of the pane fills the slot now.
+      this._endFilling(volumeId);
+    }
     // Not taken (the pane moved on before it was bound): the renderer still holds what it had.
     if (!volumeMeta) return null;
     // The full volume replaced a downsampled 3D first frame: planes, 2D and the probe may use it now.
@@ -2314,8 +2321,12 @@ class MprController {
     // Another pane of this window has the volume (MPR quad, a mirrored layout): no OPFS read, no decode, no upload.
     const onFilling = this.active && showFilling ? this._fillingHandler(seriesInfo, volumeId, stillRelevant) : undefined;
     this._fillingSized = false;
-    const adopted = await this.adoptSharedGpuTexture("volume", cacheKey, stillRelevant, onFilling);
-    if (onFilling) this._endFilling(volumeId);
+    let adopted;
+    try {
+      adopted = await this.adoptSharedGpuTexture("volume", cacheKey, stillRelevant, onFilling);
+    } finally {
+      if (onFilling) this._endFilling(volumeId);
+    }
     if (!stillRelevant()) return null;
     if (adopted) return this._applyGpuVolumeTexture(seriesInfo, { adopted }, draw, stillRelevant, showFilling);
 
