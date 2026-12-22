@@ -470,6 +470,7 @@
         if (!studyUid) {
           var none = patient ? "No study of this patient could be opened." : "The source has no study to open.";
           show("local-start", true);
+          setStatus(""); // and the reading text that was to come (sayLater)
           setMessage(none, "error");
           hostFailed("DV_NO_STUDIES", null, none);
           return;

@@ -171,13 +171,15 @@ test.describe("quiet open", () => {
       window.__s.open();
     });
     await expect.poll(() => page.evaluate(() => document.querySelectorAll("#viewer .viewport-area").length)).toBe(2);
+    // The line fades in over 300 ms from 400 ms after the veil: whole by 700 ms, on a busy machine a frame or two later.
     await page.waitForTimeout(700);
-    const waiting = await page.evaluate(() => ({
-      start: !!document.querySelector("#viewer #local-start")?.checkVisibility(),
-      lines: [...document.querySelectorAll("#viewer .viewport-area")].map((a) => getComputedStyle(a, "::after").opacity),
-      areas: [...document.querySelectorAll("#viewer .viewport-area")].map((a) => getComputedStyle(a).backgroundColor),
-    }));
-    expect(waiting).toEqual({ start: false, lines: ["1", "1"], areas: ["rgb(0, 0, 0)", "rgb(0, 0, 0)"] });
+    const waiting = () =>
+      page.evaluate(() => ({
+        start: !!document.querySelector("#viewer #local-start")?.checkVisibility(),
+        lines: [...document.querySelectorAll("#viewer .viewport-area")].map((a) => getComputedStyle(a, "::after").opacity),
+        areas: [...document.querySelectorAll("#viewer .viewport-area")].map((a) => getComputedStyle(a).backgroundColor),
+      }));
+    await expect.poll(waiting, { timeout: 2000 }).toEqual({ start: false, lines: ["1", "1"], areas: ["rgb(0, 0, 0)", "rgb(0, 0, 0)"] });
     // The first series whole: its pane comes once the hold is over, without the second's.
     await page.evaluate(async () => {
       const s = window.__s;
@@ -185,6 +187,8 @@ test.describe("quiet open", () => {
       await s.arrive(s.made.objects.filter((o) => o.series === first).map((o) => o.sop));
     });
     await expect.poll(() => page.evaluate(() => window.__s.level(0) !== null), { timeout: 15000 }).toBe(true);
+    // The recorder notes it at the next frame.
+    await expect.poll(() => frames.some((f) => f.window === "host" && f.images > 0)).toBe(true);
     const host = frames.filter((f) => f.window === "host" && f.what === "viewer");
     expect(host.find((f) => f.images > 0).images).toBe(1);
     expect(host.filter((f) => !f.start && (f.words === 0 || f.images > 0)).length, JSON.stringify(host)).toBe(host.length);
@@ -209,6 +213,23 @@ test.describe("quiet open", () => {
     await expectImage(page);
     await expect(page.locator("#viewer #patient-info-meta")).toContainText("SYNTHETIC^BRAVO");
     expect(await page.evaluate(() => window.__host.session.opened.then((o) => !!o.studyUid))).toBe(true);
+    await page.evaluate(() => window.__host.session.close());
+  });
+
+  test("a host's source with no study to open: the error stays alone, and the reading text never comes after it", async ({ page }) => {
+    test.skip(!!process.env.DV_UITEST_SITE, "src/core is not a part of a built site");
+    await hostPage(page);
+    const code = await page.evaluate(async () => {
+      const { source } = await window.__host.slow("A");
+      source.studies = () => [];
+      const session = await window.__host.mount({ source });
+      return session.opened.then(() => "opened", (error) => error.code);
+    });
+    expect(code).toBe("DV_NO_STUDIES");
+    await expect(page.locator("#viewer #local-start-message")).toContainText("could be opened");
+    // Past the reading text's second: the status row says nothing.
+    await page.waitForTimeout(1300);
+    expect(await page.locator("#viewer #status-text").innerText()).toBe("");
     await page.evaluate(() => window.__host.session.close());
   });
 });
