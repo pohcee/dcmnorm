@@ -292,7 +292,7 @@ export function viewerPage(element: Element): {
   level(n?: number): number | null;
   /** The pane's image as it is drawn, RGBA; `null`: it shows none. */
   picture(n?: number): { width: number; height: number; data: Uint8ClampedArray } | null;
-  /** What the pane says is missing; "" when nothing is. */
+  /** What pane n shows is missing of its series (what its line at the foot waits for, else why images of it failed, beside the image or in place of it); "" when nothing is. A pane says nothing of its study: studyMissing() is the status row. */
   missing(n?: number): string;
   studyMissing(): string;
   /** Why the pane shows no image. */

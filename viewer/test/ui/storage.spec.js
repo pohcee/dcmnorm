@@ -64,7 +64,10 @@ test("the host's own error from open reaches session.opened as it is, and the pa
 
 const say = (fn, arg) => (page) => page.evaluate(fn, arg);
 const pane = (page, n = 0) => page.locator("#viewer .viewport-pane").nth(n);
-const label = (page, n = 0) => pane(page, n).locator(".hud-arrival");
+// The pane's line while its series comes: no text, what it waits for is its title (quiet-open, host contract 8.1).
+const label = (page, n = 0) => pane(page, n).locator(".pane-arrival");
+const failure = (page, n = 0) => pane(page, n).locator(".hud-failure-text");
+const status = (page) => page.locator("#viewer #arrival-status");
 const note = (page, n = 0) => pane(page, n).locator(".viewer-not-here");
 const thumb = (page, n) => page.locator("#viewer .thumb-item").nth(n);
 const click = (page, n) => thumb(page, n).locator(".series-thumb-media").click();
@@ -76,23 +79,28 @@ test("a study is laid out from its headers alone, says what is missing, and show
   await page.evaluate(() => window.__s.open());
   await expect(page.locator("#viewer .thumb-item")).toHaveCount(3);
   await expect(note(page)).toHaveText("Image 1 of 5 has not arrived yet");
-  await expect(label(page)).toHaveText("Series incomplete: 0 of 5 images");
-  await expect(page.locator("#viewer #arrival-status")).toHaveText("Loading 0 of 7");
+  await expect(label(page)).toHaveAttribute("title", "Series incomplete: 0 of 5 images");
+  await expect(status(page)).toHaveText("Loading the study");
+  await expect(status(page)).toHaveAttribute("title", /^Loading 0 of 7\n/);
   await expect(page.locator("#viewer .study-panel-arrival").first()).toHaveText("Loading 0 of 7");
   await expect(thumb(page, 0).locator(".thumb-progress")).toHaveAttribute("aria-valuetext", "0 of 5");
   expect(await level(page)).toBe(null);
   // Another image of the series: the pane doesn't show it in the place of the one that is selected.
   await page.evaluate(() => window.__s.arrive(window.__s.made.stack[3].sop));
-  await expect(label(page)).toHaveText("Series incomplete: 1 of 5 images");
+  await expect(label(page)).toHaveAttribute("title", "Series incomplete: 1 of 5 images");
   expect(await level(page)).toBe(null);
   await page.evaluate(() => window.__s.arrive(window.__s.made.stack[0].sop));
   await near(page, 40);
   await expect(note(page)).toBeHidden();
-  await expect(label(page)).toHaveText("Series incomplete: 2 of 5 images");
+  await expect(label(page)).toBeVisible();
+  await expect(label(page)).toHaveAttribute("title", "Series incomplete: 2 of 5 images");
+  await expect(pane(page)).not.toContainText("incomplete");
   await expect(thumb(page, 0).locator("img")).toHaveCount(1);
   await page.evaluate(() => window.__s.arrive(window.__s.made.stack.map((o) => o.sop)));
-  // Its series is whole, the study isn't.
-  await expect(label(page)).toHaveText("Study incomplete: 5 of 7 images");
+  // Its series is whole, the study isn't: the status row says that, the pane nothing.
+  await expect(label(page)).toBeHidden();
+  await expect(status(page)).toHaveText("Loading the study");
+  await expect(status(page)).toHaveAttribute("title", /^Loading 5 of 7\n/);
   await everything(page);
   await expect(label(page)).toBeHidden();
   await expect(page.locator("#viewer #arrival-status")).toBeHidden();
@@ -112,9 +120,12 @@ test("a study whose list isn't complete says so in every layout, whatever has co
     await page.evaluate((to) => window.DV.viewportGrid.setLayout(to), layout);
     const panes = page.locator("#viewer .viewport-pane");
     const count = await panes.count();
-    for (let i = 0; i < count; i += 1) await expect(label(page, i)).toHaveText("Study incomplete: 7 images so far");
+    // Every series is here: no pane says anything, the status row does.
+    for (let i = 0; i < count; i += 1) await expect(label(page, i)).toBeHidden();
+    await expect(panes).not.toContainText(["incomplete"]);
   }
-  await expect(page.locator("#viewer #arrival-status")).toHaveText("Loading. 7 images so far");
+  await expect(page.locator("#viewer #arrival-status")).toHaveText("Loading the study");
+  await expect(page.locator("#viewer #arrival-status")).toHaveAttribute("title", /^Loading\. 7 images so far\n/);
   await page.evaluate(() => window.__s.study.listed());
   await expect(page.locator("#viewer #arrival-status")).toBeHidden();
   for (let i = 0; i < 4; i += 1) await expect(label(page, i)).toBeHidden();
@@ -129,17 +140,21 @@ test("a failed image is named on its series, on the pane and in the status bar u
     await s.open();
   });
   await near(page, 40);
-  await expect(label(page)).toHaveText("Series incomplete: 4 of 5 images, 1 failed");
-  await expect(label(page)).toHaveAttribute("title", /Image 2: the archive refused it \(trying again\)/);
+  // Nothing more to come of the series: no line, the failure is said.
+  await expect(label(page)).toBeHidden();
+  await expect(failure(page)).toHaveText("Image 2: the archive refused it. Trying again.");
+  await expect(failure(page)).toHaveAttribute("title", /Image 2: the archive refused it \(trying again\)/);
   await expect(thumb(page, 0).locator(".thumb-arrival")).toHaveText("4 of 5, 1 failed");
   await expect(page.locator("#viewer #arrival-status")).toHaveText("1 of 7 images failed");
   await controller(page, (c) => c.stepImageSelection(1));
   await expect(note(page)).toHaveText("Image 2 of 5 could not be loaded: the archive refused it. Trying again.");
   expect(await level(page)).toBe(null);
-  // A series that is all there still says that the study isn't.
+  // A series that is all there says nothing; the status row says that the study isn't.
   await click(page, 2);
   await near(page, 230);
-  await expect(label(page)).toHaveText("Study incomplete: 6 of 7 images, 1 failed");
+  await expect(label(page)).toBeHidden();
+  await expect(failure(page)).toBeHidden();
+  await expect(page.locator("#viewer #arrival-status")).toHaveText("1 of 7 images failed");
   await click(page, 0);
   await near(page, 40);
   await controller(page, (c) => c.stepImageSelection(1));
@@ -158,7 +173,8 @@ test("an object that failed before its header came has a place in its series tha
     await s.open();
     s.study.fail(lost.sop, { code: "DV_STORAGE_FAILED", message: "it was never sent", retrying: false });
   });
-  await expect(label(page)).toHaveText("Series incomplete: 4 of 5 images, 1 failed");
+  await expect(failure(page)).toHaveText("it was never sent");
+  await expect(label(page)).toBeHidden();
   await expect(thumb(page, 0).locator(".thumb-instance-count")).toHaveText("5");
   await near(page, 40);
 });
@@ -174,7 +190,8 @@ test("frames of a multi-frame object are shown while it is partial", async ({ pa
   });
   await click(page, 1);
   await near(page, 120);
-  await expect(label(page)).toHaveText("Series incomplete: 2 of 8 frames");
+  await expect(label(page)).toBeVisible();
+  await expect(label(page)).toHaveAttribute("title", "Series incomplete: 2 of 8 frames");
   await controller(page, (c) => c.stepImageSelection(1));
   await near(page, 128);
   await controller(page, (c) => c.goToImageEdge("last"));
@@ -194,7 +211,7 @@ test("an image whose bytes are withdrawn goes at once, and comes back as what it
   await page.evaluate(() => window.__s.study.withdraw(window.__s.made.stack[1].sop));
   await expect(note(page)).toHaveText("Image 2 of 5 has not arrived yet");
   expect(await level(page)).toBe(null);
-  await expect(label(page)).toHaveText("Series incomplete: 4 of 5 images");
+  await expect(label(page)).toHaveAttribute("title", "Series incomplete: 4 of 5 images");
   await page.evaluate(async () => {
     const s = window.__s;
     const { stack, studyUid } = s.made;
@@ -286,7 +303,8 @@ test("a study of which nothing is known yet is hung when its first series comes"
     s.study.describe(s.summary);
     await s.open();
   });
-  await expect(page.locator("#viewer #arrival-status")).toHaveText("Loading the list of images");
+  await expect(page.locator("#viewer #arrival-status")).toHaveText("Loading the study");
+  await expect(page.locator("#viewer #arrival-status")).toHaveAttribute("title", /^Loading the list of images/);
   await expect(page.locator("#viewer #patient-info-meta")).toContainText("SYNTHETIC");
   await page.evaluate(async () => {
     const s = window.__s;
@@ -520,7 +538,7 @@ test("a prior that the host finds later joins the list, is hung, and says while 
   await expect(pane(page, 1)).toContainText("Looking for prior");
   await page.evaluate(() => window.__s.found());
   await expect(page.locator("#viewer .study-panel")).toHaveCount(2);
-  await expect(label(page, 1)).toHaveText(/^Series incomplete: 0 of/);
+  await expect(label(page, 1)).toHaveAttribute("title", /^Series incomplete: 0 of/);
   await expect(label(page, 0)).toBeHidden();
   await expect(pane(page, 1).locator(".hud-prior")).toContainText("PRIOR");
   await page.evaluate(() => window.__s.prior.study.arriveTogether(window.__s.prior.made.objects.map((o) => o.sop)));
@@ -674,7 +692,7 @@ for (const which of ["study", "prior"]) {
       s.storage.study(study.studyUid).list(study.objects, { listing: "complete", summary: s.synthetic.summaryOf(study.studyUid, study.objects) });
       await s.open({ studyUid: study.studyUid });
     });
-    await expect(label(page)).toHaveText("Series incomplete: 0 of 5 images");
+    await expect(label(page)).toHaveAttribute("title", "Series incomplete: 0 of 5 images");
   });
 }
 

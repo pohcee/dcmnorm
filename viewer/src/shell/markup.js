@@ -577,8 +577,7 @@ export const MARKUP = `
           </div>
           <div class="hud-prior hidden"></div>
           <div class="hud-patient hidden"></div>
-          <!-- What of the study or the series has not arrived, or failed (src/viewer/study-arrival.js). -->
-          <div class="hud-arrival" hidden></div>
+          <!-- Why images of the series failed, and "Try again" (src/viewer/study-arrival.js labelFailure). -->
           <div class="hud-failure" hidden><span class="hud-failure-text" dir="auto"></span>
             <button type="button" class="btn btn-xs btn-default hud-again try-again">Try again</button></div>
           <div class="hud-display-note hidden"></div>
@@ -640,6 +639,8 @@ export const MARKUP = `
         <div class="viewer-pdf" role="document" aria-label="DICOM PDF"></div>
         <div class="viewer-sr"></div>
         <div class="viewer-placeholder"><span class="dv-drop-hint">Nothing to show here. Drag a series here.</span></div>
+        <!-- The pane's series is still coming: a thin line at its foot, no text (src/viewer/study-arrival.js). -->
+        <div class="pane-arrival" hidden></div>
         <div class="viewer-kos-caption" style="display:none;"></div>
         <div class="viewer-video-note" role="status" hidden></div>
         <!-- The image that should be here and isn't (ViewportController._showNotHere). -->

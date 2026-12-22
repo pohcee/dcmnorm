@@ -1115,9 +1115,14 @@ body {
   display: none;
 }
 
+/* While the study comes its word stays the same (DV.statusText); how much of it has come is its foot, filling. */
 #arrival-status {
   border: 0;
   cursor: pointer;
+  background-image: linear-gradient(rgba(150, 170, 190, 0.6), rgba(150, 170, 190, 0.6));
+  background-repeat: no-repeat;
+  background-position: left bottom;
+  background-size: var(--dv-arrived, 0%) 2px;
 }
 
 /* Which images failed, and why: opened by the button, so that no pointer has to hover for it. */
@@ -1738,6 +1743,24 @@ body {
   animation: dv-pane-show 300ms linear 400ms forwards, dv-pane-wait 1.6s ease-in-out 400ms infinite;
 }
 
+/* A pane whose series is still coming once it shows its image (StudyArrival, study-arrival.js): the same thin line at its
+   foot, going on where the veil's left off, until the series is all there; no text. What it waits for is its title. */
+.viewport-area > .pane-arrival {
+  position: absolute;
+  z-index: 5;
+  left: 0;
+  bottom: 0;
+  width: 30%;
+  height: 2px;
+  background: rgba(150, 170, 190, 0.45);
+  pointer-events: none;
+  animation: dv-pane-wait 1.6s ease-in-out infinite;
+}
+
+.viewport-area > .pane-arrival[hidden] {
+  display: none;
+}
+
 /* While an open's panes are veiled the chrome says nothing of how far the study has come either (dv-opening on the
    viewer's element, which `body` is here: ViewportGrid.veil): counts that change are text that comes and goes. The panes say it once they
    show something. */
@@ -1783,6 +1806,11 @@ body.dv-opening .thumb-progress {
   .dv-veiled .viewport-area::after,
   .viewport-pane.dv-veiled .viewport-area::after {
     animation: dv-pane-show 300ms linear 400ms forwards;
+  }
+
+  .viewport-area > .pane-arrival {
+    width: 100%;
+    animation: none;
   }
 }
 
@@ -2149,24 +2177,6 @@ body.dv-opening .thumb-progress {
   font-weight: 400;
 }
 
-/* The pane's study or series isn't all there. Readable in a corner that has no scrim too (an empty pane). */
-.viewport-hud .hud-arrival {
-  width: fit-content;
-  max-width: 100%;
-  margin-top: 2px;
-  padding: 1px 5px;
-  border-radius: 3px;
-  background: rgba(0, 0, 0, 0.75);
-  color: #ffb547;
-  font-weight: 600;
-  pointer-events: auto;
-}
-
-.viewport-hud .hud-arrival[data-failed="true"] {
-  color: #ff8f85;
-}
-
-.viewport-hud .hud-arrival[hidden],
 .viewport-hud .hud-failure[hidden] {
   display: none;
 }
@@ -2889,7 +2899,6 @@ body.dv-opening .thumb-progress {
 /* A low pane: its note, the reasons and "Try again" would cover its lines and controls. One button says all of them
    (ViewportController._sayAlert); the series list has the whole text. */
 .pane-low .viewer-note,
-.pane-low .viewport-hud .hud-arrival,
 .pane-low .viewport-hud .hud-failure {
   display: none;
 }

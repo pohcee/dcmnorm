@@ -4,7 +4,7 @@
  * `hanging`). The rules are src/viewer/hanging-protocol.js; this holds the state they run on.
  *
  *  - open: selectProtocol + planHanging with the prior pending. Current panes load at once, pane 0 first; a prior pane is
- *    reserved ("Looking for prior...").
+ *    reserved ("Looking for prior...", which the pane says only after a while: DV.RevealGate keeps it black with its line).
  *  - relatedSettled: selectPrior, load that prior's entry, plan again, fill only panes still reserved and not the reader's.
  *    Related studies that come while the open study has no series yet (a source where it is still arriving) have nothing to
  *    choose by: open() chooses the prior once the study has series, before it plans, so its pane is reserved from the start.
@@ -45,6 +45,9 @@ class HangingController {
   static PRIOR_TO_COME = "The prior study has not arrived yet";
   static PRIOR_EMPTY = "The prior study has no images";
   static LOOKUP_FAILED = "The prior studies could not be looked up. Trying again.";
+  // What the panes for a prior say while it is only still to come: such a pane is black with its line, and says it only
+  // after a while (DV.RevealGate).
+  static WAITS = new Set([HangingController.RESERVED_MESSAGE, HangingController.PRIOR_TO_COME]);
   static PRIOR_RETRY_MS = 5000;
   static WAIT_MS = 15000; // how long a pane waits for a series its protocol names before the study counts as complete
   static FALLBACK_MS = 5000; // how long after it shows a fallback that the reader left alone gives way to the named series
@@ -426,7 +429,7 @@ class HangingController {
     if (!assignment.pending) this._forgetFallback(controller);
     if (assignment.pending) {
       if (!controller.isReserved) {
-        controller.showReserved(this._reservedMessage);
+        controller.showReserved(this._reservedMessage, { waits: HangingController.WAITS.has(this._reservedMessage) });
         this._relabel();
       }
       // The plan may be one that no pane waited by when it was made (_isPriorNeeded).
@@ -514,8 +517,8 @@ class HangingController {
     }
   }
 
-  // A pane that is kept for what is still to come says nothing of how much of the open study has come (study-arrival.js
-  // paneText): what it said as an empty pane goes, once for all the panes of one step.
+  // A pane that is kept for what is still to come has no line of a series (study-arrival.js paneText): what it had goes,
+  // once for all the panes of one step.
   _relabel() {
     if (this._relabelling) return;
     this._relabelling = true;
@@ -623,7 +626,7 @@ class HangingController {
   }
 
   _showReserved() {
-    DV.eachPane(this.grid.controllers, "why a pane waits", (controller) => controller.isReserved && !controller.userAssigned && !(this._waiting && this._waiting.has(controller)) && controller.showReserved(this._reservedMessage));
+    DV.eachPane(this.grid.controllers, "why a pane waits", (controller) => controller.isReserved && !controller.userAssigned && !(this._waiting && this._waiting.has(controller)) && controller.showReserved(this._reservedMessage, { waits: HangingController.WAITS.has(this._reservedMessage) }));
   }
 
   // The prior to hang: one that the host refused only when there is no other.

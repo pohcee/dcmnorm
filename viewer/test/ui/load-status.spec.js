@@ -3,6 +3,7 @@ const { storagePage } = require("./storage-page");
 const { hostPage, expectImage } = require("./host-page");
 const { openFiles, repoFile } = require("./write-helpers");
 const { addStation, surfacePage } = require("./station");
+const { samplePanes, paneChurn, shortly } = require("./pane-samples");
 
 // What the page says while a host's study comes in, and what a reader can do where something failed: the status bar, the line
 // and the reason on each series, the pane's note, "Try again". The words themselves: test/load-status.test.js.
@@ -47,7 +48,8 @@ const breakReads = (page) =>
   });
 const stopPolls = (page) => page.evaluate(() => Object.assign(window.DV.studySource.timing, { poll: 600000, idle: 600000 })).catch(() => {});
 
-test("a study that arrives slowly: how much of it is here, a line per series, and nothing of it once all is here", async ({ page }) => {
+test("a study that arrives slowly: how much of it is here, a line per series, and nothing of it once all is here", async ({ page, context }) => {
+  const samples = await samplePanes(context);
   await storagePage(page);
   // What is read aloud, all of it.
   await page.evaluate(() => {
@@ -60,7 +62,9 @@ test("a study that arrives slowly: how much of it is here, a line per series, an
   await page.evaluate(() => window.__s.open());
   // Until its first image is there the open says nothing of how far it is (quiet-open, docs/viewer-host-contract.md 8.1):
   // the counts are there, hidden, and so is the pane's note.
-  await expect(status(page)).toHaveText("Loading 0 of 7");
+  // The status row says one thing while the study comes; the count is in its title, and in the series panel.
+  await expect(status(page)).toHaveText("Loading the study");
+  await expect(status(page)).toHaveAttribute("title", /^Loading 0 of 7\n/);
   await expect(header(page)).toHaveText("Loading 0 of 7");
   await expect(note(page)).toHaveText("Image 1 of 5 has not arrived yet");
   await expect(line(page, 0)).toHaveAttribute("role", "progressbar");
@@ -74,22 +78,31 @@ test("a study that arrives slowly: how much of it is here, a line per series, an
   const seen = [0];
   for (const [i, at] of stack.slice(0, 4).entries()) {
     await arrive(page, at);
-    await expect(status(page)).toHaveText(`Loading ${i + 1} of 7`);
+    await expect(header(page)).toHaveText(`Loading ${i + 1} of 7`);
+    await expect(status(page)).toHaveAttribute("title", new RegExp(`^Loading ${i + 1} of 7\n`));
+    await expect(status(page)).toHaveText("Loading the study");
     await expect(line(page, 0)).toHaveAttribute("aria-valuetext", `${i + 1} of 5`);
     seen.push(await width(page, 0));
   }
   expect(seen).toEqual([0, 20, 40, 60, 80]);
   // Withdrawn: the count is true, and the line doesn't go back.
   await page.evaluate(() => window.__s.study.withdraw(window.__s.made.stack[3].sop));
-  await expect(status(page)).toHaveText("Loading 3 of 7");
+  await expect(header(page)).toHaveText("Loading 3 of 7");
   expect(await width(page, 0)).toBe(80);
+  // The pane's own line, at its foot, while its series comes; no text in the pane.
+  await expect(pane(page).locator(".pane-arrival")).toBeVisible();
+  await expect(pane(page).locator(".pane-arrival")).toHaveAttribute("title", "Series incomplete: 3 of 5 images");
   await arrive(page, stack[3], stack[4]);
   await expect(line(page, 0)).toBeHidden();
-  await expect(status(page)).toHaveText("Loading 5 of 7");
+  await expect(pane(page).locator(".pane-arrival")).toBeHidden();
+  await expect(header(page)).toHaveText("Loading 5 of 7");
+  await expect(status(page)).toHaveText("Loading the study");
   await page.evaluate(() => window.__s.arrive(window.__s.made.objects.map((o) => o.sop)));
   for (const gone of [status(page), header(page), line(page, 0), line(page, 1), line(page, 2), thumb(page, 0).locator(".thumb-arrival")]) await expect(gone).toBeHidden();
   await expect.poll(() => page.evaluate(() => window.__aloud), { timeout: 12000 }).toEqual(["Loading the study", "The study is loaded"]);
   await expect(page.locator("#viewer #ws-status")).toBeHidden();
+  // All along: no text in the pane, and the status row changed once, when the study was all here.
+  expect(paneChurn(samples), shortly(samples)).toEqual([]);
 });
 
 test("a series whose files can't be read says why, in the list and on the pane, and Try again brings it", async ({ page }) => {
@@ -154,7 +167,8 @@ test("offline in between: which series are missing, then loading again, and noth
     await s.arrive(s.made.stack[0].sop);
     await s.open();
   });
-  await expect(status(page)).toHaveText("Loading 1 of 7");
+  await expect(status(page)).toHaveText("Loading the study");
+  await expect(status(page)).toHaveAttribute("title", /^Loading 1 of 7\n/);
   await context.setOffline(true);
   await expect(status(page)).toHaveText("Offline. 3 series not loaded.");
   await expect(status(page)).toHaveClass(/label-warning/);
@@ -165,7 +179,8 @@ test("offline in between: which series are missing, then loading again, and noth
   await page.evaluate(() => window.__s.arrive(window.__s.made.stack.map((o) => o.sop)));
   await expect(status(page)).toHaveText("Offline. 2 series not loaded.");
   await context.setOffline(false);
-  await expect(status(page)).toHaveText("Loading 5 of 7");
+  await expect(status(page)).toHaveText("Loading the study");
+  await expect(status(page)).toHaveAttribute("title", /^Loading 5 of 7\n/);
   await expect(line(page, 1)).toBeVisible();
   await page.evaluate(() => window.__s.arrive(window.__s.made.objects.map((o) => o.sop)));
   await expect(status(page)).toBeHidden();
@@ -182,7 +197,8 @@ test("a study without images isn't 0 of 0, and what is said of a study goes with
     s.study.describe(s.summary);
     await s.open();
   });
-  await expect(status(page)).toHaveText("Loading the list of images");
+  await expect(status(page)).toHaveText("Loading the study");
+  await expect(status(page)).toHaveAttribute("title", /^Loading the list of images/);
   const after = await page.evaluate(async () => {
     const texts = () => ["#arrival-status", "#load-announced", "#arrival-details"].map((id) => document.querySelector(`#viewer ${id}`).textContent);
     window.DV.studyArrival.close();
@@ -426,13 +442,13 @@ for (const where of SMALL) {
     await expect(status(page)).toHaveText("7 of 7 images failed");
     await page.evaluate(() => window.DV.viewportGrid.setLayout("2x2"));
     await page.waitForTimeout(500);
-    const ours = ".viewport-pane :is(.viewer-not-here, .viewer-again, .hud-failure, .hud-arrival, .hud-alert)";
+    const ours = ".viewport-pane :is(.viewer-not-here, .viewer-again, .hud-failure, .hud-alert)";
     const theirs = ".viewport-pane :is(button:not(.try-again):not(.hud-alert), .hud-title, .hud-patient), #patient-info-bar, .viewer-statusbar";
     expect(overlaps(await boxesOf(page, ours), await boxesOf(page, theirs))).toEqual([]);
     // What the pane leaves out is in its alert, and in the list.
     const alert = pane(page).locator(".hud-alert");
     await expect(alert).toBeVisible();
-    await expect(alert).toHaveAttribute("aria-label", /^Image 1 of 5 could not be loaded: the disk is busy\. Series incomplete: 0 of 5 images, 5 failed\. Try again$/);
+    await expect(alert).toHaveAttribute("aria-label", /^Image 1 of 5 could not be loaded: the disk is busy\. Try again$/);
     await expect(alert).toHaveAttribute("title", /the disk is busy/);
     // Every pane's label reads as sentences: each part begins with a capital.
     const labels = await page.locator(".viewport-pane .hud-alert:not([hidden])").evaluateAll((els) => els.map((el) => el.getAttribute("aria-label")));
@@ -457,7 +473,7 @@ test("a low pane whose image is drawn and whose series has failures: its alert's
   await expect.poll(() => level(page)).toBe(40);
   await page.evaluate(() => window.DV.viewportGrid.setLayout("2x2"));
   const alert = pane(page).locator(".hud-alert");
-  await expect(alert).toHaveAttribute("aria-label", /^Series incomplete: 1 of 5 images, 4 failed\. The server did not answer\. Try again$/);
+  await expect(alert).toHaveAttribute("aria-label", /^The server did not answer\. Try again$/);
 });
 
 test("a header corrected when all is here: nothing says the study is incomplete, nothing counts back, nothing is read aloud", async ({ page }) => {
@@ -474,9 +490,9 @@ test("a header corrected when all is here: nothing says the study is incomplete,
     const s = window.__s;
     const seen = new Set();
     const look = () => {
-      for (const el of document.querySelectorAll("#viewer :is(#arrival-status, .hud-arrival, .thumb-arrival, .thumb-progress, .study-panel-arrival, #load-announced)")) {
+      for (const el of document.querySelectorAll("#viewer :is(#arrival-status, .pane-arrival, .thumb-arrival, .thumb-progress, .study-panel-arrival, #load-announced)")) {
         if (!el.hidden && el.textContent.trim()) seen.add(el.textContent.trim());
-        if (el.matches(".thumb-progress") && !el.hidden) seen.add("a line");
+        if (el.matches(".thumb-progress, .pane-arrival") && !el.hidden) seen.add("a line");
       }
     };
     const watch = new MutationObserver(look);

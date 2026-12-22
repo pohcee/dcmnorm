@@ -6,10 +6,12 @@
  *    once, in the event itself, from everything that shows a study (src/viewer/study-views.js). Then, one run at a time per
  *    study, the metadata is read again where it has something new, and panes, series panel and prefetch take what came. What
  *    the reader is doing stays: pane contents, position, window, zoom, measurements.
- *  - Every pane says when its study or its series isn't all there, or has an image that failed (.hud-arrival), with the
- *    reason and "Try again" (.hud-failure, or beside the pane's own note). The status bar (#arrival-status) and the
- *    series panel say how far the study has come. The wording comes from here (arrivalText, missingText) and from
- *    load-status.js.
+ *  - A pane says nothing of how far its study or series has come: while images of its series are still to come it has a
+ *    thin line at its foot (.pane-arrival, what it waits for in its title), which goes once the series is here. An image of
+ *    it that failed is said, with the reason and "Try again" (.hud-failure, or beside the pane's own note). The status row
+ *    (#arrival-status) says that the study is loading in one line that stays until it is all here (DV.statusText; the
+ *    count in its title, how much has come in its own line), and the series panel says how far the study and each series
+ *    has come. The wording comes from here (arrivalText, missingText) and from load-status.js.
  *  - The source is told what the panes show (demand): what of it isn't here is asked of the host.
  */
 (function (DV, $) {
@@ -198,8 +200,10 @@ class StudyArrival {
   refresh() {
     if (this.closed) return;
     const state = this.stateOf(this.studyUid);
-    const text = DV.loadText(state, this.status);
+    const text = DV.statusText(state, this.status);
     this._say($("#arrival-status"), text);
+    const button = $("#arrival-status")[0];
+    if (button) button.style.setProperty("--dv-arrived", text && text.share !== undefined ? `${Math.round(text.share * 1000) / 10}%` : "0%");
     const isWrong = !!text && (text.failed > 0 || text.kind === "offline");
     $("#arrival-status").toggleClass("label-danger", !!text && text.failed > 0).toggleClass("label-warning", isWrong && !text.failed).toggleClass("label-default", !isWrong);
     this.status.tell(state);
@@ -219,15 +223,17 @@ class StudyArrival {
   }
 
   // Of one series: {text, title, failed, reason (why, "" for nothing failed), again (trying again can help), load (for
-  // its line, or null)}, or null when it is all here (the study may not be). One object of many frames is counted in
-  // frames: they can be seen before the object is whole.
+  // its line, or null), coming (images of it are still to come, and not while offline)}, or null when it is all here (the
+  // study may not be). One object of many frames is counted in frames: they can be seen before the object is whole.
   seriesText(studyUid, series) {
     const of = this._seriesState(studyUid, series);
     if (!of || !(of.complete + (of.renewing || 0) < of.total || of.failed)) return null;
     const counted = this._seriesCount(of, series);
     if (!counted.text) return null;
     const reason = of.failed ? DV.failureReason(of.failures) : "";
-    return { ...counted.text, reason, again: of.failures.some((f) => f.again), load: this.status.isOffline ? null : DV.seriesLoad(counted.of) };
+    const isOffline = this.status.isOffline;
+    const coming = !isOffline && counted.of.complete + (counted.of.renewing || 0) + (counted.of.failed || 0) < counted.of.total;
+    return { ...counted.text, reason, again: of.failures.some((f) => f.again), load: isOffline ? null : DV.seriesLoad(counted.of), coming };
   }
 
   _seriesState(studyUid, series) {
@@ -247,9 +253,16 @@ class StudyArrival {
 
   _labelPanes() {
     DV.eachPane(this.grid.controllers, "what is missing", (pane) => {
-      this._say(pane.$root.find(".hud-arrival"), this.paneText(pane));
+      this._line(pane.$root.find(".pane-arrival"), this.paneText(pane));
       this.labelFailure(pane);
     });
+  }
+
+  // A pane's line: there while images of its series are still to come, with what it waits for in its title. No text.
+  _line($line, text) {
+    const isOn = !!text && !!text.coming;
+    if ($line.prop("hidden") === !isOn && (!isOn || $line.attr("title") === text.text)) return;
+    $line.attr("title", isOn ? text.text : null).prop("hidden", !isOn);
   }
 
   // Why images of the pane's series failed, and "Try again" where that can help: under the pane's note when that is
@@ -273,12 +286,11 @@ class StudyArrival {
     pane._sayAlert();
   }
 
-  // Of a pane: its series where that isn't all here, else its study. An empty pane speaks for the opened study; one that is
-  // kept for something still to come (a prior, a series that a protocol names) says nothing of it.
+  // Of a pane: its series where that isn't all here (seriesText), else null. Nothing of its study: the status row says
+  // that. An empty pane, and one that is kept for something still to come, have none.
   paneText(pane) {
-    if (!pane.studyEntry && pane.isReserved) return null;
-    const uid = pane.studyEntry ? pane.studyEntry.studyInstanceUID : this.studyUid;
-    return this.seriesText(uid, pane.selectedSeries) || arrivalText("Study", this.stateOf(uid));
+    if (!pane.studyEntry || !pane.selectedSeries) return null;
+    return this.seriesText(pane.studyEntry.studyInstanceUID, pane.selectedSeries);
   }
 
   _say($label, text) {

@@ -453,7 +453,7 @@ async function partialMultiframe(kit) {
     for (let k = 0; k < whole; k += 1) {
       if (k) page.scroll();
       await kit.shows(levels[k], `frame ${k + 1} of a part of the object`);
-      check(page.missing(), "the pane says that its series is incomplete");
+      check(page.missing(), "the pane shows that its series is incomplete");
     }
     page.scroll();
     await kit.until(() => page.note() && page.level() === null, `frame ${whole + 1}, of which not all is there, isn't shown`);

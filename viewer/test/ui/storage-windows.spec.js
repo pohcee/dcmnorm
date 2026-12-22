@@ -96,7 +96,7 @@ test("an image that is withdrawn is off every screen in the event, and comes bac
   });
   expect(inTheEvent).toEqual([null, null]);
   await expect(otherPane(other).locator(".viewer-not-here")).toHaveText(/^Image 1 of 5 has not arrived yet/);
-  await expect(otherPane(other).locator(".hud-arrival")).toHaveText("Series incomplete: 4 of 5 images");
+  await expect(otherPane(other).locator(".pane-arrival")).toHaveAttribute("title", "Series incomplete: 4 of 5 images");
   await page.evaluate(() => {
     const s = window.__s;
     const { study, series, sop } = s.made.stack[0];
@@ -209,10 +209,10 @@ test("a prior that is yet to come keeps its pane on the other screen, which says
   await near(page, 40, "main");
   await page.evaluate(() => window.__s.priors[0].list());
   await expect(otherPane(other).locator(".hud-prior")).toContainText("PRIOR");
-  await expect(otherPane(other).locator(".hud-arrival")).toHaveText("Series incomplete: 0 of 5 images");
+  await expect(otherPane(other).locator(".pane-arrival")).toHaveAttribute("title", "Series incomplete: 0 of 5 images");
   await page.evaluate(() => window.__s.priors[0].study.arriveTogether(window.__s.priors[0].made.objects.map((o) => o.sop)));
   await near(page, 40);
-  await expect(otherPane(other).locator(".hud-arrival")).toBeHidden();
+  await expect(otherPane(other).locator(".pane-arrival")).toBeHidden();
 });
 
 test("a prior with another ID says whose it is on the other screen, where the window names the open study's patient", async ({ page }) => {

@@ -1,6 +1,6 @@
 /**
- * The words for how far a study has come and what is wrong with it, for the status bar, the series list and the panes,
- * and what of it is read aloud. What is counted comes from the source (src/core/storage/storage-index.js studyState);
+ * The words for how far a study has come and what is wrong with it, for the status bar and the series list, and what of
+ * it is read aloud. The panes say none of it (a line at a pane's foot while its series comes: study-arrival.js). What is counted comes from the source (src/core/storage/storage-index.js studyState);
  * nothing is counted here. StudyArrival (study-arrival.js) makes one LoadStatus per study and closes it with the study.
  *
  *  - Waiting is not failed, and a host that refuses a study is not offline: only the browser's own word is called that.
@@ -59,6 +59,19 @@ function loadText(state, { isOffline = false } = {}) {
   if (failed) return told("failed", `${failed} of ${plural(total, "image")} failed`);
   // Only details are read again: they change where they are shown, nothing is missing or wrong.
   return null;
+}
+
+/**
+ * What the status row says of the opened study: loadText's, but one line that stays the same while the study comes ("Loading
+ * the study", "Loading the study. Some images failed."), not a count that changes with every image. The count is in
+ * `title`, and `share` (0 to 1) is how much of it is here, for the row's own line. Or null when all of it is here.
+ */
+function statusText(state, how) {
+  const text = loadText(state, how);
+  if (!text || text.kind !== "loading") return text;
+  const share = state.total ? Math.min(1, hereOf(state) / state.total) : 0;
+  const words = text.failed ? "Loading the study. Some images failed." : "Loading the study";
+  return { ...text, text: words, title: [text.text, text.title].filter(Boolean).join("\n"), share };
 }
 
 // How far a series has come, for its line, or null for none: nothing of it is on its way. state: one of studyState's
@@ -124,6 +137,6 @@ class LoadStatus {
 }
 
 // What other files use.
-Object.assign(DV, { LoadStatus, loadText, seriesLoad, failureLines, failureReason });
-if (typeof module !== "undefined" && module.exports) module.exports = { LoadStatus, loadText, seriesLoad, failureLines, failureReason };
+Object.assign(DV, { LoadStatus, loadText, statusText, seriesLoad, failureLines, failureReason });
+if (typeof module !== "undefined" && module.exports) module.exports = { LoadStatus, loadText, statusText, seriesLoad, failureLines, failureReason };
 })((globalThis.DV = globalThis.DV || {}));

@@ -1376,6 +1376,7 @@ class ViewportGrid {
     const claim = byProtocol ? null : {
       userAssigned: controller.userAssigned,
       reservedMessage: controller.reservedMessage,
+      reservedWaits: controller.reservedWaits,
       attempt: controller.claimForReader(),
     };
     if (claim) controller.clearReserved();
@@ -1393,7 +1394,7 @@ class ViewportGrid {
       await controller.loadStudySeries(entry, seriesIndex);
     } catch (error) {
       if (claim && claim.attempt === controller._readerAttempt && !controller.destroyed) {
-        if (claim.reservedMessage != null && !controller.studyEntry) controller.showReserved(claim.reservedMessage);
+        if (claim.reservedMessage != null && !controller.studyEntry) controller.showReserved(claim.reservedMessage, { waits: claim.reservedWaits });
         else if (error.refused && !controller.studyEntry) controller.showInstead(error.message, error.studyEntry);
         controller.userAssigned = claim.userAssigned;
       }

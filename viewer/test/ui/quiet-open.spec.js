@@ -4,6 +4,7 @@ const { test, expect } = require("./fixtures");
 const { storagePage } = require("./storage-page");
 const { addStation, surfacePage } = require("./station");
 const { hostPage, expectImage } = require("./host-page");
+const { samplePanes, paneChurn, shortly, lineAfter } = require("./pane-samples");
 
 // quiet-open (docs/viewer-host-contract.md section 8): a study that a host opens comes on the screen without a sequence
 // of other screens. The viewer is there at once with its chrome, never the start screen; its panes are black (no grey
@@ -408,4 +409,45 @@ test.describe("quiet open", () => {
     await expect(second.locator(".viewer-placeholder").first()).toBeVisible();
     await page.evaluate(() => window.__s.session.close());
   });
+
+  // Through the whole load, not only until the first image: a pane says nothing of how far its study or series has come
+  // (the status row does, in one line that stays), a pane that the hanging leaves empty is plain dark, on this screen and
+  // the other, and each pane that waits for its image is black with its line until the image.
+  for (const rate of [1, 4]) {
+    test(`a study whose images come one by one, with a screen that has nothing to hang: no text in any pane, the line until each image, one status${rate > 1 ? `, at a CPU ${rate} times slower` : ""}`, async ({ page, context }) => {
+      test.setTimeout(90000);
+      await page.setViewportSize({ width: 1280, height: 800 });
+      const samples = await samplePanes(context);
+      await storagePage(page);
+      if (rate > 1) {
+        const cdp = await context.newCDPSession(page);
+        await cdp.send("Emulation.setCPUThrottlingRate", { rate });
+      }
+      await addStation(page, { screens: ["2"] });
+      await page.evaluate(() => {
+        window.__s.open({ station: window.__station.host });
+      });
+      const second = await surfacePage(context, "2");
+      await page.waitForTimeout(700);
+      // One image at a time: the series of the first pane first, the others after it.
+      await page.evaluate(async () => {
+        const s = window.__s;
+        for (const o of s.made.objects) {
+          await s.arrive(o.sop);
+          await new Promise((resolve) => setTimeout(resolve, 150));
+        }
+      });
+      await expect.poll(() => page.evaluate(() => window.DV.studySource.studyState(window.__s.made.studyUid).done), { timeout: 20000 }).toBe(true);
+      await page.waitForTimeout(1200);
+      const host = samples.filter((s) => s.window === "host");
+      expect(host.some((s) => s.panes.some((p) => p.image))).toBe(true);
+      const lineFrom = lineAfter(rate);
+      expect(paneChurn(samples, { lineFrom }), shortly(samples)).toEqual([]);
+      expect(paneChurn(samples, { window: "2", lineFrom }), shortly(samples, "2")).toEqual([]);
+      // After the study is whole the status row says nothing of it.
+      await expect(page.locator("#viewer #arrival-status")).toBeHidden();
+      await second.close().catch(() => {});
+      await page.evaluate(() => window.__s.session.close());
+    });
+  }
 });
