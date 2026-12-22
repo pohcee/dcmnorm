@@ -141,13 +141,26 @@ function followRow(root, chrome) {
   };
 }
 
+// The host's name and logo (options.branding) in the markup before it is anywhere: the viewer's own logo is never
+// asked for, and so never shown while the host's comes. The rest of the branding is DVBranding's (src/start.js).
+function brand(markup, branding) {
+  const { name, logoUrl } = branding || {};
+  if (typeof name === "string" && name) {
+    for (const el of markup.querySelectorAll("[data-dv-brand=name]")) el.textContent = name;
+    for (const el of markup.querySelectorAll("img[data-dv-brand=logo]")) el.setAttribute("alt", name);
+  }
+  if (typeof logoUrl === "string" && logoUrl) for (const el of markup.querySelectorAll("img[data-dv-brand=logo]")) el.setAttribute("src", logoUrl);
+}
+
 // The viewer's element; cover() keeps it its dark background until its styles are there. Style attributes are set
-// through the style object: a policy without 'unsafe-inline' refuses them in HTML text.
-function build(chrome) {
+// through the style object: a policy without 'unsafe-inline' refuses them in HTML text. The markup is parsed in a
+// <template>, where nothing is loaded, and branded there.
+function build(chrome, branding) {
   const root = document.createElement("div");
   root.className = classesOf(chrome);
   root.tabIndex = -1; // takes the focus, not in the order of Tab
-  root.innerHTML = MARKUP.replaceAll(' style="', ' data-dv-style="');
+  const parsed = document.createElement("template");
+  parsed.innerHTML = MARKUP.replaceAll(' style="', ' data-dv-style="');
   const apply = (parent) => {
     for (const el of parent.querySelectorAll("[data-dv-style]")) {
       el.style.cssText = el.getAttribute("data-dv-style");
@@ -155,19 +168,21 @@ function build(chrome) {
     }
     for (const template of parent.querySelectorAll("template")) apply(template.content);
   };
-  apply(root);
+  apply(parsed.content);
+  brand(parsed.content, branding);
+  root.append(parsed.content);
   shape(root, chrome);
   return root;
 }
 
 // The markup as new in the same element: nothing of a study that was open is left in it, whatever wrote it there. The
 // styles stay loaded. The host's slot in the status bar is the same element, with what the host put in it.
-function renew(root, chrome) {
+function renew(root, chrome, branding) {
   const slot = root.querySelector("#dv-status-slot");
   if (slot) slot.remove();
   empty(root, "link");
   root.className = classesOf(chrome);
-  const made = build(chrome);
+  const made = build(chrome, branding);
   const fresh = slot && made.querySelector("#dv-status-slot");
   if (fresh) fresh.replaceWith(slot);
   root.append(...made.childNodes);
@@ -278,7 +293,7 @@ export async function mount(element, options = {}) {
     compact: options.chrome === "compact",
     logo: !!(options.branding && options.branding.logoUrl),
   };
-  let root = build(chrome);
+  let root = build(chrome, options.branding);
   let unbind = null;
   // Lets go of everything: a host may keep the closed session.
   const unmount = () => {
@@ -364,7 +379,7 @@ export async function mount(element, options = {}) {
       onRevoked: (reason) => (close ? shut(reason) : (revoked = reason)),
       renew: () => {
         unbind();
-        renew(root, chrome);
+        renew(root, chrome, options.branding);
         unbind = bindAll();
         viewerConfig.renew();
       },

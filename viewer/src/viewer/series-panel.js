@@ -166,9 +166,21 @@ class SeriesPanel {
 
   // The date format changed: the studies stay as they are, open or not.
   refreshDates() {
-    this.panels.forEach(({ $panel, summary }) => {
-      $panel.find(".study-panel-date").text(seriesPanelFormatStudyDate(summary.studyDate) || "Unknown date");
+    this.panels.forEach(({ $panel, summary }, uid) => {
+      const known = this._isKnown(summary, uid === this.currentStudyUid);
+      $panel.find(".study-panel-date").text(seriesPanelFormatStudyDate(summary.studyDate) || (known ? "Unknown date" : ""));
     });
+  }
+
+  // Whether what a study's summary lacks is missing, or only not known yet: the open study's header comes with its first
+  // series (a study that is still being listed has none). Another study's summary is what was found of it.
+  _isKnown(summary, isCurrent) {
+    if (!isCurrent) return true;
+    return SeriesPanel._hasHeader(this.studyStore.getEntry(summary.studyInstanceUID));
+  }
+
+  static _hasHeader(entry) {
+    return !!entry && !!entry.seriesList && entry.seriesList.length > 0;
   }
 
   // A study's series list changed (StudyStore.reloadStudyMetadata): rebuilds that study's thumbnails only.
@@ -181,11 +193,12 @@ class SeriesPanel {
     if (!this.arrivalOf) return;
     // Its header line may have been corrected, or known only now.
     const { StudyDescription, StudyDate } = entry.metadata;
-    const desc = StudyDescription || "(No description)";
+    const known = SeriesPanel._hasHeader(entry);
+    const desc = StudyDescription || (known ? "(No description)" : "");
     record.$panel.find(".study-panel-desc").text(desc).attr("title", desc);
-    record.$panel.find(".study-panel-date").text(seriesPanelFormatStudyDate(StudyDate) || "Unknown date");
+    record.$panel.find(".study-panel-date").text(seriesPanelFormatStudyDate(StudyDate) || (known ? "Unknown date" : ""));
     const modalities = [...new Set(entry.seriesList.map((series) => series.modality).filter(Boolean))];
-    if (modalities.length) record.$panel.find(".study-panel-modality").text(modalities.join(", "));
+    if (modalities.length || known) record.$panel.find(".study-panel-modality").text(modalities.join(", ") || "N/A");
     this.refreshArrival();
   }
 
@@ -221,9 +234,11 @@ class SeriesPanel {
   _buildPanel(summary, isCurrent) {
     const domId = seriesPanelSanitizeId(summary.studyInstanceUID);
     const bodyId = `study-panel-body-${domId}`;
-    const dateLabel = seriesPanelFormatStudyDate(summary.studyDate) || "Unknown date";
-    const descLabel = summary.studyDescription || "(No description)";
-    const modalityLabel = (summary.modalities || []).join(", ") || "N/A";
+    // Placeholders only for what is known to be missing: not for the open study before its header has come.
+    const known = this._isKnown(summary, isCurrent);
+    const dateLabel = seriesPanelFormatStudyDate(summary.studyDate) || (known ? "Unknown date" : "");
+    const descLabel = summary.studyDescription || (known ? "(No description)" : "");
+    const modalityLabel = (summary.modalities || []).join(", ") || (known ? "N/A" : "");
 
     const collapsedClass = isCurrent ? "" : "collapsed";
     const $panel = $(`

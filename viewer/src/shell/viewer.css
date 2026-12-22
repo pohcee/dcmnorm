@@ -2837,6 +2837,11 @@
 .dv-viewer:not(#_) .dv-veiled .viewport-area::after, .dv-viewer:not(#_) .dv-lingering .viewport-area::after { content: ""; position: absolute; z-index: 5; left: 0; bottom: 0; width: 30%; height: 2px; background: rgba(150, 170, 190, 0.45); opacity: 0; pointer-events: none; }
 .dv-viewer:not(#_) .dv-veiled .viewport-area::after { animation: dv-dv-pane-show 300ms linear 400ms forwards, dv-dv-pane-wait 1.6s ease-in-out 400ms infinite; }
 .dv-viewer:not(#_) .dv-lingering .viewport-area::after { opacity: 1; animation: dv-dv-pane-show 400ms linear reverse forwards; }
+.dv-viewer:not(#_) .viewport-pane.dv-veiled .viewport-area::after { opacity: 0; animation: dv-dv-pane-show 300ms linear 400ms forwards, dv-dv-pane-wait 1.6s ease-in-out 400ms infinite; }
+.dv-viewer:not(#_).dv-opening #arrival-status, .dv-viewer:not(#_).dv-opening .study-panel-arrival, .dv-viewer:not(#_).dv-opening .thumb-arrival, .dv-viewer:not(#_).dv-opening .thumb-progress { visibility: hidden !important; }
+.dv-viewer:not(#_) #study-count:empty { display: none; }
+.dv-viewer:not(#_) .viewer-placeholder > .dv-drop-hint { visibility: hidden; }
+.dv-viewer:not(#_) .viewport-pane:hover .viewer-placeholder > .dv-drop-hint, .dv-viewer:not(#_) .viewport-pane.dv-drop-here .viewer-placeholder > .dv-drop-hint { visibility: visible; }
 @keyframes dv-dv-pane-show {
   from { opacity: 0; }
   to { opacity: 1; }
@@ -2847,7 +2852,7 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .dv-viewer:not(#_) .dv-veiled .viewport-area::after, .dv-viewer:not(#_) .dv-lingering .viewport-area::after { width: 100%; }
-  .dv-viewer:not(#_) .dv-veiled .viewport-area::after { animation: dv-dv-pane-show 300ms linear 400ms forwards; }
+  .dv-viewer:not(#_) .dv-veiled .viewport-area::after, .dv-viewer:not(#_) .viewport-pane.dv-veiled .viewport-area::after { animation: dv-dv-pane-show 300ms linear 400ms forwards; }
 }
 .dv-viewer:not(#_) .viewport-area { position: relative; background: #000; overflow: hidden; touch-action: none; flex: 1; min-height: 0; }
 .dv-viewer:not(#_) .viewport-area[data-tool-cursor="scroll"] { cursor: ns-resize; }

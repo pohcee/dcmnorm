@@ -338,7 +338,7 @@ export const MARKUP = `
       <div class="sidebar-pane" id="sidebar-pane-series" role="tabpanel" aria-labelledby="sidebar-tab-series">
         <div class="card-header">
           <strong>Studies</strong>
-          <span id="study-count" class="label label-default">0</span>
+          <span id="study-count" class="label label-default"></span>
         </div>
         <div class="card-body">
           <div id="studies-accordion" class="panel-group studies-accordion" role="tablist"></div>
@@ -639,7 +639,7 @@ export const MARKUP = `
         <!-- Encapsulated PDF pages, drawn by src/viewer/pdf-document.js (pdf.js) so the pane keeps its mouse events. -->
         <div class="viewer-pdf" role="document" aria-label="DICOM PDF"></div>
         <div class="viewer-sr"></div>
-        <div class="viewer-placeholder">Nothing to show here. Drag a series here.</div>
+        <div class="viewer-placeholder"><span class="dv-drop-hint">Nothing to show here. Drag a series here.</span></div>
         <div class="viewer-kos-caption" style="display:none;"></div>
         <div class="viewer-video-note" role="status" hidden></div>
         <!-- The image that should be here and isn't (ViewportController._showNotHere). -->
