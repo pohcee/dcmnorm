@@ -171,13 +171,15 @@ test.describe("quiet open", () => {
       window.__s.open();
     });
     await expect.poll(() => page.evaluate(() => document.querySelectorAll("#viewer .viewport-area").length)).toBe(2);
+    // The line fades in over 300 ms from 400 ms after the veil: whole by 700 ms, on a busy machine a frame or two later.
     await page.waitForTimeout(700);
-    const waiting = await page.evaluate(() => ({
-      start: !!document.querySelector("#viewer #local-start")?.checkVisibility(),
-      lines: [...document.querySelectorAll("#viewer .viewport-area")].map((a) => getComputedStyle(a, "::after").opacity),
-      areas: [...document.querySelectorAll("#viewer .viewport-area")].map((a) => getComputedStyle(a).backgroundColor),
-    }));
-    expect(waiting).toEqual({ start: false, lines: ["1", "1"], areas: ["rgb(0, 0, 0)", "rgb(0, 0, 0)"] });
+    const waiting = () =>
+      page.evaluate(() => ({
+        start: !!document.querySelector("#viewer #local-start")?.checkVisibility(),
+        lines: [...document.querySelectorAll("#viewer .viewport-area")].map((a) => getComputedStyle(a, "::after").opacity),
+        areas: [...document.querySelectorAll("#viewer .viewport-area")].map((a) => getComputedStyle(a).backgroundColor),
+      }));
+    await expect.poll(waiting, { timeout: 2000 }).toEqual({ start: false, lines: ["1", "1"], areas: ["rgb(0, 0, 0)", "rgb(0, 0, 0)"] });
     // The first series whole: its pane comes once the hold is over, without the second's.
     await page.evaluate(async () => {
       const s = window.__s;
@@ -185,6 +187,8 @@ test.describe("quiet open", () => {
       await s.arrive(s.made.objects.filter((o) => o.series === first).map((o) => o.sop));
     });
     await expect.poll(() => page.evaluate(() => window.__s.level(0) !== null), { timeout: 15000 }).toBe(true);
+    // The recorder notes it at the next frame.
+    await expect.poll(() => frames.some((f) => f.window === "host" && f.images > 0)).toBe(true);
     const host = frames.filter((f) => f.window === "host" && f.what === "viewer");
     expect(host.find((f) => f.images > 0).images).toBe(1);
     expect(host.filter((f) => !f.start && (f.words === 0 || f.images > 0)).length, JSON.stringify(host)).toBe(host.length);
