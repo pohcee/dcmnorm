@@ -102,6 +102,7 @@ session.on("layout-ready", ({ study, ms }) => {});  // how far the study has com
 session.contract        // "1.1": the host contract (major.minor) this viewer implements
 session.features        // FEATURES, which the package exports: which optional parts of it there are
 session.on("layout-changed", (state) => {});   // -> a function that takes the listener off (see "Layout")
+session.on("playback", ({ playing, panes }) => {});  // a pane's cine started or stopped (see "Cine")
 session.layout, session.windows                // see "Layout" and "More than one screen"
 session.configure({ dateFormat: "MM/DD/YYYY" });   // changes the config while the viewer runs
 session.statusSlot().append(myControls);           // the host's controls in the viewer's status bar row (section 2 of the contract)
@@ -579,8 +580,8 @@ name may change in any release.
 | Entry point | File | |
 | --- | --- | --- |
 | `dcmnorm-viewer` | `index.js` | `mount`, `load`, `CONTRACT`, `FEATURES` (this section) |
-| `dcmnorm-viewer/prepare` | `prepare.js` | [Preparing without a viewer](#preparing-without-a-viewer) |
-| `dcmnorm-viewer/hanging` | `hanging.js` | [What to fetch first, without a viewer](#what-to-fetch-first-without-a-viewer); `dcmnorm-viewer/hanging/vectors.json` are its test vectors |
+| `dcmnorm-viewer/prepare` | `prepare.js` | [Preparing without a viewer](#preparing-without-a-viewer); `FEATURES` too |
+| `dcmnorm-viewer/hanging` | `hanging.js` | [What to fetch first, without a viewer](#what-to-fetch-first-without-a-viewer); `dcmnorm-viewer/hanging/vectors.json` are its test vectors; `FEATURES` too |
 | `dcmnorm-viewer/testing` | `testing.js` | [Testing a host's storage](#testing-a-hosts-storage) |
 | `dcmnorm-viewer/surface` | `surface.js` | the page for a second screen ([More than one screen](#more-than-one-screen)), as a module; `dcmnorm-viewer/surface/index.html` is the page |
 | none | `classic/dcmnorm-viewer.js` | the viewer for a page opened from disk, below |
@@ -1498,7 +1499,7 @@ and `DVSeriesParts`. A viewer on the same page is not affected.
 ```js
 import { planOpen, selectPrior, selectProtocol, validate, describe } from "dcmnorm-viewer/hanging";
 
-const { priors, order, priorOrder } = planOpen({
+const { priors, order, priorOrder, volumes } = planOpen({
   current: { summary, headers },           // headers: DICOM JSON (PS3.18 F.2)
   candidates: [otherStudySummary],         // the patient's other studies
   priorHeaders: { [studyUid]: headers },   // of the candidates whose headers you have
@@ -1513,6 +1514,8 @@ const { priors, order, priorOrder } = planOpen({
   prior.
 - Once you give headers of the current study, they choose its protocol and prior, as in the viewer; its summary is used
   only while there are none. So keep the study-level attributes (Study Date, Study Description) in the headers.
+- `volumes`: by study, the series that a pane will show in MPR or 3D, whose volume is worth preparing (the preparer's
+  `volumes`, [Preparing without a viewer](#preparing-without-a-viewer)). Empty when no pane has a view.
 - `priors`: the studies that will be hung, at most one today. Empty when the protocol for the study shows no prior, when
   no candidate fits, or when the prior's headers don't have the same Patient ID and birth date.
 - `order`: the current study's images, the one needed first at the top. `priorOrder[uid]` is the prior's, empty until
@@ -1577,6 +1580,24 @@ default). Plan again when more headers are there: an instance without one is lef
 the `headerContent` of every instance of its series. An `index` and a `volume` are planned only when `listing` is
 `"complete"`, the study's own word for it; without that argument they are not.
 
+A series that will be opened in MPR or 3D (a hanging protocol's view pane) is worth its volume even where that is just its
+frames in order: pass `plan(instances, headers, listing, { volumes })` with `"mpr"` (every series that makes a volume) or the
+Series Instance UIDs to prepare (`planOpen(...).volumes[studyUid]`, from `dcmnorm-viewer/hanging`). The viewer then opens MPR
+on the stored volume, a read and an upload with nothing to build; `FEATURES` has `mpr-volumes` where both do this.
+
+However the volume comes (stored, built, or from the host's server), it goes to the GPU once per window, whatever number of
+panes show it, in short tasks (no task of the upload holds the page for long), from the slice the pane looks at outward. A
+plane is drawn as far as its slices are in while the rest comes; an axial pane on image 1 of an axial stack keeps showing that
+image meanwhile, as it is the same plane. Until the volume is whole the pane says "Loading planes…", and its planes can't be
+moved, scrolled, thickened or windowed, as while a volume is built. A pane counts as showing its content (`first-image`,
+`layout-ready`) once its plane is whole. A series whose slices are in order and whose volume the host may have prepared is
+built at once, and the store asked meanwhile: a stored volume that fits stops the build.
+
+```js
+const { volumes } = planOpen({ current: { summary, headers: dicomJson }, candidates, protocols, station });
+for (const item of preparer.plan(instances, headers, listing, { volumes: volumes[studyUid] })) { /* ... */ }
+```
+
 An instance that is `failed` or `removed` is left out of the plan and of every `from`. When it arrives later, the same keys are planned with another `from`: a
 stored asset stands for an item only when the two are the same as a whole. The series of an instance is its
 `InstanceState`'s, also when the files name another one. An instance whose header can't be true (more frames than its file
@@ -1588,7 +1609,7 @@ read whole is an unreadable instance in its series' index.
 | `index/1` | series | each instance's flat metadata (the file's with the host's header merged in) and frame index, the volume plan, a slide's layout | `decodeIndex(meta, bytes)` |
 | `thumb/1` | series, `params`: the picture's SOP | the JPEG the series list draws. A series that is listed in several parts has one for each. | `decodeThumb(meta, bytes)` |
 | `frames/1` | SOP, `params`: `"<first frame>+<count>"` | decoded samples (uint16 or int16 stored values, RGBA8 for colour) of at most 16 MiB of frames, one after the other with a fixed stride | `frameRange(meta, k)` gives the [offset, length] of frame `k`; `decodeFrame(meta, k, thoseBytes, {values})` |
-| `volume/1` | series, `params`: `"2048"` if downsampled to that | the finished volume, where it isn't the frames in order: tilted, unevenly spaced, or larger than 2048 on a side | `decodeVolume(meta, bytes)` |
+| `volume/1` | series, `params`: `"2048"` if downsampled to that | the finished volume, where it isn't the frames in order: tilted, unevenly spaced, or larger than 2048 on a side; and a series' volume as it is, where `volumes` asks for it | `decodeVolume(meta, bytes)` |
 
 `values` is the instance's `frameIndex.values` from its index; a grey frame can't be read without them. Each of these
 functions checks the asset against its `meta` and throws `DV_ASSET_INVALID` for one that is cut short or damaged.
@@ -1596,8 +1617,14 @@ functions checks the asset against its `meta` and throws `DV_ASSET_INVALID` for 
 series attributes are in no asset but the index.
 
 Not planned, so these are still decoded from the file when a study opens: frames that decode about as fast as a copy is read
-(uncompressed, deflated, RLE, 8-bit and 12-bit JPEG), images with an overlay plane, colour JPEG baseline, the tiles of a whole
-slide image, and videos. `formats()` has no `video`.
+(uncompressed, deflated, RLE, 8-bit grey JPEG, a colour JPEG still), images with an overlay plane, the tiles of a whole
+slide image, and videos. `formats()` has no `video`. The frames of an 8-bit colour JPEG baseline or extended cine (a
+multi-frame instance, such as an ultrasound loop) are planned, as `frames/1` RGBA8 like any colour frames: its `savesMs` for
+each byte is low (they decode fast and are about 25 times the file's size), so a host that ranks within a budget prepares them
+last, and one that has them plays the cine from its first frame without a decode. They are as this browser decodes the
+codestream (its own JPEG decoder where it gives the colours DICOM means, else dcmnorm-wasm's), the same as the viewer in the
+same browser draws. 12-bit grey JPEG extended frames (1.2.840.10008.1.2.4.51, stills too) are planned as well, as `frames/1`
+like other grey frames, with a `savesMs` a little higher than a colour cine's.
 
 `run` rejects with `DV_DATA_PENDING` (bytes or a header that aren't there yet; `needBytes` where it is known),
 `DV_STORAGE_FAILED`, `DV_DATA_DAMAGED`, `DV_PLAN_MISMATCH` (the files are not what their headers said: plan again),
@@ -2088,14 +2115,56 @@ workers, without the browser's own video player.
 - **Memory.** A video is held as a [frame stack](../viewer/src/viewer/gpu-volume-renderer.js) like any multi-frame image:
   a short one whole, a longer one as a window of frames around the shown one that moves with it. So the textures don't
   grow with the length of the video. Decoded frames are not kept besides, and the file's bytes are read as they are needed.
-- **Playing** starts at the file's own rate and goes by the clock. A frame that isn't decoded in time is dropped, and
-  the page stays responsive. While a video plays, most of the window is decoded ahead of the picture, at the end of the
+- **Playing** starts at the file's own rate and goes by the clock, as any cine does (see "Cine"): it buffers about a second
+  of decoded frames first, and a frame that isn't decoded in time is waited for (a stall), never dropped. The page stays
+  responsive. While a video plays, most of the window is decoded ahead of the picture, at the end of the
   video from the start again, since playing loops. Scrolling, the frame steppers and the keys go to any frame, both ways.
 - **Damage.** A damaged frame is black, and a note over the picture names it and the reason. On the good frames, which
   play as usual, the note lists the damaged ones found so far, and says when the stream is cut short or NumberOfFrames is
   wrong. Damage inside a frame is only found when that frame is decoded.
 
 `viewer/bench/video.mjs` measures playing (see [`viewer/bench/README.md`](../viewer/bench/README.md#video)).
+
+### Cine
+
+Any other multi-frame image (an ultrasound loop of colour JPEG baseline frames, an angiography run) plays as a video does
+where the source has the files or the host's storage (`textureFirst`: the local files, a storage) and the page has WebGL 2,
+unless it has an overlay plane: its frames are decoded once, in the decode workers, into the pane's frame stack (a colour JPEG
+by the browser's own JPEG decoder where it is faithful, else dcmnorm-wasm's; never decoded, windowed and encoded again), and
+playing goes by the clock from there. A long one is read in slabs ahead of the playhead and kept as a window, as a video is.
+This clock never skips a frame: on Play (and when the reader moves to another frame while it plays) it
+waits until the frames of about the next second are decoded (all of a shorter loop, at most half of the window that fits on
+the GPU), and should decoding fall behind it stalls on the frame that isn't there and goes on once a little is decoded ahead
+again. A local video plays the same way. While it waits the frame count in the toolbar pulses (its attribute
+`data-buffering`), the pane has the attribute `data-buffering`, and the `playback` event says `buffering: true` (a cine whose
+frames are all decoded already starts without it). A frame whose bytes can't be decoded (its JPEG is damaged) is black in the stack
+and on its own, the other frames of its slab are decoded as usual and it plays on; a note over the picture names that frame
+and the decoder's reason (on the other frames it lists the damaged ones), as for a video. Such a frame is remembered for the
+session and not decoded again. A frame that fails for another reason (a decode worker that ran out of memory, a file that
+couldn't be read) is tried once more; failing again it is black with the note "Frame N couldn't be shown", is not
+remembered, and nothing that holds it is kept, so a later request decodes it again. While the pane shows that image, such a
+frame is asked for again on the next Play and about every 10 s, and its layer of the stack is written over once it decodes
+(a stack that is only a window on the GPU asks for its slabs again as the window comes back to them).
+`source.frameDamage(studyUid, sopUid)` gives `{damagedFrames, unshownFrames}` (each `[{frameIndex, reason}]`) or null. A
+slab that still fails as a whole is asked for frame by frame, so only its frames that fail again are black and the stack
+stays; not when the failure isn't about a frame (the storage failed or hasn't the data yet, no decode worker, the source
+closed, a server error or timeout): the slab's own error stands, as before.
+
+Ahead of time the viewer decodes the colour JPEG cines of a study only near the reader: the stacks of the open loop and of
+the next two in series order, within half of the page's texture cache (a pane still decodes any loop it opens). While a pane
+plays a cine, the viewer's own prefetch (lossy and lossless) waits, but for that cine's own work, and goes on when it stops.
+
+A remote source keeps its own route: a colour JPEG baseline image that it sends as it is (its passthrough) is shown frame by frame from what
+it sends, each one in turn.
+
+`session.on("playback", fn)` (feature `playback`) tells a host when a pane's cine starts or stops, and when a playing one
+begins or ends buffering: `{ playing, panes, started, study, series, sop, buffering }`, with `fps` and `clock` while it plays.
+The stop is told also when the session closes. `playing` is whether any pane plays, `panes` how many. A host
+that prepares or downloads in the background can make way while one plays (`setLimits` of its preparer, fewer lanes of its
+own). The latest of each study is kept, so a listener that comes later hears whether one plays now.
+
+`viewer/bench/cine.mjs` measures a cine's first pass and how soon it plays at its rate (see
+[`viewer/bench/README.md`](../viewer/bench/README.md#cine)).
 
 **Interfaces** (local source, additive): `isVideo(studyUid, sopUid)`; `studies.videoInfo {studyInstanceUID,
 sopInstanceUID}` gives `{frames, declaredFrames, frameRate, codec, incomplete, damagedFrames: [{frameIndex, reason}]}`;

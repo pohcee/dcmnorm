@@ -664,7 +664,7 @@
     if (!out.active) return out;
     out.vr = !!call(m, "isVolumeRendering");
     out.view = out.vr ? "3d" : (typeof m.labelView === "function" ? m.labelView() : m.currentView);
-    out.building = !!m.buildingVolume;
+    out.building = !!m.buildingVolume || (typeof m.planesLocked === "function" && m.planesLocked());
     if (!out.vr) {
       out.slabMm = Number(m.slabThicknessMm) || 0;
       out.projection = m.slabProjection || "mip";

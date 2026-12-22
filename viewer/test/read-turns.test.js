@@ -61,3 +61,18 @@ test("what was cancelled takes no turn, also while images hold the rest up", asy
   await held;
   assert.deepEqual(begun, ["pane"], "once the images have held it up for long enough");
 });
+
+test("a read asked for `ahead` goes before the reads of its priority that wait, not before more urgent ones", async () => {
+  const { turns, begun, ask } = setUp();
+  const request = { priority: "texture" };
+  const build = ask("build", request, 40);
+  const urgent = ask("pane", { priority: "interactive" }, 2);
+  const lookup = turns.take(request, async () => {
+    begun.push("lookup");
+    return "lookup";
+  }, { ahead: true });
+  await Promise.all([build, urgent, lookup]);
+  const at = begun.indexOf("lookup");
+  assert.ok(begun.lastIndexOf("pane") < at, begun.join());
+  assert.ok(at < 10, `the lookup waited for ${at} reads`);
+});

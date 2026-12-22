@@ -46,6 +46,15 @@ class GpuVolumeRenderer {
   // layer goes up per slice regardless. ~9 MB/layer for a 3300x1400 mammo slice.
   static UPLOAD_SLICE_BUDGET_MS = 8;
   static UPLOAD_SLICE_FALLBACK_MS = 100;
+  // A volume goes up in slabs (VOLUME_CONVERT_SLAB_BYTES), as many in one task as fit in this much main-thread time (one
+  // at least), then the page has its turn: no task of an upload is long, whatever the size of the volume.
+  static VOLUME_UPLOAD_BUDGET_MS = 20;
+  // The longest a task of a volume upload waits for the GPU to finish one before it (a fence), so that the GPU never has
+  // more than two queued and a draw meanwhile doesn't wait for all of them.
+  static VOLUME_UPLOAD_FENCE_WAIT_MS = 1000;
+  // How often a volume that is shown while it goes up says what is in (onFilling): each time the GPU first finishes all
+  // that was sent, so that the draws it brings wait for none of it.
+  static VOLUME_FILLING_REPORT_MS = 200;
 
   constructor(canvas) {
     if (!canvas) throw new Error("GpuVolumeRenderer requires a <canvas> element");
@@ -151,6 +160,17 @@ class GpuVolumeRenderer {
     this[field] = null;
   }
 
+  // The registry gives up `entry` (an upload that failed while panes held its texture): the slot that holds it is empty.
+  _dropSlotEntry(entry) {
+    for (const kind of ["volume", "frame", "stack"]) {
+      if (this._slotEntries[kind] !== entry) continue;
+      this._slotEntries[kind] = null;
+      this[`${kind}Texture`] = null;
+      this[`${kind}Meta`] = null;
+      this._forgetLastDraw(GPU_DRAW_METHOD_BY_KIND[kind]);
+    }
+  }
+
   // Puts `texture` into slot `kind`; with `key` (and a registry) it is registered for other panes. A key already
   // registered (another pane built the same texture at the same time) leaves this one unshared.
   _holdTexture(kind, texture, meta, { key = null, bytes = 0, building = false } = {}) {
@@ -165,12 +185,40 @@ class GpuVolumeRenderer {
   // Takes the registry's ready texture for `key` into slot `kind` (waiting for one another pane is uploading) ->
   // its meta, or null when there is none (no registry, no such key, a stack still being built, a failed upload).
   // `isWanted` (optional): asked once the wait is over; false leaves the slot as it is (the caller moved on) -> null.
-  async adoptSharedTexture(kind, key, { isWanted } = {}) {
+  // `onFilling(meta)` (a volume): a texture another pane is still filling is taken at once, and onFilling is called now and
+  // after each slice of it that is in (meta.filled, below); this resolves when it is whole.
+  async adoptSharedTexture(kind, key, { isWanted, onFilling } = {}) {
     if (!this._registry || !key) return null;
-    const entry = this._registry.get(key);
-    if (entry && entry.state === "pending") await entry.ready;
+    let entry = this._registry.get(key);
+    if (entry && entry.state === "pending") await (onFilling ? entry.started : entry.ready);
+    if (isWanted && !isWanted()) return null;
+    entry = this._registry.get(key);
+    if (onFilling && entry && entry.state === "filling" && entry.kind === kind) return this._adoptFillingTexture(kind, entry, onFilling, isWanted);
+    if (entry && entry.state === "filling") await entry.ready;
     if (isWanted && !isWanted()) return null;
     return this._adoptReadyTexture(kind, key);
+  }
+
+  // A texture being filled by another pane's upload, taken into slot `kind` now -> its meta once it is whole, or null when
+  // the upload failed or this slot holds something else by then.
+  async _adoptFillingTexture(kind, entry, onFilling, isWanted) {
+    if (this.disposed) return null;
+    // A slot that holds it already (this pane's other load of it) keeps it: let go, it could be the last holder.
+    if (this._slotEntries[kind] !== entry) {
+      this._releaseTexture(kind);
+      this._registry.retain(entry, this);
+      this._slotEntries[kind] = entry;
+      this[`${kind}Texture`] = entry.texture;
+      this[`${kind}Meta`] = entry.meta;
+      this._forgetLastDraw(GPU_DRAW_METHOD_BY_KIND[kind]);
+    }
+    entry.fillers.set(this, onFilling);
+    gpuNotify(() => onFilling(entry.meta));
+    const done = await entry.ready;
+    entry.fillers.delete(this);
+    if (!done || this._slotEntries[kind] !== entry) return null;
+    if (isWanted && !isWanted()) return null;
+    return entry.meta;
   }
 
   // adoptSharedTexture's synchronous half: only an entry ready now.
@@ -197,11 +245,22 @@ class GpuVolumeRenderer {
   // A keyed volume/frame upload: another pane's texture for the same key is taken as it is (no decode, no
   // upload), else this one is registered as pending first so a pane asking meanwhile waits for it instead of
   // uploading its own copy. -> { meta } when adopted, else { finish(texture, meta, bytes), fail() }.
-  async _beginKeyedUpload(kind, key, isWanted) {
+  // `onFilling` (a volume): another pane's upload that is filling its texture is taken at once (adoptSharedTexture), and
+  // this upload, when it is the one, takes the slot as soon as the texture exists (fill) for the panes that wait to.
+  async _beginKeyedUpload(kind, key, isWanted, onFilling) {
     if (!this._registry || !key) return null;
     // Synchronous unless another pane's upload of the key is pending: two panes starting together must not both miss.
-    for (let entry = this._registry.get(key); entry && entry.state === "pending"; entry = this._registry.get(key)) {
-      await entry.ready;
+    for (let entry = this._registry.get(key); entry && (entry.state === "pending" || entry.state === "filling"); entry = this._registry.get(key)) {
+      if (onFilling && entry.state === "filling") {
+        if (isWanted && !isWanted()) return { unwanted: true };
+        if (entry.kind !== kind) break;
+        const meta = await this._adoptFillingTexture(kind, entry, onFilling, isWanted);
+        this._assertLive();
+        if (meta) return { meta };
+        if (isWanted && !isWanted()) return { unwanted: true };
+        continue; // it failed: this pane uploads its own
+      }
+      await (onFilling ? entry.started : entry.ready);
       this._assertLive();
     }
     if (isWanted && !isWanted()) return { unwanted: true };
@@ -210,7 +269,24 @@ class GpuVolumeRenderer {
     if (this._registry.get(key)) return null; // a stack being built under this key: upload unshared
     const pending = this._registry.beginPending(key, kind, this);
     return {
+      // The texture exists and is being filled: the slot takes it now, and panes asking for the key take it too.
+      fill: (texture, meta, bytes, onOwn) => {
+        this._releaseTexture(kind);
+        this[`${kind}Texture`] = texture;
+        this[`${kind}Meta`] = meta;
+        this._slotEntries[kind] = this._registry.startFilling(pending, { texture, meta, bytes });
+        if (onOwn) pending.fillers.set(this, onOwn);
+      },
+      // Another slice is in: every pane that holds it is told.
+      filled: () => this._registry.notifyFilling(pending),
+      // Whether a pane still holds the texture being filled (none: nobody will draw it, the upload stops).
+      isHeld: () => pending.state === "filling" && pending.owners.size > 0,
       finish: (texture, meta, bytes) => {
+        pending.fillers.delete(this);
+        if (pending.state === "filling") {
+          this._registry.settlePending(pending, { texture, meta, bytes });
+          return;
+        }
         this._releaseTexture(kind);
         this[`${kind}Texture`] = texture;
         this._slotEntries[kind] = this._registry.settlePending(pending, { texture, meta, bytes });
@@ -297,46 +373,53 @@ class GpuVolumeRenderer {
   // `isWanted` (optional): asked right before the texture would take the volume slot (after the wait, the decode and
   // the upload); false: the slot keeps the volume it had (this pane moved on to another series) and this returns null.
   // The slot holds one volume, so an upload that lands late must never replace the one the pane now shows.
-  async uploadVolumeTexture(meta, rawBytes, { onDecoded, textureKey, isWanted } = {}) {
+  // `onFilling(meta)`: the volume is shown while it goes up. The slot takes the texture as soon as it exists (when the pane
+  // still wants it), and onFilling is called then and after each slice: meta.filled = [first, last] layer that is in (null:
+  // none yet), always one run of layers, from `focusLayer` (the layer the pane looks at) outward. drawPlane draws only
+  // what is in (the rest is background). Other panes asking for the same key take the texture at once too. meta.filled
+  // is deleted when it is whole, and the promise resolves then. Without it, the slot takes the volume once it is whole.
+  // Either way the upload is cut in slices of VOLUME_UPLOAD_BUDGET_MS between which the page runs.
+  async uploadVolumeTexture(meta, rawBytes, { onDecoded, textureKey, isWanted, onFilling, focusLayer } = {}) {
     this._assertLive();
-    const keyed = await this._beginKeyedUpload("volume", textureKey, isWanted);
+    const keyed = await this._beginKeyedUpload("volume", textureKey, isWanted, onFilling);
     if (keyed && keyed.unwanted) return null;
     if (keyed && keyed.meta) return keyed.meta;
     try {
-      return await this._uploadVolumeTexture(meta, rawBytes, onDecoded, keyed, isWanted);
+      return await this._uploadVolumeTexture(meta, rawBytes, onDecoded, keyed, isWanted, { onFilling, focusLayer, textureKey });
     } catch (error) {
       if (keyed) keyed.fail();
       throw error;
     }
   }
 
-  async _uploadVolumeTexture(meta, rawBytes, onDecoded, keyed, isWanted) {
+  async _uploadVolumeTexture(meta, rawBytes, onDecoded, keyed, isWanted, { onFilling, focusLayer, textureKey } = {}) {
     this._assertLive();
     const epoch = this._contextEpoch();
     const gl = this.gl;
-    // Diagnostic timing (console only, no UI/state) - decompression of a cached, ALREADY-LOCAL
-    // payload and the GPU upload itself are the two remaining costs once a network fetch is
-    // avoided (the cache-only fast paths elsewhere skip the fetch entirely), and for a genuinely
-    // large volume (100-250MB uncompressed, per this class's own cache-manager.js sizing
-    // comment) either one alone could plausibly account for a multi-second "switch between two
-    // already-cached volume series" delay - this pins down which one, instead of guessing.
+    // Diagnostic timing (console only, no UI/state): the decode of an already-local payload, and the upload itself.
     const decodeStartedAt = performance.now();
-    const { samples, effectiveIntercept, decodeWasFree } = await this._decodeSamples(meta, rawBytes);
+    // int16 is rebiased slab by slab as it goes up (deferRebias), not in one pass over the whole volume first.
+    const { samples, rebias, effectiveIntercept, decodeWasFree } = await this._decodeSamples(meta, rawBytes, { deferRebias: true });
     this._assertLive(epoch);
     const decodeMs = performance.now() - decodeStartedAt;
     const expected = meta.width * meta.height * meta.depth;
     if (samples.length !== expected) {
       throw new Error(`Volume texture sample count (${samples.length}) does not match declared dims (${expected} expected)`);
     }
-    if (onDecoded && !decodeWasFree) onDecoded(samples, effectiveIntercept);
+    // Not wanted any more before anything is allocated: nothing changes.
+    if (isWanted && !isWanted()) {
+      if (keyed) keyed.fail();
+      return null;
+    }
 
     const uploadStartedAt = performance.now();
     const plan = gpuVolumeConversionPlan(meta, effectiveIntercept);
-    const texture = gl.createTexture();
+    const reserved = this._takeVolumeSpare(textureKey, meta);
+    const texture = reserved || gl.createTexture();
     gl.bindTexture(gl.TEXTURE_3D, texture);
     // Immutable storage, 2 bytes/voxel like the R16UI texture it replaced (the memory budget is
     // unchanged); the only other allocation is the conversion's slab, freed before returning.
-    gl.texStorage3D(gl.TEXTURE_3D, 1, gl.R16F, meta.width, meta.height, meta.depth);
+    if (!reserved) gl.texStorage3D(gl.TEXTURE_3D, 1, gl.R16F, meta.width, meta.height, meta.depth);
     // R16F is texture-filterable in WebGL2 core (unlike R16UI): hardware trilinear. drawPlane's
     // "nearest" interpolation uses texelFetch, which ignores the filter.
     gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
@@ -345,53 +428,64 @@ class GpuVolumeRenderer {
     gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
     gl.bindTexture(gl.TEXTURE_3D, null);
-    let conversion = "cpu";
+
+    const volumeMeta = gpuVolumeMetaOf(meta, plan);
+    const bytes = meta.width * meta.height * meta.depth * 2;
+    const progressive = typeof onFilling === "function";
+    if (progressive) {
+      volumeMeta.filled = null;
+      this._forgetLastDraw("drawPlane");
+      if (keyed) keyed.fill(texture, volumeMeta, bytes, onFilling);
+      else this._holdTexture("volume", texture, volumeMeta, { bytes });
+      this.volumeMeta = volumeMeta;
+      gpuNotify(() => onFilling(volumeMeta));
+    }
+    // The upload goes on while a pane holds the texture: this one, or one that took it while it filled.
+    const isHeld = () => (keyed && keyed.isHeld ? keyed.isHeld() : this.volumeTexture === texture);
+    // -> a promise once every pane that holds it has been told (one task each).
+    const tell = () => {
+      if (!progressive) return undefined;
+      if (keyed) return keyed.filled();
+      gpuNotify(() => onFilling(volumeMeta));
+      return undefined;
+    };
+    let conversion;
     try {
-      if (this._volumeFloatRenderable && this._convertVolumeOnGpu(texture, samples, meta, plan)) conversion = "gpu";
-      else this._convertVolumeOnCpu(texture, samples, meta, plan);
+      conversion = await this._fillVolumeTexture(texture, samples, meta, plan, {
+        rebias, epoch, focusLayer,
+        isWanted: progressive ? isHeld : () => true,
+        onSlice: (filled) => {
+          volumeMeta.filled = filled;
+          return tell();
+        },
+      });
     } catch (error) {
-      gl.deleteTexture(texture);
+      if (progressive && !keyed && this.volumeTexture === texture) {
+        // The slot holds it (an entry of its own where there is a registry): emptied as any slot is.
+        this._releaseTexture("volume");
+        this.volumeMeta = null;
+      } else if (!progressive || !keyed) gl.deleteTexture(texture);
       throw error;
     }
+    if (conversion === null) {
+      // Nobody holds it any more (the pane moved on, and no other took it): it is gone with the last holder.
+      if (keyed) keyed.fail();
+      return null;
+    }
+    volumeMeta.conversion = conversion;
+    delete volumeMeta.filled;
     // Note: GL upload/draw calls return as soon as they're QUEUED, not once the GPU driver has
-    // actually finished the transfer - a real stall can still show up later, on whatever GL call
-    // first forces the driver to catch up (typically the next draw). uploadMs below is a floor,
-    // not necessarily the full cost.
+    // actually finished the transfer. uploadMs below is a floor, not necessarily the full cost.
     const uploadMs = performance.now() - uploadStartedAt;
-    console.log(`[gpu-volume] uploadVolumeTexture: decode(decompress) ${decodeMs.toFixed(0)}ms, R16F upload+convert (${conversion}) queue ${uploadMs.toFixed(0)}ms, ${meta.width}x${meta.height}x${meta.depth}, payload ${(rawBytes.byteLength / 1024 / 1024).toFixed(1)}MB compressed`);
-
-    const volumeMeta = {
-      width: meta.width,
-      height: meta.height,
-      depth: meta.depth,
-      // The texture already holds physical / valueScale, so the shared
-      // `sample * rescaleSlope + effectiveIntercept` every reader applies (pixel-probe.js,
-      // measurements.js, computeAutoWindow) is `stored * valueScale + 0` here.
-      sampleType: "float16",
-      conversion,
-      valueScale: plan.valueScale,
-      rescaleSlope: plan.valueScale,
-      effectiveIntercept: 0,
-      sourceRescaleSlope: meta.rescaleSlope,
-      sourceRescaleIntercept: meta.rescaleIntercept,
-      rowSpacingMm: meta.rowSpacingMm,
-      colSpacingMm: meta.colSpacingMm,
-      sliceSpacingMm: meta.sliceSpacingMm,
-      origin: meta.origin,
-      rowDir: meta.rowDir,
-      colDir: meta.colDir,
-      normalDir: meta.normalDir,
-      lossless: meta.lossless,
-      downsampled: meta.downsampled,
-      nativeWidth: meta.nativeWidth,
-      nativeHeight: meta.nativeHeight,
-      nativeDepth: meta.nativeDepth,
-      defaultWindowCenter: meta.defaultWindowCenter != null ? meta.defaultWindowCenter : null,
-      defaultWindowWidth: meta.defaultWindowWidth != null ? meta.defaultWindowWidth : null,
-      defaultWindowFromRange: meta.defaultWindowFromRange === true, // absent from a host on an older dcmnorm
-      invert: !!meta.invert,
-    };
-    const bytes = meta.width * meta.height * meta.depth * 2;
+    console.log(`[gpu-volume] uploadVolumeTexture: decode(decompress) ${decodeMs.toFixed(0)}ms, R16F upload+convert (${conversion}) ${uploadMs.toFixed(0)}ms in slices, ${meta.width}x${meta.height}x${meta.depth}, payload ${(rawBytes.byteLength / 1024 / 1024).toFixed(1)}MB compressed`);
+    // Every slab is rebiased by now: the decoded form is whole.
+    if (onDecoded && !decodeWasFree) onDecoded(samples, effectiveIntercept);
+    if (progressive) {
+      tell();
+      if (keyed) keyed.finish(texture, volumeMeta, bytes);
+      // The slot holds it whole now, whether the pane still wants it or not: the caller knows it as its series'.
+      return this.volumeTexture === texture ? volumeMeta : null;
+    }
     if (isWanted && !isWanted()) {
       // Not bound: the slot keeps what it has. Another pane waiting on the key uploads its own.
       if (keyed) keyed.fail();
@@ -406,26 +500,188 @@ class GpuVolumeRenderer {
     return this.volumeMeta;
   }
 
+  // ---- A volume's texture made ahead ----
+  // The context sets up a new texture's storage (clears it) the first time it is used, all of it at once: a software GPU
+  // takes a fifth of a second for a 512x512x400 volume. reserveVolumeTexture(key, size) makes the texture of an upload
+  // that is about to come and uses it once (a layer cleared), so that this happens while the volume is still being read;
+  // the upload of `key` of that size takes it. One per window (shared context), dropped after VOLUME_SPARE_MS untaken,
+  // when another is reserved, or when the renderer that reserved it lets it go (releaseVolumeSpare) or is disposed.
+  // -> whether one is there for the key.
+  static VOLUME_SPARE_MS = 15000;
+
+  reserveVolumeTexture(key, { width, height, depth } = {}) {
+    const home = this._shared;
+    if (!home || home.lost || !key || !(width > 0 && height > 0 && depth > 0)) return false;
+    const spare = home.volumeSpare;
+    if (spare && spare.key === key && spare.epoch === home.epoch && spare.width === width && spare.height === height && spare.depth === depth) return true;
+    if (this._registry && this._registry.get(key)) return false; // there already, or going up
+    const gl = this.gl;
+    const limit = gl.getParameter(gl.MAX_3D_TEXTURE_SIZE);
+    if (width > limit || height > limit || depth > limit) return false;
+    GpuVolumeRenderer._dropVolumeSpare(home);
+    const texture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_3D, texture);
+    gl.texStorage3D(gl.TEXTURE_3D, 1, gl.R16F, width, height, depth);
+    gl.bindTexture(gl.TEXTURE_3D, null);
+    if (this._volumeFloatRenderable) {
+      const fbo = gl.createFramebuffer();
+      const before = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, texture, 0, 0);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE) gl.clearBufferfv(gl.COLOR, 0, [0, 0, 0, 0]);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, before);
+      gl.deleteFramebuffer(fbo);
+    }
+    gl.flush();
+    const made = { key, texture, width, height, depth, epoch: home.epoch, owner: this };
+    home.volumeSpare = made;
+    setTimeout(() => { if (home.volumeSpare === made) GpuVolumeRenderer._dropVolumeSpare(home); }, GpuVolumeRenderer.VOLUME_SPARE_MS);
+    return true;
+  }
+
+  // The texture reserved for `key` at this size, now this upload's; null if there is none (one of another size goes).
+  _takeVolumeSpare(key, { width, height, depth }) {
+    const home = this._shared;
+    const spare = home && home.volumeSpare;
+    if (!spare || spare.key !== key) return null;
+    home.volumeSpare = null;
+    if (spare.epoch === home.epoch && !home.lost && spare.width === width && spare.height === height && spare.depth === depth) return spare.texture;
+    if (spare.epoch === home.epoch && !home.lost) this.gl.deleteTexture(spare.texture);
+    return null;
+  }
+
+  // The texture this renderer reserved (for `key`, or any), dropped: its upload won't come (the fetch failed, the pane
+  // left the volume or closed). Not one another renderer of the window reserved.
+  releaseVolumeSpare(key) {
+    const home = this._shared;
+    const spare = home && home.volumeSpare;
+    if (!spare || spare.owner !== this || (key && spare.key !== key)) return;
+    GpuVolumeRenderer._dropVolumeSpare(home);
+  }
+
+  static _dropVolumeSpare(home) {
+    const spare = home && home.volumeSpare;
+    if (!spare) return;
+    home.volumeSpare = null;
+    if (spare.epoch === home.epoch && !home.lost) home.gl.deleteTexture(spare.texture);
+  }
+
   // ---- R16F volume conversion ----
   // Both paths fill `texture` (immutable R16F storage, already allocated) from the decoded uint16
   // `samples`, a slab of at most VOLUME_CONVERT_SLAB_BYTES of layers at a time, applying each
   // layer's own rescale (plan.layerRescale) and the plan's power-of-two valueScale.
-  static VOLUME_CONVERT_SLAB_BYTES = 8 * 1024 * 1024;
+  static VOLUME_CONVERT_SLAB_BYTES = 4 * 1024 * 1024;
 
   static volumeSlabLayers(width, height, depth) {
     return Math.max(1, Math.min(depth, Math.floor(GpuVolumeRenderer.VOLUME_CONVERT_SLAB_BYTES / (width * height * 2))));
   }
 
-  // GPU path: each slab goes into a small R16UI TEXTURE_2D_ARRAY, and every one of its layers is
-  // rendered into the matching R16F volume layer (framebufferTextureLayer on a TEXTURE_3D - valid
-  // in WebGL2/GLES3) by VOLUME_CONVERT_FS. No JS pass over the voxels, no second full-size copy.
-  // Returns false, with nothing drawn, when the R16F layer isn't framebuffer-complete after all;
-  // the caller then converts on the CPU into the same storage.
-  _convertVolumeOnGpu(texture, samples, meta, plan) {
-    const gl = this.gl;
+  // The slabs of a volume ([first layer, count]) in the order they go up: the one with `focusLayer` first, then outward,
+  // so what is in is always one run of layers around it.
+  static volumeSlabOrder(depth, slabLayers, focusLayer) {
+    const slabs = [];
+    for (let z0 = 0; z0 < depth; z0 += slabLayers) slabs.push([z0, Math.min(slabLayers, depth - z0)]);
+    const focus = Math.min(slabs.length - 1, Math.max(0, Math.floor((Number.isFinite(focusLayer) ? focusLayer : 0) / slabLayers)));
+    const order = [slabs[focus]];
+    for (let d = 1; order.length < slabs.length; d++) {
+      if (focus - d >= 0) order.push(slabs[focus - d]);
+      if (focus + d < slabs.length) order.push(slabs[focus + d]);
+    }
+    return order;
+  }
+
+  // Fills `texture` slab by slab, in tasks of VOLUME_UPLOAD_BUDGET_MS, the page running between them -> "gpu" or "cpu" (how
+  // it was converted), or null when isWanted() turned false (it stops there). onSlice([first, last]) once the GPU has
+  // done a task's slabs and nothing else of the upload is queued: the layers that are in. The first task (the slab the
+  // pane looks at alone), the last, and one every VOLUME_FILLING_REPORT_MS are waited for so; between them the GPU has one
+  // task queued behind the one it is on (a fence each). A draw after onSlice (another pane's, or this one's of what is in)
+  // so finds nothing of the upload to wait for. rebias(start, end): an int16 payload's samples, made uint16 before their
+  // slab goes up.
+  async _fillVolumeTexture(texture, samples, meta, plan, { rebias, epoch, focusLayer, isWanted = () => true, onSlice } = {}) {
     const { width, height, depth } = meta;
     const layerTexels = width * height;
     const slabLayers = GpuVolumeRenderer.volumeSlabLayers(width, height, depth);
+    const order = GpuVolumeRenderer.volumeSlabOrder(depth, slabLayers, focusLayer);
+    let useGpu = this._volumeFloatRenderable;
+    let lo = Infinity;
+    let hi = -Infinity;
+    const sent = []; // { sync, filled }: tasks the GPU may still be on, oldest first
+    const now = () => performance.now();
+    let reportedAt = now();
+    try {
+      for (let i = 0; i < order.length;) {
+        const startedAt = now();
+        do {
+          const [z0, count] = order[i];
+          if (rebias) rebias(z0 * layerTexels, (z0 + count) * layerTexels);
+          if (!(useGpu && this._convertVolumeOnGpu(texture, samples, meta, plan, z0, count))) {
+            // No float colour buffer after all: the CPU converts this slab and every one after it.
+            useGpu = false;
+            this._convertVolumeOnCpu(texture, samples, meta, plan, z0, count);
+          }
+          lo = Math.min(lo, z0);
+          hi = Math.max(hi, z0 + count - 1);
+          i++;
+        } while (i > 1 && i < order.length && now() - startedAt < GpuVolumeRenderer.VOLUME_UPLOAD_BUDGET_MS);
+        sent.push({ sync: this._volumeFence(), filled: [lo, hi] });
+        const drain = i === 1 || i >= order.length || now() - reportedAt >= GpuVolumeRenderer.VOLUME_FILLING_REPORT_MS;
+        const filled = await this._volumeUploadTurn(sent, drain ? 0 : 1);
+        this._assertLive(epoch);
+        if (drain && filled && onSlice) {
+          // What it brings (draws) is done before more of the upload goes: they find none of it queued.
+          await onSlice(filled);
+          this._assertLive(epoch);
+          reportedAt = now();
+        }
+        if (i < order.length && !isWanted()) return null;
+      }
+    } finally {
+      for (const { sync } of sent) if (sync) this.gl.deleteSync(sync);
+    }
+    return useGpu ? "gpu" : "cpu";
+  }
+
+  // A fence after what was sent to the GPU (null without fences), flushed.
+  _volumeFence() {
+    const gl = this.gl;
+    const sync = typeof gl.fenceSync === "function" ? gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0) : null;
+    if (typeof gl.flush === "function") gl.flush();
+    return sync;
+  }
+
+  // After a task of a volume upload: the page's turn (a task, not a frame), then the GPU's to finish all but `keep` of the
+  // tasks `sent` (their fences; each at most VOLUME_UPLOAD_FENCE_WAIT_MS). -> the layers in after the last one it
+  // finished ([first, last]), or null.
+  async _volumeUploadTurn(sent, keep) {
+    const gl = this.gl;
+    const win = (this.canvas && this.canvas.ownerDocument && this.canvas.ownerDocument.defaultView) || (typeof window !== "undefined" ? window : globalThis);
+    const later = (ms) => new Promise((resolve) => win.setTimeout(resolve, ms));
+    const lost = () => typeof gl.isContextLost === "function" && gl.isContextLost();
+    await later(0);
+    let done = null;
+    while (sent.length > keep) {
+      const { sync, filled } = sent[0];
+      if (sync) {
+        const waitUntil = performance.now() + GpuVolumeRenderer.VOLUME_UPLOAD_FENCE_WAIT_MS;
+        while (!lost() && gl.getSyncParameter(sync, gl.SYNC_STATUS) !== gl.SIGNALED && performance.now() < waitUntil) await later(1);
+        gl.deleteSync(sync);
+      }
+      sent.shift();
+      done = filled;
+    }
+    return done;
+  }
+
+  // GPU path: the slab goes into a small R16UI TEXTURE_2D_ARRAY, and every one of its layers is
+  // rendered into the matching R16F volume layer (framebufferTextureLayer on a TEXTURE_3D - valid
+  // in WebGL2/GLES3) by VOLUME_CONVERT_FS. No JS pass over the voxels, no second full-size copy.
+  // Returns false, with nothing drawn, when the R16F layer isn't framebuffer-complete after all;
+  // the caller then converts on the CPU into the same storage. One call sets every state it uses and puts back what it
+  // binds: other panes draw between two slices.
+  _convertVolumeOnGpu(texture, samples, meta, plan, z0 = 0, count = meta.depth) {
+    const gl = this.gl;
+    const { width, height } = meta;
+    const layerTexels = width * height;
     const inverseScale = 1 / plan.valueScale;
     const u = this.volumeConvertUniforms;
     const staging = gl.createTexture();
@@ -435,7 +691,7 @@ class GpuVolumeRenderer {
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_3D, null); // nothing sampled may alias the layer being drawn into
       gl.bindTexture(gl.TEXTURE_2D_ARRAY, staging);
-      gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.R16UI, width, height, slabLayers);
+      gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.R16UI, width, height, count);
       gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
       gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 2);
@@ -445,22 +701,19 @@ class GpuVolumeRenderer {
       gl.viewport(0, 0, width, height);
       gl.disable(gl.DEPTH_TEST);
       gl.disable(gl.BLEND);
-      for (let z0 = 0; z0 < depth && complete; z0 += slabLayers) {
-        const count = Math.min(slabLayers, depth - z0);
-        gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, 0, width, height, count, gl.RED_INTEGER, gl.UNSIGNED_SHORT,
-          samples.subarray(z0 * layerTexels, (z0 + count) * layerTexels));
-        for (let i = 0; i < count; i++) {
-          gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, texture, 0, z0 + i);
-          if (z0 === 0 && i === 0 && gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
-            complete = false;
-            break;
-          }
-          const [slope, intercept] = plan.layerRescale(z0 + i);
-          gl.uniform1i(u.uLayer, i);
-          gl.uniform1f(u.uSlope, slope * inverseScale);
-          gl.uniform1f(u.uIntercept, intercept * inverseScale);
-          gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, 0, width, height, count, gl.RED_INTEGER, gl.UNSIGNED_SHORT,
+        samples.subarray(z0 * layerTexels, (z0 + count) * layerTexels));
+      for (let i = 0; i < count; i++) {
+        gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, texture, 0, z0 + i);
+        if (i === 0 && gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+          complete = false;
+          break;
         }
+        const [slope, intercept] = plan.layerRescale(z0 + i);
+        gl.uniform1i(u.uLayer, i);
+        gl.uniform1f(u.uSlope, slope * inverseScale);
+        gl.uniform1f(u.uIntercept, intercept * inverseScale);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
       }
     } finally {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -476,24 +729,25 @@ class GpuVolumeRenderer {
   // CPU fallback (no float color buffer extension): half-float bits per slab, uploaded as
   // RED/HALF_FLOAT. gpuConvertSamplesToHalf uses a 65536-entry lookup table per rescale, so a
   // layer is one indexed copy rather than a float->half conversion per voxel.
-  _convertVolumeOnCpu(texture, samples, meta, plan) {
+  _convertVolumeOnCpu(texture, samples, meta, plan, z0 = 0, count = meta.depth) {
     const gl = this.gl;
-    const { width, height, depth } = meta;
+    const { width, height } = meta;
     const layerTexels = width * height;
-    const slabLayers = GpuVolumeRenderer.volumeSlabLayers(width, height, depth);
+    const slabLayers = Math.min(count, GpuVolumeRenderer.volumeSlabLayers(width, height, count));
     const inverseScale = 1 / plan.valueScale;
     const slab = new Uint16Array(slabLayers * layerTexels);
-    const lutCache = {};
+    // One table per rescale, kept between the slices of an upload (it is made again for another rescale).
+    const lutCache = this._halfLutCache || (this._halfLutCache = {});
     gl.bindTexture(gl.TEXTURE_3D, texture);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 2);
     try {
-      for (let z0 = 0; z0 < depth; z0 += slabLayers) {
-        const count = Math.min(slabLayers, depth - z0);
-        for (let i = 0; i < count; i++) {
-          const [slope, intercept] = plan.layerRescale(z0 + i);
-          gpuConvertSamplesToHalf(samples, (z0 + i) * layerTexels, layerTexels, slope * inverseScale, intercept * inverseScale, slab, i * layerTexels, lutCache);
+      for (let s0 = z0; s0 < z0 + count; s0 += slabLayers) {
+        const n = Math.min(slabLayers, z0 + count - s0);
+        for (let i = 0; i < n; i++) {
+          const [slope, intercept] = plan.layerRescale(s0 + i);
+          gpuConvertSamplesToHalf(samples, (s0 + i) * layerTexels, layerTexels, slope * inverseScale, intercept * inverseScale, slab, i * layerTexels, lutCache);
         }
-        gl.texSubImage3D(gl.TEXTURE_3D, 0, 0, 0, z0, width, height, count, gl.RED, gl.HALF_FLOAT, slab.subarray(0, count * layerTexels));
+        gl.texSubImage3D(gl.TEXTURE_3D, 0, 0, 0, s0, width, height, n, gl.RED, gl.HALF_FLOAT, slab.subarray(0, n * layerTexels));
       }
     } finally {
       gl.bindTexture(gl.TEXTURE_3D, null);
@@ -766,6 +1020,7 @@ class GpuVolumeRenderer {
         return samples.subarray(start, start + layerLength);
       },
       layerReader,
+      rewrite: (response, range) => gpuConvertGraySlab(stackMetaRef, response, range, layerLength),
     });
     if (onDecoded && samples && !decodeWasFree) onDecoded(samples, effectiveIntercept);
     return this.stackMeta;
@@ -838,8 +1093,31 @@ class GpuVolumeRenderer {
       layerReader: slabSource
         ? (schedule) => new GpuSlabLayerReader(slabSource, { schedule, convert: (response, range) => gpuConvertRgbSlab(meta, response, range, layerLength) })
         : fromFile ? (schedule) => new GpuBlobLayerReader(rawBytes, { layerBytes: layerLength, schedule, convert: (bytes) => bytes }) : null,
+      rewrite: (response, range) => gpuConvertRgbSlab(meta, response, range, layerLength),
     });
     return this.stackMeta;
+  }
+
+  // Whether rewriteStackLayers can write into the current stack: every layer of it is on the GPU (not a window of it).
+  canRewriteStackLayers() {
+    const r = this._stackRewrite;
+    return !!(r && !this.disposed && this.stackTexture === r.texture);
+  }
+
+  // Layers range.start..+range.count of the current stack written again from `response` ({texture, dataBytes}: a slab of that
+  // range): a frame that couldn't be shown when the stack went up (black in it), asked for again. Panes that share the stack
+  // see it too. -> false when the stack is no longer current or is a window (a window's slabs are asked for again anyway).
+  rewriteStackLayers(range, response) {
+    if (!this.canRewriteStackLayers()) return false;
+    const { texture, rewrite, format, type, alignment, meta } = this._stackRewrite;
+    if (range.start < 0 || range.start + range.count > meta.depth) return false;
+    const data = rewrite(response, range);
+    const gl = this.gl;
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, texture);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, alignment);
+    for (let i = 0; i < range.count; i++) gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, range.start + i, meta.width, meta.height, 1, format, type, data.layer(i));
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
+    return true;
   }
 
   // A stack another pane finished uploading under `key`: current at once, every layer in. A stack still being
@@ -962,9 +1240,12 @@ class GpuVolumeRenderer {
   // UNPACK_ALIGNMENT are set again for every layer: other uploads/draws on this context run in between.
   // `slots`: only that many layers on the GPU, a window around the layer on screen (see
   // GpuStackLayerSchedule); null for the whole stack.
-  async _uploadStackLayersChunked(meta, { token, firstLayer, isStillRelevant, onResident, textureKey, internalFormat, format, type, alignment, filter, stackMeta, layerData, layerReader, slots = null }) {
+  // `rewrite(response, range)`: a slab's {layer(i)} as this stack's layers (gpuConvertGraySlab / gpuConvertRgbSlab), kept for
+  // rewriteStackLayers once the whole stack is on the GPU.
+  async _uploadStackLayersChunked(meta, { token, firstLayer, isStillRelevant, onResident, textureKey, internalFormat, format, type, alignment, filter, stackMeta, layerData, layerReader, slots = null, rewrite = null }) {
     const gl = this.gl;
     const texture = gl.createTexture();
+    this._stackRewrite = null;
     const schedule = new GpuStackLayerSchedule(meta.depth, firstLayer, { slots });
     schedule.setPlaying(this._stackPlaying);
     const allocated = { ...meta, depth: schedule.slots };
@@ -1032,6 +1313,7 @@ class GpuVolumeRenderer {
       throw stackUploadCancelledError();
     }
     if (entry) this._registry.markReady(entry);
+    if (rewrite && !schedule.windowed) this._stackRewrite = { texture, rewrite, format, type, alignment, meta };
     console.log(`[gpu-volume] stack upload: ${meta.width}x${meta.height}x${meta.depth} in ${slices + 1} slices, ${(performance.now() - startedAt).toFixed(0)}ms`);
   }
 
@@ -1189,6 +1471,8 @@ class GpuVolumeRenderer {
     gl.uniform1i(u.uSlabSamples, slabSamples);
     gl.uniform1f(u.uSlabStepMm, slabStepMm);
     gl.uniform1i(u.uSlabProjection, SLAB_PROJECTION_CODES[params.slabProjection] ?? SLAB_PROJECTION_CODES.mip);
+    const [filledLo, filledHi] = gpuFilledLayers(meta);
+    gl.uniform2f(u.uFilledZ, filledLo, filledHi);
 
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.BLEND);
@@ -1554,6 +1838,7 @@ class GpuVolumeRenderer {
     if (typeof this.releaseFusionResources === "function") this.releaseFusionResources(); // lookup textures
     const gl = this.gl;
     for (const kind of ["volume", "frame", "stack"]) this._releaseTexture(kind);
+    this.releaseVolumeSpare();
     this._stackUploadToken++;
     if (this._stackSchedule && this._stackSchedule.close) this._stackSchedule.close();
     if (this._stackReader && this._stackReader.close) this._stackReader.close();
@@ -2028,6 +2313,52 @@ function gpuRebiasedLayerRescale(meta) {
 // power-of-two `valueScale` the stored values are divided by so the format's whole range (any
 // sample 0..65535 of any layer) stays within half float's 65504. A power of two only shifts the
 // exponent: precision relative to the value is the same, and dividing by it is exact.
+// The texel z range drawPlane draws of a volume: a whole one to its edge (inTexelBounds), one that is still going up
+// (meta.filled) only the layers that are in, none while none is.
+function gpuFilledLayers(meta) {
+  if (!("filled" in meta)) return [-GPU_VOLUME_EDGE, meta.depth - 1 + GPU_VOLUME_EDGE];
+  if (!meta.filled) return [1, 0];
+  const [first, last] = meta.filled;
+  // A plane that reaches past a filled run into a layer not yet in shows background there, not a blend with zeros; at the
+  // volume's own edge it reaches as far as a whole volume does.
+  return [first === 0 ? -GPU_VOLUME_EDGE : first, last === meta.depth - 1 ? last + GPU_VOLUME_EDGE : last];
+}
+
+// What uploadVolumeTexture says of the volume it holds (its volumeMeta), from the payload's `meta` and its conversion plan.
+function gpuVolumeMetaOf(meta, plan) {
+  return {
+    width: meta.width,
+    height: meta.height,
+    depth: meta.depth,
+    // The texture already holds physical / valueScale, so the shared
+    // `sample * rescaleSlope + effectiveIntercept` every reader applies (pixel-probe.js,
+    // measurements.js, computeAutoWindow) is `stored * valueScale + 0` here.
+    sampleType: "float16",
+    conversion: null, // "gpu" or "cpu" once it is whole
+    valueScale: plan.valueScale,
+    rescaleSlope: plan.valueScale,
+    effectiveIntercept: 0,
+    sourceRescaleSlope: meta.rescaleSlope,
+    sourceRescaleIntercept: meta.rescaleIntercept,
+    rowSpacingMm: meta.rowSpacingMm,
+    colSpacingMm: meta.colSpacingMm,
+    sliceSpacingMm: meta.sliceSpacingMm,
+    origin: meta.origin,
+    rowDir: meta.rowDir,
+    colDir: meta.colDir,
+    normalDir: meta.normalDir,
+    lossless: meta.lossless,
+    downsampled: meta.downsampled,
+    nativeWidth: meta.nativeWidth,
+    nativeHeight: meta.nativeHeight,
+    nativeDepth: meta.nativeDepth,
+    defaultWindowCenter: meta.defaultWindowCenter != null ? meta.defaultWindowCenter : null,
+    defaultWindowWidth: meta.defaultWindowWidth != null ? meta.defaultWindowWidth : null,
+    defaultWindowFromRange: meta.defaultWindowFromRange === true, // absent from a host on an older dcmnorm
+    invert: !!meta.invert,
+  };
+}
+
 function gpuVolumeConversionPlan(meta, effectiveIntercept) {
   const perLayer = gpuRebiasedLayerRescale(meta);
   const global = [Number(meta.rescaleSlope), Number(effectiveIntercept)];
@@ -2292,32 +2623,69 @@ class GpuTextureRegistry {
 
   insert(key, { kind, texture, meta, bytes = 0, building = false }, owner) {
     const shareable = key != null && !this._keyed.has(key);
-    const entry = { key: shareable ? key : null, kind, texture, meta, bytes, state: building ? "building" : "ready", owners: new Set([owner]), ready: null };
+    const entry = { key: shareable ? key : null, kind, texture, meta, bytes, state: building ? "building" : "ready", owners: new Set([owner]), ready: null, fillers: new Map() };
     entry.ready = Promise.resolve(entry);
+    entry.started = entry.ready;
     if (shareable) this._keyed.set(key, entry);
     else this._unkeyed.add(entry);
     return entry;
   }
 
+  // An upload under `key` has begun: pending, then (a volume shown while it goes up) filling, then ready or failed.
+  // `ready` resolves with the entry once it is whole (null: it failed), `started` once it is filling or that.
   beginPending(key, kind, owner) {
     let resolve;
+    let start;
     const ready = new Promise((r) => { resolve = r; });
-    const entry = { key, kind, texture: null, meta: null, bytes: 0, state: "pending", owners: new Set([owner]), ready, _resolve: resolve };
+    const started = new Promise((r) => { start = r; });
+    const entry = { key, kind, texture: null, meta: null, bytes: 0, state: "pending", owners: new Set([owner]), ready, started, fillers: new Map(), _resolve: resolve, _start: start };
     this._keyed.set(key, entry);
     return entry;
   }
 
+  // The texture exists and is being filled: panes may take it now (fillers: owner -> onFilling(meta)).
+  startFilling(entry, { texture, meta, bytes = 0 }) {
+    Object.assign(entry, { texture, meta, bytes, state: "filling" });
+    entry._start(entry);
+    return entry;
+  }
+
+  // Another part of a filling texture is in: every pane that holds it is told.
+  // -> a promise, settled once each has been told: each in a task of its own (each may draw), so no one task holds the
+  // page for all of the panes.
+  async notifyFilling(entry) {
+    let first = true;
+    for (const [owner, onFilling] of [...entry.fillers]) {
+      if (!entry.owners.has(owner) || entry.fillers.get(owner) !== onFilling) {
+        if (!entry.owners.has(owner)) entry.fillers.delete(owner);
+        continue;
+      }
+      if (!first) await new Promise((resolve) => setTimeout(resolve, 0));
+      first = false;
+      if (entry.state === "filling") gpuNotify(() => onFilling(entry.meta));
+    }
+  }
+
   settlePending(entry, { texture, meta, bytes = 0 }) {
     Object.assign(entry, { texture, meta, bytes, state: "ready" });
+    entry.fillers.clear();
+    entry._start(entry);
     entry._resolve(entry);
     return entry;
   }
 
+  // A filling one that fails takes its texture with it: every pane that held it lets go of it first.
   failPending(entry) {
-    if (entry.state !== "pending") return;
+    if (entry.state !== "pending" && entry.state !== "filling") return;
+    const texture = entry.state === "filling" ? entry.texture : null;
+    for (const owner of entry.owners) if (owner && typeof owner._dropSlotEntry === "function") owner._dropSlotEntry(entry);
     entry.state = "failed";
     entry.owners.clear();
+    entry.fillers.clear();
+    entry.texture = null;
     if (this._keyed.get(entry.key) === entry) this._keyed.delete(entry.key);
+    if (texture) this._destroy(texture, entry);
+    entry._start(null);
     entry._resolve(null);
   }
 
@@ -2331,20 +2699,32 @@ class GpuTextureRegistry {
 
   // -> true when that was the last holder and the texture was deleted.
   release(entry, owner) {
+    if (entry.fillers) entry.fillers.delete(owner);
     if (!entry.owners.delete(owner) || entry.owners.size > 0) return false;
     if (entry.key != null && this._keyed.get(entry.key) === entry) this._keyed.delete(entry.key);
     this._unkeyed.delete(entry);
+    const filling = entry.state === "filling";
     entry.state = "released";
     const texture = entry.texture;
     entry.texture = null;
     if (texture) this._destroy(texture, entry);
+    // Nobody holds a texture still being filled: its upload stops, and a pane waiting for it whole gets null.
+    if (filling) {
+      entry.fillers.clear();
+      entry._start(null);
+      entry._resolve(null);
+    }
     return true;
   }
 
   // The context was lost: every texture is already gone with it. Waiting panes get null.
   clear() {
     for (const entry of [...this._keyed.values(), ...this._unkeyed]) {
-      if (entry.state === "pending") entry._resolve(null);
+      if (entry.state === "pending" || entry.state === "filling") {
+        entry._start(null);
+        entry._resolve(null);
+      }
+      if (entry.fillers) entry.fillers.clear();
       entry.state = "lost";
       entry.texture = null;
       entry.owners.clear();
@@ -2427,6 +2807,7 @@ class GpuSharedContext {
   // when the context is lost, or a pane still draws into it: then it can't be.
   renew() {
     if (this.lost || this.renderers.size) return false;
+    GpuVolumeRenderer._dropVolumeSpare(this);
     this.epoch++;
     for (const entry of [...this.registry._keyed.values(), ...this.registry._unkeyed]) {
       if (entry.texture) this.gl.deleteTexture(entry.texture);
@@ -2449,6 +2830,7 @@ class GpuSharedContext {
     this.registry = new GpuTextureRegistry({ destroy: (texture) => { if (!this.lost) gl.deleteTexture(texture); } });
     this.renderers = new Set();
     this.lost = false;
+    this.volumeSpare = null; // GpuVolumeRenderer.reserveVolumeTexture
     this.epoch = 0; // +1 on every loss and restore: an upload that awaited across one stops (_assertLive)
     this._targets = new WeakMap(); // pane canvas -> its 2d context
     if (typeof this.canvas.addEventListener === "function") {
@@ -2832,18 +3214,26 @@ function gpuConvertRgbSlab(meta, response, range, layerLength) {
 // let go once all its layers went up, or when more than maxHeld are held (the one farthest from the
 // layer on screen). A failed slab rejects the next prepare (error.slabFetchFailed).
 class GpuSlabLayerReader {
-  constructor(source, { schedule, convert, maxInFlight = source.maxInFlight || 2, maxHeld = source.maxHeld || 3 }) {
+  // maxInFlight / maxHeld: fixed when given, else the source's own at each step (a pane that starts playing reads more ahead).
+  constructor(source, { schedule, convert, maxInFlight, maxHeld }) {
+    this._limits = { maxInFlight, maxHeld };
     this.source = source;
     this.schedule = schedule;
     this.convert = convert;
     this.slabFrames = Math.max(1, Math.floor(source.slabFrames) || 1);
     this.depth = schedule.depth;
-    this.maxInFlight = Math.max(1, maxInFlight);
-    this.maxHeld = Math.max(1, maxHeld);
     this.slabs = new Map(); // index -> { promise, data, taken }
     this.failure = null;
     this.closed = false;
     this._wakers = [];
+  }
+
+  get maxInFlight() {
+    return Math.max(1, this._limits.maxInFlight || this.source.maxInFlight || 2);
+  }
+
+  get maxHeld() {
+    return Math.max(1, this._limits.maxHeld || this.source.maxHeld || 3);
   }
 
   slabOf(layer) {
@@ -3147,7 +3537,7 @@ const VOLUME_UNIFORM_NAMES = [
   "uOrigin", "uRowVector", "uColVector", "uSliceNormal",
   "uRowSpacingMm", "uColSpacingMm", "uSliceSpacingMm",
   "uPlaneOrigin", "uPlaneRowDir", "uPlaneColDir", "uPlaneSpacingMm",
-  "uWindowCenter", "uWindowWidth", "uInvert", "uSlabSamples", "uSlabStepMm", "uSlabProjection",
+  "uWindowCenter", "uWindowWidth", "uInvert", "uSlabSamples", "uSlabStepMm", "uSlabProjection", "uFilledZ",
 ];
 
 const VOLUME_PLANE_FS = `#version 300 es
@@ -3183,6 +3573,9 @@ uniform bool uInvert;
 uniform int uSlabSamples;   // 1 = thin plane (no slab)
 uniform float uSlabStepMm;
 uniform int uSlabProjection; // 0=mip 1=minip 2=average
+// The layers that are in, as texel z (a volume shown while it goes up): outside them is background. A whole volume's
+// is its edge (GPU_VOLUME_EDGE past the first and the last layer).
+uniform vec2 uFilledZ;
 
 out vec4 fragColor;
 
@@ -3223,7 +3616,7 @@ bool inTexelBounds(vec3 texelPos) {
   const float margin = ${GPU_VOLUME_EDGE};
   return texelPos.x >= -margin && texelPos.x <= float(uVolumeDims.x - 1) + margin
       && texelPos.y >= -margin && texelPos.y <= float(uVolumeDims.y - 1) + margin
-      && texelPos.z >= -margin && texelPos.z <= float(uVolumeDims.z - 1) + margin;
+      && texelPos.z >= uFilledZ.x && texelPos.z <= uFilledZ.y;
 }
 
 void main() {
@@ -3751,7 +4144,7 @@ if (typeof module !== "undefined" && module.exports) {
     gpuFloatToHalfBits, gpuHalfBitsToFloat, gpuHalfSortKey, gpuHalfSortKeyToBits, gpuConvertSamplesToHalf,
     gpuRebiasedLayerRescale, gpuVolumeConversionPlan, gpuAutoWindowFromHistogram, gpuGraySamplesFromBytes, gpuGunzipBytes, gpuFrameId, gpuPixelChecksum,
     GpuSlabLayerReader, gpuIsSlabSource, gpuConvertGraySlab, gpuConvertRgbSlab, gpuColorFormat, gpuIsColorSampleFormat,
-    GpuTextureRegistry, GpuSharedContext, gpuParseSharedSwitch, gpuScaledSize, gpuWindowWidth, gpuPlaneSpacing, GPU_VOLUME_EDGE, VOLUME_RENDER_FS, VOLUME_RENDER_MODE_CODES, gpuSharedContextEnabled, gpuPaneContextsShared, GPU_CONTEXT_STATS,
+    GpuTextureRegistry, GpuSharedContext, gpuParseSharedSwitch, gpuScaledSize, gpuWindowWidth, gpuPlaneSpacing, GPU_VOLUME_EDGE, gpuFilledLayers, VOLUME_RENDER_FS, VOLUME_RENDER_MODE_CODES, gpuSharedContextEnabled, gpuPaneContextsShared, GPU_CONTEXT_STATS,
     _resetGpuSharedSwitchForTests: () => { gpuSharedSwitchMemo = null; },
   };
 }
@@ -3761,5 +4154,5 @@ Object.assign(DV, { GpuVolumeRenderer, gpuRebiasedLayerRescale, gpuGunzipBytes, 
   GPU_CONTEXT_STATS, gpuCountContext, gpuCreateContext, gpuCompileProgram, gpuCollectUniformLocations,
   gpuSharedContextEnabled, gpuPaneContextsShared, GpuSharedContext, gpuIsColorSampleFormat, gpuColorFormat,
   gpuStackTextureRangeReadable, normalize3, SLAB_PROJECTION_CODES, FULLSCREEN_TRIANGLE_VS, VOI_WINDOW_GLSL,
-  gpuWindowWidth, gpuPlaneSpacing, GPU_VOLUME_EDGE });
+  gpuWindowWidth, gpuPlaneSpacing, GPU_VOLUME_EDGE, gpuFilledLayers });
 })((globalThis.DV = globalThis.DV || {}));

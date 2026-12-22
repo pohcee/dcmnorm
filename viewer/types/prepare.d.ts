@@ -5,6 +5,7 @@ import type {
   AssetSource,
   DemandPriority,
   DicomJson,
+  Feature,
   InstanceHeader,
   InstanceState,
   PreparedAsset,
@@ -12,8 +13,11 @@ import type {
 } from "./contract.js";
 
 export type {
-  AssetKey, AssetSource, DemandPriority, DicomJson, InstanceHeader, InstanceState, PreparedAsset, StudyHandle,
+  AssetKey, AssetSource, DemandPriority, DicomJson, Feature, InstanceHeader, InstanceState, PreparedAsset, StudyHandle,
 };
+
+/** The optional parts this viewer has: the same list as the main entry point's, for a worker with no document. */
+export const FEATURES: readonly Feature[];
 
 /** The kinds this build makes. */
 export type PreparedKind = "index" | "thumb" | "frames" | "volume";
@@ -43,11 +47,16 @@ export interface PrepareItem {
 
 export interface Preparer {
   formats(): Record<PreparedKind, string>;
-  /** `listing`: the study's. An index and a volume are planned from a "complete" one only. */
+  /**
+   * `listing`: the study's. An index and a volume are planned from a "complete" one only. `volumes`: the series that will be
+   * opened in MPR or 3D ("mpr": every one; else their Series Instance UIDs, OpenPlan's `volumes`), whose volume is planned
+   * also where it is just their frames in order.
+   */
   plan(
     instances: InstanceState[],
     headers: Iterable<InstanceHeader> | Map<string, DicomJson> | Record<string, DicomJson>,
     listing?: "partial" | "complete",
+    opts?: { volumes?: "mpr" | Iterable<string> },
   ): PrepareItem[];
   /** Rejects with a ViewerError, with the signal's reason, or with what the handle threw. */
   run(

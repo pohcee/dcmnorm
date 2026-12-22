@@ -1704,9 +1704,10 @@ export class StorageStudySource extends WasmStudySource {
   }
 
   // Runs a read of the store for `entry`: at once, or for a stack or a volume when its turn comes (read-turns.js).
-  _inTurn(entry, read) {
+  // `ahead`: before the reads of the same priority that are waiting (a volume's lookup, ahead of the build beside it).
+  _inTurn(entry, read, { ahead = false } = {}) {
     if (entry.action !== "studies.imageStackTexture" && entry.action !== "studies.mprVolumeTexture") return read();
-    return this._turns.take(entry, read).then((found) => {
+    return this._turns.take(entry, read, { ahead }).then((found) => {
       if (entry.cancelled) throw cancelledError();
       return found;
     });
@@ -1802,26 +1803,87 @@ export class StorageStudySource extends WasmStudySource {
 
   async _buildVolume(entry, volume) {
     const { plan, records, window, targetMaxDim, seriesUid } = volume;
-    // The one that is stored, if it is as large as the one that is asked for.
-    const stored = storedVolume(plan);
+    // The one that is stored, if it is as large as the one that is asked for: also one that is the slices in order, which a
+    // host prepares for a series it knows will be opened in MPR (plan's `volumes`).
+    const stored = storedVolume(plan, { ordinary: true });
     const isSameSize = !!stored && (stored.targetMaxDim === undefined ? targetMaxDim == null || targetMaxDim >= Math.max(...stored.whole) : stored.targetMaxDim === targetMaxDim);
     const { link } = records[0].owner;
     const now = () => (isSameSize && link.catalog.listing === "complete" ? fromOf(link.catalog.heldEntries(seriesUid)) : null);
     // Its window is the files' own: that is what the store's is made with.
     const own = VC.resolveDefaultWindowOptions({}, this._seriesMetadata(link, seriesUid).instances[0]);
     const isFit = (texture) => isVolumeOfPlan(texture, plan, stored, own);
+    const isAsked = window.windowCenter != null && window.windowWidth != null;
+    const asFound = (found) => {
+      for (const { file, frame } of plan.slices) this._count(entry, records[file], frame, "prepared");
+      return { ...found, texture: isAsked ? { ...withAskedWindow(found.texture, window), defaultWindowFromRange: false } : found.texture };
+    };
+    // The slices in order: a host prepares that one only for a series it knows is opened in MPR (plan's `volumes`), and
+    // nothing says which. The build begins at once and the store is asked meanwhile; one found that fits stops the build.
+    if (isSameSize && stored.ordinary) return this._buildOrFind(entry, volume, { stored, link, isFit, now, asFound });
     const found = isSameSize ? await link.prepared.volume(seriesUid, { targetMaxDim: stored.targetMaxDim, isFit }, (read) => this._inTurn(entry, read), now) : null;
     if (entry.cancelled) throw cancelledError();
-    if (found) {
-      for (const { file, frame } of plan.slices) this._count(entry, records[file], frame, "prepared");
-      const isAsked = window.windowCenter != null && window.windowWidth != null;
-      return { ...found, texture: isAsked ? { ...withAskedWindow(found.texture, window), defaultWindowFromRange: false } : found.texture };
-    }
-    const from = now();
+    if (found) return asFound(found);
+    // Only one that isn't the slices in order is offered: the store has the frames of the others.
+    const from = stored && !stored.ordinary ? now() : null;
     const stamp = link.catalog.seriesStamp(seriesUid);
     const built = await super._buildVolume(entry, volume);
     if (from && link.catalog.seriesStamp(seriesUid) === stamp && JSON.stringify(own) === JSON.stringify(window) && JSON.stringify(now()) === JSON.stringify(from)) link.prepared.offerVolume(seriesUid, stored.targetMaxDim, built, from);
     return built;
+  }
+
+  // The volume built, and the store's looked for at the same time: the store's when it has one that fits (the build stops as
+  // soon as that is known, before its bytes are read; it begins again if they can't be read), else the one built. The
+  // lookup's reads go ahead of the build's, which are queued first. The store's being slow lets it be for this lookup only
+  // (not for every asset), and once the build is done the lookup stops at its next piece.
+  async _buildOrFind(entry, volume, { stored, link, isFit, now, asFound }) {
+    const build = this._subEntry(entry);
+    let isBuilt = false;
+    let isStopped = false;
+    const building = super._buildVolume(build, volume).then((built) => {
+      isBuilt = true;
+      return built;
+    });
+    building.catch(() => {});
+    const onFit = () => {
+      if (isBuilt || isStopped) return;
+      isStopped = true;
+      build.cancel();
+    };
+    const looking = link.prepared.volume(volume.seriesUid, { targetMaxDim: stored.targetMaxDim, isFit, mayQuiet: false, onFit },
+      (read) => this._inTurn(entry, read, { ahead: true }), () => (isBuilt ? null : now()));
+    looking.catch(() => {});
+    const first = await Promise.race([building.then(() => "built", () => "built"), looking.then(() => "looked", () => "looked")]);
+    if (first === "looked" || isStopped) {
+      let found = null;
+      try {
+        found = await looking;
+      } catch (error) {
+        if (entry.cancelled) {
+          build.cancel();
+          throw error;
+        }
+      }
+      if (entry.cancelled) {
+        build.cancel();
+        throw cancelledError();
+      }
+      if (found && !isBuilt) {
+        build.cancel();
+        return asFound(found);
+      }
+      // Stopped for one whose bytes couldn't be read after all: built after all.
+      if (isStopped && !isBuilt) return super._buildVolume(entry, volume);
+    }
+    try {
+      return await building;
+    } catch (error) {
+      if (entry.cancelled) throw error;
+      // The build failed: one the store has may still be found.
+      const found = await looking.catch(() => null);
+      if (entry.cancelled) throw cancelledError();
+      if (found) return asFound(found);
+      throw error;
+    }
   }
 
   // The two series of a registration as they are now, every byte of their images here (what isn't is asked for first). A

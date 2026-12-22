@@ -9,3 +9,5 @@ import { hanging } from "./rules.js";
 export const { selectProtocol, selectPrior } = hanging;
 export { validate, describe } from "./validate.js";
 export { planOpen } from "./plan-open.js";
+// The same list as the viewer's: a worker checks for "mpr-volumes" here, with no document.
+export { FEATURES } from "../features.js";

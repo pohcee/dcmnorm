@@ -4,11 +4,13 @@
 //
 // Left out, because the viewer has nothing to gain from them or never asks for them:
 // - frames that take no longer to decode than a stored copy takes to read (DECODE_MS_PER_MB): uncompressed ones above
-//   all, in a deflated file too, and RLE and 8-bit JPEG;
-// - frames the viewer doesn't draw from a texture: an image with an overlay plane, a colour JPEG baseline image;
+//   all, in a deflated file too, and RLE and 8-bit JPEG, but for a colour JPEG cine (frameDecodeMsPerMb: it and 12-bit
+//   grey JPEG extended are stored);
+// - frames the viewer doesn't draw from a texture: an image with an overlay plane;
 // - the tiles of a whole slide image: the viewer reads the few it shows;
 // - videos, whole: their decoder's place in a stream is a state of one build of dcmnorm-wasm, and nothing says its size
 //   before the file is read;
+// - a volume that is its slices in order (its frames are), unless the host asks for the series' MPR volume (`volumes`);
 // - whatever dcmnorm-wasm has no decoder for, and instances that are removed or failed.
 
 import viewerCore from "../core/viewer-core/index.js";
@@ -18,7 +20,7 @@ import { checkVolumeBytes, checkVolumeImages } from "../core/decode/volume-textu
 import { canDecodeWith, transferSyntaxOf, valueOf } from "./can-decode.js";
 import { withFinishedSize } from "../core/decode/volume-size.js";
 import { MAX_FRAMES, THUMB_VIEWPORT, framesKey, indexKey, thumbBytes, thumbKey, volumeKey } from "./formats.js";
-import { DECODE_MS_PER_MB, frameSlabs, isVideo, storedVolume } from "./series-assets.js";
+import { frameDecodeMsPerMb, frameSlabs, isVideo, storedVolume, volumesAskedFor } from "./series-assets.js";
 
 const VC = viewerCore;
 const MIB = 1024 * 1024;
@@ -106,7 +108,7 @@ function framesOf(state, metadata) {
 // The fewest bytes a frame takes in the file; 0 where nothing is known of it (deflated whole, a video).
 function leastFrameBytes(metadata) {
   const ts = metadata.TransferSyntaxUID;
-  if (DECODE_MS_PER_MB.has(ts)) return MIN_CODED_FRAME_BYTES;
+  if (frameDecodeMsPerMb(metadata) !== undefined) return MIN_CODED_FRAME_BYTES;
   if (!NATIVE.has(ts) || !hasSize(metadata)) return 0;
   const subsampled = /_42[02]/.test(String(metadata.PhotometricInterpretation));
   const samples = subsampled ? 1.5 : Number(metadata.SamplesPerPixel) || 1;
@@ -213,20 +215,20 @@ function indexBytes(images, all, plan) {
 // ---- the plan -------------------------------------------------------------------------------------------------------
 
 /**
- * createPlanner(wasm, {maxVolumeBytes}) -> plan(instances, headers, listing?) -> PrepareItem[]:
+ * createPlanner(wasm, {maxVolumeBytes}) -> plan(instances, headers, listing?, {volumes}?) -> PrepareItem[]:
  * {produces: [{key, bytes}], needs, savesMs, memoryBytes?, size?, from}. `from` is the assets' own (what they are made
  * of, as the instances' state says it now), `memoryBytes` what making it takes, `size` a volume's. Of each series in
  * turn: its index, its thumbnails, its volume and its frames. The index and the volume are of the whole series, so they
  * are left out until `listing` is "complete" and every instance of it has its header: plan again when there are more.
  * An instance that failed or was removed isn't in them; when it arrives later, the same keys are planned with another
- * `from`.
+ * `from`. `volumes` (volumesAskedFor): the series whose MPR volume is asked for, also where it is its slices in order.
  */
 export function createPlanner(wasm, { maxVolumeBytes }) {
   const canDecode = canDecodeWith(wasm);
 
   function framesItems(image) {
     const { state, metadata } = image;
-    const rate = DECODE_MS_PER_MB.get(metadata.TransferSyntaxUID);
+    const rate = frameDecodeMsPerMb(metadata, image.frames);
     const slabs = frameSlabs(metadata, image.frames).map(({ first, count, bytes }) => ({
       key: framesKey(state.sop, first, count),
       bytes,
@@ -243,37 +245,43 @@ export function createPlanner(wasm, { maxVolumeBytes }) {
 
   function thumbItem(series, image) {
     const { state, metadata } = image;
-    const { Rows, Columns, TransferSyntaxUID } = metadata;
+    const { Rows, Columns } = metadata;
     const { width, height } = fitDimensionsToViewport(Columns, Rows, THUMB_VIEWPORT.width, THUMB_VIEWPORT.height);
     const colour = VC.isColorInstance(metadata);
     const frameBytes = Number(Rows) * Number(Columns) * (colour ? 4 : 2);
     return {
       produces: [{ key: thumbKey(series, state.sop), bytes: thumbBytes(width, height, colour) }],
       needs: [state.sop],
-      savesMs: RENDER_MS + (DECODE_MS_PER_MB.get(TransferSyntaxUID) || READ_MS_PER_MB) * (frameBytes / MIB),
+      savesMs: RENDER_MS + (frameDecodeMsPerMb(metadata) || READ_MS_PER_MB) * (frameBytes / MIB),
       memoryBytes: RENDER_MEMORY + RENDER_COPIES * frameBytes,
       from: contentOf([image]),
     };
   }
 
-  // Only a volume that isn't its slices in order: one that is, is its frames.
-  function volumeItems(series, all, images, plan) {
+  // A volume that isn't its slices in order; one that is (its frames) only when the host asks for the series' MPR volume
+  // (`ordinary`): then MPR opens on it with nothing to build.
+  function volumeItems(series, all, images, plan, ordinary) {
     if (!plan) return [];
-    const stored = storedVolume(plan);
+    const stored = storedVolume(plan, { ordinary });
     if (!stored) return [];
+    // An inverted one (MONOCHROME1) is never taken (isVolumeOfPlan): it isn't made only for the slices to be in order.
+    if (stored.ordinary && images.some((image) => String(image.metadata.PhotometricInterpretation || "").trim() === "MONOCHROME1")) return [];
     const { targetMaxDim } = stored;
     const voxels = plan.width * plan.height * plan.depth;
+    // 4 bytes a voxel: what is held while it is made, its source (decoded frames, or the finished volume) and the volume.
     checkVolumeBytes(voxels, 4, maxVolumeBytes);
     const [width, height, depth] = stored.size;
     const bytes = width * height * depth * 2;
-    const rateOf = (image) => DECODE_MS_PER_MB.get(image.metadata.TransferSyntaxUID) || READ_MS_PER_MB;
+    // Each image's decode rate as its frames are ranked (a 12-bit grey JPEG extended slice's too), else the read rate.
+    const rateOf = (image) => frameDecodeMsPerMb(image.metadata, 1) || READ_MS_PER_MB;
     const rate = images.reduce((most, image) => Math.max(most, rateOf(image)), 0);
     const grid = plan.needsDeshear ? stored.whole.reduce((n, side) => n * side) * DESHEAR_BYTES : 0;
     return [{
       produces: [{ key: volumeKey(series, targetMaxDim), bytes }],
       needs: all.map((i) => i.state.sop),
-      savesMs: (rate + RESAMPLE_MS_PER_MB) * ((voxels * 2) / MIB),
-      memoryBytes: voxels * FINISH_BYTES + grid + bytes,
+      // In order: its frames are decoded and put side by side (the decoded frames and the volume are held at once).
+      savesMs: (rate + (stored.ordinary ? READ_MS_PER_MB : RESAMPLE_MS_PER_MB)) * ((voxels * 2) / MIB),
+      memoryBytes: stored.ordinary ? 2 * bytes + RENDER_MEMORY : voxels * FINISH_BYTES + grid + bytes,
       size: { width, height, depth },
       from: contentOf(all),
     }];
@@ -295,7 +303,7 @@ export function createPlanner(wasm, { maxVolumeBytes }) {
     return { state, dicom, metadata, frames: framesOf(state, metadata) };
   }
 
-  function seriesItems(series, states, headers, isListed) {
+  function seriesItems(series, states, headers, isListed, isAsked) {
     const all = states
       .map((state) => attempt(() => recordOf(state, headers.get(state.sop))))
       .filter(Boolean)
@@ -314,19 +322,20 @@ export function createPlanner(wasm, { maxVolumeBytes }) {
     for (const image of attempt(() => picturesOf(images), [])) {
       if (drawable.has(image)) add(() => [thumbItem(series, image)]);
     }
-    if (images.every((image) => drawable.has(image))) add(() => volumeItems(series, all, images, plan));
+    if (images.every((image) => drawable.has(image))) add(() => volumeItems(series, all, images, plan, isAsked(series)));
     for (const image of drawable) add(() => framesItems(image));
     return items;
   }
 
-  return function plan(instances, headers, listing) {
+  return function plan(instances, headers, listing, { volumes } = {}) {
     const bySop = headersBySop(headers);
+    const isAsked = volumesAskedFor(volumes);
     const series = new Map();
     for (const state of instances || []) {
       if (state.bytes === "removed" || state.bytes === "failed") continue;
       if (!series.has(state.series)) series.set(state.series, []);
       series.get(state.series).push(state);
     }
-    return [...series].flatMap(([uid, states]) => seriesItems(uid, states, bySop, listing === "complete"));
+    return [...series].flatMap(([uid, states]) => seriesItems(uid, states, bySop, listing === "complete", isAsked));
   };
 }

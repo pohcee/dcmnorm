@@ -4,7 +4,7 @@
 // (volumeFinish).
 
 import viewerCore from "../viewer-core/index.js";
-import { assembleStack, volumeMeta, withPlanGeometry } from "./frame-texture.js";
+import { assembleInTurns, volumeMeta, withPlanGeometry } from "./frame-texture.js";
 import { coded, frameCountOf, layerValues, sharedStored, storedLayerOf, storedLayers } from "./frame-jobs.js";
 
 const VC = viewerCore;
@@ -64,7 +64,7 @@ export async function volumeTexture(plan, layers, results, { window, targetMaxDi
     const texture = volumeMeta(results, { plan, rescale: shared, window });
     return { texture, dataParts: results.map((r) => r.dataBytes) };
   }
-  const samples = assembleStack(results);
+  const samples = await assembleInTurns(results.map((r) => r.dataBytes));
   const layersMsg = storedLayers(stored, plan.width, plan.height);
   const transfer = [samples.buffer];
   if (!resample) {

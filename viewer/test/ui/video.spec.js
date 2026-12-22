@@ -89,12 +89,11 @@ test.describe("video in the local viewer", () => {
     expect(fps).toBeGreaterThan(5);
 
     await page.locator("#btn-multiframe-play").click();
-    await page.waitForTimeout(Math.ceil((1000 * 75) / fps)); // past the end and around
+    // Past the end and around, every frame in turn: none is dropped.
+    await expect.poll(async () => (await state(page)).shown, { timeout: 30000 }).toBeGreaterThan(60);
     const playing = await state(page);
     expect(playing.playing).toBe(true);
-    expect(playing.shown).toBeGreaterThan(20);
-    // The clock's time: frames shown and dropped together are the time that passed.
-    expect(playing.shown + playing.skipped).toBeGreaterThanOrEqual(74);
+    expect(playing.skipped).toBe(0);
     await page.locator("#btn-multiframe-play").click();
     const stopped = await state(page);
     expect(stopped.playing).toBe(false);

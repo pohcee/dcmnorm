@@ -26,12 +26,14 @@ export class ReadTurns {
 
   /**
    * read() -> Promise, run when the turn of `request` ({priority, cancelled}, as they are by then) comes: what it gives.
-   * undefined for one that was cancelled first: it takes no turn.
+   * undefined for one that was cancelled first: it takes no turn. `ahead`: before the reads of its priority already waiting.
    */
-  take(request, read) {
+  take(request, read, { ahead = false } = {}) {
     return new Promise((resolve, reject) => {
       if (!this._queue.length && !this._running) this._begunAt = performance.now();
-      this._queue.push({ request, read, resolve, reject });
+      const item = { request, read, resolve, reject };
+      if (ahead) this._queue.unshift(item);
+      else this._queue.push(item);
       // Not at once: the image of the pane that asks for its series is asked for right after it.
       this._look(0);
     });

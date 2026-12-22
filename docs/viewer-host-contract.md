@@ -142,7 +142,8 @@ session.features             // FEATURES of the package: see Versions
   `persistence: "none"` (§2).
 
   Packages that all say "1.1" may have more or less of this. **`FEATURES`**, a list of names that `index.js` exports, the global
-  `DcmnormViewer` has and `session.features` is, says which parts there are. A name is never taken away or given another
+  `DcmnormViewer` has and `session.features` is, says which parts there are. `prepare.js` and `hanging.js` export the same
+  list, for a worker that has no document to load `index.js` in (`mpr-volumes`, say, before it plans a volume). A name is never taken away or given another
   meaning within a major version; a package from before the list has no `FEATURES`, so import the module as a whole
   (`import * as viewer`) and ask `viewer.FEATURES?.includes("draft-base")`.
 
@@ -164,6 +165,8 @@ session.features             // FEATURES of the package: see Versions
   | `status-slot` | `session.statusSlot()` (§2) |
   | `linked-windows` | `mount`'s `windows: { linked: true }`, `session.windows.focusAll()` and the `windows-closed` event (§7) |
   | `quiet-open` | a study that the host opens comes on the screen in one step: no start screen, black panes, their first images together (§8) |
+  | `playback` | `session.on("playback")` (§8): a pane's cine started or stopped; a prepared colour JPEG cine's frames (§5.1) |
+  | `mpr-volumes` | the preparer's `plan(..., { volumes })` and `planOpen`'s `volumes` (§5.1, §6): the volume of a series that will be opened in MPR or 3D is prepared also where it is its frames in order, and the viewer opens MPR on it. A viewer without it builds such a volume from the frames; a preparer without it ignores the option |
 - 1.0: never published. Everything not listed under 1.1 was already in it.
 
 ## 3. Storage
@@ -366,7 +369,7 @@ A separate entry point (`dcmnorm-viewer/prepare`), with no DOM, WebGL or global 
 const preparer = createPreparer({ workers?: number, maxMemoryBytes?: number });
 
 preparer.formats();                                           // { index: "index/1", thumb: "thumb/1", ... }
-preparer.plan(instances, headers, listing?): PrepareItem[];   // what is worth preparing, with estimates
+preparer.plan(instances, headers, listing?, { volumes? }?): PrepareItem[];   // what is worth preparing, with estimates
 preparer.run(item, { handle, priority, signal }): Promise<PreparedAsset[]>;
 preparer.setLimits({ workers, maxMemoryBytes });              // may be called while working
 preparer.close();
@@ -394,9 +397,21 @@ interface PreparedAsset {
 ```
 
 - `plan` MUST leave out what isn't worth storing. Uncompressed frames are the main case: reading them from the source file is
-  as fast as reading a copy.
+  as fast as reading a copy. An 8-bit colour JPEG baseline or extended cine (a multi-frame instance) is planned (feature
+  `playback`), as `frames/1` RGBA8, with a low `savesMs` for its bytes; its frames are what the browser that prepares them
+  decodes (the viewer draws the same in that browser). 12-bit grey JPEG extended frames are planned too, with a low `savesMs`.
 - `headers` are `{ sop, dicom }` as `handle.headers` gives them. `plan` leaves out what it can't judge yet: an instance without a
   header, and the `index` of a series that lacks the header or `headerContent` of any instance. Plan again when there are more.
+- `volumes` names the series that will be opened in MPR or 3D: `"mpr"` for every series that makes a volume, or a list of
+  Series Instance UIDs (`planOpen`'s `volumes` for the study, §6). Their `volume` is planned also where it is just their frames in
+  order (key without `params`, format `volume/1`, the same layout and `meta` as any volume), so MPR opens on it with nothing to
+  build: a read and an upload. Without it only a volume that isn't the frames in order is planned (§5.2). It takes about twice
+  its `bytes` while it is made (`memoryBytes`), and it counts against `maxVolumeBytes` as any volume: at 4 bytes a voxel, what
+  is held while it is made, so a series between a quarter and a half of `maxVolumeBytes` opens in MPR but isn't prepared. A
+  MONOCHROME1 series' volume isn't planned this way (the viewer would not take it). The viewer doesn't `put` such a volume
+  itself: the store has the frames it is made of. A viewer that opens such a series begins its own build at once and asks the
+  store meanwhile; a volume found that fits stops the build. A store slow to answer for it is passed over for that volume
+  only: its other assets are still asked for (not the pause of §5.3).
 - `listing` is the study's (`StudySnapshot.listing`). An `index` and a `volume` are of a whole series, so they are planned from a
   `"complete"` listing only; left out, it counts as not complete. `thumb` and `frames` are planned from a partial one too.
 - A `failed` or `removed` instance is left out of the plan, and out of `from`. When it arrives later, the plan has the same keys
@@ -439,7 +454,7 @@ interface PreparedAsset {
 | `index` | Everything the viewer derives from headers for a series, and the frame index of each instance | Opening without parsing a file |
 | `thumb` | The series thumbnail, as the JPEG the series list draws | The series list |
 | `frames` | Decoded stored samples (u16 / i16 / RGBA8) with fixed stride, in slabs, and their stored range | Upload to a texture with no decode |
-| `volume` | The finished volume when it isn't just the frames in order (tilted or downsampled) | MPR, 3D |
+| `volume` | The finished volume when it isn't just the frames in order (tilted or downsampled), and the volume of a series the host asks for (`volumes`, §5.1) | MPR, 3D |
 | `video` | Sample table and codec parameters | Starting playback and seeking |
 
 `video` isn't made yet, and `formats()` doesn't have it: the decoder's table is an opaque state of one wasm build, and its size
@@ -496,6 +511,7 @@ planOpen({
   priors: string[];                              // studies that will be hung, best first
   order: DemandItem[];                           // current study first image to last; same shape as §4
   priorOrder: Record<string, DemandItem[]>;
+  volumes: Record<string, string[]>;             // by study: the series a pane shows in MPR or 3D (`mpr-volumes`)
 }
 
 interface StationSummary {
@@ -504,6 +520,8 @@ interface StationSummary {
 ```
 
 The list is in fetch order. A host follows the list, not `priority`, which only says how the viewer would ask for the item.
+`volumes` is what to pass the preparer's `plan` for each study (§5.1): with it, a protocol that opens a series in MPR or 3D
+opens on a prepared volume.
 
 `StudySummary` is the type of §3.1. Once there are headers of the current study, they decide, as they do in the viewer;
 its summary is used only while there are none.
@@ -618,6 +636,7 @@ interface PaneState { study?: string; series?: string; sop?: string; frame?: num
 | `study-incomplete` | Loading ended with failures | `study`, `failed[]` |
 | `study-changed` | Objects were added to a list that had been complete, or replaced, while open | `study`, `added`, `replaced`: how many |
 | `layout-changed` | Layout, pane contents or active pane changed | `LayoutState` (as in `docs/viewer.md` "Layout") |
+| `playback` | A pane's cine started, stopped, or began or ended buffering | `playing` (any pane), `panes` (how many), `started` (this pane plays), `study`, `series`, `sop`, `buffering` (this pane waits for decoded frames); `fps` and `clock` while it plays |
 | `annotations-changed` | Measurements or annotations changed | `study`, `annotations`: all of them, as `annotations.list()` (§9.3) |
 | `key-images-changed` | Key images changed | `study`, `keyImages`: all of them |
 | `view-changed` | Another active pane, image, plane or look | `study`, `series` and the rest of `view.state()` (§9.3) |
@@ -643,6 +662,12 @@ interface PaneState { study?: string; series?: string; sop?: string; frame?: num
 - A listener runs by itself: one that throws or takes long changes nothing for the viewer or for other listeners. One that is
   added late first hears the latest of each event that still holds, but for `study-changed` and `layout-changed`; listeners that
   are added together hear them in the order in which they happened.
+- `playback` is for a host that works in the background (preparing, downloading the next studies): while `playing`, it SHOULD
+  make way, as with the preparer's `setLimits` (§5.1), since a cine's frames are decoded on the same cores. A pane that
+  closes, a study that is left and a session that is closed are told as stopped (the stop is the one event still told after
+  `close()`). A playing pane that begins or ends waiting for decoded frames is told again with `started` true and its
+  `buffering`; a host may use it to make way harder while a cine buffers. Of a study the latest is kept, so a listener that
+  comes later hears whether one plays now. The viewer itself holds its own prefetch while one plays.
 - The load events carry UIDs, counts and times only, errors UIDs and counts only, never names, IDs or descriptions.
 
 ### 8.1 Opening without flashes (`quiet-open`)

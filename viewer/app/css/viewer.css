@@ -497,6 +497,24 @@ body {
   text-align: right;
 }
 
+/* A cine waiting for decoded frames (buffering): the frame count pulses. Its text stays as it is, so that the toolbar's
+   controls don't move while they are used. */
+.multiframe-frame-label[data-buffering] {
+  animation: frame-buffering 1s ease-in-out infinite alternate;
+}
+
+@keyframes frame-buffering {
+  from { opacity: 1; }
+  to { opacity: 0.35; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .multiframe-frame-label[data-buffering] {
+    animation: none;
+    opacity: 0.5;
+  }
+}
+
 /* Floats over the top of #viewport-grid (its containing block is
    .viewer-card-viewport's position:relative) instead of sitting in flow above it. It used to
    be a normal-flow row, so opening it grew .viewer-card-viewport and shrank the grid beneath

@@ -157,6 +157,9 @@ test("the types: a host's code compiles, and they name exactly what each entry p
     text += `import type { ${type} } from "dcmnorm-viewer";\n`;
     text += `const id${i}: Same<${type}, ${ids.map((id) => `"${id}"`).join(" | ")}> = true;\nvoid id${i};\n`;
   }
+  const { FEATURES } = await import("../src/features.js");
+  text += `import type { Feature } from "dcmnorm-viewer";\n`;
+  text += `const features: Same<Feature, ${FEATURES.map((f) => `"${f}"`).join(" | ")}> = true;\nvoid features;\n`;
   text += `import type { ViewerConfig } from "dcmnorm-viewer";\n`;
   text += `const keys: Same<keyof ViewerConfig, ${schema.CONFIG_KEYS.map((k) => `"${k}"`).join(" | ")}> = true;\nvoid keys;\n`;
   const entries = [["", "src/index.js"], ["/prepare", "src/prepare/index.js"], ["/hanging", "src/hanging/index.js"], ["/testing", "src/testing/index.js"]];

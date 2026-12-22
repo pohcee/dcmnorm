@@ -115,6 +115,10 @@ const MPR_MAX_REQUESTS_PER_SECOND = 24;
 const MPR_VOLUME_VIEW = "3d";
 // How long a failed reload of the selected series' GPU volume waits before a draw tries it again (ms).
 const MPR_VOLUME_RELOAD_BACKOFF_MS = 5000;
+// How often a plane of a volume still going up is drawn again while more of it comes in (gpu-volume-renderer.js onFilling).
+const MPR_FILLING_REDRAW_MS = 200;
+// What the pane says while its planes are drawn from a volume still going up.
+const MPR_LOADING_PLANES_TEXT = "Loading planes\u2026";
 // The standard planes a pane can show (MprController.setView), besides "oblique" (a rotated plane) and "3d".
 // Why a volume could not be had when the viewer's decode workers aren't there (as a pane says of an image).
 const NO_DECODER = "the viewer's own files are missing. Check the connection, then choose the view again";
@@ -206,6 +210,12 @@ class MprController {
     this._coarseVolume = false;
     // The series that downsampled volume is of: the fast path back to 3D draws it only for that series.
     this._coarseSeriesUid = null;
+    // The volume the renderer's slot holds while it goes up, shown as it fills ({ volumeId, meta }: _fillingHandler), or null.
+    this._filling = null;
+    this._fillingSized = false;
+    this._fillingDrawn = null; // { meta, partial, at } of the last draw of it
+    // The stack's image stands in for the first plane until the volume draws it (activate: _stackShowsPlane).
+    this._stackStandsIn = false;
     // The series whose volume _reloadSelectedVolume is loading (one at a time), or null; and the last one that failed,
     // and when (it backs off).
     this._volumeReload = null;
@@ -1105,8 +1115,11 @@ class MprController {
     // no reason to show the lossy reformat first if the sharp result is already sitting right
     // there. cacheOnly means this never blocks on a network round trip - a genuine cache miss
     // falls straight through to the existing reformat-then-background-upgrade path, unchanged.
+    // The stack's image on the screen is the first plane itself (an axial pane on image 1 of a native axial stack): it
+    // stays until the volume draws the plane, instead of an empty pane.
+    this._stackStandsIn = gpuEligible && this._stackShowsPlane();
     if (gpuEligible) {
-      this._setAwaitingPlane(true); // the stack's image isn't this plane
+      this._setAwaitingPlane(!this._stackStandsIn); // the stack's image isn't this plane
       const volumeMeta = await this._loadGpuVolume(seriesInfo, { cacheOnly: true });
       // The pane moved on (a series switch or deactivate) while the cache was read: this activation sets nothing.
       if (activationToken !== this._activationToken || !this.active) return false;
@@ -1130,7 +1143,7 @@ class MprController {
     if (renderModeOverride === true || storedVolumeFirst) {
       this.buildingVolume = true;
       this._showBuilding();
-      this._setAwaitingPlane(true);
+      if (!this._stackStandsIn) this._setAwaitingPlane(true);
       try {
         await this._loadCurrentVolume(seriesInfo, () => activationToken !== this._activationToken);
       } catch (error) {
@@ -1147,6 +1160,7 @@ class MprController {
       } finally {
         if (activationToken === this._activationToken) {
           this.buildingVolume = false;
+          this._stackStandsIn = false;
           controller.$root.find(".viewer-mpr-building").css("display", "none");
           this._setAwaitingPlane(false);
         }
@@ -1154,6 +1168,7 @@ class MprController {
       return true;
     }
 
+    this._stackStandsIn = false;
     this.buildingVolume = true;
     this._showBuilding();
     this._setAwaitingPlane(true);
@@ -1172,7 +1187,8 @@ class MprController {
     if (gpuEligible) {
       // Background upgrade - never blocks, never surfaces an error: the user is already looking
       // at a working server-rendered plane, so a failure here just means staying on it.
-      this._loadGpuVolume(seriesInfo).catch((error) => {
+      // A server plane is shown meanwhile, whole: none of the volume is drawn before it is whole, and the plane moves.
+      this._loadGpuVolume(seriesInfo, { showFilling: false }).catch((error) => {
         if (activationToken !== this._activationToken || !this.active) return; // stale - not worth logging
         console.warn("[mpr] background GPU volume upgrade failed, staying on server-side reformat", error);
       });
@@ -1185,12 +1201,16 @@ class MprController {
   // (a new one is about to load), and whatever it was still building is stale: its late answer, or failure, is dropped.
   abandon() {
     if (!this.active && !this.buildingVolume) return;
+    this._releaseVolumeSpare();
     this.active = false;
     this.buildingVolume = false;
     if (DV.studyArrival) DV.studyArrival.viewChanged();
     this.gpuMode = false;
     this._activationToken += 1;
     this._forgetCoarseVolume();
+    this._lastPlaneDraw = null;
+    this._filling = null;
+    this._stackStandsIn = false;
     this.controller.$root.find(".viewer-mpr-building").css("display", "none");
     this._setAwaitingPlane(false);
     this._clearSettleTimer();
@@ -1212,6 +1232,11 @@ class MprController {
     }
   }
 
+  // The texture this pane's renderer reserved for a volume it was reading: no upload of this session will take it.
+  _releaseVolumeSpare() {
+    if (this.gpuRenderer && typeof this.gpuRenderer.releaseVolumeSpare === "function") this.gpuRenderer.releaseVolumeSpare();
+  }
+
   // A downsampled 3D first frame is never drawn again once its 3D session ends (a series switch, leaving MPR): the next
   // switch to 3D loads its series' volume. Its full load in flight is dropped by the activation token.
   _forgetCoarseVolume() {
@@ -1222,6 +1247,7 @@ class MprController {
 
   deactivate() {
     if (!this.active) return;
+    this._releaseVolumeSpare();
     this.active = false;
     this.controller._contentGone = false; // of the volume: the stack sees to its own images
     this._shownPlane = null;
@@ -1232,6 +1258,9 @@ class MprController {
     // _loadGpuVolume) - it must not upload into this pane's texture once MPR is no longer active.
     this._activationToken += 1;
     this._forgetCoarseVolume();
+    this._lastPlaneDraw = null;
+    this._filling = null;
+    this._stackStandsIn = false;
     this.controller.$root.find(".viewer-mpr-building").css("display", "none");
     this._setAwaitingPlane(false);
     this._clearSettleTimer();
@@ -1386,7 +1415,7 @@ class MprController {
   }
 
   setWindowLevel(center, width) {
-    if (!this.active || this.buildingVolume) return;
+    if (!this.active || this.planesLocked()) return;
     this._useWindow(center, width, true);
     this.controller._updateHudReadouts(null);
     this._redrawOrRequest({ interpolation: "nearest" });
@@ -1406,7 +1435,7 @@ class MprController {
   // volume, as the full one has another range than the downsampled one before it.
   _takeVolumeWindow() {
     const meta = this.gpuRenderer && this.gpuRenderer.volumeMeta;
-    if (this.windowGiven || !meta || meta.defaultWindowCenter == null || !this._holdsSelectedVolume()) return;
+    if (this.windowGiven || !meta || meta.defaultWindowCenter == null || !(this._holdsSelectedVolume() || this._fillsSelectedVolume())) return;
     if (this.windowCenter === meta.defaultWindowCenter && this.windowWidth === meta.defaultWindowWidth) return;
     this._useWindow(meta.defaultWindowCenter, meta.defaultWindowWidth, false);
     this.controller._updateHudReadouts(null);
@@ -1417,7 +1446,7 @@ class MprController {
   // MIP slab makes a thin vessel visible even when it only crosses the exact center plane at one
   // point. 0 (the default) is a thin plane, matching the original single-voxel-thick behavior.
   setSlabThickness(mm) {
-    if (!this.active || this.buildingVolume || this.isVolumeRendering()) return;
+    if (!this.active || this.planesLocked() || this.isVolumeRendering()) return;
     const clamped = Math.max(0, Math.min(50, Number(mm) || 0));
     this.slabThicknessMm = clamped;
     this.controller._updateMprDepthHud(); // the image line says the slab
@@ -1427,7 +1456,7 @@ class MprController {
   // How slabThicknessMm's samples combine into one pixel - ignored server-side (but still sent)
   // only while slabThicknessMm is 0; ignored entirely by _requestReformat's payload in that case.
   setSlabProjection(projection) {
-    if (!this.active || this.buildingVolume || this.isVolumeRendering()) return;
+    if (!this.active || this.planesLocked() || this.isVolumeRendering()) return;
     if (!["mip", "minip", "average"].includes(projection)) return;
     this.slabProjection = projection;
     this.controller._updateMprDepthHud();
@@ -1444,7 +1473,7 @@ class MprController {
   // plane then moves +x on screen. Pitch keeps its old sign (it was already right); yaw had the camera's sign, so the
   // object turned against the drag.
   handleDragMove(deltaX, deltaY) {
-    if (!this.active || this.buildingVolume) return;
+    if (!this.active || this.planesLocked()) return;
     const yawDeg = deltaX * MPR_ROTATE_SENSITIVITY_DEG_PER_PX;
     const pitchDeg = -deltaY * MPR_ROTATE_SENSITIVITY_DEG_PER_PX;
     this.rotate(yawDeg, pitchDeg);
@@ -1455,7 +1484,7 @@ class MprController {
   // vector around the OTHER (perpendicular) axis keeps them orthonormal at every step without
   // needing quaternions, and composes correctly across many small incremental calls.
   rotate(yawDeg, pitchDeg) {
-    if (!this.active || this.buildingVolume) return;
+    if (!this.active || this.planesLocked()) return;
     this.rowDir = mprNormalize(mprRotateAboutAxis(this.rowDir, this.colDir, yawDeg));
     this.colDir = mprNormalize(mprRotateAboutAxis(this.colDir, this.rowDir, pitchDeg));
     if (!this.isVolumeRendering()) this.currentView = "oblique";
@@ -1467,7 +1496,7 @@ class MprController {
   }
 
   handleWheel(deltaY) {
-    if (!this.active || this.buildingVolume) return;
+    if (!this.active || this.planesLocked()) return;
     // 3D: the wheel zooms the camera (wheel up = closer).
     if (this.isVolumeRendering()) {
       this.zoomVolumeBy(deltaY > 0 ? 1 / VR_ZOOM_STEP : VR_ZOOM_STEP);
@@ -1508,7 +1537,7 @@ class MprController {
   // still clamps onto it. -> true when the plane moved (or did not need to), false when outside.
   setDepthFromPatientPoint(patientPoint) {
     // 3D has no plane to put at a depth: linking is off there.
-    if (!this.active || this.buildingVolume || !this.origin || this.isVolumeRendering()) return undefined;
+    if (!this.active || this.planesLocked() || !this.origin || this.isVolumeRendering()) return undefined;
     const normal = mprNormalize(mprCross(this.rowDir, this.colDir));
     const currentDepth = mprDot(this.origin, normal);
     const targetDepth = mprDot(patientPoint, normal);
@@ -1556,7 +1585,7 @@ class MprController {
   // point from (see ViewportController.getStackPositionFraction/applyLinkedScrollFraction) -
   // exactly getDepthPosition()'s own formula solved in reverse.
   setDepthFromFraction(fraction) {
-    if (!this.active || this.buildingVolume || !this._centerOrigin || !this.origin || this.isVolumeRendering()) return;
+    if (!this.active || this.planesLocked() || !this._centerOrigin || !this.origin || this.isVolumeRendering()) return;
     const normal = mprNormalize(mprCross(this.rowDir, this.colDir));
     const extentMm = this._projectedExtentMm(normal);
     if (!(extentMm > 0)) return;
@@ -1683,7 +1712,8 @@ class MprController {
     }
     // A 3D pane of this series may clip at this plane.
     this._notifyPlaneMoved();
-    if (this.gpuMode) {
+    // The volume still going up is drawn as far as it is in (the slices to come draw it again).
+    if (this.gpuMode || this._fillsSelectedVolume()) {
       this._drawGpuPlane();
       return;
     }
@@ -1716,6 +1746,8 @@ class MprController {
   _handleGpuContextLost() {
     const controller = this.controller;
     this._residentVolumeSeriesUid = null;
+    this._filling = null;
+    this._lastPlaneDraw = null;
     this._volumeOutOfDate = false;
     this._forgetCoarseVolume();
     this.gpuMode = false;
@@ -1792,10 +1824,149 @@ class MprController {
   // A texture another pane of this window already has (the shared registry; ready, or being uploaded - then
   // waited for) taken into this pane's renderer -> its meta, or null. Never creates a renderer or a context unless the
   // window's shared context already holds the key, so a pane that has drawn nothing on the GPU still has no renderer.
-  async adoptSharedGpuTexture(kind, key, isWanted) {
+  // `onFilling` (a volume): one another pane is still uploading is taken at once and shown as it fills
+  // (gpu-volume-renderer.js uploadVolumeTexture).
+  async adoptSharedGpuTexture(kind, key, isWanted, onFilling) {
     const shared = typeof DV.GpuSharedContext !== "undefined" ? DV.GpuSharedContext.existingFor(this.controller.getGpuCanvasElement()) : null;
     if (!shared || !shared.registry.get(key)) return null;
-    return this.ensureGpuRenderer().adoptSharedTexture(kind, key, { isWanted });
+    return this.ensureGpuRenderer().adoptSharedTexture(kind, key, { isWanted, onFilling });
+  }
+
+  // ---- A volume shown while it goes up ----
+  // The renderer's volume slot takes a volume as soon as its texture exists (uploadVolumeTexture's onFilling), and the
+  // layers that are in grow from the one the pane looks at. Meanwhile the plane is drawn as far as it is in (the rest is
+  // background), and a plane that lies wholly in what is in is the plane itself: an axial pane of the native stack shows
+  // its slice at once. The pane counts as showing its content (showsPartialPlane) only then. gpuMode turns on once the
+  // volume is whole, as before.
+
+  // -> onFilling for a load of seriesInfo's volume (volumeId), or undefined where it isn't shown while it fills (3D: its
+  // ray caster has no use for half a volume; it has the downsampled first frame).
+  _fillingHandler(seriesInfo, volumeId, stillRelevant) {
+    if (this.isVolumeRendering()) return undefined;
+    return (meta) => {
+      const renderer = this.gpuRenderer;
+      if (!renderer || renderer.volumeMeta !== meta || !("filled" in meta)) return;
+      // The slot holds this one from now on, not the one before (whatever was resident is gone from it).
+      this._residentVolumeSeriesUid = null;
+      this._coarseVolume = false;
+      this._coarseSeriesUid = null;
+      this._filling = { volumeId, meta };
+      if (!stillRelevant() || !this.active || this.isVolumeRendering() || !meta.filled) return;
+      if (this._volumeId(this.controller.selectedSeries || seriesInfo) !== volumeId) return;
+      // A plane wholly in is not drawn again as more comes (it is the same picture); one still partial at most every
+      // MPR_FILLING_REDRAW_MS (each draw costs the page a frame), and once more when it is all in.
+      const partial = this.showsPartialPlane();
+      const drawn = this._fillingDrawn;
+      if (drawn && drawn.meta === meta) {
+        if (!drawn.partial) return;
+        if (partial && mprNow() - drawn.at < MPR_FILLING_REDRAW_MS) return;
+      }
+      this._fillingDrawn = { meta, partial, at: mprNow() };
+      if (!this._fillingSized) {
+        renderer.resize();
+        this._fillingSized = true;
+      }
+      this._drawGpuPlane();
+      this._stackStandsIn = false;
+      this._sayLoadingPlanes();
+      this._setAwaitingPlane(false);
+      this._refreshOrientation();
+      // What is shown may be whole now: the load events look again.
+      if (this.controller.onPainted) this.controller.onPainted();
+    };
+  }
+
+  // Whether the volume the slot holds is the selected series' one being filled.
+  _fillsSelectedVolume() {
+    const series = this.controller.selectedSeries;
+    return !!(this._filling && series && this.gpuRenderer && this.gpuRenderer.volumeMeta === this._filling.meta &&
+      "filled" in this._filling.meta && this._filling.volumeId === this._volumeId(series));
+  }
+
+  // Whether the pane's planes are drawn from the selected series' volume while it still goes up: the pane says so
+  // ("Loading planes"), and the planes can't be moved, as while the volume is built. Partial planes are drawn meanwhile.
+  fillingPlanes() {
+    return this.active && !this.isVolumeRendering() && this._fillsSelectedVolume();
+  }
+
+  // Whether the plane can't be moved, scrolled, thickened or windowed now: its volume is built or still going up.
+  planesLocked() {
+    return this.buildingVolume || this.fillingPlanes();
+  }
+
+  // The pane's note while its planes are drawn from a volume still going up; gone once it is whole (unless it is built).
+  _sayLoadingPlanes() {
+    const $root = this.controller.$root;
+    const note = $root.find(".viewer-mpr-building");
+    if (this.fillingPlanes()) {
+      const label = $root.find(".viewer-mpr-building-label");
+      if (label.length) {
+        if (this._buildingText === undefined) this._buildingText = label.text();
+        label.text(MPR_LOADING_PLANES_TEXT);
+      }
+      note.css("display", "flex");
+    } else if (!this.buildingVolume) note.css("display", "none");
+  }
+
+  // A load of volumeId's volume is over (whole, or not taken): it stops being the one filling, unless a newer load of the
+  // pane has taken its place meanwhile.
+  _endFilling(volumeId) {
+    if (!this._filling || this._filling.volumeId !== volumeId) return;
+    this._filling = null;
+    this._sayLoadingPlanes();
+  }
+
+  // Whether the pane draws a plane of a volume still going up that isn't all in yet: not its content yet.
+  showsPartialPlane() {
+    if (!this.active || this.isVolumeRendering() || !this._fillsSelectedVolume()) return false;
+    const meta = this._filling.meta;
+    // Nothing of it drawn yet: the stack's image of the plane is still what the pane shows, else nothing.
+    if (!meta.filled) return !this._stackStandsIn;
+    const [lo, hi] = meta.filled;
+    const [zMin, zMax] = this._planeLayers(meta);
+    return !(zMin >= lo - 1e-3 && zMax <= hi + 1e-3);
+  }
+
+  // Whether the pane shows the stack's image of the plane it is to show now: an axial plane in the native basis is at
+  // image 1 (checkGeometry's axialOriginHint), the stack's own framing (both fit the image to the pane) and window.
+  _stackShowsPlane() {
+    const c = this.controller;
+    if (this.currentView !== "axial" || !this._axialUsesNativeBasis || this.origin !== this._axialOrigin || this.slabThicknessMm > 0) return false;
+    if (c.selectedSeriesImageIndex !== 0 || c.selectedFrameIndex > 0) return false;
+    if (c.$root.hasClass("mpr-awaiting-plane")) return false;
+    // A series still arriving has no volume yet: the pane waits for it, and says what is missing.
+    const { studyEntry, selectedSeries, source } = c;
+    const study = studyEntry && source && typeof source.studyState === "function" ? source.studyState(studyEntry.studyInstanceUID) : null;
+    const series = study && selectedSeries ? study.series.get(selectedSeries.seriesInstanceUID) : null;
+    if (series && !series.done) return false;
+    try {
+      return !!c.showsItsContent;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  // The layers of `meta`'s volume ([first, last] texel z, within the volume) that the plane on screen reaches: its
+  // corners and, with a slab, its thickness.
+  _planeLayers(meta) {
+    const view = this.controller.getViewportSize();
+    const halfW = ((view.width || 0) / 2) * this.spacingMm;
+    const halfH = ((view.height || 0) / 2) * this.spacingMm;
+    const rowDir = mprNormalize(this.rowDir);
+    const colDir = mprNormalize(this.colDir);
+    const along = (point) => mprDot(mprSub(point, meta.origin), meta.normalDir) / Math.max(meta.sliceSpacingMm || 1, 1e-6);
+    const zs = [];
+    for (const a of [-halfW, halfW]) for (const b of [-halfH, halfH]) zs.push(along(mprAdd(mprAdd(this.origin, mprScale(rowDir, a)), mprScale(colDir, b))));
+    const slab = this.slabThicknessMm > 0 ? (this.slabThicknessMm / 2) * Math.abs(mprDot(mprNormalize(mprCross(rowDir, colDir)), meta.normalDir)) / Math.max(meta.sliceSpacingMm || 1, 1e-6) : 0;
+    const clamp = (z) => Math.min(meta.depth - 1, Math.max(0, z));
+    return [clamp(Math.min(...zs) - slab), clamp(Math.max(...zs) + slab)];
+  }
+
+  // The layer of a volume (its texture meta) that the plane on screen goes through at its centre: where its upload begins.
+  _focusLayer(texture) {
+    if (!texture || !Array.isArray(texture.origin) || !Array.isArray(texture.normalDir) || !Array.isArray(this.origin)) return 0;
+    const z = mprDot(mprSub(this.origin, texture.origin), texture.normalDir) / Math.max(texture.sliceSpacingMm || 1, 1e-6);
+    return Number.isFinite(z) ? Math.min(Math.max(0, (texture.depth || 1) - 1), Math.max(0, Math.round(z))) : 0;
   }
 
   // Draws the current plane state and THEN reveals the canvas - never the other way around, so
@@ -1805,7 +1976,7 @@ class MprController {
   // canvas is normally already visible by then, so showGpuCanvas() is just a harmless no-op.
   _drawGpuPlane() {
     if (!this.gpuRenderer) return;
-    if (!this._holdsSelectedVolume()) return this._reloadSelectedVolume();
+    if (!this._holdsSelectedVolume() && !this._fillsSelectedVolume()) return this._reloadSelectedVolume();
     this._takeVolumeWindow();
     if (this.isVolumeRendering()) {
       this._drawGpuVolume("full");
@@ -1825,6 +1996,9 @@ class MprController {
       slabProjection: this.slabProjection,
       fusion: this._fusionParams(),
     });
+    // What the pane shows now: _applyGpuVolumeTexture doesn't draw it again when it is this volume's, whole.
+    const canvas = this.gpuRenderer.canvas;
+    this._lastPlaneDraw = { meta: this.gpuRenderer.volumeMeta, whole: !this.showsPartialPlane(), width: canvas && canvas.width, height: canvas && canvas.height };
     this.controller.showGpuCanvas();
   }
 
@@ -1905,7 +2079,7 @@ class MprController {
   // `stillRelevant` (from _loadGpuVolume): checked again once the upload is done; when the pane moved on meanwhile (a
   // series switch, MPR left) the volume stays in the renderer, known as its series', but nothing is drawn, GPU mode
   // and the HUD are left alone, and it returns null.
-  async _applyGpuVolumeTexture(seriesInfo, response, draw, stillRelevant) {
+  async _applyGpuVolumeTexture(seriesInfo, response, draw, stillRelevant, showFilling = true) {
     const controller = this.controller;
     // Reflects "the client now has this series' lossless volume available" - unconditional, not
     // gated on response.volumeBuilt (which only means "the SERVER just built it fresh this
@@ -1922,12 +2096,19 @@ class MprController {
     const volumeId = this._volumeId(seriesInfo);
     const images = this._imageMarks(seriesInfo);
     // `response.adopted`: the volume another pane of this window holds, already in this renderer.
+    // In MPR (whoever asked for the volume: the pane draws its plane either way) it is shown as it goes up.
+    const onFilling = this.active && stillRelevant && showFilling ? this._fillingHandler(seriesInfo, volumeId, stillRelevant) : undefined;
+    this._fillingSized = false;
     const volumeMeta = response.adopted || await renderer.uploadVolumeTexture(response.texture, response.dataBytes, {
       textureKey: cacheKey,
       isWanted: stillRelevant,
+      onFilling,
+      focusLayer: onFilling ? this._focusLayer(response.texture) : undefined,
       onDecoded: (samples, effectiveIntercept) =>
         this._cacheDecodedGpuVolumeTexture(cacheKey, response.texture, samples, effectiveIntercept),
     });
+    // Whole now (or never shown while it filled), unless another load of the pane fills the slot now.
+    this._endFilling(volumeId);
     // Not taken (the pane moved on before it was bound): the renderer still holds what it had.
     if (!volumeMeta) return null;
     // The full volume replaced a downsampled 3D first frame: planes, 2D and the probe may use it now.
@@ -1937,7 +2118,12 @@ class MprController {
     this._volumeImages = images;
     this._volumeOutOfDate = false;
     if (stillRelevant && !stillRelevant()) return null;
+    // The plane on screen is already this volume's, whole (drawn as it filled, or by the other load of this pane that
+    // waited for the same upload): not drawn again.
     renderer.resize();
+    const last = this._lastPlaneDraw;
+    const drawnWhole = this.active && !this.isVolumeRendering() && !!last && last.meta === volumeMeta && last.whole &&
+      last.width === renderer.canvas.width && last.height === renderer.canvas.height;
     this.gpuMode = true;
     // Which series' volume is actually resident right now - checked by
     // ViewportController.renderCurrentSeriesImage (via isResidentVolumeFor) to decide whether
@@ -1952,8 +2138,9 @@ class MprController {
 
     // The pane is in MPR or 3D: that view is drawn again here, whoever asked for the volume (the plain 2D upgrade's
     // own draw does nothing then, and the resize above cleared the canvas).
-    (this.active || !draw ? () => this._drawGpuPlane() : draw)();
+    if (!drawnWhole) (this.active || !draw ? () => this._drawGpuPlane() : draw)();
     if (this.active) {
+      this._stackStandsIn = false;
       this._setAwaitingPlane(false);
       // The GPU plane is now the one shown: the labels, cube and depth follow it, not a server plane still pending.
       this._refreshOrientation();
@@ -2117,7 +2304,7 @@ class MprController {
   //     block a render on a slow network round trip - only ever take the free, already-local win.
   // Checked AFTER each async step but BEFORE applying, so a response arriving after it's no
   // longer wanted is discarded rather than uploaded into a stale/hidden/reused renderer.
-  async _loadGpuVolume(seriesInfo, { isStillRelevant, draw, cacheOnly } = {}) {
+  async _loadGpuVolume(seriesInfo, { isStillRelevant, draw, cacheOnly, showFilling = true } = {}) {
     const activationToken = this._activationToken;
     const volumeId = this._volumeId(seriesInfo);
     const wanted = isStillRelevant || (() => activationToken === this._activationToken && this.active);
@@ -2125,14 +2312,17 @@ class MprController {
     const cacheKey = this._gpuVolumeCacheKey(seriesInfo);
 
     // Another pane of this window has the volume (MPR quad, a mirrored layout): no OPFS read, no decode, no upload.
-    const adopted = await this.adoptSharedGpuTexture("volume", cacheKey, stillRelevant);
+    const onFilling = this.active && showFilling ? this._fillingHandler(seriesInfo, volumeId, stillRelevant) : undefined;
+    this._fillingSized = false;
+    const adopted = await this.adoptSharedGpuTexture("volume", cacheKey, stillRelevant, onFilling);
+    if (onFilling) this._endFilling(volumeId);
     if (!stillRelevant()) return null;
-    if (adopted) return this._applyGpuVolumeTexture(seriesInfo, { adopted }, draw, stillRelevant);
+    if (adopted) return this._applyGpuVolumeTexture(seriesInfo, { adopted }, draw, stillRelevant, showFilling);
 
     const cached = await this._getCachedGpuVolumeTexture(cacheKey, seriesInfo);
     if (!stillRelevant()) return null;
     if (cached) {
-      return this._applyGpuVolumeTexture(seriesInfo, { texture: cached.meta, dataBytes: cached.dataBytes }, draw, stillRelevant);
+      return this._applyGpuVolumeTexture(seriesInfo, { texture: cached.meta, dataBytes: cached.dataBytes }, draw, stillRelevant, showFilling);
     }
     if (cacheOnly) return null;
 
@@ -2140,13 +2330,47 @@ class MprController {
     // possibly fetching this SAME series' volume concurrently - see study-store.js's
     // dedupedGpuFetch for why two independent subsystems can now race to fetch the same bytes,
     // and why the cache write is passed in here rather than called separately afterward.
-    const fullResponse = await this.controller.studyStore.dedupedGpuFetch(
-      cacheKey,
-      () => this._fetchGpuVolumeTexture(seriesInfo, this.gpuCaps.max3DTextureSize),
-      (response) => this._cacheGpuVolumeTexture(cacheKey, response),
-    );
+    // The texture is made while the volume is read (its storage's first use is slow on some GPUs).
+    if (this.active && this.gpuRenderer && typeof this.gpuRenderer.reserveVolumeTexture === "function") {
+      const size = this._expectedVolumeSize(seriesInfo);
+      if (size) this.gpuRenderer.reserveVolumeTexture(cacheKey, size);
+    }
+    // What was reserved for it goes when no upload will take it: the fetch failed (every load of it fails with it). A load
+    // that is merely stale leaves it: another load of this pane may be about to take it, and a pane that moved on lets it
+    // go itself (deactivate, abandon).
+    let fullResponse;
+    try {
+      fullResponse = await this.controller.studyStore.dedupedGpuFetch(
+        cacheKey,
+        () => this._fetchGpuVolumeTexture(seriesInfo, this.gpuCaps.max3DTextureSize),
+        (response) => this._cacheGpuVolumeTexture(cacheKey, response),
+      );
+    } catch (error) {
+      if (this.gpuRenderer && typeof this.gpuRenderer.releaseVolumeSpare === "function") this.gpuRenderer.releaseVolumeSpare(cacheKey);
+      throw error;
+    }
     if (!stillRelevant()) return null;
-    return this._applyGpuVolumeTexture(seriesInfo, fullResponse, draw, stillRelevant);
+    return this._applyGpuVolumeTexture(seriesInfo, fullResponse, draw, stillRelevant, showFilling);
+  }
+
+  // The size of the volume of the series as its images give it ({ width, height, depth }: Columns, Rows, its frames), or
+  // null when they don't share one. A volume made another size (resampled) doesn't take what was reserved for it.
+  _expectedVolumeSize(seriesInfo) {
+    let width = 0;
+    let height = 0;
+    let depth = 0;
+    const images = seriesInfo ? DV.getSeriesImageInstances(seriesInfo) : [];
+    for (const image of images) {
+      const metadata = this.controller.findInstanceMetadataBySop(image.seriesInstanceUID, image.sopInstanceUID);
+      if (!metadata) return null;
+      const columns = Number(metadata.Columns);
+      const rows = Number(metadata.Rows);
+      if (!(columns > 0 && rows > 0) || (width && (columns !== width || rows !== height))) return null;
+      width = columns;
+      height = rows;
+      depth += typeof DV.plgFrameCount === "function" ? Math.max(1, DV.plgFrameCount(metadata) || 1) : 1; // every frame is a layer
+    }
+    return depth > 1 ? { width, height, depth } : null;
   }
 
   // The volume of the series as it is when it lands: one whose images changed while it was made is asked for again.
