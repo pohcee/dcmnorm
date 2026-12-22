@@ -557,9 +557,11 @@ session.on("windows-closed", ({ reason, screen }) => {});   // "reader" (screen:
   them again. `windows-closed` tells the host, which closes its own companion windows, and the owner's page if it wants to.
   A study that opens, and a window of the set that the reader brings up from behind another application, bring the others
   up too (`focusAll`: the host's own windows through `station.focus()` first, the one the reader brought up last, so it
-  keeps the keyboard). The reader moving from one window of the set to another (a focus within 100 ms of another of its
-  windows losing it) brings nothing up; nor does the focusing `focusAll` causes, or a window that gets the focus while a
-  series is dragged onto it from another window. Without it windows close one at a time,
+  keeps the keyboard). The reader moving from one window of the set to another brings nothing up: a focus within 100 ms
+  of another of its windows, or the viewer's Documents window, losing it, before or after (decided 50 ms after the
+  focus, so the order the platform tells them in doesn't matter), and the page's focus coming back from an iframe of
+  its own. Nor does the focusing `focusAll` causes, or a window that gets the focus while a series is dragged onto it
+  from another window. Without it windows close one at a time,
   with the bar, as before.
 - A screen is called "Screen 2", "Screen 3" ... by its place among the host's screens: a reader never sees the host's id of
   a screen or the name of its window. A window the browser blocked is named in the bar ("Screen 3 couldn't open: allow

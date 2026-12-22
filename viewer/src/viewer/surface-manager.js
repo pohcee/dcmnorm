@@ -210,7 +210,8 @@ class SurfaceManager {
   static OPEN_MS = 2000; // for the host to open the windows, before the study is drawn without them
   static POLL_MS = 250;
   static RAISE_MS = 600; // the focus events of bringing the set up come within this
-  static MOVE_MS = 100; // a focus this soon after a window of the set lost it is a move inside the set
+  static MOVE_MS = 100; // a focus this near (before or after) a window of the set losing it is a move inside the set
+  static DECIDE_MS = 50; // how long after a focus that is decided: a platform may tell the blur after the focus
 
   // ---- pure ----
 
@@ -298,6 +299,8 @@ class SurfaceManager {
     this.onSetClosed = onSetClosed || (() => {});
     this._raising = 0; // until when (ms) a focus is this one's own bringing the set up, not the reader's
     this._blurred = -Infinity; // when (ms) a window of the set last lost the focus
+    this._inFrame = false; // the page's focus went into an iframe of its own: it never left the set
+    this._deciding = 0; // the timer of a focus being decided
     this.primary = DVHostStation.MAIN;
     // { screen, id (the grid's), section, state, given, asLeft (both: _surface), window, handle, doc, lease, mirror,
     //   filled, hungLayout, attempt, flight, isUnanswered, loading, late, lateDoc, isOpener }
@@ -342,7 +345,15 @@ class SurfaceManager {
       if (event.persisted && !this._stopped) this._openAll().then(() => this._relay());
     };
     const onFocus = () => this._focused(window);
-    const onBlur = () => this._blur();
+    // Focus into an iframe of the page (a host's widget) blurs the page's window, but stays in it.
+    const onBlur = () => {
+      const active = document.activeElement;
+      if (active && active.tagName === "IFRAME") this._inFrame = true;
+      else this._blur();
+    };
+    // Windows of the viewer's own beside the set (the Documents window): moving to them and back is a move inside it.
+    const onOwnBlur = () => this._blur();
+    document.addEventListener("dv:own-window-blur", onOwnBlur);
     window.addEventListener("pagehide", onPageHide);
     window.addEventListener("pageshow", onPageShow);
     window.addEventListener("focus", onFocus);
@@ -352,6 +363,8 @@ class SurfaceManager {
       () => window.removeEventListener("pageshow", onPageShow),
       () => window.removeEventListener("focus", onFocus),
       () => window.removeEventListener("blur", onBlur),
+      () => document.removeEventListener("dv:own-window-blur", onOwnBlur),
+      () => clearTimeout(this._deciding),
       DVDateFormat.onChange(() => this._showAll()),
     );
     if (DV.viewerConfig) this._off.push(DV.viewerConfig.onChange(() => DV.eachOne(this.surfaces, "the host's config", (s) => this._paint(s))));
@@ -1229,12 +1242,22 @@ class SurfaceManager {
   // up: the reader's screens are all in view, and each focus() would make a title bar blink. A focus that focusAll()
   // caused, or one soon after, isn't the reader's (no ping-pong between the windows). Nor is one during a drag of a
   // series onto another screen: the windows stay as they are under the pointer until it is dropped.
+  // Whether it is a move is decided DECIDE_MS after the focus, from a blur within MOVE_MS before or after it, whichever
+  // order the platform tells them in. The page's own focus coming back from an iframe in it is a move too.
   _focused(w) {
     if (!this.linked || this._stopped || Date.now() < this._raising) return;
-    if (Date.now() - this._blurred <= SurfaceManager.MOVE_MS) return;
+    const fromFrame = w === window && this._inFrame;
+    this._inFrame = false;
+    if (fromFrame) return;
     if (typeof DV.currentThumbnailDrag === "function" && DV.currentThumbnailDrag()) return;
-    if (!this.openWindows().length) return;
-    this.focusAll(w);
+    const at = Date.now();
+    clearTimeout(this._deciding);
+    this._deciding = setTimeout(() => {
+      if (this._stopped || Date.now() < this._raising) return;
+      if (Math.abs(this._blurred - at) <= SurfaceManager.MOVE_MS) return;
+      if (!this.openWindows().length) return;
+      this.focusAll(w);
+    }, SurfaceManager.DECIDE_MS);
   }
 
   _blur() {

@@ -130,7 +130,66 @@ test("linked: the reader moving from one screen to another brings no window up, 
   // Back from another application (no blur in the set just before): the set comes up, the clicked window last.
   await page.waitForTimeout(200);
   await page.evaluate(() => window.__station.windows["2"].dispatchEvent(new Event("focus")));
-  expect(await page.evaluate(() => window.__order)).toEqual(["host", "3", "main", "2"]);
+  await expect.poll(() => page.evaluate(() => window.__order)).toEqual(["host", "3", "main", "2"]);
+  await page.evaluate(() => window.__host.session.close());
+});
+
+// The set with its focus() calls noted in window.__order, past its own raise when it opened.
+async function noted(page, context) {
+  await openSet(page, context);
+  await showsImage(await surfacePage(context, "3"));
+  await page.waitForTimeout(700);
+  await page.evaluate(() => {
+    window.__order = [];
+    const note = (w, name) => {
+      const own = w.focus.bind(w);
+      w.focus = () => {
+        window.__order.push(name);
+        own();
+      };
+    };
+    note(window, "main");
+    for (const [id, w] of Object.entries(window.__station.windows)) note(w, id);
+    window.__station.host.focus = () => window.__order.push("host");
+  });
+}
+
+test("linked: a move between screens told focus first and blur after is a move too", async ({ page, context }) => {
+  await noted(page, context);
+  await page.evaluate(async () => {
+    window.__station.windows["3"].dispatchEvent(new Event("focus"));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    window.dispatchEvent(new Event("blur"));
+  });
+  await page.waitForTimeout(300);
+  expect(await page.evaluate(() => window.__order)).toEqual([]);
+  await page.evaluate(() => window.__host.session.close());
+});
+
+test("linked: the focus going into an iframe of the page and back, or to the Documents window and back, brings nothing up", async ({ page, context }) => {
+  await noted(page, context);
+  // An iframe of the host's page: the page's window is blurred, with the iframe the active element.
+  await page.evaluate(async () => {
+    const frame = document.createElement("iframe");
+    document.body.appendChild(frame);
+    frame.focus();
+    window.dispatchEvent(new Event("blur"));
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    window.dispatchEvent(new Event("focus")); // the reader clicks back into the viewer
+  });
+  await page.waitForTimeout(300);
+  expect(await page.evaluate(() => window.__order)).toEqual([]);
+  // The Documents window (documents-window.js tells its blur on the page's document): back from it to screen 2.
+  await page.evaluate(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    document.dispatchEvent(new CustomEvent("dv:own-window-blur"));
+    window.__station.windows["2"].dispatchEvent(new Event("focus"));
+  });
+  await page.waitForTimeout(300);
+  expect(await page.evaluate(() => window.__order)).toEqual([]);
+  // From elsewhere (nothing of the viewer's blurred near it): the set comes up.
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect.poll(() => page.evaluate(() => window.__order)).toEqual(["host", "2", "3", "main"]);
   await page.evaluate(() => window.__host.session.close());
 });
 

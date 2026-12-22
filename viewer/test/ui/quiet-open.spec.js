@@ -211,4 +211,21 @@ test.describe("quiet open", () => {
     expect(await page.evaluate(() => window.__host.session.opened.then((o) => !!o.studyUid))).toBe(true);
     await page.evaluate(() => window.__host.session.close());
   });
+
+  test("a host's source with no study to open: the error stays alone, and the reading text never comes after it", async ({ page }) => {
+    test.skip(!!process.env.DV_UITEST_SITE, "src/core is not a part of a built site");
+    await hostPage(page);
+    const code = await page.evaluate(async () => {
+      const { source } = await window.__host.slow("A");
+      source.studies = () => [];
+      const session = await window.__host.mount({ source });
+      return session.opened.then(() => "opened", (error) => error.code);
+    });
+    expect(code).toBe("DV_NO_STUDIES");
+    await expect(page.locator("#viewer #local-start-message")).toContainText("could be opened");
+    // Past the reading text's second: the status row says nothing.
+    await page.waitForTimeout(1300);
+    expect(await page.locator("#viewer #status-text").innerText()).toBe("");
+    await page.evaluate(() => window.__host.session.close());
+  });
 });

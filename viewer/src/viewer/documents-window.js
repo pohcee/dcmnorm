@@ -401,9 +401,18 @@
             release();
           }
         };
+        // The reader going from it to a window of the viewer's is a move among the viewer's windows (a linked set
+        // brings nothing up for it: SurfaceManager listens to this on the page's document).
+        const onBlur = () => {
+          if (events && typeof events.dispatchEvent === "function" && typeof CustomEvent === "function") events.dispatchEvent(new CustomEvent("dv:own-window-blur"));
+        };
         p.addEventListener("pagehide", onHide);
+        p.addEventListener("blur", onBlur);
         popupOff = () => {
-          if (typeof p.removeEventListener === "function") p.removeEventListener("pagehide", onHide);
+          if (typeof p.removeEventListener === "function") {
+            p.removeEventListener("pagehide", onHide);
+            p.removeEventListener("blur", onBlur);
+          }
         };
       }
       render(entry, list);

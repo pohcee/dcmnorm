@@ -46,7 +46,7 @@ function collect(node, out = []) {
   return out;
 }
 
-function harness({ studies, active, current, blocked = false, samePatient }) {
+function harness({ studies, active, current, blocked = false, samePatient, events }) {
   const entries = new Map(studies.map((e) => [e.studyInstanceUID, e]));
   const grid = { activeController: { studyEntry: entries.get(active) }, currentStudyUid: current, onStudyContext: null };
   const opened = [];
@@ -65,7 +65,7 @@ function harness({ studies, active, current, blocked = false, samePatient }) {
   if (samePatient) source.samePatient = samePatient;
   const status = [];
   const button = { hidden: true, textContent: "", handlers: {}, addEventListener(t, f) { this.handlers[t] = f; } };
-  const api = DVDocumentsWindow.create({ win, grid, studyStore: { getEntry: (uid) => entries.get(uid) || null }, source, button, setStatus: (m) => status.push(m) });
+  const api = DVDocumentsWindow.create({ win, grid, studyStore: { getEntry: (uid) => entries.get(uid) || null }, source, button, setStatus: (m) => status.push(m), events });
   return { api, source, grid, entries, opened, popups, status, button, requests, setActive: (uid) => { grid.activeController = { studyEntry: entries.get(uid) }; grid.onStudyContext(); }, setCurrent: (uid) => { grid.currentStudyUid = uid; grid.onStudyContext(); } };
 }
 
@@ -505,11 +505,11 @@ test("a document that joins the study while it is open updates the count and the
   assert.equal(collect(h.popups[0].document.body).filter((n) => n.tag === "section").length, 2);
 }));
 
-test("destroy() undoes create(): window, click handler, grid hook, metadata listener, popup listener", () => withGlobals(async () => {
+test("destroy() undoes create(): window, click handler, grid hook, metadata listener, popup listeners", () => withGlobals(async () => {
   const h = heldHarness([twoDocsStudy("1.1")], { observer: false });
   h.api.update();
   h.api.open();
-  assert.equal(h.popups[0].listeners.size, 1);
+  assert.equal(h.popups[0].listeners.size, 2); // pagehide, blur
   assert.equal(typeof h.grid.onStudyContext, "function");
   h.api.destroy();
   assert.equal(h.popups[0].closed, true);
@@ -596,4 +596,15 @@ test("init finds the patient bar and its own button through DV.byId, not the doc
     globalThis.DV = prev;
     for (const k of Object.keys(saved)) { if (saved[k]) Object.defineProperty(globalThis, k, saved[k]); else delete globalThis[k]; }
   }
+});
+
+test("the reader leaving the window is told on the page's document: a move among the viewer's own windows", () => {
+  const told = [];
+  const events = { dispatchEvent: (event) => told.push(event.type), addEventListener() {}, removeEventListener() {} };
+  const h = harness({ studies: [twoDocsStudy()], active: "1.1", current: "1.1", events });
+  h.api.open();
+  const [p] = h.popups;
+  p.onblur();
+  assert.deepEqual(told, ["dv:own-window-blur"]);
+  h.api.close();
 });
