@@ -546,6 +546,46 @@ test("a prior of which nothing is stored yet keeps its pane, and takes it when i
   await expect(label(page, 1)).toBeHidden();
 });
 
+test("a prior found before the open study's first series comes takes its pane, which never shows the open study meanwhile", async ({ page }) => {
+  await storagePage(page, { list: false });
+  await withPrior(page);
+  // Every study that the prior's pane shows, from the moment the viewer is mounted.
+  await page.evaluate(async () => {
+    const s = window.__s;
+    s.priorPane = new Set();
+    s.watch = setInterval(() => {
+      const panes = window.DV && window.DV.viewportGrid ? window.DV.viewportGrid.controllers : [];
+      const entry = panes[1] && panes[1].studyEntry;
+      if (entry) s.priorPane.add(entry.studyInstanceUID);
+    }, 5);
+    await s.open();
+  });
+  // The related studies are known while the open study has nothing to hang yet.
+  await expect(page.locator("#viewer .study-panel")).toHaveCount(2);
+  await page.evaluate(async () => {
+    const s = window.__s;
+    const [first] = s.made.objects;
+    s.study.list(s.made.objects, { listing: "partial", summary: s.summary });
+    await s.arrive(s.made.objects.filter((o) => o.series === first.series).map((o) => o.sop));
+  });
+  await near(page, 40);
+  await expect(pane(page, 1).locator(".hud-prior")).toContainText("PRIOR");
+  await page.evaluate(async () => {
+    const s = window.__s;
+    s.study.list(s.made.objects, { listing: "complete", summary: s.summary });
+    await s.arrive(s.made.objects.map((o) => o.sop));
+    await s.prior.study.arriveTogether(s.prior.made.objects.map((o) => o.sop));
+  });
+  await near(page, 40, 1);
+  await expect(pane(page, 1).locator(".hud-prior")).toContainText("PRIOR");
+  const shown = await page.evaluate(() => {
+    const s = window.__s;
+    clearInterval(s.watch);
+    return [...s.priorPane];
+  });
+  expect(shown).toEqual([await page.evaluate(() => window.__s.prior.made.studyUid)]);
+});
+
 // What the page says of the study once it was taken back and opened again, the host's answer being `refusal` (null: it opens).
 async function takenBack(page, reason, refusal) {
   await storagePage(page);
