@@ -25,6 +25,10 @@
 //   headed(studyUid)           whether a header of that study is here
 //   samePatient(openStudyUid, studyUid)  whether the host named that study for the open one (src/viewer/study-source.js)
 //   studyState(studyUid)       storage-index.js studyState(), or null for a study that isn't open
+//   seriesHeaded(studyUid)     {listing, headed: Set of series of which the header of an instance is here, waiting: Set of
+//                              series of which none is, and one may still come}, or null for a study that isn't open:
+//                              whether all of its series are known by what their headers say (a hanging protocol waits
+//                              for that)
 //   instanceState(studyUid, sop)   storage-index.js stateOf(), and `headed`: its row is made of its current header, not only
 //                              of what the storage says (what a report says is in its header alone); `replaced` (only
 //                              when true): it has other bytes now, still to come; `withdrawn` (only when true): the host took
@@ -654,11 +658,20 @@ class StudyLink {
     return !!entry.header && entry.readWith === entry.state.headerContent && this.catalog.stateOf(entry).state === "complete";
   }
 
-  // The host's headers that are ready and not here: the ones that didn't come before are asked for last.
+  // The host's headers that are ready and not here: the ones that didn't come before are asked for last, and first one of
+  // each series that has none yet. What a series is (its modality, side, view, description) is in any of its headers: so
+  // every series is known early, and a hanging protocol finds the series it names among them.
   async _askHeaders() {
     if (this._asking || this._askLater) return;
-    const entries = [...this.catalog.entries.values()].filter((e) => e.state.header === "ready" && !e.dicomAsked && e.state.bytes !== "removed" && !this._isHeld(e))
-      .sort((a, b) => (a.headerMisses || 0) - (b.headerMisses || 0)).slice(0, this._headerBatch);
+    const known = new Set([...this.catalog.entries.values()].filter((e) => e.dicom || e.dicomAsked || (e.record && !e.record.standIn)).map((e) => e.state.series));
+    const firsts = new Set();
+    const ready = [...this.catalog.entries.values()].filter((e) => e.state.header === "ready" && !e.dicomAsked && e.state.bytes !== "removed" && !this._isHeld(e));
+    for (const e of ready) {
+      if (known.has(e.state.series)) continue;
+      known.add(e.state.series);
+      firsts.add(e);
+    }
+    const entries = ready.sort((a, b) => (a.headerMisses || 0) - (b.headerMisses || 0) || (firsts.has(b) ? 1 : 0) - (firsts.has(a) ? 1 : 0)).slice(0, this._headerBatch);
     if (!entries.length) return;
     this._asking = true;
     const asked = new Map(entries.map((e) => [e.sop, { entry: e, of: e.state.headerContent }]));
@@ -794,8 +807,14 @@ class StudyLink {
 
   // The host's headers of instances whose file wasn't read yet, or can't be: turned into metadata by a worker, so that the
   // study is laid out before its files are read, and a correction shows on one that never will be.
+  // Not `all`: in jobs of HEADER_JOB, and soon (what came within GATHER_FILES) where one is the first of its series: what the
+  // series is is known then.
   _layHeaders(all = true) {
     const ready = [...this.catalog.entries.values()].filter((e) => this._aheadOfFile(e) && e.state.bytes !== "removed" && !e.laying && !e.reading && !(e.headerTrouble && !e.headerRetry));
+    if (!all && ready.length && ready.length < HEADER_JOB) {
+      const laid = new Set([...this.catalog.entries.values()].filter((e) => e.laying || (e.record && !e.record.standIn)).map((e) => e.state.series));
+      if (ready.some((e) => !laid.has(e.state.series))) this._timer("layFirst", GATHER_FILES, () => this._layHeaders());
+    }
     while (ready.length >= (all ? 1 : HEADER_JOB)) this._layBatch(ready.splice(0, HEADER_JOB));
   }
 
@@ -1998,6 +2017,20 @@ export class StorageStudySource extends WasmStudySource {
   studyState(studyUid) {
     const link = this._openLink(studyUid);
     return link ? link.catalog.studyState() : null;
+  }
+
+  seriesHeaded(studyUid) {
+    const link = this._openLink(studyUid);
+    if (!link) return null;
+    const { catalog } = link;
+    const headed = new Set();
+    const open = new Set();
+    for (const entry of catalog.entries.values()) {
+      const { series } = entry.state;
+      if (entry.record && !entry.record.standIn && entry.state.bytes !== "removed") headed.add(series);
+      else if (!["removed", "failed"].includes(catalog.stateOf(entry).state)) open.add(series);
+    }
+    return { listing: catalog.known ? catalog.listing : "partial", headed, waiting: new Set([...open].filter((series) => !headed.has(series))) };
   }
 
   instanceState(studyUid, sop) {

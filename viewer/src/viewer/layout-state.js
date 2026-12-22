@@ -453,7 +453,7 @@ class LayoutState {
     const placed = (controller) => {
       const planned = hanging.assignmentOf(controller);
       if (!planned || controller.userAssigned) return true;
-      if (planned.pending) return controller.isReserved;
+      if (planned.pending || planned.waiting) return controller.isReserved;
       if (planned.empty) return !controller.studyEntry;
       const entry = controller.studyEntry;
       return !!entry && entry.studyInstanceUID === planned.studyUid && controller.seriesIndex === planned.seriesIndex;

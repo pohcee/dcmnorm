@@ -25,6 +25,13 @@
  *    first series comes, and seriesArrived fills what the protocol left empty.
  *  - A protocol that the viewer picks by itself has the open study on the main window (planSections' currentOnMain); one
  *    that the reader or the host asks for hangs what it says.
+ *  - Of a study that is still arriving the series come in batches, in any order. A pane whose protocol names its series
+ *    (planHanging's `complete`) stays dark and takes no other series until that series is known, or until all of the
+ *    study's series are (seriesKnown); only then does it fall back. Panes whose series is known hang at once. A study
+ *    whose series aren't all known after WAIT_MS counts as complete: a series that comes later then takes a pane that
+ *    fell back, as long as the reader hasn't touched it (no click, wheel or key there, no other series or view).
+ *    While the open study's series aren't all known, no prior counts as none: its panes wait, and the prior is chosen
+ *    again as the series come.
  *
  * Global (classic script, after hanging-protocol.js, surface-manager.js and viewport-grid.js).
  */
@@ -38,6 +45,7 @@ class HangingController {
   static PRIOR_EMPTY = "The prior study has no images";
   static LOOKUP_FAILED = "The prior studies could not be looked up. Trying again.";
   static PRIOR_RETRY_MS = 5000;
+  static WAIT_MS = 15000; // how long a pane waits for a series its protocol names before the study counts as complete
   static COMPARE_ID = "builtin:compare";
   static MPR_QUAD_ID = "builtin:mpr-quad";
   static MPR_3D_ID = "builtin:mpr-3d";
@@ -55,9 +63,15 @@ class HangingController {
 
   // store: DVHangingProtocols.createStore(); getSurfaceManager() -> the page's SurfaceManager or null, which exists later
   // than this; setStatus(text): the status bar.
-  // arriving(studyUid): whether more of the study is to come.
-  constructor({ grid, studyStore, store, setStatus, getSurfaceManager, $menu, onSave, onManage, arriving = () => false }) {
+  // arriving(studyUid): whether more of the study is to come. seriesKnown(studyUid): whether every series of the study is
+  // known, with what its header says (a study that is still arriving may have more); without it all of them always are.
+  constructor({ grid, studyStore, store, setStatus, getSurfaceManager, $menu, onSave, onManage, arriving = () => false, seriesKnown = () => true }) {
     this.arriving = arriving;
+    this.seriesKnown = seriesKnown;
+    this._waiting = new WeakSet(); // panes kept dark for a series their protocol names, which isn't known yet
+    this._waitedOut = new Set(); // the studies whose series count as all known: they took longer than WAIT_MS
+    this._waitTimers = new Map(); // study uid -> the timer that ends its wait
+    this._fallbacks = new Map(); // pane -> what a protocol's fallback showed there, until the reader touches it
     this._priorToCome = null; // the loaded prior that has no series (yet)
     this._reservedMessage = HangingController.RESERVED_MESSAGE; // what the panes for a prior say meanwhile
     this._priorRetry = null; // the timer for the next try at a prior that could not be opened
@@ -127,6 +141,9 @@ class HangingController {
     this.generation++;
     this._closed = true;
     clearTimeout(this._priorRetry);
+    for (const timer of (this._waitTimers || new Map()).values()) clearTimeout(timer);
+    if (this._waitTimers) this._waitTimers.clear();
+    for (const pane of [...(this._fallbacks || new Map()).keys()]) this._forgetFallback(pane);
     if (typeof this._offStore === "function") this._offStore();
     this._offStore = null;
   }
@@ -188,8 +205,34 @@ class HangingController {
   // What planHanging gets for the prior. _plan() starts its load, or the pane that waits for it (_apply).
   _priorForPlan(protocol) {
     if (!DV.protocolHangsPrior(protocol)) return null;
-    if (this.priorStudy) return this.priorStudy;
-    return this.relatedState !== "settled" || this.priorRow ? "pending" : null;
+    // The entry's own list: a reload replaces it.
+    if (this.priorStudy) return this.priorEntry ? { studyUid: this.priorStudy.studyUid, seriesList: this.priorEntry.seriesList } : this.priorStudy;
+    // That there is no prior is known only once the open study's series are: until then, another may be chosen by them.
+    return this.relatedState !== "settled" || this.priorRow || !this._isComplete(this.entry.studyInstanceUID) ? "pending" : null;
+  }
+
+  // Whether all of the study's series are known, or it is no use waiting for them any longer.
+  _isComplete(studyUid) {
+    if (!studyUid || !this._waitedOut || this._waitedOut.has(studyUid) || typeof this.seriesKnown !== "function") return true;
+    try {
+      return this.seriesKnown(studyUid) !== false;
+    } catch (error) {
+      console.warn("[hanging] whether a study's series are all known could not be told", error && error.message ? error.message : error);
+      return true;
+    }
+  }
+
+  // A pane waits for a series of `studyUid`: after WAIT_MS the study counts as complete, and the panes that wait for it
+  // fall back.
+  _waitAtMost(studyUid) {
+    if (!this._waitTimers || this._waitTimers.has(studyUid) || this._waitedOut.has(studyUid)) return;
+    this._waitTimers.set(studyUid, setTimeout(() => {
+      this._waitTimers.delete(studyUid);
+      if (this._closed) return;
+      this._waitedOut.add(studyUid);
+      console.warn("[hanging] the series that a protocol names did not all come in time: the panes waiting for them fall back");
+      if (this.entry) this.seriesArrived(studyUid === this.entry.studyInstanceUID ? this.entry : this.priorEntry || this.entry);
+    }, HangingController.WAIT_MS));
   }
 
   // Whether a screen is there that the protocol fills and that has a pane for the prior, by the last plan. Only then is
@@ -221,16 +264,25 @@ class HangingController {
     const { protocol, station } = this.finishing || this;
     // One WebGL context per window allows every screen full; one per pane keeps the old 14.
     const sharedContexts = typeof DV.gpuPaneContextsShared === "function" ? DV.gpuPaneContextsShared() : true;
+    const studyUid = this.entry.studyInstanceUID;
+    const priorUid = this.priorStudy ? this.priorStudy.studyUid : null;
+    const complete = { current: this._isComplete(studyUid), prior: this._isComplete(priorUid) };
     const { fit, sections } = DV.planSections({
       protocol,
       sectionCount: station ? station.sections : 1,
       maxPanes: DV.hpStationPaneLimit(sharedContexts),
-      current: { studyUid: this.entry.studyInstanceUID, seriesList: this.entry.seriesList },
+      current: { studyUid, seriesList: this.entry.seriesList },
       prior: (fitted) => this._priorForPlan(fitted),
       activeSeriesIndex: this.activeSeriesIndex,
       currentOnMain: this.automatic,
+      complete,
     });
     this.fit = fit;
+    // A pane waits for a series: for how long at most.
+    if (sections.some((cells) => cells.some((cell) => cell.waiting || cell.pending))) {
+      if (!complete.current) this._waitAtMost(studyUid);
+      if (priorUid && !complete.prior) this._waitAtMost(priorUid);
+    }
     this._priorSections = new Set([...sections.keys()].filter((i) => sections[i].some((cell) => cell.pending)));
     // The panes of a prior that is refused say so; nothing is coming for them.
     if (this.priorRefused) {
@@ -348,8 +400,23 @@ class HangingController {
     if (generation !== this.generation || !controller || controller.destroyed) return;
     const taken = this._taken.get(controller);
     const isStale = () => generation !== this.generation || taken !== this._taken.get(controller);
+    if (assignment.waiting) {
+      // Its series is still to come: nothing else meanwhile, and nothing that it said of a prior is taken back.
+      this._forgetFallback(controller);
+      if (this._waiting) this._waiting.add(controller);
+      if (!controller.isReserved) {
+        controller.showReserved("");
+        this._relabel();
+      }
+      return;
+    }
+    if (this._waiting) this._waiting.delete(controller);
+    if (!assignment.pending) this._forgetFallback(controller);
     if (assignment.pending) {
-      if (!controller.isReserved) controller.showReserved(this._reservedMessage);
+      if (!controller.isReserved) {
+        controller.showReserved(this._reservedMessage);
+        this._relabel();
+      }
       // The plan may be one that no pane waited by when it was made (_isPriorNeeded).
       this._startPrior();
       return;
@@ -387,6 +454,7 @@ class HangingController {
       }
       if (isStale() || controller.destroyed) return;
     }
+    if (assignment.fallback && !controller.userAssigned) this._keepFallback(controller);
     if (assignment.view === "3d") {
       // A 3D pane: the volume loads (a downsampled first frame when cold, mpr-controller.js), then the protocol's
       // preset and side. Without the GPU tier the pane keeps the stack in 2D.
@@ -427,6 +495,72 @@ class HangingController {
     }
   }
 
+  // A pane that is kept for what is still to come says nothing of how much of the open study has come (study-arrival.js
+  // paneText): what it said as an empty pane goes, once for all the panes of one step.
+  _relabel() {
+    if (this._relabelling) return;
+    this._relabelling = true;
+    queueMicrotask(() => {
+      this._relabelling = false;
+      const arrival = DV.studyArrival;
+      if (arrival && !this._closed) arrival.panesChanged();
+    });
+  }
+
+  // ---- fallbacks ----
+
+  // Whether a newer plan's `assignment` goes in a pane that the protocol filled before: one that it keeps for a series still
+  // to come (but for a prior that is still pending), or a fallback that the reader left as it was, which gives way to the
+  // series the protocol names.
+  _takesNew(controller, assignment) {
+    if (controller.userAssigned || controller.destroyed) return false;
+    if (controller.isReserved) return !assignment.pending;
+    if (!controller.studyEntry || !assignment.studyUid || !Number.isInteger(assignment.seriesIndex) || assignment.fallback) return false;
+    const same = controller.studyEntry.studyInstanceUID === assignment.studyUid && controller.seriesIndex === assignment.seriesIndex;
+    return !same && this._isUntouchedFallback(controller);
+  }
+
+  // The protocol hung a fallback in the pane (its series wasn't there): until the reader does anything there (a click, the
+  // wheel, a key while it is the active pane, a tool of the toolbar on it), a series that matches may take its place.
+  _keepFallback(controller) {
+    if (!this._fallbacks) return;
+    this._forgetFallback(controller);
+    const kept = { series: controller.selectedSeries, attempt: controller._readerAttempt, off: [] };
+    this._fallbacks.set(controller, kept);
+    const root = controller.$root && controller.$root[0];
+    const doc = root && root.ownerDocument;
+    if (!doc || typeof doc.addEventListener !== "function") return;
+    const onInput = (event) => {
+      if (event.type === "keydown" && ["Alt", "Shift", "Control", "Meta"].includes(event.key)) return;
+      const target = event.target;
+      const inside = !!target && typeof root.contains === "function" && root.contains(target);
+      const elsewhere = !!target && typeof target.closest === "function" && !!target.closest(".viewport-pane");
+      if (inside || (this.grid.activeController === controller && !elsewhere)) this._forgetFallback(controller);
+    };
+    for (const type of ["pointerdown", "wheel", "keydown"]) {
+      doc.addEventListener(type, onInput, true);
+      kept.off.push(() => doc.removeEventListener(type, onInput, true));
+    }
+  }
+
+  _forgetFallback(controller) {
+    const kept = this._fallbacks && this._fallbacks.get(controller);
+    if (!kept) return;
+    this._fallbacks.delete(controller);
+    for (const off of kept.off) off();
+  }
+
+  // Whether the pane still shows the fallback that the protocol hung there, as it was hung.
+  _isUntouchedFallback(controller) {
+    const kept = this._fallbacks && this._fallbacks.get(controller);
+    if (!kept) return false;
+    const mpr = controller.mprController;
+    const same = !controller.destroyed && !controller.userAssigned && controller.selectedSeries === kept.series
+      && controller._readerAttempt === kept.attempt && !(mpr && mpr.active);
+    if (!same) this._forgetFallback(controller);
+    return same;
+  }
+
   // ---- the prior ----
 
   // The panes that wait for a prior say why, in every window, and not those that wait for what a host has laid out there.
@@ -437,7 +571,7 @@ class HangingController {
   }
 
   _showReserved() {
-    DV.eachPane(this.grid.controllers, "why a pane waits", (controller) => controller.isReserved && !controller.userAssigned && controller.showReserved(this._reservedMessage));
+    DV.eachPane(this.grid.controllers, "why a pane waits", (controller) => controller.isReserved && !controller.userAssigned && !(this._waiting && this._waiting.has(controller)) && controller.showReserved(this._reservedMessage));
   }
 
   // The prior to hang: one that the host refused only when there is no other.
@@ -589,14 +723,15 @@ class HangingController {
     if (!this._filling) return;
     const generation = this.generation;
     this._plan();
+    const only = (assignment, controller) => (controller.isReserved && !controller.userAssigned) || this._takesNew(controller, assignment);
     this._mainPanes().forEach((controller, i) => {
-      if (!controller.isReserved || controller.userAssigned || !this.mainPlan[i]) return;
+      if (!this.mainPlan[i] || !only(this.mainPlan[i], controller)) return;
       this._apply(controller, this.mainPlan[i], generation).catch((error) => {
         console.warn("[hanging] series failed to load in pane", i, error && error.message ? error.message : error);
       });
     });
     const surfaces = this.getSurfaceManager();
-    if (surfaces) surfaces.hangingChanged({ reservedOnly: true });
+    if (surfaces) surfaces.hangingChanged({ only });
     this._sayNoPrior();
   }
 
@@ -616,9 +751,14 @@ class HangingController {
     }
     if (entry !== this.entry && entry !== this.priorEntry) return;
     this.summary = DV.studySummary(this.entry);
+    // No prior was found by what was known of the open study: what has come since may find one.
+    if (entry === this.entry && this.relatedState === "settled" && this._related && !this.priorRow && !this.priorStudy && !this.priorRefused && !this._priorLoading) this._settlePrior();
     this._plan();
     const shown = (assignment) => this.grid.controllers.some((c) => c.studyEntry && c.studyEntry.studyInstanceUID === assignment.studyUid && c.seriesIndex === assignment.seriesIndex);
-    const only = (assignment, controller) => !!assignment.studyUid && !controller.studyEntry && !controller.isReserved && !controller.userAssigned && (!shown(assignment) || !!assignment.view);
+    const only = (assignment, controller) => {
+      if (controller.isReserved || controller.studyEntry) return this._takesNew(controller, assignment);
+      return !controller.userAssigned && !!assignment.studyUid && (!shown(assignment) || !!assignment.view);
+    };
     if (this.grid.layout === this._mainLayout()) {
       this._mainPanes().forEach((controller, i) => {
         if (!this.mainPlan[i] || !only(this.mainPlan[i], controller)) return;
@@ -703,6 +843,7 @@ class HangingController {
     this.finishing = null;
     this.unlaid = false;
     this.protocol = null;
+    for (const pane of [...(this._fallbacks || new Map()).keys()]) this._forgetFallback(pane);
     this.mainPlan = [];
     this.secondaryPlans = [];
     this.renderMenu();
@@ -759,6 +900,8 @@ class HangingController {
     if (this._closed || !entry || !entry.seriesList.length) return;
     let panes = this._mainPanes();
     if (!panes.length || panes.some((c) => c.studyEntry === entry)) return;
+    // A pane that waits for a series the protocol names: that is where the open study comes.
+    if (panes.some((c, i) => this.mainPlan[i] && this.mainPlan[i].waiting && this.mainPlan[i].study === "current" && c.isReserved && !c.userAssigned)) return;
     const own = panes.filter((c) => !c.userAssigned);
     let pane = own.find((c) => !c.studyEntry && !c.isReserved) || own[own.length - 1];
     if (!pane) {

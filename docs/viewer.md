@@ -695,6 +695,12 @@ What a reader sees while a study is arriving:
 - The documents window says the same of the study and of a document that isn't there.
 - Images and series that are added take their places; the image on screen, its window, its zoom and the measurements stay.
   Panes that the hanging protocol left empty are filled when their series comes.
+- A pane whose hanging protocol names its series (a modality, side, view, plane, body part or description) shows that series
+  and nothing else: while it isn't there it stays dark, and only once all of the study's series are known (listed, and each
+  with a header) does it take the protocol's fallback. Panes whose series is there show it at once. After 15 seconds of
+  waiting the study counts as complete; a series that comes after that still takes a pane that fell back, unless the
+  reader has clicked, scrolled or pressed a key there, or put something else in it. A pane kept for a prior says nothing of
+  how much of the open study has come.
 - All of it holds for the windows on [other screens](#more-than-one-screen) too, at the same moment.
 
 Nothing on an image, in a menu or in the status bar says that a picture is reduced or not yet in full quality, also for files from

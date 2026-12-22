@@ -32,6 +32,9 @@
  *                                    (src/viewer/study-arrival.js). instanceState: {state, error?,
  *                                    headed, local?}; headed false: what its metadata says isn't its current header;
  *                                    local: the viewer saved it, and the storage doesn't list it (yet)
+ *   seriesHeaded(studyUid)           optional (the storage source has it): {listing, headed, waiting} (Sets of series UIDs) or
+ *                                    null; whether every series of a study that is still arriving is known by its header
+ *                                    (HangingController's seriesKnown, viewer-main.js). Without it they all are
  *   contentOf(studyUid, sopUid)      optional (the storage source has it): what the host says of the instance's content, "" for
  *                                    nothing; a saved measurement keeps it with its mean (measurement-save.js)
  *   seriesContent(studyUid, seriesUid)  optional (the storage source has it): Map(sop -> what the host says of its content);

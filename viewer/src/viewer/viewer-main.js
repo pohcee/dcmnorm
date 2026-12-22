@@ -481,6 +481,16 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
       const state = typeof source.studyState === "function" ? source.studyState(uid) : null;
       return !!state && !state.done;
     },
+    // Every series of the study is listed, and of each the viewer has what its header says: the series that the source
+    // knows by a header are all in the study's metadata here (which a reload brings later).
+    seriesKnown: (uid) => {
+      const known = typeof source.seriesHeaded === "function" ? source.seriesHeaded(uid) : null;
+      if (!known) return true;
+      if (known.listing !== "complete" || known.waiting.size) return false;
+      const entry = studyStore.getEntry(uid);
+      const here = new Set(((entry && entry.metadata && entry.metadata.series) || []).map((series) => series.SeriesInstanceUID));
+      return [...known.headed].every((series) => here.has(series));
+    },
     onSave: () => DVHangingDialogs.openSave({
       store: hangingStore,
       controller: hangingController,
