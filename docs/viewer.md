@@ -185,7 +185,9 @@ source's events are not heard any more.
 
 What a reader sees when a study is opened is the viewer, at once with its bars, and black panes that get their first
 images together (host contract §8.1, feature `quiet-open`): never the start screen, a grey grid or text that comes and
-goes. A pane that waits longer than 400 ms has a thin moving line at its foot. The panes wait for each other 300 ms at
+goes. A pane that waits longer than 400 ms has a thin moving line at its foot, which once there stays 400 ms at least;
+the status row says "Opening the study..." only when that takes more than a second. Files of two patients bring up the
+patient chooser at once. The panes wait for each other 300 ms at
 most after the first could show its image, and 2.5 s in all; one that waits for a prior isn't waited for. The windows on
 other screens do the same, in the same frame. The page of the host is best dark from its first byte (`color-scheme:
 dark` and a dark background in the page itself).
@@ -265,7 +267,8 @@ await mount(element, { provider, station });
 session.windows.list();      // [{ screenId, state: "open" | "blank" | "closed" }], the "viewer" screens
 session.windows.closeAll();  // closes them; after session.close(), those that no later viewer has
 session.windows.focusAll();  // brings them up, the viewer's own window last
-// mount(element, { ..., windows: { linked: true } }): one set. Closing one closes all, bringing one up brings all;
+// mount(element, { ..., windows: { linked: true } }): one set. Closing one closes all, bringing one up from behind
+// another application brings all (moving between them brings none up);
 // session.on("windows-closed", ({ reason, screen }) => {}) tells the host (docs/viewer-host-contract.md section 7)
 ```
 

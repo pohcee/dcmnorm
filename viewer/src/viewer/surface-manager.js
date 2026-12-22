@@ -210,6 +210,7 @@ class SurfaceManager {
   static OPEN_MS = 2000; // for the host to open the windows, before the study is drawn without them
   static POLL_MS = 250;
   static RAISE_MS = 600; // the focus events of bringing the set up come within this
+  static MOVE_MS = 100; // a focus this soon after a window of the set lost it is a move inside the set
 
   // ---- pure ----
 
@@ -296,6 +297,7 @@ class SurfaceManager {
     this.linked = !!linked;
     this.onSetClosed = onSetClosed || (() => {});
     this._raising = 0; // until when (ms) a focus is this one's own bringing the set up, not the reader's
+    this._blurred = -Infinity; // when (ms) a window of the set last lost the focus
     this.primary = DVHostStation.MAIN;
     // { screen, id (the grid's), section, state, given, asLeft (both: _surface), window, handle, doc, lease, mirror,
     //   filled, hungLayout, attempt, flight, isUnanswered, loading, late, lateDoc, isOpener }
@@ -340,13 +342,16 @@ class SurfaceManager {
       if (event.persisted && !this._stopped) this._openAll().then(() => this._relay());
     };
     const onFocus = () => this._focused(window);
+    const onBlur = () => this._blur();
     window.addEventListener("pagehide", onPageHide);
     window.addEventListener("pageshow", onPageShow);
     window.addEventListener("focus", onFocus);
+    window.addEventListener("blur", onBlur);
     this._off.push(
       () => window.removeEventListener("pagehide", onPageHide),
       () => window.removeEventListener("pageshow", onPageShow),
       () => window.removeEventListener("focus", onFocus),
+      () => window.removeEventListener("blur", onBlur),
       DVDateFormat.onChange(() => this._showAll()),
     );
     if (DV.viewerConfig) this._off.push(DV.viewerConfig.onChange(() => DV.eachOne(this.surfaces, "the host's config", (s) => this._paint(s))));
@@ -1206,6 +1211,8 @@ class SurfaceManager {
   // reader clicked). The focus events this causes are not the reader's.
   focusAll(last = window) {
     this._raising = Date.now() + SurfaceManager.RAISE_MS;
+    // The host's own windows first: what the reader brought up comes last, and keeps the keyboard.
+    if (this.station && !this._yielded && this.surfaces.length) this.station.focus();
     const order = [...this.openWindows(), window].filter((w) => w !== last);
     order.push(last);
     for (const w of order) {
@@ -1215,28 +1222,37 @@ class SurfaceManager {
         // gone, or of another origin
       }
     }
-    if (this.station && !this._yielded && this.surfaces.length) this.station.focus();
   }
 
-  // A window of the set got the focus. Linked: the reader brought one up, and the others come with it; a focus that
-  // focusAll() caused, or one soon after, isn't one (no ping-pong between the windows). Nor is one during a drag of a
+  // A window of the set got the focus. Linked: the set came back from behind another application, and the others come
+  // with it. A move from one window of the set to another (a focus within MOVE_MS of a blur in the set) brings nothing
+  // up: the reader's screens are all in view, and each focus() would make a title bar blink. A focus that focusAll()
+  // caused, or one soon after, isn't the reader's (no ping-pong between the windows). Nor is one during a drag of a
   // series onto another screen: the windows stay as they are under the pointer until it is dropped.
   _focused(w) {
     if (!this.linked || this._stopped || Date.now() < this._raising) return;
+    if (Date.now() - this._blurred <= SurfaceManager.MOVE_MS) return;
     if (typeof DV.currentThumbnailDrag === "function" && DV.currentThumbnailDrag()) return;
     if (!this.openWindows().length) return;
     this.focusAll(w);
+  }
+
+  _blur() {
+    this._blurred = Date.now();
   }
 
   _listenFocus(surface) {
     const w = surface.window;
     if (!w || surface.focusOff) return;
     const onFocus = () => this._focused(w);
+    const onBlur = () => this._blur();
     try {
       w.addEventListener("focus", onFocus);
+      w.addEventListener("blur", onBlur);
       surface.focusOff = () => {
         try {
           w.removeEventListener("focus", onFocus);
+          w.removeEventListener("blur", onBlur);
         } catch {
           // gone
         }

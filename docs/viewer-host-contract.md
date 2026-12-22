@@ -117,8 +117,10 @@ session.features             // FEATURES of the package: see Versions
 - **`session.statusSlot()`** gives the host an element at the right end of the status bar's row, for its own controls (the
   next study, what is left to read ...) instead of a bar of its own below the viewer. The status bar is always one thin row
   (30 px), with either chrome, so the panes never change size as a status comes and goes. The slot is the same element for
-  the whole session, also after `openStudy`, and its content is the host's: the viewer neither styles nor reads it. On
-  other screens it is in a live copy of the row (§7). After `close()` it throws.
+  the whole session, also after `openStudy`, and its content is the host's: the viewer neither styles nor reads it, and
+  never empties it. **What in it is of the study that is left (its patient, accession, a "next" that names it) is the
+  host's to take away in `study-opening`**, as everything else it shows beside the viewer (§7, the next study); it is
+  shown in every window. On other screens it is in a live copy of the row (§7). After `close()` it throws.
 - The viewer fetches no study data of its own over a storage or a host source: the host reads the bytes (§3.4) and answers the
   source's requests, so headers and credentials of a session are the host's, in its own fetches.
 
@@ -545,7 +547,7 @@ interface HostStation {
 interface ViewerWindows {                        // session.windows
   list(): { screenId: string; state: "open" | "blank" | "closed" }[];
   closeAll(): void;
-  focusAll(): void;                              // the other screens' windows first, the owner's last
+  focusAll(): void;                              // the host's (station.focus), the other screens', the owner's last
 }
 session.on("windows-closed", ({ reason, screen }) => {});   // "reader" (screen: "Screen 2" ...) or "host" (closeAll())
 ```
@@ -553,9 +555,11 @@ session.on("windows-closed", ({ reason, screen }) => {});   // "reader" (screen:
 - **`mount({ windows: { linked: true } })`** makes the windows one set. The reader closing any surface closes the others
   (closing the owner already does, rule 5) and the bar doesn't say a screen was closed; the next study of the session opens
   them again. `windows-closed` tells the host, which closes its own companion windows, and the owner's page if it wants to.
-  A study that opens, and a window of the set that the reader brings up, bring the others up too (`focusAll`, with the one
-  the reader brought up last); the focusing that causes brings nothing up again, and neither does a window that gets the
-  focus while a series is dragged onto it from another window. Without it windows close one at a time,
+  A study that opens, and a window of the set that the reader brings up from behind another application, bring the others
+  up too (`focusAll`: the host's own windows through `station.focus()` first, the one the reader brought up last, so it
+  keeps the keyboard). The reader moving from one window of the set to another (a focus within 100 ms of another of its
+  windows losing it) brings nothing up; nor does the focusing `focusAll` causes, or a window that gets the focus while a
+  series is dragged onto it from another window. Without it windows close one at a time,
   with the bar, as before.
 - A screen is called "Screen 2", "Screen 3" ... by its place among the host's screens: a reader never sees the host's id of
   a screen or the name of its window. A window the browser blocked is named in the bar ("Screen 3 couldn't open: allow
@@ -575,8 +579,8 @@ The host places windows and remembers the station. The viewer decides what is in
    says which studies are (§3 `related`), and a pane whose study has another ID, birth date or name than the open one
    shows them; for files their Patient ID, its issuer and the birth date are compared.
 2. A surface blanks itself within 1 s when the owner is gone or shows another study.
-3. Changing the study blanks all surfaces and the viewer's own window, each seen on its screen (a frame drawn), **before**
-   anything of the next study is drawn in any window.
+3. Changing the study blanks all surfaces and the viewer's own window, each seen on its screen (a frame drawn; the viewer's
+   own window is waited for at most 1 s), **before** anything of the next study is drawn in any window.
 4. Every window that the viewer opens shows which patient it is: name, ID and date of birth, whatever the host's settings. The
    owner's own page always shows the name; a host whose `patientBar` (§9) leaves out the ID or the date of birth shows them
    itself, beside the viewer.
@@ -677,7 +681,12 @@ step, the same in every window:
 - The start screen is never shown; it is there only when the reader is to choose files, or to say that the study could not
   be opened. The viewer's element is its dark background from its first frame, and then the viewer with its bars.
 - A pane is black while it waits, as it is behind an image: no grey grid, no text and no image yet. A pane that waits
-  longer than 400 ms gets a thin moving line at its foot; nothing that comes and goes again within that time is shown.
+  longer than 400 ms gets a thin moving line at its foot, fading in over 300 ms; once there it stays 400 ms at least,
+  fading out over the images' foot if they come sooner. A cover on another screen says what it waits for only after 1 s.
+- The status row says nothing of the open unless it is still going after 1 s ("Opening the study..."). Nothing that
+  comes and goes again within an open is shown.
+- What needs the reader is shown at once: a host's files of more than one patient bring up the patient chooser, on the
+  start screen, and the chosen patient's study opens as above.
 - The panes of an opening come together, in one frame in every window: once every pane that is to show something shows it
   or says why it can't; at the latest 300 ms after the first of them could, then with what there is, and the others as they
   come; and 2.5 s after the panes were laid out whatever happens. A pane that waits for a prior isn't waited for; a window on

@@ -737,13 +737,27 @@ class ViewportGrid {
   // (DV.RevealGate, load-events.js): what a pane says and draws is there, hidden, and comes in one frame.
   veil() {
     this.veiled = true;
-    for (const surface of this.surfaces.values()) surface.container.addClass("dv-veiled");
+    this._veiledAt = performance.now();
+    for (const surface of this.surfaces.values()) surface.container.removeClass("dv-lingering").addClass("dv-veiled");
   }
 
   unveil() {
     if (!this.veiled) return;
     this.veiled = false;
-    for (const surface of this.surfaces.values()) surface.container.removeClass("dv-veiled");
+    // The panes' line (app/css/viewer.css) comes at LINE_MS: one that is there stays LINE_MS at least, fading out.
+    const LINE_MS = 400;
+    const lined = performance.now() - this._veiledAt - LINE_MS;
+    const linger = lined > 100 && lined < LINE_MS;
+    for (const surface of this.surfaces.values()) {
+      surface.container.removeClass("dv-veiled");
+      if (linger) surface.container.addClass("dv-lingering");
+    }
+    if (linger) {
+      clearTimeout(this._lingering);
+      this._lingering = setTimeout(() => {
+        for (const surface of this.surfaces.values()) surface.container.removeClass("dv-lingering");
+      }, LINE_MS);
+    }
     if (this.onPanePainted) this.onPanePainted(null); // what is on the screen now: the panes as they are
   }
 

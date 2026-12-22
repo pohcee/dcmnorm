@@ -429,7 +429,18 @@
     // another session's screen, or none.
     var closed = false;
     function setStatus(text) {
+      clearTimeout(readingTimer);
       if (!closed && typeof opts.setStatus === "function") opts.setStatus(text);
+    }
+    // A host's open says nothing of itself unless it is still going after READING_MS (quiet-open): a text that came and
+    // went again would be a flash. setStatus() of anything else, opened() and fail() take the timer back.
+    var READING_MS = 1000;
+    var readingTimer = 0;
+    function sayLater(text) {
+      clearTimeout(readingTimer);
+      readingTimer = setTimeout(function () {
+        if (!closed && typeof opts.setStatus === "function") opts.setStatus(text);
+      }, READING_MS);
     }
     var settled = false;
     var rejectOpened = null;
@@ -514,6 +525,8 @@
           });
           list.appendChild(button);
         });
+        // The reader's choice: the start screen, a host's open or not (quiet-open is for what needs nobody).
+        show("local-start", true);
         show("local-start-choose", false);
         show("local-start-progress", false);
         show("local-patient-chooser", true);
@@ -556,7 +569,8 @@
         var progress = $id("local-start-progress-text");
         var reading = input.source ? "Opening the study..." : "Reading the files...";
         progress.textContent = reading;
-        setStatus(reading);
+        if (hosted) sayLater(reading);
+        else setStatus(reading);
         var source;
         try {
           if (input.source) {

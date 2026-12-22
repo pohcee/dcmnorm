@@ -1700,14 +1700,18 @@ body {
 
 /* quiet-open (DV.RevealGate, load-events.js): while an open's panes are veiled each is its black background only;
    what it says and draws is there, hidden, and comes in one frame with the others. A pane that takes a while shows a
-   thin line at its foot, never before 400 ms, so a quick open shows no line at all. */
+   thin line at its foot: never before 400 ms, and fading in over 300 ms, so an open that ends near 400 ms shows
+   next to nothing of it. Once it is there it stays 400 ms at least (dv-lingering, ViewportGrid.unveil), over the
+   images' foot if they come sooner. */
 .dv-veiled .viewport-area > * {
   visibility: hidden !important;
 }
 
-.dv-veiled .viewport-area::after {
+.dv-veiled .viewport-area::after,
+.dv-lingering .viewport-area::after {
   content: "";
   position: absolute;
+  z-index: 5;
   left: 0;
   bottom: 0;
   width: 30%;
@@ -1715,22 +1719,36 @@ body {
   background: rgba(150, 170, 190, 0.45);
   opacity: 0;
   pointer-events: none;
-  animation: dv-pane-wait 1.6s ease-in-out 400ms infinite;
+}
+
+.dv-veiled .viewport-area::after {
+  animation: dv-pane-show 300ms linear 400ms forwards, dv-pane-wait 1.6s ease-in-out 400ms infinite;
+}
+
+/* Once there, it stays a moment after the images came: at the pane's foot, fading out. */
+.dv-lingering .viewport-area::after {
+  opacity: 1;
+  animation: dv-pane-show 400ms linear reverse forwards;
+}
+
+@keyframes dv-pane-show {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 @keyframes dv-pane-wait {
-  0% { opacity: 1; transform: translateX(-100%); }
-  100% { opacity: 1; transform: translateX(340%); }
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(340%); }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .dv-veiled .viewport-area::after {
+  .dv-veiled .viewport-area::after,
+  .dv-lingering .viewport-area::after {
     width: 100%;
-    animation: dv-pane-wait-still 0s linear 400ms forwards;
   }
 
-  @keyframes dv-pane-wait-still {
-    to { opacity: 1; }
+  .dv-veiled .viewport-area::after {
+    animation: dv-pane-show 300ms linear 400ms forwards;
   }
 }
 
@@ -3124,13 +3142,14 @@ body.surface-page {
   justify-content: center;
   color: var(--text-muted);
   font-size: 16px;
-  /* What it says comes only when it stays (quiet-open): a cover of a moment, between two studies, is black. */
-  animation: dv-cover-say 0s 400ms both;
+  /* What it says comes only when it stays (quiet-open): after 1 s, fading in, so that a cover of a moment, between two
+     studies, is black. */
+  animation: dv-cover-say 300ms linear 1s both;
 }
 
 @keyframes dv-cover-say {
-  from { visibility: hidden; }
-  to { visibility: visible; }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 .viewer-statusbar {

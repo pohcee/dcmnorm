@@ -10,7 +10,7 @@ export const RULES = Object.freeze({
   changed: ["3.2", "current state of each one that changed"],
   keeps: ["3.2", "Applying changes MUST keep what the reader is doing: pane contents, scroll position, window, zoom, measurements."],
   revoked: ["3.2", "On `revoked` the viewer MUST clear every window at once"],
-  changing: ["7", "Changing the study blanks all surfaces and the viewer's own window, each seen on its screen (a frame drawn), **before** anything of the next study is drawn in any window."],
+  changing: ["7", "Changing the study blanks all surfaces and the viewer's own window, each seen on its screen (a frame drawn; the viewer's own window is waited for at most 1 s), **before** anything of the next study is drawn in any window."],
   leftStudy: ["7", "It MUST release the previous study's handles, textures and workers' memory, and obey rule 3."],
   told: ["3.2", "After `revoked` every open handle of that study has been told"],
   refused: ["3.2", "`open` then refuses the study until the person may see it again: with `DV_ACCESS_DENIED`, or with `DV_STUDY_NOT_FOUND` where the host has deleted it."],

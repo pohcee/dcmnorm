@@ -73,10 +73,17 @@ test("focusAll: the other screens first, the viewer's own window last; a focus o
       };
       note(window, "main");
       for (const [id, w] of Object.entries(window.__station.windows)) note(w, id);
+      const host = window.__station.host;
+      const own = host.focus;
+      host.focus = () => {
+        window.__order.push("host");
+        own();
+      };
     });
   await spy();
   await page.evaluate(() => window.__host.session.windows.focusAll());
-  expect(await page.evaluate(() => window.__order)).toEqual(["2", "3", "main"]);
+  // The host's own windows first: they never take the keyboard from the viewer's.
+  expect(await page.evaluate(() => window.__order)).toEqual(["host", "2", "3", "main"]);
 
   // The reader brings screen 3 up: the others come with it, and it is focused last. What that focusing causes brings
   // nothing up again.
@@ -86,7 +93,44 @@ test("focusAll: the other screens first, the viewer's own window last; a focus o
     window.__station.windows["3"].dispatchEvent(new Event("focus"));
   });
   await page.waitForTimeout(700);
-  expect(await page.evaluate(() => window.__order)).toEqual(["2", "main", "3"]);
+  expect(await page.evaluate(() => window.__order)).toEqual(["host", "2", "main", "3"]);
+  await page.evaluate(() => window.__host.session.close());
+});
+
+test("linked: the reader moving from one screen to another brings no window up, and the clicked one keeps the focus", async ({ page, context }) => {
+  await openSet(page, context);
+  const three = await surfacePage(context, "3");
+  await showsImage(three);
+  await page.waitForTimeout(700); // past the set's own raise when it opened
+  await page.evaluate(() => {
+    window.__order = [];
+    const note = (w, name) => {
+      const own = w.focus.bind(w);
+      w.focus = () => {
+        window.__order.push(name);
+        own();
+      };
+    };
+    note(window, "main");
+    for (const [id, w] of Object.entries(window.__station.windows)) note(w, id);
+    window.__station.host.focus = () => window.__order.push("host");
+  });
+  // main -> 3 -> 2 -> main, each a blur in the set and the focus of another of its windows at once.
+  const move = (from, to) =>
+    page.evaluate(([a, b]) => {
+      const of = (id) => (id === "main" ? window : window.__station.windows[id]);
+      of(a).dispatchEvent(new Event("blur"));
+      of(b).dispatchEvent(new Event("focus"));
+    }, [from, to]);
+  await move("main", "3");
+  await move("3", "2");
+  await move("2", "main");
+  await page.waitForTimeout(300);
+  expect(await page.evaluate(() => window.__order)).toEqual([]);
+  // Back from another application (no blur in the set just before): the set comes up, the clicked window last.
+  await page.waitForTimeout(200);
+  await page.evaluate(() => window.__station.windows["2"].dispatchEvent(new Event("focus")));
+  expect(await page.evaluate(() => window.__order)).toEqual(["host", "3", "main", "2"]);
   await page.evaluate(() => window.__host.session.close());
 });
 

@@ -3,6 +3,7 @@ const path = require("node:path");
 const { test, expect } = require("./fixtures");
 const { storagePage } = require("./storage-page");
 const { addStation, surfacePage } = require("./station");
+const { hostPage, expectImage } = require("./host-page");
 
 // quiet-open (docs/viewer-host-contract.md section 8): a study that a host opens comes on the screen without a sequence
 // of other screens. The viewer is there at once with its chrome, never the start screen; its panes are black (no grey
@@ -28,6 +29,8 @@ async function recordFrames(context) {
         what: "viewer",
         background: getComputedStyle(root).backgroundColor,
         start: vis(document.querySelector("#local-start")),
+        // The status row's text (the page's, or its copy in a window on another screen).
+        status: [...document.querySelectorAll(".status-text")].filter(vis).map((el) => el.innerText.trim()).join(" "),
         // A grid without a pane in it, and its colour: the gaps' grey, seen whole, is a grey screen.
         bare: [...document.querySelectorAll(".viewport-grid")].filter((g) => vis(g) && !g.querySelector(".viewport-pane")).map((g) => getComputedStyle(g).backgroundColor),
         panes: panes.length,
@@ -105,6 +108,9 @@ function broken(frames, panes) {
     if (f.areas.some((colour) => colour !== "rgb(0, 0, 0)")) out.push(`a pane was ${f.areas.join("/")}`);
     if (f.words && f.images < panes) out.push(`text in ${f.words} pane(s) with ${f.images} of ${panes} images`);
   }
+  // A status text that comes and goes again during the open is a flash: what is said stays.
+  const said = seen.map((f) => f.status);
+  for (const [i, text] of said.entries()) if (text && said.slice(i).some((later) => later !== text)) out.push(`the status said "${text}", then "${said.slice(i).find((later) => later !== text)}"`);
   // The images come in one frame: from none to all of them, never some.
   if (seen.some((f) => f.images !== 0 && f.images !== panes)) out.push(`the images came one by one: ${seen.map((f) => f.images).join(" ")}`);
   return [...new Set(out)];
@@ -185,5 +191,24 @@ test.describe("quiet open", () => {
     await page.evaluate(() => window.__s.arrive(window.__s.made.objects.map((o) => o.sop)));
     await expect.poll(() => both(page)).toBe(true);
     await page.evaluate(() => window.__s.session.close());
+  });
+
+  test("a host's files of two patients: the reader's choice is asked for, on the start screen, and the chosen one opens", async ({ page }) => {
+    test.skip(!!process.env.DV_UITEST_SITE, "src/core is not a part of a built site");
+    await hostPage(page);
+    await page.evaluate(() => {
+      window.__host.mount({ patient: "AB" });
+    });
+    const chooser = page.locator("#viewer #local-patient-chooser");
+    await expect(chooser).toBeVisible({ timeout: 30000 });
+    await expect(page.locator("#viewer #local-start-progress")).toBeHidden();
+    const patients = chooser.locator(".local-patient");
+    await expect(patients).toHaveCount(2);
+    await patients.filter({ hasText: "SYNTHETIC, BRAVO" }).click();
+    await expect(page.locator("#viewer #local-start")).toBeHidden();
+    await expectImage(page);
+    await expect(page.locator("#viewer #patient-info-meta")).toContainText("SYNTHETIC^BRAVO");
+    expect(await page.evaluate(() => window.__host.session.opened.then((o) => !!o.studyUid))).toBe(true);
+    await page.evaluate(() => window.__host.session.close());
   });
 });
