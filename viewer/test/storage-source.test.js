@@ -1089,3 +1089,31 @@ test("until something of the study was made ready to show, what arrives is told 
   await K.tick(200);
   assert.equal(told(stack[1].sop), false, "gathered, as before");
 });
+
+// ---- what a hanging protocol needs first ------------------------------------------------------------------------------------
+
+test("headers are asked for one of each series first, and the study's series are known once each has one", async () => {
+  const { storage, study, studyUid, stack, multiframe, single } = K.listedStudy(1, { header: false, listing: "partial" });
+  const asked = [];
+  const opening = storage.open;
+  storage.open = async (...args) => {
+    const handle = await opening(...args);
+    const headers = handle.headers.bind(handle);
+    handle.headers = (sops) => {
+      asked.push([...sops]);
+      return headers(sops);
+    };
+    return handle;
+  };
+  const source = openSource(storage, studyUid);
+  await source.ready;
+  const known = () => source.seriesHeaded(studyUid);
+  assert.deepEqual([known().listing, known().headed.size, known().waiting.size], ["partial", 0, 3]);
+  // Every header is there at once, the study's last series listed first.
+  study.listed();
+  for (const object of [...stack, multiframe, single].reverse()) study.header(object.sop);
+  await K.until(async () => sops(await K.metadata(source, studyUid)).length === stack.length + 2);
+  const first = asked[0].slice(0, 3);
+  assert.deepEqual(new Set(first.map((sop) => [...stack, multiframe, single].find((o) => o.sop === sop).series)).size, 3, `one of each series first: ${asked[0].join(" ")}`);
+  assert.deepEqual([known().listing, known().headed.size, known().waiting.size], ["complete", 3, 0]);
+});

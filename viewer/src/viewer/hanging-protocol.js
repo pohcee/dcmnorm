@@ -1003,6 +1003,21 @@ function hpPickLikeSeries(ctx, reference, referencePlane, referenceMatched = fal
   return assignment;
 }
 
+// Whether a pane's selector names something of a series (what its header says): such a pane is for a series of its own, and
+// without a match it waits while more of the study's series may come.
+const HP_NAMING_KEYS = ["modality", "bodyPart", "plane", "laterality", "viewPosition"];
+function hpNamesSeries(pane) {
+  return HP_NAMING_KEYS.some((key) => pane[key] != null && String(pane[key]) !== "") || (Array.isArray(pane.descriptions) && pane.descriptions.length > 0);
+}
+
+// Whether the study has an unused diagnostic series of the reference's modality and view: what a prior pane that follows it
+// is for.
+function hpHasLike(ctx, reference) {
+  if (!reference) return true;
+  const modality = hpText(reference.modality).toUpperCase();
+  return ctx.diagnostic.some((index) => !ctx.used.has(index) && hpText(ctx.list[index].modality).toUpperCase() === modality && hpSameView(ctx.list[index], reference));
+}
+
 const hpMatched = (assignment) => {
   if (assignment) assignment.matched = true;
   return assignment;
@@ -1022,7 +1037,7 @@ function hpEffectivePanes(protocol, paneCount, priorsLast) {
 // search runs, or null when no relevant prior exists. paneCount defaults to the protocol's own panes. A station's protocol
 // comes from fitToStation, and its paneCount is that protocol's panes.
 // -> an array of length paneCount of { study: "current"|"prior", studyUid, seriesIndex, view?, matched?, display? } |
-// { pending: true } | { empty: true }. matched: the series is the one the pane's selector asked for (for a prior pane
+// { pending: true } | { waiting: true, study } | { empty: true }. matched: the series is the one the pane's selector asked for (for a prior pane
 // following another, the same view as there); a fallback is not. display: the pane's display rules (its own or inherited,
 // paneDisplay), only on a matched assignment: a rule never flips an image it was not written for.
 //
@@ -1045,7 +1060,16 @@ function hpEffectivePanes(protocol, paneCount, priorsLast) {
 //     filled the primary window from the front and secondary screens from the back before it laid panes out by screen). fitToStation places
 //     panes by screen instead; kept for compatibility.
 //   activeSeriesIndex: the series a pane marked `active` shows (Compare to prior); without it, that pane ranks as usual.
-function planHanging({ protocol, current, prior, paneCount, priorsLast = false, activeSeriesIndex = null }) {
+//   complete: { current, prior }, whether all of each study's series are known (a study that is still arriving may have
+//     more to come). Given, a pane that names its series (a modality, laterality, view, plane, body part or description)
+//     and finds no match in a study that isn't complete is { waiting: true }: it takes no other series meanwhile, nor
+//     does a pane that follows it (sameAsPane), nor a prior pane following a current one while the prior has no series
+//     of that modality and view. Once the study is complete such a pane falls back as above, and its assignment has
+//     `fallback: true`. Without it every study counts as complete and nothing is marked.
+function planHanging({ protocol, current, prior, paneCount, priorsLast = false, activeSeriesIndex = null, complete = null }) {
+  const marking = !!complete;
+  const currentComplete = !complete || complete.current !== false;
+  const priorComplete = !complete || complete.prior !== false;
   const count = paneCount != null ? Math.max(0, Number(paneCount) || 0) : ((protocol && protocol.panes) || []).length;
   const cur = hpPlanContext(current, "current");
   const hasPriorStudy = !!(prior && typeof prior === "object" && (prior.seriesList || []).length > 0);
@@ -1064,19 +1088,23 @@ function planHanging({ protocol, current, prior, paneCount, priorsLast = false, 
       slot.assignment = hpMatched(hpTake(cur, activeSeriesIndex));
     } else if (typeof pane.sameAsPane !== "number") {
       slot.assignment = hpMatched(hpPickBySelector(cur, pane));
+      if (!slot.assignment && !currentComplete && hpNamesSeries(pane)) slot.waiting = true;
     }
   }
   for (const slot of currentSlots) {
     const reference = typeof slot.pane.sameAsPane === "number" ? byProtoIndex.get(slot.pane.sameAsPane) : null;
     if (reference && reference.assignment && reference.assignment.view) {
       slot.assignment = hpMatched(hpTake(cur, reference.assignment.seriesIndex));
+    } else if (reference && reference.waiting) {
+      slot.waiting = true;
     }
   }
   // Current panes that matched nothing, then panes beyond the protocol's.
   for (const slot of currentSlots) {
-    if (slot.assignment) continue;
+    if (slot.assignment || slot.waiting) continue;
     const index = hpNextUnused(cur, cur.diagnostic);
     slot.assignment = index == null ? null : hpTake(cur, index);
+    if (slot.assignment && marking && hpNamesSeries(slot.pane)) slot.assignment.fallback = true;
   }
   for (const slot of extraSlots) {
     const index = hpNextUnused(cur, cur.ranked);
@@ -1088,14 +1116,16 @@ function planHanging({ protocol, current, prior, paneCount, priorsLast = false, 
     extras.push({ assignment: index == null ? null : hpTake(cur, index) });
   }
   const openSlots = [...currentSlots, ...extraSlots, ...extras];
-  if (openSlots.length && !openSlots.some((slot) => slot.assignment) && cur.ranked.length) {
+  if (openSlots.length && !openSlots.some((slot) => slot.assignment) && !slots.some((slot) => slot.waiting) && cur.ranked.length) {
     openSlots[0].assignment = hpTake(cur, cur.ranked[0]);
   }
 
   // Prior panes: their own selectors first, as for the current panes (a missing prior RCC must not take the LCC).
   if (hasPriorStudy) {
     for (const slot of priorSlots) {
-      if (typeof slot.pane.sameAsPane !== "number") slot.assignment = hpMatched(hpPickBySelector(pri, slot.pane));
+      if (typeof slot.pane.sameAsPane === "number") continue;
+      slot.assignment = hpMatched(hpPickBySelector(pri, slot.pane));
+      if (!slot.assignment && !priorComplete && hpNamesSeries(slot.pane)) slot.waiting = true;
     }
   }
   for (const slot of priorSlots) {
@@ -1103,24 +1133,34 @@ function planHanging({ protocol, current, prior, paneCount, priorsLast = false, 
       slot.assignment = { pending: true };
       continue;
     }
+    if (slot.waiting) continue;
     if (hasPriorStudy && !slot.assignment) {
       const pane = slot.pane;
       if (typeof pane.sameAsPane === "number") {
         const reference = byProtoIndex.get(pane.sameAsPane);
         const followed = reference && reference.assignment && reference.assignment.study === "current" ? reference.assignment : null;
+        const like = followed ? hpHasLike(pri, cur.list[followed.seriesIndex]) : true;
+        if ((reference && reference.waiting) || (!like && !priorComplete)) {
+          slot.waiting = true;
+          continue;
+        }
         slot.assignment = followed
           ? hpPickLikeSeries(pri, cur.list[followed.seriesIndex], cur.info[followed.seriesIndex].plane, followed.matched === true)
           : hpPickLikeSeries(pri, null);
+        if (slot.assignment && marking && !like) slot.assignment.fallback = true;
       } else {
         slot.assignment = hpPickLikeSeries(pri, null);
+        if (slot.assignment && marking && hpNamesSeries(pane)) slot.assignment.fallback = true;
       }
     }
     if (!slot.assignment) {
       const index = hpNextUnused(cur, cur.diagnostic);
       slot.assignment = index == null ? null : hpTake(cur, index);
+      // A series of the open study where the prior's is to go: one of the prior that comes later is better.
+      if (slot.assignment && marking) slot.assignment.fallback = true;
     }
   }
-  if (slots.length && !slots.some((slot) => slot.assignment) && !extras.some((slot) => slot.assignment) && cur.ranked.length) {
+  if (slots.length && !slots.some((slot) => slot.assignment || slot.waiting) && !extras.some((slot) => slot.assignment) && cur.ranked.length) {
     slots[0].assignment = hpTake(cur, cur.ranked[0]);
   }
   for (const slot of slots) {
@@ -1138,7 +1178,7 @@ function planHanging({ protocol, current, prior, paneCount, priorsLast = false, 
     if (index != null) a.fuse = { seriesIndex: index };
   }
 
-  const out = [...slots, ...extras].map((slot) => slot.assignment || { empty: true });
+  const out = [...slots, ...extras].map((slot) => slot.assignment || (slot.waiting ? { waiting: true, study: slot.pane.study === "prior" ? "prior" : "current" } : { empty: true }));
   if (!priorsLast) return out;
   // Series first, so the front (the primary window) gets the same answer however the prior turns out.
   const isPriorAssignment = (assignment) => assignment.pending === true || assignment.study === "prior";
@@ -1150,9 +1190,9 @@ function planHanging({ protocol, current, prior, paneCount, priorsLast = false, 
 // is fitToStation's answer, sections[i] the assignments of screen i's cells. The viewer (HangingController) and
 // planOpen (src/hanging/plan-open.js) both hang by this.
 // prior: planHanging's, or a function of the fitted protocol that gives it: whether a prior is needed depends on the fit.
-// currentOnMain: fitToStation's.
+// currentOnMain: fitToStation's. complete: planHanging's.
 function planSections({
-  protocol, sectionCount = 1, maxPanes, current, prior, activeSeriesIndex = null, currentOnMain = false,
+  protocol, sectionCount = 1, maxPanes, current, prior, activeSeriesIndex = null, currentOnMain = false, complete = null,
 }) {
   const fit = fitToStation({ protocol, sectionCount, maxPanes, currentOnMain });
   const plan = planHanging({
@@ -1161,6 +1201,7 @@ function planSections({
     prior: typeof prior === "function" ? prior(fit.protocol) : prior,
     paneCount: fit.protocol.panes.length,
     activeSeriesIndex,
+    complete,
   });
   return { fit, sections: sectionAssignments(fit, plan) };
 }

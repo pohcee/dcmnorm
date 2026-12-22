@@ -273,8 +273,10 @@ class StudyArrival {
     pane._sayAlert();
   }
 
-  // Of a pane: its series where that isn't all here, else its study. An empty pane speaks for the opened study.
+  // Of a pane: its series where that isn't all here, else its study. An empty pane speaks for the opened study; one that is
+  // kept for something still to come (a prior, a series that a protocol names) says nothing of it.
   paneText(pane) {
+    if (!pane.studyEntry && pane.isReserved) return null;
     const uid = pane.studyEntry ? pane.studyEntry.studyInstanceUID : this.studyUid;
     return this.seriesText(uid, pane.selectedSeries) || arrivalText("Study", this.stateOf(uid));
   }

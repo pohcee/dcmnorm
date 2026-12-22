@@ -292,6 +292,9 @@ interface StudyChanges {
 Standard DICOM JSON (PS3.18 F.2), one object per instance, without Pixel Data. The viewer turns it into whatever it uses
 internally; the host does no conversion.
 
+- `headers(sops)` is asked for one instance of each series first, then the rest: what a series is (its modality, side, view,
+  description) is in any of its headers, and the hanging protocol waits for the series it names. A host SHOULD answer in
+  the order asked. Until every instance is listed and each series has a header, a pane whose series isn't there yet waits.
 - An element given as `{vr}` alone, or with a `BulkDataURI`, was **left out, not empty** (binary values over about 1 KB: palette
   and other LUTs, overlays, ICC profiles). The viewer reads it from the file when it needs it. It MUST NOT fetch the URI.
 - **When header and file disagree**, the header wins for patient, visit, study, request, series, equipment and clinical
