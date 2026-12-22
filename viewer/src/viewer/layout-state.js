@@ -272,7 +272,7 @@ class LayoutState {
       const list = entry.seriesList;
       const index = DV.findSeriesIndexForInstance(list, String(wanted.series), wanted.sop ? String(wanted.sop) : null);
       if (index < 0 && this._mayCome(entry, wanted.series)) {
-        controller.showReserved("Waiting for the series");
+        controller.showReserved("Waiting for the series", { waits: true });
         controller.userAssigned = true;
         this._later.set(controller, { wanted, generation: this._hanging });
         return;

@@ -627,8 +627,10 @@ class ViewportController {
     // Whether the reader put this pane's series here (a drop or a thumbnail click, set by
     // ViewportGrid.activateSeriesInPane as soon as they ask), as opposed to a hanging protocol.
     this.userAssigned = false;
-    // The message of a pane reserved by showReserved(), else null.
+    // The message of a pane reserved by showReserved(), else null; whether that is only waiting (quiet-open: the pane is
+    // black with its line, and says it only after a while), not why something can't be shown.
     this._reservedMessage = null;
+    this.reservedWaits = false;
 
     this.studyEntry = null;
     this.seriesIndex = -1;
@@ -1036,7 +1038,7 @@ class ViewportController {
     const failure = shown(".hud-failure") ? this.$root.find(".hud-failure-text").text().trim() : "";
     // Each part a sentence: a host's reason may begin in lower case.
     const sentence = (line) => line.charAt(0).toUpperCase() + line.slice(1);
-    const lines = [...new Set([note, shown(".hud-arrival"), failure].filter(Boolean).map(sentence))];
+    const lines = [...new Set([note, failure].filter(Boolean).map(sentence))];
     const again = !this.$root.find(".viewer-again").prop("hidden") || (!!failure && !this.$root.find(".hud-again").prop("hidden"));
     const isFailed = (!!note && this.$root.find(".viewer-not-here").attr("data-state") === "failed") || !!failure;
     const said = lines.map((line) => line.replace(/\.$/, "")).join(". ");
@@ -1348,7 +1350,9 @@ class ViewportController {
   // Holds this pane for a series still to come (a hanging protocol's prior, "Looking for prior..."): no series,
   // the message in the pane's placeholder. Whatever the pane showed is gone, and it no longer counts as the reader's.
   // Any loadStudySeries ends it. Work still in flight for a previous series sees it is no longer selected and stops.
-  showReserved(message) {
+  // waits: the message only says that something is still to come (DV.RevealGate keeps such a pane black with its line for a
+  // while); without it only an empty message does.
+  showReserved(message, { waits } = {}) {
     if (this.destroyed) return;
     const hadSeries = !!this.studyEntry;
     if (this._fusion) this._fusion.onBaseSeriesChanged();
@@ -1369,6 +1373,7 @@ class ViewportController {
     this.clearViewport({ resetImageCache: false });
     this.userAssigned = false;
     this._reservedMessage = String(message == null ? "" : message);
+    this.reservedWaits = waits === undefined ? this._reservedMessage === "" : !!waits;
     this.$root.find(".viewer-placeholder").text(this._reservedMessage).show();
     if (hadSeries) this.onSelectionChanged();
   }
@@ -1376,6 +1381,7 @@ class ViewportController {
   clearReserved() {
     if (this._reservedMessage == null) return;
     this._reservedMessage = null;
+    this.reservedWaits = false;
     this._showDropHint();
   }
 

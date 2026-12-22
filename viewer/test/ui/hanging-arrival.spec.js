@@ -1,5 +1,6 @@
 const { test, expect } = require("./fixtures");
 const { storagePage } = require("./storage-page");
+const { samplePanes, paneChurn, shortly, lineAfter } = require("./pane-samples");
 
 // A screening study with tomosynthesis and its prior, from a host's storage that lists every instance at once and has their
 // headers (and bytes) a few at a time, the series that the protocol names last. Every pane is looked at every 20 ms from the
@@ -81,8 +82,8 @@ async function openWatched(page) {
           s.knownThen = s.knownThen || [[], [], [], []];
           s.knownThen[i].push(entry ? entry.seriesList.length : 0);
         }
-        const label = pane.$root && pane.$root.find(".hud-arrival");
-        if (pane.isReserved && label && label.length && !label.prop("hidden") && label.text()) s.said.add(`${i}: ${label.text()}`);
+        const label = pane.$root && pane.$root.find(".pane-arrival");
+        if (pane.isReserved && label && label.length && !label.prop("hidden")) s.said.add(`${i}: ${label.attr("title")}`);
       });
     }, 20);
     await s.open({ plugins: { protocolStore: s.store } });
@@ -91,7 +92,8 @@ async function openWatched(page) {
 
 for (const [rate, relatedAfter] of [[1, 400], [4, 400], [1, 3000]]) {
   const how = [rate > 1 ? `at a CPU ${rate} times slower` : "", relatedAfter > 1000 ? "the prior found after the open study is hung" : ""].filter(Boolean).join(", ");
-  test(`headers that come a few at a time: every pane only ever shows its protocol's series${how ? `, ${how}` : ""}`, async ({ page }) => {
+  test(`headers that come a few at a time: every pane only ever shows its protocol's series${how ? `, ${how}` : ""}`, async ({ page, context }) => {
+    const samples = await samplePanes(context);
     if (rate > 1) {
       const cdp = await page.context().newCDPSession(page);
       await cdp.send("Emulation.setCPUThrottlingRate", { rate });
@@ -109,6 +111,12 @@ for (const [rate, relatedAfter] of [[1, 400], [4, 400], [1, 3000]]) {
     });
     expect(seen).toEqual(wanted.map((series) => [series]));
     expect(said).toEqual([]);
+    // Every pane, the prior's too, is black with its line until its image, and says nothing of what it waits for; the status
+    // row says one thing while the study comes.
+    await expect.poll(() => page.evaluate(() => [0, 1, 2, 3].every((n) => window.__s.level(n) !== null)), { timeout: 20000 }).toBe(true);
+    await expect.poll(() => page.evaluate(() => [window.__s.current, window.__s.prior].every((study) => window.DV.studySource.studyState(study.studyUid).done)), { timeout: 20000 }).toBe(true);
+    await page.waitForTimeout(500);
+    expect(paneChurn(samples, { lineFrom: lineAfter(rate) }), shortly(samples)).toEqual([]);
     await page.evaluate(() => window.__s.session.close());
   });
 }
@@ -134,5 +142,51 @@ test("the series that a pane is for isn't in the study: the pane stays dark unti
   });
   expect(seen.length).toBe(1);
   expect(knownThen).toEqual([all]);
+  await page.evaluate(() => window.__s.session.close());
+});
+
+// A prior that takes long, and one that can't be shown: the panes kept for it are black with their line, and say nothing,
+// for 10 s; then one message, which stays. What the host refuses is said at once.
+test("a prior that doesn't come: its panes are black with their line for 10 s, then say so once, and the message stays", async ({ page, context }) => {
+  test.setTimeout(60000);
+  const samples = await samplePanes(context);
+  await setUp(page);
+  await page.evaluate(async () => {
+    const s = window.__s;
+    s.current.feed();
+    await s.open({ plugins: { protocolStore: s.store } });
+  });
+  await expect.poll(() => page.evaluate(() => [2, 3].every((n) => window.__s.level(n) !== null)), { timeout: 20000 }).toBe(true);
+  await page.waitForTimeout(12500);
+  const host = samples.filter((s) => s.window === "host" && s.panes.length === 4).sort((a, b) => a.t - b.t);
+  const from = host[0].t;
+  const early = host.filter((s) => s.t < from + 9500);
+  const late = host.filter((s) => s.t > from + 10600);
+  for (const n of [0, 1]) {
+    expect(early.filter((s) => s.panes[n].words).map((s) => s.panes[n].words), shortly(samples)).toEqual([]);
+    expect(early.filter((s) => s.t > from + lineAfter() && s.panes[n].line <= 0.9).length, shortly(samples)).toBe(0);
+    expect([...new Set(late.map((s) => s.panes[n].words))]).toEqual(["The prior study has not arrived yet"]);
+  }
+  // The open study's panes, all along: nothing said.
+  expect(paneChurn(samples, { lines: false }).filter((said) => /pane [23]/.test(said))).toEqual([]);
+  await page.evaluate(() => window.__s.session.close());
+});
+
+test("a prior that the host refuses: its panes say so at once", async ({ page, context }) => {
+  const samples = await samplePanes(context);
+  await setUp(page);
+  await page.evaluate(async () => {
+    const s = window.__s;
+    s.current.feed();
+    s.prior.handle.before = async (call) => {
+      if (call === "open") throw Object.assign(new Error("you may not see this study"), { code: "DV_ACCESS_DENIED" });
+    };
+    await s.open({ plugins: { protocolStore: s.store } });
+  });
+  await expect.poll(() => page.evaluate(() => [2, 3].every((n) => window.__s.level(n) !== null)), { timeout: 20000 }).toBe(true);
+  const said = () => samples.filter((s) => s.window === "host" && s.panes.length === 4 && /you may not see this study/.test(s.panes[0].words));
+  await expect.poll(() => said().length, { timeout: 5000 }).toBeGreaterThan(0);
+  const host = samples.filter((s) => s.window === "host" && s.panes.length === 4);
+  expect(said()[0].t - host[0].t).toBeLessThan(5000);
   await page.evaluate(() => window.__s.session.close());
 });

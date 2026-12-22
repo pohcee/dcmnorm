@@ -704,11 +704,25 @@ step, the same in every window:
 - The panes of an opening come together, in one frame in every window: once every pane that is to show something shows it
   or says why it can't; at the latest 300 ms after the first of them could, then with what there is, and the others as they
   come; and once 2.5 s have passed since the panes were laid out, as soon as one of them can. Never while none can: panes
-  laid out before the study's list of images has come (none has a series yet) stay black with their line. A pane that is
-  still waiting when the others come stays as it was, black with its line, until it shows its image or says why it can't
-  (an image that failed): what it waits for is said only 10 s after the panes were laid out, once, and stays until the
-  image. A pane that waits for a prior isn't waited for; a window on another screen that is still being opened is, within
-  the 10 s of §7.
+  laid out before the study's list of images has come (none has a series yet) stay black with their line. A pane that waits
+  for a prior isn't waited for; a window on another screen that is still being opened is, within the 10 s of §7.
+- A pane that waits is black with its line, and says nothing, for as long as the session lasts, not only while the study
+  opens: one still waiting when the others come, one kept for a prior ("Looking for prior...", "The prior study has not
+  arrived yet") or for a series that its protocol names, and one whose prior or series has come and whose image hasn't
+  ("This image has not arrived yet"). It stays so until it shows its image or until something has truly failed (an image
+  that failed, a prior that the host refuses or that could not be looked up or opened), which is said at once. Only once it
+  has waited 10 s does it say what it waits for, in one message that stays until that changes. A pane that showed its series
+  isn't covered again for it (a frame scrolled to that hasn't come says so), and neither, once the open is over, is one
+  that the reader filled.
+- Nothing in a pane says how far the study or the series has come, before the first images or after them: no "Study
+  incomplete", no "Series incomplete: 3 of 400", no "images so far". A pane whose series is still coming once its image is
+  shown keeps a thin line at its foot, like the one while it waited (what it waits for is its tooltip), until every image
+  of the series is there; images that failed are said in the pane, with their reason. A pane that the hanging protocol
+  leaves empty, on the main screen or another one, is plain dark with no line and no text while the study loads.
+- How far the study has come is said in the status row only, from the first images on, in one line that stays the same
+  while it comes ("Loading the study", "Loading the study. Some images failed."; the count in its tooltip, how much is
+  there in a thin line under it) and goes once all of it is there, or becomes what failed ("3 of 400 images failed"). The
+  series panel has the counts of the study and of each series.
 - `first-image` and `layout-ready` are told when the images are on the screen, so not before they come together.
 - The host's part: its page is dark from its first byte (`<meta name="color-scheme" content="dark">` and a dark background
   on `html` in the page itself, not in a style sheet that comes later), so that no white frame comes before the viewer's.

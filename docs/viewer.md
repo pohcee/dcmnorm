@@ -191,8 +191,11 @@ goes. A pane that waits longer than 400 ms has a thin moving line at its foot un
 stays 400 ms at least; the status row says "Opening the study..." only when that takes more than a second. Files of two
 patients bring up the patient chooser at once. The panes wait for each other 300 ms at most after the first could show
 its image, and 2.5 s in all; one that waits for a prior isn't waited for. A pane that is still waiting then stays black
-with its line, and says nothing, until its image comes or it can't be shown; only 10 s after the panes were laid out
-does it say what it waits for. Until the first images are there nothing else says how far the study has come either: no
+with its line, and says nothing, until its image comes or it can't be shown; only once it has waited 10 s does it say what
+it waits for, in one message that stays. The same holds for the rest of the session: a pane kept for a prior, or for a
+series that its protocol names, and one whose prior's image is still to come, is black with its line, not "Looking for
+prior..." or "This image has not arrived yet"; what truly failed (an image, a prior that the host refuses) is said at once.
+Until the first images are there nothing else says how far the study has come either: no
 count in the status bar or the series list, no "0" studies, no "(No description)" or "Unknown date" for a study whose
 header hasn't come. A pane that the hanging protocol leaves empty is plain black; "Drag a series here" is shown only
 while the pointer is over it or a series is dragged onto it. The windows on other screens do the same, in the same
@@ -660,13 +663,16 @@ nothing of it: no frame indexes, and drafts only if the host's `sink` does.
 
 What a reader sees while a study is arriving:
 - Before the first images of an open are on the screen none of this is shown ("Opening a study" above). From then on,
-  until the host has listed everything and everything is there, every pane says "Study incomplete" or "Series
-  incomplete" with the numbers. The status bar says "Loading 212 of 400", and in the series panel each series that is
-  arriving has a thin line that fills. Both are gone once all is here, the line also once nothing more is on its way.
-  Only a study that is whole says nothing. A corrected header of an image that is here takes nothing back and says
-  nothing: the new details are shown where they stand once they are read.
-- With failures the status bar says how many ("Loading 212 of 400, 3 failed", then "3 of 400 images failed"). Its label
-  is a button: it lists the images that failed, and why.
+  until the host has listed everything and everything is there, the status row says "Loading the study": one line that
+  doesn't change with every image (the count, "Loading 212 of 400", is its tooltip, and a thin line under it fills as the
+  images come). The panes say nothing of it: a pane whose series is still coming has a thin line at its foot, like the
+  one while it waited for its image, until the whole series is there ("Series incomplete: 212 of 400 images" is its
+  tooltip); a pane that the hanging protocol left empty is plain dark. In the series panel the study says "Loading 212 of
+  400", and each series that is arriving has a thin line that fills. All of it is gone once all is here, the lines also
+  once nothing more is on its way. Only a study that is whole says nothing. A corrected header of an image that is here
+  takes nothing back and says nothing: the new details are shown where they stand once they are read.
+- With failures the status row says so ("Loading the study. Some images failed.", then "3 of 400 images failed"). Its
+  label is a button: it lists the images that failed, and why.
 - While the browser says that it is offline: "Offline. 3 series not loaded.", as long as something is missing. A lost
   connection that the browser doesn't know of shows in the reasons the host gives. A source that isn't a storage, and
   says that its connection is gone, has "No connection to the images". A connection that works is never mentioned.
@@ -676,7 +682,7 @@ What a reader sees while a study is arriving:
   nor the measurements of the one that is missing; a tile says it in its place, and the other tiles stay as they are. The
   frames of a multi-frame object are shown as soon as they are there. MPR, 3D and fusion wait for the whole series; a pane
   that was fused says what fusion waits for.
-- An image that failed is counted on its pane, series and study, with the host's message, until it comes. One whose bytes
+- An image that failed is said on its pane, with the host's message, and counted on its series and study, until it comes. One whose bytes
   are all here and that doesn't decode is failed as well, until the host replaces it: "Image 2 of 40 could not be shown:
   its pixel data can't be decoded". What the decoder said is in the tooltip and in the console,
   never in the status bar.
@@ -708,8 +714,8 @@ What a reader sees while a study is arriving:
   with a header) does it take the protocol's fallback. Panes whose series is there show it at once. After 15 seconds of
   waiting the study counts as complete; a series that comes within 5 seconds of a fallback showing still takes its pane,
   unless the reader has clicked, scrolled or pressed a key anywhere in the viewer, in any window, since the fallback began
-  to load. After that a fallback stays. A pane that waits is `"waiting"` in `session.layout`. A pane kept for a prior says
-  nothing of how much of the open study has come.
+  to load. After that a fallback stays. A pane that waits is `"waiting"` in `session.layout`. A pane that waits, or is
+  kept for a prior, says nothing of how much of the open study has come: it is black with its line ("Opening a study").
 - All of it holds for the windows on [other screens](#more-than-one-screen) too, at the same moment.
 
 Nothing on an image, in a menu or in the status bar says that a picture is reduced or not yet in full quality, also for files from
@@ -736,8 +742,8 @@ The prior studies are those that `related()` names, whenever it answers. A call 
 opening a prior that failed (not one that the host refuses): until then the pane that waits for the prior says what
 failed, never that there is none. When the host refuses a prior (`DV_ACCESS_DENIED`, `DV_STUDY_NOT_FOUND`), the next one
 that fits is hung in its place, and its pane says so beside the date: "PRIOR 2023-03-05 (a newer one can't be shown)",
-with the host's words in the tooltip; with no other to hang, the pane says them itself. A prior that has nothing stored yet, or no images, keeps its pane and says so until
-its first series comes. The host decides who is the same patient: only the open study and what `related()` named for it
+with the host's words in the tooltip; with no other to hang, the pane says them itself. A prior that has nothing stored yet keeps its pane, black with its line, until its
+first series comes, and says so once it has waited 10 s; one that has no images says so at once. The host decides who is the same patient: only the open study and what `related()` named for it
 are shown. Where a prior's Patient ID, its issuer, the birth date or the name isn't the open study's, the prior's own
 stand in its pane (also where it is overlaid, and on another screen), in the list of studies and in the documents
 window, with what differs ("Not as in the open study: Patient ID, name"). A name that differs only in case, spaces or

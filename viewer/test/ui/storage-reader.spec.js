@@ -5,7 +5,8 @@ const { storagePage } = require("./storage-page");
 // pane (test/ui/storage.spec.js): overlays, dialogs, the documents window, tiles, priors. Every image is one flat level.
 
 const pane = (page, n = 0) => page.locator("#viewer .viewport-pane").nth(n);
-const label = (page, n = 0) => pane(page, n).locator(".hud-arrival");
+// The pane's line while its series comes: no text, what it waits for is its title (quiet-open, host contract 8.1).
+const label = (page, n = 0) => pane(page, n).locator(".pane-arrival");
 const note = (page, n = 0) => pane(page, n).locator(".viewer-not-here");
 const level = (page, n = 0) => page.evaluate((k) => window.__s.level(k), n);
 const near = (page, want, n = 0) => expect.poll(async () => Math.abs(((await level(page, n)) ?? -99) - want) <= 2, { timeout: 15000 }).toBe(true);
@@ -222,7 +223,7 @@ test("an image that doesn't decode: the pane is blank, says which and why, and t
   expect(await level(page)).toBe(null);
   await expect(pane(page).locator(".hud-series-subtitle, .viewport-hud-top-left")).toContainText(["Image 2/5"]);
   await expect(pane(page).locator(".viewer-measurements")).toBeHidden();
-  await expect(label(page)).toHaveText("Series incomplete: 4 of 5 images, 1 failed");
+  await expect(label(page)).toBeHidden();
   await expect(page.locator("#viewer #arrival-status")).toHaveText("1 of 7 images failed");
   // The decoder's own words aren't for the reader.
   const detail = await note(page).getAttribute("title");
@@ -611,7 +612,7 @@ test("tiles stay as they are when an image of their series is replaced: only its
   expect(await tileLevel(page, 2)).toBe(64);
   // Off the screen.
   await page.evaluate(() => window.__s.study.withdraw(window.__s.made.stack[0].sop));
-  await expect(label(page)).toHaveText("Series incomplete: 4 of 5 images");
+  await expect(label(page)).toHaveAttribute("title", "Series incomplete: 4 of 5 images");
   expect(await place(page)).toEqual(was);
   // On it: gone in the event, the others stay.
   await page.evaluate(() => {
@@ -719,7 +720,7 @@ test("which images failed, and why, is read by keyboard too, and the counts are 
   await page.evaluate(() => window.__s.arrive(window.__s.made.stack[1].sop));
   await expect(button).toBeHidden();
   await expect(details).toBeHidden();
-  await expect(page.locator("#viewer .hud-arrival[role=status]")).toHaveCount(0);
+  await expect(page.locator("#viewer .viewport-pane [role=status]:not([hidden])")).toHaveCount(0);
 });
 
 for (const [what, width] of [["smallest", 700], ["narrowest", 560]]) test(`in the ${what} panes the other patient's name is seen, and that it isn't the open study's`, async ({ page }) => {
@@ -761,11 +762,12 @@ for (const [what, width] of [["smallest", 700], ["narrowest", 560]]) test(`in th
   await expect(whose(page, 4)).toHaveAttribute("title", /VERY LONG.*ZZ-123456789-LONG[^]*Patient ID, birth date, name/);
 });
 
-test("in a low pane what is missing is one button on top, which covers no line of the pane", async ({ page }) => {
+test("in a low pane what failed is one button on top, which covers no line of the pane; what is still to come is the line at its foot", async ({ page }) => {
   await storagePage(page);
   await page.evaluate(async () => {
     const s = window.__s;
     await s.arrive(s.made.stack[0].sop);
+    s.study.fail(s.made.stack[1].sop, { message: "the archive refused it", retrying: false });
     await s.open();
   });
   await near(page, 40);
@@ -775,10 +777,13 @@ test("in a low pane what is missing is one button on top, which covers no line o
   });
   await frames(page);
   const pane = page.locator(".viewport-pane").first();
-  await expect(pane.locator(".hud-arrival")).toBeHidden();
+  await expect(pane.locator(".hud-failure")).toBeHidden();
+  await expect(pane.locator(".pane-arrival")).toBeVisible();
+  const foot = await pane.evaluate((el) => el.querySelector(".viewport-area").getBoundingClientRect().bottom - el.querySelector(".pane-arrival").getBoundingClientRect().bottom);
+  expect(Math.abs(foot)).toBeLessThan(1);
   const alert = pane.locator(".hud-alert");
   await expect(alert).toBeVisible();
-  await expect(alert).toHaveAttribute("aria-label", /^Series incomplete: 1 of 5 images$/);
+  await expect(alert).toHaveAttribute("aria-label", /^Image 2: the archive refused it\. Try again$/);
   const seen = await page.evaluate(() => {
     const root = window.__s.pane(0);
     const button = root.querySelector(".hud-alert");

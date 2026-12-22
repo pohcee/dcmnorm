@@ -161,24 +161,33 @@ class LoadEvents {
 // every window, when every pane that is to show something shows it (or says why it can't), HOLD_MS after the first one
 // does, or, once MAX_MS have passed since the panes were laid out, as soon as one does. Never before a pane shows
 // something: panes without a series (the study's list of images has not come yet) wait as black as the others. A pane that
-// waits for a prior is not waited for.
-// A pane that is still waiting when the grid is unveiled keeps its own veil (ViewportGrid.veilPane), and so does one that
-// gets a series to wait for later in the open, until it shows its image or says why it can't. The open is over when every
-// pane shows what it is to show, or LATE_MS after the panes were laid out: what is still waiting then says so in its pane.
+// waits for a prior is not waited for. LATE_MS after the panes were laid out the grid is unveiled whatever it has.
+// Then, for as long as the session lasts, a pane that waits keeps a veil of its own (ViewportGrid.veilPane: black, with its
+// line), until it shows what it is to show or says why it can't, or for LATE_MS after it began to wait: only then does it
+// say what it waits for. A pane waits while it has a series whose content it hasn't shown yet, or while it is kept for
+// something still to come (a prior, a series that a protocol names: ViewportController.reservedWaits). One that showed its
+// series once isn't veiled again for it (a frame scrolled to that hasn't come says so), nor, once the open is over, one that
+// the reader filled. A pane that is empty for a moment between two of these (a prior's place that takes its series) keeps
+// its veil for EMPTY_MS.
 class RevealGate {
   static HOLD_MS = 300;
   static MAX_MS = 2500;
   static LATE_MS = 10000;
+  static EMPTY_MS = 250;
 
   // isFilling(): a window on another screen is yet to get its panes.
   constructor({ grid, isFilling = () => false }) {
     Object.assign(this, { grid, isFilling });
     this.done = false;
+    this.over = false; // the open is over: every pane showed what it is to show once, or LATE_MS have passed
     this._laidOut = false;
     this._timers = [];
     this._first = false;
     this._held = false; // MAX_MS have passed, or HOLD_MS after the first pane that showed something
-    this._shown = new WeakSet(); // panes that showed what they are to show once: never veiled again
+    this._shown = new WeakMap(); // pane -> the series whose content it showed: it isn't veiled again for that one
+    this._since = new Map(); // pane -> when it began to wait
+    this._empty = new Map(); // pane -> since when it is empty with its veil
+    this._wake = null; // the timer of the next pane whose wait is over
     grid.veil();
     const painted = grid.onPanePainted;
     grid.onPanePainted = (controller) => {
@@ -196,15 +205,22 @@ class RevealGate {
   laidOut() {
     if (this.done || this._laidOut) return;
     this._laidOut = true;
+    this._laidOutAt = performance.now();
     this._after(RevealGate.MAX_MS, () => this._hold());
-    this._after(RevealGate.LATE_MS, () => this.reveal());
-    // Each frame too: not every kind of pane says when it is drawn (a slide, tiles), and this lasts LATE_MS at most.
+    this._after(RevealGate.LATE_MS, () => this._late());
+    this._frames();
+  }
+
+  // Each frame while something is veiled: not every kind of pane says when it is drawn (a slide, tiles).
+  _frames() {
+    if (this._frame || this.done) return;
     const frame = () => {
+      this._frame = null;
       if (this.done) return;
-      this.check();
-      this._frame = requestAnimationFrame(frame);
+      this.check(); // which asks for the next frame, while it is needed
+      if (!this._frame && this.grid.veiled) this._frame = requestAnimationFrame(frame);
     };
-    frame();
+    this._frame = requestAnimationFrame(frame);
   }
 
   _hold() {
@@ -212,38 +228,66 @@ class RevealGate {
     this.check();
   }
 
+  // The grid comes with what there is; each pane that still waits keeps its own veil, for what is left of its LATE_MS.
+  _late() {
+    this._held = true;
+    this.over = true;
+    if (this.grid.veiled) this.grid.unveil();
+    this.check();
+  }
+
   check() {
     if (this.done || !this._laidOut) return;
-    const panes = this.grid.controllers.filter((c) => !c.destroyed && c.isOnScreen && (c.selectedSeries || c.loadFailed) && !c.isReserved);
+    const now = performance.now();
+    const live = this.grid.controllers.filter((c) => !c.destroyed && c.isOnScreen);
     // A slide is there with its first draw: its finer tiles come as they would anyway.
     const slide = (c) => c.selectedSeries && c.selectedSeries.slide && c.slideViewport && c.slideViewport.hasDrawn;
-    const isReady = (c) => this._shown.has(c) || c.loadFailed || c.showsItsContent || slide(c);
-    const ready = panes.filter(isReady);
-    if (!this.grid.veiled) for (const c of ready) this._shown.add(c); // on the screen now
+    const isReady = (c) => (!!c.selectedSeries && this._shown.get(c) === c.selectedSeries) || c.loadFailed || c.showsItsContent || slide(c);
+    const isOwn = (c) => this.over && c.userAssigned; // the reader's own choice says at once what it waits for
+    const isEmpty = (c) => !c.selectedSeries && !c.isReserved && !c.loadFailed;
+    const waits = (c) => !isOwn(c) && !isReady(c) && (c.isReserved ? !!c.reservedWaits : !!c.selectedSeries);
+    for (const c of live) {
+      if (c.showsItsContent || slide(c)) this._shown.set(c, c.selectedSeries);
+      // Empty for a moment, between what it waited for and what it waits for next: as it was.
+      if (isEmpty(c) && c.isVeiled && !this.grid.veiled) {
+        if (!this._empty.has(c)) this._empty.set(c, now);
+        if (now - this._empty.get(c) < RevealGate.EMPTY_MS) continue;
+      }
+      this._empty.delete(c);
+      if (waits(c)) {
+        if (!this._since.has(c)) this._since.set(c, Math.max(this._laidOutAt, now));
+      } else this._since.delete(c);
+    }
+    for (const c of [...this._since.keys()]) if (!live.includes(c)) this._since.delete(c);
+    const isVeiled = (c) => this._since.has(c) && now - this._since.get(c) < RevealGate.LATE_MS;
     if (this.grid.veiled) {
+      const panes = live.filter((c) => (c.selectedSeries || c.loadFailed) && !c.isReserved);
+      const ready = panes.filter(isReady);
       if (!ready.length) return;
       if (!this._first) {
         this._first = true;
         this._after(RevealGate.HOLD_MS, () => this._hold());
       }
       if ((ready.length < panes.length || this.isFilling()) && !this._held) return;
-      this._unveil(panes.filter((c) => !isReady(c)));
+      // In one task: the grid in every window, but the panes that still wait.
+      for (const c of live) if (isVeiled(c)) this.grid.veilPane(c, true);
+      this.grid.unveil();
       return;
     }
-    // Unveiled: the panes that wait keep their veil, until each shows its image.
-    const waiting = panes.filter((c) => !isReady(c));
-    for (const c of this.grid.controllers) if (!c.destroyed) this.grid.veilPane(c, waiting.includes(c));
-    if (!waiting.length && !this.isFilling()) this.close();
+    for (const c of this.grid.controllers) if (!c.destroyed && !this._empty.has(c)) this.grid.veilPane(c, live.includes(c) && isVeiled(c));
+    if (!this.over && !this.isFilling() && !live.some((c) => this._since.has(c))) this.over = true;
+    this._wakeLater(now);
+    if (this._empty.size || this.grid.controllers.some((c) => c.isVeiled)) this._frames();
   }
 
-  // In one task: the grid in every window, but the panes that still wait.
-  _unveil(waiting) {
-    for (const c of waiting) this.grid.veilPane(c, true);
-    this.grid.unveil();
-    this.check();
+  // When the first of the panes that wait has waited LATE_MS.
+  _wakeLater(now) {
+    clearTimeout(this._wake);
+    const ends = [...this._since.values()].map((since) => since + RevealGate.LATE_MS).filter((end) => end > now);
+    this._wake = ends.length ? setTimeout(() => this.check(), Math.min(...ends) - now + 5) : null;
   }
 
-  // Everything, as it is: the open is over.
+  // Everything, as it is, from now on: the load failed, or the session is closed.
   reveal() {
     if (this.done) return;
     this.close();
@@ -256,9 +300,14 @@ class RevealGate {
 
   close() {
     this.done = true;
+    this.over = true;
     if (this._frame) cancelAnimationFrame(this._frame);
+    this._frame = null;
     this._timers.forEach(clearTimeout);
     this._timers = [];
+    clearTimeout(this._wake);
+    this._since.clear();
+    this._empty.clear();
     this.grid.unveilPanes();
   }
 }

@@ -1,7 +1,7 @@
 // What the page says of a study that is coming in (src/viewer/load-status.js): the words, the lines, and what is read aloud.
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { loadText, seriesLoad, failureReason, LoadStatus } = require("../src/viewer/load-status.js");
+const { loadText, statusText, seriesLoad, failureReason, LoadStatus } = require("../src/viewer/load-status.js");
 
 // Timers that run when told to.
 function fakeClock() {
@@ -32,6 +32,22 @@ test("a study that is coming in says how much of it is here, and nothing once it
   assert.equal(text(tally({ total: 400, complete: 212, arriving: 186, failed: 2 })), "Loading 212 of 400, 2 failed");
   assert.equal(text(tally({ total: 400, complete: 400, done: true })), null);
   assert.equal(text(null), null);
+});
+
+test("the status row says one thing while the study comes, whatever has come of it: the count is in its title and its line", () => {
+  const said = [tally({ listing: "partial" }), tally({ listing: "partial", total: 7, complete: 2 }), tally({ total: 400, complete: 0, arriving: 400 }), tally({ total: 400, complete: 212, arriving: 188 }), tally({ total: 400, complete: 399, arriving: 1 })].map((state) => statusText(state));
+  assert.deepEqual([...new Set(said.map((one) => one.text))], ["Loading the study"]);
+  assert.deepEqual(said.map((one) => one.kind), ["loading", "loading", "loading", "loading", "loading"]);
+  assert.match(said[3].title, /^Loading 212 of 400\nNot all images are here\.$/);
+  assert.deepEqual(said.map((one) => one.share), [0, 2 / 7, 0, 0.53, 399 / 400]);
+  // With failures: once, whatever their number; and what has failed once nothing more comes.
+  const failing = [1, 2, 3].map((n) => statusText(tally({ total: 400, complete: 212, arriving: 188 - n, failed: n, failures: Array.from({ length: n }, (_, i) => failure(i + 1)) })));
+  assert.deepEqual([...new Set(failing.map((one) => one.text))], ["Loading the study. Some images failed."]);
+  assert.match(failing[2].title, /Loading 212 of 400, 3 failed\nImage 1: the archive refused it/);
+  assert.equal(statusText(tally({ total: 7, complete: 5, failed: 2, failures: [failure(3), failure(4)] })).text, "2 of 7 images failed");
+  assert.equal(statusText(tally({ total: 4, complete: 2, arriving: 2 }), { isOffline: true }).text, "Offline. The study is not complete.");
+  assert.equal(statusText(tally({ total: 400, complete: 400, done: true })), null);
+  assert.equal(statusText(null), null);
 });
 
 test("a list that is still growing is no 0 of 0, and an expected number counts", () => {

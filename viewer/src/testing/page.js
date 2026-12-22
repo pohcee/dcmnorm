@@ -46,8 +46,19 @@ export function viewerPage(element) {
       const { width, height, data } = pixels(shown, [0, 0, ...sizeOf(shown)], sizeOf(shown));
       return { width, height, data };
     },
-    /** What pane n says is missing of its study or series; "" when nothing is. */
-    missing: (n = 0) => textOf(pane(n) && pane(n).querySelector(".hud-arrival")),
+    /** What pane n shows is missing of its series: what its line waits for (its title, while images of the series are still
+     * to come), else why images of it failed (beside the image, or the note in place of one that failed); "" when nothing
+     * is. A pane says nothing of its study (the status row does). */
+    missing(n = 0) {
+      const of = pane(n);
+      if (!of) return "";
+      const line = of.querySelector(".pane-arrival");
+      if (line && !line.hidden && visible(line)) return line.getAttribute("title") || "";
+      const failure = of.querySelector(".hud-failure");
+      const why = failure && !failure.hidden ? textOf(failure.querySelector(".hud-failure-text")) : "";
+      const note = of.querySelector(".viewer-not-here");
+      return why || (note && note.getAttribute("data-state") === "failed" ? textOf(note) : "");
+    },
     /** What the status bar says is missing of the opened study. */
     studyMissing: () => textOf(element.querySelector("#arrival-status")),
     /** Why pane n shows no image: which one it waits for, or that it failed. */

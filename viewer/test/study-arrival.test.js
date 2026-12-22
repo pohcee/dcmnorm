@@ -68,3 +68,40 @@ test("it stays behind when the metadata could not be read, until it could", asyn
   await turn();
   for (const sop of ["1.1", "1.2", "1.3"]) assert.equal(made.isBehind("1", sop), false, sop);
 });
+
+// A pane's line (paneText): of its series only, while images of it are still to come; never of its study, nor for an empty
+// pane or one kept for a prior.
+function panes(states, { offline = false } = {}) {
+  const DV = { studyViews: { tell: () => {} }, LoadStatus: class { get isOffline() { return offline; } } };
+  const element = { on: () => element, off: () => element, text: () => element, prop: () => element };
+  const context = vm.createContext({ DV, console });
+  DV.$ = () => element;
+  DV.getSeriesImageInstances = (series) => series.images;
+  DV.getFrameCountForInstance = () => 1;
+  DV.seriesLoad = (state) => ({ here: state.complete, total: state.total });
+  DV.failureReason = () => "it failed";
+  DV.failureLines = () => "";
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/viewer/study-arrival.js"), "utf8"), context);
+  const study = { listing: "complete", total: 10, complete: 4, arriving: 6, failed: 0, failures: [], done: false, series: new Map(Object.entries(states)) };
+  const made = new DV.StudyArrival({
+    source: { on: () => {}, studyState: () => study },
+    studyStore: { getEntry: () => null },
+    grid: {}, seriesPanel: {}, hanging: {}, studyUid: "1", onFirstSeries: () => {},
+  });
+  const pane = (series, more = {}) => ({ studyEntry: series ? { studyInstanceUID: "1" } : null, selectedSeries: series ? { seriesInstanceUID: series, images: [{}, {}] } : null, ...more });
+  return { made, pane };
+}
+
+test("a pane's line is of its series while images of it are still to come; nothing of its study, nothing in an empty pane", () => {
+  const series = (complete, total, more = {}) => ({ complete, total, arriving: total - complete, renewing: 0, failed: 0, failures: [], ...more });
+  const { made, pane } = panes({ a: series(1, 4), b: series(4, 4), c: series(2, 4, { failed: 2, arriving: 0, failures: [{ sop: "x" }, { sop: "y" }] }) });
+  const a = made.paneText(pane("a"));
+  assert.equal(a.coming, true);
+  assert.equal(a.text, "Series incomplete: 1 of 4 images");
+  assert.equal(made.paneText(pane("b")), null, "its series is here: the study that isn't is the status row's");
+  assert.equal(made.paneText(pane("c")).coming, false, "only failed: the failure says it, not a line");
+  assert.equal(made.paneText(pane(null)), null, "an empty pane");
+  assert.equal(made.paneText(pane(null, { isReserved: true })), null, "a pane kept for a prior");
+  const offline = panes({ a: series(1, 4) }, { offline: true });
+  assert.equal(offline.made.paneText(offline.pane("a")).coming, false, "offline: nothing is on its way");
+});
