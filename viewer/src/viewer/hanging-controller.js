@@ -6,6 +6,8 @@
  *  - open: selectProtocol + planHanging with the prior pending. Current panes load at once, pane 0 first; a prior pane is
  *    reserved ("Looking for prior...").
  *  - relatedSettled: selectPrior, load that prior's entry, plan again, fill only panes still reserved and not the reader's.
+ *    Related studies that come while the open study has no series yet (a source where it is still arriving) have nothing to
+ *    choose by: open() chooses the prior once the study has series, before it plans, so its pane is reserved from the start.
  *    A prior is only loaded when a pane of the plan needs it.
  *  - Generation: every open and menu action bumps it. A fill checks it before it activates and after each await, so a fill
  *    a newer action replaced does nothing and two activations on one pane cannot land out of order. Learning the prior is
@@ -156,6 +158,9 @@ class HangingController {
     const list = await protocols;
     if (generation !== this.generation) return { initial: Promise.resolve() };
     this.automatic = true;
+    // The related studies may have come while the study had nothing to choose a prior by (its series were still to come):
+    // the prior is chosen now, so that the plan reserves its pane and no series of this study goes there meanwhile.
+    if (this.relatedState === "settled" && !this.priorRow && !this.priorStudy && !this.priorRefused) this._settlePrior();
     return { initial: this._hang(DV.selectProtocol(this.summary, list), generation) };
   }
 
@@ -472,9 +477,14 @@ class HangingController {
     this._related = related;
     this._reservedMessage = HangingController.RESERVED_MESSAGE;
     if (!this.entry || this._closed) return;
+    this._settlePrior();
+    this._fillReserved();
+  }
+
+  // The prior by what is known of the open study and its related ones, and what its panes say meanwhile.
+  _settlePrior() {
     this.priorRow = this._choosePrior();
     if (this.priorRow && this._hostRefused.has(this.priorRow.studyInstanceUID)) this._reservedMessage = this._refusals().join("\n");
-    this._fillReserved();
   }
 
   // The study was hung again (it had nothing to show before): what is known of the related ones counts for that too.
