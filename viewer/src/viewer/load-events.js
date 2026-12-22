@@ -178,6 +178,7 @@ class RevealGate {
     this._timers = [];
     this._first = false;
     this._held = false; // MAX_MS have passed, or HOLD_MS after the first pane that showed something
+    this._shown = new WeakSet(); // panes that showed what they are to show once: never veiled again
     grid.veil();
     const painted = grid.onPanePainted;
     grid.onPanePainted = (controller) => {
@@ -216,8 +217,9 @@ class RevealGate {
     const panes = this.grid.controllers.filter((c) => !c.destroyed && c.isOnScreen && (c.selectedSeries || c.loadFailed) && !c.isReserved);
     // A slide is there with its first draw: its finer tiles come as they would anyway.
     const slide = (c) => c.selectedSeries && c.selectedSeries.slide && c.slideViewport && c.slideViewport.hasDrawn;
-    const isReady = (c) => c.loadFailed || c.showsItsContent || slide(c);
+    const isReady = (c) => this._shown.has(c) || c.loadFailed || c.showsItsContent || slide(c);
     const ready = panes.filter(isReady);
+    if (!this.grid.veiled) for (const c of ready) this._shown.add(c); // on the screen now
     if (this.grid.veiled) {
       if (!ready.length) return;
       if (!this._first) {

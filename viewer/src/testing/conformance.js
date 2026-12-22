@@ -393,7 +393,8 @@ async function headersAlone(kit) {
   const headers = page.series().length === 3;
   check(page.patient().includes("SYNTHETIC"), "the patient is named before an image has come");
   check(page.level() === null, "no image is shown before one has come");
-  await kit.until(() => page.missing() && page.studyMissing() && (page.note() || !headers), "pane and status bar say that the study is incomplete");
+  // quiet-open (host contract 8.1): until its first image is there, nothing on the page says how far the open is.
+  check(!page.missing() && !page.studyMissing() && !page.note(), "nothing says how far the study has come before its first image");
   check(!failed(), what);
   // Any order: a seed, so that a failure can be run again.
   const random = seeded(1);
@@ -403,7 +404,7 @@ async function headersAlone(kit) {
     [order[i], order[j]] = [order[j], order[i]];
   }
   for (const object of order) {
-    check(page.studyMissing(), "the study says that it is incomplete while one of its images has yet to come");
+    if (page.level() !== null) check(page.studyMissing(), "the study says that it is incomplete while one of its images has yet to come");
     await kit.host.arrive(object);
     if (!headers) continue; // which image is the first one isn't known yet
     if (object === made.stack[0]) await kit.shows(made.stack[0].levels[0], "the first image");

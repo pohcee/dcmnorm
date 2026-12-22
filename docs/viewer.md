@@ -659,7 +659,8 @@ later, for read-only access to files that are still in use. The viewer opens no 
 nothing of it: no frame indexes, and drafts only if the host's `sink` does.
 
 What a reader sees while a study is arriving:
-- Until the host has listed everything and everything is there, every pane says "Study incomplete" or "Series
+- Before the first images of an open are on the screen none of this is shown ("Opening a study" above). From then on,
+  until the host has listed everything and everything is there, every pane says "Study incomplete" or "Series
   incomplete" with the numbers. The status bar says "Loading 212 of 400", and in the series panel each series that is
   arriving has a thin line that fills. Both are gone once all is here, the line also once nothing more is on its way.
   Only a study that is whole says nothing. A corrected header of an image that is here takes nothing back and says
