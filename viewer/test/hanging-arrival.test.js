@@ -89,7 +89,11 @@ const tick = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // The viewer over two studies whose series come when `give(study, series)` says so. Every pane records each series it was
 // given, from the moment it exists (`shown[pane]`: "study|series", or "" for a pane emptied of one).
-function viewer({ protocols = [TOMO_MLO], seriesKnown: knownBy = null } = {}) {
+// Panes 0 and 1 are in the page's own window (`main`), 2 and 3 in a second one (`second`), as on a two-screen station.
+// loadMs: how long a series takes to load in a pane.
+function viewer({ protocols = [TOMO_MLO], seriesKnown: knownBy = null, loadMs = 0 } = {}) {
+  const main = new EventTarget();
+  const second = new EventTarget();
   const studies = new Map([[CUR, { date: "20260601", list: screening(CUR) }], [PRI, { date: "20250601", list: screening(PRI) }]]);
   const laid = new Map([[CUR, new Set()], [PRI, new Set()]]);
   const complete = new Map([[CUR, false], [PRI, false]]);
@@ -116,6 +120,7 @@ function viewer({ protocols = [TOMO_MLO], seriesKnown: knownBy = null } = {}) {
   const pane = (index) => {
     const c = {
       index,
+      $root: [{ ownerDocument: index >= 2 ? second : main }],
       studyEntry: null,
       seriesIndex: -1,
       selectedSeries: null,
@@ -140,7 +145,7 @@ function viewer({ protocols = [TOMO_MLO], seriesKnown: knownBy = null } = {}) {
         const series = entry.seriesList[seriesIndex];
         shown[index].push(`${entry.studyInstanceUID}|${series.seriesInstanceUID}`);
         Object.assign(this, { reservedMessage: null, studyEntry: entry, seriesIndex, selectedSeries: series });
-        await tick();
+        await tick(loadMs);
       },
     };
     shown[index] = [];
@@ -181,6 +186,8 @@ function viewer({ protocols = [TOMO_MLO], seriesKnown: knownBy = null } = {}) {
   // StudyArrival's part: a study that changed is read again, and the hanging is told.
   const before = globalThis.document;
   globalThis.document = {
+    addEventListener: (...args) => main.addEventListener(...args),
+    removeEventListener: (...args) => main.removeEventListener(...args),
     dispatchEvent(event) {
       const { studyInstanceUID, seriesRemap } = event.detail || {};
       controller.remapStudySeries(studyInstanceUID, seriesRemap);
@@ -196,7 +203,11 @@ function viewer({ protocols = [TOMO_MLO], seriesKnown: knownBy = null } = {}) {
     else if (controller.unlaid && uid === CUR && entry.seriesList.length) await controller.open({ entry, protocols: controller.store.load() });
   };
   return {
-    store, grid, controller, shown, studies, laid, complete,
+    store, grid, controller, shown, studies, laid, complete, main, second,
+    // The reader does something in a window: "pointerdown", "wheel" or "keydown" (of `key`).
+    input(doc, type, key = "w") {
+      doc.dispatchEvent(Object.assign(new Event(type), { key }));
+    },
     // The series come (their headers are here); `done`: they are all of the study.
     async give(uid, series, done = false) {
       for (const s of series) laid.get(uid).add(s.uid);
@@ -336,6 +347,121 @@ test("series that are still to come when the wait is over: a fallback the reader
     HangingController.WAIT_MS = wait;
     v.restore();
   }
+});
+
+// The study's named series are still to come when the wait is over: panes 2 and 3 (on the second screen) fall back.
+async function fallenBack(options = {}) {
+  const v = viewer({ seriesKnown: () => false, ...options });
+  const list = v.studies.get(CUR).list;
+  const named = list.filter((s) => s.uid === `${CUR}.10` || s.uid === `${CUR}.12`);
+  await v.give(CUR, list.filter((s) => !named.includes(s)));
+  await v.open();
+  v.related();
+  await v.settle();
+  return { v, named };
+}
+
+async function withWaits(fallbackMs, body) {
+  const wait = HangingController.WAIT_MS;
+  const fallback = HangingController.FALLBACK_MS;
+  HangingController.WAIT_MS = 300;
+  HangingController.FALLBACK_MS = fallbackMs;
+  try {
+    await body();
+  } finally {
+    HangingController.WAIT_MS = wait;
+    HangingController.FALLBACK_MS = fallback;
+  }
+}
+
+test("a fallback on the second screen, then a tool of the page's own toolbar: a matching series that comes later doesn't take its place", async () => {
+  await withWaits(5000, async () => {
+    const { v, named } = await fallenBack();
+    try {
+      await tick(400);
+      await v.settle();
+      assert.equal(v.shown[2].length, 1);
+      v.grid.activeController = v.grid.controllers[2];
+      v.input(v.main, "pointerdown"); // the toolbar is in the page's window, the pane in the other
+      await v.give(CUR, named);
+      await v.settle();
+      assert.equal(v.shown[2].length, 1, "the pane the reader works on stays as it is");
+      assert.equal(v.shown[3].length, 1, "and so does every other fallback");
+    } finally {
+      v.restore();
+    }
+  });
+});
+
+test("a key in any window ends the re-hanging of every fallback, but a modifier alone doesn't", async () => {
+  await withWaits(5000, async () => {
+    const { v, named } = await fallenBack();
+    try {
+      await tick(400);
+      await v.settle();
+      v.input(v.second, "keydown", "Shift");
+      v.input(v.main, "keydown", "i");
+      await v.give(CUR, named);
+      await v.settle();
+      assert.equal(v.shown[2].length, 1);
+      assert.equal(v.shown[3].length, 1);
+    } finally {
+      v.restore();
+    }
+  });
+});
+
+test("what the reader does while a fallback loads counts: it isn't re-hung", async () => {
+  await withWaits(5000, async () => {
+    const { v, named } = await fallenBack({ loadMs: 200 });
+    try {
+      await tick(330); // the wait is over, the fallbacks are loading
+      assert.ok(v.shown[2].length === 1 && v.shown[3].length === 1, "the fallbacks have begun to load");
+      v.input(v.second, "wheel");
+      await tick(300);
+      await v.settle();
+      await v.give(CUR, named);
+      await tick(300);
+      await v.settle();
+      assert.equal(v.shown[2].length, 1);
+      assert.equal(v.shown[3].length, 1);
+    } finally {
+      v.restore();
+    }
+  });
+});
+
+test("a fallback that has been on the screen a while stays, even untouched", async () => {
+  await withWaits(150, async () => {
+    const { v, named } = await fallenBack();
+    try {
+      await tick(400);
+      await v.settle();
+      await tick(250);
+      await v.give(CUR, named);
+      await v.settle();
+      assert.equal(v.shown[2].length, 1);
+      assert.equal(v.shown[3].length, 1);
+    } finally {
+      v.restore();
+    }
+  });
+});
+
+test("a fallback left alone gives way to the named series that comes soon after it showed", async () => {
+  await withWaits(5000, async () => {
+    const { v, named } = await fallenBack();
+    try {
+      await tick(400);
+      await v.settle();
+      await v.give(CUR, named);
+      await v.settle();
+      assert.deepEqual(v.shown[2].slice(1), [`${CUR}|${CUR}.10`]);
+      assert.deepEqual(v.shown[3].slice(1), [`${CUR}|${CUR}.12`]);
+    } finally {
+      v.restore();
+    }
+  });
 });
 
 test("a prior can't be chosen by the open study's first series (a report): its panes wait for one, and get it", async () => {

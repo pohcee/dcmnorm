@@ -28,8 +28,9 @@
  *  - Of a study that is still arriving the series come in batches, in any order. A pane whose protocol names its series
  *    (planHanging's `complete`) stays dark and takes no other series until that series is known, or until all of the
  *    study's series are (seriesKnown); only then does it fall back. Panes whose series is known hang at once. A study
- *    whose series aren't all known after WAIT_MS counts as complete: a series that comes later then takes a pane that
- *    fell back, as long as the reader hasn't touched it (no click, wheel or key there, no other series or view).
+ *    whose series aren't all known after WAIT_MS counts as complete: a series that comes within FALLBACK_MS of a
+ *    fallback showing then takes its pane, as long as the reader has done nothing (no click, wheel or key in any window of
+ *    the viewer since its load began, no other series or view).
  *    While the open study's series aren't all known, no prior counts as none: its panes wait, and the prior is chosen
  *    again as the series come.
  *
@@ -46,6 +47,9 @@ class HangingController {
   static LOOKUP_FAILED = "The prior studies could not be looked up. Trying again.";
   static PRIOR_RETRY_MS = 5000;
   static WAIT_MS = 15000; // how long a pane waits for a series its protocol names before the study counts as complete
+  static FALLBACK_MS = 5000; // how long after it shows a fallback that the reader left alone gives way to the named series
+  static READER_INPUTS = ["pointerdown", "wheel", "keydown"]; // what the reader does, in any window of the viewer
+  static MODIFIERS = ["Alt", "Shift", "Control", "Meta"]; // pressed alone they do nothing
   static COMPARE_ID = "builtin:compare";
   static MPR_QUAD_ID = "builtin:mpr-quad";
   static MPR_3D_ID = "builtin:mpr-3d";
@@ -143,7 +147,7 @@ class HangingController {
     clearTimeout(this._priorRetry);
     for (const timer of (this._waitTimers || new Map()).values()) clearTimeout(timer);
     if (this._waitTimers) this._waitTimers.clear();
-    for (const pane of [...(this._fallbacks || new Map()).keys()]) this._forgetFallback(pane);
+    this._forgetFallbacks();
     if (typeof this._offStore === "function") this._offStore();
     this._offStore = null;
   }
@@ -161,6 +165,12 @@ class HangingController {
     const generation = ++this.generation;
     this.unlaid = true;
     this.finishing = null;
+    if (this.entry && entry && this.entry.studyInstanceUID !== entry.studyInstanceUID) {
+      // Another study: what the last one still waited for, or might still re-hang, is over.
+      for (const timer of (this._waitTimers || new Map()).values()) clearTimeout(timer);
+      if (this._waitTimers) this._waitTimers.clear();
+      this._forgetFallbacks();
+    }
     this.entry = entry;
     this.summary = DV.studySummary(entry);
     this._readStation();
@@ -404,6 +414,7 @@ class HangingController {
       // Its series is still to come: nothing else meanwhile, and nothing that it said of a prior is taken back.
       this._forgetFallback(controller);
       if (this._waiting) this._waiting.add(controller);
+      controller.waitsForSeries = true; // session.layout tells it as "waiting" (layout-state.js)
       if (!controller.isReserved) {
         controller.showReserved("");
         this._relabel();
@@ -411,6 +422,7 @@ class HangingController {
       return;
     }
     if (this._waiting) this._waiting.delete(controller);
+    controller.waitsForSeries = false;
     if (!assignment.pending) this._forgetFallback(controller);
     if (assignment.pending) {
       if (!controller.isReserved) {
@@ -439,6 +451,8 @@ class HangingController {
     if (showing && typeof controller.applyDisplayRule === "function" && !HangingController.sameDisplayRule(controller.displayRule, display)) {
       controller.applyDisplayRule(display);
     }
+    // A fallback is watched from before its load: what the reader does meanwhile counts.
+    const kept = assignment.fallback && !controller.userAssigned ? this._watchFallback(controller) : null;
     if (!showing) {
       try {
         await this.grid.activateSeriesInPane(this.grid.controllers.indexOf(controller), assignment.studyUid, assignment.seriesIndex, undefined, {
@@ -450,11 +464,16 @@ class HangingController {
       } catch (error) {
         // Refused or failed before it started: nothing is coming for this pane.
         if (controller.isReserved && !controller.destroyed) controller.clearReserved();
+        if (kept && this._fallbacks.get(controller) === kept) this._forgetFallback(controller);
         throw error;
       }
-      if (isStale() || controller.destroyed) return;
+      if (isStale() || controller.destroyed) {
+        if (kept && this._fallbacks.get(controller) === kept) this._forgetFallback(controller);
+        return;
+      }
     }
-    if (assignment.fallback && !controller.userAssigned) this._keepFallback(controller);
+    if (kept && !controller.userAssigned) this._fallbackShown(controller, kept);
+    else if (kept) this._forgetFallback(controller);
     if (assignment.view === "3d") {
       // A 3D pane: the volume loads (a downsampled first frame when cold, mpr-controller.js), then the protocol's
       // preset and side. Without the GPU tier the pane keeps the stack in 2D.
@@ -520,43 +539,76 @@ class HangingController {
     return !same && this._isUntouchedFallback(controller);
   }
 
-  // The protocol hung a fallback in the pane (its series wasn't there): until the reader does anything there (a click, the
-  // wheel, a key while it is the active pane, a tool of the toolbar on it), a series that matches may take its place.
-  _keepFallback(controller) {
-    if (!this._fallbacks) return;
+  // The protocol hangs a fallback in the pane (its series wasn't there). For a short while after it shows (FALLBACK_MS), and
+  // only until the reader does anything at all in any window of the viewer (a click, the wheel, a key, a tool of a
+  // toolbar), a series that matches may take its place. Watched from before its load: what the reader does while it loads
+  // counts too. -> the record, which _apply completes once the fallback shows.
+  _watchFallback(controller) {
+    if (!this._fallbacks) return null;
     this._forgetFallback(controller);
-    const kept = { series: controller.selectedSeries, attempt: controller._readerAttempt, off: [] };
+    const kept = { series: null, attempt: null, shownAt: 0, timer: null };
     this._fallbacks.set(controller, kept);
-    const root = controller.$root && controller.$root[0];
-    const doc = root && root.ownerDocument;
-    if (!doc || typeof doc.addEventListener !== "function") return;
-    const onInput = (event) => {
-      if (event.type === "keydown" && ["Alt", "Shift", "Control", "Meta"].includes(event.key)) return;
-      const target = event.target;
-      const inside = !!target && typeof root.contains === "function" && root.contains(target);
-      const elsewhere = !!target && typeof target.closest === "function" && !!target.closest(".viewport-pane");
-      if (inside || (this.grid.activeController === controller && !elsewhere)) this._forgetFallback(controller);
-    };
-    for (const type of ["pointerdown", "wheel", "keydown"]) {
-      doc.addEventListener(type, onInput, true);
-      kept.off.push(() => doc.removeEventListener(type, onInput, true));
+    this._listenForReader();
+    return kept;
+  }
+
+  // The fallback in the pane has shown: the time it may still give way runs from now.
+  _fallbackShown(controller, kept) {
+    if (!kept || !this._fallbacks || this._fallbacks.get(controller) !== kept) return;
+    kept.series = controller.selectedSeries;
+    kept.attempt = controller._readerAttempt;
+    kept.shownAt = Date.now();
+    kept.timer = setTimeout(() => this._forgetFallback(controller), HangingController.FALLBACK_MS);
+  }
+
+  // One listener per window of the viewer while any fallback may give way: whatever the reader does, wherever, ends that
+  // for all of them. A window that opens later is listened to from the next fallback on.
+  _listenForReader() {
+    const docs = new Set();
+    if (typeof document !== "undefined" && document) docs.add(document);
+    for (const controller of this.grid.controllers || []) {
+      const root = controller && controller.$root && controller.$root[0];
+      if (root && root.ownerDocument) docs.add(root.ownerDocument);
     }
+    if (!this._readerDocs) this._readerDocs = new Map();
+    if (!this._onReader) {
+      this._onReader = (event) => {
+        if (event.type === "keydown" && HangingController.MODIFIERS.includes(event.key)) return;
+        this._forgetFallbacks();
+      };
+    }
+    for (const doc of docs) {
+      if (this._readerDocs.has(doc) || typeof doc.addEventListener !== "function") continue;
+      for (const type of HangingController.READER_INPUTS) doc.addEventListener(type, this._onReader, true);
+      this._readerDocs.set(doc, () => {
+        for (const type of HangingController.READER_INPUTS) doc.removeEventListener(type, this._onReader, true);
+      });
+    }
+  }
+
+  _forgetFallbacks() {
+    for (const pane of [...(this._fallbacks || new Map()).keys()]) this._forgetFallback(pane);
   }
 
   _forgetFallback(controller) {
     const kept = this._fallbacks && this._fallbacks.get(controller);
     if (!kept) return;
     this._fallbacks.delete(controller);
-    for (const off of kept.off) off();
+    clearTimeout(kept.timer);
+    if (this._fallbacks.size === 0 && this._readerDocs) {
+      for (const off of this._readerDocs.values()) off();
+      this._readerDocs.clear();
+    }
   }
 
-  // Whether the pane still shows the fallback that the protocol hung there, as it was hung.
+  // Whether the pane still shows the fallback that the protocol hung there, as it was hung, and may still give way.
   _isUntouchedFallback(controller) {
     const kept = this._fallbacks && this._fallbacks.get(controller);
-    if (!kept) return false;
+    if (!kept || !kept.shownAt) return false;
     const mpr = controller.mprController;
     const same = !controller.destroyed && !controller.userAssigned && controller.selectedSeries === kept.series
-      && controller._readerAttempt === kept.attempt && !(mpr && mpr.active);
+      && controller._readerAttempt === kept.attempt && !(mpr && mpr.active)
+      && Date.now() - kept.shownAt <= HangingController.FALLBACK_MS;
     if (!same) this._forgetFallback(controller);
     return same;
   }
@@ -834,7 +886,10 @@ class HangingController {
       this.protocol = null;
       for (const id of surfaceIds) {
         if (id === DV.ViewportGrid.MAIN_SURFACE) this.mainPlan = [];
-        for (const controller of this.grid.surfaceControllers(id)) this._taken.set(controller, (this._taken.get(controller) || 0) + 1);
+        for (const controller of this.grid.surfaceControllers(id)) {
+          this._taken.set(controller, (this._taken.get(controller) || 0) + 1);
+          controller.waitsForSeries = false;
+        }
       }
       this.renderMenu();
       return;
@@ -843,7 +898,8 @@ class HangingController {
     this.finishing = null;
     this.unlaid = false;
     this.protocol = null;
-    for (const pane of [...(this._fallbacks || new Map()).keys()]) this._forgetFallback(pane);
+    this._forgetFallbacks();
+    for (const controller of this.grid.controllers || []) if (controller) controller.waitsForSeries = false;
     this.mainPlan = [];
     this.secondaryPlans = [];
     this.renderMenu();

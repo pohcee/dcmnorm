@@ -46,7 +46,7 @@ class LayoutState {
   // A pane (ViewportController) as a PaneState.
   static paneState(c) {
     if (!c.studyEntry || !c.selectedSeries) {
-      const waiting = c.isReserved && c.reservedMessage;
+      const waiting = c.isReserved && (c.reservedMessage || c.waitsForSeries);
       return { view: "stack", state: waiting ? "waiting" : c.loadFailed ? "failed" : "empty" };
     }
     const mpr = c.mprController && c.mprController.active;

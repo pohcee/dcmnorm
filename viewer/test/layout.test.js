@@ -153,6 +153,9 @@ test("a pane as data", () => {
   const of = (changes) => LayoutState.paneState(Object.assign(pane, changes));
   assert.deepEqual(of({}), { view: "stack", state: "empty" });
   assert.deepEqual(of({ reservedMessage: "Looking for prior..." }), { view: "stack", state: "waiting" });
+  // Kept dark, saying nothing, for a series that its protocol names and that is still to come (hanging-controller.js).
+  assert.deepEqual(of({ reservedMessage: "", waitsForSeries: true }), { view: "stack", state: "waiting" });
+  assert.deepEqual(of({ waitsForSeries: false }), { view: "stack", state: "empty" });
   assert.deepEqual(of({ reservedMessage: null, loadFailed: true }), { view: "stack", state: "failed" });
   const entry = study("1");
   const shown = { study: "1", series: "1.1", sop: "1.1.2", view: "stack" };
