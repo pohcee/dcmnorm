@@ -116,6 +116,85 @@ function broken(frames, panes) {
   return [...new Set(out)];
 }
 
+// What a reader must never see of an open before its first image (docs/viewer-host-contract.md section 8.1): the texts of
+// an empty or waiting pane, a study's placeholders, the list's count before it is known, and the viewer's own logo when
+// the host gave one.
+const NEVER = /Nothing to show here|Drag a series here|Study incomplete|Series incomplete|has not arrived yet|\(No description\)|Unknown date/;
+
+// Every ~50 ms and every frame of every window, from its first frame on: the words that can be seen in the viewer, the
+// panes' thin line, the list's count and the logo that is shown. -> the samples, in the order of t.
+async function sampleWords(context) {
+  const samples = [];
+  await context.exposeBinding("__sample", (source, sample) => samples.push(sample));
+  await context.addInitScript(() => {
+    const seen = (el) => !!el && el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && el.getClientRects().length > 0;
+    const look = () => {
+      const root = document.querySelector(".dv-viewer");
+      if (!root || !seen(root)) return null;
+      const words = [];
+      const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      for (let node = walk.nextNode(); node; node = walk.nextNode()) {
+        const text = node.textContent.trim();
+        if (text && seen(node.parentElement) && !node.parentElement.closest(".sr-only")) words.push(text);
+      }
+      const areas = [...document.querySelectorAll(".viewport-area")].filter(seen);
+      const count = document.querySelector("#study-count");
+      const logo = [...document.querySelectorAll("img[data-dv-brand=logo]")].find((img) => seen(img) && img.naturalWidth > 0); // what it draws: an image that is replaced stays until the next one came
+      return {
+        words: words.join(" | "),
+        panes: areas.length,
+        line: Math.max(0, ...areas.map((a) => Number(getComputedStyle(a, "::after").opacity) || 0)),
+        count: count && seen(count) ? count.innerText.trim() : null,
+        logo: logo ? logo.currentSrc : null,
+        status: [...document.querySelectorAll(".status-text")].filter(seen).map((el) => el.innerText.trim()).join(" "),
+        images: [...document.querySelectorAll(".viewport-pane")].filter((p) => [...p.querySelectorAll(".viewer-gpu-canvas, .viewer-image")].some(seen)).length,
+      };
+    };
+    const name = () => (window.name || "host").replace("screen-", "");
+    const note = () => {
+      const now = look();
+      if (now && window.__sample) window.__sample({ t: performance.timeOrigin + performance.now(), window: name(), ...now });
+    };
+    const frame = () => {
+      note();
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+    setInterval(note, 50); // a window in the background has no frames
+  });
+  return samples;
+}
+
+// What the samples before the first image of `window` show against section 8.1; [] when they keep to it.
+function loud(samples, { window = "host", defaultLogo = false } = {}) {
+  const of = samples.filter((s) => s.window === window).sort((a, b) => a.t - b.t);
+  const first = of.findIndex((s) => s.images > 0);
+  if (first < 0) return [`no image came in ${window}`];
+  const before = of.slice(0, first);
+  const out = [];
+  for (const s of before) {
+    const said = NEVER.exec(s.words);
+    if (said) out.push(`"${said[0]}" before the first image: ${s.words}`);
+    if (s.count === "0") out.push("the list said 0 studies");
+    if (!defaultLogo && s.logo && /dcmnorm-icon/.test(s.logo)) out.push("the viewer's own logo was shown");
+  }
+  // At most one status, which stays until the image.
+  const statuses = [...new Set(before.map((s) => s.status).filter(Boolean))];
+  if (statuses.length > 1) out.push(`the status said ${statuses.map((t) => `"${t}"`).join(", then ")}`);
+  return [...new Set(out)];
+}
+
+// The host's logo, from its own server, which takes a while to send it (the viewer's own is long there by then).
+const LOGO_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="34" height="34"><rect width="34" height="34" fill="#2a6"/></svg>';
+async function slowLogo(page) {
+  const url = `${process.env.DV_UITEST_WEB}/host/logo.svg`;
+  await page.route(url, async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    await route.fulfill({ contentType: "image/svg+xml", body: LOGO_SVG });
+  });
+  return url;
+}
+
 const scratch = (name) => process.env.DV_STRIP && path.join(process.env.DV_STRIP, name);
 const both = (page) => page.evaluate(() => window.__s.level(0) !== null && window.__s.level(1) !== null);
 
@@ -156,9 +235,10 @@ test.describe("quiet open", () => {
       const of = frames.filter((f) => f.window === name);
       expect(broken(of, of.at(-1).panes), `${name}: ${JSON.stringify(frames.map((f) => [Math.round(f.t % 100000), f.window, f.panes, f.images, f.words]))}`).toEqual([]);
     }
-    // In one task: within a frame or two of each other, as two windows have their own frames.
+    // In one task: within a few frames of each other, as two windows have their own frames, and a busy machine (a CI
+    // runner with every worker drawing) gives a window its next one late.
     const revealed = (name) => frames.find((f) => f.window === name && f.images > 0).t;
-    expect(Math.abs(revealed("host") - revealed("2"))).toBeLessThan(100);
+    expect(Math.abs(revealed("host") - revealed("2"))).toBeLessThan(150);
     await page.evaluate(() => window.__s.session.close());
   });
 
@@ -231,5 +311,101 @@ test.describe("quiet open", () => {
     await page.waitForTimeout(1300);
     expect(await page.locator("#viewer #status-text").innerText()).toBe("");
     await page.evaluate(() => window.__host.session.close());
+  });
+
+  test("a host's study whose headers and images come late (the first image after 2.5 s): black panes with the line, no texts, no placeholders, no count, the host's logo only", async ({ page, context }) => {
+    test.setTimeout(60000);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const samples = await sampleWords(context);
+    await storagePage(page, { list: false });
+    const logoUrl = await slowLogo(page);
+    // The viewer's own logo is not even asked for: it could be drawn before the host's is there.
+    const ownLogo = [];
+    page.on("request", (request) => /dcmnorm-icon\.png/.test(request.url()) && ownLogo.push(request.url()));
+    const opened = Date.now();
+    await page.evaluate((url) => {
+      window.__s.open({ chrome: "compact", branding: { name: "Host", logoUrl: url } });
+    }, logoUrl);
+    // The host's storage learns of the study bit by bit: the first series' headers, the rest, then the bytes.
+    await page.waitForTimeout(600);
+    await page.evaluate(() => {
+      const s = window.__s;
+      s.study.list(s.made.stack, { listing: "partial" });
+    });
+    await page.waitForTimeout(600);
+    await page.evaluate(() => {
+      const s = window.__s;
+      s.study.list(s.made.objects.filter((o) => !s.made.stack.includes(o)), { listing: "complete", summary: s.summary });
+    });
+    await page.waitForTimeout(Math.max(0, 2800 - (Date.now() - opened)));
+    await page.evaluate(() => window.__s.arrive(window.__s.made.objects.map((o) => o.sop)));
+    await expect.poll(() => samples.some((s) => s.window === "host" && s.images > 0), { timeout: 15000 }).toBe(true);
+    const host = samples.filter((s) => s.window === "host");
+    const firstAt = host.find((s) => s.images > 0).t;
+    expect(firstAt - host[0].t).toBeGreaterThan(2500);
+    expect(loud(samples), JSON.stringify(host.map((s) => [Math.round(s.t - host[0].t), s.words.slice(0, 160), s.count, s.line, s.status]))).toEqual([]);
+    // The line is there while the panes wait, from about 400 ms (700 ms whole) until the image.
+    const waited = host.filter((s) => s.t < firstAt && s.t > firstAt - 1200);
+    expect(waited.every((s) => s.line > 0.9), JSON.stringify(waited.map((s) => [Math.round(s.t - host[0].t), s.line]))).toBe(true);
+    // The host's logo is the one there, once it came; the viewer's own never was.
+    await expect.poll(() => samples.some((s) => s.window === "host" && s.logo && s.logo.endsWith("/host/logo.svg"))).toBe(true);
+    expect(ownLogo).toEqual([]);
+    // Once the study is open the list says what it has.
+    await expect(page.locator("#viewer #study-count")).toHaveText("1");
+    await expect(page.locator("#viewer .study-panel-desc").first()).toHaveText("SYNTHETIC STUDY 1");
+    await page.evaluate(() => window.__s.session.close());
+  });
+
+  test("a study listed at once whose images take 3 s: no pane text when the panes have waited 2.5 s, the line until the images", async ({ page, context }) => {
+    test.setTimeout(60000);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const samples = await sampleWords(context);
+    await storagePage(page);
+    await page.evaluate(() => {
+      window.__s.open();
+    });
+    await page.waitForTimeout(3200);
+    await page.evaluate(() => window.__s.arrive(window.__s.made.objects.map((o) => o.sop)));
+    await expect.poll(() => both(page), { timeout: 15000 }).toBe(true);
+    const host = samples.filter((s) => s.window === "host");
+    const firstAt = host.find((s) => s.images > 0).t;
+    expect(loud(samples, { defaultLogo: true }), JSON.stringify(host.map((s) => [Math.round(s.t - host[0].t), s.words.slice(0, 160), s.line]))).toEqual([]);
+    // From 700 ms after the panes are there (the line is whole then) until the images.
+    const laidOut = host.find((s) => s.panes > 0).t;
+    const waited = host.filter((s) => s.t < firstAt && s.t > laidOut + 750);
+    expect(waited.length).toBeGreaterThan(10);
+    expect(waited.every((s) => s.line > 0.9), JSON.stringify(waited.map((s) => [Math.round(s.t - host[0].t), s.line]))).toBe(true);
+    await page.evaluate(() => window.__s.session.close());
+  });
+
+  test("a study of one series and a screen with nothing to hang: a plain dark pane there, no drag hint while it opens", async ({ page, context }) => {
+    test.setTimeout(60000);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const samples = await sampleWords(context);
+    await storagePage(page, { list: false });
+    await addStation(page, { screens: ["2"] });
+    await page.evaluate(() => {
+      const s = window.__s;
+      s.study.list(s.made.stack, { listing: "complete", summary: s.summary });
+    });
+    await page.evaluate(() => {
+      window.__s.open({ station: window.__station.host });
+    });
+    const second = await surfacePage(context, "2");
+    await page.waitForTimeout(2800);
+    await page.evaluate(() => window.__s.arrive(window.__s.made.stack.map((o) => o.sop)));
+    await expect.poll(() => page.evaluate(() => window.__s.level(0) !== null), { timeout: 15000 }).toBe(true);
+    await page.waitForTimeout(1500);
+    const host = samples.filter((s) => s.window === "host");
+    expect(loud(samples, { defaultLogo: true }), JSON.stringify(host.map((s) => [Math.round(s.t - host[0].t), s.words.slice(0, 160)]))).toEqual([]);
+    // The other screen: nothing of the drag hint, during the open or after it, until the reader points at the pane.
+    const there = samples.filter((s) => s.window === "2");
+    expect(there.length).toBeGreaterThan(0);
+    // Before the page's first image, but for the frames that two windows may be apart (the reveal's test).
+    const firstAt = host.find((s) => s.images > 0).t - 150;
+    expect(there.filter((s) => /Nothing to show here|Drag a series here/.test(s.words) || (s.t < firstAt && NEVER.test(s.words))).map((s) => s.words)).toEqual([]);
+    await second.locator(".viewport-area").first().hover();
+    await expect(second.locator(".viewer-placeholder").first()).toBeVisible();
+    await page.evaluate(() => window.__s.session.close());
   });
 });

@@ -683,16 +683,29 @@ step, the same in every window:
 - The start screen is never shown; it is there only when the reader is to choose files, or to say that the study could not
   be opened. The viewer's element is its dark background from its first frame, and then the viewer with its bars.
 - A pane is black while it waits, as it is behind an image: no grey grid, no text and no image yet. A pane that waits
-  longer than 400 ms gets a thin moving line at its foot, fading in over 300 ms; once there it stays 400 ms at least,
-  fading out over the images' foot if they come sooner. A cover on another screen says what it waits for only after 1 s.
+  longer than 400 ms gets a thin moving line at its foot, fading in over 300 ms, which stays until its image comes; once
+  there it stays 400 ms at least, fading out over the images' foot if they come sooner. A cover on another screen says
+  what it waits for only after 1 s.
+- Nothing says how far the study has come before its first images are there: no texts in the panes ("Image 1 of 5 has
+  not arrived yet", "Series incomplete"), no counts in the status bar or the series list ("Study incomplete", "Loading 0
+  of 7"), no count of studies before the list is there, and no placeholders ("(No description)", "Unknown date") for a
+  study whose header hasn't come. A pane that the hanging protocol leaves empty (fewer series than panes, a screen with
+  nothing to hang) is plain black: "Drag a series here" is shown only while the pointer is over it or a series is
+  dragged onto it.
+- The host's `branding.name` and `branding.logoUrl` are in the markup before it is drawn or loaded: the viewer's own logo
+  is never shown, nor loaded, with a host's.
 - The status row says nothing of the open unless it is still going after 1 s ("Opening the study..."). Nothing that
   comes and goes again within an open is shown.
 - What needs the reader is shown at once: a host's files of more than one patient bring up the patient chooser, on the
   start screen, and the chosen patient's study opens as above.
 - The panes of an opening come together, in one frame in every window: once every pane that is to show something shows it
   or says why it can't; at the latest 300 ms after the first of them could, then with what there is, and the others as they
-  come; and 2.5 s after the panes were laid out whatever happens. A pane that waits for a prior isn't waited for; a window on
-  another screen that is still being opened is, within the 10 s of §7.
+  come; and once 2.5 s have passed since the panes were laid out, as soon as one of them can. Never while none can: panes
+  laid out before the study's list of images has come (none has a series yet) stay black with their line. A pane that is
+  still waiting when the others come stays as it was, black with its line, until it shows its image or says why it can't
+  (an image that failed): what it waits for is said only 10 s after the panes were laid out, once, and stays until the
+  image. A pane that waits for a prior isn't waited for; a window on another screen that is still being opened is, within
+  the 10 s of §7.
 - `first-image` and `layout-ready` are told when the images are on the screen, so not before they come together.
 - The host's part: its page is dark from its first byte (`<meta name="color-scheme" content="dark">` and a dark background
   on `html` in the page itself, not in a style sheet that comes later), so that no white frame comes before the viewer's.

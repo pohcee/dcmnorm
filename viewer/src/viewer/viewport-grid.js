@@ -31,6 +31,8 @@
 class ViewportGrid {
   static PANE_COUNT_BY_LAYOUT = { "1x1": 1, "1x2": 2, "1x3": 3, "1x4": 4, "2x2": 4, "2x4": 8, "3x3": 9, "4x4": 16 };
   static MAIN_SURFACE = "main";
+  // When the line of a veiled pane comes (src/shell/viewer.css).
+  static LINE_MS = 400;
 
   constructor({ container, template, studyStore, source, seriesPanel, onActiveControllerChanged }) {
     this.container = $(container);
@@ -738,16 +740,16 @@ class ViewportGrid {
   veil() {
     this.veiled = true;
     this._veiledAt = performance.now();
+    // The chrome says nothing of how far the study has come while its panes say nothing either (src/shell/viewer.css).
+    this.dvRoot = DV.root || null;
+    if (this.dvRoot) this.dvRoot.classList.add("dv-opening");
     for (const surface of this.surfaces.values()) surface.container.removeClass("dv-lingering").addClass("dv-veiled");
   }
 
   unveil() {
     if (!this.veiled) return;
     this.veiled = false;
-    // The panes' line (app/css/viewer.css) comes at LINE_MS: one that is there stays LINE_MS at least, fading out.
-    const LINE_MS = 400;
-    const lined = performance.now() - this._veiledAt - LINE_MS;
-    const linger = lined > 100 && lined < LINE_MS;
+    const linger = ViewportGrid._lingers(this._veiledAt);
     for (const surface of this.surfaces.values()) {
       surface.container.removeClass("dv-veiled");
       if (linger) surface.container.addClass("dv-lingering");
@@ -756,9 +758,42 @@ class ViewportGrid {
       clearTimeout(this._lingering);
       this._lingering = setTimeout(() => {
         for (const surface of this.surfaces.values()) surface.container.removeClass("dv-lingering");
-      }, LINE_MS);
+      }, ViewportGrid.LINE_MS);
     }
+    if (this.dvRoot) this.dvRoot.classList.remove("dv-opening");
     if (this.onPanePainted) this.onPanePainted(null); // what is on the screen now: the panes as they are
+  }
+
+  // The panes' line (src/shell/viewer.css) comes at LINE_MS: one that is there stays LINE_MS at least, fading out. Whether
+  // a veil that began at `since` is to linger, ending now.
+  static _lingers(since) {
+    const lined = performance.now() - since - ViewportGrid.LINE_MS;
+    return lined > 100 && lined < ViewportGrid.LINE_MS;
+  }
+
+  // One pane that still waits once the grid is unveiled (DV.RevealGate): black, with its line, until `on` is false. Its
+  // veil goes on where the grid's left off: the line goes on as it was.
+  veilPane(controller, on) {
+    if (!controller || controller.destroyed || !!controller.isVeiled === !!on) return;
+    const $pane = controller.$root;
+    if (on) {
+      controller.isVeiled = true;
+      controller._veiledAt = this.veiled ? this._veiledAt : performance.now();
+      $pane.removeClass("dv-lingering").addClass("dv-veiled");
+      return;
+    }
+    controller.isVeiled = false;
+    $pane.removeClass("dv-veiled");
+    if (ViewportGrid._lingers(controller._veiledAt)) {
+      $pane.addClass("dv-lingering");
+      setTimeout(() => $pane.removeClass("dv-lingering"), ViewportGrid.LINE_MS);
+    }
+    if (this.onPanePainted) this.onPanePainted(controller); // it shows what it has now
+  }
+
+  // Every pane's own veil goes (the open is over).
+  unveilPanes() {
+    for (const controller of this.controllers) if (controller.isVeiled) this.veilPane(controller, false);
   }
 
   // Destroys a surface's panes (releasing their WebGL contexts) and forgets it. The active pane
@@ -958,6 +993,10 @@ class ViewportGrid {
     viewportArea.on("dragover", (event) => {
       event.preventDefault();
       event.originalEvent.dataTransfer.dropEffect = "copy";
+      controller.$root.addClass("dv-drop-here"); // an empty pane says what a drop does (.dv-drop-hint)
+    });
+    viewportArea.on("dragleave drop", (event) => {
+      if (event.type === "drop" || !viewportArea[0].contains(event.relatedTarget)) controller.$root.removeClass("dv-drop-here");
     });
     viewportArea.on("drop", (event) => {
       event.preventDefault();

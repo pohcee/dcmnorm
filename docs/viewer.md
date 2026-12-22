@@ -127,7 +127,9 @@ they are here, or the folder of [the package](#the-package), where that module i
 With any of these it can't know that, and says nothing of it, in the top bar, on the start screen or in the status bar.
 `branding` has the host's own:
 - **`name`**, **`logoUrl`** and **`homeUrl`**, where the two lead. Without a `homeUrl` they lead nowhere, unless `links` is
-  true: then to the project. On the viewer's own page `links: false` without a `homeUrl` is nowhere too.
+  true: then to the project. On the viewer's own page `links: false` without a `homeUrl` is nowhere too. `mount` puts
+  the name and the logo in its markup before the markup is anywhere: the viewer's own logo is never loaded, so it is
+  never seen before the host's.
 - **`subtitle`**, the line under the name. Left out or `""`: none.
 - **`links`**: true for the viewer's version and the links to the project ("GitHub", "dcmnorm toolkit"), which always lead
   there. Left out, a viewer with a host has none of them. (On the viewer's own page `false` hides them.)
@@ -185,12 +187,17 @@ source's events are not heard any more.
 
 What a reader sees when a study is opened is the viewer, at once with its bars, and black panes that get their first
 images together (host contract §8.1, feature `quiet-open`): never the start screen, a grey grid or text that comes and
-goes. A pane that waits longer than 400 ms has a thin moving line at its foot, which once there stays 400 ms at least;
-the status row says "Opening the study..." only when that takes more than a second. Files of two patients bring up the
-patient chooser at once. The panes wait for each other 300 ms at
-most after the first could show its image, and 2.5 s in all; one that waits for a prior isn't waited for. The windows on
-other screens do the same, in the same frame. The page of the host is best dark from its first byte (`color-scheme:
-dark` and a dark background in the page itself).
+goes. A pane that waits longer than 400 ms has a thin moving line at its foot until its image comes, which once there
+stays 400 ms at least; the status row says "Opening the study..." only when that takes more than a second. Files of two
+patients bring up the patient chooser at once. The panes wait for each other 300 ms at most after the first could show
+its image, and 2.5 s in all; one that waits for a prior isn't waited for. A pane that is still waiting then stays black
+with its line, and says nothing, until its image comes or it can't be shown; only 10 s after the panes were laid out
+does it say what it waits for. Until the first images are there nothing else says how far the study has come either: no
+count in the status bar or the series list, no "0" studies, no "(No description)" or "Unknown date" for a study whose
+header hasn't come. A pane that the hanging protocol leaves empty is plain black; "Drag a series here" is shown only
+while the pointer is over it or a series is dragged onto it. The windows on other screens do the same, in the same
+frame. The page of the host is best dark from its first byte (`color-scheme: dark` and a dark background in the page
+itself).
 
 ### The next study
 

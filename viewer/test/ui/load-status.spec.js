@@ -58,12 +58,14 @@ test("a study that arrives slowly: how much of it is here, a line per series, an
     }).observe(document.getElementById("viewer"), { childList: true, characterData: true, subtree: true });
   });
   await page.evaluate(() => window.__s.open());
+  // Until its first image is there the open says nothing of how far it is (quiet-open, docs/viewer-host-contract.md 8.1):
+  // the counts are there, hidden, and so is the pane's note.
   await expect(status(page)).toHaveText("Loading 0 of 7");
   await expect(header(page)).toHaveText("Loading 0 of 7");
-  await expect(line(page, 0)).toBeVisible();
-  expect(await width(page, 0)).toBe(0);
-  await expect(line(page, 0)).toHaveAttribute("role", "progressbar");
   await expect(note(page)).toHaveText("Image 1 of 5 has not arrived yet");
+  await expect(line(page, 0)).toHaveAttribute("role", "progressbar");
+  expect(await width(page, 0)).toBe(0);
+  for (const quiet of [status(page), header(page), line(page, 0), note(page)]) await expect(quiet).toBeHidden();
   await expect(pane(page).locator(".viewer-again, .hud-failure")).toHaveCount(2);
   for (const part of [".viewer-again", ".hud-failure"]) await expect(pane(page).locator(part)).toBeHidden();
   await expect(failure(page, 0)).toBeHidden();

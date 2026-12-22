@@ -1376,7 +1376,13 @@ class ViewportController {
   clearReserved() {
     if (this._reservedMessage == null) return;
     this._reservedMessage = null;
-    this.$root.find(".viewer-placeholder").text(this._defaultPlaceholderText);
+    this._showDropHint();
+  }
+
+  // The empty pane's own words, which the pane shows only while the pointer is over it or a series is dragged onto it
+  // (src/shell/viewer.css .dv-drop-hint): a pane that the hanging leaves empty is plain black.
+  _showDropHint() {
+    $("<span class='dv-drop-hint'></span>", this.doc).text(this._defaultPlaceholderText).appendTo(this.$root.find(".viewer-placeholder").empty());
   }
 
   // The next series selected (from any route: loadStudySeries, the series panel, Shift+Up/Down) ends a load failure: the
@@ -1386,7 +1392,7 @@ class ViewportController {
     if (!this._loadFailureShown) return;
     this._loadFailureShown = false;
     this.refused = null;
-    this.$root.find(".viewer-placeholder").text(this._defaultPlaceholderText);
+    this._showDropHint();
     if (this._loadFailureStatus != null && typeof DV.clearStatusTextOf === "function") DV.clearStatusTextOf(this._loadFailureToken);
     else if ($("#status-text").text() === this._loadFailureMessage) this.setStatusText("");
     this._loadFailureStatus = null;

@@ -1731,6 +1731,39 @@ body {
   animation: dv-pane-show 400ms linear reverse forwards;
 }
 
+/* A pane that still waits once the others are shown (ViewportGrid.veilPane) keeps its veil and its line, as it was under
+   the grid's: the same animations, so a line that is there goes on, and never the fading out of the grid's lingering. */
+.viewport-pane.dv-veiled .viewport-area::after {
+  opacity: 0;
+  animation: dv-pane-show 300ms linear 400ms forwards, dv-pane-wait 1.6s ease-in-out 400ms infinite;
+}
+
+/* While an open's panes are veiled the chrome says nothing of how far the study has come either (dv-opening on the
+   viewer's element, which `body` is here: ViewportGrid.veil): counts that change are text that comes and goes. The panes say it once they
+   show something. */
+body.dv-opening #arrival-status,
+body.dv-opening .study-panel-arrival,
+body.dv-opening .thumb-arrival,
+body.dv-opening .thumb-progress {
+  visibility: hidden !important;
+}
+
+/* The count of the studies in the list, once there is a list: never a 0 before it is known (series-panel.js). */
+#study-count:empty {
+  display: none;
+}
+
+/* A pane with nothing in it is plain black: the hint that a series can be dragged there is shown only while the pointer
+   is over the pane or a series is dragged onto it (ViewportController.showDropHint). */
+.viewer-placeholder > .dv-drop-hint {
+  visibility: hidden;
+}
+
+.viewport-pane:hover .viewer-placeholder > .dv-drop-hint,
+.viewport-pane.dv-drop-here .viewer-placeholder > .dv-drop-hint {
+  visibility: visible;
+}
+
 @keyframes dv-pane-show {
   from { opacity: 0; }
   to { opacity: 1; }
@@ -1747,7 +1780,8 @@ body {
     width: 100%;
   }
 
-  .dv-veiled .viewport-area::after {
+  .dv-veiled .viewport-area::after,
+  .viewport-pane.dv-veiled .viewport-area::after {
     animation: dv-pane-show 300ms linear 400ms forwards;
   }
 }
