@@ -342,6 +342,42 @@ test("a pane hung on a phone gets its series when it comes after the viewer beca
   });
 });
 
+for (const [what, act] of [
+  ["opening the list of protocols", (controller) => { controller.onManage = () => {}; controller._onMenuItem("manage"); }],
+  ["choosing 1x1 in Layout", (controller) => controller.layoutChosen()],
+]) {
+  test(`a phone's pane that waits for its series gets it after ${what}`, async () => {
+    await onPhone(async (v) => {
+      const { list } = v.studies.get(CUR);
+      const later = (series) => [`${CUR}.10`, `${CUR}.12`].includes(series.uid);
+      await v.give(CUR, list.filter((series) => !later(series)));
+      await v.open();
+      v.related();
+      await v.settle();
+      assert.equal(v.grid.controllers[0].isReserved, true);
+      act(v.controller);
+      await v.give(CUR, list.filter(later), true);
+      await v.settle();
+      assert.equal(v.grid.layout, "1x1");
+      assert.deepEqual(v.shown[0].filter(Boolean), [`${CUR}|${CUR}.10`]);
+    });
+  });
+}
+
+test("a protocol chosen on a phone shows all its panes", async () => {
+  await onPhone(async (v) => {
+    await v.give(CUR, v.studies.get(CUR).list, true);
+    await v.open();
+    v.related();
+    await v.give(PRI, v.studies.get(PRI).list, true);
+    await v.settle();
+    const { protocol } = v.controller;
+    v.controller.pick(protocol);
+    await v.settle();
+    assert.notEqual(v.grid.layout, "1x1");
+  });
+});
+
 test("a prior whose named series isn't there: its pane falls back once the prior's series are all known", async () => {
   const v = viewer();
   try {

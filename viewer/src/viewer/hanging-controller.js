@@ -320,8 +320,8 @@ class HangingController {
   // The main grid's layout by the fit; one the grid does not know (a protocol saved by a newer page) is 1x1.
   _mainLayout() {
     // A phone shows one pane at first, whatever the protocol says (docs/viewer.md "On a phone"); the protocol's other
-    // series are in the series list. Until the reader (or the host) lays the panes out.
-    if (this.onePane && !this.readerLaidOut) return "1x1";
+    // series are in the series list. Until the reader (or the host) lays the panes out as more than one.
+    if (this.onePane && (!this.readerLaidOut || this.grid.layout === "1x1")) return "1x1";
     const layout = this.fit && this.fit.sections[0] ? this.fit.sections[0].layout : "1x1";
     return DV.ViewportGrid.PANE_COUNT_BY_LAYOUT[layout] ? layout : "1x1";
   }
@@ -1028,7 +1028,6 @@ class HangingController {
   // ---- menu ----
 
   _onMenuItem(action, protocolId) {
-    this.readerLaidOut = true;
     if (action === "protocol") {
       const found = this.store.list().concat(DV.BUILTIN_PROTOCOLS).find((p) => p && p.id === protocolId);
       if (found) this.pick(found);
@@ -1036,7 +1035,10 @@ class HangingController {
     else if (action === "mpr") this.mprQuad();
     else if (action === "mpr3d") this.mpr3d();
     else if (action === "save") this.onSave();
-    else if (action === "reset") this.resetToDefault();
+    else if (action === "reset") {
+      this.readerLaidOut = true;
+      this.resetToDefault();
+    }
     else if (action === "manage") this.onManage();
   }
 
