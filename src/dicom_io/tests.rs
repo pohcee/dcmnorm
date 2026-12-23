@@ -300,6 +300,7 @@ use serde_json::Value as JsonValue;
 
 use super::dimse::build_move_identifier;
 use super::scp::scp_safe_path_component;
+use super::{association_info_json, AssociationInfo, FindJsonNaming};
 use super::{
     build_volume, detect_jpeg2000_backend_from_search_path, dicom_file_to_json, echo_scu, find_scu,
     kakadu_ffi_enabled, list_transfer_syntax_support, move_scu, pack_dicom_frame_stack_texture,
@@ -5301,6 +5302,194 @@ fn scp_round_trips_echo_store_find_move_against_the_scu_functions() {
 
     scp.stop();
     fs::remove_dir_all(&cache_dir).ok();
+}
+
+/// Records which association each C-FIND, C-MOVE and association-complete call came on (the `_from` methods).
+#[derive(Default)]
+struct AssociationRecordingHandlers {
+    seen: std::sync::Mutex<Vec<(&'static str, String, String, String)>>,
+}
+
+impl AssociationRecordingHandlers {
+    fn record(&self, what: &'static str, association: &AssociationInfo<'_>) {
+        self.seen.lock().unwrap().push((
+            what,
+            association.calling_ae_title.to_owned(),
+            association.called_ae_title.to_owned(),
+            association.peer.to_owned(),
+        ));
+    }
+}
+
+impl ScpHandlers for AssociationRecordingHandlers {
+    fn on_find(
+        &self,
+        _filter: &std::collections::HashMap<String, String>,
+    ) -> Result<Vec<std::collections::HashMap<String, String>>, String> {
+        Err("on_find_from should have been called".to_owned())
+    }
+
+    fn on_find_from(
+        &self,
+        association: &AssociationInfo<'_>,
+        _sop_class_uid: &str,
+        _filter: &std::collections::HashMap<String, String>,
+    ) -> Result<Vec<std::collections::HashMap<String, String>>, String> {
+        self.record("find", association);
+        Ok(Vec::new())
+    }
+
+    fn on_move(&self, _study: &str, _destination: &str) -> Result<bool, String> {
+        Err("on_move_from should have been called".to_owned())
+    }
+
+    fn on_move_from(
+        &self,
+        association: &AssociationInfo<'_>,
+        _study: &str,
+        _destination: &str,
+    ) -> Result<bool, String> {
+        self.record("move", association);
+        Ok(true)
+    }
+
+    fn on_association_complete(&self, _stored: &std::collections::HashMap<String, Vec<String>>) {
+        panic!("on_association_complete_from should have been called");
+    }
+
+    fn on_association_complete_from(
+        &self,
+        association: &AssociationInfo<'_>,
+        _stored: &std::collections::HashMap<String, Vec<String>>,
+    ) {
+        self.record("complete", association);
+    }
+}
+
+#[test]
+fn scp_handlers_are_told_which_association_each_request_came_on() {
+    let cache_dir = std::env::temp_dir().join(format!(
+        "dcmnorm-scp-association-test-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&cache_dir).unwrap();
+    let handlers = std::sync::Arc::new(AssociationRecordingHandlers::default());
+    let scp = start_scp(
+        0,
+        cache_dir.clone(),
+        handlers.clone(),
+        ScpOptions {
+            ae_title: "CTX-SCP".to_owned(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let destination = format!("127.0.0.1:{}", scp.local_port());
+
+    let mut query = std::collections::HashMap::new();
+    query.insert("PatientID".to_owned(), "MRN123".to_owned());
+    find_scu(
+        &destination,
+        &query,
+        FindScuOptions {
+            calling_ae_title: "FIND-SCU".to_owned(),
+            called_ae_title: Some("CTX-SCP".to_owned()),
+            max_pdu_length: 16384,
+            timeout: None,
+            on_log: None,
+            cancel: None,
+        },
+    )
+    .unwrap();
+    let move_result = move_scu(
+        &destination,
+        "MOVE-DEST",
+        "1.2.3.4.5",
+        MoveScuOptions {
+            calling_ae_title: "MOVE-SCU".to_owned(),
+            called_ae_title: Some("CTX-SCP".to_owned()),
+            max_pdu_length: 16384,
+            timeout: None,
+            stale_data_path: None,
+            stale_data_timeout: None,
+            on_log: None,
+            cancel: None,
+            query_retrieve_level: None,
+            series_instance_uid: None,
+            sop_instance_uids: Vec::new(),
+        },
+    )
+    .unwrap();
+    assert_eq!(move_result.status, 0);
+    let results = store_scu(
+        &destination,
+        &[fixture_path("sr.dcm")],
+        StoreScuOptions {
+            calling_ae_title: "STORE-SCU".to_owned(),
+            called_ae_title: Some("CTX-SCP".to_owned()),
+            max_pdu_length: 16384,
+            never_transcode: true,
+            timeout: None,
+            on_log: None,
+            cancel: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(results[0].status, 0);
+
+    let seen = wait_for(|| {
+        let seen = handlers.seen.lock().unwrap().clone();
+        (seen.len() == 3).then_some(seen)
+    });
+    let expected = [
+        ("find", "FIND-SCU"),
+        ("move", "MOVE-SCU"),
+        ("complete", "STORE-SCU"),
+    ];
+    for ((what, calling, called, peer), (expected_what, expected_calling)) in
+        seen.iter().zip(expected)
+    {
+        assert_eq!(*what, expected_what);
+        assert_eq!(calling, expected_calling);
+        assert_eq!(called, "CTX-SCP");
+        assert!(
+            peer.starts_with("127.0.0.1:") && peer.len() > "127.0.0.1:".len(),
+            "peer should be ip:port, got {peer:?}"
+        );
+    }
+
+    scp.stop();
+    fs::remove_dir_all(&cache_dir).ok();
+}
+
+#[test]
+fn association_info_json_uses_each_bindings_key_names() {
+    let association = AssociationInfo {
+        calling_ae_title: "MODALITY",
+        called_ae_title: "SCP",
+        peer: "10.0.0.5:40000",
+    };
+    let camel: serde_json::Value = serde_json::from_str(&association_info_json(
+        &association,
+        FindJsonNaming::CamelCase,
+    ))
+    .unwrap();
+    assert_eq!(
+        camel,
+        serde_json::json!({"callingAeTitle": "MODALITY", "calledAeTitle": "SCP", "peer": "10.0.0.5:40000"})
+    );
+    let snake: serde_json::Value = serde_json::from_str(&association_info_json(
+        &association,
+        FindJsonNaming::SnakeCase,
+    ))
+    .unwrap();
+    assert_eq!(
+        snake,
+        serde_json::json!({"calling_ae_title": "MODALITY", "called_ae_title": "SCP", "peer": "10.0.0.5:40000"})
+    );
 }
 
 struct MockLogger {

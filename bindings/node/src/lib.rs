@@ -13,7 +13,7 @@ use napi_derive::napi;
 
 use dcmnorm::dicom_io::{
     apply_filter_to_object, assign_file_ids as dcm_assign_file_ids,
-    build_dicomdir as dcm_build_dicomdir,
+    association_info_json as dcm_association_info_json, build_dicomdir as dcm_build_dicomdir,
     build_spatial_registration as dcm_build_spatial_registration, build_volume as dcm_build_volume,
     compute_frame_histogram as dcm_compute_frame_histogram,
     compute_instance_histograms as dcm_compute_instance_histograms, dataset_from_standard_json,
@@ -45,27 +45,28 @@ use dcmnorm::dicom_io::{
     video_frame_count_note as dcm_video_frame_count_note,
     write_dicom_bytes as dcm_write_dicom_bytes, write_dicom_file, write_dicom_json_with_options,
     write_dicomdir as dcm_write_dicomdir, wsi_layout_json as dcm_wsi_layout_json,
-    CancelMode as DcmCancelMode, CancelSignal, DicomJsonBulkDataMode, DicomJsonFormat,
-    DicomJsonKeyStyle, DicomJsonReadOptions, DicomJsonWriteOptions, DicomScp,
-    DicomdirEntry as DcmDicomdirEntry, DicomdirOptions as DcmDicomdirOptions,
-    DicomdirReport as DcmDicomdirReport, DimseLogger, EchoScuOptions as DcmEchoScuOptions,
-    FileIdInstance as DcmFileIdInstance, FileIdLayout as DcmFileIdLayout,
-    FindInformationModel as DcmFindInformationModel, FindJsonNaming as DcmFindJsonNaming,
-    FindMatchOptions as DcmFindMatchOptions, FindOutcome as DcmFindOutcome,
-    FindRequest as DcmFindRequest, FindRequestEnded as DcmFindRequestEnded,
-    FindScuOptions as DcmFindScuOptions, HistogramOptions as DcmHistogramOptions,
-    Initialization as DcmInitialization, Interpolation as DcmInterpolation,
-    MaskMode as DcmMaskMode, MetricChoice as DcmMetricChoice, MoveScuOptions as DcmMoveScuOptions,
-    NormalizedOutcome as DcmNormalizedOutcome, NormalizedRequest as DcmNormalizedRequest,
-    NormalizedScuOptions as DcmNormalizedScuOptions, OverlaySummary as DcmOverlaySummary,
-    PatientFolders as DcmPatientFolders, PlaneParams as DcmPlaneParams,
-    QueryRetrieveLevel as DcmQueryRetrieveLevel, Region as DcmRegion,
-    RegistrationOptions as DcmRegistrationOptions, RenderOutputFormat as DcmRenderOutputFormat,
-    RenderPipelineOptions as DcmRenderPipelineOptions, ScpHandlers as DcmScpHandlers,
-    ScpOptions as DcmScpOptions, SlabProjection as DcmSlabProjection,
-    StoreScuOptions as DcmStoreScuOptions, TextureCompression as DcmTextureCompression,
-    TextureMeta as DcmTextureMeta, TranslationOptions as DcmTranslationOptions,
-    Volume as DcmVolume, WsiLevelInfo as DcmWsiLevelInfo, WsiRenderOptions as DcmWsiRenderOptions,
+    AssociationInfo as DcmAssociationInfo, CancelMode as DcmCancelMode, CancelSignal,
+    DicomJsonBulkDataMode, DicomJsonFormat, DicomJsonKeyStyle, DicomJsonReadOptions,
+    DicomJsonWriteOptions, DicomScp, DicomdirEntry as DcmDicomdirEntry,
+    DicomdirOptions as DcmDicomdirOptions, DicomdirReport as DcmDicomdirReport, DimseLogger,
+    EchoScuOptions as DcmEchoScuOptions, FileIdInstance as DcmFileIdInstance,
+    FileIdLayout as DcmFileIdLayout, FindInformationModel as DcmFindInformationModel,
+    FindJsonNaming as DcmFindJsonNaming, FindMatchOptions as DcmFindMatchOptions,
+    FindOutcome as DcmFindOutcome, FindRequest as DcmFindRequest,
+    FindRequestEnded as DcmFindRequestEnded, FindScuOptions as DcmFindScuOptions,
+    HistogramOptions as DcmHistogramOptions, Initialization as DcmInitialization,
+    Interpolation as DcmInterpolation, MaskMode as DcmMaskMode, MetricChoice as DcmMetricChoice,
+    MoveScuOptions as DcmMoveScuOptions, NormalizedOutcome as DcmNormalizedOutcome,
+    NormalizedRequest as DcmNormalizedRequest, NormalizedScuOptions as DcmNormalizedScuOptions,
+    OverlaySummary as DcmOverlaySummary, PatientFolders as DcmPatientFolders,
+    PlaneParams as DcmPlaneParams, QueryRetrieveLevel as DcmQueryRetrieveLevel,
+    Region as DcmRegion, RegistrationOptions as DcmRegistrationOptions,
+    RenderOutputFormat as DcmRenderOutputFormat, RenderPipelineOptions as DcmRenderPipelineOptions,
+    ScpHandlers as DcmScpHandlers, ScpOptions as DcmScpOptions,
+    SlabProjection as DcmSlabProjection, StoreScuOptions as DcmStoreScuOptions,
+    TextureCompression as DcmTextureCompression, TextureMeta as DcmTextureMeta,
+    TranslationOptions as DcmTranslationOptions, Volume as DcmVolume,
+    WsiLevelInfo as DcmWsiLevelInfo, WsiRenderOptions as DcmWsiRenderOptions,
 };
 #[cfg(feature = "video-codec")]
 use dcmnorm::dicom_io::{
@@ -4134,13 +4135,19 @@ pub fn export_frame_stack_texture_rgb(
 // once per napi call.
 
 type JsonCallback = ThreadsafeFunction<String, PromiseRaw<'static, String>>;
-type TwoStringCallback = ThreadsafeFunction<(String, String), PromiseRaw<'static, String>>;
+/// A callback called with two arguments after the error slot, `(err, payload, associationJson)` (`onFind`,
+/// `onAssociationComplete`).
+type TwoStringCallback = ThreadsafeFunction<FnArgs<(String, String)>, PromiseRaw<'static, String>>;
+/// `onMove`: `(err, [studyInstanceUid, moveDestinationAe], associationJson)`. The pair stays one array argument, as
+/// it has always reached the callback, so a callback written for it keeps working.
+type MoveCallback =
+    ThreadsafeFunction<FnArgs<((String, String), String)>, PromiseRaw<'static, String>>;
 type SettlementSender = futures::channel::oneshot::Sender<std::result::Result<String, String>>;
 
 /// Bridges a `call_with_return_value` invocation's settlement (success, synchronous throw, or
-/// asynchronous Promise rejection) into a single `oneshot` send - shared by both
-/// `call_json_callback` and `call_two_string_callback` below, which differ only in the
-/// ThreadsafeFunction's argument type.
+/// asynchronous Promise rejection) into a single `oneshot` send - shared by
+/// `call_json_callback_until`, `call_two_string_callback` and `call_move_callback` below, which differ only
+/// in the ThreadsafeFunction's argument type.
 fn bridge_promise_result(
     promise_result: Result<PromiseRaw<String>>,
     tx: std::sync::Arc<std::sync::Mutex<Option<SettlementSender>>>,
@@ -4188,29 +4195,8 @@ fn bridge_promise_result(
     }
 }
 
-/// Calls `callback` with `payload` from whatever thread this is invoked on, and blocks that
-/// thread until the callback's returned Promise settles - `Ok(value)` if it resolved (`value` is
-/// the resolved string), `Err(message)` if the call itself failed, the callback threw
-/// synchronously, or the returned Promise rejected.
-fn call_json_callback(
-    callback: &JsonCallback,
-    payload: String,
-) -> std::result::Result<String, String> {
-    let (tx, rx) = futures::channel::oneshot::channel();
-    let tx = std::sync::Arc::new(std::sync::Mutex::new(Some(tx)));
-    callback.call_with_return_value(
-        Ok(payload),
-        ThreadsafeFunctionCallMode::NonBlocking,
-        move |result, _env| {
-            bridge_promise_result(result, tx);
-            Ok(())
-        },
-    );
-    futures::executor::block_on(rx)
-        .unwrap_or_else(|_| Err("DIMSE server callback was dropped before responding".to_owned()))
-}
-
-/// As [`call_json_callback`], but stops waiting once `ended` is set (the C-FIND was cancelled or given up on), even
+/// Calls `callback` with `payload` from whatever thread this is invoked on and blocks that thread until the
+/// callback's returned Promise settles (as [`call_two_string_callback`]), but stops waiting once `ended` is set (the C-FIND was cancelled or given up on), even
 /// if the callback's Promise never settles, so a pending Promise can't keep this native thread blocked. A result
 /// that arrives after that is dropped with the receiver.
 fn call_json_callback_until(
@@ -4241,7 +4227,10 @@ fn call_json_callback_until(
     }
 }
 
-/// As [`call_json_callback`], for the two-plain-string-argument callback (`onMove`).
+/// Calls `callback` with `payload` from whatever thread this is invoked on, and blocks that thread until the
+/// callback's returned Promise settles - `Ok(value)` if it resolved (`value` is the resolved string), `Err(message)`
+/// if the call itself failed, the callback threw synchronously, or the returned Promise rejected. For a callback
+/// with two string arguments (`onFind`, `onAssociationComplete`: the payload and the association's JSON).
 fn call_two_string_callback(
     callback: &TwoStringCallback,
     payload: (String, String),
@@ -4249,7 +4238,26 @@ fn call_two_string_callback(
     let (tx, rx) = futures::channel::oneshot::channel();
     let tx = std::sync::Arc::new(std::sync::Mutex::new(Some(tx)));
     callback.call_with_return_value(
-        Ok(payload),
+        Ok(payload.into()),
+        ThreadsafeFunctionCallMode::NonBlocking,
+        move |result, _env| {
+            bridge_promise_result(result, tx);
+            Ok(())
+        },
+    );
+    futures::executor::block_on(rx)
+        .unwrap_or_else(|_| Err("DIMSE server callback was dropped before responding".to_owned()))
+}
+
+/// As [`call_two_string_callback`], for `onMove`.
+fn call_move_callback(
+    callback: &MoveCallback,
+    payload: ((String, String), String),
+) -> std::result::Result<String, String> {
+    let (tx, rx) = futures::channel::oneshot::channel();
+    let tx = std::sync::Arc::new(std::sync::Mutex::new(Some(tx)));
+    callback.call_with_return_value(
+        Ok(payload.into()),
         ThreadsafeFunctionCallMode::NonBlocking,
         move |result, _env| {
             bridge_promise_result(result, tx);
@@ -4261,33 +4269,37 @@ fn call_two_string_callback(
 }
 
 struct NapiScpHandlers {
-    on_find: JsonCallback,
-    on_move: TwoStringCallback,
-    on_association_complete: JsonCallback,
+    on_find: TwoStringCallback,
+    on_move: MoveCallback,
+    on_association_complete: TwoStringCallback,
     on_find_dataset: Option<JsonCallback>,
     on_normalized_request: Option<JsonCallback>,
 }
 
 impl DcmScpHandlers for NapiScpHandlers {
+    /// Only reached through [`Self::on_find_from`] (the SCP calls that); kept for the trait, with no association.
     fn on_find(
         &self,
         filter: &HashMap<String, String>,
     ) -> std::result::Result<Vec<HashMap<String, String>>, String> {
-        let payload = serde_json::to_string(filter).map_err(|e| e.to_string())?;
-        let response = call_json_callback(&self.on_find, payload)?;
-        serde_json::from_str(&response).map_err(|e| e.to_string())
+        self.find(filter, "{}".to_owned())
     }
 
     /// The request's SOP class rides along in the filter object as `AffectedSOPClassUID` (a command-set keyword, so it
-    /// can never collide with an Identifier key); callers that only read the identifier keys are unaffected.
-    fn on_find_with_sop_class(
+    /// can never collide with an Identifier key); callers that only read the identifier keys are unaffected. The
+    /// association goes to `onFind` as its second argument.
+    fn on_find_from(
         &self,
+        association: &DcmAssociationInfo<'_>,
         sop_class_uid: &str,
         filter: &HashMap<String, String>,
     ) -> std::result::Result<Vec<HashMap<String, String>>, String> {
         let mut request = filter.clone();
         request.insert("AffectedSOPClassUID".to_owned(), sop_class_uid.to_owned());
-        self.on_find(&request)
+        self.find(
+            &request,
+            dcm_association_info_json(association, DcmFindJsonNaming::CamelCase),
+        )
     }
 
     fn on_find_dataset(
@@ -4316,24 +4328,85 @@ impl DcmScpHandlers for NapiScpHandlers {
         dcm_normalized_outcome_from_json(&response, "onNormalizedRequest")
     }
 
+    /// Only reached through [`Self::on_move_from`]; kept for the trait, with no association.
     fn on_move(
         &self,
         study_instance_uid: &str,
         move_destination_ae: &str,
     ) -> std::result::Result<bool, String> {
-        let response = call_two_string_callback(
+        self.move_study(study_instance_uid, move_destination_ae, "{}".to_owned())
+    }
+
+    fn on_move_from(
+        &self,
+        association: &DcmAssociationInfo<'_>,
+        study_instance_uid: &str,
+        move_destination_ae: &str,
+    ) -> std::result::Result<bool, String> {
+        self.move_study(
+            study_instance_uid,
+            move_destination_ae,
+            dcm_association_info_json(association, DcmFindJsonNaming::CamelCase),
+        )
+    }
+
+    /// Only reached through [`Self::on_association_complete_from`]; kept for the trait, with no association.
+    fn on_association_complete(&self, stored_instances_by_study: &HashMap<String, Vec<String>>) {
+        self.association_complete(stored_instances_by_study, "{}".to_owned());
+    }
+
+    fn on_association_complete_from(
+        &self,
+        association: &DcmAssociationInfo<'_>,
+        stored_instances_by_study: &HashMap<String, Vec<String>>,
+    ) {
+        self.association_complete(
+            stored_instances_by_study,
+            dcm_association_info_json(association, DcmFindJsonNaming::CamelCase),
+        );
+    }
+}
+
+impl NapiScpHandlers {
+    fn find(
+        &self,
+        filter: &HashMap<String, String>,
+        association_json: String,
+    ) -> std::result::Result<Vec<HashMap<String, String>>, String> {
+        let payload = serde_json::to_string(filter).map_err(|e| e.to_string())?;
+        let response = call_two_string_callback(&self.on_find, (payload, association_json))?;
+        serde_json::from_str(&response).map_err(|e| e.to_string())
+    }
+
+    fn move_study(
+        &self,
+        study_instance_uid: &str,
+        move_destination_ae: &str,
+        association_json: String,
+    ) -> std::result::Result<bool, String> {
+        let response = call_move_callback(
             &self.on_move,
             (
-                study_instance_uid.to_owned(),
-                move_destination_ae.to_owned(),
+                (
+                    study_instance_uid.to_owned(),
+                    move_destination_ae.to_owned(),
+                ),
+                association_json,
             ),
         )?;
         serde_json::from_str(&response).map_err(|e| e.to_string())
     }
 
-    fn on_association_complete(&self, stored_instances_by_study: &HashMap<String, Vec<String>>) {
+    fn association_complete(
+        &self,
+        stored_instances_by_study: &HashMap<String, Vec<String>>,
+        association_json: String,
+    ) {
         if let Ok(payload) = serde_json::to_string(stored_instances_by_study) {
-            let _ = call_json_callback(&self.on_association_complete, payload);
+            let _ = call_two_string_callback(
+                &self.on_association_complete,
+                (payload, association_json),
+            );
         }
     }
 }
@@ -4370,7 +4443,7 @@ impl DicomServerHandle {
 /// "association complete" (fired once per association that stored at least one instance) are
 /// delegated to the given `async function` callbacks:
 ///
-/// - `onFind(filterJson)` - `filterJson` has whichever of StudyInstanceUID/StudyDate/
+/// - `onFind(filterJson, associationJson)` - `filterJson` has whichever of StudyInstanceUID/StudyDate/
 ///   PatientName/PatientID keys the request's Identifier actually had values for, plus
 ///   `AffectedSOPClassUID` (Study Root or Patient Root Query/Retrieve FIND; a C-FIND for a SOP
 ///   class in `datasetFindSopClasses` goes to `onFindDataset` instead, and any other C-FIND is
@@ -4378,11 +4451,18 @@ impl DicomServerHandle {
 ///   to a JSON array of matched-study objects (whichever of StudyInstanceUID/AccessionNumber/
 ///   PatientID/PatientName/PatientBirthDate/StudyDate/StudyTime/StudyDescription/
 ///   ModalitiesInStudy/NumberOfStudyRelatedSeries/NumberOfStudyRelatedInstances each has).
-/// - `onMove(studyInstanceUid, moveDestinationAe)` - must resolve to `"true"`/`"false"`
+/// - `onMove([studyInstanceUid, moveDestinationAe], associationJson)` - must resolve to `"true"`/`"false"`
 ///   (JSON-booleans-as-strings) indicating whether the move was successfully queued.
-/// - `onAssociationComplete(storedInstancesByStudyJson)` - `storedInstancesByStudyJson` maps
+/// - `onAssociationComplete(storedInstancesByStudyJson, associationJson)` - `storedInstancesByStudyJson` maps
 ///   each StudyInstanceUID to the on-disk paths of every instance C-STORE'd for it during that
 ///   association. Return value is ignored.
+///
+/// The last argument of each, `associationJson`, is `{"callingAeTitle","calledAeTitle","peer"}` for the association
+/// the request came on (`peer` being the requestor's `ip:port`, as in `onFindDataset`'s request), so an application
+/// can log which association a request came from. A callback that doesn't take it keeps working unchanged. As with
+/// every callback here, the first argument is the error slot (`null`), and `onMove` gets the study and destination as
+/// one array: `onFind(err, filterJson, associationJson)`, `onMove(err, [studyInstanceUid, moveDestinationAe],
+/// associationJson)`, `onAssociationComplete(err, storedInstancesByStudyJson, associationJson)`.
 ///
 /// `onLog`, if given, is called (fire-and-forget, from whichever connection thread is handling
 /// the association at the time) with a debug-detail line per association accept/negotiation,
@@ -4422,9 +4502,9 @@ pub fn start_dicom_server(
     ae_title: String,
     max_pdu_length: Option<u32>,
     idle_timeout_ms: Option<u32>,
-    on_find: JsonCallback,
-    on_move: TwoStringCallback,
-    on_association_complete: JsonCallback,
+    on_find: TwoStringCallback,
+    on_move: MoveCallback,
+    on_association_complete: TwoStringCallback,
     on_log: Option<ThreadsafeFunction<String>>,
     on_find_dataset: Option<JsonCallback>,
     dataset_find_sop_classes: Option<Vec<String>>,

@@ -29,21 +29,22 @@ use ::dcmnorm::dicom_io::{
     transcode_dicom_file, video_conversion_note as dcm_video_conversion_note,
     video_frame_count_note as dcm_video_frame_count_note, write_dicom_file,
     write_dicom_json_with_options, write_dicomdir as dcm_write_dicomdir,
-    CancelMode as DcmCancelMode, CancelSignal, DicomJsonBulkDataMode, DicomJsonFormat,
-    DicomJsonKeyStyle, DicomJsonReadOptions, DicomJsonWriteOptions, DicomScp,
-    DicomdirEntry as DcmDicomdirEntry, DicomdirOptions as DcmDicomdirOptions, DimseLogger,
-    EchoScuOptions as DcmEchoScuOptions, FindInformationModel as DcmFindInformationModel,
-    FindJsonNaming as DcmFindJsonNaming, FindMatchOptions as DcmFindMatchOptions,
-    FindOutcome as DcmFindOutcome, FindRequest as DcmFindRequest,
-    FindScuOptions as DcmFindScuOptions, Interpolation as DcmInterpolation,
-    MoveScuOptions as DcmMoveScuOptions, NormalizedOutcome as DcmNormalizedOutcome,
-    NormalizedRequest as DcmNormalizedRequest, NormalizedScuOptions as DcmNormalizedScuOptions,
-    OverlaySummary as DcmOverlaySummary, PlaneParams as DcmPlaneParams,
-    QueryRetrieveLevel as DcmQueryRetrieveLevel, RenderOutputFormat as DcmRenderOutputFormat,
-    RenderPipelineOptions as DcmRenderPipelineOptions, ScpHandlers as DcmScpHandlers,
-    ScpOptions as DcmScpOptions, SlabProjection as DcmSlabProjection,
-    StoreScuOptions as DcmStoreScuOptions, TextureCompression as DcmTextureCompression,
-    TextureMeta as DcmTextureMeta, Volume as DcmVolume,
+    AssociationInfo as DcmAssociationInfo, CancelMode as DcmCancelMode, CancelSignal,
+    DicomJsonBulkDataMode, DicomJsonFormat, DicomJsonKeyStyle, DicomJsonReadOptions,
+    DicomJsonWriteOptions, DicomScp, DicomdirEntry as DcmDicomdirEntry,
+    DicomdirOptions as DcmDicomdirOptions, DimseLogger, EchoScuOptions as DcmEchoScuOptions,
+    FindInformationModel as DcmFindInformationModel, FindJsonNaming as DcmFindJsonNaming,
+    FindMatchOptions as DcmFindMatchOptions, FindOutcome as DcmFindOutcome,
+    FindRequest as DcmFindRequest, FindScuOptions as DcmFindScuOptions,
+    Interpolation as DcmInterpolation, MoveScuOptions as DcmMoveScuOptions,
+    NormalizedOutcome as DcmNormalizedOutcome, NormalizedRequest as DcmNormalizedRequest,
+    NormalizedScuOptions as DcmNormalizedScuOptions, OverlaySummary as DcmOverlaySummary,
+    PlaneParams as DcmPlaneParams, QueryRetrieveLevel as DcmQueryRetrieveLevel,
+    RenderOutputFormat as DcmRenderOutputFormat, RenderPipelineOptions as DcmRenderPipelineOptions,
+    ScpHandlers as DcmScpHandlers, ScpOptions as DcmScpOptions,
+    SlabProjection as DcmSlabProjection, StoreScuOptions as DcmStoreScuOptions,
+    TextureCompression as DcmTextureCompression, TextureMeta as DcmTextureMeta,
+    Volume as DcmVolume,
 };
 // Volume rendering (render_volume / render_volume_pixels), kept in its own import list.
 use ::dcmnorm::dicom_io::{
@@ -2420,6 +2421,87 @@ struct PyScpHandlers {
     on_association_complete: Py<PyAny>,
     on_find_dataset: Option<Py<PyAny>>,
     on_normalized_request: Option<Py<PyAny>>,
+    /// Whether `on_find`, `on_move` and `on_association_complete` get the association as a last argument
+    /// (`start_dicom_server(..., with_association=True)`).
+    with_association: bool,
+}
+
+/// An association as the dict `on_find`/`on_move`/`on_association_complete` get with `with_association=True`.
+fn association_dict<'py>(
+    py: Python<'py>,
+    association: &DcmAssociationInfo<'_>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let dict = PyDict::new(py);
+    dict.set_item("calling_ae_title", association.calling_ae_title)?;
+    dict.set_item("called_ae_title", association.called_ae_title)?;
+    dict.set_item("peer", association.peer)?;
+    Ok(dict)
+}
+
+impl PyScpHandlers {
+    fn find(
+        &self,
+        association: Option<&DcmAssociationInfo<'_>>,
+        filter: &HashMap<String, String>,
+    ) -> std::result::Result<Vec<HashMap<String, String>>, String> {
+        Python::with_gil(|py| {
+            let result = match association.filter(|_| self.with_association) {
+                Some(association) => {
+                    let association =
+                        association_dict(py, association).map_err(|error| error.to_string())?;
+                    self.on_find.call1(py, (filter.clone(), association))
+                }
+                None => self.on_find.call1(py, (filter.clone(),)),
+            }
+            .map_err(|error| error.to_string())?;
+            result
+                .extract::<Vec<HashMap<String, String>>>(py)
+                .map_err(|error| error.to_string())
+        })
+    }
+
+    fn move_study(
+        &self,
+        association: Option<&DcmAssociationInfo<'_>>,
+        study_instance_uid: &str,
+        move_destination_ae: &str,
+    ) -> std::result::Result<bool, String> {
+        Python::with_gil(|py| {
+            let result = match association.filter(|_| self.with_association) {
+                Some(association) => {
+                    let association =
+                        association_dict(py, association).map_err(|error| error.to_string())?;
+                    self.on_move
+                        .call1(py, (study_instance_uid, move_destination_ae, association))
+                }
+                None => self
+                    .on_move
+                    .call1(py, (study_instance_uid, move_destination_ae)),
+            }
+            .map_err(|error| error.to_string())?;
+            result
+                .extract::<bool>(py)
+                .map_err(|error| error.to_string())
+        })
+    }
+
+    fn association_complete(
+        &self,
+        association: Option<&DcmAssociationInfo<'_>>,
+        stored_instances_by_study: &HashMap<String, Vec<String>>,
+    ) {
+        Python::with_gil(|py| {
+            let _ = match association.filter(|_| self.with_association) {
+                Some(association) => association_dict(py, association).and_then(|association| {
+                    self.on_association_complete
+                        .call1(py, (stored_instances_by_study.clone(), association))
+                }),
+                None => self
+                    .on_association_complete
+                    .call1(py, (stored_instances_by_study.clone(),)),
+            };
+        });
+    }
 }
 
 impl DcmScpHandlers for PyScpHandlers {
@@ -2427,15 +2509,17 @@ impl DcmScpHandlers for PyScpHandlers {
         &self,
         filter: &HashMap<String, String>,
     ) -> std::result::Result<Vec<HashMap<String, String>>, String> {
-        Python::with_gil(|py| {
-            let result = self
-                .on_find
-                .call1(py, (filter.clone(),))
-                .map_err(|error| error.to_string())?;
-            result
-                .extract::<Vec<HashMap<String, String>>>(py)
-                .map_err(|error| error.to_string())
-        })
+        self.find(None, filter)
+    }
+
+    /// As before this existed, the SOP class is not passed to `on_find`.
+    fn on_find_from(
+        &self,
+        association: &DcmAssociationInfo<'_>,
+        _sop_class_uid: &str,
+        filter: &HashMap<String, String>,
+    ) -> std::result::Result<Vec<HashMap<String, String>>, String> {
+        self.find(Some(association), filter)
     }
 
     fn on_find_dataset(
@@ -2481,23 +2565,28 @@ impl DcmScpHandlers for PyScpHandlers {
         study_instance_uid: &str,
         move_destination_ae: &str,
     ) -> std::result::Result<bool, String> {
-        Python::with_gil(|py| {
-            let result = self
-                .on_move
-                .call1(py, (study_instance_uid, move_destination_ae))
-                .map_err(|error| error.to_string())?;
-            result
-                .extract::<bool>(py)
-                .map_err(|error| error.to_string())
-        })
+        self.move_study(None, study_instance_uid, move_destination_ae)
+    }
+
+    fn on_move_from(
+        &self,
+        association: &DcmAssociationInfo<'_>,
+        study_instance_uid: &str,
+        move_destination_ae: &str,
+    ) -> std::result::Result<bool, String> {
+        self.move_study(Some(association), study_instance_uid, move_destination_ae)
     }
 
     fn on_association_complete(&self, stored_instances_by_study: &HashMap<String, Vec<String>>) {
-        Python::with_gil(|py| {
-            let _ = self
-                .on_association_complete
-                .call1(py, (stored_instances_by_study.clone(),));
-        });
+        self.association_complete(None, stored_instances_by_study);
+    }
+
+    fn on_association_complete_from(
+        &self,
+        association: &DcmAssociationInfo<'_>,
+        stored_instances_by_study: &HashMap<String, Vec<String>>,
+    ) {
+        self.association_complete(Some(association), stored_instances_by_study);
     }
 }
 
@@ -2544,6 +2633,12 @@ impl DicomServerHandle {
 ///   StudyInstanceUID to the on-disk paths of every instance C-STORE'd for it during that
 ///   association. Return value is ignored.
 ///
+/// With `with_association=True`, each of these three also gets, as a last argument, the association the request came
+/// on: a dict with `calling_ae_title`, `called_ae_title` and `peer` (the requestor's `"ip:port"`), so an application
+/// can log which association a request came from: `on_find(filter, association)`, `on_move(study_instance_uid,
+/// move_destination_ae, association)`, `on_association_complete(stored_instances_by_study, association)`. Off by
+/// default, so callables written for the shorter signatures keep working unchanged.
+///
 /// `on_log`, if given, is called (from whichever connection thread is handling the association at
 /// the time) with a debug-detail line per association accept/negotiation, each request/response,
 /// and release/abort - the SCP-side counterpart of `on_log` on `echo_scu`/`store_scu`/
@@ -2582,7 +2677,7 @@ impl DicomServerHandle {
     port, cache_path, ae_title, on_find, on_move, on_association_complete,
     max_pdu_length=None, idle_timeout_ms=None, on_log=None,
     on_find_dataset=None, dataset_find_sop_classes=None,
-    on_normalized_request=None, normalized_sop_classes=None,
+    on_normalized_request=None, normalized_sop_classes=None, with_association=false,
 ))]
 #[allow(clippy::too_many_arguments)]
 fn start_dicom_server(
@@ -2600,6 +2695,7 @@ fn start_dicom_server(
     dataset_find_sop_classes: Option<Vec<String>>,
     on_normalized_request: Option<Py<PyAny>>,
     normalized_sop_classes: Option<Vec<String>>,
+    with_association: bool,
 ) -> PyResult<DicomServerHandle> {
     let dataset_find_sop_classes = match (&on_find_dataset, dataset_find_sop_classes) {
         (None, _) => Vec::new(),
@@ -2617,6 +2713,7 @@ fn start_dicom_server(
         on_association_complete,
         on_find_dataset,
         on_normalized_request,
+        with_association,
     });
     let options = DcmScpOptions {
         ae_title,

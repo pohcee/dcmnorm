@@ -52,7 +52,7 @@ pub trait ScpHandlers: Send + Sync {
         filter: &HashMap<String, String>,
     ) -> Result<Vec<HashMap<String, String>>, String>;
 
-    /// What the SCP actually calls for a C-FIND: as [`Self::on_find`], plus the request's Affected SOP Class UID (one of
+    /// What [`Self::on_find_from`] calls by default: as [`Self::on_find`], plus the request's Affected SOP Class UID (one of
     /// [`ScpOptions::find_sop_classes`]: Study Root or Patient Root FIND by default). The default ignores the SOP class
     /// and calls `on_find`, so an implementation that only knows `on_find` keeps working unchanged.
     fn on_find_with_sop_class(
@@ -97,6 +97,69 @@ pub trait ScpHandlers: Send + Sync {
     /// directory name) to the on-disk paths of every instance stored for it during this
     /// association.
     fn on_association_complete(&self, stored_instances_by_study: &HashMap<String, Vec<String>>);
+
+    /// What the SCP actually calls for a study-level C-FIND: as [`Self::on_find_with_sop_class`], plus the association
+    /// the request came on, so an application can log which association a request came from. The default ignores the
+    /// association and calls `on_find_with_sop_class`, so an implementation that doesn't know this keeps working
+    /// unchanged.
+    fn on_find_from(
+        &self,
+        _association: &AssociationInfo<'_>,
+        sop_class_uid: &str,
+        filter: &HashMap<String, String>,
+    ) -> Result<Vec<HashMap<String, String>>, String> {
+        self.on_find_with_sop_class(sop_class_uid, filter)
+    }
+
+    /// What the SCP actually calls for a C-MOVE: as [`Self::on_move`], plus the association the request came on. The
+    /// default ignores the association and calls `on_move`.
+    fn on_move_from(
+        &self,
+        _association: &AssociationInfo<'_>,
+        study_instance_uid: &str,
+        move_destination_ae: &str,
+    ) -> Result<bool, String> {
+        self.on_move(study_instance_uid, move_destination_ae)
+    }
+
+    /// What the SCP actually calls when an association that stored something ends: as
+    /// [`Self::on_association_complete`], plus that association. The default ignores the association and calls
+    /// `on_association_complete`.
+    fn on_association_complete_from(
+        &self,
+        _association: &AssociationInfo<'_>,
+        stored_instances_by_study: &HashMap<String, Vec<String>>,
+    ) {
+        self.on_association_complete(stored_instances_by_study)
+    }
+}
+
+/// The association a request came on, as [`ScpHandlers::on_find_from`], [`ScpHandlers::on_move_from`] and
+/// [`ScpHandlers::on_association_complete_from`] are given it: lets an application log which association a request
+/// came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AssociationInfo<'a> {
+    /// The requestor's AE title, from its A-ASSOCIATE-RQ (trimmed).
+    pub calling_ae_title: &'a str,
+    /// This SCP's AE title ([`ScpOptions::ae_title`]).
+    pub called_ae_title: &'a str,
+    /// The requestor's address, `ip:port`.
+    pub peer: &'a str,
+}
+
+/// An [`AssociationInfo`] as a JSON object for a binding's callback: `{"callingAeTitle","calledAeTitle","peer"}`
+/// ([`FindJsonNaming::CamelCase`]) or `{"calling_ae_title","called_ae_title","peer"}` ([`FindJsonNaming::SnakeCase`]),
+/// the same keys [`find_request_json`] uses for them.
+pub fn association_info_json(association: &AssociationInfo<'_>, naming: FindJsonNaming) -> String {
+    let (calling, called) = match naming {
+        FindJsonNaming::CamelCase => ("callingAeTitle", "calledAeTitle"),
+        FindJsonNaming::SnakeCase => ("calling_ae_title", "called_ae_title"),
+    };
+    let mut object = serde_json::Map::new();
+    object.insert(calling.to_owned(), association.calling_ae_title.into());
+    object.insert(called.to_owned(), association.called_ae_title.into());
+    object.insert("peer".to_owned(), association.peer.into());
+    serde_json::Value::Object(object).to_string()
 }
 
 /// Tells a [`ScpHandlers::on_find_dataset`] call that its C-FIND has ended without waiting for it: the requestor
@@ -667,6 +730,13 @@ fn handle_association(
         }
     };
 
+    let calling_ae_title = association.peer_ae_title().trim().to_owned();
+    let association_info = AssociationInfo {
+        calling_ae_title: &calling_ae_title,
+        called_ae_title: &options.ae_title,
+        peer: &peer,
+    };
+
     let mut stored_instances_by_study: HashMap<String, Vec<String>> = HashMap::new();
     // A message read while polling for a C-CANCEL-RQ during a C-FIND that turned out to be something else; handled next.
     let mut deferred: Option<Incoming> = None;
@@ -745,7 +815,7 @@ fn handle_association(
                         negotiated_ts,
                         handlers,
                         options,
-                        &peer,
+                        &association_info,
                         &mut deferred,
                         logger,
                     ),
@@ -755,6 +825,7 @@ fn handle_association(
                         &command,
                         negotiated_ts,
                         handlers.as_ref(),
+                        &association_info,
                         logger,
                     ),
                     0x0140 | 0x0120 => handle_normalized(
@@ -817,7 +888,7 @@ fn handle_association(
                 if study_count == 1 { "y" } else { "ies" }
             )
         });
-        handlers.on_association_complete(&stored_instances_by_study);
+        handlers.on_association_complete_from(&association_info, &stored_instances_by_study);
     }
 }
 
@@ -1563,10 +1634,11 @@ fn handle_find(
     negotiated_ts: &TransferSyntax,
     handlers: &Arc<dyn ScpHandlers>,
     options: &ScpOptions,
-    peer: &str,
+    association_info: &AssociationInfo<'_>,
     deferred: &mut Option<Incoming>,
     logger: Option<&dyn DimseLogger>,
 ) -> Result<(), ()> {
+    let peer = association_info.peer;
     let find_sop_classes = &options.find_sop_classes;
     let message_id = command_u16(command, tags::MESSAGE_ID);
     let affected_sop_class_uid =
@@ -1655,7 +1727,7 @@ fn handle_find(
 
     let mut match_count = 0usize;
     let final_status =
-        match handlers.on_find_with_sop_class(&affected_sop_class_uid, &filter) {
+        match handlers.on_find_from(association_info, &affected_sop_class_uid, &filter) {
             Ok(studies) => {
                 let mut cancelled = false;
                 for study in &studies {
@@ -2599,6 +2671,7 @@ fn handle_move(
     command: &InMemDicomObject,
     negotiated_ts: &TransferSyntax,
     handlers: &dyn ScpHandlers,
+    association_info: &AssociationInfo<'_>,
     logger: Option<&dyn DimseLogger>,
 ) -> Result<(), ()> {
     let message_id = command_u16(command, tags::MESSAGE_ID);
@@ -2623,7 +2696,7 @@ fn handle_move(
         // 0xA801: "Move Destination unknown" (C-MOVE-specific status, PS3.7 C.4.2.1.5).
         0xA801
     } else {
-        match handlers.on_move(&study_instance_uid, &move_destination) {
+        match handlers.on_move_from(association_info, &study_instance_uid, &move_destination) {
             Ok(true) => 0x0000,
             // 0xC000: "Unable to process" (generic C-MOVE failure - matches the queueing failure
             // this SCP's predecessor reported here, since the actual transfer's own success/
