@@ -708,6 +708,13 @@ test.describe("a layout names an image that isn't here yet", () => {
       await page.locator(".viewport-pane").first().locator("[data-hud-menu=navigation]").click();
       await page.getByRole("menuitem", { name: "Tiles" }).hover();
       await page.getByRole("menuitemcheckbox", { name: "1×2" }).click();
+      // The pane is drawn anew, and has no window from some time after the click until its picture is there.
+      await expect(async () => {
+        const drawn = await now(page);
+        expect(drawn).toMatchObject({ view: "tiles", window: [128, 256] });
+        await page.waitForTimeout(300);
+        expect(await now(page)).toEqual(drawn);
+      }).toPass();
     },
     "a measurement begun": async (page) => {
       await page.evaluate(() => window.DV.viewportGrid.controllers[0].setViewerToolMode("measure-length"));
