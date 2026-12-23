@@ -750,6 +750,18 @@ fn request_and_outcome_json_round_trip() {
     assert_eq!(json["calledAeTitle"], "MPPS-SCP");
     assert_eq!(json["peer"], "127.0.0.1:1234");
     assert_eq!(json["dataset"]["00400252"]["Value"][0], "IN PROGRESS");
+    let empty = InMemDicomObject::new_empty();
+    let no_dataset = NormalizedRequest {
+        command: NormalizedCommand::Set,
+        dataset: &empty,
+        ..request
+    };
+    let json: serde_json::Value = serde_json::from_str(
+        &normalized_request_json(&no_dataset, FindJsonNaming::CamelCase).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(json["command"], "N-SET");
+    assert_eq!(json["dataset"], serde_json::json!({}));
     let snake: serde_json::Value = serde_json::from_str(
         &normalized_request_json(&request, FindJsonNaming::SnakeCase).unwrap(),
     )
