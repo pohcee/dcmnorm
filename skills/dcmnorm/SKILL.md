@@ -9,10 +9,10 @@ description: Read, inspect, edit, anonymize, convert, transcode, and render DICO
 
 ## Setup
 
-This skill is written for **dcmnorm 0.38.0**. Before the first `dcmnorm` or `dcmtalk` command in a session, run `dcmnorm --version` (it prints e.g. `dcmnorm 0.7.2-<build id>`).
+This skill is written for **dcmnorm 0.39.0**. Before the first `dcmnorm` or `dcmtalk` command in a session, run `dcmnorm --version` (it prints e.g. `dcmnorm 0.7.2-<build id>`).
 
-- **Found, version 0.38.0 or newer:** go ahead.
-- **Not found, or older:** stop and tell the user this skill needs the dcmnorm command-line tools (`dcmnorm` and `dcmtalk`, version 0.38.0 or newer), and that the dcmnorm project's README lists the ways to get them (a Python package of prebuilt binaries, release archives, a Debian package and a container image). Don't install anything yourself, and don't substitute another DICOM tool without asking. If the user says the tools are installed but the command isn't found, ask for the full path to the `dcmnorm` binary and use that.
+- **Found, version 0.39.0 or newer:** go ahead.
+- **Not found, or older:** stop and tell the user this skill needs the dcmnorm command-line tools (`dcmnorm` and `dcmtalk`, version 0.39.0 or newer), and that the dcmnorm project's README lists the ways to get them (a Python package of prebuilt binaries, release archives, a Debian package and a container image). Don't install anything yourself, and don't substitute another DICOM tool without asking. If the user says the tools are installed but the command isn't found, ask for the full path to the `dcmnorm` binary and use that.
 
 MPEG-2, H.264 and HEVC video and `.mp4`/`.mov` output are built in, so no video needs another program. HEVC is only read: to store a video, use H.264 or MPEG-2. `dcmnorm --list-transfer-syntaxes` shows what the installed build can decode and encode.
 
@@ -316,6 +316,13 @@ dcmtalk movescu pacs:11112 MY_STORE_AE 1.2.840.113619.2.55.3.604688119.971.16000
 ```
 
 Retrieve one series (`--level SERIES --series-uid <UID>`) or specific instances (`--level IMAGE --series-uid <UID> --sop-uid <UID> [--sop-uid <UID> ...]`) of that study instead of the whole thing.
+
+Report a Modality Performed Procedure Step to a RIS (N-CREATE with the step `IN PROGRESS`, then N-SET with it `COMPLETED`) — `--dataset` is a standard DICOM JSON file, the response prints as one JSON line (`status`, `sopInstanceUid`, `dataset`, `errorComment`):
+
+```bash
+dcmtalk ncreatescu ris:11112 --dataset in_progress.json
+dcmtalk nsetscu ris:11112 --sop-instance <UID from the N-CREATE> --dataset completed.json
+```
 
 Run a temporary receiver to capture what a peer sends (a storescp), e.g. to inspect what a modality/PACS is actually transmitting — instances land under `--cache-path` as `S_<StudyInstanceUID>/<Modality>_<SOPInstanceUID>.dcm` (unsafe characters in those values become `_`, a changed UID gets a short hash suffix; the file itself is stored as received), ready for `dcmnorm` to inspect:
 
