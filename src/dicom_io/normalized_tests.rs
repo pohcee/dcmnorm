@@ -173,6 +173,16 @@ fn mpps_completed() -> InMemDicomObject {
 }
 
 fn start(provider: Arc<MppsProvider>, normalized_sop_classes: Vec<String>) -> (DicomScp, PathBuf) {
+    start_with(
+        provider,
+        ScpOptions {
+            normalized_sop_classes,
+            ..Default::default()
+        },
+    )
+}
+
+fn start_with(provider: Arc<MppsProvider>, options: ScpOptions) -> (DicomScp, PathBuf) {
     let cache_dir = std::env::temp_dir().join(format!(
         "dcmnorm-scp-normalized-test-{}",
         SystemTime::now()
@@ -188,8 +198,7 @@ fn start(provider: Arc<MppsProvider>, normalized_sop_classes: Vec<String>) -> (D
         ScpOptions {
             ae_title: "MPPS-SCP".to_owned(),
             idle_timeout: Duration::from_secs(10),
-            normalized_sop_classes,
-            ..Default::default()
+            ..options
         },
     )
     .unwrap();
@@ -827,4 +836,412 @@ fn request_and_outcome_json_round_trip() {
     assert!(json["sopInstanceUid"].is_null());
     assert_eq!(json["dataset"], serde_json::json!({}));
     assert_eq!(json["errorComment"], "warning");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Data set limits and presentation contexts (SCP)
+// ---------------------------------------------------------------------------------------------
+
+/// Sends `field` with `dataset` cut into PDVs of `fragment` bytes, `per_pdu` PDVs per P-DATA-TF.
+fn send_fragmented(
+    association: &mut ClientAssociation<TcpStream>,
+    pc: u8,
+    command: Vec<u8>,
+    data: &[u8],
+    fragment: usize,
+) {
+    association
+        .send(&Pdu::PData {
+            data: vec![pdv(pc, PDataValueType::Command, true, &command)],
+        })
+        .unwrap();
+    let chunks: Vec<&[u8]> = data.chunks(fragment).collect();
+    for (index, chunk) in chunks.iter().enumerate() {
+        association
+            .send(&Pdu::PData {
+                data: vec![pdv(
+                    pc,
+                    PDataValueType::Data,
+                    index + 1 == chunks.len(),
+                    chunk,
+                )],
+            })
+            .unwrap();
+    }
+}
+
+fn large_dataset(bytes: usize) -> Vec<u8> {
+    let mut dataset = mpps_in_progress();
+    dataset.put_str(
+        tags::PERFORMED_PROCEDURE_STEP_DESCRIPTION,
+        VR::LO,
+        "x".repeat(bytes),
+    );
+    dataset_bytes(&dataset)
+}
+
+#[test]
+fn an_oversized_or_refused_data_set_is_dropped_and_the_association_stays_usable() {
+    let provider = Arc::new(MppsProvider::default());
+    let (scp, cache_dir) = start_with(
+        provider.clone(),
+        ScpOptions {
+            normalized_sop_classes: vec![MPPS.to_owned()],
+            max_normalized_data_set_bytes: 4096,
+            ..Default::default()
+        },
+    );
+    let (mut association, pc) = raw_association(scp.local_port());
+
+    // Over the limit, in 1 KiB fragments: 0x0213 without calling the handler.
+    send_fragmented(
+        &mut association,
+        pc,
+        command_bytes(0x0140, 1, Some("1.2.3.1"), true),
+        &large_dataset(64 * 1024),
+        1024,
+    );
+    let (response, _) = receive_response(&mut association);
+    assert_eq!(u16_of(&response, tags::COMMAND_FIELD), 0x8140);
+    assert_eq!(u16_of(&response, tags::STATUS), 0x0213);
+    assert_eq!(
+        uid_of(&response, tags::AFFECTED_SOP_INSTANCE_UID),
+        "1.2.3.1"
+    );
+
+    // N-ACTION with a large data set: dropped as it arrives, 0x0211.
+    send_fragmented(
+        &mut association,
+        pc,
+        command_bytes(0x0130, 2, Some("1.2.3.1"), true),
+        &large_dataset(256 * 1024),
+        8192,
+    );
+    let (response, _) = receive_response(&mut association);
+    assert_eq!(u16_of(&response, tags::COMMAND_FIELD), 0x8130);
+    assert_eq!(u16_of(&response, tags::STATUS), 0x0211);
+
+    // Under the limit: the handler gets it.
+    send_fragmented(
+        &mut association,
+        pc,
+        command_bytes(0x0140, 3, Some("1.2.3.2"), true),
+        &dataset_bytes(&mpps_in_progress()),
+        100,
+    );
+    let (response, _) = receive_response(&mut association);
+    assert_eq!(u16_of(&response, tags::STATUS), 0x0000);
+    association.release().unwrap();
+    let calls = provider.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0].2, "1.2.3.2");
+    stop(scp, cache_dir);
+
+    // An unlisted SOP class with a large data set: dropped, 0x0122.
+    let (scp, cache_dir) = start(
+        provider.clone(),
+        vec!["1.2.840.10008.5.1.4.34.6.1".to_owned()],
+    );
+    let other = "1.2.840.10008.5.1.4.34.6.2";
+    let mut association = dcmnorm_dimse::association::client::ClientAssociationOptions::new()
+        .calling_ae_title("MODALITY")
+        .with_presentation_context(other, vec![uids::IMPLICIT_VR_LITTLE_ENDIAN.to_owned()])
+        .read_timeout(Duration::from_secs(10))
+        .establish_with(&format!("127.0.0.1:{}", scp.local_port()))
+        .unwrap();
+    let pc = association.presentation_contexts()[0].id;
+    for message_id in [1, 2] {
+        let mut command = InMemDicomObject::command_from_element_iter([
+            DataElement::new(
+                tags::AFFECTED_SOP_CLASS_UID,
+                VR::UI,
+                dicom_value!(Str, other),
+            ),
+            DataElement::new(tags::COMMAND_FIELD, VR::US, dicom_value!(U16, [0x0140])),
+            DataElement::new(tags::MESSAGE_ID, VR::US, dicom_value!(U16, [message_id])),
+            DataElement::new(tags::COMMAND_DATA_SET_TYPE, VR::US, dicom_value!(U16, [0])),
+        ]);
+        command.put_str(tags::AFFECTED_SOP_INSTANCE_UID, VR::UI, "1.2.3.3");
+        let mut bytes = Vec::new();
+        command
+            .write_dataset_with_ts(&mut bytes, implicit())
+            .unwrap();
+        send_fragmented(
+            &mut association,
+            pc,
+            bytes,
+            &large_dataset(512 * 1024),
+            16 * 1024,
+        );
+        let (response, _) = receive_response(&mut association);
+        assert_eq!(u16_of(&response, tags::STATUS), 0x0122);
+        assert_eq!(
+            u16_of(&response, tags::MESSAGE_ID_BEING_RESPONDED_TO),
+            message_id
+        );
+    }
+    association.release().unwrap();
+    assert_eq!(
+        provider.calls.lock().unwrap().len(),
+        1,
+        "no new handler call"
+    );
+    stop(scp, cache_dir);
+}
+
+#[test]
+fn a_command_on_a_context_not_accepted_for_its_sop_class_is_0122_without_the_handler() {
+    let provider = Arc::new(MppsProvider::default());
+    let (scp, cache_dir) = start(provider.clone(), vec![MPPS.to_owned()]);
+    // MPPS proposed with a transfer syntax nobody supports (rejected, id 1), and Verification (accepted, id 3).
+    let mut association = dcmnorm_dimse::association::client::ClientAssociationOptions::new()
+        .calling_ae_title("MODALITY")
+        .with_presentation_context(MPPS, vec!["1.2.3.4.5.6.7.8".to_owned()])
+        .with_presentation_context(
+            uids::VERIFICATION,
+            vec![uids::IMPLICIT_VR_LITTLE_ENDIAN.to_owned()],
+        )
+        .read_timeout(Duration::from_secs(10))
+        .establish_with(&format!("127.0.0.1:{}", scp.local_port()))
+        .unwrap();
+    let verification = association
+        .presentation_contexts()
+        .iter()
+        .find(|pc| pc.abstract_syntax == uids::VERIFICATION)
+        .unwrap()
+        .id;
+    let rejected = if verification == 1 { 3 } else { 1 };
+    for (pc, message_id) in [(rejected, 1u16), (verification, 2)] {
+        // An N-SET without a data set on the rejected MPPS context, then on the Verification context.
+        association
+            .send(&Pdu::PData {
+                data: vec![pdv(
+                    pc,
+                    PDataValueType::Command,
+                    true,
+                    &command_bytes(0x0120, message_id, Some("1.2.3.4"), false),
+                )],
+            })
+            .unwrap();
+        let (response, _) = receive_response(&mut association);
+        assert_eq!(u16_of(&response, tags::COMMAND_FIELD), 0x8120);
+        assert_eq!(
+            u16_of(&response, tags::MESSAGE_ID_BEING_RESPONDED_TO),
+            message_id
+        );
+        assert_eq!(u16_of(&response, tags::STATUS), 0x0122);
+    }
+    association.release().unwrap();
+    assert!(provider.calls.lock().unwrap().is_empty());
+    stop(scp, cache_dir);
+}
+
+// ---------------------------------------------------------------------------------------------
+// SCU: response checks, release, cancel
+// ---------------------------------------------------------------------------------------------
+
+/// A one-association MPPS peer that answers the first request with `respond(command field, message id)` and then either
+/// acknowledges the release or, with `hold_release`, never answers it.
+fn mock_peer(
+    respond: impl FnOnce(u16, u16) -> InMemDicomObject + Send + 'static,
+    hold_release: bool,
+) -> (std::thread::JoinHandle<()>, String) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let handle = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut association = dcmnorm_dimse::association::server::ServerAssociationOptions::new()
+            .with_abstract_syntax(MPPS)
+            .establish(stream)
+            .unwrap();
+        let (pc, command) = match association.receive_command().unwrap() {
+            Incoming::Command {
+                presentation_context_id,
+                data,
+            } => (
+                presentation_context_id,
+                InMemDicomObject::read_dataset_with_ts(data.as_slice(), implicit()).unwrap(),
+            ),
+            other => panic!("{other:?}"),
+        };
+        if u16_of(&command, tags::COMMAND_DATA_SET_TYPE) != 0x0101 {
+            association.receive_data_set().unwrap();
+        }
+        let response = respond(
+            u16_of(&command, tags::COMMAND_FIELD),
+            u16_of(&command, tags::MESSAGE_ID),
+        );
+        let mut bytes = Vec::new();
+        response
+            .write_dataset_with_ts(&mut bytes, implicit())
+            .unwrap();
+        association
+            .send(&Pdu::PData {
+                data: vec![pdv(pc, PDataValueType::Command, true, &bytes)],
+            })
+            .unwrap();
+        match association.receive_command() {
+            Ok(Incoming::Pdu(Pdu::ReleaseRQ)) if !hold_release => {
+                let _ = association.send(&Pdu::ReleaseRP);
+            }
+            Ok(_) => std::thread::sleep(Duration::from_secs(3)),
+            Err(_) => {}
+        }
+    });
+    (handle, address)
+}
+
+fn rsp(
+    field: u16,
+    message_id: u16,
+    status: u16,
+    class: Option<&str>,
+    instance: Option<&str>,
+) -> InMemDicomObject {
+    let mut elements = vec![
+        DataElement::new(
+            tags::COMMAND_FIELD,
+            VR::US,
+            dicom_value!(U16, [field | 0x8000]),
+        ),
+        DataElement::new(
+            tags::MESSAGE_ID_BEING_RESPONDED_TO,
+            VR::US,
+            dicom_value!(U16, [message_id]),
+        ),
+        DataElement::new(
+            tags::COMMAND_DATA_SET_TYPE,
+            VR::US,
+            dicom_value!(U16, [0x0101]),
+        ),
+        DataElement::new(tags::STATUS, VR::US, dicom_value!(U16, [status])),
+    ];
+    if let Some(class) = class {
+        elements.push(DataElement::new(
+            tags::AFFECTED_SOP_CLASS_UID,
+            VR::UI,
+            dicom_value!(Str, class.to_owned()),
+        ));
+    }
+    if let Some(instance) = instance {
+        elements.push(DataElement::new(
+            tags::AFFECTED_SOP_INSTANCE_UID,
+            VR::UI,
+            dicom_value!(Str, instance.to_owned()),
+        ));
+    }
+    InMemDicomObject::command_from_element_iter(elements)
+}
+
+fn mock_options() -> NormalizedScuOptions {
+    NormalizedScuOptions {
+        timeout: Some(Duration::from_secs(2)),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn the_scu_checks_that_the_response_is_about_the_requested_instance() {
+    // N-SET answered about another instance.
+    let (peer, address) = mock_peer(|f, m| rsp(f, m, 0, Some(MPPS), Some("9.9.9")), false);
+    let error = normalized_scu(
+        &address,
+        &request(
+            NormalizedCommand::Set,
+            Some("1.2.3"),
+            Some(mpps_completed()),
+        ),
+        mock_options(),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("9.9.9"), "{error}");
+    peer.join().unwrap();
+
+    // Another SOP class.
+    let (peer, address) = mock_peer(|f, m| rsp(f, m, 0, Some("1.2.3.4"), Some("1.2.3")), false);
+    let error = normalized_scu(
+        &address,
+        &request(NormalizedCommand::Set, Some("1.2.3"), None),
+        mock_options(),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("SOP class"), "{error}");
+    peer.join().unwrap();
+
+    // A successful N-CREATE that names no instance when the request named none.
+    let (peer, address) = mock_peer(|f, m| rsp(f, m, 0, Some(MPPS), None), false);
+    let error = normalized_scu(
+        &address,
+        &request(NormalizedCommand::Create, None, Some(mpps_in_progress())),
+        mock_options(),
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("names no Affected SOP Instance UID"),
+        "{error}"
+    );
+    peer.join().unwrap();
+
+    // A failed N-CREATE may name none; an N-SET-RSP that leaves the UIDs out is about the requested instance.
+    let (peer, address) = mock_peer(|f, m| rsp(f, m, 0x0110, None, None), false);
+    let response = normalized_scu(
+        &address,
+        &request(NormalizedCommand::Create, None, Some(mpps_in_progress())),
+        mock_options(),
+    )
+    .unwrap();
+    assert_eq!(response.status, 0x0110);
+    assert!(response.sop_instance_uid.is_none());
+    peer.join().unwrap();
+    let (peer, address) = mock_peer(|f, m| rsp(f, m, 0, None, None), false);
+    let response = normalized_scu(
+        &address,
+        &request(NormalizedCommand::Set, Some("1.2.3"), None),
+        mock_options(),
+    )
+    .unwrap();
+    assert_eq!(response.sop_instance_uid.as_deref(), Some("1.2.3"));
+    peer.join().unwrap();
+}
+
+#[test]
+fn the_scu_keeps_the_response_when_the_release_is_never_acknowledged() {
+    let (peer, address) = mock_peer(|f, m| rsp(f, m, 0, Some(MPPS), Some("2.25.42")), true);
+    let started = std::time::Instant::now();
+    let response = normalized_scu(
+        &address,
+        &request(NormalizedCommand::Create, None, Some(mpps_in_progress())),
+        mock_options(),
+    )
+    .unwrap();
+    assert_eq!(response.status, 0);
+    assert_eq!(response.sop_instance_uid.as_deref(), Some("2.25.42"));
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "bounded by the deadline"
+    );
+    peer.join().unwrap();
+}
+
+#[test]
+fn a_cancel_requested_before_sending_sends_nothing() {
+    let provider = Arc::new(MppsProvider::default());
+    let (scp, cache_dir) = start(provider.clone(), vec![MPPS.to_owned()]);
+    let cancel = super::CancelSignal::new();
+    cancel.request(super::CancelMode::Abort);
+    let error = normalized_scu(
+        &format!("127.0.0.1:{}", scp.local_port()),
+        &request(NormalizedCommand::Create, None, Some(mpps_in_progress())),
+        NormalizedScuOptions {
+            cancel: Some(cancel),
+            ..scu_options()
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(error, DimseError::Cancelled(_)), "{error:?}");
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(provider.calls.lock().unwrap().is_empty());
+    stop(scp, cache_dir);
 }

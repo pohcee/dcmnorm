@@ -442,6 +442,11 @@ pub struct ScpOptions {
     /// The Modality Performed Procedure Step SOP classes ([`MPPS_SOP_CLASSES`]) not listed here are refused at
     /// association negotiation, so a modality knows up front that this SCP takes no MPPS. Default: empty.
     pub normalized_sop_classes: Vec<String>,
+    /// The largest N-CREATE/N-SET data set held in memory for [`ScpHandlers::on_normalized`]; a larger one is read and
+    /// dropped and the request answered 0x0213 (resource limitation), the association staying usable. Data sets of
+    /// requests the handler won't get (an unlisted SOP class, N-GET/N-ACTION/N-DELETE/N-EVENT-REPORT) are always
+    /// dropped as they arrive. Default: [`DEFAULT_MAX_NORMALIZED_DATA_SET_BYTES`] (4 MiB).
+    pub max_normalized_data_set_bytes: usize,
     /// Optional target transfer syntax UID for on-the-fly streaming transcode while receiving
     /// C-STORE instances to disk (for example `1.2.840.10008.1.2.4.201` to store incoming
     /// uncompressed or JPEG Lossless images directly as HTJ2K without writing the raw file first).
@@ -466,6 +471,7 @@ impl Default for ScpOptions {
             ],
             dataset_find_sop_classes: Vec::new(),
             normalized_sop_classes: Vec::new(),
+            max_normalized_data_set_bytes: DEFAULT_MAX_NORMALIZED_DATA_SET_BYTES,
             storage_transfer_syntax: None,
         }
     }
@@ -2044,6 +2050,9 @@ pub const MPPS_SOP_CLASSES: &[&str] = &[
     uids::MODALITY_PERFORMED_PROCEDURE_STEP_RETRIEVE,
 ];
 
+/// Default [`ScpOptions::max_normalized_data_set_bytes`]: 4 MiB, far above any Modality Performed Procedure Step.
+pub const DEFAULT_MAX_NORMALIZED_DATA_SET_BYTES: usize = 4 * 1024 * 1024;
+
 /// At most this many [`ScpHandlers::on_normalized`] calls run at once in the process (see
 /// [`MAX_FIND_DATASET_WORKERS`]); a request that finds every slot taken is answered 0x0213 (resource limitation).
 const MAX_NORMALIZED_WORKERS: usize = 64;
@@ -2188,6 +2197,87 @@ fn wait_for_normalized(
     }
 }
 
+/// Whether presentation context `pc_id` was accepted, and for `sop_class_uid` as its abstract syntax.
+fn context_accepted_for(
+    association: &ServerAssociation<TcpStream>,
+    pc_id: u8,
+    sop_class_uid: &str,
+) -> bool {
+    association
+        .presentation_contexts()
+        .iter()
+        .find(|pc| pc.id == pc_id)
+        .is_some_and(|pc| {
+            pc.reason == PresentationContextResultReason::Acceptance
+                && pc.abstract_syntax.trim_end_matches(['\0', ' ']) == sop_class_uid
+        })
+}
+
+/// Collects written bytes up to `limit`; past it, drops what it has and everything after, and remembers that.
+struct BoundedBuffer {
+    data: Vec<u8>,
+    limit: usize,
+    overflowed: bool,
+}
+
+impl Write for BoundedBuffer {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if !self.overflowed {
+            if self.data.len() + buf.len() > self.limit {
+                self.overflowed = true;
+                self.data = Vec::new();
+            } else {
+                self.data.extend_from_slice(buf);
+            }
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The data set that follows the request command just received, on presentation context `pc_id`, held in memory up to
+/// `limit` bytes: `(bytes, false)`, or `(empty, true)` when it was larger (the rest was read and dropped).
+fn receive_data_bounded(
+    association: &mut ServerAssociation<TcpStream>,
+    pc_id: u8,
+    limit: usize,
+    logger: Option<&dyn DimseLogger>,
+) -> Result<(Vec<u8>, bool), ()> {
+    let mut buffer = BoundedBuffer {
+        data: Vec::new(),
+        limit,
+        overflowed: false,
+    };
+    association
+        .receive_data_set_to(pc_id, &mut buffer)
+        .map_err(|error| {
+            log_event(logger, || {
+                format!("failed to receive data set PDU(s): {error}")
+            });
+        })?;
+    Ok((buffer.data, buffer.overflowed))
+}
+
+/// Reads the data set that follows the request command just received, on presentation context `pc_id`, and drops it
+/// fragment by fragment, holding none of it.
+fn discard_data(
+    association: &mut ServerAssociation<TcpStream>,
+    pc_id: u8,
+    logger: Option<&dyn DimseLogger>,
+) -> Result<(), ()> {
+    association
+        .receive_data_set_to(pc_id, &mut std::io::sink())
+        .map(|_| ())
+        .map_err(|error| {
+            log_event(logger, || {
+                format!("failed to receive data set PDU(s): {error}")
+            });
+        })
+}
+
 /// Decodes a request's data set, never panicking on malformed input.
 fn decode_request_dataset(
     bytes: &[u8],
@@ -2204,10 +2294,12 @@ fn decode_request_dataset(
 
 /// N-CREATE-RQ (0x0140) and N-SET-RQ (0x0120): reads the request (and its data set, in the presentation context's
 /// transfer syntax), asks [`ScpHandlers::on_normalized`] and sends the N-CREATE-RSP/N-SET-RSP. Statuses the SCP itself
-/// answers without the handler's: 0x0122 for a SOP class not in [`ScpOptions::normalized_sop_classes`], 0x0117 for an
-/// N-SET without a Requested SOP Instance UID, 0x0110 for a data set that can't be decoded (or a handler that fails,
-/// panics, answers in a form that can't be used or doesn't answer within the idle timeout) and 0x0213 when too many
-/// handler calls are still running. The association stays usable after every one of them.
+/// answers without the handler's: 0x0122 for a SOP class not in [`ScpOptions::normalized_sop_classes`] or a command on
+/// a presentation context not accepted for that SOP class, 0x0117 for an N-SET without a Requested SOP Instance UID,
+/// 0x0110 for a data set that can't be decoded (or a handler that fails, panics, answers in a form that can't be used or
+/// doesn't answer within the idle timeout) and 0x0213 for a data set over
+/// [`ScpOptions::max_normalized_data_set_bytes`] or when too many handler calls are still running. The association
+/// stays usable after every one of them.
 #[allow(clippy::too_many_arguments)]
 fn handle_normalized(
     association: &mut ServerAssociation<TcpStream>,
@@ -2237,17 +2329,59 @@ fn handle_normalized(
     };
     let sop_class_uid = command_uid(command, class_tag).unwrap_or_default();
     let given_instance_uid = command_uid(command, instance_tag);
-    // The data set is read in full before anything is answered, so the association stays aligned whatever the answer.
-    let dataset_bytes = if request_has_dataset(command) {
-        Some(receive_data(association, logger)?)
+    // Why the handler won't be asked, if it won't: decided before the data set is read, so a refused request's data set
+    // is read and dropped as it arrives rather than held in memory.
+    let refusal: Option<(u16, String)> = if !options
+        .normalized_sop_classes
+        .iter()
+        .any(|listed| listed == &sop_class_uid)
+    {
+        let mut comment = format!("{name} SOP class {sop_class_uid} not supported");
+        if comment.len() > 64 {
+            comment = format!("{name} SOP class not supported");
+        }
+        // 0x0122: "SOP class not supported" (PS3.7 C.4.1 general status).
+        Some((0x0122, comment))
+    } else if !context_accepted_for(association, pc_id, &sop_class_uid) {
+        // The command came on a presentation context that was rejected or negotiated for another abstract syntax:
+        // the operation was never accepted for this SOP class, so the handler isn't asked either.
+        Some((
+            0x0122,
+            format!("{name} SOP class not accepted on this presentation context"),
+        ))
+    } else if kind == NormalizedCommand::Set && given_instance_uid.is_none() {
+        // 0x0117: "Invalid object instance".
+        Some((
+            0x0117,
+            "N-SET-RQ has no Requested SOP Instance UID".to_owned(),
+        ))
     } else {
         None
+    };
+    // The data set is read in full (or dropped) before anything is answered, so the association stays aligned whatever
+    // the answer. One the handler gets is held up to `max_normalized_data_set_bytes`; past that the rest is dropped.
+    let has_dataset = request_has_dataset(command);
+    let mut too_large = false;
+    let dataset_bytes = if !has_dataset {
+        None
+    } else if refusal.is_some() {
+        discard_data(association, pc_id, logger)?;
+        None
+    } else {
+        let (bytes, overflowed) = receive_data_bounded(
+            association,
+            pc_id,
+            options.max_normalized_data_set_bytes,
+            logger,
+        )?;
+        too_large = overflowed;
+        Some(bytes)
     };
     log_event(logger, || {
         format!(
             "received {name}-RQ (message id {message_id}): SOP class {sop_class_uid}, SOP instance {}{}",
             given_instance_uid.as_deref().unwrap_or("<none>"),
-            if dataset_bytes.is_some() { ", with a data set" } else { "" }
+            if has_dataset { ", with a data set" } else { "" }
         )
     });
 
@@ -2286,32 +2420,29 @@ fn handle_normalized(
         }
     };
 
-    if !options
-        .normalized_sop_classes
-        .iter()
-        .any(|listed| listed == &sop_class_uid)
-    {
-        let mut comment = format!("{name} SOP class {sop_class_uid} not supported");
-        if comment.len() > 64 {
-            comment = format!("{name} SOP class not supported");
-        }
-        // 0x0122: "SOP class not supported" (PS3.7 C.4.1 general status).
+    if let Some((status, comment)) = refusal {
         return respond(
             association,
             given_instance_uid.as_deref(),
-            0x0122,
+            status,
             None,
             Some(comment),
         );
     }
-    if kind == NormalizedCommand::Set && given_instance_uid.is_none() {
-        // 0x0117: "Invalid object instance".
+    if too_large {
+        log_event(logger, || {
+            format!(
+                "{name}-RQ data set is larger than {} bytes; dropped",
+                options.max_normalized_data_set_bytes
+            )
+        });
+        // 0x0213: "Resource limitation" (PS3.7 C.5 general status for DIMSE-N).
         return respond(
             association,
+            given_instance_uid.as_deref(),
+            0x0213,
             None,
-            0x0117,
-            None,
-            Some("N-SET-RQ has no Requested SOP Instance UID".to_owned()),
+            Some("the data set is too large".to_owned()),
         );
     }
     let dataset = match dataset_bytes
@@ -2442,7 +2573,7 @@ fn handle_unsupported_normalized(
     let sop_instance_uid = command_uid(command, tags::AFFECTED_SOP_INSTANCE_UID)
         .or_else(|| command_uid(command, tags::REQUESTED_SOP_INSTANCE_UID));
     if request_has_dataset(command) {
-        receive_data(association, logger)?;
+        discard_data(association, pc_id, logger)?;
     }
     log_event(logger, || {
         format!("received DIMSE-N request with command field 0x{command_field:04X} (message id {message_id}); not supported, sending status=0x0211")

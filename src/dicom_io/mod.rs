@@ -183,7 +183,7 @@ pub use scp::{
     find_outcome_from_json, find_request_json, normalized_outcome_from_json,
     normalized_request_json, start_scp, DicomScp, FindJsonNaming, FindOutcome, FindRequest,
     FindRequestEnded, NormalizedOutcome, NormalizedRequest, ScpError, ScpHandlers, ScpOptions,
-    MPPS_SOP_CLASSES,
+    DEFAULT_MAX_NORMALIZED_DATA_SET_BYTES, MPPS_SOP_CLASSES,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use secondary_capture::{write_reformatted_dicom_slice, SecondaryCaptureError, SliceGeometry};
