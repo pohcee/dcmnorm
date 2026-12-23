@@ -291,14 +291,19 @@ test("a host's buttons in the status row are whole and a finger's height, and th
   });
   for (const size of [UPRIGHT, SIDE]) {
     await page.setViewportSize(size);
-    const [row] = await expectOnScreen(page, "#dv-statusbar");
-    const [button] = await expectOnScreen(page, "#host-list");
-    expect(button.height).toBeGreaterThanOrEqual(32);
-    expect(button.top).toBeGreaterThanOrEqual(row.top - 0.5);
-    expect(button.bottom).toBeLessThanOrEqual(row.bottom + 0.5);
-    const [grid] = await boxes(page, ".viewport-grid");
-    expect(grid.bottom).toBeLessThanOrEqual(row.top + 1);
-    if (size === UPRIGHT) expect(grid.height).toBeLessThan(before[0].height);
+    // The layout follows the viewer's size on its next frames (a ResizeObserver): what is measured is the one turned.
+    const root = page.locator("#viewer > .dv-viewer");
+    await (size === SIDE ? expect(root).toHaveClass(/dv-phone-land/) : expect(root).not.toHaveClass(/dv-phone-land/));
+    await expect(async () => {
+      const [row] = await expectOnScreen(page, "#dv-statusbar");
+      const [button] = await expectOnScreen(page, "#host-list");
+      expect(button.height).toBeGreaterThanOrEqual(32);
+      expect(button.top).toBeGreaterThanOrEqual(row.top - 0.5);
+      expect(button.bottom).toBeLessThanOrEqual(row.bottom + 0.5);
+      const [grid] = await boxes(page, ".viewport-grid");
+      expect(grid.bottom).toBeLessThanOrEqual(row.top + 1);
+      if (size === UPRIGHT) expect(grid.height).toBeLessThan(before[0].height);
+    }).toPass({ timeout: 5000 });
   }
 });
 

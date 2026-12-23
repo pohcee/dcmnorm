@@ -8,7 +8,10 @@ const { openKind, openPhantom } = require("./write-helpers");
 
 test.use({ hasTouch: true, viewport: { width: 1000, height: 900 } });
 
-// Fingers on the page: down(id, x, y), move(id, x, y), up(id), at points of the window.
+// Fingers on the page: down(id, x, y), move(id, x, y), up(id), at points of the window. batch(fn): what fn does with
+// them comes as one run of events. A finger that rests TOUCH_LONG_PRESS_MS (500 ms) is a long press, and on a busy
+// machine a round trip to the page each event can take that long: a drag's or a pinch's events are sent at once, as a
+// finger's come (WebKit's, made in the page, in one call; Chromium's input goes through the browser, one at a time).
 async function fingers(page) {
   const name = page.context().browser().browserType().name();
   const at = new Map();
@@ -18,6 +21,7 @@ async function fingers(page) {
     const send = (type) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : points() });
     return {
       engine: name,
+      batch: (fn) => fn(),
       async down(id, x, y) { at.set(id, { x, y }); await send("touchStart"); },
       async move(id, x, y) { at.set(id, { x, y }); await send("touchMove"); },
       // A point left out of the next event is lifted.
@@ -41,9 +45,23 @@ async function fingers(page) {
       return event.defaultPrevented;
     };
   });
-  const send = (type, id, p) => page.evaluate(([t, i, x, y]) => window.__dvFinger(t, i, x, y), [type, id, p.x, p.y]);
+  let queue = null;
+  const send = (type, id, p) => {
+    if (queue) return queue.push([type, id, p.x, p.y]);
+    return page.evaluate(([t, i, x, y]) => window.__dvFinger(t, i, x, y), [type, id, p.x, p.y]);
+  };
   return {
     engine: name,
+    async batch(fn) {
+      queue = [];
+      try {
+        await fn();
+      } finally {
+        const events = queue;
+        queue = null;
+        await page.evaluate((all) => all.forEach(([t, i, x, y]) => window.__dvFinger(t, i, x, y)), events);
+      }
+    },
     async down(id, x, y) { at.set(id, { x, y }); return send("touchstart", id, at.get(id)); },
     async move(id, x, y) { at.set(id, { x, y }); return send("touchmove", id, at.get(id)); },
     async up(id) { const p = at.get(id); at.delete(id); return send("touchend", id, p); },
@@ -52,24 +70,28 @@ async function fingers(page) {
 
 // A drag of one finger from (x, y) by (dx, dy), in `steps` moves.
 async function drag(f, x, y, dx, dy, steps = 6) {
-  await f.down(1, x, y);
-  for (let i = 1; i <= steps; i += 1) await f.move(1, x + (dx * i) / steps, y + (dy * i) / steps);
-  await f.up(1);
+  await f.batch(async () => {
+    await f.down(1, x, y);
+    for (let i = 1; i <= steps; i += 1) await f.move(1, x + (dx * i) / steps, y + (dy * i) / steps);
+    await f.up(1);
+  });
 }
 
 // Two fingers about (x, y), `apart` px apart, to `apart2` apart about (x + dx, y + dy).
 async function pinch(f, x, y, apart, apart2, dx = 0, dy = 0, steps = 6) {
-  await f.down(1, x - apart / 2, y);
-  await f.down(2, x + apart / 2, y);
-  for (let i = 1; i <= steps; i += 1) {
-    const half = (apart + ((apart2 - apart) * i) / steps) / 2;
-    const cx = x + (dx * i) / steps;
-    const cy = y + (dy * i) / steps;
-    await f.move(1, cx - half, cy);
-    await f.move(2, cx + half, cy);
-  }
-  await f.up(2);
-  await f.up(1);
+  await f.batch(async () => {
+    await f.down(1, x - apart / 2, y);
+    await f.down(2, x + apart / 2, y);
+    for (let i = 1; i <= steps; i += 1) {
+      const half = (apart + ((apart2 - apart) * i) / steps) / 2;
+      const cx = x + (dx * i) / steps;
+      const cy = y + (dy * i) / steps;
+      await f.move(1, cx - half, cy);
+      await f.move(2, cx + half, cy);
+    }
+    await f.up(2);
+    await f.up(1);
+  });
 }
 
 const paneBox = (page, i = 0) => page.locator(".viewport-pane .viewport-area").nth(i).boundingBox();
@@ -148,9 +170,11 @@ test.describe("touch on a stack", () => {
     const f = await fingers(page);
     const box = await paneBox(page);
     const menu = page.locator(".vp-ctx-menu").first();
-    await f.down(1, box.x + 200, box.y + 200);
-    await page.waitForTimeout(150);
-    await f.up(1);
+    // A short one: up at once (a pause here would be as long as the machine is slow).
+    await f.batch(async () => {
+      await f.down(1, box.x + 200, box.y + 200);
+      await f.up(1);
+    });
     await page.waitForTimeout(500);
     await expect(menu).toBeHidden();
     await f.down(1, box.x + 200, box.y + 200);
@@ -179,10 +203,12 @@ test.describe("touch on a stack", () => {
     expect(moved[1]).not.toEqual(first[1]);
     // A drawing that a second finger comes into is no measurement.
     const zoom = (await view(page)).zoom;
-    await f.down(1, x, y + 100);
-    for (const d of [10, 20, 30]) await f.move(1, x + d, y + 100);
-    await f.down(2, x + 150, y + 100);
-    for (const d of [10, 20, 30]) await f.move(2, x + 150 + d, y + 100);
+    await f.batch(async () => {
+      await f.down(1, x, y + 100);
+      for (const d of [10, 20, 30]) await f.move(1, x + d, y + 100);
+      await f.down(2, x + 150, y + 100);
+      for (const d of [10, 20, 30]) await f.move(2, x + 150 + d, y + 100);
+    });
     expect(await page.evaluate(() => !!DV.viewportGrid.controllers[0].measureOverlay.pending)).toBe(false);
     await f.up(2);
     await f.up(1);
