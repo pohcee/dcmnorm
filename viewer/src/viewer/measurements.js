@@ -91,6 +91,7 @@
   });
   const FREEHAND_MAX_POINTS = 500;
   const MIN_DRAG_PX = 4; // screen pixels a press must move to count as a drag (else it is a click)
+  const FINGER_HIT = Object.freeze({ handleRadius: 22, tolerance: 14 }); // a press of a finger (byFinger): a larger target
 
   // ---- small value helpers ------------------------------------------------------------------------------------------
 
@@ -1141,6 +1142,7 @@
       }
       this.selectedId = null;
       this.pending = null; // a shape being created
+      this.byFinger = false; // the press being handled is a finger's (src/viewer/touch-input.js): handles are larger targets
       this.drag = null; // an existing shape being moved/edited
       this.textInput = null;
       this.lastTool = "length";
@@ -1826,6 +1828,16 @@
       if (busy) this.render();
     }
 
+    // A second finger: a shape being drawn and a drag of one are dropped, as if they had not begun (an open text field
+    // stays). true when it did something.
+    dropUnfinished() {
+      if (!this.pending && !this.drag) return false;
+      this.pending = null;
+      this.drag = null;
+      this.render();
+      return true;
+    }
+
     // Escape: drops a half-drawn shape, else the selection. true when it did something.
     cancel() {
       if (this.textInput) {
@@ -1884,7 +1896,7 @@
         return true;
       }
       this._editTarget = tiles ? { sopUid: ctx.sopUid, frameIndex: ctx.frameIndex } : null;
-      const hit = hitTest(tiles ? this.groups.filter((g) => g.cell === cell) : this.groups, s[0], s[1]);
+      const hit = hitTest(tiles ? this.groups.filter((g) => g.cell === cell) : this.groups, s[0], s[1], this.byFinger ? FINGER_HIT : undefined);
       const store = this.store();
       if (hit && store && store.get(hit.id) && !store.get(hit.id).readOnly) {
         const record = store.get(hit.id);
@@ -2104,7 +2116,7 @@
       const cell = tiles ? tiles.cellAt(s) : null;
       const ctx = tiles ? (cell >= 0 ? this.context({ cell }) : null) : this.ctx;
       if (!ctx) return;
-      const hit = hitTest(tiles ? this.groups.filter((g) => g.cell === cell) : this.groups, s[0], s[1]);
+      const hit = hitTest(tiles ? this.groups.filter((g) => g.cell === cell) : this.groups, s[0], s[1], this.byFinger ? FINGER_HIT : undefined);
       const store = this.store();
       const r = hit && store ? store.get(hit.id) : null;
       if (!r || r.type !== "text" || r.readOnly) return;

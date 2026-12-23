@@ -876,6 +876,19 @@
       this._setCamera(model().zoomAbout(this._camera, scale / this._camera.scale, point, size.width, size.height));
     }
 
+    // Two fingers (ViewportController.touchPinch) moved from `from` to `to` ({clientX, clientY} of the window): the slide
+    // follows their middle and zooms by `ratio` about it.
+    touchPinch(from, to, ratio) {
+      if (!this._active) return;
+      const a = DV.ownPoint(from, this.win.document);
+      const b = DV.ownPoint(to, this.win.document);
+      const size = this._cssSize();
+      let camera = model().panBy(this._camera, b.x - a.x, b.y - a.y);
+      const scale = this._clampScale(camera.scale * (ratio > 0 ? ratio : 1));
+      if (scale !== camera.scale) camera = model().zoomAbout(camera, scale / camera.scale, this._pointer(to), size.width, size.height);
+      this._setCamera(camera);
+    }
+
     _handleMouseDown(event) {
       if (!this._active) return;
       // Another button than the left one only with a tool of the host's config (ViewportController._mouseButtonMode).

@@ -1966,6 +1966,25 @@ The audit found no control that is shown but greyed out in every MPR and 3D stat
 linked), so no MPR or 3D tool is hidden beyond the table: those columns have no greyed-out-forever entries ("–"). Scroll is shown, and greyed out, on a
 document that is the only instance of its series.
 
+## Touch
+
+On a phone or a tablet the panes take fingers (`viewer/src/viewer/touch-input.js`, feature `touch-input`). A finger is the
+active tool, as the left mouse button is; two fingers zoom and pan whatever the tool is. The browser's own zoom, scrolling,
+text selection and callout never take a touch that starts on an image. A touch that starts on a control in a pane (a HUD
+value, a button, a field, a PDF's pages, a report's text) is the browser's: a tap there is a click, a PDF scrolls. A pen that
+the browser gives as a mouse is a mouse. A mouse works as it always has.
+
+| Gesture | What it does |
+|---|---|
+| One finger drag | The active tool: Scroll goes through the images (15 px an image), Window/Level, Zoom, Pan, Crosshair, a measuring tool draws (a drag, or a tap for each point), a press on a measurement moves it or its handle. It starts once the finger has moved 10 px, from where it was put down. |
+| One finger drag in an MPR plane with Rotate | Goes through the planes, as the wheel does there; the orientation cube turns the plane. In 3D it turns the volume. |
+| One finger drag on a slide with Scroll | Pans the slide (Scroll does nothing there). |
+| One finger drag on the orientation cube | Turns the MPR plane. |
+| Two fingers | Zoom about the fingers' middle (pinch) and pan with it (drag), whatever the tool. A drag the first finger had begun ends there (a W/L change of those few px stays); a measurement being drawn is dropped. Until every finger is up the rest are not a tool. |
+| Tap | Picks the pane; places a point of a measurement; on a HUD value opens its menu. |
+| Double tap | What a double click does: the pane fills its window and back, a tile shows in 1x1. |
+| Long press (500 ms, moved less than 10 px) | The pane's menu, as a right click. |
+
 ## Wheel across series, reference lines, 3D redraw
 
 - **Wheel.** At the last image of a projection X-ray series (CR, DX, MG, IO, PX, RG) or of a series of one image, the

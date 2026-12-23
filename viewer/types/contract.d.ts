@@ -805,4 +805,4 @@ export interface StudySink {
 export type Feature =
   | "draft-base" | "kept-fusion" | "shown-values" | "pane-state" | "annotation-links" | "work-events" | "start-screen" | "disc"
   | "save" | "document-titles" | "layout-4x4" | "persistence" | "playback" | "mpr-volumes"
-  | "compact-chrome" | "status-slot" | "linked-windows" | "quiet-open";
+  | "compact-chrome" | "status-slot" | "linked-windows" | "quiet-open" | "touch-input";

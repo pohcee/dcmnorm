@@ -167,6 +167,7 @@ session.features             // FEATURES of the package: see Versions
   | `status-slot` | `session.statusSlot()` (§2) |
   | `linked-windows` | `mount`'s `windows: { linked: true }`, `session.windows.focusAll()` and the `windows-closed` event (§7) |
   | `quiet-open` | a study that the host opens comes on the screen in one step: no start screen, black panes, their first images together (§8) |
+  | `touch-input` | the panes take fingers: a finger is the active tool, two zoom and pan, a long press opens the pane's menu ([docs/viewer.md](viewer.md#touch)); a viewer without it leaves touch to the browser |
   | `playback` | `session.on("playback")` (§8): a pane's cine started or stopped; a prepared colour JPEG cine's frames (§5.1) |
   | `mpr-volumes` | the preparer's `plan(..., { volumes })` and `planOpen`'s `volumes` (§5.1, §6): the volume of a series that will be opened in MPR or 3D is prepared also where it is its frames in order, and the viewer opens MPR on it. A viewer without it builds such a volume from the frames; a preparer without it ignores the option |
 - 1.0: never published. Everything not listed under 1.1 was already in it.

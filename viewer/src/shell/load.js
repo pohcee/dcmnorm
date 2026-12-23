@@ -63,6 +63,7 @@ const SCRIPTS = [
   "../viewer/date-format.js",
   "../viewer/documents-window.js",
   "../viewer/wheel-series.js",
+  "../viewer/touch-input.js",
   "../viewer/viewport-controller.js",
   "../viewer/movie-save.js",
   "../viewer/viewport-grid.js",
