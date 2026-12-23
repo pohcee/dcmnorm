@@ -4406,8 +4406,10 @@ impl DicomServerHandle {
 /// `{"status":0,"sopInstanceUid"?:"...","dataset"?:{...},"errorComment"?:"..."}` (`sopInstanceUid` only replaces a
 /// generated UID; `dataset` is returned in the response). A throw, rejection, or a resolution that isn't that shape
 /// answers 0x0110 (processing failure). Without `onNormalizedRequest` the MPPS SOP classes are refused at
-/// negotiation. Any N-CREATE/N-SET for an unlisted SOP class is answered 0x0122, and N-GET, N-ACTION, N-DELETE and
-/// N-EVENT-REPORT 0x0211; the association stays usable.
+/// negotiation. Any N-CREATE/N-SET for an unlisted SOP class, or on a presentation context not accepted for its SOP
+/// class, is answered 0x0122, one whose data set is over 4 MiB 0x0213, and N-GET, N-ACTION, N-DELETE and
+/// N-EVENT-REPORT 0x0211; a data set the callback won't get is dropped as it arrives, and the association stays usable.
+/// The callback decides who may change a step: a UID is no authority (remember the creator, check it at N-SET).
 ///
 /// Accepts every proposed presentation context regardless of abstract syntax (but the MPPS SOP classes, unless
 /// listed in `normalizedSopClasses`) - this is a permissive "accept anything a real sender proposes" SCP, not a
@@ -4546,9 +4548,12 @@ impl Task for NormalizedScuTask {
 /// `{"command":"N-CREATE"|"N-SET","sopClassUid":"1.2.840.10008.3.1.2.3.3","sopInstanceUid"?:"...","dataset"?:{...}}`
 /// (`dataset` standard DICOM JSON; absent or `null` sends no data set; an N-CREATE without `sopInstanceUid` lets the
 /// SCP assign one; an N-SET needs it). Resolves `{status, sopInstanceUid, dataset, errorComment}`: every status the
-/// SCP answers is a result (check `status`), `sopInstanceUid` the response's Affected SOP Instance UID (or `null`),
-/// `dataset` the response's data set as standard DICOM JSON (`{}` if none), `errorComment` its Error Comment (or
-/// `null`). Rejects for a bad request or a failed exchange (no association, the SOP class not accepted, a timeout).
+/// SCP answers is a result (check `status`), `sopInstanceUid` the response's Affected SOP Instance UID (the
+/// request's when the response leaves it out, or `null`), `dataset` the response's data set as standard DICOM JSON
+/// (`{}` if none), `errorComment` its Error Comment (or `null`). Rejects for a bad request, a failed exchange (no
+/// association, the SOP class not accepted, a timeout) or a response about another SOP class or instance (or a
+/// successful N-CREATE-RSP without the UID of the instance it created). A late or failed release after the response is
+/// only logged; the result is kept.
 #[napi(
     ts_return_type = "Promise<{ status: number; sopInstanceUid: string | null; dataset: Record<string, unknown>; errorComment: string | null }>"
 )]

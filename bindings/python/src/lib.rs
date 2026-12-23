@@ -2567,8 +2567,11 @@ impl DicomServerHandle {
 /// `calling_ae_title`, `called_ae_title`, `peer` and `dataset` (standard DICOM JSON, `{}` if none).
 /// It must return `{"status": 0, "sop_instance_uid"?: ..., "dataset"?: {...}, "error_comment"?:
 /// ...}`; an exception, or a return value that isn't that shape, answers 0x0110. Without it the
-/// MPPS SOP classes are refused at negotiation; an N-CREATE/N-SET for an unlisted SOP class is
-/// answered 0x0122, and N-GET/N-ACTION/N-DELETE/N-EVENT-REPORT 0x0211.
+/// MPPS SOP classes are refused at negotiation; an N-CREATE/N-SET for an unlisted SOP class, or
+/// on a presentation context not accepted for its SOP class, is answered 0x0122, one with a data
+/// set over 4 MiB 0x0213, and N-GET/N-ACTION/N-DELETE/N-EVENT-REPORT 0x0211 (a data set the
+/// callback won't get is dropped as it arrives). The callback decides who may change a step: a UID
+/// is no authority (remember who created it, check that at N-SET).
 ///
 /// Accepts every proposed presentation context regardless of abstract syntax (but the MPPS SOP
 /// classes, unless listed in `normalized_sop_classes`) - this is a permissive "accept anything a
@@ -2658,8 +2661,11 @@ fn supports_normalized_services() -> bool {
 /// (`dataset` standard DICOM JSON; absent or `None` sends no data set; an N-CREATE without
 /// `sop_instance_uid` lets the SCP assign one; an N-SET needs it). Returns `{"status",
 /// "sop_instance_uid", "dataset", "error_comment"}`: every status is a result (check `status`),
-/// `dataset` is `{}` when the response had none. Raises `DcmnormError` for a bad request or a
-/// failed exchange (no association, the SOP class not accepted, a timeout).
+/// `dataset` is `{}` when the response had none, `sop_instance_uid` the request's when the
+/// response leaves it out. Raises `DcmnormError` for a bad request, a failed exchange (no
+/// association, the SOP class not accepted, a timeout) or a response about another SOP class or
+/// instance (or a successful N-CREATE without the UID of the instance it created); a late or
+/// failed release after the response is only logged.
 #[pyfunction]
 #[pyo3(signature = (destination, request, calling_ae_title=None, called_ae_title=None, max_pdu_length=None, timeout_ms=None, on_log=None, transfer_syntaxes=None))]
 #[allow(clippy::too_many_arguments)]

@@ -105,7 +105,9 @@ then Implicit VR Little Endian).
 The response prints as one JSON line to stdout, `{"status", "sopInstanceUid", "dataset",
 "errorComment"}` (`dataset` is `{}` when the response had none), and the status on stderr. The
 exit status is non-zero for a failure status (anything but success, `0x0001`, `0x0107`, `0x0116`
-and `0xBxxx` warnings) or a failed exchange:
+and `0xBxxx` warnings) or a failed exchange, including a response about another SOP class or
+instance, or a successful N-CREATE response that doesn't name the instance it created. A release
+that is late or fails after the response only logs; the response is still printed:
 
 ```bash
 dcmtalk ncreatescu ris.example.com:11112 -a CT_ROOM_1 -c RIS --dataset in_progress.json

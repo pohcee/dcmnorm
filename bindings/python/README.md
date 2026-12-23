@@ -459,8 +459,10 @@ event - association open/close, each request/response, release/abort). `destinat
   sends no data set; an N-CREATE without `sop_instance_uid` lets the SCP assign one, an N-SET
   needs it). Returns `{"status", "sop_instance_uid", "dataset", "error_comment"}` - every status
   the SCP answers is a result, so check `status`; `dataset` is `{}` when the response had none.
-  Raises `DcmnormError` for a bad request or a failed exchange (no association, the SOP class not
-  accepted, a timeout). `supports_normalized_services()` is `True` in a build that has it.
+  Raises `DcmnormError` for a bad request, a failed exchange (no association, the SOP class not
+  accepted, a timeout) or a response about another SOP class or instance (or a successful N-CREATE
+  that doesn't name the instance it created); a late or failed release after the response is only
+  logged. `supports_normalized_services()` is `True` in a build that has it.
 
 Every `*ScuHandle`'s background call runs on its own OS thread (not a shared pool) so a
 long-running `move` can't starve an unrelated concurrent `abort()`/`release()`; `.result()` /
@@ -515,8 +517,12 @@ long-running `move` can't starve an unrelated concurrent `abort()`/`release()`; 
     "error_comment"?: ..., "sop_instance_uid"?: ...}` (`sop_instance_uid` only replaces a generated
     UID; `dataset` goes back in the response). An exception or any other shape answers 0x0110. The
     SCP keeps no state: an N-SET may come on another association than its N-CREATE, so the callback
-    keeps the steps. An N-CREATE/N-SET for an unlisted SOP class is answered 0x0122, and N-GET,
-    N-ACTION, N-DELETE and N-EVENT-REPORT 0x0211.
+    keeps the steps, and decides who may change one: knowing a step's UID is no authority. Remember
+    who created it (`calling_ae_title`, `peer`) and check it at each N-SET; the calling AE title is
+    only what the sender says, so where that matters, restrict who can reach the SCP. An
+    N-CREATE/N-SET for an unlisted SOP class, or on a presentation context not accepted for its SOP
+    class, is answered 0x0122, one with a data set over 4 MiB 0x0213, and N-GET, N-ACTION,
+    N-DELETE and N-EVENT-REPORT 0x0211; a data set the callback won't get is dropped as it arrives.
 
   Unlike the Node bindings (whose JS callbacks are inherently async and need a
   `ThreadsafeFunction`/Promise/oneshot-channel bridge - see that crate's own comment on
