@@ -475,6 +475,11 @@ class LayoutState {
  * handlers and ids) into the top row and its menu, and back when the viewer is no phone any more: turning the phone, or
  * a window made larger, changes the layout live, with nothing of the study, its panes or its marks lost. The overlays
  * (series list, the patient's details, the menu) are the classes dv-series-open, dv-details-open and dv-sheet-open.
+ *
+ * A finger on a larger viewer (a tablet) is dv-touch: the desktop's layout (app/css/tablet.css) with a finger's targets.
+ * The series list folds to a strip (#dv-side-toggle): below SIDE_ROOM wide (dv-touch-narrow, a tablet upright) it is
+ * that strip at first and opens over the images (dv-series-open, closed as on a phone); wider it is the column, which
+ * the reader may fold (dv-side-folded, for as long as the viewer is open).
  * One per mount: start() with the session's shell (open-shell.js), stop() with it. DV.isPhone() says whether the viewer
  * is one now.
  */
@@ -483,6 +488,8 @@ class PhoneLayout {
   static PHONE_HEIGHT = 480;
   // The widest phone on its side is about 930 px; a low viewer wider than this is a tablet's or a screen's strip.
   static PHONE_SIDE = 1000;
+  // A tablet narrower than this (upright) has the series list over the images, not beside them.
+  static SIDE_ROOM = 900;
   // What moves where: [element id, slot id].
   static MOVES = [
     ["patient-info-meta", "dv-phone-name"],
@@ -503,10 +510,19 @@ class PhoneLayout {
     return !!coarse && width > 0 && height > 0 && (width <= PhoneLayout.PHONE_WIDTH || (height <= PhoneLayout.PHONE_HEIGHT && width <= PhoneLayout.PHONE_SIDE));
   }
 
+  // "phone", "touch-narrow" (a tablet upright), "touch" or "desktop" (a mouse, whatever the size). Pure, for node tests.
+  static modeOf({ width, height, coarse }) {
+    if (!coarse || !(width > 0) || !(height > 0)) return "desktop";
+    if (PhoneLayout.isPhone({ width, height, coarse })) return "phone";
+    return width < PhoneLayout.SIDE_ROOM ? "touch-narrow" : "touch";
+  }
+
   constructor({ root, win = window }) {
     this.root = root;
     this.win = win;
     this.phone = false;
+    this.mode = "desktop";
+    this.folded = false; // the tablet's series column, folded by the reader: kept for other studies of the session
     this.moved = false;
     this.coarse = win.matchMedia ? win.matchMedia("(pointer: coarse)") : null;
     this._apply = () => this.apply();
@@ -530,7 +546,7 @@ class PhoneLayout {
     this.root.removeEventListener("click", this._onClick, true);
     this.root.removeEventListener("keydown", this._onKey);
     this._place(false);
-    this.root.classList.remove("dv-phone", "dv-phone-land", ...PhoneLayout.OVERLAYS);
+    this.root.classList.remove("dv-phone", "dv-phone-land", "dv-touch", "dv-touch-narrow", "dv-side-folded", ...PhoneLayout.OVERLAYS);
   }
 
   apply() {
@@ -539,14 +555,36 @@ class PhoneLayout {
     const width = root.clientWidth;
     const height = root.clientHeight;
     if (!width || !height) return; // not laid out: the observer comes again
-    const phone = PhoneLayout.isPhone({ width, height, coarse: this.coarse && this.coarse.matches });
-    const changed = phone !== this.phone;
+    const mode = PhoneLayout.modeOf({ width, height, coarse: this.coarse && this.coarse.matches });
+    const changed = mode !== this.mode;
+    const phone = mode === "phone";
+    this.mode = mode;
     this.phone = phone;
     root.classList.toggle("dv-phone", phone);
     root.classList.toggle("dv-phone-land", phone && width > height);
+    root.classList.toggle("dv-touch", mode === "touch" || mode === "touch-narrow");
+    root.classList.toggle("dv-touch-narrow", mode === "touch-narrow");
+    root.classList.toggle("dv-side-folded", this.folded);
     this._place(phone && root.classList.contains("local-opened"));
-    if (!phone) this.close();
+    // An overlay is of the layout it was opened in.
+    if (changed) this.close();
+    this._side();
     if (changed && DV.toolbarOverflow) DV.toolbarOverflow.layout();
+  }
+
+  get touch() {
+    return this.mode === "touch" || this.mode === "touch-narrow";
+  }
+
+  // The tablet's series toggle says whether the list is seen.
+  _side() {
+    const toggle = this.root.querySelector("#dv-side-toggle");
+    if (!toggle) return;
+    const seen = this.mode === "touch-narrow" ? this.isOpen("dv-series-open") : !this.folded;
+    toggle.setAttribute("aria-expanded", String(seen));
+    const label = seen ? "Fold the series list" : "Series list";
+    toggle.setAttribute("aria-label", label);
+    toggle.title = label;
   }
 
   // The elements in their phone places (on) or back where they were.
@@ -591,6 +629,7 @@ class PhoneLayout {
       const el = root.querySelector(`#${id}`);
       if (el) el.setAttribute("aria-expanded", String(overlay === name));
     }
+    this._side();
   }
 
   close() {
@@ -619,10 +658,11 @@ class PhoneLayout {
   }
 
   _click(event) {
-    if (!this.phone) return;
     const target = event.target;
     if (!target || !target.closest) return;
     const on = (selector) => target.closest(selector);
+    if (this.touch) return this._touchClick(on);
+    if (!this.phone) return;
     if (on("#dv-phone-series")) return this.toggle("dv-series-open");
     if (on("#dv-phone-more")) return this.toggle("dv-sheet-open");
     if (on("#dv-phone-name")) return this.toggle("dv-details-open");
@@ -642,7 +682,28 @@ class PhoneLayout {
     }
   }
 
+  // A tablet: the series toggle, and the list over the images closed as a phone's is.
+  _touchClick(on) {
+    if (on("#dv-side-toggle")) {
+      if (this.mode === "touch-narrow") this.toggle("dv-series-open");
+      else {
+        this.folded = !this.folded;
+        this.root.classList.toggle("dv-side-folded", this.folded);
+        this._side();
+      }
+      return;
+    }
+    if (!this.isOpen("dv-series-open")) return;
+    if (on("#dv-phone-scrim")) return this.close();
+    if (on(".viewer-card-series") && on(PhoneLayout.CHOSEN) && !on("button:not(.fm-open), .try-again, .dropdown-menu")) this.win.setTimeout(() => this.close(), 0);
+  }
+
   _key(event) {
+    if (this.touch && event.key === "Escape" && this.isOpen("dv-series-open")) {
+      this.close();
+      event.stopPropagation();
+      return;
+    }
     if (!this.phone) return;
     if (event.key === "Escape" && PhoneLayout.OVERLAYS.some((name) => this.isOpen(name))) {
       this.close();
@@ -657,6 +718,8 @@ class PhoneLayout {
 let phoneLayout = null;
 // The viewer's element is laid out as a phone now.
 const isPhone = () => !!DV.root && DV.root.classList.contains("dv-phone");
+// A finger on a larger viewer: a tablet's layout (dv-touch).
+const isTouchLayout = () => !!DV.root && DV.root.classList.contains("dv-touch");
 PhoneLayout.start = ({ root = DV.root, win = window } = {}) => {
   if (phoneLayout) phoneLayout.stop();
   phoneLayout = root && typeof win.ResizeObserver === "function" ? new PhoneLayout({ root, win }) : null;
@@ -673,5 +736,5 @@ PhoneLayout.current = () => phoneLayout;
 if (typeof module !== "undefined" && module.exports) module.exports = { LayoutState, PhoneLayout };
 
 // What other files use.
-Object.assign(DV, { LayoutState, PhoneLayout, isPhone });
+Object.assign(DV, { LayoutState, PhoneLayout, isPhone, isTouchLayout });
 })((globalThis.DV = globalThis.DV || {}));

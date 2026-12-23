@@ -102,6 +102,10 @@ export const MARKUP = `
   <div class="viewer-shell">
     <div id="patient-info-bar" class="patient-info-bar">
       <div id="patient-info-meta" class="patient-info-meta"></div>
+      <!-- On a tablet (layout-state.js PhoneLayout, dv-touch): shows or folds the series list, which upright opens over
+           the images. First on the row (app/css/tablet.css), and first under the patient's details when they wrap. -->
+      <button type="button" class="btn btn-default btn-sm dv-side-toggle" id="dv-side-toggle" aria-label="Series list"
+        aria-expanded="true" title="Series list"><span class="glyphicon glyphicon-th-list" aria-hidden="true"></span></button>
       <div class="patient-info-toolbar">
         <div class="viewer-toolbar-actions" id="viewer-toolbar-actions" style="display:none;">
           <!-- Explicit per-level stepping for the active pane: Series (a different series

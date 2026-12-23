@@ -30,3 +30,19 @@ test("a viewer that has no size yet is no phone", () => {
   assert.equal(phone(0, 0), false);
   assert.equal(phone(393, 0), false);
 });
+
+const mode = (width, height, coarse = true) => PhoneLayout.modeOf({ width, height, coarse });
+
+test("a finger on a tablet: the desktop's layout for a finger, the series over the images upright", () => {
+  for (const [w, h] of [[744, 1058], [768, 949], [834, 1119]]) assert.equal(mode(w, h), "touch-narrow");
+  for (const [w, h] of [[1133, 669], [1024, 693], [1194, 759], [1024, 1291], [1366, 949]]) assert.equal(mode(w, h), "touch");
+});
+
+test("a Split View as narrow as a phone's is a phone; a mouse is the desktop at any size", () => {
+  assert.equal(mode(507, 669), "phone");
+  assert.equal(mode(320, 1058), "phone");
+  assert.equal(mode(393, 659), "phone");
+  assert.equal(mode(744, 1058, false), "desktop");
+  assert.equal(mode(1366, 949, false), "desktop");
+  assert.equal(mode(0, 0), "desktop");
+});

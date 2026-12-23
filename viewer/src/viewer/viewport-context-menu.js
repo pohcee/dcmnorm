@@ -1040,7 +1040,7 @@
     if (level < 0) return;
     const open = current.subs[level];
     if (open && open.parent === row) {
-      if (focusFirst) { const first = enabledItems(open.menu)[0]; if (first) focusRow(first); }
+      if (focusFirst) focusStart(open.menu);
       return;
     }
     closeSubmenusBelow(level);
@@ -1228,10 +1228,11 @@
     return true;
   }
 
-  // The keyboard's place in a menu that opens: its first row; on a phone the menu itself, as no row is chosen by a
-  // finger yet (a focused row is drawn chosen).
+  // The keyboard's place in a menu that opens: its first row; on a phone or a tablet the menu itself, as no row is
+  // chosen by a finger yet (a focused row is drawn chosen).
   function focusStart(menu) {
-    if (onPhone(menu.ownerDocument)) {
+    const doc = menu.ownerDocument;
+    if (onPhone(doc) || (doc === root.document && typeof DV.isTouchLayout === "function" && DV.isTouchLayout())) {
       menu.tabIndex = -1;
       menu.focus({ preventScroll: true });
       return;

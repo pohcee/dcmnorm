@@ -2014,6 +2014,34 @@ viewport-fit=cover">`, and the viewer's element the whole of the screen, with `h
 (`100vh` is taller than what is seen while the address bar shows). The viewer keeps its rows out of the screen's notch and
 rounded corners (`env(safe-area-inset-*)`) itself; the viewer's own page (`viewer/app/index.html`) does all this.
 
+## On a tablet
+
+A viewer on a screen of fingers that is larger than a phone's (`pointer: coarse`, and not laid out for a phone above)
+keeps the desktop's layout: the top bar, the tools' row, the series list beside the images, the hanging protocol's
+panes (`viewer/app/css/tablet.css`, feature `tablet-layout`; the viewer's element has the class `dv-touch`, and
+`dv-touch-narrow` when it is narrower than 900 px, a tablet upright). What changes is for a finger:
+
+- **Targets.** The row's tools, their chevrons, the series toggle, the top bar's buttons, the sidebar's tabs, a pane's
+  buttons (the key-image star, reset), More tools' entries, every menu's rows, a tool's settings and a dialog's buttons are
+  40 to 44 px. The row holds fewer tools at a width than a desktop's; the rest are in More tools, as always.
+- **The series list.** Its toggle is first on the tools' row (first under the patient's details when they have a row of
+  their own). Upright the list is closed at first and opens over the images, which keep their size; choosing a series,
+  a tap beside it or Escape closes it. On its side the list is the column beside the images, which the toggle folds to
+  give them the width and brings back; folded stays folded while the viewer is open. Turning the tablet keeps the panes,
+  the active one, its series and its image.
+- **Menus.** A long press on a pane is its menu (see [Touch](#touch)). Its submenus open by a tap, beside it as on a
+  desktop, and no row is drawn chosen before a finger chooses one. Every menu stays on the screen and scrolls when it
+  is longer. A tap beside a dropdown closes it.
+- **Dialogs** fit the screen and their bodies scroll; fields are 16 px, so that the tablet doesn't zoom the page when one
+  takes the focus. A panel's grip has a wider hold for a finger.
+- **A Split View** as narrow as a phone's (at most 700 px wide) is the phone's layout, and the tablet's again when the
+  split is made wider, without the study, the panes or the images being opened again.
+- **Safe areas.** The top bar and the status row keep out of the rounded corners and the home indicator
+  (`env(safe-area-inset-*)`), with the same `viewport-fit=cover` a phone needs.
+
+An iPad with a mouse or a trackpad that the browser reports as a fine pointer is a desktop. What a host does for a
+tablet is what it does for a phone (above).
+
 ## Wheel across series, reference lines, 3D redraw
 
 - **Wheel.** At the last image of a projection X-ray series (CR, DX, MG, IO, PX, RG) or of a series of one image, the
