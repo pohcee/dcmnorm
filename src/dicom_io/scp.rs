@@ -643,9 +643,11 @@ fn handle_association(
                     })
                     .collect::<Vec<_>>()
                     .join(", ");
+                // The requestor's AE title too: lets a log reader tell which sender each association was from.
+                let calling_ae_title = association.peer_ae_title().trim().replace('"', "'");
                 format!(
                     "association with {peer} established; negotiated presentation context(s) \
-                     ({accepted_count}/{} accepted): [{negotiated}]",
+                     ({accepted_count}/{} accepted): [{negotiated}]; calling AE title \"{calling_ae_title}\"",
                     contexts.len()
                 )
             });
