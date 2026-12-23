@@ -258,6 +258,67 @@ const server = dcmnorm.startDicomServer(104, cacheDir, "MY-SCP", null, null,
 (nested keys go in `identifierJson`) and resolves each item as standard DICOM JSON. Its
 `timeoutMs` bounds the whole exchange, association release included.
 
+### Modality Performed Procedure Step (N-CREATE / N-SET)
+
+`startDicomServer` answers DIMSE-N N-CREATE and N-SET when given two more trailing arguments,
+`onNormalizedRequest` and `normalizedSopClasses` (default: Modality Performed Procedure Step,
+`1.2.840.10008.3.1.2.3.3`). Those SOP classes are then accepted at association negotiation;
+without `onNormalizedRequest` the MPPS SOP classes are refused there, and everything else behaves
+as before. `supportsNormalizedServices()` returns `true` in a build that has this.
+
+`onNormalizedRequest(err, requestJson)` gets `{command: "N-CREATE"|"N-SET", sopClassUid,
+sopInstanceUid, callingAeTitle, calledAeTitle, peer, dataset}`, `dataset` being the request's data
+set (Attribute List or Modification List) as standard DICOM JSON (`{}` if none). An N-CREATE
+without an Affected SOP Instance UID gets a generated `2.25.<decimal>` UID, passed here as
+`sopInstanceUid` and returned in the response. It resolves a JSON string `{status, dataset?,
+errorComment?, sopInstanceUid?}`: `dataset` goes back in the response, `sopInstanceUid` only
+replaces a generated UID. A throw, a rejection, an answer that is not such a JSON string, or no
+answer within the idle timeout is sent as 0x0110 (processing failure). The SCP keeps no state: an
+N-SET may arrive on another association than its N-CREATE, so the callback keeps the steps.
+
+```js
+const steps = new Map();
+const server = dcmnorm.startDicomServer(104, cacheDir, "MY-SCP", null, null,
+  onFind, onMove, onAssociationComplete, onLog, null, null,
+  async (err, requestJson) => {
+    const { command, sopInstanceUid, dataset } = JSON.parse(requestJson);
+    if (command === "N-CREATE") {
+      if (steps.has(sopInstanceUid)) return JSON.stringify({ status: 0x0111 }); // duplicate
+      steps.set(sopInstanceUid, dataset);
+      return JSON.stringify({ status: 0 });
+    }
+    const step = steps.get(sopInstanceUid);
+    if (!step) return JSON.stringify({ status: 0x0112 }); // no such SOP instance
+    if (step["00400252"].Value[0] !== "IN PROGRESS") {
+      return JSON.stringify({ status: 0xC310, errorComment: "step is no longer in progress" });
+    }
+    Object.assign(step, dataset);
+    return JSON.stringify({ status: 0 });
+  });
+```
+
+Statuses the SCP sends itself: 0x0122 for an N-CREATE/N-SET of a SOP class not in
+`normalizedSopClasses` (accepted only because the SCP accepts any abstract syntax), 0x0117 for an
+N-SET without a Requested SOP Instance UID, 0x0110 for a data set that cannot be decoded, 0x0213
+when too many callbacks are still running, and 0x0211 (unrecognized operation) for N-GET,
+N-ACTION, N-DELETE and N-EVENT-REPORT. The association stays usable after each.
+
+`normalizedScu(destination, requestJson, options?, onLog?)` sends one N-CREATE or N-SET on an
+association of its own: `requestJson` is `{command, sopClassUid, sopInstanceUid?, dataset?}`
+(`dataset` standard DICOM JSON; absent or `null` sends none; an N-SET needs `sopInstanceUid`).
+`options` are `{callingAeTitle?, calledAeTitle?, maxPduLength?, timeoutMs?, transferSyntaxes?}`.
+It resolves `{status, sopInstanceUid, dataset, errorComment}` whatever the status (`dataset` is
+`{}` when the response had none) and rejects only for a bad request or a failed exchange (no
+association, the SOP class not accepted, a timeout).
+
+```js
+const { status, sopInstanceUid } = await dcmnorm.normalizedScu("ris:104",
+  JSON.stringify({ command: "N-CREATE", sopClassUid: "1.2.840.10008.3.1.2.3.3", dataset: inProgress }),
+  { callingAeTitle: "CT1", calledAeTitle: "RIS" });
+await dcmnorm.normalizedScu("ris:104",
+  JSON.stringify({ command: "N-SET", sopClassUid: "1.2.840.10008.3.1.2.3.3", sopInstanceUid, dataset: completed }));
+```
+
 ### MPR (Multiplanar Reformation)
 
 - `buildVolume(filePaths: string[]): Promise<DicomVolumeHandle>` — reads and decodes every slice

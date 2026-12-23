@@ -15,6 +15,10 @@ use ::dcmnorm::dicom_io::{
     find_outcome_from_json as dcm_find_outcome_from_json,
     find_request_json as dcm_find_request_json, find_scu as dcm_find_scu,
     find_scu_dataset as dcm_find_scu_dataset, move_scu as dcm_move_scu,
+    normalized_outcome_from_json as dcm_normalized_outcome_from_json,
+    normalized_request_json as dcm_normalized_request_json, normalized_scu as dcm_normalized_scu,
+    normalized_scu_request_from_json as dcm_normalized_scu_request_from_json,
+    normalized_scu_response_json as dcm_normalized_scu_response_json,
     pack_dicom_frame_stack_texture as dcm_pack_dicom_frame_stack_texture,
     pack_dicom_frame_texture as dcm_pack_dicom_frame_texture,
     pack_volume_texture as dcm_pack_volume_texture, parse_filter_requests, parse_tag_key,
@@ -32,13 +36,14 @@ use ::dcmnorm::dicom_io::{
     FindJsonNaming as DcmFindJsonNaming, FindMatchOptions as DcmFindMatchOptions,
     FindOutcome as DcmFindOutcome, FindRequest as DcmFindRequest,
     FindScuOptions as DcmFindScuOptions, Interpolation as DcmInterpolation,
-    MoveScuOptions as DcmMoveScuOptions, OverlaySummary as DcmOverlaySummary,
-    PlaneParams as DcmPlaneParams, QueryRetrieveLevel as DcmQueryRetrieveLevel,
-    RenderOutputFormat as DcmRenderOutputFormat, RenderPipelineOptions as DcmRenderPipelineOptions,
-    ScpHandlers as DcmScpHandlers, ScpOptions as DcmScpOptions,
-    SlabProjection as DcmSlabProjection, StoreScuOptions as DcmStoreScuOptions,
-    TextureCompression as DcmTextureCompression, TextureMeta as DcmTextureMeta,
-    Volume as DcmVolume,
+    MoveScuOptions as DcmMoveScuOptions, NormalizedOutcome as DcmNormalizedOutcome,
+    NormalizedRequest as DcmNormalizedRequest, NormalizedScuOptions as DcmNormalizedScuOptions,
+    OverlaySummary as DcmOverlaySummary, PlaneParams as DcmPlaneParams,
+    QueryRetrieveLevel as DcmQueryRetrieveLevel, RenderOutputFormat as DcmRenderOutputFormat,
+    RenderPipelineOptions as DcmRenderPipelineOptions, ScpHandlers as DcmScpHandlers,
+    ScpOptions as DcmScpOptions, SlabProjection as DcmSlabProjection,
+    StoreScuOptions as DcmStoreScuOptions, TextureCompression as DcmTextureCompression,
+    TextureMeta as DcmTextureMeta, Volume as DcmVolume,
 };
 // Volume rendering (render_volume / render_volume_pixels), kept in its own import list.
 use ::dcmnorm::dicom_io::{
@@ -2414,6 +2419,7 @@ struct PyScpHandlers {
     on_move: Py<PyAny>,
     on_association_complete: Py<PyAny>,
     on_find_dataset: Option<Py<PyAny>>,
+    on_normalized_request: Option<Py<PyAny>>,
 }
 
 impl DcmScpHandlers for PyScpHandlers {
@@ -2449,6 +2455,25 @@ impl DcmScpHandlers for PyScpHandlers {
         })
         .map_err(|error| format!("on_find_dataset: {error}"))?;
         dcm_find_outcome_from_json(&response, "on_find_dataset")
+    }
+
+    fn on_normalized(
+        &self,
+        request: &DcmNormalizedRequest<'_>,
+    ) -> std::result::Result<DcmNormalizedOutcome, String> {
+        let callback = self
+            .on_normalized_request
+            .as_ref()
+            .ok_or_else(|| "no on_normalized_request callback was given".to_owned())?;
+        let request_json = dcm_normalized_request_json(request, DcmFindJsonNaming::SnakeCase)?;
+        let response = Python::with_gil(|py| -> PyResult<String> {
+            let json = py.import("json")?;
+            let request = json.call_method1("loads", (request_json,))?;
+            let result = callback.call1(py, (request,))?;
+            json.call_method1("dumps", (result,))?.extract::<String>()
+        })
+        .map_err(|error| format!("on_normalized_request: {error}"))?;
+        dcm_normalized_outcome_from_json(&response, "on_normalized_request")
     }
 
     fn on_move(
@@ -2534,14 +2559,27 @@ impl DicomServerHandle {
 /// "..."}` for a failure status. An exception, or a return value that isn't that shape, answers
 /// 0xC000. Other C-FINDs still go to `on_find`.
 ///
-/// Accepts every proposed presentation context regardless of abstract syntax - this is a
-/// permissive "accept anything a real sender proposes" SCP, not a curated allow-list. A
-/// C-CANCEL-RQ during a C-FIND stops the matches and answers 0xFE00.
+/// `on_normalized_request(request: dict) -> dict`, if given, answers N-CREATE and N-SET (DIMSE-N)
+/// for the SOP classes in `normalized_sop_classes` (default: Modality Performed Procedure Step,
+/// `1.2.840.10008.3.1.2.3.3`), which are then accepted at association negotiation. `request` has
+/// `command` (`"N-CREATE"` or `"N-SET"`), `sop_class_uid`, `sop_instance_uid` (generated as
+/// `2.25.<decimal>` for an N-CREATE without one, and returned in the response),
+/// `calling_ae_title`, `called_ae_title`, `peer` and `dataset` (standard DICOM JSON, `{}` if none).
+/// It must return `{"status": 0, "sop_instance_uid"?: ..., "dataset"?: {...}, "error_comment"?:
+/// ...}`; an exception, or a return value that isn't that shape, answers 0x0110. Without it the
+/// MPPS SOP classes are refused at negotiation; an N-CREATE/N-SET for an unlisted SOP class is
+/// answered 0x0122, and N-GET/N-ACTION/N-DELETE/N-EVENT-REPORT 0x0211.
+///
+/// Accepts every proposed presentation context regardless of abstract syntax (but the MPPS SOP
+/// classes, unless listed in `normalized_sop_classes`) - this is a permissive "accept anything a
+/// real sender proposes" SCP, not a curated allow-list. A C-CANCEL-RQ during a C-FIND stops the
+/// matches and answers 0xFE00.
 #[pyfunction]
 #[pyo3(signature = (
     port, cache_path, ae_title, on_find, on_move, on_association_complete,
     max_pdu_length=None, idle_timeout_ms=None, on_log=None,
     on_find_dataset=None, dataset_find_sop_classes=None,
+    on_normalized_request=None, normalized_sop_classes=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 fn start_dicom_server(
@@ -2557,17 +2595,25 @@ fn start_dicom_server(
     on_log: Option<Py<PyAny>>,
     on_find_dataset: Option<Py<PyAny>>,
     dataset_find_sop_classes: Option<Vec<String>>,
+    on_normalized_request: Option<Py<PyAny>>,
+    normalized_sop_classes: Option<Vec<String>>,
 ) -> PyResult<DicomServerHandle> {
     let dataset_find_sop_classes = match (&on_find_dataset, dataset_find_sop_classes) {
         (None, _) => Vec::new(),
         (Some(_), Some(classes)) => classes,
         (Some(_), None) => vec![MODALITY_WORKLIST_FIND.to_owned()],
     };
+    let normalized_sop_classes = match (&on_normalized_request, normalized_sop_classes) {
+        (None, _) => Vec::new(),
+        (Some(_), Some(classes)) => classes,
+        (Some(_), None) => vec![MODALITY_PERFORMED_PROCEDURE_STEP.to_owned()],
+    };
     let handlers: Arc<dyn DcmScpHandlers> = Arc::new(PyScpHandlers {
         on_find,
         on_move,
         on_association_complete,
         on_find_dataset,
+        on_normalized_request,
     });
     let options = DcmScpOptions {
         ae_title,
@@ -2577,6 +2623,7 @@ fn start_dicom_server(
         idle_timeout: Duration::from_millis(u64::from(idle_timeout_ms.unwrap_or(300_000))),
         on_log: dimse_logger_arc(on_log),
         dataset_find_sop_classes,
+        normalized_sop_classes,
         ..Default::default()
     };
 
@@ -2593,6 +2640,70 @@ fn start_dicom_server(
 
 /// Modality Worklist Information Model - FIND.
 const MODALITY_WORKLIST_FIND: &str = "1.2.840.10008.5.1.4.31";
+
+/// Modality Performed Procedure Step SOP Class.
+const MODALITY_PERFORMED_PROCEDURE_STEP: &str = "1.2.840.10008.3.1.2.3.3";
+
+/// Whether this build's `start_dicom_server` answers N-CREATE/N-SET (`on_normalized_request`) and
+/// has `normalized_scu`. Always `True` here.
+#[pyfunction]
+fn supports_normalized_services() -> bool {
+    true
+}
+
+/// Sends one DIMSE-N request - N-CREATE or N-SET, e.g. a Modality Performed Procedure Step created
+/// IN PROGRESS and later set COMPLETED - to `destination` ("host:port") on an association of its
+/// own. `request` is a dict (or its JSON string): `{"command": "N-CREATE" | "N-SET",
+/// "sop_class_uid": "1.2.840.10008.3.1.2.3.3", "sop_instance_uid"?: ..., "dataset"?: {...}}`
+/// (`dataset` standard DICOM JSON; absent or `None` sends no data set; an N-CREATE without
+/// `sop_instance_uid` lets the SCP assign one; an N-SET needs it). Returns `{"status",
+/// "sop_instance_uid", "dataset", "error_comment"}`: every status is a result (check `status`),
+/// `dataset` is `{}` when the response had none. Raises `DcmnormError` for a bad request or a
+/// failed exchange (no association, the SOP class not accepted, a timeout).
+#[pyfunction]
+#[pyo3(signature = (destination, request, calling_ae_title=None, called_ae_title=None, max_pdu_length=None, timeout_ms=None, on_log=None, transfer_syntaxes=None))]
+#[allow(clippy::too_many_arguments)]
+fn normalized_scu(
+    py: Python<'_>,
+    destination: String,
+    request: Py<PyAny>,
+    calling_ae_title: Option<String>,
+    called_ae_title: Option<String>,
+    max_pdu_length: Option<u32>,
+    timeout_ms: Option<u32>,
+    on_log: Option<Py<PyAny>>,
+    transfer_syntaxes: Option<Vec<String>>,
+) -> PyResult<Py<PyAny>> {
+    let json = py.import("json")?;
+    let request_json = match request.extract::<String>(py) {
+        Ok(text) => text,
+        Err(_) => json
+            .call_method1("dumps", (request,))?
+            .extract::<String>()?,
+    };
+    let request = dcm_normalized_scu_request_from_json(&request_json)
+        .map_err(|e| to_py_err(format!("normalized_scu: {e}")))?;
+    let response = py.allow_threads(|| {
+        guarded(|| {
+            let response = dcm_normalized_scu(
+                &destination,
+                &request,
+                DcmNormalizedScuOptions {
+                    calling_ae_title: calling_ae_title.unwrap_or_else(|| "DCMNORM".to_owned()),
+                    called_ae_title,
+                    max_pdu_length: max_pdu_length.unwrap_or(16384),
+                    timeout: timeout_ms.map(|ms| Duration::from_millis(ms as u64)),
+                    on_log: dimse_logger(on_log),
+                    cancel: None,
+                    transfer_syntaxes: transfer_syntaxes.unwrap_or_default(),
+                },
+            )
+            .map_err(to_py_err)?;
+            dcm_normalized_scu_response_json(&response, true).map_err(to_py_err)
+        })
+    })?;
+    Ok(json.call_method1("loads", (response,))?.unbind())
+}
 
 #[pymodule]
 fn dcmnorm(module: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -2620,6 +2731,8 @@ fn dcmnorm(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(find_scu, module)?)?;
     module.add_function(wrap_pyfunction!(start_find_scu, module)?)?;
     module.add_function(wrap_pyfunction!(find_matches, module)?)?;
+    module.add_function(wrap_pyfunction!(normalized_scu, module)?)?;
+    module.add_function(wrap_pyfunction!(supports_normalized_services, module)?)?;
     module.add_function(wrap_pyfunction!(move_scu, module)?)?;
     module.add_class::<EchoScuHandle>()?;
     module.add_class::<StoreScuHandle>()?;

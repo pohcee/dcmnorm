@@ -24,6 +24,10 @@ use dcmnorm::dicom_io::{
     find_outcome_from_json as dcm_find_outcome_from_json,
     find_request_json as dcm_find_request_json, find_scu as dcm_find_scu,
     find_scu_dataset as dcm_find_scu_dataset, move_scu as dcm_move_scu,
+    normalized_outcome_from_json as dcm_normalized_outcome_from_json,
+    normalized_request_json as dcm_normalized_request_json, normalized_scu as dcm_normalized_scu,
+    normalized_scu_request_from_json as dcm_normalized_scu_request_from_json,
+    normalized_scu_response_json as dcm_normalized_scu_response_json,
     pack_dicom_frame_stack_texture as dcm_pack_dicom_frame_stack_texture,
     pack_dicom_frame_texture as dcm_pack_dicom_frame_texture,
     pack_dicom_rgb_frame_stack_texture as dcm_pack_dicom_rgb_frame_stack_texture,
@@ -52,15 +56,16 @@ use dcmnorm::dicom_io::{
     FindScuOptions as DcmFindScuOptions, HistogramOptions as DcmHistogramOptions,
     Initialization as DcmInitialization, Interpolation as DcmInterpolation,
     MaskMode as DcmMaskMode, MetricChoice as DcmMetricChoice, MoveScuOptions as DcmMoveScuOptions,
-    OverlaySummary as DcmOverlaySummary, PatientFolders as DcmPatientFolders,
-    PlaneParams as DcmPlaneParams, QueryRetrieveLevel as DcmQueryRetrieveLevel,
-    Region as DcmRegion, RegistrationOptions as DcmRegistrationOptions,
-    RenderOutputFormat as DcmRenderOutputFormat, RenderPipelineOptions as DcmRenderPipelineOptions,
-    ScpHandlers as DcmScpHandlers, ScpOptions as DcmScpOptions,
-    SlabProjection as DcmSlabProjection, StoreScuOptions as DcmStoreScuOptions,
-    TextureCompression as DcmTextureCompression, TextureMeta as DcmTextureMeta,
-    TranslationOptions as DcmTranslationOptions, Volume as DcmVolume,
-    WsiLevelInfo as DcmWsiLevelInfo, WsiRenderOptions as DcmWsiRenderOptions,
+    NormalizedOutcome as DcmNormalizedOutcome, NormalizedRequest as DcmNormalizedRequest,
+    NormalizedScuOptions as DcmNormalizedScuOptions, OverlaySummary as DcmOverlaySummary,
+    PatientFolders as DcmPatientFolders, PlaneParams as DcmPlaneParams,
+    QueryRetrieveLevel as DcmQueryRetrieveLevel, Region as DcmRegion,
+    RegistrationOptions as DcmRegistrationOptions, RenderOutputFormat as DcmRenderOutputFormat,
+    RenderPipelineOptions as DcmRenderPipelineOptions, ScpHandlers as DcmScpHandlers,
+    ScpOptions as DcmScpOptions, SlabProjection as DcmSlabProjection,
+    StoreScuOptions as DcmStoreScuOptions, TextureCompression as DcmTextureCompression,
+    TextureMeta as DcmTextureMeta, TranslationOptions as DcmTranslationOptions,
+    Volume as DcmVolume, WsiLevelInfo as DcmWsiLevelInfo, WsiRenderOptions as DcmWsiRenderOptions,
 };
 #[cfg(feature = "video-codec")]
 use dcmnorm::dicom_io::{
@@ -4260,6 +4265,7 @@ struct NapiScpHandlers {
     on_move: TwoStringCallback,
     on_association_complete: JsonCallback,
     on_find_dataset: Option<JsonCallback>,
+    on_normalized_request: Option<JsonCallback>,
 }
 
 impl DcmScpHandlers for NapiScpHandlers {
@@ -4295,6 +4301,19 @@ impl DcmScpHandlers for NapiScpHandlers {
         let request_json = dcm_find_request_json(request, DcmFindJsonNaming::CamelCase)?;
         let response = call_json_callback_until(callback, request_json, request.ended)?;
         dcm_find_outcome_from_json(&response, "onFindDataset")
+    }
+
+    fn on_normalized(
+        &self,
+        request: &DcmNormalizedRequest<'_>,
+    ) -> std::result::Result<DcmNormalizedOutcome, String> {
+        let callback = self
+            .on_normalized_request
+            .as_ref()
+            .ok_or_else(|| "no onNormalizedRequest callback was given".to_owned())?;
+        let request_json = dcm_normalized_request_json(request, DcmFindJsonNaming::CamelCase)?;
+        let response = call_json_callback_until(callback, request_json, request.ended)?;
+        dcm_normalized_outcome_from_json(&response, "onNormalizedRequest")
     }
 
     fn on_move(
@@ -4378,9 +4397,21 @@ impl DicomServerHandle {
 /// and pruned - `findMatches` does both) or `{"status":49152,"errorComment":"..."}` for a failure status.
 /// A rejection, or a resolution that isn't that shape, answers 0xC000.
 ///
-/// Accepts every proposed presentation context regardless of abstract syntax - this is a
-/// permissive "accept anything a real sender proposes" SCP, not a curated allow-list. A
-/// C-CANCEL-RQ during a C-FIND stops the matches and answers 0xFE00.
+/// `onNormalizedRequest(requestJson)`, if given, answers N-CREATE and N-SET (DIMSE-N) for the SOP classes in
+/// `normalizedSopClasses` (default: Modality Performed Procedure Step, `1.2.840.10008.3.1.2.3.3`), which are then
+/// accepted at association negotiation. `requestJson` is `{"command":"N-CREATE"|"N-SET","sopClassUid",
+/// "sopInstanceUid","callingAeTitle","calledAeTitle","peer","dataset"}`, `dataset` being the request's data set as
+/// standard DICOM JSON (`{}` if none); an N-CREATE without an Affected SOP Instance UID gets a generated
+/// `2.25.<decimal>` UID here, returned as the response's Affected SOP Instance UID. It must resolve to a JSON string
+/// `{"status":0,"sopInstanceUid"?:"...","dataset"?:{...},"errorComment"?:"..."}` (`sopInstanceUid` only replaces a
+/// generated UID; `dataset` is returned in the response). A throw, rejection, or a resolution that isn't that shape
+/// answers 0x0110 (processing failure). Without `onNormalizedRequest` the MPPS SOP classes are refused at
+/// negotiation. Any N-CREATE/N-SET for an unlisted SOP class is answered 0x0122, and N-GET, N-ACTION, N-DELETE and
+/// N-EVENT-REPORT 0x0211; the association stays usable.
+///
+/// Accepts every proposed presentation context regardless of abstract syntax (but the MPPS SOP classes, unless
+/// listed in `normalizedSopClasses`) - this is a permissive "accept anything a real sender proposes" SCP, not a
+/// curated allow-list. A C-CANCEL-RQ during a C-FIND stops the matches and answers 0xFE00.
 #[napi]
 #[allow(clippy::too_many_arguments)]
 pub fn start_dicom_server(
@@ -4395,17 +4426,25 @@ pub fn start_dicom_server(
     on_log: Option<ThreadsafeFunction<String>>,
     on_find_dataset: Option<JsonCallback>,
     dataset_find_sop_classes: Option<Vec<String>>,
+    on_normalized_request: Option<JsonCallback>,
+    normalized_sop_classes: Option<Vec<String>>,
 ) -> Result<DicomServerHandle> {
     let dataset_find_sop_classes = match (&on_find_dataset, dataset_find_sop_classes) {
         (None, _) => Vec::new(),
         (Some(_), Some(classes)) => classes,
         (Some(_), None) => vec![MODALITY_WORKLIST_FIND.to_owned()],
     };
+    let normalized_sop_classes = match (&on_normalized_request, normalized_sop_classes) {
+        (None, _) => Vec::new(),
+        (Some(_), Some(classes)) => classes,
+        (Some(_), None) => vec![MODALITY_PERFORMED_PROCEDURE_STEP.to_owned()],
+    };
     let handlers: std::sync::Arc<dyn DcmScpHandlers> = std::sync::Arc::new(NapiScpHandlers {
         on_find,
         on_move,
         on_association_complete,
         on_find_dataset,
+        on_normalized_request,
     });
     let options = DcmScpOptions {
         ae_title,
@@ -4417,6 +4456,7 @@ pub fn start_dicom_server(
             std::sync::Arc::new(NapiDimseLogger { callback }) as std::sync::Arc<dyn DimseLogger>
         }),
         dataset_find_sop_classes,
+        normalized_sop_classes,
         ..Default::default()
     };
 
@@ -4432,6 +4472,99 @@ pub fn start_dicom_server(
 
 /// Modality Worklist Information Model - FIND.
 const MODALITY_WORKLIST_FIND: &str = "1.2.840.10008.5.1.4.31";
+
+/// Modality Performed Procedure Step SOP Class.
+const MODALITY_PERFORMED_PROCEDURE_STEP: &str = "1.2.840.10008.3.1.2.3.3";
+
+/// Whether this build's `startDicomServer` answers N-CREATE/N-SET (`onNormalizedRequest`) and has `normalizedScu`:
+/// lets a caller detect the feature before relying on it. Always `true` here.
+#[napi]
+pub fn supports_normalized_services() -> bool {
+    true
+}
+
+#[napi(object)]
+#[derive(Default)]
+pub struct NormalizedScuOptions {
+    pub calling_ae_title: Option<String>,
+    pub called_ae_title: Option<String>,
+    pub max_pdu_length: Option<u32>,
+    /// Absolute ceiling for the whole call, connect through release.
+    pub timeout_ms: Option<u32>,
+    /// Transfer syntaxes proposed for the request's presentation context, in order of preference (default: Explicit
+    /// VR Little Endian, Implicit VR Little Endian).
+    pub transfer_syntaxes: Option<Vec<String>>,
+}
+
+pub struct NormalizedScuTask {
+    destination: String,
+    request_json: String,
+    options: NormalizedScuOptions,
+    on_log: Option<ThreadsafeFunction<String>>,
+}
+
+impl Task for NormalizedScuTask {
+    type Output = String;
+    type JsValue = ParsedJson;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        guarded(|| {
+            let request = dcm_normalized_scu_request_from_json(&self.request_json)
+                .map_err(|e| to_napi_err(format!("normalizedScu: {e}")))?;
+            let response = dcm_normalized_scu(
+                &self.destination,
+                &request,
+                DcmNormalizedScuOptions {
+                    calling_ae_title: self
+                        .options
+                        .calling_ae_title
+                        .clone()
+                        .unwrap_or_else(|| "DCMNORM".to_owned()),
+                    called_ae_title: self.options.called_ae_title.clone(),
+                    max_pdu_length: self.options.max_pdu_length.unwrap_or(16384),
+                    timeout: self
+                        .options
+                        .timeout_ms
+                        .map(|ms| Duration::from_millis(ms as u64)),
+                    on_log: dimse_logger(self.on_log.take()),
+                    cancel: None,
+                    transfer_syntaxes: self.options.transfer_syntaxes.clone().unwrap_or_default(),
+                },
+            )
+            .map_err(to_napi_err)?;
+            dcm_normalized_scu_response_json(&response, false).map_err(to_napi_err)
+        })
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(ParsedJson(output))
+    }
+}
+
+/// Sends one DIMSE-N request - N-CREATE or N-SET, e.g. a Modality Performed Procedure Step created IN PROGRESS and
+/// later set COMPLETED - to `destination` ("host:port") on an association of its own. `requestJson` is
+/// `{"command":"N-CREATE"|"N-SET","sopClassUid":"1.2.840.10008.3.1.2.3.3","sopInstanceUid"?:"...","dataset"?:{...}}`
+/// (`dataset` standard DICOM JSON; absent or `null` sends no data set; an N-CREATE without `sopInstanceUid` lets the
+/// SCP assign one; an N-SET needs it). Resolves `{status, sopInstanceUid, dataset, errorComment}`: every status the
+/// SCP answers is a result (check `status`), `sopInstanceUid` the response's Affected SOP Instance UID (or `null`),
+/// `dataset` the response's data set as standard DICOM JSON (`{}` if none), `errorComment` its Error Comment (or
+/// `null`). Rejects for a bad request or a failed exchange (no association, the SOP class not accepted, a timeout).
+#[napi(
+    ts_return_type = "Promise<{ status: number; sopInstanceUid: string | null; dataset: Record<string, unknown>; errorComment: string | null }>"
+)]
+pub fn normalized_scu(
+    destination: String,
+    request_json: String,
+    options: Option<NormalizedScuOptions>,
+    on_log: Option<ThreadsafeFunction<String>>,
+) -> AsyncTask<NormalizedScuTask> {
+    AsyncTask::new(NormalizedScuTask {
+        destination,
+        request_json,
+        options: options.unwrap_or_default(),
+        on_log,
+    })
+}
 
 #[napi(object)]
 #[derive(Default)]

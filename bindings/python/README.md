@@ -35,6 +35,8 @@ maturin develop --release # release build, installed into the active venv
 ./build-in-docker.sh      # Linux release wheel (module + CLIs) in manylinux_2_28 - see Packaging below
 python test/smoke.py         # core / render / MPR / texture-export / frames smoke test
 python test/smoke_dimse.py   # DIMSE SCU + SCP smoke test (echo/store/find/move, callbacks)
+python test/smoke_worklist.py  # Modality Worklist C-FIND (on_find_dataset + find_scu)
+python test/smoke_mpps.py      # MPPS N-CREATE / N-SET (on_normalized_request + normalized_scu)
 ```
 
 ## Typed datasets
@@ -449,6 +451,16 @@ event - association open/close, each request/response, release/abort). `destinat
   the overall `timeout_ms` ceiling. `query_retrieve_level="SERIES"`/`"IMAGE"` with
   `series_instance_uid` (+ `sop_instance_uids` for IMAGE) retrieves one series or a list of its
   instances instead of the whole study.
+- `normalized_scu(destination, request: dict | str, calling_ae_title=None, called_ae_title=None, max_pdu_length=None, timeout_ms=None, on_log=None, transfer_syntaxes=None) -> dict`
+  - one DIMSE-N request on an association of its own: N-CREATE or N-SET, e.g. a Modality Performed
+  Procedure Step created `IN PROGRESS` and later set `COMPLETED` (PS3.4 F.7). `request` is
+  `{"command": "N-CREATE" | "N-SET", "sop_class_uid": "1.2.840.10008.3.1.2.3.3",
+  "sop_instance_uid"?: ..., "dataset"?: {...}}` (`dataset` standard DICOM JSON; absent or `None`
+  sends no data set; an N-CREATE without `sop_instance_uid` lets the SCP assign one, an N-SET
+  needs it). Returns `{"status", "sop_instance_uid", "dataset", "error_comment"}` - every status
+  the SCP answers is a result, so check `status`; `dataset` is `{}` when the response had none.
+  Raises `DcmnormError` for a bad request or a failed exchange (no association, the SOP class not
+  accepted, a timeout). `supports_normalized_services()` is `True` in a build that has it.
 
 Every `*ScuHandle`'s background call runs on its own OS thread (not a shared pool) so a
 long-running `move` can't starve an unrelated concurrent `abort()`/`release()`; `.result()` /
@@ -456,7 +468,7 @@ long-running `move` can't starve an unrelated concurrent `abort()`/`release()`; 
 
 ### DICOM SCP (server)
 
-- `start_dicom_server(port, cache_path, ae_title, on_find, on_move, on_association_complete, max_pdu_length=None, idle_timeout_ms=None, on_log=None, on_find_dataset=None, dataset_find_sop_classes=None) -> DicomServerHandle`
+- `start_dicom_server(port, cache_path, ae_title, on_find, on_move, on_association_complete, max_pdu_length=None, idle_timeout_ms=None, on_log=None, on_find_dataset=None, dataset_find_sop_classes=None, on_normalized_request=None, normalized_sop_classes=None) -> DicomServerHandle`
   - starts a DICOM SCP (association acceptor) on `port` (`0` picks an ephemeral port - see the
   returned handle's `local_port`), answering C-ECHO, C-STORE, C-FIND, and C-MOVE. C-ECHO and
   C-STORE are handled entirely natively (C-STORE writes each received instance under `cache_path`
@@ -492,6 +504,19 @@ long-running `move` can't starve an unrelated concurrent `abort()`/`release()`; 
         matches = dcmnorm.find_matches(json.dumps(request["identifier"]), items)
         return {"status": 0, "matches": [json.loads(m) for m in matches]}
     ```
+
+  - `on_normalized_request(request: dict) -> dict` (optional) - answers N-CREATE and N-SET for the
+    SOP classes in `normalized_sop_classes` (default: Modality Performed Procedure Step,
+    `1.2.840.10008.3.1.2.3.3`), which are then accepted at association negotiation (without it the
+    MPPS SOP classes are refused there). `request` has `command` (`"N-CREATE"`/`"N-SET"`),
+    `sop_class_uid`, `sop_instance_uid` (for an N-CREATE without one, a generated
+    `2.25.<decimal>` UID that the response returns), `calling_ae_title`, `called_ae_title`, `peer`
+    and `dataset` (standard DICOM JSON, `{}` if none). Return `{"status": 0, "dataset"?: {...},
+    "error_comment"?: ..., "sop_instance_uid"?: ...}` (`sop_instance_uid` only replaces a generated
+    UID; `dataset` goes back in the response). An exception or any other shape answers 0x0110. The
+    SCP keeps no state: an N-SET may come on another association than its N-CREATE, so the callback
+    keeps the steps. An N-CREATE/N-SET for an unlisted SOP class is answered 0x0122, and N-GET,
+    N-ACTION, N-DELETE and N-EVENT-REPORT 0x0211.
 
   Unlike the Node bindings (whose JS callbacks are inherently async and need a
   `ThreadsafeFunction`/Promise/oneshot-channel bridge - see that crate's own comment on

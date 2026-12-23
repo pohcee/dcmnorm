@@ -861,6 +861,31 @@ export interface NativeResult {
   pixelDataElementOffset?: number
 }
 
+/**
+ * Sends one DIMSE-N request - N-CREATE or N-SET, e.g. a Modality Performed Procedure Step created IN PROGRESS and
+ * later set COMPLETED - to `destination` ("host:port") on an association of its own. `requestJson` is
+ * `{"command":"N-CREATE"|"N-SET","sopClassUid":"1.2.840.10008.3.1.2.3.3","sopInstanceUid"?:"...","dataset"?:{...}}`
+ * (`dataset` standard DICOM JSON; absent or `null` sends no data set; an N-CREATE without `sopInstanceUid` lets the
+ * SCP assign one; an N-SET needs it). Resolves `{status, sopInstanceUid, dataset, errorComment}`: every status the
+ * SCP answers is a result (check `status`), `sopInstanceUid` the response's Affected SOP Instance UID (or `null`),
+ * `dataset` the response's data set as standard DICOM JSON (`{}` if none), `errorComment` its Error Comment (or
+ * `null`). Rejects for a bad request or a failed exchange (no association, the SOP class not accepted, a timeout).
+ */
+export declare function normalizedScu(destination: string, requestJson: string, options?: NormalizedScuOptions | undefined | null, onLog?: (((err: Error | null, arg: string) => any)) | undefined | null): Promise<{ status: number; sopInstanceUid: string | null; dataset: Record<string, unknown>; errorComment: string | null }>
+
+export interface NormalizedScuOptions {
+  callingAeTitle?: string
+  calledAeTitle?: string
+  maxPduLength?: number
+  /** Absolute ceiling for the whole call, connect through release. */
+  timeoutMs?: number
+  /**
+   * Transfer syntaxes proposed for the request's presentation context, in order of preference (default: Explicit
+   * VR Little Endian, Implicit VR Little Endian).
+   */
+  transferSyntaxes?: Array<string>
+}
+
 /** Mirrors `dcmnorm::dicom_io::OverlaySummary` for the JS side. */
 export interface OverlaySummary {
   index: number
@@ -1338,11 +1363,23 @@ export declare function singleFrameObject(header: Uint8Array, frameIndex: number
  * and pruned - `findMatches` does both) or `{"status":49152,"errorComment":"..."}` for a failure status.
  * A rejection, or a resolution that isn't that shape, answers 0xC000.
  *
- * Accepts every proposed presentation context regardless of abstract syntax - this is a
- * permissive "accept anything a real sender proposes" SCP, not a curated allow-list. A
- * C-CANCEL-RQ during a C-FIND stops the matches and answers 0xFE00.
+ * `onNormalizedRequest(requestJson)`, if given, answers N-CREATE and N-SET (DIMSE-N) for the SOP classes in
+ * `normalizedSopClasses` (default: Modality Performed Procedure Step, `1.2.840.10008.3.1.2.3.3`), which are then
+ * accepted at association negotiation. `requestJson` is `{"command":"N-CREATE"|"N-SET","sopClassUid",
+ * "sopInstanceUid","callingAeTitle","calledAeTitle","peer","dataset"}`, `dataset` being the request's data set as
+ * standard DICOM JSON (`{}` if none); an N-CREATE without an Affected SOP Instance UID gets a generated
+ * `2.25.<decimal>` UID here, returned as the response's Affected SOP Instance UID. It must resolve to a JSON string
+ * `{"status":0,"sopInstanceUid"?:"...","dataset"?:{...},"errorComment"?:"..."}` (`sopInstanceUid` only replaces a
+ * generated UID; `dataset` is returned in the response). A throw, rejection, or a resolution that isn't that shape
+ * answers 0x0110 (processing failure). Without `onNormalizedRequest` the MPPS SOP classes are refused at
+ * negotiation. Any N-CREATE/N-SET for an unlisted SOP class is answered 0x0122, and N-GET, N-ACTION, N-DELETE and
+ * N-EVENT-REPORT 0x0211; the association stays usable.
+ *
+ * Accepts every proposed presentation context regardless of abstract syntax (but the MPPS SOP classes, unless
+ * listed in `normalizedSopClasses`) - this is a permissive "accept anything a real sender proposes" SCP, not a
+ * curated allow-list. A C-CANCEL-RQ during a C-FIND stops the matches and answers 0xFE00.
  */
-export declare function startDicomServer(port: number, cachePath: string, aeTitle: string, maxPduLength: number | undefined | null, idleTimeoutMs: number | undefined | null, onFind: JsonCallback, onMove: TwoStringCallback, onAssociationComplete: JsonCallback, onLog?: (((err: Error | null, arg: string) => any)) | undefined | null, onFindDataset?: JsonCallback | undefined | null, datasetFindSopClasses?: Array<string> | undefined | null): DicomServerHandle
+export declare function startDicomServer(port: number, cachePath: string, aeTitle: string, maxPduLength: number | undefined | null, idleTimeoutMs: number | undefined | null, onFind: JsonCallback, onMove: TwoStringCallback, onAssociationComplete: JsonCallback, onLog?: (((err: Error | null, arg: string) => any)) | undefined | null, onFindDataset?: JsonCallback | undefined | null, datasetFindSopClasses?: Array<string> | undefined | null, onNormalizedRequest?: JsonCallback | undefined | null, normalizedSopClasses?: Array<string> | undefined | null): DicomServerHandle
 
 /**
  * Same as `echoScu`, but returns immediately with a handle instead of blocking until the
@@ -1391,6 +1428,12 @@ export interface StoreScuResult {
   /** Why the file was not sent at all (`status` is 0x0110 then), although the others were. */
   error?: string
 }
+
+/**
+ * Whether this build's `startDicomServer` answers N-CREATE/N-SET (`onNormalizedRequest`) and has `normalizedScu`:
+ * lets a caller detect the feature before relying on it. Always `true` here.
+ */
+export declare function supportsNormalizedServices(): boolean
 
 /** The tag of a standard keyword or tag expression, or null. */
 export declare function tagForKeyword(keyword: string): number | null
