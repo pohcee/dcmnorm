@@ -35,6 +35,8 @@ mod movie_tests;
 mod mpeg;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod nesting_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod normalized_tests;
 mod redact;
 #[cfg(test)]
 mod redact_tests;
@@ -107,9 +109,11 @@ pub use dicomdir::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use dimse::{
-    echo_scu, find_scu, find_scu_dataset, move_scu, store_scu, CancelMode, CancelSignal,
-    DimseError, DimseLogger, EchoScuOptions, FindInformationModel, FindScuOptions, MoveScuOptions,
-    MoveScuResult, QueryRetrieveLevel, StoreScuOptions, StoreScuResult,
+    echo_scu, find_scu, find_scu_dataset, move_scu, normalized_scu,
+    normalized_scu_request_from_json, normalized_scu_response_json, store_scu, CancelMode,
+    CancelSignal, DimseError, DimseLogger, EchoScuOptions, FindInformationModel, FindScuOptions,
+    MoveScuOptions, MoveScuResult, NormalizedCommand, NormalizedScuOptions, NormalizedScuRequest,
+    NormalizedScuResponse, QueryRetrieveLevel, StoreScuOptions, StoreScuResult,
 };
 pub use filter::{
     apply_filter_to_object, next_tag, parse_filter_requests, read_dcmnorm_bytes_for_filter,
@@ -176,8 +180,10 @@ pub use render::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use scp::{
-    find_outcome_from_json, find_request_json, start_scp, DicomScp, FindJsonNaming, FindOutcome,
-    FindRequest, FindRequestEnded, ScpError, ScpHandlers, ScpOptions,
+    find_outcome_from_json, find_request_json, normalized_outcome_from_json,
+    normalized_request_json, start_scp, DicomScp, FindJsonNaming, FindOutcome, FindRequest,
+    FindRequestEnded, NormalizedOutcome, NormalizedRequest, ScpError, ScpHandlers, ScpOptions,
+    MPPS_SOP_CLASSES,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use secondary_capture::{write_reformatted_dicom_slice, SecondaryCaptureError, SliceGeometry};

@@ -37,6 +37,10 @@ pub struct ServerAssociationOptions {
     /// mode) accepts any proposed abstract syntax. Non-empty (the test harness's mode, via
     /// `with_abstract_syntax`) restricts to exactly this set, regardless of `promiscuous`.
     abstract_syntax_uids: std::collections::HashSet<String>,
+    /// Abstract syntaxes always refused (`abstract-syntax-not-supported`), checked before the
+    /// allow-list and `promiscuous`: lets a promiscuous acceptor still turn down a service it
+    /// can't provide, so the requestor knows before it sends anything.
+    refused_abstract_syntax_uids: std::collections::HashSet<String>,
     promiscuous: bool,
     /// Allow-listed transfer syntaxes. Empty (production `scp.rs`'s mode - never configured)
     /// accepts the first transfer syntax per context the registry supports. Non-empty (the
@@ -52,6 +56,7 @@ impl Default for ServerAssociationOptions {
             read_timeout: Some(DEFAULT_IO_TIMEOUT),
             write_timeout: Some(DEFAULT_IO_TIMEOUT),
             abstract_syntax_uids: std::collections::HashSet::new(),
+            refused_abstract_syntax_uids: std::collections::HashSet::new(),
             promiscuous: false,
             transfer_syntax_uids: std::collections::HashSet::new(),
         }
@@ -74,6 +79,14 @@ impl ServerAssociationOptions {
     /// first; `promiscuous` only matters when the allow-list is empty).
     pub fn with_abstract_syntax(mut self, abstract_syntax_uid: impl Into<String>) -> Self {
         self.abstract_syntax_uids.insert(abstract_syntax_uid.into());
+        self
+    }
+
+    /// Refuse proposals of this abstract syntax (repeatable), whatever the allow-list and
+    /// `promiscuous` say.
+    pub fn refuse_abstract_syntax(mut self, abstract_syntax_uid: impl Into<String>) -> Self {
+        self.refused_abstract_syntax_uids
+            .insert(abstract_syntax_uid.into());
         self
     }
 
@@ -185,12 +198,16 @@ impl ServerAssociationOptions {
             .presentation_contexts
             .iter()
             .map(|pc| {
-                let abstract_syntax_ok = self.abstract_syntax_uids.is_empty()
-                    || self.abstract_syntax_uids.contains(&pc.abstract_syntax)
-                    || self
-                        .abstract_syntax_uids
-                        .contains(pc.abstract_syntax.trim_end_matches(['\0', ' ']));
-                if !abstract_syntax_ok && !self.promiscuous {
+                let refused = self
+                    .refused_abstract_syntax_uids
+                    .contains(pc.abstract_syntax.trim_end_matches(['\0', ' ']));
+                let abstract_syntax_ok = !refused
+                    && (self.abstract_syntax_uids.is_empty()
+                        || self.abstract_syntax_uids.contains(&pc.abstract_syntax)
+                        || self
+                            .abstract_syntax_uids
+                            .contains(pc.abstract_syntax.trim_end_matches(['\0', ' '])));
+                if refused || (!abstract_syntax_ok && !self.promiscuous) {
                     return PresentationContextNegotiated {
                         id: pc.id,
                         reason: PresentationContextResultReason::AbstractSyntaxNotSupported,

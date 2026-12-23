@@ -2334,6 +2334,377 @@ pub fn move_scu(
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// DIMSE-N: N-CREATE / N-SET
+// ---------------------------------------------------------------------------------------------
+
+/// The DIMSE-N operations dcmnorm sends ([`normalized_scu`]) and answers (the SCP's
+/// `ScpOptions::normalized_sop_classes`): N-CREATE and N-SET (PS3.7 10.1.5, 10.1.3), as used by
+/// Modality Performed Procedure Step (PS3.4 F.7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NormalizedCommand {
+    /// N-CREATE: creates an SOP instance (an MPPS in progress, for example).
+    Create,
+    /// N-SET: modifies an SOP instance (an MPPS completed or discontinued, for example).
+    Set,
+}
+
+impl NormalizedCommand {
+    /// `"N-CREATE"` or `"N-SET"`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Create => "N-CREATE",
+            Self::Set => "N-SET",
+        }
+    }
+
+    /// The request's Command Field (0x0140 N-CREATE-RQ, 0x0120 N-SET-RQ).
+    pub fn request_field(self) -> u16 {
+        match self {
+            Self::Create => 0x0140,
+            Self::Set => 0x0120,
+        }
+    }
+
+    /// The response's Command Field (0x8140 N-CREATE-RSP, 0x8120 N-SET-RSP).
+    pub fn response_field(self) -> u16 {
+        self.request_field() | 0x8000
+    }
+
+    /// The command for a request Command Field, if it is N-CREATE-RQ or N-SET-RQ.
+    pub fn from_request_field(field: u16) -> Option<Self> {
+        match field {
+            0x0140 => Some(Self::Create),
+            0x0120 => Some(Self::Set),
+            _ => None,
+        }
+    }
+}
+
+impl std::str::FromStr for NormalizedCommand {
+    type Err = String;
+
+    /// `N-CREATE` or `N-SET` (also `create`/`set`, `ncreate`/`nset`), case-insensitively.
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.to_ascii_uppercase().replace(['-', '_'], "").as_str() {
+            "NCREATE" | "CREATE" => Ok(Self::Create),
+            "NSET" | "SET" => Ok(Self::Set),
+            _ => Err(format!(
+                "unknown DIMSE-N command {value:?} (expected N-CREATE or N-SET)"
+            )),
+        }
+    }
+}
+
+/// One DIMSE-N request for [`normalized_scu`].
+#[derive(Debug, Clone)]
+pub struct NormalizedScuRequest {
+    pub command: NormalizedCommand,
+    /// Affected (N-CREATE) or Requested (N-SET) SOP Class UID, e.g. Modality Performed Procedure
+    /// Step `1.2.840.10008.3.1.2.3.3`. Also the presentation context's abstract syntax.
+    pub sop_class_uid: String,
+    /// Affected (N-CREATE) or Requested (N-SET) SOP Instance UID. An N-CREATE may leave it out,
+    /// and the SCP then assigns one (returned in [`NormalizedScuResponse::sop_instance_uid`]); an
+    /// N-SET must name it.
+    pub sop_instance_uid: Option<String>,
+    /// The N-CREATE Attribute List or the N-SET Modification List; `None` sends no data set.
+    pub dataset: Option<InMemDicomObject>,
+}
+
+/// The SCP's answer to a [`NormalizedScuRequest`]: every status is a result, not an error.
+#[derive(Debug, Clone)]
+pub struct NormalizedScuResponse {
+    /// The response's Status (0x0000 success; warnings 0x0001, 0x0107, 0x0116, 0xBxxx; anything
+    /// else a failure).
+    pub status: u16,
+    /// The response's Affected SOP Instance UID, if it had one.
+    pub sop_instance_uid: Option<String>,
+    /// The response's data set (the attributes the SCP chose to return), if it had one.
+    pub dataset: Option<InMemDicomObject>,
+    /// The response's Error Comment (0000,0902), if it had one.
+    pub error_comment: Option<String>,
+}
+
+pub struct NormalizedScuOptions {
+    pub calling_ae_title: String,
+    pub called_ae_title: Option<String>,
+    pub max_pdu_length: u32,
+    /// Absolute ceiling for the whole call - connect through release - not reset by activity
+    /// (see `poll_bounded`).
+    pub timeout: Option<Duration>,
+    pub on_log: Option<Box<dyn DimseLogger>>,
+    /// Lets an external caller interrupt the exchange; it then ends with
+    /// `Err(DimseError::Cancelled(_))`.
+    pub cancel: Option<Arc<CancelSignal>>,
+    /// Transfer syntaxes proposed for the request's presentation context, in order of
+    /// preference; empty proposes Explicit VR Little Endian and Implicit VR Little Endian.
+    pub transfer_syntaxes: Vec<String>,
+}
+
+impl Default for NormalizedScuOptions {
+    fn default() -> Self {
+        Self {
+            calling_ae_title: "DCMNORM".to_owned(),
+            called_ae_title: None,
+            max_pdu_length: 16384,
+            timeout: None,
+            on_log: None,
+            cancel: None,
+            transfer_syntaxes: Vec::new(),
+        }
+    }
+}
+
+fn command_str_value(command: &InMemDicomObject, tag: dcmnorm_core::Tag) -> Option<String> {
+    command
+        .element(tag)
+        .ok()
+        .and_then(|element| element.to_str().ok())
+        .map(|value| value.trim_end_matches(['\0', ' ']).trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+/// Sends one N-CREATE-RQ or N-SET-RQ to `destination` ("host:port") on an association of its
+/// own, and returns the SCP's response: its Status (a failure status is a result here, not an
+/// error), Affected SOP Instance UID, data set and Error Comment. Errors are for the exchange
+/// itself: no association, no accepted presentation context for the SOP class, a response that
+/// isn't an N-CREATE-RSP/N-SET-RSP to this request, a timeout or a cancel.
+pub fn normalized_scu(
+    destination: &str,
+    request: &NormalizedScuRequest,
+    options: NormalizedScuOptions,
+) -> Result<NormalizedScuResponse, DimseError> {
+    let command_name = request.command.name();
+    let sop_instance_uid = request
+        .sop_instance_uid
+        .as_deref()
+        .map(str::trim)
+        .filter(|uid| !uid.is_empty());
+    if request.command == NormalizedCommand::Set && sop_instance_uid.is_none() {
+        return Err(DimseError::Protocol(
+            "an N-SET-RQ needs the Requested SOP Instance UID".to_owned(),
+        ));
+    }
+    let logger = options.on_log.as_deref();
+    let deadline = options.timeout.map(|timeout| Instant::now() + timeout);
+    let cancel = options.cancel.as_deref();
+    let transfer_syntaxes = if options.transfer_syntaxes.is_empty() {
+        default_transfer_syntaxes()
+    } else {
+        options.transfer_syntaxes.clone()
+    };
+
+    let mut assoc = establish(
+        destination,
+        &options.calling_ae_title,
+        options.called_ae_title.as_deref(),
+        options.max_pdu_length,
+        &[(request.sop_class_uid.clone(), transfer_syntaxes)],
+        options.timeout,
+        logger,
+    )?;
+
+    let result = (|| -> Result<NormalizedScuResponse, DimseError> {
+        let pc = assoc
+            .presentation_contexts()
+            .first()
+            .cloned()
+            .ok_or(DimseError::NoAcceptedPresentationContext)?;
+        let ts = transfer_syntax(&pc.transfer_syntax)?;
+
+        let (class_tag, instance_tag) = match request.command {
+            NormalizedCommand::Create => (
+                tags::AFFECTED_SOP_CLASS_UID,
+                tags::AFFECTED_SOP_INSTANCE_UID,
+            ),
+            NormalizedCommand::Set => (
+                tags::REQUESTED_SOP_CLASS_UID,
+                tags::REQUESTED_SOP_INSTANCE_UID,
+            ),
+        };
+        let mut elements = vec![
+            DataElement::new(
+                class_tag,
+                VR::UI,
+                dicom_value!(Str, request.sop_class_uid.clone()),
+            ),
+            DataElement::new(
+                tags::COMMAND_FIELD,
+                VR::US,
+                dicom_value!(U16, [request.command.request_field()]),
+            ),
+            DataElement::new(tags::MESSAGE_ID, VR::US, dicom_value!(U16, [1])),
+            DataElement::new(
+                tags::COMMAND_DATA_SET_TYPE,
+                VR::US,
+                dicom_value!(
+                    U16,
+                    [if request.dataset.is_some() {
+                        0x0000
+                    } else {
+                        0x0101
+                    }]
+                ),
+            ),
+        ];
+        if let Some(uid) = sop_instance_uid {
+            elements.push(DataElement::new(
+                instance_tag,
+                VR::UI,
+                dicom_value!(Str, uid.to_owned()),
+            ));
+        }
+        let command = InMemDicomObject::command_from_element_iter(elements);
+
+        log_event(logger, || {
+            format!(
+                "sending {command_name}-RQ (message id 1): SOP class {}, SOP instance {}",
+                request.sop_class_uid,
+                sop_instance_uid.unwrap_or("<to be assigned>")
+            )
+        });
+        match &request.dataset {
+            Some(dataset) => {
+                let mut data = Vec::with_capacity(512);
+                dataset.write_dataset_with_ts(&mut data, ts)?;
+                send_command_with_data(&mut assoc, pc.id, &command, data)?;
+            }
+            None => send_command(&mut assoc, pc.id, &command)?,
+        }
+
+        let response = poll_bounded(&mut assoc, deadline, None, cancel, receive_command)?;
+        let field = command_u16(&response, tags::COMMAND_FIELD);
+        if field != request.command.response_field() {
+            return Err(DimseError::Protocol(format!(
+                "expected {command_name}-RSP (0x{:04X}), received command field 0x{field:04X}",
+                request.command.response_field()
+            )));
+        }
+        let responded_to = command_u16(&response, tags::MESSAGE_ID_BEING_RESPONDED_TO);
+        if responded_to != 1 {
+            return Err(DimseError::Protocol(format!(
+                "{command_name}-RSP answers message id {responded_to}, not 1"
+            )));
+        }
+        let status = command_status(&response)?;
+        let dataset = if command_has_dataset(&response) {
+            let bytes = poll_bounded(&mut assoc, deadline, None, cancel, read_pdata_to_end)?;
+            Some(InMemDicomObject::read_dataset_with_ts(
+                bytes.as_slice(),
+                ts,
+            )?)
+        } else {
+            None
+        };
+        log_event(logger, || {
+            format!("received {command_name}-RSP: status=0x{status:04X}")
+        });
+        Ok(NormalizedScuResponse {
+            status,
+            sop_instance_uid: command_str_value(&response, tags::AFFECTED_SOP_INSTANCE_UID),
+            dataset,
+            error_comment: command_str_value(&response, tags::ERROR_COMMENT),
+        })
+    })();
+
+    match result {
+        Ok(response) => {
+            release_within_deadline(assoc, deadline, logger, || {
+                "association released".to_owned()
+            })?;
+            Ok(response)
+        }
+        Err(DimseError::Cancelled(mode)) => Err(end_cancelled_find(assoc, deadline, logger, mode)),
+        Err(error) => {
+            log_event(logger, || {
+                format!("aborting association after error: {error}")
+            });
+            let _ = assoc.abort();
+            Err(error)
+        }
+    }
+}
+
+/// Parses a binding's DIMSE-N SCU request JSON: `{"command":"N-CREATE"|"N-SET","sopClassUid":...,
+/// "sopInstanceUid"?:...,"dataset"?:{standard DICOM JSON}}` (Python's `sop_class_uid` and
+/// `sop_instance_uid` are read too). A `dataset` that is absent or `null` sends no data set; `{}`
+/// sends an empty one.
+pub fn normalized_scu_request_from_json(json: &str) -> Result<NormalizedScuRequest, String> {
+    let value = super::json::parse_json(json)
+        .map_err(|e| format!("the request must be a JSON object: {e}"))?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| "the request must be a JSON object".to_owned())?;
+    let field = |camel: &str, snake: &str| {
+        object
+            .get(camel)
+            .filter(|value| !value.is_null())
+            .or_else(|| object.get(snake).filter(|value| !value.is_null()))
+    };
+    let text = |camel: &str, snake: &str| -> Result<Option<String>, String> {
+        match field(camel, snake) {
+            None => Ok(None),
+            Some(serde_json::Value::String(text)) => Ok(Some(text.clone())),
+            Some(_) => Err(format!("{camel} must be a string")),
+        }
+    };
+    let command = text("command", "command")?
+        .ok_or_else(|| "the request needs a command (N-CREATE or N-SET)".to_owned())?
+        .parse::<NormalizedCommand>()?;
+    let sop_class_uid = text("sopClassUid", "sop_class_uid")?
+        .filter(|uid| !uid.trim().is_empty())
+        .ok_or_else(|| "the request needs a sopClassUid".to_owned())?;
+    let sop_instance_uid =
+        text("sopInstanceUid", "sop_instance_uid")?.filter(|uid| !uid.trim().is_empty());
+    let dataset = match field("dataset", "dataset") {
+        None => None,
+        Some(value @ serde_json::Value::Object(_)) => Some(
+            super::find_matching::dataset_from_standard_json(&value.to_string())
+                .map_err(|e| format!("dataset: {e}"))?,
+        ),
+        Some(_) => return Err("dataset must be a DICOM JSON object".to_owned()),
+    };
+    Ok(NormalizedScuRequest {
+        command,
+        sop_class_uid: sop_class_uid.trim().to_owned(),
+        sop_instance_uid: sop_instance_uid.map(|uid| uid.trim().to_owned()),
+        dataset,
+    })
+}
+
+/// A [`NormalizedScuResponse`] as a JSON object for a binding: `status`, `sopInstanceUid` (or
+/// `null`), `dataset` (standard DICOM JSON, `{}` when the response had none) and `errorComment`
+/// (or `null`); snake_case keys for Python.
+pub fn normalized_scu_response_json(
+    response: &NormalizedScuResponse,
+    snake_case: bool,
+) -> Result<String, String> {
+    let dataset = match &response.dataset {
+        Some(dataset) => {
+            super::json::parse_json(&super::find_matching::dataset_to_standard_json(dataset)?)
+                .map_err(|e| e.to_string())?
+        }
+        None => serde_json::Value::Object(serde_json::Map::new()),
+    };
+    let (instance_key, comment_key) = if snake_case {
+        ("sop_instance_uid", "error_comment")
+    } else {
+        ("sopInstanceUid", "errorComment")
+    };
+    let mut object = serde_json::Map::new();
+    object.insert("status".to_owned(), response.status.into());
+    object.insert(
+        instance_key.to_owned(),
+        response.sop_instance_uid.clone().into(),
+    );
+    object.insert("dataset".to_owned(), dataset);
+    object.insert(
+        comment_key.to_owned(),
+        response.error_comment.clone().into(),
+    );
+    serde_json::to_string(&serde_json::Value::Object(object)).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
