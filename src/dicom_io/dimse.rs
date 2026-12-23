@@ -2417,7 +2417,9 @@ pub struct NormalizedScuResponse {
     /// The response's Status (0x0000 success; warnings 0x0001, 0x0107, 0x0116, 0xBxxx; anything
     /// else a failure).
     pub status: u16,
-    /// The response's Affected SOP Instance UID, if it had one.
+    /// The response's Affected SOP Instance UID, or the request's when the response leaves it out (an N-SET-RSP may).
+    /// Checked against the request: a response about another instance, or a successful N-CREATE-RSP that names no
+    /// instance when the request named none, is an error (see [`normalized_scu`]).
     pub sop_instance_uid: Option<String>,
     /// The response's data set (the attributes the SCP chose to return), if it had one.
     pub dataset: Option<InMemDicomObject>,
@@ -2468,7 +2470,11 @@ fn command_str_value(command: &InMemDicomObject, tag: dcmnorm_core::Tag) -> Opti
 /// own, and returns the SCP's response: its Status (a failure status is a result here, not an
 /// error), Affected SOP Instance UID, data set and Error Comment. Errors are for the exchange
 /// itself: no association, no accepted presentation context for the SOP class, a response that
-/// isn't an N-CREATE-RSP/N-SET-RSP to this request, a timeout or a cancel.
+/// isn't an N-CREATE-RSP/N-SET-RSP to this request (another command, message id, SOP class or
+/// SOP instance, or a successful N-CREATE-RSP without the UID the SCP assigned), a timeout or a
+/// cancel before the response. Once the response is in, a release that is late or fails is only
+/// logged: the response is returned, as the peer has already acted on the request. A cancel or
+/// deadline that has passed before anything is sent sends nothing.
 pub fn normalized_scu(
     destination: &str,
     request: &NormalizedScuRequest,
@@ -2563,10 +2569,14 @@ pub fn normalized_scu(
                 sop_instance_uid.unwrap_or("<to be assigned>")
             )
         });
+        // Nothing is sent once the caller cancelled or the deadline passed: the peer must not act on a request whose
+        // answer the caller would never see.
+        check_send_limits(deadline, cancel)?;
         match &request.dataset {
             Some(dataset) => {
                 let mut data = Vec::with_capacity(512);
                 dataset.write_dataset_with_ts(&mut data, ts)?;
+                check_send_limits(deadline, cancel)?;
                 send_command_with_data(&mut assoc, pc.id, &command, data)?;
             }
             None => send_command(&mut assoc, pc.id, &command)?,
@@ -2599,9 +2609,18 @@ pub fn normalized_scu(
         log_event(logger, || {
             format!("received {command_name}-RSP: status=0x{status:04X}")
         });
+        let response_instance_uid = command_str_value(&response, tags::AFFECTED_SOP_INSTANCE_UID);
+        check_normalized_response_subject(
+            request.command,
+            &request.sop_class_uid,
+            sop_instance_uid,
+            status,
+            command_str_value(&response, tags::AFFECTED_SOP_CLASS_UID).as_deref(),
+            response_instance_uid.as_deref(),
+        )?;
         Ok(NormalizedScuResponse {
             status,
-            sop_instance_uid: command_str_value(&response, tags::AFFECTED_SOP_INSTANCE_UID),
+            sop_instance_uid: response_instance_uid.or_else(|| sop_instance_uid.map(str::to_owned)),
             dataset,
             error_comment: command_str_value(&response, tags::ERROR_COMMENT),
         })
@@ -2609,9 +2628,11 @@ pub fn normalized_scu(
 
     match result {
         Ok(response) => {
-            release_within_deadline(assoc, deadline, logger, || {
+            // The peer has acted on the request: its answer (an assigned UID above all) is returned even if the release
+            // is late or fails, as in `store_scu`; the caller could not get it back any other way.
+            let _ = release_within_deadline(assoc, deadline, logger, || {
                 "association released".to_owned()
-            })?;
+            });
             Ok(response)
         }
         Err(DimseError::Cancelled(mode)) => Err(end_cancelled_find(assoc, deadline, logger, mode)),
@@ -2622,6 +2643,50 @@ pub fn normalized_scu(
             let _ = assoc.abort();
             Err(error)
         }
+    }
+}
+
+/// Whether a success or warning status (PS3.7 C.4, 10.1): anything but a failure.
+fn is_normalized_success_or_warning(status: u16) -> bool {
+    matches!(status, 0x0000 | 0x0001 | 0x0107 | 0x0116 | 0xB000..=0xBFFF)
+}
+
+/// Checks that an N-CREATE-RSP / N-SET-RSP is about the request's SOP instance (PS3.7 10.1.5.1, 10.1.3.1): its Affected
+/// SOP Class UID, when present, is the request's; its Affected SOP Instance UID, when present, is the one the request
+/// named; and a successful N-CREATE without an instance UID of the request's own names the one the SCP assigned (the
+/// response must carry it then, and without it the instance could never be set). A response that fails these is a
+/// protocol error rather than a result.
+fn check_normalized_response_subject(
+    command: NormalizedCommand,
+    request_class: &str,
+    request_instance: Option<&str>,
+    status: u16,
+    response_class: Option<&str>,
+    response_instance: Option<&str>,
+) -> Result<(), DimseError> {
+    let name = command.name();
+    if let Some(class) = response_class {
+        if class != request_class {
+            return Err(DimseError::Protocol(format!(
+                "{name}-RSP names SOP class {class}, not the requested {request_class}"
+            )));
+        }
+    }
+    match (request_instance, response_instance) {
+        (Some(requested), Some(answered)) if requested != answered => {
+            Err(DimseError::Protocol(format!(
+                "{name}-RSP names SOP instance {answered}, not the requested {requested}"
+            )))
+        }
+        (None, None)
+            if command == NormalizedCommand::Create
+                && is_normalized_success_or_warning(status) =>
+        {
+            Err(DimseError::Protocol(format!(
+                "{name}-RSP status 0x{status:04X} names no Affected SOP Instance UID for the instance the SCP created"
+            )))
+        }
+        _ => Ok(()),
     }
 }
 
