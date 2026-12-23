@@ -28,10 +28,13 @@ const MPPS: &str = uids::MODALITY_PERFORMED_PROCEDURE_STEP;
 /// An MPPS provider that keeps its instances in memory: N-CREATE adds one (0x0111 if it exists), N-SET merges the
 /// modification list into one (0x0112 if it doesn't, 0xC310 once it is no longer IN PROGRESS). `fail_with` makes
 /// every call return that `Err`; `panic` makes it panic.
+/// (command, SOP class, SOP instance, instance UID generated, calling AE title) of one handler call.
+type Call = (NormalizedCommand, String, String, bool, String);
+
 #[derive(Default)]
 struct MppsProvider {
     instances: Mutex<HashMap<String, InMemDicomObject>>,
-    calls: Mutex<Vec<(NormalizedCommand, String, String, bool, String)>>,
+    calls: Mutex<Vec<Call>>,
     fail_with: Option<String>,
     panic: bool,
     assign_uid: Option<String>,
