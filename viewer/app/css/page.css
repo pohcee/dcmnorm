@@ -1,5 +1,7 @@
 /* The page around the viewer (app/index.html): nothing but its element, as large as the window. */
 html, body, #viewer { height: 100%; margin: 0; }
+/* What is seen, also while a phone's address bar shows (100% is that of the largest viewport there). */
+@supports (height: 100dvh) { html, body, #viewer { height: 100dvh; } }
 html, body { background: #0d1117; }
 
 /* What is there until page.js has run, shown only when that takes long; and what page-load.js

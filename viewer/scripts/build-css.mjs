@@ -30,6 +30,7 @@ export const SOURCES = [
   "app/css/viewer.css",
   "app/css/local.css",
   "app/css/panels.css",
+  "app/css/phone.css",
 ];
 export const SCOPE = ".dv-viewer:not(#_)";
 const ROOT_FONT_PX = 10;

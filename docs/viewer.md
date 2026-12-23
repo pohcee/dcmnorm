@@ -1985,6 +1985,34 @@ the browser gives as a mouse is a mouse. A mouse works as it always has.
 | Double tap | What a double click does: the pane fills its window and back, a tile shows in 1x1. |
 | Long press (500 ms, moved less than 10 px) | The pane's menu, as a right click. |
 
+## On a phone
+
+A viewer whose element is at most 700 px wide, or 480 px high and 1000 px wide, on a screen of fingers (`pointer: coarse`), is laid out
+for a phone (`viewer/src/viewer/layout-state.js` `PhoneLayout`, `viewer/app/css/phone.css`, feature `phone-layout`;
+the viewer's element has the class `dv-phone`, and `dv-phone-land` on its side). With a mouse a viewer as small is laid
+out as it is on a desktop, and a desktop's layout and mouse are as they were.
+
+- **Upright:** a row at the top with the series button, the patient's name (a tap shows the rest of the details: ID, birth date,
+  sex, the study), what is saved (Save) and the menu (the top bar's Open, Help and notice). Under it the images, which take
+  the rest. At the bottom one row of tools: Scroll, Window/Level, Zoom, Pan, Measure, Layout and "More tools" with every other
+  one, and under it the status line as one thin row, which scrolls sideways. Every target is 44 px.
+- **On its side:** the same top row, 40 px high, and the tools as a column at the right, so that the images keep the height.
+- **The series list** (and Findings) is a drawer over the images, closed at first: the series button opens it, choosing a
+  series or tapping beside it closes it.
+- **A tap on the active tool** opens its settings (window presets, zoom, the measuring tools) as a sheet.
+- **One pane at first,** whatever the hanging protocol; the reader can choose more with Layout. Upright, 1x2, 1x3 and 1x4
+  are shown stacked (the layout is still the one chosen, and `session.layout` says it). Turning the phone keeps the active
+  pane, its series and its image. Nothing of this is stored as a layout of the desktop.
+- **Menus, a pane's menu included, and dropdowns** open as sheets at the bottom (from the top for the top row's), with 44 px
+  rows, within the screen and scrolling. A submenu opens in the sheet's place with a row to go back. **Dialogs** fit the
+  screen and their bodies scroll. An extension's panel opens from the menu as a sheet of the whole screen with a close button.
+- **Fields** are 16 px on a screen of fingers, so that the phone doesn't zoom the page when one takes the focus.
+
+What a host does for a phone: give the page `<meta name="viewport" content="width=device-width, initial-scale=1,
+viewport-fit=cover">`, and the viewer's element the whole of the screen, with `height: 100dvh` where the browser has it
+(`100vh` is taller than what is seen while the address bar shows). The viewer keeps its rows out of the screen's notch and
+rounded corners (`env(safe-area-inset-*)`) itself; the viewer's own page (`viewer/app/index.html`) does all this.
+
 ## Wheel across series, reference lines, 3D redraw
 
 - **Wheel.** At the last image of a projection X-ray series (CR, DX, MG, IO, PX, RG) or of a series of one image, the

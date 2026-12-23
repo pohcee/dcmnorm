@@ -319,8 +319,20 @@ class HangingController {
 
   // The main grid's layout by the fit; one the grid does not know (a protocol saved by a newer page) is 1x1.
   _mainLayout() {
+    // A phone shows one pane at first, whatever the protocol says (docs/viewer.md "On a phone"); the protocol's other
+    // series are in the series list. Until the reader (or the host) lays the panes out.
+    if (this._phoneOne()) return "1x1";
     const layout = this.fit && this.fit.sections[0] ? this.fit.sections[0].layout : "1x1";
     return DV.ViewportGrid.PANE_COUNT_BY_LAYOUT[layout] ? layout : "1x1";
+  }
+
+  _phoneOne() {
+    return !this.readerLaidOut && !this.station && typeof DV.isPhone === "function" && DV.isPhone();
+  }
+
+  // The reader chose a layout (the toolbar's Layout menu): a phone shows as many panes as that from now on.
+  layoutChosen() {
+    this.readerLaidOut = true;
   }
 
   // A study's series list was rebuilt (StudyStore.reloadStudyMetadata): every positional holder follows its series by the
@@ -833,6 +845,7 @@ class HangingController {
   pick(protocol, { activeSeriesIndex = null, automatic = false } = {}) {
     if (!this.entry || this.entry.seriesList.length === 0) return;
     const generation = ++this.generation;
+    if (!automatic) this.readerLaidOut = true;
     this.automatic = automatic;
     this.activeSeriesIndex = activeSeriesIndex;
     this.grid.controllers.forEach((controller) => { controller.userAssigned = false; });
@@ -1005,6 +1018,7 @@ class HangingController {
   // ---- menu ----
 
   _onMenuItem(action, protocolId) {
+    this.readerLaidOut = true;
     if (action === "protocol") {
       const found = this.store.list().concat(DV.BUILTIN_PROTOCOLS).find((p) => p && p.id === protocolId);
       if (found) this.pick(found);

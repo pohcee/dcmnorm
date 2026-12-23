@@ -1823,6 +1823,10 @@ body.dv-opening .thumb-progress {
   background: #000;
   overflow: hidden;
   touch-action: none;
+  /* A finger held on a pane is the pane's menu, not the phone's own (callout, text selection). */
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
   flex: 1;
   min-height: 0;
 }

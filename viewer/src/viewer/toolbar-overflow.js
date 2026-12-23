@@ -54,6 +54,9 @@ class ToolbarOverflow {
   // left on the row: enough of a name to recognise it, and a reader keeps the tools.
   static NAME_CHARS = 20;
   static PANEL_WIDTH = 290;
+  // On a phone (DV.PhoneLayout) the row is the tools a finger uses on every image, at the bottom: these stay on it, as
+  // long as they fit, the last first; everything else is in More tools, which opens upwards over the images.
+  static PHONE_ROW = ["#btn-tool-mode-group", "#btn-layout-select", "#btn-tool-zoom-group", "#btn-tool-pan", "#btn-tool-measure-group"];
   static MAX_SLOTS = ToolbarOverflow.ITEMS.length;
 
   // Does this click in the open menu leave it open? A dropdown opens inside it and the steppers are pressed repeatedly;
@@ -209,7 +212,8 @@ class ToolbarOverflow {
         at += heights[i] + 8;
       });
       style.setProperty("--tb-more-full", `${at}px`);
-      const room = Math.max(0, this._room().bottom - this._barBottom());
+      // On a phone it opens upwards, from the row's top to the top of the viewer's images.
+      const room = this._phone() ? this._phoneRoom() : Math.max(0, this._room().bottom - this._barBottom());
       style.setProperty("--tb-more-height", `${Math.min(at + 2, room)}px`);
       const scrolls = this.panel.scrollHeight > this.panel.clientHeight;
       this.root.toggleAttribute("data-tb-more-scrolls", scrolls);
@@ -271,6 +275,8 @@ class ToolbarOverflow {
   // A dropdown that is open in the menu: under its entry or over it, where there is more room, and no higher than that.
   // It goes when its entry is scrolled away.
   _placeDropdown() {
+    // A phone's dropdowns are sheets of their own (app/css/viewer.css), wherever they are opened.
+    if (this._phone()) return;
     const entry = this._entries().find((el) => el.classList.contains("open"));
     const menu = entry && entry.querySelector(":scope > .dropdown-menu");
     if (!menu) return;
@@ -330,7 +336,7 @@ class ToolbarOverflow {
   // (wrap), everything but them.
   _rowWidth(wrap) {
     const onRow = Array.from(this.root.children).filter(
-      (el) => el.offsetWidth > 0 && !(wrap && el.id === "patient-info-meta") && this.win.getComputedStyle(el).position !== "absolute",
+      (el) => el.offsetWidth > 0 && !(wrap && el.id === "patient-info-meta") && !["absolute", "fixed"].includes(this.win.getComputedStyle(el).position),
     );
     const gap = parseFloat(this.win.getComputedStyle(this.root).columnGap) || 0;
     return onRow.reduce((sum, el) => sum + this._widthOf(el), 0) + gap * Math.max(0, onRow.length - 1);
@@ -395,6 +401,80 @@ class ToolbarOverflow {
     return fit || wrap ? moved : null;
   }
 
+  // On a phone: from the top of the row, which is fixed at the viewer's bottom, to the top of the images; on its side
+  // the column's height.
+  _phoneRoom() {
+    if (this._phoneColumn()) return this.root.clientHeight;
+    const shell = this.root.closest(".viewer-shell");
+    return Math.max(0, DV.ownRect(this.root).top - (shell ? DV.ownRect(shell).top : 0));
+  }
+
+  // A phone on its side: the tools are a column at the right (app/css/phone.css).
+  _phoneColumn() {
+    return !!this.root.closest(".dv-phone-land");
+  }
+
+  _columnRoom() {
+    const style = this.win.getComputedStyle(this.root);
+    return this.root.clientHeight - (parseFloat(style.paddingTop) || 0) - (parseFloat(style.paddingBottom) || 0) + 0.01;
+  }
+
+  // The column's tools one under the other, as high as they are.
+  _columnHeight() {
+    const toolbar = this.root.querySelector(".patient-info-toolbar");
+    if (!toolbar) return 0;
+    const shown = (el) => el.offsetHeight > 0 && !["absolute", "fixed"].includes(this.win.getComputedStyle(el).position);
+    const leaves = [];
+    const walk = (el) => {
+      for (const child of el.children) {
+        if (!shown(child)) continue;
+        if (this.win.getComputedStyle(child).display.includes("flex") && !child.classList.contains("btn")) walk(child);
+        else leaves.push(child);
+      }
+    };
+    walk(toolbar);
+    const gap = parseFloat(this.win.getComputedStyle(toolbar).rowGap) || 0;
+    return leaves.reduce((sum, el) => sum + el.offsetHeight + gap, 0);
+  }
+
+  // Whether this window's row is a phone's tool row (the bottom one).
+  _phone() {
+    return !!this.root.closest(".dv-phone");
+  }
+
+  // The phone's row: what is not of PHONE_ROW goes to the menu; then of those what does not fit, the last of the list
+  // first.
+  _fitPhone(available) {
+    const root = this.root;
+    for (const mark of ["data-tb-over", "data-tb-hide", "data-tb-slot", "data-tb-wrap", "data-tb-id-line", "data-tb-measure"]) {
+      root.querySelectorAll(`[${mark}]`).forEach((el) => el.removeAttribute(mark));
+      root.removeAttribute(mark);
+    }
+    this.more.hidden = true;
+    root.setAttribute("data-tb-measure", ""); // natural widths: the row's buttons do not stretch while this looks for room
+    const kept = ToolbarOverflow.PHONE_ROW;
+    const moved = [];
+    const move = (el) => {
+      el.setAttribute("data-tb-over", "");
+      moved.push(el);
+      this.more.hidden = false;
+    };
+    for (const item of ToolbarOverflow.ITEMS) {
+      if (kept.includes(item.selector)) continue;
+      Array.from(root.querySelectorAll(item.selector)).filter((el) => el.offsetWidth > 0).forEach(move);
+    }
+    // On its side the row is a column at the right: its height is what has to fit.
+    const column = this._phoneColumn();
+    const room = column ? this._columnRoom() : available;
+    const length = () => (column ? this._columnHeight() : this._rowWidth(true));
+    for (const selector of kept.slice().reverse()) {
+      if (length() <= room) break;
+      Array.from(root.querySelectorAll(selector)).filter((el) => el.offsetWidth > 0).forEach(move);
+    }
+    root.removeAttribute("data-tb-measure");
+    return moved;
+  }
+
   // Where this window's own values are: not in a style attribute that ToolbarMirror copies.
   _host() {
     return this.root.closest(".dv-viewer") || this.doc.documentElement;
@@ -410,7 +490,9 @@ class ToolbarOverflow {
     this._width = available > 0 ? root.clientWidth : -1;
     if (available <= 0) return;
     const room = available + 0.01; // what adding up fractions may be off by; the browser's own are 1/64
-    const moved = (root.clientWidth >= ToolbarOverflow.WRAP_BELOW && this._fit(room, false)) || this._fit(room, true);
+    const moved = this._phone()
+      ? this._fitPhone(room)
+      : (root.clientWidth >= ToolbarOverflow.WRAP_BELOW && this._fit(room, false)) || this._fit(room, true);
 
     // A control inside a moved group goes with the group (the tool mode group, last of all).
     const inMenu = moved.filter((el) => el.isConnected);

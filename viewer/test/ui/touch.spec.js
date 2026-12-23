@@ -8,11 +8,6 @@ const { openKind, openPhantom } = require("./write-helpers");
 
 test.use({ hasTouch: true, viewport: { width: 1000, height: 900 } });
 
-// WebKit refuses the style="" attributes of the shell's markup under the page's policy and says so: not this file's matter.
-test.beforeEach(({ consoleErrors, browserName }) => {
-  if (browserName === "webkit") consoleErrors.allow(/Refused to apply a stylesheet because its hash/);
-});
-
 // Fingers on the page: down(id, x, y), move(id, x, y), up(id), at points of the window.
 async function fingers(page) {
   const name = page.context().browser().browserType().name();

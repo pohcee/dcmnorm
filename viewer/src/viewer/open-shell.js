@@ -453,6 +453,9 @@
     }
     // The patient disc this page is on (VIEWER/DISC.JS), and where it is.
     var disc = discContent(root.DV_DISC_CONTENT);
+    // The phone's layout (layout-state.js), from the start screen on; it stays for the next study of the session, and
+    // goes with the viewer's element.
+    if (DV.PhoneLayout && DV.root && !(DV.PhoneLayout.current() && DV.PhoneLayout.current().root === DV.root)) DV.PhoneLayout.start({ root: DV.root, win: root });
     var discOf = opts.disc || {};
     var discWhere = disc ? discLocation(root.location && root.location.href, discOf.script) : null;
 

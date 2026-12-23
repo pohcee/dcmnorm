@@ -1,0 +1,1121 @@
+/* The viewer on a phone (docs/viewer.md "On a phone"): src/viewer/layout-state.js PhoneLayout gives the viewer's element
+   the class dv-phone when a finger is the pointer and the element is narrow or low (dv-phone-land: wider than high).
+   With a study open (local-opened): one row at the top (Series, the patient's name, Save, the menu), the images, a thin
+   status row and the tools' row at the bottom, in reach of the thumb; the series list is an overlay. Menus, dropdowns
+   and dialogs are sheets within the screen with 44 px rows. Nothing here applies without dv-phone: a desktop, however
+   small its viewer, is laid out as before. env(safe-area-inset-*): what a host's page with viewport-fit=cover has under
+   the notch and the home indicator (0 otherwise). Last of the sheets (scripts/build-css.mjs SOURCES): it wins ties. */
+
+body.dv-phone {
+  --dv-safe-top: env(safe-area-inset-top, 0px);
+  --dv-safe-right: env(safe-area-inset-right, 0px);
+  --dv-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --dv-safe-left: env(safe-area-inset-left, 0px);
+  --dv-phone-row: 44px;
+  --dv-phone-bar: 48px;
+  --dv-phone-bar-h: calc(var(--dv-phone-bar) + var(--dv-safe-bottom));
+  --dv-phone-sheet-bg: #1c2129;
+}
+
+body.dv-phone.dv-phone-land {
+  --dv-phone-row: 40px;
+  --dv-phone-bar: 42px;
+}
+
+body.dv-phone.local-opened {
+  --dv-top-h: calc(var(--dv-phone-row) + var(--dv-safe-top));
+  --dv-status-h: 22px;
+}
+
+body.dv-phone.dv-phone-land.local-opened {
+  --dv-status-h: 20px;
+}
+
+/* ---- The top row ---- */
+
+/* The start screen keeps the top bar: the name and what it says, without the version. */
+body.dv-phone .dv-brand-version {
+  display: none;
+}
+
+body.dv-phone .local-topbar {
+  gap: 10px;
+}
+
+body.dv-phone .local-topbar .local-not-diagnostic {
+  font-size: 12px;
+  line-height: 1.2;
+}
+
+.dv-phone-top,
+.dv-phone-details,
+.dv-phone-sheet,
+.dv-phone-scrim,
+.dv-panel-close {
+  display: none;
+}
+
+body.dv-phone.local-opened > .navbar {
+  display: none;
+}
+
+body.dv-phone.local-opened > .dv-phone-top {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 1036;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: var(--dv-top-h);
+  padding: var(--dv-safe-top) max(4px, var(--dv-safe-right)) 0 max(4px, var(--dv-safe-left));
+  background: var(--navbar-bg);
+  border-bottom: 1px solid var(--border-color);
+  color: var(--text-light);
+}
+
+/* No series list to open (the sidebar has no panel). */
+body.dv-phone:has(.viewer-shell.no-sidebar) #dv-phone-series {
+  display: none;
+}
+
+.dv-phone-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: var(--dv-phone-row);
+  min-height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-light);
+  font-size: 19px;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.dv-phone-btn .glyphicon {
+  top: 0;
+}
+
+.dv-phone-btn:active,
+.dv-phone-btn[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--primary-color) 28%, transparent);
+  color: #fff;
+}
+
+/* The patient's name, cut; a tap shows the other details (#dv-phone-details). */
+.dv-phone-name {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  height: var(--dv-phone-row);
+  min-height: 40px;
+  padding: 0 6px;
+  border-radius: 10px;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  outline: none;
+}
+
+.dv-phone-name:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--primary-color);
+}
+
+.dv-phone-name::after {
+  content: "";
+  flex: none;
+  border-top: 5px solid var(--text-muted);
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+}
+
+.dv-phone-name[aria-expanded="true"]::after {
+  border-top: 0;
+  border-bottom: 5px solid var(--text-muted);
+}
+
+.dv-phone-name > .patient-info-meta {
+  flex: 0 1 auto;
+  display: flex;
+  min-width: 0;
+  gap: 0;
+}
+
+.dv-phone-name .meta-item:not([data-meta="name"]) {
+  display: none !important;
+}
+
+.dv-phone-name .meta-item[data-meta="name"] {
+  display: flex;
+  min-width: 0;
+}
+
+.dv-phone-name .meta-label {
+  display: none;
+}
+
+.dv-phone-name .meta-value {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-light);
+}
+
+/* Save: the button's icon and count, the state beside it; its words are in its title. */
+.dv-phone-save {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.dv-phone-save:empty {
+  display: none;
+}
+
+.dv-phone-save .dv-save-note {
+  max-width: 76px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.dv-phone-save .dv-save-note.dv-save-failed {
+  color: #f0ad4e;
+}
+
+.dv-phone-save [hidden],
+.dv-phone-save .dv-save-group .dropdown-menu [hidden] {
+  display: none !important;
+}
+
+.dv-phone-save .dv-chrome-label {
+  display: none;
+}
+
+.dv-phone-save .dv-save-group {
+  display: flex;
+}
+
+.dv-phone-save .dv-save-group > .btn {
+  min-height: 40px;
+  height: min(var(--dv-phone-row), 44px);
+  min-width: 40px;
+  padding: 0 10px;
+  font-size: 16px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-light);
+  box-shadow: none;
+}
+
+.dv-phone-save .dv-save-group > .btn:active,
+.dv-phone-save .dv-save-group.open > .dropdown-toggle {
+  background: color-mix(in srgb, var(--primary-color) 28%, transparent);
+}
+
+.dv-phone-save .dv-save-group > .dropdown-toggle {
+  min-width: 30px;
+  padding: 0 6px;
+}
+
+.dv-phone-save .badge:empty {
+  display: none;
+}
+
+/* The patient's details: every field of the patient line, each on its own row. */
+body.dv-phone.local-opened > .dv-phone-details:not([hidden]),
+body.dv-phone.local-opened > .dv-phone-sheet:not([hidden]) {
+  position: fixed;
+  top: calc(var(--dv-top-h) + 4px);
+  z-index: 1041;
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100% - var(--dv-top-h) - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--dv-phone-sheet-bg);
+  border: 1px solid var(--border-color);
+  border-radius: 14px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  color: var(--text-light);
+}
+
+body.dv-phone.local-opened > .dv-phone-details:not([hidden]) {
+  left: max(8px, var(--dv-safe-left));
+  right: max(8px, var(--dv-safe-right));
+  max-width: 440px;
+  padding: 6px 16px;
+}
+
+.dv-phone-detail {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  min-height: 40px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border-color);
+  font-size: 15px;
+}
+
+.dv-phone-detail:last-child {
+  border-bottom: 0;
+}
+
+.dv-phone-detail-label {
+  flex: 0 0 92px;
+  color: var(--text-muted);
+}
+
+.dv-phone-detail-value {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* The menu: what the top bar has besides Save (the notice, Help, Open...) and a host's panels. */
+body.dv-phone.local-opened > .dv-phone-sheet:not([hidden]) {
+  right: max(8px, var(--dv-safe-right));
+  width: min(300px, calc(100% - 16px));
+  padding: 6px;
+}
+
+.dv-phone-sheet-items,
+.dv-phone-panels {
+  display: flex;
+  flex-direction: column;
+}
+
+.dv-phone-panels:empty {
+  display: none;
+}
+
+.dv-phone-sheet-items:not(:empty) + .dv-phone-panels:not(:empty) {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-color);
+}
+
+.dv-phone-sheet [hidden] {
+  display: none !important;
+}
+
+.dv-phone-sheet .btn,
+.dv-phone-sheet a,
+.dv-phone-sheet button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  margin: 0;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-light);
+  font-size: 16px;
+  text-align: left;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.dv-phone-sheet .btn:active,
+.dv-phone-sheet a:active,
+.dv-phone-sheet button:active {
+  background: color-mix(in srgb, var(--primary-color) 28%, transparent);
+}
+
+.dv-phone-sheet .glyphicon {
+  top: 0;
+  width: 20px;
+  color: var(--text-muted);
+}
+
+.dv-phone-sheet .local-not-diagnostic {
+  display: block;
+  padding: 8px 12px 10px;
+  color: #d9a441;
+  font-size: 13px;
+}
+
+/* The details and the menu hang from the top row: it stays above what dims the rest. */
+body.dv-phone.local-opened.dv-details-open > .dv-phone-top,
+body.dv-phone.local-opened.dv-sheet-open > .dv-phone-top {
+  z-index: 1042;
+}
+
+body.dv-phone.local-opened > .dv-phone-scrim:not([hidden]) {
+  position: fixed;
+  inset: 0;
+  z-index: 1039;
+  display: block;
+  background: rgba(0, 0, 0, 0.5);
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* ---- The images, between the two rows ---- */
+
+body.dv-phone.local-opened .viewer-shell,
+body.dv-phone.local-opened .viewer-shell.no-sidebar {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  height: calc(100% - var(--dv-top-h) - var(--dv-status-h) - var(--dv-phone-bar-h));
+  padding: 0 var(--dv-safe-right) 0 var(--dv-safe-left);
+}
+
+body.dv-phone.local-opened .viewer-card-viewport {
+  grid-row: 2;
+  grid-column: 1;
+}
+
+/* Two to four panes in a row are one above the other on an upright phone (the layout stays what it is: on its side they
+   are beside each other again). */
+body.dv-phone:not(.dv-phone-land) .viewport-grid-1x2:not(.viewport-grid-maximized) {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+}
+
+body.dv-phone:not(.dv-phone-land) .viewport-grid-1x3:not(.viewport-grid-maximized) {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: repeat(3, minmax(0, 1fr));
+}
+
+body.dv-phone:not(.dv-phone-land) .viewport-grid-1x4:not(.viewport-grid-maximized) {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+}
+
+body.dv-phone:not(.dv-phone-land) .viewport-grid-2x4:not(.viewport-grid-maximized) {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(4, minmax(0, 1fr));
+}
+
+body.dv-phone.local-opened .diagnostics-panel:not([hidden]) {
+  max-height: 40cqh;
+}
+
+/* ---- The series list: an overlay from the left, closed at first ---- */
+
+body.dv-phone.local-opened .viewer-card-series {
+  position: fixed;
+  top: var(--dv-top-h);
+  bottom: 0;
+  left: 0;
+  z-index: 1040;
+  width: min(340px, 88%);
+  height: auto;
+  padding: 0 0 var(--dv-safe-bottom) var(--dv-safe-left);
+  border-right: 1px solid var(--border-color);
+  box-shadow: 8px 0 28px rgba(0, 0, 0, 0.5);
+  transform: translateX(-104%);
+  visibility: hidden;
+  transition: transform 180ms ease, visibility 0s linear 180ms;
+}
+
+body.dv-phone.dv-phone-land.local-opened .viewer-card-series {
+  width: min(360px, 56%);
+}
+
+body.dv-phone.local-opened.dv-series-open .viewer-card-series {
+  transform: none;
+  visibility: visible;
+  transition: transform 180ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body.dv-phone.local-opened .viewer-card-series,
+  body.dv-phone.local-opened.dv-series-open .viewer-card-series {
+    transition: none;
+  }
+}
+
+body.dv-phone .sidebar-tabs {
+  margin: 8px;
+}
+
+body.dv-phone .sidebar-tabs .btn {
+  min-height: 40px;
+  font-size: 15px;
+}
+
+body.dv-phone .viewer-card-series .card-body {
+  overscroll-behavior: contain;
+}
+
+body.dv-phone .thumb-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+body.dv-phone .thumb-item {
+  min-height: 0;
+  padding: 6px;
+}
+
+body.dv-phone .series-thumb-media {
+  height: 104px;
+}
+
+body.dv-phone .thumb-item .thumb-title {
+  font-size: 13px;
+}
+
+/* ---- The tools' row at the bottom ---- */
+
+/* By its id: the row's sizes of a narrow viewer (app/css/viewer.css, max-width 700px) are its id's too. */
+body.dv-phone.local-opened #patient-info-bar {
+  --tb-h: 44px;
+  --tb-icon: 20px;
+  --tb-font: 15px;
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1036;
+  height: var(--dv-phone-bar-h);
+  padding: 2px max(4px, var(--dv-safe-right)) var(--dv-safe-bottom) max(4px, var(--dv-safe-left));
+  gap: 0;
+  border: 0;
+  border-top: 1px solid var(--border-color);
+  background: var(--navbar-bg);
+  font-size: 15px;
+}
+
+body.dv-phone.dv-phone-land.local-opened #patient-info-bar {
+  --tb-h: 40px;
+}
+
+body.dv-phone.local-opened .patient-info-bar .dv-chrome-logo,
+body.dv-phone.local-opened .patient-info-bar .dv-chrome-end {
+  display: none;
+}
+
+body.dv-phone.local-opened .patient-info-toolbar {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  gap: 2px;
+  justify-content: space-between;
+}
+
+/* Every tool of the row as wide as the others: the groups that hold them take a share by how many they hold. */
+body.dv-phone.local-opened .viewer-toolbar-actions,
+body.dv-phone.local-opened #btn-tool-mode-group,
+body.dv-phone.local-opened #btn-tool-mode-group > .btn-group {
+  flex: 5 1 0;
+  gap: 2px;
+  min-width: 0;
+}
+
+body.dv-phone.local-opened #btn-tool-mode-group > .btn-group,
+body.dv-phone.local-opened #btn-tool-mode-group > .btn {
+  flex: 1 1 0;
+}
+
+body.dv-phone.local-opened #btn-tool-mode-group {
+  justify-content: space-between;
+  border: 0;
+  overflow: visible;
+}
+
+body.dv-phone.local-opened .patient-info-bar .btn-sm {
+  min-height: var(--tb-h);
+  min-width: 40px;
+}
+
+body.dv-phone.local-opened #btn-tool-mode-group .btn,
+body.dv-phone.local-opened #btn-layout-select > .btn,
+body.dv-phone.local-opened #btn-toolbar-more {
+  flex: 1 1 0;
+  min-width: 40px;
+  min-height: var(--tb-h);
+  padding: 0 4px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-light);
+  -webkit-tap-highlight-color: transparent;
+}
+
+body.dv-phone.local-opened #btn-tool-mode-group .btn.active {
+  background: color-mix(in srgb, var(--primary-color) 30%, transparent);
+  color: #fff;
+}
+
+body.dv-phone.local-opened #btn-tool-mode-group .btn .measure-icon {
+  width: 21px;
+  height: 21px;
+}
+
+/* A tool's chevron is not on the row: a tap on the tool in use opens its settings (PhoneLayout.TOOL_PANELS). A notch at
+   its corner says so. */
+body.dv-phone.local-opened .patient-info-bar .tool-panel-toggle:not([data-tb-over] *) {
+  display: none;
+}
+
+body.dv-phone.local-opened :is(#btn-tool-window, #btn-tool-zoom, #btn-tool-measure).active:not([data-tb-over] *) {
+  position: relative;
+}
+
+body.dv-phone.local-opened :is(#btn-tool-window, #btn-tool-zoom, #btn-tool-measure).active:not([data-tb-over] *)::after {
+  content: "";
+  position: absolute;
+  top: 5px;
+  right: 6px;
+  border-bottom: 5px solid currentColor;
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  opacity: 0.8;
+}
+
+body.dv-phone.local-opened #btn-layout-select {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 40px;
+  padding: 0;
+  border: 0;
+}
+
+body.dv-phone.local-opened #btn-layout-select:not([data-tb-over]) .caret {
+  display: none;
+}
+
+body.dv-phone.local-opened #toolbar-more:not([hidden]) {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 40px;
+}
+
+/* While ToolbarOverflow measures the row: natural widths, nothing stretched. */
+body.dv-phone.local-opened .patient-info-bar[data-tb-measure] * {
+  flex-grow: 0 !important;
+}
+
+body.dv-phone.local-opened .patient-info-bar[data-tb-measure] .patient-info-toolbar {
+  flex: 0 0 auto;
+}
+
+/* More tools: a sheet over the images, from the row upwards, as wide as the screen. Its entries are positioned over it
+   as on the desktop (ToolbarOverflow), measured from its top. */
+body.dv-phone.local-opened #toolbar-more-panel {
+  top: auto;
+  bottom: 100%;
+  left: 0;
+  right: 0;
+  width: auto;
+  border: 1px solid var(--border-color);
+  border-bottom: 0;
+  border-radius: 14px 14px 0 0;
+  background: var(--dv-phone-sheet-bg);
+  box-shadow: 0 -10px 28px rgba(0, 0, 0, 0.5);
+}
+
+body.dv-phone.local-opened .patient-info-bar[data-tb-more-open] [data-tb-over] {
+  top: calc(var(--tb-at, 0px) - var(--tb-more-scroll, 0px) - var(--tb-more-height, 0px));
+  left: max(10px, calc(var(--dv-safe-left) + 6px));
+  right: calc(max(10px, calc(var(--dv-safe-right) + 6px)) + var(--tb-more-bar, 0px));
+  width: auto;
+}
+
+body.dv-phone.local-opened .patient-info-bar :is([data-tb-over] .btn, .btn[data-tb-over]) {
+  min-height: 44px;
+  border-color: transparent;
+  border-radius: 10px;
+  font-size: 16px;
+}
+
+body.dv-phone.local-opened .patient-info-bar :is([data-tb-over] .btn, .btn[data-tb-over]):not(.active, :disabled) {
+  background: #262d37;
+}
+
+body.dv-phone.local-opened .patient-info-bar [data-tb-over] .glyphicon {
+  margin-right: 4px;
+}
+
+/* The Link settings: over the images too. */
+body.dv-phone.local-opened .link-tool-settings {
+  top: auto;
+  bottom: 100%;
+  left: 0;
+  right: 0;
+  min-width: 0;
+  max-height: calc(100cqh - var(--dv-top-h) - var(--dv-phone-bar-h) - 8px);
+  overflow-y: auto;
+  padding: 12px max(16px, var(--dv-safe-left));
+  border: 1px solid var(--border-color);
+  border-bottom: 0;
+  border-radius: 14px 14px 0 0;
+  background: var(--dv-phone-sheet-bg);
+}
+
+body.dv-phone .link-tool-checkbox {
+  min-height: 40px;
+  font-size: 16px;
+}
+
+/* A tool's settings (W/L, zoom, measuring tools, MPR / 3D): a sheet above the rows, the images still seen above it. */
+body.dv-phone.local-opened .viewer-tool-settings {
+  position: fixed;
+  top: auto;
+  bottom: calc(var(--dv-phone-bar-h) + var(--dv-status-h));
+  left: 0;
+  right: 0;
+  z-index: 1037;
+  max-height: min(58cqh, calc(100cqh - var(--dv-top-h) - var(--dv-phone-bar-h) - var(--dv-status-h) - 24px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 12px max(14px, var(--dv-safe-right)) 14px max(14px, var(--dv-safe-left));
+  border: 1px solid var(--border-color);
+  border-bottom: 0;
+  border-radius: 14px 14px 0 0;
+  background: var(--dv-phone-sheet-bg);
+  box-shadow: 0 -10px 28px rgba(0, 0, 0, 0.5);
+}
+
+body.dv-phone .viewer-tool-panel {
+  flex-wrap: wrap;
+  font-size: 15px;
+}
+
+body.dv-phone .viewer-tool-panel label {
+  white-space: normal;
+}
+
+/* Each control of a tool's settings on a row of its own, its slider as wide as the sheet. */
+body.dv-phone #windowlevel-tool-panel > div:not(.btn-group),
+body.dv-phone #zoom-tool-panel > div,
+body.dv-phone #mpr-slab-section > div {
+  flex: 1 1 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+
+body.dv-phone #windowlevel-tool-panel input[type="range"],
+body.dv-phone #zoom-tool-panel input[type="range"],
+body.dv-phone #mpr-slab-section input[type="range"] {
+  flex: 1 1 160px;
+  width: auto;
+}
+
+/* A finger's tap leaves no focus ring; a keyboard's still has one. */
+body.dv-phone .btn:focus:not(:focus-visible),
+body.dv-phone .dv-phone-btn:focus:not(:focus-visible) {
+  outline: none;
+  box-shadow: none;
+}
+
+body.dv-phone .viewer-tool-panel input[type="range"] {
+  max-width: none;
+  min-height: 32px;
+}
+
+body.dv-phone .viewer-tool-settings .btn-xs {
+  min-height: 40px;
+  padding: 8px 12px;
+  font-size: 15px;
+}
+
+body.dv-phone .measure-tool-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+body.dv-phone .measure-tool-grid kbd,
+body.dv-phone .measure-help kbd {
+  display: none;
+}
+
+/* ---- On its side: the tools are a column at the right, which leaves the images more of the height ---- */
+
+body.dv-phone.dv-phone-land.local-opened {
+  --dv-phone-col: calc(48px + var(--dv-safe-right));
+  --dv-phone-bar-h: 0px;
+}
+
+body.dv-phone.dv-phone-land.local-opened .viewer-shell,
+body.dv-phone.dv-phone-land.local-opened .viewer-shell.no-sidebar {
+  height: calc(100% - var(--dv-top-h) - var(--dv-status-h));
+  padding-right: var(--dv-phone-col);
+}
+
+body.dv-phone.dv-phone-land.local-opened #patient-info-bar {
+  top: var(--dv-top-h);
+  left: auto;
+  width: var(--dv-phone-col);
+  height: auto;
+  flex-direction: column;
+  padding: 2px var(--dv-safe-right) max(2px, var(--dv-safe-bottom)) 2px;
+  border-top: 0;
+  border-left: 1px solid var(--border-color);
+}
+
+body.dv-phone.dv-phone-land.local-opened :is(.patient-info-toolbar, .viewer-toolbar-actions, #btn-tool-mode-group, #btn-tool-mode-group > .btn-group) {
+  flex-direction: column;
+  width: 100%;
+}
+
+body.dv-phone.dv-phone-land.local-opened :is(#btn-tool-mode-group .btn, #btn-layout-select > .btn, #btn-toolbar-more) {
+  width: 100%;
+  max-height: 52px;
+  min-height: 40px;
+}
+
+body.dv-phone.dv-phone-land.local-opened :is(#btn-layout-select, #toolbar-more:not([hidden])) {
+  width: 100%;
+}
+
+body.dv-phone.dv-phone-land.local-opened .viewer-statusbar {
+  bottom: 0;
+  right: var(--dv-phone-col);
+  padding-bottom: 0;
+}
+
+/* More tools and the Link settings: to the left of the column, as high as it. */
+body.dv-phone.dv-phone-land.local-opened #toolbar-more-panel,
+body.dv-phone.dv-phone-land.local-opened .link-tool-settings {
+  top: 0;
+  bottom: auto;
+  left: auto;
+  right: 100%;
+  width: min(330px, 60cqw);
+  border: 1px solid var(--border-color);
+  border-right: 0;
+  border-radius: 14px 0 0 14px;
+  box-shadow: -10px 0 28px rgba(0, 0, 0, 0.5);
+}
+
+body.dv-phone.dv-phone-land.local-opened .link-tool-settings {
+  max-height: 100%;
+}
+
+body.dv-phone.dv-phone-land.local-opened .patient-info-bar[data-tb-more-open] [data-tb-over] {
+  top: calc(var(--tb-at, 0px) - var(--tb-more-scroll, 0px));
+  left: auto;
+  right: calc(100% + 10px + var(--tb-more-bar, 0px));
+  width: calc(min(330px, 60cqw) - 20px - var(--tb-more-bar, 0px));
+}
+
+/* A tool's settings: a sheet at the right, beside the column. */
+body.dv-phone.dv-phone-land.local-opened .viewer-tool-settings {
+  top: calc(var(--dv-top-h) + 4px);
+  bottom: calc(var(--dv-status-h) + 4px);
+  left: auto;
+  right: var(--dv-phone-col);
+  width: min(380px, 60cqw);
+  max-height: none;
+  border: 1px solid var(--border-color);
+  border-right: 0;
+  border-radius: 14px 0 0 14px;
+  box-shadow: -10px 0 28px rgba(0, 0, 0, 0.5);
+}
+
+/* Menus: a sheet at the right, not the whole width. */
+body.dv-phone.dv-phone-land .dropdown-menu,
+body.dv-phone.dv-phone-land .vp-ctx-menu,
+body.dv-phone.dv-phone-land .kis-menu {
+  left: auto !important;
+  width: min(400px, calc(100% - 16px));
+}
+
+body.dv-phone.dv-phone-land.local-opened .dropdown-menu {
+  right: calc(var(--dv-phone-col) + 8px) !important;
+  bottom: calc(var(--dv-status-h) + 8px) !important;
+  max-height: calc(100cqh - var(--dv-top-h) - var(--dv-status-h) - 16px) !important;
+}
+
+body.dv-phone.dv-phone-land .dv-phone-top .dropdown-menu {
+  right: max(8px, var(--dv-safe-right)) !important;
+}
+
+/* ---- The status row: thin, above the tools; what doesn't fit scrolls sideways ---- */
+
+body.dv-phone.local-opened .viewer-statusbar {
+  bottom: var(--dv-phone-bar-h);
+  height: var(--dv-status-h);
+  padding: 0 max(8px, var(--dv-safe-right)) 0 max(8px, var(--dv-safe-left));
+  gap: 8px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+  font-size: 11px;
+}
+
+body.dv-phone.local-opened .viewer-statusbar::-webkit-scrollbar {
+  display: none;
+}
+
+body.dv-phone.local-opened .viewer-statusbar .status-right {
+  flex: 0 0 auto;
+  justify-content: flex-start;
+}
+
+body.dv-phone.local-opened .viewer-statusbar .status-text {
+  max-width: none;
+}
+
+body.dv-phone.local-opened .viewer-statusbar .label {
+  font-size: 10px;
+  padding: 2px 6px;
+}
+
+body.dv-phone.local-opened .viewer-statusbar .status-slot .btn {
+  padding-top: 0;
+  padding-bottom: 0;
+  font-size: 12px;
+}
+
+body.dv-phone.local-opened #arrival-details {
+  position: fixed;
+  bottom: calc(var(--dv-phone-bar-h) + var(--dv-status-h) + 6px);
+  left: max(8px, var(--dv-safe-left));
+  right: max(8px, var(--dv-safe-right));
+  width: auto;
+  max-width: none;
+}
+
+/* ---- Menus and dropdowns: sheets within the screen, 44 px rows ---- */
+
+body.dv-phone .dropdown-menu {
+  position: fixed !important;
+  top: auto !important;
+  bottom: calc(var(--dv-phone-bar-h, 0px) + var(--dv-status-h) + 8px) !important;
+  left: max(8px, var(--dv-safe-left)) !important;
+  right: max(8px, var(--dv-safe-right)) !important;
+  z-index: 1050;
+  min-width: 0;
+  max-height: calc(100cqh - var(--dv-top-h) - var(--dv-phone-bar-h, 0px) - var(--dv-status-h) - 16px) !important;
+  margin: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px 0;
+  border-radius: 14px;
+  background: var(--dv-phone-sheet-bg);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6);
+  font-size: 16px;
+}
+
+body.dv-phone .dv-phone-top .dropdown-menu,
+body.dv-phone > .navbar .dropdown-menu {
+  top: calc(var(--dv-top-h) + 4px) !important;
+  bottom: auto !important;
+}
+
+body.dv-phone .dropdown-menu > li > a {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 10px 18px;
+  white-space: normal;
+}
+
+body.dv-phone .dropdown-menu .dropdown-header {
+  padding: 10px 18px 4px;
+  font-size: 13px;
+}
+
+/* The pane's menu and its submenus (src/viewer/viewport-context-menu.js), the key images' menu: one sheet at the bottom;
+   a submenu opens in its place, with a row back. */
+body.dv-phone .vp-ctx-menu,
+body.dv-phone .kis-menu {
+  left: max(8px, var(--dv-safe-left)) !important;
+  right: max(8px, var(--dv-safe-right)) !important;
+  top: auto !important;
+  bottom: max(8px, var(--dv-safe-bottom)) !important;
+  min-width: 0;
+  max-height: calc(100cqh - var(--dv-top-h) - 16px - var(--dv-safe-bottom));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px 0;
+  border-radius: 14px;
+  background: var(--dv-phone-sheet-bg);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6);
+  font-size: 16px;
+}
+
+body.dv-phone .vp-ctx-menu:focus {
+  outline: none;
+}
+
+body.dv-phone .vp-ctx-item {
+  min-height: 44px;
+  padding: 0 16px 0 12px;
+  gap: 12px;
+}
+
+body.dv-phone .vp-ctx-item > .vp-ctx-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* No keyboard: the keys of an entry say nothing. */
+body.dv-phone .vp-ctx-item > .vp-ctx-key:not(.glyphicon) {
+  display: none;
+}
+
+/* A submenu's sheet is the one seen: the menus it came from wait under it. */
+body.dv-phone .vp-ctx-menu:has(~ .vp-ctx-submenu) {
+  visibility: hidden;
+}
+
+body.dv-phone .vp-ctx-item:focus:not(:focus-visible) {
+  background: none;
+  color: inherit;
+}
+
+body.dv-phone .vp-ctx-back {
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border-color);
+  font-weight: 600;
+}
+
+body.dv-phone .vp-ctx-back > .vp-ctx-mark {
+  color: var(--primary-color);
+}
+
+body.dv-phone .kis-menu button {
+  min-height: 44px;
+  width: 100%;
+  font-size: 16px;
+}
+
+/* ---- Dialogs: within the screen, their body scrolls ---- */
+
+body.dv-phone .modal-dialog {
+  width: auto !important;
+  max-width: none !important;
+  margin: calc(8px + var(--dv-safe-top)) max(8px, var(--dv-safe-right)) calc(8px + var(--dv-safe-bottom)) max(8px, var(--dv-safe-left)) !important;
+}
+
+body.dv-phone .modal-content {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100cqh - 16px - var(--dv-safe-top) - var(--dv-safe-bottom));
+  overflow: hidden;
+  border-radius: 14px;
+}
+
+body.dv-phone .modal-header,
+body.dv-phone .modal-footer {
+  flex: none;
+}
+
+body.dv-phone .modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+body.dv-phone .modal-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+body.dv-phone .modal-footer .btn {
+  min-height: 44px;
+  margin: 0 !important;
+}
+
+body.dv-phone .modal-header .close {
+  min-width: 44px;
+  min-height: 44px;
+  margin: -12px -12px -12px 0;
+  font-size: 28px;
+}
+
+body.dv-phone #instance-metadata-json,
+body.dv-phone .histogram-canvas-wrap canvas {
+  max-height: none;
+}
+
+body.dv-phone dialog {
+  max-width: calc(100% - 16px);
+  max-height: calc(100% - 16px);
+  overflow: auto;
+}
+
+/* ---- A host's panels: each a sheet over the whole viewer, opened from the menu, with a button that closes it ---- */
+
+body.dv-phone.local-opened .dv-panels {
+  position: fixed;
+  inset: var(--dv-top-h) 0 0 0;
+  z-index: 1045;
+  display: none;
+  width: auto !important;
+  height: auto !important;
+  max-width: none;
+  max-height: none;
+  padding: 0 var(--dv-safe-right) var(--dv-safe-bottom) var(--dv-safe-left);
+  border: 0;
+  background: var(--card-bg);
+}
+
+body.dv-phone.local-opened .dv-panels:not([hidden]):has(> .dv-panel[data-dv-phone-open]) {
+  display: flex;
+  flex-direction: column;
+}
+
+body.dv-phone.local-opened .dv-panel:not([data-dv-phone-open]),
+body.dv-phone.local-opened .dv-panel-grip {
+  display: none;
+}
+
+body.dv-phone.local-opened .dv-panel-title {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 4px 0 14px;
+  color: var(--text-light);
+  font-size: 16px;
+}
+
+body.dv-phone.local-opened .dv-panel-title-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+body.dv-phone.local-opened .dv-panel-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-light);
+  font-size: 26px;
+  line-height: 1;
+}
+
+/* ---- Fields: 16 px text on a finger's screen, or Safari zooms the page in on them ---- */
+
+@media (pointer: coarse) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+}

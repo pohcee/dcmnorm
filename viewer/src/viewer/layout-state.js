@@ -463,8 +463,215 @@ class LayoutState {
   }
 }
 
-if (typeof module !== "undefined" && module.exports) module.exports = { LayoutState };
+/**
+ * PhoneLayout - the viewer on a phone (docs/viewer.md "On a phone"). A phone is a coarse pointer (a finger) with the
+ * viewer's element narrow (PHONE_WIDTH), or low (PHONE_HEIGHT) and no wider than a phone on its side (PHONE_SIDE): of
+ * the element, not of the window, as a host may mount it small. A mouse never makes one, however small the element. The
+ * viewer's element then has the class dv-phone (dv-phone-land when it is wider than high), which app/css/phone.css lays
+ * out: one row at the top, the images, the
+ * status row and the tools' row at the bottom; the series list an overlay.
+ *
+ * Once a study is open the patient's details, Save and what else the top bar has are moved (the same elements, with their
+ * handlers and ids) into the top row and its menu, and back when the viewer is no phone any more: turning the phone, or
+ * a window made larger, changes the layout live, with nothing of the study, its panes or its marks lost. The overlays
+ * (series list, the patient's details, the menu) are the classes dv-series-open, dv-details-open and dv-sheet-open.
+ * One per mount: start() with the session's shell (open-shell.js), stop() with it. DV.isPhone() says whether the viewer
+ * is one now.
+ */
+class PhoneLayout {
+  static PHONE_WIDTH = 700;
+  static PHONE_HEIGHT = 480;
+  // The widest phone on its side is about 930 px; a low viewer wider than this is a tablet's or a screen's strip.
+  static PHONE_SIDE = 1000;
+  // What moves where: [element id, slot id].
+  static MOVES = [
+    ["patient-info-meta", "dv-phone-name"],
+    ["dv-save-note", "dv-phone-save"],
+    ["dv-save-group", "dv-phone-save"],
+    ["local-topbar-notice", "dv-phone-sheet-items"],
+    ["local-help-link", "dv-phone-sheet-items"],
+    ["local-btn-open", "dv-phone-sheet-items"],
+  ];
+  // A tap on the tool that is in use already opens its settings (its chevron is not on a phone's row).
+  static TOOL_PANELS = { "btn-tool-window": "btn-tool-window-toggle", "btn-tool-zoom": "btn-tool-zoom-toggle", "btn-tool-measure": "btn-tool-measure-toggle" };
+  // What, chosen in the series list, is what the reader wanted from it.
+  static CHOSEN = ".thumb-item, .fm-open, .kis-tile";
+  static OVERLAYS = ["dv-series-open", "dv-details-open", "dv-sheet-open"];
+
+  // Pure, for node tests.
+  static isPhone({ width, height, coarse }) {
+    return !!coarse && width > 0 && height > 0 && (width <= PhoneLayout.PHONE_WIDTH || (height <= PhoneLayout.PHONE_HEIGHT && width <= PhoneLayout.PHONE_SIDE));
+  }
+
+  constructor({ root, win = window }) {
+    this.root = root;
+    this.win = win;
+    this.phone = false;
+    this.moved = false;
+    this.coarse = win.matchMedia ? win.matchMedia("(pointer: coarse)") : null;
+    this._apply = () => this.apply();
+    this._resize = new win.ResizeObserver(this._apply);
+    this._resize.observe(root);
+    // The markup made anew (another study of the session), and "local-opened" (a study is open).
+    this._mutations = new win.MutationObserver(this._apply);
+    this._mutations.observe(root, { childList: true, attributes: true, attributeFilter: ["class"] });
+    if (this.coarse && this.coarse.addEventListener) this.coarse.addEventListener("change", this._apply);
+    this._onClick = (event) => this._click(event);
+    this._onKey = (event) => this._key(event);
+    root.addEventListener("click", this._onClick, true);
+    root.addEventListener("keydown", this._onKey);
+    this.apply();
+  }
+
+  stop() {
+    this._resize.disconnect();
+    this._mutations.disconnect();
+    if (this.coarse && this.coarse.removeEventListener) this.coarse.removeEventListener("change", this._apply);
+    this.root.removeEventListener("click", this._onClick, true);
+    this.root.removeEventListener("keydown", this._onKey);
+    this._place(false);
+    this.root.classList.remove("dv-phone", "dv-phone-land", ...PhoneLayout.OVERLAYS);
+  }
+
+  apply() {
+    const { root } = this;
+    if (!root.isConnected) return PhoneLayout.stop(this); // the viewer was closed
+    const width = root.clientWidth;
+    const height = root.clientHeight;
+    if (!width || !height) return; // not laid out: the observer comes again
+    const phone = PhoneLayout.isPhone({ width, height, coarse: this.coarse && this.coarse.matches });
+    const changed = phone !== this.phone;
+    this.phone = phone;
+    root.classList.toggle("dv-phone", phone);
+    root.classList.toggle("dv-phone-land", phone && width > height);
+    this._place(phone && root.classList.contains("local-opened"));
+    if (!phone) this.close();
+    if (changed && DV.toolbarOverflow) DV.toolbarOverflow.layout();
+  }
+
+  // The elements in their phone places (on) or back where they were.
+  _place(on) {
+    const { root } = this;
+    const slotOf = (id) => root.querySelector(`#${id}`);
+    for (const [id, slot] of PhoneLayout.MOVES) {
+      const el = root.querySelector(`#${id}`);
+      const to = slotOf(slot);
+      if (!el || !to) continue;
+      if (on && el.parentNode !== to) {
+        el._dvHome = { parent: el.parentNode, next: el.nextSibling };
+        to.append(el);
+      } else if (!on && el.parentNode === to && el._dvHome) {
+        const { parent, next } = el._dvHome;
+        if (parent.isConnected) parent.insertBefore(el, next && next.parentNode === parent ? next : null);
+        el._dvHome = null;
+      }
+    }
+    this.moved = on;
+  }
+
+  isOpen(overlay) {
+    return this.root.classList.contains(overlay);
+  }
+
+  // One overlay at a time; null: none.
+  open(overlay) {
+    const { root } = this;
+    for (const name of PhoneLayout.OVERLAYS) root.classList.toggle(name, name === overlay);
+    const scrim = root.querySelector("#dv-phone-scrim");
+    if (scrim) scrim.hidden = !overlay;
+    const sheet = root.querySelector("#dv-phone-sheet");
+    if (sheet) sheet.hidden = overlay !== "dv-sheet-open";
+    const details = root.querySelector("#dv-phone-details");
+    if (details) {
+      details.hidden = overlay !== "dv-details-open";
+      if (!details.hidden) this._details(details);
+    }
+    const expanded = { "dv-phone-series": "dv-series-open", "dv-phone-name": "dv-details-open", "dv-phone-more": "dv-sheet-open" };
+    for (const [id, name] of Object.entries(expanded)) {
+      const el = root.querySelector(`#${id}`);
+      if (el) el.setAttribute("aria-expanded", String(overlay === name));
+    }
+  }
+
+  close() {
+    if (PhoneLayout.OVERLAYS.some((name) => this.isOpen(name))) this.open(null);
+  }
+
+  toggle(overlay) {
+    this.open(this.isOpen(overlay) ? null : overlay);
+  }
+
+  // Every field of the patient line, each on a row of its own: their text, which renderStudyMeta wrote.
+  _details(box) {
+    const doc = box.ownerDocument;
+    box.textContent = "";
+    for (const item of this.root.querySelectorAll("#patient-info-meta .meta-item")) {
+      const row = box.appendChild(doc.createElement("div"));
+      row.className = "dv-phone-detail";
+      const label = row.appendChild(doc.createElement("span"));
+      label.className = "dv-phone-detail-label";
+      label.textContent = (item.querySelector(".meta-label") || {}).textContent || "";
+      const value = row.appendChild(doc.createElement("span"));
+      value.className = "dv-phone-detail-value";
+      value.dir = "auto";
+      value.textContent = (item.querySelector(".meta-value") || {}).textContent || "";
+    }
+  }
+
+  _click(event) {
+    if (!this.phone) return;
+    const target = event.target;
+    if (!target || !target.closest) return;
+    const on = (selector) => target.closest(selector);
+    if (on("#dv-phone-series")) return this.toggle("dv-series-open");
+    if (on("#dv-phone-more")) return this.toggle("dv-sheet-open");
+    if (on("#dv-phone-name")) return this.toggle("dv-details-open");
+    if (on("#dv-phone-scrim")) return this.close();
+    // A choice in the menu, or of the series list, is made; then the overlay goes (after the choice's own handlers).
+    const done = () => this.win.setTimeout(() => this.close(), 0);
+    if (on("#dv-phone-sheet a, #dv-phone-sheet button")) return done();
+    if (this.isOpen("dv-series-open") && on(".viewer-card-series") && on(PhoneLayout.CHOSEN) && !on("button:not(.fm-open), .try-again, .dropdown-menu")) return done();
+    if (this.isOpen("dv-details-open")) this.close();
+    const tool = on(Object.keys(PhoneLayout.TOOL_PANELS).map((id) => `#${id}`).join(", "));
+    if (tool && tool.classList.contains("active") && !tool.closest("[data-tb-over]")) {
+      const toggle = this.root.querySelector(`#${PhoneLayout.TOOL_PANELS[tool.id]}`);
+      if (!toggle) return;
+      event.preventDefault();
+      event.stopPropagation();
+      toggle.click();
+    }
+  }
+
+  _key(event) {
+    if (!this.phone) return;
+    if (event.key === "Escape" && PhoneLayout.OVERLAYS.some((name) => this.isOpen(name))) {
+      this.close();
+      event.stopPropagation();
+    } else if ((event.key === "Enter" || event.key === " ") && event.target.id === "dv-phone-name") {
+      event.preventDefault();
+      this.toggle("dv-details-open");
+    }
+  }
+}
+
+let phoneLayout = null;
+// The viewer's element is laid out as a phone now.
+const isPhone = () => !!DV.root && DV.root.classList.contains("dv-phone");
+PhoneLayout.start = ({ root = DV.root, win = window } = {}) => {
+  if (phoneLayout) phoneLayout.stop();
+  phoneLayout = root && typeof win.ResizeObserver === "function" ? new PhoneLayout({ root, win }) : null;
+  return phoneLayout;
+};
+// mine: only that one.
+PhoneLayout.stop = (mine) => {
+  if (mine && mine !== phoneLayout) return mine.stop();
+  if (phoneLayout) phoneLayout.stop();
+  phoneLayout = null;
+};
+PhoneLayout.current = () => phoneLayout;
+
+if (typeof module !== "undefined" && module.exports) module.exports = { LayoutState, PhoneLayout };
 
 // What other files use.
-Object.assign(DV, { LayoutState });
+Object.assign(DV, { LayoutState, PhoneLayout, isPhone });
 })((globalThis.DV = globalThis.DV || {}));
