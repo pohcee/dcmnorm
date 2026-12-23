@@ -7,8 +7,17 @@
 // browser's load event doesn't wait for the viewer's scripts, which are loaded before their elements are on the page.
 // With a waitUntil of the test's own they don't wait.
 // DV_UITEST_CPU_THROTTLE (below) slows the pages' CPU down.
+// WebKit (DV_UITEST_WEBKIT) says two things of its own that are allowed there (WEBKIT_SAYS): a refused inline style
+// for every <select> a script makes under a policy without 'unsafe-inline' (its own inner style: nothing of the
+// viewer's sets one; jQuery's and Sizzle's start-up checks make two), and a failed load of the module-worker check's
+// blob, which src/start.js revokes at once. Chromium says neither, so a style attribute of the viewer's still fails there.
 const path = require("node:path");
 const { test: base, expect } = require("@playwright/test");
+
+const WEBKIT_SAYS = [
+  /^Refused to apply a stylesheet because its hash, its nonce, or 'unsafe-inline' does not appear in the style-src directive/,
+  /^Failed to load resource \(blob:/,
+];
 
 // In the page: whether the viewer's own page is there, for who may start it too (DV_AUTOSTART).
 function ownPageIsThere() {
@@ -52,10 +61,10 @@ const test = base.extend({
     await use(page);
   },
   consoleErrors: [
-    async ({ context }, use, testInfo) => {
+    async ({ context, browserName }, use, testInfo) => {
       const origin = new URL(process.env.DV_UITEST_WEB).origin;
       const errors = [];
-      const allowed = [];
+      const allowed = browserName === "webkit" ? WEBKIT_SAYS.slice() : [];
       const outside = [];
       const watch = (page) => {
         page.on("console", (msg) => {

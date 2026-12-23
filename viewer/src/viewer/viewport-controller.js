@@ -1512,6 +1512,7 @@ class ViewportController {
     if (this._tileLayer) this._tileLayer.dispose(); // the layer both drew with
     this._tileLayer = null;
     if (this.measureOverlay) this.measureOverlay.destroy();
+    if (this._touchInput) this._touchInput.destroy();
     $(this.win).off(this._eventNamespace);
     if (this.orientationCube) this.orientationCube.destroy();
     this.$root.remove();
@@ -7615,6 +7616,85 @@ class ViewportController {
       pendingProbePoint = null;
       this._hidePixelProbe();
     });
+
+    // Fingers (src/viewer/touch-input.js): one is the tool, as the left button; two zoom and pan (touchPinch below).
+    if (DV.TouchInput) this._touchInput = new DV.TouchInput(this);
+  }
+
+  // ---- Touch (src/viewer/touch-input.js) ----
+
+  // A one-finger drag that is not the mouse's on what is pressed (`target`), or null: "mpr-depth" in an MPR plane
+  // with Rotate (the drag scrolls through the planes, as the wheel does; the orientation cube still rotates), "slide-pan"
+  // on a slide with a tool that does nothing there.
+  touchDragKind(target) {
+    if (target && target.closest && target.closest(".viewport-orientation-cube")) return null;
+    if (this.isMeasureToolMode()) return null;
+    const mode = this.viewerToolMode;
+    const slide = this.slideViewport && this.slideViewport.active ? this.slideViewport : null;
+    if (slide) return mode === "pan" || mode === "zoom" || (mode === "window" && slide.monochrome) ? null : "slide-pan";
+    if (this.mprController.active && !this._isVolumeRendering() && mode === "mpr-rotate") return "mpr-depth";
+    return null;
+  }
+
+  // The px of a finger's drag for one step through the planes, as a Scroll drag's through the images.
+  get touchScrollStepPx() {
+    return SCROLL_DRAG_PIXELS_PER_STEP;
+  }
+
+  // One plane on (direction 1) or back (-1), as one notch of the wheel.
+  touchDepthStep(direction) {
+    if (!this.mprController.active) return;
+    this.mprController.handleWheel(direction);
+    this._notifyLinkInteraction("mpr-scroll");
+  }
+
+  // Two fingers moved from `from` to `to` ({mid: {x, y} of the window, dist: px apart}): the view zooms by to.dist /
+  // from.dist about the fingers' middle and follows it, so that what was under the middle stays under it.
+  touchPinch(from, to) {
+    const ratio = from.dist > 0 && to.dist > 0 ? to.dist / from.dist : 1;
+    const a = { clientX: from.mid.x, clientY: from.mid.y };
+    const b = { clientX: to.mid.x, clientY: to.mid.y };
+    const slide = this.slideViewport && this.slideViewport.active ? this.slideViewport : null;
+    if (slide) {
+      slide.touchPinch(a, b, ratio);
+      return;
+    }
+    const p = DV.ownPoint(a, this.doc);
+    const q = DV.ownPoint(b, this.doc);
+    const isVolume = this._isVolumeRendering();
+    if (!isVolume && !this.isImageSelectionActive() && !this.mprController.active) return;
+    const node = this.$root.find(".viewport-area")[0];
+    const rect = node ? DV.ownRect(node) : null;
+    if (!rect || !(rect.width > 0)) return;
+    const centre = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    if (isVolume) {
+      this.mprController.panVolume(q.x - p.x, q.y - p.y);
+      if (ratio !== 1) this.mprController.zoomVolumeBy(ratio, { x: q.x - centre.x, y: q.y - centre.y });
+      return;
+    }
+    // Images as tiles: each zooms about its own cell's centre.
+    const tiles = this.tileMode && this.tileMode.active ? this.tileMode : null;
+    const cell = tiles ? tiles.cellRects()[tiles.cellAtClient(a.clientX, a.clientY)] : null;
+    if (cell) {
+      centre.x = rect.left + cell.x + cell.w / 2;
+      centre.y = rect.top + cell.y + cell.h / 2;
+    }
+    const st = this.viewerImageState;
+    const zoom = Math.max(this.zoomBounds.min, Math.min(this.zoomBounds.max, st.zoom * ratio));
+    // The point under the middle, from the image's centre at zoom 1: the same before and after.
+    const ux = (p.x - centre.x - st.panX) / st.zoom;
+    const uy = (p.y - centre.y - st.panY) / st.zoom;
+    this.noteReaderView();
+    st.zoom = zoom;
+    st.panX = q.x - centre.x - zoom * ux;
+    st.panY = q.y - centre.y - zoom * uy;
+    this.applyViewerImageState();
+    this._notifyLinkInteraction("zoompan");
+  }
+
+  // The fingers are up: a 3D view is drawn at full quality now.
+  touchPinchEnd() {
+    if (this._isVolumeRendering()) this.mprController.settleVolume();
   }
 }
 

@@ -157,12 +157,18 @@ function paintPanels() {
     const box = panelBox(item.side);
     const el = make(document, "section", "dv-panel");
     el.setAttribute("aria-label", item.title);
-    el.append(make(document, "div", "dv-panel-title", item.title));
+    const title = el.appendChild(make(document, "div", "dv-panel-title"));
+    title.append(make(document, "span", "dv-panel-title-text", item.title));
+    const panel = { el, box, mounted: false, opener: phoneOpener(el, item.title) };
+    // On a phone the panel is a sheet over the whole viewer, opened from the menu (app/css/phone.css): this closes it.
+    const close = title.appendChild(make(document, "button", "dv-panel-close", "\u00d7"));
+    close.type = "button";
+    close.setAttribute("aria-label", `Close ${item.title}`);
+    close.addEventListener("click", () => openOnPhone(el, false));
     // A shadow root: neither the viewer's styles nor the page's reach what the extension puts there, and its own don't
     // get out. Open, so that the viewer sees which keys are typed in a field of it.
     const body = el.appendChild(make(document, "div", "dv-panel-body"));
     const place = body.attachShadow({ mode: "open" }).appendChild(make(document, "div"));
-    const panel = { el, box, mounted: false };
     session.panels.set(item, panel);
     box.lastElementChild.before(el);
     sizeBox(box);
@@ -170,6 +176,25 @@ function paintPanels() {
     if (!session) return; // it closed the viewer
     panel.mounted = ok;
   }
+}
+
+// The menu's button that opens `el` on a phone (#dv-phone-panels, src/shell/markup.js), or null without that menu.
+function phoneOpener(el, title) {
+  const list = DV.root.querySelector("#dv-phone-panels");
+  if (!list) return null;
+  const button = list.appendChild(make(document, "button", "dv-phone-panel-open"));
+  button.type = "button";
+  const icon = button.appendChild(make(document, "span", "glyphicon glyphicon-modal-window"));
+  icon.setAttribute("aria-hidden", "true");
+  button.append(make(document, "span", "", title));
+  button.addEventListener("click", () => openOnPhone(el, true));
+  return button;
+}
+
+// A panel open over the viewer on a phone, or not; one at a time.
+function openOnPhone(el, open) {
+  if (open) for (const other of DV.root.querySelectorAll(".dv-panel[data-dv-phone-open]")) other.removeAttribute("data-dv-phone-open");
+  el.toggleAttribute("data-dv-phone-open", open);
 }
 
 function sizeBox(box) {
@@ -192,6 +217,7 @@ function removePanel(item) {
     }
   }
   panel.el.remove();
+  if (panel.opener) panel.opener.remove();
   sizeBox(panel.box);
 }
 

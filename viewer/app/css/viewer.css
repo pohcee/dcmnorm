@@ -1823,8 +1823,19 @@ body.dv-opening .thumb-progress {
   background: #000;
   overflow: hidden;
   touch-action: none;
+  /* A finger held on a pane is the pane's menu, not the phone's own (callout, text selection). */
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
   flex: 1;
   min-height: 0;
+}
+
+/* A document's text can still be selected and copied. */
+.viewport-area :is(.viewer-sr, .viewer-pdf) {
+  -webkit-touch-callout: default;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 /* Per-tool cursor - data-tool-cursor is kept in sync with the pane's own viewerToolMode by

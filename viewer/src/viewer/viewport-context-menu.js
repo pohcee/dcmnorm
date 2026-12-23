@@ -954,6 +954,11 @@
     return Array.from(menu.querySelectorAll(":scope > .vp-ctx-item:not([aria-disabled='true'])"));
   }
 
+  // The viewer is laid out for a phone (layout-state.js PhoneLayout): only in its own document.
+  function onPhone(doc) {
+    return doc === root.document && typeof DV.isPhone === "function" && DV.isPhone();
+  }
+
   function el(doc, tag, className, text) {
     const node = doc.createElement(tag);
     if (className) node.className = className;
@@ -1035,11 +1040,24 @@
     if (level < 0) return;
     const open = current.subs[level];
     if (open && open.parent === row) {
-      if (focusFirst) { const first = enabledItems(open.menu)[0]; if (first) focusRow(first); }
+      if (focusFirst) focusStart(open.menu);
       return;
     }
     closeSubmenusBelow(level);
     const sub = renderMenu(current.doc, item.items, { submenu: true });
+    // On a phone the submenu is a sheet in the menu's place (app/css/phone.css): its first row goes back.
+    if (onPhone(current.doc)) {
+      const back = el(current.doc, "div", "vp-ctx-item vp-ctx-back");
+      back.tabIndex = -1;
+      back.setAttribute("role", "menuitem");
+      const mark = back.appendChild(el(current.doc, "span", "vp-ctx-mark"));
+      mark.appendChild(el(current.doc, "span", "glyphicon glyphicon-chevron-left"));
+      mark.setAttribute("aria-hidden", "true");
+      back.appendChild(el(current.doc, "span", "vp-ctx-label", item.label));
+      back.setAttribute("aria-label", `Back from ${item.label}`);
+      back._vpItem = { type: "back" };
+      sub.prepend(back);
+    }
     wireMenu(sub);
     DV.layerOf(current.doc).appendChild(sub);
     current.subs.push({ menu: sub, parent: row });
@@ -1050,13 +1068,14 @@
     const w = sub.getBoundingClientRect().width;
     const x = r.right + w + 4 > DV.seenBox(current.doc).right ? r.left - w : r.right;
     DV.placeAt(sub, x, r.top - 3);
-    if (focusFirst) { const first = enabledItems(sub)[0]; if (first) focusRow(first); }
+    if (focusFirst) focusStart(sub);
   }
 
   function activate(row) {
     if (!current || !row || !row._vpItem) return;
     const item = row._vpItem;
     if (item.disabled) return;
+    if (item.type === "back") return closeSubmenusBelow(menuLevel(row.parentNode) - 1, { focusParent: true });
     if (item.type === "submenu") return openSubmenu(row, { focusFirst: true });
     const ctx = current.ctx;
     close();
@@ -1086,6 +1105,8 @@
     // mousemove, not mouseover: the browser sends that one for a mouse at rest too, as soon as something else is under
     // it. On a touch screen it would close the submenu that a tap has just opened.
     menu.addEventListener("mousemove", (event) => {
+      // A phone's menu has no hover: a tap opens a submenu (in the menu's place).
+      if (onPhone(menu.ownerDocument)) return;
       const row = event.target.closest(".vp-ctx-item");
       if (!current || current.hovered === row) return;
       current.hovered = row;
@@ -1203,9 +1224,21 @@
     if (held.content) watch();
     current.cleanup.push(() => win.cancelAnimationFrame(frame));
 
+    focusStart(menu);
+    return true;
+  }
+
+  // The keyboard's place in a menu that opens: its first row; on a phone or a tablet the menu itself, as no row is
+  // chosen by a finger yet (a focused row is drawn chosen).
+  function focusStart(menu) {
+    const doc = menu.ownerDocument;
+    if (onPhone(doc) || (doc === root.document && typeof DV.isTouchLayout === "function" && DV.isTouchLayout())) {
+      menu.tabIndex = -1;
+      menu.focus({ preventScroll: true });
+      return;
+    }
     const first = enabledItems(menu)[0];
     if (first) focusRow(first);
-    return true;
   }
 
   return {

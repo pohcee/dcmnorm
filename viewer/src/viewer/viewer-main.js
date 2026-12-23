@@ -152,9 +152,18 @@ const PATIENT_ROWS = {
   accession: (m) => ["accession", "Accession", m.AccessionNumber],
 };
 
+// The text of a patient field, "" for none: null, undefined, blanks, or the words a missing value becomes when it is
+// turned into text ("undefined", "null").
+function shownValue(value) {
+  if (value == null) return "";
+  const text = String(value).trim();
+  return text === "undefined" || text === "null" ? "" : text;
+}
+
 function renderStudyMeta(metadata) {
   const fields = DV.viewerConfig ? DV.viewerConfig.patientFields() : Object.keys(PATIENT_ROWS);
-  const rows = fields.map((field) => PATIENT_ROWS[field](metadata)).filter(([, , value]) => value);
+  // A field the study has no value for is left out: also one that a host's summary wrote from a missing value.
+  const rows = fields.map((field) => PATIENT_ROWS[field](metadata)).map(([key, label, value]) => [key, label, shownValue(value)]).filter(([, , value]) => value);
 
   // The name's title is everything: the name may truncate and the other fields leave the row when space is short
   // (ToolbarOverflow); the name and the ID always show.
@@ -166,6 +175,8 @@ function renderStudyMeta(metadata) {
     return `<div class='meta-item' data-meta='${key}'><span class='meta-label'>${label}:</span><span class='meta-value' dir='auto' title='${title}'>${safeValue}</span></div>`;
   }).join("");
   $("#patient-info-meta").html(html);
+  const phone = DV.PhoneLayout && DV.PhoneLayout.current();
+  if (phone) phone.detailsChanged();
 }
 
 // Representative render-resolution shim for StudyStore's background prefetch tasks (which
@@ -525,7 +536,11 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
     studyStore,
     onChange: (state) => { if (events) events.emit("layout-changed", state); },
   });
-  viewportGrid.onLayoutChosen = () => { if (mine.live()) hangingController.keepCurrent(); };
+  viewportGrid.onLayoutChosen = () => {
+    if (!mine.live()) return;
+    hangingController.layoutChosen();
+    hangingController.keepCurrent();
+  };
   viewportGrid.onLayoutChanged = () => { if (mine.live()) layoutState.changed(); };
   const windowsReady = surfaceManager.prepare().catch((error) => {
     console.warn("[screens] the other screens are not used:", error && error.message ? error.message : error);
@@ -640,7 +655,7 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
 if (DV.studyViews) {
   DV.studyViews.register({
     name: "the patient line",
-    shows: ["#patient-info-meta"],
+    shows: ["#patient-info-meta", "#dv-phone-details"],
     reread: ({ entry, metadata }) => metadata && entry.studyInstanceUID === getStudyUid() && renderStudyMeta(entry.metadata),
   });
   DV.studyViews.register({

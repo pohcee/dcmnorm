@@ -1,0 +1,328 @@
+/* The viewer on a tablet (docs/viewer.md "On a tablet"): src/viewer/layout-state.js PhoneLayout gives the viewer's
+   element the class dv-touch when a finger is the pointer and the element is larger than a phone's. The desktop's layout
+   stays (the top bar, the tools' row, the series beside several panes, the hanging protocol's layout); what a finger
+   presses is at least 40 px, 44 where that costs nothing, and what is dragged has a wider hold. The series toggle
+   (#dv-side-toggle, first on the tools' row): upright (dv-touch-narrow: narrower than 900 px) the list opens over the
+   images; wider it is the column, which the toggle folds (dv-side-folded). Nothing here applies without dv-touch: a desktop with a mouse, however
+   small, and a phone (dv-phone, app/css/phone.css) are as they were. After phone.css (scripts/build-css.mjs SOURCES). */
+
+body.dv-touch {
+  --dv-safe-top: env(safe-area-inset-top, 0px);
+  --dv-safe-right: env(safe-area-inset-right, 0px);
+  --dv-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --dv-safe-left: env(safe-area-inset-left, 0px);
+  --dv-top-h: calc(70px + var(--dv-safe-top));
+  --dv-status-h: calc(30px + var(--dv-safe-bottom));
+}
+
+/* A host's buttons in the status row (session.statusSlot()): as high as a finger needs. */
+body.dv-touch:has(.status-slot button:not([hidden])) {
+  --dv-status-h: calc(44px + var(--dv-safe-bottom));
+}
+
+body.dv-touch.dv-chrome-compact {
+  --dv-top-h: var(--dv-safe-top);
+}
+
+/* ---- The top bar and the status row: out of the screen's rounded corners and the home indicator ---- */
+
+body.dv-touch > .navbar {
+  padding-top: var(--dv-safe-top);
+  padding-left: var(--dv-safe-left);
+  padding-right: var(--dv-safe-right);
+}
+
+body.dv-touch .local-topbar .btn,
+body.dv-touch .local-topbar .local-help-link {
+  min-height: 40px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+body.dv-touch .local-topbar .btn-group > .btn.dropdown-toggle {
+  min-width: 40px;
+  justify-content: center;
+}
+
+body.dv-touch .viewer-statusbar {
+  padding-bottom: var(--dv-safe-bottom);
+  padding-left: max(10px, var(--dv-safe-left));
+  padding-right: max(10px, var(--dv-safe-right));
+}
+
+body.dv-touch .viewer-statusbar .btn,
+body.dv-touch .viewer-statusbar .status-slot button {
+  min-height: 36px;
+}
+
+/* ---- The tools' row: 44 px targets; ToolbarOverflow measures them as they are ---- */
+
+body.dv-touch #patient-info-bar {
+  --tb-h: 44px;
+  --tb-icon: 18px;
+  --tb-font: 15px;
+}
+
+/* min-width replaces the automatic one, which kept a button from shrinking below its text: flex-shrink does that now,
+   or ToolbarOverflow would measure a squeezed row. */
+body.dv-touch #patient-info-bar .btn-sm {
+  flex-shrink: 0;
+  min-width: 44px;
+  padding-left: 9px;
+  padding-right: 9px;
+}
+
+body.dv-touch #patient-info-bar .tool-segmented .btn-sm {
+  min-height: calc(var(--tb-h) - 2px);
+}
+
+/* A tool's chevron: its own target beside the tool, narrower but a finger's. */
+body.dv-touch #patient-info-bar .btn-sm.tool-panel-toggle {
+  min-width: 40px;
+  padding-left: 8px;
+  padding-right: 8px;
+}
+
+/* More tools: a finger's rows. The steppers share theirs. */
+body.dv-touch #patient-info-bar :is([data-tb-over] .btn, .btn[data-tb-over]) {
+  min-height: 44px;
+}
+
+body.dv-touch #patient-info-bar #btn-nav-group[data-tb-over] > .btn {
+  min-width: 0;
+  padding-left: 0;
+  padding-right: 0;
+}
+
+/* Every menu that drops down: rows a finger can tell apart. */
+body.dv-touch .dropdown-menu > li > a,
+body.dv-touch .dropdown-menu > li > button {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding-top: 8px;
+  padding-bottom: 8px;
+  white-space: normal;
+}
+
+body.dv-touch .dropdown-menu {
+  max-height: calc(100cqh - var(--dv-top-h) - var(--dv-status-h) - 20px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* ---- The series list ---- */
+
+body.dv-touch .viewer-shell {
+  grid-template-columns: 220px minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr);
+}
+
+body.dv-touch .viewer-shell.no-sidebar {
+  grid-template-columns: 0 minmax(0, 1fr);
+}
+
+body.dv-touch .viewer-card-series {
+  grid-row: 3;
+  grid-column: 1;
+}
+
+body.dv-touch .viewer-card-viewport {
+  grid-row: 3;
+  grid-column: 2;
+}
+
+.dv-side-toggle {
+  display: none;
+}
+
+/* On the tools' row: its first control, or the first under the patient's details when they have a row of their own. */
+body.dv-touch #patient-info-bar .dv-side-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  order: -1;
+}
+
+body.dv-touch #patient-info-bar[data-tb-wrap] .dv-side-toggle {
+  order: 0;
+}
+
+body.dv-touch #patient-info-bar .dv-side-toggle[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--primary-color) 25%, transparent);
+  color: #fff;
+}
+
+/* A host's config without the series list (src/config/apply.js): no toggle. */
+body.dv-touch .viewer-shell.no-sidebar #patient-info-bar .dv-side-toggle {
+  display: none;
+}
+
+/* Each tab as wide as its name: "Findings (12)" is the long one. */
+body.dv-touch .sidebar-tabs .btn {
+  flex: 1 1 auto;
+  min-height: 42px;
+  padding-left: 6px;
+  padding-right: 6px;
+  font-size: 14px;
+}
+
+/* Folded, and upright: the images have the width. */
+body.dv-touch:is(.dv-side-folded, .dv-touch-narrow) .viewer-shell {
+  grid-template-columns: 0 minmax(0, 1fr);
+}
+
+/* Diagnostics of a small viewer are in the series column's place; without one, a row of their own above the status bar. */
+body.dv-touch:is(.dv-side-folded, .dv-touch-narrow) .viewer-shell.diagnostics-open:not(.no-sidebar) {
+  height: calc(100% - var(--dv-top-h) - var(--dv-status-h) - 150px);
+}
+
+body.dv-touch:is(.dv-side-folded, .dv-touch-narrow) .viewer-shell:not(.no-sidebar) > .diagnostics-panel {
+  position: fixed;
+  inset: auto 0 var(--dv-status-h) 0;
+  height: 150px;
+  overflow: auto;
+  border-top: 1px solid var(--border-color);
+}
+
+body.dv-touch.dv-side-folded:not(.dv-touch-narrow) .viewer-card-series,
+body.dv-touch.dv-touch-narrow:not(.dv-series-open) .viewer-card-series {
+  display: none;
+}
+
+/* Upright, open: over the images, which keep their size; a tap beside it or a series chosen closes it. */
+body.dv-touch.dv-touch-narrow.dv-series-open .viewer-card-series {
+  position: relative;
+  z-index: 1041;
+  justify-self: start;
+  width: min(360px, 70cqw);
+  border-right: 1px solid var(--border-color);
+  box-shadow: 8px 0 28px rgba(0, 0, 0, 0.55);
+}
+
+body.dv-touch .dv-phone-scrim:not([hidden]) {
+  position: fixed;
+  inset: 0;
+  z-index: 1040;
+  display: block;
+  background: rgba(0, 0, 0, 0.45);
+}
+
+body.dv-touch.dv-touch-narrow.dv-series-open .thumb-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+body.dv-touch .study-panel-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+}
+
+body.dv-touch .study-panel-header-link {
+  min-height: 44px;
+}
+
+/* ---- The panes ---- */
+
+body.dv-touch .viewport-hud-top-right .btn-reset-view,
+body.dv-touch .viewport-hud-top-right .hud-key,
+body.dv-touch .viewport-hud-top-right .hud-alert {
+  width: 40px;
+  height: 40px;
+  font-size: 16px;
+}
+
+/* The context menu: 44 px rows, on the screen. Its submenus open by a tap (viewport-context-menu.js). */
+body.dv-touch .vp-ctx-item {
+  min-height: 44px;
+  padding-top: 8px;
+  padding-bottom: 8px;
+  font-size: 15px;
+}
+
+body.dv-touch .vp-ctx-menu {
+  width: max-content;
+  max-width: calc(100cqw - 16px);
+  max-height: calc(100cqh - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+body.dv-touch .vp-ctx-menu:focus {
+  outline: none;
+}
+
+/* ---- A tool's settings ---- */
+
+body.dv-touch .viewer-tool-panel :is(.btn, select, input[type="number"], input[type="text"], .form-control) {
+  min-height: 40px;
+}
+
+body.dv-touch .viewer-tool-panel .btn-xs {
+  min-width: 40px;
+  padding: 8px 10px;
+  font-size: 14px;
+}
+
+body.dv-touch .viewer-tool-panel input[type="range"] {
+  min-height: 40px;
+}
+
+/* ---- Dialogs: on the screen, their body scrolls, a finger's buttons ---- */
+
+body.dv-touch .modal-dialog {
+  margin-top: max(16px, calc(var(--dv-safe-top) + 10px));
+  margin-bottom: max(16px, calc(var(--dv-safe-bottom) + 10px));
+}
+
+body.dv-touch .modal-content {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100cqh - 32px - var(--dv-safe-top) - var(--dv-safe-bottom));
+}
+
+body.dv-touch .modal-body {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+body.dv-touch .modal .form-control:not(textarea) {
+  min-height: 40px;
+}
+
+body.dv-touch .modal-footer .btn,
+body.dv-touch .modal-header .close {
+  min-height: 44px;
+  min-width: 44px;
+}
+
+/* ---- What is dragged: a finger's hold ---- */
+
+body.dv-touch .dv-panel-grip {
+  touch-action: none;
+}
+
+body.dv-touch .dv-panel-grip::before {
+  content: "";
+  position: absolute;
+  inset: -10px;
+}
+
+body.dv-touch [data-side="left"] > .dv-panel-grip,
+body.dv-touch [data-side="right"] > .dv-panel-grip {
+  width: 8px;
+}
+
+body.dv-touch [data-side="top"] > .dv-panel-grip {
+  height: 8px;
+}
+
+/* ---- The start screen ---- */
+
+body.dv-touch .local-start-card .btn {
+  min-height: 48px;
+}

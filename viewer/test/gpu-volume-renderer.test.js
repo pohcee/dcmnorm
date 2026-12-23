@@ -217,3 +217,56 @@ test("rewriteStackLayers writes a slab's layers again into the current stack who
   assert.equal(r.rewriteStackLayers({ start: 2, count: 1 }, response), true);
   assert.deepEqual(writes, [[2, 7]], "layer 2, from the slab's bytes");
 });
+
+// ---- Raw samples read back ----
+
+/** A context whose readPixels gives `sample(i)`, by the single-channel read when `single` allows it and by the guaranteed one when `rgba` does. */
+function readBackContext({ single, rgba, sample = (i) => 1000 + i }) {
+  const gl = { RED_INTEGER: 1, UNSIGNED_SHORT: 2, RGBA_INTEGER: 3, UNSIGNED_INT: 4, NO_ERROR: 0, IMPLEMENTATION_COLOR_READ_FORMAT: 10, IMPLEMENTATION_COLOR_READ_TYPE: 11, PACK_ALIGNMENT: 12, reads: [], error: 0 };
+  gl.getParameter = (name) => ({ 10: gl.RED_INTEGER, 11: gl.UNSIGNED_SHORT, 12: 4 })[name];
+  gl.pixelStorei = () => {};
+  gl.getError = () => { const error = gl.error; gl.error = 0; return error; };
+  gl.isContextLost = () => false;
+  gl.readPixels = (x, y, w, h, format, type, out) => {
+    gl.reads.push(format);
+    if (!(format === gl.RED_INTEGER ? single : rgba)) { gl.error = 1282; return; }
+    const step = format === gl.RED_INTEGER ? 1 : 4;
+    for (let i = 0; i < w * h; i++) out[i * step] = sample(i);
+  };
+  return gl;
+}
+
+const LARGE = 70000; // samples, more than a small read
+const readBack = (gl) => Object.assign(Object.create(GpuVolumeRenderer.prototype), { gl });
+
+test("raw samples: a few are read the way every driver has to offer", () => {
+  const gl = readBackContext({ single: true, rgba: true });
+  assert.deepEqual([...readBack(gl)._readRawSamples(0, 0, 3, 1)], [1000, 1001, 1002]);
+  assert.deepEqual(gl.reads, [gl.RGBA_INTEGER]);
+});
+
+test("raw samples of a whole image: the single-channel read, or the guaranteed one where that is refused, from then on at once", () => {
+  const works = readBackContext({ single: true, rgba: false, sample: (i) => i % 5000 });
+  assert.equal(readBack(works)._readRawSamples(0, 0, LARGE, 1)[LARGE - 1], (LARGE - 1) % 5000);
+  assert.deepEqual(works.reads, [works.RED_INTEGER]);
+  const gl = readBackContext({ single: false, rgba: true, sample: (i) => i % 5000 });
+  const renderer = readBack(gl);
+  for (let n = 0; n < 2; n++) assert.equal(renderer._readRawSamples(0, 0, LARGE, 1)[LARGE - 1], (LARGE - 1) % 5000);
+  assert.deepEqual(gl.reads, [gl.RED_INTEGER, gl.RGBA_INTEGER, gl.RGBA_INTEGER]);
+});
+
+test("raw samples: none from a context that is lost over the read, which says so only once", () => {
+  const gl = readBackContext({ single: false, rgba: true });
+  let lost = false;
+  const read = gl.readPixels;
+  gl.readPixels = (...args) => {
+    if (!lost) read(...args);
+    lost = true;
+  };
+  gl.isContextLost = () => lost;
+  assert.equal(readBack(gl)._readRawSamples(0, 0, LARGE, 1), null);
+});
+
+test("raw samples: none, never zeros, where nothing can be read", () => {
+  for (const width of [1, LARGE]) assert.equal(readBack(readBackContext({ single: false, rgba: false }))._readRawSamples(0, 0, width, 1), null);
+});

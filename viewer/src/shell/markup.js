@@ -78,9 +78,34 @@ export const MARKUP = `
     </div>
   </div>
 
+  <!-- On a phone (src/viewer/layout-state.js PhoneLayout; only shown there): one row at the top with the series list's
+       button, the patient's name (moved here from the toolbar's row; a tap shows the other details), Save (moved here
+       from the top bar) and the menu, which has what else the top bar holds. The tools are the bottom row then. -->
+  <div class="dv-phone-top" id="dv-phone-top">
+    <button type="button" class="dv-phone-btn" id="dv-phone-series" aria-label="Series" title="Series and findings"
+      aria-expanded="false" aria-controls="dv-phone-scrim"><span class="glyphicon glyphicon-th-list" aria-hidden="true"></span></button>
+    <div class="dv-phone-name" id="dv-phone-name" role="button" tabindex="0" aria-expanded="false" aria-controls="dv-phone-details"
+      title="The patient's details"></div>
+    <div class="dv-phone-save" id="dv-phone-save"></div>
+    <button type="button" class="dv-phone-btn" id="dv-phone-more" aria-label="Menu" title="Menu" aria-haspopup="true"
+      aria-expanded="false" aria-controls="dv-phone-sheet"><span class="glyphicon glyphicon-option-vertical" aria-hidden="true"></span></button>
+  </div>
+  <div class="dv-phone-details" id="dv-phone-details" role="region" aria-label="Patient" hidden></div>
+  <div class="dv-phone-sheet" id="dv-phone-sheet" role="menu" aria-label="Menu" hidden>
+    <div class="dv-phone-sheet-items" id="dv-phone-sheet-items"></div>
+    <!-- A host's panels (src/extensions/page.js): each opens over the whole viewer here. -->
+    <div class="dv-phone-panels" id="dv-phone-panels"></div>
+  </div>
+  <!-- Beside the series list (and the menus above) on a phone: a tap here closes them. -->
+  <div class="dv-phone-scrim" id="dv-phone-scrim" hidden></div>
+
   <div class="viewer-shell">
     <div id="patient-info-bar" class="patient-info-bar">
       <div id="patient-info-meta" class="patient-info-meta"></div>
+      <!-- On a tablet (layout-state.js PhoneLayout, dv-touch): shows or folds the series list, which upright opens over
+           the images. First on the row (app/css/tablet.css), and first under the patient's details when they wrap. -->
+      <button type="button" class="btn btn-default btn-sm dv-side-toggle" id="dv-side-toggle" aria-label="Series list"
+        aria-expanded="true" title="Series list"><span class="glyphicon glyphicon-th-list" aria-hidden="true"></span></button>
       <div class="patient-info-toolbar">
         <div class="viewer-toolbar-actions" id="viewer-toolbar-actions" style="display:none;">
           <!-- Explicit per-level stepping for the active pane: Series (a different series

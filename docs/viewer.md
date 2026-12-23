@@ -1966,6 +1966,82 @@ The audit found no control that is shown but greyed out in every MPR and 3D stat
 linked), so no MPR or 3D tool is hidden beyond the table: those columns have no greyed-out-forever entries ("–"). Scroll is shown, and greyed out, on a
 document that is the only instance of its series.
 
+## Touch
+
+On a phone or a tablet the panes take fingers (`viewer/src/viewer/touch-input.js`, feature `touch-input`). A finger is the
+active tool, as the left mouse button is; two fingers zoom and pan whatever the tool is. The browser's own zoom, scrolling,
+text selection and callout never take a touch that starts on an image. A touch that starts on a control in a pane (a HUD
+value, a button, a field, a PDF's pages, a report's text) is the browser's: a tap there is a click, a PDF scrolls. A pen that
+the browser gives as a mouse is a mouse. A mouse works as it always has.
+
+| Gesture | What it does |
+|---|---|
+| One finger drag | The active tool: Scroll goes through the images (15 px an image), Window/Level, Zoom, Pan, Crosshair, a measuring tool draws (a drag, or a tap for each point), a press on a measurement moves it or its handle. It starts once the finger has moved 10 px, from where it was put down. |
+| One finger drag in an MPR plane with Rotate | Goes through the planes, as the wheel does there; the orientation cube turns the plane. In 3D it turns the volume. |
+| One finger drag on a slide with Scroll | Pans the slide (Scroll does nothing there). |
+| One finger drag on the orientation cube | Turns the MPR plane. |
+| Two fingers | Zoom about the fingers' middle (pinch) and pan with it (drag), whatever the tool. A drag the first finger had begun ends there (a W/L change of those few px stays); a measurement being drawn is dropped. Until every finger is up the rest are not a tool. |
+| Tap | Picks the pane; places a point of a measurement; on a HUD value opens its menu. |
+| Double tap | What a double click does: the pane fills its window and back, a tile shows in 1x1. |
+| Long press (500 ms, moved less than 10 px) | The pane's menu, as a right click. |
+
+## On a phone
+
+A viewer whose element is at most 700 px wide, or 480 px high and 1000 px wide, on a screen of fingers (`pointer: coarse`), is laid out
+for a phone (`viewer/src/viewer/layout-state.js` `PhoneLayout`, `viewer/app/css/phone.css`, feature `phone-layout`;
+the viewer's element has the class `dv-phone`, and `dv-phone-land` on its side). With a mouse a viewer as small is laid
+out as it is on a desktop, and a desktop's layout and mouse are as they were.
+
+- **Upright:** a row at the top with the series button, the patient's name (a tap shows the rest of the details: ID, birth date,
+  sex, the study), what is saved (Save) and the menu (the top bar's Open, Help and notice). Under it the images, which take
+  the rest. At the bottom one row of tools: Scroll, Window/Level, Zoom, Pan, Measure, Layout and "More tools" with every other
+  one, and under it the status line as one thin row, which scrolls sideways. Every target is 44 px.
+- **On its side:** the same top row, 40 px high, and the tools as a column at the right, so that the images keep the height.
+- **The series list** (and Findings) is a drawer over the images, closed at first: the series button opens it, choosing a
+  series or tapping beside it closes it.
+- **A tap on the active tool** opens its settings (window presets, zoom, the measuring tools) as a sheet.
+- **One pane at first,** whatever the hanging protocol; the reader can choose more with Layout. Upright, 1x2, 1x3 and 1x4
+  are shown stacked (the layout is still the one chosen, and `session.layout` says it). Turning the phone keeps the active
+  pane, its series and its image. Nothing of this is stored as a layout of the desktop.
+- **Menus, a pane's menu included, and dropdowns** open as sheets at the bottom (from the top for the top row's), with 44 px
+  rows, within the screen and scrolling. A submenu opens in the sheet's place with a row to go back. **Dialogs** fit the
+  screen and their bodies scroll. An extension's panel opens from the menu as a sheet of the whole screen with a close button.
+- **The status row** is a thin strip that scrolls sideways; with a host's buttons in it (`session.statusSlot()`) it is 40 px high.
+- **Fields** are 16 px on a screen of fingers, so that the phone doesn't zoom the page when one takes the focus.
+
+What a host does for a phone: give the page `<meta name="viewport" content="width=device-width, initial-scale=1,
+viewport-fit=cover">`, and the viewer's element the whole of the screen, with `height: 100dvh` where the browser has it
+(`100vh` is taller than what is seen while the address bar shows). The viewer keeps its rows out of the screen's notch and
+rounded corners (`env(safe-area-inset-*)`) itself; the viewer's own page (`viewer/app/index.html`) does all this.
+
+## On a tablet
+
+A viewer on a screen of fingers that is larger than a phone's (`pointer: coarse`, and not laid out for a phone above)
+keeps the desktop's layout: the top bar, the tools' row, the series list beside the images, the hanging protocol's
+panes (`viewer/app/css/tablet.css`, feature `tablet-layout`; the viewer's element has the class `dv-touch`, and
+`dv-touch-narrow` when it is narrower than 900 px, a tablet upright). What changes is for a finger:
+
+- **Targets.** The row's tools, their chevrons, the series toggle, the top bar's buttons, the sidebar's tabs, a pane's
+  buttons (the key-image star, reset), More tools' entries, every menu's rows, a tool's settings and a dialog's buttons are
+  40 to 44 px. The row holds fewer tools at a width than a desktop's; the rest are in More tools, as always.
+- **The series list.** Its toggle is first on the tools' row (first under the patient's details when they have a row of
+  their own). Upright the list is closed at first and opens over the images, which keep their size; choosing a series,
+  a tap beside it or Escape closes it. On its side the list is the column beside the images, which the toggle folds to
+  give them the width and brings back; folded stays folded while the viewer is open. Turning the tablet keeps the panes,
+  the active one, its series and its image.
+- **Menus.** A long press on a pane is its menu (see [Touch](#touch)). Its submenus open by a tap, beside it as on a
+  desktop, and no row is drawn chosen before a finger chooses one. Every menu stays on the screen and scrolls when it
+  is longer. A tap beside a dropdown closes it.
+- **Dialogs** fit the screen and their bodies scroll; fields are 16 px, so that the tablet doesn't zoom the page when one
+  takes the focus. A panel's grip has a wider hold for a finger.
+- **A Split View** as narrow as a phone's (at most 700 px wide) is the phone's layout, and the tablet's again when the
+  split is made wider, without the study, the panes or the images being opened again.
+- **Safe areas.** The top bar and the status row keep out of the rounded corners and the home indicator
+  (`env(safe-area-inset-*)`), with the same `viewport-fit=cover` a phone needs.
+
+An iPad with a mouse or a trackpad that the browser reports as a fine pointer is a desktop. What a host does for a
+tablet is what it does for a phone (above).
+
 ## Wheel across series, reference lines, 3D redraw
 
 - **Wheel.** At the last image of a projection X-ray series (CR, DX, MG, IO, PX, RG) or of a series of one image, the

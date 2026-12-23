@@ -62,7 +62,9 @@ build for `file://` replaces the few expressions that don't work there (`CLASSIC
   `DV.$` is the viewer's jQuery: it finds and builds only in the viewer's element (`DV.root`); `DV.byId(id)` is
   `getElementById` there.
 - HTML text written by a script has no `style=` attribute: a page's policy may refuse it. Use a class, or the element's
-  `style` object. In `markup.js` it is fine.
+  `style` object. In `markup.js` it is fine: `mount` parses it in a `<template>` and sets each one through the `style`
+  object. (WebKit still reports a refused inline style for each `<select>` a script makes: its own, none of the viewer's;
+  test/ui/fixtures.js allows that there.)
 - What is added to `document.body` or `document.head` is on the host's page: add it to `DV.root`. A listener on
   `window` or `document` is removed when the viewer is closed.
 
