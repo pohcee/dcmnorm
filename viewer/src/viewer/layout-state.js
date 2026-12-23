@@ -640,6 +640,12 @@ class PhoneLayout {
     this.open(this.isOpen(overlay) ? null : overlay);
   }
 
+  // The patient line was written anew: so are the details, when they are open.
+  detailsChanged() {
+    const details = this.root.querySelector("#dv-phone-details");
+    if (details && !details.hidden) this._details(details);
+  }
+
   // Every field of the patient line, each on a row of its own: their text, which renderStudyMeta wrote.
   _details(box) {
     const doc = box.ownerDocument;

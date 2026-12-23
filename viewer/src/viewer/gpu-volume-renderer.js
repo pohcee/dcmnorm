@@ -2085,11 +2085,12 @@ class GpuVolumeRenderer {
       } finally {
         gl.pixelStorei(gl.PACK_ALIGNMENT, alignment);
       }
-      if (gl.getError() === gl.NO_ERROR) return out;
+      if (gl.getError() === gl.NO_ERROR && !gl.isContextLost()) return out;
     }
     const rgba = new Uint32Array(width * height * 4);
     gl.readPixels(x, y, width, height, gl.RGBA_INTEGER, gl.UNSIGNED_INT, rgba);
-    if (gl.getError() !== gl.NO_ERROR) return null;
+    // A lost context says so once, then reports no error.
+    if (gl.getError() !== gl.NO_ERROR || gl.isContextLost()) return null;
     if (single) this._singleReadRefused = true;
     for (let i = 0; i < out.length; i++) out[i] = rgba[i * 4] & 0xffff;
     return out;

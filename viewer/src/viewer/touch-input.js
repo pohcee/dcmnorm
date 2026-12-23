@@ -94,6 +94,7 @@ class TouchGesture {
   move(id, x, y) {
     const touch = this.touches.get(id);
     if (!touch || (touch.x === x && touch.y === y)) return [];
+    if (this.state === "pinch") return this.moveAll([{ id, x, y }]);
     touch.x = x;
     touch.y = y;
     if (this.state === "pending") {
@@ -103,14 +104,26 @@ class TouchGesture {
       return [{ type: "press", at: { x: this.start.x, y: this.start.y } }, { type: "drag", at: { x, y } }];
     }
     if (this.state === "drag") return [{ type: "drag", at: { x, y } }];
-    if (this.state === "pinch") {
-      const ids = [...this.touches.keys()];
-      if (ids.indexOf(id) > 1) return [];
-      const from = this.pinchAt;
-      this.pinchAt = this._pair();
-      return [{ type: "pinch", from, to: this.pinchAt }];
-    }
     return [];
+  }
+
+  // Fingers that moved together, [{id, x, y}]: one pinch from where the two were to where they are. Two pinches, one after the
+  // other, would zoom in and out again, and a limit of the zoom would keep one of them.
+  moveAll(moves) {
+    if (this.state !== "pinch") return moves.flatMap(({ id, x, y }) => this.move(id, x, y));
+    const pair = [...this.touches.keys()].slice(0, 2);
+    let moved = false;
+    for (const { id, x, y } of moves) {
+      const touch = this.touches.get(id);
+      if (!touch || (touch.x === x && touch.y === y)) continue;
+      touch.x = x;
+      touch.y = y;
+      if (pair.includes(id)) moved = true;
+    }
+    if (!moved) return [];
+    const from = this.pinchAt;
+    this.pinchAt = this._pair();
+    return [{ type: "pinch", from, to: this.pinchAt }];
   }
 
   up(id, x, y, t) {
@@ -118,6 +131,7 @@ class TouchGesture {
     if (!touch) return [];
     if (x != null) touch.x = x;
     if (y != null) touch.y = y;
+    const isOfPair = [...this.touches.keys()].indexOf(id) < 2;
     this.touches.delete(id);
     const state = this.state;
     if (state === "pending") {
@@ -133,6 +147,7 @@ class TouchGesture {
       return [{ type: "release", at: { x: touch.x, y: touch.y } }];
     }
     if (state === "pinch") {
+      if (!isOfPair) return []; // a third finger, which the pinch never followed
       this.state = this.touches.size ? "done" : "idle";
       return [{ type: "pinchEnd" }];
     }
@@ -234,13 +249,9 @@ class TouchInput {
   }
 
   _move(event) {
-    let mine = false;
-    for (const touch of Array.from(event.changedTouches)) {
-      if (!this.ids.has(touch.identifier)) continue;
-      mine = true;
-      this._run(this.gesture.move(touch.identifier, touch.clientX, touch.clientY));
-    }
-    if (mine) event.preventDefault();
+    const moved = Array.from(event.changedTouches).filter((touch) => this.ids.has(touch.identifier));
+    this._run(this.gesture.moveAll(moved.map((touch) => ({ id: touch.identifier, x: touch.clientX, y: touch.clientY }))));
+    if (moved.length) event.preventDefault();
     if (this.gesture.state !== "pending") this._clearTimer();
   }
 

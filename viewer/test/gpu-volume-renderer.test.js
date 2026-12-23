@@ -226,6 +226,7 @@ function readBackContext({ single, rgba, sample = (i) => 1000 + i }) {
   gl.getParameter = (name) => ({ 10: gl.RED_INTEGER, 11: gl.UNSIGNED_SHORT, 12: 4 })[name];
   gl.pixelStorei = () => {};
   gl.getError = () => { const error = gl.error; gl.error = 0; return error; };
+  gl.isContextLost = () => false;
   gl.readPixels = (x, y, w, h, format, type, out) => {
     gl.reads.push(format);
     if (!(format === gl.RED_INTEGER ? single : rgba)) { gl.error = 1282; return; }
@@ -252,6 +253,18 @@ test("raw samples of a whole image: the single-channel read, or the guaranteed o
   const renderer = readBack(gl);
   for (let n = 0; n < 2; n++) assert.equal(renderer._readRawSamples(0, 0, LARGE, 1)[LARGE - 1], (LARGE - 1) % 5000);
   assert.deepEqual(gl.reads, [gl.RED_INTEGER, gl.RGBA_INTEGER, gl.RGBA_INTEGER]);
+});
+
+test("raw samples: none from a context that is lost over the read, which says so only once", () => {
+  const gl = readBackContext({ single: false, rgba: true });
+  let lost = false;
+  const read = gl.readPixels;
+  gl.readPixels = (...args) => {
+    if (!lost) read(...args);
+    lost = true;
+  };
+  gl.isContextLost = () => lost;
+  assert.equal(readBack(gl)._readRawSamples(0, 0, LARGE, 1), null);
 });
 
 test("raw samples: none, never zeros, where nothing can be read", () => {

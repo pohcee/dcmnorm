@@ -306,7 +306,7 @@ class HangingController {
       const filled = DV.fillEmptySections(sections, { studyUid: this.entry.studyInstanceUID, seriesList: this.entry.seriesList });
       filled.forEach((cells, i) => (sections[i] = cells));
     }
-    this.mainPlan = this._isFollowing(DV.ViewportGrid.MAIN_SURFACE) ? sections[0] || [] : [];
+    this.mainPlan = this._isFollowing(DV.ViewportGrid.MAIN_SURFACE) ? this._currentFirst(sections[0] || []) : [];
     this.secondaryPlans = station ? fit.sections.slice(1).map((section, i) => ({ layout: section.layout, assignments: sections[i + 1] })) : [];
     // Only a protocol that hangs a prior, as fitted, has its study loaded.
     if (DV.protocolHangsPrior(fit.protocol)) this._startPrior();
@@ -321,13 +321,21 @@ class HangingController {
   _mainLayout() {
     // A phone shows one pane at first, whatever the protocol says (docs/viewer.md "On a phone"); the protocol's other
     // series are in the series list. Until the reader (or the host) lays the panes out.
-    if (this._phoneOne()) return "1x1";
+    if (this.onePane && !this.readerLaidOut) return "1x1";
     const layout = this.fit && this.fit.sections[0] ? this.fit.sections[0].layout : "1x1";
     return DV.ViewportGrid.PANE_COUNT_BY_LAYOUT[layout] ? layout : "1x1";
   }
 
   _phoneOne() {
     return !this.readerLaidOut && !this.station && typeof DV.isPhone === "function" && DV.isPhone();
+  }
+
+  // Hung as one pane, that is the open study's: a protocol may name the prior's first (Mammography: the prior row above).
+  _currentFirst(cells) {
+    if (!this.onePane) return cells;
+    const studyUid = this.entry.studyInstanceUID;
+    const at = cells.findIndex((cell) => cell && !cell.empty && (cell.studyUid === studyUid || (cell.waiting && cell.study === "current")));
+    return at > 0 ? [cells[at], ...cells.filter((_, i) => i !== at)] : cells;
   }
 
   // The reader chose a layout (the toolbar's Layout menu): a phone shows as many panes as that from now on.
@@ -384,6 +392,8 @@ class HangingController {
     // hanging starts with every pane in one group.
     this.grid.paneLink.resetPaneLinks();
     this._readStation();
+    // Kept until the next hanging: what comes later is for the panes as they are, also when a phone was turned or widened since.
+    this.onePane = this._phoneOne();
     this._plan();
     const layout = this._mainLayout();
     // A station's grid is laid out again only when it changes; any other grid every time, as before .

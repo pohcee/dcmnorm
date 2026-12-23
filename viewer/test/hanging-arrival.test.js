@@ -299,6 +299,49 @@ test("a pane whose series isn't there waits, without another, until the study's 
   }
 });
 
+// A phone's one pane (docs/viewer.md "On a phone"); the protocol has the prior's panes first.
+async function onPhone(run) {
+  const was = DV.isPhone;
+  let phone = true;
+  DV.isPhone = () => phone;
+  const v = viewer();
+  try {
+    await run(v, () => (phone = false));
+  } finally {
+    v.restore();
+    DV.isPhone = was;
+  }
+}
+
+test("a phone's one pane is the open study's, also under a protocol that has the prior's first", async () => {
+  await onPhone(async (v) => {
+    await v.give(CUR, v.studies.get(CUR).list, true);
+    await v.open();
+    v.related();
+    await v.give(PRI, v.studies.get(PRI).list, true);
+    await v.settle();
+    assert.equal(v.grid.layout, "1x1");
+    assert.deepEqual(v.shown[0].filter(Boolean), [`${CUR}|${CUR}.10`]);
+  });
+});
+
+test("a pane hung on a phone gets its series when it comes after the viewer became wider", async () => {
+  await onPhone(async (v, widen) => {
+    const { list } = v.studies.get(CUR);
+    const later = (series) => [`${CUR}.10`, `${CUR}.12`].includes(series.uid);
+    await v.give(CUR, list.filter((series) => !later(series)));
+    await v.open();
+    v.related();
+    await v.settle();
+    assert.equal(v.grid.controllers[0].isReserved, true);
+    widen();
+    await v.give(CUR, list.filter(later), true);
+    await v.settle();
+    assert.equal(v.grid.layout, "1x1");
+    assert.deepEqual(v.shown[0].filter(Boolean), [`${CUR}|${CUR}.10`]);
+  });
+});
+
 test("a prior whose named series isn't there: its pane falls back once the prior's series are all known", async () => {
   const v = viewer();
   try {

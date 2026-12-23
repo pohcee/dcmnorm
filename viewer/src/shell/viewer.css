@@ -2858,6 +2858,7 @@
   .dv-viewer:not(#_) .viewport-area > .pane-arrival { width: 100%; animation: none; }
 }
 .dv-viewer:not(#_) .viewport-area { position: relative; background: #000; overflow: hidden; touch-action: none; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; flex: 1; min-height: 0; }
+.dv-viewer:not(#_) .viewport-area :is(.viewer-sr, .viewer-pdf) { -webkit-touch-callout: default; -webkit-user-select: text; user-select: text; }
 .dv-viewer:not(#_) .viewport-area[data-tool-cursor="scroll"] { cursor: ns-resize; }
 .dv-viewer:not(#_) .viewport-area[data-tool-cursor="zoom"] { cursor: zoom-in; }
 .dv-viewer:not(#_) .viewport-area[data-tool-cursor="pan"] { cursor: grab; }
@@ -3318,9 +3319,9 @@
 .dv-viewer:not(#_) .dv-phone-name::after { content: ""; flex: none; border-top: 5px solid var(--text-muted); border-left: 4px solid transparent; border-right: 4px solid transparent; }
 .dv-viewer:not(#_) .dv-phone-name[aria-expanded="true"]::after { border-top: 0; border-bottom: 5px solid var(--text-muted); }
 .dv-viewer:not(#_) .dv-phone-name > .patient-info-meta { flex: 0 1 auto; display: flex; min-width: 0; gap: 0; }
-.dv-viewer:not(#_) .dv-phone-name .meta-item:not([data-meta="name"]) { display: none !important; }
+.dv-viewer:not(#_) .dv-phone-name .patient-info-meta:has([data-meta="name"]) .meta-item:not([data-meta="name"]), .dv-viewer:not(#_) .dv-phone-name .meta-item ~ .meta-item:not([data-meta="name"]) { display: none !important; }
 .dv-viewer:not(#_) .dv-phone-name .meta-item[data-meta="name"] { display: flex; min-width: 0; }
-.dv-viewer:not(#_) .dv-phone-name .meta-label { display: none; }
+.dv-viewer:not(#_) .dv-phone-name [data-meta="name"] .meta-label { display: none; }
 .dv-viewer:not(#_) .dv-phone-name .meta-value { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 15px; font-weight: 600; color: var(--text-light); }
 .dv-viewer:not(#_) .dv-phone-save { flex: none; display: flex; align-items: center; gap: 4px; min-width: 0; }
 .dv-viewer:not(#_) .dv-phone-save:empty { display: none; }
@@ -3488,6 +3489,8 @@
 .dv-viewer:not(#_).dv-touch .viewer-shell.no-sidebar #patient-info-bar .dv-side-toggle { display: none; }
 .dv-viewer:not(#_).dv-touch .sidebar-tabs .btn { flex: 1 1 auto; min-height: 42px; padding-left: 6px; padding-right: 6px; font-size: 14px; }
 .dv-viewer:not(#_).dv-touch:is(.dv-side-folded, .dv-touch-narrow) .viewer-shell { grid-template-columns: 0 minmax(0, 1fr); }
+.dv-viewer:not(#_).dv-touch:is(.dv-side-folded, .dv-touch-narrow) .viewer-shell.diagnostics-open:not(.no-sidebar) { height: calc(100% - var(--dv-top-h) - var(--dv-status-h) - 150px); }
+.dv-viewer:not(#_).dv-touch:is(.dv-side-folded, .dv-touch-narrow) .viewer-shell:not(.no-sidebar) > .diagnostics-panel { position: fixed; inset: auto 0 var(--dv-status-h) 0; height: 150px; overflow: auto; border-top: 1px solid var(--border-color); }
 .dv-viewer:not(#_).dv-touch.dv-side-folded:not(.dv-touch-narrow) .viewer-card-series, .dv-viewer:not(#_).dv-touch.dv-touch-narrow:not(.dv-series-open) .viewer-card-series { display: none; }
 .dv-viewer:not(#_).dv-touch.dv-touch-narrow.dv-series-open .viewer-card-series { position: relative; z-index: 1041; justify-self: start; width: min(360px, 70cqw); border-right: 1px solid var(--border-color); box-shadow: 8px 0 28px rgba(0, 0, 0, 0.55); }
 .dv-viewer:not(#_).dv-touch .dv-phone-scrim:not([hidden]) { position: fixed; inset: 0; z-index: 1040; display: block; background: rgba(0, 0, 0, 0.45); }

@@ -227,6 +227,16 @@ test.describe("touch on a stack", () => {
     expect(await lengths(page)).toHaveLength(2);
   });
 
+  test("a pane's text isn't selected by a finger that rests on it; a report's still can be", async ({ page }) => {
+    const select = (selector) => page.locator(selector).first().evaluate((el) => {
+      const style = getComputedStyle(el);
+      return style.webkitUserSelect || style.userSelect;
+    });
+    expect(await select(".viewport-pane .viewport-area")).toBe("none");
+    expect(await select(".viewport-pane .viewer-sr")).toBe("text");
+    expect(await select(".viewport-pane .viewer-pdf")).toBe("text");
+  });
+
   test("a tap on a value of the HUD is an ordinary click: its menu opens", async ({ page }) => {
     const hud = page.locator(".viewport-pane .hud-subtitle").first();
     const box = await hud.boundingBox();
@@ -280,6 +290,41 @@ test("a slide: one finger pans, two fingers zoom about their middle and pan", as
   const now = await base(zoomed);
   expect(Math.abs(now[0] - under[0])).toBeLessThan(2 / zoomed.scale);
   expect(Math.abs(now[1] - under[1])).toBeLessThan(2 / zoomed.scale);
+});
+
+test("tiles: two fingers zoom about their middle in the tile that is under them", async ({ page }) => {
+  await openKind(page, "tiles");
+  const f = await fingers(page);
+  const box = await paneBox(page);
+  const cell = await page.evaluate(() => DV.viewportGrid.activeController.tileMode.cellRects()[0]);
+  // At the tile's centre: nothing pans.
+  await pinch(f, box.x + cell.x + cell.w / 2, box.y + cell.y + cell.h / 2, 60, 90);
+  const after = await view(page);
+  expect(after.zoom).toBeCloseTo(1.5, 1);
+  expect(Math.abs(after.panX)).toBeLessThan(1);
+  expect(Math.abs(after.panY)).toBeLessThan(1);
+});
+
+test("3D: two fingers zoom about their middle, and pan with it", async ({ page }) => {
+  test.setTimeout(120000);
+  await openKind(page, "3d");
+  const f = await fingers(page);
+  const box = await paneBox(page);
+  const off = { x: 80, y: -50 };
+  // Where the camera's plane is under a point `off` the pane's centre, along the screen's axes in mm.
+  const under = ({ x, y }) => page.evaluate(([px, py]) => {
+    const c = DV.viewportGrid.activeController;
+    const m = c.mprController;
+    const mm = m.spacingMm / c.getViewScale();
+    const dot = (a, b) => a.reduce((sum, v, i) => sum + v * b[i], 0);
+    return { u: dot(m.origin, m.rowDir) + px * mm, v: dot(m.origin, m.colDir) + py * mm, spacing: m.spacingMm };
+  }, [x, y]);
+  const before = await under(off);
+  await pinch(f, box.x + box.width / 2 + off.x, box.y + box.height / 2 + off.y, 80, 160, 30, 20);
+  const after = await under({ x: off.x + 30, y: off.y + 20 });
+  expect(before.spacing / after.spacing).toBeCloseTo(2, 1);
+  expect(Math.abs(after.u - before.u)).toBeLessThan(before.spacing * 2);
+  expect(Math.abs(after.v - before.v)).toBeLessThan(before.spacing * 2);
 });
 
 test("MPR: one finger goes through the planes with Rotate, the plane doesn't turn; the cube still turns it", async ({ page }) => {

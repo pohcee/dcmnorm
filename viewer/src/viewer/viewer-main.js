@@ -175,6 +175,8 @@ function renderStudyMeta(metadata) {
     return `<div class='meta-item' data-meta='${key}'><span class='meta-label'>${label}:</span><span class='meta-value' dir='auto' title='${title}'>${safeValue}</span></div>`;
   }).join("");
   $("#patient-info-meta").html(html);
+  const phone = DV.PhoneLayout && DV.PhoneLayout.current();
+  if (phone) phone.detailsChanged();
 }
 
 // Representative render-resolution shim for StudyStore's background prefetch tasks (which
@@ -653,7 +655,7 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
 if (DV.studyViews) {
   DV.studyViews.register({
     name: "the patient line",
-    shows: ["#patient-info-meta"],
+    shows: ["#patient-info-meta", "#dv-phone-details"],
     reread: ({ entry, metadata }) => metadata && entry.studyInstanceUID === getStudyUid() && renderStudyMeta(entry.metadata),
   });
   DV.studyViews.register({

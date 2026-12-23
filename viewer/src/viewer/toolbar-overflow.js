@@ -301,12 +301,17 @@ class ToolbarOverflow {
     return true;
   }
 
+  // The bar is as wide as when it was laid out, and a phone's column as high.
+  _isFitted() {
+    return this.root.clientWidth === this._width && (!this._phoneColumn() || this.root.clientHeight === this._height);
+  }
+
   _onResize() {
-    if ((this.root.clientWidth === this._width && !this.isOpen()) || this._frame) return;
+    if ((this._isFitted() && !this.isOpen()) || this._frame) return;
     // Not inside the observer's callback: this changes the bar's height, which would be "ResizeObserver loop" noise.
     this._frame = this.win.requestAnimationFrame(() => {
       this._frame = null;
-      if (this.root.clientWidth === this._width) this._placeMenu();
+      if (this._isFitted()) this._placeMenu();
       else this.layout();
     });
   }
@@ -488,6 +493,7 @@ class ToolbarOverflow {
     const available = this._widthOf(root) - sides.reduce((sum, side) => sum + (parseFloat(style[side]) || 0), 0);
     // Not laid out (a minimised or hidden window): the observer comes back, also when the width is the same then.
     this._width = available > 0 ? root.clientWidth : -1;
+    this._height = root.clientHeight;
     if (available <= 0) return;
     const room = available + 0.01; // what adding up fractions may be off by; the browser's own are 1/64
     const moved = this._phone()

@@ -152,7 +152,9 @@ body.dv-phone:has(.viewer-shell.no-sidebar) #dv-phone-series {
   gap: 0;
 }
 
-.dv-phone-name .meta-item:not([data-meta="name"]) {
+/* The name alone, or without one the first field there is, with its label: the row always says whose study it is. */
+.dv-phone-name .patient-info-meta:has([data-meta="name"]) .meta-item:not([data-meta="name"]),
+.dv-phone-name .meta-item ~ .meta-item:not([data-meta="name"]) {
   display: none !important;
 }
 
@@ -161,7 +163,7 @@ body.dv-phone:has(.viewer-shell.no-sidebar) #dv-phone-series {
   min-width: 0;
 }
 
-.dv-phone-name .meta-label {
+.dv-phone-name [data-meta="name"] .meta-label {
   display: none;
 }
 

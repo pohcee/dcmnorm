@@ -1831,6 +1831,13 @@ body.dv-opening .thumb-progress {
   min-height: 0;
 }
 
+/* A document's text can still be selected and copied. */
+.viewport-area :is(.viewer-sr, .viewer-pdf) {
+  -webkit-touch-callout: default;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
 /* Per-tool cursor - data-tool-cursor is kept in sync with the pane's own viewerToolMode by
    ViewportController.setViewerToolMode(), independent of which pane is currently active, so
    each pane's cursor always reflects its own tool even when the shared toolbar is driving a

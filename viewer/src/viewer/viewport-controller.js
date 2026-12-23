@@ -7661,16 +7661,24 @@ class ViewportController {
     }
     const p = DV.ownPoint(a, this.doc);
     const q = DV.ownPoint(b, this.doc);
-    if (this._isVolumeRendering()) {
-      this.mprController.panVolume(q.x - p.x, q.y - p.y);
-      if (ratio !== 1) this.mprController.zoomVolumeBy(ratio);
-      return;
-    }
-    if (!this.isImageSelectionActive() && !this.mprController.active) return;
+    const isVolume = this._isVolumeRendering();
+    if (!isVolume && !this.isImageSelectionActive() && !this.mprController.active) return;
     const node = this.$root.find(".viewport-area")[0];
     const rect = node ? DV.ownRect(node) : null;
     if (!rect || !(rect.width > 0)) return;
     const centre = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    if (isVolume) {
+      this.mprController.panVolume(q.x - p.x, q.y - p.y);
+      if (ratio !== 1) this.mprController.zoomVolumeBy(ratio, { x: q.x - centre.x, y: q.y - centre.y });
+      return;
+    }
+    // Images as tiles: each zooms about its own cell's centre.
+    const tiles = this.tileMode && this.tileMode.active ? this.tileMode : null;
+    const cell = tiles ? tiles.cellRects()[tiles.cellAtClient(a.clientX, a.clientY)] : null;
+    if (cell) {
+      centre.x = rect.left + cell.x + cell.w / 2;
+      centre.y = rect.top + cell.y + cell.h / 2;
+    }
     const st = this.viewerImageState;
     const zoom = Math.max(this.zoomBounds.min, Math.min(this.zoomBounds.max, st.zoom * ratio));
     // The point under the middle, from the image's centre at zoom 1: the same before and after.

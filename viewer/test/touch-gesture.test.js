@@ -99,6 +99,20 @@ test("a third finger is no part of the pinch", () => {
   g.down(2, 100, 0, 0);
   assert.deepEqual(g.down(3, 50, 50, 0), []);
   assert.deepEqual(g.move(3, 60, 60), []);
+  // Nor does lifting it end the pinch.
+  assert.deepEqual(g.up(3, 60, 60, 10), []);
+  assert.deepEqual(g.move(2, 200, 0).map(({ type, to }) => [type, to.dist]), [["pinch", 200]]);
+  assert.deepEqual(g.up(1, 0, 0, 20), [{ type: "pinchEnd" }]);
+});
+
+test("two fingers that move together are one pinch, as far apart as before", () => {
+  const g = new TouchGesture();
+  g.down(1, 100, 0, 0);
+  g.down(2, 200, 0, 0);
+  assert.deepEqual(g.moveAll([{ id: 1, x: 75, y: 0 }, { id: 2, x: 175, y: 0 }]), [
+    { type: "pinch", from: { mid: { x: 150, y: 0 }, dist: 100 }, to: { mid: { x: 125, y: 0 }, dist: 100 } },
+  ]);
+  assert.deepEqual(g.moveAll([{ id: 1, x: 75, y: 0 }]), []);
 });
 
 test("a cancel ends a drag as an abort, a pinch as its end, and forgets the fingers", () => {

@@ -282,6 +282,26 @@ test("dialogs and the menus of the top row fit the screen; fields have 16 px tex
   await shot(page, "phone-save-protocol-landscape");
 });
 
+test("the patient line: the ID, with its label, without a name; open details follow a correction", async ({ page }) => {
+  await open(page);
+  const metadata = (change) => page.evaluate((c) => {
+    const entry = DV.studyStore.getEntry(DV.viewportGrid.activeController.studyEntry.studyInstanceUID);
+    Object.assign(entry.metadata, c);
+    DV.studyViews.tell("reread", { studyUid: entry.studyInstanceUID, sops: new Set(), entry, metadata: true, grid: DV.viewportGrid, seriesPanel: { refreshArrived() {} }, studyStore: DV.studyStore });
+  }, change);
+  await tap(page.locator("#dv-phone-name"));
+  await expect(page.locator("#dv-phone-details")).toContainText("SYN-A");
+  await metadata({ PatientID: "SYN-CORRECTED" });
+  await expect(page.locator("#dv-phone-details")).toContainText("SYN-CORRECTED");
+  await tap(page.locator("#dv-phone-name"));
+  await expect(page.locator("#dv-phone-name [data-meta=id]")).toBeHidden();
+  await metadata({ PatientName: "" });
+  await expect(page.locator("#dv-phone-name [data-meta=id]")).toBeVisible();
+  await expect(page.locator("#dv-phone-name [data-meta=id]")).toHaveText("ID:SYN-CORRECTED");
+  await expect(page.locator("#dv-phone-name .meta-item:visible")).toHaveCount(1);
+  await shot(page, "phone-no-name");
+});
+
 test("a host's buttons in the status row are whole and a finger's height, and the images give way for them", async ({ page }) => {
   await open(page);
   const before = await boxes(page, ".viewport-grid");

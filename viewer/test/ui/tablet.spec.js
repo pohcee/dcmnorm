@@ -256,6 +256,18 @@ test("dialogs fit the screen, with a finger's buttons and 16 px fields", async (
   await expectOnScreen(page, ".modal.in .modal-content");
 });
 
+test("Diagnostics is seen where the series list has no column", async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => DV.diagnostics.toggle(true));
+  const [panel] = await expectOnScreen(page, ".diagnostics-panel");
+  expect(panel.width).toBeGreaterThan(300);
+  expect(panel.height).toBeGreaterThan(60);
+  // Under the images, not over them.
+  const [grid] = await expectOnScreen(page, ".viewport-grid");
+  expect(grid.bottom).toBeLessThanOrEqual(panel.top + 1);
+  await shot(page, "tablet-diagnostics");
+});
+
 test("a Split View as narrow as a phone's is the phone's layout, live, and back", async ({ page }) => {
   await page.setViewportSize(SIZES["mini-side"]);
   await open(page);

@@ -652,11 +652,17 @@ class MprController {
     this._redrawOrRequest({ interpolation: "trilinear", settled: true });
   }
 
-  // Camera zoom by `factor` (> 1 = closer), about the centre of the pane.
-  zoomVolumeBy(factor) {
+  // Camera zoom by `factor` (> 1 = closer), about the centre of the pane, or about the point {x, y} CSS px from it: what is
+  // there stays there, also where the zoom has reached its limit.
+  zoomVolumeBy(factor, about = null) {
     if (!this.isVolumeRendering() || this.buildingVolume || !(factor > 0)) return;
     const fit = this._computeVolumeFitSpacingMm() || this.spacingMm;
-    this.spacingMm = Math.max(fit / 40, Math.min(fit * 4, this.spacingMm / factor));
+    const before = this.spacingMm;
+    this.spacingMm = Math.max(fit / 40, Math.min(fit * 4, before / factor));
+    if (about) {
+      const mm = (before - this.spacingMm) / this.controller.getViewScale();
+      this.origin = mprAdd(this.origin, mprAdd(mprScale(this.rowDir, about.x * mm), mprScale(this.colDir, about.y * mm)));
+    }
     this.controller._updateHudReadouts(null);
     this._redrawOrRequest({ interpolation: "nearest" });
     this._scheduleSettle();
