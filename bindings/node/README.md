@@ -258,6 +258,79 @@ const server = dcmnorm.startDicomServer(104, cacheDir, "MY-SCP", null, null,
 (nested keys go in `identifierJson`) and resolves each item as standard DICOM JSON. Its
 `timeoutMs` bounds the whole exchange, association release included.
 
+### Modality Performed Procedure Step (N-CREATE / N-SET)
+
+`startDicomServer` answers DIMSE-N N-CREATE and N-SET when given two more trailing arguments,
+`onNormalizedRequest` and `normalizedSopClasses` (default: Modality Performed Procedure Step,
+`1.2.840.10008.3.1.2.3.3`). Those SOP classes are then accepted at association negotiation;
+without `onNormalizedRequest` the MPPS SOP classes are refused there, and everything else behaves
+as before. `supportsNormalizedServices()` returns `true` in a build that has this.
+
+`onNormalizedRequest(err, requestJson)` gets `{command: "N-CREATE"|"N-SET", sopClassUid,
+sopInstanceUid, callingAeTitle, calledAeTitle, peer, dataset}`, `dataset` being the request's data
+set (Attribute List or Modification List) as standard DICOM JSON (`{}` if none). An N-CREATE
+without an Affected SOP Instance UID gets a generated `2.25.<decimal>` UID, passed here as
+`sopInstanceUid` and returned in the response. It resolves a JSON string `{status, dataset?,
+errorComment?, sopInstanceUid?}`: `dataset` goes back in the response, `sopInstanceUid` only
+replaces a generated UID. A throw, a rejection, an answer that is not such a JSON string, or no
+answer within the idle timeout is sent as 0x0110 (processing failure). The SCP keeps no state: an
+N-SET may arrive on another association than its N-CREATE, so the callback keeps the steps, and it
+also decides who may change one: knowing a step's UID is no authority. Remember who created it (the
+calling AE title and `peer`, or whatever identifies a sender in your setup) and check that at each
+N-SET, as the example does; the calling AE title is only what the sender says it is, so where that
+matters, restrict who can reach the SCP at all.
+
+```js
+const steps = new Map();
+const server = dcmnorm.startDicomServer(104, cacheDir, "MY-SCP", null, null,
+  onFind, onMove, onAssociationComplete, onLog, null, null,
+  async (err, requestJson) => {
+    const { command, sopInstanceUid, callingAeTitle, dataset } = JSON.parse(requestJson);
+    if (command === "N-CREATE") {
+      if (steps.has(sopInstanceUid)) return JSON.stringify({ status: 0x0111 }); // duplicate
+      steps.set(sopInstanceUid, { owner: callingAeTitle, dataset });
+      return JSON.stringify({ status: 0 });
+    }
+    const step = steps.get(sopInstanceUid);
+    if (!step) return JSON.stringify({ status: 0x0112 }); // no such SOP instance
+    if (step.owner !== callingAeTitle) {
+      return JSON.stringify({ status: 0x0110, errorComment: "step belongs to another station" });
+    }
+    if (step.dataset["00400252"].Value[0] !== "IN PROGRESS") {
+      return JSON.stringify({ status: 0xC310, errorComment: "step is no longer in progress" });
+    }
+    Object.assign(step.dataset, dataset);
+    return JSON.stringify({ status: 0 });
+  });
+```
+
+Statuses the SCP sends itself: 0x0122 for an N-CREATE/N-SET of a SOP class not in
+`normalizedSopClasses` (accepted only because the SCP accepts any abstract syntax) or sent on a
+presentation context not accepted for that SOP class, 0x0117 for an N-SET without a Requested SOP
+Instance UID, 0x0110 for a data set that cannot be decoded, 0x0213 for a data set over 4 MiB or
+when too many callbacks are still running, and 0x0211 (unrecognized operation) for N-GET,
+N-ACTION, N-DELETE and N-EVENT-REPORT. A data set the callback won't get is read and dropped as it
+arrives, never held in memory. The association stays usable after each.
+
+`normalizedScu(destination, requestJson, options?, onLog?)` sends one N-CREATE or N-SET on an
+association of its own: `requestJson` is `{command, sopClassUid, sopInstanceUid?, dataset?}`
+(`dataset` standard DICOM JSON; absent or `null` sends none; an N-SET needs `sopInstanceUid`).
+`options` are `{callingAeTitle?, calledAeTitle?, maxPduLength?, timeoutMs?, transferSyntaxes?}`.
+It resolves `{status, sopInstanceUid, dataset, errorComment}` whatever the status (`dataset` is
+`{}` when the response had none; `sopInstanceUid` is the request's when the response leaves it
+out). It rejects for a bad request, a failed exchange (no association, the SOP class not accepted,
+a timeout or cancel before the response) or a response about another SOP class or instance, or a
+successful N-CREATE-RSP that doesn't name the instance it created. Once the response is in, a late
+or failed association release is only logged: the result is never lost to it.
+
+```js
+const ris = { callingAeTitle: "CT1", calledAeTitle: "RIS", timeoutMs: 30000 };
+const { status, sopInstanceUid } = await dcmnorm.normalizedScu("ris:104",
+  JSON.stringify({ command: "N-CREATE", sopClassUid: "1.2.840.10008.3.1.2.3.3", dataset: inProgress }), ris);
+await dcmnorm.normalizedScu("ris:104",
+  JSON.stringify({ command: "N-SET", sopClassUid: "1.2.840.10008.3.1.2.3.3", sopInstanceUid, dataset: completed }), ris);
+```
+
 ### MPR (Multiplanar Reformation)
 
 - `buildVolume(filePaths: string[]): Promise<DicomVolumeHandle>` — reads and decodes every slice

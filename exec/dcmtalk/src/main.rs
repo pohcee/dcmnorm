@@ -6,9 +6,11 @@ use std::time::Duration;
 
 use clap::{ArgAction, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use dcmnorm::dicom_io::{
-    echo_scu, find_scu, find_scu_dataset, identifier_from_query_keys, move_scu, start_scp,
-    store_scu, DimseLogger, EchoScuOptions, FindInformationModel, FindScuOptions, MoveScuOptions,
-    MoveScuResult, QueryRetrieveLevel, ScpHandlers, ScpOptions, StoreScuOptions, StoreScuResult,
+    dataset_from_standard_json, echo_scu, find_scu, find_scu_dataset, identifier_from_query_keys,
+    move_scu, normalized_scu, normalized_scu_response_json, start_scp, store_scu, DimseLogger,
+    EchoScuOptions, FindInformationModel, FindScuOptions, MoveScuOptions, MoveScuResult,
+    NormalizedCommand, NormalizedScuOptions, NormalizedScuRequest, QueryRetrieveLevel, ScpHandlers,
+    ScpOptions, StoreScuOptions, StoreScuResult,
 };
 use sha2::{Digest, Sha256};
 
@@ -42,8 +44,45 @@ enum Command {
     Findscu(FindscuArgs),
     /// C-MOVE SCU: ask a peer to push a study to another AE title it knows
     Movescu(MovescuArgs),
+    /// N-CREATE SCU: create a SOP instance, e.g. a Modality Performed Procedure Step IN PROGRESS
+    Ncreatescu(NormalizedArgs),
+    /// N-SET SCU: modify a SOP instance, e.g. set a Modality Performed Procedure Step COMPLETED
+    Nsetscu(NormalizedArgs),
     /// DICOM storage SCP: accept associations and receive C-STORE'd instances
     Storescp(StorescpArgs),
+}
+
+/// Modality Performed Procedure Step SOP Class.
+const MPPS_SOP_CLASS: &str = "1.2.840.10008.3.1.2.3.3";
+
+#[derive(Args)]
+struct NormalizedArgs {
+    #[command(flatten)]
+    common: ScuCommonArgs,
+
+    /// SOP Class UID (Affected for N-CREATE, Requested for N-SET); default Modality Performed
+    /// Procedure Step
+    #[arg(long = "sop-class", value_name = "UID", default_value = MPPS_SOP_CLASS)]
+    sop_class: String,
+
+    /// SOP Instance UID (Affected for N-CREATE, Requested for N-SET). An N-CREATE without one lets
+    /// the peer assign it; an N-SET needs it.
+    #[arg(long = "sop-instance", value_name = "UID")]
+    sop_instance: Option<String>,
+
+    /// The Attribute List (N-CREATE) or Modification List (N-SET) as a standard DICOM JSON file
+    /// (`-` reads standard input); without it no data set is sent
+    #[arg(long = "dataset", value_name = "FILE")]
+    dataset: Option<PathBuf>,
+
+    /// Transfer syntax UID to propose for the data set (repeatable, in order of preference);
+    /// default Explicit VR Little Endian then Implicit VR Little Endian
+    #[arg(long = "transfer-syntax", value_name = "UID", action = ArgAction::Append)]
+    transfer_syntaxes: Vec<String>,
+
+    /// Our advertised max PDU length
+    #[arg(long = "max-pdu", default_value_t = DEFAULT_SCU_MAX_PDU)]
+    max_pdu: u32,
 }
 
 #[derive(Args)]
@@ -246,6 +285,8 @@ fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
         Command::Storescu(args) => run_storescu(args),
         Command::Findscu(args) => run_findscu(args),
         Command::Movescu(args) => run_movescu(args),
+        Command::Ncreatescu(args) => run_normalized(NormalizedCommand::Create, args),
+        Command::Nsetscu(args) => run_normalized(NormalizedCommand::Set, args),
         Command::Storescp(args) => run_storescp(args),
     }
 }
@@ -446,6 +487,73 @@ fn run_movescu(args: MovescuArgs) -> Result<(), Box<dyn std::error::Error>> {
         return Err(other_error(format!(
             "C-MOVE failed with status 0x{:04X}",
             result.status
+        )));
+    }
+    Ok(())
+}
+
+/// Whether a DIMSE-N response status is a success or a warning (PS3.7 C.4 / 10.1): 0x0000, 0x0001,
+/// 0x0107, 0x0116 and 0xBxxx.
+fn normalized_status_ok(status: u16) -> bool {
+    matches!(status, 0x0000 | 0x0001 | 0x0107 | 0x0116 | 0xB000..=0xBFFF)
+}
+
+fn run_normalized(
+    command: NormalizedCommand,
+    args: NormalizedArgs,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let common = args.common;
+    let dataset = match &args.dataset {
+        None => None,
+        Some(path) => {
+            let json = if path.as_os_str() == "-" {
+                io::read_to_string(io::stdin())?
+            } else {
+                std::fs::read_to_string(path)?
+            };
+            Some(
+                dataset_from_standard_json(&json)
+                    .map_err(|e| other_error(format!("{}: {e}", path.display())))?,
+            )
+        }
+    };
+    let request = NormalizedScuRequest {
+        command,
+        sop_class_uid: args.sop_class,
+        sop_instance_uid: args.sop_instance,
+        dataset,
+    };
+    let response = normalized_scu(
+        &common.destination,
+        &request,
+        NormalizedScuOptions {
+            calling_ae_title: common.calling_ae,
+            called_ae_title: common.called_ae,
+            max_pdu_length: args.max_pdu,
+            timeout: common.timeout.map(Duration::from_secs),
+            on_log: logger_box(common.verbose),
+            cancel: None,
+            transfer_syntaxes: args.transfer_syntaxes,
+        },
+    )?;
+    println!(
+        "{}",
+        normalized_scu_response_json(&response, false).map_err(other_error)?
+    );
+    let status = response.status;
+    eprintln!(
+        "{} status=0x{status:04X}{}",
+        command.name(),
+        response
+            .error_comment
+            .as_deref()
+            .map(|comment| format!(" ({comment})"))
+            .unwrap_or_default()
+    );
+    if !normalized_status_ok(status) {
+        return Err(other_error(format!(
+            "{} failed with status 0x{status:04X}",
+            command.name()
         )));
     }
     Ok(())

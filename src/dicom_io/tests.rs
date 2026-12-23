@@ -5381,6 +5381,10 @@ fn scp_on_log_reports_association_negotiation_and_per_message_detail() {
         "missing presentation-context negotiation log, got: {joined}"
     );
     assert!(
+        joined.contains("calling AE title \"TEST-SCU\""),
+        "missing calling AE title in the association log, got: {joined}"
+    );
+    assert!(
         joined.contains("received C-ECHO-RQ"),
         "missing per-message request log, got: {joined}"
     );
