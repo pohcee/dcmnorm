@@ -2006,6 +2006,7 @@ out as it is on a desktop, and a desktop's layout and mouse are as they were.
 - **Menus, a pane's menu included, and dropdowns** open as sheets at the bottom (from the top for the top row's), with 44 px
   rows, within the screen and scrolling. A submenu opens in the sheet's place with a row to go back. **Dialogs** fit the
   screen and their bodies scroll. An extension's panel opens from the menu as a sheet of the whole screen with a close button.
+- **The status row** is a thin strip that scrolls sideways; with a host's buttons in it (`session.statusSlot()`) it is 40 px high.
 - **Fields** are 16 px on a screen of fingers, so that the phone doesn't zoom the page when one takes the focus.
 
 What a host does for a phone: give the page `<meta name="viewport" content="width=device-width, initial-scale=1,

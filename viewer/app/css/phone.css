@@ -31,6 +31,11 @@ body.dv-phone.dv-phone-land.local-opened {
   --dv-status-h: 20px;
 }
 
+/* A host's buttons in the status row (session.statusSlot()): as high as a finger needs. */
+body.dv-phone.local-opened:has(.status-slot button:not([hidden])) {
+  --dv-status-h: 40px;
+}
+
 /* ---- The top row ---- */
 
 /* The start screen keeps the top bar: the name and what it says, without the version. */
@@ -876,7 +881,11 @@ body.dv-phone.local-opened .viewer-statusbar .label {
 body.dv-phone.local-opened .viewer-statusbar .status-slot .btn {
   padding-top: 0;
   padding-bottom: 0;
-  font-size: 12px;
+  font-size: 13px;
+}
+
+body.dv-phone.local-opened .viewer-statusbar .status-slot button {
+  min-height: 32px;
 }
 
 body.dv-phone.local-opened #arrival-details {

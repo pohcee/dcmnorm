@@ -282,6 +282,26 @@ test("dialogs and the menus of the top row fit the screen; fields have 16 px tex
   await shot(page, "phone-save-protocol-landscape");
 });
 
+test("a host's buttons in the status row are whole and a finger's height, and the images give way for them", async ({ page }) => {
+  await open(page);
+  const before = await boxes(page, ".viewport-grid");
+  await page.evaluate(() => {
+    const button = Object.assign(document.createElement("button"), { type: "button", textContent: "List", id: "host-list" });
+    document.querySelector("#viewer #dv-status-slot").append(button);
+  });
+  for (const size of [UPRIGHT, SIDE]) {
+    await page.setViewportSize(size);
+    const [row] = await expectOnScreen(page, "#dv-statusbar");
+    const [button] = await expectOnScreen(page, "#host-list");
+    expect(button.height).toBeGreaterThanOrEqual(32);
+    expect(button.top).toBeGreaterThanOrEqual(row.top - 0.5);
+    expect(button.bottom).toBeLessThanOrEqual(row.bottom + 0.5);
+    const [grid] = await boxes(page, ".viewport-grid");
+    expect(grid.bottom).toBeLessThanOrEqual(row.top + 1);
+    if (size === UPRIGHT) expect(grid.height).toBeLessThan(before[0].height);
+  }
+});
+
 test("the open screen fits a phone", async ({ page }) => {
   await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
   await expect(page.locator("#local-start")).toBeVisible();

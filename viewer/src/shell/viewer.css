@@ -3302,6 +3302,7 @@
 .dv-viewer:not(#_).dv-phone.dv-phone-land { --dv-phone-row: 40px; --dv-phone-bar: 42px; }
 .dv-viewer:not(#_).dv-phone.local-opened { --dv-top-h: calc(var(--dv-phone-row) + var(--dv-safe-top)); --dv-status-h: 22px; }
 .dv-viewer:not(#_).dv-phone.dv-phone-land.local-opened { --dv-status-h: 20px; }
+.dv-viewer:not(#_).dv-phone.local-opened:has(.status-slot button:not([hidden])) { --dv-status-h: 40px; }
 .dv-viewer:not(#_).dv-phone .dv-brand-version { display: none; }
 .dv-viewer:not(#_).dv-phone .local-topbar { gap: 10px; }
 .dv-viewer:not(#_).dv-phone .local-topbar .local-not-diagnostic { font-size: 12px; line-height: 1.2; }
@@ -3424,7 +3425,8 @@
 .dv-viewer:not(#_).dv-phone.local-opened .viewer-statusbar .status-right { flex: 0 0 auto; justify-content: flex-start; }
 .dv-viewer:not(#_).dv-phone.local-opened .viewer-statusbar .status-text { max-width: none; }
 .dv-viewer:not(#_).dv-phone.local-opened .viewer-statusbar .label { font-size: 10px; padding: 2px 6px; }
-.dv-viewer:not(#_).dv-phone.local-opened .viewer-statusbar .status-slot .btn { padding-top: 0; padding-bottom: 0; font-size: 12px; }
+.dv-viewer:not(#_).dv-phone.local-opened .viewer-statusbar .status-slot .btn { padding-top: 0; padding-bottom: 0; font-size: 13px; }
+.dv-viewer:not(#_).dv-phone.local-opened .viewer-statusbar .status-slot button { min-height: 32px; }
 .dv-viewer:not(#_).dv-phone.local-opened #arrival-details { position: fixed; bottom: calc(var(--dv-phone-bar-h) + var(--dv-status-h) + 6px); left: max(8px, var(--dv-safe-left)); right: max(8px, var(--dv-safe-right)); width: auto; max-width: none; }
 .dv-viewer:not(#_).dv-phone .dropdown-menu { position: fixed !important; top: auto !important; bottom: calc(var(--dv-phone-bar-h, 0px) + var(--dv-status-h) + 8px) !important; left: max(8px, var(--dv-safe-left)) !important; right: max(8px, var(--dv-safe-right)) !important; z-index: 1050; min-width: 0; max-height: calc(100cqh - var(--dv-top-h) - var(--dv-phone-bar-h, 0px) - var(--dv-status-h) - 16px) !important; margin: 0; overflow-y: auto; overscroll-behavior: contain; padding: 6px 0; border-radius: 14px; background: var(--dv-phone-sheet-bg); box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6); font-size: 16px; }
 .dv-viewer:not(#_).dv-phone .dv-phone-top .dropdown-menu, .dv-viewer:not(#_).dv-phone > .navbar .dropdown-menu { top: calc(var(--dv-top-h) + 4px) !important; bottom: auto !important; }
