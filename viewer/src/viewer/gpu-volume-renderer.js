@@ -2056,30 +2056,42 @@ class GpuVolumeRenderer {
       attach();
       if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) return null;
       gl.readBuffer(gl.COLOR_ATTACHMENT0);
-      const single = gl.getParameter(gl.IMPLEMENTATION_COLOR_READ_FORMAT) === gl.RED_INTEGER
-        && gl.getParameter(gl.IMPLEMENTATION_COLOR_READ_TYPE) === gl.UNSIGNED_SHORT;
-      if (single) {
-        out = new Uint16Array(w * h);
-        // Tightly packed rows: with the default PACK_ALIGNMENT of 4 an odd width of 2-byte samples pads every row,
-        // the buffer is then too small and readPixels fails (INVALID_OPERATION), leaving zeros.
-        const alignment = gl.getParameter(gl.PACK_ALIGNMENT);
-        gl.pixelStorei(gl.PACK_ALIGNMENT, 1);
-        try {
-          gl.readPixels(x0, y0, w, h, gl.RED_INTEGER, gl.UNSIGNED_SHORT, out);
-        } finally {
-          gl.pixelStorei(gl.PACK_ALIGNMENT, alignment);
-        }
-        if (gl.getError() !== gl.NO_ERROR) return null;
-      } else {
-        const rgba = new Uint32Array(w * h * 4);
-        gl.readPixels(x0, y0, w, h, gl.RGBA_INTEGER, gl.UNSIGNED_INT, rgba);
-        if (gl.getError() !== gl.NO_ERROR) return null;
-        out = new Uint16Array(w * h);
-        for (let i = 0; i < w * h; i++) out[i] = rgba[i * 4] & 0xffff;
-      }
+      out = this._readRawSamples(x0, y0, w, h);
     } finally {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     }
+    return out;
+  }
+
+  static SINGLE_CHANNEL_READ_MIN = 65536; // samples: 1 MB by the guaranteed read
+
+  // The raw samples of a rectangle of the unsigned-integer texture that is attached to the bound framebuffer, or null when they
+  // can't be read. RGBA_INTEGER/UNSIGNED_INT is the one combination WebGL2 guarantees for such an attachment. The single-channel
+  // one is cheaper, which counts for a whole image only, and a driver can offer it and still refuse it (the guaranteed one is
+  // then used from there on) or lose the context over it. A failed read leaves zeros, which must never pass for samples.
+  _readRawSamples(x, y, width, height) {
+    const gl = this.gl;
+    const single = width * height > GpuVolumeRenderer.SINGLE_CHANNEL_READ_MIN && !this._singleReadRefused
+      && gl.getParameter(gl.IMPLEMENTATION_COLOR_READ_FORMAT) === gl.RED_INTEGER
+      && gl.getParameter(gl.IMPLEMENTATION_COLOR_READ_TYPE) === gl.UNSIGNED_SHORT;
+    const out = new Uint16Array(width * height);
+    if (single) {
+      // Tightly packed rows: with the default PACK_ALIGNMENT of 4 an odd width of 2-byte samples pads every row,
+      // the buffer is then too small and readPixels fails (INVALID_OPERATION), leaving zeros.
+      const alignment = gl.getParameter(gl.PACK_ALIGNMENT);
+      gl.pixelStorei(gl.PACK_ALIGNMENT, 1);
+      try {
+        gl.readPixels(x, y, width, height, gl.RED_INTEGER, gl.UNSIGNED_SHORT, out);
+      } finally {
+        gl.pixelStorei(gl.PACK_ALIGNMENT, alignment);
+      }
+      if (gl.getError() === gl.NO_ERROR) return out;
+    }
+    const rgba = new Uint32Array(width * height * 4);
+    gl.readPixels(x, y, width, height, gl.RGBA_INTEGER, gl.UNSIGNED_INT, rgba);
+    if (gl.getError() !== gl.NO_ERROR) return null;
+    if (single) this._singleReadRefused = true;
+    for (let i = 0; i < out.length; i++) out[i] = rgba[i * 4] & 0xffff;
     return out;
   }
 
@@ -2125,21 +2137,10 @@ class GpuVolumeRenderer {
         attach();
         if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) continue;
         gl.readBuffer(gl.COLOR_ATTACHMENT0);
-        // RGBA_INTEGER/UNSIGNED_INT is the one readback combination WebGL2 guarantees for an
-        // unsigned-integer attachment; use the cheaper single-channel one when the driver offers it.
-        const single = gl.getParameter(gl.IMPLEMENTATION_COLOR_READ_FORMAT) === gl.RED_INTEGER
-          && gl.getParameter(gl.IMPLEMENTATION_COLOR_READ_TYPE) === gl.UNSIGNED_SHORT;
-        const pixelCount = meta.width * meta.height;
-        if (single) {
-          const out = new Uint16Array(pixelCount);
-          gl.readPixels(0, 0, meta.width, meta.height, gl.RED_INTEGER, gl.UNSIGNED_SHORT, out);
-          for (let i = 0; i < pixelCount; i++) histogram[out[i]]++;
-        } else {
-          const out = new Uint32Array(pixelCount * 4);
-          gl.readPixels(0, 0, meta.width, meta.height, gl.RGBA_INTEGER, gl.UNSIGNED_INT, out);
-          for (let i = 0; i < pixelCount; i++) histogram[out[i * 4] & 0xffff]++;
-        }
-        total += pixelCount;
+        const samples = this._readRawSamples(0, 0, meta.width, meta.height);
+        if (!samples) continue;
+        for (let i = 0; i < samples.length; i++) histogram[samples[i]]++;
+        total += samples.length;
       }
     } finally {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -2177,9 +2178,8 @@ class GpuVolumeRenderer {
     let value = null;
     if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE) {
       gl.readBuffer(gl.COLOR_ATTACHMENT0);
-      const out = new Uint16Array(4);
-      gl.readPixels(Math.floor(x), Math.floor(y), 1, 1, gl.RED_INTEGER, gl.UNSIGNED_SHORT, out);
-      value = out[0];
+      const samples = this._readRawSamples(Math.floor(x), Math.floor(y), 1, 1);
+      if (samples) value = samples[0];
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     return value;
