@@ -51,7 +51,7 @@
     "build": "napi build --platform --release && node prepare-npm.js --fix-loader",
     "build:debug": "napi build --platform && node prepare-npm.js --fix-loader",
     "build:docker": "./build-in-docker.sh",
-    "test": "node test/smoke.js && node test/dataset.js && node test/registration.js && node test/frames.js && node test/dicomdir.js && node test/worklist.js && node test/mpps.js"
+    "test": "node test/smoke.js && node test/dataset.js && node test/registration.js && node test/frames.js && node test/dicomdir.js && node test/worklist.js && node test/mpps.js && node test/association.js"
   },
   "optionalDependencies": {
     "@dcmnorm/linux-x64-gnu": "0.39.0",

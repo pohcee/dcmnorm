@@ -234,6 +234,34 @@ const newHeader = await writeHeader(header.toBuilder().set(Tag.PatientID, VR.LO,
   channel's own 8-bit (0-255) samples with the bin range defaulted to the full 0-255 domain
   rather than each channel's own min/max.
 
+### Which association a request came from
+
+`startDicomServer`'s `onFind`, `onMove` and `onAssociationComplete` get, as their last argument,
+`associationJson`: `{"callingAeTitle","calledAeTitle","peer"}` for the association the request came on
+(`peer` is the requestor's `ip:port`), so an application can log which association a request came
+from. Callbacks that don't take it keep working unchanged.
+
+```js
+const who = (associationJson) => {
+  const { callingAeTitle, peer } = JSON.parse(associationJson);
+  return `${callingAeTitle} (${peer})`;
+};
+const server = dcmnorm.startDicomServer(104, cacheDir, "MY-SCP", null, null,
+  async (err, filterJson, associationJson) => {
+    console.log(`C-FIND from ${who(associationJson)}`);
+    return JSON.stringify(await findStudies(JSON.parse(filterJson)));
+  },
+  // onMove gets the study and the destination as one array.
+  async (err, [studyInstanceUid, moveDestinationAe], associationJson) => {
+    console.log(`C-MOVE of ${studyInstanceUid} to ${moveDestinationAe} from ${who(associationJson)}`);
+    return JSON.stringify(await queueMove(studyInstanceUid, moveDestinationAe));
+  },
+  async (err, storedInstancesByStudyJson, associationJson) => {
+    console.log(`stored from ${who(associationJson)}: ${storedInstancesByStudyJson}`);
+    return "";
+  });
+```
+
 ### Modality Worklist
 
 `startDicomServer` answers Modality Worklist C-FIND when given its two trailing arguments,

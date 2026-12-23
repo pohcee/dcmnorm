@@ -37,6 +37,7 @@ python test/smoke.py         # core / render / MPR / texture-export / frames smo
 python test/smoke_dimse.py   # DIMSE SCU + SCP smoke test (echo/store/find/move, callbacks)
 python test/smoke_worklist.py  # Modality Worklist C-FIND (on_find_dataset + find_scu)
 python test/smoke_mpps.py      # MPPS N-CREATE / N-SET (on_normalized_request + normalized_scu)
+python test/smoke_association.py  # on_find/on_move/on_association_complete told the association (with_association)
 ```
 
 ## Typed datasets
@@ -470,7 +471,7 @@ long-running `move` can't starve an unrelated concurrent `abort()`/`release()`; 
 
 ### DICOM SCP (server)
 
-- `start_dicom_server(port, cache_path, ae_title, on_find, on_move, on_association_complete, max_pdu_length=None, idle_timeout_ms=None, on_log=None, on_find_dataset=None, dataset_find_sop_classes=None, on_normalized_request=None, normalized_sop_classes=None) -> DicomServerHandle`
+- `start_dicom_server(port, cache_path, ae_title, on_find, on_move, on_association_complete, max_pdu_length=None, idle_timeout_ms=None, on_log=None, on_find_dataset=None, dataset_find_sop_classes=None, on_normalized_request=None, normalized_sop_classes=None, with_association=False) -> DicomServerHandle`
   - starts a DICOM SCP (association acceptor) on `port` (`0` picks an ephemeral port - see the
   returned handle's `local_port`), answering C-ECHO, C-STORE, C-FIND, and C-MOVE. C-ECHO and
   C-STORE are handled entirely natively (C-STORE writes each received instance under `cache_path`
@@ -492,6 +493,11 @@ long-running `move` can't starve an unrelated concurrent `abort()`/`release()`; 
   - `on_association_complete(stored_instances_by_study: dict[str, list[str]])` - maps each
     StudyInstanceUID to the on-disk paths of every instance C-STORE'd for it during that
     association. Return value is ignored.
+  - With `with_association=True`, `on_find`, `on_move` and `on_association_complete` each also get
+    a last argument, `association`: a dict with `calling_ae_title`, `called_ae_title` and `peer`
+    (the requestor's `"ip:port"`) for the association the request came on, so an application can
+    log which association a request came from (`on_find(filter, association)`, and so on). Off by
+    default, so callables written for the shorter signatures keep working unchanged.
   - `on_find_dataset(request: dict) -> dict` (optional) - answers C-FIND for the SOP classes in
     `dataset_find_sop_classes` (default: Modality Worklist only) with whole datasets, sequences
     included. `request` has `sop_class_uid`, `calling_ae_title`, `called_ae_title`, `peer` and

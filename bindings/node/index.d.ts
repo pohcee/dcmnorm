@@ -1339,7 +1339,7 @@ export declare function singleFrameObject(header: Uint8Array, frameIndex: number
  * "association complete" (fired once per association that stored at least one instance) are
  * delegated to the given `async function` callbacks:
  *
- * - `onFind(filterJson)` - `filterJson` has whichever of StudyInstanceUID/StudyDate/
+ * - `onFind(filterJson, associationJson)` - `filterJson` has whichever of StudyInstanceUID/StudyDate/
  *   PatientName/PatientID keys the request's Identifier actually had values for, plus
  *   `AffectedSOPClassUID` (Study Root or Patient Root Query/Retrieve FIND; a C-FIND for a SOP
  *   class in `datasetFindSopClasses` goes to `onFindDataset` instead, and any other C-FIND is
@@ -1347,11 +1347,18 @@ export declare function singleFrameObject(header: Uint8Array, frameIndex: number
  *   to a JSON array of matched-study objects (whichever of StudyInstanceUID/AccessionNumber/
  *   PatientID/PatientName/PatientBirthDate/StudyDate/StudyTime/StudyDescription/
  *   ModalitiesInStudy/NumberOfStudyRelatedSeries/NumberOfStudyRelatedInstances each has).
- * - `onMove(studyInstanceUid, moveDestinationAe)` - must resolve to `"true"`/`"false"`
+ * - `onMove([studyInstanceUid, moveDestinationAe], associationJson)` - must resolve to `"true"`/`"false"`
  *   (JSON-booleans-as-strings) indicating whether the move was successfully queued.
- * - `onAssociationComplete(storedInstancesByStudyJson)` - `storedInstancesByStudyJson` maps
+ * - `onAssociationComplete(storedInstancesByStudyJson, associationJson)` - `storedInstancesByStudyJson` maps
  *   each StudyInstanceUID to the on-disk paths of every instance C-STORE'd for it during that
  *   association. Return value is ignored.
+ *
+ * The last argument of each, `associationJson`, is `{"callingAeTitle","calledAeTitle","peer"}` for the association
+ * the request came on (`peer` being the requestor's `ip:port`, as in `onFindDataset`'s request), so an application
+ * can log which association a request came from. A callback that doesn't take it keeps working unchanged. As with
+ * every callback here, the first argument is the error slot (`null`), and `onMove` gets the study and destination as
+ * one array: `onFind(err, filterJson, associationJson)`, `onMove(err, [studyInstanceUid, moveDestinationAe],
+ * associationJson)`, `onAssociationComplete(err, storedInstancesByStudyJson, associationJson)`.
  *
  * `onLog`, if given, is called (fire-and-forget, from whichever connection thread is handling
  * the association at the time) with a debug-detail line per association accept/negotiation,
@@ -1384,7 +1391,7 @@ export declare function singleFrameObject(header: Uint8Array, frameIndex: number
  * listed in `normalizedSopClasses`) - this is a permissive "accept anything a real sender proposes" SCP, not a
  * curated allow-list. A C-CANCEL-RQ during a C-FIND stops the matches and answers 0xFE00.
  */
-export declare function startDicomServer(port: number, cachePath: string, aeTitle: string, maxPduLength: number | undefined | null, idleTimeoutMs: number | undefined | null, onFind: JsonCallback, onMove: TwoStringCallback, onAssociationComplete: JsonCallback, onLog?: (((err: Error | null, arg: string) => any)) | undefined | null, onFindDataset?: JsonCallback | undefined | null, datasetFindSopClasses?: Array<string> | undefined | null, onNormalizedRequest?: JsonCallback | undefined | null, normalizedSopClasses?: Array<string> | undefined | null): DicomServerHandle
+export declare function startDicomServer(port: number, cachePath: string, aeTitle: string, maxPduLength: number | undefined | null, idleTimeoutMs: number | undefined | null, onFind: TwoStringCallback, onMove: MoveCallback, onAssociationComplete: TwoStringCallback, onLog?: (((err: Error | null, arg: string) => any)) | undefined | null, onFindDataset?: JsonCallback | undefined | null, datasetFindSopClasses?: Array<string> | undefined | null, onNormalizedRequest?: JsonCallback | undefined | null, normalizedSopClasses?: Array<string> | undefined | null): DicomServerHandle
 
 /**
  * Same as `echoScu`, but returns immediately with a handle instead of blocking until the
