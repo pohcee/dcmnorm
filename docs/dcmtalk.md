@@ -20,7 +20,7 @@ Command shape:
 dcmtalk <SUBCOMMAND> [OPTIONS] <ARGS>
 ```
 
-Every SCU subcommand (`echoscu`/`storescu`/`findscu`/`movescu`) shares:
+Every SCU subcommand (`echoscu`/`storescu`/`findscu`/`movescu`/`ncreatescu`/`nsetscu`) shares:
 
 - `<DESTINATION>`: peer address as `HOST:PORT`
 - `-a`, `--calling-aet <AE>`: our AE title (default `DCMTALK`)
@@ -89,6 +89,28 @@ Asks the peer to push a study to another AE title it already knows how to reach:
 
 ```bash
 dcmtalk movescu somepacs.example.com:11112 MY_STORE_AE 1.2.840.113619.2.55.3.604688119.971.1600000000.123
+```
+
+### N-CREATE / N-SET: Modality Performed Procedure Step
+
+`ncreatescu` and `nsetscu` send one DIMSE-N request each, the way a modality reports a procedure
+step to a RIS (Modality Performed Procedure Step, `1.2.840.10008.3.1.2.3.3`, the default
+`--sop-class`): an N-CREATE with the step `IN PROGRESS`, later an N-SET with it `COMPLETED` or
+`DISCONTINUED`. `--dataset` is the Attribute List / Modification List as a standard DICOM JSON
+file (PS3.18 F.2, hex keys; `-` reads standard input); without it no data set is sent.
+`--sop-instance` names the instance (an N-CREATE without one lets the peer assign it; an N-SET
+needs it), `--transfer-syntax` (repeatable) the transfer syntaxes to propose (default Explicit,
+then Implicit VR Little Endian).
+
+The response prints as one JSON line to stdout, `{"status", "sopInstanceUid", "dataset",
+"errorComment"}` (`dataset` is `{}` when the response had none), and the status on stderr. The
+exit status is non-zero for a failure status (anything but success, `0x0001`, `0x0107`, `0x0116`
+and `0xBxxx` warnings) or a failed exchange:
+
+```bash
+dcmtalk ncreatescu ris.example.com:11112 -a CT_ROOM_1 -c RIS --dataset in_progress.json
+# {"dataset":{},"errorComment":null,"sopInstanceUid":"2.25.1234...","status":0}
+dcmtalk nsetscu ris.example.com:11112 -a CT_ROOM_1 -c RIS --sop-instance 2.25.1234... --dataset completed.json
 ```
 
 ### storescp: receive files

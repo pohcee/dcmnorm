@@ -317,6 +317,13 @@ dcmtalk movescu pacs:11112 MY_STORE_AE 1.2.840.113619.2.55.3.604688119.971.16000
 
 Retrieve one series (`--level SERIES --series-uid <UID>`) or specific instances (`--level IMAGE --series-uid <UID> --sop-uid <UID> [--sop-uid <UID> ...]`) of that study instead of the whole thing.
 
+Report a Modality Performed Procedure Step to a RIS (N-CREATE with the step `IN PROGRESS`, then N-SET with it `COMPLETED`) — `--dataset` is a standard DICOM JSON file, the response prints as one JSON line (`status`, `sopInstanceUid`, `dataset`, `errorComment`):
+
+```bash
+dcmtalk ncreatescu ris:11112 --dataset in_progress.json
+dcmtalk nsetscu ris:11112 --sop-instance <UID from the N-CREATE> --dataset completed.json
+```
+
 Run a temporary receiver to capture what a peer sends (a storescp), e.g. to inspect what a modality/PACS is actually transmitting — instances land under `--cache-path` as `S_<StudyInstanceUID>/<Modality>_<SOPInstanceUID>.dcm` (unsafe characters in those values become `_`, a changed UID gets a short hash suffix; the file itself is stored as received), ready for `dcmnorm` to inspect:
 
 ```bash
