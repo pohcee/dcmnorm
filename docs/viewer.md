@@ -1229,8 +1229,9 @@ screen readers are told) are in English unless the host's `config.language` name
 mount(element, { provider, config: { language: "es-419", dateFormat: "DD/MM/YYYY" } });
 ```
 
-- The package has **Spanish (Latin America)**, `es-419`. A tag is matched as a whole (case aside), else by its language:
-  `es`, `es-MX` and `es-AR` are `es-419`. `en`, any other unknown tag and no tag are English. The viewer never takes the
+- The package has **Spanish (Latin America)**, `es-419`, and drafts not yet reviewed of **Brazilian Portuguese**, `pt-BR`,
+  and **Canadian French**, `fr-CA`. A tag is matched as a whole (case aside), else by its language: `es`, `es-MX` and
+  `es-AR` are `es-419`, `pt` and `pt-PT` are `pt-BR`, `fr` and `fr-FR` are `fr-CA`. `en`, any other unknown tag and no tag are English. The viewer never takes the
   browser's language by itself: the host decides. The viewer's own page (`app/index.html`) takes `?lang=es-419`.
 - Only the catalog of that language is loaded (`src/messages/<tag>.js`, a script beside the package's modules, so a policy
   of `script-src 'self'` takes it); English loads nothing. A catalog that can't be loaded is named on the console and the

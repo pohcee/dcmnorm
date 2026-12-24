@@ -14,6 +14,9 @@ const DVI18n = globalThis.DVI18n;
 /** The package's catalogs: tag -> its file, from here. A new language is a line here and its file in src/messages/. */
 export const CATALOGS = Object.freeze({
   "es-419": "../messages/es-419.js",
+  // Drafts, not reviewed yet.
+  "fr-CA": "../messages/fr-CA.js",
+  "pt-BR": "../messages/pt-BR.js",
 });
 /** The languages the viewer has, English first. */
 export const LANGUAGES = Object.freeze(["en", ...Object.keys(CATALOGS)]);
