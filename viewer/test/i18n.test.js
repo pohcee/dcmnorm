@@ -70,6 +70,31 @@ test("the host's messages come before the catalog's, also for English and for a 
   assert.equal(DVI18n.t("Open a study"), "Open a study");
 });
 
+test("a message that is blank, no text, or of another kind than the catalog's leaves the catalog's or English", () => {
+  DVI18n.add("es-419", ES);
+  DVI18n.use("es-419", {
+    "Open a study": 42, "Image {index} of {count}": { other: "x" }, "{n} image": "imagen",
+    Refused: "", Blank: "  ", "{n} pane": { one: "", other: "" }, "{n} tile": { one: " ", other: "{n} mosaicos" },
+  });
+  assert.equal(DVI18n.t("Open a study"), "Abrir un estudio");
+  assert.equal(DVI18n.t("Image {index} of {count}", { index: 1, count: 2 }), "Imagen 1 de 2");
+  assert.equal(DVI18n.tn("{n} image", "{n} images", 1), "1 imagen");
+  assert.equal(DVI18n.t("Refused"), "Refused");
+  assert.equal(DVI18n.t("Blank"), "Blank");
+  assert.equal(DVI18n.tn("{n} pane", "{n} panes", 2), "2 panes");
+  assert.equal(DVI18n.tn("{n} tile", "{n} tiles", 1), "1 mosaicos");
+});
+
+test("a blank translation turns no refusal of another patient's study off", () => {
+  const { isSamePatient, studyRefusal } = require("../src/viewer/hanging-protocol.js");
+  const patient = (id) => ({ PatientID: id, PatientBirthDate: "19600101" });
+  DVI18n.use("en", { "another Patient ID": "", "Not shown: this may be a different patient ({problem})": "" });
+  assert.equal(isSamePatient(patient("A"), patient("B")), false);
+  const study = (uid, id) => ({ studyInstanceUID: uid, metadata: patient(id) });
+  assert.notEqual(studyRefusal(null, study("1", "A"), study("2", "B")), "");
+  assert.notEqual(studyRefusal({ samePatient: () => false }, study("1", "A"), study("2", "B")), "");
+});
+
 test("the check finds every translator call, and refuses a text that is no literal", () => {
   const code = `(function () {
     const { t, tn: count } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");

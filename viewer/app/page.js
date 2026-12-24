@@ -8,8 +8,6 @@ import { load, mount } from "../src/index.js";
 // last.
 import "../src/start.js";
 
-const { t } = globalThis.DVI18n; // src/viewer/i18n.js, which src/index.js imports
-
 const element = document.getElementById("viewer");
 const api = () => globalThis.DV.DcmnormViewer;
 
@@ -60,7 +58,7 @@ function run() {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "page-again";
-    button.textContent = t("Try again");
+    button.textContent = error.tryAgain; // in the language it was mounted in
     button.addEventListener("click", () => {
       button.disabled = true;
       run();

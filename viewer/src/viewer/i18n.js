@@ -9,7 +9,9 @@
  *   use(tag, messages) -> the language taken: the catalog's tag, else "en"; with messages of the host's, `tag` itself
  *       the language (a BCP 47 tag) and the host's messages (English text -> its translation, or an object of plural
  *       forms for a tn's `one`), which come before the catalog's. "en" or none: English, with the host's messages.
- *       A language without a catalog but with the host's messages is theirs alone (its plural rules are Intl's)
+ *       A language without a catalog but with the host's messages is theirs alone (its plural rules are Intl's).
+ *       One of the host's that isn't text, or is blank, or isn't of the kind the catalog has (text or plural forms), is
+ *       left out: the catalog's stands
  *   add(tag, messages)
  *       a catalog: what src/messages/<tag>.js calls when it is loaded
  *   match(tag, tags) -> one of tags or null: the same tag (case aside), else one of the same language ("es-MX" ->
@@ -18,6 +20,9 @@
  *   translating() -> whether any text is other than English: a catalog, or the host's messages
  *   share() -> { language, messages }; adopt(shared): another window of the viewer (a second screen's page) speaks as
  *       the window that owns it, without loading anything
+ *
+ * What t() and tn() return for a text is never blank, whatever a catalog or the host has for it: a refusal that is shown
+ * to a person is told from none by its text in several places. No decision may read a word of it.
  *
  * English costs nothing: without a catalog t() is the text with its params. What is a datum (DICOM values, tag
  * keywords, modality and orientation letters, units, codes, stored names) and the console's and thrown errors' text
@@ -38,21 +43,23 @@
   let rules = null; // Intl.PluralRules of the language
 
   const PLACEHOLDER = /\{(\w+)\}/g;
+  const isText = (value) => typeof value === "string" && value.trim() !== "";
+  const isForms = (value) => !!value && typeof value === "object" && isText(value.other);
   const fill = (text, params) =>
     params ? text.replace(PLACEHOLDER, (all, name) => (Object.hasOwn(params, name) ? String(params[name]) : all)) : text;
 
   function t(text, params) {
     const translated = messages && messages[text];
-    return fill(typeof translated === "string" ? translated : text, params);
+    return fill(isText(translated) ? translated : text, params);
   }
 
   function tn(one, other, n, params) {
     const all = params ? { ...params, n } : { n };
     const forms = messages && messages[one];
-    if (forms && typeof forms === "object") {
+    if (isForms(forms)) {
       if (!rules) rules = new Intl.PluralRules(current);
-      const form = forms[rules.select(n)] || forms.other;
-      if (typeof form === "string") return fill(form, all);
+      const form = forms[rules.select(n)];
+      return fill(isText(form) ? form : forms.other, all);
     }
     return fill(n === 1 ? one : other, all);
   }
@@ -73,6 +80,16 @@
 
   const isMessages = (value) => !!value && typeof value === "object" && !Array.isArray(value);
 
+  // The catalog's and the host's messages in one: what the host has is taken where it can be used.
+  function merged(catalog, own) {
+    const all = Object.assign(Object.create(null), catalog);
+    for (const [text, given] of Object.entries(own || {})) {
+      const isUsable = isText(given) || isForms(given);
+      if (isUsable && (!all[text] || typeof all[text] === typeof given)) all[text] = given;
+    }
+    return all;
+  }
+
   // A tag that Intl knows, for a host's own messages in a language without a catalog: its plural forms.
   const known = (tag) => {
     try {
@@ -87,7 +104,7 @@
     const own = isMessages(given) ? given : null;
     current = found || (own && typeof tag === "string" && known(tag.trim()) ? tag.trim() : "en");
     rules = null;
-    messages = found || own ? Object.assign(Object.create(null), found ? catalogs[found] : null, own) : null;
+    messages = found || own ? merged(found ? catalogs[found] : null, own) : null;
     return current;
   }
 

@@ -271,14 +271,17 @@ function sayLoading(root) {
   };
 }
 
-// What the person sees where the viewer could not be loaded. The next mount replaces it.
-function sayFailed(element, error) {
+// What the person sees where the viewer could not be loaded: its text, and the place. The next mount replaces it.
+function failedText(error) {
+  return t("The viewer could not be loaded: {reason}. Check the connection and open the study again.", {
+    reason: error.message,
+  });
+}
+function sayFailed(element, said) {
   const text = document.createElement("p");
   text.setAttribute("role", "alert");
   text.style.cssText = "margin: 0; padding: 24px; font: 14px/1.5 sans-serif; color: #c9d1d9; background: #0d1117";
-  text.textContent = t("The viewer could not be loaded: {reason}. Check the connection and open the study again.", {
-    reason: error.message,
-  });
+  text.textContent = said;
   element.replaceChildren(text);
 }
 
@@ -519,8 +522,10 @@ export async function mount(element, options = {}) {
     if (revoked) shut(revoked);
     return session;
   } catch (error) {
+    const said = error.code === LOAD_FAILED ? failedText(error) : ""; // before the language goes with the viewer
+    if (said) error.tryAgain = t("Try again"); // the button of a page that has one (app/page.js)
     unmount();
-    if (error.code === LOAD_FAILED) sayFailed(element, error);
+    if (said) sayFailed(element, said);
     throw error;
   }
 }

@@ -854,6 +854,7 @@ class PaneFusion {
     }
     ov.state = "ready";
     ov.message = "";
+    ov.lost = false; // a registration that is still lost is said again, at the next draw
     ov.notice = ov.downsampled ? t("Overlay downsampled to fit GPU memory") : "";
     console.log(`[fusion] overlay ${meta.width}x${meta.height}x${meta.depth} (${(fsnVolumeBytes([meta.width, meta.height, meta.depth]) / 1048576).toFixed(1)} MB) on the GPU`);
     this._sync();

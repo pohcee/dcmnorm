@@ -205,3 +205,19 @@ test("the default help URL is a docs file of this repository on GitHub", () => {
   const html = fs.readFileSync(path.join(root, "src/shell/markup.js"), "utf8");
   assert.ok(html.includes(`href="${Branding.helpUrl}" data-dv-brand="help"`), "the page's markup has the same link");
 });
+
+test("the viewer's own notice and subtitle are in the language; the host's are as given, the same words too", () => {
+  const { DVI18n } = globalThis;
+  const doc = fakeDoc(["notice", "subtitle"]);
+  DVI18n.use("es", { [Branding.notice]: "No apto", [Branding.subtitle]: "Desde su computadora" });
+  try {
+    applyBranding(doc, {});
+    assert.deepEqual([doc.els.notice.textContent, doc.els.subtitle.textContent], ["No apto", "Desde su computadora"]);
+    applyBranding(doc, { notice: Branding.notice, subtitle: Branding.subtitle });
+    assert.deepEqual([doc.els.notice.textContent, doc.els.subtitle.textContent], [Branding.notice, Branding.subtitle]);
+    applyBranding(doc, {}, true);
+    assert.equal(doc.els.subtitle.textContent, "");
+  } finally {
+    DVI18n.use(null);
+  }
+});

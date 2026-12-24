@@ -113,6 +113,33 @@ test("a window on another screen speaks the language of the viewer that owns it"
   await expect(surface.locator(".vp-ctx-menu").first()).toContainText(es("Reset view"));
 });
 
+test("the viewer's files don't load: it says so in the language, the error is English", async ({ page, consoleErrors }) => {
+  consoleErrors.allow(/Failed to load resource/);
+  await hostPage(page);
+  const catalog = page.waitForEvent("requestfinished", (request) => request.url().includes("/messages/es-419.js"));
+  await page.route("**/src/shell/viewer.css*", async (route) => {
+    await catalog;
+    await new Promise((done) => setTimeout(done, 300)); // it has run
+    await route.abort();
+  });
+  const message = await page.evaluate(() => window.__host.open({ config: { language: "es" } }).then(() => "", (error) => error.message));
+  expect(message).toContain("the viewer's styles could not be loaded");
+  const said = es("The viewer could not be loaded: {reason}. Check the connection and open the study again.");
+  await expect(page.locator("#viewer [role=alert]")).toContainText(said.split("{reason}")[0]);
+});
+
+test("a study that can't be opened: the page says it in the language, the host's error is English", async ({ page }) => {
+  await hostPage(page);
+  const got = await page.evaluate(async () => {
+    const { constructor: FileListProvider } = await window.__host.provider();
+    const provider = new FileListProvider([new File(["no DICOM"], "a.txt")]);
+    const session = await window.__host.mount({ config: { language: "es" }, provider });
+    return session.opened.then(() => null, (error) => [error.code, error.message]);
+  });
+  expect(got).toEqual(["DV_NO_STUDIES", "No DICOM studies were found there."]);
+  await expect($(page, "#local-start-message")).toContainText(es("No DICOM studies were found there."));
+});
+
 plainTest("the build without ES modules: a page opened from disk loads the catalog beside its script", async ({ page, context }) => {
   plainTest.skip(!!process.env.DV_UITEST_SITE, "the package is built here");
   plainTest.setTimeout(150000);
@@ -123,10 +150,11 @@ plainTest("the build without ES modules: a page opened from disk loads the catal
     await buildPackage({ out: built });
     const disc = path.join(tmp, "disc #1");
     fs.cpSync(path.join(built, "classic"), path.join(disc, "viewer"), { recursive: true });
+    fs.renameSync(path.join(disc, "viewer", "messages"), path.join(disc, "viewer", "LANG"));
     fs.writeFileSync(
       path.join(disc, "index.html"),
       '<!DOCTYPE html><html><head><meta charset="utf-8"><style>html, body { height: 100%; margin: 0; } #viewer { height: 100%; }</style>' +
-        '<script src="viewer/dcmnorm-viewer.js"></script></head><body><div id="viewer"></div></body></html>',
+        '<script src="viewer/dcmnorm-viewer.js" data-messages="LANG"></script></head><body><div id="viewer"></div></body></html>',
     );
     const asked = [];
     context.on("request", (request) => asked.push(request.url()));
@@ -145,7 +173,7 @@ plainTest("the build without ES modules: a page opened from disk loads the catal
     }, files);
     await expect(page.locator(NOTICE)).toHaveText(es("Not for diagnostic use"));
     await expect(page.locator("#btn-tool-scroll")).toHaveAttribute("title", es(SCROLL_TITLE));
-    expect(asked.filter((url) => url.includes("/messages/")).map((url) => url.split("/viewer/")[1])).toEqual(["messages/es-419.js"]);
+    expect(asked.filter((url) => url.endsWith("es-419.js")).map((url) => url.split("/viewer/")[1])).toEqual(["LANG/es-419.js"]);
     await page.evaluate(() => window.session.close({ ask: false }));
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });

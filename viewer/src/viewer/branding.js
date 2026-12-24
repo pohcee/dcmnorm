@@ -66,16 +66,19 @@
     var given = branding || {};
     Object.keys(Branding).forEach(function (k) { b[k] = given[k] || Branding[k]; });
     b.links = typeof given.links === "boolean" ? given.links : !isHosted;
+    // What the host gives is shown as it is, also where it is the same words as the viewer's own.
+    var ownNotice = !given.notice;
+    var ownSubtitle = typeof given.subtitle !== "string";
     b.subtitle = typeof given.subtitle === "string" ? given.subtitle : isHosted ? "" : Branding.subtitle;
     b.homeUrl = given.homeUrl || (b.links ? Branding.homeUrl : "");
     // config.notice goes before the branding's: "" is none.
     var notice = DV.viewerConfig ? DV.viewerConfig.notice() : undefined;
-    if (notice !== undefined) b.notice = notice;
+    if (notice !== undefined) { b.notice = notice; ownNotice = false; }
     applied = b;
     overrides = given;
     hosted = !!isHosted;
-    var notice = b.notice === Branding.notice ? t("Not for diagnostic use") : b.notice;
-    var subtitle = b.subtitle === Branding.subtitle ? t("DICOM studies from your computer, in your browser \u00b7 nothing is uploaded") : b.subtitle;
+    var notice = ownNotice ? t("Not for diagnostic use") : b.notice;
+    var subtitle = ownSubtitle && b.subtitle ? t("DICOM studies from your computer, in your browser \u00b7 nothing is uploaded") : b.subtitle;
     each(root, "name", function (el) { el.textContent = b.name; });
     each(root, "notice", function (el) { el.textContent = notice; el.hidden = !notice; });
     each(root, "logo", function (el) { el.setAttribute("src", b.logoUrl); el.setAttribute("alt", b.name); });

@@ -367,9 +367,11 @@ const READERS = {
     if (!isObject(value)) return void say(`messages: must be an object of English text and its translation, not ${shown(value)}`);
     const out = {};
     for (const [text, translated] of Object.entries(value)) {
-      const forms = isObject(translated) && Object.values(translated).every((form) => typeof form === "string");
-      if (typeof translated === "string" || (forms && typeof translated.other === "string")) out[text] = translated;
-      else say(`messages[${JSON.stringify(text)}]: must be text, or plural forms with "other", not ${shown(translated)}`);
+      // Blank is no translation: a refusal without its words would be none (src/viewer/i18n.js).
+      const isText = (value) => typeof value === "string" && value.trim() !== "";
+      const forms = isObject(translated) && Object.values(translated).every(isText);
+      if (isText(translated) || (forms && translated.other)) out[text] = translated;
+      else say(`messages[${JSON.stringify(text)}]: must be text that isn't blank, or plural forms with "other", not ${shown(translated)}`);
     }
     return out;
   },

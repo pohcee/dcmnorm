@@ -278,7 +278,7 @@ class LayoutState {
         this._later.set(controller, { wanted, generation: this._hanging });
         return;
       }
-      if (index < 0) throw new Error(t("This series is not in the study"));
+      if (index < 0) throw Object.assign(new Error("This series is not in the study"), { shown: t("This series is not in the study") });
       const mpr = controller.mprController;
       const plane = PLANES.includes(wanted.view) ? wanted.view : null;
       if (mpr.active && !plane) controller.exitMpr();
@@ -313,7 +313,7 @@ class LayoutState {
       const uid = String(wanted.study || this.hanging.entry.studyInstanceUID);
       const shown =
         entry && series && entry.studyInstanceUID === uid && series.seriesInstanceUID === String(wanted.series);
-      if (!shown) controller.showInstead(error.message, error.studyEntry);
+      if (!shown) controller.showInstead(error.shown || error.message, error.studyEntry);
     } finally {
       this._endHearing(controller, waits);
     }

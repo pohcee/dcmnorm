@@ -309,6 +309,10 @@
     show("local-start-again", false); // of the message before
   }
 
+  // What went wrong, for the person; an error that a host gets has `diagnostic`'s words, English in every language.
+  function diagnostic(err) {
+    return err ? err.message || String(err) : "Something went wrong.";
+  }
   function errorText(err) {
     if (!err) return t("Something went wrong.");
     if (err.name === "NotAllowedError") return t("The browser did not allow reading those files.");
@@ -623,7 +627,7 @@
             closeSource(source);
             current = null;
             var summary = summaryText(ready);
-            fail(null, t("No DICOM studies were found there.") + (summary ? " " + summary.charAt(0).toUpperCase() + summary.slice(1) : ""), "DV_NO_STUDIES");
+            fail(null, t("No DICOM studies were found there.") + (summary ? " " + summary.charAt(0).toUpperCase() + summary.slice(1) : ""), "DV_NO_STUDIES", "No DICOM studies were found there.");
             return;
           }
           var go = function () {
@@ -645,19 +649,19 @@
 
       // A host's provider (opts.provider) that can't be opened: `opened` rejects with a coded Error (code
       // "DV_NO_STUDIES" or "DV_PROVIDER_FAILED", cause: the error), so the host is told; the page keeps the message.
-      function hostFailed(code, error, text) {
+      function hostFailed(code, error, shown, text) {
         if (!hosted || settled || closed) return;
         settled = true;
         // A storage's errors are the host's own: it gets them as they are.
         if (opts.keepsErrors && error) return reject(error);
-        var failure = new Error(text || errorText(error), error ? { cause: error } : undefined);
+        var failure = new Error(DVI18n.translating() ? text || diagnostic(error) : shown, error ? { cause: error } : undefined);
         failure.code = code;
         reject(failure);
       }
 
       // The pickers' path: the message and the pickers again (`opened` waits for a successful pick). The provider
       // path: the message, and `opened` rejects (hostFailed).
-      function fail(error, text, code) {
+      function fail(error, text, code, english) {
         if (closed) return;
         busy = false;
         // The viewer's own workers didn't start, or two of them failed: not the fault of what was opened, or of its
@@ -672,7 +676,7 @@
         } else if (workerFailed) {
           message = t("The viewer stopped while it read the files ({error}).", { error: errorText(error) });
         }
-        if (noWorkers || workerFailed) console.warn("[viewer] " + errorText(error));
+        if (noWorkers || workerFailed) console.warn("[viewer] " + diagnostic(error));
         show("local-start-progress", false);
         show("local-start-choose", !hosted);
         show("local-start", true);
@@ -683,7 +687,7 @@
         // last word.
         var mayPass = ownFault || (!!opts.keepsErrors && !!error && (!error.code || error.code === "DV_STORAGE_FAILED"));
         show("local-start-again", mayPass && (hosted ? typeof opts.onTryAgain === "function" : !!tried));
-        hostFailed(code || (ownFault ? "DV_WORKERS_UNAVAILABLE" : "DV_PROVIDER_FAILED"), error, message);
+        hostFailed(code || (ownFault ? "DV_WORKERS_UNAVAILABLE" : "DV_PROVIDER_FAILED"), error, message, english);
       }
 
       // ---- pickers ---------------------------------------------------------------------------------------------------

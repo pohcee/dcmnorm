@@ -1240,7 +1240,7 @@ mount(element, { provider, config: { language: "es-419", dateFormat: "DD/MM/YYYY
   `data-messages`.
 - **`messages`** is the host's own: an object of the viewer's English text and its translation, which comes before the
   catalog's, for a few words of its own or a whole language the package doesn't have (`language: "fr"` with French messages;
-  its plural rules are `Intl.PluralRules`'). A text that the catalog and the host both lack is shown in English. A text
+  its plural rules are `Intl.PluralRules`'). A text that the catalog and the host both lack, or have blank, is shown in English. A text
   with `{name}` keeps its placeholders; a text that counts something is keyed by its English singular and has its plural
   forms as the value:
 

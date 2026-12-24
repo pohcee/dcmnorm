@@ -1224,7 +1224,7 @@ class ViewportGrid {
     const details = DV.otherDetails(this.source, current, { studyInstanceUID: study.studyInstanceUID, metadata });
     // A summary may say less than the study does.
     if (!study.metadata) details.unsaid = "";
-    const issuer = /issuer/.test(details.differs) ? `   ${t("Issuer: {issuer}", { issuer: metadata.IssuerOfPatientID })}` : "";
+    const issuer = details.isOtherIssuer ? `   ${t("Issuer: {issuer}", { issuer: metadata.IssuerOfPatientID })}` : "";
     const own = `${DV.SurfaceManager.patientLine(metadata, (date) => DVDateFormat.format(date))}${issuer}`;
     return [...(details.differs || details.isNews ? [{ kind: "own", text: own }] : []), ...DV.detailLines(details)];
   }

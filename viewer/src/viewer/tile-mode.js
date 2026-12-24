@@ -426,7 +426,7 @@
         const own = this._held(this._cacheKey(requestKey));
         let entry = own;
         if (!own) {
-          const item = { key: requestKey, cell: key, instance, frameIndex: position.frameIndex, what, how };
+          const item = { key: requestKey, cell: key, instance, frameIndex: position.frameIndex, what, name: `${frames ? "Frame" : "Image"} ${number}`, how }; // name: for the console
           // A re-render for a new window: the cell keeps its last render meanwhile, and asks only once the window has
           // stopped changing (a W/L drag asks once at its end, not on every move).
           const previous = how.render ? this._held(this._rendered.get(key)) : null;
@@ -652,13 +652,13 @@
       if (!this.active) return;
       // A study that changes while it is open says itself what is wrong with the image; the cell shows that.
       if (this._missing(item.what, item.instance, item.frameIndex)) {
-        console.warn(`[tile-mode] ${item.what} could not be shown`, error);
+        console.warn(`[tile-mode] ${item.name} could not be shown`, error);
         this.render();
         return;
       }
       const message = (error && error.message) || String(error || "failed");
       this._errors.set(item.cell, message);
-      console.warn(`[tile-mode] ${item.what} could not be shown`, error);
+      console.warn(`[tile-mode] ${item.name} could not be shown`, error);
       this._statusCell = item.cell; // the cell whose failure the status bar names (owned by this tile mode)
       if (typeof DV.setStatusText === "function") DV.setStatusText(t("{what} could not be shown: {reason}", { what: item.what, reason: message }), this);
       this.render();

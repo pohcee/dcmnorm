@@ -247,7 +247,7 @@ const dvClassic = {
   messagesOf: (file) => {
     const name = file.split("/").pop();
     const folder = dvScript.dataset.messages;
-    return new URL(folder ? new URL(name, new URL(folder.endsWith("/") ? folder : folder + "/", document.baseURI)) : "messages/" + name, dvScript.src || document.baseURI).href;
+    return new URL((folder ? folder.replace(/\\/?$/, "/") : "messages/") + name, dvScript.src || document.baseURI).href;
   },
   urls: {},
   logo: ${JSON.stringify(logo)},
