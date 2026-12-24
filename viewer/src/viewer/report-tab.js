@@ -33,6 +33,7 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function (root) {
   "use strict";
   const DV = (globalThis.DV = globalThis.DV || {});
+  const { t, tn } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
 
   const pad = (n) => String(n).padStart(2, "0");
 
@@ -45,13 +46,16 @@
   // `held`: the display name of another user whose unsaved report the fields hold (DVStudySave state().held.report).
   // `queued`: the report is on its way to the server; `failed`: why it didn't get there.
   function stateText({ dirty, saved, held, queued, failed } = {}) {
-    if (held) return `${held}'s unsaved report: held, not yours`;
-    if (dirty) return failed ? `Not saved: ${failed}` : "Unsaved changes";
-    if (queued) return "Saving...";
+    if (held) return t("{name}'s unsaved report: held, not yours", { name: held });
+    if (dirty) return failed ? t("Not saved: {why}", { why: failed }) : t("Unsaved changes");
+    if (queued) return t("Saving...");
     if (!saved) return "";
     const at = clockTime(saved.savedAt);
     const by = String(saved.by || "").trim();
-    return `Saved${at ? ` ${at}` : ""}${by ? ` by ${by}` : ""}`;
+    if (at && by) return t("Saved {time} by {name}", { time: at, name: by });
+    if (at) return t("Saved {time}", { time: at });
+    if (by) return t("Saved by {name}", { name: by });
+    return t("Saved");
   }
 
   const esc = (s) =>
@@ -77,9 +81,9 @@
   }
 
   function otherHeading(other) {
-    if (other.from !== "study") return "Another unsaved text of your report, from a draft";
+    if (other.from !== "study") return t("Another unsaved text of your report, from a draft");
     const at = clockTime(other.savedAt);
-    return `Another text of your report, saved${at ? ` ${at}` : ""}`;
+    return at ? t("Another text of your report, saved {time}", { time: at }) : t("Another text of your report, saved");
   }
   function otherHtml(other) {
     const n = other.measurementIds.length;
@@ -89,16 +93,16 @@
         : "";
     const button = (how, label, title) =>
       `<button type="button" class="btn btn-default btn-xs" data-report-choose="${how}" ` +
-      `data-report-other="${esc(other.key)}" title="${title}">${label}</button>`;
+      `data-report-other="${esc(other.key)}" title="${esc(title)}">${esc(label)}</button>`;
     return (
       `<div class="report-tab-other"><strong>${esc(otherHeading(other))}</strong>` +
-      part("Findings", other.findings) +
-      part("Impression", other.impression) +
-      (n ? `<div class="report-tab-hint">${n} measurement${n === 1 ? "" : "s"} chosen</div>` : "") +
+      part(esc(t("Findings")), other.findings) +
+      part(esc(t("Impression")), other.impression) +
+      (n ? `<div class="report-tab-hint">${esc(tn("{n} measurement chosen", "{n} measurements chosen", n))}</div>` : "") +
       '<div class="report-tab-other-actions">' +
-      button("take", "Use this text", "Put this text in the fields, instead of what they have") +
-      button("keep", "Keep mine", "Keep what the fields have; the next save of the report replaces this one") +
-      button("join", "Join both", "Put this text under what the fields have") +
+      button("take", t("Use this text"), t("Put this text in the fields, instead of what they have")) +
+      button("keep", t("Keep mine"), t("Keep what the fields have; the next save of the report replaces this one")) +
+      button("join", t("Join both"), t("Put this text under what the fields have")) +
       "</div></div>"
     );
   }
@@ -112,6 +116,8 @@
   // offs: [], els}
   let ctx = null;
 
+  // A reason the save controller keeps in English, in the language.
+  const shownReason = (SS, why) => (why && typeof SS.shownReason === "function" ? SS.shownReason(why) : why);
   const get = (id) => (DV.byId ? DV.byId(id, doc) : doc.getElementById(id));
   const saveApi = () => root.DVStudySave || null;
 
@@ -214,7 +220,7 @@
     if (!host) return;
     const list = listed();
     if (!list.length) {
-      host.innerHTML = '<div class="report-tab-hint">No measurements in this study.</div>';
+      host.innerHTML = `<div class="report-tab-hint">${esc(t("No measurements in this study."))}</div>`;
       return;
     }
     const ticked = new Set(tickedIds());
@@ -226,7 +232,8 @@
     host.innerHTML = list
       .map((r) => {
         const id = String(r.id);
-        const text = (M && M.describe(r).short) || (M && M.TOOLS[r.type] ? M.TOOLS[r.type].label : r.type);
+        const d = M ? M.describe(r) : {};
+        const text = d.shown || d.short || (M && M.TOOLS[r.type] ? M.TOOLS[r.type].label : r.type);
         const where = FP && typeof FP.imageLabel === "function" ? FP.imageLabel(r) : "";
         const note = [r.readOnly && r.owner ? r.owner : "", M && M.versionNote ? M.versionNote(r, list) : ""].filter(Boolean).join(", ");
         const owner = note ? ` (${note})` : "";
@@ -254,7 +261,7 @@
     const held = st.held && st.held.report ? String(st.held.report) : "";
     if (c.els.state) c.els.state.textContent = stateText({
       dirty: !!st.dirty.report, saved, held, queued: (st.queuedParts || []).includes("report"),
-      failed: ((st.failures || []).find((f) => f.part === "report") || {}).error,
+      failed: shownReason(SS, ((st.failures || []).find((f) => f.part === "report") || {}).error),
     });
     showDiscard(c, held);
     showOthers(c, held);
@@ -299,12 +306,15 @@
       const button = doc.createElement("button");
       button.type = "button";
       button.className = "btn btn-default btn-xs report-tab-discard-held";
-      button.textContent = "Discard held work";
+      button.textContent = t("Discard held work");
       const onClick = (event) => {
         event.preventDefault();
         const SS = saveApi();
-        const who = button.getAttribute("data-held") || "another user";
-        const ok = typeof root.confirm === "function" ? root.confirm(`Discard ${who}'s unsaved report? It is not kept anywhere else and can't be brought back.`) : false;
+        const who = button.getAttribute("data-held");
+        const ask = who
+          ? t("Discard {name}'s unsaved report? It is not kept anywhere else and can't be brought back.", { name: who })
+          : t("Discard another user's unsaved report? It is not kept anywhere else and can't be brought back.");
+        const ok = typeof root.confirm === "function" ? root.confirm(ask) : false;
         if (ok && SS && typeof SS.discardHeld === "function") SS.discardHeld(["report"]);
         if (ctx === c) refresh();
       };
@@ -314,7 +324,7 @@
       c.els.discard = button;
     }
     c.els.discard.setAttribute("data-held", held);
-    c.els.discard.title = `Drop ${held}'s unsaved report and show your own`;
+    c.els.discard.title = t("Drop {name}'s unsaved report and show your own", { name: held });
     c.els.discard.hidden = false;
     c.els.discard.style.display = "";
   }

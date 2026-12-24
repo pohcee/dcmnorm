@@ -6,11 +6,13 @@
 (function (root) {
   "use strict";
   var DV = (globalThis.DV = globalThis.DV || {});
+  const { t } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
 
   // The logo, from this script's own address (src/viewer/branding.js -> app/img/), so any page that loads it finds it.
   var script = root && root.document && root.document.currentScript;
   var LOGO = script && script.src ? new URL("../../app/img/dcmnorm-icon.png", script.src).href : "img/dcmnorm-icon.png";
 
+  // The defaults are English, as the report PDF's footer has them; the page shows the viewer's own in the language.
   var Branding = {
     name: "dcmnorm Viewer",
     logoUrl: LOGO,
@@ -72,17 +74,22 @@
     applied = b;
     overrides = given;
     hosted = !!isHosted;
+    var notice = b.notice === Branding.notice ? t("Not for diagnostic use") : b.notice;
+    var subtitle = b.subtitle === Branding.subtitle ? t("DICOM studies from your computer, in your browser \u00b7 nothing is uploaded") : b.subtitle;
     each(root, "name", function (el) { el.textContent = b.name; });
-    each(root, "notice", function (el) { el.textContent = b.notice; el.hidden = !b.notice; });
+    each(root, "notice", function (el) { el.textContent = notice; el.hidden = !notice; });
     each(root, "logo", function (el) { el.setAttribute("src", b.logoUrl); el.setAttribute("alt", b.name); });
-    each(root, "subtitle", function (el) { el.textContent = b.subtitle; el.hidden = !b.subtitle; });
+    each(root, "subtitle", function (el) { el.textContent = subtitle; el.hidden = !subtitle; });
     each(root, "links", function (el) { el.hidden = !b.links; });
+    // The version is the markup's translate="no" (scripts/check-versions.py writes it): its title is said here.
+    var version = root.querySelector && root.querySelector(".dv-brand-version");
+    if (version) version.setAttribute("title", t("Viewer version"));
     each(root, "local", function (el) { el.hidden = hosted; });
     // The markup's titles name the project.
     each(root, "help", function (el) {
       el.hidden = given.helpUrl === null;
       el.setAttribute("href", b.helpUrl);
-      if (b.helpUrl !== Branding.helpUrl) el.setAttribute("title", "How this viewer works");
+      if (b.helpUrl !== Branding.helpUrl) el.setAttribute("title", t("How this viewer works"));
     });
     each(root, "home", function (el) {
       if (b.homeUrl) el.setAttribute("href", b.homeUrl);

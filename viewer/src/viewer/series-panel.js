@@ -11,6 +11,7 @@
  * "application/json" MIME type) for a ViewportGrid to consume.
  */
 (function (DV, $) {
+const { t } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
 
 function seriesPanelFormatStudyDate(yyyymmdd) {
   return DVDateFormat.format(yyyymmdd);
@@ -126,10 +127,10 @@ class SeriesPanel {
     if (load) {
       line.setAttribute("aria-valuemax", load.total);
       line.setAttribute("aria-valuenow", load.here);
-      line.setAttribute("aria-valuetext", `${load.here} of ${load.total}`);
+      line.setAttribute("aria-valuetext", t("{here} of {total}", { here: load.here, total: load.total }));
       line.title = text.text;
     }
-    const missing = text && (!load || text.failed) ? text.text.replace("Series incomplete: ", "").replace(/ images?| frames?/, "") : "";
+    const missing = text && (!load || text.failed) ? text.short : "";
     $(item).find(".thumb-arrival").text(missing).attr("title", missing ? text.title : "").attr("data-failed", text && text.failed ? "true" : null).prop("hidden", !missing);
     const failure = item.querySelector(".thumb-failure");
     failure.hidden = !(text && text.failed);
@@ -168,7 +169,7 @@ class SeriesPanel {
   refreshDates() {
     this.panels.forEach(({ $panel, summary }, uid) => {
       const known = this._isKnown(summary, uid === this.currentStudyUid);
-      $panel.find(".study-panel-date").text(seriesPanelFormatStudyDate(summary.studyDate) || (known ? "Unknown date" : ""));
+      $panel.find(".study-panel-date").text(seriesPanelFormatStudyDate(summary.studyDate) || (known ? t("Unknown date") : ""));
     });
   }
 
@@ -194,11 +195,11 @@ class SeriesPanel {
     // Its header line may have been corrected, or known only now.
     const { StudyDescription, StudyDate } = entry.metadata;
     const known = SeriesPanel._hasHeader(entry);
-    const desc = StudyDescription || (known ? "(No description)" : "");
+    const desc = StudyDescription || (known ? t("(No description)") : "");
     record.$panel.find(".study-panel-desc").text(desc).attr("title", desc);
-    record.$panel.find(".study-panel-date").text(seriesPanelFormatStudyDate(StudyDate) || (known ? "Unknown date" : ""));
+    record.$panel.find(".study-panel-date").text(seriesPanelFormatStudyDate(StudyDate) || (known ? t("Unknown date") : ""));
     const modalities = [...new Set(entry.seriesList.map((series) => series.modality).filter(Boolean))];
-    if (modalities.length || known) record.$panel.find(".study-panel-modality").text(modalities.join(", ") || "N/A");
+    if (modalities.length || known) record.$panel.find(".study-panel-modality").text(modalities.join(", ") || t("N/A"));
     this.refreshArrival();
   }
 
@@ -236,9 +237,9 @@ class SeriesPanel {
     const bodyId = `study-panel-body-${domId}`;
     // Placeholders only for what is known to be missing: not for the open study before its header has come.
     const known = this._isKnown(summary, isCurrent);
-    const dateLabel = seriesPanelFormatStudyDate(summary.studyDate) || (known ? "Unknown date" : "");
-    const descLabel = summary.studyDescription || (known ? "(No description)" : "");
-    const modalityLabel = (summary.modalities || []).join(", ") || (known ? "N/A" : "");
+    const dateLabel = seriesPanelFormatStudyDate(summary.studyDate) || (known ? t("Unknown date") : "");
+    const descLabel = summary.studyDescription || (known ? t("(No description)") : "");
+    const modalityLabel = (summary.modalities || []).join(", ") || (known ? t("N/A") : "");
 
     const collapsedClass = isCurrent ? "" : "collapsed";
     const $panel = $(`
@@ -260,7 +261,7 @@ class SeriesPanel {
           </div>
         </div>
         <a role="button" data-dv-toggle="collapse" href="#${bodyId}" class="study-panel-toggle-row ${collapsedClass}"
-          title="Expand/collapse this study">
+          title="${DV.escapeHtml(t("Expand/collapse this study"))}">
           <span class="glyphicon glyphicon-chevron-down"></span>
         </a>
       </div>
@@ -309,7 +310,7 @@ class SeriesPanel {
     try {
       loadedEntry = await this.studyStore.getOrLoadStudy(summary.studyInstanceUID, loadTriggeredAt);
     } catch (error) {
-      record.$body.find(".panel-body").html(`<div class="text-muted">Failed to load study: ${DV.escapeHtml(error.message || String(error))}</div>`);
+      record.$body.find(".panel-body").html(`<div class="text-muted">${DV.escapeHtml(t("Failed to load study: {message}", { message: error.message || String(error) }))}</div>`);
       return;
     }
 
@@ -354,34 +355,34 @@ class SeriesPanel {
       const representativeKind = seriesInfo.representative ? seriesInfo.representative.kind : null;
       const isKos = representativeKind === "kos";
       const isPr = representativeKind === "pr";
-      const modality = seriesInfo.modality || "N/A";
+      const modality = seriesInfo.modality || t("N/A");
 
       const multiframeIconHtml = hasMultiframe
-        ? `<div class='thumb-badge thumb-multiframe-icon' title='Multiframe series'><i class='fas fa-film'></i></div>`
+        ? `<div class='thumb-badge thumb-multiframe-icon' title='${DV.escapeHtml(t("Multiframe series"))}'><i class='fas fa-film'></i></div>`
         : "";
       const pdfIconHtml = hasPdf
-        ? `<div class='thumb-badge thumb-pdf-icon' title='Contains PDFs'><i class='fas fa-file-pdf'></i></div>`
+        ? `<div class='thumb-badge thumb-pdf-icon' title='${DV.escapeHtml(t("Contains PDFs"))}'><i class='fas fa-file-pdf'></i></div>`
         : "";
       // KOS/PR previews show a real referenced image (see loadThumbnail), so this badge is what
       // actually tells the radiologist "this is a Key Object Selection / Presentation State, not
       // the underlying series itself" - same spot multiframe/PDF already use for "what kind of
       // thing is this" markers.
       const kosIconHtml = isKos
-        ? `<div class='thumb-badge thumb-kos-icon' title='Key Object Selection'><i class='fas fa-star'></i></div>`
+        ? `<div class='thumb-badge thumb-kos-icon' title='${DV.escapeHtml(t("Key Object Selection"))}'><i class='fas fa-star'></i></div>`
         : "";
       // One part of a DICOM series the viewer split up (several clips, or PDFs alongside other
       // content - see splitIntoVirtualSeries).
       const virtual = seriesInfo.virtual;
       const virtualIconHtml = virtual
-        ? `<div class='thumb-badge thumb-virtual-icon' title='${DV.escapeHtml(`Part ${virtual.part} of ${virtual.partCount} of series ${seriesInfo.seriesNumber}`)}'><i class='fas fa-object-ungroup'></i></div>`
+        ? `<div class='thumb-badge thumb-virtual-icon' title='${DV.escapeHtml(t("Part {part} of {count} of series {number}", { part: virtual.part, count: virtual.partCount, number: seriesInfo.seriesNumber }))}'><i class='fas fa-object-ungroup'></i></div>`
         : "";
       // A DICOM Spatial Registration: read into the frame graph when Link is on, not an image to view.
       const isReg = (seriesInfo.instances || []).some((inst) => /^1\.2\.840\.10008\.5\.1\.4\.1\.1\.66\.[13]$/.test(String(inst.sopClassUID || inst.SOPClassUID || "")));
       const regIconHtml = isReg
-        ? `<div class='thumb-badge thumb-reg-icon' title='Spatial registration: used to line up this study with another when Link is on'><i class='fas fa-link'></i></div>`
+        ? `<div class='thumb-badge thumb-reg-icon' title='${DV.escapeHtml(t("Spatial registration: used to line up this study with another when Link is on"))}'><i class='fas fa-link'></i></div>`
         : "";
       const prIconHtml = isPr
-        ? `<div class='thumb-badge thumb-pr-icon' title='Presentation State'><i class='fas fa-adjust'></i></div>`
+        ? `<div class='thumb-badge thumb-pr-icon' title='${DV.escapeHtml(t("Presentation State"))}'><i class='fas fa-adjust'></i></div>`
         : "";
 
       const html =
@@ -406,7 +407,7 @@ class SeriesPanel {
           </div>
           <strong class='thumb-title' dir='auto'>${DV.escapeHtml(descLabel)}</strong>
           <div class='thumb-failure' hidden><span dir='auto'></span>
-            <button type='button' class='btn btn-xs btn-default try-again' aria-label='${DV.escapeHtml(`Try again: ${descLabel}`)}'>Try again</button></div>
+            <button type='button' class='btn btn-xs btn-default try-again' aria-label='${DV.escapeHtml(t("Try again: {series}", { series: descLabel }))}'>${DV.escapeHtml(t("Try again"))}</button></div>
         </div>`;
       const there = $grid.children()[index];
       if (there && there.dvHtml === html && there.dvSeries === seriesInfo.id) {
@@ -462,7 +463,7 @@ class SeriesPanel {
         return;
       }
       mediaElem.find("span.series-thumb-icon").remove();
-      $("<img alt='Series thumbnail' />").attr("src", src).prependTo(mediaElem);
+      $("<img />").attr("alt", t("Series thumbnail")).attr("src", src).prependTo(mediaElem);
     };
     // No representative (a slide of only a LABEL): no thumbnail is requested, the placeholder stays.
     if (kind === "image" || kind === "kos" || kind === "pr") {

@@ -41,6 +41,7 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function (root) {
   "use strict";
   const DV = (globalThis.DV = globalThis.DV || {});
+  const { t } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
 
   // Toolbar controls the menu reads (and, for click actions, acts through), by state key. `presence` is the element
   // whose visibility decides whether the item exists at all / is usable (a button's group when the group is what the
@@ -60,24 +61,25 @@
     saveImageDicom: { selector: "#btn-save-image-dicom" },
   });
 
+  // The labels are functions: a text is in the language of when the menu is built. `tool`: its HUD menus' "... tool".
   const TOOL_ITEMS = Object.freeze([
-    { id: "scroll", label: "Scroll", key: "S", icon: "resize-vertical" },
-    { id: "rotate", label: "Rotate", key: "", icon: "refresh", omitWhenHidden: true },
-    { id: "window", label: "Window/Level", key: "W", icon: "adjust" },
-    { id: "zoom", label: "Zoom", key: "Z", icon: "zoom-in" },
-    { id: "pan", label: "Pan", key: "P", icon: "move" },
-    { id: "crosshair", label: "Crosshair", key: "C", icon: "screenshot", omitWhenHidden: true },
+    { id: "scroll", label: () => t("Scroll"), tool: () => t("Scroll tool"), key: "S", icon: "resize-vertical" },
+    { id: "rotate", label: () => t("Rotate"), tool: () => t("Rotate tool"), key: "", icon: "refresh", omitWhenHidden: true },
+    { id: "window", label: () => t("Window/Level"), tool: () => t("Window/Level tool"), key: "W", icon: "adjust" },
+    { id: "zoom", label: () => t("Zoom"), tool: () => t("Zoom tool"), key: "Z", icon: "zoom-in" },
+    { id: "pan", label: () => t("Pan"), tool: () => t("Pan tool"), key: "P", icon: "move" },
+    { id: "crosshair", label: () => t("Crosshair"), tool: () => t("Crosshair tool"), key: "C", icon: "screenshot", omitWhenHidden: true },
   ]);
 
   const TRANSFORM_ITEMS = Object.freeze([
-    { id: "rotate-cw", label: "Rotate 90° clockwise", selector: "#btn-transform-rotate-cw" },
-    { id: "rotate-ccw", label: "Rotate 90° counterclockwise", selector: "#btn-transform-rotate-ccw" },
-    { id: "rotate-180", label: "Rotate 180°", selector: "#btn-transform-rotate-180" },
+    { id: "rotate-cw", label: () => t("Rotate 90° clockwise"), selector: "#btn-transform-rotate-cw" },
+    { id: "rotate-ccw", label: () => t("Rotate 90° counterclockwise"), selector: "#btn-transform-rotate-ccw" },
+    { id: "rotate-180", label: () => t("Rotate 180°"), selector: "#btn-transform-rotate-180" },
     { separator: true },
-    { id: "flip-h", label: "Flip horizontal", selector: "#btn-transform-flip-h" },
-    { id: "flip-v", label: "Flip vertical", selector: "#btn-transform-flip-v" },
+    { id: "flip-h", label: () => t("Flip horizontal"), selector: "#btn-transform-flip-h" },
+    { id: "flip-v", label: () => t("Flip vertical"), selector: "#btn-transform-flip-v" },
     { separator: true },
-    { id: "reset-transform", label: "Reset transform", selector: "#btn-transform-reset" },
+    { id: "reset-transform", label: () => t("Reset transform"), selector: "#btn-transform-reset" },
   ]);
 
   const usable = (control) => !!(control && control.shown && !control.disabled);
@@ -111,21 +113,21 @@
     const control = (id) => controls[id] || { shown: false, disabled: true, active: false };
 
     const tools = [];
-    TOOL_ITEMS.forEach((t) => {
-      const c = control(t.id);
-      if (t.omitWhenHidden && !c.shown) return;
+    TOOL_ITEMS.forEach((tool) => {
+      const c = control(tool.id);
+      if (tool.omitWhenHidden && !c.shown) return;
       tools.push({
-        type: "item", id: t.id, label: t.label, key: t.key, icon: t.icon, checkable: true, checked: !!c.active,
-        disabled: !usable(c), action: { click: CONTROLS[t.id].selector },
+        type: "item", id: tool.id, label: tool.label(), key: tool.key, icon: tool.icon, checkable: true, checked: !!c.active,
+        disabled: !usable(c), action: { click: CONTROLS[tool.id].selector },
       });
     });
     if (control("measure").shown) {
       const measureDisabled = !usable(control("measure")) || s.measureAvailable === false;
       tools.push({
-        type: "submenu", id: "measure", label: "Measure", icon: null, disabled: measureDisabled,
-        items: (s.measureTools || []).map((t) => ({
-          type: "item", id: `measure-${t.name}`, label: t.label, key: t.key, checkable: true,
-          checked: s.measureMode === t.name, disabled: measureDisabled, action: { measure: t.name },
+        type: "submenu", id: "measure", label: t("Measure"), icon: null, disabled: measureDisabled,
+        items: (s.measureTools || []).map((tool) => ({
+          type: "item", id: `measure-${tool.name}`, label: tool.label, key: tool.key, checkable: true,
+          checked: s.measureMode === tool.name, disabled: measureDisabled, action: { measure: tool.name },
         })),
       });
     }
@@ -133,41 +135,41 @@
     const transformDisabled = !usable(control("transform"));
     const view = [
       {
-        type: "submenu", id: "transform", label: "Transform", icon: "repeat", disabled: transformDisabled,
+        type: "submenu", id: "transform", label: t("Transform"), icon: "repeat", disabled: transformDisabled,
         items: transformItems(transformDisabled),
       },
-      { type: "item", id: "auto-wl", label: "Auto window/level", key: "A", icon: "flash", checkable: false, checked: false, disabled: !s.imageActive, action: { run: "autoWindowLevel" } },
-      { type: "item", id: "reset-view", label: "Reset view", key: "", icon: "fullscreen", checkable: false, checked: false, disabled: !(s.imageActive || s.mprActive), action: { run: "resetView" } },
+      { type: "item", id: "auto-wl", label: t("Auto window/level"), key: "A", icon: "flash", checkable: false, checked: false, disabled: !s.imageActive, action: { run: "autoWindowLevel" } },
+      { type: "item", id: "reset-view", label: t("Reset view"), key: "", icon: "fullscreen", checkable: false, checked: false, disabled: !(s.imageActive || s.mprActive), action: { run: "resetView" } },
     ];
     // The HUD values' own menus as submenus here too: W/L presets + invert, zoom, image navigation.
     // Their tool items are the tools above, linked W/L / zoom are in Link group, Auto is the item above.
     const wl = windowLevelItems(s, { tool: false, linked: false }).filter((x) => x.id !== "wl-auto");
-    if (s.windowLevel && s.windowLevel.hasWindow) view.push({ type: "submenu", id: "window-level", label: "Window/level", icon: "adjust", disabled: !s.imageActive, items: trimSeparators(wl) });
+    if (s.windowLevel && s.windowLevel.hasWindow) view.push({ type: "submenu", id: "window-level", label: t("Window/level"), icon: "adjust", disabled: !s.imageActive, items: trimSeparators(wl) });
     // A colour slide has no window, so no Window/level submenu (nor the toolbar's W/L panel): Invert, which works on it, is
     // offered on its own.
-    else if (s.slide && s.windowLevel) view.push(item("wl-invert", "Invert", { icon: "adjust", checkable: true, checked: !!s.windowLevel.invert, disabled: !s.imageActive, action: { run: "invert" } }));
+    else if (s.slide && s.windowLevel) view.push(item("wl-invert", t("Invert"), { icon: "adjust", checkable: true, checked: !!s.windowLevel.invert, disabled: !s.imageActive, action: { run: "invert" } }));
     if (s.imageActive && !s.vrActive && s.zoom) {
-      view.push({ type: "submenu", id: "zoom-options", label: "Zoom", icon: "zoom-in", disabled: false, items: trimSeparators(zoomItems(s, { tools: false, reset: false, linked: false, transform: false })) });
+      view.push({ type: "submenu", id: "zoom-options", label: t("Zoom"), icon: "zoom-in", disabled: false, items: trimSeparators(zoomItems(s, { tools: false, reset: false, linked: false, transform: false })) });
     }
     const nav = imageNavigationItems(s);
-    if (nav.length) view.push({ type: "submenu", id: "navigation", label: "Image", icon: "film", disabled: false, items: nav });
+    if (nav.length) view.push({ type: "submenu", id: "navigation", label: t("Image"), icon: "film", disabled: false, items: nav });
     view.push(...tilesSubmenu(s));
 
     const extra = [];
     if (s.keyImage) {
       extra.push({
-        type: "item", id: "key-image", label: s.keyImage.marked ? "Unmark key image" : "Mark key image", key: "K", icon: "star",
+        type: "item", id: "key-image", label: s.keyImage.marked ? t("Unmark key image") : t("Mark key image"), key: "K", icon: "star",
         checkable: false, checked: false, disabled: !s.keyImage.shown, action: { run: "keyImage" },
       });
     }
     if (s.registration && s.registration.items && s.registration.items.length) {
-      extra.push({ type: "submenu", id: "registration", label: "Registration", icon: "link", disabled: false, items: registrationItems(s.registration) });
+      extra.push({ type: "submenu", id: "registration", label: t("Registration"), icon: "link", disabled: false, items: registrationItems(s.registration) });
     }
     if (s.fusion && s.fusion.items && s.fusion.items.length) {
-      extra.push({ type: "submenu", id: "fusion", label: "Fusion & colour", icon: "tint", disabled: false, items: fusionItems(s.fusion) });
+      extra.push({ type: "submenu", id: "fusion", label: t("Fusion & colour"), icon: "tint", disabled: false, items: fusionItems(s.fusion) });
     }
     const link = linkItems(s, { aspects: true });
-    if (link.length) extra.push({ type: "submenu", id: "link", label: "Link group", icon: "link", disabled: false, items: link });
+    if (link.length) extra.push({ type: "submenu", id: "link", label: t("Link group"), icon: "link", disabled: false, items: link });
     // MPR / 3D: the views (3D included, V), and on an MPR or 3D pane its settings - the same items as its HUD
     // image line and the toolbar's MPR / 3D panel.
     if (control("mpr").shown) {
@@ -179,18 +181,18 @@
     const layout = [];
     if ((s.paneCount || 0) > 1) {
       layout.push({
-        type: "item", id: "maximize", label: s.maximized ? "Restore layout" : "Maximize pane", key: "Double-click",
+        type: "item", id: "maximize", label: s.maximized ? t("Restore layout") : t("Maximize pane"), key: "Double-click",
         icon: s.maximized ? "resize-small" : "resize-full", checkable: false, checked: false, disabled: false, action: { run: "maximize" },
       });
     }
 
     // Listed only when the session's sink can store a Secondary Capture (state.canSaveDicom); disabled while the button is hidden.
     const info = [
-      { type: "item", id: "metadata", label: "Metadata", key: "", icon: "info-sign", checkable: false, checked: false, disabled: !usable(control("metadata")), action: { click: CONTROLS.metadata.selector } },
-      { type: "item", id: "save-image", label: "Save image", key: "", icon: "download-alt", checkable: false, checked: false, disabled: !usable(control("saveImage")), action: { click: CONTROLS.saveImage.selector } },
+      { type: "item", id: "metadata", label: t("Metadata"), key: "", icon: "info-sign", checkable: false, checked: false, disabled: !usable(control("metadata")), action: { click: CONTROLS.metadata.selector } },
+      { type: "item", id: "save-image", label: t("Save image"), key: "", icon: "download-alt", checkable: false, checked: false, disabled: !usable(control("saveImage")), action: { click: CONTROLS.saveImage.selector } },
     ];
     if (s.canSaveDicom) {
-      info.push({ type: "item", id: "save-image-dicom", label: "Save as DICOM", key: "", icon: "floppy-disk", checkable: false, checked: false, disabled: !usable(control("saveImageDicom")), action: { click: CONTROLS.saveImageDicom.selector } });
+      info.push({ type: "item", id: "save-image-dicom", label: t("Save as DICOM"), key: "", icon: "floppy-disk", checkable: false, checked: false, disabled: !usable(control("saveImageDicom")), action: { click: CONTROLS.saveImageDicom.selector } });
     }
 
     return joinGroups([tools, view, extra, layout, info]);
@@ -223,10 +225,10 @@
 
   // A toolbar tool as a menu item, exactly as buildItems makes it (null when the tool is left out in this mode).
   function toolItem(s, id) {
-    const t = TOOL_ITEMS.find((x) => x.id === id);
+    const tool = TOOL_ITEMS.find((x) => x.id === id);
     const c = (s.controls || {})[id] || { shown: false, disabled: true, active: false };
-    if (!t || (t.omitWhenHidden && !c.shown)) return null;
-    return item(id, `${t.label} tool`, { key: t.key, icon: t.icon, checkable: true, checked: c.active, disabled: !usable(c), action: { click: CONTROLS[id].selector } });
+    if (!tool || (tool.omitWhenHidden && !c.shown)) return null;
+    return item(id, tool.tool(), { key: tool.key, icon: tool.icon, checkable: true, checked: c.active, disabled: !usable(c), action: { click: CONTROLS[id].selector } });
   }
 
   // "This pane follows linked W/L / zoom": only meaningful with Link on, the aspect on for every pane, and the pane in
@@ -236,8 +238,9 @@
     if (!link || (link.paneCount || 0) < 2) return [];
     const aspect = (link.aspects || {})[name] || { all: false, pane: false };
     const usableHere = link.enabled && aspect.all && link.group != null;
-    const why = !link.enabled ? " (Link is off)" : !aspect.all ? " (off for all panes)" : link.group == null ? " (pane not linked)" : "";
-    return [item(id, `${label}${why}`, { icon: "link", checkable: true, checked: usableHere && aspect.pane, disabled: !usableHere, action: { paneAspect: name } })];
+    const text = !link.enabled ? t("{label} (Link is off)", { label }) : !aspect.all ? t("{label} (off for all panes)", { label })
+      : link.group == null ? t("{label} (pane not linked)", { label }) : label;
+    return [item(id, text, { icon: "link", checkable: true, checked: usableHere && aspect.pane, disabled: !usableHere, action: { paneAspect: name } })];
   }
 
   // The pane's link group: A/B/C/not linked, then every pane together or one group per plane. Nothing for a
@@ -246,16 +249,16 @@
   function linkItems(state, { aspects = false } = {}) {
     const link = state && state.link;
     if (!link || (link.paneCount || 0) < 2) return [];
-    const groups = (link.groups || []).map((g) => item(`link-group-${g}`, `Link group ${g}`, {
+    const groups = (link.groups || []).map((g) => item(`link-group-${g}`, t("Link group {group}", { group: g }), {
       checkable: true, checked: link.enabled && link.group === g, action: { linkGroup: g },
     }));
-    groups.push(item("link-group-none", "Not linked", { checkable: true, checked: link.enabled && link.group == null, action: { linkGroup: null } }));
+    groups.push(item("link-group-none", t("Not linked"), { checkable: true, checked: link.enabled && link.group == null, action: { linkGroup: null } }));
     return joinGroups([groups, [
-      item("link-all", "Link all panes", { icon: "link", action: { linkPanes: "all" } }),
-      item("link-by-plane", "Link by plane", { icon: "th-large", action: { linkPanes: "plane" } }),
+      item("link-all", t("Link all panes"), { icon: "link", action: { linkPanes: "all" } }),
+      item("link-by-plane", t("Link by plane"), { icon: "th-large", action: { linkPanes: "plane" } }),
     ], aspects ? [
-      ...paneAspectItem(state, "linkWindowLevel", "wl-linked", "Linked W/L for this pane"),
-      ...paneAspectItem(state, "linkZoomPan", "zoom-linked", "Linked zoom/pan for this pane"),
+      ...paneAspectItem(state, "linkWindowLevel", "wl-linked", t("Linked W/L for this pane")),
+      ...paneAspectItem(state, "linkZoomPan", "zoom-linked", t("Linked zoom/pan for this pane")),
     ] : []]);
   }
 
@@ -279,8 +282,8 @@
     // A colour image has no window (no readout, so no menu either); a pane without an image neither.
     const can = !!s.imageActive && !!wl.hasWindow;
     const presets = [
-      item("wl-default", "Reset to default", { key: "0", checkable: true, checked: wl.activeIndex === -1, disabled: !can, action: { wlPreset: -1 } }),
-      item("wl-auto", "Auto", { key: "A", checkable: true, checked: wl.activeIndex === -3, disabled: !can, action: { wlPreset: -3 } }),
+      item("wl-default", t("Reset to default"), { key: "0", checkable: true, checked: wl.activeIndex === -1, disabled: !can, action: { wlPreset: -1 } }),
+      item("wl-auto", t("Auto"), { key: "A", checkable: true, checked: wl.activeIndex === -3, disabled: !can, action: { wlPreset: -3 } }),
     ];
     const own = [];
     const standard = [];
@@ -292,16 +295,16 @@
     return joinGroups([
       tool ? [toolItem(s, "window")].filter(Boolean) : [],
       presets, own, standard,
-      [item("wl-invert", "Invert", { icon: "adjust", checkable: true, checked: wl.invert, disabled: !s.imageActive || s.mprActive, action: { run: "invert" } })],
-      linked ? paneAspectItem(s, "linkWindowLevel", "wl-linked", "Linked W/L for this pane") : [],
+      [item("wl-invert", t("Invert"), { icon: "adjust", checkable: true, checked: wl.invert, disabled: !s.imageActive || s.mprActive, action: { run: "invert" } })],
+      linked ? paneAspectItem(s, "linkWindowLevel", "wl-linked", t("Linked W/L for this pane")) : [],
     ]);
   }
 
   // The Transform submenu's items (rotate / flip / reset, through the toolbar's Transform list).
   function transformItems(disabled) {
-    return TRANSFORM_ITEMS.map((t) => (t.separator ? { type: "separator" } : {
-      type: "item", id: t.id, label: t.label, key: "", icon: null, checkable: false, checked: false, disabled: !!disabled,
-      action: { click: t.selector },
+    return TRANSFORM_ITEMS.map((entry) => (entry.separator ? { type: "separator" } : {
+      type: "item", id: entry.id, label: entry.label(), key: "", icon: null, checkable: false, checked: false, disabled: !!disabled,
+      action: { click: entry.selector },
     }));
   }
 
@@ -318,19 +321,19 @@
     return joinGroups([
       tools ? [toolItem(s, "zoom"), toolItem(s, "pan")].filter(Boolean) : [],
       [
-        item("zoom-fit", "Fit to pane", { checkable: true, checked: z.fit, disabled: !flat, action: { run: "fit" } }),
-        multiple("zoom-native-050", 0.5, "50% of native"),
-        multiple("zoom-native-100", 1, "1:1 native pixels"),
-        multiple("zoom-native-200", 2, "200% of native"),
-        item("zoom-true-size", "True size", { icon: "resize-horizontal", disabled: !flat || !z.trueSize, action: { run: "trueSize" } }),
+        item("zoom-fit", t("Fit to pane"), { checkable: true, checked: z.fit, disabled: !flat, action: { run: "fit" } }),
+        multiple("zoom-native-050", 0.5, t("50% of native")),
+        multiple("zoom-native-100", 1, t("1:1 native pixels")),
+        multiple("zoom-native-200", 2, t("200% of native")),
+        item("zoom-true-size", t("True size"), { icon: "resize-horizontal", disabled: !flat || !z.trueSize, action: { run: "trueSize" } }),
       ],
       [
-        ...(reset ? [item("zoom-reset", s.vrActive ? "Reset camera" : "Reset view", { icon: "refresh", disabled: !(s.imageActive || s.mprActive), action: { run: "resetView" } })] : []),
+        ...(reset ? [item("zoom-reset", s.vrActive ? t("Reset camera") : t("Reset view"), { icon: "refresh", disabled: !(s.imageActive || s.mprActive), action: { run: "resetView" } })] : []),
         ...(transform && transformControl && transformControl.shown && !s.mprActive
-          ? [{ type: "submenu", id: "zoom-transform", label: "Transform", icon: "repeat", disabled: !usable(transformControl), items: transformItems(!usable(transformControl)) }]
+          ? [{ type: "submenu", id: "zoom-transform", label: t("Transform"), icon: "repeat", disabled: !usable(transformControl), items: transformItems(!usable(transformControl)) }]
           : []),
       ],
-      linked ? paneAspectItem(s, "linkZoomPan", "zoom-linked", "Linked zoom/pan for this pane") : [],
+      linked ? paneAspectItem(s, "linkZoomPan", "zoom-linked", t("Linked zoom/pan for this pane")) : [],
     ]);
   }
 
@@ -342,11 +345,11 @@
     const stack = !!n.stack && !s.mprActive;
     if (!stack && !always) return [];
     const moves = [
-      item("nav-first", "First image", { key: "Home", icon: "step-backward", disabled: !stack || n.atFirst, action: { imageEdge: "first" } }),
-      item("nav-last", "Last image", { key: "End", icon: "step-forward", disabled: !stack || n.atLast, action: { imageEdge: "last" } }),
+      item("nav-first", t("First image"), { key: "Home", icon: "step-backward", disabled: !stack || n.atFirst, action: { imageEdge: "first" } }),
+      item("nav-last", t("Last image"), { key: "End", icon: "step-forward", disabled: !stack || n.atLast, action: { imageEdge: "last" } }),
     ];
     if (n.multiframe && !s.mprActive) {
-      moves.push(item("nav-cine", n.playing ? "Stop cine" : "Play cine", { icon: n.playing ? "stop" : "play", action: { run: "cine" } }));
+      moves.push(item("nav-cine", n.playing ? t("Stop cine") : t("Play cine"), { icon: n.playing ? "stop" : "play", action: { run: "cine" } }));
     }
     return moves;
   }
@@ -371,44 +374,54 @@
   // state.tiles: { offered (a 2D image pane: not a slide, MPR, 3D or fusion), grid ("1x1" when off) }. Each grid is a
   // checkbox item, ticked on the current one.
   const TILE_GRIDS = Object.freeze([
-    { id: "1x1", label: "1×1 (off)" },
-    { id: "1x2", label: "1×2" },
-    { id: "2x2", label: "2×2" },
-    { id: "3x3", label: "3×3" },
-    { id: "4x4", label: "4×4" },
+    { id: "1x1", label: () => t("1×1 (off)") },
+    { id: "1x2", label: () => "1×2" },
+    { id: "2x2", label: () => "2×2" },
+    { id: "3x3", label: () => "3×3" },
+    { id: "4x4", label: () => "4×4" },
   ]);
 
   function tileItems(state) {
     const tiles = (state && state.tiles) || null;
     if (!tiles || !tiles.offered) return [];
     const current = tiles.grid || "1x1";
-    return TILE_GRIDS.map((g) => item(`tiles-${g.id}`, g.label, { checkable: true, checked: current === g.id, action: { tileGrid: g.id } }));
+    return TILE_GRIDS.map((g) => item(`tiles-${g.id}`, g.label(), { checkable: true, checked: current === g.id, action: { tileGrid: g.id } }));
   }
 
   // The "Tiles" submenu, or nothing where tile mode is not offered.
   function tilesSubmenu(state) {
     const items = tileItems(state);
-    return items.length ? [{ type: "submenu", id: "tiles", label: "Tiles", icon: "th", disabled: false, items }] : [];
+    return items.length ? [{ type: "submenu", id: "tiles", label: t("Tiles"), icon: "th", disabled: false, items }] : [];
   }
 
   // ---- MPR / 3D ----
 
-  const MPR_VIEW_LABELS = Object.freeze({ axial: "Axial", coronal: "Coronal", sagittal: "Sagittal", oblique: "Oblique", "3d": "3D" });
+  // A view's name ("" for an unknown one).
+  function mprViewLabel(view) {
+    switch (view) {
+      case "axial": return t("Axial");
+      case "coronal": return t("Coronal");
+      case "sagittal": return t("Sagittal");
+      case "oblique": return t("Oblique");
+      case "3d": return "3D";
+      default: return "";
+    }
+  }
   // Slab thickness presets (mm; the toolbar's slider goes 0..50 in 1 mm steps).
   const MPR_SLAB_PRESETS = Object.freeze([0, 2, 5, 10, 20, 40]);
   const MPR_PROJECTIONS = Object.freeze([
-    Object.freeze({ id: "mip", label: "Maximum intensity (MIP)", short: "MIP" }),
-    Object.freeze({ id: "minip", label: "Minimum intensity (MinIP)", short: "MinIP" }),
-    Object.freeze({ id: "average", label: "Average (AvgIP)", short: "AvgIP" }),
+    Object.freeze({ id: "mip", label: () => t("Maximum intensity (MIP)"), short: "MIP" }),
+    Object.freeze({ id: "minip", label: () => t("Minimum intensity (MinIP)"), short: "MinIP" }),
+    Object.freeze({ id: "average", label: () => t("Average (AvgIP)"), short: "AvgIP" }),
   ]);
   // The 3D camera's standard views (volume-view.js VR_CAMERA_SIDES; the toolbar's A/P/L/R/S/I buttons).
   const VR_SIDES = Object.freeze([
-    Object.freeze({ id: "anterior", label: "Anterior (front)", short: "A" }),
-    Object.freeze({ id: "posterior", label: "Posterior (back)", short: "P" }),
-    Object.freeze({ id: "left", label: "Patient left", short: "L" }),
-    Object.freeze({ id: "right", label: "Patient right", short: "R" }),
-    Object.freeze({ id: "superior", label: "Superior (head)", short: "S" }),
-    Object.freeze({ id: "inferior", label: "Inferior (feet)", short: "I" }),
+    Object.freeze({ id: "anterior", label: () => t("Anterior (front)"), short: "A" }),
+    Object.freeze({ id: "posterior", label: () => t("Posterior (back)"), short: "P" }),
+    Object.freeze({ id: "left", label: () => t("Patient left"), short: "L" }),
+    Object.freeze({ id: "right", label: () => t("Patient right"), short: "R" }),
+    Object.freeze({ id: "superior", label: () => t("Superior (head)"), short: "S" }),
+    Object.freeze({ id: "inferior", label: () => t("Inferior (feet)"), short: "I" }),
   ]);
 
   // The MPR / 3D part of a state: state.mpr (readMpr), else what the older state keys say (mprActive, vrActive, ...).
@@ -421,11 +434,11 @@
   // The views: Axial / Coronal / Sagittal (a plane, or into MPR from the stack), 3D (V), back to the stack.
   function mprViewItems(m) {
     if (!m || (!m.available && !m.active)) return [];
-    const views = ["axial", "coronal", "sagittal"].map((v) => item(`mpr-view-${v}`, MPR_VIEW_LABELS[v], {
+    const views = ["axial", "coronal", "sagittal"].map((v) => item(`mpr-view-${v}`, mprViewLabel(v), {
       checkable: true, checked: m.active && !m.vr && m.view === v, action: { mprView: v },
     }));
     if (m.vrAvailable || m.vr) views.push(item("mpr-view-3d", "3D", { key: "V", checkable: true, checked: m.active && m.vr, action: { mprView: "3d" } }));
-    if (m.active) views.push(item("mpr-exit", "Back to the stack", { icon: "th-list", action: { run: "exitMpr" } }));
+    if (m.active) views.push(item("mpr-exit", t("Back to the stack"), { icon: "th-list", action: { run: "exitMpr" } }));
     return views;
   }
 
@@ -436,19 +449,19 @@
     const projection = MPR_PROJECTIONS.find((p) => p.id === m.projection) || MPR_PROJECTIONS[0];
     return [
       {
-        type: "submenu", id: "mpr-slab", label: `Slab: ${slab > 0 ? `${slab} mm` : "thin"}`, icon: "align-justify", disabled: busy,
-        items: MPR_SLAB_PRESETS.map((mm) => item(`mpr-slab-${mm}`, mm ? `${mm} mm` : "Thin plane (0 mm)", {
+        type: "submenu", id: "mpr-slab", label: slab > 0 ? t("Slab: {mm} mm", { mm: slab }) : t("Slab: thin"), icon: "align-justify", disabled: busy,
+        items: MPR_SLAB_PRESETS.map((mm) => item(`mpr-slab-${mm}`, mm ? `${mm} mm` : t("Thin plane (0 mm)"), {
           checkable: true, checked: slab === mm, disabled: busy, action: { mprSlab: mm },
         })),
       },
       {
-        type: "submenu", id: "mpr-projection", label: slab > 0 ? `Projection: ${projection.short}` : "Projection (needs a slab)", icon: "filter",
+        type: "submenu", id: "mpr-projection", label: slab > 0 ? t("Projection: {projection}", { projection: projection.short }) : t("Projection (needs a slab)"), icon: "filter",
         disabled: busy || slab <= 0,
-        items: MPR_PROJECTIONS.map((p) => item(`mpr-projection-${p.id}`, p.label, {
+        items: MPR_PROJECTIONS.map((p) => item(`mpr-projection-${p.id}`, p.label(), {
           checkable: true, checked: p.id === projection.id, disabled: busy || slab <= 0, action: { mprProjection: p.id },
         })),
       },
-      item("mpr-reset-plane", "Reset plane", { icon: "refresh", disabled: busy, action: { run: "mprResetPlane" } }),
+      item("mpr-reset-plane", t("Reset plane"), { icon: "refresh", disabled: busy, action: { run: "mprResetPlane" } }),
     ];
   }
 
@@ -463,21 +476,21 @@
     const side = VR_SIDES.find((x) => x.id === m.side);
     const clip = m.clip || {};
     return [
-      { type: "submenu", id: "vr-preset", label: `Preset: ${preset ? preset.label : "none"}`, icon: "tint", disabled: busy || !presets.length, items: joinGroups([composite, projections]) },
-      item("vr-shading", "Shading", { icon: "certificate", checkable: true, checked: !!m.composite && !!m.shading, disabled: busy || !m.composite, action: { run: "vrShading" } }),
+      { type: "submenu", id: "vr-preset", label: preset ? t("Preset: {preset}", { preset: preset.label }) : t("Preset: none"), icon: "tint", disabled: busy || !presets.length, items: joinGroups([composite, projections]) },
+      item("vr-shading", t("Shading"), { icon: "certificate", checkable: true, checked: !!m.composite && !!m.shading, disabled: busy || !m.composite, action: { run: "vrShading" } }),
       {
-        type: "submenu", id: "vr-camera", label: `View from: ${side ? side.short : "rotated"}`, icon: "eye-open", disabled: busy,
-        items: VR_SIDES.map((x) => item(`vr-camera-${x.id}`, x.label, { checkable: true, checked: x.id === m.side, disabled: busy, action: { vrCamera: x.id } })),
+        type: "submenu", id: "vr-camera", label: side ? t("View from: {side}", { side: side.short }) : t("View from: rotated"), icon: "eye-open", disabled: busy,
+        items: VR_SIDES.map((x) => item(`vr-camera-${x.id}`, x.label(), { checkable: true, checked: x.id === m.side, disabled: busy, action: { vrCamera: x.id } })),
       },
       { type: "separator" },
-      item("vr-crop-edit", "Crop box…", { icon: "scissors", disabled: busy, action: { run: "openMprPanel" } }),
-      item("vr-crop-reset", "Reset crop", { disabled: busy || !m.cropped, action: { run: "vrCropReset" } }),
-      item("vr-clip", clip.follow && !clip.source ? "Clip at the MPR plane (no MPR pane)" : "Clip at the MPR plane", {
+      item("vr-crop-edit", t("Crop box…"), { icon: "scissors", disabled: busy, action: { run: "openMprPanel" } }),
+      item("vr-crop-reset", t("Reset crop"), { disabled: busy || !m.cropped, action: { run: "vrCropReset" } }),
+      item("vr-clip", clip.follow && !clip.source ? t("Clip at the MPR plane (no MPR pane)") : t("Clip at the MPR plane"), {
         checkable: true, checked: !!clip.follow, disabled: busy, action: { run: "vrClip" },
       }),
-      item("vr-clip-flip", "Flip clip side", { checkable: true, checked: !!clip.follow && !!clip.flip, disabled: busy || !clip.follow, action: { run: "vrClipFlip" } }),
+      item("vr-clip-flip", t("Flip clip side"), { checkable: true, checked: !!clip.follow && !!clip.flip, disabled: busy || !clip.follow, action: { run: "vrClipFlip" } }),
       { type: "separator" },
-      item("vr-reset-camera", "Reset camera", { icon: "refresh", disabled: busy, action: { run: "resetView" } }),
+      item("vr-reset-camera", t("Reset camera"), { icon: "refresh", disabled: busy, action: { run: "resetView" } }),
     ];
   }
 
@@ -501,26 +514,26 @@
   // -> { text, title } (null when the pane is not in MPR).
   function mprHudLine(m) {
     if (!m || !m.active) return null;
-    const view = MPR_VIEW_LABELS[m.view] || "";
+    const view = mprViewLabel(m.view);
     const parts = [view];
     if (m.vr) {
       if (m.presetLabel) parts.push(m.presetLabel);
-      if (m.composite && m.shading) parts.push("Shaded");
-      if (m.cropped) parts.push("Crop");
-      if (m.clip && m.clip.follow) parts.push("Clip");
+      if (m.composite && m.shading) parts.push(t("Shaded"));
+      if (m.cropped) parts.push(t("Crop"));
+      if (m.clip && m.clip.follow) parts.push(t("Clip"));
     } else {
       const slab = Math.round(Number(m.slabMm) || 0);
       if (slab > 0) {
         const projection = MPR_PROJECTIONS.find((p) => p.id === m.projection) || MPR_PROJECTIONS[0];
-        parts.push(`Slab ${slab} mm ${projection.short}`);
+        parts.push(t("Slab {mm} mm {projection}", { mm: slab, projection: projection.short }));
       }
       if (m.depth) parts.push(MPR_DEPTH(m.depth));
     }
     const text = parts.filter(Boolean).join(" · ");
     const what = m.vr
-      ? "3D: view, preset, shading, view from, crop, clip, reset camera"
-      : "MPR: view, slab thickness and projection, reset plane";
-    return { text, title: `${text}\n${what} (click)` };
+      ? t("3D: view, preset, shading, view from, crop, clip, reset camera (click)")
+      : t("MPR: view, slab thickness and projection, reset plane (click)");
+    return { text, title: `${text}\n${what}` };
   }
 
   // ---- Slide HUD menus (slide-hud.js): the level in use, the focal plane and the optical path of a whole slide ----
@@ -536,8 +549,8 @@
     if (!slide || !Array.isArray(slide.levels) || !slide.levels.length) return [];
     const pinned = slide.pinnedLevel == null ? null : Number(slide.pinnedLevel);
     return [
-      choice("slide-level-auto", "Auto", pinned === null, { run: "slidePinLevel", level: null }),
-      ...slide.levels.map((level, i) => choice(`slide-level-${i}`, `Level ${i + 1} (${slideModel().levelRatioLabel(level)})`, pinned === i, { run: "slidePinLevel", level: i })),
+      choice("slide-level-auto", t("Auto"), pinned === null, { run: "slidePinLevel", level: null }),
+      ...slide.levels.map((level, i) => choice(`slide-level-${i}`, t("Level {level} ({ratio})", { level: i + 1, ratio: slideModel().levelRatioLabel(level) }), pinned === i, { run: "slidePinLevel", level: i })),
     ];
   }
 
@@ -546,7 +559,7 @@
     const n = slide ? Number(slide.focalPlanes) || 1 : 1;
     if (n <= 1) return [];
     const current = Number(slide.focalPlane) || 0;
-    return Array.from({ length: n }, (_, i) => choice(`slide-focal-${i}`, `Focal plane ${i + 1}/${n}`, current === i, { run: "slideFocalPlane", index: i }));
+    return Array.from({ length: n }, (_, i) => choice(`slide-focal-${i}`, t("Focal plane {index}/{count}", { index: i + 1, count: n }), current === i, { run: "slideFocalPlane", index: i }));
   }
 
   function slidePathItems(state) {
@@ -556,7 +569,7 @@
     const current = Number(slide.opticalPath) || 0;
     return paths.map((path, i) => {
       const id = path && path.identifier != null ? path.identifier : String(i + 1);
-      const label = path && path.description ? `Optical path ${id}: ${path.description}` : `Optical path ${id}`;
+      const label = path && path.description ? t("Optical path {id}: {description}", { id, description: path.description }) : t("Optical path {id}", { id });
       return choice(`slide-path-${i}`, label, current === i, { run: "slideOpticalPath", index: i });
     });
   }
@@ -818,14 +831,14 @@
   function staleReason(action, { grid, controller, tileImage, held }) {
     if (!held || !held.content) return "";
     const now = contentOf(controller);
-    if (now.series !== held.content.series) return "The pane shows something else than when its menu was opened: nothing was done";
-    const image = "The image changed while the menu was open: nothing was done";
+    if (now.series !== held.content.series) return t("The pane shows something else than when its menu was opened: nothing was done");
+    const image = t("The image changed while the menu was open: nothing was done");
     // A tile's image is looked for in the grid (below), where it still is when the grid has scrolled.
     if (action.run === "keyImage" && tileImage) return imageSopAt(controller, tileImage) === held.tileSop ? "" : image;
     if (ofImage(action) && now.image !== held.content.image) return image;
     if (action.wlPreset >= 0 && presetAt(controller, action.wlPreset) !== held.presets[action.wlPreset]) return image;
     if (action.registration && call(registrationOf(grid), "shownPair", controller) !== held.pair) {
-      return "The panes of this registration changed while the menu was open: nothing was done";
+      return t("The panes of this registration changed while the menu was open: nothing was done");
     }
     return "";
   }
@@ -868,7 +881,7 @@
       if (cell >= 0 && tileImage && tiles && tiles.active) {
         cell = cellShowing(tiles, tileImage, tileCell);
         if (cell < 0) {
-          if (typeof DV.setStatusText === "function") DV.setStatusText("The tile's image is no longer on screen: nothing was marked");
+          if (typeof DV.setStatusText === "function") DV.setStatusText(t("The tile's image is no longer on screen: nothing was marked"));
           return;
         }
       }
@@ -1054,7 +1067,7 @@
       mark.appendChild(el(current.doc, "span", "glyphicon glyphicon-chevron-left"));
       mark.setAttribute("aria-hidden", "true");
       back.appendChild(el(current.doc, "span", "vp-ctx-label", item.label));
-      back.setAttribute("aria-label", `Back from ${item.label}`);
+      back.setAttribute("aria-label", t("Back from {menu}", { menu: item.label }));
       back._vpItem = { type: "back" };
       sub.prepend(back);
     }

@@ -6,6 +6,7 @@
  * ViewportController._updateMprToolControls, like the preset picker next to them).
  */
 (function (DV, $) {
+const { t } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
 
 // dispatch(fn): ViewportGrid's "run fn on the active pane".
 function wireVolumePanel(dispatch) {
@@ -46,7 +47,17 @@ function wireVolumePanel(dispatch) {
   });
 }
 
-const VR_CLIP_VIEW_NAMES = Object.freeze({ axial: "axial", coronal: "coronal", sagittal: "sagittal", oblique: "oblique" });
+
+// The clip hint for the view of the MPR pane it follows.
+function clipFollows(view) {
+  switch (view) {
+    case "axial": return t("Follows the axial view");
+    case "coronal": return t("Follows the coronal view");
+    case "sagittal": return t("Follows the sagittal view");
+    case "oblique": return t("Follows the oblique view");
+    default: return t("Follows the MPR view");
+  }
+}
 
 // The controls from `mpr`'s state (a 3D pane); a no-op outside 3D.
 function paintVolumePanel(mpr) {
@@ -73,9 +84,7 @@ function paintVolumePanel(mpr) {
   let hint = "";
   if (follow) {
     const source = mpr.getVolumeClipSource();
-    hint = source
-      ? `Follows the ${VR_CLIP_VIEW_NAMES[source.currentView] || "MPR"} view`
-      : "Show this series in MPR in another pane to clip";
+    hint = source ? clipFollows(source.currentView) : t("Show this series in MPR in another pane to clip");
   }
   $("#vr-clip-hint").text(hint);
 }

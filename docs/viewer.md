@@ -617,8 +617,9 @@ library compiled into the WebAssembly included: keep them with the copy you serv
 </script>
 ```
 
-`window.DcmnormViewer` has what `index.js` exports. The script loads `dcmnorm-viewer.css`, `dcmnorm-wasm.js` and, for the
-first PDF, `pdf.js` from beside it, with elements, and starts its workers from `blob:` addresses. What differs:
+`window.DcmnormViewer` has what `index.js` exports. The script loads `dcmnorm-viewer.css`, `dcmnorm-wasm.js`, for the
+first PDF `pdf.js`, and for a `config.language` other than English that language's catalog in `messages/`, from beside it,
+with elements, and starts its workers from `blob:` addresses. What differs:
 - It needs `DecompressionStream` with `"deflate-raw"`, and no module workers.
 - A policy needs `blob:` in `worker-src` and `data:` in `font-src` and `img-src`, as above.
 - A PDF is drawn as on a web server, its JPEG 2000 and JBIG2 pictures and the standard symbol fonts included, but a colour
@@ -629,8 +630,10 @@ The files may have other names, as a disc with names of 8.3 characters needs. Th
 names the others, from where the script is (or with a whole address):
 
 ```html
-<script src="V.JS" data-styles="V.CSS" data-wasm="W.JS" data-pdf="P.JS"></script>
+<script src="V.JS" data-styles="V.CSS" data-wasm="W.JS" data-pdf="P.JS" data-messages="LANG/"></script>
 ```
+
+`data-messages` is the folder of the catalogs (each keeps its name, `es-419.js`); without it they are in `messages/`.
 
 The workers, the fonts and the logo are inside these files.
 
@@ -1124,7 +1127,9 @@ config: {
   panels: { hide: ["report"], open: ["findings"] },
   patientBar: ["name", "id", "birthDate"],
   overlay: [{ corner: "tl", fields: ["patientName", "series", "image"] }, { corner: "br", fields: ["window"] }],
-  dateFormat: "MM/DD/YYYY",
+  dateFormat: "DD/MM/YYYY",
+  language: "es-419",
+  messages: { "Open a study": "Abra un estudio" },
   theme: { primary: "#0a7", bar: "#101418" },
   notice: "For teaching",
   allow: { save: false },
@@ -1174,7 +1179,10 @@ config: {
   click on them still opens their menu), `patientName`, `patientId`, `patientBirthDate`, `studyDate`,
   `studyDescription`, `accession`. A prior's date, the registration, the link group, the fusion note and what is missing
   or failed always stay, and so does "Lossy".
-- **`dateFormat`**: `YYYYMMDD`, `YYYY-MM-DD` (the default) or `MM/DD/YYYY`.
+- **`dateFormat`**: `YYYYMMDD`, `YYYY-MM-DD` (the default), `MM/DD/YYYY` or `DD/MM/YYYY`.
+- **`language`** is the language of the viewer's words, a BCP 47 tag; English when there is none. See [Languages](#languages).
+- **`messages`**: the host's own words, English text -> its translation, before those of the language's catalog. See
+  [Languages](#languages).
 - **`theme`**: the colours `primary`, `background`, `backgroundDeep`, `text`, `textMuted`, `border`, `card` and `bar`, and
   `font`, each a CSS value. A `text` or `textMuted` that can't be seen on `bar`, `background` or `card` is refused.
 - **`notice`** is the line in the top bar, before that of `branding`; `null` is none.
@@ -1200,6 +1208,9 @@ way, until something has been handed to the sink or the store: the name dialog, 
 protocol dialogs and (with `panels.hide`) the documents window close, and the status line says what wasn't done. Nothing the
 reader made is thrown away: unsaved work stays on the page and can be saved when `save` is on again.
 
+`language` and `messages` are read when the viewer is mounted: `configure` doesn't change them (the console says so), mount
+the viewer again for another language.
+
 `configure` changes only what it names: an object member by member, a list as a whole. `undefined` changes nothing, and
 `null` puts the viewer's own back, for a key (`overlay: null`) or for a member of one (`theme: { bar: null }`). Two differ:
 `notice: null` is no notice, and `shortcuts: { "<command>": null }` leaves the command without a key (`shortcuts: null` puts
@@ -1208,6 +1219,46 @@ every key back).
 Nothing in a config keeps a study from opening. An unknown key or ID, or a value of the wrong type, is named on the console
 (`[viewer] config.tools.hide: "brush" is not known`) and left out; the rest is used. Every list of IDs is in
 `viewer/src/config/schema.js`, and in the package's types (`ToolId`, `CommandId`, `PanelId`, `OverlayField` and the others).
+
+### Languages
+
+The viewer's words (the toolbar, menus, tooltips, dialogs, messages, the labels of the panes' text, keyboard help and what
+screen readers are told) are in English unless the host's `config.language` names another language:
+
+```js
+mount(element, { provider, config: { language: "es-419", dateFormat: "DD/MM/YYYY" } });
+```
+
+- The package has **Spanish (Latin America)**, `es-419`. A tag is matched as a whole (case aside), else by its language:
+  `es`, `es-MX` and `es-AR` are `es-419`. `en`, any other unknown tag and no tag are English. The viewer never takes the
+  browser's language by itself: the host decides. The viewer's own page (`app/index.html`) takes `?lang=es-419`.
+- Only the catalog of that language is loaded (`src/messages/<tag>.js`, a script beside the package's modules, so a policy
+  of `script-src 'self'` takes it); English loads nothing. A catalog that can't be loaded is named on the console and the
+  viewer is in English: it never keeps a study from opening. The build for a page opened from disk has the catalogs in
+  `classic/messages/`, loaded the same way; a page that keeps them elsewhere names that folder in the script's
+  `data-messages`.
+- **`messages`** is the host's own: an object of the viewer's English text and its translation, which comes before the
+  catalog's, for a few words of its own or a whole language the package doesn't have (`language: "fr"` with French messages;
+  its plural rules are `Intl.PluralRules`'). A text that the catalog and the host both lack is shown in English. A text
+  with `{name}` keeps its placeholders; a text that counts something is keyed by its English singular and has its plural
+  forms as the value:
+
+  ```js
+  messages: {
+    "Not for diagnostic use": "No apto para uso diagnóstico",
+    "Image {index} of {count}": "Imagen {index} de {count}",
+    "{n} image": { one: "{n} imagen", other: "{n} imágenes" },
+  }
+  ```
+
+  The English texts are the viewer's source: `node test/i18n-texts.js` (in `viewer/`) lists them by file.
+- What stays as it is in every language: what the study says (names, descriptions, DICOM values), tag keywords, modality
+  and orientation letters, units (HU, mm, SUV), codes and IDs, the names of keys, what the host gives (branding, `notice`,
+  `windowPresets`' names, an extension's labels), the console's lines and errors' messages, and whatever is written into a
+  saved object (a report, a presentation state, a key image note, a file's name). Numbers and dates are written as before:
+  dates by `dateFormat`.
+- The windows on other screens speak the language of the viewer that owns them.
+- `language` and `messages` are read when the viewer is mounted.
 
 ## Stores
 
@@ -2450,7 +2501,7 @@ the decode worker's `header` op takes one too (`dicom`): its answer then has the
 **Dates.** Every date the viewer writes (the patient bar's birth date, the series list, a prior's label such as `PRIOR 2024-03-05`,
 the documents window, the study picker) goes through `DVDateFormat` (`src/viewer/date-format.js`):
 
-- `DVDateFormat.set("YYYYMMDD" | "YYYY-MM-DD" | "MM/DD/YYYY")` sets the format and returns whether it was taken: an unknown one is
+- `DVDateFormat.set("YYYYMMDD" | "YYYY-MM-DD" | "MM/DD/YYYY" | "DD/MM/YYYY")` sets the format and returns whether it was taken: an unknown one is
   named on the console and ignored. The default is `YYYY-MM-DD`, as before. `get()` returns it, `onChange(fn)` calls `fn` after a
   change: the viewer writes every date on the screen again. A host sets it with `config.dateFormat`, which lasts for the session.
 - `DVDateFormat.format(da)` writes a whole, real calendar date (eight digits, a month 1 to 12 and a day that month has, leap years included) in the format. Anything else

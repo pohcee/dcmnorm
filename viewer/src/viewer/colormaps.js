@@ -12,14 +12,16 @@
  * with a few control points; they are the conventional PET scales, not those palettes' exact 256 entries.
  */
 (function (DV) {
+const { t } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
 const CM_LUT_SIZE = 256;
 
+// A map is found and kept by its id; its label (a getter) is the name shown, in the language of the moment.
 const CM_COLORMAPS = Object.freeze([
-  Object.freeze({ id: "grayscale", label: "Grayscale", points: [[0, 0, 0, 0], [1, 1, 1, 1]] }),
-  Object.freeze({ id: "inverted", label: "Inverted gray", points: [[0, 1, 1, 1], [1, 0, 0, 0]] }),
-  Object.freeze({ id: "hot-iron", label: "Hot iron", points: [[0, 0, 0, 0], [0.5, 1, 0, 0], [0.75, 1, 0.5, 0], [1, 1, 1, 1]] }),
+  Object.freeze({ id: "grayscale", get label() { return t("Grayscale"); }, points: [[0, 0, 0, 0], [1, 1, 1, 1]] }),
+  Object.freeze({ id: "inverted", get label() { return t("Inverted gray"); }, points: [[0, 1, 1, 1], [1, 0, 0, 0]] }),
+  Object.freeze({ id: "hot-iron", get label() { return t("Hot iron"); }, points: [[0, 0, 0, 0], [0.5, 1, 0, 0], [0.75, 1, 0.5, 0], [1, 1, 1, 1]] }),
   Object.freeze({
-    id: "hot-metal-blue", label: "Hot metal blue",
+    id: "hot-metal-blue", get label() { return t("Hot metal blue"); },
     points: [[0, 0, 0, 0], [0.2, 0, 0, 0.45], [0.38, 0.2, 0, 0.62], [0.55, 0.75, 0.12, 0.3], [0.75, 1, 0.6, 0], [1, 1, 1, 1]],
   }),
   Object.freeze({
@@ -27,7 +29,7 @@ const CM_COLORMAPS = Object.freeze([
     points: [[0, 0, 0, 0], [0.2, 0, 0.1, 0.55], [0.4, 0.5, 0, 0.62], [0.6, 1, 0.15, 0.08], [0.8, 1, 0.75, 0], [1, 1, 1, 1]],
   }),
   Object.freeze({
-    id: "jet", label: "Rainbow (jet)",
+    id: "jet", get label() { return t("Rainbow (jet)"); },
     points: [[0, 0, 0, 0.5], [0.11, 0, 0, 1], [0.36, 0, 1, 1], [0.62, 1, 1, 0], [0.87, 1, 0, 0], [1, 0.5, 0, 0]],
   }),
 ]);

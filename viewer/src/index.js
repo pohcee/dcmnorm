@@ -39,6 +39,7 @@ import { viewerExtensions } from "./extensions/page.js";
 import { CONTRACT_MISMATCH, LOAD_FAILED, UNSUPPORTED } from "./errors.js";
 import { MARKUP } from "./shell/markup.js";
 import { loadScripts } from "./shell/load.js";
+import { leaveLanguage, translate, useLanguage } from "./shell/language.js";
 import { loadAll, preload } from "./shell/loading.js";
 import { bindPage, discard, empty } from "./shell/jquery-private.js";
 import { FEATURES } from "./features.js";
@@ -49,6 +50,8 @@ export const CONTRACT = "1.1";
 export { FEATURES };
 const STYLES = new URL("./shell/viewer.css", import.meta.url).href;
 const DV = (globalThis.DV = globalThis.DV || {});
+const { DVI18n } = globalThis; // src/viewer/i18n.js, which shell/language.js imports
+const { t } = DVI18n;
 
 const SLOW_MS = 2000;
 const CLASSES = "dv-viewer local-viewer";
@@ -152,6 +155,13 @@ function brand(markup, branding) {
   if (typeof logoUrl === "string" && logoUrl) for (const el of markup.querySelectorAll("img[data-dv-brand=logo]")) el.setAttribute("src", logoUrl);
 }
 
+// The markup was made before the language was known: its texts in the language, and the language on the element.
+function speak(root) {
+  translate(root);
+  const language = DVI18n.language();
+  if (language !== "en") root.setAttribute("lang", language);
+}
+
 // The viewer's element; cover() keeps it its dark background until its styles are there. Style attributes are set
 // through the style object: a policy without 'unsafe-inline' refuses them in HTML text. The markup is parsed in a
 // <template>, where nothing is loaded, and branded there.
@@ -169,6 +179,7 @@ function build(chrome, branding) {
     for (const template of parent.querySelectorAll("template")) apply(template.content);
   };
   apply(parsed.content);
+  translate(parsed.content);
   brand(parsed.content, branding);
   root.append(parsed.content);
   shape(root, chrome);
@@ -224,7 +235,7 @@ function takePresses(root) {
       const note = root.appendChild(document.createElement("div"));
       note.className = "viewer-turned";
       note.setAttribute("role", "alert");
-      note.textContent = TURNED;
+      note.textContent = t("The page shows the viewer turned, skewed or mirrored: a position on an image would be wrong.");
     },
     true,
   );
@@ -250,8 +261,10 @@ function sayLoading(root) {
   note.style.cssText =
     "visibility: visible; position: absolute; margin: 0; padding: 24px; font: 14px/1.5 sans-serif; color: #c9d1d9; " +
     `background: ${DARK}`;
-  note.textContent = "Loading the viewer...";
-  const timer = setTimeout(() => root.append(note), SLOW_MS);
+  const timer = setTimeout(() => {
+    note.textContent = t("Loading the viewer..."); // in the language once its catalog is there
+    root.append(note);
+  }, SLOW_MS);
   return () => {
     clearTimeout(timer);
     note.remove();
@@ -263,7 +276,9 @@ function sayFailed(element, error) {
   const text = document.createElement("p");
   text.setAttribute("role", "alert");
   text.style.cssText = "margin: 0; padding: 24px; font: 14px/1.5 sans-serif; color: #c9d1d9; background: #0d1117";
-  text.textContent = `The viewer could not be loaded: ${error.message}. Check the connection and open the study again.`;
+  text.textContent = t("The viewer could not be loaded: {reason}. Check the connection and open the study again.", {
+    reason: error.message,
+  });
   element.replaceChildren(text);
 }
 
@@ -299,6 +314,7 @@ export async function mount(element, options = {}) {
   const unmount = () => {
     viewerExtensions.close();
     viewerConfig.close();
+    leaveLanguage();
     if (unbind) unbind();
     discard(root);
     root = unbind = DV.root = mounted = null;
@@ -309,7 +325,11 @@ export async function mount(element, options = {}) {
     const isLoaded = sayLoading(root);
     const loading = new AbortController();
     try {
-      await Promise.all([loadStyles(root, loading.signal), loadScripts(root, loading.signal)]);
+      await Promise.all([
+        loadStyles(root, loading.signal),
+        loadScripts(root, loading.signal),
+        useLanguage(options.config, root, loading.signal).then(() => speak(root)),
+      ]);
     } catch (error) {
       loading.abort(error); // the other of the two ends with it
       throw error;

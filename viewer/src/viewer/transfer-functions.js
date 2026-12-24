@@ -20,6 +20,7 @@
  * low + (i + 0.5) / size * width) is meant to be shared with the 2D colormap work.
  */
 (function (DV) {
+const { t } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
 const VR_REFERENCE_STEP_MM = 1;
 const VR_LUT_SIZE = 1024;
 
@@ -28,7 +29,7 @@ const VR_LUT_SIZE = 1024;
 const VR_PRESETS = Object.freeze([
   Object.freeze({
     id: "ct-bone",
-    label: "CT Bone",
+    get label() { return t("CT Bone"); },
     modalities: ["CT"],
     mode: "composite",
     shading: true,
@@ -44,7 +45,7 @@ const VR_PRESETS = Object.freeze([
   }),
   Object.freeze({
     id: "ct-soft-tissue",
-    label: "CT Soft tissue",
+    get label() { return t("CT Soft tissue"); },
     modalities: ["CT"],
     mode: "composite",
     shading: true,
@@ -61,7 +62,7 @@ const VR_PRESETS = Object.freeze([
   }),
   Object.freeze({
     id: "ct-lung",
-    label: "CT Lung",
+    get label() { return t("CT Lung"); },
     modalities: ["CT"],
     mode: "composite",
     shading: true,
@@ -77,7 +78,7 @@ const VR_PRESETS = Object.freeze([
   }),
   Object.freeze({
     id: "ct-angio",
-    label: "CT Angio",
+    get label() { return t("CT Angio"); },
     modalities: ["CT"],
     mode: "composite",
     shading: true,

@@ -171,6 +171,7 @@ session.features             // FEATURES of the package: see Versions
   | `phone-layout` | a viewer on a phone (a screen of fingers, its element at most 700 px wide, or 480 px high and 1000 px wide) is laid out for it: one row of tools, the series as a drawer, menus and dialogs as sheets, one pane at first ([docs/viewer.md](viewer.md#on-a-phone)); the host gives the page `viewport-fit=cover` and the viewer the whole screen |
   | `tablet-layout` | a viewer on a tablet (a screen of fingers, larger than a phone's) keeps the desktop's layout with a finger's targets (40 to 44 px), menus and dialogs on the screen, and a series toggle first on the tools' row: upright the list opens over the images ([docs/viewer.md](viewer.md#on-a-tablet)); the host gives the page `viewport-fit=cover` |
   | `playback` | `session.on("playback")` (§8): a pane's cine started or stopped; a prepared colour JPEG cine's frames (§5.1) |
+  | `languages` | `config.language` and `config.messages` (§9.1): the viewer's words in another language, Spanish (Latin America) in the package, and `dateFormat: "DD/MM/YYYY"`; a viewer without it names both keys on the console as unknown and is in English |
   | `mpr-volumes` | the preparer's `plan(..., { volumes })` and `planOpen`'s `volumes` (§5.1, §6): the volume of a series that will be opened in MPR or 3D is prepared also where it is its frames in order, and the viewer opens MPR on it. A viewer without it builds such a volume from the frames; a preparer without it ignores the option |
 - 1.0: never published. Everything not listed under 1.1 was already in it.
 
@@ -745,7 +746,9 @@ interface ViewerConfig {
   panels?:    { hide?: PanelId[]; open?: PanelId[] };
   patientBar?: PatientField[];                                // which, in this order; always the name (§7 rule 4)
   overlay?:   { corner: "tl" | "tr" | "bl" | "br"; fields: OverlayField[] }[];
-  dateFormat?: "YYYYMMDD" | "YYYY-MM-DD" | "MM/DD/YYYY";
+  dateFormat?: "YYYYMMDD" | "YYYY-MM-DD" | "MM/DD/YYYY" | "DD/MM/YYYY";
+  language?:  string;                                         // BCP 47, e.g. "es-419"; English by default
+  messages?:  Record<string, string | { one?: string; other: string }>;  // English text -> the host's translation
   theme?:     Record<ThemeToken, string>;                     // published tokens (colours, font), not selectors
   notice?:    string | null;                                  // e.g. "Not for diagnostic use"
   allow?:     Partial<Record<"save" | "measure" | "keyImages" | "registrationStore" | "editOrgProtocols" | "exportImage" | "exportMovie", boolean>>;
@@ -754,6 +757,11 @@ interface ViewerConfig {
 
 - `session.configure(partial)` changes it while running. An unknown key or ID is reported by name on the console and ignored, so a
   newer host config doesn't break an older viewer.
+- `language` chooses the language of the viewer's words: the package's catalog of that tag, else of its language (`es-MX`
+  -> `es-419`), else English. Only that catalog is loaded. `messages` are the host's own translations, keyed by the viewer's
+  English text, before the catalog's; a missing one is English. Both are read when the viewer is mounted, and hold in the
+  windows on other screens. The viewer never chooses a language by itself. Data, units, codes, what the host gives and what
+  is written into saved objects are never translated ([docs/viewer.md](viewer.md#languages)).
 - `allow` hides the feature, it doesn't grey it out. It isn't access control: that's the host's, behind its sink and stores.
 - Every ID (`ToolId`, `CommandId`, `PanelId`, ...) is listed in the package's types. Renaming one is a major contract change.
 

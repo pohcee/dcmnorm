@@ -18,6 +18,7 @@
   else root.DVHangingProtocols = factory();
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
+  const { t } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
 
   const CACHE_PREFIX = "dv-hanging-protocols:";
 
@@ -29,14 +30,16 @@
 
   function errorMessage(error) {
     const e = error || {};
+    // This store's own: its message stays the one a host reads (saveCurrentAs).
+    if (e.code === "name_taken" && typeof e.taken === "string") return t("A protocol named \"{name}\" already exists", { name: e.taken });
     if (e.code === "name_taken" || e.code === "too_many_protocols" || e.code === "switched_off") return e.message;
-    if (e.code === "invalid_protocol") return (e.errors || []).join("; ") || "The protocol is not valid.";
-    if (e.code === "stale" && e.protocols) return "The protocols changed in another window. The list was reloaded; try again.";
-    if (e.code === "stale") return "This protocol changed in another window. Check it and try again.";
-    if (e.status === 0) return "Could not reach the server. Try again.";
-    if (e.status === 403) return "You do not have permission to do that.";
-    if (e.status === 404) return "This server cannot store that protocol.";
-    return "That did not work. Try again.";
+    if (e.code === "invalid_protocol") return (e.errors || []).join("; ") || t("The protocol is not valid.");
+    if (e.code === "stale" && e.protocols) return t("The protocols changed in another window. The list was reloaded; try again.");
+    if (e.code === "stale") return t("This protocol changed in another window. Check it and try again.");
+    if (e.status === 0) return t("Could not reach the server. Try again.");
+    if (e.status === 403) return t("You do not have permission to do that.");
+    if (e.status === 404) return t("This server cannot store that protocol.");
+    return t("That did not work. Try again.");
   }
 
   const LOCAL_CACHE_KEY = `${CACHE_PREFIX}local`;
@@ -97,7 +100,7 @@
         const all = list();
         const body = content(protocol || {});
         if (!body.name || typeof body.layout !== "string" || !Array.isArray(body.panes) || !body.panes.length) return Promise.reject(fail(400, "invalid_protocol", "The protocol is not valid."));
-        if (all.some((p) => p.name === body.name)) return Promise.reject(fail(409, "name_taken", `A protocol named "${body.name}" already exists`));
+        if (all.some((p) => p.name === body.name)) return Promise.reject(Object.assign(fail(409, "name_taken", `A protocol named "${body.name}" already exists`), { taken: body.name }));
         const saved = { id: newId(), scope: "personal", enabled: true, auto: true, match: {}, link: false, ...body, version: 1, order: null };
         set([saved, ...all]);
         return Promise.resolve(saved);

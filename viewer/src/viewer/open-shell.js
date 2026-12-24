@@ -50,26 +50,37 @@
 // (`script`, from its top: "VIEWER/DISC.JS").
 (function (root) {
   "use strict";
+  const { t, tn } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
 
   var ACCEPT = ".dcm,.zip,.tgz,.tar,.gz,application/dicom";
-  // What a skipped kind (sources.js kindOf) is called: [one, several].
-  var SKIPPED = {
-    viewer: ["viewer program file", "viewer program files"],
-    pdf: ["PDF", "PDFs"],
-    image: ["picture", "pictures"],
-    photo: ["picture", "pictures"],
-    os: ["system file", "system files"],
-    archive: ["archive inside an archive", "archives inside archives"],
-    other: ["other file", "other files"],
-  };
-  var REASONS = { truncated: "cut short", unparseable: "not readable as DICOM", too_big: "too large", missing_uids: "missing its UIDs", pending: "still arriving", storage: "storage failed" };
+  // n files of a skipped kind (sources.js kindOf): "3 viewer program files".
+  function skippedText(kind, n) {
+    switch (kind) {
+      case "viewer": return tn("{n} viewer program file", "{n} viewer program files", n);
+      case "pdf": return tn("{n} PDF", "{n} PDFs", n);
+      case "image":
+      case "photo": return tn("{n} picture", "{n} pictures", n);
+      case "os": return tn("{n} system file", "{n} system files", n);
+      case "archive": return tn("{n} archive inside an archive", "{n} archives inside archives", n);
+      case "other": return tn("{n} other file", "{n} other files", n);
+      default: return n + " " + kind;
+    }
+  }
+  // Why a file could not be read (sources.js), in words.
+  function reasonText(reason) {
+    switch (reason) {
+      case "truncated": return t("cut short");
+      case "unparseable": return t("not readable as DICOM");
+      case "too_big": return t("too large");
+      case "missing_uids": return t("missing its UIDs");
+      case "pending": return t("still arriving");
+      case "storage": return t("storage failed");
+      default: return reason || t("unreadable");
+    }
+  }
 
   function $id(id) {
     return DV.byId(id);
-  }
-
-  function plural(n, word) {
-    return n + " " + word + (n === 1 ? "" : "s");
   }
 
   function formatDate(d) {
@@ -79,7 +90,7 @@
   function personName(pn) {
     var s = String(pn || "").split("=")[0];
     var parts = s.split("^").map(function (p) { return p.trim(); });
-    if (!parts[0]) return parts.slice(1).filter(Boolean).join(" ") || "(no name)";
+    if (!parts[0]) return parts.slice(1).filter(Boolean).join(" ") || t("(no name)");
     var rest = parts.slice(1).filter(Boolean).join(" ");
     return rest ? parts[0] + ", " + rest : parts[0];
   }
@@ -90,24 +101,24 @@
     var unreadable = (ready && ready.unreadable) || [];
     if (unreadable.length) {
       var why = {};
-      unreadable.forEach(function (u) { why[REASONS[u.reason] || u.reason || "unreadable"] = true; });
-      out.push(plural(unreadable.length, "file") + " could not be read (" + Object.keys(why).join(", ") + ")");
+      unreadable.forEach(function (u) { why[reasonText(u.reason)] = true; });
+      out.push(tn("{n} file could not be read ({reasons})", "{n} files could not be read ({reasons})", unreadable.length, { reasons: Object.keys(why).join(", ") }));
     }
     var by = (ready && ready.skipped && ready.skipped.byKind) || {};
     // The patient disc viewer (window.DV_DISC) is picked with the disc it is on: its own files (INDEX.HTM, VIEWER/,
     // README.TXT) are always there and not worth a word.
     var own = root.DV_DISC ? { viewer: true, other: true } : {};
-    var parts = Object.keys(by).filter(function (k) { return by[k] > 0 && k !== "dicomdir" && !own[k]; }).map(function (k) { return by[k] + " " + (SKIPPED[k] ? SKIPPED[k][by[k] === 1 ? 0 : 1] : k); });
-    if (parts.length) out.push("not DICOM, skipped: " + parts.join(", "));
+    var parts = Object.keys(by).filter(function (k) { return by[k] > 0 && k !== "dicomdir" && !own[k]; }).map(function (k) { return skippedText(k, by[k]); });
+    if (parts.length) out.push(t("not DICOM, skipped: {list}", { list: parts.join(", ") }));
     var conflict = ((ready && ready.warnings) || []).filter(function (w) { return w.code === "study_patient_conflict"; })[0];
-    if (conflict) out.push(plural(conflict.count, "file") + " left out: their study ID belongs to another patient in these files");
+    if (conflict) out.push(tn("{n} file left out: their study ID belongs to another patient in these files", "{n} files left out: their study ID belongs to another patient in these files", conflict.count));
     return out.length ? out.join("; ") + "." : "";
   }
 
   function summaryTitle(ready) {
     var unreadable = (ready && ready.unreadable) || [];
-    var lines = unreadable.slice(0, 50).map(function (u) { return u.path + ": " + (REASONS[u.reason] || u.reason || "unreadable"); });
-    if (unreadable.length > 50) lines.push("... and " + (unreadable.length - 50) + " more");
+    var lines = unreadable.slice(0, 50).map(function (u) { return u.path + ": " + reasonText(u.reason); });
+    if (unreadable.length > 50) lines.push(t("... and {count} more", { count: unreadable.length - 50 }));
     return lines.join("\n");
   }
 
@@ -148,14 +159,14 @@
 
   // "Choose drive D: (dcmnorm images)" / "Choose the disc DCMNORM".
   function discPrompt(content, where, label) {
-    if (where && where.drive) return "Choose drive " + where.drive + " (" + (label || DISC_LABEL) + ")";
-    return "Choose the disc " + ((where && where.folder) || (content && content.volumeId) || label || DISC_LABEL);
+    if (where && where.drive) return t("Choose drive {drive} ({label})", { drive: where.drive, label: label || DISC_LABEL });
+    return t("Choose the disc {name}", { name: (where && where.folder) || (content && content.volumeId) || label || DISC_LABEL });
   }
 
   // "MR BRAIN, 2026-12-01; CT CHEST, 2025-11-03" (the label's words: description and date; modalities when no description).
   function discHolds(content) {
     return (content.studies || []).map(function (s) {
-      var what = (s && typeof s.description === "string" && s.description.trim()) || (s && Array.isArray(s.modalities) && s.modalities.join("/")) || "Study";
+      var what = (s && typeof s.description === "string" && s.description.trim()) || (s && Array.isArray(s.modalities) && s.modalities.join("/")) || t("Study");
       return [what, formatDate(s && s.date)].filter(Boolean).join(", ");
     }).join("; ");
   }
@@ -299,8 +310,8 @@
   }
 
   function errorText(err) {
-    if (!err) return "Something went wrong.";
-    if (err.name === "NotAllowedError") return "The browser did not allow reading those files.";
+    if (!err) return t("Something went wrong.");
+    if (err.name === "NotAllowedError") return t("The browser did not allow reading those files.");
     return err.message || String(err);
   }
 
@@ -471,7 +482,7 @@
           studyUid = studies.length ? studies[0].studyUid : "";
         }
         if (!studyUid) {
-          var none = patient ? "No study of this patient could be opened." : "The source has no study to open.";
+          var none = patient ? t("No study of this patient could be opened.") : t("The source has no study to open.");
           show("local-start", true);
           setStatus(""); // and the reading text that was to come (sayLater)
           setMessage(none, "error");
@@ -484,7 +495,7 @@
         var summary = summaryText(ready);
         var label = $id("local-files-status");
         if (label && summary) {
-          label.textContent = (ready.unreadable && ready.unreadable.length ? plural(ready.unreadable.length, "file") + " unreadable" : "Some files skipped");
+          label.textContent = (ready.unreadable && ready.unreadable.length ? tn("{n} file unreadable", "{n} files unreadable", ready.unreadable.length) : t("Some files skipped"));
           label.title = summary + (summaryTitle(ready) ? "\n\n" + summaryTitle(ready) : "");
           label.hidden = false;
         }
@@ -509,7 +520,7 @@
           name.textContent = personName(p.name);
           var id = document.createElement("span");
           id.className = "local-patient-id";
-          id.textContent = p.id ? "ID " + p.id : "No patient ID";
+          id.textContent = p.id ? t("ID {id}", { id: p.id }) : t("No patient ID");
           var studies = document.createElement("span");
           studies.className = "local-patient-studies";
           studies.textContent = p.studies.map(function (s) {
@@ -517,7 +528,7 @@
           }).join(" · ");
           var count = document.createElement("span");
           count.className = "local-patient-count";
-          count.textContent = p.studies.length === 1 ? "1 study" : p.studies.length + " studies";
+          count.textContent = tn("{n} study", "{n} studies", p.studies.length);
           button.appendChild(name);
           button.appendChild(id);
           button.appendChild(count);
@@ -536,7 +547,7 @@
         show("local-patient-chooser", true);
         var summary = summaryText(ready);
         setMessage(summary, summary ? "info" : "");
-        setStatus("Choose a patient");
+        setStatus(t("Choose a patient"));
       }
 
       function notThisDisc(source) {
@@ -546,8 +557,8 @@
         busy = false;
         show("local-start-progress", false);
         show("local-start-choose", true);
-        setMessage("That's not this disc. " + discPrompt(disc, discWhere, discOf.label) + ".", "error");
-        setStatus("Ready");
+        setMessage(t("That's not this disc. {prompt}.", { prompt: discPrompt(disc, discWhere, discOf.label) }), "error");
+        setStatus(t("Ready"));
       }
 
       function begin(input) {
@@ -571,7 +582,7 @@
         if (hosted) show("local-start", false); // Try again: the viewer as it was, quiet, while it is opened again
         show("local-start-progress", true);
         var progress = $id("local-start-progress-text");
-        var reading = input.source ? "Opening the study..." : "Reading the files...";
+        var reading = input.source ? t("Opening the study...") : t("Reading the files...");
         progress.textContent = reading;
         if (hosted) sayLater(reading);
         else setStatus(reading);
@@ -598,10 +609,10 @@
           if (p.phase === "load") {
             if (p.isDone) progress.textContent = reading;
             else if (Date.now() - startedAt > 1000) {
-              progress.textContent = "Loading the viewer... " + (p.bytes / 1e6).toFixed(1) + " MB";
+              progress.textContent = t("Loading the viewer... {size} MB", { size: (p.bytes / 1e6).toFixed(1) });
             }
-          } else if (p.phase === "index" && p.total) progress.textContent = "Reading the files... " + Math.round((100 * (p.done || 0)) / p.total) + "%";
-          else if (p.files) progress.textContent = "Looking at the files... " + plural(p.files, "file");
+          } else if (p.phase === "index" && p.total) progress.textContent = t("Reading the files... {percent}%", { percent: Math.round((100 * (p.done || 0)) / p.total) });
+          else if (p.files) progress.textContent = tn("Looking at the files... {n} file", "Looking at the files... {n} files", p.files);
         });
         var whenReady = source.ready && typeof source.ready.then === "function" ? source.ready : Promise.resolve(null);
         whenReady.then(function (ready) {
@@ -612,7 +623,7 @@
             closeSource(source);
             current = null;
             var summary = summaryText(ready);
-            fail(null, "No DICOM studies were found there." + (summary ? " " + summary.charAt(0).toUpperCase() + summary.slice(1) : ""), "DV_NO_STUDIES");
+            fail(null, t("No DICOM studies were found there.") + (summary ? " " + summary.charAt(0).toUpperCase() + summary.slice(1) : ""), "DV_NO_STUDIES");
             return;
           }
           var go = function () {
@@ -653,19 +664,20 @@
         // provider. What went wrong there is the error's cause.
         var noWorkers = !!error && error.code === "DV_WORKERS_UNAVAILABLE";
         var workerFailed = !text && !!error && error.code === "LOCAL_WORKER_FAILED";
-        var what = opts.source ? "The study could not be opened: " : "The files could not be read: ";
-        var message = text || what + errorText(error);
+        var message = text || (opts.source
+          ? t("The study could not be opened: {error}", { error: errorText(error) })
+          : t("The files could not be read: {error}", { error: errorText(error) }));
         if (noWorkers) {
-          message = "The viewer's own files could not be loaded. Check the connection, then try again.";
+          message = t("The viewer's own files could not be loaded. Check the connection, then try again.");
         } else if (workerFailed) {
-          message = "The viewer stopped while it read the files (" + errorText(error) + ").";
+          message = t("The viewer stopped while it read the files ({error}).", { error: errorText(error) });
         }
         if (noWorkers || workerFailed) console.warn("[viewer] " + errorText(error));
         show("local-start-progress", false);
         show("local-start-choose", !hosted);
         show("local-start", true);
         setMessage(message, "error");
-        setStatus(hosted ? "" : "Ready"); // the pickers are
+        setStatus(hosted ? "" : t("Ready")); // the pickers are
         var ownFault = noWorkers || workerFailed;
         // Where the same may go well the next time. A storage that refuses the study, or hasn't got it, has said its
         // last word.
@@ -700,7 +712,7 @@
             // The click that opened the picker may be too long ago for the browser to open another one now, so the
             // next click of the button opens the classic picker, and the page says so.
             directoryPickerRefused = true;
-            setMessage("The browser would not open that folder this way. Click the button again to choose it with the other folder picker.", "info");
+            setMessage(t("The browser would not open that folder this way. Click the button again to choose it with the other folder picker."), "info");
             folderInput.click();
           });
         } else {
@@ -714,7 +726,7 @@
             id: "dv-local-viewer",
             multiple: true,
             excludeAcceptAllOption: false,
-            types: [{ description: "DICOM files and archives", accept: { "application/dicom": [".dcm"], "application/zip": [".zip"], "application/gzip": [".tgz", ".gz"], "application/x-tar": [".tar"] } }],
+            types: [{ description: t("DICOM files and archives"), accept: { "application/dicom": [".dcm"], "application/zip": [".zip"], "application/gzip": [".tgz", ".gz"], "application/x-tar": [".tar"] } }],
           }).then(function (handles) {
             return Promise.all(handles.map(function (h) { return h.getFile(); }));
           }).then(function (files) {
@@ -751,14 +763,14 @@
             return Promise.all(handles.filter(function (h) { return h.kind === "file"; }).map(function (h) { return h.getFile(); })).then(function (files) {
               if (files.length) begin({ files: files });
             });
-          }).catch(function (err) { fail(err, "Could not open what was dropped: " + errorText(err)); });
+          }).catch(function (err) { fail(err, t("Could not open what was dropped: {error}", { error: errorText(err) })); });
           return;
         }
         var entries = items.map(function (i) { return typeof i.webkitGetAsEntry === "function" ? i.webkitGetAsEntry() : null; }).filter(Boolean);
         if (entries.length && entries.some(function (en) { return en.isDirectory; })) {
           walkEntries(entries).then(function (found) {
             begin({ files: found.files, paths: found.paths });
-          }).catch(function (err) { fail(err, "Could not open what was dropped: " + errorText(err)); });
+          }).catch(function (err) { fail(err, t("Could not open what was dropped: {error}", { error: errorText(err) })); });
           return;
         }
         var files = Array.prototype.slice.call((dt && dt.files) || []);
@@ -783,7 +795,7 @@
 
       var onOpenAgain = typeof opts.onOpenAgain === "function" ? opts.onOpenAgain : function () { root.location.reload(); };
       listen($id("local-btn-open"), "click", function () { onOpenAgain(); });
-      if (opts.source) $id("local-btn-open").title = "Open another study";
+      if (opts.source) $id("local-btn-open").title = t("Open another study");
       listen(root, "pagehide", function () {
         closeSource(current);
       });
@@ -799,13 +811,13 @@
       }
       show("local-start", true);
       show("local-start-choose", true);
-      setStatus("Open studies from this computer");
+      setStatus(t("Open studies from this computer"));
       if (disc) {
         var choose = $id("local-start-choose");
         var holds = document.createElement("p");
         holds.id = "disc-holds";
         holds.className = "local-disc-holds";
-        holds.textContent = "This disc holds: " + (discHolds(disc) || "medical images") + ".";
+        holds.textContent = t("This disc holds: {list}.", { list: discHolds(disc) || t("medical images") });
         var where = document.createElement("p");
         where.id = "disc-where";
         where.className = "local-disc-where";
@@ -823,7 +835,7 @@
         // launch_handler navigate-existing reloads the app window onto a new launch, so a fresh page normally gets it;
         // a launch that still lands on a busy page (no navigate support) is refused rather than mixed in.
         if (busy) {
-          setStatus("Already showing files: use Open... to open others");
+          setStatus(t("Already showing files: use Open... to open others"));
           return;
         }
         begin({ files: files });

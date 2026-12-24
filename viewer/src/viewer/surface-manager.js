@@ -39,6 +39,7 @@
  * Pure helpers are static (patientLine, barModel) for node tests (test/surfaces.test.js).
  */
 (function (DV) {
+const { t } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
 // hanging-protocol.js's in the page; under node its module.
 const smRules = typeof DV.studyRefusal === "function" ? DV : require("./hanging-protocol.js");
 
@@ -246,9 +247,9 @@ class SurfaceManager {
     const parts = [];
     const text = (value) => String(Array.isArray(value) ? value[0] : value == null ? "" : value).trim();
     if (text(m.PatientName)) parts.push(text(m.PatientName));
-    if (text(m.PatientID)) parts.push(`ID: ${text(m.PatientID)}`);
-    if (!parts.length) parts.push("This study has no patient name or ID");
-    if (text(m.PatientBirthDate)) parts.push(`DOB: ${formatDate(text(m.PatientBirthDate))}`);
+    if (text(m.PatientID)) parts.push(t("ID: {id}", { id: text(m.PatientID) }));
+    if (!parts.length) parts.push(t("This study has no patient name or ID"));
+    if (text(m.PatientBirthDate)) parts.push(t("DOB: {date}", { date: formatDate(text(m.PatientBirthDate)) }));
     return parts.join("   ");
   }
 
@@ -257,24 +258,26 @@ class SurfaceManager {
   // or null.
   static barModel(screens) {
     const parts = [];
+    // one(screen), many(screens): the sentence of one screen, of several ("Screen 2 and Screen 3").
     const say = (state, one, many) => {
       const names = screens.filter((s) => s.state === state).map((s) => s.name);
       if (!names.length) return;
-      const list = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : names[0];
-      parts.push(`${list} ${names.length > 1 ? many : one}`);
+      if (names.length === 1) return void parts.push(one(names[0]));
+      parts.push(many(t("{screens} and {screen}", { screens: names.slice(0, -1).join(", "), screen: names[names.length - 1] })));
     };
-    const blocked = "couldn't open: allow pop-ups for this site.";
-    say("blocked", blocked, blocked);
-    say("failed", "did not load.", "did not load.");
-    say("closed", "was closed.", "were closed.");
-    say("taken", "is used by another viewer.", "are used by another viewer.");
+    say("blocked", (screen) => t("{screen} couldn't open: allow pop-ups for this site.", { screen }),
+      (screens) => t("{screens} couldn't open: allow pop-ups for this site.", { screens }));
+    say("failed", (screen) => t("{screen} did not load.", { screen }), (screens) => t("{screens} did not load.", { screens }));
+    say("closed", (screen) => t("{screen} was closed.", { screen }), (screens) => t("{screens} were closed.", { screens }));
+    say("taken", (screen) => t("{screen} is used by another viewer.", { screen }),
+      (screens) => t("{screens} are used by another viewer.", { screens }));
     return parts.length ? { text: parts.join(" "), help: screens.some((s) => s.state === "blocked") } : null;
   }
 
   // What a reader calls the screen at `index` among the host's other screens: by its place, the page's own being the
   // first. Never the host's id or the name of its window, which mean nothing to a reader.
   static screenName(index) {
-    return `Screen ${index + 2}`;
+    return t("Screen {number}", { number: index + 2 });
   }
 
   // ---- owner ----
@@ -787,7 +790,7 @@ class SurfaceManager {
 
   // Why that study may not be shown, "" when it may.
   _refusal(candidate) {
-    if (!candidate || !this.entry) return smRules.refusedText("no study is open");
+    if (!candidate || !this.entry) return smRules.refusedText(t("no study is open"));
     return smRules.studyRefusal(this.source, this.entry, candidate);
   }
 
@@ -1095,7 +1098,7 @@ class SurfaceManager {
     surface.flight = null;
     surface.loading = false;
     if (surface.lease) surface.lease.studyUid = null;
-    if (surface.handle) quietly(() => (cover = surface.handle.blank("Waiting for the viewer...") || null));
+    if (surface.handle) quietly(() => (cover = surface.handle.blank(t("Waiting for the viewer...")) || null));
     if (surface.mirror) quietly(() => surface.mirror.destroy());
     quietly(() => this.grid.removeSurface(surface.id));
     quietly(() => this.grid.setSurfaceCalibration(surface.id, null));
@@ -1133,7 +1136,7 @@ class SurfaceManager {
   blank() {
     for (const { handle, screen } of this.surfaces) {
       try {
-        if (handle) handle.blank("Waiting for the viewer...");
+        if (handle) handle.blank(t("Waiting for the viewer..."));
       } catch (error) {
         console.warn("[screens] screen", screen.id, "could not be blanked:", reason(error));
       }
@@ -1205,7 +1208,7 @@ class SurfaceManager {
   // opens them again.
   _setClosed(by, surface) {
     const index = this.surfaces.indexOf(surface);
-    const screen = SurfaceManager.screenName(index < 0 ? 0 : index);
+    const screen = `Screen ${(index < 0 ? 0 : index) + 2}`; // for the host (windows-closed): never in the viewer's language
     for (const s of this.surfaces) {
       if (s === surface) continue;
       this._release(s);
@@ -1353,25 +1356,25 @@ class SurfaceManager {
     make("span", "glyphicon glyphicon-warning-sign", "", bar);
     make("span", "surface-bar-text", model.text, bar);
     const gone = told.filter((s) => s.state !== "ready" && s.state !== "opening");
-    const label = gone.length > 1 ? "Open screens" : `Open ${gone[0].name.toLowerCase()}`;
+    const label = gone.length > 1 ? t("Open screens") : t("Open {screen}", { screen: gone[0].name.toLowerCase() });
     const open = make("button", "btn btn-warning btn-sm surface-bar-open", label, bar);
     open.addEventListener("click", () => this.openScreens());
     if (model.help) {
-      const help = make("button", "btn btn-default btn-sm surface-bar-howto", "How to allow", bar);
+      const help = make("button", "btn btn-default btn-sm surface-bar-howto", t("How to allow"), bar);
       help.addEventListener("click", () => {
         this._barHelp = !this._barHelp;
         this._renderBar();
       });
     }
     const close = make("button", "close surface-bar-close", "×", bar);
-    close.setAttribute("aria-label", "Dismiss");
+    close.setAttribute("aria-label", t("Dismiss"));
     close.addEventListener("click", () => {
       this._barDismissed = model.text;
       this._renderBar();
     });
     if (this._barHelp && model.help) {
-      const help = `Allow pop-up windows for ${window.location.host} in the browser's settings for this site`;
-      make("div", "surface-bar-help", `${help}, then open the screens.`, bar);
+      const help = t("Allow pop-up windows for {host} in the browser's settings for this site, then open the screens.", { host: window.location.host });
+      make("div", "surface-bar-help", help, bar);
     }
     const layer = DV.layerOf(document);
     (layer.querySelector(".viewer-shell") || layer).prepend(bar); // a row of its own: it covers nothing

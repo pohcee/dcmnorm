@@ -21,6 +21,10 @@
  * handed out or written.
  */
 (function (DV) {
+// The viewer's i18n.js; a test that runs this file by itself has none: English.
+const { t: tr } = typeof DVI18n !== "undefined" ? DVI18n
+  : typeof require === "function" ? require("./i18n.js") : { t: (s, p) => (p ? s.replace(/\{(\w+)\}/g, (a, k) => (k in p ? String(p[k]) : a)) : s) };
+
 function suvFirst(value) {
   if (Array.isArray(value)) return value.length ? suvFirst(value[0]) : null;
   if (value == null) return null;
@@ -79,38 +83,38 @@ function suvParseDt(dt) {
 function suvBodyWeightFactor(metadata) {
   const m = metadata || {};
   const modality = String(suvFirst(m.Modality) || "").toUpperCase();
-  if (modality && modality !== "PT") return { factor: null, reason: "not PET" };
+  if (modality && modality !== "PT") return { factor: null, reason: tr("not PET") };
   const units = String(suvFirst(m.Units) || "").toUpperCase();
   const type = String(suvFirst(m.SUVType) || "").toUpperCase();
-  if (units === "GML" && type && type !== "BW") return { factor: null, reason: `SUV of type ${type}, not by body weight` };
+  if (units === "GML" && type && type !== "BW") return { factor: null, reason: tr("SUV of type {type}, not by body weight", { type }) };
   if (units === "GML") return { factor: 1, unit: "SUVbw", details: { units } };
-  if (units !== "BQML") return { factor: null, reason: units ? `units ${units}, not Bq/ml` : "no Units (0054,1001)" };
+  if (units !== "BQML") return { factor: null, reason: units ? tr("units {units}, not Bq/ml", { units }) : tr("no Units (0054,1001)") };
   const weightKg = suvNumber(m.PatientWeight);
-  if (!(weightKg > 0)) return { factor: null, reason: "no patient weight" };
+  if (!(weightKg > 0)) return { factor: null, reason: tr("no patient weight") };
   const drug = suvItem(m.RadiopharmaceuticalInformationSequence);
-  if (!drug) return { factor: null, reason: "no radiopharmaceutical information" };
+  if (!drug) return { factor: null, reason: tr("no radiopharmaceutical information") };
   const doseBq = suvNumber(drug.RadionuclideTotalDose);
-  if (!(doseBq > 0)) return { factor: null, reason: "no injected dose" };
+  if (!(doseBq > 0)) return { factor: null, reason: tr("no injected dose") };
   const decay = String(suvFirst(m.DecayCorrection) || "").toUpperCase();
   let decayedDoseBq = doseBq;
   let elapsedS = 0;
   if (decay === "START") {
     const halfLifeS = suvNumber(drug.RadionuclideHalfLife);
-    if (!(halfLifeS > 0)) return { factor: null, reason: "no half-life" };
+    if (!(halfLifeS > 0)) return { factor: null, reason: tr("no half-life") };
     const scan = suvParseDateTime(m.SeriesDate || m.AcquisitionDate, m.SeriesTime || m.AcquisitionTime)
       ?? suvParseDateTime(m.AcquisitionDate || m.StudyDate, m.AcquisitionTime);
-    if (scan == null) return { factor: null, reason: "no series time" };
+    if (scan == null) return { factor: null, reason: tr("no series time") };
     let injection = suvParseDt(drug.RadiopharmaceuticalStartDateTime);
     if (injection == null && suvFirst(drug.RadiopharmaceuticalStartTime) != null) {
       injection = suvParseDateTime(m.SeriesDate || m.AcquisitionDate || m.StudyDate, drug.RadiopharmaceuticalStartTime);
       if (injection != null && injection > scan) injection -= 24 * 3600 * 1000;
     }
-    if (injection == null) return { factor: null, reason: "no injection time" };
+    if (injection == null) return { factor: null, reason: tr("no injection time") };
     elapsedS = (scan - injection) / 1000;
-    if (elapsedS < 0 || elapsedS > 48 * 3600) return { factor: null, reason: "injection time after the scan" };
+    if (elapsedS < 0 || elapsedS > 48 * 3600) return { factor: null, reason: tr("injection time after the scan") };
     decayedDoseBq = doseBq * Math.pow(2, -elapsedS / halfLifeS);
   } else if (decay !== "ADMIN") {
-    return { factor: null, reason: decay ? `decay correction ${decay}` : "no decay correction (0054,1102)" };
+    return { factor: null, reason: decay ? tr("decay correction {decay}", { decay }) : tr("no decay correction (0054,1102)") };
   }
   return {
     factor: (weightKg * 1000) / decayedDoseBq,

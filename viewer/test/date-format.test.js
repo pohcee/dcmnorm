@@ -66,3 +66,11 @@ test("the day must exist in its month: 20260231 is shown as stored, 20240229 is 
   assert.equal(DVDateFormat.format("20000229"), "2000-02-29");
   assert.equal(DVDateFormat.format("00500101"), "0050-01-01");
 });
+
+test("DD/MM/YYYY writes the day first; what isn't a whole date is still shown as stored", () => {
+  assert.equal(DVDateFormat.set("DD/MM/YYYY"), true);
+  assert.equal(DVDateFormat.get(), "DD/MM/YYYY");
+  assert.equal(DVDateFormat.format("20261201"), "01/12/2026");
+  assert.equal(DVDateFormat.format("20240229"), "29/02/2024");
+  for (const stored of ["2026", "20230229", "20261301", "2026.12.01"]) assert.equal(DVDateFormat.format(stored), stored);
+});

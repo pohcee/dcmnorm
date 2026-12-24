@@ -122,6 +122,7 @@ const NOT_ASKED = [
   [/^src\/viewer\/package\.json$/, "for Node: these files are plain scripts"],
   [/^classic\//, "for a page opened from disk, tested below"],
   [/^src\/hanging\/vectors\.json$/, "the test vectors of a host's own tests"],
+  [/^src\/messages\/[\w-]+\.js$/, "a language's catalog, loaded only for that language (language.spec.js)"],
   [/^surface\.js$/, "for a page of the host's own on a second screen"],
   [/^src\/core\/movie\/movie-(worker|writer)\.js$/, "the worker of Save movie (movie.spec.js)"],
   [/^src\/core\/decode\/registration-(worker|match|volume)\.js$/, "the worker that registers a prior (registration.spec.js)"],

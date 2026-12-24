@@ -140,6 +140,7 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function (root) {
   "use strict";
   const DV = (globalThis.DV = globalThis.DV || {});
+  const { t, tn } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
 
   const inNode = typeof module === "object" && module.exports;
   const Versions = inNode ? require("./record-versions.js") : root.DVRecordVersions;
@@ -156,20 +157,32 @@
   const MARKER_TAG = "00992011"; // (0099,2011) under DCMNORM VIEWER at (0099,0020): common.js PRIVATE.markerTag
   const RECORDS_TAG = "00992010";
 
-  const SKIP_TEXT = {
-    mpr: "MPR",
-    colour_image: "colour images",
-    image_size_unknown: "image size unknown",
-    sop_class_unknown: "image type unknown",
-    not_drawable: "incomplete",
-    series_mismatch: "series mismatch",
-    not_in_study: "not in the study",
-    other_study: "another study",
-    pdf_failed: "the PDF could not be made",
-    not_image: "not an image",
-    bad_frame: "no such frame",
-  };
-  const PART_NOUN = { measurements: ["measurement", "measurements"], keyImages: ["key image", "key images"], report: ["report item", "report items"] };
+  // Why something was not saved, by the reason's code; an unknown code as it is.
+  function skipText(reason) {
+    switch (reason) {
+      case "mpr": return "MPR";
+      case "colour_image": return t("colour images");
+      case "image_size_unknown": return t("image size unknown");
+      case "sop_class_unknown": return t("image type unknown");
+      case "not_drawable": return t("incomplete");
+      case "series_mismatch": return t("series mismatch");
+      case "not_in_study": return t("not in the study");
+      case "other_study": return t("another study");
+      case "pdf_failed": return t("the PDF could not be made");
+      case "not_image": return t("not an image");
+      case "bad_frame": return t("no such frame");
+      default: return String(reason || "unknown");
+    }
+  }
+  // "2 measurements not saved (reasons)", by the part.
+  function partNotSaved(name, n, reasons) {
+    if (name === "measurements") return tn("{n} measurement not saved ({reasons})", "{n} measurements not saved ({reasons})", n, { reasons });
+    if (name === "keyImages") return tn("{n} key image not saved ({reasons})", "{n} key images not saved ({reasons})", n, { reasons });
+    if (name === "report") return tn("{n} report item not saved ({reasons})", "{n} report items not saved ({reasons})", n, { reasons });
+    return tn("{n} item not saved ({reasons})", "{n} items not saved ({reasons})", n, { reasons });
+  }
+  // "a or b or c"
+  const orList = (list) => list.reduce((a, b) => t("{a} or {b}", { a, b }));
 
   const parts = new Map();
   let ctx = null;
@@ -183,7 +196,6 @@
   const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
   const num = (v) => (v === true ? 1 : typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
   const msg = (e) => String((e && e.message) || e || "error");
-  const plural = (n, one, many) => `${n} ${n === 1 ? one : many || `${one}s`}`;
   const emptyResult = (extra) => ({ stored: [], failed: [], skipped: [], ...(extra || {}) });
 
   // ---- dependencies (globals in the page; tests pass their own) ----
@@ -313,16 +325,16 @@
       if (snap.entry && !hasWork(snap.entry)) {
         if (canDraft(c)) queueDraft(c, snap, { quiet: true }); // only what was deleted
       } else if (snap.entry && !c.restoring) {
-        if (!canDraft(c)) unkept = "this page keeps no drafts";
+        if (!canDraft(c)) unkept = t("this page keeps no drafts");
         else {
           // Written again while the user changed their work during the write (until it holds what is on the page).
           // Still changing after the last round: not all of it is in the draft, so it is held on the page instead.
           let written = snap;
-          unkept = "it kept changing while it was written";
+          unkept = t("it kept changing while it was written");
           for (let i = 0; i < 5; i += 1) {
             const kept = await inTime(c, queueDraft(c, written, { quiet: true }), LATE);
             if (kept === LATE || !kept) {
-              unkept = kept === LATE ? "the draft store doesn't answer" : draftReason(c.lastDraftError);
+              unkept = kept === LATE ? t("the draft store doesn't answer") : draftReason(c.lastDraftError);
               break;
             }
             if (ctx !== c || c.me !== previous) return {};
@@ -373,18 +385,18 @@
           !(wrote && wrote.parts && wrote.parts[n] !== undefined))
         : [];
       if (dropped.length) {
-        const why = "its draft could not be made";
+        const why = t("its draft could not be made");
         if (refuseUnkept) {
-          setStatus(c, `The name was not changed: ${prevName}'s unsaved ${partsText(dropped)} could not be kept as a draft (${why}); save them first`);
+          setStatus(c, t("The name was not changed: {name}'s unsaved {parts} could not be kept as a draft ({why}); save them first", { name: prevName, parts: partsText(dropped), why }));
           return { refused: true };
         }
         hold(dropped);
-        setStatus(c, `${prevName}'s unsaved ${partsText(dropped)} could not be kept as a draft (${why}): they stay on the page, held for ${prevName} and not saved as yours; ${keepText(prevName)}`);
+        setStatus(c, heldUnkept(prevName, dropped, why));
       }
       if (unkept !== null) {
         const others = ["keyImages", "report"].filter((n) => parts.has(n) && savableOrUnknown(parts.get(n)));
         if (others.length && refuseUnkept) {
-          setStatus(c, `The name was not changed: ${prevName}'s unsaved ${partsText(others)} could not be kept as a draft (${unkept}); save them first`);
+          setStatus(c, t("The name was not changed: {name}'s unsaved {parts} could not be kept as a draft ({why}); save them first", { name: prevName, parts: partsText(others), why: unkept }));
           return { refused: true };
         }
         hold(others);
@@ -392,15 +404,15 @@
         const measured = parts.has("measurements") && savableOrUnknown(parts.get("measurements"));
         if (MS && typeof MS.releaseOwn === "function") MS.releaseOwn(previous, MS.ownRecords().map((r) => r.id));
         const said = [];
-        if (measured) said.push(`${prevName}'s unsaved measurements could not be kept as a draft (${unkept}): they stay on the page, read-only`);
+        if (measured) said.push(measuredUnkept(prevName, unkept));
         if (others.length) {
-          said.push(`${prevName}'s unsaved ${partsText(others)} could not be kept as a draft (${unkept}): they stay on the page, held for ${prevName} and not saved as yours; ${keepText(prevName)}`);
+          said.push(heldUnkept(prevName, others, unkept));
         }
         if (said.length) setStatus(c, said.join("; "));
       } else if (parts.has("measurements") && unknownOf([parts.get("measurements")]).length) {
         // Not in their draft, whatever it has of the others.
         if (MS && typeof MS.releaseOwn === "function") MS.releaseOwn(previous, MS.ownRecords().map((r) => r.id));
-        const text = `${prevName}'s unsaved measurements could not be kept as a draft (its draft could not be made): they stay on the page, read-only`;
+        const text = measuredUnkept(prevName, t("its draft could not be made"));
         setStatus(c, dropped.length ? `${c.status}; ${text}` : text);
       } else {
         // Records never saved (no GSPS, no owner) leave the session; the rest (stored, or stored and edited since) go
@@ -477,21 +489,24 @@
     if (ctx !== c) return {};
     const said = broughtText(brought);
     const over = kiOverNow();
-    const text = [said && `Your earlier unsaved work was brought in: ${said}`, over].filter(Boolean).join("; ");
+    const text = [said && t("Your earlier unsaved work was brought in: {what}", { what: said }), over].filter(Boolean).join("; ");
     // What was being saved may be in the study meanwhile: said once that is known (start).
     if (text && sent && !c.started) c.sayOnceLoaded = text;
     else if (text) setStatus(c, text);
     if (brought.reportKept)
-      setStatus(
-        c,
-        "Another unsaved text of your report is in your draft: " +
-          "the newer one is on the page, and the Report tab shows both",
-      );
+      setStatus(c, t("Another unsaved text of your report is in your draft: the newer one is on the page, and the Report tab shows both"));
     return { brought: said ? brought : null };
   }
 
   const nameOf = (c, key) => (c.names.get(key) || key);
-  const partsText = (names) => (names.length > 1 ? "key images and report" : names[0] === "report" ? "report" : "key images");
+  const partsText = (names) => (names.length > 1 ? t("key images and report") : names[0] === "report" ? t("report") : t("key images"));
+  // "Ana's unsaved report could not be kept as a draft (why): ..." of held parts, and of measurements.
+  const heldUnkept = (name, names, why) =>
+    t("{name}'s unsaved {parts} could not be kept as a draft ({why}): they stay on the page, held for {name} and not saved as yours; {keep}", {
+      name, parts: partsText(names), why, keep: keepText(name),
+    });
+  const measuredUnkept = (name, why) =>
+    t("{name}'s unsaved measurements could not be kept as a draft ({why}): they stay on the page, read-only", { name, why });
 
   // The hold on a part's fields when it is another user's (see becomeUser): {key, name, draft} or null. A hold ends when
   // its user is back, with Discard held work, or once its frozen draft is written into its user's draft entry.
@@ -513,10 +528,10 @@
       const hold = heldOf(p);
       if (hold) byUser.set(hold.name, [...(byUser.get(hold.name) || []), p.name]);
     }
-    return [...byUser].map(([who, names]) => `${who}'s unsaved ${partsText(names)} are held on the page, not saved as yours; ${keepText(who)}`).join("; ");
+    return [...byUser].map(([who, names]) => t("{name}'s unsaved {parts} are held on the page, not saved as yours; {keep}", { name: who, parts: partsText(names), keep: keepText(who) })).join("; ");
   }
 
-  const keepText = (who) => `to keep them, switch back to ${who} and save; to drop them, use Discard held work`;
+  const keepText = (who) => t("to keep them, switch back to {name} and save; to drop them, use Discard held work", { name: who });
 
   // The held parts with work, by part name -> the display name of whose it is (state().held).
   function heldNow() {
@@ -562,8 +577,16 @@
     }
   }
 
-  // "Ana's unsaved report was" / "key images and report were".
-  const heldSaid = (who, names) => `${who}'s unsaved ${partsText(names)} ${names.length > 1 || names[0] === "keyImages" ? "were" : "was"}`;
+  // "Ana's unsaved report was discarded" / "key images and report were".
+  const several = (names) => names.length > 1 || names[0] === "keyImages";
+  const heldDiscarded = (who, names) =>
+    several(names)
+      ? t("{name}'s unsaved {parts} were discarded", { name: who, parts: partsText(names) })
+      : t("{name}'s unsaved {parts} was discarded", { name: who, parts: partsText(names) });
+  const heldKept = (who, names) =>
+    several(names)
+      ? t("{name}'s unsaved {parts} were kept in {name}'s draft; the page shows your own work again", { name: who, parts: partsText(names) })
+      : t("{name}'s unsaved {parts} was kept in {name}'s draft; the page shows your own work again", { name: who, parts: partsText(names) });
 
   // Discard held work (the Report tab's and key image panel's notice; the UI confirms first): the parts named (all when
   // none are) drop the other user's held work and show the current user's own again. -> whether anything was discarded.
@@ -579,7 +602,7 @@
       byUser.set(hold.name, [...(byUser.get(hold.name) || []), p.name]);
     }
     if (!byUser.size) return false;
-    setStatus(c, [...byUser].map(([who, n]) => `${heldSaid(who, n.sort())} discarded`).join("; "));
+    setStatus(c, [...byUser].map(([who, n]) => heldDiscarded(who, n.sort())).join("; "));
     heldChanged(c);
     return true;
   }
@@ -587,9 +610,9 @@
   // "2 measurements, 1 key image, the report" for what a merge brought into the session, or "".
   function broughtText(b) {
     const out = [];
-    if (b.measurements) out.push(plural(b.measurements, "measurement"));
-    if (b.keyImages) out.push(plural(b.keyImages, "key image"));
-    if (b.report) out.push("the report");
+    if (b.measurements) out.push(tn("{n} measurement", "{n} measurements", b.measurements));
+    if (b.keyImages) out.push(tn("{n} key image", "{n} key images", b.keyImages));
+    if (b.report) out.push(t("the report"));
     return out.join(", ");
   }
 
@@ -746,15 +769,29 @@
     return { ...d, savable: d.savable + failedSent(ctx, [p.name]).reduce((n, item) => n + failedCount(item), 0) };
   }
 
-  const PART_WORK = { measurements: "measurements", keyImages: "key images", report: "report" };
-  const workOf = (p) => PART_WORK[p.name] || "other work";
-  // A part that a save leaves out because of an error, for the save's answer and the status line.
-  const notSaved = (p, reason, why) => ({ part: p.name, reason, text: `Your ${workOf(p)} could not be saved${why}` });
+  function workOf(p) {
+    if (p.name === "measurements") return t("measurements");
+    if (p.name === "keyImages") return t("key images");
+    if (p.name === "report") return t("report");
+    return t("other work");
+  }
+  // A part that a save leaves out because of an error, for the save's answer and the status line. why: UNTOLD (it can't
+  // tell what changed), an error's message, or nothing.
+  const UNTOLD = Symbol("untold");
+  function notSaved(p, reason, why) {
+    const work = workOf(p);
+    const text = why === UNTOLD
+      ? t("Your {work} could not be saved, as the viewer can't tell what changed there", { work })
+      : why
+        ? t("Your {work} could not be saved ({error})", { work, error: why })
+        : t("Your {work} could not be saved", { work });
+    return { part: p.name, reason, text };
+  }
   // Of `list`, the parts that can't say what changed -> [{part, error}]
   const unknownOf = (list) => list.map((part) => ({ part, error: changedOf(part).error })).filter(({ error }) => error);
 
   function skippedOf(p) {
-    if (changedOf(p).error) return [notSaved(p, "unknown", ", as the viewer can't tell what changed there")];
+    if (changedOf(p).error) return [notSaved(p, "unknown", UNTOLD)];
     if (typeof p.skipped !== "function") return [];
     try {
       return (p.skipped() || []).map((s) => ({ ...s, part: p.name }));
@@ -798,7 +835,7 @@
   function kiOverText(n) {
     const KI = keyImagesApi();
     if (KI && typeof KI.overText === "function") return KI.overText(n);
-    return n > 200 ? `${n} key images, more than 200: remove ${n - 200} to save them (a save is refused until there are at most 200)` : "";
+    return n > 200 ? t("{n} key images, more than 200: remove {over} to save them (a save is refused until there are at most 200)", { n, over: n - 200 }) : "";
   }
   const kiOverNow = () => {
     const KI = parts.has("keyImages") ? keyImagesApi() : null;
@@ -847,10 +884,25 @@
   // Asked again right before anything goes to the sink: the host may take saving away while a save waits for the name, the
   // study or the image. -> whether it has, with the status line saying so.
   const SWITCHED_OFF = "saving was switched off";
+  // The viewer's own reasons for a failed object are kept, and given to the host, in English: shown in the language.
+  function shownReason(text) {
+    switch (text) {
+      case "saving was switched off": return t("saving was switched off");
+      case "storing registrations was switched off": return t("storing registrations was switched off");
+      case "the viewer was closed before it was sent": return t("the viewer was closed before it was sent");
+      case "the viewer was closed before it was known whether it arrived": return t("the viewer was closed before it was known whether it arrived");
+      case "the sink didn't say what became of it": return t("the sink didn't say what became of it");
+      case "this viewer has nowhere to save to": return t("this viewer has nowhere to save to");
+      case "it could not be stored": return t("it could not be stored");
+      case "the study is not loaded yet": return t("the study is not loaded yet");
+      case "error": return t("error");
+      default: return text;
+    }
+  }
   const allowed = (what) => !DV.viewerConfig || DV.viewerConfig.allowed(what.key);
   function stopped(c, what) {
     if (offered() && (!what || allowed(what))) return false;
-    setStatus(c, `Not saved: ${offered() ? what.off : SWITCHED_OFF}`);
+    setStatus(c, t("Not saved: {why}", { why: shownReason(offered() ? what.off : SWITCHED_OFF) }));
     return true;
   }
   const REGISTRATIONS = { key: "registrationStore", off: "storing registrations was switched off" };
@@ -868,27 +920,31 @@
       // Clearing after a save, or storage that was never there: nothing the user can act on beyond saving.
       if (!clearing && !c.unavailableShown) {
         c.unavailableShown = true;
-        setStatus(c, "Drafts are unavailable in this browser; save to keep your work");
+        setStatus(c, t("Drafts are unavailable in this browser; save to keep your work"));
       }
       return;
     }
     if (clearing) return;
     c.lastError = { kind: "draft", error };
     if (code === "DV_DRAFT_NEWER") {
-      if (!c.newerShown) setStatus(c, "A newer version of the viewer kept unsaved work of this study: it is left as it is, and unsaved work isn't kept as a draft here; save it to the study");
+      if (!c.newerShown) setStatus(c, t("A newer version of the viewer kept unsaved work of this study: it is left as it is, and unsaved work isn't kept as a draft here; save it to the study"));
       c.newerShown = true;
       return;
     }
     if (onWay && !hasSavable(null)) {
-      setStatus(c, `Saving ${plural(onWay, "object")}...; no draft can be kept of ${onWay === 1 ? "it" : "them"} (${draftReason(error)}), so keep the viewer open until ${onWay === 1 ? "it is" : "they are"} saved`);
+      setStatus(c, tn(
+        "Saving {n} object...; no draft can be kept of it ({why}), so keep the viewer open until it is saved",
+        "Saving {n} objects...; no draft can be kept of them ({why}), so keep the viewer open until they are saved",
+        onWay, { why: draftReason(error) },
+      ));
       return;
     }
-    if (code === "DV_DRAFT_TOO_LARGE") setStatus(c, "Unsaved work is too large to keep as a draft; save it to the study");
-    else if (code === "DV_DRAFT_QUOTA") setStatus(c, "Browser storage is full; unsaved work is not kept as a draft; save it to the study");
+    if (code === "DV_DRAFT_TOO_LARGE") setStatus(c, t("Unsaved work is too large to keep as a draft; save it to the study"));
+    else if (code === "DV_DRAFT_QUOTA") setStatus(c, t("Browser storage is full; unsaved work is not kept as a draft; save it to the study"));
     else if (code === "DV_DRAFT_TIMEOUT") {
-      setStatus(c, "The draft store hasn't answered; unsaved work may not be kept as a draft");
+      setStatus(c, t("The draft store hasn't answered; unsaved work may not be kept as a draft"));
     }
-    else setStatus(c, `Unsaved work could not be kept as a draft (${msg(error)}); save it to the study`);
+    else setStatus(c, t("Unsaved work could not be kept as a draft ({error}); save it to the study", { error: msg(error) }));
   }
 
   // The draft is one per study with every user's work under their own key (the identity key; "" for work made before any
@@ -1104,7 +1160,7 @@
         endHold(c, p, hold);
         names.push(p.name);
       }
-      if (names.length) said.push(`${heldSaid(h.name, names.sort())} kept in ${h.name}'s draft; the page shows your own work again`);
+      if (names.length) said.push(heldKept(h.name, names.sort()));
     }
     if (said.length) setStatus(c, said.join("; "));
     heldChanged(c);
@@ -1204,7 +1260,7 @@
         const said = broughtText(brought);
         const over = kiOverNow();
         if (said || over)
-          setStatus(c, [said && `Your earlier unsaved work was brought in: ${said}`, over].filter(Boolean).join("; "));
+          setStatus(c, [said && t("Your earlier unsaved work was brought in: {what}", { what: said }), over].filter(Boolean).join("; "));
         if (snap.key === c.me) snap = draftSnapshot(c);
       }
     }
@@ -1306,10 +1362,10 @@
       }
     }
     if (said.changed || said.deleted) {
-      const what = [said.changed && `${said.changed} changed`, said.deleted && `${said.deleted} deleted`]
+      const what = [said.changed && tn("{n} changed", "{n} changed", said.changed), said.deleted && tn("{n} deleted", "{n} deleted", said.deleted)]
         .filter(Boolean)
-        .join(" and ");
-      setStatus(c, `Unsaved work as another window of yours left it: ${what} there`);
+        .reduce((a, b) => t("{a} and {b}", { a, b }));
+      setStatus(c, t("Unsaved work as another window of yours left it: {what} there", { what }));
       scheduleDraft();
     }
     if (reload && !c.saving) showStudyAgain(c);
@@ -1346,12 +1402,12 @@
   // Why a draft write failed, for a status line.
   function draftReason(error) {
     const code = error && error.code;
-    if (code === "DV_DRAFT_QUOTA") return "browser storage is full";
-    if (code === "DV_DRAFT_TOO_LARGE") return "it is too large";
-    if (code === "DV_DRAFTS_UNAVAILABLE") return /UID/.test(msg(error)) ? "this study's UID makes no draft key" : "browser storage is blocked";
-    if (code === "DV_DRAFT_READ") return "the stored draft could not be read";
-    if (code === "DV_DRAFT_NEWER") return "a newer version of the viewer keeps this study's draft";
-    return msg(error);
+    if (code === "DV_DRAFT_QUOTA") return t("browser storage is full");
+    if (code === "DV_DRAFT_TOO_LARGE") return t("it is too large");
+    if (code === "DV_DRAFTS_UNAVAILABLE") return /UID/.test(msg(error)) ? t("this study's UID makes no draft key") : t("browser storage is blocked");
+    if (code === "DV_DRAFT_READ") return t("the stored draft could not be read");
+    if (code === "DV_DRAFT_NEWER") return t("a newer version of the viewer keeps this study's draft");
+    return shownReason(msg(error));
   }
 
   // Draft writes run one after another (each reads the stored draft before writing it).
@@ -1374,7 +1430,7 @@
 
   const DRAFT_WAIT_MS = 5000;
   const LATE = Symbol("late");
-  const UNREAD = "The study's draft can't be read yet, as the draft store doesn't answer: unsaved work of an earlier session is shown once it does";
+  const unreadText = () => t("The study's draft can't be read yet, as the draft store doesn't answer: unsaved work of an earlier session is shown once it does");
 
   // What `promise`, of the draft store, gives; `late` once it has taken DRAFT_WAIT_MS, or when the study is closed. A store that has
   // left something unanswered isn't waited for again until it has answered: no save hangs on it, nor waits more than once.
@@ -1403,7 +1459,7 @@
     if (entries !== LATE) return entries;
     c.entriesUnread = true;
     reading.then((read) => {
-      if (c.status === UNREAD) setStatus(c, "");
+      if (c.status === unreadText()) setStatus(c, "");
       if (read && ctx === c && canDraft(c)) writeDraft(c);
     });
     return null;
@@ -1412,19 +1468,21 @@
   // That no copy is kept on this computer, while the draft store doesn't answer, for the end of a status line; or "".
   function noCopyNote(c) {
     if (!canDraft(c) || !c.unanswered.size) return "";
-    return `; no copy is kept on this computer, as the draft store doesn't answer${unsettled(c).length || hasSavable(null) ? ": keep the viewer open until it is saved" : ""}`;
+    return `; ${unsettled(c).length || hasSavable(null) ? noCopyOpen() : noCopy()}`;
   }
 
   // The store has answered after all: the line doesn't say so any longer.
   function dropCopyNote(c) {
     if (ctx !== c || c.unanswered.size) return;
     if (c.doneLine) return; // the line of the save that runs is made when it is shown
-    if (!NO_COPY.test(c.status)) return;
+    const said = [noCopyOpen(), noCopy()].map((text) => `; ${text}`).find((text) => c.status.includes(text));
+    if (!said) return;
     const failed = c.status === c.failedLine;
-    setStatus(c, c.status.replace(NO_COPY, ""), c.waits);
+    setStatus(c, c.status.replace(said, ""), c.waits);
     if (failed) c.failedLine = c.status;
   }
-  const NO_COPY = /; no copy is kept on this computer, as the draft store doesn't answer(: keep the viewer open until it is saved)?/;
+  const noCopy = () => t("no copy is kept on this computer, as the draft store doesn't answer");
+  const noCopyOpen = () => t("no copy is kept on this computer, as the draft store doesn't answer: keep the viewer open until it is saved");
 
   // ---- as the page goes ----
 
@@ -1670,7 +1728,7 @@
     const entries = read || dict();
     if (ctx !== c) return;
     if (c.newerDraft) draftProblem(c, c.lastDraftReadError, false);
-    else if (c.unanswered.size) setStatus(c, UNREAD);
+    else if (c.unanswered.size) setStatus(c, unreadText());
     const me = await currentUserKey(c);
     if (ctx !== c) return;
     // The work made before any name was known ("", and a v1 draft without a user) is restored; then the current user's
@@ -1707,7 +1765,7 @@
     if (failedSent(c).length) sayFailed(c);
     else if (c.sayOnceLoaded && (hasSavable(null) || kiOverNow())) setStatus(c, c.sayOnceLoaded);
     const waiting = sentOf(c, c.me).filter(Outbox.onItsWay).length;
-    if (waiting && !c.status) setStatus(c, `Saving ${plural(waiting, "object")}...`, true);
+    if (waiting && !c.status) setStatus(c, tn("Saving {n} object...", "Saving {n} objects...", waiting), true);
     c.sayOnceLoaded = "";
     reviewSent(c);
     c.openLine = c.status;
@@ -1716,8 +1774,18 @@
     if (!c.watching && sentOf(c, c.me).some((item) => item.unseen && Outbox.onItsWay(item))) watchDraft(c);
   }
 
-  const COUNTS = ["", "", "two", "three", "four", "five", "six"];
-  const countText = (n) => COUNTS[n] || String(n);
+  // "two" ... "six", else the number.
+  function countText(n) {
+    switch (n) {
+      case 2: return t("two");
+      case 3: return t("three");
+      case 4: return t("four");
+      case 5: return t("five");
+      case 6: return t("six");
+      default: return String(n);
+    }
+  }
+  const capital = (text) => `${text[0].toUpperCase()}${text.slice(1)}`;
 
   // Several saves of one kind are in force, as none of them knew of the other: said once. `after`: what the line says already stays.
   function tellSeveral(c, after = false) {
@@ -1728,33 +1796,40 @@
       for (const key of keys) c.toldSeveral.add(key);
       return left.length;
     };
+    // text(n, count): the line for n saves, count the number in words.
     const tell = (several, text) => {
-      if (several.n > 1 && news(several.sops)) said.push(text(countText(several.n)));
+      if (several.n > 1 && news(several.sops)) said.push(text(several.n, countText(several.n)));
     };
-    const all = (n) => (n === "two" ? "both" : "them all");
-    const start = (n, what) =>
-      `${n[0].toUpperCase()}${n.slice(1)} saves of ${what} are in the study: the newest is shown`;
     const partOf = (name) =>
       parts.has(name) && typeof parts.get(name).several === "function" && !heldOf(parts.get(name))
         ? parts.get(name)
         : null;
     const [kp, rp, mp] = ["keyImages", "report", "measurements"].map(partOf);
-    if (kp) tell(kp.several(), (n) => `${start(n, "your key images")}, and the next save replaces ${all(n)}`);
-    if (rp) tell(rp.several(), (n) => `${start(n, "your report")}, and the Report tab has ${all(n)} to choose from`);
+    if (kp)
+      tell(kp.several(), (n, count) =>
+        n === 2
+          ? t("Two saves of your key images are in the study: the newest is shown, and the next save replaces both")
+          : t("{count} saves of your key images are in the study: the newest is shown, and the next save replaces them all", { count: capital(count) }),
+      );
+    if (rp)
+      tell(rp.several(), (n, count) =>
+        n === 2
+          ? t("Two saves of your report are in the study: the newest is shown, and the Report tab has both to choose from")
+          : t("{count} saves of your report are in the study: the newest is shown, and the Report tab has them all to choose from", { count: capital(count) }),
+      );
     const regs = new Map();
     for (const o of objectsApi().ownInForce(currentMetadata(), c.me, "reg:")) regs.set(o.set, [...(regs.get(o.set) || []), o.sop]);
     for (const sops of regs.values()) {
       for (const sop of sops) c.regSeen.add(sop);
-      tell(
-        { n: sops.length, sops },
-        (n) => `${start(n, "a registration")}, and the next one saved of that pair replaces ${all(n)}`,
+      tell({ n: sops.length, sops }, (n, count) =>
+        n === 2
+          ? t("Two saves of a registration are in the study: the newest is shown, and the next one saved of that pair replaces both")
+          : t("{count} saves of a registration are in the study: the newest is shown, and the next one saved of that pair replaces them all", { count: capital(count) }),
       );
     }
     if (mp)
-      tell(
-        mp.several(),
-        (n) =>
-          `Measurements of ${n} saves are shown together; some may be older: delete what no longer holds, then save`,
+      tell(mp.several(), (n, count) =>
+        t("Measurements of {count} saves are shown together; some may be older: delete what no longer holds, then save", { count }),
       );
     if (!said.length) return;
     const keep = !!c.status && (after || c.status === c.failedLine || c.status === c.openLine);
@@ -1775,10 +1850,15 @@
         const r = await unlessClosed(c, src.addObjects(stored));
         // A stored object the source files under another study or patient is never shown with this one: say so.
         const elsewhere = r && Array.isArray(r.skipped) ? r.skipped.filter((s) => s && s.reason === "other_study").length : 0;
-        if (elsewhere) note = `; ${plural(elsewhere, "object")} not shown in this study (the source files it under another study or patient)`;
-        else if (r && Array.isArray(r.failed) && r.failed.length) note = "; not all are shown in the study yet";
+        if (elsewhere) {
+          note = `; ${tn(
+            "{n} object not shown in this study (the source files it under another study or patient)",
+            "{n} objects not shown in this study (the source files it under another study or patient)",
+            elsewhere,
+          )}`;
+        } else if (r && Array.isArray(r.failed) && r.failed.length) note = `; ${t("not all are shown in the study yet")}`;
       } catch (error) {
-        note = "; not shown in the study yet";
+        note = `; ${t("not shown in the study yet")}`;
       }
     }
     try {
@@ -1786,15 +1866,19 @@
         await unlessClosed(c, c.studyStore.reloadStudyMetadata(c.studyUid));
       }
     } catch (error) {
-      note = "; not shown in the study yet";
+      note = `; ${t("not shown in the study yet")}`;
     }
     return note;
   }
 
   function describe(c, { stored, queued = [], failed, skipped }, verb) {
     const out = [];
-    if (stored.length) out.push(`${verb} ${plural(stored.length, "object")}`);
-    if (queued.length) out.push(`Saving ${plural(queued.length, "object")}...`);
+    if (stored.length) {
+      out.push(verb === "Downloaded"
+        ? tn("Downloaded {n} object", "Downloaded {n} objects", stored.length)
+        : tn("Saved {n} object", "Saved {n} objects", stored.length));
+    }
+    if (queued.length) out.push(tn("Saving {n} object...", "Saving {n} objects...", queued.length));
     const byPart = new Map();
     for (const s of skipped.filter((x) => !x.text)) {
       const name = s.part || "measurements";
@@ -1802,13 +1886,15 @@
       byPart.get(name).push(s);
     }
     for (const [name, list] of byPart) {
-      const [one, many] = PART_NOUN[name] || ["item", "items"];
-      const reasons = [...new Set(list.map((s) => SKIP_TEXT[s.reason] || String(s.reason || "unknown")))];
-      out.push(`${plural(list.length, one, many)} not saved (${reasons.join(" or ")})`);
+      const reasons = [...new Set(list.map((s) => skipText(s.reason)))];
+      out.push(partNotSaved(name, list.length, orList(reasons)));
     }
-    if (failed.length) out.push(`${failed.length} failed (${[...new Set(failed.map((f) => String(f.error || "error")))].join(", ")})`);
+    if (failed.length) {
+      const errors = [...new Set(failed.map((f) => shownReason(String(f.error || "error"))))].join(", ");
+      out.push(tn("{n} failed ({errors})", "{n} failed ({errors})", failed.length, { errors }));
+    }
     out.push(...skipped.filter((s) => s.text).map((s) => s.text));
-    return out.length ? out.join("; ") : "Nothing to save";
+    return out.length ? out.join("; ") : t("Nothing to save");
   }
 
   const verbOf = (sink) => (sink && sink.kind === "download" ? "Downloaded" : "Saved");
@@ -1907,7 +1993,7 @@
   async function isOutdated(c, picture) {
     const why = await unlessClosed(c, picture.outdated());
     if (ctx !== c) return true;
-    if (why) setStatus(c, `Not saved: ${why}`);
+    if (why) setStatus(c, t("Not saved: {why}", { why }));
     return !!why;
   }
 
@@ -2128,12 +2214,33 @@
     const listed = items.filter((item) => listedThere(c, item)).length;
     const maybe = items.filter((item) => (item.unsure || item.again) && !listedThere(c, item)).length;
     const rest = n - listed - maybe;
-    const of = (count, one, many) => (count === n ? (n === 1 ? `It ${one}` : `They ${many}`) : `${count} of them ${count === 1 ? one : many}`);
     const said = [];
-    if (rest) said.push(`${of(rest, "is", "are")} not kept anywhere else and can't be brought back.`);
-    if (maybe) said.push(`${of(maybe, "may have arrived", "may have arrived")} at the server: the viewer was closed before that was known. If not, ${maybe === 1 ? "it" : "they"} can't be brought back.`);
-    if (listed) said.push(listed === n ? `The study's storage lists ${n === 1 ? "it" : "them"}; nothing is sent again.` : `The study's storage lists ${listed} of them.`);
-    return `Discard the viewer's copy of ${plural(n, "object")} that could not be stored? ${said.join(" ")}`;
+    if (rest) {
+      said.push(rest === n
+        ? n === 1 ? t("It is not kept anywhere else and can't be brought back.") : t("They are not kept anywhere else and can't be brought back.")
+        : tn("{n} of them is not kept anywhere else and can't be brought back.", "{n} of them are not kept anywhere else and can't be brought back.", rest));
+    }
+    if (maybe) {
+      said.push(maybe === n
+        ? n === 1
+          ? t("It may have arrived at the server: the viewer was closed before that was known. If not, it can't be brought back.")
+          : t("They may have arrived at the server: the viewer was closed before that was known. If not, they can't be brought back.")
+        : tn(
+          "{n} of them may have arrived at the server: the viewer was closed before that was known. If not, it can't be brought back.",
+          "{n} of them may have arrived at the server: the viewer was closed before that was known. If not, they can't be brought back.",
+          maybe,
+        ));
+    }
+    if (listed) {
+      said.push(listed === n
+        ? n === 1 ? t("The study's storage lists it; nothing is sent again.") : t("The study's storage lists them; nothing is sent again.")
+        : t("The study's storage lists {n} of them.", { n: listed }));
+    }
+    return tn(
+      "Discard the viewer's copy of {n} object that could not be stored? {more}",
+      "Discard the viewer's copy of {n} objects that could not be stored? {more}",
+      n, { more: said.join(" ") },
+    );
   }
 
   // Gives up the current user's failed objects that can be (the UI asks first). -> how many
@@ -2154,7 +2261,7 @@
         Promise.resolve(c.studyStore.reloadStudyMetadata(c.studyUid)).catch(() => {});
       }
     }
-    setStatus(c, `Discarded ${plural(items.length, "object")} that could not be stored`);
+    setStatus(c, tn("Discarded {n} object that could not be stored", "Discarded {n} objects that could not be stored", items.length));
     sentChanged(c);
     writeDraft(c);
     return items.length;
@@ -2165,16 +2272,16 @@
     const shown = ((c.grid && c.grid.controllers) || []).map((p) => p && p.studyEntry && p.studyEntry.studyInstanceUID).filter(Boolean);
     if (!shown.length || shown.includes(c.studyUid)) return "";
     const date = String((currentMetadata() || {}).StudyDate || "");
-    if (!date) return "the study opened first";
-    return `the study of ${root.DVDateFormat ? root.DVDateFormat.format(date) : date}`;
+    if (!date) return t("the study opened first");
+    return t("the study of {date}", { date: root.DVDateFormat ? root.DVDateFormat.format(date) : date });
   }
 
-  const reasonsOf = (items) => [...new Set(items.map((item) => item.error || "error"))].join(", ");
+  const reasonsOf = (items) => [...new Set(items.map((item) => item.error || "error"))].map(shownReason).join(", ");
 
   // What failed after it was sent, for the bar: the current user's.
   function failedText(c) {
     const failed = failedSent(c);
-    return failed.length ? `Not saved: ${reasonsOf(failed)}` : "";
+    return failed.length ? t("Not saved: {why}", { why: reasonsOf(failed) }) : "";
   }
 
   function sayFailed(c) {
@@ -2183,17 +2290,67 @@
     const mine = failedSent(c);
     if (mine.length) {
       const there = mine.filter((item) => contradicted(c, item)).length;
-      const unkept = `${there ? `; the study's storage has ${there === mine.length ? (there === 1 ? "it" : "them") : `${there} of them`} all the same: what needn't be saved again can be discarded in the Save menu` : ""}${looseNote(c, mine) || noCopyNote(c)}`;
-      said.push(`Not saved${where ? ` (${where})` : ""}: ${plural(mine.length, "object")} could not be stored (${reasonsOf(mine)}); use Save to send ${mine.length === 1 ? "it" : "them"} again${unkept}`);
+      const has = !there
+        ? ""
+        : there === mine.length
+          ? there === 1
+            ? t("the study's storage has it all the same: what needn't be saved again can be discarded in the Save menu")
+            : t("the study's storage has them all the same: what needn't be saved again can be discarded in the Save menu")
+          : t("the study's storage has {n} of them all the same: what needn't be saved again can be discarded in the Save menu", { n: there });
+      const unkept = `${has ? `; ${has}` : ""}${looseNote(c, mine) || noCopyNote(c)}`;
+      const params = { where, reasons: reasonsOf(mine) };
+      const line = where
+        ? tn(
+          "Not saved ({where}): {n} object could not be stored ({reasons}); use Save to send it again",
+          "Not saved ({where}): {n} objects could not be stored ({reasons}); use Save to send them again",
+          mine.length, params,
+        )
+        : tn(
+          "Not saved: {n} object could not be stored ({reasons}); use Save to send it again",
+          "Not saved: {n} objects could not be stored ({reasons}); use Save to send them again",
+          mine.length, params,
+        );
+      said.push(line + unkept);
     }
     const others = new Map();
     for (const item of c.out.values()) if (item.state === "failed" && item.user !== c.me) others.set(item.user, [...(others.get(item.user) || []), item]);
     for (const [user, items] of others) {
-      said.push(`Not saved${where ? ` (${where})` : ""}: ${plural(items.length, "object")} of ${nameOf(c, user) || "another user"} could not be stored (${reasonsOf(items)}): kept for ${nameOf(c, user) || "them"}`);
+      said.push(othersFailed(where, nameOf(c, user), items.length, reasonsOf(items)));
     }
     if (!said.length) return;
     setStatus(c, said.join("; "));
     c.failedLine = c.status;
+  }
+
+  // "Not saved (where): 2 objects of Ana could not be stored (reasons): kept for Ana"
+  function othersFailed(where, name, n, reasons) {
+    const params = { where, name, reasons };
+    if (where && name) {
+      return tn(
+        "Not saved ({where}): {n} object of {name} could not be stored ({reasons}): kept for {name}",
+        "Not saved ({where}): {n} objects of {name} could not be stored ({reasons}): kept for {name}",
+        n, params,
+      );
+    }
+    if (where) {
+      return tn(
+        "Not saved ({where}): {n} object of another user could not be stored ({reasons}): kept for them",
+        "Not saved ({where}): {n} objects of another user could not be stored ({reasons}): kept for them",
+        n, params,
+      );
+    }
+    if (name) {
+      return tn(
+        "Not saved: {n} object of {name} could not be stored ({reasons}): kept for {name}",
+        "Not saved: {n} objects of {name} could not be stored ({reasons}): kept for {name}",
+        n, params,
+      );
+    }
+    return tn(
+      "Not saved: {n} object of another user could not be stored ({reasons}): kept for them",
+      "Not saved: {n} objects of another user could not be stored ({reasons}): kept for them",
+      n, params,
+    );
   }
 
   // The status line still says what failed, or that something is on its way: as it is now.
@@ -2204,14 +2361,14 @@
     const waiting = open.filter(Outbox.onItsWay).length;
     if (open.length > waiting) sayFailed(c);
     else if (!waiting) sayArrived(c);
-    else if (!c.waits) setStatus(c, `Saving ${plural(waiting, "object")}...`, true);
+    else if (!c.waits) setStatus(c, tn("Saving {n} object...", "Saving {n} objects...", waiting), true);
   }
 
   // Nothing is on its way or failed any more. What the study only lists may still fail while the sink has a word to say of it:
   // then the line says neither.
   function sayArrived(c) {
     const unsure = !!c.offStatus && [...c.out.values()].some((item) => item.listedAt && item.state !== "stored");
-    setStatus(c, unsure ? "" : c.told ? `Saved ${plural(c.told, "object")}` : "Your earlier work is saved");
+    setStatus(c, unsure ? "" : c.told ? tn("Saved {n} object", "Saved {n} objects", c.told) : t("Your earlier work is saved"));
     c.told = 0;
   }
 
@@ -2220,7 +2377,7 @@
     if (!canDraft(c) || !c.inDraft) return [];
     return items.filter((item) => !item.part && item.object && !c.inDraft.has(item.sop));
   }
-  const looseNote = (c, items) => (loose(c, items).length ? "; too large for the draft, so keep the viewer open until it is saved" : "");
+  const looseNote = (c, items) => (loose(c, items).length ? `; ${t("too large for the draft, so keep the viewer open until it is saved")}` : "");
 
   function listenToStatus(c) {
     if (typeof c.sink.onStatus !== "function") return;
@@ -2282,7 +2439,7 @@
     c.told += items.length;
     const open = unsettled(c);
     if (!open.length && !c.saving) {
-      setStatus(c, `Saved ${plural(c.told, "object")}`);
+      setStatus(c, tn("Saved {n} object", "Saved {n} objects", c.told));
       c.told = 0;
     } else if (open.length && open.every((item) => item.state === "failed")) sayFailed(c);
     sentChanged(c);
@@ -2448,7 +2605,7 @@
       const user = String((marker && marker.user) || "").toLowerCase();
       if (part && !objectsApi().ownInForce(currentMetadata(), user, set).some((o) => o.sop === sop)) continue; // replaced since
       if (!part || marker.empty) {
-        setStatus(c, `Not saved: an object saved earlier could not be stored (${said.error})`);
+        setStatus(c, t("Not saved: an object saved earlier could not be stored ({error})", { error: shownReason(said.error) }));
         continue;
       }
       const supersedes = Array.isArray(marker.supersedes) ? marker.supersedes.slice() : [];
@@ -2631,21 +2788,43 @@
     const n = totalOf(st.dirty) - unknown.length;
     const lost = !keepsDraft(c) || c.newerDraft || c.unavailableShown || !!(c.lastError && c.lastError.kind === "draft") || c.unanswered.size > 0 || (!!st.dirty.objects && loose(c).length > 0);
     const said = [];
-    if (c.saving || c.sending.size) said.push("Your work is being saved.");
+    if (c.saving || c.sending.size) said.push(t("Your work is being saved."));
     else if (n && (lost || !onlyLost)) {
-      const it = n === 1 ? "it" : "them";
       const error = c.lastError && c.lastError.kind === "draft" ? c.lastError.error : null;
-      const gone = error && error.code === "DV_DRAFT_TIMEOUT"
-        ? `The draft store hasn't answered: leaving may lose ${it}.`
-        : canDraft(c) && !keepsDraft(c)
-          ? `Leaving loses ${it}: unsaved work is kept only while the study is open on this page.`
-          : `Leaving loses ${it}: no draft can be kept.`;
-      said.push(`${plural(n, "change")} ${n === 1 ? "isn't" : "aren't"} saved. ${lost ? gone : `A draft keeps ${it} for the next time the study is opened.`}`);
+      const why = !lost ? "kept" : error && error.code === "DV_DRAFT_TIMEOUT" ? "late" : canDraft(c) && !keepsDraft(c) ? "page" : "none";
+      said.push(unsavedLine(n, why));
     }
-    if (unknown.length) said.push(`What changed in your ${unknown.map(({ part }) => workOf(part)).join(" and ")} can't be worked out: leaving loses it, as it can't be saved or kept as a draft.`);
+    if (unknown.length) {
+      const work = unknown.map(({ part }) => workOf(part)).reduce((a, b) => t("{a} and {b}", { a, b }));
+      said.push(t("What changed in your {work} can't be worked out: leaving loses it, as it can't be saved or kept as a draft.", { work }));
+    }
     const held = heldText([...parts.values()]);
     if (held) said.push(`${held}.`);
     return said.join(" ");
+  }
+
+  // "2 changes aren't saved. ..." by what becomes of them: "kept" (a draft keeps them), "late" (the draft store hasn't
+  // answered), "page" (kept only while the study is open here), "none".
+  function unsavedLine(n, why) {
+    if (why === "kept") {
+      return tn(
+        "{n} change isn't saved. A draft keeps it for the next time the study is opened.",
+        "{n} changes aren't saved. A draft keeps them for the next time the study is opened.", n,
+      );
+    }
+    if (why === "late") {
+      return tn(
+        "{n} change isn't saved. The draft store hasn't answered: leaving may lose it.",
+        "{n} changes aren't saved. The draft store hasn't answered: leaving may lose them.", n,
+      );
+    }
+    if (why === "page") {
+      return tn(
+        "{n} change isn't saved. Leaving loses it: unsaved work is kept only while the study is open on this page.",
+        "{n} changes aren't saved. Leaving loses them: unsaved work is kept only while the study is open on this page.", n,
+      );
+    }
+    return tn("{n} change isn't saved. Leaving loses it: no draft can be kept.", "{n} changes aren't saved. Leaving loses them: no draft can be kept.", n);
   }
 
   async function finishDraft(c) {
@@ -2673,7 +2852,7 @@
     const heldOnly = () => {
       const held = heldText(selected);
       if (!held) return null;
-      setStatus(c, `Not saved: ${held}`);
+      setStatus(c, t("Not saved: {why}", { why: held }));
       return emptyResult({ cancelled: true });
     };
     // Held work goes on to the identity: the user may be its owner again.
@@ -2693,11 +2872,11 @@
     } catch (error) {
       if (stopped(c)) return emptyResult({ cancelled: true });
       if (error && error.name === "AbortError") {
-        setStatus(c, "Not saved: no name was given");
+        setStatus(c, t("Not saved: no name was given"));
         return emptyResult({ cancelled: true });
       }
       c.lastError = { kind: "identity", error };
-      setStatus(c, `Not saved: ${msg(error)}`);
+      setStatus(c, t("Not saved: {why}", { why: shownReason(msg(error)) }));
       return emptyResult();
     }
     if (ctx !== c) return emptyResult();
@@ -2707,7 +2886,7 @@
     // Naming oneself brought earlier unsaved work in (a merge): nothing is stored by this click, so none of it is stored
     // unseen; the user checks it and saves again.
     if (became.brought) {
-      setStatus(c, `Not saved yet: your earlier unsaved work was brought in (${broughtText(became.brought)}); check it and save again`);
+      setStatus(c, t("Not saved yet: your earlier unsaved work was brought in ({what}); check it and save again", { what: broughtText(became.brought) }));
       return emptyResult({ cancelled: true });
     }
     await meetBeforeSave(c);
@@ -2737,14 +2916,14 @@
       if (!metadata) throw new Error("the study is not loaded yet");
     } catch (error) {
       c.lastError = { kind: "objects", error };
-      setStatus(c, `Not saved: ${msg(error)}`);
+      setStatus(c, t("Not saved: {why}", { why: shownReason(msg(error)) }));
       return emptyResult();
     }
     // The user changed while this save waited (the host's identity, picked up by a metadata change): the fields are
     // theirs now, so nothing is built under the name this save started with.
     if (ctx !== c) return emptyResult();
     if (c.me !== who.key) {
-      setStatus(c, "Not saved: the user changed while saving; save again");
+      setStatus(c, t("Not saved: the user changed while saving; save again"));
       return emptyResult({ cancelled: true });
     }
     // From here to the sink nothing is waited for.
@@ -2767,7 +2946,7 @@
         b = p.build(build) || {};
       } catch (error) {
         buildError = buildError || { kind: p.name, error };
-        skipped.push(notSaved(p, "error", ` (${msg(error)})`));
+        skipped.push(notSaved(p, "error", msg(error)));
         continue;
       }
       for (const s of b.skipped || []) skipped.push({ ...s, part: p.name });
@@ -2852,7 +3031,7 @@
     if (!failed.length && buildError) c.lastError = buildError;
     const result = { stored: res.stored, ...queued, failed, skipped };
     const unbuilt = buildError && !skipped.some((x) => x.part === buildError.kind && x.reason === "error")
-      ? `; ${buildError.kind} could not be built (${msg(buildError.error)})`
+      ? `; ${t("{kind} could not be built ({error})", { kind: buildError.kind, error: msg(buildError.error) })}`
       : "";
     sayDone(c, () => {
       const asItIs = sinceAnswered(c, res.queued, result);
@@ -2943,7 +3122,7 @@
     c.running = runSave(c, only)
       .catch((error) => {
         c.lastError = { kind: "save", error };
-        setStatus(c, `Not saved: ${msg(error)}`);
+        setStatus(c, t("Not saved: {why}", { why: shownReason(msg(error)) }));
         return emptyResult();
       })
       .finally(() => {
@@ -2961,7 +3140,7 @@
 
   const finished = (reason, message, more) =>
     ({ saved: !reason, ...(reason ? { reason, message } : {}), stored: [], queued: [], failed: [], skipped: [], ...(more || {}) });
-  const notOpen = (more) => finished("not-open", "Not saved: the study isn't open", { ...(more || {}), cancelled: true });
+  const notOpen = (more) => finished("not-open", t("Not saved: the study isn't open"), { ...(more || {}), cancelled: true });
 
   function finish(studyUid) {
     const c = ctx;
@@ -2970,7 +3149,7 @@
       const error = "this viewer has nowhere to save to";
       const skipped = marks.filter((r) => r.space === "slide").map(({ id }) => ({ part: "measurements", id, reason: "slide" }));
       const failed = marks.length > skipped.length ? [{ error }] : [];
-      return Promise.resolve(marks.length ? finished("unavailable", `Not saved: ${error}`, { failed, skipped }) : finished());
+      return Promise.resolve(marks.length ? finished("unavailable", t("Not saved: {why}", { why: shownReason(error) }), { failed, skipped }) : finished());
     }
     if (studyUid && studyUid !== c.studyUid) return Promise.resolve(notOpen());
     c.finishing = c.finishing || finishNow(c);
@@ -3011,7 +3190,11 @@
     if (!left()) {
       result.failed = []; // what failed is no work of the reader's any more (it was deleted meanwhile)
       if (!result.skipped.length) return finished("", "", result);
-      const onSlide = `${plural(slides.length, "measurement")} on a slide not saved: a slide's measurements stay in the viewer`;
+      const onSlide = tn(
+        "{n} measurement on a slide not saved: a slide's measurements stay in the viewer",
+        "{n} measurements on a slide not saved: a slide's measurements stay in the viewer",
+        slides.length,
+      );
       return finished("unsavable", slides.length ? onSlide : c.status, result);
     }
     const failures = failedSent(c).map(({ sop, error: why }) => ({ sopInstanceUid: sop, error: why || "error" }));
@@ -3022,7 +3205,7 @@
     if (failed.length) return no("failed", { failed });
     if (heldText(all())) return no("reader", { cancelled: true });
     if (all().some((p) => changedOf(p).savable && withheld(p, null))) return no("reader");
-    if (canSaveMore(null)) return no("changed", { cancelled: true }, "Not saved: the work kept changing while it was saved; save again");
+    if (canSaveMore(null)) return no("changed", { cancelled: true }, t("Not saved: the work kept changing while it was saved; save again"));
     return no("unsavable", result.skipped.length ? {} : { skipped: all().filter((p) => dirtyOf(p).unsavable).map((p) => notSaved(p, "unknown", "")) });
   }
 
@@ -3081,7 +3264,7 @@
     if (!c || stopped(c) || !can("sc")) return emptyResult();
     if (!controller || typeof controller.captureRgb !== "function") return emptyResult();
     if (c.saving || c.running) {
-      setStatus(c, "The image was not saved: another save is running. Try again when it is done.");
+      setStatus(c, t("The image was not saved: another save is running. Try again when it is done."));
       return emptyResult();
     }
     askPermission(c);
@@ -3092,7 +3275,7 @@
       return await saveImageNow(c, controller, picture);
     } catch (error) {
       c.lastError = { kind: "sc", error };
-      setStatus(c, `Not saved: ${msg(error)}`);
+      setStatus(c, t("Not saved: {why}", { why: shownReason(msg(error)) }));
       return emptyResult();
     } finally {
       if (!c.lastFailed || c.lastFailed.picture !== picture) picture.end(); // "Download instead" asks it again
@@ -3110,12 +3293,12 @@
     if (ctx !== c) return emptyResult();
     const moved = () => {
       if (series() === asked) return false;
-      setStatus(c, "Not saved: the pane shows something else now");
+      setStatus(c, t("Not saved: the pane shows something else now"));
       return true;
     };
     if (moved()) return emptyResult();
     if (!shot) {
-      setStatus(c, "Not saved: there is no image to save");
+      setStatus(c, t("Not saved: there is no image to save"));
       return emptyResult();
     }
     let who;
@@ -3124,7 +3307,7 @@
     } catch (error) {
       if (stopped(c)) return emptyResult({ cancelled: true });
       if (error && error.name === "AbortError") {
-        setStatus(c, "Not saved: no name was given");
+        setStatus(c, t("Not saved: no name was given"));
         return emptyResult({ cancelled: true });
       }
       throw error;
@@ -3157,7 +3340,7 @@
     if (c.running) await c.running.catch(() => {});
     if (ctx !== c) return false;
     if (c.saving) {
-      setStatus(c, "The registration was not saved: another save is running. Try again when it is done.");
+      setStatus(c, t("The registration was not saved: another save is running. Try again when it is done."));
       return false;
     }
     c.saving = true;
@@ -3166,7 +3349,7 @@
       return await storeRegistrationNow(c, record, fixedInstances, movingInstances);
     } catch (error) {
       c.lastError = { kind: "reg", error };
-      setStatus(c, `Not saved: ${msg(error)}`);
+      setStatus(c, t("Not saved: {why}", { why: shownReason(msg(error)) }));
       return false;
     } finally {
       settle(c);
@@ -3182,7 +3365,7 @@
     } catch (error) {
       if (stopped(c, REGISTRATIONS)) return false;
       if (error && error.name === "AbortError") {
-        setStatus(c, "Not saved: no name was given");
+        setStatus(c, t("Not saved: no name was given"));
         return false;
       }
       throw error;
@@ -3301,7 +3484,7 @@
     } catch (error) {
       if (error && error.name === "AbortError") return null;
       c.lastError = { kind: "identity", error };
-      setStatus(c, `The name was not changed: ${msg(error)}`);
+      setStatus(c, t("The name was not changed: {error}", { error: msg(error) }));
       return null;
     }
     if (ctx !== c) return null;
@@ -3328,7 +3511,7 @@
   // ---- the Save button (src/shell/markup.js: #dv-save-group, #dv-btn-save with #dv-save-badge, the menu's
   // #dv-save-name, #dv-save-download and #dv-save-discard, #dv-save-note) ----
 
-  const DOWNLOADED_NOTE = "Downloaded \u2014 add the files to the study folder to keep them with it";
+  const downloadedNote = () => t("Downloaded \u2014 add the files to the study folder to keep them with it");
 
   // The Save button's redraw, at most once a frame: a keystroke in the Report tab, a measurement commit and a key image
   // toggle each call it, and a redraw asks every part for its state. A save starting or ending redraws at once: the
@@ -3381,11 +3564,12 @@
       const total = totalOf(st.dirty);
       // Another user's held work is not this user's to save: told apart from the count ("held"), and in the title.
       const heldBy = [...new Set(Object.values(st.held || {}))];
-      const heldNote = heldBy.length ? `; ${heldBy.join(", ")}'s unsaved work is held on the page, not yours` : "";
+      const heldLine = heldBy.length ? t("{name}'s unsaved work is held on the page, not yours", { name: heldBy.join(", ") }) : "";
+      const heldNote = heldLine ? `; ${heldLine}` : "";
       if (badge) {
-        badge.textContent = total ? String(total) : heldBy.length ? "held" : "";
+        badge.textContent = total ? String(total) : heldBy.length ? t("held") : "";
         badge.classList.toggle("dv-save-held", !!heldBy.length);
-        badge.title = heldBy.length ? `${heldBy.join(", ")}'s unsaved work is held on the page, not yours` : "";
+        badge.title = heldLine;
       }
       // aria-disabled, not disabled: a focused button keeps its focus through a save.
       button.setAttribute("aria-disabled", st.saving ? "true" : "false");
@@ -3400,7 +3584,7 @@
         const png = get("btn-save-image");
         image.style.display = !(png && png.style.display !== "none" && can("sc")) ? "none" : "";
       }
-      button.title = (st.saving ? "Saving..." : total ? `Save ${plural(total, "change")} to the study` : "Save your work to the study") + heldNote;
+      button.title = (st.saving ? t("Saving...") : total ? tn("Save {n} change to the study", "Save {n} changes to the study", total) : t("Save your work to the study")) + heldNote;
       if (imageItem) {
         setHidden(imageItem, !offersImage());
         imageItem.classList.toggle("disabled", st.saving);
@@ -3410,15 +3594,26 @@
       setHidden(discardItem, !st.discardable);
       if (discardItem) {
         discardItem.setAttribute("aria-disabled", st.saving ? "true" : "false");
-        if (st.discardable) discardItem.textContent = `Discard ${plural(st.discardable, "object")} that could not be stored\u2026`;
+        if (st.discardable) {
+          discardItem.textContent = tn("Discard {n} object that could not be stored\u2026", "Discard {n} objects that could not be stored\u2026", st.discardable);
+        }
       }
       if (note) {
         // What failed after it was sent stays said until it is saved; what is on its way, until it is at the server.
         const failure = st.failures.length ? failedText(c) : "";
-        const text = failure || (st.queued ? "Saving..." : st.downloaded ? DOWNLOADED_NOTE : "");
+        const text = failure || (st.queued ? t("Saving...") : st.downloaded ? downloadedNote() : "");
         note.textContent = text;
-        const old = [...c.out.values()].some((item) => item.shown && Outbox.onItsWay(item)) ? ", some since the study was open before: Save sends those again" : "";
-        note.title = failure || (st.queued ? `${plural(st.queued, "object")} on the way to the server${old}${looseNote(c)}` : "");
+        const old = [...c.out.values()].some((item) => item.shown && Outbox.onItsWay(item));
+        const onWay = !st.queued
+          ? ""
+          : old
+            ? tn(
+              "{n} object on the way to the server, some since the study was open before: Save sends those again",
+              "{n} objects on the way to the server, some since the study was open before: Save sends those again",
+              st.queued,
+            )
+            : tn("{n} object on the way to the server", "{n} objects on the way to the server", st.queued);
+        note.title = failure || (st.queued ? `${onWay}${looseNote(c)}` : "");
         note.classList.toggle("dv-save-failed", !!failure);
         setHidden(note, !text);
       }
@@ -3429,7 +3624,9 @@
         .then((who) => {
           if (mine !== token || ctx !== c || !nameItem) return;
           const name = who && who.name ? String(who.name) : "";
-          nameItem.textContent = name ? (canRename() ? `Saving as ${name} \u00b7 Change\u2026` : `Saving as ${name}`) : "Set your name\u2026";
+          nameItem.textContent = name
+            ? canRename() ? t("Saving as {name} \u00b7 Change\u2026", { name }) : t("Saving as {name}", { name })
+            : t("Set your name\u2026");
           nameItem.setAttribute("aria-disabled", (name && !canRename()) || ctx.saving ? "true" : "false");
         })
         .catch(() => {});
@@ -3698,6 +3895,7 @@
     changed: partChanged,
     reportPart,
     unsavedText,
+    shownReason,
     discardHeld,
     discardFailed,
     flushDraft: () => writeDraft(),
@@ -3724,7 +3922,9 @@
       if (!ctx.offered && was) {
         // Work that is not saved stays on the page.
         const n = [...parts.values()].reduce((sum, p) => sum + dirtyOf(p).savable + dirtyOf(p).unsavable, 0);
-        if (n && !ctx.saving) setStatus(ctx, `Saving was switched off: ${plural(n, "change")} not saved ${n === 1 ? "stays" : "stay"} on this page`);
+        if (n && !ctx.saving) {
+          setStatus(ctx, tn("Saving was switched off: {n} change not saved stays on this page", "Saving was switched off: {n} changes not saved stay on this page", n));
+        }
       }
       notify();
     },

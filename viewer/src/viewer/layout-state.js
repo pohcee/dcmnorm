@@ -17,6 +17,7 @@
  * Pure helpers are static (gridFor, paneState) for node tests (test/layout.test.js).
  */
 (function (DV) {
+const { t } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
 const NOTIFY_MS = 100;
 const INPUTS = ["pointerdown", "wheel", "keydown"]; // what a reader does to a pane, or to the tools for the active one
 const MODIFIERS = ["Alt", "Shift", "Control", "Meta"]; // pressed alone they do nothing, and Alt+Tab begins with one
@@ -272,12 +273,12 @@ class LayoutState {
       const list = entry.seriesList;
       const index = DV.findSeriesIndexForInstance(list, String(wanted.series), wanted.sop ? String(wanted.sop) : null);
       if (index < 0 && this._mayCome(entry, wanted.series)) {
-        controller.showReserved("Waiting for the series", { waits: true });
+        controller.showReserved(t("Waiting for the series"), { waits: true });
         controller.userAssigned = true;
         this._later.set(controller, { wanted, generation: this._hanging });
         return;
       }
-      if (index < 0) throw new Error("This series is not in the study");
+      if (index < 0) throw new Error(t("This series is not in the study"));
       const mpr = controller.mprController;
       const plane = PLANES.includes(wanted.view) ? wanted.view : null;
       if (mpr.active && !plane) controller.exitMpr();
@@ -582,7 +583,7 @@ class PhoneLayout {
     if (!toggle) return;
     const seen = this.mode === "touch-narrow" ? this.isOpen("dv-series-open") : !this.folded;
     toggle.setAttribute("aria-expanded", String(seen));
-    const label = seen ? "Fold the series list" : "Series list";
+    const label = seen ? t("Fold the series list") : t("Series list");
     toggle.setAttribute("aria-label", label);
     toggle.title = label;
   }

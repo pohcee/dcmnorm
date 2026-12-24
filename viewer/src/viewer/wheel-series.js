@@ -14,6 +14,8 @@
  * module.exports under node for tests. State is per pane, kept here, not on the controller.
  */
 (function (DV) {
+// The viewer's words in its language (i18n.js); in a context without it (a test's own), in English.
+const { t } = typeof DVI18n !== "undefined" ? DVI18n : typeof require === "function" ? require("./i18n.js") : { t: (text) => text };
 const WS_PROJECTION_MODALITIES = new Set(["CR", "DX", "MG", "IO", "PX", "RG"]);
 // Never a place to land: reports, key-image and presentation objects, scanned paperwork and documents.
 const WS_SKIPPED_MODALITIES = new Set(["SR", "KO", "PR", "DOC"]);
@@ -140,7 +142,7 @@ function wsHandleWheel(controller, direction) {
       // The pane went away, with its session maybe: the status line is the next one's.
       if (controller.destroyed) return;
       console.error(error);
-      controller.setStatusText((error && error.message) || "Series navigation failed");
+      controller.setStatusText((error && error.message) || t("Series navigation failed"));
     })
     .finally(() => {
       if (state.token !== token) return;

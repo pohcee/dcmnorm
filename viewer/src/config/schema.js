@@ -121,7 +121,7 @@ export const OVERLAY_FIELDS = frozen([
   "studyDescription",
   "accession",
 ]);
-export const DATE_FORMATS = frozen(["YYYYMMDD", "YYYY-MM-DD", "MM/DD/YYYY"]);
+export const DATE_FORMATS = frozen(["YYYYMMDD", "YYYY-MM-DD", "MM/DD/YYYY", "DD/MM/YYYY"]);
 /** Theme token -> the CSS variable it sets on the viewer's element, and the CSS property its value must be right for. */
 export const THEME = Object.freeze({
   primary: ["--primary-color", "color"],
@@ -240,6 +240,13 @@ export function bindKeys(shortcuts = {}) {
 // ---- reading ----
 
 const isObject = (value) => !!value && typeof value === "object" && !Array.isArray(value);
+const isLanguageTag = (text) => {
+  try {
+    return Intl.getCanonicalLocales(text.trim()).length === 1;
+  } catch {
+    return false;
+  }
+};
 const shown = (value) => {
   if (typeof value === "string") return `"${value}"`;
   if (Array.isArray(value)) return "a list";
@@ -350,6 +357,21 @@ const READERS = {
   dateFormat: (value, say) => {
     if (DATE_FORMATS.includes(value)) return value;
     return void say(`dateFormat: ${shown(value)} is not one of ${DATE_FORMATS.join(", ")}`);
+  },
+  // Read when the viewer is mounted (src/shell/language.js); session.configure can't change them (apply.js).
+  language: (value, say) => {
+    if (typeof value === "string" && isLanguageTag(value)) return value.trim();
+    return void say(`language: ${shown(value)} is no language tag (BCP 47, such as "es-419")`);
+  },
+  messages: (value, say) => {
+    if (!isObject(value)) return void say(`messages: must be an object of English text and its translation, not ${shown(value)}`);
+    const out = {};
+    for (const [text, translated] of Object.entries(value)) {
+      const forms = isObject(translated) && Object.values(translated).every((form) => typeof form === "string");
+      if (typeof translated === "string" || (forms && typeof translated.other === "string")) out[text] = translated;
+      else say(`messages[${JSON.stringify(text)}]: must be text, or plural forms with "other", not ${shown(translated)}`);
+    }
+    return out;
   },
   theme: (value, say, { supports }) =>
     readMembers(value, THEME_TOKENS, "theme", say, (token, text) => {

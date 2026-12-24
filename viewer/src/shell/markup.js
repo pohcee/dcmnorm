@@ -3,7 +3,9 @@
 // mount() (src/index.js) puts it in its element, for every page that shows the viewer, app/index.html included. Adding
 // a part: write its HTML here. `style="..."` is fine here (mount applies it through the style object, so a policy
 // without 'unsafe-inline' takes it) but not in HTML made by a script; no <script> and no <style>. Bootstrap's menus and
-// folds take data-dv-toggle for data-toggle (scripts/build-jquery.mjs).
+// folds take data-dv-toggle for data-toggle (scripts/build-jquery.mjs). The texts are English: src/shell/language.js
+// translates them when the viewer is mounted. What is a name, a version, a key or a letter of the patient's
+// orientation is in an element with translate="no".
 const LOGO = new URL("../../app/img/dcmnorm-icon.png", import.meta.url).href;
 
 export const MARKUP = `
@@ -13,15 +15,15 @@ export const MARKUP = `
            What is hidden here is for src/viewer/branding.js to show, once it is known whether the viewer has a host. -->
       <div class="dv-brand">
         <a class="dv-brand-home" href="https://github.com/pohcee/dcmnorm" data-dv-brand="home" target="_blank" rel="noopener noreferrer" title="dcmnorm on GitHub">
-          <img class="dv-brand-icon" data-dv-brand="logo" src="${LOGO}" alt="dcmnorm Viewer" width="34" height="34" />
+          <img class="dv-brand-icon" data-dv-brand="logo" src="${LOGO}" alt="dcmnorm Viewer" width="34" height="34" translate="no" />
         </a>
         <div class="dv-brand-text">
           <div class="dv-brand-row">
-            <a class="dv-brand-name" href="https://github.com/pohcee/dcmnorm" data-dv-brand="home" target="_blank" rel="noopener noreferrer"><span data-dv-brand="name">dcmnorm Viewer</span></a>
-            <!-- Written by scripts/check-versions.py with every release. -->
-            <span class="dv-brand-version" data-dv-brand="links" title="Viewer version" hidden>v0.40.1</span>
-            <a class="dv-pill" href="https://github.com/pohcee/dcmnorm" data-dv-brand="links" hidden target="_blank" rel="noopener noreferrer" title="Source code on GitHub"><svg class="dv-pill-icon" viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg> GitHub</a>
-            <a class="dv-pill" href="https://pohcee.com/dcmnorm/" data-dv-brand="links" hidden target="_blank" rel="noopener noreferrer" title="The dcmnorm toolkit and its in-browser demo">dcmnorm toolkit</a>
+            <a class="dv-brand-name" href="https://github.com/pohcee/dcmnorm" data-dv-brand="home" target="_blank" rel="noopener noreferrer"><span data-dv-brand="name" translate="no">dcmnorm Viewer</span></a>
+            <!-- Written by scripts/check-versions.py with every release. Its title is branding.js's. -->
+            <span class="dv-brand-version" data-dv-brand="links" title="Viewer version" translate="no" hidden>v0.40.1</span>
+            <a class="dv-pill" href="https://github.com/pohcee/dcmnorm" data-dv-brand="links" hidden target="_blank" rel="noopener noreferrer" title="Source code on GitHub"><svg class="dv-pill-icon" viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg> <span translate="no">GitHub</span></a>
+            <a class="dv-pill" href="https://pohcee.com/dcmnorm/" data-dv-brand="links" hidden target="_blank" rel="noopener noreferrer" title="The dcmnorm toolkit and its in-browser demo"><span translate="no">dcmnorm toolkit</span></a>
           </div>
           <span class="dv-brand-subtitle" data-dv-brand="subtitle" hidden></span>
         </div>
@@ -192,7 +194,7 @@ export const MARKUP = `
               <span class="glyphicon glyphicon-play"></span>
               <span id="btn-multiframe-play-label">Play</span>
             </button>
-            <span class="mono multiframe-fps-label">FPS</span>
+            <span class="mono multiframe-fps-label" translate="no">FPS</span>
             <input type="number" id="multiframe-fps" class="multiframe-fps-input mono" min="0.1" max="120" step="any"
               value="15" title="Frames per second" />
             <span id="multiframe-frame-label" class="multiframe-frame-label mono">Frame 1/1</span>
@@ -219,7 +221,7 @@ export const MARKUP = `
               title="MPR / 3D — view this CT/MR/PT series as a freely rotatable volume: planes (MPR) or 3D volume rendering (V). Click again to exit">
               <span class="glyphicon glyphicon-globe mpr-icon-plane"></span>
               <svg class="measure-icon mpr-icon-3d" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M8 1.8 13.5 4.9v6.2L8 14.2 2.5 11.1V4.9z"/><path d="M2.5 4.9 8 8l5.5-3.1M8 8v6.2"/></svg>
-              <span class="btn-label">MPR</span>
+              <span class="btn-label" translate="no">MPR</span>
             </button>
             <button class="btn btn-default btn-sm tool-panel-toggle" id="btn-tool-mpr-toggle"
               title="MPR / 3D view: Axial, Coronal, Sagittal or 3D, slab or 3D preset">
@@ -289,7 +291,7 @@ export const MARKUP = `
             <span class="glyphicon glyphicon-th-large"></span>
             <span class="btn-label">Layout</span> <span class="caret"></span>
           </button>
-          <ul class="dropdown-menu dropdown-menu-right" role="menu" id="layout-select-menu">
+          <ul class="dropdown-menu dropdown-menu-right" role="menu" id="layout-select-menu" translate="no">
             <li><a href="#" data-layout="1x1">1 x 1</a></li>
             <li><a href="#" data-layout="1x2">1 x 2</a></li>
             <li><a href="#" data-layout="1x3">1 x 3</a></li>
@@ -340,9 +342,9 @@ export const MARKUP = `
         <!-- The active pane's own group: the same as its HUD chip's menu and L. -->
         <div class="link-tool-groups" id="link-pane-groups" role="group" aria-label="Active pane's link group">
           <span class="viewer-tool-muted">Active pane:</span>
-          <button type="button" class="btn btn-default btn-xs" data-link-pane-group="A" aria-pressed="false" title="Link group A">A</button>
-          <button type="button" class="btn btn-default btn-xs" data-link-pane-group="B" aria-pressed="false" title="Link group B">B</button>
-          <button type="button" class="btn btn-default btn-xs" data-link-pane-group="C" aria-pressed="false" title="Link group C">C</button>
+          <button type="button" class="btn btn-default btn-xs" data-link-pane-group="A" aria-pressed="false" title="Link group A"><span translate="no">A</span></button>
+          <button type="button" class="btn btn-default btn-xs" data-link-pane-group="B" aria-pressed="false" title="Link group B"><span translate="no">B</span></button>
+          <button type="button" class="btn btn-default btn-xs" data-link-pane-group="C" aria-pressed="false" title="Link group C"><span translate="no">C</span></button>
           <button type="button" class="btn btn-default btn-xs" data-link-pane-group="none" aria-pressed="false" title="Not linked: this pane scrolls, windows and zooms on its own">Not linked</button>
         </div>
       </div>
@@ -413,11 +415,11 @@ export const MARKUP = `
             <span class="viewer-tool-muted">Native resolution:</span>
             <div class="btn-group" role="group">
               <button type="button" class="btn btn-default btn-xs" id="btn-zoom-native-050"
-                title="Display at 50% of native resolution (1 image pixel = 0.5 screen pixels)">0.5x</button>
+                title="Display at 50% of native resolution (1 image pixel = 0.5 screen pixels)"><span translate="no">0.5x</span></button>
               <button type="button" class="btn btn-default btn-xs" id="btn-zoom-native-100"
-                title="Display at native resolution (1 image pixel = 1 screen pixel)">1x</button>
+                title="Display at native resolution (1 image pixel = 1 screen pixel)"><span translate="no">1x</span></button>
               <button type="button" class="btn btn-default btn-xs" id="btn-zoom-native-200"
-                title="Display at 200% of native resolution (1 image pixel = 2 screen pixels)">2x</button>
+                title="Display at 200% of native resolution (1 image pixel = 2 screen pixels)"><span translate="no">2x</span></button>
             </div>
             <!-- from the image's pixel spacing and this screen's calibration (ViewportController.setTrueSize). -->
             <button type="button" class="btn btn-default btn-xs" id="btn-zoom-true-size" disabled
@@ -460,28 +462,28 @@ export const MARKUP = `
           <div class="measure-tool-grid" role="group" aria-labelledby="measure-tools-label">
             <button type="button" class="btn btn-default btn-xs" data-measure-tool="length" aria-pressed="false"
               title="Length (M)"><svg class="measure-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 14 14 2M1 11.5 4.5 15M11.5 1 15 4.5"/></svg>
-              <span>Length</span> <kbd>M</kbd></button>
+              <span>Length</span> <kbd translate="no">M</kbd></button>
             <button type="button" class="btn btn-default btn-xs" data-measure-tool="angle" aria-pressed="false"
               title="Angle (G)"><svg class="measure-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3 3 13h11"/><path d="M7 13a4 4 0 0 0-1.2-2.9"/></svg>
-              <span>Angle</span> <kbd>G</kbd></button>
+              <span>Angle</span> <kbd translate="no">G</kbd></button>
             <button type="button" class="btn btn-default btn-xs" data-measure-tool="cobb" aria-pressed="false"
               title="Cobb angle (O)"><svg class="measure-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 4.5 14.5 7M1.5 13 14.5 9.5"/></svg>
-              <span>Cobb angle</span> <kbd>O</kbd></button>
+              <span>Cobb angle</span> <kbd translate="no">O</kbd></button>
             <button type="button" class="btn btn-default btn-xs" data-measure-tool="ellipse" aria-pressed="false"
               title="Ellipse ROI (E)"><svg class="measure-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="8" cy="8" rx="6.5" ry="4.5"/></svg>
-              <span>Ellipse ROI</span> <kbd>E</kbd></button>
+              <span>Ellipse ROI</span> <kbd translate="no">E</kbd></button>
             <button type="button" class="btn btn-default btn-xs" data-measure-tool="rect" aria-pressed="false"
               title="Rectangle ROI (X)"><svg class="measure-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3.5" width="12" height="9"/></svg>
-              <span>Rectangle ROI</span> <kbd>X</kbd></button>
+              <span>Rectangle ROI</span> <kbd translate="no">X</kbd></button>
             <button type="button" class="btn btn-default btn-xs" data-measure-tool="freehand" aria-pressed="false"
               title="Freehand ROI (F)"><svg class="measure-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9c-1-4 3-6 6-5s5 3 3 6-5 4-7 3-1.5-2-2-4z"/></svg>
-              <span>Freehand ROI</span> <kbd>F</kbd></button>
+              <span>Freehand ROI</span> <kbd translate="no">F</kbd></button>
             <button type="button" class="btn btn-default btn-xs" data-measure-tool="arrow" aria-pressed="false"
               title="Arrow (Q)"><svg class="measure-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 13.5 3 3M3 3h5M3 3v5"/></svg>
-              <span>Arrow</span> <kbd>Q</kbd></button>
+              <span>Arrow</span> <kbd translate="no">Q</kbd></button>
             <button type="button" class="btn btn-default btn-xs" data-measure-tool="text" aria-pressed="false"
               title="Text (T)"><svg class="measure-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3h10M8 3v10M6 13h4"/></svg>
-              <span>Text</span> <kbd>T</kbd></button>
+              <span>Text</span> <kbd translate="no">T</kbd></button>
           </div>
           <label id="measure-list-label" style="margin-top:10px;">On this image</label>
           <ul class="measure-list" id="measure-list" aria-labelledby="measure-list-label"></ul>
@@ -490,7 +492,7 @@ export const MARKUP = `
             <button type="button" class="btn btn-link btn-xs" id="measure-show-all" title="Every measurement of this study in the Findings tab">Show all in study</button>
           </div>
           <div class="measure-help">Drag (or click point by point) to draw. Drag a shape to move it, a handle to change it.
-            <kbd>Delete</kbd> removes the selected one, <kbd>Esc</kbd> cancels. Values without pixel spacing are in pixels.</div>
+            <kbd translate="no">Delete</kbd> removes the selected one, <kbd translate="no">Esc</kbd> cancels. Values without pixel spacing are in pixels.</div>
         </div>
         <div class="viewer-tool-panel" id="mpr-tool-panel">
           <label>MPR View</label>
@@ -498,7 +500,7 @@ export const MARKUP = `
             <button type="button" class="btn btn-default btn-xs" id="btn-mpr-axial" data-mpr-view="axial">Axial</button>
             <button type="button" class="btn btn-default btn-xs" id="btn-mpr-coronal" data-mpr-view="coronal">Coronal</button>
             <button type="button" class="btn btn-default btn-xs" id="btn-mpr-sagittal" data-mpr-view="sagittal">Sagittal</button>
-            <button type="button" class="btn btn-default btn-xs" id="btn-mpr-3d" data-mpr-view="3d" style="display:none;" title="Volume rendering (V)">3D</button>
+            <button type="button" class="btn btn-default btn-xs" id="btn-mpr-3d" data-mpr-view="3d" style="display:none;" title="Volume rendering (V)"><span translate="no">3D</span></button>
           </div>
           <div id="vr-section" style="display:none;">
             <label for="vr-preset-select">3D Preset</label>
@@ -511,12 +513,12 @@ export const MARKUP = `
             <div id="vr-pane-controls">
               <label>View from</label>
               <div class="btn-group" role="group" aria-label="View the volume from">
-                <button type="button" class="btn btn-default btn-xs" data-vr-camera="anterior" title="From the front (anterior)">A</button>
-                <button type="button" class="btn btn-default btn-xs" data-vr-camera="posterior" title="From the back (posterior)">P</button>
-                <button type="button" class="btn btn-default btn-xs" data-vr-camera="left" title="From the patient's left">L</button>
-                <button type="button" class="btn btn-default btn-xs" data-vr-camera="right" title="From the patient's right">R</button>
-                <button type="button" class="btn btn-default btn-xs" data-vr-camera="superior" title="From above the head (superior)">S</button>
-                <button type="button" class="btn btn-default btn-xs" data-vr-camera="inferior" title="From the feet (inferior)">I</button>
+                <button type="button" class="btn btn-default btn-xs" data-vr-camera="anterior" title="From the front (anterior)"><span translate="no">A</span></button>
+                <button type="button" class="btn btn-default btn-xs" data-vr-camera="posterior" title="From the back (posterior)"><span translate="no">P</span></button>
+                <button type="button" class="btn btn-default btn-xs" data-vr-camera="left" title="From the patient's left"><span translate="no">L</span></button>
+                <button type="button" class="btn btn-default btn-xs" data-vr-camera="right" title="From the patient's right"><span translate="no">R</span></button>
+                <button type="button" class="btn btn-default btn-xs" data-vr-camera="superior" title="From above the head (superior)"><span translate="no">S</span></button>
+                <button type="button" class="btn btn-default btn-xs" data-vr-camera="inferior" title="From the feet (inferior)"><span translate="no">I</span></button>
               </div>
               <label>Clip</label>
               <div class="vr-clip-row">
@@ -531,22 +533,22 @@ export const MARKUP = `
               <label>Crop</label>
               <div class="vr-crop" id="vr-crop">
                 <div class="vr-crop-row" data-vr-axis="rl">
-                  <span class="vr-crop-letter" title="Right">R</span>
+                  <span class="vr-crop-letter" title="Right"><span translate="no">R</span></span>
                   <input type="range" min="0" max="98" step="1" value="0" data-vr-axis="rl" data-vr-side="low" aria-label="Crop from the right" />
                   <input type="range" min="0" max="98" step="1" value="0" data-vr-axis="rl" data-vr-side="high" aria-label="Crop from the left" />
-                  <span class="vr-crop-letter" title="Left">L</span>
+                  <span class="vr-crop-letter" title="Left"><span translate="no">L</span></span>
                 </div>
                 <div class="vr-crop-row" data-vr-axis="ap">
-                  <span class="vr-crop-letter" title="Anterior">A</span>
+                  <span class="vr-crop-letter" title="Anterior"><span translate="no">A</span></span>
                   <input type="range" min="0" max="98" step="1" value="0" data-vr-axis="ap" data-vr-side="low" aria-label="Crop from the front" />
                   <input type="range" min="0" max="98" step="1" value="0" data-vr-axis="ap" data-vr-side="high" aria-label="Crop from the back" />
-                  <span class="vr-crop-letter" title="Posterior">P</span>
+                  <span class="vr-crop-letter" title="Posterior"><span translate="no">P</span></span>
                 </div>
                 <div class="vr-crop-row" data-vr-axis="is">
-                  <span class="vr-crop-letter" title="Inferior">I</span>
+                  <span class="vr-crop-letter" title="Inferior"><span translate="no">I</span></span>
                   <input type="range" min="0" max="98" step="1" value="0" data-vr-axis="is" data-vr-side="low" aria-label="Crop from the feet" />
                   <input type="range" min="0" max="98" step="1" value="0" data-vr-axis="is" data-vr-side="high" aria-label="Crop from the head" />
-                  <span class="vr-crop-letter" title="Superior">S</span>
+                  <span class="vr-crop-letter" title="Superior"><span translate="no">S</span></span>
                 </div>
               </div>
               <div class="vr-crop-actions">
@@ -559,7 +561,7 @@ export const MARKUP = `
           <div style="margin-top:4px;">
             <label for="mpr-thickness-range">Thickness:</label>
             <input type="range" id="mpr-thickness-range" min="0" max="50" step="1" value="0" />
-            <span class="mono" id="mpr-thickness-value">0mm</span>
+            <span class="mono" id="mpr-thickness-value" translate="no">0mm</span>
           </div>
           <div style="margin-top:8px;display:flex;align-items:center;gap:8px;">
             <label for="mpr-projection-select" style="white-space:nowrap;">Projection:</label>

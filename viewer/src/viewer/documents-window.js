@@ -36,12 +36,12 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function (root) {
   "use strict";
   const DV = (globalThis.DV = globalThis.DV || {});
+  const { t } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
   // The element of this viewer's own markup (a host page may hold others of the same id); the popup's elements are
   // made with the popup's own document, never found by id.
   const byId = (id, doc) => (DV.byId ? DV.byId(id, doc) : doc.getElementById(id));
 
   const SC_CLASS_PREFIX = "1.2.840.10008.5.1.4.1.1.7";
-  const BLOCKED = "The documents window was blocked by the browser. Allow pop-ups for this page and try again.";
 
   const text = (v) => String(v == null ? "" : v).trim();
 
@@ -70,7 +70,7 @@
         seen.add(inst.sopInstanceUID);
         const found = raw.get(inst.sopInstanceUID) || {};
         const title = text(found.inst && found.inst.DocumentTitle) || text(part.seriesDescription)
-          || (kind === "pdf" ? "PDF" : "Image");
+          || (kind === "pdf" ? "PDF" : t("Image"));
         out.push({
           key: inst.sopInstanceUID,
           kind,
@@ -92,7 +92,7 @@
     const m = metadata || {};
     const date = root && root.DVDateFormat ? root.DVDateFormat.format(m.StudyDate) : text(m.StudyDate);
     const study = [text(m.StudyDescription), date].filter(Boolean).join(", ");
-    return ["Documents", text(m.PatientName).replace(/\^/g, " ").trim(), study].filter(Boolean).join(" - ");
+    return [t("Documents"), text(m.PatientName).replace(/\^/g, " ").trim(), study].filter(Boolean).join(" - ");
   }
 
   function windowName(studyUid) {
@@ -154,7 +154,7 @@
     function missing(item) {
       const state = stateOf(item);
       if (!state || state.state === "complete") return "";
-      return DV.missingText(item.kind === "pdf" ? "This document" : "This image", state);
+      return DV.missingText(item.kind === "pdf" ? t("This document") : t("This image"), state);
     }
     function incomplete(entry) {
       const state = typeof source.studyState === "function" ? source.studyState(entry.studyInstanceUID) : undefined;
@@ -232,7 +232,7 @@
       if (!button) return;
       button.hidden = list.length === 0;
       if (button.style) button.style.display = list.length === 0 ? "none" : ""; // .btn's display wins over [hidden]
-      button.textContent = `Documents (${list.length})`;
+      button.textContent = t("Documents ({count})", { count: list.length });
     }
 
     function el(doc, tag, props, children) {
@@ -255,14 +255,14 @@
         });
         if (my !== token) return;
         const bytes = response && response.dataBytes;
-        if (!(bytes instanceof Uint8Array) || bytes.length === 0) throw new Error("no data");
+        if (!(bytes instanceof Uint8Array) || bytes.length === 0) throw new Error(t("no data"));
         view = new root.DVPdfDocument.PdfView({ container: box, doc, win: popup });
         cleanups.push(() => view.close());
         await view.open(bytes);
       } catch (error) {
         if (my !== token) return;
         box.setAttribute("class", "doc-pdf doc-pdf-failed");
-        box.textContent = `This PDF can't be shown${error && error.message ? `: ${error.message}` : "."}`;
+        box.textContent = error && error.message ? t("This PDF can't be shown: {reason}", { reason: error.message }) : t("This PDF can't be shown.");
       }
     }
 
@@ -276,15 +276,15 @@
         });
         if (my !== token) return;
         const bytes = response && response.dataBytes;
-        if (!(bytes instanceof Uint8Array) || bytes.length === 0) throw new Error("no data");
+        if (!(bytes instanceof Uint8Array) || bytes.length === 0) throw new Error(t("no data"));
         const url = root.URL.createObjectURL(new root.Blob([bytes], { type: response.mimeType || "image/jpeg" }));
         cleanups.push(() => root.URL.revokeObjectURL(url));
-        const alt = item.frames > 1 ? `${item.title}, frame ${frameIndex + 1}` : item.title;
+        const alt = item.frames > 1 ? t("{title}, frame {frame}", { title: item.title, frame: frameIndex + 1 }) : item.title;
         box.appendChild(el(doc, "img", { src: url, alt }));
       } catch (error) {
         if (my !== token) return;
         box.setAttribute("class", "doc-frame doc-failed");
-        box.textContent = `This image can't be shown${error && error.message ? `: ${error.message}` : "."}`;
+        box.textContent = error && error.message ? t("This image can't be shown: {reason}", { reason: error.message }) : t("This image can't be shown.");
       }
     }
 
@@ -341,17 +341,17 @@
       const body = doc.body;
       body.textContent = "";
       const day = (value) => (root.DVDateFormat ? root.DVDateFormat.format(value) : text(value));
-      const born = text(md.PatientBirthDate) && `born ${day(md.PatientBirthDate)}`;
+      const born = text(md.PatientBirthDate) && t("born {date}", { date: day(md.PatientBirthDate) });
       const patient = [text(md.PatientName).replace(/\^/g, " ").trim(), text(md.PatientID), born].filter(Boolean).join(", ");
       const study = [text(md.StudyDescription), day(md.StudyDate)].filter(Boolean).join(", ");
       const waits = incomplete(entry);
       body.appendChild(el(doc, "header", null, [
-        el(doc, "h1", { text: patient || "Patient" }),
+        el(doc, "h1", { text: patient || t("Patient") }),
         ...detailsOf(entry).map((line) => el(doc, "p", { class: `doc-patient-${line.kind}`, text: line.text })),
-        el(doc, "p", { text: study || "Study" }),
+        el(doc, "p", { text: study || t("Study") }),
         ...(waits ? [el(doc, "p", { class: "doc-incomplete", role: "status", text: waits })] : []),
       ]));
-      const nav = el(doc, "nav", { "aria-label": "Documents" });
+      const nav = el(doc, "nav", { "aria-label": t("Documents") });
       list.forEach((item, i) => nav.appendChild(el(doc, "a", { href: `#doc-${i}`, text: `${i + 1}. ${item.title}` })));
       body.appendChild(nav);
       list.forEach((item, i) => {
@@ -388,7 +388,7 @@
         p = null;
       }
       if (!p) {
-        say(BLOCKED);
+        say(t("The documents window was blocked by the browser. Allow pop-ups for this page and try again."));
         return false;
       }
       popup = p;
@@ -455,7 +455,7 @@
       const config = root.DV && root.DV.viewerConfig;
       if (isOpen() && config && config.panelOff("documents")) {
         close();
-        say("The documents window was closed: documents were switched off");
+        say(t("The documents window was closed: documents were switched off"));
       } else if (isOpen()) {
         const { entry, list } = compute();
         if (entry && list.length) render(entry, list);
@@ -493,8 +493,8 @@
       button.id = "btn-documents";
       button.className = "btn btn-default btn-sm";
       button.hidden = true;
-      button.title = "The PDFs and scanned images of this study, in a window of their own";
-      button.textContent = "Documents (0)";
+      button.title = t("The PDFs and scanned images of this study, in a window of their own");
+      button.textContent = t("Documents ({count})", { count: 0 });
       const toolbar = bar && bar.querySelector(".patient-info-toolbar");
       if (bar) bar.insertBefore(button, toolbar || null);
       if (root.DV && root.DV.viewerConfig) root.DV.viewerConfig.paint(); // the host's config may hide it

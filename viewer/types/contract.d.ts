@@ -269,7 +269,7 @@ export type OverlayField =
   | "studyDate" | "studyDescription" | "accession";
 export type ThemeToken =
   | "primary" | "background" | "backgroundDeep" | "text" | "textMuted" | "border" | "card" | "bar" | "font";
-export type DateFormat = "YYYYMMDD" | "YYYY-MM-DD" | "MM/DD/YYYY";
+export type DateFormat = "YYYYMMDD" | "YYYY-MM-DD" | "MM/DD/YYYY" | "DD/MM/YYYY";
 export type AllowId =
   | "save" | "measure" | "keyImages" | "registrationStore" | "editOrgProtocols" | "exportImage" | "exportMovie";
 export type Corner = "tl" | "tr" | "bl" | "br";
@@ -299,6 +299,18 @@ export interface ViewerConfig {
   patientBar?: PatientField[] | null;
   overlay?: { corner: Corner; fields: OverlayField[] }[] | null;
   dateFormat?: DateFormat | null;
+  /**
+   * The language of the viewer's words, a BCP 47 tag ("es-419", "es-MX", "es"): the package's catalog of that tag, else
+   * of that language; English without one. Read when the viewer is mounted. Never the browser's own unless the host
+   * passes it.
+   */
+  language?: string | null;
+  /**
+   * English text -> its translation, before the catalog's (a missing one is English). A text with `{name}` keeps them;
+   * a text counted by number takes its English singular as the key and `{ one, other, ... }` (Intl.PluralRules) as the
+   * value. Read when the viewer is mounted.
+   */
+  messages?: Record<string, string | ({ other: string } & Partial<Record<"zero" | "one" | "two" | "few" | "many", string>>)> | null;
   theme?: OrOwn<Record<ThemeToken, string>> | null;
   notice?: string | null;
   /** `false` hides the feature. It is no access control: that is the host's, behind its sink and stores. */
@@ -805,4 +817,5 @@ export interface StudySink {
 export type Feature =
   | "draft-base" | "kept-fusion" | "shown-values" | "pane-state" | "annotation-links" | "work-events" | "start-screen" | "disc"
   | "save" | "document-titles" | "layout-4x4" | "persistence" | "playback" | "mpr-volumes"
-  | "compact-chrome" | "status-slot" | "linked-windows" | "quiet-open" | "touch-input" | "phone-layout" | "tablet-layout";
+  | "compact-chrome" | "status-slot" | "linked-windows" | "quiet-open" | "touch-input" | "phone-layout" | "tablet-layout"
+  | "languages";

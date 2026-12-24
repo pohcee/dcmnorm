@@ -37,17 +37,19 @@
  * Global (classic script, after hanging-protocol.js, surface-manager.js and viewport-grid.js).
  */
 (function (DV, $) {
+const { t } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
 // What a host's open() throws of a study that may not be shown.
 const PRIOR_REFUSED = new Set(["DV_ACCESS_DENIED", "DV_STUDY_NOT_FOUND"]);
 
 class HangingController {
-  static RESERVED_MESSAGE = "Looking for prior...";
-  static PRIOR_TO_COME = "The prior study has not arrived yet";
-  static PRIOR_EMPTY = "The prior study has no images";
-  static LOOKUP_FAILED = "The prior studies could not be looked up. Trying again.";
+  // In the viewer's language when they are read (a viewer mounted again may speak another).
+  static get RESERVED_MESSAGE() { return t("Looking for prior..."); }
+  static get PRIOR_TO_COME() { return t("The prior study has not arrived yet"); }
+  static get PRIOR_EMPTY() { return t("The prior study has no images"); }
+  static get LOOKUP_FAILED() { return t("The prior studies could not be looked up. Trying again."); }
   // What the panes for a prior say while it is only still to come: such a pane is black with its line, and says it only
   // after a while (DV.RevealGate).
-  static WAITS = new Set([HangingController.RESERVED_MESSAGE, HangingController.PRIOR_TO_COME]);
+  static get WAITS() { return new Set([HangingController.RESERVED_MESSAGE, HangingController.PRIOR_TO_COME]); }
   static PRIOR_RETRY_MS = 5000;
   static WAIT_MS = 15000; // how long a pane waits for a series its protocol names before the study counts as complete
   static FALLBACK_MS = 5000; // how long after it shows a fallback that the reader left alone gives way to the named series
@@ -661,7 +663,7 @@ class HangingController {
   _refusals() {
     return [...this._hostRefused.values()]
       .sort((a, b) => String(b.row.studyDate).localeCompare(String(a.row.studyDate)))
-      .map(({ row, why }) => `The prior study of ${DVDateFormat.format(row.studyDate)} can't be shown: ${why}`);
+      .map(({ row, why }) => t("The prior study of {date} can't be shown: {reason}", { date: DVDateFormat.format(row.studyDate), reason: why }));
   }
 
   // `message`, with what the host refused before the prior that it is about.
@@ -673,7 +675,7 @@ class HangingController {
   priorNote(entry) {
     if (!this._hostRefused.size || !this.priorStudy || entry.studyInstanceUID !== this.priorStudy.studyUid) return null;
     const newer = [...this._hostRefused.values()].some(({ row }) => String(row.studyDate) > String(this.priorRow.studyDate));
-    return { text: `(${newer ? "a newer" : "another"} one can't be shown)`, title: this._refusals().join("\n") };
+    return { text: newer ? t("(a newer one can't be shown)") : t("(another one can't be shown)"), title: this._refusals().join("\n") };
   }
 
   // The related studies could not be looked up, and are looked up again (relatedSettled).
@@ -726,7 +728,7 @@ class HangingController {
       console.warn("[hanging] prior study failed to load", error && error.message ? error.message : error);
       if (named && !this._closed && PRIOR_REFUSED.has(error && error.code)) {
         // The host's last word: it isn't asked for again, and the next one is hung in its place.
-        this._hostRefused.set(this.priorRow.studyInstanceUID, { row: this.priorRow, why: error.message || "it may not be opened" });
+        this._hostRefused.set(this.priorRow.studyInstanceUID, { row: this.priorRow, why: error.message || t("it may not be opened") });
         const next = this._choosePrior();
         if (next && !this._hostRefused.has(next.studyInstanceUID)) {
           this.priorRow = next;
@@ -741,7 +743,7 @@ class HangingController {
         return; // _priorLoading stays set: there is none to ask for
       }
       if (named && !this._closed) {
-        this._sayReserved(`The prior study could not be opened: ${(error && error.message) || "it failed"}. Trying again.`);
+        this._sayReserved(t("The prior study could not be opened: {reason}. Trying again.", { reason: (error && error.message) || t("it failed") }));
         this._priorRetry = setTimeout(() => {
           this._priorLoading = false;
           this._loadPrior(Math.min(wait * 2, 60000));
@@ -792,7 +794,7 @@ class HangingController {
   _sayNoPrior() {
     if (!this._filling || this._filling.id !== HangingController.COMPARE_ID || this.relatedState !== "settled") return;
     if (this.priorRefused) this.setStatus(this.priorRefused);
-    else if (!this.priorRow) this.setStatus("No prior study to compare");
+    else if (!this.priorRow) this.setStatus(t("No prior study to compare"));
   }
 
   // Plans again with what is known of the prior: only a pane still reserved, and not the reader's, takes the answer.
@@ -866,7 +868,7 @@ class HangingController {
 
   compareToPrior() {
     if (this.relatedState === "settled" && !this.priorRow) {
-      this.setStatus("No prior study to compare");
+      this.setStatus(t("No prior study to compare"));
       return;
     }
     const active = this.grid.activeController;
@@ -878,7 +880,7 @@ class HangingController {
   mprQuad() {
     const eligible = !!this.entry && this.entry.seriesList.some((series) => series.parallelStack && DV.classifySeries(series).diagnostic && DV.MprController.isSeriesEligible(series));
     if (!eligible) {
-      this.setStatus("No series in this study can be shown in MPR");
+      this.setStatus(t("No series in this study can be shown in MPR"));
       return;
     }
     this.pick(DV.BUILTIN_PROTOCOLS.find((p) => p.id === HangingController.MPR_QUAD_ID));
@@ -888,11 +890,11 @@ class HangingController {
   mpr3d() {
     const eligible = !!this.entry && this.entry.seriesList.some((series) => series.parallelStack && DV.classifySeries(series).diagnostic && DV.MprController.isSeriesEligible(series));
     if (!eligible) {
-      this.setStatus("No series in this study can be shown in MPR");
+      this.setStatus(t("No series in this study can be shown in MPR"));
       return;
     }
     if (!DV.MprController.isVolumeRenderingAvailable()) {
-      this.setStatus("3D needs GPU rendering (WebGL2), which this browser or device does not offer");
+      this.setStatus(t("3D needs GPU rendering (WebGL2), which this browser or device does not offer"));
       return;
     }
     this.pick(DV.BUILTIN_PROTOCOLS.find((p) => p.id === HangingController.MPR_3D_ID));
@@ -1056,20 +1058,20 @@ class HangingController {
       $link.append($("<span class='hp-menu-label'></span>").text(label));
       items.push($("<li></li>").append($link));
     };
-    if (others.length) header("For this study");
-    matching.forEach((p) => item(p.name, "protocol", p.id, p.id === activeId));
+    if (others.length) header(t("For this study"));
+    matching.forEach((p) => item(DV.protocolLabel(p), "protocol", p.id, p.id === activeId));
     if (others.length) {
-      header("Others");
-      others.forEach((p) => item(p.name, "protocol", p.id, p.id === activeId));
+      header(t("Others"));
+      others.forEach((p) => item(DV.protocolLabel(p), "protocol", p.id, p.id === activeId));
     }
     divider();
-    item("Compare to prior", "compare", null, activeId === HangingController.COMPARE_ID);
-    item("MPR quad", "mpr", null, activeId === HangingController.MPR_QUAD_ID);
-    if (typeof DV.MprController !== "undefined" && DV.MprController.isVolumeRenderingAvailable()) item("MPR + 3D", "mpr3d", null, activeId === HangingController.MPR_3D_ID);
+    item(t("Compare to prior"), "compare", null, activeId === HangingController.COMPARE_ID);
+    item(t("MPR quad"), "mpr", null, activeId === HangingController.MPR_QUAD_ID);
+    if (typeof DV.MprController !== "undefined" && DV.MprController.isVolumeRenderingAvailable()) item(t("MPR + 3D"), "mpr3d", null, activeId === HangingController.MPR_3D_ID);
     divider();
-    item("Save current layout as my protocol...", "save");
-    item("Reset to default", "reset");
-    item("Manage my protocols...", "manage");
+    item(t("Save current layout as my protocol..."), "save");
+    item(t("Reset to default"), "reset");
+    item(t("Manage my protocols..."), "manage");
     this.$menu.empty().append(items);
   }
 

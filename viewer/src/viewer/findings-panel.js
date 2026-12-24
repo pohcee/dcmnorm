@@ -27,6 +27,7 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
   const DV = (globalThis.DV = globalThis.DV || {});
+  const { t } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
 
   const TAB_KEY = "dv-viewer-sidebar-tab";
   // The tabs there are, in order: Series and Findings always, the others only once enabled (enableTab: the Report tab,
@@ -47,20 +48,31 @@
     if (!record) return "";
     if (record.space === "patient") {
       const plane = record.view && record.view.mpr && record.view.mpr.plane;
-      return plane ? `${cap(plane)} MPR` : "MPR";
+      return plane ? planeMpr(plane) : "MPR";
     }
     const parts = [];
     const inst = num(record.instanceNumber);
     if (inst != null) parts.push(`#${inst}`);
     const frame = Number.isInteger(record.frameIndex) ? record.frameIndex : null;
     if (frame != null && (Number(record.frameCount) > 1 || frame > 0)) parts.push(`f${frame + 1}`);
-    return parts.join(" ") || "Image";
+    return parts.join(" ") || t("Image");
+  }
+
+  // "Axial MPR"
+  function planeMpr(plane) {
+    switch (plane) {
+      case "axial": return t("Axial MPR");
+      case "sagittal": return t("Sagittal MPR");
+      case "coronal": return t("Coronal MPR");
+      case "oblique": return t("Oblique MPR");
+      default: return `${cap(plane)} MPR`;
+    }
   }
 
   // "Series 3 · CT Chest 1.25mm": series number, then modality and description when the study store has them.
   function seriesHeading({ seriesNumber, description, modality } = {}) {
     const n = num(seriesNumber);
-    const head = n != null ? `Series ${n}` : "Series";
+    const head = n != null ? t("Series {number}", { number: n }) : t("Series");
     const rest = [modality, description].map((s) => String(s || "").trim()).filter(Boolean).join(" ");
     return rest ? `${head} · ${rest}` : head;
   }
@@ -218,9 +230,9 @@
 
   const canMeasure = () => !DV.viewerConfig || !DV.viewerConfig.toolOff("measure");
   function measureHint() {
-    if (!canMeasure()) return "No measurements.";
+    if (!canMeasure()) return esc(t("No measurements."));
     const key = DV.viewerConfig ? DV.viewerConfig.keyFor("M") : "M";
-    return `No measurements yet. Use the Measure tool${key ? ` (${esc(key)})` : ""}.`;
+    return key ? esc(t("No measurements yet. Use the Measure tool ({key}).", { key })) : esc(t("No measurements yet. Use the Measure tool."));
   }
 
   // The host's config changed, or its preferences came.
@@ -248,7 +260,7 @@
     const insert = canInsert();
     const c = ctx.grid.activeController;
     const selected = c && c.measureOverlay ? c.measureOverlay.selectedId : null;
-    const head = `<div class="fm-head">${icon("length")}<span>Measurements (${list.length})</span></div>`;
+    const head = `<div class="fm-head">${icon("length")}<span>${esc(t("Measurements ({n})", { n: list.length }))}</span></div>`;
     if (!list.length) {
       host.innerHTML = `${head}<div class="fm-hint">${measureHint()}</div>`;
       return;
@@ -259,16 +271,16 @@
         const rows = g.records
           .map((r) => {
             const d = Ms ? Ms.describe(r) : { short: "" };
-            const text = d.short || label(r.type);
+            const text = d.shown || d.short || label(r.type);
             const where = imageLabel(r);
             const note = [r.readOnly && r.owner ? r.owner : "", Ms && Ms.versionNote ? Ms.versionNote(r, list) : ""].filter(Boolean).join(", ");
             const owner = note ? ` <span class="fm-owner">(${esc(note)})</span>` : "";
-            const del = r.readOnly || !canMeasure() ? "" : `<button type="button" class="fm-act fm-del" data-fm-delete="${esc(r.id)}" aria-label="Delete ${esc(label(r.type))} ${esc(text)}" title="Delete">&times;</button>`;
+            const del = r.readOnly || !canMeasure() ? "" : `<button type="button" class="fm-act fm-del" data-fm-delete="${esc(r.id)}" aria-label="${esc(t("Delete {tool} {value}", { tool: label(r.type), value: text }))}" title="${esc(t("Delete"))}">&times;</button>`;
             const ins = insert && Ms && Ms.isMeasurable(r.type)
-              ? `<button type="button" class="fm-act fm-insert" data-fm-insert="${esc(r.id)}" aria-label="Insert ${esc(text)} into the report" title="Insert into report"><span class="glyphicon glyphicon-share-alt" aria-hidden="true"></span></button>`
+              ? `<button type="button" class="fm-act fm-insert" data-fm-insert="${esc(r.id)}" aria-label="${esc(t("Insert {value} into the report", { value: text }))}" title="${esc(t("Insert into report"))}"><span class="glyphicon glyphicon-share-alt" aria-hidden="true"></span></button>`
               : "";
             return `<li class="fm-row${r.id === selected ? " selected" : ""}">
-              <button type="button" class="fm-open" data-fm-open="${esc(r.id)}" title="${esc(`Show ${label(r.type)} ${text} (${g.heading}, ${where})`)}">
+              <button type="button" class="fm-open" data-fm-open="${esc(r.id)}" title="${esc(t("Show {tool} {value} ({series}, {image})", { tool: label(r.type), value: text, series: g.heading, image: where }))}">
                 ${icon(r.type)}<span class="fm-text">${esc(text)}${owner}</span><span class="fm-where">${esc(where)}</span>
               </button>${ins}${del}</li>`;
           })
@@ -329,7 +341,8 @@
     if (!r || r.readOnly) return;
     const c = ctx.grid.activeController;
     if (!(c && c.measureOverlay && c.measureOverlay.deleteById(id))) s.remove(id);
-    status(`${(M() && M().TOOLS[r.type] && M().TOOLS[r.type].label) || "Measurement"} deleted`);
+    const tool = M() && M().TOOLS[r.type] && M().TOOLS[r.type].label;
+    status(tool ? t("{tool} deleted", { tool }) : t("Measurement deleted"));
   }
 
   function insertMeasurement(id) {
@@ -339,9 +352,9 @@
     const say = (text) => { if (ctx === mine) status(text); };
     Promise.resolve(vr.insertMeasurement(id))
       .then((ok) => {
-        if (!ok) say("Not inserted: start the report first");
+        if (!ok) say(t("Not inserted: start the report first"));
       })
-      .catch(() => say("Not inserted into the report"));
+      .catch(() => say(t("Not inserted into the report")));
   }
 
   function showMeasurements() {
@@ -383,7 +396,7 @@
         if (open) {
           const mine = ctx;
           openMeasurement(open.getAttribute("data-fm-open")).catch((err) => {
-            if (ctx === mine) status((err && err.message) || "Could not show the measurement");
+            if (ctx === mine) status((err && err.message) || t("Could not show the measurement"));
           });
         }
         return undefined;

@@ -15,31 +15,54 @@
  *  - The source is told what the panes show (demand): what of it isn't here is asked of the host.
  */
 (function (DV, $) {
+// Without DVI18n or require (a bare script context): English.
+const { t, tn } = typeof DVI18n !== "undefined" ? DVI18n : typeof require === "function" ? require("./i18n.js") : (() => {
+  const fill = (text, p) => text.replace(/\{(\w+)\}/g, (all, k) => (p && Object.hasOwn(p, k) ? String(p[k]) : all));
+  return { t: fill, tn: (one, other, n, p) => fill(n === 1 ? one : other, { ...p, n }) };
+})();
 
 // What a state (StudySource.studyState's, or one of its series) is called -> {text, title, failed}, or null when all of it is
-// here. what: "Study" | "Series"; of: what is counted. A study whose list isn't complete is incomplete whatever has come.
+// here. what: "Study" | "Series"; of: what is counted ("image" | "frame"). A study whose list isn't complete is incomplete
+// whatever has come. `counted` is the count alone ("6 of 7 images"), for a sentence of another's; `short` that without
+// what is counted ("6 of 7"), for a thumbnail.
 function arrivalText(what, state, of = "image") {
-  if (!state) return { text: `${what} incomplete`, title: "", failed: 0 };
+  const isStudy = what === "Study";
+  if (!state) return { text: isStudy ? t("Study incomplete") : t("Series incomplete"), title: "", failed: 0 };
   // An image whose details are only read again is here (renewing): a correction takes nothing back.
   const here = state.complete + (state.renewing || 0);
   if (state.done || state.whole) return null;
-  const failed = state.failed ? `, ${state.failed} failed` : "";
-  const images = (n) => `${n} ${of}${n === 1 ? "" : "s"}`;
-  const counted = here < state.total || state.failed ? `${here} of ${images(state.total)}${failed}` : `${images(here)} so far`;
-  const title = [state.failed ? DV.failureLines(state.failures) : "", `Not all ${of}s are here.`].filter(Boolean).join("\n");
-  return { text: `${what} incomplete: ${counted}`, title, failed: state.failed };
+  const isFrame = of === "frame";
+  let counted;
+  let short;
+  if (here < state.total || state.failed) {
+    const params = { here };
+    counted = isFrame ? tn("{here} of {n} frame", "{here} of {n} frames", state.total, params) : tn("{here} of {n} image", "{here} of {n} images", state.total, params);
+    short = t("{here} of {total}", { here, total: state.total });
+    if (state.failed) {
+      counted = t("{counted}, {failed} failed", { counted, failed: state.failed });
+      short = t("{counted}, {failed} failed", { counted: short, failed: state.failed });
+    }
+  } else {
+    counted = isFrame ? tn("{n} frame so far", "{n} frames so far", here) : tn("{n} image so far", "{n} images so far", here);
+    short = t("{count} so far", { count: here });
+  }
+  const notAll = isFrame ? t("Not all frames are here.") : t("Not all images are here.");
+  const title = [state.failed ? DV.failureLines(state.failures) : "", notAll].filter(Boolean).join("\n");
+  const text = isStudy ? t("Study incomplete: {counted}", { counted }) : t("Series incomplete: {counted}", { counted });
+  return { text, counted, short, title, failed: state.failed };
 }
 
-// Why an object isn't shown, for where it would be. which: "Image 3 of 8"; state: StudySource.instanceState's; again:
+// Why an object isn't shown, for where it would be. which: "Image 3 of 8", in the viewer's language; state: StudySource.instanceState's; again:
 // the reader can try it again (a button beside the words, which then don't also say that it is tried again). The
 // reason is in plain words; what a decoder said about it is in `state.error.detail`.
 function missingText(which, state, { again = false } = {}) {
   const kind = state ? state.state : "arriving";
-  if (kind === "removed") return `${which} was removed from the study`;
-  if (kind !== "failed") return `${which} has not arrived yet`;
+  if (kind === "removed") return t("{which} was removed from the study", { which });
+  if (kind !== "failed") return t("{which} has not arrived yet", { which });
   const error = state.error || {};
-  const verb = error.code === "DV_DATA_DAMAGED" ? "shown" : "loaded";
-  return `${which} could not be ${verb}: ${error.message || "it failed"}${error.retrying && !again ? ". Trying again." : ""}`;
+  const params = { which, reason: error.message || t("it failed") };
+  const said = error.code === "DV_DATA_DAMAGED" ? t("{which} could not be shown: {reason}", params) : t("{which} could not be loaded: {reason}", params);
+  return error.retrying && !again ? t("{reason}. Trying again.", { reason: said }) : said;
 }
 
 class StudyArrival {
@@ -217,7 +240,7 @@ class StudyArrival {
   _showDetails(open) {
     const state = open ? this.stateOf(this.studyUid) : null;
     const text = state ? DV.loadText(state, this.status) : null;
-    const lines = text ? [text.failed ? DV.failureLines(state.failures, Infinity) : "", "Not all images are here."].filter(Boolean).join("\n") : "";
+    const lines = text ? [text.failed ? DV.failureLines(state.failures, Infinity) : "", t("Not all images are here.")].filter(Boolean).join("\n") : "";
     $("#arrival-details").text(lines).prop("hidden", !lines);
     $("#arrival-status").attr("aria-expanded", String(!!lines));
   }
@@ -278,7 +301,8 @@ class StudyArrival {
     pane.$root.find(".viewer-again").prop("hidden", !isNotedAgain);
     const $line = pane.$root.find(".hud-failure").prop("hidden", !failures.length || (isNoted && (isNotedAgain || !isAgain)));
     const { number } = failures[0] || {};
-    const reason = failures.length ? `${failures.length === 1 && number ? `Image ${number}: ` : ""}${DV.failureReason(failures)}` : "";
+    const why = failures.length ? DV.failureReason(failures) : "";
+    const reason = failures.length === 1 && number ? t("Image {number}: {reason}", { number, reason: why }) : why;
     const $text = $line.find(".hud-failure-text");
     if ($text.text() !== reason) $text.text(reason);
     $text.attr("title", failures.length ? DV.failureLines(failures) : "");

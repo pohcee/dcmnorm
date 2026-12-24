@@ -23,12 +23,26 @@
 // clock, it looks at its owner: gone, or with another study than the one shown here, it blanks itself. An owner that is
 // closed takes the window with it. It also blanks itself before the browser freezes it. No owner gets an element that
 // an earlier one had: what that still does, it does to elements that aren't on the page.
+//
+// Its words are in the owner's language (src/viewer/i18n.js there, whose share() this takes): the window that opened
+// it, at once, and each owner that adopts it. English until then. The page loads nothing for it.
+const DVI18n = (() => {
+  let messages = null; // English text -> the owner's translation
+  const fill = (text, params) =>
+    params ? text.replace(/\{(\w+)\}/g, (all, name) => (Object.hasOwn(params, name) ? String(params[name]) : all)) : text;
+  return {
+    t: (text, params) => fill(messages && typeof messages[text] === "string" ? messages[text] : text, params),
+    adopt: (shared) => {
+      if (shared && typeof shared.language === "string") messages = shared.messages || null;
+    },
+  };
+})();
+const { t } = DVI18n;
+
 const VERSION = 1;
 const CHECK_MS = 200;
 const PAUSE_MS = 500; // before the styles are asked for once more: a change of network breaks whatever is on its way
 const LATE_MS = 10 * 1000; // what the owner waits for this page (surface-manager.js PAGE_MS)
-const WHAT_TO_DO =
-  "Reload this window, or open the screen again from the bar at the top of the viewer, if there is one.";
 const STYLES = new URL("../shell/viewer.css", import.meta.url).href;
 
 const { body, documentElement: html } = document;
@@ -47,6 +61,16 @@ let last = null; // the window of the owner that let go of this one
 let shown = null; // { studyUid, patient, details } while the window is meant to be uncovered
 let frozen = false;
 let coverShown = Promise.resolve(); // the last covering has been presented
+
+// The language of a viewer's window, when it is one of this origin's (another's can't be read).
+function speakAs(win) {
+  try {
+    if (win && win.DVI18n && typeof win.DVI18n.share === "function") DVI18n.adopt(win.DVI18n.share());
+  } catch {
+    // a page of another origin
+  }
+}
+speakAs(window.opener);
 
 const make = (className, parent, role) => {
   const el = document.createElement("div");
@@ -158,7 +182,9 @@ function namePatient() {
 
 // Nobody has taken it: it says why that may be, and what to do.
 function sayWaiting() {
-  const text = `Waiting for the viewer. If it has a study open and nothing appears here: ${WHAT_TO_DO}`;
+  const text = t(
+    "Waiting for the viewer. If it has a study open and nothing appears here: Reload this window, or open the screen again from the bar at the top of the viewer, if there is one.",
+  );
   if (view.cover.textContent !== text) view.cover.textContent = text;
 }
 
@@ -170,10 +196,10 @@ function check() {
     if (last ? last.closed : !window.opener && window.name) window.close();
     else if (window.DVSurface && Date.now() - freeSince > LATE_MS) sayWaiting();
   } else if (state === "closed") {
-    letGo("The viewer was closed.");
+    letGo(t("The viewer was closed."));
     window.close();
-  } else if (state === "gone") letGo("Waiting for the viewer...");
-  else if (state === "other") blank("Loading the next study...");
+  } else if (state === "gone") letGo(t("Waiting for the viewer..."));
+  else if (state === "other") blank(t("Loading the next study..."));
   else if (shown) namePatient();
 }
 
@@ -189,10 +215,11 @@ function tell(earlier) {
 function adopt(ownerWindow, lease) {
   const earlier = owner;
   const onLeave = () => {
-    if (mine()) letGo("Waiting for the viewer...");
+    if (mine()) letGo(t("Waiting for the viewer..."));
   };
   ownerWindow.addEventListener("pagehide", onLeave);
-  renew("Loading...");
+  speakAs(ownerWindow);
+  renew(t("Loading..."));
   const { root, toolbar, tools, container, status } = view;
   const mine = () => !!owner && owner.handle === handle;
   const handle = {
@@ -219,7 +246,7 @@ function adopt(ownerWindow, lease) {
       if (mine()) blank(message);
       return coverShown;
     },
-    release(message = "Waiting for the viewer...") {
+    release(message = t("Waiting for the viewer...")) {
       if (mine()) letGo(message);
       return coverShown;
     },
@@ -259,18 +286,20 @@ window.addEventListener("focus", check);
 window.addEventListener("pageshow", check);
 setInterval(check, CHECK_MS);
 
-renew("Waiting for the viewer...");
+renew(t("Waiting for the viewer..."));
 
 // Nobody has the window before the styles are there: it can say so.
 const late = setTimeout(() => {
-  view.cover.textContent = `The viewer's styles have not arrived. ${WHAT_TO_DO}`;
+  view.cover.textContent = t(
+    "The viewer's styles have not arrived. Reload this window, or open the screen again from the bar at the top of the viewer, if there is one.",
+  );
 }, LATE_MS);
 
 // Only with the styles: panes are laid out by them.
 function styled() {
   clearTimeout(late);
   freeSince = Date.now();
-  view.cover.textContent = "Waiting for the viewer...";
+  view.cover.textContent = t("Waiting for the viewer...");
   for (const el of document.querySelectorAll("meta[data-until-styled]")) el.remove();
   window.DVSurface = Object.freeze({
     version: VERSION,
@@ -293,7 +322,9 @@ function loadStyles(triesLeft) {
       return;
     }
     clearTimeout(late);
-    view.cover.textContent = `The viewer's styles could not be loaded. ${WHAT_TO_DO}`;
+    view.cover.textContent = t(
+      "The viewer's styles could not be loaded. Reload this window, or open the screen again from the bar at the top of the viewer, if there is one.",
+    );
   };
   link.href = STYLES;
   document.head.appendChild(link);

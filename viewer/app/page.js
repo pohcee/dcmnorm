@@ -8,13 +8,21 @@ import { load, mount } from "../src/index.js";
 // last.
 import "../src/start.js";
 
+const { t } = globalThis.DVI18n; // src/viewer/i18n.js, which src/index.js imports
+
 const element = document.getElementById("viewer");
 const api = () => globalThis.DV.DcmnormViewer;
+
+// This page's own choice of language: ?lang=es-419 (or es, es-MX, ...), unless the options name one. A host's page
+// chooses it through config.language; the viewer never takes the browser's.
+const asked = new URLSearchParams(location.search).get("lang");
 
 function start(options = {}) {
   const branding = options.branding || window.DV_BRANDING;
   if (branding && branding.name) document.title = branding.name;
-  return mount(element, { ...options, branding });
+  const config = options.config || {};
+  const language = asked && config.language === undefined ? { config: { ...config, language: asked } } : {};
+  return mount(element, { ...options, branding, ...language });
 }
 
 window.DcmnormViewer = {
@@ -52,7 +60,7 @@ function run() {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "page-again";
-    button.textContent = "Try again";
+    button.textContent = t("Try again");
     button.addEventListener("click", () => {
       button.disabled = true;
       run();

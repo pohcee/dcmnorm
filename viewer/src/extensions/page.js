@@ -21,8 +21,10 @@ import { keyOfEvent } from "../config/schema.js";
 import { createRegistry, OPENED } from "./registry.js";
 import { clearCorners, cut, make, setBadges, setCorners } from "./texts.js";
 import { createView, placeIn } from "./view.js";
+import "../viewer/i18n.js";
 
 const DV = (globalThis.DV = globalThis.DV || {});
+const { t, tn } = globalThis.DVI18n;
 
 const EVERY_MS = 1000;
 const MAX_REASON = 1000;
@@ -124,7 +126,7 @@ function makeGrip(box, side) {
   };
   grip.tabIndex = 0;
   grip.setAttribute("role", "separator");
-  grip.setAttribute("aria-label", "Size of the panel");
+  grip.setAttribute("aria-label", t("Size of the panel"));
   grip.setAttribute("aria-orientation", across ? "horizontal" : "vertical");
   grip.setAttribute("aria-valuemin", String(MIN_SIZE));
   let from = null; // { size, x, y }
@@ -163,7 +165,7 @@ function paintPanels() {
     // On a phone the panel is a sheet over the whole viewer, opened from the menu (app/css/phone.css): this closes it.
     const close = title.appendChild(make(document, "button", "dv-panel-close", "\u00d7"));
     close.type = "button";
-    close.setAttribute("aria-label", `Close ${item.title}`);
+    close.setAttribute("aria-label", t("Close {title}", { title: item.title }));
     close.addEventListener("click", () => openOnPhone(el, false));
     // A shadow root: neither the viewer's styles nor the page's reach what the extension puts there, and its own don't
     // get out. Open, so that the viewer sees which keys are typed in a field of it.
@@ -389,7 +391,8 @@ function switchedOff(id, what, error) {
 
 function paintOff({ off: [first, ...others] }) {
   const label = DV.byId("extensions-status");
-  label.textContent = `Switched off: ${cut(first.id, 40)}${others.length ? ` and ${others.length} more` : ""}`;
+  const id = cut(first.id, 40);
+  label.textContent = others.length ? tn("Switched off: {id} and {n} more", "Switched off: {id} and {n} more", others.length, { id }) : t("Switched off: {id}", { id });
   label.title = cut([first, ...others].map(({ text }) => text).join("\n"), 4000);
   label.hidden = false;
 }
@@ -424,7 +427,7 @@ function coverRoot(root) {
       color: "#fff", font: "13px sans-serif",
     });
     root.appendChild(line);
-    line.textContent = "Keeping your work...";
+    line.textContent = t("Keeping your work...");
     kept = { count: 0, made, line };
     covers.set(root, kept);
   }
@@ -477,11 +480,11 @@ function unsaved(lostOnly) {
 function askReader(mine, moment, objections) {
   const dialog = DV.byId("extension-ask");
   const [go, stay] = [DV.byId("extension-ask-go"), DV.byId("extension-ask-stay")];
-  DV.byId("extension-ask-title").textContent = moment === "close" ? "Close the viewer?" : "Leave this study?";
-  go.textContent = moment === "close" ? "Close anyway" : "Leave anyway";
+  DV.byId("extension-ask-title").textContent = moment === "close" ? t("Close the viewer?") : t("Leave this study?");
+  go.textContent = moment === "close" ? t("Close anyway") : t("Leave anyway");
   DV.byId("extension-ask-list").replaceChildren(
     ...objections.map(({ extension, reason }) =>
-      make(document, "li", "", extension ? `${extension}: ${cut(reason || "asks to stay.", MAX_REASON)}` : reason),
+      make(document, "li", "", extension ? `${extension}: ${cut(reason || t("asks to stay."), MAX_REASON)}` : reason),
     ),
   );
   return new Promise((resolve) => {

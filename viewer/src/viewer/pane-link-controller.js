@@ -40,6 +40,11 @@
  * a linked update never itself re-broadcasts.
  */
 (function (DV) {
+// The viewer's i18n.js; a test that runs this file by itself has none: English.
+const plcFill = (s, p) => s.replace(/\{(\w+)\}/g, (a, k) => (p && k in p ? String(p[k]) : a));
+const { t, tn } = typeof DVI18n !== "undefined" ? DVI18n
+  : typeof require === "function" ? require("./i18n.js")
+    : { t: plcFill, tn: (one, other, n, p) => plcFill(n === 1 ? one : other, { ...p, n }) };
 const PLC_LINK_GROUPS = Object.freeze(["A", "B", "C"]);
 const PLC_PANE_ASPECTS = Object.freeze(["linkWindowLevel", "linkZoomPan"]);
 
@@ -212,13 +217,17 @@ class PaneLinkController {
   hudLinkFor(controller) {
     if (!this.enabled || this.grid.controllers.length < 2) return null;
     const group = this.groupOf(controller);
-    const how = (text) => (DV.viewerConfig && DV.viewerConfig.toolOff("link") ? "" : ` (${text}, L cycles)`);
-    if (group == null) return { text: "Not linked", group: null, title: `This pane is not linked: it scrolls, windows and zooms on its own${how("click to link it")}` };
+    const plain = !!(DV.viewerConfig && DV.viewerConfig.toolOff("link"));
+    if (group == null) {
+      return { text: t("Not linked"), group: null, title: plain ? t("This pane is not linked: it scrolls, windows and zooms on its own")
+        : t("This pane is not linked: it scrolls, windows and zooms on its own (click to link it, L cycles)") };
+    }
     const peers = this._peers(controller).length;
+    const linked = peers ? tn("linked with {n} other pane", "linked with {n} other panes", peers) : t("no other pane in this group");
     return {
       text: group,
       group,
-      title: `Link group ${group}: ${peers ? `linked with ${peers} other pane${peers === 1 ? "" : "s"}` : "no other pane in this group"}${how("click to choose")}`,
+      title: plain ? t("Link group {group}: {linked}", { group, linked }) : t("Link group {group}: {linked} (click to choose, L cycles)", { group, linked }),
     };
   }
 

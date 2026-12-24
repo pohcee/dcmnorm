@@ -42,6 +42,7 @@
   "use strict";
   const DV = (globalThis.DV = globalThis.DV || {});
   const $ = DV.$;
+  const { t } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
 
   const MAX_ITEMS = 200;
 
@@ -63,8 +64,27 @@
 
   // A title code -> the {value, scheme, meaning} the working set keeps, or null when it is not one of KOS_TITLES.
   function noteTitle(value) {
-    const t = KOS_TITLES.find((x) => x.value === value);
-    return t ? { value: t.value, scheme: "DCM", meaning: t.meaning } : null;
+    const found = KOS_TITLES.find((x) => x.value === value);
+    return found ? { value: found.value, scheme: "DCM", meaning: found.meaning } : null;
+  }
+
+  // A title as the reader sees it (the KOS keeps the code meaning in English).
+  function titleText(title) {
+    switch (title.value) {
+      case "113000": return t("Of Interest");
+      case "113002": return t("For Referring Provider");
+      case "113003": return t("For Surgery");
+      case "113004": return t("For Teaching");
+      case "113005": return t("For Conference");
+      case "113006": return t("For Therapy");
+      case "113007": return t("For Patient");
+      case "113008": return t("For Peer Review");
+      case "113009": return t("For Research");
+      case "113010": return t("Quality Issue");
+      case "113013": return t("Best In Set");
+      case "113020": return t("For Report Attachment");
+      default: return title.meaning;
+    }
   }
 
   // sop + frame (1-based, 0 = the whole single-frame image): one key image.
@@ -129,7 +149,7 @@
     if (ref.seriesNumber != null) parts.push(`S${ref.seriesNumber}`);
     if (ref.instanceNumber != null) parts.push(`#${ref.instanceNumber}`);
     if (Number.isInteger(ref.frame)) parts.push(`f${ref.frame}`);
-    return parts.join(" ") || "Image";
+    return parts.join(" ") || t("Image");
   }
 
   const asInt = (v) => {
@@ -197,10 +217,12 @@
   }
 
   // The notice while the list is another user's held unsaved work.
-  const heldText = (name) => `${name}'s unsaved key images: held, not yours`;
+  const heldText = (name) => t("{name}'s unsaved key images: held, not yours", { name });
   // The notice while the list is over MAX_ITEMS (a merge of two lists can be): nothing is dropped, a save is refused.
   const overText = (n) =>
-    n > MAX_ITEMS ? `${n} key images, more than ${MAX_ITEMS}: remove ${n - MAX_ITEMS} to save them (a save is refused until there are at most ${MAX_ITEMS})` : "";
+    n > MAX_ITEMS
+      ? t("{n} key images, more than {max}: remove {over} to save them (a save is refused until there are at most {max})", { n, max: MAX_ITEMS, over: n - MAX_ITEMS })
+      : "";
 
   const api = { MAX_ITEMS, KOS_TITLES, refKey, slimRef, createItemStore, shortLabel, noteTitle, fromMetadata, heldText, overText };
 
@@ -285,7 +307,7 @@
   // While the list is another user's held work it is read-only: nothing changed here could be lost or credited to them.
   function heldRefuses() {
     if (!ctx || !ctx.held) return false;
-    status(`These key images are ${ctx.held.name}'s held unsaved work and can't be changed; use Discard held work to drop them`);
+    status(t("These key images are {name}'s held unsaved work and can't be changed; use Discard held work to drop them", { name: ctx.held.name }));
     return true;
   }
 
@@ -308,7 +330,7 @@
     try {
       added = ctx.store.toggle(ref);
     } catch (err) {
-      status(err.message);
+      status(ctx.store.count() >= MAX_ITEMS ? t("At most {n} key images", { n: MAX_ITEMS }) : err.message);
       return false;
     }
     const key = refKey(ref);
@@ -316,10 +338,10 @@
       const url = thumbUrl || (thumbOf ? thumbOf() : null);
       if (url) ctx.thumbs.set(key, url);
       else if (thumbFrom) thumbFromPane(thumbFrom, key);
-      status(`Key image added (${ctx.store.count()})`);
+      status(t("Key image added ({n})", { n: ctx.store.count() }));
     } else {
       ctx.thumbs.delete(key);
-      status(`Key image removed (${ctx.store.count()})`);
+      status(t("Key image removed ({n})", { n: ctx.store.count() }));
     }
     renderStrip();
     refreshStars();
@@ -333,7 +355,7 @@
     if (!ctx) return false;
     const ref = paneRef(c, cell);
     if (!ref) {
-      status(c && c.mprController && c.mprController.active ? "Key images mark an image, not an MPR plane" : "No image of this study to mark in this pane");
+      status(c && c.mprController && c.mprController.active ? t("Key images mark an image, not an MPR plane") : t("No image of this study to mark in this pane"));
       return false;
     }
     if (tileModeOn(c)) return toggleRef(ref, { thumbOf: () => c.tileMode.cellThumbnail(cell >= 0 ? cell : 0) });
@@ -382,7 +404,7 @@
       if ($star[0].dataset.state !== `${shown}:${marked}${hint}`) {
         $star[0].dataset.state = `${shown}:${marked}${hint}`;
         $star.toggle(shown).toggleClass("is-key", marked).attr("aria-pressed", String(marked));
-        $star.attr("title", `${marked ? "Remove from key images" : "Add to key images"}${hint}`);
+        $star.attr("title", `${marked ? t("Remove from key images") : t("Add to key images")}${hint}`);
         $star.find(".glyphicon").toggleClass("glyphicon-star", marked).toggleClass("glyphicon-star-empty", !marked);
       }
     });
@@ -444,15 +466,16 @@
     // The tiles are redrawn on every change; the header with the title dropdown stays put, so an autosave's answer cannot
     // close it under the reader.
     if (!$strip.children(".kis-head").length) {
-      const options = KOS_TITLES.map((t) => `<option value="${esc(t.value)}">${esc(t.meaning)}</option>`).join("");
+      const options = KOS_TITLES.map((title) => `<option value="${esc(title.value)}">${esc(titleText(title))}</option>`).join("");
+      const actions = esc(t("Key image actions"));
       $strip.html(`<div class="kis-head">
-          <span class="kis-title"><span class="glyphicon glyphicon-star" aria-hidden="true"></span> Key images (<span class="kis-count">0</span>)</span>
-          <button type="button" class="kis-more-btn" aria-haspopup="menu" aria-label="Key image actions" title="Key image actions">&#8943;</button>
-          <span class="kis-note" title="The title of your key image note. A note already in the study changes at the next Save to study or sign.">
-            <select id="key-images-title" aria-label="Note title">${options}</select>
+          <span class="kis-title"><span class="glyphicon glyphicon-star" aria-hidden="true"></span> ${esc(t("Key images"))} (<span class="kis-count">0</span>)</span>
+          <button type="button" class="kis-more-btn" aria-haspopup="menu" aria-label="${actions}" title="${actions}">&#8943;</button>
+          <span class="kis-note" title="${esc(t("The title of your key image note. A note already in the study changes at the next Save to study or sign."))}">
+            <select id="key-images-title" aria-label="${esc(t("Note title"))}">${options}</select>
           </span>
         </div>
-        <div class="kis-held" role="status" hidden><span class="kis-held-text"></span><button type="button" class="kis-discard-held">Discard held work</button></div>
+        <div class="kis-held" role="status" hidden><span class="kis-held-text"></span><button type="button" class="kis-discard-held">${esc(t("Discard held work"))}</button></div>
         <div class="kis-over" role="status" hidden></div>
         <div class="kis-body"></div>`);
     }
@@ -477,22 +500,25 @@
         const label = shortLabel(r);
         // Held: another user's unsaved list, neither saved nor this user's (no tick, no dot, no remove).
         const stored = !held && !!ctx.stored[k];
-        const state = held ? ` (${held.name}'s held unsaved work)` : stored ? " (in the study)" : " (not in the study yet)";
+        const what = r.label || label;
+        const show = held
+          ? t("Show {image} ({name}'s held unsaved work)", { image: what, name: held.name })
+          : stored ? t("Show {image} (in the study)", { image: what }) : t("Show {image} (not in the study yet)", { image: what });
         return `<div class="kis-tile${stored ? " is-stored" : ""}${held ? " is-held" : ""}${thumb ? "" : " no-pic"}" role="button" tabindex="0" data-key="${esc(k)}" data-index="${i}"
-          title="${esc(`Show ${r.label || label}${state}`)}">
+          title="${esc(show)}">
           <div class="kis-pic">
             ${thumb ? "" : '<span class="glyphicon glyphicon-picture kis-placeholder" aria-hidden="true"></span>'}
             <span class="kis-mark" aria-hidden="true">${stored ? "&#10003;" : ""}</span>
           </div>
           <span class="kis-label" dir="auto">${esc(label)}</span>
-          ${held ? "" : `<button type="button" class="kis-remove" data-key="${esc(k)}" aria-label="Remove ${esc(label)}" title="Remove">&times;</button>`}
+          ${held ? "" : `<button type="button" class="kis-remove" data-key="${esc(k)}" aria-label="${esc(t("Remove {image}", { image: label }))}" title="${esc(t("Remove"))}">&times;</button>`}
         </div>`;
       })
       .join("");
     ctx.missingThumbs = missing;
     $strip.children(".kis-body").html(items.length
       ? `<div class="kis-tiles">${tiles}</div>`
-      : `<div class="kis-hint">Press K or <span class="glyphicon glyphicon-star-empty" aria-label="the star"></span> on an image to mark a key image.</div>`);
+      : `<div class="kis-hint">${starHint()}</div>`);
     $strip.find(".kis-tile:not(.no-pic)").each((i, tile) => {
       const ref = items.find((r) => refKey(r) === tile.getAttribute("data-key"));
       if (ref) showPicture(tile.querySelector(".kis-pic"), thumbFor(ref));
@@ -505,6 +531,12 @@
     }
   }
 
+  // "Press K or (star) on an image to mark a key image.": the star is an icon in the sentence.
+  function starHint() {
+    const star = `<span class="glyphicon glyphicon-star-empty" aria-label="${esc(t("the star"))}"></span>`;
+    return esc(t("Press K or {star} on an image to mark a key image.")).replace("{star}", star);
+  }
+
   function showMenu($menu, x, y) {
     $(DV.layerOf()).append($menu);
     DV.placeAt($menu[0], x, y);
@@ -515,7 +547,7 @@
   function openMoreMenu(button) {
     closeMenu();
     const r = button.getBoundingClientRect();
-    const $menu = $('<div class="kis-menu" role="menu"><button type="button" role="menuitem" class="kis-clear">Clear key images</button></div>');
+    const $menu = $(`<div class="kis-menu" role="menu"><button type="button" role="menuitem" class="kis-clear">${esc(t("Clear key images"))}</button></div>`);
     $menu.find(".kis-clear").on("click", () => {
       closeMenu();
       if (ctx) removeItems(ctx.store.items().map(refKey));
@@ -548,7 +580,7 @@
       return shown;
     };
     show().catch((err) => {
-      if (ctx === mine) status((err && err.message) || "Could not show the key image");
+      if (ctx === mine) status((err && err.message) || t("Could not show the key image"));
     });
   }
 
@@ -574,7 +606,7 @@
     event.preventDefault();
     closeMenu();
     const marked = ctx.store.has(ref);
-    const $menu = $(`<div class="kis-menu" role="menu"><button type="button" role="menuitem">${marked ? "Remove from key images" : "Add to key images"}</button></div>`);
+    const $menu = $(`<div class="kis-menu" role="menu"><button type="button" role="menuitem">${esc(marked ? t("Remove from key images") : t("Add to key images"))}</button></div>`);
     $menu.find("button").on("click", () => {
       closeMenu();
       const img = item.querySelector(".series-thumb-media img");
@@ -598,7 +630,8 @@
     $strip.on("click", ".kis-discard-held", () => {
       const hold = ctx && ctx.held;
       if (!hold) return;
-      if (typeof window.confirm === "function" && window.confirm(`Discard ${hold.name}'s unsaved key images? They are not kept anywhere else and can't be brought back.`)) hold.discard();
+      const ask = t("Discard {name}'s unsaved key images? They are not kept anywhere else and can't be brought back.", { name: hold.name });
+      if (typeof window.confirm === "function" && window.confirm(ask)) hold.discard();
     });
     $strip.on("click", ".kis-more-btn", (event) => {
       event.stopPropagation(); // not the document's close-the-menu click
@@ -626,7 +659,7 @@
       const title = noteTitle(event.currentTarget.value);
       if (!title) return;
       ctx.title = title;
-      status(`Key image note title: ${title.meaning}`);
+      status(t("Key image note title: {title}", { title: titleText(title) }));
       keyImagesChanged();
       if (pickedByPointer) event.currentTarget.blur();
     });
