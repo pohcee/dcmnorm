@@ -298,7 +298,7 @@ checksum = "914a755b7c2d4af2bdcff7ce1739e2db9a1b81a9b07123d8015786ae03c0980d"
 
 [[package]]
 name = "dcmnorm"
-version = "0.40.1"
+version = "0.41.0"
 dependencies = [
  "base64",
  "cc",
@@ -326,7 +326,7 @@ dependencies = [
 
 [[package]]
 name = "dcmnorm-cli"
-version = "0.40.1"
+version = "0.41.0"
 dependencies = [
  "clap",
  "dcmnorm",
@@ -351,7 +351,7 @@ dependencies = [
 
 [[package]]
 name = "dcmnorm-core"
-version = "0.40.1"
+version = "0.41.0"
 dependencies = [
  "chrono",
  "either",
@@ -364,7 +364,7 @@ dependencies = [
 
 [[package]]
 name = "dcmnorm-dictionary"
-version = "0.40.1"
+version = "0.41.0"
 dependencies = [
  "dcmnorm-core",
  "once_cell",
@@ -372,7 +372,7 @@ dependencies = [
 
 [[package]]
 name = "dcmnorm-dimse"
-version = "0.40.1"
+version = "0.41.0"
 dependencies = [
  "dcmnorm-encoding",
  "dcmnorm-transcode",
@@ -380,7 +380,7 @@ dependencies = [
 
 [[package]]
 name = "dcmnorm-encoding"
-version = "0.40.1"
+version = "0.41.0"
 dependencies = [
  "byteordered",
  "dcmnorm-core",
@@ -402,11 +402,11 @@ dependencies = [
 
 [[package]]
 name = "dcmnorm-jpeg"
-version = "0.40.1"
+version = "0.41.0"
 
 [[package]]
 name = "dcmnorm-jpeg2000"
-version = "0.40.1"
+version = "0.41.0"
 dependencies = [
  "j2k",
  "rayon",
@@ -414,7 +414,7 @@ dependencies = [
 
 [[package]]
 name = "dcmnorm-jpegls"
-version = "0.40.1"
+version = "0.41.0"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -434,7 +434,7 @@ dependencies = [
 
 [[package]]
 name = "dcmnorm-object"
-version = "0.40.1"
+version = "0.41.0"
 dependencies = [
  "dcmnorm-core",
  "dcmnorm-dictionary",
@@ -447,7 +447,7 @@ dependencies = [
 
 [[package]]
 name = "dcmnorm-parser"
-version = "0.40.1"
+version = "0.41.0"
 dependencies = [
  "dcmnorm-core",
  "dcmnorm-dictionary",
@@ -469,7 +469,7 @@ dependencies = [
 
 [[package]]
 name = "dcmnorm-transcode"
-version = "0.40.1"
+version = "0.41.0"
 dependencies = [
  "byteordered",
  "dcmnorm-core",
@@ -484,7 +484,7 @@ dependencies = [
 
 [[package]]
 name = "dcmnorm-video"
-version = "0.40.1"
+version = "0.41.0"
 dependencies = [
  "rayon",
  "serde",
@@ -495,7 +495,7 @@ dependencies = [
 
 [[package]]
 name = "dcmnorm-wasm"
-version = "0.40.1"
+version = "0.41.0"
 dependencies = [
  "dcmnorm",
  "dcmnorm-core",
@@ -510,7 +510,7 @@ dependencies = [
 
 [[package]]
 name = "dcmtalk"
-version = "0.40.1"
+version = "0.41.0"
 dependencies = [
  "clap",
  "dcmnorm",
