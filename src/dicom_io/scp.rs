@@ -716,7 +716,7 @@ fn handle_association(
                 let calling_ae_title = association.peer_ae_title().trim().replace('"', "'");
                 format!(
                     "association with {peer} established; negotiated presentation context(s) \
-                     ({accepted_count}/{} accepted): [{negotiated}]; calling AE title \"{calling_ae_title}\"",
+                     ({accepted_count}/{} accepted): [{negotiated}]; calling AE title {calling_ae_title:?}",
                     contexts.len()
                 )
             });
