@@ -325,11 +325,18 @@ impl<'a> Cur<'a> {
     fn skip(&mut self, n: usize) -> Result<()> {
         self.bytes(n).map(|_| ())
     }
+    /// A text field of an association PDU (AE title, UID, version name). Leading and trailing spaces
+    /// and trailing NULs are dropped: PS3.8 Annex F says a UID here is not padded, but some
+    /// implementations pad it to even length with a NUL as in a data set, and a strict compare would
+    /// then refuse their application context or presentation contexts.
     fn text(&mut self, n: usize, codec: &dyn TextCodec, field: &'static str) -> Result<String> {
         let bytes = self.bytes(n)?;
         codec
             .decode(bytes)
-            .map(|s| s.trim().to_string())
+            .map(|s| {
+                s.trim_matches(|c: char| c.is_whitespace() || c == '\0')
+                    .to_string()
+            })
             .map_err(|_| Error::InvalidField { field })
     }
 }
@@ -848,6 +855,48 @@ mod tests {
             panic!("expected AssociationRQ back");
         };
         assert_eq!(got, rq);
+    }
+
+    #[test]
+    fn association_rq_with_nul_padded_uids_and_ae_titles_reads_them_unpadded() {
+        // Hand-built A-ASSOCIATE-RQ body whose UIDs carry a trailing NUL (even-length padding, as
+        // some implementations send) and whose AE titles end in NULs instead of spaces.
+        fn item(out: &mut Vec<u8>, item_type: u8, value: &[u8]) {
+            out.push(item_type);
+            out.push(0);
+            out.extend_from_slice(&(value.len() as u16).to_be_bytes());
+            out.extend_from_slice(value);
+        }
+        let mut body = Vec::new();
+        body.extend_from_slice(&1u16.to_be_bytes());
+        body.extend_from_slice(&[0, 0]);
+        let mut called = b"STORE_SCP".to_vec();
+        called.resize(16, 0);
+        let mut calling = b"SCANNER".to_vec();
+        calling.resize(16, 0);
+        body.extend_from_slice(&called);
+        body.extend_from_slice(&calling);
+        body.extend_from_slice(&[0u8; 32]);
+        item(&mut body, 0x10, b"1.2.840.10008.3.1.1.1\0");
+        let mut pc = vec![1u8, 0, 0, 0];
+        item(&mut pc, 0x30, b"1.2.840.10008.5.1.4.31\0");
+        item(&mut pc, 0x40, b"1.2.840.10008.1.2\0");
+        item(&mut body, 0x20, &pc);
+
+        let Pdu::AssociationRQ(rq) = parse_pdu_body(0x01, &body).expect("parses") else {
+            panic!("expected AssociationRQ");
+        };
+        assert_eq!(rq.application_context_name, "1.2.840.10008.3.1.1.1");
+        assert_eq!(rq.called_ae_title, "STORE_SCP");
+        assert_eq!(rq.calling_ae_title, "SCANNER");
+        assert_eq!(
+            rq.presentation_contexts[0].abstract_syntax,
+            "1.2.840.10008.5.1.4.31"
+        );
+        assert_eq!(
+            rq.presentation_contexts[0].transfer_syntaxes,
+            vec!["1.2.840.10008.1.2".to_owned()]
+        );
     }
 
     #[test]

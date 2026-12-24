@@ -164,7 +164,11 @@ impl ServerAssociationOptions {
                 reason: 1, // no-reason-given
             };
             let _ = conn::send_pdu(&mut stream, &Pdu::AssociationRJ(rj.clone()));
-            return Err(Error::Rejected(rj));
+            return Err(Error::RefusedRequest {
+                rj,
+                calling_ae_title: rq.calling_ae_title.clone(),
+                called_ae_title: rq.called_ae_title.clone(),
+            });
         }
         if rq.application_context_name != APPLICATION_CONTEXT_NAME {
             let rj = AssociationRJ {
@@ -173,7 +177,11 @@ impl ServerAssociationOptions {
                 reason: 2, // application-context-name-not-supported
             };
             let _ = conn::send_pdu(&mut stream, &Pdu::AssociationRJ(rj.clone()));
-            return Err(Error::Rejected(rj));
+            return Err(Error::RefusedRequest {
+                rj,
+                calling_ae_title: rq.calling_ae_title.clone(),
+                called_ae_title: rq.called_ae_title.clone(),
+            });
         }
 
         let requestor_max_pdu_length = rq

@@ -21,6 +21,13 @@ pub enum Error {
     NoAcceptedPresentationContexts,
     /// The peer's A-ASSOCIATE-RJ.
     Rejected(AssociationRJ),
+    /// This side (the acceptor) refused the peer's A-ASSOCIATE-RQ with this A-ASSOCIATE-RJ. Carries the
+    /// request's AE titles so whoever logs the refusal can say who asked.
+    RefusedRequest {
+        rj: AssociationRJ,
+        calling_ae_title: String,
+        called_ae_title: String,
+    },
     /// A PDU was received that isn't valid at this point in the association state machine.
     UnexpectedPdu(Box<Pdu>),
     /// Local protocol version doesn't match the peer's.
@@ -55,6 +62,14 @@ impl fmt::Display for Error {
                 write!(f, "no presentation context was accepted")
             }
             Error::Rejected(rj) => write!(f, "association rejected: {rj}"),
+            Error::RefusedRequest {
+                rj,
+                calling_ae_title,
+                called_ae_title,
+            } => write!(
+                f,
+                "association rejected: {rj}; calling AE title {calling_ae_title:?}, called AE title {called_ae_title:?}"
+            ),
             Error::UnexpectedPdu(pdu) => write!(f, "unexpected PDU: {pdu:?}"),
             Error::ProtocolVersionMismatch { expected, got } => {
                 write!(
@@ -101,3 +116,32 @@ impl From<crate::pdu::Error> for Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pdu::AssociationRJResult;
+
+    #[test]
+    fn refused_request_escapes_peer_supplied_ae_titles() {
+        let err = Error::RefusedRequest {
+            rj: AssociationRJ {
+                result: AssociationRJResult::Permanent,
+                source: 1,
+                reason: 1,
+            },
+            calling_ae_title: "A\n[dcmtalk] FAKE".to_string(),
+            called_ae_title: "STORE\"SCP".to_string(),
+        };
+        let text = err.to_string();
+        assert!(
+            !text.contains('\n'),
+            "a peer's AE title must not start a new log line: {text}"
+        );
+        assert!(
+            text.contains(r#"calling AE title "A\n[dcmtalk] FAKE""#),
+            "{text}"
+        );
+        assert!(text.contains(r#"called AE title "STORE\"SCP""#), "{text}");
+    }
+}
