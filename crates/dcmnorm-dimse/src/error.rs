@@ -21,6 +21,13 @@ pub enum Error {
     NoAcceptedPresentationContexts,
     /// The peer's A-ASSOCIATE-RJ.
     Rejected(AssociationRJ),
+    /// This side (the acceptor) refused the peer's A-ASSOCIATE-RQ with this A-ASSOCIATE-RJ. Carries the
+    /// request's AE titles so whoever logs the refusal can say who asked.
+    RefusedRequest {
+        rj: AssociationRJ,
+        calling_ae_title: String,
+        called_ae_title: String,
+    },
     /// A PDU was received that isn't valid at this point in the association state machine.
     UnexpectedPdu(Box<Pdu>),
     /// Local protocol version doesn't match the peer's.
@@ -55,6 +62,14 @@ impl fmt::Display for Error {
                 write!(f, "no presentation context was accepted")
             }
             Error::Rejected(rj) => write!(f, "association rejected: {rj}"),
+            Error::RefusedRequest {
+                rj,
+                calling_ae_title,
+                called_ae_title,
+            } => write!(
+                f,
+                "association rejected: {rj}; calling AE title \"{calling_ae_title}\", called AE title \"{called_ae_title}\""
+            ),
             Error::UnexpectedPdu(pdu) => write!(f, "unexpected PDU: {pdu:?}"),
             Error::ProtocolVersionMismatch { expected, got } => {
                 write!(
