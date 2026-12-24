@@ -31,6 +31,7 @@
   else root.DVSlideHud = api;
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
+  const { t } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
 
   const SCALE_BAR_MAX_CSS_PX = 120;
   const INSET_MAX_WIDTH = 150;
@@ -38,6 +39,11 @@
   const EXTRA_RENDER_SIZE = 768;
   const EXTRA_LABELS = Object.freeze({ LABEL: "Label", OVERVIEW: "Overview" });
   const SVG_NS = "http://www.w3.org/2000/svg";
+  // What the pop-over of a LABEL or OVERVIEW says, in the language in use.
+  const extraTexts = (kind) =>
+    kind === "LABEL"
+      ? { name: t("Label"), close: t("Close the label"), failed: t("The label could not be shown"), failedBecause: (reason) => t("The label could not be shown: {reason}", { reason }) }
+      : { name: t("Overview"), close: t("Close the overview"), failed: t("The overview could not be shown"), failedBecause: (reason) => t("The overview could not be shown: {reason}", { reason }) };
 
   const model = () => globalThis.DVSlideModel;
   class SlideHud {
@@ -130,7 +136,7 @@
       if (magText) this.magEl.textContent = magText;
       const hasObjective = objective != null && Number.isFinite(Number(objective));
       this.objectiveEl.hidden = !hasObjective;
-      if (hasObjective) this.objectiveEl.textContent = `scanned ${Number(objective)}×`;
+      if (hasObjective) this.objectiveEl.textContent = t("scanned {power}×", { power: Number(objective) });
       const lossy = slide.levels.some(({ sop }) => this.isLossy(sop));
       this.lossyEl.hidden = !lossy;
       this.magRow.hidden = !magText && !hasObjective && !lossy;
@@ -138,24 +144,27 @@
       const levels = slide.levels;
       const pinned = this.sv.pinnedLevel;
       const index = this.sv.levelIndex;
-      this.levelEl.textContent = `Level ${index + 1}/${levels.length} (${M.levelRatioLabel(levels[index])}) · ${pinned == null ? "Auto" : "Pinned"}`;
-      this.levelEl.title = "Level in use: show a level at its own resolution and keep it, or back to automatic";
+      this.levelEl.textContent = pinned == null
+          ? t("Level {index}/{count} ({ratio}) · Auto", { index: index + 1, count: levels.length, ratio: M.levelRatioLabel(levels[index]) })
+          : t("Level {index}/{count} ({ratio}) · Pinned", { index: index + 1, count: levels.length, ratio: M.levelRatioLabel(levels[index]) });
+      this.levelEl.title = t("Level in use: show a level at its own resolution and keep it, or back to automatic");
       // focal plane and optical path
       const planes = slide.focalPlanes || 1;
       this.focalEl.hidden = planes <= 1;
       if (planes > 1) {
-        this.focalEl.textContent = `Focal plane ${this.sv.focalPlane + 1}/${planes}`;
-        this.focalEl.title = "Focal plane: choose another";
+        this.focalEl.textContent = t("Focal plane {index}/{count}", { index: this.sv.focalPlane + 1, count: planes });
+        this.focalEl.title = t("Focal plane: choose another");
       }
       const paths = M.opticalPathsOf(slide);
       this.pathEl.hidden = paths.length <= 1;
       if (paths.length > 1) {
         const path = paths[this.sv.opticalPath] || {};
         // A long description is cut short on screen (CSS): its full text is the button's name and tooltip.
-        const text = `Optical path: ${path.description || path.identifier || this.sv.opticalPath + 1}`;
-        this.pathEl.textContent = text;
-        this.pathEl.setAttribute("aria-label", `${text}: choose another`);
-        this.pathEl.title = `${text}: choose another`;
+        const name = path.description || path.identifier || this.sv.opticalPath + 1;
+        const choose = t("Optical path: {name}: choose another", { name });
+        this.pathEl.textContent = t("Optical path: {name}", { name });
+        this.pathEl.setAttribute("aria-label", choose);
+        this.pathEl.title = choose;
       }
       const extras = this._extraKinds();
       for (const button of this.extraButtons) button.hidden = !extras.includes(button.getAttribute("data-extra"));
@@ -253,25 +262,26 @@
       const extra = (this.sv.slide.extras || []).find((e) => e && e.kind === kind);
       if (!extra || !extra.sopInstanceUid) return;
       const doc = this.doc;
+      const texts = extraTexts(kind);
       const node = doc.createElement("div");
       node.className = "slide-extra-pop";
       node.setAttribute("role", "dialog");
-      node.setAttribute("aria-label", EXTRA_LABELS[kind]);
+      node.setAttribute("aria-label", texts.name);
       node.tabIndex = -1;
       const head = doc.createElement("div");
       head.className = "slide-extra-head";
       const title = doc.createElement("span");
-      title.textContent = EXTRA_LABELS[kind];
+      title.textContent = texts.name;
       const close = doc.createElement("button");
       close.type = "button";
       close.className = "slide-extra-close";
-      close.setAttribute("aria-label", `Close the ${EXTRA_LABELS[kind].toLowerCase()}`);
+      close.setAttribute("aria-label", texts.close);
       close.textContent = "×";
       close.addEventListener("click", () => this._closePop());
       head.append(title, close);
       const body = doc.createElement("div");
       body.className = "slide-extra-body";
-      body.textContent = "Loading…";
+      body.textContent = t("Loading…");
       node.append(head, body);
       node.addEventListener("keydown", (event) => {
         if (event.key === "Escape") {
@@ -299,12 +309,12 @@
           if (this._pop !== pop) return;
           pop.requestId = null;
           if (!response || !(response.dataBytes instanceof Uint8Array) || !response.dataBytes.length) {
-            body.textContent = `The ${EXTRA_LABELS[kind].toLowerCase()} could not be shown`;
+            body.textContent = texts.failed;
             return;
           }
           const url = this.win.URL.createObjectURL(new this.win.Blob([response.dataBytes], { type: response.mimeType || "image/png" }));
           const image = doc.createElement("img");
-          image.alt = EXTRA_LABELS[kind];
+          image.alt = texts.name;
           image.src = url;
           pop.url = url;
           pop.image = image;
@@ -313,7 +323,7 @@
         (error) => {
           if (this._pop !== pop || (error && (error.code === "CANCELLED" || error.name === "AbortError"))) return;
           pop.requestId = null;
-          body.textContent = `The ${EXTRA_LABELS[kind].toLowerCase()} could not be shown: ${(error && error.message) || error}`;
+          body.textContent = texts.failedBecause((error && error.message) || error);
         }
       );
     }

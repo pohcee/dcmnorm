@@ -2,7 +2,7 @@
  * DVDateFormat - how the viewer writes a DICOM date (DA, YYYYMMDD) wherever it shows one: the patient bar, the series
  * list, a prior's label, the documents window and the study picker all go through format().
  *
- *   set("YYYYMMDD" | "YYYY-MM-DD" | "MM/DD/YYYY") -> boolean
+ *   set("YYYYMMDD" | "YYYY-MM-DD" | "MM/DD/YYYY" | "DD/MM/YYYY") -> boolean
  *       the format; an unknown one is named on the console and ignored
  *   get()
  *       the format now (default "YYYY-MM-DD")
@@ -21,7 +21,7 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
 
-  const FORMATS = Object.freeze(["YYYYMMDD", "YYYY-MM-DD", "MM/DD/YYYY"]);
+  const FORMATS = Object.freeze(["YYYYMMDD", "YYYY-MM-DD", "MM/DD/YYYY", "DD/MM/YYYY"]);
   let current = "YYYY-MM-DD";
   const listeners = new Set();
 
@@ -56,6 +56,7 @@
     if (!real || day < 1) return stored;
     if (current === "YYYYMMDD") return stored;
     if (current === "MM/DD/YYYY") return `${m[2]}/${m[3]}/${m[1]}`;
+    if (current === "DD/MM/YYYY") return `${m[3]}/${m[2]}/${m[1]}`;
     return `${m[1]}-${m[2]}-${m[3]}`;
   }
 

@@ -15,6 +15,9 @@
  * happens well after all scripts have executed, not at file-load time).
  */
 (function (DV) {
+// The viewer's i18n.js; a test that runs this file by itself has none: English.
+const { t } = typeof DVI18n !== "undefined" ? DVI18n
+  : typeof require === "function" ? require("./i18n.js") : { t: (s, p) => (p ? s.replace(/\{(\w+)\}/g, (a, k) => (k in p ? String(p[k]) : a)) : s) };
 
 // ---- Pure vec3 helpers (patient/LPS millimeters throughout) ----
 
@@ -118,10 +121,10 @@ const MPR_VOLUME_RELOAD_BACKOFF_MS = 5000;
 // How often a plane of a volume still going up is drawn again while more of it comes in (gpu-volume-renderer.js onFilling).
 const MPR_FILLING_REDRAW_MS = 200;
 // What the pane says while its planes are drawn from a volume still going up.
-const MPR_LOADING_PLANES_TEXT = "Loading planes\u2026";
+const mprLoadingPlanesText = () => t("Loading planes\u2026");
 // The standard planes a pane can show (MprController.setView), besides "oblique" (a rotated plane) and "3d".
 // Why a volume could not be had when the viewer's decode workers aren't there (as a pane says of an image).
-const NO_DECODER = "the viewer's own files are missing. Check the connection, then choose the view again";
+const noDecoderText = () => t("the viewer's own files are missing. Check the connection, then choose the view again");
 const MPR_PLANE_VIEWS = Object.freeze(["axial", "coronal", "sagittal"]);
 // The uncropped box (volume-view.js vrFullCrop; here too so a page without that module can construct the controller).
 const mprFullCrop = () => ({ min: [0, 0, 0], max: [1, 1, 1] });
@@ -294,7 +297,7 @@ class MprController {
     const controller = this.controller;
     const seriesInfo = controller.selectedSeries;
     if (!MprController.isVolumeRenderingAvailable()) {
-      this.controller.setStatusText("3D needs GPU rendering (WebGL2), which this browser or device does not offer");
+      this.controller.setStatusText(t("3D needs GPU rendering (WebGL2), which this browser or device does not offer"));
       return false;
     }
     if (!this.isVolumeRendering()) this._windowBeforeVolume = { center: this.windowCenter, width: this.windowWidth, given: this.windowGiven };
@@ -355,10 +358,10 @@ class MprController {
       console.warn("[mpr] 3D: the GPU volume did not load", error);
       if (error && error.code === "VOLUME_UNSUPPORTED") {
         this._markVolumeUnsupported(seriesInfo);
-        this.controller.setStatusText(`3D is not available for this series: ${error.message || "its volume cannot be built"}`);
+        this.controller.setStatusText(t("3D is not available for this series: {reason}", { reason: error.message || t("its volume cannot be built") }));
       } else {
         const reason = this._failureReason(seriesInfo, error);
-        this.controller.setStatusText(`3D could not load this series' volume${reason ? `: ${reason}` : ""}`);
+        this.controller.setStatusText(reason ? t("3D could not load this series' volume: {reason}", { reason }) : t("3D could not load this series' volume"));
       }
       this._leaveVolumeRendering();
       return false;
@@ -452,7 +455,7 @@ class MprController {
     }, (error) => {
       if (stillHere()) {
         console.warn("[mpr] 3D: the full volume did not load, staying on the downsampled one", error);
-        this.controller.setStatusText("3D shows a downsampled volume: the full one could not load");
+        this.controller.setStatusText(t("3D shows a downsampled volume: the full one could not load"));
       }
     }).finally(() => {
       if (this._fullVolumeLoad === load) this._fullVolumeLoad = null;
@@ -978,7 +981,7 @@ class MprController {
     const seriesInfo = controller.selectedSeries;
     if (!seriesInfo || !MprController.isMprAvailable(seriesInfo, (series, sop) => controller.findInstanceMetadataBySop(series, sop))) return false;
     if (view === MPR_VOLUME_VIEW && !MprController.isVolumeRenderingAvailable()) {
-      this.controller.setStatusText("3D needs GPU rendering (WebGL2), which this browser or device does not offer");
+      this.controller.setStatusText(t("3D needs GPU rendering (WebGL2), which this browser or device does not offer"));
       return false;
     }
 
@@ -992,7 +995,7 @@ class MprController {
 
     const geometry = this.checkGeometry(seriesInfo);
     if (!geometry) {
-      this.controller.setStatusText("This series doesn't have consistent slice geometry for MPR");
+      this.controller.setStatusText(t("This series doesn't have consistent slice geometry for MPR"));
       return false;
     }
 
@@ -1026,7 +1029,7 @@ class MprController {
     // A plane needs the GPU volume or the server reformat: a source with neither (the local viewer without WebGL2)
     // never enters MPR, so the pane never shows a plane's labels over the stack's frame.
     if (view !== MPR_VOLUME_VIEW && !this._canDrawPlanes()) {
-      this.controller.setStatusText("MPR needs GPU rendering (WebGL2), which this browser or device does not offer");
+      this.controller.setStatusText(t("MPR needs GPU rendering (WebGL2), which this browser or device does not offer"));
       return false;
     }
 
@@ -1302,7 +1305,7 @@ class MprController {
     }
     controller.renderCurrentSeriesImage().catch((error) => {
       console.error(error);
-      this.controller.setStatusText(error.message || "Failed to restore image");
+      this.controller.setStatusText(error.message || t("Failed to restore image"));
     });
     this._viewChanged();
   }
@@ -1776,7 +1779,7 @@ class MprController {
     const label = $root.find(".viewer-mpr-building-label");
     if (!label.length) return;
     if (this._buildingText === undefined) this._buildingText = label.text();
-    label.text(!series || series.done ? this._buildingText : `Waiting for the series: ${series.complete} of ${series.total} images are here`);
+    label.text(!series || series.done ? this._buildingText : t("Waiting for the series: {complete} of {total} images are here", { complete: series.complete, total: series.total }));
   }
 
   // What _residentVolumeSeriesUid says of seriesInfo's volume: its series, and the version of its content where it has one
@@ -1822,7 +1825,7 @@ class MprController {
         if (controller.destroyed || (error && error.rendererDisposed)) return;
         console.warn("[mpr] volume upload after a context restore failed", error);
         // The pane is blank since its series changed: it must not stay so without a word.
-        if (controller.waitsForImage) controller._sayNotHere(`The view could not be made again: ${(error && error.message) || "it failed"}`, "failed");
+        if (controller.waitsForImage) controller._sayNotHere(t("The view could not be made again: {reason}", { reason: (error && error.message) || t("it failed") }), "failed");
       });
       return;
     }
@@ -1910,7 +1913,7 @@ class MprController {
       const label = $root.find(".viewer-mpr-building-label");
       if (label.length) {
         if (this._buildingText === undefined) this._buildingText = label.text();
-        label.text(MPR_LOADING_PLANES_TEXT);
+        label.text(mprLoadingPlanesText());
       }
       note.css("display", "flex");
     } else if (!this.buildingVolume) note.css("display", "none");
@@ -2554,13 +2557,13 @@ class MprController {
   _failureReason(seriesInfo, error) {
     const { source, studyEntry } = this.controller;
     // The viewer's decoder isn't there: nothing is wrong with the images.
-    if (error && error.code === "DV_WORKERS_UNAVAILABLE") return NO_DECODER;
+    if (error && error.code === "DV_WORKERS_UNAVAILABLE") return noDecoderText();
     if (!source || typeof source.studyState !== "function") return (error && error.message) || "";
     if (!seriesInfo || !studyEntry) return "";
     const study = source.studyState(studyEntry.studyInstanceUID);
     const series = study && study.series.get(seriesInfo.seriesInstanceUID);
     const failure = series && series.failures[0];
-    return failure ? DV.missingText(failure.number ? `image ${failure.number}` : "an image", { state: "failed", error: failure }) : "";
+    return failure ? DV.missingText(failure.number ? t("image {number}", { number: failure.number }) : t("an image"), { state: "failed", error: failure }) : "";
   }
 
   // The volume (or the first plane) could not be had: the series is marked volume-unsupported when it was refused for
@@ -2575,10 +2578,10 @@ class MprController {
     if (typeof this.controller.paintToolbar === "function") this.controller.paintToolbar();
     const reason = unsupported ? error.message : this._failureReason(seriesInfo, error);
     this.controller.setStatusText(unsupported
-      ? `MPR is not available for this series: ${reason || "its volume cannot be built"}`
+      ? t("MPR is not available for this series: {reason}", { reason: reason || t("its volume cannot be built") })
       : reformat
-        ? `The MPR plane could not be drawn, back to the stack${reason ? `: ${reason}` : ""}`
-        : `MPR could not load this series' volume${reason ? `: ${reason}` : ""}`);
+        ? (reason ? t("The MPR plane could not be drawn, back to the stack: {reason}", { reason }) : t("The MPR plane could not be drawn, back to the stack"))
+        : (reason ? t("MPR could not load this series' volume: {reason}", { reason }) : t("MPR could not load this series' volume")));
   }
 }
 

@@ -7,30 +7,30 @@
  *  - An image whose header is only read again (`renewing`) is here: correcting details never takes the count back.
  */
 (function (DV) {
+const { t, tn } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
 
 const FAILURES_NAMED = 8;
 const SETTLE_MS = 1000; // a state that lasts less isn't read aloud
 const QUIET_MS = 5000; // between two things that are
 
-const plural = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
-
 // One line per failure, for a title.
 function failureLines(failures, named = FAILURES_NAMED) {
   const lines = failures.slice(0, named).map((f) => {
-    const which = f.number !== undefined && f.number !== null && f.number !== "" ? `Image ${f.number}` : `Object ${f.sop}`;
-    return `${which}: ${f.message || "it failed"}${f.retrying ? " (trying again)" : ""}`;
+    const which = f.number !== undefined && f.number !== null && f.number !== "" ? t("Image {number}", { number: f.number }) : t("Object {sop}", { sop: f.sop });
+    const reason = f.message || t("it failed");
+    return `${which}: ${f.retrying ? t("{reason} (trying again)", { reason }) : reason}`;
   });
-  if (failures.length > named) lines.push(`and ${failures.length - named} more`);
+  if (failures.length > named) lines.push(t("and {count} more", { count: failures.length - named }));
   return lines.join("\n");
 }
 
 // Why the failures of a series failed, in one line: the first one's reason.
 function failureReason(failures) {
   const [first] = failures;
-  const reason = (f) => f.message || "it failed";
-  const others = failures.some((f) => reason(f) !== reason(first)) ? ", and other reasons" : "";
+  const reason = (f) => f.message || t("it failed");
+  const said = failures.some((f) => reason(f) !== reason(first)) ? t("{reason}, and other reasons", { reason: reason(first) }) : reason(first);
   // Beside the reader's own "Try again" (f.again) the reason stands alone.
-  return `${reason(first)}${others}${failures.some((f) => f.retrying && !f.again) ? ". Trying again." : ""}`;
+  return failures.some((f) => f.retrying && !f.again) ? t("{reason}. Trying again.", { reason: said }) : said;
 }
 
 const hereOf = (state) => state.complete + (state.renewing || 0);
@@ -45,18 +45,18 @@ function loadText(state, { isOffline = false } = {}) {
   const here = hereOf(state);
   const isListed = state.listing === "complete";
   const isComing = total > here + failed || !isListed;
-  const title = [failed ? failureLines(failures) : "", isComing ? "Not all images are here." : ""].filter(Boolean).join("\n");
+  const title = [failed ? failureLines(failures) : "", isComing ? t("Not all images are here.") : ""].filter(Boolean).join("\n");
   const told = (kind, text) => ({ kind, text, title, failed });
   if (isOffline && (isComing || failed)) {
     const missing = [...state.series.values()].filter((series) => hereOf(series) < series.total).length;
-    return told("offline", missing ? `Offline. ${missing} series not loaded.` : "Offline. The study is not complete.");
+    return told("offline", missing ? tn("Offline. {n} series not loaded.", "Offline. {n} series not loaded.", missing) : t("Offline. The study is not complete."));
   }
   if (isComing) {
-    const others = failed ? `, ${failed} failed` : "";
-    if (!total) return told("loading", "Loading the list of images");
-    return told("loading", total > here + failed ? `Loading ${here} of ${total}${others}` : `Loading. ${plural(here, "image")} so far${others}`);
+    if (!total) return told("loading", t("Loading the list of images"));
+    const counted = total > here + failed ? t("Loading {here} of {total}", { here, total }) : tn("Loading. {n} image so far", "Loading. {n} images so far", here);
+    return told("loading", failed ? t("{counted}, {failed} failed", { counted, failed }) : counted);
   }
-  if (failed) return told("failed", `${failed} of ${plural(total, "image")} failed`);
+  if (failed) return told("failed", tn("{failed} of {n} image failed", "{failed} of {n} images failed", total, { failed }));
   // Only details are read again: they change where they are shown, nothing is missing or wrong.
   return null;
 }
@@ -70,7 +70,7 @@ function statusText(state, how) {
   const text = loadText(state, how);
   if (!text || text.kind !== "loading") return text;
   const share = state.total ? Math.min(1, hereOf(state) / state.total) : 0;
-  const words = text.failed ? "Loading the study. Some images failed." : "Loading the study";
+  const words = text.failed ? t("Loading the study. Some images failed.") : t("Loading the study");
   return { ...text, text: words, title: [text.text, text.title].filter(Boolean).join("\n"), share };
 }
 
@@ -112,8 +112,8 @@ class LoadStatus {
   }
 
   _spoken(text) {
-    if (!text) return this._said ? { key: "done", words: "The study is loaded" } : null;
-    if (text.kind === "loading") return text.failed ? { key: "loading, failed", words: "Loading the study. Some images failed." } : { key: "loading", words: "Loading the study" };
+    if (!text) return this._said ? { key: "done", words: t("The study is loaded") } : null;
+    if (text.kind === "loading") return text.failed ? { key: "loading, failed", words: t("Loading the study. Some images failed.") } : { key: "loading", words: t("Loading the study") };
     return { key: text.kind, words: text.text };
   }
 

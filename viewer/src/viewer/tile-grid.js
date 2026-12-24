@@ -22,6 +22,7 @@
   else root.DVTileGrid = api;
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
+  const { t } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
 
   const GRIDS = Object.freeze({
     "1x1": Object.freeze([1, 1]),
@@ -90,8 +91,14 @@
   function rangeLabel(first, count, grid, noun = "Images") {
     const start = clampFirst(first, count, grid);
     const shown = Math.min(perPage(grid), count - start);
-    if (shown <= 1) return `${noun.replace(/s$/, "")} ${Math.min(count, start + 1)} / ${count}`;
-    return `${noun} ${start + 1}–${start + shown} / ${count}`;
+    // `noun` is "Images" or "Frames" (an id: the words are the language's).
+    const frames = noun === "Frames";
+    if (shown <= 1) {
+      const params = { index: Math.min(count, start + 1), count };
+      return frames ? t("Frame {index} / {count}", params) : t("Image {index} / {count}", params);
+    }
+    const params = { first: start + 1, last: start + shown, count };
+    return frames ? t("Frames {first}–{last} / {count}", params) : t("Images {first}–{last} / {count}", params);
   }
 
   function cellRects(areaWidth, areaHeight, grid, gap = 2) {

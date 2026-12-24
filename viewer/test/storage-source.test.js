@@ -1048,7 +1048,7 @@ test("which details of two studies differ, and which one doesn't say: each once 
   const open = { PatientID: "SYN-90", PatientBirthDate: "19600101", PatientName: "SYNTHETIC^ALPHA", IssuerOfPatientID: "A" };
   const all = "Patient ID, birth date, name";
   const details = (one, two, from = source) => otherDetails(from, study("1", one), study("2", two));
-  const nothing = { differs: "", unsaid: "", isNews: false };
+  const nothing = { differs: "", unsaid: "", isNews: false, isOtherIssuer: false };
   assert.deepEqual(details(open, open), nothing);
   assert.deepEqual(details(open, {}), nothing, "no header of the prior");
   assert.deepEqual(details({}, open), { ...nothing, isNews: true }, "no header of the open study: the prior's own details, and no word of a difference");
@@ -1064,7 +1064,14 @@ test("which details of two studies differ, and which one doesn't say: each once 
   assert.deepEqual(details(open, { ...open, PatientBirthDate: "" }), { ...nothing, unsaid: "birth date" });
   assert.deepEqual(details(open, { ...open, IssuerOfPatientID: "" }), nothing, "not the issuer");
   assert.deepEqual(details(open, { PatientName: "OTHER" }), { ...nothing, differs: "name", unsaid: "Patient ID, birth date" });
-  assert.deepEqual(details(open, { ...open, IssuerOfPatientID: "B" }), { ...nothing, differs: "issuer of the Patient ID" });
+  assert.deepEqual(details(open, { ...open, IssuerOfPatientID: "B" }), { ...nothing, differs: "issuer of the Patient ID", isOtherIssuer: true });
+  const { DVI18n } = globalThis;
+  DVI18n.use("es", { "issuer of the Patient ID": "emisor del ID" });
+  try {
+    assert.deepEqual(details(open, { ...open, IssuerOfPatientID: "B" }), { ...nothing, differs: "emisor del ID", isOtherIssuer: true });
+  } finally {
+    DVI18n.use(null);
+  }
   assert.deepEqual(details(open, { PatientID: "ZZ", PatientBirthDate: "1970", IssuerOfPatientID: "B" }), { ...nothing, differs: "Patient ID, birth date", unsaid: "name" });
   const hasAll = { samePatient: () => true };
   assert.deepEqual(details({}, open, hasAll), { ...nothing, differs: all }, "a source that has every header");

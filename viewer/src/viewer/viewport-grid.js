@@ -28,6 +28,8 @@
  *    (paneJoins).
  */
 (function (DV, $) {
+const { t } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
+
 class ViewportGrid {
   static PANE_COUNT_BY_LAYOUT = { "1x1": 1, "1x2": 2, "1x3": 3, "1x4": 4, "2x2": 4, "2x4": 8, "3x3": 9, "4x4": 16 };
   static MAIN_SURFACE = "main";
@@ -510,15 +512,17 @@ class ViewportGrid {
     if (!controller) return null;
     // L with one pane: nothing to link with.
     if (group === "next" && this.controllers.length < 2) {
-      if (typeof DV.setStatusText === "function") DV.setStatusText("Link groups need more than one pane");
+      if (typeof DV.setStatusText === "function") DV.setStatusText(t("Link groups need more than one pane"));
       return this.paneLink.groupOf(controller);
     }
     const next = group === "next" ? (this.paneLink.enabled ? this.paneLink.cyclePaneGroup(controller) : this.paneLink.groupOf(controller))
       : (this.paneLink.setPaneGroup(controller, group), this.paneLink.groupOf(controller));
     if (next != null && !this.paneLink.enabled) this.setLinkEnabled(true);
     else this._afterLinkMembershipChanged();
-    const where = this.controllers.length > 1 ? `Pane ${this.controllers.indexOf(controller) + 1}` : "This pane";
-    if (typeof DV.setStatusText === "function") DV.setStatusText(next ? `${where}: link group ${next}` : `${where}: not linked`);
+    const where = this.controllers.length > 1 ? t("Pane {index}", { index: this.controllers.indexOf(controller) + 1 }) : t("This pane");
+    if (typeof DV.setStatusText === "function") {
+      DV.setStatusText(next ? t("{pane}: link group {group}", { pane: where, group: next }) : t("{pane}: not linked", { pane: where }));
+    }
     return next;
   }
 
@@ -527,10 +531,10 @@ class ViewportGrid {
     if (how === "plane") {
       const planes = this.paneLink.groupByPlane();
       const names = Object.keys(planes).map((plane) => `${plane} ${planes[plane]}`);
-      if (typeof DV.setStatusText === "function") DV.setStatusText(names.length ? `Linked by plane: ${names.join(", ")}` : "Linked by plane: no pane shows a plane, all in A");
+      if (typeof DV.setStatusText === "function") DV.setStatusText(names.length ? t("Linked by plane: {groups}", { groups: names.join(", ") }) : t("Linked by plane: no pane shows a plane, all in A"));
     } else {
       this.paneLink.linkAllPanes();
-      if (typeof DV.setStatusText === "function") DV.setStatusText("Every pane linked (group A)");
+      if (typeof DV.setStatusText === "function") DV.setStatusText(t("Every pane linked (group A)"));
     }
     if (!this.paneLink.enabled) this.setLinkEnabled(true);
     else this._afterLinkMembershipChanged();
@@ -1013,7 +1017,7 @@ class ViewportGrid {
       this.setActiveIndex(paneIndex);
       this.activateSeriesInPane(paneIndex, payload.studyUid, payload.seriesIndex, viewRequestedAt).catch((error) => {
         console.error(error);
-        controller.setStatusText(error.message || "Failed to load series");
+        controller.setStatusText(error.message || t("Failed to load series"));
       });
     });
 
@@ -1183,7 +1187,7 @@ class ViewportGrid {
       const overlay = controller._fusion && controller._fusion.overlay;
       const linesOf = (entry) => this.patientLinesOf(entry && entry.metadata ? entry : null);
       const over = overlay && overlay.studyEntry !== controller.studyEntry ? linesOf(overlay.studyEntry) : [];
-      const lines = [...linesOf(controller.studyEntry), ...over.map((line, i) => (i ? line : { ...line, text: `Overlay: ${line.text}` }))];
+      const lines = [...linesOf(controller.studyEntry), ...over.map((line, i) => (i ? line : { ...line, text: t("Overlay: {line}", { line: line.text }) }))];
       const $line = controller.$root.find(".hud-patient");
       const text = ViewportGrid.paintPatient($line[0], lines);
       if (($line.attr("title") || "") !== text) $line.attr("title", text || null);
@@ -1220,7 +1224,7 @@ class ViewportGrid {
     const details = DV.otherDetails(this.source, current, { studyInstanceUID: study.studyInstanceUID, metadata });
     // A summary may say less than the study does.
     if (!study.metadata) details.unsaid = "";
-    const issuer = /issuer/.test(details.differs) ? `   Issuer: ${metadata.IssuerOfPatientID}` : "";
+    const issuer = details.isOtherIssuer ? `   ${t("Issuer: {issuer}", { issuer: metadata.IssuerOfPatientID })}` : "";
     const own = `${DV.SurfaceManager.patientLine(metadata, (date) => DVDateFormat.format(date))}${issuer}`;
     return [...(details.differs || details.isNews ? [{ kind: "own", text: own }] : []), ...DV.detailLines(details)];
   }
@@ -1230,10 +1234,10 @@ class ViewportGrid {
   // usable date of its own.
   static priorLabel(yyyymmdd, currentYyyymmdd) {
     const d = String(yyyymmdd || "");
-    if (!/^\d{8}$/.test(d)) return "OTHER STUDY";
+    if (!/^\d{8}$/.test(d)) return t("OTHER STUDY");
     const date = DVDateFormat.format(d);
     const cur = String(currentYyyymmdd || "");
-    return /^\d{8}$/.test(cur) && d < cur ? `PRIOR ${date}` : date;
+    return /^\d{8}$/.test(cur) && d < cur ? t("PRIOR {date}", { date }) : date;
   }
 
   // Called whenever a pane's series/instance selection changes (not on every playback frame or
@@ -1408,7 +1412,7 @@ class ViewportGrid {
     const main = (controller.surfaceId || ViewportGrid.MAIN_SURFACE) === ViewportGrid.MAIN_SURFACE;
     const lost = !main && (!this.studyGuard || !this.surfaces.has(controller.surfaceId));
     let refusal = this.studyGuard ? this.studyGuard(entry) : "";
-    if (lost) refusal = "Not shown: this window is not the viewer's any more";
+    if (lost) refusal = t("Not shown: this window is not the viewer's any more");
     if (refusal) throw Object.assign(new Error(refusal), { refused: true, studyEntry: entry });
   }
 

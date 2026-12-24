@@ -57,6 +57,7 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
   const DV = (globalThis.DV = globalThis.DV || {});
+  const { t } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
 
   const GAP_PX = 2;
   const GAP_COLOUR = [40, 40, 40];
@@ -412,7 +413,7 @@
         const number = frames ? position.frameIndex + 1 : position.imageIndex + 1;
         visible.add(key);
         const error = this._errors.get(key);
-        const what = `${frames ? "Frame" : "Image"} ${number}`;
+        const what = frames ? t("Frame {number}", { number }) : t("Image {number}", { number });
         const missing = this._missing(what, instance, position.frameIndex);
         quads.push(fill(error || (missing && missing.failed) ? ERROR_COLOUR : CELL_COLOUR));
         labels.push({ key, rect, text: String(number), error: error || null, missing, what });
@@ -425,7 +426,7 @@
         const own = this._held(this._cacheKey(requestKey));
         let entry = own;
         if (!own) {
-          const item = { key: requestKey, cell: key, instance, frameIndex: position.frameIndex, what, how };
+          const item = { key: requestKey, cell: key, instance, frameIndex: position.frameIndex, what, name: `${frames ? "Frame" : "Image"} ${number}`, how }; // name: for the console
           // A re-render for a new window: the cell keeps its last render meanwhile, and asks only once the window has
           // stopped changing (a W/L drag asks once at its end, not on every move).
           const previous = how.render ? this._held(this._rendered.get(key)) : null;
@@ -473,7 +474,7 @@
         }
         for (const label of labels) {
           if (label.error || label.missing || this._shownImages.has(label.key)) continue;
-          label.missing = { text: `${label.what} can't be drawn at the moment: the graphics processor was reset`, failed: false };
+          label.missing = { text: t("{what} can't be drawn at the moment: the graphics processor was reset", { what: label.what }), failed: false };
         }
       }
       this._syncLabels(labels);
@@ -517,7 +518,7 @@
         el.style.left = `${label.rect.x + label.rect.w}px`;
         el.style.top = `${label.rect.y}px`;
         el.classList.toggle("tile-label-error", !!(label.error || (label.missing && label.missing.failed)));
-        el.title = label.missing ? label.missing.text : label.error ? `${label.what} could not be shown: ${label.error}` : label.what;
+        el.title = label.missing ? label.missing.text : label.error ? t("{what} could not be shown: {reason}", { what: label.what, reason: label.error }) : label.what;
       });
     }
 
@@ -651,15 +652,15 @@
       if (!this.active) return;
       // A study that changes while it is open says itself what is wrong with the image; the cell shows that.
       if (this._missing(item.what, item.instance, item.frameIndex)) {
-        console.warn(`[tile-mode] ${item.what} could not be shown`, error);
+        console.warn(`[tile-mode] ${item.name} could not be shown`, error);
         this.render();
         return;
       }
       const message = (error && error.message) || String(error || "failed");
       this._errors.set(item.cell, message);
-      console.warn(`[tile-mode] ${item.what} could not be shown`, error);
+      console.warn(`[tile-mode] ${item.name} could not be shown`, error);
       this._statusCell = item.cell; // the cell whose failure the status bar names (owned by this tile mode)
-      if (typeof DV.setStatusText === "function") DV.setStatusText(`${item.what} could not be shown: ${message}`, this);
+      if (typeof DV.setStatusText === "function") DV.setStatusText(t("{what} could not be shown: {reason}", { what: item.what, reason: message }), this);
       this.render();
     }
 

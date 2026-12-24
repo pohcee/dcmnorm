@@ -7,6 +7,7 @@
 //                                             vendored package only what is loaded, and its licence texts
 //   dist/package/classic/                     the viewer without ES modules or fetch, for a page opened from disk: one
 //                                             script and one stylesheet to start from, two scripts that it loads itself
+//                                             and the catalog of each language (messages/), loaded only for that one
 //   dist/package/{package.json,README.md,LICENSE,NOTICE,licenses/}
 //
 // The same sources give the same files, byte for byte (the same Node version too, for classic/dcmnorm-wasm.js and pdf.js: zlib).
@@ -176,6 +177,8 @@ const CLASSIC_EDITS = [
     "startWorker",
   ],
   [`${WASM}/dcmnorm_wasm.js`, "new URL('dcmnorm_wasm_bg.wasm', import.meta.url)", "null"],
+  // The catalogs of the languages are in classic/messages/, or where the script's data-messages says.
+  ["src/shell/language.js", "new URL(file, import.meta.url).href", "dvClassic.messagesOf(file)"],
 ];
 const WORKERS = {
   "decode-worker": "src/core/decode/decode-worker.js",
@@ -239,6 +242,13 @@ const dvScript = document.currentScript;
 const dvClassic = {
   // A file of the viewer's: the one that the page names in the script's data-<part>, else \`name\`; from where the script is.
   addressOf: (part, name) => new URL(dvScript.dataset[part] || name, dvScript.src || document.baseURI).href,
+  // A language's catalog, "../messages/<tag>.js" from src/shell/language.js: in the folder data-messages names, else in
+  // messages/ beside the script.
+  messagesOf: (file) => {
+    const name = file.split("/").pop();
+    const folder = dvScript.dataset.messages;
+    return new URL((folder ? folder.replace(/\\/?$/, "/") : "messages/") + name, dvScript.src || document.baseURI).href;
+  },
   urls: {},
   logo: ${JSON.stringify(logo)},
   workers: ${JSON.stringify(workers)},
@@ -269,7 +279,13 @@ files: ${JSON.stringify(pdfFiles)},
     (all, ref) => `url(${dataUrl("font/woff2", resolveRef("src/shell/viewer.css", ref))})`,
   );
   const wasm = packed(`${WASM}/dcmnorm_wasm_bg.wasm`);
+  const catalogs = Object.fromEntries(
+    readdirSync(join(root, "src/messages"))
+      .filter((name) => name.endsWith(".js"))
+      .map((name) => [`messages/${name}`, readFileSync(join(root, "src/messages", name), "utf8")]),
+  );
   return {
+    ...catalogs,
     "dcmnorm-viewer.js": main,
     "dcmnorm-viewer.css": css,
     "dcmnorm-wasm.js": `${licence}globalThis.DV.classicParts["dcmnorm-wasm"] = "${wasm}";\n`,

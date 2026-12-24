@@ -67,7 +67,7 @@ export const FAULTS = {
   "its prepared frames differ from the images by one grey level": {
     fails: [4],
     error: /looks the same, prepared and not|gave other bytes than were prepared/, // the second where the store was slow
-    contract: /bytes are whole/,
+    contract: /bytes are whole|draw identical pixels/, // as the error
     break_(host) {
       const { prepare } = host;
       const brighter = (a) => ({ ...a, bytes: new Uint8Array(a.bytes).map((b, i) => (i % 2 ? b : b ^ 1)).buffer });

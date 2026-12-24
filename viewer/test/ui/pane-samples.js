@@ -106,9 +106,10 @@ function paneChurn(samples, { window = "host", until = Infinity, lineFrom = line
   return [...new Set(out)];
 }
 
-// How long after a pane is there its line is whole, at a CPU `rate` times slower (and DV_UITEST_CPU_THROTTLE's): a slower
+// How long after a pane is there its line is whole (400 ms until it begins, 300 ms to come, from the first frame that is drawn
+// of it, and a busy machine draws that one late), at a CPU `rate` times slower (and DV_UITEST_CPU_THROTTLE's): a slower
 // CPU draws the line's first frames later.
-const lineAfter = (rate = 1) => 750 * Math.min(2, Math.max(rate, Number(process.env.DV_UITEST_CPU_THROTTLE) || 1));
+const lineAfter = (rate = 1) => 1000 * Math.min(2, Math.max(rate, Number(process.env.DV_UITEST_CPU_THROTTLE) || 1));
 
 // The samples, short, for a message.
 const shortly = (samples, window = "host") => {

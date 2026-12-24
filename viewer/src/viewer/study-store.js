@@ -15,6 +15,10 @@
  * what's being looked at changes.
  */
 (function (DV, $, isModule) {
+// Without DVI18n or require (a bare script context): English.
+const { t } = typeof DVI18n !== "undefined" ? DVI18n : typeof require === "function" ? require("./i18n.js") : {
+  t: (text, p) => text.replace(/\{(\w+)\}/g, (all, k) => (p && Object.hasOwn(p, k) ? String(p[k]) : all)),
+};
 
 // ---- Pure DICOM/series classification helpers (shared with the rest of the viewer) ----
 
@@ -447,13 +451,13 @@ function splitIntoVirtualSeries(instances) {
     const labels = splitViews
       ? numberRepeatedLabels(multiframes.map((inst) => {
         const view = getImageViewLabel(inst);
-        return view && viewGroups.has(view) ? `${view} Clip` : view;
-      }), "Clip")
-      : multiframes.map((inst, n) => `Clip ${n + 1}`);
+        return view && viewGroups.has(view) ? t("{view} Clip", { view }) : view;
+      }), (number) => t("Clip {number}", { number }))
+      : multiframes.map((inst, n) => t("Clip {number}", { number: n + 1 }));
     multiframes.forEach((inst, n) => parts.push({ instances: [inst], kind: "multiframe", label: labels[n] }));
   }
   if (splitKos) {
-    const labels = numberRepeatedLabels(keyObjects.map((inst) => inst.kosTitle || null), "Key Objects");
+    const labels = numberRepeatedLabels(keyObjects.map((inst) => inst.kosTitle || null), (number) => t("Key Objects {number}", { number }));
     keyObjects.forEach((inst, n) => parts.push({ instances: [inst], kind: "kos", label: labels[n] }));
   }
   if (splitPr) {
@@ -467,7 +471,7 @@ function splitIntoVirtualSeries(instances) {
     });
   }
   if (splitPdfs) {
-    pdfs.forEach((inst, n) => parts.push({ instances: [inst], kind: "pdf", label: `PDF ${n + 1}` }));
+    pdfs.forEach((inst, n) => parts.push({ instances: [inst], kind: "pdf", label: t("PDF {number}", { number: n + 1 }) }));
   }
   return parts;
 }
@@ -493,10 +497,10 @@ function groupPresentationStateRecords(prRecords) {
   return [...groups.values()];
 }
 
-// labels[i] or `${fallback} ${i + 1}` when missing; a label used more than once is numbered
+// labels[i] or fallback(i + 1) ("Clip 2") when missing; a label used more than once is numbered
 // within its own repeats ("Of Interest 1", "Of Interest 2").
 function numberRepeatedLabels(labels, fallback) {
-  const filled = labels.map((label, n) => label || `${fallback} ${n + 1}`);
+  const filled = labels.map((label, n) => label || fallback(n + 1));
   const totals = new Map();
   filled.forEach((label) => totals.set(label, (totals.get(label) || 0) + 1));
   const seen = new Map();
@@ -514,7 +518,7 @@ function numberRepeatedLabels(labels, fallback) {
 function labelPresentationStateGroups(groups) {
   const base = groups.map((group, n) => {
     const info = group.instances[0].prGroup || {};
-    return info.label || `Presentation State ${n + 1}`;
+    return info.label || t("Presentation State {number}", { number: n + 1 });
   });
   const counts = new Map();
   base.forEach((label) => counts.set(label, (counts.get(label) || 0) + 1));
@@ -524,24 +528,30 @@ function labelPresentationStateGroups(groups) {
     const detail = [info.creator, info.time].filter(Boolean).join(", ");
     return detail ? `${label} (${detail})` : label;
   });
-  return numberRepeatedLabels(detailed, "Presentation State");
+  return numberRepeatedLabels(detailed, (number) => t("Presentation State {number}", { number }));
 }
 
-const VIRTUAL_PART_KIND_LABELS = { sr: "SR", kos: "Key Objects", pr: "Presentation State", other: "Other" };
+// The label of a remainder part of one kind, in the viewer's language.
+function virtualPartKindLabel(kind) {
+  if (kind === "sr") return "SR";
+  if (kind === "kos") return t("Key Objects");
+  if (kind === "pr") return t("Presentation State");
+  return t("Other");
+}
 
 // Kind + label of a split series' remainder part (never holds a PDF: the PDF rule took them all).
 function describeRemainderPart(instances) {
   const kinds = new Set(instances.map((inst) => inst.kind));
   if (kinds.size === 1 && kinds.has("image")) {
     // Only reachable via the PDF rule (e.g. one clip + a PDF): the lone clip stays here.
-    if (instances.length === 1 && getFrameCountForInstance(instances[0]) > 1) return { kind: "multiframe", label: "Clip" };
-    return { kind: "images", label: "Images" };
+    if (instances.length === 1 && getFrameCountForInstance(instances[0]) > 1) return { kind: "multiframe", label: t("Clip") };
+    return { kind: "images", label: t("Images") };
   }
   // Only reachable via the KOS rule: the IOCM rejection notes it left behind.
   if (kinds.size === 1 && kinds.has("kos") && instances.every((inst) => inst.rejectionNote)) {
-    return { kind: "mixed", label: "Rejection Note" };
+    return { kind: "mixed", label: t("Rejection Note") };
   }
-  const label = kinds.size === 1 ? (VIRTUAL_PART_KIND_LABELS[[...kinds][0]] || "Other") : "Other";
+  const label = kinds.size === 1 ? virtualPartKindLabel([...kinds][0]) : t("Other");
   return { kind: "mixed", label };
 }
 
@@ -797,7 +807,7 @@ function buildSeriesList(metadata) {
   const superseded = supersededSopUids(metadata);
   const seriesLabelByUid = new Map();
   (metadata.series || []).forEach((series, sIndex) => {
-    if (series.SeriesInstanceUID) seriesLabelByUid.set(series.SeriesInstanceUID, series.SeriesDescription || `Series ${series.SeriesNumber || sIndex + 1}`);
+    if (series.SeriesInstanceUID) seriesLabelByUid.set(series.SeriesInstanceUID, series.SeriesDescription || t("Series {number}", { number: series.SeriesNumber || sIndex + 1 }));
   });
   (metadata.series || []).forEach((series, sIndex) => {
     const shown = (series.instances || []).filter((inst) => !!inst.SOPInstanceUID && !superseded.has(inst.SOPInstanceUID));
@@ -870,7 +880,7 @@ function getSeriesDisplayLabel(seriesInfo) {
   // ("Of Interest", "BONE"): "Series 503 · BONE" only adds a number nobody reads by. The
   // thumbnail's KO/PR badge already says what it is.
   if (virtual && virtual.label && !seriesInfo.seriesDescription && (virtual.kind === "kos" || virtual.kind === "pr")) return virtual.label;
-  const base = seriesInfo.seriesDescription || `Series ${seriesInfo.seriesNumber}`;
+  const base = seriesInfo.seriesDescription || t("Series {number}", { number: seriesInfo.seriesNumber });
   return virtual && virtual.label ? `${base} · ${virtual.label}` : base;
 }
 
@@ -1256,12 +1266,12 @@ function tryResolvePresentationStateGroup(prInstances, seriesInfo, entry) {
   const contributing = findContributingSeriesForReferences(entry, plan.referencedSopSet);
   const labelParts = [];
   contributing.forEach(({ index }) => {
-    const desc = entry.seriesList[index].seriesDescription || `Series ${entry.seriesList[index].seriesNumber}`;
+    const desc = entry.seriesList[index].seriesDescription || t("Series {number}", { number: entry.seriesList[index].seriesNumber });
     if (!labelParts.includes(desc)) labelParts.push(desc);
   });
   const label = labelParts.length > 0
     ? labelParts.join(" + ")
-    : (seriesInfo.seriesDescription || `Series ${seriesInfo.seriesNumber}`);
+    : (seriesInfo.seriesDescription || t("Series {number}", { number: seriesInfo.seriesNumber }));
   const firstEntry = plan.perImage.get(firstImage.sopInstanceUID);
   const hasOwnWindow = firstEntry && firstEntry.windowCenter != null;
 
@@ -1636,7 +1646,7 @@ function collectKeyImageReferences(entry) {
       const kosMetadata = findInstanceMetadataInStudy(entry.metadata, null, kos.sopInstanceUID);
       if (!kosMetadata) continue;
       const concept = Array.isArray(kosMetadata.ConceptNameCodeSequence) ? kosMetadata.ConceptNameCodeSequence[0] : null;
-      const title = (concept && concept.CodeMeaning) || "Key images";
+      const title = (concept && concept.CodeMeaning) || t("Key images");
       const refs = [];
       collectSrImageReferences(kosMetadata.ContentSequence, refs);
       for (const { sopInstanceUID, frameIndex } of refs) {
@@ -2167,7 +2177,7 @@ class StudyStore {
         // A header may have been corrected.
         Object.assign(kept, {
           seriesIndex, label: getSeriesDisplayLabel(seriesInfo), seriesNumber: seriesInfo.seriesNumber || seriesIndex + 1,
-          seriesModality: String(seriesInfo.modality || "N/A").trim() || "N/A",
+          seriesModality: String(seriesInfo.modality || "").trim() || t("N/A"),
         });
         kept.instances.forEach((state) => { state.seriesIndex = seriesIndex; });
         seriesOrder.push(kept);
@@ -2185,7 +2195,7 @@ class StudyStore {
         id: seriesInfo.id,
         label: getSeriesDisplayLabel(seriesInfo),
         seriesNumber: seriesInfo.seriesNumber || seriesIndex + 1,
-        seriesModality: String(seriesInfo.modality || "N/A").trim() || "N/A",
+        seriesModality: String(seriesInfo.modality || "").trim() || t("N/A"),
         // ViewerMetrics leaves FOR PROCESSING series out of the study milestones.
         presentationIntent: seriesInfo.presentationIntent || null,
         thumbnailState: thumbnailTrackable ? {

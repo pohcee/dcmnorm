@@ -14,6 +14,7 @@
  *   DV.shownInstances(controller)                  -> [{entry, instance}] that the pane draws its picture of
  */
 (function (DV) {
+  const { t } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
   const WAIT_MS = 5000;
   const watched = new Set(); // {sops: Set, isReplaced}
 
@@ -80,10 +81,10 @@
           isLate = !!(await Promise.race([reading.done.then(() => false), late]));
         }
         clearTimeout(timer);
-        if (one.isReplaced) return "the image was replaced or withdrawn meanwhile";
-        if (reading && reading.isUntold) return "the storage told of a change in this study and hasn't said yet what changed. Try again in a moment";
-        if (reading && reading.isKnown) return "the image's details are being read again";
-        return headersOf(shown).some((now, i) => isCorrected(before[i], now)) ? "the image's details were corrected meanwhile" : "";
+        if (one.isReplaced) return t("the image was replaced or withdrawn meanwhile");
+        if (reading && reading.isUntold) return t("the storage told of a change in this study and hasn't said yet what changed. Try again in a moment");
+        if (reading && reading.isKnown) return t("the image's details are being read again");
+        return headersOf(shown).some((now, i) => isCorrected(before[i], now)) ? t("the image's details were corrected meanwhile") : "";
       },
       end: () => watched.delete(one),
     };

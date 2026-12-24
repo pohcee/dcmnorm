@@ -35,6 +35,9 @@
   else root.DVDisplayGeometry = factory(null, root);
 })(typeof globalThis !== "undefined" ? globalThis : this, function (MeasurementsModule, root) {
   "use strict";
+  // The viewer's i18n.js; a test that runs this file by itself has none: English.
+  const { t: tr } = typeof DVI18n !== "undefined" ? DVI18n
+    : typeof require === "function" ? require("./i18n.js") : { t: (s, p) => (p ? s.replace(/\{(\w+)\}/g, (a, k) => (k in p ? String(p[k]) : a)) : s) };
 
   const Measurements = () => MeasurementsModule || (root && root.DVMeasurements) || null;
 
@@ -242,6 +245,19 @@
 
   const NOMINAL_MM_PER_CSS_PX = 25.4 / 96;
   const IDENTITY = Object.freeze({ rotation: 0, flipH: false, flipV: false });
+
+  // A note of computeView's as the HUD shows it: the notes themselves stay English, code compares them.
+  function noteText(note) {
+    switch (note) {
+      case "orientation unknown": return tr("orientation unknown");
+      case "no physical size": return tr("no physical size");
+      case "spot/magnification view: not in group": return tr("spot/magnification view: not in group");
+      case "no group scale": return tr("no group scale");
+      case "uncalibrated": return tr("uncalibrated");
+    }
+    const align = /^align (.+): not in the image plane$/.exec(String(note));
+    return align ? tr("align {side}: not in the image plane", { side: align[1] }) : note;
+  }
 
   // The orientation part of a rule: {transform, stored, notes}.
   function resolveOrientation(metadata, frameIndex, rule) {
@@ -481,6 +497,7 @@
     physicalSize,
     fitBox,
     computeView,
+    noteText,
     groupScale,
     tissueBoundingBox,
     scaleBox,

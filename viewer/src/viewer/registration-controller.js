@@ -72,10 +72,11 @@
  * Plain global (classic script) like pane-link-controller.js; module.exports under node for tests.
  */
 (function (DV, $) {
+// The viewer's i18n.js; a test that runs this file by itself has none: English.
+const { t } = typeof DVI18n !== "undefined" ? DVI18n
+  : typeof require === "function" ? require("./i18n.js") : { t: (s, p) => (p ? s.replace(/\{(\w+)\}/g, (a, k) => (k in p ? String(p[k]) : a)) : s) };
 
 const FR_AUTO_MIN_CONFIDENCE = 0.3;
-const FR_SOURCE_LABELS = Object.freeze({ "dicom-reg": "DICOM REG", manual: "manual", rigid: "rigid", captured: "captured", auto: "auto" });
-const FR_OWN_REG_LABEL = "saved REG";
 // Why a pair wasn't registered automatically, by the error's code.
 const FR_FAILURE_NOTES = Object.freeze({
   LOW_CONFIDENCE: "no confident automatic match",
@@ -90,7 +91,48 @@ const FR_FAILURE_NOTES = Object.freeze({
 });
 
 // Those that the line itself says: the reader can do something about them.
+const FR_AUTO_UNAVAILABLE = "automatic registration unavailable";
+
 const FR_SAID_NOTES = Object.freeze(new Set([FR_FAILURE_NOTES.OTHER_SIDE, FR_FAILURE_NOTES.PATIENT, FR_FAILURE_NOTES.REGISTRATION_SIDE_UNKNOWN]));
+
+// The words of the ids above, where they are shown: the ids themselves are stored (an edge's quality) and compared.
+function frSourceText(source) {
+  switch (source) {
+    case "dicom-reg": return t("DICOM REG");
+    case "manual": return t("manual");
+    case "rigid": return t("rigid");
+    case "captured": return t("captured");
+    case "auto": return t("auto");
+    default: return source;
+  }
+}
+
+// A note: one of FR_FAILURE_NOTES (or "automatic registration unavailable"), else the source's own words, as they are.
+function frNoteText(note) {
+  switch (note) {
+    case FR_FAILURE_NOTES.LOW_CONFIDENCE: return t("no confident automatic match");
+    case FR_FAILURE_NOTES.SINGLE_IMAGE: return t("single image");
+    case FR_FAILURE_NOTES.REGISTRATION_TOO_FEW_SLICES: return t("too few slices");
+    case FR_FAILURE_NOTES.REGISTRATION_NO_OVERLAP: return t("no overlap found");
+    case FR_FAILURE_NOTES.REGISTRATION_TIMEOUT: return t("took too long");
+    case FR_FAILURE_NOTES.REGISTRATION_SIDE_UNKNOWN: return t("the files don't say which side");
+    case FR_FAILURE_NOTES.DV_REGISTRATION_MEMORY: return t("series too large");
+    case FR_FAILURE_NOTES.OTHER_SIDE: return t("other side");
+    case FR_FAILURE_NOTES.PATIENT: return t("patient not confirmed");
+    case FR_AUTO_UNAVAILABLE: return t("automatic registration unavailable");
+    default: return note;
+  }
+}
+
+// A rigid result's quality label ("good" | "fair" | "poor"), as it is shown.
+function frQualityText(label) {
+  switch (label) {
+    case "good": return t("good");
+    case "fair": return t("fair");
+    case "poor": return t("poor");
+    default: return label;
+  }
+}
 
 // What stands in a Patient ID for "nobody knows": two studies that share one needn't be one patient's.
 const FR_NO_ID = Object.freeze(new Set(["UNKNOWN", "UNKN", "UNK", "NOTKNOWN", "UNIDENTIFIED", "UNSPECIFIED", "UNDEFINED", "NONE", "NULL", "NIL", "NO", "NOT", "NA", "NOID",
@@ -397,7 +439,7 @@ class PaneRegistration {
     if (!run) return;
     this._rigidRun = null;
     if (this.status.get(run.pairKey) && this.status.get(run.pairKey).kind === "rigid") this.status.delete(run.pairKey);
-    this.setStatus("Rigid registration stopped.");
+    this.setStatus(t("Rigid registration stopped."));
     this._drop(run);
   }
 
@@ -527,7 +569,7 @@ class PaneRegistration {
       const [m, f] = [movingKey, fixedKey].map((key) => panes.find((p) => p.key === key && p.basis));
       if (m && f) this._capture(m, f, { note: FR_FAILURE_NOTES.PATIENT, unconfirmed: true });
       this.status.set(pairKey, { state: "failed", kind: "auto", note: FR_FAILURE_NOTES.PATIENT, told: m && f ? this._told(f, m) : null });
-      this.setStatus("The patient of the prior or the current study was corrected since they were registered automatically: the registration is taken back. Registration > Register automatically, or Adjust registration, aligns them again.");
+      this.setStatus(t("The patient of the prior or the current study was corrected since they were registered automatically: the registration is taken back. Registration > Register automatically, or Adjust registration, aligns them again."));
     });
   }
 
@@ -537,7 +579,7 @@ class PaneRegistration {
     const asked = this.preview && this.preview.asked;
     if (!asked || asked.content == null || this._contentOf(asked.pair) === asked.content) return false;
     this.rejectRigid({ quiet: true });
-    this.setStatus("The images of the prior or the current series changed since the rigid registration was made: its result is not kept. Registration > Rigid registration runs it again.");
+    this.setStatus(t("The images of the prior or the current series changed since the rigid registration was made: its result is not kept. Registration > Rigid registration runs it again."));
     return true;
   }
 
@@ -870,20 +912,19 @@ class PaneRegistration {
     }).catch((error) => {
       if (this._autoRuns.get(pairKey) !== run) return; // dropped
       // Fallback: capture on link, UNCONFIRMED: the HUD and the status bar say how to align it.
-      const note = FR_FAILURE_NOTES[error && error.code] || "automatic registration unavailable";
+      const note = FR_FAILURE_NOTES[error && error.code] || FR_AUTO_UNAVAILABLE;
       const why = error && typeof error.why === "string" ? error.why : null;
       const panes = this._panes();
       const m = this._pane(moving.controller, panes);
       const f = this._pane(fixed.controller, panes);
       if (m && f && m.basis && f.basis && m.key === moving.key && f.key === fixed.key && this._capture(m, f, { note, why, force, unconfirmed: true })) {
-        const said = error && error.code === "OTHER_SIDE"
-          ? "The prior and the current series state different sides of the body, so they are not registered"
+        this.setStatus(error && error.code === "OTHER_SIDE"
+          ? t("The prior and the current series state different sides of the body, so they are not registered: it is linked at the positions the panes showed, which may not be the same anatomy. Click its \"Not aligned\" line > Align by scrolling: scroll the prior to the current's anatomy, then Enter.")
           : error && error.code === "PATIENT"
-            ? "The prior and the current study aren't provably of the same patient (Patient ID and birth date), so they are not registered automatically"
+            ? t("The prior and the current study aren't provably of the same patient (Patient ID and birth date), so they are not registered automatically: it is linked at the positions the panes showed, which may not be the same anatomy. Click its \"Not aligned\" line > Align by scrolling: scroll the prior to the current's anatomy, then Enter.")
             : error && error.code === "REGISTRATION_SIDE_UNKNOWN"
-              ? "The files of the prior and the current series don't say which side of the body they show, and the images can't tell, so they are not registered automatically (Registration > Rigid registration does it on request: check the side)"
-              : "The prior could not be registered automatically";
-        this.setStatus(`${said}: it is linked at the positions the panes showed, which may not be the same anatomy. Click its "Not aligned" line > Align by scrolling: scroll the prior to the current's anatomy, then Enter.`);
+              ? t("The files of the prior and the current series don't say which side of the body they show, and the images can't tell, so they are not registered automatically (Registration > Rigid registration does it on request: check the side): it is linked at the positions the panes showed, which may not be the same anatomy. Click its \"Not aligned\" line > Align by scrolling: scroll the prior to the current's anatomy, then Enter.")
+              : t("The prior could not be registered automatically: it is linked at the positions the panes showed, which may not be the same anatomy. Click its \"Not aligned\" line > Align by scrolling: scroll the prior to the current's anatomy, then Enter."));
       }
       this.status.set(pairKey, { state: "failed", kind: "auto", note, told });
     }).finally(() => {
@@ -895,9 +936,9 @@ class PaneRegistration {
 
   // Slice centres (MPR: the plane's origin, already its centre) of two panes taken as the same anatomy.
   _capture(moving, fixed, { note = null, why = null, force = false, persist = false, unconfirmed = false } = {}) {
-    const t = DV.mprSub(this._centre(fixed.basis), this._centre(moving.basis));
+    const shift = DV.mprSub(this._centre(fixed.basis), this._centre(moving.basis));
     const quality = note || unconfirmed ? { ...(note ? { note } : {}), ...(why ? { why } : {}), ...(unconfirmed ? { unconfirmed: true } : {}) } : null;
-    const edge = { moving: moving.key, fixed: fixed.key, matrix: DV.frTranslation(t), source: "captured", type: "translation", quality };
+    const edge = { moving: moving.key, fixed: fixed.key, matrix: DV.frTranslation(shift), source: "captured", type: "translation", quality };
     const set = this.registry.setEdge(edge, { force });
     if (set && persist) this._persist(moving.key, fixed.key);
     return set;
@@ -932,7 +973,7 @@ class PaneRegistration {
         return res.body;
       }
       if (this._showTheirs(res)) return null;
-      this.setStatus(res.status === 0 ? "Could not reach the server: the registration was not saved." : "The registration could not be saved.");
+      this.setStatus(res.status === 0 ? t("Could not reach the server: the registration was not saved.") : t("The registration could not be saved."));
       return null;
     });
   }
@@ -942,7 +983,7 @@ class PaneRegistration {
     const theirs = res.status === 409 && res.body && res.body.registration;
     if (!theirs) return false;
     this._adoptRecord(theirs, { force: true });
-    this.setStatus(res.reason || "This registration was changed by another reader: theirs is shown.");
+    this.setStatus(res.reason || t("This registration was changed by another reader: theirs is shown."));
     return true;
   }
 
@@ -977,33 +1018,33 @@ class PaneRegistration {
     const busy = !!(pair && this.status.get(pair.pairKey) && this.status.get(pair.pairKey).state === "pending");
     const adjustingHere = !!(this.adjusting && this.adjusting.controller === controller);
     const unconfirmed = frIsUnconfirmed(edge);
-    const adjustItem = { id: "adjust", label: adjustingHere ? "Keep adjustment (Enter)" : unconfirmed ? "Align by scrolling (scroll this pane to the same anatomy)…" : "Adjust registration…", disabled: !pair };
+    const adjustItem = { id: "adjust", label: adjustingHere ? t("Keep adjustment (Enter)") : unconfirmed ? t("Align by scrolling (scroll this pane to the same anatomy)…") : t("Adjust registration…"), disabled: !pair };
     const items = [];
     if (unconfirmed) items.push(adjustItem);
-    items.push({ id: "capture", label: "Re-sync here (these positions match)", disabled: !pair });
+    items.push({ id: "capture", label: t("Re-sync here (these positions match)"), disabled: !pair });
     if (!unconfirmed) items.push(adjustItem);
-    if (adjustingHere) items.push({ id: "cancel-adjust", label: "Cancel adjustment (Esc)", disabled: false });
+    if (adjustingHere) items.push({ id: "cancel-adjust", label: t("Cancel adjustment (Esc)"), disabled: false });
     // A source without `register` (a host's storage) registers nothing: Adjust and Re-sync are what is left.
     const registers = this._sourceCan("register");
-    items.push({ id: "auto", label: "Register automatically", disabled: !pair || busy || !registers || !this._samePatient(pair.fixed, pair.moving) });
-    items.push({ id: "rigid", label: "Rigid registration (6-DOF)", disabled: !pair || busy || !registers });
+    items.push({ id: "auto", label: t("Register automatically"), disabled: !pair || busy || !registers || !this._samePatient(pair.fixed, pair.moving) });
+    items.push({ id: "rigid", label: t("Rigid registration (6-DOF)"), disabled: !pair || busy || !registers });
     if (isPreview) {
       const concern = this._previewConcern();
-      const against = [...(this.preview.label === "poor" ? ["not recommended"] : []), ...this._previewNotes(concern)];
+      const against = [...(this.preview.label === "poor" ? [t("not recommended")] : []), ...this._previewNotes(concern).map(frNoteText)];
       const refused = concern === FR_FAILURE_NOTES.OTHER_SIDE;
       const anyway = this.preview.label === "poor" || concern;
-      items.push({ id: "accept", label: anyway ? `Accept anyway (${against.join(", ")})` : "Accept rigid result (Enter)", disabled: refused });
-      items.push({ id: "reject", label: "Reject rigid result (Esc)", disabled: false });
+      items.push({ id: "accept", label: anyway ? t("Accept anyway ({reasons})", { reasons: against.join(", ") }) : t("Accept rigid result (Enter)"), disabled: refused });
+      items.push({ id: "reject", label: t("Reject rigid result (Esc)"), disabled: false });
     }
-    items.push({ id: "match-plane", label: "Match plane (MPR)", disabled: !pair || !found || !(typeof DV.MprController === "undefined" || DV.MprController.isMprAvailable(controller.selectedSeries, (series, sop) => controller.findInstanceMetadataBySop(series, sop))) });
+    items.push({ id: "match-plane", label: t("Match plane (MPR)"), disabled: !pair || !found || !(typeof DV.MprController === "undefined" || DV.MprController.isMprAvailable(controller.selectedSeries, (series, sop) => controller.findInstanceMetadataBySop(series, sop))) });
     const own = this._isOwn(edge);
     const storing = !!(pair && this._storing.has(pair.pairKey));
-    items.push({ id: "reset", label: "Reset registration", disabled: !edge || (edge.source === "dicom-reg" && !own) });
+    items.push({ id: "reset", label: t("Reset registration"), disabled: !edge || (edge.source === "dicom-reg" && !own) });
     if (this.canStoreToStudy) {
-      items.push({ id: "save", label: own ? "Registration saved to study" : "Save registration to study", disabled: !edge || edge.source === "dicom-reg" || edge.provisional || unconfirmed || storing });
+      items.push({ id: "save", label: own ? t("Registration saved to study") : t("Save registration to study"), disabled: !edge || edge.source === "dicom-reg" || edge.provisional || unconfirmed || storing });
     }
     items.push({ separator: true });
-    items.push({ id: "scanner", label: "Use scanner coordinates", checkable: true, checked: !!this.registry.useScannerCoordinates, disabled: false });
+    items.push({ id: "scanner", label: t("Use scanner coordinates"), checkable: true, checked: !!this.registry.useScannerCoordinates, disabled: false });
     return { items };
   }
 
@@ -1034,11 +1075,11 @@ class PaneRegistration {
     }
     if (id === "save") return this.saveToStudy(controller);
     if ((id === "auto" || id === "rigid") && !this._sourceCan("register")) {
-      this.setStatus("These studies can't be registered here. Use Adjust registration, or Re-sync here.");
+      this.setStatus(t("These studies can't be registered here. Use Adjust registration, or Re-sync here."));
       return null;
     }
     if (id === "auto" && !this._samePatient(pair.fixed, pair.moving)) {
-      this.setStatus("The two studies aren't provably of the same patient (Patient ID and birth date): nothing registers them automatically. Use Rigid registration or Adjust registration.");
+      this.setStatus(t("The two studies aren't provably of the same patient (Patient ID and birth date): nothing registers them automatically. Use Rigid registration or Adjust registration."));
       return null;
     }
     this._endInteraction();
@@ -1048,7 +1089,7 @@ class PaneRegistration {
       const p = this._pairFor(controller, fresh);
       if (!p) return null;
       if (this._capture(p.moving, p.fixed, { force: true, persist: true })) this._markEdited(p.moving.key, this._readingPane(fresh).key);
-      this.setStatus("Registration captured: these positions are taken as the same anatomy.");
+      this.setStatus(t("Registration captured: these positions are taken as the same anatomy."));
       return null;
     }
     if (id === "auto") {
@@ -1080,7 +1121,7 @@ class PaneRegistration {
     if (!this.registry.getEdge(pair.moving.key, readingKey)) this._capture(pair.moving, pair.fixed, { force: true, unconfirmed: true });
     const before = this.registry.getEdge(pair.moving.key, readingKey);
     this.adjusting = { controller, movingKey: pair.moving.key, fixedKey: readingKey, before: before ? { ...before.edge } : null };
-    this.setStatus("Adjust registration: scroll this pane (only this one moves) until it shows the same anatomy as the current study; arrow keys move it sideways, Shift+Up/Down up and down. Enter keeps, Esc cancels.");
+    this.setStatus(t("Adjust registration: scroll this pane (only this one moves) until it shows the same anatomy as the current study; arrow keys move it sideways, Shift+Up/Down up and down. Enter keeps, Esc cancels."));
     this._renderAll();
     return null;
   }
@@ -1130,7 +1171,7 @@ class PaneRegistration {
     const confirmed = found && frIsUnconfirmed(found.edge) ? { quality: null } : {};
     if (found) this.registry.setEdge({ ...found.edge, ...confirmed, moving: a.movingKey, fixed: a.fixedKey, matrix: found.matrix, provisional: false }, { force: true });
     this._markEdited(a.movingKey, a.fixedKey);
-    this.setStatus("Registration kept.");
+    this.setStatus(t("Registration kept."));
     return this._persist(a.movingKey, a.fixedKey).finally(() => this._renderAll());
   }
 
@@ -1139,7 +1180,7 @@ class PaneRegistration {
     if (!a) return null;
     this.adjusting = null;
     this._restore(a.movingKey, a.fixedKey, a.before);
-    if (!quiet) this.setStatus("Adjustment cancelled.");
+    if (!quiet) this.setStatus(t("Adjustment cancelled."));
     this._renderAll();
     return null;
   }
@@ -1184,7 +1225,7 @@ class PaneRegistration {
     if (!pair) return Promise.resolve(null);
     const sides = this._sides(pair.fixed, pair.moving);
     if (sides === "other") {
-      this.setStatus("Rigid registration: the two series state different sides of the body, so they are not registered. To align them all the same: Registration > Adjust registration.");
+      this.setStatus(t("Rigid registration: the two series state different sides of the body, so they are not registered. To align them all the same: Registration > Adjust registration."));
       return Promise.resolve(null);
     }
     const series = frSeriesNames(pair.fixed, pair.moving);
@@ -1197,7 +1238,7 @@ class PaneRegistration {
     this._remember(run);
     this.status.set(pair.pairKey, { state: "pending", kind: "rigid" });
     this._renderAll();
-    this.setStatus("Rigid registration running…");
+    this.setStatus(t("Rigid registration running…"));
     const asked = this.request("studies.register", {
       studyInstanceUID: pair.fixed.descriptor.studyInstanceUID,
       fixed: { studyInstanceUID: pair.fixed.descriptor.studyInstanceUID, seriesInstanceUID: pair.fixed.descriptor.seriesInstanceUID },
@@ -1231,17 +1272,19 @@ class PaneRegistration {
       this.status.set(pair.pairKey, { state: "done", kind: "rigid" });
       const fixedPane = this._bestPaneOfFrame(this._panes(), readingKey, pair.moving) || pair.fixed;
       const described = frDescribeTransform(result.matrix, fixedPane.basis ? this._centre(fixedPane.basis) : null);
-      const notes = frNotes({ note: result.qualityNote, side: result.sideNote });
+      const notes = frNotes({ note: result.qualityNote, side: result.sideNote }).map(frNoteText);
       this.setStatus(label === "poor"
-        ? `Rigid registration: poor, not recommended${notes.length ? ` (${notes.join("; ")})` : ""}: ${described}. Esc rejects it; Registration > Accept anyway keeps it. To align by hand: Registration > Adjust registration.`
-        : `Rigid registration: ${[label, ...notes].join(", ")} (${described}). Check it (Match plane shows the same oblique plane), then Enter accepts, Esc rejects.`);
+        ? (notes.length
+          ? t("Rigid registration: poor, not recommended ({notes}): {shift}. Esc rejects it; Registration > Accept anyway keeps it. To align by hand: Registration > Adjust registration.", { notes: notes.join("; "), shift: described })
+          : t("Rigid registration: poor, not recommended: {shift}. Esc rejects it; Registration > Accept anyway keeps it. To align by hand: Registration > Adjust registration.", { shift: described }))
+        : t("Rigid registration: {quality} ({shift}). Check it (Match plane shows the same oblique plane), then Enter accepts, Esc rejects.", { quality: [frQualityText(label), ...notes].join(", "), shift: described }));
     }).catch((error) => {
       if (this._rigidRun !== run) return; // superseded
       this._rigidRun = null;
       if (this.status.get(pair.pairKey) && this.status.get(pair.pairKey).kind === "rigid") this.status.set(pair.pairKey, { state: "done", kind: "rigid" });
       this.setStatus(error && error.code === "REGISTRATION_NO_OVERLAP"
-        ? "Rigid registration: the two series do not overlap."
-        : `Rigid registration failed: ${(error && error.message) || "unknown error"}`);
+        ? t("Rigid registration: the two series do not overlap.")
+        : t("Rigid registration failed: {reason}", { reason: (error && error.message) || t("unknown error") }));
     }).finally(() => this._renderAll());
   }
 
@@ -1255,10 +1298,15 @@ class PaneRegistration {
     const concern = this._previewConcern();
     const refused = concern === FR_FAILURE_NOTES.OTHER_SIDE;
     if (refused || ((preview.label === "poor" || concern) && !anyway)) {
-      const notes = this._previewNotes(concern);
+      const notes = this._previewNotes(concern).map(frNoteText);
+      const poor = preview.label === "poor";
       this.setStatus(refused
-        ? "The two series state different sides of the body now, so this rigid result can't be accepted. Esc rejects it. To align them all the same: Registration > Adjust registration."
-        : `This rigid result is ${preview.label === "poor" ? "poor and not recommended" : "not accepted with Enter"}${notes.length ? ` (${notes.join("; ")})` : ""}. Esc rejects it; Registration > Accept anyway keeps it.`);
+        ? t("The two series state different sides of the body now, so this rigid result can't be accepted. Esc rejects it. To align them all the same: Registration > Adjust registration.")
+        : notes.length
+          ? (poor ? t("This rigid result is poor and not recommended ({notes}). Esc rejects it; Registration > Accept anyway keeps it.", { notes: notes.join("; ") })
+            : t("This rigid result is not accepted with Enter ({notes}). Esc rejects it; Registration > Accept anyway keeps it.", { notes: notes.join("; ") }))
+          : poor ? t("This rigid result is poor and not recommended. Esc rejects it; Registration > Accept anyway keeps it.")
+            : t("This rigid result is not accepted with Enter. Esc rejects it; Registration > Accept anyway keeps it."));
       this._renderAll();
       return null;
     }
@@ -1266,7 +1314,7 @@ class PaneRegistration {
     const found = this.registry.getEdge(preview.movingKey, preview.fixedKey);
     if (found) this.registry.setEdge({ ...found.edge, moving: preview.movingKey, fixed: preview.fixedKey, matrix: found.matrix, provisional: false }, { force: true });
     this._markEdited(preview.movingKey, preview.fixedKey);
-    this.setStatus("Rigid registration accepted.");
+    this.setStatus(t("Rigid registration accepted."));
     return this._persist(preview.movingKey, preview.fixedKey).finally(() => this._renderAll());
   }
 
@@ -1275,7 +1323,7 @@ class PaneRegistration {
     if (!preview) return null;
     this.preview = null;
     this._restore(preview.movingKey, preview.fixedKey, preview.before);
-    this.setStatus(quiet ? "The rigid result was not kept." : "Rigid registration rejected.");
+    this.setStatus(quiet ? t("The rigid result was not kept.") : t("Rigid registration rejected."));
     this._renderAll();
     return null;
   }
@@ -1316,7 +1364,7 @@ class PaneRegistration {
     const done = record && record.id ? this.api.remove(record.id) : Promise.resolve({ status: 204 });
     return done.then((res) => {
       if (this._closed) return;
-      if (!this._showTheirs(res) && res.status !== 204 && res.status !== 404) this.setStatus("The stored registration could not be removed.");
+      if (!this._showTheirs(res) && res.status !== 204 && res.status !== 404) this.setStatus(t("The stored registration could not be removed."));
       this.status.delete(pair.pairKey);
       this.link.refreshOverlays();
     });
@@ -1369,25 +1417,25 @@ class PaneRegistration {
     } else if (res.reason) {
       this.setStatus(res.reason);
     } else if (res.status === 422) {
-      this.setStatus("This registration cannot be saved to the study: a series without a frame of reference.");
+      this.setStatus(t("This registration cannot be saved to the study: a series without a frame of reference."));
     } else if (res.status === 403) {
-      this.setStatus("You do not have permission to save to the study.");
+      this.setStatus(t("You do not have permission to save to the study."));
     } else if (!(this._sinkStore && frStudySaveStatusSeq() !== seq)) {
       // Through the sink the save controller said why during this store (a refusal, a failure with Download instead): kept.
-      this.setStatus("The registration could not be saved to the study.");
+      this.setStatus(t("The registration could not be saved to the study."));
     }
     return res;
   }
 
   // The status line after a REG was stored, by where it went.
   _storedText() {
-    if (!this._sinkStore) return "Saving the registration to the study: a REG object is on its way to the archive.";
+    if (!this._sinkStore) return t("Saving the registration to the study: a REG object is on its way to the archive.");
     const sink = frRegSink();
     const kind = sink && sink.kind;
-    if (kind === "directory") return "Registration saved to the study's folder as a DICOM REG object.";
-    if (kind === "download") return "Registration downloaded as a DICOM REG object: add it to the study folder to keep it with the study.";
-    if (frStudySaveQueued()) return "Saving the registration to the study as a DICOM REG object...";
-    return "Registration saved to the study as a DICOM REG object.";
+    if (kind === "directory") return t("Registration saved to the study's folder as a DICOM REG object.");
+    if (kind === "download") return t("Registration downloaded as a DICOM REG object: add it to the study folder to keep it with the study.");
+    if (frStudySaveQueued()) return t("Saving the registration to the study as a DICOM REG object...");
+    return t("Registration saved to the study as a DICOM REG object.");
   }
 
   // ---- For fusion ----
@@ -1441,9 +1489,10 @@ class PaneRegistration {
     const [p, reading] = [this._pane(controller, panes), this._readingPane(panes)];
     if (!hud || !reading || p.key === reading.key || this._samePatient(reading, p)) return hud;
     const { text, title, tone } = hud;
+    const patient = frNoteText(FR_FAILURE_NOTES.PATIENT);
     return {
-      text: text.includes(FR_FAILURE_NOTES.PATIENT) ? text : `${text} · ${FR_FAILURE_NOTES.PATIENT}`,
-      title: [title, "The two studies aren't provably of the same patient: that takes a Patient ID and a birth date that are the same in both and don't only stand for \"unknown\""].filter(Boolean).map((part) => part.replace(/\.$/, "")).join(". "),
+      text: text.includes(patient) ? text : `${text} · ${patient}`,
+      title: [title, t("The two studies aren't provably of the same patient: that takes a Patient ID and a birth date that are the same in both and don't only stand for \"unknown\"")].filter(Boolean).map((part) => part.replace(/\.$/, "")).join(". "),
       tone: tone === "edit" ? tone : "warn",
     };
   }
@@ -1453,79 +1502,90 @@ class PaneRegistration {
     const p = this._pane(controller, panes);
     if (!this._volumetric(p)) return null;
     const reading = this._readingPane(panes);
-    let outside = controller._linkOutOfRange ? " · outside this series" : "";
-    if (!reading || p.key === reading.key) return outside ? { text: outside.slice(3), title: "The linked position lies outside this series", tone: "warn" } : null;
+    let outside = controller._linkOutOfRange ? ` · ${t("outside this series")}` : "";
+    if (!reading || p.key === reading.key) return outside ? { text: outside.slice(3), title: t("The linked position lies outside this series"), tone: "warn" } : null;
     const differentStudy = p.descriptor.studyInstanceUID !== reading.descriptor.studyInstanceUID;
     if (this.registry.useScannerCoordinates && differentStudy) {
-      return { text: `Scanner coordinates${outside}`, title: "Linked by raw scanner coordinates: the studies are not registered (Link > Use scanner coordinates)", tone: "warn" };
+      return { text: `${t("Scanner coordinates")}${outside}`, title: t("Linked by raw scanner coordinates: the studies are not registered (Link > Use scanner coordinates)"), tone: "warn" };
     }
     const at = reading.basis ? this._centre(reading.basis) : null;
     if (this.adjusting && this.adjusting.controller === controller) {
       const found = this.registry.getEdge(this.adjusting.movingKey, this.adjusting.fixedKey);
       const described = found ? frDescribeTransform(found.matrix, at) : "Δ +0.0, +0.0, +0.0 mm";
-      return { text: `Adjust · Enter keep · Esc cancel · scroll to the same anatomy · ${described}`, title: "Scroll this pane (only this one moves) until it shows the same anatomy as the current study; the arrow keys move it sideways, Shift+Up/Down up and down (Shift+Left/Right: 5 mm). Enter keeps it (saved), Esc puts back what was there.", tone: "edit" };
+      return { text: t("Adjust · Enter keep · Esc cancel · scroll to the same anatomy · {shift}", { shift: described }), title: t("Scroll this pane (only this one moves) until it shows the same anatomy as the current study; the arrow keys move it sideways, Shift+Up/Down up and down (Shift+Left/Right: 5 mm). Enter keeps it (saved), Esc puts back what was there."), tone: "edit" };
     }
     const found = this.registry.transform(p.key, reading.key);
     const status = this.status.get(DV.frPairKey(p.key, reading.key));
-    if (status && status.state === "pending") return { text: status.kind === "rigid" ? "Registering (rigid)…" : "Registering…", title: "Registering this series to the current study", tone: "info" };
+    if (status && status.state === "pending") return { text: status.kind === "rigid" ? t("Registering (rigid)…") : t("Registering…"), title: t("Registering this series to the current study"), tone: "info" };
     if (found) {
       const edge = found.edges[0];
       const q = edge.quality || {};
       const described = frDescribeTransform(found.matrix, at);
       const unchecked = !outside && this._outsideChecked(p, reading, found, panes);
-      if (unchecked) outside = " · outside the part that was checked";
+      if (unchecked) outside = ` · ${t("outside the part that was checked")}`;
       if (this.preview && this.preview.movingKey === p.key && edge.provisional && edge.source === "rigid") {
         const poor = this.preview.label === "poor";
         const concern = this._previewConcern();
         const refused = concern === FR_FAILURE_NOTES.OTHER_SIDE;
-        const notes = frNotes(q);
+        const notes = frNotes(q).map(frNoteText);
+        const result = [frQualityText(this.preview.label), ...(notes.length ? [`(${notes.join("; ")})`] : [])].join(" ");
         return {
-          text: ["Rigid preview", poor ? "poor, not recommended" : this.preview.label, ...this._previewNotes(concern), ...(poor || concern ? [] : ["Enter accept"]), "Esc reject", described].join(" · ") + outside,
+          text: [t("Rigid preview"), poor ? t("poor, not recommended") : frQualityText(this.preview.label), ...this._previewNotes(concern).map(frNoteText), ...(poor || concern ? [] : [t("Enter accept")]), t("Esc reject"), described].join(" · ") + outside,
           title: [
-            `Rigid registration result, not kept yet: ${this.preview.label}${notes.length ? ` (${notes.join("; ")})` : ""}${q.consistent ? ", confirmed from other starts" : ""}`,
-            ...(concern ? [`The files were corrected since it was asked for: ${refused ? "the two series state different sides of the body, so it can't be accepted" : concern}`] : []),
-            refused ? "Esc rejects it; or align it by hand with Adjust registration"
-              : poor || concern ? "Not recommended: Esc rejects it; Registration > Accept anyway keeps it; or align it by hand with Adjust registration" : "Match plane shows the same oblique plane to check it. Enter accepts (saved), Esc rejects",
+            q.consistent ? t("Rigid registration result, not kept yet: {result}, confirmed from other starts", { result }) : t("Rigid registration result, not kept yet: {result}", { result }),
+            ...(concern ? [refused ? t("The files were corrected since it was asked for: the two series state different sides of the body, so it can't be accepted")
+              : t("The files were corrected since it was asked for: {note}", { note: frNoteText(concern) })] : []),
+            refused ? t("Esc rejects it; or align it by hand with Adjust registration")
+              : poor || concern ? t("Not recommended: Esc rejects it; Registration > Accept anyway keeps it; or align it by hand with Adjust registration") : t("Match plane shows the same oblique plane to check it. Enter accepts (saved), Esc rejects"),
           ].join(". "),
           tone: poor || concern || q.side ? "warn" : "edit",
         };
       }
       if (frIsUnconfirmed(edge)) {
-        const said = FR_SAID_NOTES.has(q.note) ? `${q.note} · ` : "";
-        const why = q.note === FR_FAILURE_NOTES.OTHER_SIDE ? "the two series state different sides of the body"
-          : q.note === FR_FAILURE_NOTES.REGISTRATION_SIDE_UNKNOWN ? `${q.note} of the body they show, and the images can't tell`
-            : `${q.note || "no confident match"}${q.why ? `: ${q.why}` : ""}`;
+        const said = FR_SAID_NOTES.has(q.note) ? frNoteText(q.note) : "";
+        const note = q.note ? frNoteText(q.note) : t("no confident match");
+        const why = q.note === FR_FAILURE_NOTES.OTHER_SIDE ? t("the two series state different sides of the body")
+          : q.note === FR_FAILURE_NOTES.REGISTRATION_SIDE_UNKNOWN ? t("the files don't say which side of the body they show, and the images can't tell")
+            : q.why ? `${note}: ${q.why}` : note;
+        const how = t("Not registered automatically ({why}): linked at the positions the two panes showed, which may be different anatomy. Click here > Align by scrolling: scroll this pane until it shows the same anatomy as the current study, then Enter. If they already show the same anatomy: Re-sync here.", { why });
         return {
-          text: `Not aligned · ${said}click to align${outside}`,
-          title: `Not registered automatically (${why}): linked at the positions the two panes showed, which may be different anatomy. Click here > Align by scrolling: scroll this pane until it shows the same anatomy as the current study, then Enter. If they already show the same anatomy: Re-sync here.${q.note === FR_FAILURE_NOTES.REGISTRATION_SIDE_UNKNOWN ? " Rigid registration there registers them all the same: check the side." : ""}`,
+          text: (said ? t("Not aligned · {note} · click to align", { note: said }) : t("Not aligned · click to align")) + outside,
+          title: q.note === FR_FAILURE_NOTES.REGISTRATION_SIDE_UNKNOWN ? `${how} ${t("Rigid registration there registers them all the same: check the side.")}` : how,
           tone: "warn",
         };
       }
       const own = this._isOwn(edge);
       // A kept one (the automatic one is run again, a preview goes) isn't vouched for once its images changed: the reader decides.
       const changed = found.edges.filter((e) => e.source !== "auto" && !e.provisional).map((e) => this._imagesChanged(e, p, reading)).some(Boolean);
-      const parts = [`Registered: ${own ? FR_OWN_REG_LABEL : FR_SOURCE_LABELS[edge.source] || edge.source}${edge.provisional ? " (preview)" : ""}`];
+      const source = own ? t("saved REG") : frSourceText(edge.source);
+      const parts = [edge.provisional ? t("Registered: {source} (preview)", { source }) : t("Registered: {source}", { source })];
       parts.push(described);
-      if (q.label && !changed) parts.push(q.label);
-      parts.push(...frNotes(q));
-      if (changed) parts.push("images changed since");
+      if (q.label && !changed) parts.push(frQualityText(q.label));
+      parts.push(...frNotes(q).map(frNoteText));
+      if (changed) parts.push(t("images changed since"));
       const title = [];
-      if (changed) title.push("An image of one of these series was replaced or removed since this registration was made: check it, or register them again (Registration > Rigid registration, or Adjust registration)");
-      if (own) title.push("The registration you saved to the study (a DICOM REG object). Adjusting it, Re-sync or an accepted rigid result lets you save a new one in its place");
-      else if (edge.source === "dicom-reg") title.push(`From the DICOM registration object ${edge.meta && edge.meta.label ? `"${edge.meta.label}" ` : ""}in the study${edge.meta && edge.meta.deformable ? " (deformable: only its rigid part is applied)" : ""}`);
-      else if (edge.stored && edge.meta) title.push(`Stored ${edge.source} registration by ${edge.meta.updatedBy || edge.meta.createdBy || "a reader"}${edge.meta.updatedAt ? ` on ${String(edge.meta.updatedAt).slice(0, 10)}` : ""}`);
-      else if (edge.source === "auto" && q.method === "rigid") title.push(`Automatic rigid registration (${q.label || "fair"}${q.consistent ? ", confirmed from other starts" : ""}), not stored`);
-      else if (edge.source === "auto") title.push(`Automatic estimate${q.confidence != null ? `, confidence ${Number(q.confidence).toFixed(2)}` : ""}${q.profiles ? ` (${[].concat(q.profiles).join("/")})` : ""}, not stored`);
-      else if (edge.source === "captured") title.push("Captured: these positions were taken as the same anatomy");
+      if (changed) title.push(t("An image of one of these series was replaced or removed since this registration was made: check it, or register them again (Registration > Rigid registration, or Adjust registration)"));
+      if (own) title.push(t("The registration you saved to the study (a DICOM REG object). Adjusting it, Re-sync or an accepted rigid result lets you save a new one in its place"));
+      else if (edge.source === "dicom-reg") title.push(frDicomRegText(edge.meta || {}));
+      else if (edge.stored && edge.meta) {
+        const by = { source: frSourceText(edge.source), user: edge.meta.updatedBy || edge.meta.createdBy || t("a reader") };
+        title.push(edge.meta.updatedAt ? t("Stored {source} registration by {user} on {date}", { ...by, date: String(edge.meta.updatedAt).slice(0, 10) }) : t("Stored {source} registration by {user}", by));
+      } else if (edge.source === "auto" && q.method === "rigid") {
+        const quality = frQualityText(q.label || "fair");
+        title.push(q.consistent ? t("Automatic rigid registration ({quality}, confirmed from other starts), not stored", { quality }) : t("Automatic rigid registration ({quality}), not stored", { quality }));
+      } else if (edge.source === "auto") title.push(frEstimateText(q));
+      else if (edge.source === "captured") title.push(t("Captured: these positions were taken as the same anatomy"));
       const checks = found.edges.map((e) => e.quality && e.quality.checked).filter(Boolean);
-      checks.forEach(({ series, mm }) => title.push(`Checked on ${series.join(" and ")}: both cover the same ${mm} mm`));
-      if (unchecked) title.push("This image is outside what was checked: compare it with the current one");
-      title.push("Δ: how far the prior is shifted at the current pane's level");
-      if (edge.meta && edge.meta.store && edge.meta.store.state) title.push(`Saved to study: ${edge.meta.store.state}`);
-      if (edge.provisional) title.push("Enter accepts, Esc rejects");
+      checks.forEach(({ series, mm }) => title.push(series.length === 2
+        ? t("Checked on {first} and {second}: both cover the same {mm} mm", { first: series[0], second: series[1], mm })
+        : t("Checked on {series}: both cover the same {mm} mm", { series: series.join(" and "), mm })));
+      if (unchecked) title.push(t("This image is outside what was checked: compare it with the current one"));
+      title.push(t("Δ: how far the prior is shifted at the current pane's level"));
+      if (edge.meta && edge.meta.store && edge.meta.store.state) title.push(t("Saved to study: {state}", { state: edge.meta.store.state }));
+      if (edge.provisional) title.push(t("Enter accepts, Esc rejects"));
       return { text: parts.join(" · ") + outside, title: title.join(". "), tone: unchecked || changed ? "warn" : edge.provisional ? "edit" : edge.source === "auto" || edge.source === "captured" ? "info" : "ok" };
     }
-    if (DV.frRegistrable(reading.descriptor, p.descriptor)) return { text: `Not registered${outside}`, title: "This series is in another frame of reference and is not registered: linked by stack position", tone: "warn" };
+    if (DV.frRegistrable(reading.descriptor, p.descriptor)) return { text: `${t("Not registered")}${outside}`, title: t("This series is in another frame of reference and is not registered: linked by stack position"), tone: "warn" };
     return outside ? { text: outside.slice(3), title: "", tone: "warn" } : null;
   }
 
@@ -1541,6 +1601,26 @@ class PaneRegistration {
     const panes = this._panes();
     panes.forEach((p) => this._renderHud(p.controller, panes));
   }
+}
+
+// The line's tooltip of a registration read from a DICOM REG object in the study: its label (a DICOM value) and whether it is
+// deformable.
+function frDicomRegText({ label, deformable }) {
+  if (label) {
+    return deformable ? t("From the DICOM registration object \"{label}\" in the study (deformable: only its rigid part is applied)", { label })
+      : t("From the DICOM registration object \"{label}\" in the study", { label });
+  }
+  return deformable ? t("From the DICOM registration object in the study (deformable: only its rigid part is applied)") : t("From the DICOM registration object in the study");
+}
+
+// The line's tooltip of an automatic estimate: its confidence and profiles, when there are.
+function frEstimateText(q) {
+  const confidence = q.confidence != null ? Number(q.confidence).toFixed(2) : null;
+  const profiles = q.profiles ? [].concat(q.profiles).join("/") : null;
+  if (confidence != null && profiles) return t("Automatic estimate, confidence {confidence} ({profiles}), not stored", { confidence, profiles });
+  if (confidence != null) return t("Automatic estimate, confidence {confidence}, not stored", { confidence });
+  if (profiles) return t("Automatic estimate ({profiles}), not stored", { profiles });
+  return t("Automatic estimate, not stored");
 }
 
 // What the API accepts in `quality`: finite numbers and short strings.

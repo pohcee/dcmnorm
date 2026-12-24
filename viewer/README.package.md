@@ -7,6 +7,9 @@ give it, or to the person's own disk.
 
 It is **not for diagnostic use**.
 
+It speaks English, or Spanish (Latin America) with `mount(element, { config: { language: "es-419" } })`; a host can give its
+own translations too ([Languages](https://github.com/pohcee/dcmnorm/blob/main/docs/viewer.md#languages)).
+
 ```html
 <div id="viewer" style="height: 100vh"></div>
 <script type="module">

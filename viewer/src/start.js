@@ -86,6 +86,10 @@
 (function (root) {
   "use strict";
   var DV = (globalThis.DV = globalThis.DV || {});
+  // Without DVI18n or require (a bare script context): English.
+  const { t } = typeof DVI18n !== "undefined" ? DVI18n : typeof require === "function" ? require("./viewer/i18n.js") : {
+    t: (text, p) => text.replace(/\{(\w+)\}/g, (all, k) => (p && Object.hasOwn(p, k) ? String(p[k]) : all)),
+  };
 
   var PLUGINS = ["protocolStore", "registrationStore", "reporting", "identity"];
   // The codes `opened` rejects with.
@@ -138,6 +142,7 @@
     return "";
   }
 
+  // `opened`'s error, for the host: English.
   function unsupportedText(missing) {
     return "This browser can't run the viewer: it needs " + missing.join(", ") + ". Try a current version of Chrome, Edge, Firefox or Safari.";
   }
@@ -145,7 +150,7 @@
   function showUnsupported(missing) {
     var el = DV.byId("local-start-unsupported");
     if (el) {
-      el.textContent = unsupportedText(missing);
+      el.textContent = t("This browser can't run the viewer: it needs {features}. Try a current version of Chrome, Edge, Firefox or Safari.", { features: missing.join(", ") });
       el.hidden = false;
     }
     ["local-start-choose", "local-start-progress", "local-patient-chooser"].forEach(function (id) {
@@ -387,7 +392,7 @@
       if (opts.storage && first.source) first.source.close();
       endWorkers();
       showUnsupported(missing);
-      setStatus("This browser can't run the viewer");
+      setStatus(t("This browser can't run the viewer"));
       return Promise.resolve(session);
     }
 
@@ -488,7 +493,7 @@
         // A provider that could not be opened is the host's to handle (opened rejects); the page already says why.
         if (error && OPEN_FAILURES.indexOf(error.code) >= 0) return;
         if (root.console) root.console.error("The viewer failed to start:", error);
-        setStatus((error && error.message) || (made.source ? "Failed to open the study" : "Failed to open the files"));
+        setStatus((error && error.message) || (made.source ? t("Failed to open the study") : t("Failed to open the files")));
       });
       // onOpened once it is open, before its `opened` resolves: what it does (an extension that closes the session) doesn't
       // make that opening fail.
@@ -511,7 +516,7 @@
         try {
           made.source = sourceOf(made, made.uid);
         } catch (error) {
-          setStatus((error && error.message) || "The study can't be opened");
+          setStatus((error && error.message) || t("The study can't be opened"));
           return;
         }
       }

@@ -104,6 +104,7 @@ let binding = bindKeys();
 let stores = null;
 let dateFormat = null; // the format there was before the session
 let formatSet = false; // the config has set another since
+let opening = false; // configure() is open()'s: the config the viewer is mounted with
 let listeners = new Set();
 let titles = new Map(); // element -> { title: the viewer's own, wrote: the one with the config's key }
 
@@ -328,7 +329,12 @@ const api = {
     } catch (error) {
       warn(`stores can't be read: ${why(error)}`);
     }
-    api.configure(given);
+    opening = true;
+    try {
+      api.configure(given);
+    } finally {
+      opening = false;
+    }
     return plugins;
   },
 
@@ -337,6 +343,12 @@ const api = {
     if (!root) return;
     try {
       const { config: read, problems } = readConfig(partial, { supports: (prop, value) => CSS.supports(prop, value) });
+      // The language is the mounted viewer's (src/shell/language.js): what it has drawn stays as it is.
+      for (const name of ["language", "messages"]) {
+        if (opening || !(name in read)) continue;
+        problems.push(`config.${name}: is read when the viewer is mounted; close it and mount it again for another`);
+        delete read[name];
+      }
       problems.push(...refuseUnseen(config, read));
       problems.forEach(warn);
       config = mergeConfig(config, read);

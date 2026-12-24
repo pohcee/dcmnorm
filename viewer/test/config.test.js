@@ -706,3 +706,10 @@ test("a store without its methods is named and not used", async () => {
     "stores.identity: has no current()",
   ]);
 });
+
+test("messages: a blank translation is left out and named, the others are kept", async () => {
+  const { readConfig } = await schema();
+  const { config, problems } = readConfig({ messages: { Help: "Ayuda", Close: " ", "{n} pane": { one: "", other: "{n}" }, "{n} image": { other: "{n} imágenes" } } });
+  assert.deepEqual(config, { messages: { Help: "Ayuda", "{n} image": { other: "{n} imágenes" } } });
+  assert.equal(problems.length, 2);
+});

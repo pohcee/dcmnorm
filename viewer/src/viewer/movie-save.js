@@ -21,6 +21,7 @@
   "use strict";
   const DV = (globalThis.DV = globalThis.DV || {});
   const $ = DV.$;
+  const { t } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
 
   const MIN_RATE = 0.1;
   const MAX_RATE = 120;
@@ -79,7 +80,9 @@
 
   function rateNote(controller) {
     const own = controller.ownFrameRate(controller.getSelectedImageInstance());
-    return own && checkRate(own) === null ? `The file's own rate is ${readable(own)} frames per second, which is outside ${MIN_RATE} to ${MAX_RATE}.` : "";
+    return own && checkRate(own) === null
+      ? t("The file's own rate is {rate} frames per second, which is outside {min} to {max}.", { rate: readable(own), min: MIN_RATE, max: MAX_RATE })
+      : "";
   }
 
   // One turn: how many frames, and each one's angle. The last is a step before the first, so that the movie loops.
@@ -118,7 +121,7 @@
   function damageOf(controller, selected, frameIndex) {
     if (!controller._isLocalVideo(selected)) return null;
     const reason = root.DVPaneVideo.damageOf(videoStatus(controller, selected), frameIndex);
-    return reason === null ? null : `Frame ${frameIndex + 1} is damaged (${reason}), so no movie was saved.`;
+    return reason === null ? null : t("Frame {frame} is damaged ({reason}), so no movie was saved.", { frame: frameIndex + 1, reason });
   }
 
   // What the pane shows now, for the movie: later changes to the pane don't reach it.
@@ -149,8 +152,9 @@
     const { source } = controller;
     if (controller._isLocalVideo(selected)) {
       const status = videoStatus(controller, selected);
-      if (!status) throw new Error("This video has not been read, so no movie was saved.");
-      if (status.incomplete) throw new Error(`This video is incomplete (${status.incomplete}), so no movie was saved.`);
+      // Their messages are the dialog's error line.
+      if (!status) throw new Error(t("This video has not been read, so no movie was saved."));
+      if (status.incomplete) throw new Error(t("This video is incomplete ({why}), so no movie was saved.", { why: status.incomplete }));
     }
     const requests = new Set();
     const ask = (action, payload) => {
@@ -265,7 +269,7 @@
     signal.addEventListener("abort", cancel);
     try {
       const { dataBytes } = await request;
-      if (!(dataBytes instanceof Uint8Array) || dataBytes.length === 0) throw new Error("The server sent no movie");
+      if (!(dataBytes instanceof Uint8Array) || dataBytes.length === 0) throw new Error(t("The server sent no movie"));
       return dataBytes;
     } finally {
       signal.removeEventListener("abort", cancel);
@@ -289,43 +293,47 @@
 
   // ---- the dialog ----
 
-  const DIALOG = `<div class="modal fade" tabindex="-1" role="dialog" id="movie-save-modal" aria-labelledby="movie-save-title" data-backdrop="static">
+  function dialogHtml() {
+    const e = DV.escapeHtml;
+    const closeLabel = e(t("Close"));
+    return `<div class="modal fade" tabindex="-1" role="dialog" id="movie-save-modal" aria-labelledby="movie-save-title" data-backdrop="static">
     <div class="modal-dialog movie-save-dialog" role="document"><form class="modal-content" novalidate>
-      <div class="modal-header"><button type="button" class="close" data-dismiss="modal" aria-label="Close">&times;</button>
-        <h4 class="modal-title" id="movie-save-title">Save Movie</h4></div>
+      <div class="modal-header"><button type="button" class="close" data-dismiss="modal" aria-label="${closeLabel}">&times;</button>
+        <h4 class="modal-title" id="movie-save-title">${e(t("Save Movie"))}</h4></div>
       <div class="modal-body">
-        <canvas class="movie-save-preview" role="img" aria-label="The movie's first frame" hidden></canvas>
+        <canvas class="movie-save-preview" role="img" aria-label="${e(t("The movie's first frame"))}" hidden></canvas>
         <p class="movie-save-contents"></p>
         <fieldset>
-          <div class="form-group movie-save-turn"><label for="movie-save-axis">Turn the volume</label>
+          <div class="form-group movie-save-turn"><label for="movie-save-axis">${e(t("Turn the volume"))}</label>
             <select class="form-control input-sm" id="movie-save-axis">
-              <option value="vertical">Left to right (vertical axis)</option>
-              <option value="horizontal">Top to bottom (horizontal axis)</option>
+              <option value="vertical">${e(t("Left to right (vertical axis)"))}</option>
+              <option value="horizontal">${e(t("Top to bottom (horizontal axis)"))}</option>
             </select></div>
-          <div class="form-group movie-save-turn"><label for="movie-save-seconds">Seconds for one turn</label>
+          <div class="form-group movie-save-turn"><label for="movie-save-seconds">${e(t("Seconds for one turn"))}</label>
             <input type="text" inputmode="decimal" class="form-control input-sm" id="movie-save-seconds" autocomplete="off"></div>
-          <div class="form-group"><label for="movie-save-rate">Frames per second</label>
+          <div class="form-group"><label for="movie-save-rate">${e(t("Frames per second"))}</label>
             <input type="text" inputmode="decimal" class="form-control input-sm" id="movie-save-rate" autocomplete="off" aria-describedby="movie-save-rate-note">
             <p class="help-block movie-save-rate-note" id="movie-save-rate-note"></p></div>
         </fieldset>
         <p class="help-block movie-save-summary"></p>
         <div class="sr-only movie-save-status" role="status"></div>
-        <div class="movie-save-progress" hidden><progress max="1" aria-label="Saving the movie"></progress></div>
+        <div class="movie-save-progress" hidden><progress max="1" aria-label="${e(t("Saving the movie"))}"></progress></div>
         <div class="alert alert-danger movie-save-error" role="alert" hidden></div>
       </div>
-      <div class="modal-footer"><button type="button" class="btn btn-default movie-save-cancel" data-dismiss="modal">Cancel</button>
-        <button type="submit" class="btn btn-primary movie-save-ok">Save</button></div>
+      <div class="modal-footer"><button type="button" class="btn btn-default movie-save-cancel" data-dismiss="modal">${e(t("Cancel"))}</button>
+        <button type="submit" class="btn btn-primary movie-save-ok">${e(t("Save"))}</button></div>
     </form></div></div>`;
+  }
 
   function lengthText(count, rate) {
     const seconds = Math.round((count / rate) * 10) / 10;
-    return `${count} frames, ${seconds} ${seconds === 1 ? "second" : "seconds"}`;
+    return seconds === 1 ? t("{count} frames, {seconds} second", { count, seconds }) : t("{count} frames, {seconds} seconds", { count, seconds });
   }
 
-  const CONTENTS = {
-    frames: "The movie shows the whole image in the window that is set now. Zoom, pan, rotation, flips, measurements and annotations are not in it. Text that is part of the image is, such as a name or a date.",
-    turn: "The movie shows one turn of the volume from the view, window and crop that are set now. Measurements, annotations and the text around the picture are not in it.",
-  };
+  const contentsText = (what) =>
+    what === "turn"
+      ? t("The movie shows one turn of the volume from the view, window and crop that are set now. Measurements, annotations and the text around the picture are not in it.")
+      : t("The movie shows the whole image in the window that is set now. Zoom, pan, rotation, flips, measurements and annotations are not in it. Text that is part of the image is, such as a name or a date.");
 
   const isOpen = () => typeof document !== "undefined" && !!DV.byId("movie-save-modal");
   let closeOpen = null; // ends the dialog that is open
@@ -335,7 +343,7 @@
     const what = kind(controller);
     if (!what || isOpen()) return null;
     if (!canSave(controller)) {
-      DV.setStatusText("This video can't be saved as a movie: it has not been read, or it can't be played here."); // eslint-disable-line no-undef
+      DV.setStatusText(t("This video can't be saved as a movie: it has not been read, or it can't be played here.")); // eslint-disable-line no-undef
       return null;
     }
     const turn = what === "turn";
@@ -343,7 +351,7 @@
     controller.stopMultiframePlayback();
     const view = turn ? controller.mprController.holdVolumeView() : null;
     if (turn && !view) {
-      DV.setStatusText("The volume is still being made. Save Movie works once it is shown."); // eslint-disable-line no-undef
+      DV.setStatusText(t("The volume is still being made. Save Movie works once it is shown.")); // eslint-disable-line no-undef
       return null;
     }
     const held = turn ? null : holdImage(controller);
@@ -352,7 +360,7 @@
     const here = !serverMakes(controller, what);
     const opener = DV.focused();
     const watched = DV.watchPicture(controller);
-    const $m = $(DIALOG);
+    const $m = $(dialogHtml());
     const abort = new AbortController();
     let running = false;
 
@@ -397,7 +405,7 @@
       }
     };
 
-    $m.find(".movie-save-contents").text(CONTENTS[what]);
+    $m.find(".movie-save-contents").text(contentsText(what));
     $m.find(".movie-save-turn").toggle(turn);
     $m.find("#movie-save-rate").val(String(turn ? DEFAULT_TURN.rate : defaultRate(controller)));
     $m.find(".movie-save-rate-note").text(turn ? "" : rateNote(controller)).toggle(!turn && !!rateNote(controller));
@@ -444,8 +452,8 @@
       event.preventDefault();
       if (running) return;
       const { rate, seconds, axis } = asked();
-      if (turn && !seconds) return showError(`A turn takes 0.5 to ${MAX_SECONDS} seconds.`);
-      if (!rate) return showError(`The frame rate is a number from ${MIN_RATE} to ${MAX_RATE}.`);
+      if (turn && !seconds) return showError(t("A turn takes 0.5 to {max} seconds.", { max: MAX_SECONDS }));
+      if (!rate) return showError(t("The frame rate is a number from {min} to {max}.", { min: MIN_RATE, max: MAX_RATE }));
       running = true;
       showError(null);
       $m.find(".movie-save-cancel").trigger("focus"); // what has the focus now is about to be disabled
@@ -456,21 +464,21 @@
         let bytes;
         if (here) {
           const frames = framesOf({ seconds, rate, axis });
-          say(`Saving ${frames.count} frames`);
+          say(t("Saving {count} frames", { count: frames.count }));
           const report = (done, count) => {
             $bar.val(done / count);
-            $summary.text(done < count ? `Frame ${done} of ${count}` : "Finishing");
+            $summary.text(done < count ? t("Frame {done} of {count}", { done, count }) : t("Finishing"));
           };
           bytes = await encode(frames, rate, { report, signal: abort.signal });
         } else {
-          $summary.text("The server is making the movie");
+          $summary.text(t("The server is making the movie"));
           say($summary.text());
           bytes = await serverMovie(controller, held, rate, abort.signal);
         }
         const why = abort.signal.aborted ? "" : await watched.outdated();
         if (abort.signal.aborted) return;
         if (!why) download(bytes, name);
-        DV.setStatusText(why ? `Not saved: ${why}` : "Movie saved"); // eslint-disable-line no-undef
+        DV.setStatusText(why ? t("Not saved: {why}", { why }) : t("Movie saved")); // eslint-disable-line no-undef
         $m.modal("hide");
       } catch (error) {
         if (abort.signal.aborted) return;
@@ -479,7 +487,7 @@
         $m.find("fieldset, .movie-save-ok").prop("disabled", false);
         $m.find(".movie-save-progress").prop("hidden", true);
         summarize();
-        showError((error && error.message) || "The movie could not be made");
+        showError((error && error.message) || t("The movie could not be made"));
       }
     });
 
@@ -487,7 +495,7 @@
     summarize();
     preview().catch((error) => {
       // What keeps the first frame from being made keeps the movie from it too: said now rather than after Save.
-      if (!abort.signal.aborted && !running) showError((error && error.message) || "The first frame could not be made");
+      if (!abort.signal.aborted && !running) showError((error && error.message) || t("The first frame could not be made"));
     });
     $m.modal("show");
     return $m;

@@ -53,20 +53,22 @@
   "use strict";
   const DV = (globalThis.DV = globalThis.DV || {});
   const $ = DV.$;
+  // `tr`: `t` names times and points here.
+  const { t: tr, tn } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
 
   // ---- tools --------------------------------------------------------------------------------------------------------
 
   // points: how many clicks/drag ends make one (0 = freehand path). refType: the reference's measurement.type (null =
-  // annotation).
+  // annotation). label: what a person reads, in the viewer's language when it is read; never saved.
   const TOOLS = Object.freeze({
-    length: Object.freeze({ label: "Length", key: "M", points: 2, kind: "measurement", refType: "length" }),
-    angle: Object.freeze({ label: "Angle", key: "G", points: 3, kind: "measurement", refType: "angle" }),
-    cobb: Object.freeze({ label: "Cobb angle", key: "O", points: 4, kind: "measurement", refType: "angle" }),
-    ellipse: Object.freeze({ label: "Ellipse ROI", key: "E", points: 2, kind: "roi", refType: "ellipse" }),
-    rect: Object.freeze({ label: "Rectangle ROI", key: "X", points: 2, kind: "roi", refType: "rect" }),
-    freehand: Object.freeze({ label: "Freehand ROI", key: "F", points: 0, kind: "roi", refType: "freehand" }),
-    arrow: Object.freeze({ label: "Arrow", key: "Q", points: 2, kind: null, refType: null }),
-    text: Object.freeze({ label: "Text", key: "T", points: 1, kind: null, refType: null }),
+    length: Object.freeze({ get label() { return tr("Length"); }, key: "M", points: 2, kind: "measurement", refType: "length" }),
+    angle: Object.freeze({ get label() { return tr("Angle"); }, key: "G", points: 3, kind: "measurement", refType: "angle" }),
+    cobb: Object.freeze({ get label() { return tr("Cobb angle"); }, key: "O", points: 4, kind: "measurement", refType: "angle" }),
+    ellipse: Object.freeze({ get label() { return tr("Ellipse ROI"); }, key: "E", points: 2, kind: "roi", refType: "ellipse" }),
+    rect: Object.freeze({ get label() { return tr("Rectangle ROI"); }, key: "X", points: 2, kind: "roi", refType: "rect" }),
+    freehand: Object.freeze({ get label() { return tr("Freehand ROI"); }, key: "F", points: 0, kind: "roi", refType: "freehand" }),
+    arrow: Object.freeze({ get label() { return tr("Arrow"); }, key: "Q", points: 2, kind: null, refType: null }),
+    text: Object.freeze({ get label() { return tr("Text"); }, key: "T", points: 1, kind: null, refType: null }),
   });
   const TOOL_NAMES = Object.freeze(Object.keys(TOOLS));
   // Lower-case key -> tool (viewport-grid.js's shortcut handler).
@@ -436,39 +438,54 @@
 
   /**
    * What the overlay, the list and the reference label show.
-   * -> {short, lines[], aria}
+   * -> {short, shown, lines[], aria}
    * header: the image's, if the caller has it (statisticsOf).
-   *   short: one line ("3.2 cm", "Cobb 23.4°", "1.20 cm², mean 42.1 HU"); lines: the on-image label; aria: spoken text.
+   *   short: one line ("3.2 cm", "Cobb 23.4°", "1.20 cm², mean 42.1 HU"), always in English: what is saved (a GSPS or SR
+   *   label), given to an extension and written in a report; shown: the same in the viewer's language, for a list;
+   *   lines: the on-image label; aria: spoken text. lines and aria are in the viewer's language.
    */
   function describe(record, header = undefined) {
-    const tool = TOOLS[record.type] || { label: "Measurement" };
+    const name = TOOLS[record.type] ? TOOLS[record.type].label : tr("Measurement");
     if (record.type === "text") {
       const text = String(record.text || "");
-      return { short: text, lines: text ? [text] : [], aria: `Text annotation: ${text}` };
+      return { short: text, shown: text, lines: text ? [text] : [], aria: tr("Text annotation: {text}", { text }) };
     }
-    if (record.type === "arrow") return { short: record.text ? `Arrow: ${record.text}` : "Arrow", lines: record.text ? [record.text] : [], aria: "Arrow annotation" };
+    if (record.type === "arrow") {
+      return {
+        short: record.text ? `Arrow: ${record.text}` : "Arrow",
+        shown: record.text ? tr("Arrow: {text}", { text: record.text }) : tr("Arrow"),
+        lines: record.text ? [record.text] : [],
+        aria: tr("Arrow annotation"),
+      };
+    }
     const values = computeValues(record);
-    if (!values) return { short: "", lines: [], aria: tool.label };
+    if (!values) return { short: "", shown: "", lines: [], aria: name };
     const image = header || headerOf(record);
     values.detector = values.unit !== "deg" && isAtDetector(record, image);
-    const main = `${record.type === "cobb" ? "Cobb " : ""}${formatValue(values)}${qualifier(values)}`;
-    if (!isRoi(record.type)) return { short: main, lines: [main], aria: `${tool.label} ${main}` };
-    const lines = [main];
+    const value = formatValue(values);
+    const main = `${record.type === "cobb" ? "Cobb " : ""}${value}${qualifier(values)}`;
+    const qualified = !qualifier(values) ? value
+      : values.calibrated ? tr("{value} (detector)", { value }) : tr("{value} (uncalibrated)", { value });
+    const mainShown = record.type === "cobb" ? tr("Cobb {value}", { value: qualified }) : qualified;
+    if (!isRoi(record.type)) return { short: main, shown: mainShown, lines: [mainShown], aria: `${name} ${mainShown}` };
+    const lines = [mainShown];
     let short = main;
+    let shown = mainShown;
     const s = statisticsOf(record, image);
     if (s) {
-      const shown = shownStatistics(s);
-      const u = shown.unit ? ` ${shown.unit}` : "";
-      lines.push(`${s.approximate ? "≈" : ""}Mean ${shown.mean}${u}  SD ${shown.sd}`);
-      lines.push(`Min ${shown.min}  Max ${shown.max}`);
-      short = `${main}, mean ${shown.mean}${u}`;
+      const stats = shownStatistics(s);
+      const unit = stats.unit ? ` ${stats.unit}` : "";
+      lines.push(`${s.approximate ? "≈" : ""}${tr("Mean {mean}{unit}  SD {sd}", { mean: stats.mean, unit, sd: stats.sd })}`);
+      lines.push(tr("Min {min}  Max {max}", { min: stats.min, max: stats.max }));
+      short = `${main}, mean ${stats.mean}${unit}`;
+      shown = tr("{value}, mean {mean}{unit}", { value: mainShown, mean: stats.mean, unit });
     } else if (record.statsState === "unavailable") {
-      lines.push("No pixel statistics");
+      lines.push(tr("No pixel statistics"));
     } else if (record.statsState === "tiles") {
       // Tile mode reads no pixels (the probe texture is the 1x1 view's): shown on the label only, never stored.
-      lines.push("Statistics in 1×1");
+      lines.push(tr("Statistics in 1×1"));
     }
-    return { short, lines, aria: `${tool.label} ${lines.join(", ")}` };
+    return { short, shown, lines, aria: `${name} ${lines.join(", ")}` };
   }
 
   // ---- statistics ---------------------------------------------------------------------------------------------------
@@ -650,10 +667,10 @@
       ? records.filter((r) => of(r) === of(record)).length
       : 1;
   };
-  /** "one of 2 versions" for a record of which `records` have another version (record.versionOf), else "". */
+  /** "one of 2 versions" for a record of which `records` have another version (record.versionOf), else "". Shown only. */
   function versionNote(record, records) {
     const n = versionCount(record, records);
-    return n > 1 ? `one of ${n} versions` : "";
+    return n > 1 ? tr("one of {n} versions", { n }) : "";
   }
 
   // Records for every study open in this viewer, in creation order. Listeners get (event, record):
@@ -1132,7 +1149,7 @@
         this.area.appendChild(this.svg);
       }
       this.svg.setAttribute("role", "group");
-      this.svg.setAttribute("aria-label", "Measurements");
+      this.svg.setAttribute("aria-label", tr("Measurements"));
       this.live = this.area.querySelector(".viewer-measure-live");
       if (!this.live) {
         this.live = this.doc.createElement("div");
@@ -1714,8 +1731,8 @@
       if (!$list.length) return;
       // In tile mode the list and Delete all cover every visible tile, not one image.
       const tiled = !!(this._tiles() && this.c.isImageSelectionActive());
-      $("#measure-list-label").text(tiled ? "In visible tiles" : "On this image"); // eslint-disable-line no-undef
-      $("#measure-delete-all").text(tiled ? "Delete all in visible tiles" : "Delete all on this image"); // eslint-disable-line no-undef
+      $("#measure-list-label").text(tiled ? tr("In visible tiles") : tr("On this image")); // eslint-disable-line no-undef
+      $("#measure-delete-all").text(tiled ? tr("Delete all in visible tiles") : tr("Delete all on this image")); // eslint-disable-line no-undef
       const tool = this.tool();
       $("[data-measure-tool]").each(function () { // eslint-disable-line no-undef
         this.classList.toggle("active", this.getAttribute("data-measure-tool") === tool);
@@ -1724,14 +1741,17 @@
       $("#btn-tool-measure .measure-tool-icon").html(iconSvg(tool || this.lastTool)); // eslint-disable-line no-undef
       const ownKey = TOOLS[tool || this.lastTool].key;
       const key = DV.viewerConfig ? DV.viewerConfig.keyFor(ownKey) : ownKey;
-      $("#btn-tool-measure").attr("title", `Measure: ${TOOLS[tool || this.lastTool].label}${key ? ` (${key})` : ""} — draw on the image; Delete removes the selected one`); // eslint-disable-line no-undef
+      const named = TOOLS[tool || this.lastTool].label;
+      $("#btn-tool-measure").attr("title", key // eslint-disable-line no-undef
+        ? tr("Measure: {tool} ({key}) — draw on the image; Delete removes the selected one", { tool: named, key })
+        : tr("Measure: {tool} — draw on the image; Delete removes the selected one", { tool: named }));
       const list = $list[0];
       const listDoc = list.ownerDocument;
       while (list.firstChild) list.removeChild(list.firstChild);
       if (!ctx) {
         const li = listDoc.createElement("li");
         li.className = "measure-list-empty";
-        li.textContent = "Nothing measurable in this pane.";
+        li.textContent = tr("Nothing measurable in this pane.");
         list.appendChild(li);
         $("#measure-delete-all").prop("disabled", true); // eslint-disable-line no-undef
         return;
@@ -1739,7 +1759,7 @@
       if (!records.length) {
         const li = listDoc.createElement("li");
         li.className = "measure-list-empty";
-        li.textContent = ctx.mode === "mpr" ? "No measurements on this plane." : ctx.mode === "slide" ? "No measurements on this slide." : "No measurements on this image.";
+        li.textContent = ctx.mode === "mpr" ? tr("No measurements on this plane.") : ctx.mode === "slide" ? tr("No measurements on this slide.") : tr("No measurements on this image.");
         list.appendChild(li);
       }
       const all = this.store() ? this.store().list() : records;
@@ -1757,7 +1777,8 @@
         const text = listDoc.createElement("span");
         text.className = "measure-list-text";
         const detail = d.lines.join(" · ");
-        text.textContent = `${detail ? `${TOOLS[r.type].label}: ${detail}` : TOOLS[r.type].label}${note ? ` (${note})` : ""}`;
+        const named = detail ? tr("{tool}: {value}", { tool: TOOLS[r.type].label, value: detail }) : TOOLS[r.type].label;
+        text.textContent = `${named}${note ? ` (${note})` : ""}`;
         pick.appendChild(text);
         li.appendChild(pick);
         if (r.readOnly) {
@@ -1768,8 +1789,8 @@
         del.type = "button";
         del.className = "measure-list-delete";
         del.setAttribute("data-measure-delete", r.id);
-        del.setAttribute("aria-label", `Delete ${TOOLS[r.type].label} ${d.short}`);
-        del.title = "Delete";
+        del.setAttribute("aria-label", tr("Delete {tool} {value}", { tool: TOOLS[r.type].label, value: d.shown }));
+        del.title = tr("Delete");
         del.textContent = "×";
         li.appendChild(del);
         list.appendChild(li);
@@ -1795,7 +1816,7 @@
       if (r.readOnly || !this._shownContexts().some((ctx) => this._sameTarget(r, ctx))) return false;
       this.selectedId = null;
       store.remove(r.id);
-      this.announce(`${TOOLS[r.type].label} deleted`);
+      this.announce(tr("{tool} deleted", { tool: TOOLS[r.type].label }));
       return true;
     }
 
@@ -1805,7 +1826,7 @@
       if (this.selectedId === id) this.selectedId = null;
       const r = store.get(id);
       store.remove(id);
-      this.announce(`${TOOLS[r.type].label} deleted`);
+      this.announce(tr("{tool} deleted", { tool: TOOLS[r.type].label }));
       return true;
     }
 
@@ -1815,7 +1836,7 @@
       if (!store || !records.length) return 0;
       this.selectedId = null;
       records.forEach((r) => store.remove(r.id));
-      this.announce(`${records.length} measurement${records.length === 1 ? "" : "s"} deleted`);
+      this.announce(tn("{n} measurement deleted", "{n} measurements deleted", records.length));
       return records.length;
     }
 
@@ -2057,8 +2078,8 @@
       input.type = "text";
       input.className = "viewer-measure-text-input";
       input.maxLength = 64;
-      input.setAttribute("aria-label", "Annotation text (Enter to place, Escape to cancel)");
-      input.placeholder = "Text…";
+      input.setAttribute("aria-label", tr("Annotation text (Enter to place, Escape to cancel)"));
+      input.placeholder = tr("Text…");
       input.style.left = `${Math.round(s[0])}px`;
       input.style.top = `${Math.round(s[1])}px`;
       const store = this.store();

@@ -23,6 +23,11 @@
   else root.DVPaneVideo = api;
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
+  // Without DVI18n or require (a bare script context): English.
+  const { t, tn } = typeof DVI18n !== "undefined" ? DVI18n : typeof require === "function" ? require("./i18n.js") : (() => {
+    const fill = (text, p) => text.replace(/\{(\w+)\}/g, (all, k) => (p && Object.hasOwn(p, k) ? String(p[k]) : all));
+    return { t: fill, tn: (one, other, n, p) => fill(n === 1 ? one : other, { ...p, n }) };
+  })();
 
   const LISTED = 5;
 
@@ -44,7 +49,7 @@
 
   function list(numbers) {
     const shown = numbers.slice(0, LISTED).join(", ");
-    return numbers.length > LISTED ? `${shown} and ${numbers.length - LISTED} more` : shown;
+    return numbers.length > LISTED ? t("{list} and {count} more", { list: shown, count: numbers.length - LISTED }) : shown;
   }
 
   // The decoders count frames from 0, also in "it is predicted from frame 18, which is damaged", and the pane from 1.
@@ -56,18 +61,18 @@
   function note(status, frameIndex) {
     if (!status) return null;
     const reason = damageOf(status, frameIndex);
-    if (reason !== null) return `Frame ${frameIndex + 1} is damaged and can't be shown: ${reason}.`;
+    if (reason !== null) return t("Frame {frame} is damaged and can't be shown: {reason}.", { frame: frameIndex + 1, reason });
     // A frame that couldn't be decoded this time, for a reason other than its bytes (unshownFrames: a later request tries again).
     const unshown = status.unshownFrames || [];
     const here = unshown.find((f) => f.frameIndex === frameIndex);
-    if (here) return `Frame ${frameIndex + 1} couldn't be shown: ${here.reason}.`;
+    if (here) return t("Frame {frame} couldn't be shown: {reason}.", { frame: frameIndex + 1, reason: here.reason });
     const parts = [];
     const damaged = status.damagedFrames.map((f) => f.frameIndex + 1);
-    if (damaged.length) parts.push(damaged.length === 1 ? `Frame ${damaged[0]} is damaged and can't be shown.` : `${damaged.length} frames are damaged and can't be shown: ${list(damaged)}.`);
+    if (damaged.length) parts.push(damaged.length === 1 ? t("Frame {frame} is damaged and can't be shown.", { frame: damaged[0] }) : tn("{n} frame is damaged and can't be shown: {list}.", "{n} frames are damaged and can't be shown: {list}.", damaged.length, { list: list(damaged) }));
     const missed = unshown.map((f) => f.frameIndex + 1);
-    if (missed.length) parts.push(missed.length === 1 ? `Frame ${missed[0]} couldn't be shown.` : `${missed.length} frames couldn't be shown: ${list(missed)}.`);
-    if (status.incomplete) parts.push(`This video is incomplete: ${status.incomplete}.`);
-    if (status.declaredFrames != null && status.declaredFrames !== status.frames) parts.push(`The file says ${status.declaredFrames} frames, the video has ${status.frames}.`);
+    if (missed.length) parts.push(missed.length === 1 ? t("Frame {frame} couldn't be shown.", { frame: missed[0] }) : tn("{n} frame couldn't be shown: {list}.", "{n} frames couldn't be shown: {list}.", missed.length, { list: list(missed) }));
+    if (status.incomplete) parts.push(t("This video is incomplete: {reason}.", { reason: status.incomplete }));
+    if (status.declaredFrames != null && status.declaredFrames !== status.frames) parts.push(t("The file says {declared} frames, the video has {frames}.", { declared: status.declaredFrames, frames: status.frames }));
     return parts.length ? parts.join(" ") : null;
   }
 

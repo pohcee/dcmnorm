@@ -44,6 +44,7 @@
   else root.DVReportPart = api;
 })(typeof globalThis !== "undefined" ? globalThis : this, function (root, Versions, DraftMerge) {
   "use strict";
+  const { t, tn } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
 
   const { relation, lastOf, reportToken } = Versions;
   const SR_CLASS = "1.2.840.10008.5.1.4.1.1.88.33";
@@ -429,19 +430,18 @@
         noteEdit();
         const n = others().length;
         if (n) {
-          const what = n === 1 ? "there is another text of it" : `there are ${n} other texts of it`;
-          const then = "written without knowing this one; read and choose in the Report tab, then save";
-          return `The report isn't saved: ${what}, ${then}`;
+          return tn(
+            "The report isn't saved: there is another text of it, written without knowing this one; read and choose in the Report tab, then save",
+            "The report isn't saved: there are {n} other texts of it, written without knowing this one; read and choose in the Report tab, then save",
+            n,
+          );
         }
         const found = lineage(host.currentMetadata());
         const base = baseline(found.heads);
         // (Also one that failed after it was sent: it is in the draft, and the reader saves it, here or where it was
         // written.)
         if (touched || (only && only.includes("report")) || !needsSr(found, base)) return "";
-        return (
-          "The unsaved report wasn't changed in this window, so it isn't saved with the rest; " +
-          "Save report in the Report tab saves it"
-        );
+        return t("The unsaved report wasn't changed in this window, so it isn't saved with the rest; Save report in the Report tab saves it");
       },
       others,
       choose,

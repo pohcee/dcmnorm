@@ -9,6 +9,11 @@
 // host sets its own; the priors are the source's other studies of the open patient (source.studies()); the caches are
 // memory only (src/viewer/lib/cache-manager.js). What a source cannot do is off by its capabilities.
 (function (DV, $) {
+// Without DVI18n or require (a bare script context): English.
+const { t, tn } = typeof DVI18n !== "undefined" ? DVI18n : typeof require === "function" ? require("./i18n.js") : (() => {
+  const fill = (text, p) => text.replace(/\{(\w+)\}/g, (all, k) => (p && Object.hasOwn(p, k) ? String(p[k]) : all));
+  return { t: fill, tn: (one, other, n, p) => fill(n === 1 ? one : other, { ...p, n }) };
+})();
 
 // The client config: view only (no write action needs a server here). A host may set DV.clientConfig before startViewer.
 const VIEWER_CLIENT_CONFIG = Object.freeze({ Permissions: Object.freeze(["study.view"]), Local: true });
@@ -108,10 +113,12 @@ function onStudyUnreadable(event) {
   const total = [...unreadableByStudy.values()].reduce((sum, count) => sum + count, 0);
   const studies = unreadableByStudy.size;
   const node = $("#unreadable-status");
-  node.text(`${total} image${total === 1 ? "" : "s"} unreadable`);
+  node.text(tn("{n} image unreadable", "{n} images unreadable", total));
   node.attr(
     "title",
-    `${total} instance${total === 1 ? "" : "s"} in ${studies === 1 ? "this study" : `${studies} open studies`} could not be read and ${total === 1 ? "is" : "are"} not shown. Everything else opened normally.`,
+    studies === 1
+      ? tn("{n} instance in this study could not be read and is not shown. Everything else opened normally.", "{n} instances in this study could not be read and are not shown. Everything else opened normally.", total)
+      : tn("{n} instance in {studies} open studies could not be read and is not shown. Everything else opened normally.", "{n} instances in {studies} open studies could not be read and are not shown. Everything else opened normally.", total, { studies }),
   );
   node.prop("hidden", total === 0);
 }
@@ -120,8 +127,8 @@ function onStudyUnreadable(event) {
 // said of one that works, is being made or rests until the next request. Only that it's gone.
 function sayConnection(value) {
   const isGone = !["connected", "connecting", "idle"].includes(value);
-  $("#ws-status").removeClass("label-default").addClass("label-warning").text(isGone ? "No connection to the images" : "")
-    .attr("title", isGone ? "Images that are not here yet can't be fetched until the connection is back." : "").prop("hidden", !isGone);
+  $("#ws-status").removeClass("label-default").addClass("label-warning").text(isGone ? t("No connection to the images") : "")
+    .attr("title", isGone ? t("Images that are not here yet can't be fetched until the connection is back.") : "").prop("hidden", !isGone);
 }
 
 function getStudyUid() {
@@ -143,13 +150,13 @@ const formatDate = (yyyymmdd) => DVDateFormat.format(yyyymmdd);
 // study date/description in this bar would be ambiguous about which study it refers to.
 // Patient identity (name/ID/sex/DOB) is the same across every related study, so it's the
 // only thing that still makes sense to show once, globally, here.
-// Which ones, and their order, are the host's (config.patientBar, src/config/).
+// Which ones, and their order, are the host's (config.patientBar, src/config/). The label is the viewer's language's.
 const PATIENT_ROWS = {
-  name: (m) => ["name", "Patient", m.PatientName],
-  id: (m) => ["id", "ID", m.PatientID],
-  sex: (m) => ["sex", "Sex", m.PatientSex],
-  birthDate: (m) => ["dob", "DOB", formatDate(m.PatientBirthDate)],
-  accession: (m) => ["accession", "Accession", m.AccessionNumber],
+  name: (m) => ["name", t("Patient"), m.PatientName],
+  id: (m) => ["id", t("ID"), m.PatientID],
+  sex: (m) => ["sex", t("Sex"), m.PatientSex],
+  birthDate: (m) => ["dob", t("DOB"), formatDate(m.PatientBirthDate)],
+  accession: (m) => ["accession", t("Accession"), m.AccessionNumber],
 };
 
 // The text of a patient field, "" for none: null, undefined, blanks, or the words a missing value becomes when it is
@@ -172,7 +179,7 @@ function renderStudyMeta(metadata) {
   const html = rows.map(([key, label, value]) => {
     const safeValue = DV.escapeHtml(value);
     const title = key === "name" ? DV.escapeHtml(all) : safeValue;
-    return `<div class='meta-item' data-meta='${key}'><span class='meta-label'>${label}:</span><span class='meta-value' dir='auto' title='${title}'>${safeValue}</span></div>`;
+    return `<div class='meta-item' data-meta='${key}'><span class='meta-label'>${DV.escapeHtml(label)}:</span><span class='meta-value' dir='auto' title='${title}'>${safeValue}</span></div>`;
   }).join("");
   $("#patient-info-meta").html(html);
   const phone = DV.PhoneLayout && DV.PhoneLayout.current();
@@ -195,7 +202,7 @@ function getViewportSize() {
 async function loadCurrentStudyAndRelated({ live, say, laidOut }, windowsReady) {
   const studyUid = getStudyUid();
   if (!studyUid) {
-    say("Ready");
+    say(t("Ready"));
     return;
   }
 
@@ -251,7 +258,7 @@ async function loadCurrentStudyAndRelated({ live, say, laidOut }, windowsReady) 
   seriesPanel.onThumbnailClick = ({ studyUid: clickedStudyUid, seriesIndex, viewRequestedAt }) => {
     viewportGrid.activateSeriesInPane(viewportGrid.activeIndex, clickedStudyUid, seriesIndex, viewRequestedAt).catch((error) => {
       console.error(error);
-      say(error.message || "Failed to load series");
+      say(error.message || t("Failed to load series"));
     });
   };
 
@@ -395,7 +402,7 @@ function followConfig(mine, changed) {
   const movie = $("#movie-save-modal").data("bs.modal"); // not shown: it is closing, with the movie saved or given up
   if (movie && movie.isShown && !DV.viewerConfig.allowed("exportMovie")) {
     movie.hide(); // its own end: a movie being made goes with it
-    setStatusText("Not saved: saving movies was switched off");
+    setStatusText(t("Not saved: saving movies was switched off"));
   }
   DVHangingDialogs.configChanged();
   DVDocumentsWindow.refresh();
@@ -420,8 +427,8 @@ function followDateFormat(mine) {
 // Where the images come from, for files of this computer. What hasn't arrived from a host's storage is said where it is
 // missing (study-arrival.js).
 function sayLocalFiles(isLocal) {
-  $("#ws-status").removeClass("label-warning").addClass("label-default").text(isLocal ? "Local files" : "")
-    .attr("title", isLocal ? "Images are read from files on this computer. Nothing is uploaded." : "").prop("hidden", !isLocal);
+  $("#ws-status").removeClass("label-warning").addClass("label-default").text(isLocal ? t("Local files") : "")
+    .attr("title", isLocal ? t("Images are read from files on this computer. Nothing is uploaded.") : "").prop("hidden", !isLocal);
 }
 
 // Builds the viewer over `source` (a StudySource: the WasmSource, or a host's) and opens `studyUid` (else the study
@@ -584,7 +591,7 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
       // The window closing or navigating mid-load: leaving, not a failed load.
       if (pageLeaving || !mine.live()) return;
       console.error("Initialization error:", error);
-      mine.say(error.message || "Failed to initialize viewer");
+      mine.say(error.message || t("Failed to initialize viewer"));
       if (revealGate) revealGate.reveal(); // what the panes say of it
       layoutState.fail(error);
       laidOut.reject(error);
@@ -714,7 +721,7 @@ if (DV.studyViews) {
       dialog.querySelector(".movie-save-preview").hidden = true;
       DVMovieSave.close();
       $(dialog).modal("hide");
-      setStatusText("Save Movie was closed: the image it would save was replaced or withdrawn");
+      setStatusText(t("Save Movie was closed: the image it would save was replaced or withdrawn"));
     },
   });
 }

@@ -31,6 +31,8 @@ version in `../Cargo.toml`. The package version must also match the workspace ve
 - `src/core/`: the DOM-free ES modules (read-seam providers, the index pass, the decode pool and worker, the import
   engine, viewer-core).
 - `src/viewer/`: the viewer UI, classic scripts; `src/start.js`: `DcmnormViewer.start`, which `mount` calls.
+- `src/viewer/i18n.js`: `DVI18n`, the language of the viewer's words; `src/shell/language.js` loads a language's catalog,
+  `src/messages/<tag>.js`, and translates the markup.
 - `src/config/`: the host's config and stores. `src/extensions/`: its extensions; `registry.js` is what they added and what
   happens when one fails, `page.js` draws it. `examples/extension/` is one, and the fixture of their UI tests.
 - `src/prepare/`, `src/hanging/`: the package's entry points without a viewer. `src/errors.js`: every error code of the
@@ -65,6 +67,15 @@ build for `file://` replaces the few expressions that don't work there (`CLASSIC
   `style` object. In `markup.js` it is fine: `mount` parses it in a `<template>` and sets each one through the `style`
   object. (WebKit still reports a refused inline style for each `<select>` a script makes: its own, none of the viewer's;
   test/ui/fixtures.js allows that there.)
+- **Words** people read are in English in the code and go through `DVI18n` (`src/viewer/i18n.js`): `t("Open a study")`,
+  `t("Image {index} of {count}", { index, count })`, `tn("{n} image", "{n} images", n)`, called when the text is shown
+  (not in a constant made when the script loads), with a plain literal: in a classic script
+  `const { t, tn } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");` inside its function, in a module
+  `import ".../viewer/i18n.js"; const { t } = globalThis.DVI18n;`. The markup's texts and its `title`, `aria-label`,
+  `placeholder` and `alt` are translated as they are; `translate="no"` keeps an element as it is. Data, units, codes, the
+  console's lines, errors' messages and what is written into saved objects are not words to translate. A new text needs
+  its translation in every catalog of `src/messages/`: `test/i18n.test.js` fails without it (`node test/i18n-texts.js`
+  lists the texts by file).
 - What is added to `document.body` or `document.head` is on the host's page: add it to `DV.root`. A listener on
   `window` or `document` is removed when the viewer is closed.
 

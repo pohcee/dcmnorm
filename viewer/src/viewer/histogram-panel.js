@@ -19,6 +19,7 @@
  * `c.showSelectedInstanceMetadata()` for the neighboring "Metadata" button).
  */
 (function (DV, $) {
+const { t } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
 
 // The most recently fetched frame's channel histograms (length 1 grayscale, or 3 red/green/blue),
 // kept around so toggling log/linear scale (and redrawing the hover highlight) redraws instantly
@@ -88,15 +89,16 @@ function hgpFormatStats(channels) {
   const channelSummaries = channels.map((channel) => {
     const label = channel.channel ? channel.channel[0].toUpperCase() : null;
     const prefix = label ? `${label} ` : "";
-    return `${prefix}min ${round(channel.minValue)} max ${round(channel.maxValue)} mean ${round(channel.mean)} std ${round(channel.stdDev)}`;
+    const stats = { min: round(channel.minValue), max: round(channel.maxValue), mean: round(channel.mean), std: round(channel.stdDev) };
+    return `${prefix}${t("min {min} max {max} mean {mean} std {std}", stats)}`;
   });
 
-  return [...channelSummaries, `${pixelCount.toLocaleString()} px`, `${binCount} bins`].join("  ·  ");
+  return [...channelSummaries, `${pixelCount.toLocaleString()} px`, t("{count} bins", { count: binCount })].join("  ·  ");
 }
 
 async function hgpFetchFrameChannels(controller, frameIndex, binCount) {
   const selected = controller.getSelectedImageInstance();
-  if (!selected) throw new Error("No image selected");
+  if (!selected) throw new Error(t("No image selected"));
   const response = await controller.source.wsRequest("studies.histogram", {
     studyInstanceUID: selected.studyInstanceUID,
     sopInstanceUID: selected.sopInstanceUID,
@@ -104,7 +106,7 @@ async function hgpFetchFrameChannels(controller, frameIndex, binCount) {
     binCount,
   });
   const channels = response && response.histograms;
-  if (!channels || !channels.length) throw new Error("No histogram returned");
+  if (!channels || !channels.length) throw new Error(t("No histogram returned"));
   return channels;
 }
 
@@ -129,7 +131,7 @@ async function hgpLoadAndRender(controller, frameIndex) {
   const binCount = Number($("#histogram-bin-select").val()) || 256;
   hgpHoveredBinIndex = null;
   $("#histogram-tooltip").hide();
-  $("#histogram-stats").text("Loading…");
+  $("#histogram-stats").text(t("Loading…"));
   try {
     const channels = await hgpFetchFrameChannels(controller, frameIndex, binCount);
     if (controller.destroyed || load !== hgpLoads) return;
@@ -137,7 +139,7 @@ async function hgpLoadAndRender(controller, frameIndex) {
     hgpRedraw($("#histogram-log-toggle").is(":checked"));
   } catch (error) {
     if (controller.destroyed || load !== hgpLoads) return;
-    hgpClear(`Failed to load histogram: ${(error && error.message) || error}`);
+    hgpClear(t("Failed to load histogram: {error}", { error: (error && error.message) || error }));
   }
 }
 
@@ -266,7 +268,7 @@ if (DV.studyViews) {
     replaced: ({ sops }) => {
       if (!hgpShown || !hgpShown.image || !sops.has(hgpShown.image.sopInstanceUID)) return;
       hgpLoads += 1;
-      hgpClear("The image was replaced or withdrawn");
+      hgpClear(t("The image was replaced or withdrawn"));
       hgpShown.gone = true;
     },
     reread: ({ sops, source, studyUid }) => {

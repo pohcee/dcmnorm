@@ -11,6 +11,10 @@
  * A protocol holds rules, never UIDs, dates or patient data, so it is safe to cache and works on any study.
  */
 (function (DV, isModule) {
+// As a module of the headless hanging entry (src/hanging/rules.js), without the viewer: English.
+const { t } = typeof DVI18n !== "undefined" ? DVI18n : typeof require === "function" ? require("./i18n.js") : {
+  t: (text, p) => text.replace(/\{(\w+)\}/g, (all, k) => (p && Object.hasOwn(p, k) ? String(p[k]) : all)),
+};
 
 // ---- Modality families and prior-matching helpers ----
 
@@ -184,6 +188,26 @@ const BUILTIN_PROTOCOLS = hpDeepFreeze([
     panes: [{ study: "current", active: true }, HP_PRIOR_LIKE_PANE_0],
   },
 ]);
+
+// What the reader calls a protocol: a built-in's name in the viewer's language (its id and name stay as they are for a
+// host and a store), anyone's own as it was given.
+function protocolLabel(protocol) {
+  if (!protocol) return "";
+  if (protocol.scope === "builtin") {
+    switch (protocol.id) {
+      case "builtin:mg": return t("Mammography");
+      case "builtin:mg-cc": return t("Mammography: CC compare");
+      case "builtin:mg-mlo": return t("Mammography: MLO compare");
+      case "builtin:default": return t("Single series");
+      case "builtin:mpr-quad": return t("MPR quad");
+      case "builtin:mpr-3d": return t("MPR + 3D");
+      case "builtin:petct-fusion": return t("PET/CT fusion");
+      case "builtin:compare": return t("Compare to prior");
+      default: break; // modality codes
+    }
+  }
+  return String(protocol.name == null ? "" : protocol.name);
+}
 
 // ---- Small helpers ----
 
@@ -1246,19 +1270,19 @@ function patientProblem(a, b) {
   };
   const both = (name) => [text(a, name), text(b, name)];
   const [id, otherId] = both("PatientID");
-  if (!id || !otherId) return "no Patient ID to compare";
-  if (id !== otherId) return "another Patient ID";
+  if (!id || !otherId) return t("no Patient ID to compare");
+  if (id !== otherId) return t("another Patient ID");
   const [birthDate, otherBirthDate] = both("PatientBirthDate");
-  if (!birthDate || !otherBirthDate) return "no birth date to compare";
-  if (birthDate !== otherBirthDate) return "another birth date";
+  if (!birthDate || !otherBirthDate) return t("no birth date to compare");
+  if (birthDate !== otherBirthDate) return t("another birth date");
   const [issuer, otherIssuer] = both("IssuerOfPatientID");
-  return issuer && otherIssuer && issuer !== otherIssuer ? "another issuer of the Patient ID" : "";
+  return issuer && otherIssuer && issuer !== otherIssuer ? t("another issuer of the Patient ID") : "";
 }
 
 const isSamePatient = (a, b) => patientProblem(a, b) === "";
 
 // What stands where a study would be that isn't shown because of `problem` (patientProblem).
-const refusedText = (problem) => `Not shown: this may be a different patient (${problem})`;
+const refusedText = (problem) => t("Not shown: this may be a different patient ({problem})", { problem });
 
 // Why the study `other` may not be shown beside the open one, "" when it may; both as the StudyStore has them
 // ({ studyInstanceUID, metadata }). Everything that shows a second study asks here: panes, overlays, a protocol's
@@ -1266,7 +1290,7 @@ const refusedText = (problem) => `Not shown: this may be a different patient (${
 // samePatient(openStudyUid, studyUid), and what their headers say then doesn't count; without it patientProblem does.
 function studyRefusal(source, open, other) {
   if (open && other && open.studyInstanceUID === other.studyInstanceUID) return "";
-  if (!open || !other) return refusedText("no study to compare");
+  if (!open || !other) return refusedText(t("no study to compare"));
   if (!source || typeof source.samePatient !== "function") {
     const problem = patientProblem(open.metadata, other.metadata);
     return problem && refusedText(problem);
@@ -1277,21 +1301,22 @@ function studyRefusal(source, open, other) {
   } catch (error) {
     console.warn("[viewer] the source did not say whose study this is:", (error && error.message) || error);
   }
-  return same ? "" : refusedText("not among this patient's studies");
+  return same ? "" : refusedText(t("not among this patient's studies"));
 }
 
 // What of `other`, which the source says is of the open study's patient, isn't as in the open study: {differs, unsaid,
-// isNews}, the first two for a person to read ("Patient ID, name"; "" for none). Where `differs` or `isNews` is there,
+// isNews, isOtherIssuer}, the first two for a person to read ("Patient ID, name"; "" for none). Where `differs` or `isNews` is there,
 // the study's own details stand wherever it is shown: the window, which names the open study's patient, says nothing of
 // them.
 //   differs  other details, or ones that the open study doesn't have
 //   unsaid   ones that the open study has and `other` doesn't
 //   isNews   `other` has one that the open study has not said yet
+//   isOtherIssuer  `differs` names the issuer of the Patient ID
 // That a study doesn't have a detail is known once a header of it is here (source.headed; a source without that has
 // them all). An issuer that only one of them has is neither. Names are compared without case, repeated spaces and empty
 // components at the end ("DOE^JANE^").
 function otherDetails(source, open, other) {
-  const out = { differs: "", unsaid: "", isNews: false };
+  const out = { differs: "", unsaid: "", isNews: false, isOtherIssuer: false };
   if (!open || !other || open.studyInstanceUID === other.studyInstanceUID || !source || typeof source.samePatient !== "function") return out;
   const value = (study, name) => String([].concat((study.metadata || {})[name] ?? "")[0] ?? "").trim();
   const plain = (name) => name.toUpperCase().replace(/\s*([\^=])\s*/g, "$1").replace(/\s+/g, " ").replace(/\^+(?==|$)/g, "").replace(/=+$/, "");
@@ -1299,11 +1324,14 @@ function otherDetails(source, open, other) {
   const [openSaysAll, otherSaysAll] = [isHeaded(open), isHeaded(other)];
   const differs = [];
   const unsaid = [];
-  for (const [name, said, as] of [["PatientID", "Patient ID"], ["PatientBirthDate", "birth date"], ["PatientName", "name", plain]]) {
+  for (const [name, said, as] of [["PatientID", t("Patient ID")], ["PatientBirthDate", t("birth date")], ["PatientName", t("name"), plain]]) {
     const [one, two] = [value(open, name), value(other, name)].map(as || String);
     const [issuer, its] = name === "PatientID" ? [value(open, "IssuerOfPatientID"), value(other, "IssuerOfPatientID")] : [];
     if (one && two ? one !== two : two && openSaysAll) differs.push(said);
-    else if (issuer && its && issuer !== its) differs.push("issuer of the Patient ID");
+    else if (issuer && its && issuer !== its) {
+      out.isOtherIssuer = true;
+      differs.push(t("issuer of the Patient ID"));
+    }
     else if (two && !one) out.isNews = true;
     if (one && !two && otherSaysAll) unsaid.push(said);
   }
@@ -1313,8 +1341,8 @@ function otherDetails(source, open, other) {
 // What otherDetails says, as the lines that stand below the study's own details: [{kind: "differs" | "unsaid", text}].
 function detailLines({ differs, unsaid }) {
   return [
-    ...(differs ? [{ kind: "differs", text: `Not as in the open study: ${differs}` }] : []),
-    ...(unsaid ? [{ kind: "unsaid", text: `Not said in this study: ${unsaid}` }] : []),
+    ...(differs ? [{ kind: "differs", text: t("Not as in the open study: {details}", { details: differs }) }] : []),
+    ...(unsaid ? [{ kind: "unsaid", text: t("Not said in this study: {details}", { details: unsaid }) }] : []),
   ];
 }
 
@@ -1447,7 +1475,7 @@ const rules = {
   protocolCandidates, studySummary, spineLevels, selectPrior, planHanging, buildProtocolFromPanes,
   protocolScreens, paneScreen, paneDisplay, fitToStation, sectionAssignments, planSections, protocolHangsPrior,
   fillEmptySections, isSamePatient, patientProblem, refusedText, studyRefusal, otherDetails, detailLines,
-  BUILTIN_PROTOCOLS, hpStationPaneLimit, hpDirections, hpLayoutCells, HP_LAYOUT_SHAPES,
+  BUILTIN_PROTOCOLS, protocolLabel, hpStationPaneLimit, hpDirections, hpLayoutCells, HP_LAYOUT_SHAPES,
   HP_DISPLAY_SIZES, HP_MAX_PANES, HP_MAX_TOTAL_PANES, HP_MAX_PANES_PER_PANE_CONTEXTS,
 };
 if (typeof module !== "undefined" && module.exports) module.exports = rules;
@@ -1455,6 +1483,6 @@ if (isModule) globalThis.DVHangingRules = rules;
 // What other files use.
 else Object.assign(DV, { BUILTIN_PROTOCOLS, hpStationPaneLimit, classifySeries, hpIsForProcessing, selectProtocol,
   protocolCandidates, studySummary, planSections, fillEmptySections, protocolHangsPrior, selectPrior, buildProtocolFromPanes, hpHangable,
-  isSamePatient, patientProblem, refusedText, studyRefusal, otherDetails, detailLines, hpPlaneFromOrientation });
+  isSamePatient, patientProblem, refusedText, studyRefusal, otherDetails, detailLines, hpPlaneFromOrientation, protocolLabel });
 // At a file's top level `this` is undefined only in an ES module (a bundler keeps to that too). That one leaves no DV.
 })(this === undefined ? {} : (globalThis.DV = globalThis.DV || {}), this === undefined);

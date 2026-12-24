@@ -19,6 +19,7 @@
  */
 (function (root) {
   "use strict";
+  const { t } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
 
   var PDFJS_VERSION = "5.7.284";
   // Gap around and between pages, in CSS pixels.
@@ -157,7 +158,7 @@
         var natural = page.getViewport({ scale: 1 });
         var frame = self.doc.createElement("div");
         frame.className = "viewer-pdf-page";
-        frame.setAttribute("aria-label", "Page " + (index + 1) + " of " + pages.length);
+        frame.setAttribute("aria-label", t("Page {page} of {count}", { page: index + 1, count: pages.length }));
         frame.dataset.page = String(index);
         self.container.appendChild(frame);
         var slot = { page: page, width: natural.width, height: natural.height, frame: frame, canvas: null, task: null, drawnWidth: 0, near: false };
