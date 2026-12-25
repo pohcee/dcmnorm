@@ -142,7 +142,7 @@ jobs:
       - name: Set up Java
         uses: actions/setup-java@v6
         with:
-          distribution: temurin
+          distribution: corretto # downloaded from Amazon; Adoptium's API was taken offline on 2026-12-24
           java-version: 17
 
       - name: Cache the Maven repository
@@ -464,7 +464,7 @@ jobs:
         if: env.BUILD_BINDINGS == 'true'
         uses: actions/setup-java@v6
         with:
-          distribution: temurin
+          distribution: corretto # downloaded from Amazon; Adoptium's API was taken offline on 2026-12-24
           java-version: 17
 
       - name: Java - build library
@@ -708,7 +708,7 @@ jobs:
       - name: Set up Java
         uses: actions/setup-java@v6
         with:
-          distribution: temurin
+          distribution: corretto # downloaded from Amazon; Adoptium's API was taken offline on 2026-12-24
           java-version: 17
 
       - name: Set up Python
@@ -1377,7 +1377,7 @@ jobs:
       - name: Set up Java, the Central Portal credentials and the signing key
         uses: actions/setup-java@v6
         with:
-          distribution: temurin
+          distribution: corretto # downloaded from Amazon; Adoptium's API was taken offline on 2026-12-24
           java-version: 17
           server-id: central
           server-username: MAVEN_CENTRAL_USERNAME
