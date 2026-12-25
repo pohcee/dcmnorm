@@ -61,12 +61,14 @@ import { bySopFile, coded, fitDimensionsToViewport, frameCountOf, renderOptions 
 import { withAskedWindow } from "../decode/frame-texture.js";
 import { registrationSeries } from "../decode/registration-jobs.js";
 import { isVideo } from "../decode/video-source.js";
+import { partsCover, readRange } from "../providers/worker-readable.js";
 import { WasmStudySource } from "../decode/wasm-source.js";
 import { studySummary } from "../index/file-index.js";
 import viewerCore from "../viewer-core/index.js";
 import { THUMB_VIEWPORT } from "../../prepare/formats.js";
 import { frameSlabs, indexParts, isVolumeOfPlan, storedVolume } from "../../prepare/series-assets.js";
 import { Demand } from "./demand.js";
+import { RangedFrames, headWanted, mergeRanges, uncovered } from "./ranged-index.js";
 import { PreparedAssets, fromOf } from "./prepared.js";
 import { ReadTurns } from "./read-turns.js";
 import { StudyCatalog, damaged } from "./storage-index.js";
@@ -104,6 +106,14 @@ const SILENT_FILES = 64; // asked for, late and not given yet: with more of them
 const HEADER_MISSES = 2; // how often a header may not come, or not fit, before it is told
 const HEADER_THROWS = 4; // calls for headers that fail one after the other without an answer, before the next poll is waited for
 const KEPT_KEYS = 64; // texture keys of one instance, before those that the cache let go are forgotten
+
+// Contract 1.2: a host that brings byte ranges on demand (handle.onDemand.bytes). Of these objects the viewer asks for the
+// header's bytes and then those of the frames that it draws, never all of them: whole slide images, whose levels are
+// gigabytes and of which a view shows a few tiles.
+const RANGED_SOP_CLASSES = new Set(["1.2.840.10008.5.1.4.1.1.77.1.6"]);
+// A request's priority (decode-pool.js) as the demand's (section 4): what the reader looks at, and what is loaded ahead.
+const DEMAND_PRIORITY = { interactive: "interactive", texture: "interactive", thumbnail: "thumbnail", prefetch: "next", background: "background" };
+const DEMAND_RANK = { interactive: 0, visible: 1, thumbnail: 2, next: 3, background: 4 };
 
 const closedError = () => coded("LOCAL_SOURCE_CLOSED", "the study is closed");
 const cancelledError = () => coded("CANCELLED", "Request cancelled by the client before it finished");
@@ -211,6 +221,13 @@ class StudyLink {
     this._indexesAt = -1; // the revision of the last look at them
     this.counts = { prepared: 0, source: 0, waited: 0 };
     this.awaited = new Set(); // "sop" or "sop:frame": was to be on the screen, and wasn't here
+    this.ranged = false; // the host brings byte ranges on demand (1.2: handle.onDemand.bytes)
+  }
+
+  // The host's readable of the instance. One of a host that brings ranges may have holes (worker-readable.js `sparse`).
+  async readableOf(sop) {
+    const readable = await this._ask(() => this.handle.readable(sop));
+    return this.ranged && readable && readable.kind === "parts" ? { ...readable, sparse: true } : readable;
   }
 
   get closed() {
@@ -243,6 +260,8 @@ class StudyLink {
     this.handle = await within(opening, this.source.timing.answer, signal);
     if (!this.handle) throw coded(STORAGE_FAILED, "the storage gave no study");
     this.prepared = new PreparedAssets({ store: this.handle.prepared, timing: this.source.timing, isBusy: () => this.source.hasPendingInteractive() });
+    const { onDemand } = this.handle;
+    this.ranged = !!onDemand && typeof onDemand === "object" && onDemand.bytes === true;
     // Listened to before the snapshot is asked for: nothing can change between the two unheard.
     this._unsubscribe = this.handle.subscribe((event) => this._heard(event));
     this._applied(await this._snapshot(until));
@@ -867,6 +886,8 @@ class StudyLink {
     if (entry.reading || entry.laying || entry.damage || (entry.trouble && !entry.retry) || this._isHeld(entry)) return false;
     if (state.bytes === "complete") return entry.read !== "complete" || entry.headerStale || !!entry.trouble;
     if (state.bytes !== "partial") return false;
+    // Of an object read by ranges only the header is looked for this way: its frames are found by RangedFrames.
+    if (this.source._rangedHeaded(this, entry) && !entry.headerStale) return false;
     return (this._more(entry) || (entry.headerStale && entry.read === "partial")) && Date.now() >= (entry.lookAgain || 0);
   }
 
@@ -948,7 +969,7 @@ class StudyLink {
       (async () => {
         try {
           const { local, sop } = look.entry;
-          look.readable = local ? { kind: "bytes", bytes: local, size: local.length } : await this._ask(() => this.handle.readable(sop));
+          look.readable = local ? { kind: "bytes", bytes: local, size: local.length } : await this.readableOf(sop);
           if (!look.readable || typeof look.readable !== "object") throw coded(STORAGE_FAILED, "the storage gave nothing to read");
         } catch (error) {
           look.error = error;
@@ -1094,6 +1115,7 @@ export class StorageStudySource extends WasmStudySource {
     this._kept = new Map(); // `${study}/${sop}` -> Set(LRU key)
     this._demand = new Demand({
       here: { image: (...of) => this._isHere(...of), series: (...of) => this._isSeriesHere(...of) },
+      studies: () => [...this._links.values()].filter(({ link }) => link.ranged).map(({ link }) => link.studyUid),
       order: (uid, items) => this._order(uid, items),
       send: (uid, items) => this._sayDemand(uid, items),
     });
@@ -1364,7 +1386,10 @@ export class StorageStudySource extends WasmStudySource {
     const { catalog } = link;
     const news = link._news;
     const old = entry.record && !entry.record.standIn ? entry.record : null;
-    const index = result.frameIndex;
+    // The frames that ranges found stay while the header read again is of the same pixels; all of the file says the rest.
+    const was = old && old.frameIndex && old.frameIndex.ranged ? old.frameIndex : null;
+    const fresh = result.frameIndex;
+    const index = was && !whole && fresh && fresh.pixelDataOffset === was.pixelDataOffset && JSON.stringify(fresh.pixel) === JSON.stringify(was.pixel) ? was : fresh;
     if (old && old.frameIndex && !sameSpans(old.frameIndex, index)) {
       // Frames are elsewhere than a shorter prefix said: what was drawn of them may be anything.
       catalog.bump(entry, "replaced");
@@ -1444,7 +1469,7 @@ export class StorageStudySource extends WasmStudySource {
     const open = async () => {
       let readable = null;
       try {
-        readable = await link._ask(() => link.handle.readable(entry.sop));
+        readable = await link.readableOf(entry.sop);
       } catch (error) {
         throw link.closed ? closedError() : coded(STORAGE_FAILED, (error && error.message) || "its file could not be read");
       }
@@ -1585,7 +1610,9 @@ export class StorageStudySource extends WasmStudySource {
       // What was removed is not part of the series any more; only one of which nothing else is left is refused for it.
       const all = catalog.seriesEntries(series);
       const left = all.filter((entry) => entry.state.bytes !== "removed");
-      entries = (left.length ? left : all).map((entry) => ({ entry, frames: null }));
+      // A slide's layout is in its instances' headers: of one read by ranges nothing more is needed ([]: no frame).
+      const isLayout = action === "studies.wsiLayout";
+      entries = (left.length ? left : all).map((entry) => ({ entry, frames: isLayout && this._ranged(link, entry) ? [] : null }));
     } else return null;
     const stamp = () => [...(series === null ? [] : [catalog.seriesStamp(series)]), ...entries.map(({ entry }) => entry.version)].join(".");
     return { entries, series, stamp };
@@ -1604,14 +1631,17 @@ export class StorageStudySource extends WasmStudySource {
     return here;
   }
 
-  // Whether the frames (null: all of the object) can be decoded from what has been read.
+  // Whether the frames (null: all of the object; []: its header) can be decoded from what has been read. Over a readable with
+  // holes (1.2) a frame's bytes must be in its parts as well.
   _frames(entry, frames) {
     const { record, read } = entry;
     if (!record || record.standIn || !(record.readable || entry.indexed)) return false;
     if (read === "complete") return true;
     if (!frames || read !== "partial") return false;
     const spans = record.frameIndex && record.frameIndex.spans;
-    return !!spans && frames.every((k) => 2 * k + 1 < spans.length);
+    if (!spans || !frames.every((k) => 2 * k + 1 < spans.length)) return false;
+    const readable = record.readable;
+    return !(readable && readable.sparse) || frames.every((k) => partsCover(readable.parts, spans[2 * k], spans[2 * k] + spans[2 * k + 1]));
   }
 
   async _run(entry, action, payload) {
@@ -1620,13 +1650,28 @@ export class StorageStudySource extends WasmStudySource {
     if (action === "ping" || action === "studies.cancel" || !studyUid) return super._run(entry, action, payload);
     await this.ready;
     const link = await this._link(studyUid);
+    try {
+      return await this._runIn(link, entry, action, payload);
+    } finally {
+      if (entry.ranged) {
+        entry.ranged = null;
+        this._wantDemand();
+      }
+    }
+  }
+
+  async _runIn(link, entry, action, payload) {
     for (let failures = 0; ; ) {
       if (this.closed || link.closed) throw closedError();
       if (entry.cancelled) throw cancelledError();
       const need = this._needs(link, action, payload);
       if (!need) return super._run(entry, action, payload);
+      if (link.ranged) await this._freshNeed(link, need);
+      if (this.closed || link.closed) throw closedError();
+      if (entry.cancelled) throw cancelledError();
       if (!this._here(link, need)) {
         entry.late = entry.late || this._late(need);
+        if (link.ranged) this._wantRanges(link, entry, need);
         await this._wait(link, entry, need);
         continue;
       }
@@ -1650,6 +1695,17 @@ export class StorageStudySource extends WasmStudySource {
       }
       if (!failure) return answer;
       const code = failure.code;
+      const ranged = need.entries.filter(({ entry: e }) => this._ranged(link, e));
+      // Read by ranges: what the readable said was there wasn't, or a table's span was wrong (the frames are walked then).
+      if (ranged.length && (code === DATA_PENDING || code === "FRAME_SPAN_INVALID") && failures < 3) {
+        failures += 1;
+        for (const { entry: e } of ranged) {
+          if (code === "FRAME_SPAN_INVALID") this._rangedByScan(link, e);
+          if (e.held) e.held.stale = true;
+        }
+        await this._wait(link, entry, need, true);
+        continue;
+      }
       if (code !== DATA_PENDING && code !== STORAGE_FAILED) throw failure;
       // The parts are not what they were: the stored state says what is there now, and the files are looked at again.
       failures += 1;
@@ -1706,6 +1762,302 @@ export class StorageStudySource extends WasmStudySource {
       keys.add(own);
     }
     return super._texture(entry, own, produce);
+  }
+
+  // ---- byte ranges (contract 1.2) ------------------------------------------------------------------------------------------
+  //
+  // Of a host that brings any byte range of an instance on demand (handle.onDemand.bytes), a slide is read by ranges: its
+  // header first (the bytes [0, n) that headWanted says), then RangedFrames finds where its frames are (ranged-index.js) and
+  // only the frames that are asked for (the tiles in view, and those loaded ahead) are demanded, with their requests' priority.
+  // A request that is cancelled is no longer in the next demand. What the host holds is read from its readable, which may
+  // have holes: it is asked for again when the instance's state says that more is there.
+
+  // Whether the entry is read by ranges: its host brings them, it is a slide, its frames can be found by ranges and not all of
+  // it has been read.
+  _ranged(link, entry) {
+    if (!link || !link.ranged || !entry || entry.local || entry.rangedWhole || entry.read === "complete") return false;
+    const { bytes, sopClass } = entry.state;
+    return RANGED_SOP_CLASSES.has(sopClass) && bytes !== "removed" && bytes !== "failed";
+  }
+
+  // ...and its header has been read: the layout of its pixels and where Pixel Data is are known.
+  _rangedHeaded(link, entry) {
+    if (!this._ranged(link, entry) || entry.read !== "partial") return false;
+    const { record } = entry;
+    const index = record && !record.standIn ? record.frameIndex : null;
+    return !!index && !!index.pixel && index.pixelDataOffset >= 0 && index.valueOffset > 0;
+  }
+
+  // What the host's state says of what it holds of the entry: its readable is asked for again when that changes.
+  _heldStamp(entry) {
+    const { bytes, available, received, content } = entry.state;
+    return JSON.stringify([entry.version, bytes, available, received, content]);
+  }
+
+  // The entry's readable as the host has it now (one call for all that ask at once); its record reads from it. null: none.
+  _fresh(link, entry) {
+    const stamp = this._heldStamp(entry);
+    const { held } = entry;
+    if (held && held.stamp === stamp && !held.stale) return Promise.resolve(held.readable);
+    if (entry.freshening && entry.freshening.stamp === stamp && !entry.freshening.done) return entry.freshening.promise;
+    const { version } = entry;
+    const freshening = { stamp, done: false, promise: null };
+    freshening.promise = (entry.state.bytes === "none" ? Promise.resolve(null) : link.readableOf(entry.sop).catch(() => null)).then((readable) => {
+      freshening.done = true;
+      if (this.closed || link.closed || entry.version !== version) return null;
+      const usable = readable && typeof readable === "object" ? readable : null;
+      entry.held = { stamp, readable: usable, stale: false };
+      const { record } = entry;
+      if (usable && record && !record.standIn && record.owner && record.owner.entry === entry) record.readable = usable;
+      this._wantDemand(); // what it holds now is no longer asked for
+      return usable;
+    });
+    entry.freshening = freshening;
+    return freshening.promise;
+  }
+
+  async _freshNeed(link, need) {
+    const ranged = need.entries.filter(({ entry }) => this._ranged(link, entry) && entry.state.bytes !== "none");
+    await Promise.all(ranged.map(({ entry }) => this._fresh(link, entry)));
+  }
+
+  // Of `ranges` of the entry, what its readable (the last one asked for) doesn't hold.
+  _missing(entry, ranges) {
+    const readable = (entry.held && entry.held.readable) || (entry.record && entry.record.readable);
+    if (readable && readable.kind !== "parts") return [];
+    const size = entry.state.size || (readable && readable.size);
+    const within = ranges.map(([offset, length]) => [offset, Number.isFinite(size) ? Math.max(0, Math.min(length, size - offset)) : length]);
+    return uncovered(readable ? readable.parts : [], within);
+  }
+
+  // The header bytes of a ranged entry that are still to come; none once it is read (or while it is being read).
+  _headerRanges(link, entry) {
+    if (this._rangedHeaded(link, entry) || entry.state.bytes === "complete") return [];
+    const { size, available = 0 } = entry.state;
+    const want = headWanted({ size, available, needBytes: entry.needBytes });
+    return want > available ? this._missing(entry, [[0, want]]) : [];
+  }
+
+  // A request waits for frames of slides read by ranges: what it needs is demanded with its priority (and kept off the demand
+  // once it is cancelled or done: _run), and where their frames are is looked for.
+  _wantRanges(link, request, need) {
+    const items = [];
+    for (const { entry, frames } of need.entries) {
+      if (!this._ranged(link, entry)) continue;
+      const header = this._headerRanges(link, entry);
+      if (header.length || !this._rangedHeaded(link, entry)) {
+        items.push({ sop: entry.sop, ranges: header, index: false });
+        continue;
+      }
+      const list = frames && frames.length ? frames : [];
+      const ranges = [];
+      let finding = false;
+      const found = this._rangedFrames(link, entry);
+      for (const k of list) {
+        const span = found && found.spanOf(k);
+        if (span) ranges.push(span);
+        else if (found) {
+          finding = true;
+          this._findFrame(link, entry, found, k);
+        }
+      }
+      items.push({ sop: entry.sop, ranges: this._missing(entry, ranges), index: finding });
+    }
+    const said = JSON.stringify(items);
+    const priority = DEMAND_PRIORITY[request.priority] || "interactive";
+    if (request.ranged && request.ranged.said === said) return;
+    request.ranged = { studyUid: link.studyUid, items, priority, said };
+    this._wantDemand();
+  }
+
+  // The entry's RangedFrames, made from its header read (null while there is none).
+  _rangedFrames(link, entry) {
+    if (!this._rangedHeaded(link, entry)) return null;
+    const { record, version } = entry;
+    if (entry.rangedFrames && entry.rangedFrames.version === version && entry.rangedFrames.record === record) return entry.rangedFrames.found;
+    let found = null;
+    try {
+      found = new RangedFrames({
+        index: record.frameIndex, metadata: record.metadata, size: entry.state.size || record.size,
+        read: (ranges) => this._rangedRead(link, entry, version, ranges), tables: !entry.rangedScan,
+      });
+    } catch {
+      entry.rangedWhole = true; // no frames to find by ranges: the object is asked for whole, as before 1.2
+      this._wantDemand();
+      return null;
+    }
+    entry.rangedFrames = { version, record, found };
+    return found;
+  }
+
+  // Looks for frame k of the entry. What is found goes into its record's frame index; what can't be found by ranges is
+  // asked for whole.
+  _findFrame(link, entry, found, k) {
+    if (!entry.finding) entry.finding = new Set();
+    if (entry.finding.has(k)) return;
+    entry.finding.add(k);
+    const { version } = entry;
+    found.ensure(k).then(
+      () => {
+        if (this.closed || link.closed || entry.version !== version || !entry.rangedFrames || entry.rangedFrames.found !== found) return;
+        const { record } = entry;
+        if (found.unsupported && !found.spanOf(k)) {
+          entry.rangedWhole = true;
+          console.warn(`[storage-source] the frames of ${entry.sop} can't be found by ranges (${found.unsupported}): it is asked for whole`);
+        } else if (record && record.frameIndex && record.frameIndex.spans !== found.spans) {
+          record.frameIndex = { ...record.frameIndex, spans: found.spans, method: found.method, ranged: true };
+        }
+      },
+      () => {}
+    ).finally(() => {
+      entry.finding.delete(k);
+      if (!entry.finding.size) entry.indexWants = null;
+      if (this.closed || link.closed) return;
+      link.wake();
+      this._wantDemand();
+    });
+  }
+
+  // `ranges` of the entry once the host has them (RangedFrames' read): what isn't there is demanded, with the priority of
+  // the requests that wait for the entry's frames, and only while one does.
+  async _rangedRead(link, entry, version, ranges) {
+    const size = entry.state.size;
+    for (;;) {
+      if (this.closed || link.closed) throw closedError();
+      if (entry.version !== version) throw cancelledError();
+      const readable = await this._fresh(link, entry);
+      const missing = readable ? this._missing(entry, ranges) : ranges;
+      if (readable && !missing.length) {
+        try {
+          const bytes = await Promise.all(ranges.map(([offset, length]) => readRange(readable, offset, Number.isFinite(size) ? Math.max(0, Math.min(length, size - offset)) : length)));
+          entry.indexWants = null;
+          return bytes;
+        } catch {
+          // Its parts aren't what the readable said: asked for again.
+          if (entry.held) entry.held.stale = true;
+        }
+      } else {
+        entry.indexWants = missing;
+        this._wantDemand();
+      }
+      await this._nextChange(link);
+    }
+  }
+
+  // The next thing that changes in the study, or the next poll.
+  _nextChange(link) {
+    return new Promise((resolve) => {
+      const waiter = { sops: null, wake: () => done() };
+      const timer = setTimeout(() => done(), this.timing.poll);
+      const done = () => {
+        clearTimeout(timer);
+        link.waiters.delete(waiter);
+        resolve();
+      };
+      link.waiters.add(waiter);
+    });
+  }
+
+  // A table's span turned out wrong: the frames are found by walking the fragments from now on.
+  _rangedByScan(link, entry) {
+    if (entry.rangedScan) return;
+    entry.rangedScan = true;
+    entry.rangedFrames = null;
+    const { record } = entry;
+    if (record && record.frameIndex && record.frameIndex.ranged) record.frameIndex = { ...record.frameIndex, spans: [], ranged: true };
+  }
+
+  // A frame index that ranges found is looked for again by RangedFrames (_rangedByScan), not by a header read.
+  async _reindexOnce(record, used) {
+    if (record.frameIndex && record.frameIndex.ranged) return false;
+    return super._reindexOnce(record, used);
+  }
+
+  // The best priority of the requests that wait for frames of `sop` to be found, or null.
+  _findingPriority(studyUid, sop) {
+    let best = null;
+    for (const request of this._pending.values()) {
+      const { ranged } = request;
+      if (!ranged || request.cancelled || ranged.studyUid !== studyUid) continue;
+      if (!ranged.items.some((item) => item.sop === sop && item.index)) continue;
+      if (best === null || DEMAND_RANK[ranged.priority] < DEMAND_RANK[best]) best = ranged.priority;
+    }
+    return best;
+  }
+
+  // The demand of a study whose host brings ranges (_order): a slide read by ranges is never named whole. Of a series or an
+  // object the panes show, its header's bytes until that is read; of a frame, its bytes. What the requests wait for (the tiles
+  // in view, those loaded ahead) and what finding frames needs, with their priority. Nothing twice: a range named at a higher
+  // priority isn't named again at a lower one.
+  _rangedOrder(link, items) {
+    const { catalog } = link;
+    const out = [];
+    const add = (sop, ranges, priority) => ranges.length && out.push({ sop, ranges, priority });
+    for (const item of items) {
+      const isRanged = (entry) => this._ranged(link, entry);
+      if (item.series) {
+        const toCome = catalog.seriesEntries(item.series).filter((e) => !isOver(catalog.stateOf(e)));
+        const ranged = toCome.filter(isRanged);
+        for (const entry of ranged) add(entry.sop, this._headerRanges(link, entry), item.priority);
+        if (ranged.length < toCome.length) out.push(item);
+        continue;
+      }
+      const entry = item.sop ? catalog.entries.get(item.sop) : null;
+      if (!entry || !isRanged(entry)) {
+        out.push(item);
+        continue;
+      }
+      const header = this._headerRanges(link, entry);
+      if (header.length || !this._rangedHeaded(link, entry)) {
+        add(entry.sop, header, item.priority);
+        continue;
+      }
+      const found = entry.rangedFrames && entry.rangedFrames.found;
+      const [first, count] = item.frames || [0, frameCountOf(entry.record.metadata) === 1 ? 1 : 0];
+      const spans = [];
+      for (let k = first; k < first + count; k += 1) {
+        const span = found && found.spanOf(k);
+        if (span) spans.push(span);
+      }
+      add(entry.sop, this._missing(entry, spans), item.priority);
+    }
+    for (const request of this._pending.values()) {
+      const { ranged } = request;
+      if (!ranged || request.cancelled || ranged.studyUid !== link.studyUid) continue;
+      for (const { sop, ranges } of ranged.items) {
+        const entry = catalog.entries.get(sop);
+        if (entry && this._ranged(link, entry)) add(sop, this._missing(entry, ranges), ranged.priority);
+      }
+    }
+    for (const entry of catalog.entries.values()) {
+      if (!entry.indexWants || !entry.indexWants.length || !this._ranged(link, entry)) continue;
+      const priority = this._findingPriority(link.studyUid, entry.sop);
+      if (priority) add(entry.sop, this._missing(entry, entry.indexWants), priority);
+    }
+    // In priority order (stable), each sop's ranges merged once per priority, and without what a higher one names.
+    const ranked = out.map((item, i) => ({ item, i })).sort((a, b) => (DEMAND_RANK[a.item.priority] ?? 5) - (DEMAND_RANK[b.item.priority] ?? 5) || a.i - b.i).map(({ item }) => item);
+    const named = new Map(); // sop -> [{at, length}] as parts, for uncovered()
+    const byKey = new Map();
+    const list = [];
+    for (const item of ranked) {
+      if (!item.ranges) {
+        list.push(item);
+        continue;
+      }
+      const before = named.get(item.sop) || [];
+      const ranges = uncovered(before, item.ranges);
+      if (!ranges.length) continue;
+      const key = `${item.sop}\n${item.priority}`;
+      const held = byKey.get(key);
+      if (held) held.ranges = mergeRanges([...held.ranges, ...ranges]);
+      else {
+        const one = { sop: item.sop, ranges, priority: item.priority };
+        byKey.set(key, one);
+        list.push(one);
+      }
+      named.set(item.sop, mergeRanges([...before.map((p) => [p.at, p.length]), ...ranges]).map(([at, length]) => ({ at, length })));
+    }
+    return list;
   }
 
   // ---- prepared assets in place of decoding -----------------------------------------------------------------------------
@@ -2123,7 +2475,7 @@ export class StorageStudySource extends WasmStudySource {
   _wantDemand() {
     if (this.closed) return;
     const view = this._view;
-    if (!view && !this._wholeWanted) return;
+    if (!view && !this._wholeWanted && ![...this._links.values()].some(({ link }) => link.ranged)) return;
     const whole = [...(this._wholeWanted || new Map()).values()].flat();
     this._demand.want(() => ({ panes: [], ...(view ? view() : {}), whole }));
   }
@@ -2146,6 +2498,7 @@ export class StorageStudySource extends WasmStudySource {
     const { link } = this._links.get(studyUid) || {};
     if (!link || !link.handle) return null;
     const { catalog } = link;
+    if (link.ranged) items = this._rangedOrder(link, items);
     const first = items.filter((i) => i.sop && (i.priority === "interactive" || i.priority === "visible")).map((i) => i.sop);
     link.wanted = new Map(first.map((sop, i) => [sop, i]));
     link.wantedSeries = new Set(items.filter((i) => i.series && i.priority !== "next").map((i) => i.series));

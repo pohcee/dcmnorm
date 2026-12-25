@@ -54,7 +54,7 @@ export interface DicomJsonElement {
 
 // ---- 3. Storage -----------------------------------------------------------------------------------------------------
 
-/** The host's studies (`mount`'s `storage`). `contract` is the version it was written for, "1.0" or "1.1". */
+/** The host's studies (`mount`'s `storage`). `contract` is the version it was written for, "1.0", "1.1" or "1.2". */
 export interface StudyStorage {
   contract: string;
   open(studyUid: string, opts?: { signal?: AbortSignal }): Promise<StudyHandle>;
@@ -76,6 +76,11 @@ export interface StudyHandle {
   prepared: PreparedStore;
   /** Replaces what was demanded before. The list is empty when the viewer waits for nothing, and before close(). */
   demand(items: DemandItem[]): void;
+  /**
+   * 1.2 (3.5): what the host brings when it is asked, of any part of an instance. With `bytes: true` the viewer asks for byte
+   * ranges of whole slide images (`ranges` of a DemandItem) and reads them from parts with holes. Read once, after `open`.
+   */
+  onDemand?: { bytes?: boolean };
   close(): void;
 }
 
@@ -126,6 +131,8 @@ export interface InstanceState {
   bytes: "none" | "partial" | "complete" | "failed" | "removed";
   /** Of a partial one: bytes [0, available) can be read. */
   available?: number;
+  /** 1.2 (3.5), of a partial one: the bytes the host holds, holes and all. A change tells the viewer that ranges came. */
+  received?: number;
   /** Fingerprint of the file. */
   content?: string;
   /** Fingerprint of the header as given. */
@@ -161,7 +168,10 @@ export type WorkerReadable =
   | { kind: "opfs"; handle: FileSystemFileHandle }
   | { kind: "parts"; size: number; parts: FilePart[] };
 
-/** Bytes [at, at + length) of the DICOM file are at `offset` in the file of `handle`. In order, without holes. */
+/**
+ * Bytes [at, at + length) of the DICOM file are at `offset` in the file of `handle`. In order, without holes; but for 1.2
+ * (3.5): of a handle with `onDemand.bytes`, the parts beyond `available` of an instance read by ranges, with holes between.
+ */
 export interface FilePart {
   at: number;
   handle: FileSystemFileHandle;
@@ -178,6 +188,8 @@ export interface DemandItem {
   sop?: string;
   series?: string;
   frames?: [first: number, count: number];
+  /** 1.2 (3.5), with `sop`, of a handle with `onDemand.bytes`: these bytes of the Part 10 file, sorted and merged. */
+  ranges?: [offset: number, length: number][];
   priority: DemandPriority;
 }
 
@@ -820,4 +832,4 @@ export type Feature =
   | "draft-base" | "kept-fusion" | "shown-values" | "pane-state" | "annotation-links" | "work-events" | "start-screen" | "disc"
   | "save" | "document-titles" | "layout-4x4" | "persistence" | "playback" | "mpr-volumes"
   | "compact-chrome" | "status-slot" | "linked-windows" | "quiet-open" | "touch-input" | "phone-layout" | "tablet-layout"
-  | "languages";
+  | "languages" | "ranged-reads";

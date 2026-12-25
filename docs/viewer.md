@@ -102,7 +102,7 @@ const session = await mount(document.querySelector("#viewer"), {
 await session.opened;   // { studyUid } once a study is open (of a storage: once it is laid out, images may still be missing)
 session.on("closed", ({ reason }) => {});  // the element is empty: "closed" (by close()), or why the storage took the study back
 session.on("layout-ready", ({ study, ms }) => {});  // how far the study has come: see "Events"; on() gives what takes the listener off
-session.contract        // "1.1": the host contract (major.minor) this viewer implements
+session.contract        // "1.2": the host contract (major.minor) this viewer implements
 session.features        // FEATURES, which the package exports: which optional parts of it there are
 session.on("layout-changed", (state) => {});   // -> a function that takes the listener off (see "Layout")
 session.on("playback", ({ playing, panes }) => {});  // a pane's cine started or stopped (see "Cine")
@@ -797,6 +797,18 @@ one that fuses two series needs both. Only what the host has yet to bring is in 
 `complete`, and none that failed for good. It comes at most every 100 ms, not at all when nothing changed, and empty
 when the viewer closes.
 
+**Slides by byte ranges** (contract 1.2, [§3.5](viewer-host-contract.md#35-byte-ranges-on-demand-12), feature `ranged-reads`).
+A host that can bring any byte range of an object sets `onDemand: { bytes: true }` on the handle that `open` gives. The
+viewer then never asks for a whole slide image: it asks for the first 64 KiB of each level (its header), then for the offset
+table or the item headers it needs to find a frame, then for the frames of the tiles a pane draws (`interactive`) and of the
+tiles it loads ahead, around the view and of the next slide in the tray (`next`). A demand item is `{ sop, ranges:
+[[offset, length], ...], priority }`; a tile that leaves the view, or a request that was cancelled, is left out of the next
+list. The host writes what it brings as parts of the object with holes between them, sends `changed`, and may raise the
+instance's `received` so that the viewer sees the new bytes. In the viewer's tests a 16384 x 12288 px slide in 256 px JPEG
+tiles (4 levels, 5.5 MB) drew its first view after 155 KB, 2.8 % of it. Other objects, and every object of a host without
+`onDemand`, are demanded as before. `createFakeStorage({ onDemand: { bytes: true } })` (`dcmnorm-viewer/testing`) is such a
+host, with the bytes it brought in `study.fetched`.
+
 `prepared` is asked for what `dcmnorm-viewer/prepare` makes: the index of a series before its files are read, the
 pictures of the series panel, decoded frames and volumes. The pixels are the same with and without. Each asset is
 checked against the instances as they are now; one that is of an older version, cut short, of another format or of
@@ -1043,6 +1055,8 @@ whole: the fragment scan reads 4 MiB at a time, so memory stays bounded and no r
 and lengths are 64-bit, so a frame past 4 GiB is located exactly. The cached index holds spans only. The header (the
 bytes before Pixel Data) is read again when the slide layout is needed. `src/dicom_io/large_file_tests.rs` (Rust) and
 `viewer/test/large-file-header.test.js` guard this with virtual 5 and 6 GiB sources, generated on demand and never stored.
+A local file is read where it lies, a slice at a time, so a slide's tiles are read as they are drawn; a host's storage does the
+same where it brings byte ranges ([above](#a-study-from-the-hosts-storage)).
 
 **Counters** (`window.__dvSource.stats` for debugging, the source's `stats`):
 - `stats.frameIndex`: `{cached, scanned}`, the files whose index came from the cache or from a scan. Objects added

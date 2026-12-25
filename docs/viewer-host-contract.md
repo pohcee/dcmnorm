@@ -1,7 +1,8 @@
 # Viewer host contract: storage, loading and windows
 
-Status: **contract 1.1, as built.** `dcmnorm-viewer` implements it from its first published version; how to use it is in
-[viewer.md](viewer.md). Contract 1.0 was never published: 1.1 is the first published version.
+Status: **contract 1.2, as built.** `dcmnorm-viewer` implements it from its first published version; how to use it is in
+[viewer.md](viewer.md). Contract 1.0 was never published: 1.1 is the first published version. 1.2 adds byte ranges on demand
+(§3.5), which a host may offer or not: a 1.1 host works with a 1.2 viewer unchanged.
 
 This is what dcmnorm's viewer offers, and what it relies on, when a web application (**the host**) embeds it as its main
 viewer and supplies studies from its own storage, not from files the user opens.
@@ -65,7 +66,7 @@ const session = await mount(document.querySelector("#viewer"), {
   persistence,               // "browser" (default) or "none": nothing of a study in the browser's own storage, optional
   chrome,                    // "full" (default) or "compact": no top bar, optional
 });
-session.contract             // "1.1"
+session.contract             // "1.2"
 session.statusSlot()         // the host's element in the status bar's row
 session.features             // FEATURES of the package: see Versions
 ```
@@ -126,6 +127,10 @@ session.features             // FEATURES of the package: see Versions
 
 ### Versions
 
+- 1.2: byte ranges on demand (§3.5). A handle may say `onDemand: { bytes: true }`; the viewer then reads a whole slide image's
+  header, finds its frames and asks for the byte ranges of the tiles it draws (a `ranges` item in `demand`, §4), and its parts may
+  have holes (§3.4). An instance may say how many bytes the host holds, holes and all (`received`, §3.1). A host without
+  `onDemand` is asked as before, and a viewer from before 1.2 never reads its `onDemand` or `received`. Feature `ranged-reads`.
 - 1.1: a reader's "Try again" names an object that the host failed for good once more in `demand` (§4), and the host
   answers it with a change of that instance; with no answer in 30 s it is failed again. A storage that says "1.0" isn't
   asked. `session.openStudy` (§7) came. With it `session.close()`, as `openStudy`, asks the reader for work that would be lost
@@ -172,8 +177,9 @@ session.features             // FEATURES of the package: see Versions
   | `tablet-layout` | a viewer on a tablet (a screen of fingers, larger than a phone's) keeps the desktop's layout with a finger's targets (40 to 44 px), menus and dialogs on the screen, and a series toggle first on the tools' row: upright the list opens over the images ([docs/viewer.md](viewer.md#on-a-tablet)); the host gives the page `viewport-fit=cover` |
   | `playback` | `session.on("playback")` (§8): a pane's cine started or stopped; a prepared colour JPEG cine's frames (§5.1) |
   | `languages` | `config.language` and `config.messages` (§9.1): the viewer's words in another language, Spanish (Latin America) in the package, and `dateFormat: "DD/MM/YYYY"`; a viewer without it names both keys on the console as unknown and is in English |
+  | `ranged-reads` | byte ranges on demand (§3.5): a handle's `onDemand`, `ranges` in a demand item, parts with holes, `received`; a viewer without it reads a slide's objects whole |
   | `mpr-volumes` | the preparer's `plan(..., { volumes })` and `planOpen`'s `volumes` (§5.1, §6): the volume of a series that will be opened in MPR or 3D is prepared also where it is its frames in order, and the viewer opens MPR on it. A viewer without it builds such a volume from the frames; a preparer without it ignores the option |
-- 1.0: never published. Everything not listed under 1.1 was already in it.
+- 1.0: never published. Everything not listed under 1.1 or 1.2 was already in it.
 
 ## 3. Storage
 
@@ -193,6 +199,7 @@ interface StudyHandle {
   readable(sop: string): Promise<WorkerReadable>;
   prepared: PreparedStore;                                    // §5
   demand(items: DemandItem[]): void;                          // §4
+  onDemand?: { bytes?: boolean };                             // §3.5 (1.2): any byte range of an instance, when asked
   close(): void;
 }
 ```
@@ -229,6 +236,7 @@ interface InstanceState {
   header: "none" | "ready";
   bytes:  "none" | "partial" | "complete" | "failed" | "removed";
   available?: number;               // partial: bytes [0, available) can be read
+  received?: number;                // partial (1.2, §3.5): bytes held, holes and all; changes as ranges come
   content?: string;                 // fingerprint of the file; changes if its bytes do
   headerContent?: string;           // fingerprint of the header as given; changes when an attribute is corrected
   error?: { code: string; message: string; retrying: boolean };
@@ -326,6 +334,9 @@ time of writing a thousand files, and a large multi-frame object has to be reada
 - Parts are opened read-only, in workers, with `createSyncAccessHandle({mode: "read-only"})`. A published part never changes.
 - Parts cover `[0, available)` with no holes. A read beyond that MUST surface as "pending", not as a damaged file. To see more,
   call `readable(sop)` again after a change.
+- 1.2: of a handle with `onDemand.bytes` (§3.5), the parts of an instance the viewer reads by ranges may also lie beyond
+  `available`, with holes between them: they are the ranges the host has brought. Parts still never overlap, and a read of a hole
+  is "pending" as above.
 - A `WorkerReadable` of another kind than `parts` is always the whole file.
 - Workers SHOULD keep few handles open and MUST release them all on `close()`: a file with an open handle can't be deleted.
 - The bytes are always a plain Part 10 file in its archived transfer syntax. Any container, outer compression and checksum has
@@ -335,12 +346,54 @@ time of writing a thousand files, and a large multi-frame object has to be reada
 with `complete: false` (the saved index already has that flag). Native frames follow from the header; encapsulated ones from
 the offset table, or else from walking the items present.
 
+### 3.5 Byte ranges on demand (1.2)
+
+A whole slide image is gigabytes, and a reader looks at a few hundred tiles of it. A host that can bring any byte range of an
+instance when asked (from a server that answers HTTP `Range`, an object store, a file) says so on its handle:
+
+```ts
+handle.onDemand = { bytes: true };   // read by `open`'s result, once; absent or false: as in 1.1
+```
+
+The viewer then reads each VL Whole Slide Microscopy Image (SOP class `1.2.840.10008.5.1.4.1.1.77.1.6`) by ranges, and every
+other object as before:
+
+1. **Its header**: a `ranges` item for `[0, 65536)` (the whole object if it is smaller), more if the header is longer.
+2. **Its frames**: native frames follow from the header. For encapsulated Pixel Data it asks for the Extended Offset Table
+   (`7FE0,0001`/`0002`) where the header has one, else the Basic Offset Table (the first item), and checks a table with 16
+   bytes at the first, a middle and the last frame. With no table, or one that doesn't hold, it walks the items: 16 bytes for
+   each item header, or 64 KiB at a time where the items are small, and no further than the frame it needs. JPEG, JPEG-LS,
+   JPEG 2000, HTJ2K, JPEG XL, RLE and the encapsulated uncompressed transfer syntaxes, TILED_FULL and TILED_SPARSE alike.
+3. **Each tile**: the byte range of its frame, when a pane draws it or loads it ahead.
+
+What the viewer needs of a host for this:
+
+- `demand` items (§4) with `ranges`. Each call replaces the last, as before: a tile that is no longer in view, and a request
+  that was cancelled, is left out of the next list, and that is its cancellation. Priorities: what a pane draws is
+  `interactive`, what is loaded ahead of a slide (the next one in the tray, the ring around the view) is `next`, the rest
+  `background`. Ranges of one priority come in order of need; adjacent ones are merged.
+- The ranges arrive as parts (§3.4) with holes, and a `changed` event (§3.2). The instance stays `partial`; `available` is still
+  the prefix from 0 with no hole, and `received` (any number that grows) tells the viewer that more has come beyond it. Once
+  the host has the whole file it may say `complete`, as it always could.
+- A host may bring more than was asked (a whole object, a larger block around a range), and may bring it in any order.
+- The bytes the viewer holds in memory count against its budget as they are read; ranges are read from the host's parts, never
+  copied whole.
+- A slide whose frames can't be found by ranges (items that are neither frames nor fragments the viewer knows how to split) is
+  demanded whole, as an instance `sop` item without `ranges`.
+- A host that brings ranges SHOULD still fetch the rest of the study in the background as before, but need not fetch the
+  slides whole: the viewer asks for what it draws.
+- Not in 1.2: frames by number (a server that answers DICOMweb frame requests but not byte ranges). Such a host reads the
+  frames itself and gives the viewer ranges of a file it builds, or brings the objects whole.
+
+Local files (`provider`) need none of this: a `File` is read where it lies, a slice at a time, by the same frame index.
+
 ## 4. Demand: what the viewer is waiting for
 
 ```ts
 interface DemandItem {
   sop?: string; series?: string;    // one of them
   frames?: [first: number, count: number];
+  ranges?: [offset: number, length: number][];               // 1.2, with `sop`: these bytes of it (§3.5)
   priority: "interactive" | "visible" | "thumbnail" | "next" | "background";
 }
 ```
@@ -350,6 +403,9 @@ interface DemandItem {
   every window count, but for those of a window that can't be seen (minimized, or a tab in the background).
 - Call it when the first snapshot is laid out, when panes or layout change, and during scrolling at most every 100 ms.
 - It's a request, not a promise. The host answers by things arriving, or by `failed`.
+- `ranges` (1.2) is only ever sent to a handle with `onDemand.bytes` (§3.5); an item may then name one instance more than once,
+  once for each priority. The ranges are byte offsets in the Part 10 file, sorted and merged, and the host brings at least
+  them.
 - It names only what the host has yet to bring: no object whose bytes are `complete`, none that was removed or is damaged, and none
   that failed and isn't `retrying`. So the list is empty once the host can do no more for it.
 - But for a reader's "Try again" (1.1): an object that failed and isn't `retrying` is named once more, priority

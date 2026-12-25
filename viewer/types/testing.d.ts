@@ -1,6 +1,6 @@
 // dcmnorm-viewer/testing: the conformance kit (docs/viewer.md "Testing a host's storage"). For tests, in a page.
 import type { mount } from "./index.js";
-import type { AssetKey, DicomJson, DicomJsonElement, InstanceState, PreparedAsset, StudySnapshot, StudyStorage, StudySummary } from "./contract.js";
+import type { AssetKey, DemandItem, DicomJson, DicomJsonElement, InstanceState, PreparedAsset, StudySnapshot, StudyStorage, StudySummary } from "./contract.js";
 
 /** An object of a study, as a storage gets it. */
 export interface TestObject {
@@ -180,6 +180,14 @@ export interface FakeStudy {
   calls: Record<"open" | "snapshot" | "changes" | "headers" | "readable", number>;
   /** What the viewer demanded, call by call. */
   demands: object[][];
+  /** Of a storage with `onDemand` (1.2): the bytes it brought for demanded ranges, by SOP Instance UID. */
+  fetched: Map<string, number>;
+  /** Of a storage with `onDemand`: ms before a demanded range is there. Default 0. */
+  latency: number;
+  /** Of a storage with `onDemand`: what it does with each demand; by default it brings the ranges, highest priority first. null: nothing. */
+  serve: ((items: DemandItem[]) => unknown) | null;
+  /** Bytes [offset, offset + length) of the object are there, as a part (with holes before it where they are). Resolves to how many were new. */
+  arriveRange(sop: string, offset: number, length: number): Promise<number>;
   /** Its prepared assets: none, and none is taken, unless the test says so. */
   prepared: FakePrepared;
 }
@@ -200,7 +208,8 @@ export interface FakePrepared {
   offered: PreparedAsset[];
 }
 
-export function createFakeStorage(options?: { disk?: TestDisk; contract?: string }): FakeStorage;
+/** `onDemand`: its handles have it (contract 1.2, 3.5), and it answers `ranges` in a demand by itself (`serve`). */
+export function createFakeStorage(options?: { disk?: TestDisk; contract?: string; onDemand?: { bytes?: boolean } }): FakeStorage;
 
 // ---- synthetic studies ----------------------------------------------------------------------------------------------
 

@@ -36,6 +36,9 @@ function normalized(given) {
   state.title = text(given.title).trim() || undefined;
   state.order = Number.isFinite(given.order) ? given.order : undefined;
   state.available = state.bytes === "partial" ? count(given.available) || 0 : undefined;
+  // 1.2, a host that brings byte ranges on demand: how many bytes of the object it holds, holes and all (it only grows while
+  // the content is the same). A change of it is news of bytes as `available`'s is.
+  state.received = state.bytes === "partial" ? count(given.received) : undefined;
   if (state.bytes === "failed") {
     const error = given.error || {};
     state.error = { code: text(error.code) || STORAGE_FAILED, message: text(error.message) || "the object could not be fetched", retrying: error.retrying === true };
@@ -233,13 +236,14 @@ export class StudyCatalog {
       this.bump(entry, "replaced");
       diff.replaced.push(entry);
     }
-    if (differ || prev.bytes !== state.bytes || prev.available !== state.available) entry.trouble = null;
+    const more = prev.available !== state.available || prev.received !== state.received;
+    if (differ || prev.bytes !== state.bytes || more) entry.trouble = null;
     if (state.bytes !== prev.bytes || JSON.stringify(state.error) !== JSON.stringify(prev.error)) {
       if (state.bytes === "failed") diff.failed.push(entry);
       if (state.bytes === "removed") diff.removed.push(entry);
       if (prev.bytes === "failed" && state.bytes !== "failed" && state.bytes !== "removed") diff.again.push(entry);
     }
-    if (HELD.has(state.bytes) && (prev.bytes !== state.bytes || prev.available !== state.available || differ)) diff.more.push(entry);
+    if (HELD.has(state.bytes) && (prev.bytes !== state.bytes || more || differ)) diff.more.push(entry);
   }
 
   // ---- what a reader is told --------------------------------------------------------------------------------------------

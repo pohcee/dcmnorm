@@ -8,7 +8,7 @@
 // A queued job's priority can be raised (raise): a request of higher priority that joins a job already queued (a shared
 // frame job) moves it up.
 //
-// Worker protocol: post {id, op, ...msg} -> {id, ok: true, result} | {id, ok: false, error: {code, message, needBytes?,
+// Worker protocol: post {id, op, ...msg} -> {id, ok: true, result} | {id, ok: false, error: {code, message, needBytes?, needRange?,
 // fileId?}}.
 //
 // A worker gets no job before it has answered that it is there: its first message is {id: 0, op: "hello"}, which its
@@ -78,6 +78,7 @@ function toError(payload) {
   const error = new Error((payload && payload.message) || "decode worker failed");
   if (payload && payload.code) error.code = payload.code;
   if (payload && payload.needBytes !== undefined) error.needBytes = payload.needBytes;
+  if (payload && Array.isArray(payload.needRange)) error.needRange = payload.needRange;
   if (payload && payload.fileId !== undefined) error.fileId = payload.fileId;
   return error;
 }

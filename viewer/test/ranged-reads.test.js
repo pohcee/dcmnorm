@@ -1,0 +1,298 @@
+// Byte ranges on demand (docs/viewer-host-contract.md 3.5, contract 1.2): a host that brings any byte range of an instance
+// lets the viewer read a slide's header, find its frames (offset tables, or a walk of the fragments) and fetch only the tiles
+// it draws. RangedFrames (src/core/storage/ranged-index.js) over in-memory files, parts with holes (worker-readable.js), and the
+// StorageSource over the fake storage that serves what is demanded (src/testing/fake-storage.js onDemand).
+const test = require("node:test");
+const assert = require("node:assert/strict");
+
+let K;
+let F;
+let wasm;
+let R;
+let WR;
+
+const JPEG = "1.2.840.10008.1.2.4.50";
+const J2K = "1.2.840.10008.1.2.4.90";
+
+test.before(async () => {
+  K = await import("./storage-kit.mjs");
+  ({ F, wasm } = K);
+  R = await import("../src/core/storage/ranged-index.js");
+  WR = await import("../src/core/providers/worker-readable.js");
+});
+
+// One level of a synthetic slide: `columns` x `rows` pixels in `tile` px tiles, native, or transcoded to `ts` with `table`.
+function level({ columns = 1024, rows = 768, tile = 64, ts = null, table = "bot", sparseHoles = [] } = {}) {
+  const [base] = F.syntheticSlide(wasm, { columns, rows, tile, levels: [1], sparseHoles });
+  const bytes = ts ? F.withOffsetTables(wasm, wasm.transcode(base.bytes, ts), { table }) : base.bytes;
+  return { bytes, sop: base.sop };
+}
+
+const sourceOf = (bytes) => ({ size: bytes.length, read: (offset, length) => bytes.subarray(offset, offset + length) });
+
+// The header op's frame index and metadata of the bytes [0, n) of `bytes` (what the viewer has when it looks for frames).
+function headerOf(bytes, n) {
+  const index = wasm.indexFrames(sourceOf(bytes), { availableBytes: n });
+  const metadata = JSON.parse(wasm.readJson(bytes.subarray(0, index.pixelDataOffset)));
+  return { index: { ...index, spans: Array.from(index.spans || []) }, metadata };
+}
+
+// RangedFrames over `bytes`, every read counted.
+function framesOf(bytes, opts = {}) {
+  const reads = [];
+  const header = headerOf(bytes, R.headWanted({ size: bytes.length }));
+  const found = new R.RangedFrames({
+    ...header, size: bytes.length, ...opts,
+    read: async (ranges) => {
+      reads.push(...ranges);
+      return ranges.map(([offset, length]) => bytes.slice(offset, offset + length));
+    },
+  });
+  return { found, reads, read: () => reads.reduce((n, [, length]) => n + length, 0) };
+}
+
+const wholeSpans = (bytes) => Array.from(wasm.indexFrames(sourceOf(bytes), {}).spans);
+
+test("headWanted: 64 KiB first, then what the header op needs and twice what is there, never past the file", () => {
+  assert.equal(R.headWanted({ size: 10e6 }), 65536);
+  assert.equal(R.headWanted({ size: 1000 }), 1000);
+  assert.equal(R.headWanted({ size: 10e6, available: 65536, needBytes: 70000 }), 131072);
+  assert.equal(R.headWanted({ size: 10e6, available: 65536, needBytes: 300000 }), 300000);
+  // What the header op said it needs is there: it looks again before more is asked for.
+  assert.equal(R.headWanted({ size: 10e6, available: 131072, needBytes: 70000 }), 131072);
+  assert.equal(R.headWanted({ size: 10e6, available: 65536 }), 65536);
+});
+
+test("mergeRanges and uncovered: what parts with holes still lack of some ranges", () => {
+  assert.deepEqual(R.mergeRanges([[10, 5], [0, 4], [14, 6], [30, 0]]), [[0, 4], [10, 10]]);
+  const parts = [{ at: 0, length: 100 }, { at: 200, length: 50 }];
+  assert.deepEqual(R.uncovered(parts, [[50, 200]]), [[100, 100]]);
+  assert.deepEqual(R.uncovered(parts, [[0, 10], [210, 10]]), []);
+  assert.deepEqual(R.uncovered(parts, [[240, 20], [300, 8]]), [[250, 10], [300, 8]]);
+  assert.deepEqual(R.uncovered([], [[5, 5]]), [[5, 5]]);
+});
+
+for (const [name, ts, table, method] of [
+  ["native", null, null, "native"],
+  ["JPEG with a Basic Offset Table", JPEG, "bot", "bot"],
+  ["JPEG with an Extended Offset Table", JPEG, "eot", "eot"],
+  ["JPEG with neither (the fragments are walked)", JPEG, "none", "scan"],
+  ["JPEG 2000 with a Basic Offset Table", J2K, "bot", "bot"],
+  ["JPEG 2000 with an Extended Offset Table", J2K, "eot", "eot"],
+  ["JPEG 2000 with neither (the fragments are walked)", J2K, "none", "scan"],
+]) {
+  test(`RangedFrames finds the frames of a ${name} level as indexFrames does, from few bytes`, async () => {
+    const { bytes } = level({ ts, table });
+    const { found, read } = framesOf(bytes);
+    const whole = wholeSpans(bytes);
+    const last = whole.length / 2 - 1;
+    assert.equal(await found.ensure(last), true);
+    assert.equal(found.method, method);
+    assert.deepEqual(Array.from(found.spans), whole);
+    assert.equal(found.complete, true);
+    const pixelBytes = bytes.length - headerOf(bytes, 65536).index.valueOffset;
+    // A table: a few small reads; a walk: 16 bytes a fragment (or 64 KiB windows of small fragments). Never the frames.
+    if (method === "native") assert.equal(read(), 0);
+    // (an Extended Offset Table is read whole: 16 bytes a frame)
+    else if (method !== "scan") assert.ok(read() < 300 + 16 * (last + 1), `${read()} bytes read for a table`);
+    else assert.ok(read() <= Math.max(pixelBytes, 16 * (last + 1)) + 65536, `${read()} bytes read for a walk`);
+  });
+}
+
+test("the walk stops at the frame wanted: frame 3 of 192 needs the item headers of the first 5 fragments", async () => {
+  const { bytes } = level({ ts: J2K, table: "none" });
+  const { found, reads } = framesOf(bytes);
+  assert.equal(await found.ensure(3), true);
+  assert.deepEqual(found.spanOf(3), wholeSpans(bytes).slice(6, 8));
+  assert.ok(found.spans.length / 2 < 10, `${found.spans.length / 2} frames walked`);
+  assert.ok(reads.length <= 8, `${reads.length} reads`);
+  assert.equal(found.complete, false);
+  // Further on, it goes on from there.
+  assert.equal(await found.ensure(40), true);
+  assert.deepEqual(found.spanOf(40), wholeSpans(bytes).slice(80, 82));
+});
+
+test("a Basic Offset Table that doesn't point at frames is dropped for the walk; so is every table with tables: false", async () => {
+  const { bytes } = level({ ts: JPEG, table: "bot" });
+  const broken = bytes.slice();
+  const index = headerOf(bytes, 65536).index;
+  // The second entry of the table points 2 bytes into the first frame's item.
+  const view = new DataView(broken.buffer);
+  const botAt = index.valueOffset + 8;
+  const n = view.getUint32(botAt + 4 * (index.pixel.numberOfFrames >> 1), true);
+  view.setUint32(botAt + 4 * (index.pixel.numberOfFrames >> 1), n + 2, true);
+  const { found } = framesOf(broken);
+  assert.equal(await found.ensure(5), true);
+  assert.equal(found.method, "scan");
+  assert.deepEqual(found.spanOf(5), wholeSpans(bytes).slice(10, 12));
+  const untrusted = framesOf(bytes, { tables: false });
+  assert.equal(await untrusted.found.ensure(5), true);
+  assert.equal(untrusted.found.method, "scan");
+});
+
+test("frames that can't be found by ranges say why: no item where Pixel Data's value starts", async () => {
+  const { bytes } = level({ ts: JPEG, table: "none" });
+  const broken = bytes.slice();
+  const index = headerOf(bytes, 65536).index;
+  broken[index.valueOffset + 2] = 0x11; // the Basic Offset Table's item tag
+  const { found } = framesOf(broken);
+  assert.equal(await found.ensure(0), false);
+  assert.equal(found.unsupported, "fragments_ambiguous");
+});
+
+test("sparse parts: reads within them work, a read of a hole is DV_DATA_PENDING with its range; without `sparse` a hole is refused", async () => {
+  const bytes = new Uint8Array(1000).map((_, i) => i & 255);
+  const disk = (await import("../src/testing/disks.js")).memoryDisk();
+  const a = await disk.write("a", bytes.subarray(0, 100));
+  const b = await disk.write("b", bytes.subarray(500, 600));
+  const parts = [{ at: 0, handle: a, offset: 0, length: 100 }, { at: 500, handle: b, offset: 0, length: 100 }];
+  const sparse = await WR.openReadable({ kind: "parts", size: 1000, parts, sparse: true });
+  const source = WR.toSyncSource(sparse);
+  assert.equal(source.available, 100);
+  assert.deepEqual(Array.from(source.read(510, 4)), [254, 255, 0, 1]);
+  assert.throws(() => source.read(90, 20), (error) => error.code === "DV_DATA_PENDING" && error.needBytes === 110 && JSON.stringify(error.needRange) === "[90,20]");
+  assert.deepEqual(Array.from(await WR.readRange({ kind: "parts", size: 1000, parts, sparse: true }, 595, 5)), [83, 84, 85, 86, 87]);
+  WR.closeReadable(sparse);
+  await assert.rejects(WR.openReadable({ kind: "parts", size: 1000, parts }), (error) => error.code === "DV_STORAGE_FAILED" && /hole/.test(error.message));
+  assert.equal(WR.partsCover(parts, 0, 100), true);
+  assert.equal(WR.partsCover(parts, 99, 501), false);
+});
+
+// ---- the source over a host that brings ranges -------------------------------------------------------------------------
+
+// A slide (`levels`, each transcoded to `ts` with `table`) listed with its headers and no bytes, on a fake storage that
+// brings what is demanded.
+function rangedSlide({ columns = 2048, rows = 1536, tile = 128, levels = [1, 4, 16], ts = null, table = "bot", onDemand = { bytes: true }, sparseHoles = [] } = {}) {
+  const files = F.syntheticSlide(wasm, { columns, rows, tile, levels, sparseHoles });
+  const objects = files.map((f) => K.objectOf(ts ? F.withOffsetTables(wasm, wasm.transcode(f.bytes, ts), { table }) : f.bytes));
+  const storage = K.createFakeStorage({ onDemand });
+  const study = storage.study(objects[0].study);
+  study.list(objects, { listing: "complete", summary: K.summaryOf(objects[0].study, objects) });
+  const source = K.openSource(storage, objects[0].study);
+  const fetched = () => [...study.fetched.values()].reduce((a, b) => a + b, 0);
+  const total = objects.reduce((n, o) => n + o.size, 0);
+  return { objects, storage, study, source, fetched, total, columns, rows, tile };
+}
+
+const tileOf = (source, object, frameIndex, more = {}) => source.wsRequest("studies.wsiTile", { studyInstanceUID: object.study, sopInstanceUID: object.sop, frameIndex, ...more });
+const layoutOf = (source, object) => source.wsRequest("studies.wsiLayout", { studyInstanceUID: object.study, seriesInstanceUID: object.series });
+const near = (a, b, tolerance) => a.every((v, i) => Math.abs(v - b[i]) <= tolerance);
+
+for (const [name, ts, table, tolerance] of [
+  ["uncompressed", null, null, 0],
+  ["JPEG, Basic Offset Table", JPEG, "bot", 6],
+  ["JPEG, Extended Offset Table", JPEG, "eot", 6],
+  ["JPEG 2000, no offset table", J2K, "none", 2],
+]) {
+  test(`a slide of a host that brings ranges (${name}): its layout and a tile of each level from a small part of its bytes`, async () => {
+      // Compressed tiles of one colour are small: a larger slide, so that what is read for headers doesn't make up the file.
+    const slide = rangedSlide(ts ? { ts, table, columns: 8192, rows: 6144 } : {});
+    const { source, objects, study } = slide;
+    try {
+      await source.ready;
+      const { layout } = await layoutOf(source, objects[0]);
+      assert.equal(layout.levels.length, 3);
+      for (const [i, object] of objects.entries()) {
+        const across = Math.ceil(Math.round(slide.columns / [1, 4, 16][i]) / slide.tile);
+        const k = Math.min(object.frames - 1, across + 1); // the second tile of the second row
+        const answer = await tileOf(source, object, k);
+        assert.ok(near(F.tileColour(answer), F.slideTileColour(i, k % across, Math.floor(k / across)), tolerance), `level ${i} tile ${k}: ${F.tileColour(answer)}`);
+      }
+      const fetched = slide.fetched();
+      assert.ok(fetched < slide.total / 4, `${fetched} of ${slide.total} bytes fetched`);
+      // Nothing was ever asked for whole: every demand names byte ranges of slides.
+      for (const items of study.demands) for (const item of items) assert.ok(Array.isArray(item.ranges) && !item.series && !item.frames, JSON.stringify(item));
+      // The base level was never read whole.
+      assert.notEqual(study.snapshot().instances[0].bytes, "complete");
+    } finally {
+      source.close();
+    }
+  });
+}
+
+test("a TILED_SPARSE level read by ranges: its tiles by their positions, a hole has no frame", async () => {
+  const slide = rangedSlide({ ts: JPEG, table: "bot", columns: 8192, rows: 6144, levels: [1, 4], sparseHoles: [[1, 0], [3, 2]] });
+  const { source, objects } = slide;
+  try {
+    await source.ready;
+    const { layout } = await layoutOf(source, objects[0]);
+    const base = layout.levels.find((l) => l.level.sopInstanceUid === objects[0].sop);
+    assert.ok(base, "the base level is in the layout");
+    // Frame 1 is the tile at column 2 of row 0 (column 1 is a hole).
+    const answer = await tileOf(source, objects[0], 1);
+    assert.ok(near(F.tileColour(answer), F.slideTileColour(0, 2, 0), 6), `${F.tileColour(answer)}`);
+    assert.ok(slide.fetched() < slide.total / 4, `${slide.fetched()} of ${slide.total} bytes fetched`);
+  } finally {
+    source.close();
+  }
+});
+
+test("the demand: a tile's range at its request's priority, ahead of what is loaded ahead; a cancelled tile is asked for no more", async () => {
+  const slide = rangedSlide({ ts: JPEG, table: "bot" });
+  const { source, objects, study } = slide;
+  try {
+    await source.ready;
+    await layoutOf(source, objects[0]);
+    const base = objects[0];
+    // One tile first: its frames are then found (the Basic Offset Table, checked).
+    assert.ok(F.tileColour(await tileOf(source, base, 100)));
+    // The host brings nothing more by itself now: what is demanded stays in the demand.
+    study.serve = null;
+    // Frames past the 64 KiB read for the header (a JPEG tile of one colour is under 1 KiB).
+    const shown = tileOf(source, base, 120);
+    const ahead = tileOf(source, base, 150, { priority: "prefetch" });
+    const gone = tileOf(source, base, 190);
+    for (const p of [shown, ahead, gone]) p.catch(() => {});
+    const said = () => study.demands.at(-1) || [];
+    const sopItems = () => said().filter((item) => item.sop === base.sop);
+    await K.until(() => sopItems().some((i) => i.priority === "next") && sopItems().filter((i) => i.priority === "interactive").length, "the tiles' ranges in the demand");
+    const index = wasm.indexFrames(sourceOf(base.bytes), {});
+    const spanOf = (k) => [index.spans[2 * k], index.spans[2 * k + 1]];
+    const interactive = sopItems().find((i) => i.priority === "interactive").ranges;
+    const next = sopItems().find((i) => i.priority === "next").ranges;
+    assert.deepEqual(interactive, R.mergeRanges([spanOf(120), spanOf(190)]));
+    assert.deepEqual(next, [spanOf(150)]);
+    assert.ok(said().findIndex((i) => i.priority === "interactive") < said().findIndex((i) => i.priority === "next"));
+    source.cancel([gone.requestId]);
+    await K.until(() => JSON.stringify(sopItems().find((i) => i.priority === "interactive")?.ranges) === JSON.stringify([spanOf(120)]), "the cancelled tile out of the demand");
+    // Brought: the tiles come.
+    study.serve = (items) => study._serveRanges(items);
+    study.serve(said());
+    assert.ok(F.tileColour(await shown));
+    assert.ok(F.tileColour(await ahead));
+    await K.until(() => said().every((item) => item.sop !== base.sop), "nothing more of the base level wanted");
+  } finally {
+    source.close();
+  }
+});
+
+test("a host without onDemand gets the whole series demanded, as before 1.2: no ranges", async () => {
+  const slide = rangedSlide({ onDemand: null, levels: [1, 4] });
+  const { source, objects, study } = slide;
+  try {
+    await source.ready;
+    // The panes' view: one slide pane, which needs its whole series.
+    source.demand(() => ({ panes: [{ studyUid: objects[0].study, series: objects[0].series, images: objects.map((o) => ({ sop: o.sop, frames: o.frames })), shown: [] }] }));
+    await K.until(() => study.demands.length, "a demand");
+    assert.deepEqual(study.demands.at(-1), [{ series: objects[0].series, priority: "interactive" }, { series: objects[0].series, priority: "visible" }].slice(0, study.demands.at(-1).length));
+    assert.ok(study.demands.flat().every((item) => !item.ranges));
+  } finally {
+    source.close();
+  }
+});
+
+test("a slide pane of a host that brings ranges: its series' headers are demanded as ranges, never the series whole", async () => {
+  const slide = rangedSlide({ levels: [1, 4] });
+  const { source, objects, study } = slide;
+  study.serve = null;
+  try {
+    await source.ready;
+    source.demand(() => ({ panes: [{ studyUid: objects[0].study, series: objects[0].series, images: objects.map((o) => ({ sop: o.sop, frames: o.frames })), shown: [] }] }));
+    await K.until(() => study.demands.length, "a demand");
+    const items = study.demands.at(-1);
+    assert.deepEqual(items.map((i) => i.sop).sort(), objects.map((o) => o.sop).sort());
+    for (const item of items) assert.deepEqual(item, { sop: item.sop, ranges: [[0, 65536]], priority: "interactive" });
+  } finally {
+    source.close();
+  }
+});

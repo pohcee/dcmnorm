@@ -16,6 +16,9 @@
 // beyond what is there throws an Error with code "DV_DATA_PENDING" and `needBytes`, the `available` it needs. Parts that are
 // not laid out so, a file that holds less than its part says, and a file ("opfs" too) that can't be opened or read throw
 // "DV_STORAGE_FAILED", with what the browser threw as `cause`.
+// Sparse parts (`sparse: true`, contract 1.2: a host that brings byte ranges on demand): the parts are in order and don't
+// overlap, and may have holes; `available` is how far they cover the file from 0 without one. A read of bytes in a hole
+// throws "DV_DATA_PENDING" with `needRange` ([offset, length]: the read's) besides `needBytes`.
 
 // A read can block its worker for as long as a slow disk or share takes. `say(true)` is called before each one that
 // goes to the file, `say(false)` after it, so that the page can tell that from a worker that is gone (decode-pool.js).
@@ -106,27 +109,42 @@ function accessSource(access) {
 const isCount = (n) => Number.isSafeInteger(n) && n >= 0;
 
 // The layout of a "parts" readable -> available (the bytes of the file that are there). Throws before anything is read.
+// A sparse readable's holes are no fault of its layout.
 function checkParts(r) {
   const refuse = (why) => coded("DV_STORAGE_FAILED", `a "parts" WorkerReadable ${why}`);
   if (!isCount(r.size) || !Array.isArray(r.parts)) throw refuse("needs a size and a list of parts");
   let end = 0;
+  let available = -1;
   r.parts.forEach((part, i) => {
     if (!part || !part.handle || !isCount(part.at) || !isCount(part.offset) || !isCount(part.length)) throw refuse(`has no handle, place or length in part ${i}`);
-    if (part.at !== end) throw refuse(`${part.at > end ? "has a hole" : "overlaps or is out of order"} at part ${i}: it is at ${part.at}, the one before ends at ${end}`);
-    end += part.length;
+    if (part.at < end || (part.at > end && !r.sparse)) throw refuse(`${part.at > end ? "has a hole" : "overlaps or is out of order"} at part ${i}: it is at ${part.at}, the one before ends at ${end}`);
+    if (part.at > end && available < 0) available = end;
+    end = part.at + part.length;
   });
   if (end > r.size) throw refuse(`has ${end} bytes of a file of ${r.size}`);
-  return end;
+  return available < 0 ? end : available;
+}
+
+/** Whether bytes [from, to) of a "parts" readable are all in its parts (holes and all: a sparse one's). */
+export function partsCover(parts, from, to) {
+  let at = from;
+  for (const part of parts) {
+    if (at >= to) break;
+    if (part.at > at) return false;
+    if (part.at + part.length > at) at = part.at + part.length;
+  }
+  return at >= to;
 }
 
 // How much of length bytes at offset there is in the file (a read is cut short at its end, as any file's). Throws for bytes
 // that are not there yet.
-function presentLength(size, available, offset, length) {
+function presentLength(size, available, offset, length, r = null) {
   if (offset >= size || length <= 0) return 0;
   const n = Math.min(length, size - offset);
-  if (offset + n <= available) return n;
+  if (offset + n <= available || (r && r.sparse && partsCover(r.parts, offset, offset + n))) return n;
   const error = coded("DV_DATA_PENDING", `${offset + n} bytes of the file are needed, ${available} of ${size} are here`);
   error.needBytes = offset + n;
+  if (r && r.sparse) error.needRange = [offset, n];
   throw error;
 }
 
@@ -177,7 +195,7 @@ function partsSource(r) {
     return parts[i].at + parts[i].length;
   };
   const source = blockCached(size, readAt, endOfPart);
-  return { size, available, read: (offset, length) => source.read(offset, presentLength(size, available, offset, length)) };
+  return { size, available, read: (offset, length) => source.read(offset, presentLength(size, available, offset, length, r)) };
 }
 
 /**
@@ -321,7 +339,7 @@ async function blobOf(r) {
 }
 
 async function readParts(r, offset, length) {
-  const n = presentLength(r.size, checkParts(r), offset, length);
+  const n = presentLength(r.size, checkParts(r), offset, length, r);
   const out = new Uint8Array(n);
   const blobs = new Map(); // handle -> File
   for (const [i, from, count, to] of n ? piecesOf(r.parts, offset, n) : []) {

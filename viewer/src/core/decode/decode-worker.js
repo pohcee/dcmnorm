@@ -7,7 +7,7 @@
 // Protocol (decode-pool.js): {op: "loading"}, where the init takes time: until it comes the worker says that it is there
 // (no answer). {op: "init", wasmModuleUrl?, wasmModule? (compiled; else the worker loads it) | error
 // ({message, isSilent?}: why the page has none)} once (no answer; a failure fails every job, the pool's "hello" first),
-// and {id, op, ...} -> {id, ok, result | error: {code, message, needBytes?}}. Between them {alive: true | "reading",
+// and {id, op, ...} -> {id, ok, result | error: {code, message, needBytes?, needRange?}}. Between them {alive: true | "reading",
 // bytes?}: the worker is there (with so many bytes of the wasm file, which it loads itself), and before a read that may
 // block it, that it's at one. A file is {id, readable, size, frames}, `readable` a WorkerReadable (spec section 5.1,
 // src/core/providers/worker-readable.js). A job that needs bytes of a file that is still arriving fails with
@@ -404,7 +404,7 @@ export function createDecodeHandler(env) {
         } catch (error) {
           const failure = readFailure(error);
           if (!failure) throw error;
-          result.push(failure.code === "DV_DATA_PENDING" ? { id, path, kind: "pending", needBytes: failure.needBytes } : { id, path, kind: "unreadable", reason: "storage" });
+          result.push(failure.code === "DV_DATA_PENDING" ? { id, path, kind: "pending", needBytes: failure.needBytes, ...(failure.needRange ? { needRange: failure.needRange } : {}) } : { id, path, kind: "unreadable", reason: "storage" });
         }
       }
       return { result };
@@ -568,7 +568,7 @@ export async function runJob(handler, msg) {
 // An error as the protocol sends it.
 function wireError(error) {
   const failure = readFailure(error);
-  if (failure) return { code: failure.code, message: failure.message, ...(failure.needBytes !== undefined ? { needBytes: failure.needBytes } : {}) };
+  if (failure) return { code: failure.code, message: failure.message, ...(failure.needBytes !== undefined ? { needBytes: failure.needBytes } : {}), ...(failure.needRange ? { needRange: failure.needRange } : {}) };
   const silent = error && error.isSilent ? { isSilent: true } : {};
   const file = error && error.fileId !== undefined ? { fileId: error.fileId } : {};
   return { code: (error && error.code) || null, message: String((error && error.message) || error), ...silent, ...file };
