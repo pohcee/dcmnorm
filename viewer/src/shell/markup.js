@@ -176,7 +176,7 @@ export const MARKUP = `
               <span class="btn-label">Pan</span>
             </button>
             <!-- Measure: the last-used measuring tool; the chevron opens the tool list and this image's
-                 measurements (#measure-tool-panel). Keys M G O E X F Q T pick a tool directly. -->
+                 measurements (#measure-tool-panel). Keys M G O E X F U Q T D pick a tool directly. -->
             <div class="btn-group" id="btn-tool-measure-group" style="display:none;">
               <button class="btn btn-default btn-sm" id="btn-tool-measure"
                 title="Measure: Length (M) — draw on the image; Delete removes the selected one">
@@ -478,12 +478,29 @@ export const MARKUP = `
             <button type="button" class="btn btn-default btn-xs" data-measure-tool="freehand" aria-pressed="false"
               title="Freehand ROI (F)"><svg class="measure-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9c-1-4 3-6 6-5s5 3 3 6-5 4-7 3-1.5-2-2-4z"/></svg>
               <span>Freehand ROI</span> <kbd translate="no">F</kbd></button>
+            <button type="button" class="btn btn-default btn-xs" data-measure-tool="polygon" aria-pressed="false"
+              title="Polygon ROI (U)"><svg class="measure-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4 11 2.5 14 9 8 13.5 2 10z"/></svg>
+              <span>Polygon ROI</span> <kbd translate="no">U</kbd></button>
             <button type="button" class="btn btn-default btn-xs" data-measure-tool="arrow" aria-pressed="false"
               title="Arrow (Q)"><svg class="measure-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 13.5 3 3M3 3h5M3 3v5"/></svg>
               <span>Arrow</span> <kbd translate="no">Q</kbd></button>
             <button type="button" class="btn btn-default btn-xs" data-measure-tool="text" aria-pressed="false"
               title="Text (T)"><svg class="measure-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3h10M8 3v10M6 13h4"/></svg>
               <span>Text</span> <kbd translate="no">T</kbd></button>
+            <button type="button" class="btn btn-default btn-xs" data-measure-tool="count" aria-pressed="false"
+              title="Count (D)"><svg class="measure-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="4.5" cy="5" r="1.6"/><circle cx="11" cy="4" r="1.6"/><circle cx="7.5" cy="11.5" r="1.6"/></svg>
+              <span>Count</span> <kbd translate="no">D</kbd></button>
+          </div>
+          <!-- Count (slides): a button per class (its colour, name and points), rename and clear the class in use. -->
+          <div class="measure-count-panel" id="measure-count-panel" hidden>
+            <label id="measure-count-label" style="margin-top:10px;">Count classes</label>
+            <div class="measure-count-classes" role="group" aria-labelledby="measure-count-label"></div>
+            <div class="measure-panel-actions">
+              <button type="button" class="btn btn-link btn-xs" data-count-rename>Rename…</button>
+              <button type="button" class="btn btn-link btn-xs" data-count-clear>Clear</button>
+            </div>
+            <div class="measure-help">Each click places a point of the class in use; <kbd translate="no">Shift+D</kbd> takes the next class.
+              A closed region shows the points of each class inside it.</div>
           </div>
           <label id="measure-list-label" style="margin-top:10px;">On this image</label>
           <ul class="measure-list" id="measure-list" aria-labelledby="measure-list-label"></ul>
@@ -646,6 +663,7 @@ export const MARKUP = `
             <button type="button" class="slide-hud-value" data-hud-menu="slideLevel"></button>
             <button type="button" class="slide-hud-value" data-hud-menu="slideFocal" hidden></button>
             <button type="button" class="slide-hud-value" data-hud-menu="slidePath" hidden></button>
+            <button type="button" class="slide-hud-value" data-hud-menu="slideCount" hidden></button>
             <div class="slide-extras">
               <button type="button" class="slide-extra-btn" data-extra="LABEL" title="Show the slide label">Label</button>
               <button type="button" class="slide-extra-btn" data-extra="OVERVIEW" title="Show the slide overview image">Overview</button>

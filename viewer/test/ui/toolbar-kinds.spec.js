@@ -103,9 +103,9 @@ test("switching the active pane between a slide and a CT swaps the toolbar both 
   await expect(page.locator("#btn-link-select")).toBeHidden();
   // the measure panel offers a slide's tools only, and so does the context menu
   const measure = await page.evaluate(() => [...document.querySelectorAll("[data-measure-tool]")].filter((b) => b.style.display !== "none").map((b) => b.getAttribute("data-measure-tool")));
-  expect(measure.sort()).toEqual(["angle", "ellipse", "freehand", "length", "rect"]);
+  expect(measure.sort()).toEqual(["angle", "arrow", "count", "ellipse", "freehand", "length", "polygon", "rect", "text"]);
   const menuTools = await page.evaluate(() => DV.ViewportContextMenu.readState({ grid: DV.viewportGrid, controller: DV.viewportGrid.activeController }).measureTools.map((t) => t.name));
-  expect(menuTools.sort()).toEqual(["angle", "ellipse", "freehand", "length", "rect"]);
+  expect(menuTools.sort()).toEqual(["angle", "arrow", "count", "ellipse", "freehand", "length", "polygon", "rect", "text"]);
   const scrollItem = await page.evaluate(() => DV.ViewportContextMenu.readState({ grid: DV.viewportGrid, controller: DV.viewportGrid.activeController }).controls.scroll.shown);
   expect(scrollItem).toBe(false);
 });

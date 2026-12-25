@@ -21,6 +21,7 @@ export const SERIES = Object.freeze({
   sc: Object.freeze({ number: 9904, description: "Saved Images", modality: "OT" }),
   pdf: Object.freeze({ number: 9906, description: "Report PDF", modality: "DOC" }),
   reg: Object.freeze({ number: 9908, description: "Registration", modality: "REG" }),
+  slideSr: Object.freeze({ number: 9909, description: "Slide Measurements", modality: "SR" }),
 });
 
 // The private block: creator at (0099,0020), so records at (0099,2010) and the supersede marker at (0099,2011).
@@ -240,7 +241,7 @@ export function privateRecords(ds, json) {
 
 /**
  * (0099,2011): whose object this is and which earlier objects of that user it replaces. JSON {v: 1, user, set: "kos" |
- * "gsps:<image series>" | ..., supersedes: [SOP Instance UIDs], savedAt, empty?: true (a tombstone: nothing is left)}.
+ * "gsps:<image series>" | "slide:<slide series>" | ..., supersedes: [SOP Instance UIDs], savedAt, empty?: true (a tombstone: nothing is left)}.
  */
 export function privateMarker(ds, { user, set, supersedes, savedAt, empty: isEmpty }) {
   ds[PRIVATE.creatorTag] = el("LO", PRIVATE.creator);
@@ -323,7 +324,7 @@ export function recordsOf(instance) {
   return r && typeof r === "object" && !Array.isArray(r) ? r : null;
 }
 
-// "kos" / "gsps:<series>" -> "kos" / "measurements".
+// "kos" / "gsps:<series>" / "slide:<series>" -> "kos" / "measurements" / "slide".
 function kindOfSet(set) {
   const kind = String(set || "").split(":")[0];
   return kind === "gsps" ? "measurements" : kind;

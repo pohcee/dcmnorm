@@ -9,14 +9,18 @@
  *       source          the StudySource (studies.render, for the LABEL / OVERVIEW pop-over)
  *       studyUid, seriesUid   of the slide
  *       isLossy(sop)    whether that instance was compressed with loss
+ *       countState()    the pane's count (MeasurementOverlay.countState(): {classes: [{name, color, n}], current, total})
+ *                       or null
  *   update()            the lines, the scale bar and the inset follow the viewport's camera (called after every draw)
+ *   updateCount()       the count line follows the count points (the measurement overlay calls it on every paint)
  *   destroy()           the overlay is emptied and hidden, a pop-over closed
  *
  * Lines (top right): `.slide-mag` "≈ 12×" and `.slide-objective` "scanned 40×" (two elements; the objective only when the
  * slide gives ObjectiveLensPower, the magnification only with PixelSpacing), `.slide-lossy` when a level is stored with loss; `[data-hud-menu="slideLevel"]` "Level 2/4
  * (1/16) · Auto" ("· Pinned" when a level is pinned); `[data-hud-menu="slideFocal"]` "Focal plane 1/2" and
- * `[data-hud-menu="slidePath"]` "Optical path: <description or identifier>", each only with more than one. The three
- * open their menu through the pane's HUD menu click (viewport-grid.js, viewport-context-menu.js).
+ * `[data-hud-menu="slidePath"]` "Optical path: <description or identifier>", each only with more than one;
+ * `[data-hud-menu="slideCount"]` "Count: 12 · 3 · 0 · 0" (each class's points, in its colour, the class in use underlined),
+ * once the slide has a count point or Count is the pane's tool. The four open their menu through the pane's HUD menu click (viewport-grid.js, viewport-context-menu.js).
  *
  * The overview inset (bottom right) is the coarsest level drawn small from the tiles the viewport has cached (never a
  * request of its own) with the view as an outline; a click centres the camera there.
@@ -47,13 +51,14 @@
 
   const model = () => globalThis.DVSlideModel;
   class SlideHud {
-    constructor({ root, slideViewport, source, studyUid, seriesUid = null, isLossy = () => false }) {
+    constructor({ root, slideViewport, source, studyUid, seriesUid = null, isLossy = () => false, countState = () => null }) {
       this.root = root;
       this.sv = slideViewport;
       this.source = source;
       this.studyUid = studyUid;
       this.seriesUid = seriesUid;
       this.isLossy = isLossy;
+      this.countState = countState;
       this.doc = root.ownerDocument;
       this.win = this.doc.defaultView || globalThis;
       this.el = root.querySelector(".slide-hud");
@@ -70,6 +75,7 @@
       this.levelEl = q('[data-hud-menu="slideLevel"]');
       this.focalEl = q('[data-hud-menu="slideFocal"]');
       this.pathEl = q('[data-hud-menu="slidePath"]');
+      this.countEl = q('[data-hud-menu="slideCount"]');
       this.extrasEl = q(".slide-extras");
       this.extraButtons = Array.from(this.el.querySelectorAll(".slide-extra-btn"));
       this.scaleEl = q(".slide-scalebar");
@@ -169,8 +175,39 @@
       const extras = this._extraKinds();
       for (const button of this.extraButtons) button.hidden = !extras.includes(button.getAttribute("data-extra"));
       this.extrasEl.hidden = !extras.length;
+      this.updateCount();
       this._updateScaleBar(M, slide, camera);
       this._updateInset();
+    }
+
+    updateCount() {
+      const el = this.countEl;
+      if (!el || this._destroyed) return;
+      let state = null;
+      try {
+        state = this.countState();
+      } catch (err) {
+        state = null;
+      }
+      el.hidden = !state || !(state.total > 0 || state.active);
+      if (el.hidden) return;
+      const key = JSON.stringify(state.classes.map((c) => [c.name, c.color, c.n, c.current]));
+      if (key === this._countKey) return;
+      this._countKey = key;
+      while (el.firstChild) el.removeChild(el.firstChild);
+      el.appendChild(this.doc.createTextNode(`${t("Count:")} `));
+      state.classes.forEach((c, i) => {
+        if (i) el.appendChild(this.doc.createTextNode(" · "));
+        const n = this.doc.createElement("span");
+        n.className = `slide-count-n${c.current ? " current" : ""}`;
+        n.style.color = c.color;
+        n.textContent = String(c.n);
+        el.appendChild(n);
+      });
+      const parts = state.classes.map((c) => t("{name}: {n}", { name: c.name, n: c.n })).join(", ");
+      const label = t("Count: {classes}: choose the class, rename or clear one", { classes: parts });
+      el.setAttribute("aria-label", label);
+      el.title = label;
     }
 
     _extraKinds() {

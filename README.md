@@ -26,7 +26,7 @@ Ships as a CLI, a Rust library, and Node.js/Python/Java/WebAssembly bindings.
 and 3D, fusion, measurements, key images and reports, saved back as DICOM. It runs on the same WebAssembly build,
 locally in your browser, with nothing uploaded. Whole slide images open in a deep-zoom viewport, as DICOM or straight
 from the scanners' own files (Aperio SVS, Hamamatsu NDPI, tiled TIFF, OME-TIFF, Philips TIFF, Leica SCN, Ventana BIF), reading only the
-tiles in view. Not for diagnostic use. See [docs/viewer.md](docs/viewer.md).
+tiles in view, with lengths, areas, polygons and cell counts by class saved as a DICOM SR (TID 1500). Not for diagnostic use. See [docs/viewer.md](docs/viewer.md).
 
 ## Install
 

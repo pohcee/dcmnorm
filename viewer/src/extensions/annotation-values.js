@@ -17,7 +17,7 @@ import { saveView } from "./saved-view.js";
 
 /** UCUM, as in the viewer's own reports (src/core/objects/sr.js). Of pixel values: measurements.js statisticsOf. */
 const UNITS = { mm: "mm", mm2: "mm2", cm: "cm", cm2: "cm2", um: "um", um2: "um2", deg: "deg", px: "{pixels}", px2: "{square pixels}" };
-const NAMES = { length: "length", angle: "angle", cobb: "angle", ellipse: "area", rect: "area", freehand: "area" };
+const NAMES = { length: "length", angle: "angle", cobb: "angle", ellipse: "area", rect: "area", freehand: "area", polygon: "area" };
 
 const firstOf = (value) => String(Array.isArray(value) ? (value[0] ?? "") : (value ?? "")).split("\\")[0].trim();
 const round = (v) => Math.round(v * 1000) / 1000 + 0; // µm; no -0

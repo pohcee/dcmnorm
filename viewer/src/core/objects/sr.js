@@ -29,7 +29,8 @@
 //       CONTAINS CONTAINER (DCM 125007 Measurement Group), one per measurement:
 //         HAS OBS CONTEXT TEXT (DCM 112039 Tracking Identifier) = the measurement's label
 //         CONTAINS SCOORD (DCM 111030 Image Region)  POLYLINE (length, angle, rectangle and freehand closed) | MULTIPOINT
-//                                                     (Cobb: two lines) | ELLIPSE (4 axis end points), image pixels
+//                                                     (Cobb: two lines) | ELLIPSE (4 axis end points), image pixels;
+//                                                     a polygon as a freehand outline
 //           SELECTED FROM IMAGE  the measured image (+ frame)
 //         CONTAINS NUM  Length (SCT 410668003) mm | Area (SCT 42798000) mm2 | Angle / Cobb angle (99DV) deg; {pixels}
 //                       uncalibrated
@@ -143,7 +144,8 @@ export function valueOf(m) {
       const [w, h] = d(pts[0], pts[1]).map(Math.abs);
       return { value: m.type === "rect" ? w * h : (Math.PI * w * h) / 4, unit: area };
     }
-    case "freehand": {
+    case "freehand":
+    case "polygon": {
       if (pts.length < 3) return null;
       let twice = 0;
       for (let i = 0; i < pts.length; i += 1) {
@@ -164,7 +166,7 @@ export function valueOf(m) {
  */
 export function scoordOf(m) {
   const pts = isObj(m) ? goodPoints(m) : [];
-  const need = { length: 2, angle: 3, cobb: 4, rect: 2, ellipse: 2, freehand: 3 }[m && m.type];
+  const need = { length: 2, angle: 3, cobb: 4, rect: 2, ellipse: 2, freehand: 3, polygon: 3 }[m && m.type];
   if (!need || pts.length < need) return null;
   if (m.type === "cobb") return { type: "MULTIPOINT", points: pts.slice(0, 4) };
   const [shape] = measurementShapes({ type: m.type, points: pts });
@@ -184,7 +186,7 @@ export const statsUnit = (stats, modality) => stats.unit ?? (modality === "CT" ?
 export function buildMeasurementGroup(m, ctx) {
   const v = valueOf(m);
   if (!v) return null;
-  const roi = ["ellipse", "rect", "freehand"].includes(m.type);
+  const roi = ["ellipse", "rect", "freehand", "polygon"].includes(m.type);
   const concept = roi ? MEASUREMENT_CONCEPT.area : m.type === "length" ? MEASUREMENT_CONCEPT.length : m.type === "cobb" ? MEASUREMENT_CONCEPT.cobb : MEASUREMENT_CONCEPT.angle;
   const unit = UNIT[v.unit];
   const numItem = (conceptCode, value, u, children = []) =>

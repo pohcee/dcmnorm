@@ -4072,8 +4072,8 @@ class ViewportController {
         return false;
       }
       if (byReader) this.claimForReader();
-      // The slide this pane already shows is not reopened: that would close it, and its measurements (never saved)
-      // would go with it when no other pane shows it. Only its view is restored, below.
+      // The slide this pane already shows is not reopened: that would close it and drop what is half drawn on it. Only
+      // its view is restored, below.
       const targetSlide = seriesList[seriesIndex] && seriesList[seriesIndex].slide;
       const openSv = this.slideViewport;
       const sameSlide = !!(targetSlide && targetSlide.levels.length && this.selectedSeries && this.selectedSeries.slide
@@ -7025,6 +7025,11 @@ class ViewportController {
       root: this.$root[0], slideViewport: this.slideViewport, source: this.source,
       studyUid: this.studyEntry && this.studyEntry.studyInstanceUID, seriesUid: series.seriesInstanceUID,
       isLossy: (sop) => DV.isLossyImage(this.findInstanceMetadataBySop(series.seriesInstanceUID, sop)),
+      countState: () => {
+        const overlay = this.measureOverlay;
+        const state = overlay && typeof overlay.countState === "function" ? overlay.countState() : null;
+        return state && { ...state, active: this.viewerToolMode === "measure-count" };
+      },
     });
     // No image line: a slide has no stack to move through, and its level line is the overlay's (slide-hud.js).
     this._setHud(DV.getSeriesDisplayLabel(series), "");

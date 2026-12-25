@@ -80,10 +80,11 @@
     document: new Set(),
   });
 
-  // Every measuring tool of DVMeasurements.TOOLS (measurements.js); a slide offers the first five (annotations and Cobb
-  // are not saved on a slide, and it has no use for them).
-  const MEASURE_TOOLS = Object.freeze(["length", "angle", "cobb", "ellipse", "rect", "freehand", "arrow", "text"]);
-  const SLIDE_MEASURE_TOOLS = Object.freeze(["length", "angle", "ellipse", "rect", "freehand"]);
+  // Every measuring tool of DVMeasurements.TOOLS (measurements.js). An image offers all but Count (points counted on a
+  // slide); a slide all but Cobb (it has no use for it).
+  const MEASURE_TOOLS = Object.freeze(["length", "angle", "cobb", "ellipse", "rect", "freehand", "polygon", "arrow", "text", "count"]);
+  const IMAGE_MEASURE_TOOLS = Object.freeze(MEASURE_TOOLS.filter((tool) => tool !== "count"));
+  const SLIDE_MEASURE_TOOLS = Object.freeze(["length", "angle", "ellipse", "rect", "freehand", "polygon", "arrow", "text", "count"]);
   const measure = (tools) => tools.map((tool) => `measure:${tool}`);
 
   const GLOBAL = ["btn-nav-group", "btn-info-select", "btn-show-metadata", "btn-layout-select", "btn-protocol-select"];
@@ -97,11 +98,11 @@
       ...GLOBAL, "btn-tool-scroll", "btn-tool-window-group", "btn-tool-zoom-group", "btn-tool-pan", "btn-tool-measure-group",
       "btn-transform-select", "btn-tool-crosshair-group", "btn-link-select", "btn-tool-histogram", "btn-save-image",
       "btn-save-image-dicom", "multiframe-controls", "btn-mpr-select", "btn-overlay-select", "btn-save-movie",
-      "btn-zoom-fit", "btn-zoom-native-100", "key-image", IMAGE_NAV, ...measure(MEASURE_TOOLS),
+      "btn-zoom-fit", "btn-zoom-native-100", "key-image", IMAGE_NAV, ...measure(IMAGE_MEASURE_TOOLS),
     ]),
     tiles: new Set([
       ...GLOBAL, "btn-tool-scroll", "btn-tool-window-group", "btn-tool-zoom-group", "btn-tool-pan", "btn-tool-measure-group",
-      "btn-transform-select", "btn-link-select", "btn-zoom-fit", "btn-zoom-native-100", "key-image", IMAGE_NAV, ...measure(MEASURE_TOOLS),
+      "btn-transform-select", "btn-link-select", "btn-zoom-fit", "btn-zoom-native-100", "key-image", IMAGE_NAV, ...measure(IMAGE_MEASURE_TOOLS),
     ]),
     slide: new Set([
       ...GLOBAL, "btn-tool-window-group", "btn-tool-zoom-group", "btn-tool-pan", "btn-tool-measure-group", "btn-transform-select",
@@ -110,7 +111,7 @@
     mpr: new Set([
       ...GLOBAL, "btn-tool-mpr-rotate", "btn-tool-window-group", "btn-tool-zoom-group", "btn-tool-pan", "btn-tool-measure-group",
       "btn-mpr-select", "btn-tool-crosshair-group", "btn-link-select", "btn-overlay-select", "btn-save-image", "btn-save-image-dicom",
-      "btn-zoom-fit", "btn-zoom-native-100", IMAGE_NAV, ...measure(MEASURE_TOOLS),
+      "btn-zoom-fit", "btn-zoom-native-100", IMAGE_NAV, ...measure(IMAGE_MEASURE_TOOLS),
     ]),
     "3d": new Set([
       ...GLOBAL, "btn-tool-mpr-rotate", "btn-tool-window-group", "btn-tool-zoom-group", "btn-tool-pan", "btn-mpr-select",
@@ -135,6 +136,8 @@
     f: "measure:freehand",
     q: "measure:arrow",
     t: "measure:text",
+    u: "measure:polygon",
+    d: "measure:count",
     a: "btn-tool-window-group", // auto window
     ...Object.fromEntries("0123456789".split("").map((digit) => [digit, "btn-tool-window-group"])), // window presets
     l: "btn-link-select", // cycle the pane's link group

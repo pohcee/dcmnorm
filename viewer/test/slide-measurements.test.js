@@ -56,10 +56,19 @@ test("a slide ROI label shows the area only, no statistics", () => {
   assert.deepEqual(d.lines, ["5000 µm²"]);
 });
 
-test("slide measurements are never saved", () => {
-  const r = slideRecord([[0, 0], [10, 10]]);
-  assert.equal(SAVE.toRequestMeasurement(r, {}), null);
-  assert.equal(SAVE.toWorkspaceRecord(r, {}), null);
+test("slide measurements are saved: the request keeps space slide, the tracking uid, a count point's class", () => {
+  const md = { TotalPixelMatrixColumns: 4000, TotalPixelMatrixRows: 3000 };
+  const r = slideRecord([[0, 0], [10, 10]], { uid: "2.25.1", sopClass: "1.2.840.10008.5.1.4.1.1.77.1.6" });
+  const out = SAVE.toRequestMeasurement(r, md);
+  assert.equal(out.space, "slide");
+  assert.equal(out.uid, "2.25.1");
+  assert.deepEqual(out.image, { rows: 3000, columns: 4000 });
+  assert.ok(out.label, "a length has its label");
+  const count = SAVE.toRequestMeasurement(slideRecord([[5, 5]], { id: "c1", type: "count", cls: 2, text: "Mitosis" }), md);
+  assert.equal(count.cls, 2);
+  assert.equal(count.text, "Mitosis");
+  assert.equal(count.label, undefined, "a count point has no label");
+  assert.ok(SAVE.toWorkspaceRecord(r, md), "a slide record is in the working set");
 });
 
 test("a slide value that rounds to 1000 µm shows in mm", () => {
@@ -82,39 +91,43 @@ test("a measurement's value stays inside a narrow area when it fits on neither s
   assert.equal(l.label.x, 92);
 });
 
-test("clearSlide: a pane of a destroyed controller left registered never keeps a slide's measurements; a live pane, or one loading the slide, does", () => {
+test("clearSlide: only what is half drawn goes; the slide's measurements stay in the store", () => {
   const { MeasurementOverlay } = DVM;
   const removed = [];
-  const store = { list: () => [{ id: "m1", space: "slide", sopUid: "S" }, { id: "m2", space: "image", sopUid: "S" }], remove: (id) => removed.push(id) };
-  const showing = () => ({ active: true, slide: { base: { sop: "S" } }, _study: "ST" });
-  const closing = { c: {}, store: () => store, _closeTextInput() {} };
-  // A controller whose destroy() threw before its overlay was destroyed: still registered, its slide viewport still active.
-  const ghost = { c: { destroyed: true, slideViewport: showing() } };
-  MeasurementOverlay.instances.add(ghost);
-  try {
-    MeasurementOverlay.prototype.clearSlide.call(closing, "ST", "S");
-    assert.deepEqual(removed, ["m1"], "the slide's measurements go with the last live pane");
-    const live = { c: { slideViewport: showing() } };
-    MeasurementOverlay.instances.add(live);
-    removed.length = 0;
-    MeasurementOverlay.prototype.clearSlide.call(closing, "ST", "S");
-    MeasurementOverlay.instances.delete(live);
-    assert.deepEqual(removed, [], "another live pane still shows the slide");
-    // A pane whose slide viewport is still asking for the same slide's layout (its selected series owns the closing
-    // slide's base) is about to show it: the measurements stay. Once it is no longer loading, it doesn't count.
-    const slideSeries = { slide: { levels: [{ sopInstanceUID: "S", studyInstanceUID: "ST" }], members: [], label: null, overview: null } };
-    const loading = { c: { selectedSeries: slideSeries, slideViewport: { active: false, loading: true } } };
-    MeasurementOverlay.instances.add(loading);
-    MeasurementOverlay.prototype.clearSlide.call(closing, "ST", "S");
-    assert.deepEqual(removed, [], "a pane loading the same slide keeps its measurements");
-    MeasurementOverlay.prototype.clearSlide.call(closing, "OTHER", "S");
-    assert.deepEqual(removed, ["m1"], "a pane loading a slide of another study does not");
-    removed.length = 0;
-    loading.c.slideViewport.loading = false;
-    MeasurementOverlay.prototype.clearSlide.call(closing, "ST", "S");
-    MeasurementOverlay.instances.delete(loading);
-    assert.deepEqual(removed, ["m1"], "a pane that stopped loading and shows nothing does not");
-  } finally {
-    MeasurementOverlay.instances.delete(ghost);
-  }
+  const store = { list: () => [{ id: "m1", space: "slide", sopUid: "S" }], remove: (id) => removed.push(id) };
+  const overlay = { c: {}, store: () => store, pending: { tool: "polygon" }, drag: {}, selectedId: "m1", _closeTextInput() {}, render() {} };
+  MeasurementOverlay.prototype.clearSlide.call(overlay, "ST", "S");
+  assert.deepEqual(removed, []);
+  assert.equal(overlay.pending, null);
+  assert.equal(overlay.drag, null);
+  assert.equal(overlay.selectedId, null);
+});
+
+test("polygon: its area as a freehand's, closed; a path of three points or more", () => {
+  const square = slideRecord([[0, 0], [2000, 0], [2000, 2000], [0, 2000]], { type: "polygon" });
+  const v = DVM.computeValues(square);
+  assert.equal(v.unit, "um2");
+  assert.ok(Math.abs(v.value - 1e6) < 1e-3, String(v.value));
+  assert.equal(DVM.formatArea(v.value, v.unit), "1.00 mm²");
+  assert.ok(DVM.isPath("polygon") && DVM.isPath("freehand") && !DVM.isPath("rect"));
+  assert.equal(DVM.TOOLS.polygon.key, "U");
+  assert.equal(DVM.TOOLS.count.key, "D");
+});
+
+test("count: points of each class inside a region, their density per mm² on a calibrated slide", () => {
+  const region = slideRecord([[0, 0], [2000, 0], [2000, 2000], [0, 2000]], { type: "polygon" }); // 1 mm²
+  const pt = (id, x, y, cls, text = "") => slideRecord([[x, y]], { id, type: "count", cls, text });
+  const points = [pt("a", 10, 10, 0, "Tumour"), pt("b", 100, 100, 0, "Tumour"), pt("c", 50, 50, 1), pt("d", 5000, 5000, 1), pt("e", 1, 1, 3)];
+  assert.deepEqual(DVM.countsIn(region, points), [2, 1, 0, 1]);
+  assert.equal(DVM.countClassName(0, points), "Tumour");
+  assert.equal(DVM.countClassName(1, points), "Class 2");
+  const lines = DVM.countLines(region, points);
+  assert.deepEqual(lines, ["Tumour: 2 (2.0/mm²)", "Class 2: 1 (1.0/mm²)", "Class 4: 1 (1.0/mm²)"]);
+  // Without a spacing: the counts only.
+  const raw = { ...region, cal: null };
+  assert.deepEqual(DVM.countLines(raw, points), ["Tumour: 2", "Class 2: 1", "Class 4: 1"]);
+  // A count point is described by its class.
+  const d = DVM.describe(points[0]);
+  assert.equal(d.short, "Tumour");
+  assert.equal(d.aria, "Count point: Tumour");
 });
