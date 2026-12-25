@@ -178,6 +178,10 @@ class ViewportGrid {
     $("#btn-nav-instance-next").on("click", () => dispatch((c) => c.navigateInstance(1)));
     $("#btn-nav-frame-prev").on("click", () => dispatch((c) => c.navigateSelectedImageFrames(-1)));
     $("#btn-nav-frame-next").on("click", () => dispatch((c) => c.navigateSelectedImageFrames(1)));
+    // A slide's study with 2+ slides: the previous / next slide and the pane's slide tray (ViewportController "Slide tray").
+    $("#btn-nav-slide-prev").on("click", () => dispatch((c) => c.stepSlide(-1)));
+    $("#btn-nav-slide-next").on("click", () => dispatch((c) => c.stepSlide(1)));
+    $("#btn-slide-tray").on("click", () => dispatch((c) => c.toggleSlideTray()));
 
     $("#btn-tool-scroll").on("click", () => dispatch((c) => {
       if (!c.isScrollToolAvailable()) return;
@@ -664,6 +668,13 @@ class ViewportGrid {
       // Home/End: the series' first/last image (also in the HUD image menu).
       if (event.key === "Home" || event.key === "End") {
         dispatch((c) => c.goToImageEdge(event.key === "Home" ? "first" : "last"));
+        event.preventDefault();
+        return;
+      }
+
+      // , and .: the previous / next slide of the study's slide tray (a pane showing a slide of a study with 2+).
+      if ((event.key === "," || event.key === ".") && !event.shiftKey) {
+        dispatch((c) => c.stepSlide(event.key === "." ? 1 : -1));
         event.preventDefault();
         return;
       }

@@ -90,6 +90,8 @@ export const COMMANDS = Object.freeze({
   "fusion-toggle": ["H"],
   "fusion-less": ["["],
   "fusion-more": ["]"],
+  "previous-slide": [","],
+  "next-slide": ["."],
 });
 export const COMMAND_IDS = frozen(Object.keys(COMMANDS));
 

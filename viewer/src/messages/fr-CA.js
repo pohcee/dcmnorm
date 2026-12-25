@@ -926,6 +926,22 @@ globalThis.DVI18n.add("fr-CA", {
   "Optical path: {name}": "Chemin optique\u00a0: {name}",
   // src/viewer/slide-viewport.js
   "A slide tile could not be shown (it is outlined and tried again when the view changes): {reason}": "Impossible d'afficher une mosaïque de la lame (elle est entourée et réessayée quand la vue change)\u00a0: {reason}",
+  // src/viewer/slide-tray.js, slide-tray-model.js: the slide tray, its menu, HUD line and toolbar buttons
+  "Previous slide (,)": "Lame précédente (,)",
+  "Next slide (.)": "Lame suivante (.)",
+  "Slide tray: show or hide the slides of this study": "Plateau de lames\u00a0: afficher ou masquer les lames de cette étude",
+  "Slides of this study": "Lames de cette étude",
+  "Hide the slide tray": "Masquer le plateau de lames",
+  "Slide {number}": "Lame {number}",
+  "Specimen: {value}": "Prélèvement\u00a0: {value}",
+  "Stain: {value}": "Coloration\u00a0: {value}",
+  "Slide ID: {value}": "ID de la lame\u00a0: {value}",
+  "Slides": "Lames",
+  "Previous slide": "Lame précédente",
+  "Next slide": "Lame suivante",
+  "Show the slide tray": "Afficher le plateau de lames",
+  "Slide {index}/{count} · {name}": "Lame {index}/{count} · {name}",
+  "Slides of this study: previous, next, one of them, the slide tray (click)": "Lames de cette étude\u00a0: précédente, suivante, l'une d'elles, le plateau de lames (clic)",
   // src/viewer/study-arrival.js
   "Study incomplete": "Examen incomplet",
   "Series incomplete": "Série incomplète",

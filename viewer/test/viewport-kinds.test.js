@@ -49,13 +49,19 @@ test("viewportKindOf reads the controller's modes", () => {
   assert.equal(K.shortcutAllowed(K.viewportKindOf(null), "m"), false);
 });
 
-test("every SHORTCUT_CONTROL value is a toolbar control, a measuring tool of DVMeasurements.TOOL_KEYS, or key-image", () => {
+test("every SHORTCUT_CONTROL value is a toolbar control, a measuring tool of DVMeasurements.TOOL_KEYS, key-image, image or slide navigation", () => {
   const M = require("../src/viewer/measurements.js");
   const measuring = new Set(Object.values(M.TOOL_KEYS).map((tool) => `measure:${tool}`));
   for (const [key, id] of Object.entries(K.SHORTCUT_CONTROL)) {
-    assert.ok(K.TOOLBAR_CONTROLS.includes(id) || measuring.has(id) || id === "key-image" || id === "image-nav", `${key} -> ${id}`);
+    assert.ok(K.TOOLBAR_CONTROLS.includes(id) || measuring.has(id) || id === "key-image" || id === "image-nav" || id === "slide-nav", `${key} -> ${id}`);
   }
   for (const [key, tool] of Object.entries(M.TOOL_KEYS)) assert.equal(K.SHORTCUT_CONTROL[key], `measure:${tool}`, key);
+});
+test("the slide tray's previous / next keys (, and .) are a slide's only", () => {
+  for (const key of [",", "."]) {
+    assert.equal(K.shortcutAllowed("slide", key), true, key);
+    for (const kind of ["stack", "tiles", "mpr", "3d", "document"]) assert.equal(K.shortcutAllowed(kind, key), false, `${kind} ${key}`);
+  }
 });
 test("frame and instance navigation (arrows, Page Up/Down, Home/End and the four steppers) is not a slide's; series navigation is", () => {
   for (const key of ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown", "Home", "End"]) {

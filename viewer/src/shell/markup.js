@@ -135,6 +135,17 @@ export const MARKUP = `
             <button class="btn btn-default btn-sm" id="btn-nav-series-next" title="Next series (Shift+↓)">
               <span class="glyphicon glyphicon-fast-forward"></span>
             </button>
+            <!-- A slide's study with 2+ slides: the previous / next slide and the pane's slide tray (ViewportController
+                 _paintSlideToolbar); hidden otherwise. -->
+            <button class="btn btn-default btn-sm" id="btn-nav-slide-prev" title="Previous slide (,)" style="display:none;">
+              <span class="glyphicon glyphicon-step-backward"></span>
+            </button>
+            <button class="btn btn-default btn-sm" id="btn-slide-tray" title="Slide tray: show or hide the slides of this study" aria-pressed="false" style="display:none;">
+              <span class="glyphicon glyphicon-th-list"></span>
+            </button>
+            <button class="btn btn-default btn-sm" id="btn-nav-slide-next" title="Next slide (.)" style="display:none;">
+              <span class="glyphicon glyphicon-step-forward"></span>
+            </button>
           </div>
           <!-- Scroll/Window-Level/Zoom/Pan (+ Rotate, MPR's stand-in for Scroll) are a single
                mutually-exclusive tool selection (viewerToolMode) - grouped into one segmented
@@ -660,6 +671,7 @@ export const MARKUP = `
           <div class="slide-hud-lines">
             <div class="slide-hud-mag-row"><span class="slide-mag"></span> <span class="slide-objective"></span>
               <span class="slide-lossy" title="This slide was once compressed with loss: fine detail and pixel values may differ from the original" hidden>Lossy</span></div>
+            <button type="button" class="slide-hud-value" data-hud-menu="slideTray" hidden></button>
             <button type="button" class="slide-hud-value" data-hud-menu="slideLevel"></button>
             <button type="button" class="slide-hud-value" data-hud-menu="slideFocal" hidden></button>
             <button type="button" class="slide-hud-value" data-hud-menu="slidePath" hidden></button>
@@ -700,6 +712,12 @@ export const MARKUP = `
           <span class="viewer-mpr-building-label">Building MPR volume&hellip;</span>
         </div>
         <div class="viewport-probe-value" style="display:none;"></div>
+      </div>
+      <!-- The slide tray (src/viewer/slide-tray.js): every slide of the study, docked below the slide, never over it. -->
+      <div class="slide-tray" hidden>
+        <div class="slide-tray-list" role="group" aria-label="Slides of this study"></div>
+        <button type="button" class="slide-tray-hide" title="Hide the slide tray" aria-label="Hide the slide tray"><span
+          class="glyphicon glyphicon-chevron-down" aria-hidden="true"></span></button>
       </div>
     </div>
   </template>

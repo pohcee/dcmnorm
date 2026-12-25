@@ -3,7 +3,7 @@
  * (auto or pinned), the focal plane and optical path pickers, a scale bar, an overview inset and the LABEL / OVERVIEW
  * buttons. It lives in the pane's `.slide-hud` markup (src/shell/markup.js) and follows the slide viewport's draws.
  *
- *   new SlideHud({ root, slideViewport, source, studyUid, seriesUid, isLossy? })
+ *   new SlideHud({ root, slideViewport, source, studyUid, seriesUid, isLossy?, trayLine? })
  *       root            the pane element (its own document and window are used: the pane may be on another screen)
  *       slideViewport   the pane's SlideViewport (slide-viewport.js), open
  *       source          the StudySource (studies.render, for the LABEL / OVERVIEW pop-over)
@@ -11,11 +11,13 @@
  *       isLossy(sop)    whether that instance was compressed with loss
  *       countState()    the pane's count (MeasurementOverlay.countState(): {classes: [{name, color, n}], current, total})
  *                       or null
+ *       trayLine()      the slide line ({ text, title }: "Slide 2/5 · H&E") when the study has 2+ slides, else null
  *   update()            the lines, the scale bar and the inset follow the viewport's camera (called after every draw)
  *   updateCount()       the count line follows the count points (the measurement overlay calls it on every paint)
  *   destroy()           the overlay is emptied and hidden, a pop-over closed
  *
- * Lines (top right): `.slide-mag` "≈ 12×" and `.slide-objective` "scanned 40×" (two elements; the objective only when the
+ * Lines (top right): `[data-hud-menu="slideTray"]` the slide line (the pane's slide tray menu: previous / next slide, the
+ * study's slides, show the tray), only with 2+ slides in the study; `.slide-mag` "≈ 12×" and `.slide-objective` "scanned 40×" (two elements; the objective only when the
  * slide gives ObjectiveLensPower, the magnification only with PixelSpacing), `.slide-lossy` when a level is stored with loss; `[data-hud-menu="slideLevel"]` "Level 2/4
  * (1/16) · Auto" ("· Pinned" when a level is pinned); `[data-hud-menu="slideFocal"]` "Focal plane 1/2" and
  * `[data-hud-menu="slidePath"]` "Optical path: <description or identifier>", each only with more than one;
@@ -51,7 +53,7 @@
 
   const model = () => globalThis.DVSlideModel;
   class SlideHud {
-    constructor({ root, slideViewport, source, studyUid, seriesUid = null, isLossy = () => false, countState = () => null }) {
+    constructor({ root, slideViewport, source, studyUid, seriesUid = null, isLossy = () => false, countState = () => null, trayLine = () => null }) {
       this.root = root;
       this.sv = slideViewport;
       this.source = source;
@@ -59,6 +61,7 @@
       this.seriesUid = seriesUid;
       this.isLossy = isLossy;
       this.countState = countState;
+      this.trayLine = trayLine;
       this.doc = root.ownerDocument;
       this.win = this.doc.defaultView || globalThis;
       this.el = root.querySelector(".slide-hud");
@@ -72,6 +75,7 @@
       this.magEl = q(".slide-mag");
       this.objectiveEl = q(".slide-objective");
       this.lossyEl = q(".slide-lossy");
+      this.trayEl = q('[data-hud-menu="slideTray"]');
       this.levelEl = q('[data-hud-menu="slideLevel"]');
       this.focalEl = q('[data-hud-menu="slideFocal"]');
       this.pathEl = q('[data-hud-menu="slidePath"]');
@@ -146,6 +150,15 @@
       const lossy = slide.levels.some(({ sop }) => this.isLossy(sop));
       this.lossyEl.hidden = !lossy;
       this.magRow.hidden = !magText && !hasObjective && !lossy;
+      // the slide of the study's slides
+      const tray = this.trayEl ? this.trayLine() : null;
+      if (this.trayEl) {
+        this.trayEl.hidden = !tray;
+        if (tray) {
+          if (this.trayEl.textContent !== tray.text) this.trayEl.textContent = tray.text;
+          this.trayEl.title = tray.title;
+        }
+      }
       // the level in use
       const levels = slide.levels;
       const pinned = this.sv.pinnedLevel;
@@ -389,6 +402,10 @@
       this.el.classList.add("hidden");
       this.magEl.textContent = "";
       this.levelEl.textContent = "";
+      if (this.trayEl) {
+        this.trayEl.textContent = "";
+        this.trayEl.hidden = true;
+      }
       this.insetView.replaceChildren();
     }
   }

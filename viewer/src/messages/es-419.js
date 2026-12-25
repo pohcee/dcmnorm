@@ -926,6 +926,22 @@ globalThis.DVI18n.add("es-419", {
   "Optical path: {name}": "Trayecto óptico: {name}",
   // src/viewer/slide-viewport.js
   "A slide tile could not be shown (it is outlined and tried again when the view changes): {reason}": "No se pudo mostrar un mosaico de la lámina (se marca con un contorno y se intenta de nuevo cuando cambia la vista): {reason}",
+  // src/viewer/slide-tray.js, slide-tray-model.js: the slide tray, its menu, HUD line and toolbar buttons
+  "Previous slide (,)": "Lámina anterior (,)",
+  "Next slide (.)": "Lámina siguiente (.)",
+  "Slide tray: show or hide the slides of this study": "Bandeja de láminas: mostrar u ocultar las láminas de este estudio",
+  "Slides of this study": "Láminas de este estudio",
+  "Hide the slide tray": "Ocultar la bandeja de láminas",
+  "Slide {number}": "Lámina {number}",
+  "Specimen: {value}": "Muestra: {value}",
+  "Stain: {value}": "Tinción: {value}",
+  "Slide ID: {value}": "ID de la lámina: {value}",
+  "Slides": "Láminas",
+  "Previous slide": "Lámina anterior",
+  "Next slide": "Lámina siguiente",
+  "Show the slide tray": "Mostrar la bandeja de láminas",
+  "Slide {index}/{count} · {name}": "Lámina {index}/{count} · {name}",
+  "Slides of this study: previous, next, one of them, the slide tray (click)": "Láminas de este estudio: anterior, siguiente, una de ellas, la bandeja de láminas (clic)",
   // src/viewer/study-arrival.js
   "Study incomplete": "Estudio incompleto",
   "Series incomplete": "Serie incompleta",

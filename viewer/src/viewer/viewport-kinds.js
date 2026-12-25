@@ -92,6 +92,8 @@
   // keys. Every kind but a slide (its frames are tiles: nothing to step through); the series steppers stay global.
   const IMAGE_NAV = "image-nav";
   const IMAGE_NAV_BUTTONS = Object.freeze(["btn-nav-instance-prev", "btn-nav-frame-prev", "btn-nav-frame-next", "btn-nav-instance-next"]);
+  // The previous / next slide keys (, and .) of the slide tray: a slide's only (its steppers show only with 2+ slides).
+  const SLIDE_NAV = "slide-nav";
 
   const TOOLS_BY_KIND = Object.freeze({
     stack: new Set([
@@ -106,7 +108,7 @@
     ]),
     slide: new Set([
       ...GLOBAL, "btn-tool-window-group", "btn-tool-zoom-group", "btn-tool-pan", "btn-tool-measure-group", "btn-transform-select",
-      "btn-link-select", "btn-zoom-fit", "btn-zoom-native-100", "key-image", ...measure(SLIDE_MEASURE_TOOLS),
+      "btn-link-select", "btn-zoom-fit", "btn-zoom-native-100", "key-image", SLIDE_NAV, ...measure(SLIDE_MEASURE_TOOLS),
     ]),
     mpr: new Set([
       ...GLOBAL, "btn-tool-mpr-rotate", "btn-tool-window-group", "btn-tool-zoom-group", "btn-tool-pan", "btn-tool-measure-group",
@@ -146,6 +148,8 @@
     "[": "btn-overlay-select",
     "]": "btn-overlay-select",
     v: "btn-mpr-select",
+    ",": SLIDE_NAV,
+    ".": SLIDE_NAV,
     // Frame / instance navigation (Shift+Up/Down, series navigation, reaches shortcutAllowed as "shift+arrowup": no entry).
     ...Object.fromEntries(["arrowup", "arrowdown", "arrowleft", "arrowright", "pageup", "pagedown", "home", "end"].map((key) => [key, IMAGE_NAV])),
   });
