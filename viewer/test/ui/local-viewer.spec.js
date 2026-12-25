@@ -120,7 +120,7 @@ test.describe("local viewer", () => {
   test("start screen: the copy, the pickers and Not for diagnostic use; nothing loads from elsewhere", async ({ page, context }) => {
     const requests = await openLocal(page, context);
     await expect(page.locator("#local-start h1")).toHaveText("Open a study");
-    await expect(page.locator("#local-start")).toContainText("DICOM files, folders and patient discs open right here in your browser.");
+    await expect(page.locator("#local-start")).toContainText("DICOM files, folders, patient discs and whole slide files (SVS, TIFF, OME-TIFF and others) open right here in your browser.");
     await expect(page.locator("#local-btn-folder")).toHaveText(/Open folder or disc\.\.\./);
     await expect(page.locator("#local-btn-files")).toHaveText(/Open files\.\.\./);
     await expect(page.locator("#local-drop")).toHaveText("Or drop files here");
@@ -130,7 +130,7 @@ test.describe("local viewer", () => {
     expect(await page.locator('[data-dv-brand="logo"]').evaluate((img) => img.complete && img.naturalWidth > 0)).toBe(true);
     await expect(page.locator("#local-topbar-notice")).toBeVisible();
     await expect(page.getByText("Not for diagnostic use")).toHaveCount(1); // the top bar's only
-    await expect(page.locator("#local-input-files")).toHaveAttribute("accept", ".dcm,.zip,.tgz,.tar,.gz,application/dicom");
+    await expect(page.locator("#local-input-files")).toHaveAttribute("accept", ".dcm,.zip,.tgz,.tar,.gz,application/dicom,.svs,.tif,.tiff,.scn,.bif,.ndpi");
     // Help: the help site's page, in a new tab (never fetched by this page).
     await expect(page.locator("#local-help-link")).toBeVisible();
     await expect(page.locator("#local-help-link")).toHaveAttribute("href", "https://github.com/pohcee/dcmnorm/blob/main/docs/viewer.md");

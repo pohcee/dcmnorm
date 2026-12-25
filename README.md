@@ -24,7 +24,9 @@ Ships as a CLI, a Rust library, and Node.js/Python/Java/WebAssembly bindings.
 **🩻 dcmnorm Viewer:** to look deeper at a whole study, open a folder, patient disc or `.zip` in the
 [dcmnorm Viewer](https://pohcee.com/dcmnorm/viewer/): every series and the patient's prior studies side by side, MPR
 and 3D, fusion, measurements, key images and reports, saved back as DICOM. It runs on the same WebAssembly build,
-locally in your browser, with nothing uploaded. Not for diagnostic use. See [docs/viewer.md](docs/viewer.md).
+locally in your browser, with nothing uploaded. Whole slide images open in a deep-zoom viewport, as DICOM or straight
+from the scanners' own files (Aperio SVS, tiled TIFF, OME-TIFF, Philips TIFF, Leica SCN, Ventana BIF), reading only the
+tiles in view. Not for diagnostic use. See [docs/viewer.md](docs/viewer.md).
 
 ## Install
 

@@ -14,7 +14,8 @@
       "action": "./",
       "accept": {
         "application/dicom": [".dcm"],
-        "application/zip": [".zip"]
+        "application/zip": [".zip"],
+        "image/tiff": [".svs", ".tif", ".tiff", ".scn", ".bif", ".ndpi"]
       }
     }
   ],
