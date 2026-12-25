@@ -752,6 +752,14 @@ fn detection_from_head_bytes_and_refusals() {
     assert_eq!(detect_slide_format(&svs[..16], "case.tiff"), Some("tiff"));
     assert_eq!(detect_slide_format(&svs[..16], "case.ndpi"), None);
     assert_eq!(detect_slide_format(b"\0\0\0\0DICM", "x.dcm"), None);
+    // a dual-personality DICOM-TIFF file (TIFF header in the preamble) is DICOM
+    let mut dual = svs.clone();
+    dual[128..132].copy_from_slice(b"DICM");
+    assert_eq!(detect_slide_format(&dual, "slide.svs"), None);
+    assert!(matches!(
+        open_bytes(dual, "slide.svs"),
+        Err(SlideError::NotASlide(_))
+    ));
     // NDPI is recognised and refused
     let mut entries = tiled_entries(256, 256, 256, COMPRESSION_NONE, 1, 1, 8);
     entries.push((65420, Val::Long(vec![1])));

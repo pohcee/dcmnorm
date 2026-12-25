@@ -286,7 +286,9 @@ pub fn open_slide_file(path: impl AsRef<std::path::Path>) -> Result<Slide, Slide
 /// Cheap detection from the first bytes of a file (a few KiB are enough when the first
 /// directory is near the start; otherwise the name's extension decides): the format id
 /// ([`SlideFormat::as_str`]) or `None`. A plain `.tif` that turns out to have no tiled image
-/// still says `"tiff"` here and is refused by [`open_slide`].
+/// still says `"tiff"` here and is refused by [`open_slide`]. A DICOM file whose preamble holds
+/// a TIFF header (dual-personality DICOM-TIFF) is not a slide file: pass at least 132 bytes so
+/// its `DICM` marker is seen.
 pub fn detect_slide_format(head: &[u8], name: &str) -> Option<&'static str> {
     formats::detect_head(head, name).map(|format| format.as_str())
 }

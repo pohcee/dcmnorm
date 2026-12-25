@@ -5298,9 +5298,11 @@ fn validate_wsi_layout_flags(cli: &Cli) -> Result<(), Box<dyn std::error::Error>
 /// Whether `path` starts like a TIFF / BigTIFF (a vendor slide file), not a DICOM file.
 fn is_slide_file_path(path: &Path) -> bool {
     use std::io::Read;
-    let mut head = [0u8; 16];
+    // 132 bytes: a dual-personality DICOM-TIFF file (TIFF header in the preamble, DICM at 128)
+    // is DICOM.
+    let mut head = Vec::with_capacity(132);
     fs::File::open(path)
-        .and_then(|mut file| file.read(&mut head))
+        .and_then(|file| file.take(132).read_to_end(&mut head))
         .map(|n| {
             let name = path
                 .file_name()

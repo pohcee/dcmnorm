@@ -73,7 +73,7 @@ pub(crate) fn detect(tiff: &TiffFile, name: &str) -> Result<SlideFormat, SlideEr
 
 /// Detection from the head of a file (see [`super::detect_slide_format`]).
 pub(crate) fn detect_head(head: &[u8], name: &str) -> Option<SlideFormat> {
-    if !super::tiff::is_tiff_magic(head) {
+    if !super::tiff::is_tiff_magic(head) || is_dicom_head(head) {
         return None;
     }
     let lower = name.to_ascii_lowercase();
@@ -131,7 +131,24 @@ impl Parts {
     }
 }
 
+/// A DICOM file whose preamble holds a TIFF header (a "dual personality" DICOM-TIFF WSI
+/// instance): `DICM` at byte 128. It is read as DICOM, never as a slide file.
+pub(crate) fn is_dicom_head(head: &[u8]) -> bool {
+    head.get(128..132) == Some(b"DICM")
+}
+
 pub(crate) fn open(source: Box<dyn SlideSource>, name: &str) -> Result<Slide, SlideError> {
+    if source.size() >= 132
+        && is_dicom_head(
+            &source
+                .read_at(0, 132)
+                .map_err(|error| SlideError::Io(error.to_string()))?,
+        )
+    {
+        return Err(SlideError::NotASlide(
+            "a DICOM file (its preamble holds a TIFF header): read it as DICOM".into(),
+        ));
+    }
     let tiff = TiffFile::open(source.as_ref())?;
     let format = detect(&tiff, name)?;
     let mut parts = match format {
