@@ -15,9 +15,10 @@ Ships as a CLI, a Rust library, and Node.js/Python/Java/WebAssembly bindings.
 [![Live demo](https://img.shields.io/badge/live%20demo-in--browser%20WASM-brightgreen)](https://pohcee.com/dcmnorm/)
 [![Viewer](https://img.shields.io/badge/viewer-open%20a%20study-blue)](https://pohcee.com/dcmnorm/viewer/)
 
-<!-- TODO: add a hero image, e.g. a rendered WSI tile next to an MPR reformat:
-<p align="center"><img src="docs/images/hero.png" alt="dcmnorm renders: WSI tile and coronal MPR" width="800"></p>
--->
+<p align="center">
+  <a href="https://pohcee.com/dcmnorm/viewer/"><img src="docs/images/viewer-demo.gif" alt="The dcmnorm Viewer in a browser: a CT rotating in 3D, PET fused over the CT and scrolled to a lung hot spot, and the same patient's tumor slide zoomed in to the cells" width="760"></a><br>
+  <sub>The <a href="docs/viewer.md">dcmnorm Viewer</a>, recorded in real time and trimmed. Not for diagnostic use. Images: CPTAC-LSCC (<a href="https://doi.org/10.7937/k9/tcia.2018.6emub5l2">radiology</a>, <a href="https://doi.org/10.5281/zenodo.12666807">pathology</a>), NCI Imaging Data Commons, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.</sub>
+</p>
 
 **🔗 Live demo:** try `dcmnorm-wasm` directly in your [browser](https://pohcee.com/dcmnorm/) — parse, render, edit/anonymize, and transcode DICOM files 100% client-side with pure-Rust codecs and zero uploads.
 
