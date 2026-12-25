@@ -527,6 +527,10 @@ pub struct TiffImage {
     pub new_subfile_type: u64,
     pub description: String,
     pub icc_profile: Option<Vec<u8>>,
+    /// Set when this image stands for one sample of a multi-sample MINISBLACK image (an
+    /// OME-TIFF whose channels are the samples of one directory): only that sample is read, as
+    /// a one-sample (MONOCHROME2) image.
+    pub channel: Option<u16>,
 }
 
 impl TiffImage {
@@ -617,6 +621,7 @@ impl TiffImage {
             new_subfile_type: ifd.unsigned(TAG_NEW_SUBFILE_TYPE).unwrap_or(0),
             description: ifd.description(),
             icc_profile: ifd.bytes(TAG_ICC_PROFILE).map(<[u8]>::to_vec),
+            channel: None,
         })
     }
 
@@ -639,6 +644,15 @@ impl TiffImage {
                 + row as usize * self.tiles_across() as usize
                 + column as usize,
         )
+    }
+
+    /// The sample plane a tile's data is read from: the channel's plane when the image is one
+    /// channel of a planar (PlanarConfiguration 2) image, else 0.
+    pub fn data_plane(&self) -> u16 {
+        match self.channel {
+            Some(channel) if self.planar_separate => channel,
+            _ => 0,
+        }
     }
 
     /// Whether the tile at `index` has no data (offset or byte count 0): a sparse TIFF.

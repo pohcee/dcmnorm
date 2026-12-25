@@ -378,7 +378,16 @@ def test_slide_file():
         assert layout["vendor"]["format"] == "tiff", layout["vendor"]
         assert len(layout["levels"]) == 1
         out = os.path.join(tmp, "dicom")
-        result = dcmnorm.convert_slide_file(path, out, {"PatientID": "SLIDE1"}, "htj2k")
+        # the file records no pixel size, which the WSI IOD requires: refused unless given
+        try:
+            dcmnorm.convert_slide_file(path, os.path.join(tmp, "refused"), None, "htj2k")
+        except dcmnorm.DcmnormError as error:
+            assert "PixelSpacing" in str(error), error
+        else:
+            raise AssertionError("expected DcmnormError")
+        result = dcmnorm.convert_slide_file(
+            path, out, {"PatientID": "SLIDE1", "PixelSpacing": "0.00025"}, "htj2k"
+        )
         assert result["format"] == "tiff"
         assert len(result["instances"]) == 1
         instance = result["instances"][0]

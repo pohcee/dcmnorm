@@ -1878,8 +1878,10 @@ pub fn read_json(bytes: &[u8], options: Option<JsReadJsonOptions>) -> Result<Str
     let bulk_data_mode = parse_bulk_data_mode(opts.bulk_data.as_deref())?;
 
     let object = read_dicom_bytes(bytes).map_err(to_js_err)?;
-    write_dicom_json_with_options(
-        &object,
+    // takes the object apart as it writes: a sparse slide level's many per-frame items never
+    // exist twice (as objects and as a JSON tree)
+    dcmnorm::dicom_io::write_dicom_json_owned(
+        object,
         DicomJsonWriteOptions {
             format,
             key_style,

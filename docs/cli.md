@@ -591,12 +591,24 @@ tile, not one level.
   encapsulated JPEG Baseline / Extended / Lossless or JPEG 2000 (lossless when the codestream is
   reversible) instance. Shared JPEGTables are merged into every tile, and an RGB JPEG (no JFIF,
   TIFF Photometric RGB, as Aperio writes) gets an Adobe APP14 marker so decoders don't convert it
-  from YCbCr.
+  from YCbCr. Lossy JPEG of YCbCr is `YBR_FULL_422` whatever its chroma subsampling, 4:4:4
+  included: it is the only YCbCr value the VL Whole Slide Microscopy IOD allows with lossy JPEG,
+  and the sampling factors in each tile's frame header govern decoding (PS3.5 8.2.1). Lossless
+  JPEG of YCbCr, which the IOD has no value for, is refused.
+- Every tile of a level must be coded as its first (same size, the tile size; codec; components;
+  precision; chroma subsampling). A file that mixes them is refused, naming the tile.
+- An encapsulated level of more than one frame gets an Extended Offset Table (7FE0,0001 /
+  7FE0,0002; the Basic Offset Table stays empty), so readers find each frame without walking the
+  fragments, past 4 GiB too. The CLI and the Node / Python bindings write it after the frames; the
+  wasm `convertSlide` does too when its sink has a `patch(offset, bytes)` method, and otherwise
+  reads the tiles of a level of 1024 frames or more (or 4 GiB or more) twice, once for their
+  lengths, and leaves smaller levels without one.
 - Aperio 33003 tiles hold YCbCr coded without the JPEG 2000 colour transform. When the chroma is at
   full resolution the codestream's MCT flag is set, which makes it decode to RGB unchanged, and the
   instance is `YBR_ICT`. With the chroma subsampled inside the codestream (what Aperio usually
   writes) no flag can do that: the tiles stay as they are and the instance is `YBR_FULL`, which
-  PS3.5 allows for JPEG 2000 but the VL Whole Slide Microscopy IOD does not list.
+  PS3.5 allows for JPEG 2000 but the VL Whole Slide Microscopy IOD does not list (re-coding them
+  would not be lossless). A label, overview or thumbnail coded so is decoded to native RGB.
 - Hamamatsu NDPI stores each level as one JPEG with restart markers. It is cut into tiles without
   recompression: a tile is a rectangle of whole restart intervals (about 512 x 512), written as a
   complete baseline JPEG (the level's tables, a frame header of the tile's size, the intervals with
@@ -611,19 +623,26 @@ tile, not one level.
   scanner's property map, reference and slide offsets go into `properties`.
 - Uncompressed, LZW, deflate and PackBits tiles are decoded and written as native pixels (Explicit
   VR Little Endian, default), or as lossless JPEG 2000 / HTJ2K with `--raw-encoding jpeg2000|htj2k`.
+  MinIsWhite (MONOCHROME1, which the IOD doesn't allow) samples are inverted exactly to
+  MONOCHROME2; compressed MinIsWhite tiles are refused.
 - A tiled level whose file leaves tiles out (offset or byte count 0, as Philips writes for
   background) becomes a TILED_SPARSE instance listing only the tiles present.
 - Label, overview and thumbnail images (stripped or tiled) are single-frame instances with Image
   Type `ORIGINAL\PRIMARY\LABEL|OVERVIEW|THUMBNAIL\NONE`.
 - All instances share a new Study, Series, Frame of Reference and specimen (Container Identifier =
   the end of the Series Instance UID), pixel spacing from the file's µm per pixel, the objective
-  power, the file's ICC profile (sRGB for a colour slide whose file has none), and an optical path
-  (brightfield, or one per channel for a fluorescence OME-TIFF).
+  power and an optical path (brightfield, or one per channel for a fluorescence OME-TIFF). Colour
+  levels and the thumbnail carry the file's ICC profile (sRGB when it has none); a label or
+  overview, a photograph by another camera, carries its own directory's profile or sRGB, never the
+  slide's.
 - The IOD's conditional attributes are written: Lossy Image Compression Ratio (the stored tiles'
   size against the uncompressed frames), Imaged Volume Depth and Slice Thickness (0: slide files
   don't record them), Rescale Slope / Intercept for MONOCHROME2, and the empty Label Text and
-  Barcode Value of a label. Imaged Volume Width / Height and Pixel Spacing need the file's µm per
-  pixel; a file that doesn't give it gets none.
+  Barcode Value of a label.
+- Pixel Spacing and Imaged Volume Width / Height are type 1, so they come from the file's µm per
+  pixel or, when the file doesn't record it, from a `PixelSpacing` attribute in `--attrs` (the base
+  level's spacing in mm, `"row\\column"` or one value; it also overrides the file's). A file with
+  neither is refused, with that reason: there is no value to write that is both present and true.
 - `--attrs` (a JSON file or inline JSON object: keyword, tag `"00100020"` or a path such as
   `"SpecimenDescriptionSequence[0].SpecimenIdentifier"` to a value) sets attributes on every
   instance, after the defaults: patient and study identity, accession number, the container and
@@ -652,10 +671,14 @@ Not supported, or only in part:
   would come out too large, with repeated strips at the tile edges.
 - Leica SCN: the largest image of the collection is the slide; further regions are not converted.
 - OME-TIFF: the first image (series); with several Z planes or time points only the first plane.
-  Channels stored as separate grey images become optical paths.
+  Channels stored as separate grey images, or as the samples of one MINISBLACK image (chunky or
+  planar, uncompressed / LZW / deflate / PackBits), become optical paths.
 - Philips TIFF: level sizes are the TIFF's (padded to whole tiles).
-- A native (uncompressed) level over 4 GiB can't be written (no Extended Offset Table); use
-  `--raw-encoding jpeg2000` or `htj2k`.
+- A native (uncompressed) level over 4 GiB can't be written (native Pixel Data has a 32-bit
+  length); use `--raw-encoding jpeg2000` or `htj2k`.
+- Generic TIFF label / macro / overview / thumbnail directories are found by the first word of
+  their ImageDescription (`Label`, `Label_Image`, `macro image`, ...), not by the word appearing
+  anywhere in it.
 
 ### Override type detection with `--input-type` / `--output-type`
 

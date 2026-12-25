@@ -32,7 +32,7 @@ use super::tiff::{Ifd, TiffFile, TiffImage, TAG_NDPI_FORMAT, TAG_XMP};
 use super::xml::{self, Element};
 use super::{
     pixel_format_of, Slide, SlideError, SlideExtra, SlideExtraSource, SlideFormat, SlideLevel,
-    SlideOpticalPath, SlidePixelFormat, SlideVendorInfo,
+    SlideOpticalPath, SlideVendorInfo,
 };
 use crate::dicom_io::WsiExtraKind;
 
@@ -230,8 +230,9 @@ pub(crate) fn open(source: Box<dyn SlideSource>, name: &str) -> Result<Slide, Sl
             continue;
         }
         let sparse = images.iter().any(|image| {
-            (0..image.tiles_across() as usize * image.tiles_down() as usize)
-                .any(|i| image.tile_missing(i))
+            let per_plane = image.tiles_across() as usize * image.tiles_down() as usize;
+            let first = usize::from(image.data_plane()) * per_plane;
+            (first..first + per_plane).any(|i| image.tile_missing(i))
         });
         levels.push(SlideLevel {
             images,
@@ -274,28 +275,13 @@ pub(crate) fn open(source: Box<dyn SlideSource>, name: &str) -> Result<Slide, Sl
             ExtraPart::Image(image) => SlideExtraSource::Image(image),
             ExtraPart::Jpeg(bytes) => match super::codec::jpeg_info(&bytes) {
                 Some(info) if !info.components.is_empty() => {
-                    let components = info.components.len() as u16;
-                    let ts = match super::codec::jpeg_transfer_syntax(&info) {
-                        Ok(ts) => ts,
-                        Err(_) => continue,
+                    let Ok(pixel_format) = super::jpeg_pixel_format(&info, false) else {
+                        continue;
                     };
                     SlideExtraSource::Encoded {
                         columns: u32::from(info.width),
                         rows: u32::from(info.height),
-                        pixel_format: SlidePixelFormat {
-                            transfer_syntax_uid: ts,
-                            samples_per_pixel: components,
-                            photometric_interpretation: if components == 1 {
-                                "MONOCHROME2"
-                            } else if info.components[0].1 > 1 || info.components[0].2 > 1 {
-                                "YBR_FULL_422"
-                            } else {
-                                "YBR_FULL"
-                            },
-                            bits_allocated: 8,
-                            bits_stored: u16::from(info.precision),
-                            lossy_method: Some("ISO_10918_1"),
-                        },
+                        pixel_format,
                         bytes,
                     }
                 }
@@ -348,16 +334,22 @@ fn sort_levels(levels: &mut Vec<Vec<TiffImage>>, skipped: &mut Vec<(usize, Strin
     *levels = kept;
 }
 
+/// The extra an image description or name names: its first word (words split at spaces,
+/// `_`, `-`, `.` and `:`, any case) is `label`, `macro`, `overview` or `thumbnail` ("Label",
+/// "Label_Image", "macro image", "Thumbnail 1"). Anchored, not a substring: a description
+/// that only mentions one of them ("labelled ...", "H&E, see label", a scanner's free text)
+/// names no extra.
 fn extra_kind_from_text(text: &str) -> Option<WsiExtraKind> {
-    let lower = text.to_ascii_lowercase();
-    if lower.contains("label") {
-        Some(WsiExtraKind::Label)
-    } else if lower.contains("macro") || lower.contains("overview") {
-        Some(WsiExtraKind::Overview)
-    } else if lower.contains("thumbnail") {
-        Some(WsiExtraKind::Thumbnail)
-    } else {
-        None
+    let first = text
+        .trim()
+        .split(|c: char| c.is_whitespace() || matches!(c, '_' | '-' | '.' | ':'))
+        .next()?
+        .to_ascii_lowercase();
+    match first.as_str() {
+        "label" => Some(WsiExtraKind::Label),
+        "macro" | "overview" => Some(WsiExtraKind::Overview),
+        "thumbnail" => Some(WsiExtraKind::Thumbnail),
+        _ => None,
     }
 }
 
@@ -711,7 +703,23 @@ fn ome(tiff: &TiffFile) -> Result<Parts, SlideError> {
         }
         main_done = true;
         let base = image_at(tiff, first_ifd)?;
-        let path_ifds: Vec<usize> = if base.samples_per_pixel >= 3 || channel_planes <= 1 {
+        // Channels stored as the samples of one MINISBLACK directory (SamplesPerPixel = SizeC,
+        // contiguous or planar; one Channel element per sample, or one for all of them with
+        // SamplesPerPixel = SizeC, as tifffile writes): one optical path per sample, each read as
+        // MONOCHROME2.
+        let samples = usize::from(base.samples_per_pixel);
+        let sample_channels = base.photometric <= 1
+            && samples > 1
+            && (size("SizeC") == samples || channel_planes == samples);
+        let path_ifds: Vec<usize> = if sample_channels {
+            if size_z > 1 || size_t > 1 {
+                parts.skipped.push((
+                    first_ifd,
+                    "several focal planes or time points: only the first plane is read".into(),
+                ));
+            }
+            vec![first_ifd; usize::from(base.samples_per_pixel)]
+        } else if base.samples_per_pixel >= 3 || channel_planes <= 1 {
             vec![first_ifd]
         } else if size_z == 1 && size_t == 1 {
             (first_ifd
@@ -728,11 +736,16 @@ fn ome(tiff: &TiffFile) -> Result<Parts, SlideError> {
         };
         // per path: base + SubIFDs
         let mut per_path: Vec<Vec<TiffImage>> = Vec::new();
-        for &ifd_index in &path_ifds {
+        for (path, &ifd_index) in path_ifds.iter().enumerate() {
             let ifd = &tiff.ifds[ifd_index];
             let mut images = vec![image_at(tiff, ifd_index)?];
             for sub in 0..ifd.sub_ifds.len() {
                 images.push(sub_image(ifd, ifd_index, sub)?);
+            }
+            if sample_channels {
+                for image in &mut images {
+                    image.channel = Some(path as u16);
+                }
             }
             images.sort_by_key(|image| std::cmp::Reverse((image.width, image.height)));
             per_path.push(images);
@@ -767,7 +780,7 @@ fn ome(tiff: &TiffFile) -> Result<Parts, SlideError> {
         parts.vendor.acquisition_datetime = image
             .child("AcquisitionDate")
             .and_then(|d| iso_datetime(d.trimmed_text()));
-        let rgb = base.samples_per_pixel >= 3;
+        let rgb = base.samples_per_pixel >= 3 && !sample_channels;
         for (index, _) in path_ifds.iter().enumerate() {
             let channel = channels.get(index);
             let identifier = channel

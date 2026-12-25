@@ -40,7 +40,7 @@ use std::fmt;
 
 pub use convert::{
     convert_slide, ConvertedInstance, RawTileEncoding, SlideConvertOptions, SlideInstanceInfo,
-    SlideSink,
+    SlideSink, EOT_PREPASS_MIN_FRAMES,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use convert::{convert_slide_file, DirectorySink};
@@ -365,7 +365,7 @@ impl Slide {
             .and_then(|level| level.images.get(optical_path))
             .and_then(|image| {
                 image
-                    .tile_index(column, row, 0)
+                    .tile_index(column, row, image.data_plane())
                     .map(|index| !image.tile_missing(index))
             })
             .unwrap_or(false)
@@ -387,12 +387,14 @@ impl Slide {
         else {
             return 0;
         };
-        let planes = if image.planar_separate {
-            image.samples_per_pixel
+        let planes = if image.channel.is_some() {
+            image.data_plane()..image.data_plane() + 1
+        } else if image.planar_separate {
+            0..image.samples_per_pixel
         } else {
-            1
+            0..1
         };
-        (0..planes)
+        planes
             .filter_map(|plane| image.tile_index(column, row, plane))
             .filter_map(|index| image.byte_counts.get(index))
             .fold(0u64, |total, &count| total.saturating_add(count))
@@ -467,7 +469,8 @@ impl Slide {
                     for (path, image) in level.images.iter().enumerate() {
                         for row in 0..image.tiles_down() {
                             for column in 0..image.tiles_across() {
-                                let Some(slot) = image.tile_index(column, row, 0) else {
+                                let Some(slot) = image.tile_index(column, row, image.data_plane())
+                                else {
                                     continue;
                                 };
                                 if image.tile_missing(slot) {
@@ -652,6 +655,19 @@ pub(crate) fn pixel_format_of(
             "compressed tiles stored one sample plane at a time (PlanarConfiguration 2)".into(),
         ));
     }
+    if !is_raw_compression(compression) {
+        if image.channel.is_some() {
+            return Err(SlideError::Unsupported(
+                "compressed tiles holding several channels as samples of one pixel".into(),
+            ));
+        }
+        if image.photometric == 0 {
+            // DICOM has no lossless way to invert coded pixels, and MONOCHROME1 isn't allowed
+            return Err(SlideError::Unsupported(
+                "compressed MinIsWhite (MONOCHROME1) tiles".into(),
+            ));
+        }
+    }
     if is_jpeg_compression(compression) {
         let sample = first_block(source, image)?;
         let stream = codec::merge_jpeg_tables(image.jpeg_tables.as_deref(), &sample);
@@ -722,9 +738,25 @@ pub(crate) fn pixel_format_of(
                 image.predictor
             )));
         }
+        if let Some(channel) = image.channel {
+            if image.photometric > 1 || channel >= spp {
+                return Err(SlideError::Unsupported(format!(
+                    "channel {channel} of an image with photometric {} and {spp} samples per pixel",
+                    image.photometric
+                )));
+            }
+            return Ok(SlidePixelFormat {
+                transfer_syntax_uid: TS_EXPLICIT_VR_LITTLE_ENDIAN,
+                samples_per_pixel: 1,
+                photometric_interpretation: "MONOCHROME2",
+                bits_allocated: bits,
+                bits_stored: bits,
+                lossy_method: None,
+            });
+        }
         let photometric = match (image.photometric, spp) {
-            (0, 1) => "MONOCHROME1",
-            (1, 1) => "MONOCHROME2",
+            // MinIsWhite samples are inverted as they are read (raw_block)
+            (0, 1) | (1, 1) => "MONOCHROME2",
             (2, 3) | (2, 4) => "RGB",
             (p, s) => {
                 return Err(SlideError::Unsupported(format!(
@@ -765,10 +797,17 @@ pub(crate) fn jpeg_pixel_format(
         )));
     } else if rgb {
         "RGB"
-    } else if info.components[0].1 > 1 || info.components[0].2 > 1 {
-        "YBR_FULL_422"
-    } else {
+    } else if info.sof == 0xC3 {
+        // lossless JPEG of YCbCr components; the VL Whole Slide Microscopy IOD has no value
+        // for it (only RGB or MONOCHROME2 with lossless JPEG): the converter refuses it
         "YBR_FULL"
+    } else {
+        // Lossy JPEG of YCbCr components, whatever the chroma subsampling: YBR_FULL_422 is the
+        // value PS3.5 8.2.1 gives lossy JPEG colour and the only YCbCr one the VL Whole Slide
+        // Microscopy IOD allows with it (C.8.12.4.1.5). The sampling factors of the stream's
+        // frame header (4:4:4 included) govern decoding (PS3.5 8.2.1 Note 1), so a 4:4:4 tile
+        // is described this way and copied as it is, losslessly.
+        "YBR_FULL_422"
     };
     Ok(SlidePixelFormat {
         transfer_syntax_uid: ts,
@@ -873,13 +912,20 @@ fn raw_block(
 ) -> Result<Vec<u8>, SlideError> {
     let bytes = usize::from(image.bits_per_sample / 8).max(1);
     let spp = usize::from(image.samples_per_pixel);
-    let keep = spp.min(3);
+    // one channel of a multi-sample image: that sample alone; otherwise up to three
+    let channel = image.channel.map(usize::from);
+    let keep = if channel.is_some() { 1 } else { spp.min(3) };
     let block_rows = image.block_rows(row) as usize;
     let width = image.tile_width as usize;
-    let planes = if image.planar_separate { spp } else { 1 };
+    // the sample planes read: all of a planar image, or only the channel's
+    let planes: Vec<usize> = match (image.planar_separate, channel) {
+        (true, Some(channel)) => vec![channel],
+        (true, None) => (0..spp).collect(),
+        (false, _) => vec![0],
+    };
     let per_plane_samples = if image.planar_separate { 1 } else { spp };
-    let mut decoded_planes = Vec::with_capacity(planes);
-    for plane in 0..planes {
+    let mut decoded_planes = Vec::with_capacity(planes.len());
+    for &plane in &planes {
         let index = image
             .tile_index(column, row, plane as u16)
             .ok_or(SlideError::MissingTile)?;
@@ -912,26 +958,38 @@ fn raw_block(
             bytes as u64
         )?
     ];
+    // MINISBLACK is what DICOM calls MONOCHROME2; MINISWHITE (MONOCHROME1, which the VL Whole
+    // Slide Microscopy IOD doesn't allow) is inverted to it, exactly (max - value)
+    let invert = image.photometric == 0;
+    let max = if bytes == 2 {
+        u16::MAX
+    } else {
+        u16::from(u8::MAX)
+    };
     for y in 0..block_rows.min(fh) {
         for x in 0..width.min(fw) {
             for s in 0..keep {
-                let (plane, sample_index) = if image.planar_separate {
-                    (s, y * width + x)
-                } else {
-                    (0, (y * width + x) * spp + s)
+                let (plane, sample_index) = match (image.planar_separate, channel) {
+                    (true, Some(_)) => (0, y * width + x),
+                    (true, None) => (s, y * width + x),
+                    (false, Some(channel)) => (0, (y * width + x) * spp + channel),
+                    (false, None) => (0, (y * width + x) * spp + s),
                 };
                 let src =
                     &decoded_planes[plane][sample_index * bytes..sample_index * bytes + bytes];
                 let dst = ((y * fw + x) * keep + s) * bytes;
                 if bytes == 2 {
-                    let value = if little_endian {
+                    let mut value = if little_endian {
                         u16::from_le_bytes([src[0], src[1]])
                     } else {
                         u16::from_be_bytes([src[0], src[1]])
                     };
+                    if invert {
+                        value = max - value;
+                    }
                     out[dst..dst + 2].copy_from_slice(&value.to_le_bytes());
                 } else {
-                    out[dst] = src[0];
+                    out[dst] = if invert { u8::MAX - src[0] } else { src[0] };
                 }
             }
         }

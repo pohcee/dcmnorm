@@ -1510,14 +1510,16 @@ pub(crate) fn ybr_to_rgb(y: u8, cb: u8, cr: u8) -> (u8, u8, u8) {
     let cb = cb as f32 - 128.0;
     let cr = cr as f32 - 128.0;
 
-    let r = y + 1.4020 * cr;
-    let g = y - 0.3441 * cb - 0.7141 * cr;
-    let b = y + 1.7720 * cb;
+    // PS3.3 C.7.6.3.1.2 (YBR_FULL), rounded to the nearest level: truncation would make every
+    // converted pixel about half a level darker than the source
+    let r = y + 1.402 * cr;
+    let g = y - 0.344_136 * cb - 0.714_136 * cr;
+    let b = y + 1.772 * cb;
 
     (
-        r.clamp(0.0, 255.0) as u8,
-        g.clamp(0.0, 255.0) as u8,
-        b.clamp(0.0, 255.0) as u8,
+        r.round().clamp(0.0, 255.0) as u8,
+        g.round().clamp(0.0, 255.0) as u8,
+        b.round().clamp(0.0, 255.0) as u8,
     )
 }
 
@@ -3087,6 +3089,34 @@ mod tests {
     #[test]
     fn ybr_ict_neutral_chroma_maps_to_gray() {
         assert_eq!(ybr_to_rgb(243, 128, 128), (243, 243, 243));
+    }
+
+    #[test]
+    fn ybr_full_to_rgb_rounds_without_bias() {
+        // RGB -> YBR_FULL (PS3.3 C.7.6.3.1.2, rounded) -> RGB: within one level, and no
+        // systematic darkening (truncation made the mean error about -0.5)
+        let (mut sum, mut count, mut worst) = (0i64, 0i64, 0i32);
+        for r in (0..=255).step_by(5) {
+            for g in (0..=255).step_by(5) {
+                for b in (0..=255).step_by(5) {
+                    let (rf, gf, bf) = (r as f64, g as f64, b as f64);
+                    let y = 0.299 * rf + 0.587 * gf + 0.114 * bf;
+                    let cb = -0.168_736 * rf - 0.331_264 * gf + 0.5 * bf + 128.0;
+                    let cr = 0.5 * rf - 0.418_688 * gf - 0.081_312 * bf + 128.0;
+                    let q = |v: f64| v.round().clamp(0.0, 255.0) as u8;
+                    let (r2, g2, b2) = ybr_to_rgb(q(y), q(cb), q(cr));
+                    for (a, z) in [(r, r2), (g, g2), (b, b2)] {
+                        let error = i32::from(z) - a;
+                        worst = worst.max(error.abs());
+                        sum += i64::from(error);
+                        count += 1;
+                    }
+                }
+            }
+        }
+        assert!(worst <= 2, "worst error {worst}");
+        let bias = sum as f64 / count as f64;
+        assert!(bias.abs() < 0.05, "mean error {bias}");
     }
 
     #[test]
