@@ -189,6 +189,16 @@ dcmnorm slide.dcm thumb.jpg --scale-max-size 1024                    # one level
 dcmnorm --wsi slide/*.dcm roi.png --region 30000,12000,4096,4096 --output-width 1024
 ```
 
+Vendor slide files (Aperio `.svs`, tiled pyramidal `.tif`, OME-TIFF, Philips TIFF, Leica `.scn`,
+Ventana `.bif`; not NDPI/MRXS/CZI) convert to DICOM WSI without recompressing JPEG/JPEG 2000 tiles;
+`--wsi-layout` also describes one directly:
+
+```bash
+dcmnorm --wsi-layout slide.svs                                       # levels, extras, vendor metadata
+dcmnorm wsi convert slide.svs -o slide/ --attrs '{"PatientID": "123"}'   # level-N.dcm, label.dcm, ...
+dcmnorm wsi convert slide.svs -o slide/ --no-extras                  # leave out label/overview/thumbnail
+```
+
 `--no-voi-lut` / `--no-modality-lut` / `--no-icc-profile` disable those pipeline stages when raw-er values are wanted.
 
 Burn redaction boxes over the pixels (e.g. to mask burned-in PHI). Coordinates are in output pixels; negative X/Y anchor from right/bottom; W/H accept pixels or `%`; repeatable:
