@@ -69,6 +69,83 @@ pub(super) fn write_standard_json_value(
     Ok(JsonValue::Object(json))
 }
 
+/// [`write_standard_json_value`], written to `out` as it goes and taking the object apart: see
+/// [`super::json::write_dicom_json_owned`]. The same bytes as serializing that value.
+pub(super) fn write_standard_json_streaming(
+    object: DefaultDicomObject,
+    options: DicomJsonWriteOptions<'_>,
+    out: &mut Vec<u8>,
+) -> Result<(), DicomJsonError> {
+    use super::json::{write_items, write_map_with_holes, PendingItems};
+    let decorate = |value: JsonValue, tag: Tag, vm: u32| {
+        if options.omit_keyword_vm {
+            Ok(value)
+        } else {
+            decorate_standard_element_json(value, tag, vm)
+        }
+    };
+    let mut json = JsonMap::new();
+    // per top-level key: the element's own JSON, with its "Value" still to be written
+    let mut holes: std::collections::HashMap<String, (JsonMap<String, JsonValue>, PendingItems)> =
+        Default::default();
+    for element in object.meta().to_element_iter() {
+        let tag = element.header().tag;
+        if tag == tags::FILE_META_INFORMATION_GROUP_LENGTH {
+            continue;
+        }
+        let value = write_standard_element(tag, element.vr(), element.value(), options)?;
+        let value = decorate(value, tag, standard_vm(tag, element.vr(), element.value()))?;
+        holes.remove(&tag_key(tag));
+        json.insert(tag_key(tag), value);
+    }
+    for element in object.into_inner().into_elements() {
+        let tag = element.header().tag;
+        let vr = element.vr();
+        let key = tag_key(tag);
+        let streamed = matches!(element.value(), DicomValue::Sequence(sequence) if !sequence.items().is_empty());
+        if streamed {
+            let vm = standard_vm(tag, vr, element.value());
+            let mut shell = JsonMap::new();
+            shell.insert(
+                "vr".to_owned(),
+                JsonValue::String(vr.to_string().to_owned()),
+            );
+            shell.insert("Value".to_owned(), JsonValue::Null);
+            let JsonValue::Object(shell) = decorate(JsonValue::Object(shell), tag, vm)? else {
+                unreachable!("an element's JSON is an object");
+            };
+            let items = element
+                .into_value()
+                .into_items()
+                .map(|items| items.into_vec());
+            json.insert(key.clone(), JsonValue::Null);
+            holes.insert(
+                key,
+                (
+                    shell,
+                    PendingItems {
+                        tag,
+                        items: items.unwrap_or_default(),
+                    },
+                ),
+            );
+        } else {
+            let value = write_standard_element(tag, vr, element.value(), options)?;
+            let value = decorate(value, tag, standard_vm(tag, vr, element.value()))?;
+            holes.remove(&key);
+            json.insert(key, value);
+        }
+    }
+    write_map_with_holes(out, &json, &mut holes, |out, (shell, pending)| {
+        let mut value = std::collections::HashMap::from([("Value".to_owned(), pending)]);
+        write_map_with_holes(out, &shell, &mut value, |out, pending| {
+            write_items(out, pending, |item, tag, index| {
+                item.to_standard_json(options.for_sequence_item(tag, index))
+            })
+        })
+    })
+}
+
 pub(super) fn read_standard_json_value(
     value: &JsonValue,
     bulk_data_source: Option<&[u8]>,

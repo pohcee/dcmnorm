@@ -79,6 +79,12 @@ export interface SlideInstanceInfo {
 export interface SlideSink {
   begin(info: SlideInstanceInfo): void;
   write(chunk: Uint8Array): void;
+  /**
+   * Optional: overwrite `bytes` at `offset` (from the instance's first byte) of what was already written, before `end`.
+   * A sink that has it gets each multi-frame level's Extended Offset Table at no extra cost; without it, only levels of
+   * 1024 frames or more (or 4 GiB or more) get one, and their tiles are read twice.
+   */
+  patch?(offset: number, bytes: Uint8Array): void;
   end(): void;
 }
 
@@ -346,6 +352,7 @@ struct JsSink {
     begin: Function,
     write: Function,
     end: Function,
+    patch: Option<Function>,
 }
 
 impl JsSink {
@@ -360,6 +367,9 @@ impl JsSink {
             begin: method("begin")?,
             write: method("write")?,
             end: method("end")?,
+            patch: Reflect::get(&sink, &JsValue::from_str("patch"))
+                .ok()
+                .and_then(|f| f.dyn_into::<Function>().ok()),
             target: sink,
         })
     }
@@ -404,6 +414,25 @@ impl SlideSink for JsSink {
             .call1(&self.target, &bytes.into())
             .map(|_| ())
             .map_err(|error| io::Error::other(format!("sink.write threw: {}", describe(&error))))
+    }
+
+    fn can_patch(&self) -> bool {
+        self.patch.is_some()
+    }
+
+    fn patch(&mut self, offset: u64, chunk: &[u8]) -> io::Result<()> {
+        let patch = self
+            .patch
+            .as_ref()
+            .ok_or_else(|| io::Error::other("the sink has no patch method"))?;
+        patch
+            .call2(
+                &self.target,
+                &JsValue::from_f64(offset as f64),
+                &Uint8Array::from(chunk).into(),
+            )
+            .map(|_| ())
+            .map_err(|error| io::Error::other(format!("sink.patch threw: {}", describe(&error))))
     }
 
     fn end(&mut self) -> io::Result<()> {

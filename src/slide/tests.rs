@@ -25,6 +25,16 @@ fn temp_dir(name: &str) -> PathBuf {
 }
 
 fn convert_to_dir(slide: &Slide, name: &str, encoding: RawTileEncoding) -> (PathBuf, Vec<PathBuf>) {
+    convert_with(slide, name, encoding, &[])
+}
+
+/// [`convert_to_dir`] with more caller attributes.
+fn convert_with(
+    slide: &Slide,
+    name: &str,
+    encoding: RawTileEncoding,
+    extra: &[(&str, &str)],
+) -> (PathBuf, Vec<PathBuf>) {
     let dir = temp_dir(name);
     let mut sink = DirectorySink::new(&dir).unwrap();
     let uid = generate_uid;
@@ -36,6 +46,11 @@ fn convert_to_dir(slide: &Slide, name: &str, encoding: RawTileEncoding) -> (Path
         ("StudyInstanceUID".into(), "1.2.3.4".into()),
         ("AccessionNumber".into(), "A1".into()),
     ];
+    options.attributes.extend(
+        extra
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.to_string())),
+    );
     let written = convert_slide(slide, &options, &mut sink).unwrap();
     assert_eq!(written.len(), sink.files.len());
     (dir, sink.files)
@@ -65,7 +80,7 @@ fn header_of(path: &Path) -> dcmnorm_object::DefaultDicomObject {
     crate::dicom_io::read_dicom_file(path).unwrap()
 }
 
-fn text(object: &dcmnorm_object::DefaultDicomObject, tag: dcmnorm_core::Tag) -> String {
+fn text(object: &dcmnorm_object::InMemDicomObject, tag: dcmnorm_core::Tag) -> String {
     object
         .get(tag)
         .and_then(|e| e.to_str().ok())
@@ -1041,8 +1056,38 @@ fn converted_instances_have_the_wsi_iod_conditional_attributes() {
         true,
     );
     let slide = open_bytes(bytes, "grey.tif").unwrap();
-    let (dir, files) = convert_to_dir(&slide, "grey-iod", RawTileEncoding::Native);
+    // no resolution in the file: Pixel Spacing (type 1) can't be written, so it is refused
+    // unless the caller gives it
+    let uid = generate_uid;
+    let options = SlideConvertOptions::new(&uid);
+    let mut sink = DirectorySink::new(temp_dir("grey-no-spacing")).unwrap();
+    let error = convert_slide(&slide, &options, &mut sink).unwrap_err();
+    assert!(
+        matches!(&error, SlideError::Unsupported(m) if m.contains("PixelSpacing")),
+        "{error}"
+    );
+    let (dir, files) = convert_with(
+        &slide,
+        "grey-iod",
+        RawTileEncoding::Native,
+        &[("PixelSpacing", "0.0005\\0.00025")],
+    );
     let level = header_of(&files[0]);
+    let shared = &level
+        .get(tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE)
+        .unwrap()
+        .items()
+        .unwrap()[0];
+    let measures = &shared
+        .get(tags::PIXEL_MEASURES_SEQUENCE)
+        .unwrap()
+        .items()
+        .unwrap()[0];
+    assert_eq!(text(measures, tags::PIXEL_SPACING), "0.0005\\0.00025");
+    // the caller's spacing is the levels' alone, not a top-level attribute
+    assert!(level.get(tags::PIXEL_SPACING).is_none());
+    assert!(level.get(tags::IMAGED_VOLUME_WIDTH).is_some());
+    assert_eq!(text(&level, tags::PRESENTATION_LUT_SHAPE), "IDENTITY");
     assert_eq!(text(&level, tags::RESCALE_INTERCEPT), "0");
     assert_eq!(text(&level, tags::RESCALE_SLOPE), "1");
     assert!(level.get(tags::LOSSY_IMAGE_COMPRESSION_RATIO).is_none());
@@ -1465,9 +1510,11 @@ fn ndpi_444_and_grey_tiles_decode_identically() {
     let (grey_ifd, grey_jpeg) = ndpi_level(&grey, 40.0, false, 7, true); // 42 MCUs per row
     let file = write_ndpi(&[rgb_ifd], 12).to_vec();
     let slide = open_bytes(file, "x.ndpi").unwrap();
+    // 4:4:4 YCbCr lossy JPEG is YBR_FULL_422 too: the only YCbCr value the WSI IOD allows with
+    // lossy JPEG; the stream's sampling factors govern decoding
     assert_eq!(
         slide.levels[0].pixel_format.photometric_interpretation,
-        "YBR_FULL"
+        "YBR_FULL_422"
     );
     assert_eq!(
         (slide.levels[0].tile_width(), slide.levels[0].tile_height()),
@@ -1626,4 +1673,458 @@ fn xml_entities_after_a_long_run_of_ampersands() {
     let out = super::xml::unescape(&text);
     assert!(out.ends_with("&x"));
     assert_eq!(out.len(), 100_000 + 2);
+}
+
+// ---------------------------------------------------------------------------------------------
+// output conformance: photometric, pixel spacing, ICC, tile checks, Extended Offset Table
+// ---------------------------------------------------------------------------------------------
+
+/// X/YResolution of 0.5 µm per pixel (20,000 pixels per cm).
+fn with_resolution(mut entries: Vec<(u16, Val)>) -> Vec<(u16, Val)> {
+    entries.push((TAG_X_RESOLUTION, Val::Rational(vec![(20_000, 1)])));
+    entries.push((TAG_Y_RESOLUTION, Val::Rational(vec![(20_000, 1)])));
+    entries.push((TAG_RESOLUTION_UNIT, Val::Short(vec![3])));
+    entries
+}
+
+fn tiled_raw(image: &Pixels, tile: u32, photometric: u16, bits: u16) -> TestIfd {
+    let bytes = usize::from(bits / 8);
+    let mut blocks = Vec::new();
+    for row in 0..image.height.div_ceil(tile) {
+        for column in 0..image.width.div_ceil(tile) {
+            blocks.push(Some(tile_of(image, column, row, tile, tile, bytes)));
+        }
+    }
+    TestIfd {
+        entries: with_resolution(tiled_entries(
+            image.width,
+            image.height,
+            tile,
+            COMPRESSION_NONE,
+            photometric,
+            image.samples,
+            bits,
+        )),
+        blocks,
+        tiled: true,
+        sub_ifds: vec![],
+    }
+}
+
+/// A sink that keeps each instance in memory, patching only when told it may.
+#[derive(Default)]
+struct MemorySink {
+    patchable: bool,
+    files: Vec<Vec<u8>>,
+    patches: usize,
+}
+
+impl SlideSink for MemorySink {
+    fn begin(&mut self, _: &SlideInstanceInfo) -> std::io::Result<()> {
+        self.files.push(Vec::new());
+        Ok(())
+    }
+    fn write(&mut self, chunk: &[u8]) -> std::io::Result<()> {
+        self.files.last_mut().unwrap().extend_from_slice(chunk);
+        Ok(())
+    }
+    fn end(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn can_patch(&self) -> bool {
+        self.patchable
+    }
+    fn patch(&mut self, offset: u64, bytes: &[u8]) -> std::io::Result<()> {
+        assert!(self.patchable);
+        self.patches += 1;
+        let file = self.files.last_mut().unwrap();
+        let at = offset as usize;
+        file[at..at + bytes.len()].copy_from_slice(bytes);
+        Ok(())
+    }
+}
+
+/// Converts with deterministic UIDs and time into a [`MemorySink`].
+fn convert_in_memory(slide: &Slide, patchable: bool) -> MemorySink {
+    let next = std::cell::Cell::new(0u32);
+    let uid = || {
+        next.set(next.get() + 1);
+        format!("1.2.826.0.1.3680043.10.999.{}", next.get())
+    };
+    let mut options = SlideConvertOptions::new(&uid);
+    options.now = Some("20260102030405".into());
+    let mut sink = MemorySink {
+        patchable,
+        ..Default::default()
+    };
+    convert_slide(slide, &options, &mut sink).unwrap();
+    sink
+}
+
+fn eot_of(bytes: &[u8]) -> Option<(Vec<u64>, Vec<u64>)> {
+    let object = crate::dicom_io::read_dicom_bytes(bytes).unwrap();
+    let table = |tag| object.get(tag).map(|e| e.to_multi_int::<u64>().unwrap());
+    Some((
+        table(dcmnorm_dictionary::tags::EXTENDED_OFFSET_TABLE)?,
+        table(dcmnorm_dictionary::tags::EXTENDED_OFFSET_TABLE_LENGTHS)?,
+    ))
+}
+
+fn index_of(bytes: &[u8], use_offset_tables: bool) -> crate::dicom_io::FrameIndex {
+    crate::dicom_io::index_frames(
+        &mut std::io::Cursor::new(bytes),
+        &crate::dicom_io::IndexFramesOptions {
+            use_offset_tables,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn min_is_white_samples_become_monochrome2_exactly() {
+    use dcmnorm_dictionary::tags;
+    let grey8 = Pixels {
+        width: 256,
+        height: 128,
+        samples: 1,
+        data: (0..256 * 128).map(|i: u32| (i * 7 % 251) as u8).collect(),
+    };
+    let grey16 = grey16_pattern(256, 128, 37);
+    for (image, bits) in [(&grey8, 8u16), (&grey16, 16)] {
+        let bytes = write_tiff(&[tiled_raw(image, 128, 0, bits)], false, true);
+        let slide = open_bytes(bytes, "white.tif").unwrap();
+        assert_eq!(
+            slide.levels[0].pixel_format.photometric_interpretation,
+            "MONOCHROME2"
+        );
+        let stored = tile_of(image, 1, 0, 128, 128, usize::from(bits / 8));
+        let inverted: Vec<u8> = if bits == 8 {
+            stored.iter().map(|v| 255 - v).collect()
+        } else {
+            stored
+                .chunks_exact(2)
+                .flat_map(|c| (u16::MAX - u16::from_le_bytes([c[0], c[1]])).to_le_bytes())
+                .collect()
+        };
+        assert_eq!(
+            slide.read_tile(0, 1, 0, 0).unwrap().data,
+            inverted,
+            "{bits}"
+        );
+        let (dir, files) = convert_to_dir(&slide, "min-is-white", RawTileEncoding::Native);
+        let level = header_of(&files[0]);
+        assert_eq!(
+            text(&level, tags::PHOTOMETRIC_INTERPRETATION),
+            "MONOCHROME2"
+        );
+        assert_eq!(text(&level, tags::PRESENTATION_LUT_SHAPE), "IDENTITY");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    // compressed MinIsWhite tiles can't be inverted without recoding them: refused
+    let grey_jpeg = encode_jpeg_grey(&grey8.data[..128 * 128], 128, 128);
+    let mut entries = with_resolution(tiled_entries(128, 128, 128, COMPRESSION_JPEG, 0, 1, 8));
+    entries.push((TAG_IMAGE_DESCRIPTION, Val::Ascii("x".into())));
+    let bytes = write_tiff(
+        &[TestIfd {
+            entries,
+            blocks: vec![Some(grey_jpeg)],
+            tiled: true,
+            sub_ifds: vec![],
+        }],
+        false,
+        true,
+    );
+    let error = open_bytes(bytes, "white-jpeg.tif").unwrap_err();
+    assert!(error.to_string().contains("MinIsWhite"), "{error}");
+}
+
+#[test]
+fn extras_get_their_own_icc_profile_or_srgb_and_names_are_anchored() {
+    use dcmnorm_dictionary::tags;
+    let slide_icc = b"slide scanner profile bytes".to_vec();
+    let overview_icc = b"overview camera profile".to_vec();
+    let base = rgb_pattern(512, 256, 1);
+    let mut base_ifd = tiled_raw(&base, 128, 2, 8);
+    base_ifd
+        .entries
+        .push((TAG_ICC_PROFILE, Val::Undefined(slide_icc.clone())));
+    let half = halve(&base);
+    // a reduced copy whose description only mentions a label: a level, not an extra
+    let mut half_ifd = tiled_raw(&half, 128, 2, 8);
+    half_ifd.entries.push((
+        TAG_IMAGE_DESCRIPTION,
+        Val::Ascii("Reduced copy (labelled by the scanner)".into()),
+    ));
+    let strip = |image: &Pixels, description: &str, icc: Option<&Vec<u8>>| {
+        let mut entries = strip_entries(image.width, image.height, COMPRESSION_NONE, 2, 3);
+        entries.push((TAG_IMAGE_DESCRIPTION, Val::Ascii(description.into())));
+        if let Some(icc) = icc {
+            entries.push((TAG_ICC_PROFILE, Val::Undefined(icc.clone())));
+        }
+        TestIfd {
+            entries,
+            blocks: vec![Some(image.data.clone())],
+            tiled: false,
+            sub_ifds: vec![],
+        }
+    };
+    let bytes = write_tiff(
+        &[
+            base_ifd,
+            half_ifd,
+            strip(&rgb_pattern(60, 40, 2), "Label_Image", None),
+            strip(&rgb_pattern(90, 40, 3), "macro image", Some(&overview_icc)),
+            strip(&halve(&half), "Thumbnail", None),
+        ],
+        false,
+        true,
+    );
+    let slide = open_bytes(bytes, "icc.tif").unwrap();
+    assert_eq!(slide.levels.len(), 2, "the 'labelled' copy is a level");
+    let kinds: Vec<WsiExtraKind> = slide.extras.iter().map(|e| e.kind.clone()).collect();
+    assert_eq!(
+        kinds,
+        [
+            WsiExtraKind::Label,
+            WsiExtraKind::Overview,
+            WsiExtraKind::Thumbnail
+        ]
+    );
+    let (dir, files) = convert_to_dir(&slide, "icc", RawTileEncoding::Native);
+    let icc_of = |kind: &str| -> Option<Vec<u8>> {
+        let object = files
+            .iter()
+            .map(|f| header_of(f))
+            .find(|o| text(o, tags::IMAGE_TYPE).split('\\').nth(2) == Some(kind))
+            .unwrap();
+        let path = &object
+            .get(tags::OPTICAL_PATH_SEQUENCE)
+            .unwrap()
+            .items()
+            .unwrap()[0];
+        path.get(tags::ICC_PROFILE).map(|e| {
+            let mut bytes = e.to_bytes().unwrap().to_vec();
+            bytes.truncate(bytes.len() - usize::from(bytes.last() == Some(&0)));
+            bytes
+        })
+    };
+    let padded = |mut b: Vec<u8>| {
+        b.truncate(b.len() - usize::from(b.last() == Some(&0)));
+        b
+    };
+    assert_eq!(icc_of("VOLUME"), Some(padded(slide_icc.clone())));
+    assert_eq!(icc_of("THUMBNAIL"), Some(padded(slide_icc.clone())));
+    assert_eq!(icc_of("OVERVIEW"), Some(padded(overview_icc.clone())));
+    let label = icc_of("LABEL");
+    assert_ne!(label, Some(padded(slide_icc.clone())));
+    #[cfg(feature = "render")]
+    assert!(label.is_some_and(|icc| icc.len() > 128), "sRGB");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_level_mixing_tile_codings_is_refused() {
+    let base = rgb_pattern(512, 256, 4);
+    type Tiles = Vec<Option<Vec<u8>>>;
+    let build = |replace: &dyn Fn(&mut Tiles)| {
+        let (tables, mut tiles) = jpeg_tiles(&base, 128, false);
+        replace(&mut tiles);
+        let mut entries = with_resolution(tiled_entries(512, 256, 128, COMPRESSION_JPEG, 6, 3, 8));
+        entries.push((TAG_JPEG_TABLES, Val::Undefined(tables)));
+        let bytes = write_tiff(
+            &[TestIfd {
+                entries,
+                blocks: tiles,
+                tiled: true,
+                sub_ifds: vec![],
+            }],
+            false,
+            true,
+        );
+        let slide = open_bytes(bytes, "mixed.tif").unwrap();
+        let uid = generate_uid;
+        let options = SlideConvertOptions::new(&uid);
+        let mut sink = MemorySink::default();
+        convert_slide(&slide, &options, &mut sink).map(|_| ())
+    };
+    assert_eq!(build(&|_| {}), Ok(()));
+    // a tile of another size
+    let error = build(&|tiles| {
+        let small = tile_of(&base, 1, 0, 64, 64, 1);
+        tiles[1] = Some(encode_jpeg(&small, 64, 64, false));
+    })
+    .unwrap_err();
+    assert!(error.to_string().contains("tile (1, 0)"), "{error}");
+    // a tile of other chroma subsampling (4:4:4 among 4:2:0)
+    let error = build(&|tiles| {
+        let tile = tile_of(&base, 2, 1, 128, 128, 1);
+        tiles[6] = Some(encode_jpeg(&tile, 128, 128, true));
+    })
+    .unwrap_err();
+    assert!(
+        matches!(&error, SlideError::Unsupported(m) if m.contains("mixes")),
+        "{error}"
+    );
+}
+
+#[test]
+fn ome_channels_stored_as_samples_are_optical_paths() {
+    // three uint8 channels as the samples of one MINISBLACK directory, planar and contiguous
+    let image = rgb_pattern(300, 200, 7);
+    let channel = |k: usize| -> Pixels {
+        Pixels {
+            width: image.width,
+            height: image.height,
+            samples: 1,
+            data: image.data.iter().skip(k).step_by(3).copied().collect(),
+        }
+    };
+    let xml = r#"<?xml version="1.0" encoding="UTF-8"?><OME xmlns="http://www.openmicroscopy.org/Schemas/OME/2016-06"><Image ID="Image:0" Name="slide"><Pixels ID="Pixels:0" DimensionOrder="XYCZT" Type="uint8" SizeX="300" SizeY="200" SizeC="3" SizeZ="1" SizeT="1" PhysicalSizeX="0.5" PhysicalSizeY="0.5"><Channel ID="Channel:0:0" Name="DAPI" SamplesPerPixel="1"/><Channel ID="Channel:0:1" Name="FITC" SamplesPerPixel="1"/><Channel ID="Channel:0:2" Name="TRITC" SamplesPerPixel="1"/><TiffData IFD="0" PlaneCount="1"/></Pixels></Image></OME>"#;
+    // as tifffile writes it: one Channel for all three samples
+    let one_channel = r#"<OME xmlns="http://www.openmicroscopy.org/Schemas/OME/2016-06"><Image ID="Image:0" Name="Image0"><Pixels ID="Pixels:0" DimensionOrder="XYCZT" Type="uint8" SizeX="300" SizeY="200" SizeC="3" SizeZ="1" SizeT="1" Interleaved="false" PhysicalSizeX="0.5" PhysicalSizeY="0.5"><Channel ID="Channel:0:0" SamplesPerPixel="3" Name="DAPI"><LightPath/></Channel><TiffData IFD="0" PlaneCount="1"/></Pixels></Image></OME>"#;
+    for (planar, xml) in [
+        (true, xml),
+        (false, xml),
+        (true, one_channel),
+        (false, one_channel),
+    ] {
+        let per_channel = xml.contains("TRITC");
+        let mut blocks = Vec::new();
+        if planar {
+            for k in 0..3 {
+                let plane = channel(k);
+                for row in 0..2 {
+                    for column in 0..3 {
+                        blocks.push(Some(tile_of(&plane, column, row, 128, 128, 1)));
+                    }
+                }
+            }
+        } else {
+            for row in 0..2 {
+                for column in 0..3 {
+                    blocks.push(Some(tile_of(&image, column, row, 128, 128, 1)));
+                }
+            }
+        }
+        let mut entries = tiled_entries(300, 200, 128, COMPRESSION_NONE, 1, 3, 8);
+        entries.retain(|(tag, _)| *tag != TAG_PLANAR_CONFIGURATION);
+        entries.push((
+            TAG_PLANAR_CONFIGURATION,
+            Val::Short(vec![if planar { 2 } else { 1 }]),
+        ));
+        entries.push((TAG_IMAGE_DESCRIPTION, Val::Ascii(xml.into())));
+        let bytes = write_tiff(
+            &[TestIfd {
+                entries,
+                blocks,
+                tiled: true,
+                sub_ifds: vec![],
+            }],
+            false,
+            true,
+        );
+        let slide = open_bytes(bytes, "channels.ome.tif").unwrap();
+        assert_eq!(slide.optical_paths.len(), 3, "planar {planar}");
+        if per_channel {
+            assert_eq!(slide.optical_paths[2].description.as_deref(), Some("TRITC"));
+        }
+        assert!(!slide.optical_paths[0].brightfield);
+        assert_eq!(slide.levels[0].images.len(), 3);
+        assert_eq!(
+            slide.levels[0].pixel_format.photometric_interpretation,
+            "MONOCHROME2"
+        );
+        for k in 0..3 {
+            assert_eq!(
+                slide.read_tile(0, 2, 1, k).unwrap().data,
+                tile_of(&channel(k), 2, 1, 128, 128, 1),
+                "planar {planar} channel {k}"
+            );
+        }
+        let (dir, files) = convert_to_dir(&slide, "ome-samples", RawTileEncoding::Native);
+        let layout = describe_wsi_layout_files(&files).unwrap();
+        assert_eq!(layout.optical_paths.len(), 3);
+        assert_eq!(layout.levels[0].level.optical_paths, 3);
+        assert_eq!(layout.levels[0].level.number_of_frames, 3 * 3 * 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn levels_get_an_extended_offset_table_the_frame_index_uses() {
+    let (bytes, _, _, _) = build_svs(false, false, true);
+    let slide = open_bytes(bytes, "case.svs").unwrap();
+    // a sink that patches: every multi-frame encapsulated level has one
+    let patched = convert_in_memory(&slide, true);
+    assert!(patched.patches >= 2);
+    let level0 = &patched.files[0];
+    let (offsets, lengths) = eot_of(level0).expect("an Extended Offset Table");
+    let frames = slide.levels[0].tiles_across() as usize * slide.levels[0].tiles_down() as usize;
+    assert_eq!(offsets.len(), frames);
+    let index = index_of(level0, true);
+    assert_eq!(index.method, Some(crate::dicom_io::FrameIndexMethod::Eot));
+    assert!(index.complete);
+    // the spans it gives are the ones a walk of the fragments finds
+    let scanned = index_of(level0, false);
+    assert_eq!(
+        scanned.method,
+        Some(crate::dicom_io::FrameIndexMethod::Scan)
+    );
+    assert_eq!(index.spans, scanned.spans);
+    // a span is the frame's item, header included: at its offset from the first item, 8 bytes
+    // plus the frame padded to even length
+    let spans = index.spans.clone().unwrap();
+    for (k, &(start, length)) in spans.iter().enumerate() {
+        assert_eq!(start - spans[0].0, offsets[k], "frame {k}");
+        assert_eq!(length, 8 + lengths[k] + lengths[k] % 2, "frame {k}");
+    }
+    // the Basic Offset Table stays empty (PS3.5 A.4)
+    let pixel = index.value_offset as usize;
+    assert_eq!(
+        &level0[pixel..pixel + 8],
+        &[0xFE, 0xFF, 0x00, 0xE0, 0, 0, 0, 0]
+    );
+    // without patching, a level of few frames goes without, as before
+    let plain = convert_in_memory(&slide, false);
+    assert!(eot_of(&plain.files[0]).is_none());
+    // single-frame extras never have one
+    assert!(eot_of(patched.files.last().unwrap()).is_none());
+}
+
+#[test]
+fn a_level_of_many_frames_gets_the_same_table_without_patching() {
+    // 1024 tiles of 16 x 16: read twice when the sink can't patch, and the result is the same
+    // file a patching sink gets
+    let base = rgb_pattern(512, 512, 8);
+    let (tables, tiles) = jpeg_tiles(&base, 16, false);
+    let mut entries = with_resolution(tiled_entries(512, 512, 16, COMPRESSION_JPEG, 6, 3, 8));
+    entries.push((TAG_JPEG_TABLES, Val::Undefined(tables)));
+    let bytes = write_tiff(
+        &[TestIfd {
+            entries,
+            blocks: tiles,
+            tiled: true,
+            sub_ifds: vec![],
+        }],
+        false,
+        true,
+    );
+    let slide = open_bytes(bytes, "many.tif").unwrap();
+    assert_eq!(
+        slide.levels[0].tiles_across() * slide.levels[0].tiles_down(),
+        EOT_PREPASS_MIN_FRAMES as u32
+    );
+    let patched = convert_in_memory(&slide, true);
+    let read_twice = convert_in_memory(&slide, false);
+    assert_eq!(read_twice.patches, 0);
+    assert!(eot_of(&read_twice.files[0]).is_some());
+    assert!(
+        patched.files[0] == read_twice.files[0],
+        "same bytes either way"
+    );
+    assert_eq!(
+        index_of(&read_twice.files[0], true).method,
+        Some(crate::dicom_io::FrameIndexMethod::Eot)
+    );
 }

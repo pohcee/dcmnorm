@@ -61,6 +61,63 @@ pub(super) fn write_flat_json_value(
     Ok(JsonValue::Object(json))
 }
 
+/// [`write_flat_json_value`], written to `out` as it goes and taking the object apart: see
+/// [`super::json::write_dicom_json_owned`]. The same bytes as serializing that value.
+pub(super) fn write_flat_json_streaming(
+    object: DefaultDicomObject,
+    options: DicomJsonWriteOptions<'_>,
+    out: &mut Vec<u8>,
+) -> Result<(), DicomJsonError> {
+    use super::json::{write_items, write_map_with_holes, PendingItems};
+    let mut json = JsonMap::new();
+    let mut holes: std::collections::HashMap<String, PendingItems> = Default::default();
+    for element in object.meta().to_element_iter() {
+        if element.header().tag == dcmnorm_dictionary::tags::FILE_META_INFORMATION_GROUP_LENGTH {
+            continue;
+        }
+        let key = flat_key_for_tag(element.header().tag, options.key_style);
+        let value = flat_element_to_json(
+            key.as_str(),
+            element.header().tag,
+            element.vr(),
+            element.value(),
+            options,
+        )?;
+        holes.remove(&key);
+        json.insert(key, value);
+    }
+    for element in object.into_inner().into_elements() {
+        let tag = element.header().tag;
+        let key = flat_key_for_tag(tag, options.key_style);
+        let streamed = !should_wrap_flat_element(tag)
+            && matches!(element.value(), DicomValue::Sequence(sequence) if !sequence.items().is_empty());
+        if streamed {
+            let items = element
+                .into_value()
+                .into_items()
+                .map(|items| items.into_vec());
+            json.insert(key.clone(), JsonValue::Null);
+            holes.insert(
+                key,
+                PendingItems {
+                    tag,
+                    items: items.unwrap_or_default(),
+                },
+            );
+        } else {
+            let value =
+                flat_element_to_json(key.as_str(), tag, element.vr(), element.value(), options)?;
+            holes.remove(&key);
+            json.insert(key, value);
+        }
+    }
+    write_map_with_holes(out, &json, &mut holes, |out, pending| {
+        write_items(out, pending, |item, tag, index| {
+            Ok(item.to_flat_json(options.for_sequence_item(tag, index)))
+        })
+    })
+}
+
 pub(super) fn read_flat_json_value(
     value: &JsonValue,
     bulk_data_source: Option<&[u8]>,

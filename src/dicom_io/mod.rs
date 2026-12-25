@@ -149,7 +149,8 @@ pub use json::{
     read_dicom_json_full, read_dicom_json_full_with_source, read_dicom_json_with_options,
     read_dicom_json_with_source, write_dataset_as_dicom_json, write_dataset_as_dicom_json_full,
     write_dataset_as_dicom_json_with_options, write_dicom_json, write_dicom_json_full,
-    write_dicom_json_full_with_source, write_dicom_json_with_options, write_dicom_json_with_source,
+    write_dicom_json_full_with_source, write_dicom_json_owned, write_dicom_json_with_options,
+    write_dicom_json_with_source,
 };
 #[cfg(feature = "video-codec")]
 pub use movie::{

@@ -134,5 +134,26 @@ assert.match(wasm.readJson(files[0]), /"P1"/);
 const rendered = wasm.renderWsi(files.slice(0, 2), { format: "raw", level: 0 });
 assert.equal(rendered.width, 96);
 assert.deepEqual([...rendered.data.subarray((10 * 96 + 50) * 3, (10 * 96 + 50) * 3 + 3)], rgb(50, 10));
+// a sink without patch: a level of 6 frames gets no Extended Offset Table (its frames are found by a walk)
+assert.equal(wasm.indexFrames(files[0]).method, "scan");
+// a sink with patch(offset, bytes): the table is written after the frames, and indexFrames uses it
+const patched = [];
+let patches = 0;
+wasm.convertSlide(readAt, file.length, "slide.svs", JSON.stringify({ PatientID: "P1" }), {
+  begin() { patched.push([]); },
+  write(chunk) { for (const b of chunk) patched.at(-1).push(b); },
+  patch(offset, bytes) {
+    patches += 1;
+    assert.ok(offset + bytes.length <= patched.at(-1).length);
+    bytes.forEach((b, i) => { patched.at(-1)[offset + i] = b; });
+  },
+  end() {},
+}, { rawEncoding: "htj2k" });
+assert.equal(patches, 2 * 2); // offsets and lengths of each of the two levels
+const level0 = new Uint8Array(patched[0]);
+const index = wasm.indexFrames(level0);
+assert.equal(index.method, "eot");
+assert.equal(index.spans.length, 2 * 6);
+assert.match(wasm.readJson(level0), /ExtendedOffsetTable/);
 assert.throws(() => wasm.convertSlide(readAt, file.length, "slide.svs", "", { begin() {} }), /sink.write/);
 console.log(`slide: ok (${reads} reads)`);
