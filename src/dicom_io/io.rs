@@ -1567,6 +1567,52 @@ fn encode_jpeg2000_pixel_data(
     Ok(fragments)
 }
 
+/// One interleaved, unsigned frame to a lossless JPEG 2000 codestream (whole slide conversion).
+pub(crate) fn encode_jpeg2000_frame_for_slide(
+    frame: &[u8],
+    rows: u16,
+    cols: u16,
+    samples_per_pixel: u16,
+    bits_allocated: u16,
+    bits_stored: u16,
+) -> Result<Vec<u8>, String> {
+    encode_jpeg2000_frame(
+        frame,
+        rows,
+        cols,
+        samples_per_pixel,
+        bits_allocated,
+        bits_stored,
+        false,
+        false,
+        true,
+    )
+}
+
+/// One interleaved, unsigned frame to a lossless HTJ2K codestream (whole slide conversion).
+pub(crate) fn encode_htj2k_frame_for_slide(
+    frame: &[u8],
+    rows: u16,
+    cols: u16,
+    samples_per_pixel: u16,
+    bits_allocated: u16,
+    bits_stored: u16,
+) -> Result<Vec<u8>, String> {
+    let mut planes =
+        vec![vec![0i32; usize::from(rows) * usize::from(cols)]; usize::from(samples_per_pixel)];
+    encode_htj2k_frame(
+        frame,
+        rows,
+        cols,
+        samples_per_pixel,
+        bits_allocated,
+        bits_stored,
+        false,
+        false,
+        &mut planes,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn encode_jpeg2000_frame(
     frame_bytes: &[u8],

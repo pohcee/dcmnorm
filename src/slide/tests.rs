@@ -1,0 +1,825 @@
+//! Slide reading and conversion, on synthetic files written by `test_support` (no slide files
+//! are checked in). Each format's test checks the layout, tile bytes, extras and vendor
+//! metadata, and that the DICOM conversion describes and renders as the source does.
+
+use std::path::{Path, PathBuf};
+
+use super::codec::{self, *};
+use super::test_support::*;
+use super::tiff::*;
+use super::*;
+use crate::dicom_io::{
+    describe_wsi_layout_files, generate_uid, render_wsi_files, Region, RenderOutputFormat,
+    WsiExtraKind, WsiRenderOptions, WsiTileLayout,
+};
+
+fn open_bytes(bytes: Vec<u8>, name: &str) -> Result<Slide, SlideError> {
+    open_slide(Box::new(BytesSource::new(bytes)), name)
+}
+
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("dcmnorm-slide-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn convert_to_dir(slide: &Slide, name: &str, encoding: RawTileEncoding) -> (PathBuf, Vec<PathBuf>) {
+    let dir = temp_dir(name);
+    let mut sink = DirectorySink::new(&dir).unwrap();
+    let uid = generate_uid;
+    let mut options = SlideConvertOptions::new(&uid);
+    options.raw_encoding = encoding;
+    options.attributes = vec![
+        ("PatientName".into(), "Test^Slide".into()),
+        ("PatientID".into(), "P1".into()),
+        ("StudyInstanceUID".into(), "1.2.3.4".into()),
+        ("AccessionNumber".into(), "A1".into()),
+    ];
+    let written = convert_slide(slide, &options, &mut sink).unwrap();
+    assert_eq!(written.len(), sink.files.len());
+    (dir, sink.files)
+}
+
+/// Renders the base level of the converted files, whole, as raw samples.
+fn render_base(files: &[PathBuf], width: u32, height: u32) -> Vec<u8> {
+    let mut options = WsiRenderOptions {
+        level: Some(0),
+        ..WsiRenderOptions::default()
+    };
+    options.render.region = Some(Region {
+        x: 0,
+        y: 0,
+        width,
+        height,
+    });
+    let out = render_wsi_files(files, RenderOutputFormat::Raw, &options).unwrap();
+    assert_eq!(
+        (u32::from(out.frame.width), u32::from(out.frame.height)),
+        (width, height)
+    );
+    out.frame.bytes
+}
+
+fn header_of(path: &Path) -> dcmnorm_object::DefaultDicomObject {
+    crate::dicom_io::read_dicom_file(path).unwrap()
+}
+
+fn text(object: &dcmnorm_object::DefaultDicomObject, tag: dcmnorm_core::Tag) -> String {
+    object
+        .get(tag)
+        .and_then(|e| e.to_str().ok())
+        .map(|s| s.trim_end_matches(['\0', ' ']).to_string())
+        .unwrap_or_default()
+}
+
+const APERIO_HEAD: &str = "Aperio Image Library v12.0.0\r\n";
+
+/// An Aperio SVS: two JPEG levels, an LZW thumbnail, an LZW label and a JPEG macro.
+fn build_svs(rgb_components: bool, big: bool, little: bool) -> (Vec<u8>, Pixels, Pixels, Pixels) {
+    let base = rgb_pattern(600, 400, 0);
+    let level1 = halve(&base);
+    let thumb = halve(&halve(&base));
+    let label = rgb_pattern(120, 80, 3);
+    let macro_image = rgb_pattern(200, 80, 5);
+    let photometric = if rgb_components { 2 } else { 6 };
+    let level = |image: &Pixels, description: String| {
+        let (tables, tiles) = jpeg_tiles(image, 256, rgb_components);
+        let mut entries = tiled_entries(
+            image.width,
+            image.height,
+            256,
+            COMPRESSION_JPEG,
+            photometric,
+            3,
+            8,
+        );
+        entries.push((TAG_JPEG_TABLES, Val::Undefined(tables)));
+        entries.push((TAG_IMAGE_DESCRIPTION, Val::Ascii(description)));
+        TestIfd {
+            entries,
+            blocks: tiles,
+            tiled: true,
+            sub_ifds: vec![],
+        }
+    };
+    let lzw_strip = |image: &Pixels, description: String| {
+        let mut entries = strip_entries(image.width, image.height, COMPRESSION_LZW, 2, 3);
+        entries.push((TAG_IMAGE_DESCRIPTION, Val::Ascii(description)));
+        TestIfd {
+            entries,
+            blocks: vec![Some(lzw_encode(&image.data))],
+            tiled: false,
+            sub_ifds: vec![],
+        }
+    };
+    let mut macro_entries = strip_entries(
+        macro_image.width,
+        macro_image.height,
+        COMPRESSION_JPEG,
+        6,
+        3,
+    );
+    macro_entries.push((
+        TAG_IMAGE_DESCRIPTION,
+        Val::Ascii(format!("{APERIO_HEAD}macro 200x80")),
+    ));
+    let ifds = vec![
+        level(
+            &base,
+            format!("{APERIO_HEAD}600x400 [0,0 600x400] (256x256) JPEG/RGB Q=92|AppMag = 20|StripeWidth = 2040|ScanScope ID = SS1234|Filename = label-and-macro|Date = 12/29/21|Time = 09:59:15|MPP = 0.5"),
+        ),
+        lzw_strip(&thumb, format!("{APERIO_HEAD}600x400 -> 150x100 - |AppMag = 20|MPP = 0.5")),
+        level(&level1, format!("{APERIO_HEAD}600x400 -> 300x200 - |AppMag = 20|MPP = 0.5")),
+        lzw_strip(&label, format!("{APERIO_HEAD}label 120x80")),
+        TestIfd {
+            entries: macro_entries,
+            blocks: vec![Some(encode_jpeg(&macro_image.data, 200, 80, false))],
+            tiled: false,
+            sub_ifds: vec![],
+        },
+    ];
+    (write_tiff(&ifds, big, little), base, thumb, label)
+}
+
+#[test]
+fn aperio_svs_jpeg_levels_extras_and_conversion() {
+    let (bytes, base, thumb, label) = build_svs(false, false, true);
+    let slide = open_bytes(bytes, "case.svs").unwrap();
+    assert_eq!(slide.format, SlideFormat::AperioSvs);
+    let json = slide_layout_json(&slide);
+    let levels = json["levels"].as_array().unwrap();
+    assert_eq!(levels.len(), 2);
+    let l0 = &levels[0]["level"];
+    assert_eq!(l0["totalColumns"], 600);
+    assert_eq!(l0["transferSyntaxUid"], TS_JPEG_BASELINE);
+    assert_eq!(l0["photometricInterpretation"], "YBR_FULL_422");
+    assert_eq!(l0["pixelSpacingMm"], serde_json::json!([0.0005, 0.0005]));
+    assert_eq!(levels[0]["tiles"]["tilesAcross"], 3);
+    assert_eq!(levels[0]["tiles"]["tilesDown"], 2);
+    assert_eq!(
+        levels[1]["level"]["pixelSpacingMm"],
+        serde_json::json!([0.001, 0.001])
+    );
+    assert_eq!(levels[1]["level"]["imageType"][3], "RESAMPLED");
+    let kinds: Vec<&str> = json["extras"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["THUMBNAIL", "LABEL", "OVERVIEW"]);
+    let vendor = &json["vendor"];
+    assert_eq!(vendor["format"], "aperio-svs");
+    assert_eq!(vendor["mppX"], 0.5);
+    assert_eq!(vendor["objectivePower"], 20.0);
+    assert_eq!(vendor["scanner"], "SS1234");
+    assert_eq!(vendor["acquisitionDateTime"], "20211229095915");
+    assert_eq!(vendor["properties"]["StripeWidth"], "2040");
+
+    // a tile is a complete JPEG of the source tile
+    let tile = slide.read_tile(0, 1, 1, 0).unwrap();
+    assert_eq!(tile.transfer_syntax_uid, TS_JPEG_BASELINE);
+    let (pixels, spp, w, h) = decode_jpeg_pixels(&tile.data, false).unwrap();
+    assert_eq!((spp, w, h), (3, 256, 256));
+    assert!(mean_abs_diff(&pixels, &tile_of(&base, 1, 1, 256, 256, 1)) < 6.0);
+    assert!(slide.read_tile(0, 3, 0, 0).is_err());
+
+    // extras: LZW thumbnail and label exactly, JPEG macro passed through
+    let thumbnail = slide.read_extra(0).unwrap();
+    assert_eq!(
+        thumbnail.pixel_format.transfer_syntax_uid,
+        TS_EXPLICIT_VR_LITTLE_ENDIAN
+    );
+    assert_eq!(thumbnail.data, thumb.data);
+    assert_eq!(slide.read_extra(1).unwrap().data, label.data);
+    let macro_image = slide.read_extra(2).unwrap();
+    assert_eq!(
+        macro_image.pixel_format.transfer_syntax_uid,
+        TS_JPEG_BASELINE
+    );
+    assert_eq!((macro_image.columns, macro_image.rows), (200, 80));
+
+    // conversion
+    let (dir, files) = convert_to_dir(&slide, "svs", RawTileEncoding::Native);
+    let names: Vec<String> = files
+        .iter()
+        .map(|f| f.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "level-0.dcm",
+            "level-1.dcm",
+            "thumbnail.dcm",
+            "label.dcm",
+            "overview.dcm"
+        ]
+    );
+    let layout = describe_wsi_layout_files(&files).unwrap();
+    // the THUMBNAIL instance is a (small) level in DICOM
+    assert_eq!(layout.levels.len(), 3);
+    assert!(layout.skipped.is_empty(), "{:?}", layout.skipped);
+    assert_eq!(
+        layout.levels[0].tiles,
+        WsiTileLayout::Full {
+            tiles_across: 3,
+            tiles_down: 2
+        }
+    );
+    assert_eq!(
+        layout.levels[0].level.pixel_spacing_mm,
+        Some([0.0005, 0.0005])
+    );
+    assert_eq!(layout.levels[0].level.transfer_syntax_uid, TS_JPEG_BASELINE);
+    assert_eq!(
+        layout
+            .extras
+            .iter()
+            .map(|e| e.kind.clone())
+            .collect::<Vec<_>>(),
+        [WsiExtraKind::Label, WsiExtraKind::Overview]
+    );
+    let first = header_of(&files[0]);
+    use dcmnorm_dictionary::tags;
+    assert_eq!(
+        text(&first, tags::SOP_CLASS_UID),
+        convert::VL_WHOLE_SLIDE_MICROSCOPY_IMAGE_STORAGE
+    );
+    assert_eq!(text(&first, tags::PATIENT_NAME), "Test^Slide");
+    assert_eq!(text(&first, tags::STUDY_INSTANCE_UID), "1.2.3.4");
+    assert_eq!(
+        text(&first, tags::IMAGE_TYPE),
+        "ORIGINAL\\PRIMARY\\VOLUME\\NONE"
+    );
+    assert_eq!(text(&first, tags::MANUFACTURER), "Aperio");
+    assert_eq!(text(&first, tags::LOSSY_IMAGE_COMPRESSION), "01");
+    let series: Vec<String> = files
+        .iter()
+        .map(|f| text(&header_of(f), tags::SERIES_INSTANCE_UID))
+        .collect();
+    assert!(series.iter().all(|s| s == &series[0]));
+    let rendered = render_base(&files, 600, 400);
+    assert!(mean_abs_diff(&rendered, &base.data) < 6.0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn aperio_rgb_jpeg_gets_an_adobe_marker_bigtiff_big_endian() {
+    let (bytes, base, _, _) = build_svs(true, true, false);
+    let slide = open_bytes(bytes, "rgb.svs").unwrap();
+    let layout = slide.layout();
+    assert_eq!(layout.levels[0].level.photometric_interpretation, "RGB");
+    let tile = slide.read_tile(0, 0, 0, 0).unwrap();
+    let info = jpeg_info(&tile.data).unwrap();
+    assert!(info.has_adobe);
+    // a decoder that knows nothing of TIFF now decodes the samples as RGB
+    let (pixels, _, _, _) = decode_jpeg_pixels(&tile.data, false).unwrap();
+    assert!(mean_abs_diff(&pixels, &tile_of(&base, 0, 0, 256, 256, 1)) < 4.0);
+    let (dir, files) = convert_to_dir(&slide, "svs-rgb", RawTileEncoding::Native);
+    let rendered = render_base(&files, 600, 400);
+    assert!(mean_abs_diff(&rendered, &base.data) < 4.0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn aperio_jpeg2000_tiles_are_codestreams() {
+    let base = rgb_pattern(300, 200, 1);
+    let mut tiles = Vec::new();
+    for row in 0..base.height.div_ceil(128) {
+        for column in 0..base.width.div_ceil(128) {
+            let data = tile_of(&base, column, row, 128, 128, 1);
+            tiles.push(Some(
+                dcmnorm_jpeg2000::classic::encode(&data, 128, 128, 3, 8, false, true, 1.0).unwrap(),
+            ));
+        }
+    }
+    let mut entries = tiled_entries(300, 200, 128, COMPRESSION_APERIO_J2K_RGB, 2, 3, 8);
+    entries.push((
+        TAG_IMAGE_DESCRIPTION,
+        Val::Ascii(format!(
+            "{APERIO_HEAD}300x200 (128x128) J2K/KDU Q=70|AppMag = 40|MPP = 0.25"
+        )),
+    ));
+    let bytes = write_tiff(
+        &[TestIfd {
+            entries,
+            blocks: tiles,
+            tiled: true,
+            sub_ifds: vec![],
+        }],
+        false,
+        true,
+    );
+    let slide = open_bytes(bytes, "j2k.svs").unwrap();
+    let level = &slide.layout().levels[0].level;
+    assert!(level
+        .transfer_syntax_uid
+        .starts_with("1.2.840.10008.1.2.4.9"));
+    let tile = slide.read_tile(0, 2, 1, 0).unwrap();
+    assert_eq!(&tile.data[0..2], &[0xFF, 0x4F]);
+    let (dir, files) = convert_to_dir(&slide, "svs-j2k", RawTileEncoding::Native);
+    let rendered = render_base(&files, 300, 200);
+    assert!(mean_abs_diff(&rendered, &base.data) < 1.0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A generic pyramidal TIFF: deflate + horizontal predictor base, SubIFD levels, the second
+/// level LZW and planar.
+fn build_generic(little: bool) -> (Vec<u8>, Pixels) {
+    let base = rgb_pattern(520, 300, 2);
+    let level1 = halve(&base);
+    let deflate = |data: &[u8]| {
+        use std::io::Write;
+        let mut encoder =
+            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(data).unwrap();
+        encoder.finish().unwrap()
+    };
+    let predicted = |mut data: Vec<u8>, width: usize| {
+        for row in data.chunks_exact_mut(width * 3) {
+            for i in (3..row.len()).rev() {
+                row[i] = row[i].wrapping_sub(row[i - 3]);
+            }
+        }
+        data
+    };
+    let mut tiles = Vec::new();
+    for row in 0..base.height.div_ceil(128) {
+        for column in 0..base.width.div_ceil(128) {
+            tiles.push(Some(deflate(&predicted(
+                tile_of(&base, column, row, 128, 128, 1),
+                128,
+            ))));
+        }
+    }
+    let mut entries = tiled_entries(520, 300, 128, COMPRESSION_ADOBE_DEFLATE, 2, 3, 8);
+    entries.push((TAG_PREDICTOR, Val::Short(vec![2])));
+    entries.push((TAG_X_RESOLUTION, Val::Rational(vec![(20_000, 1)])));
+    entries.push((TAG_Y_RESOLUTION, Val::Rational(vec![(20_000, 1)])));
+    entries.push((TAG_RESOLUTION_UNIT, Val::Short(vec![3])));
+    entries.push((TAG_MAKE, Val::Ascii("Example Scanner Co".into())));
+    // planar LZW level
+    let mut planar_tiles = Vec::new();
+    for plane in 0..3 {
+        for row in 0..level1.height.div_ceil(128) {
+            for column in 0..level1.width.div_ceil(128) {
+                let tile = tile_of(&level1, column, row, 128, 128, 1);
+                let plane_bytes: Vec<u8> = tile.chunks_exact(3).map(|p| p[plane]).collect();
+                planar_tiles.push(Some(lzw_encode(&plane_bytes)));
+            }
+        }
+    }
+    let mut planar_entries =
+        tiled_entries(level1.width, level1.height, 128, COMPRESSION_LZW, 2, 3, 8);
+    planar_entries.retain(|(tag, _)| *tag != TAG_PLANAR_CONFIGURATION);
+    planar_entries.push((TAG_PLANAR_CONFIGURATION, Val::Short(vec![2])));
+    planar_entries.push((TAG_NEW_SUBFILE_TYPE, Val::Long(vec![1])));
+    let ifd = TestIfd {
+        entries,
+        blocks: tiles,
+        tiled: true,
+        sub_ifds: vec![TestIfd {
+            entries: planar_entries,
+            blocks: planar_tiles,
+            tiled: true,
+            sub_ifds: vec![],
+        }],
+    };
+    (write_tiff(&[ifd], false, little), base)
+}
+
+#[test]
+fn generic_tiff_raw_tiles_round_trip_exactly() {
+    for little in [true, false] {
+        let (bytes, base) = build_generic(little);
+        let slide = open_bytes(bytes, "pyramid.tif").unwrap();
+        assert_eq!(slide.format, SlideFormat::GenericTiff);
+        assert_eq!(slide.levels.len(), 2);
+        assert_eq!(slide.vendor.mpp_x, Some(0.5));
+        assert_eq!(slide.vendor.vendor.as_deref(), Some("Example Scanner Co"));
+        let tile = slide.read_tile(0, 4, 2, 0).unwrap();
+        assert_eq!(tile.transfer_syntax_uid, TS_EXPLICIT_VR_LITTLE_ENDIAN);
+        assert_eq!(tile.data, tile_of(&base, 4, 2, 128, 128, 1));
+        let level1 = halve(&base);
+        assert_eq!(
+            slide.read_tile(1, 1, 0, 0).unwrap().data,
+            tile_of(&level1, 1, 0, 128, 128, 1)
+        );
+    }
+    let (bytes, base) = build_generic(true);
+    let slide = open_bytes(bytes, "pyramid.tif").unwrap();
+    let (dir, files) = convert_to_dir(&slide, "generic", RawTileEncoding::Native);
+    assert_eq!(render_base(&files, 520, 300), base.data);
+    let first = header_of(&files[0]);
+    assert_eq!(
+        text(&first, dcmnorm_dictionary::tags::LOSSY_IMAGE_COMPRESSION),
+        "00"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+    // raw tiles to lossless HTJ2K and JPEG 2000: still exact
+    for (encoding, ts) in [
+        (RawTileEncoding::Htj2kLossless, "1.2.840.10008.1.2.4.201"),
+        (RawTileEncoding::Jpeg2000Lossless, TS_JPEG2000_LOSSLESS),
+    ] {
+        let (dir, files) = convert_to_dir(&slide, "generic-j2k", encoding);
+        let layout = describe_wsi_layout_files(&files).unwrap();
+        assert_eq!(layout.levels[0].level.transfer_syntax_uid, ts);
+        assert_eq!(render_base(&files, 520, 300), base.data);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn ome_tiff_channels_are_optical_paths() {
+    let ch: Vec<Pixels> = vec![grey16_pattern(300, 200, 7), grey16_pattern(300, 200, 13)];
+    let channel_ifd = |image: &Pixels, description: Option<String>| {
+        let level = |image: &Pixels| {
+            let mut tiles = Vec::new();
+            for row in 0..image.height.div_ceil(128) {
+                for column in 0..image.width.div_ceil(128) {
+                    tiles.push(Some(tile_of(image, column, row, 128, 128, 2)));
+                }
+            }
+            (
+                tiled_entries(image.width, image.height, 128, COMPRESSION_NONE, 1, 1, 16),
+                tiles,
+            )
+        };
+        let (mut entries, blocks) = level(image);
+        if let Some(description) = description {
+            entries.push((TAG_IMAGE_DESCRIPTION, Val::Ascii(description)));
+        }
+        let half = Pixels {
+            width: image.width / 2,
+            height: image.height / 2,
+            samples: 1,
+            data: {
+                let mut d = Vec::new();
+                for y in 0..image.height / 2 {
+                    for x in 0..image.width / 2 {
+                        let at = ((2 * y * image.width + 2 * x) * 2) as usize;
+                        d.extend_from_slice(&image.data[at..at + 2]);
+                    }
+                }
+                d
+            },
+        };
+        let (sub_entries, sub_blocks) = level(&half);
+        TestIfd {
+            entries,
+            blocks,
+            tiled: true,
+            sub_ifds: vec![TestIfd {
+                entries: sub_entries,
+                blocks: sub_blocks,
+                tiled: true,
+                sub_ifds: vec![],
+            }],
+        }
+    };
+    let xml = r#"<?xml version="1.0" encoding="UTF-8"?><OME xmlns="http://www.openmicroscopy.org/Schemas/OME/2016-06" Creator="test writer"><Instrument ID="Instrument:0"><Objective ID="Objective:0" NominalMagnification="20.0"/></Instrument><Image ID="Image:0" Name="slide"><AcquisitionDate>2022-03-04T05:06:07</AcquisitionDate><Pixels ID="Pixels:0" DimensionOrder="XYCZT" Type="uint16" SizeX="300" SizeY="200" SizeC="2" SizeZ="1" SizeT="1" PhysicalSizeX="0.325" PhysicalSizeY="0.325"><Channel ID="Channel:0:0" Name="DAPI" SamplesPerPixel="1"/><Channel ID="Channel:0:1" Name="FITC" SamplesPerPixel="1"/><TiffData IFD="0" PlaneCount="2"/></Pixels></Image><Image ID="Image:1" Name="label"><Pixels ID="Pixels:1" DimensionOrder="XYCZT" Type="uint8" SizeX="64" SizeY="32" SizeC="1" SizeZ="1" SizeT="1"><Channel ID="Channel:1:0" SamplesPerPixel="1"/><TiffData IFD="2" PlaneCount="1"/></Pixels></Image></OME>"#;
+    let label = TestIfd {
+        entries: strip_entries(64, 32, COMPRESSION_PACKBITS, 1, 1),
+        blocks: vec![Some({
+            // PackBits literal runs of 64 bytes
+            let mut out = Vec::new();
+            for y in 0..32u8 {
+                out.push(63);
+                out.extend((0..64u8).map(|x| x.wrapping_mul(3).wrapping_add(y)));
+            }
+            out
+        })],
+        tiled: false,
+        sub_ifds: vec![],
+    };
+    let bytes = write_tiff(
+        &[
+            channel_ifd(&ch[0], Some(xml.to_string())),
+            channel_ifd(&ch[1], None),
+            label,
+        ],
+        true,
+        true,
+    );
+    let slide = open_bytes(bytes, "multi.ome.tif").unwrap();
+    assert_eq!(slide.format, SlideFormat::OmeTiff);
+    let json = slide_layout_json(&slide);
+    assert_eq!(json["opticalPaths"].as_array().unwrap().len(), 2);
+    assert_eq!(json["opticalPaths"][1]["description"], "FITC");
+    assert_eq!(json["levels"].as_array().unwrap().len(), 2);
+    assert_eq!(json["levels"][0]["level"]["opticalPaths"], 2);
+    assert_eq!(json["levels"][0]["level"]["numberOfFrames"], 3 * 2 * 2);
+    assert_eq!(
+        json["levels"][0]["level"]["photometricInterpretation"],
+        "MONOCHROME2"
+    );
+    assert_eq!(json["vendor"]["mppX"], 0.325);
+    assert_eq!(json["vendor"]["objectivePower"], 20.0);
+    assert_eq!(json["vendor"]["acquisitionDateTime"], "20220304050607");
+    assert_eq!(json["extras"][0]["kind"], "LABEL");
+    assert_eq!(
+        slide.read_tile(0, 1, 1, 1).unwrap().data,
+        tile_of(&ch[1], 1, 1, 128, 128, 2)
+    );
+    let label_image = slide.read_extra(0).unwrap();
+    assert_eq!(label_image.data[64 + 1], 3u8.wrapping_add(1));
+    let (dir, files) = convert_to_dir(&slide, "ome", RawTileEncoding::Native);
+    let layout = describe_wsi_layout_files(&files).unwrap();
+    assert_eq!(layout.optical_paths.len(), 2);
+    assert_eq!(layout.levels[0].level.optical_paths, 2);
+    assert_eq!(layout.levels[0].level.number_of_frames, 12);
+    let first = header_of(&files[0]);
+    assert_eq!(
+        first
+            .get(dcmnorm_dictionary::tags::BITS_ALLOCATED)
+            .unwrap()
+            .uint16()
+            .unwrap(),
+        16
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn philips_sparse_level_and_xml_label() {
+    use base64::Engine;
+    let base = rgb_pattern(512, 384, 4);
+    let (tables, mut tiles) = jpeg_tiles(&base, 256, false);
+    // the scanner left out an empty tile
+    tiles[3] = None;
+    let label_pixels: Vec<u8> = (0..64 * 32).map(|i| (i % 251) as u8).collect();
+    let label_jpeg = encode_jpeg_grey(&label_pixels, 64, 32);
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" ?><DataObject ObjectType="DPUfsImport"><Attribute Name="DICOM_MANUFACTURER" Group="0x0008" Element="0x0070" PMSVR="IString">PHILIPS</Attribute><Attribute Name="DICOM_SOFTWARE_VERSIONS" Group="0x0018" Element="0x1020" PMSVR="IStringArray">&quot;1.6.5&quot; &quot;20111209_R44&quot;</Attribute><Attribute Name="PIM_DP_SCANNED_IMAGES" Group="0x301D" Element="0x1003" PMSVR="IDataObjectArray"><Array><DataObject ObjectType="DPScannedImage"><Attribute Name="PIM_DP_IMAGE_TYPE" Group="0x301D" Element="0x1004" PMSVR="IString">WSI</Attribute><Attribute Name="PIIM_PIXEL_DATA_REPRESENTATION_SEQUENCE" Group="0x1001" Element="0x8B01" PMSVR="IDataObjectArray"><Array><DataObject ObjectType="PixelDataRepresentation"><Attribute Name="DICOM_PIXEL_SPACING" Group="0x0028" Element="0x0030" PMSVR="IDoubleArray">&quot;0.000250&quot; &quot;0.000250&quot;</Attribute></DataObject></Array></Attribute></DataObject><DataObject ObjectType="DPScannedImage"><Attribute Name="PIM_DP_IMAGE_TYPE" Group="0x301D" Element="0x1004" PMSVR="IString">LABELIMAGE</Attribute><Attribute Name="PIM_DP_IMAGE_DATA" Group="0x301D" Element="0x1005" PMSVR="IString">{}</Attribute></DataObject></Array></Attribute></DataObject>"#,
+        base64::engine::general_purpose::STANDARD.encode(&label_jpeg)
+    );
+    let mut entries = tiled_entries(512, 384, 256, COMPRESSION_JPEG, 6, 3, 8);
+    entries.push((TAG_JPEG_TABLES, Val::Undefined(tables)));
+    entries.push((TAG_IMAGE_DESCRIPTION, Val::Ascii(xml)));
+    let level1 = halve(&base);
+    let (tables1, tiles1) = jpeg_tiles(&level1, 256, false);
+    let mut entries1 = tiled_entries(256, 192, 256, COMPRESSION_JPEG, 6, 3, 8);
+    entries1.push((TAG_JPEG_TABLES, Val::Undefined(tables1)));
+    let bytes = write_tiff(
+        &[
+            TestIfd {
+                entries,
+                blocks: tiles,
+                tiled: true,
+                sub_ifds: vec![],
+            },
+            TestIfd {
+                entries: entries1,
+                blocks: tiles1,
+                tiled: true,
+                sub_ifds: vec![],
+            },
+        ],
+        false,
+        true,
+    );
+    let slide = open_bytes(bytes, "philips.tiff").unwrap();
+    assert_eq!(slide.format, SlideFormat::PhilipsTiff);
+    assert_eq!(slide.vendor.vendor.as_deref(), Some("PHILIPS"));
+    assert_eq!(slide.vendor.mpp_x, Some(0.25));
+    let layout = slide.layout();
+    match &layout.levels[0].tiles {
+        WsiTileLayout::Sparse { frames } => {
+            assert_eq!(frames.len(), 3);
+            assert!(!frames.iter().any(|f| f.column_px == 256 && f.row_px == 256));
+        }
+        other => panic!("expected sparse, got {other:?}"),
+    }
+    assert!(matches!(layout.levels[1].tiles, WsiTileLayout::Full { .. }));
+    assert!(matches!(
+        slide.read_tile(0, 1, 1, 0),
+        Err(SlideError::MissingTile)
+    ));
+    assert_eq!(layout.extras.len(), 1);
+    assert_eq!(layout.extras[0].kind, WsiExtraKind::Label);
+    let label = slide.read_extra(0).unwrap();
+    assert_eq!(label.data, label_jpeg);
+    assert_eq!(label.pixel_format.photometric_interpretation, "MONOCHROME2");
+    let (dir, files) = convert_to_dir(&slide, "philips", RawTileEncoding::Native);
+    let described = describe_wsi_layout_files(&files).unwrap();
+    assert!(described.skipped.is_empty(), "{:?}", described.skipped);
+    match &described.levels[0].tiles {
+        WsiTileLayout::Sparse { frames } => {
+            assert_eq!(frames.len(), 3);
+            assert_eq!((frames[2].column_px, frames[2].row_px), (0, 256));
+        }
+        other => panic!("expected sparse, got {other:?}"),
+    }
+    // the missing tile renders as background (white)
+    let rendered = render_base(&files, 512, 384);
+    let at = ((300 * 512 + 300) * 3) as usize;
+    assert_eq!(&rendered[at..at + 3], &[255, 255, 255]);
+    let at = ((10 * 512 + 10) * 3) as usize;
+    assert!(mean_abs_diff(&rendered[at..at + 3], &base.data[at..at + 3]) < 12.0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn leica_scn_main_image_and_macro() {
+    let base = rgb_pattern(600, 400, 6);
+    let level1 = halve(&base);
+    let overview = rgb_pattern(256, 120, 7);
+    let jpeg_level = |image: &Pixels, description: Option<String>| {
+        let (tables, tiles) = jpeg_tiles(image, 256, false);
+        let mut entries = tiled_entries(image.width, image.height, 256, COMPRESSION_JPEG, 6, 3, 8);
+        entries.push((TAG_JPEG_TABLES, Val::Undefined(tables)));
+        if let Some(description) = description {
+            entries.push((TAG_IMAGE_DESCRIPTION, Val::Ascii(description)));
+        }
+        TestIfd {
+            entries,
+            blocks: tiles,
+            tiled: true,
+            sub_ifds: vec![],
+        }
+    };
+    let xml = r#"<?xml version="1.0"?><scn xmlns="http://www.leica-microsystems.com/scn/2010/10/01"><collection name="slide" uuid="u0" sizeX="25000000" sizeY="76000000"><barcode>ABC123</barcode><image name="macro" uuid="u1"><creationDate>2013-05-01T10:11:12.00Z</creationDate><device model="Leica SCN400;Leica SCN" version="1.4.0.10664 2012/05/10 13:29:07;1.4.0.10664"/><pixels sizeX="256" sizeY="120"><dimension sizeX="256" sizeY="120" r="0" ifd="0"/></pixels><view sizeX="25000000" sizeY="76000000" offsetX="0" offsetY="0" spacingZ="0"/><scanSettings><objectiveSettings><objective>1.25</objective></objectiveSettings></scanSettings></image><image name="main" uuid="u2"><creationDate>2013-05-01T10:20:30.00Z</creationDate><device model="Leica SCN400;Leica SCN" version="1.4.0.10664"/><pixels sizeX="600" sizeY="400"><dimension sizeX="600" sizeY="400" r="0" ifd="1"/><dimension sizeX="300" sizeY="200" r="1" ifd="2"/></pixels><view sizeX="300000" sizeY="200000" offsetX="1000" offsetY="2000" spacingZ="0"/><scanSettings><objectiveSettings><objective>20</objective></objectiveSettings><illuminationSettings><illuminationSource>brightfield</illuminationSource></illuminationSettings></scanSettings></image></collection></scn>"#;
+    let bytes = write_tiff(
+        &[
+            jpeg_level(&overview, Some(xml.to_string())),
+            jpeg_level(&base, None),
+            jpeg_level(&level1, None),
+        ],
+        true,
+        true,
+    );
+    let slide = open_bytes(bytes, "slide.scn").unwrap();
+    assert_eq!(slide.format, SlideFormat::LeicaScn);
+    assert_eq!(slide.levels.len(), 2);
+    assert_eq!(slide.levels[0].width(), 600);
+    assert!((slide.vendor.mpp_x.unwrap() - 0.5).abs() < 1e-9);
+    assert_eq!(slide.vendor.objective_power, Some(20.0));
+    assert_eq!(
+        slide.vendor.scanner.as_deref(),
+        Some("Leica SCN400;Leica SCN")
+    );
+    assert_eq!(
+        slide.vendor.acquisition_datetime.as_deref(),
+        Some("20130501102030")
+    );
+    assert_eq!(slide.extras.len(), 1);
+    assert_eq!(slide.extras[0].kind, WsiExtraKind::Overview);
+    // the macro is one padded tile: decoded and cropped to its size
+    let macro_image = slide.read_extra(0).unwrap();
+    assert_eq!((macro_image.columns, macro_image.rows), (256, 120));
+    assert_eq!(
+        macro_image.pixel_format.transfer_syntax_uid,
+        TS_EXPLICIT_VR_LITTLE_ENDIAN
+    );
+    assert!(mean_abs_diff(&macro_image.data, &overview.data) < 6.0);
+    let (dir, files) = convert_to_dir(&slide, "scn", RawTileEncoding::Native);
+    let rendered = render_base(&files, 600, 400);
+    assert!(mean_abs_diff(&rendered, &base.data) < 6.0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn ventana_bif_levels_label_and_overview() {
+    let base = rgb_pattern(512, 256, 8);
+    let level1 = halve(&base);
+    let strip = |image: &Pixels, description: &str| {
+        let mut entries = strip_entries(image.width, image.height, COMPRESSION_LZW, 2, 3);
+        entries.push((TAG_IMAGE_DESCRIPTION, Val::Ascii(description.into())));
+        TestIfd {
+            entries,
+            blocks: vec![Some(lzw_encode(&image.data))],
+            tiled: false,
+            sub_ifds: vec![],
+        }
+    };
+    let level = |image: &Pixels, description: &str, xmp: Option<&str>| {
+        let (tables, tiles) = jpeg_tiles(image, 256, false);
+        let mut entries = tiled_entries(image.width, image.height, 256, COMPRESSION_JPEG, 6, 3, 8);
+        entries.push((TAG_JPEG_TABLES, Val::Undefined(tables)));
+        entries.push((TAG_IMAGE_DESCRIPTION, Val::Ascii(description.into())));
+        if let Some(xmp) = xmp {
+            entries.push((TAG_XMP, Val::Undefined(xmp.as_bytes().to_vec())));
+        }
+        TestIfd {
+            entries,
+            blocks: tiles,
+            tiled: true,
+            sub_ifds: vec![],
+        }
+    };
+    let xmp = r#"<?xml version="1.0" encoding="utf-8"?><EncodeInfo Ver="2"><SlideInfo><iScan Magnification="40" ScanRes="0.25" ScannerModel="VENTANA DP 200" BuildDate="05/07/2021 14:22:01" UnitNumber="DP200-1"/></SlideInfo><AoiInfo><TileJointInfo FlagJoined="1" Direction="RIGHT" Tile1="1" Tile2="2" OverlapX="3" OverlapY="0"/></AoiInfo></EncodeInfo>"#;
+    let bytes = write_tiff(
+        &[
+            strip(&rgb_pattern(100, 60, 1), "Label Image"),
+            strip(&rgb_pattern(160, 80, 2), "Thumbnail"),
+            level(&base, "level=0 mag=40 quality=90", Some(xmp)),
+            level(&level1, "level=1 mag=20 quality=90", None),
+        ],
+        false,
+        true,
+    );
+    let slide = open_bytes(bytes, "slide.bif").unwrap();
+    assert_eq!(slide.format, SlideFormat::VentanaBif);
+    assert_eq!(slide.levels.len(), 2);
+    assert_eq!(slide.vendor.mpp_x, Some(0.25));
+    assert_eq!(slide.vendor.objective_power, Some(40.0));
+    assert_eq!(slide.vendor.scanner.as_deref(), Some("VENTANA DP 200"));
+    assert_eq!(
+        slide.vendor.acquisition_datetime.as_deref(),
+        Some("20210507142201")
+    );
+    let kinds: Vec<WsiExtraKind> = slide.extras.iter().map(|e| e.kind.clone()).collect();
+    assert_eq!(kinds, [WsiExtraKind::Label, WsiExtraKind::Overview]);
+    let (dir, files) = convert_to_dir(&slide, "bif", RawTileEncoding::Native);
+    assert_eq!(files.len(), 4);
+    let rendered = render_base(&files, 512, 256);
+    assert!(mean_abs_diff(&rendered, &base.data) < 6.0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn detection_from_head_bytes_and_refusals() {
+    let (svs, _, _, _) = build_svs(false, false, true);
+    assert_eq!(
+        detect_slide_format(&svs, "anything.tif"),
+        Some("aperio-svs")
+    );
+    assert_eq!(
+        detect_slide_format(&svs[..16], "case.svs"),
+        Some("aperio-svs")
+    );
+    assert_eq!(detect_slide_format(&svs[..16], "case.tiff"), Some("tiff"));
+    assert_eq!(detect_slide_format(&svs[..16], "case.ndpi"), None);
+    assert_eq!(detect_slide_format(b"\0\0\0\0DICM", "x.dcm"), None);
+    // NDPI is recognised and refused
+    let mut entries = tiled_entries(256, 256, 256, COMPRESSION_NONE, 1, 1, 8);
+    entries.push((65420, Val::Long(vec![1])));
+    let ndpi = write_tiff(
+        &[TestIfd {
+            entries,
+            blocks: vec![Some(vec![0; 256 * 256])],
+            tiled: true,
+            sub_ifds: vec![],
+        }],
+        false,
+        true,
+    );
+    assert!(matches!(
+        open_bytes(ndpi, "x.tif"),
+        Err(SlideError::Unsupported(_))
+    ));
+    // a TIFF with no tiled image is not a slide
+    let plain = write_tiff(
+        &[TestIfd {
+            entries: strip_entries(4, 4, COMPRESSION_NONE, 1, 1),
+            blocks: vec![Some(vec![0; 16])],
+            tiled: false,
+            sub_ifds: vec![],
+        }],
+        false,
+        true,
+    );
+    assert!(matches!(
+        open_bytes(plain, "photo.tif"),
+        Err(SlideError::NotASlide(_))
+    ));
+    assert!(matches!(
+        open_bytes(b"not a tiff at all".to_vec(), "x"),
+        Err(SlideError::NotASlide(_))
+    ));
+}
+
+#[test]
+fn lzw_and_packbits() {
+    // "A" alone: ClearCode, 65, EOI in 9-bit codes
+    assert_eq!(lzw_decode(&[0x80, 0x10, 0x60, 0x20], 1).unwrap(), b"A");
+    assert_eq!(lzw_encode(b"A"), vec![0x80, 0x10, 0x60, 0x20]);
+    // long enough to widen to 12 bits and clear the table
+    let data: Vec<u8> = (0..60_000u32)
+        .map(|i| ((i * 7919) % 251) as u8 ^ ((i / 300) as u8))
+        .collect();
+    assert_eq!(lzw_decode(&lzw_encode(&data), data.len()).unwrap(), data);
+    let runs: Vec<u8> = (0..20_000u32).map(|i| (i / 97) as u8).collect();
+    assert_eq!(lzw_decode(&lzw_encode(&runs), runs.len()).unwrap(), runs);
+    assert_eq!(
+        packbits_decode(&[0xFE, 0xAA, 0x02, 0x80, 0x00, 0x2A], 6),
+        vec![0xAA, 0xAA, 0xAA, 0x80, 0x00, 0x2A]
+    );
+}
+
+#[test]
+fn jpeg_tables_merge_into_a_complete_stream() {
+    let image = rgb_pattern(64, 64, 0);
+    let full = encode_jpeg(&image.data, 64, 64, false);
+    let (tables, tile) = split_tables(&full);
+    assert!(jpeg_info(&tile).is_some());
+    let merged = merge_jpeg_tables(Some(&tables), &tile);
+    let (a, _, _, _) = decode_jpeg_pixels(&merged, false).unwrap();
+    let (b, _, _, _) = decode_jpeg_pixels(&full, false).unwrap();
+    assert_eq!(a, b);
+    let marked = mark_jpeg_rgb(merged.clone());
+    assert!(jpeg_info(&marked).unwrap().has_adobe);
+    assert_eq!(mark_jpeg_rgb(marked.clone()), marked);
+    let _ = codec::j2k_codestream(&[]);
+}

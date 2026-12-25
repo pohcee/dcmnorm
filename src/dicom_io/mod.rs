@@ -143,6 +143,7 @@ pub use io::{
     write_dataset_as_dicom_file, write_dicom_bytes, write_dicom_file, Jpeg2000Backend,
     JPEG2000_CODEC_ENV_FLAG, JPEG2000_DEBUG_ENV_FLAG,
 };
+pub(crate) use io::{encode_htj2k_frame_for_slide, encode_jpeg2000_frame_for_slide};
 pub use json::{
     dicom_file_to_json, parse_json as parse_dicom_json_value, read_dicom_json,
     read_dicom_json_full, read_dicom_json_full_with_source, read_dicom_json_with_options,
