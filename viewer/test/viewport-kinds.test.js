@@ -74,7 +74,7 @@ test("frame and instance navigation (arrows, Page Up/Down, Home/End and the four
   assert.deepEqual(ids.filter((id) => els.get(id).style.display === "none"), []);
 });
 test("window, auto window, presets and link-group keys follow their controls", () => {
-  assert.equal(K.shortcutAllowed("slide", "l"), false);
+  assert.equal(K.shortcutAllowed("slide", "l"), true); // a slide links with other slides
   assert.equal(K.shortcutAllowed("document", "a"), false);
   assert.equal(K.shortcutAllowed("document", "5"), false);
   assert.equal(K.shortcutAllowed("stack", "0"), true);
@@ -204,10 +204,11 @@ test("isKindControl: a toolbar control or a measure button, nothing else", () =>
   assert.equal(K.isKindControl(el({ id: "viewer-zoom-range" })), false);
   assert.equal(K.isKindControl(null), false);
 });
-test("a selected slide whose layout is loading or failed is still the slide kind: no stack tools, no L", () => {
+test("a selected slide whose layout is loading or failed is still the slide kind: no stack tools, L for its link group", () => {
   const failed = { slideViewport: { active: false }, selectedSeries: { slide: { levels: [{}] } }, isImageSelectionActive: () => true };
   assert.equal(K.viewportKindOf(failed), "slide");
-  assert.equal(K.shortcutAllowed(K.viewportKindOf(failed), "l"), false);
+  assert.equal(K.shortcutAllowed(K.viewportKindOf(failed), "s"), false);
+  assert.equal(K.shortcutAllowed(K.viewportKindOf(failed), "l"), true);
   // A series of only a LABEL and an OVERVIEW (no level) is not opened as a slide.
   assert.equal(K.viewportKindOf({ selectedSeries: { slide: { levels: [] } }, isImageSelectionActive: () => false }), "document");
 });

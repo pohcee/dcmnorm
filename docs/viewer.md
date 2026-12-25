@@ -1985,7 +1985,8 @@ stack, tile mode, a slide, MPR, 3D and a document.
 - A tool that was active and is hidden in the new viewport falls back: to Pan on a slide, to Rotate in MPR and 3D,
   to Scroll elsewhere.
 - Window/Level is hidden on a colour slide, with its keys (W, A, 0-9).
-- A slide is never in a link group: L does nothing there, and linked panes never move it.
+- A slide has a link group (L, the Link control, its HUD chip) but links only with other slides, and only their view
+  (see Two slides in step under [Whole slide images](#whole-slide-images)); linked panes of other images never move it.
 - Fit and 1:1 in the zoom panel zoom a slide through its own viewport (1:1 is one base-level pixel per device pixel).
 - On a slide every control the toolbar shows acts on the slide: Transform, Reset view, Fit and 1:1, the W/L presets and
   their keys, Default and Auto, and Invert.
@@ -2007,7 +2008,7 @@ stack, tile mode, a slide, MPR, 3D and a document.
 | Transform | ✓ | ✓ | ✓ | – | – | – |
 | MPR / 3D (V) | ✓ (a volume) | – | – | ✓ | ✓ | – |
 | Crosshair (C) | ✓ | – | – | ✓ | – | – |
-| Link | ✓ | ✓ | – | ✓ | ✓ | ✓ |
+| Link | ✓ | ✓ | ✓ (with other slides) | ✓ | ✓ | ✓ |
 | Overlay (fusion; H [ ]) | ✓ (a fusion series) | – | – | ✓ (a fusion series) | – | – |
 | Info: Metadata | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Info: Histogram | ✓ | – | – | – | – | – |
@@ -2167,6 +2168,25 @@ the percentage readout of other images is not shown on a slide. Frame and
 instance navigation (the arrow keys, Page Up/Down, Home/End and the frame and instance steppers) does not apply to a
 slide and is hidden; Shift+↑/↓ and the series steppers change series as usual.
 
+**Two slides in step.** Slides side by side (an H&E beside an IHC of the same block, say) move together while Link is
+on, they share a link group and zoom/pan linking is on (for every pane, and for both panes in their HUD zoom menu): a
+pan, a zoom (wheel, pinch, drag, Fit, 1:1, a level choice, the overview inset) or a turn of one moves the others.
+- They are matched in micrometres: the other slide's centre goes to the same point in µm, its zoom to the same CSS px
+  per µm (the same magnification), its turn to the same angle. When either slide has no PixelSpacing, the pair is
+  matched by the share of each slide's width instead (the same fraction across, the same fraction of the width on
+  screen).
+- Flips are each slide's own. While only one of the two is mirrored, a turn of one does not turn the other.
+- A slide links with slides only: a pane of other images in the same group neither moves it nor is moved by it (no
+  scroll, W/L, crosshair or reference line either way), and those panes link among themselves as before. Window/Level
+  and invert are not linked between slides.
+- **Alt** held while dragging, wheeling or zooming (or pressing a Transform button) moves that slide alone. Its new
+  place against each slide it is linked with is kept as that pair's offset (position, turn and zoom, per pair of slides
+  by their base level's SOP Instance UID, for the session) and they move on together with it. The link chip then reads
+  "A · offset" on both.
+- **Reset slide alignment** (the link chip's menu and the pane menu's Link group submenu) drops the pane's offsets: it
+  moves onto the first slide it is linked with, centres matched in µm again.
+- The two can be the same slide (two panes on one series): they follow each other with no offset.
+
 **Window/Level** works on a monochrome slide: the window comes from the first tile that arrives and holds for every
 level until you change it, with the W/L drag, a preset (the toolbar list, the W/L menu, the 1–9 keys) or a window set
 from elsewhere. Default (0) and Auto (A) both go back to the first tile's window: there is no histogram pass over a
@@ -2216,7 +2236,7 @@ images, those are shown and the slide opens from its own series; the status line
 - `viewer/bench` has a smoke check on a synthetic 100,000 × 100,000 slide that asserts fewer than 200 tile requests while
   opening it and zooming to the base level (see [`viewer/bench/README.md`](../viewer/bench/README.md)).
 
-A slide is never in a link group, and tile mode is not offered on one.
+Tile mode is not offered on a slide.
 
 ### Vendor slide files
 

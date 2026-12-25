@@ -41,6 +41,13 @@
  *   render()                         one draw on the next animation frame
  *   relayout()                       the pane changed size: the tiles the new view needs are requested, then a draw
  *   onChange(callback) -> unsubscribe   after every draw (HUD, measurement overlay)
+ *   linkInfo                         { sop, columns, rows, pixelSpacingMm } of the base level (slide-link.js), or null
+ *   applyLinkedCamera(camera)        another slide's view applied here (PaneLinkController, two slides in step): centre,
+ *                                    scale and rotation; it is not reported back
+ *
+ * Every camera change the reader makes (input, centerOn, zoomTo, rotate, flip, showLevel, applySlideView, resetView) is
+ * reported to the pane's link as controller._notifyLinkInteraction("slide-view", { alone }); `alone` is true while Alt is
+ * held (the last input event's, or an Alt key still down): the slide moves by itself and the pair's offset follows.
  *
  * camera is DVSlideModel's: { centerX, centerY, scale (CSS px per base px), rotation (radians), flipH, flipV }.
  *
@@ -148,6 +155,15 @@
       this._onMouseDown = (event) => this._handleMouseDown(event);
       this._onMouseMove = (event) => this._handleMouseMove(event);
       this._onMouseUp = () => this._endDrag();
+      // Alt held: this slide moves alone (two slides in step). Kept from every input event and the Alt key itself.
+      this._altHeld = false;
+      this._onAltKey = (event) => {
+        if (event.key === "Alt") this._altHeld = event.type === "keydown";
+      };
+      this._onWinBlur = () => {
+        this._altHeld = false;
+      };
+      this._applyingLinked = false;
     }
 
     _resetState() {
@@ -367,9 +383,18 @@
     _attach() {
       this.area.addEventListener("wheel", this._onWheel, { passive: false });
       this.area.addEventListener("mousedown", this._onMouseDown);
+      this.win.addEventListener("keydown", this._onAltKey, true);
+      this.win.addEventListener("keyup", this._onAltKey, true);
+      this.win.addEventListener("blur", this._onWinBlur);
     }
 
     _detach() {
+      this._altHeld = false;
+      if (this.win) {
+        this.win.removeEventListener("keydown", this._onAltKey, true);
+        this.win.removeEventListener("keyup", this._onAltKey, true);
+        this.win.removeEventListener("blur", this._onWinBlur);
+      }
       if (!this.area) return;
       this.area.removeEventListener("wheel", this._onWheel, { passive: false });
       this.area.removeEventListener("mousedown", this._onMouseDown);
@@ -395,6 +420,41 @@
     _setCamera(camera) {
       this._camera = { ...camera, scale: this._clampScale(camera.scale) };
       this._viewChanged();
+      this._cameraMoved();
+    }
+
+    // The reader moved the view: the pane's link hears of it (not while a linked view is being applied here).
+    _cameraMoved() {
+      if (this._applyingLinked || !this._active) return;
+      const c = this.controller;
+      if (c && typeof c._notifyLinkInteraction === "function") c._notifyLinkInteraction("slide-view", { alone: !!this._altHeld });
+    }
+
+    /** The base level as the link of two slides sees it (slide-link.js), or null when no slide is open. */
+    get linkInfo() {
+      const slide = this._active ? this._slide : null;
+      if (!slide || !slide.base) return null;
+      return { sop: slide.base.sop, columns: slide.base.columns, rows: slide.base.rows, pixelSpacingMm: slide.pixelSpacingMm || null };
+    }
+
+    /** Another slide's view, mapped by the link: centre, scale and rotation (flips are this slide's own). Not reported back. */
+    applyLinkedCamera(camera) {
+      if (!this._active || !camera) return;
+      const num = (v, fallback) => (Number.isFinite(Number(v)) ? Number(v) : fallback);
+      const c = this._camera;
+      const scale = num(camera.scale, c.scale);
+      this._applyingLinked = true;
+      try {
+        this._setCamera({
+          ...c,
+          centerX: num(camera.centerX, c.centerX),
+          centerY: num(camera.centerY, c.centerY),
+          scale: scale > 0 ? scale : c.scale,
+          rotation: num(camera.rotation, c.rotation || 0),
+        });
+      } finally {
+        this._applyingLinked = false;
+      }
     }
 
     // The pane was resized: the camera keeps its centre and scale, and the view rect it now covers is requested.
@@ -479,6 +539,7 @@
       this._invert = false;
       this._camera = model().fitCamera(this._slide, size.width, size.height);
       this._viewChanged();
+      this._cameraMoved();
     }
 
     /** setWindow(null, null) drops the user's window: the first tile's holds again (Default, Auto). */
@@ -867,6 +928,7 @@
     _handleWheel(event) {
       if (!this._active) return;
       event.preventDefault();
+      this._altHeld = !!event.altKey;
       const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? this._cssSize().height : 1;
       this._zoomAbout(Math.exp(-(Number(event.deltaY) || 0) * unit * WHEEL_ZOOM_RATE), this._pointer(event));
     }
@@ -901,6 +963,7 @@
       const startWindow = this._window || this._firstWindow;
       if (mode === "window" && !startWindow) return;
       event.preventDefault();
+      this._altHeld = !!event.altKey;
       const { x, y } = DV.ownPoint(event, this.win.document);
       this._drag = { mode, x, y, start: this._pointer(event), startX: x, startY: y, window: startWindow };
       this.win.addEventListener("mousemove", this._onMouseMove);
@@ -911,6 +974,7 @@
       const drag = this._drag;
       if (!drag || !this._active) return;
       if (event.buttons === 0) return this._endDrag();
+      this._altHeld = !!event.altKey;
       const { x, y } = DV.ownPoint(event, this.win.document);
       const dx = x - drag.x;
       const dy = y - drag.y;

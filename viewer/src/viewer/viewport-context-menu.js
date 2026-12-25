@@ -236,6 +236,7 @@
   function paneAspectItem(s, name, id, label) {
     const link = s.link;
     if (!link || (link.paneCount || 0) < 2) return [];
+    if (link.slide && name !== "linkZoomPan") return []; // slides link their view only
     const aspect = (link.aspects || {})[name] || { all: false, pane: false };
     const usableHere = link.enabled && aspect.all && link.group != null;
     const text = !link.enabled ? t("{label} (Link is off)", { label }) : !aspect.all ? t("{label} (off for all panes)", { label })
@@ -243,9 +244,15 @@
     return [item(id, text, { icon: "link", checkable: true, checked: usableHere && aspect.pane, disabled: !usableHere, action: { paneAspect: name } })];
   }
 
+  // A slide pane: Reset slide alignment (two slides in step), usable while the slide is offset against one it links with.
+  function slideAlignmentItems(link) {
+    if (!link || !link.slide) return [];
+    return [item("link-slide-reset", t("Reset slide alignment"), { icon: "refresh", disabled: !link.slide.offset, action: { run: "slideResetAlignment" } })];
+  }
+
   // The pane's link group: A/B/C/not linked, then every pane together or one group per plane. Nothing for a
   // single pane. Choosing a group turns Link on. aspects (the link chip and the pane menu): this pane's linked
-  // W/L and zoom/pan too.
+  // W/L and zoom/pan too, and on a slide Reset slide alignment.
   function linkItems(state, { aspects = false } = {}) {
     const link = state && state.link;
     if (!link || (link.paneCount || 0) < 2) return [];
@@ -259,7 +266,7 @@
     ], aspects ? [
       ...paneAspectItem(state, "linkWindowLevel", "wl-linked", t("Linked W/L for this pane")),
       ...paneAspectItem(state, "linkZoomPan", "zoom-linked", t("Linked zoom/pan for this pane")),
-    ] : []]);
+    ] : [], aspects ? slideAlignmentItems(link) : []]);
   }
 
   // A list without leading, trailing or doubled separators (a builder's group filtered away).
@@ -743,9 +750,8 @@
     const registration = grid.paneLink && grid.paneLink.registration ? grid.paneLink.registration.menuState(controller) : null;
     const fusion = typeof DV.PaneFusion !== "undefined" && controller.selectedSeries ? DV.PaneFusion.menuState(grid, controller) : null;
     const fusionLayer = typeof DV.PaneFusion !== "undefined" && typeof DV.PaneFusion.layerMenuState === "function" ? DV.PaneFusion.layerMenuState(controller) : null;
-    // A slide is never in a link group: its menu offers no link-group choice (one would only set its next stack's group).
-    const slidePane = typeof controller._slideOwnsPane === "function" ? controller._slideOwnsPane() : !!(controller.slideViewport && controller.slideViewport.active);
-    const link = !slidePane && grid.paneLink && typeof grid.paneLink.linkState === "function" ? grid.paneLink.linkState(controller) : null;
+    // A slide pane has its link group too (it links with other slides: docs/viewer.md "Two slides in step").
+    const link = grid.paneLink && typeof grid.paneLink.linkState === "function" ? grid.paneLink.linkState(controller) : null;
     return {
       registration,
       fusion,
@@ -800,7 +806,7 @@
   const RUNS_FOR_PANE = new Set([
     "autoWindowLevel", "resetView", "maximize", "invert", "fit", "trueSize", "cine", "toggleVolumeRendering", "exitMpr",
     "mprResetPlane", "openMprPanel", "vrShading", "vrCropReset", "vrClip", "vrClipFlip", "slidePinLevel", "slideFocalPlane",
-    "slideOpticalPath",
+    "slideOpticalPath", "slideResetAlignment",
   ]);
   const CLICKS_FOR_IMAGE = new Set([CONTROLS.metadata, CONTROLS.saveImage, CONTROLS.saveImageDicom].map((c) => c.selector));
 
@@ -872,6 +878,8 @@
       if (controller.slideViewport) controller.slideViewport.setFocalPlane(action.index);
     } else if (action.run === "slideOpticalPath") {
       if (controller.slideViewport) controller.slideViewport.setOpticalPath(action.index);
+    } else if (action.run === "slideResetAlignment") {
+      if (grid.paneLink && typeof grid.paneLink.resetSlideAlignment === "function") grid.paneLink.resetSlideAlignment(controller);
     } else if (action.run === "resetView") {
       controller.resetView();
     } else if (action.run === "keyImage") {

@@ -34,7 +34,7 @@
  *   toolFallback(kind, mode, {monochrome})  the tool mode to switch to when `mode`'s control is hidden in the kind
  *
  * stack, mpr, 3d and document are today's toolbar, recorded by test/ui/toolbar-kinds.spec.js; slide and tiles are the
- * design's (docs/viewer.md): a slide has no scroll, MPR, crosshair, cine, histogram or link; tiles are a stack's tools
+ * design's (docs/viewer.md): a slide has no scroll, MPR, crosshair, cine or histogram (its link is another slide's view); tiles are a stack's tools
  * without MPR / 3D, crosshair, cine, histogram and the single-image saves. btn-tool-window-group is in the slide set
  * because it applies to a monochrome slide; on a colour slide it is hidden (controlAllowed with monochrome false).
  */
@@ -105,7 +105,7 @@
     ]),
     slide: new Set([
       ...GLOBAL, "btn-tool-window-group", "btn-tool-zoom-group", "btn-tool-pan", "btn-tool-measure-group", "btn-transform-select",
-      "btn-zoom-fit", "btn-zoom-native-100", "key-image", ...measure(SLIDE_MEASURE_TOOLS),
+      "btn-link-select", "btn-zoom-fit", "btn-zoom-native-100", "key-image", ...measure(SLIDE_MEASURE_TOOLS),
     ]),
     mpr: new Set([
       ...GLOBAL, "btn-tool-mpr-rotate", "btn-tool-window-group", "btn-tool-zoom-group", "btn-tool-pan", "btn-tool-measure-group",

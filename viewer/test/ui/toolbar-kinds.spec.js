@@ -92,7 +92,7 @@ test("switching the active pane between a slide and a CT swaps the toolbar both 
   await expect(page.locator("#btn-tool-pan")).toBeVisible();
   // only what applyToolbarKind hid is marked, and nothing outside the slide's set is shown
   const slideShown = await shownControls(page);
-  expect(slideShown.filter((id) => !["btn-nav-group", "btn-info-select", "btn-show-metadata", "btn-layout-select", "btn-protocol-select", "btn-tool-zoom-group", "btn-tool-pan", "btn-tool-measure-group", "btn-transform-select"].includes(id))).toEqual([]);
+  expect(slideShown.filter((id) => !["btn-nav-group", "btn-info-select", "btn-show-metadata", "btn-layout-select", "btn-protocol-select", "btn-tool-zoom-group", "btn-tool-pan", "btn-tool-measure-group", "btn-transform-select", "btn-link-select"].includes(id))).toEqual([]);
   await page.evaluate(() => DV.viewportGrid.setActiveIndex(1)); // the CT stack
   await expect(page.locator("#btn-tool-scroll")).toBeVisible();
   await expect(page.locator("#btn-tool-window-group")).toBeVisible();
@@ -100,7 +100,7 @@ test("switching the active pane between a slide and a CT swaps the toolbar both 
   expect(await page.evaluate(() => document.querySelectorAll("#patient-info-bar [data-kind-hidden]").length)).toBe(0);
   await page.evaluate(() => DV.viewportGrid.setActiveIndex(0)); // back to the slide
   await expect(page.locator("#btn-tool-scroll")).toBeHidden();
-  await expect(page.locator("#btn-link-select")).toBeHidden();
+  await expect(page.locator("#btn-link-select")).toBeVisible(); // a slide links with other slides (slide-link.spec.js)
   // the measure panel offers a slide's tools only, and so does the context menu
   const measure = await page.evaluate(() => [...document.querySelectorAll("[data-measure-tool]")].filter((b) => b.style.display !== "none").map((b) => b.getAttribute("data-measure-tool")));
   expect(measure.sort()).toEqual(["angle", "ellipse", "freehand", "length", "rect"]);
@@ -122,7 +122,7 @@ test("a hidden tool's shortcut does nothing on a slide", async ({ page }) => {
     window.__presetCalls = 0;
     const original = c.selectWindowLevelPreset.bind(c);
     c.selectWindowLevelPreset = (...args) => { window.__presetCalls += 1; return original(...args); };
-    // L goes through setPaneLinkGroup: count its calls too (its one-pane guard would leave the group null anyway).
+    // L goes through setPaneLinkGroup: count its calls too (its one-pane guard leaves the group as it is).
     window.__linkCalls = 0;
     const link = DV.viewportGrid.setPaneLinkGroup.bind(DV.viewportGrid);
     DV.viewportGrid.setPaneLinkGroup = (...args) => { window.__linkCalls += 1; return link(...args); };
@@ -134,9 +134,9 @@ test("a hidden tool's shortcut does nothing on a slide", async ({ page }) => {
   await page.keyboard.press("a"); // auto window: the same
   expect(await page.evaluate(() => DV.viewportGrid.activeController.viewerToolMode)).toBe(before);
   expect(await page.evaluate(() => window.__presetCalls)).toBe(0);
-  await page.keyboard.press("l"); // a slide is never in a link group
-  expect(await page.evaluate(() => DV.viewportGrid.paneLink.groupOf(DV.viewportGrid.activeController))).toBe(null);
-  expect(await page.evaluate(() => window.__linkCalls)).toBe(0);
+  await page.keyboard.press("l"); // a slide has a link group (with one pane, nothing to link with: it stays A)
+  expect(await page.evaluate(() => DV.viewportGrid.paneLink.groupOf(DV.viewportGrid.activeController))).toBe("A");
+  expect(await page.evaluate(() => window.__linkCalls)).toBe(1);
   await page.keyboard.press("z"); // a slide tool still works
   expect(await page.evaluate(() => DV.viewportGrid.activeController.viewerToolMode)).toBe("zoom");
   await page.keyboard.press("m");
@@ -213,10 +213,14 @@ test("fit and 1:1 zoom a slide through its viewport", async ({ page }) => {
   expect(await scale()).toBeCloseTo(fit, 6);
 });
 
-test("a slide pane's menu offers no link group, also in a layout of two panes", async ({ page }) => {
+test("a slide pane's menu offers its link group, with Reset slide alignment, also beside a CT", async ({ page }) => {
   test.setTimeout(120000);
   await openKind(page, "slide", { panes: 2 });
-  const ids = (index) => page.evaluate((i) => DV.ViewportContextMenu.buildItems(DV.ViewportContextMenu.readState({ grid: DV.viewportGrid, controller: DV.viewportGrid.controllers[i] })).map((item) => item.id), index);
-  expect(await ids(0)).not.toContain("link");
-  expect(await ids(1)).toContain("link"); // the CT stack beside it
+  const items = (index) => page.evaluate((i) => DV.ViewportContextMenu.buildItems(DV.ViewportContextMenu.readState({ grid: DV.viewportGrid, controller: DV.viewportGrid.controllers[i] })), index);
+  const slideLink = (await items(0)).find((item) => item.id === "link");
+  expect(slideLink).toBeTruthy();
+  expect(slideLink.items.map((item) => item.id)).toContain("link-slide-reset");
+  expect(slideLink.items.map((item) => item.id)).not.toContain("wl-linked"); // a slide links its view only
+  const ctLink = (await items(1)).find((item) => item.id === "link"); // the CT stack beside it
+  expect(ctLink.items.map((item) => item.id)).not.toContain("link-slide-reset");
 });

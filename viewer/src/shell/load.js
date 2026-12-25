@@ -27,6 +27,7 @@ const SCRIPTS = [
   "../viewer/gpu-volume-renderer.js",
   "../viewer/tile-layer.js",
   "../viewer/slide-model.js",
+  "../viewer/slide-link.js",
   "../viewer/slide-viewport.js",
   "../viewer/slide-hud.js",
   "../viewer/tile-grid.js",
