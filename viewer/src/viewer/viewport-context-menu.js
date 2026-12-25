@@ -772,6 +772,7 @@
     const registration = grid.paneLink && grid.paneLink.registration ? grid.paneLink.registration.menuState(controller) : null;
     const fusion = typeof DV.PaneFusion !== "undefined" && controller.selectedSeries ? DV.PaneFusion.menuState(grid, controller) : null;
     const fusionLayer = typeof DV.PaneFusion !== "undefined" && typeof DV.PaneFusion.layerMenuState === "function" ? DV.PaneFusion.layerMenuState(controller) : null;
+    const slidePane = typeof controller._slideOwnsPane === "function" ? controller._slideOwnsPane() : !!(controller.slideViewport && controller.slideViewport.active);
     // A slide pane has its link group too (it links with other slides: docs/viewer.md "Two slides in step").
     const link = grid.paneLink && typeof grid.paneLink.linkState === "function" ? grid.paneLink.linkState(controller) : null;
     return {
