@@ -5,7 +5,7 @@ const { test, expect } = require("./fixtures");
 const { openFolder, openFiles } = require("./write-helpers");
 
 // Vendor whole slide files opened as they are in the local viewer (src/core/index/slide-file.js): a synthetic
-// Aperio-style .svs of JPEG tiles (test/slide-tiff.mjs) opens in the slide pane, its tiles are read from the file in the
+// Aperio-style .svs of JPEG tiles (test/slide-tiff.mjs) opens in the slide pane (and an NDPI, whose levels are cut into tiles), its tiles are read from the file in the
 // decode workers and drawn, and zooming in changes the level. A TIFF picture next to it is listed as not opened.
 // Debug hooks: viewportGrid.activeController.slideViewport, window.__dvSource.
 
@@ -30,6 +30,8 @@ test.beforeAll(async () => {
   write("mixed/a.svs", svs);
   write("mixed/b.tiff", T.syntheticSvs({ width: 512, height: 384, tile: 128 }));
   for (const f of F.syntheticSlide(wasm, { columns: 512, rows: 256, tile: 256, levels: [1] })) write(path.join("mixed", f.name), f.bytes);
+  // A Hamamatsu NDPI: each level one JPEG with restart markers, cut into tiles in the workers.
+  write("ndpi/CASE-2/scan.ndpi", T.syntheticNdpi(wasm));
 });
 
 test.afterAll(() => {
@@ -93,4 +95,17 @@ test("several slide files are several series of one study; a DICOM slide beside 
   // a.svs and b.tiff: one series each, their thumbnails drawn from the smallest level.
   for (const name of ["a.svs", "b.tiff"]) await expect(page.locator(".thumb-item .thumb-title", { hasText: name })).toBeVisible({ timeout: 30000 });
   await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+});
+
+test("an .ndpi opens in the slide pane, its tiles cut from each level's JPEG and drawn with the file's pixels", async ({ page }) => {
+  await openFolder(page, folder("ndpi"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  expect((await sv(page)).levels).toBe(2);
+  await expect.poll(async () => { const c = await centre(page); return near(c.got, svsPixel(c.x, c.y)); }, { timeout: 15000 }).toBe(true);
+  const box = await page.locator(".viewport-pane.active .viewport-area").boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  for (let i = 0; i < 20; i++) await page.mouse.wheel(0, -300);
+  await expect.poll(async () => (await sv(page)).level).toBe(0);
+  await expect.poll(async () => { const c = await centre(page); return near(c.got, svsPixel(c.x, c.y)); }, { timeout: 15000 }).toBe(true);
+  await expect(page.locator("#local-files-status")).not.toContainText("unreadable");
 });

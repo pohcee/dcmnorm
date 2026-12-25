@@ -1,7 +1,7 @@
 # dcmnorm-viewer
 
 A DICOM viewer for the browser, on [dcmnorm](https://github.com/pohcee/dcmnorm) compiled to WebAssembly. It shows 2D
-series, MPR and 3D, fusion, slides (DICOM, or the scanners' own SVS, TIFF, OME-TIFF, SCN and BIF files), videos and PDFs,
+series, MPR and 3D, fusion, slides (DICOM, or the scanners' own SVS, NDPI, TIFF, OME-TIFF, SCN and BIF files), videos and PDFs,
 with measurements, hanging protocols and saving as DICOM. Files are
 read and decoded in the page's own workers; the viewer itself sends nothing anywhere: what is saved goes to the `sink` you
 give it, or to the person's own disk.

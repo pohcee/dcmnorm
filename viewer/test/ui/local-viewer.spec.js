@@ -120,7 +120,7 @@ test.describe("local viewer", () => {
   test("start screen: the copy, the pickers and Not for diagnostic use; nothing loads from elsewhere", async ({ page, context }) => {
     const requests = await openLocal(page, context);
     await expect(page.locator("#local-start h1")).toHaveText("Open a study");
-    await expect(page.locator("#local-start")).toContainText("DICOM files, folders, patient discs and whole slide files (SVS, TIFF, OME-TIFF and others) open right here in your browser.");
+    await expect(page.locator("#local-start")).toContainText("DICOM files, folders, patient discs and whole slide files (SVS, NDPI, TIFF, OME-TIFF and others) open right here in your browser.");
     await expect(page.locator("#local-btn-folder")).toHaveText(/Open folder or disc\.\.\./);
     await expect(page.locator("#local-btn-files")).toHaveText(/Open files\.\.\./);
     await expect(page.locator("#local-drop")).toHaveText("Or drop files here");

@@ -2,7 +2,7 @@
 
 The dcmnorm Viewer is a DICOM viewer that runs entirely in the browser on
 [dcmnorm-wasm](../bindings/wasm). You open a folder, some files or a `.zip`/`.tgz` of a study, or whole slide files of
-the scanners' own formats (Aperio SVS, TIFF, OME-TIFF, Philips TIFF, Leica SCN, Ventana BIF: see
+the scanners' own formats (Aperio SVS, Hamamatsu NDPI, TIFF, OME-TIFF, Philips TIFF, Leica SCN, Ventana BIF: see
 [Vendor slide files](#vendor-slide-files)). The files are read and
 decoded in the page's own workers. Nothing is uploaded. (In a page of someone else's that has the viewer built in, the
 studies may come from that page's own storage, and what you save may go to it: see [Embedding](#embedding-the-host-api).)
@@ -2221,7 +2221,7 @@ A slide is never in a link group, and tile mode is not offered on one.
 ### Vendor slide files
 
 The local viewer opens the scanners' own whole slide files as they are, without converting them to DICOM first: Aperio
-SVS, tiled (pyramidal) TIFF, OME-TIFF, Philips TIFF, Leica SCN and Ventana BIF (whatever dcmnorm-wasm's `isSlideFile` /
+SVS, tiled (pyramidal) TIFF, OME-TIFF, Philips TIFF, Leica SCN, Ventana BIF and Hamamatsu NDPI (whatever dcmnorm-wasm's `isSlideFile` /
 `slideOpen` read; `dcmnorm wsi convert` makes DICOM of them, [cli.md](cli.md)). The file chooser offers `.svs`, `.tif`,
 `.tiff`, `.scn`, `.bif` and `.ndpi`. They open in the same
 slide viewport as a DICOM slide, with the same levels, overlay, label button, measurements and limits.
@@ -2230,7 +2230,8 @@ slide viewport as a DICOM slide, with the same levels, overlay, label button, me
   DICOM. A file that dcmnorm-wasm takes for a slide becomes one series of the viewer's own: one VL Whole Slide
   Microscopy instance (modality SM) for each pyramid level and for the label, the overview (macro) image and the
   thumbnail. Its layout (levels, tile grid, pixel spacing, objective power) is the file's own, read once with the
-  directories when the files are opened (`src/core/index/slide-file.js`).
+  directories when the files are opened (`src/core/index/slide-file.js`). An NDPI is known by its `.ndpi` name from the
+  file's first bytes (its directories are further in), then by its directories when it is opened.
 - **Who and what.** The files say nothing about a patient: every vendor slide opened is of one patient without a name or
   an ID ("(no name)" in the patient chooser). The slides of one folder are one study, named after the folder, dated by
   the scan's date when the file has it; each file is one series, named after the file. Several files are several series;
@@ -2240,13 +2241,16 @@ slide viewport as a DICOM slide, with the same levels, overlay, label button, me
 - **Tiles** are read from the file in the decode workers, one at a time, when the view needs them: each worker keeps the
   file's directories open (`slideOpen`, at most 4 files) and reads a tile's bytes (`readTile`), which are decoded as a
   DICOM frame of that transfer syntax would be (JPEG by the browser where it can, JPEG 2000 and the rest by
-  dcmnorm-wasm). A file of several GB is never read whole.
+  dcmnorm-wasm). A file of several GB is never read whole. An NDPI level is one large JPEG: a tile is cut from it at
+  its restart markers (about 512 × 512, a complete JPEG of its own, nothing recompressed); the worker reads the
+  level's restart marker positions once (from the file's tags, or by reading the level's JPEG through when they are
+  missing). A small level without restart markers is decoded whole once and served as raw tiles.
 - **The label** is read only when its button is pressed, as on a DICOM slide; the series' thumbnail is the thumbnail
   image or the smallest level, never the label or the overview.
 - **Not a slide.** A TIFF that isn't one (a picture of one strip, no tiles) is listed as not opened, "a TIFF picture, not a
   slide" (reason `not_a_slide`); a slide file that can't be read (cut short, damaged) is "a slide file that could not be
-  read" (`slide_unreadable`); a format dcmnorm recognises but doesn't read yet (Hamamatsu NDPI, MIRAX, Zeiss CZI, by
-  their names) is "a slide format that can't be read yet" (`slide_unsupported`). The rest opens.
+  read" (`slide_unreadable`); a format dcmnorm recognises but doesn't read yet (3DHISTECH MIRAX, Zeiss CZI, Hamamatsu
+  VMS/VMU, by their names) is "a slide format that can't be read yet" (`slide_unsupported`). The rest opens.
 
 ## Tile mode
 

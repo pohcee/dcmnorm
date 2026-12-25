@@ -66,16 +66,16 @@ async function openOne(files, opts) {
 
 const seriesOf = async (source, studyUid) => (await source.wsRequest("studies.metadata", { studyInstanceUID: studyUid })).metadata.series;
 
-test("isSlideFile and the header pass: a vendor slide is one SM series of levels and a label; a TIFF picture and an NDPI are listed with why", async () => {
+test("isSlideFile and the header pass: a vendor slide is one SM series of levels and a label; a TIFF picture and a MIRAX file are listed with why", async () => {
   const svs = T.syntheticSvs();
-  const { source, ready } = await openOne([["CASE/slide-a.svs", svs], ["CASE/photo.tif", T.plainTiff()], ["CASE/notes.txt", new TextEncoder().encode("hello")], ["CASE/scan.ndpi", T.plainTiff()]]);
+  const { source, ready } = await openOne([["CASE/slide-a.svs", svs], ["CASE/photo.tif", T.plainTiff()], ["CASE/notes.txt", new TextEncoder().encode("hello")], ["CASE/scan.mrxs", T.plainTiff()]]);
   assert.equal(ready.patients.length, 1);
   assert.equal(ready.patients[0].name, "");
   const [study] = ready.patients[0].studies;
   assert.equal(study.description, "CASE");
   assert.deepEqual(study.modalities, ["SM"]);
   assert.equal(study.date, "20261201");
-  assert.deepEqual(ready.unreadable, [{ path: "CASE/photo.tif", reason: "not_a_slide" }, { path: "CASE/scan.ndpi", reason: "slide_unsupported" }]);
+  assert.deepEqual(ready.unreadable, [{ path: "CASE/photo.tif", reason: "not_a_slide" }, { path: "CASE/scan.mrxs", reason: "slide_unsupported" }]);
   assert.deepEqual(ready.skipped.byKind, { other: 1 });
   const [series] = await seriesOf(source, study.studyUid);
   assert.equal(series.SeriesDescription, "slide-a.svs");
@@ -225,4 +225,57 @@ test("a slide of JPEG tiles: each tile is the file's JPEG, decoded as a JPEG fra
   const got = F.tileColour(tile);
   for (let c = 0; c < 3; c++) assert.ok(Math.abs(got[c] - want[c]) <= 6, `channel ${c}: ${got} vs ${want}`);
   source.close();
+});
+
+test("a Hamamatsu NDPI opens: each level's one JPEG is cut into tiles at its restart markers, read one tile at a time", async () => {
+  const ndpi = T.syntheticNdpi(wasm);
+  const head = ndpi.subarray(0, 512);
+  assert.equal(wasm.isSlideFile(head, "scan.ndpi"), "hamamatsu-ndpi");
+  const reads = [];
+  const log = [];
+  const { source, ready } = await openOne([["CASE/scan.ndpi", ndpi]], { reads, log });
+  assert.deepEqual(ready.unreadable, []);
+  const studyUid = ready.patients[0].studies[0].studyUid;
+  const [series] = await seriesOf(source, studyUid);
+  assert.equal(series.SeriesDescription, "scan.ndpi");
+  const { layout } = await source.wsRequest("studies.wsiLayout", { studyInstanceUID: studyUid, seriesInstanceUID: series.SeriesInstanceUID });
+  assert.equal(layout.vendor.format, "hamamatsu-ndpi");
+  assert.deepEqual(layout.levels.map((l) => l.level.totalColumns), [1024, 512]);
+  assert.deepEqual(layout.extras.map((e) => e.kind), ["OVERVIEW"]);
+  const base = layout.levels[0];
+  assert.equal(base.level.transferSyntaxUid, "1.2.840.10008.1.2.4.50");
+  assert.deepEqual([base.level.tileColumns, base.level.tileRows], [512, 512]);
+  assert.deepEqual([base.tiles.tilesAcross, base.tiles.tilesDown], [2, 1]);
+  reads.length = 0;
+  // Frame 1 of the base: column 1 (x 512..1023); its top left pixel.
+  const tile = await source.wsRequest("studies.wsiTile", { studyInstanceUID: studyUid, sopInstanceUID: base.level.sopInstanceUid, frameIndex: 1 });
+  assert.equal(tile.texture.width, 512);
+  assert.equal(tile.texture.height, 512);
+  const want = T.svsPixel(0, 512, 0);
+  const got = F.tileColour(tile);
+  for (let c = 0; c < 3; c++) assert.ok(Math.abs(got[c] - want[c]) <= 8, `channel ${c}: ${got} vs ${want}`);
+  // The base level's interval starts are in its McuStarts: of its JPEG (at 12, up to its EOI: entropy-coded data has no
+  // FF D9) only the tile's intervals are read, one run of 4 per MCU row (32 rows of 16), never the whole level.
+  const baseEnd = ndpi.findIndex((b, i) => i > 12 && b === 0xd9 && ndpi[i - 1] === 0xff) + 1;
+  // (the 2-byte reads: the worker's open checks the recorded starts against their restart markers)
+  const inBase = reads.filter((r) => r.offset > 12 && r.offset + r.length <= baseEnd && r.length > 2);
+  assert.equal(inBase.length, 32);
+  const read = inBase.reduce((n, r) => n + r.length, 0);
+  assert.ok(read < 0.6 * (baseEnd - 12), `${read} of the level's ${baseEnd - 12} bytes read`);
+  const coarse = await source.wsRequest("studies.wsiTile", { studyInstanceUID: studyUid, sopInstanceUID: layout.levels[1].level.sopInstanceUid, frameIndex: 0 });
+  const wantCoarse = T.svsPixel(1, 0, 0);
+  const gotCoarse = F.tileColour(coarse);
+  for (let c = 0; c < 3; c++) assert.ok(Math.abs(gotCoarse[c] - wantCoarse[c]) <= 8, `channel ${c}: ${gotCoarse} vs ${wantCoarse}`);
+  assert.equal(log.filter((j) => j.op === "slideFrame").length, 2);
+  source.close();
+});
+
+test("an NDPI's level JPEG written here is one JPEG with restart markers that decodes to its pixels", () => {
+  const { jpeg, starts } = T.restartJpegOf(wasm, 256, 32, 128, (x, y) => T.svsPixel(0, x, y));
+  assert.equal(starts.length, 4, "2 intervals across, 2 MCU rows of 16 (4:2:0)");
+  for (const at of starts.slice(1)) assert.ok(jpeg[at - 2] === 0xff && jpeg[at - 1] >= 0xd0 && jpeg[at - 1] <= 0xd7);
+  assert.deepEqual([...jpeg.subarray(0, 2)], [0xff, 0xd8]);
+  let restarts = 0;
+  for (let i = 0; i + 1 < jpeg.length; i++) if (jpeg[i] === 0xff && jpeg[i + 1] >= 0xd0 && jpeg[i + 1] <= 0xd7) restarts++;
+  assert.equal(restarts, 3);
 });

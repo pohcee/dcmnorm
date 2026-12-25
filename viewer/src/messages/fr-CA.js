@@ -37,7 +37,7 @@ globalThis.DVI18n.add("fr-CA", {
   "Open...": "Ouvrir...",
   "Close these files and open others": "Fermer ces fichiers et en ouvrir d'autres",
   "Open a study": "Ouvrir un examen",
-  "DICOM files, folders, patient discs and whole slide files (SVS, TIFF, OME-TIFF and others) open right here in your browser.": "Les fichiers DICOM, les dossiers, les disques du patient et les fichiers de lames entières (SVS, TIFF, OME-TIFF et autres) s'ouvrent ici même, dans votre navigateur.",
+  "DICOM files, folders, patient discs and whole slide files (SVS, NDPI, TIFF, OME-TIFF and others) open right here in your browser.": "Les fichiers DICOM, les dossiers, les disques du patient et les fichiers de lames entières (SVS, NDPI, TIFF, OME-TIFF et autres) s'ouvrent ici même, dans votre navigateur.",
   "Open folder or disc...": "Ouvrir un dossier ou un disque...",
   "Open files...": "Ouvrir des fichiers...",
   "Or drop files here": "Ou déposez les fichiers ici",

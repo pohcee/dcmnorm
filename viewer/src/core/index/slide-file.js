@@ -1,4 +1,4 @@
-// Vendor whole slide files (Aperio SVS, tiled TIFF, OME-TIFF, Philips TIFF, Leica SCN, Ventana BIF: what the workers'
+// Vendor whole slide files (Aperio SVS, tiled TIFF, OME-TIFF, Philips TIFF, Leica SCN, Ventana BIF, Hamamatsu NDPI: what the workers'
 // dcmnorm-wasm reads, isSlideFile / slideOpen) opened as they are, without a DICOM copy. One file becomes one
 // series of VL Whole Slide Microscopy instances that are the viewer's own (modality SM): one per pyramid level, one per
 // label, overview or thumbnail. Their flat metadata is what a converted file's header would say about the image, so the
@@ -22,8 +22,9 @@ export const NATIVE_LE = "1.2.840.10008.1.2.1";
 // File names a vendor slide is opened under: the file chooser's list (detection is by content, isSlideFile).
 export const SLIDE_EXTENSIONS = Object.freeze([".svs", ".tif", ".tiff", ".ome.tif", ".ome.tiff", ".scn", ".bif", ".ndpi"]);
 
-// Slide formats dcmnorm recognises by their names but doesn't read (Hamamatsu NDPI, MIRAX, Zeiss CZI, Olympus VSI).
-const UNSUPPORTED_SLIDE_RE = /\.(ndpi|mrxs|czi|vms|vmu)$/i;
+// Slide formats known by their names that dcmnorm doesn't read (3DHISTECH MIRAX, Zeiss CZI, Hamamatsu VMS/VMU). An NDPI
+// is read (isSlideFile knows it from its first bytes only by its .ndpi name).
+const UNSUPPORTED_SLIDE_RE = /\.(mrxs|czi|vms|vmu)$/i;
 
 // ---- UIDs -----------------------------------------------------------------------------------------------------------
 
@@ -147,8 +148,8 @@ export function slideInstances(layout, file) {
 /**
  * The header pass's result for a file that dcmnorm-wasm reads as a slide (isSlideFile), or null when it says it is none:
  * {id, path, kind: "slide", size, format, layout (slideSeriesLayout's), instances: [{facts, metadata, slide}]}, or
- * {kind: "unreadable", reason: "not_a_slide" (a TIFF that is no slide) | "slide_unreadable" | "slide_unsupported" (NDPI,
- * MIRAX, CZI: by the file's name)}.
+ * {kind: "unreadable", reason: "not_a_slide" (a TIFF that is no slide) | "slide_unreadable" | "slide_unsupported" (MIRAX,
+ * CZI, VMS: by the file's name)}.
  * `source`: {size, read(offset, length)}; `head`: the file's first bytes (>= 132 of them when it has them).
  */
 export function readSlideHeader(item, env, source, head) {
