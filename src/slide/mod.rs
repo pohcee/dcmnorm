@@ -646,6 +646,12 @@ pub(crate) fn pixel_format_of(
 ) -> Result<SlidePixelFormat, SlideError> {
     let compression = image.compression;
     let spp = image.samples_per_pixel;
+    if image.planar_separate && !is_raw_compression(compression) {
+        // a tile is then a block per sample plane, which only the raw path assembles
+        return Err(SlideError::Unsupported(
+            "compressed tiles stored one sample plane at a time (PlanarConfiguration 2)".into(),
+        ));
+    }
     if is_jpeg_compression(compression) {
         let sample = first_block(source, image)?;
         let stream = codec::merge_jpeg_tables(image.jpeg_tables.as_deref(), &sample);
@@ -705,6 +711,10 @@ pub(crate) fn pixel_format_of(
         }
         if image.sample_format == 3 {
             return Err(SlideError::Unsupported("floating point samples".into()));
+        }
+        if image.sample_format == 2 {
+            // VL Whole Slide Microscopy pixels are unsigned
+            return Err(SlideError::Unsupported("signed integer samples".into()));
         }
         if image.predictor != 1 && image.predictor != 2 {
             return Err(SlideError::Unsupported(format!(

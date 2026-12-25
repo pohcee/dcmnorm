@@ -217,7 +217,9 @@ pub fn unescape(text: &str) -> String {
     while let Some(amp) = rest.find('&') {
         out.push_str(&rest[..amp]);
         rest = &rest[amp..];
-        let Some(semi) = rest.find(';').filter(|&i| i <= 10) else {
+        // an entity is short: look no further than that (a long run of '&' stays linear)
+        let window = &rest.as_bytes()[..rest.len().min(11)];
+        let Some(semi) = window.iter().position(|&b| b == b';') else {
             out.push('&');
             rest = &rest[1..];
             continue;

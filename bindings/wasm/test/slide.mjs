@@ -6,7 +6,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { webcrypto } from "node:crypto";
 import init, * as wasm from "../pkg/dcmnorm_wasm.js";
+
+// Node 18 has no global Web Crypto without a flag; new UIDs come from crypto.getRandomValues.
+if (!globalThis.crypto) globalThis.crypto = webcrypto;
 
 const here = dirname(fileURLToPath(import.meta.url));
 await init({ module_or_path: readFileSync(join(here, "..", "pkg", "dcmnorm_wasm_bg.wasm")) });

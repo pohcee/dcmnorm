@@ -210,11 +210,16 @@ pub(crate) fn open(source: Box<dyn SlideSource>, name: &str) -> Result<Slide, Sl
                 && image.tile_width == images[0].tile_width
                 && image.tile_height == images[0].tile_height
                 && image.compression == images[0].compression
+                && image.samples_per_pixel == images[0].samples_per_pixel
+                && image.bits_per_sample == images[0].bits_per_sample
+                && image.sample_format == images[0].sample_format
+                && image.photometric == images[0].photometric
+                && image.planar_separate == images[0].planar_separate
         });
         if !consistent {
             parts.skipped.push((
                 ifd,
-                "its optical paths differ in size, tiling or compression".into(),
+                "its optical paths differ in size, tiling, compression or sample format".into(),
             ));
             continue;
         }

@@ -627,7 +627,9 @@ tile, not one level.
 - `--attrs` (a JSON file or inline JSON object: keyword, tag `"00100020"` or a path such as
   `"SpecimenDescriptionSequence[0].SpecimenIdentifier"` to a value) sets attributes on every
   instance, after the defaults: patient and study identity, accession number, the container and
-  specimen identifiers and so on. SOP Class and SOP Instance UIDs can't be set.
+  specimen identifiers and so on. SOP Class and SOP Instance UIDs, File Meta Information and the
+  attributes that describe the pixel data (Rows, Columns, Samples per Pixel, Photometric
+  Interpretation, bits, Number of Frames, Total Pixel Matrix size) can't be set, by any spelling.
 - `--no-extras` leaves out the label, overview and thumbnail (the label often shows identifying
   text).
 
@@ -641,7 +643,8 @@ Not supported, or only in part:
 - 3DHISTECH MRXS and Zeiss CZI (not read).
 - Hamamatsu NDPI: only focal plane 0 (the other planes are listed as left out); the older
   Hamamatsu VMS/VMU formats are not read.
-- Old-style JPEG (compression 6), floating-point samples and WebP, JPEG XL or Zstandard tiles.
+- Old-style JPEG (compression 6), floating-point or signed samples, compressed tiles stored one
+  sample plane at a time, and WebP, JPEG XL or Zstandard tiles.
 - Ventana BIF: tile overlaps (`TileJointInfo`) are ignored, so tiles sit on the plain grid. The
   `Label Image` / `Label_Image` directory is a photograph of the whole slide, so it becomes the
   overview; `Thumbnail` the thumbnail.

@@ -113,6 +113,39 @@ impl<'a> SlideConvertOptions<'a> {
 
 /// Parses caller attributes from JSON: an object of keyword (or tag, or path) to a string,
 /// number, boolean, null (empty) or an array of those (several values).
+/// Attributes the converter writes itself and a caller's attributes can't replace, by whatever
+/// spelling (keyword, `(gggg,eeee)`, `ggggeeee`): the SOP identifiers (and their File Meta
+/// Information counterparts) and what describes the pixel data streamed after the header.
+pub(crate) fn is_protected_attribute(key: &str) -> bool {
+    use dcmnorm_dictionary::tags;
+    let key = key.trim();
+    if key.contains(['.', '[']) {
+        return false; // a path into a sequence
+    }
+    let Ok(tag) = crate::dicom_io::parse_tag_key(key) else {
+        return false;
+    };
+    tag.group() == 0x0002
+        || [
+            tags::SOP_CLASS_UID,
+            tags::SOP_INSTANCE_UID,
+            tags::ROWS,
+            tags::COLUMNS,
+            tags::SAMPLES_PER_PIXEL,
+            tags::PHOTOMETRIC_INTERPRETATION,
+            tags::PLANAR_CONFIGURATION,
+            tags::BITS_ALLOCATED,
+            tags::BITS_STORED,
+            tags::HIGH_BIT,
+            tags::PIXEL_REPRESENTATION,
+            tags::NUMBER_OF_FRAMES,
+            tags::TOTAL_PIXEL_MATRIX_COLUMNS,
+            tags::TOTAL_PIXEL_MATRIX_ROWS,
+            tags::PIXEL_DATA,
+        ]
+        .contains(&tag)
+}
+
 pub fn attributes_from_json(text: &str) -> Result<Vec<(String, String)>, SlideError> {
     if text.trim().is_empty() {
         return Ok(Vec::new());
@@ -215,13 +248,7 @@ pub fn convert_slide(
             .or_else(system_now),
         attributes: attrs
             .iter()
-            .filter(|(key, _)| {
-                let key = key.trim();
-                !matches!(
-                    key,
-                    "SOPInstanceUID" | "SOPClassUID" | "(0008,0018)" | "(0008,0016)"
-                )
-            })
+            .filter(|(key, _)| !is_protected_attribute(key))
             .cloned()
             .collect(),
     };
@@ -1349,8 +1376,17 @@ impl SlideSink for DirectorySink {
             n += 1;
         }
         let path = self.directory.join(&name);
-        let temporary = self.directory.join(format!(".{name}.partial"));
-        let file = std::fs::File::create(&temporary)?;
+        // unique to this sink and created only if absent: two conversions into one directory
+        // can't write into each other's file
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let unique = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let temporary = self
+            .directory
+            .join(format!(".{name}.{}-{unique}.partial", std::process::id()));
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
         self.current = Some((std::io::BufWriter::new(file), temporary, path));
         Ok(())
     }

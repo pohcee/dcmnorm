@@ -1593,3 +1593,37 @@ fn corrupted_ndpi_files_never_panic() {
     }
     assert!(opened > 50, "only {opened} corrupted files opened");
 }
+
+#[test]
+fn caller_attributes_cannot_replace_identifiers_or_pixel_geometry() {
+    for key in [
+        "SOPInstanceUID",
+        "(0008,0018)",
+        "00080018",
+        "0008,0016",
+        "MediaStorageSOPInstanceUID",
+        "(0002,0010)",
+        "Rows",
+        "(0028,0011)",
+        "NumberOfFrames",
+        "TotalPixelMatrixColumns",
+    ] {
+        assert!(super::convert::is_protected_attribute(key), "{key}");
+    }
+    for key in [
+        "PatientID",
+        "(0010,0020)",
+        "SpecimenDescriptionSequence[0].SpecimenIdentifier",
+        "ContainerIdentifier",
+    ] {
+        assert!(!super::convert::is_protected_attribute(key), "{key}");
+    }
+}
+
+#[test]
+fn xml_entities_after_a_long_run_of_ampersands() {
+    let text = format!("{}&amp;x", "&".repeat(100_000));
+    let out = super::xml::unescape(&text);
+    assert!(out.ends_with("&x"));
+    assert_eq!(out.len(), 100_000 + 2);
+}
