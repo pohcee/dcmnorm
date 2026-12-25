@@ -1679,6 +1679,90 @@ fn describe_wsi_layout(py: Python<'_>, file_paths: Vec<String>) -> PyResult<PyOb
     Ok(py.import("json")?.call_method1("loads", (json,))?.unbind())
 }
 
+/// The layout of a vendor slide file (Aperio SVS, tiled pyramidal TIFF, OME-TIFF, Philips TIFF,
+/// Leica SCN, Ventana BIF) as a dict: `describe_wsi_layout`'s shape plus `"vendor"` (format,
+/// scanner, mppX/mppY, objectivePower, properties). Reads the file's directories only.
+#[pyfunction]
+fn describe_slide_file(py: Python<'_>, path: String) -> PyResult<PyObject> {
+    let json = py.allow_threads(|| {
+        guarded(|| {
+            let slide = ::dcmnorm::slide::open_slide_file(&path).map_err(to_py_err)?;
+            Ok(::dcmnorm::slide::slide_layout_json(&slide).to_string())
+        })
+    })?;
+    Ok(py.import("json")?.call_method1("loads", (json,))?.unbind())
+}
+
+/// Converts a vendor slide file to DICOM VL Whole Slide Microscopy Image files in `output_dir`
+/// (level-0.dcm ..., label.dcm, overview.dcm, thumbnail.dcm), copying JPEG / JPEG 2000 tiles
+/// without recompressing them. `attrs` is a dict (or JSON text) of DICOM attributes for every
+/// instance (keyword, tag or path to value); `raw_encoding` is "native" (default), "jpeg2000" or
+/// "htj2k" for tiles stored uncompressed / LZW / deflate. Returns
+/// `{"format", "instances": [{"path", "sopInstanceUid", "kind", ...}]}`.
+#[pyfunction]
+#[pyo3(signature = (path, output_dir, attrs=None, raw_encoding=None, include_extras=true))]
+fn convert_slide_file(
+    py: Python<'_>,
+    path: String,
+    output_dir: String,
+    attrs: Option<&Bound<'_, PyAny>>,
+    raw_encoding: Option<String>,
+    include_extras: bool,
+) -> PyResult<PyObject> {
+    let json_module = py.import("json")?;
+    let attrs_json: Option<String> = match attrs {
+        None => None,
+        Some(value) if value.is_instance_of::<pyo3::types::PyString>() => Some(value.extract()?),
+        Some(value) => Some(json_module.call_method1("dumps", (value,))?.extract()?),
+    };
+    let json = py.allow_threads(|| {
+        guarded(|| {
+            use ::dcmnorm::slide::{
+                convert::attributes_from_json, convert_slide, open_slide_file, DirectorySink,
+                RawTileEncoding, SlideConvertOptions,
+            };
+            let encoding = match raw_encoding.as_deref() {
+                None => RawTileEncoding::Native,
+                Some(text) => RawTileEncoding::parse(text).ok_or_else(|| {
+                    DcmnormError::new_err(format!(
+                        "raw_encoding {text:?}: expected native, jpeg2000 or htj2k"
+                    ))
+                })?,
+            };
+            let slide = open_slide_file(&path).map_err(to_py_err)?;
+            let mut sink = DirectorySink::new(&output_dir).map_err(to_py_err)?;
+            let new_uid = ::dcmnorm::dicom_io::generate_uid;
+            let mut options = SlideConvertOptions::new(&new_uid);
+            options.attributes =
+                attributes_from_json(attrs_json.as_deref().unwrap_or("")).map_err(to_py_err)?;
+            options.raw_encoding = encoding;
+            options.include_extras = include_extras;
+            let written = convert_slide(&slide, &options, &mut sink).map_err(to_py_err)?;
+            let instances: Vec<serde_json::Value> = written
+                .iter()
+                .zip(&sink.files)
+                .map(|(instance, path)| {
+                    serde_json::json!({
+                        "path": path.display().to_string(),
+                        "sopInstanceUid": instance.info.sop_instance_uid,
+                        "kind": instance.info.kind,
+                        "levelIndex": instance.info.level_index,
+                        "extraIndex": instance.info.extra_index,
+                        "transferSyntaxUid": instance.info.transfer_syntax_uid,
+                        "numberOfFrames": instance.info.number_of_frames,
+                        "bytesWritten": instance.bytes_written,
+                    })
+                })
+                .collect();
+            Ok(
+                serde_json::json!({ "format": slide.format.as_str(), "instances": instances })
+                    .to_string(),
+            )
+        })
+    })?;
+    Ok(json_module.call_method1("loads", (json,))?.unbind())
+}
+
 /// Stitches the tiles of a whole slide image into one JPEG/PNG: the whole slide, or
 /// `region=(x, y, width, height)` in BASE level pixels (clamped to the slide). `file_paths` are
 /// the pyramid levels of one slide (one file works too); the coarsest level that still covers
@@ -2854,6 +2938,8 @@ fn dcmnorm(module: &Bound<'_, PyModule>) -> PyResult<()> {
 
     module.add_function(wrap_pyfunction!(describe_wsi, module)?)?;
     module.add_function(wrap_pyfunction!(describe_wsi_layout, module)?)?;
+    module.add_function(wrap_pyfunction!(describe_slide_file, module)?)?;
+    module.add_function(wrap_pyfunction!(convert_slide_file, module)?)?;
     module.add_function(wrap_pyfunction!(render_wsi, module)?)?;
     module.add_class::<WsiLevel>()?;
     module.add_class::<RenderedWsi>()?;
