@@ -84,6 +84,7 @@ dcmnorm scan.dcm out.dcm --transfer-syntax 1.2.840.10008.1.2.1     # transcode t
 dcmnorm cine.dcm cine.mp4                                          # multi-frame → MP4
 dcmnorm --mpr coronal series/*.dcm coronal.png                     # multiplanar reformat
 dcmnorm --register current/ prior/ prior-to-current.dcm           # rigid registration → DICOM REG
+dcmnorm wsi convert slide.svs -o slide/                           # vendor slide → DICOM WSI
 dcmtalk echoscu somepacs.example.com:11112                         # verify a PACS connection
 ```
 
@@ -161,7 +162,7 @@ common workflow to its dcm4che idiom.
 ## Why dcmnorm
 
 - **Fast:** faster than dcmtk and dcm4che in every parse, render, and transcode benchmark; DICOM → JSON takes ~3 ms whether the file is 90 KB or 29 MB ([benchmarks](docs/benchmarks.md#benchmarks))
-- **Broad:** renders most DICOM imaging SOP classes, including WSI, with modality/VOI LUTs, windowing, and overlays; cine → MP4; MPR reformats (gantry tilt, Enhanced multi-frame); NIfTI/NRRD volume export; rigid CT/MR/PT registration and DICOM Spatial Registration objects
+- **Broad:** renders most DICOM imaging SOP classes, including WSI, with modality/VOI LUTs, windowing, and overlays; reads vendor whole slide files (Aperio SVS, tiled pyramidal TIFF, OME-TIFF, Philips TIFF, Leica SCN, Ventana BIF) and converts them to DICOM WSI without recompressing tiles ([`dcmnorm wsi convert`](docs/cli.md#vendor-slide-files-svs-tiff-ome-tiff-scn-bif)); cine → MP4; MPR reformats (gantry tilt, Enhanced multi-frame); NIfTI/NRRD volume export; rigid CT/MR/PT registration and DICOM Spatial Registration objects
 - **Networked:** `dcmtalk` covers C-ECHO/C-STORE/C-FIND/C-MOVE plus a storage SCP, with no dcmtk dependency
 - **Embeddable:** in-process Node.js, Python, Java, and WebAssembly bindings, plus a Rust library crate
 - **Agent-ready:** ships with a skill for popular AI coding assistants
