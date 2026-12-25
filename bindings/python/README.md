@@ -212,7 +212,7 @@ of instances at decreasing resolution in one series. These stitch the tiles back
   and Node `describeWsiLayout` and the CLI's `--wsi-layout` ([docs/cli.md](../../docs/cli.md)):
   `{"levels": [{"level", "tiles"}], "extras", "skipped", "opticalPaths"}`.
 - `describe_slide_file(path: str) -> dict` - the same layout for a vendor slide file (Aperio
-  SVS, tiled pyramidal TIFF, OME-TIFF, Philips TIFF, Leica SCN, Ventana BIF), plus `"vendor"`
+  SVS, tiled pyramidal TIFF, OME-TIFF, Philips TIFF, Leica SCN, Ventana BIF, Hamamatsu NDPI), plus `"vendor"`
   (`format`, `scanner`, `mppX`/`mppY`, `objectivePower`, `properties`).
 - `convert_slide_file(path: str, output_dir: str, attrs: dict | str | None = None,
   raw_encoding: str | None = None, include_extras: bool = True) -> dict` - converts a vendor slide

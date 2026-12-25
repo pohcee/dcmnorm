@@ -19,7 +19,7 @@ use wasm_bindgen::prelude::*;
 const TS_SLIDE: &'static str = r#"
 /** What a vendor slide file says about the scan (`SlideHandle.layout().vendor`). */
 export interface SlideVendorInfo {
-  /** "aperio-svs" | "tiff" | "ome-tiff" | "philips-tiff" | "leica-scn" | "ventana-bif" */
+  /** "aperio-svs" | "tiff" | "ome-tiff" | "philips-tiff" | "leica-scn" | "ventana-bif" | "hamamatsu-ndpi" */
   format: string;
   vendor?: string;
   scanner?: string;
@@ -223,7 +223,7 @@ pub struct SlideHandle {
 
 #[wasm_bindgen]
 impl SlideHandle {
-    /// The format id ("aperio-svs", "tiff", "ome-tiff", "philips-tiff", "leica-scn", "ventana-bif").
+    /// The format id ("aperio-svs", "tiff", "ome-tiff", "philips-tiff", "leica-scn", "ventana-bif", "hamamatsu-ndpi").
     #[wasm_bindgen(getter)]
     pub fn format(&self) -> String {
         self.slide.format.as_str().to_string()

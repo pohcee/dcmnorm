@@ -166,7 +166,7 @@ Frames (see [Index the frames of a file](#index-the-frames-of-a-file-with---inde
 - `--index-frames-scan`
 - `--wsi-layout` (see [Describe a slide's tile layout](#describe-a-slides-tile-layout-with---wsi-layout))
 
-Vendor slide files (see [Vendor slide files](#vendor-slide-files-svs-tiff-ome-tiff-scn-bif)):
+Vendor slide files (see [Vendor slide files](#vendor-slide-files-svs-tiff-ome-tiff-scn-bif-ndpi)):
 
 - `dcmnorm wsi convert SLIDE -o DIR [--attrs FILE|JSON] [--raw-encoding native|jpeg2000|htj2k] [--no-extras]`
 
@@ -544,7 +544,7 @@ for reading). Compare layouts as parsed JSON, not as text.
 - `opticalPaths`: the base level's optical paths in order, with `description` and
   `objectiveLensPower` when present and whether the path has an ICC profile.
 
-### Vendor slide files (SVS, TIFF, OME-TIFF, SCN, BIF)
+### Vendor slide files (SVS, TIFF, OME-TIFF, SCN, BIF, NDPI)
 
 dcmnorm reads the TIFF-based whole slide formats scanners write and converts them to DICOM VL Whole
 Slide Microscopy Image instances (SOP class `1.2.840.10008.5.1.4.1.1.77.1.6`), one per pyramid
@@ -556,10 +556,13 @@ level plus the label, overview (macro) and thumbnail images.
 | Philips TIFF | ImageDescription holding Philips DP XML (`DPUfsImport`) | `philips-tiff` |
 | Leica SCN | ImageDescription holding Leica SCN XML | `leica-scn` |
 | Ventana BIF | XMP holding `iScan` | `ventana-bif` |
+| Hamamatsu NDPI | NDPI format tag (65420), or a `.ndpi` name | `hamamatsu-ndpi` |
 | OME-TIFF | ImageDescription holding OME-XML | `ome-tiff` |
 | Generic tiled pyramidal TIFF | any other tiled TIFF (levels in SubIFDs or in later tiled IFDs) | `tiff` |
 
-Classic TIFF and BigTIFF, either byte order, are read. Tiles may be JPEG (with or without shared
+Classic TIFF and BigTIFF, either byte order, are read, and NDPI's 64-bit variant of classic TIFF
+(offsets past 4 GiB: an 8-byte first and next directory offset, and the high 32 bits of every
+entry's value or offset stored after each directory). Tiles may be JPEG (with or without shared
 JPEGTables), JPEG 2000 (Aperio 33003/33005 and 34712), uncompressed, LZW, deflate or PackBits (with
 or without the horizontal predictor, chunky or planar). Only the bytes the file's directories and
 the requested tiles need are read, so multi-gigabyte slides are opened in milliseconds.
@@ -589,6 +592,18 @@ tile, not one level.
   reversible) instance. Shared JPEGTables are merged into every tile, and an RGB JPEG (no JFIF,
   TIFF Photometric RGB, as Aperio writes) gets an Adobe APP14 marker so decoders don't convert it
   from YCbCr.
+- Hamamatsu NDPI stores each level as one JPEG with restart markers. It is cut into tiles without
+  recompression: a tile is a rectangle of whole restart intervals (about 512 x 512), written as a
+  complete baseline JPEG (the level's tables, a frame header of the tile's size, the intervals with
+  their restart markers renumbered). Tiles at the right and bottom edges are completed with flat
+  padding MCUs coded with the level's own Huffman tables. The interval positions come from the
+  file's McuStarts tags, checked against the restart markers; when they are missing or wrong the
+  level's JPEG is scanned for its markers once. A level without restart markers (or whose
+  intervals don't divide its MCU rows evenly) is decoded whole, when it is at most 64 Mi pixels,
+  and written as 512 x 512 native tiles (or `--raw-encoding`); a larger one is left out. The macro
+  image is the overview (NDPI has no label); other focal planes and the focus map are left out.
+  The µm per pixel come from X/YResolution, the objective power from the source lens tag, and the
+  scanner's property map, reference and slide offsets go into `properties`.
 - Uncompressed, LZW, deflate and PackBits tiles are decoded and written as native pixels (Explicit
   VR Little Endian, default), or as lossless JPEG 2000 / HTJ2K with `--raw-encoding jpeg2000|htj2k`.
 - A tiled level whose file leaves tiles out (offset or byte count 0, as Philips writes for
@@ -613,7 +628,9 @@ each instance into a sink), so a browser converts a local file without loading i
 
 Not supported, or only in part:
 
-- Hamamatsu NDPI, 3DHISTECH MRXS and Zeiss CZI (an NDPI file is recognised and refused).
+- 3DHISTECH MRXS and Zeiss CZI (not read).
+- Hamamatsu NDPI: only focal plane 0 (the other planes are listed as left out); the older
+  Hamamatsu VMS/VMU formats are not read.
 - Old-style JPEG (compression 6), floating-point samples and WebP, JPEG XL or Zstandard tiles.
 - Ventana BIF: tile overlaps (`TileJointInfo`) are ignored, so tiles sit on the plain grid.
 - Leica SCN: the largest image of the collection is the slide; further regions are not converted.

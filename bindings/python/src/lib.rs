@@ -1680,7 +1680,7 @@ fn describe_wsi_layout(py: Python<'_>, file_paths: Vec<String>) -> PyResult<PyOb
 }
 
 /// The layout of a vendor slide file (Aperio SVS, tiled pyramidal TIFF, OME-TIFF, Philips TIFF,
-/// Leica SCN, Ventana BIF) as a dict: `describe_wsi_layout`'s shape plus `"vendor"` (format,
+/// Leica SCN, Ventana BIF, Hamamatsu NDPI) as a dict: `describe_wsi_layout`'s shape plus `"vendor"` (format,
 /// scanner, mppX/mppY, objectivePower, properties). Reads the file's directories only.
 #[pyfunction]
 fn describe_slide_file(py: Python<'_>, path: String) -> PyResult<PyObject> {

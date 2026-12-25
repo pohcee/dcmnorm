@@ -321,7 +321,7 @@ export declare function datasetWriteHeader(document: Buffer, sourcePath: string 
 
 /**
  * The layout of a vendor slide file (Aperio SVS, tiled pyramidal TIFF, OME-TIFF, Philips TIFF,
- * Leica SCN, Ventana BIF): `describeWsiLayout`'s JSON plus `vendor` (format, scanner, MPP,
+ * Leica SCN, Ventana BIF, Hamamatsu NDPI): `describeWsiLayout`'s JSON plus `vendor` (format, scanner, MPP,
  * objective power, properties). Reads the file's directories only.
  */
 export declare function describeSlideFile(path: string): Promise<unknown>
@@ -727,7 +727,7 @@ export interface IndexFramesOptions {
 
 /**
  * Cheap detection from a file's first bytes and its name: the slide format id
- * (`"aperio-svs"`, `"tiff"`, `"ome-tiff"`, `"philips-tiff"`, `"leica-scn"`, `"ventana-bif"`)
+ * (`"aperio-svs"`, `"tiff"`, `"ome-tiff"`, `"philips-tiff"`, `"leica-scn"`, `"ventana-bif"`, `"hamamatsu-ndpi"`)
  * or `null`.
  */
 export declare function isSlideFile(head: Buffer, name: string): string | null

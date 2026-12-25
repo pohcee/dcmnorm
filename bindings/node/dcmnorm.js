@@ -608,7 +608,7 @@ async function decodeFrame(source, frame = 0, options = {}) {
 // ---------------------------------------------------------------------------------------------
 
 /**
- * Converts a vendor slide file (SVS, tiled TIFF, OME-TIFF, Philips TIFF, Leica SCN, Ventana BIF)
+ * Converts a vendor slide file (SVS, tiled TIFF, OME-TIFF, Philips TIFF, Leica SCN, Ventana BIF, Hamamatsu NDPI)
  * to DICOM VL Whole Slide Microscopy Image files in `outputDir`. `attrs` is an object (or JSON
  * text) of DICOM attributes for every instance: keyword, tag or path to value.
  */

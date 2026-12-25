@@ -750,7 +750,11 @@ fn detection_from_head_bytes_and_refusals() {
         Some("aperio-svs")
     );
     assert_eq!(detect_slide_format(&svs[..16], "case.tiff"), Some("tiff"));
-    assert_eq!(detect_slide_format(&svs[..16], "case.ndpi"), None);
+    assert_eq!(
+        detect_slide_format(&svs[..16], "case.ndpi"),
+        Some("hamamatsu-ndpi")
+    );
+    assert_eq!(detect_slide_format(&svs[..16], "case.mrxs"), None);
     assert_eq!(detect_slide_format(b"\0\0\0\0DICM", "x.dcm"), None);
     // a dual-personality DICOM-TIFF file (TIFF header in the preamble) is DICOM
     let mut dual = svs.clone();
@@ -760,7 +764,7 @@ fn detection_from_head_bytes_and_refusals() {
         open_bytes(dual, "slide.svs"),
         Err(SlideError::NotASlide(_))
     ));
-    // NDPI is recognised and refused
+    // an NDPI-tagged TIFF with no pyramid level (no source lens) is no slide
     let mut entries = tiled_entries(256, 256, 256, COMPRESSION_NONE, 1, 1, 8);
     entries.push((65420, Val::Long(vec![1])));
     let ndpi = write_tiff(
@@ -775,7 +779,7 @@ fn detection_from_head_bytes_and_refusals() {
     );
     assert!(matches!(
         open_bytes(ndpi, "x.tif"),
-        Err(SlideError::Unsupported(_))
+        Err(SlideError::NotASlide(_))
     ));
     // a TIFF with no tiled image is not a slide
     let plain = write_tiff(
@@ -830,4 +834,335 @@ fn jpeg_tables_merge_into_a_complete_stream() {
     assert!(jpeg_info(&marked).unwrap().has_adobe);
     assert_eq!(mark_jpeg_rgb(marked.clone()), marked);
     let _ = codec::j2k_codestream(&[]);
+}
+
+// ------------------------------------------------------------------------------------------
+// Hamamatsu NDPI
+// ------------------------------------------------------------------------------------------
+
+/// One NDPI level directory: a JPEG of `image` with a restart marker every `restart` MCUs and
+/// (unless `record` is false) its interval starts in McuStarts.
+fn ndpi_level(
+    image: &Pixels,
+    lens: f32,
+    subsampled: bool,
+    restart: u16,
+    record: bool,
+) -> (NdpiIfd, Vec<u8>) {
+    let jpeg = encode_jpeg_restart(
+        &image.data,
+        image.width,
+        image.height,
+        image.samples,
+        subsampled,
+        restart,
+    );
+    let mut entries = ndpi_entries(image, lens);
+    if restart > 0 && record {
+        entries.push((
+            ndpi::TAG_MCU_STARTS,
+            Val::Long(restart_interval_starts(&jpeg)),
+        ));
+    }
+    (
+        NdpiIfd {
+            entries,
+            strip: jpeg.clone(),
+        },
+        jpeg,
+    )
+}
+
+fn ndpi_entries(image: &Pixels, lens: f32) -> Vec<(u16, Val)> {
+    vec![
+        (TAG_IMAGE_WIDTH, Val::Long(vec![image.width])),
+        (TAG_IMAGE_LENGTH, Val::Long(vec![image.height])),
+        (
+            TAG_BITS_PER_SAMPLE,
+            Val::Short(vec![8; image.samples as usize]),
+        ),
+        (TAG_COMPRESSION, Val::Short(vec![COMPRESSION_JPEG])),
+        (
+            TAG_PHOTOMETRIC,
+            Val::Short(vec![if image.samples == 1 { 1 } else { 2 }]),
+        ),
+        (TAG_MAKE, Val::Ascii("Hamamatsu".into())),
+        (TAG_MODEL, Val::Ascii("C13220".into())),
+        (TAG_SAMPLES_PER_PIXEL, Val::Short(vec![image.samples])),
+        (TAG_ROWS_PER_STRIP, Val::Long(vec![image.height])),
+        // 0.25 um per pixel: 40000 pixels per cm
+        (TAG_X_RESOLUTION, Val::Rational(vec![(40000, 1)])),
+        (TAG_Y_RESOLUTION, Val::Rational(vec![(40000, 1)])),
+        (TAG_RESOLUTION_UNIT, Val::Short(vec![3])),
+        (TAG_SOFTWARE, Val::Ascii("NDP.scan 3.2.4".into())),
+        (TAG_DATE_TIME, Val::Ascii("2024:03:05 10:11:12".into())),
+        (TAG_NDPI_FORMAT, Val::Long(vec![1])),
+        (ndpi::TAG_SOURCE_LENS, Val::Float(vec![lens])),
+        (
+            ndpi::TAG_X_OFFSET_FROM_SLIDE_CENTRE,
+            Val::SLong(vec![-1200]),
+        ),
+        (ndpi::TAG_Y_OFFSET_FROM_SLIDE_CENTRE, Val::SLong(vec![3400])),
+        (ndpi::TAG_FOCAL_PLANE, Val::SLong(vec![0])),
+        (ndpi::TAG_REFERENCE, Val::Ascii("REF-1".into())),
+        (ndpi::TAG_SCANNER_SERIAL, Val::Ascii("SN0042".into())),
+        (
+            ndpi::TAG_PROPERTY_MAP,
+            Val::Ascii("NDP.S/N=SN0042\r\nObjective.Lens.Magnificant=20\r\nEmpty=\r\n".into()),
+        ),
+    ]
+}
+
+/// Decodes a JPEG to 8-bit samples.
+fn decode(jpeg: &[u8]) -> (Vec<u8>, usize, usize, usize) {
+    let (pixels, spp, w, h) = codec::decode_jpeg_pixels(jpeg, false).unwrap();
+    (pixels, spp as usize, w as usize, h as usize)
+}
+
+/// Checks every tile of a cut level against the same region of the whole JPEG decoded:
+/// returns the largest mean difference of a tile (0 when they decode identically).
+fn check_cut_tiles(slide: &Slide, level: usize, whole: &[u8]) -> f64 {
+    let lv = &slide.levels[level];
+    let (full, spp, fw, fh) = decode(whole);
+    assert_eq!((fw, fh), (lv.width() as usize, lv.height() as usize));
+    let mut worst = 0.0f64;
+    for row in 0..lv.tiles_down() {
+        for column in 0..lv.tiles_across() {
+            let tile = slide.read_tile(level, column, row, 0).unwrap().data;
+            let info = jpeg_info(&tile).unwrap();
+            assert_eq!(
+                (u32::from(info.width), u32::from(info.height)),
+                (lv.tile_width(), lv.tile_height())
+            );
+            assert!(tile.ends_with(&[0xFF, 0xD9]));
+            let (pixels, tspp, tw, th) = decode(&tile);
+            assert_eq!(
+                (tspp, tw, th),
+                (spp, lv.tile_width() as usize, lv.tile_height() as usize)
+            );
+            let (x0, y0) = (column as usize * tw, row as usize * th);
+            let (mut a, mut b) = (Vec::new(), Vec::new());
+            for y in 0..th.min(fh - y0) {
+                let w = tw.min(fw - x0);
+                a.extend_from_slice(&pixels[y * tw * spp..(y * tw + w) * spp]);
+                b.extend_from_slice(
+                    &full[((y0 + y) * fw + x0) * spp..((y0 + y) * fw + x0 + w) * spp],
+                );
+            }
+            worst = worst.max(mean_abs_diff(&a, &b));
+        }
+    }
+    worst
+}
+
+#[test]
+fn ndpi_levels_are_cut_at_restart_markers() {
+    // 1000 x 600 4:2:0: 63 x 38 MCUs of 16 x 16, a restart every 7 MCUs (9 per row). Tiles of
+    // 5 x 35 intervals (560 x 560) leave the last column and row to padding.
+    let base = rgb_pattern(1000, 600, 3);
+    let level1 = halve(&base); // 500 x 300: 32 MCUs per row, a restart every 8
+    let level2 = halve(&level1); // 250 x 150: no restart markers, decoded whole
+    let (base_ifd, base_jpeg) = ndpi_level(&base, 20.0, true, 7, true);
+    let (level1_ifd, level1_jpeg) = ndpi_level(&level1, 20.0, true, 8, false); // scanned
+    let (level2_ifd, _) = ndpi_level(&level2, 20.0, true, 0, true);
+    let other_plane = {
+        let (mut ifd, _) = ndpi_level(&base, 20.0, true, 7, true);
+        for entry in &mut ifd.entries {
+            if entry.0 == ndpi::TAG_FOCAL_PLANE {
+                entry.1 = Val::SLong(vec![2]);
+            }
+        }
+        ifd
+    };
+    let macro_image = rgb_pattern(300, 100, 9);
+    let (macro_ifd, macro_jpeg) = ndpi_level(&macro_image, -1.0, true, 0, false);
+    let (map_ifd, _) = ndpi_level(&rgb_pattern(64, 32, 1), -2.0, true, 0, false);
+    let file = write_ndpi(
+        &[
+            base_ifd,
+            other_plane,
+            level1_ifd,
+            level2_ifd,
+            macro_ifd,
+            map_ifd,
+        ],
+        12,
+    )
+    .to_vec();
+    assert_eq!(
+        detect_slide_format(&file, "slide.ndpi"),
+        Some("hamamatsu-ndpi")
+    );
+    let slide = open_bytes(file.clone(), "slide.ndpi").unwrap();
+    assert_eq!(slide.format, SlideFormat::HamamatsuNdpi);
+    assert_eq!(slide.levels.len(), 3);
+    let sizes: Vec<(u32, u32, u32, u32)> = slide
+        .levels
+        .iter()
+        .map(|l| (l.width(), l.height(), l.tile_width(), l.tile_height()))
+        .collect();
+    assert_eq!(
+        sizes,
+        [
+            (1000, 600, 560, 560),
+            (500, 300, 512, 304),
+            (250, 150, 250, 250)
+        ]
+    );
+    assert_eq!(
+        slide.levels[0].pixel_format.transfer_syntax_uid,
+        TS_JPEG_BASELINE
+    );
+    assert_eq!(
+        slide.levels[0].pixel_format.photometric_interpretation,
+        "YBR_FULL_422"
+    );
+    assert!(slide.levels[0].strip.as_ref().unwrap().is_cut());
+    assert!(!slide.levels[2].strip.as_ref().unwrap().is_cut());
+    assert_eq!(
+        slide.levels[2].pixel_format.transfer_syntax_uid,
+        TS_EXPLICIT_VR_LITTLE_ENDIAN
+    );
+    let skipped: Vec<usize> = slide.skipped.iter().map(|(i, _)| *i).collect();
+    assert_eq!(skipped, [1, 5]);
+    // 4:2:0 tiles differ from the whole image's decode only where chroma is interpolated
+    // across a tile edge
+    assert!(check_cut_tiles(&slide, 0, &base_jpeg) < 1.0);
+    assert!(check_cut_tiles(&slide, 1, &level1_jpeg) < 1.0);
+    // the decoded level is the level's pixels
+    let (full, _, _, _) = decode(&ndpi_level(&level2, 20.0, true, 0, true).1);
+    let tile = slide.read_tile(2, 0, 0, 0).unwrap().data;
+    assert_eq!(tile.len(), 250 * 250 * 3);
+    assert_eq!(&tile[..250 * 150 * 3], &full[..]);
+    assert!(tile[250 * 150 * 3..].iter().all(|&b| b == 255));
+    // macro
+    assert_eq!(slide.extras.len(), 1);
+    assert_eq!(slide.extras[0].kind, WsiExtraKind::Overview);
+    let extra = slide.read_extra(0).unwrap();
+    assert_eq!(extra.data, macro_jpeg);
+    assert_eq!(
+        extra.pixel_format.photometric_interpretation,
+        "YBR_FULL_422"
+    );
+    // metadata
+    let vendor = &slide.vendor;
+    assert_eq!(vendor.vendor.as_deref(), Some("Hamamatsu"));
+    assert_eq!(vendor.scanner.as_deref(), Some("C13220"));
+    assert_eq!(vendor.scanner_serial.as_deref(), Some("SN0042"));
+    assert_eq!(vendor.software.as_deref(), Some("NDP.scan 3.2.4"));
+    assert_eq!(vendor.objective_power, Some(20.0));
+    assert!((vendor.mpp_x.unwrap() - 0.25).abs() < 1e-9);
+    assert_eq!(
+        vendor.acquisition_datetime.as_deref(),
+        Some("20240305101112")
+    );
+    let property = |key: &str| {
+        vendor
+            .properties
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    };
+    assert_eq!(property("NDP.S/N"), Some("SN0042"));
+    assert_eq!(property("XOffsetFromSlideCentre"), Some("-1200"));
+    assert_eq!(property("Reference"), Some("REF-1"));
+    assert_eq!(property("Empty"), None);
+    let layout = slide_layout_json(&slide);
+    assert_eq!(layout["vendor"]["format"], "hamamatsu-ndpi");
+    // conversion: the tiles go in as they are; the result renders as the source
+    let (dir, files) = convert_to_dir(&slide, "ndpi", RawTileEncoding::Native);
+    assert_eq!(files.len(), 4);
+    let rendered = render_base(&files, 1000, 600);
+    assert!(mean_abs_diff(&rendered, &base.data) < 6.0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn ndpi_444_and_grey_tiles_decode_identically() {
+    // no chroma subsampling: every tile decodes to exactly the whole image's pixels
+    let rgb = rgb_pattern(700, 430, 5); // 88 x 54 MCUs of 8 x 8, a restart every 11
+    let grey = {
+        let mut p = rgb_pattern(330, 270, 6);
+        p.data = p.data.chunks(3).map(|c| c[0] / 2 + c[2] / 2).collect();
+        p.samples = 1;
+        p
+    };
+    let (rgb_ifd, rgb_jpeg) = ndpi_level(&rgb, 40.0, false, 11, true);
+    let (grey_ifd, grey_jpeg) = ndpi_level(&grey, 40.0, false, 7, true); // 42 MCUs per row
+    let file = write_ndpi(&[rgb_ifd], 12).to_vec();
+    let slide = open_bytes(file, "x.ndpi").unwrap();
+    assert_eq!(
+        slide.levels[0].pixel_format.photometric_interpretation,
+        "YBR_FULL"
+    );
+    assert_eq!(
+        (slide.levels[0].tile_width(), slide.levels[0].tile_height()),
+        (528, 432)
+    );
+    assert_eq!(check_cut_tiles(&slide, 0, &rgb_jpeg), 0.0);
+    let file = write_ndpi(&[grey_ifd], 12).to_vec();
+    let slide = open_bytes(file, "x.tif").unwrap();
+    assert_eq!(slide.format, SlideFormat::HamamatsuNdpi);
+    assert_eq!(
+        slide.levels[0].pixel_format.photometric_interpretation,
+        "MONOCHROME2"
+    );
+    assert_eq!(check_cut_tiles(&slide, 0, &grey_jpeg), 0.0);
+}
+
+#[test]
+fn ndpi_bad_mcu_starts_fall_back_to_a_scan() {
+    let image = rgb_pattern(512, 256, 2);
+    let (mut ifd, jpeg) = ndpi_level(&image, 20.0, false, 8, true);
+    for entry in &mut ifd.entries {
+        if entry.0 == ndpi::TAG_MCU_STARTS {
+            if let Val::Long(starts) = &mut entry.1 {
+                starts[3] += 5; // no longer after a restart marker
+                let last = starts.len() - 1;
+                starts[last] += 1;
+            }
+        }
+    }
+    let slide = open_bytes(write_ndpi(&[ifd], 12).to_vec(), "x.ndpi").unwrap();
+    assert_eq!(check_cut_tiles(&slide, 0, &jpeg), 0.0);
+}
+
+#[test]
+fn ndpi_offsets_past_4_gib() {
+    let base = rgb_pattern(640, 384, 4);
+    let level1 = halve(&base);
+    let ifds = |_: ()| {
+        let (a, _) = ndpi_level(&base, 20.0, true, 8, true);
+        let (b, _) = ndpi_level(&level1, 20.0, true, 4, true);
+        let (c, _) = ndpi_level(&rgb_pattern(200, 80, 1), -1.0, true, 0, false);
+        vec![a, b, c]
+    };
+    let small = open_bytes(write_ndpi(&ifds(()), 12).to_vec(), "x.ndpi").unwrap();
+    // the same file with everything but its header past 5 GiB, held sparsely
+    let far = 5u64 << 30;
+    let sparse = write_ndpi(&ifds(()), far);
+    let tiff = TiffFile::open(&sparse).unwrap();
+    assert!(tiff.ndpi);
+    assert!(tiff.ifds[0].offset > far);
+    assert!(tiff.ifds[0].unsigned(TAG_STRIP_OFFSETS).unwrap() >= far);
+    assert_eq!(
+        tiff.ifds[0].ascii(TAG_MODEL).as_deref(),
+        Some("C13220"),
+        "an out-of-line value past 4 GiB"
+    );
+    let big = open_slide(Box::new(sparse), "x.ndpi").unwrap();
+    assert_eq!(big.levels.len(), 2);
+    assert_eq!(big.vendor.scanner.as_deref(), Some("C13220"));
+    for level in 0..2 {
+        let lv = &big.levels[level];
+        for row in 0..lv.tiles_down() {
+            for column in 0..lv.tiles_across() {
+                assert_eq!(
+                    big.read_tile(level, column, row, 0).unwrap(),
+                    small.read_tile(level, column, row, 0).unwrap()
+                );
+            }
+        }
+    }
+    assert_eq!(big.read_extra(0).unwrap(), small.read_extra(0).unwrap());
 }

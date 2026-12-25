@@ -138,11 +138,11 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
   console.log(roi.level.index, roi.width, roi.height);
   ```
 - Vendor slide files (Aperio SVS, tiled pyramidal TIFF, OME-TIFF, Philips TIFF, Leica SCN,
-  Ventana BIF), read through a synchronous `readAt(offset, length) => Uint8Array` callback so a
+  Ventana BIF, Hamamatsu NDPI), read through a synchronous `readAt(offset, length) => Uint8Array` callback so a
   multi-gigabyte `File` is never loaded whole (in a worker, `FileReaderSync`):
   - `isSlideFile(head: Uint8Array, name: string): string | null` — the format (`"aperio-svs"`,
-    `"tiff"`, `"ome-tiff"`, `"philips-tiff"`, `"leica-scn"`, `"ventana-bif"`) from the first bytes
-    (64 KiB is plenty) and the name, or `null`.
+    `"tiff"`, `"ome-tiff"`, `"philips-tiff"`, `"leica-scn"`, `"ventana-bif"`,
+    `"hamamatsu-ndpi"`) from the first bytes (64 KiB is plenty) and the name, or `null`.
   - `slideOpen(readAt, size: number, name: string): SlideHandle` — reads the file's directories.
     `handle.format`; `handle.layout(): SlideLayout` (the `describeWsiLayout` shape plus `vendor`:
     scanner, µm per pixel, objective power, vendor properties); `handle.readTile(levelIndex,

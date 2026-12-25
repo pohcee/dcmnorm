@@ -22,10 +22,12 @@
 //!   tiled directories of its aspect ratio) the levels; descriptions naming label / macro /
 //!   thumbnail make extras.
 //!
-//! Hamamatsu NDPI (TIFF with its own tags) is recognised and refused by name.
+//! - Hamamatsu NDPI: the NDPI format tag (65420; the TIFF reader's 64-bit NDPI layout) or a
+//!   `.ndpi` name; levels are single JPEG strips cut at their restart markers ([`super::ndpi`]),
+//!   the macro image is the overview.
 
 use super::source::SlideSource;
-use super::tiff::{Ifd, TiffFile, TiffImage, TAG_XMP};
+use super::tiff::{Ifd, TiffFile, TiffImage, TAG_NDPI_FORMAT, TAG_XMP};
 use super::xml::{self, Element};
 use super::{
     pixel_format_of, Slide, SlideError, SlideExtra, SlideExtraSource, SlideFormat, SlideLevel,
@@ -33,16 +35,13 @@ use super::{
 };
 use crate::dicom_io::WsiExtraKind;
 
-/// NDPI's private tag (Hamamatsu "format flag").
-const TAG_NDPI_FORMAT: u16 = 65420;
-
 pub(crate) fn detect(tiff: &TiffFile, name: &str) -> Result<SlideFormat, SlideError> {
     let first = &tiff.ifds[0];
-    if first.entries.contains_key(&TAG_NDPI_FORMAT) || name.to_ascii_lowercase().ends_with(".ndpi")
+    if tiff.ndpi
+        || first.entries.contains_key(&TAG_NDPI_FORMAT)
+        || name.to_ascii_lowercase().ends_with(".ndpi")
     {
-        return Err(SlideError::Unsupported(
-            "Hamamatsu NDPI is not supported yet".into(),
-        ));
+        return Ok(SlideFormat::HamamatsuNdpi);
     }
     let description = first.description();
     let trimmed = description.trim_start();
@@ -77,7 +76,7 @@ pub(crate) fn detect_head(head: &[u8], name: &str) -> Option<SlideFormat> {
         return None;
     }
     let lower = name.to_ascii_lowercase();
-    if [".ndpi", ".mrxs", ".czi", ".vms", ".vmu"]
+    if [".mrxs", ".czi", ".vms", ".vmu"]
         .iter()
         .any(|ext| lower.ends_with(ext))
     {
@@ -90,6 +89,8 @@ pub(crate) fn detect_head(head: &[u8], name: &str) -> Option<SlideFormat> {
     // The first directory is past the head: the first IFD alone may still be readable.
     if lower.ends_with(".svs") {
         Some(SlideFormat::AperioSvs)
+    } else if lower.ends_with(".ndpi") {
+        Some(SlideFormat::HamamatsuNdpi)
     } else if lower.ends_with(".scn") {
         Some(SlideFormat::LeicaScn)
     } else if lower.ends_with(".bif") {
@@ -108,6 +109,8 @@ pub(crate) fn detect_head(head: &[u8], name: &str) -> Option<SlideFormat> {
 struct Parts {
     /// Per level, per optical path.
     levels: Vec<Vec<TiffImage>>,
+    /// Levels set up by the format itself (NDPI), base first, ahead of `levels`.
+    ready_levels: Vec<SlideLevel>,
     extras: Vec<(WsiExtraKind, Option<usize>, ExtraPart)>,
     skipped: Vec<(usize, String)>,
     optical_paths: Vec<SlideOpticalPath>,
@@ -123,6 +126,7 @@ impl Parts {
     fn new() -> Self {
         Self {
             levels: Vec::new(),
+            ready_levels: Vec::new(),
             extras: Vec::new(),
             skipped: Vec::new(),
             optical_paths: Vec::new(),
@@ -158,9 +162,10 @@ pub(crate) fn open(source: Box<dyn SlideSource>, name: &str) -> Result<Slide, Sl
         SlideFormat::LeicaScn => leica(&tiff)?,
         SlideFormat::VentanaBif => ventana(&tiff)?,
         SlideFormat::GenericTiff => generic(&tiff)?,
+        SlideFormat::HamamatsuNdpi => ndpi(&tiff, source.as_ref()),
     };
     parts.vendor.format = Some(format);
-    if parts.levels.is_empty() {
+    if parts.levels.is_empty() && parts.ready_levels.is_empty() {
         return Err(SlideError::NotASlide(format!(
             "{name}: no tiled image to use as the slide's base level"
         )));
@@ -173,7 +178,7 @@ pub(crate) fn open(source: Box<dyn SlideSource>, name: &str) -> Result<Slide, Sl
         });
     }
     // levels: pixel format, sparse flag; drop those that can't be read
-    let mut levels = Vec::new();
+    let mut levels = std::mem::take(&mut parts.ready_levels);
     for images in std::mem::take(&mut parts.levels) {
         let ifd = images[0].path[0];
         let format = match pixel_format_of(source.as_ref(), &images[0]) {
@@ -214,6 +219,7 @@ pub(crate) fn open(source: Box<dyn SlideSource>, name: &str) -> Result<Slide, Sl
             images,
             pixel_format: format,
             sparse,
+            strip: None,
         });
     }
     if levels.is_empty() {
@@ -338,7 +344,7 @@ fn extra_kind_from_text(text: &str) -> Option<WsiExtraKind> {
 }
 
 /// Micrometres per pixel from TIFF X/YResolution (unit inch or cm), when plausible for a slide.
-fn tiff_resolution_mpp(ifd: &Ifd) -> Option<(f64, f64)> {
+pub(crate) fn tiff_resolution_mpp(ifd: &Ifd) -> Option<(f64, f64)> {
     let unit = ifd.unsigned(super::tiff::TAG_RESOLUTION_UNIT).unwrap_or(2);
     let per_unit_um = match unit {
         2 => 25_400.0,
@@ -352,6 +358,24 @@ fn tiff_resolution_mpp(ifd: &Ifd) -> Option<(f64, f64)> {
     }
     let (mx, my) = (per_unit_um / x, per_unit_um / y);
     (mx < 100.0 && my < 100.0).then_some((mx, my))
+}
+
+// ------------------------------------------------------------------------------------------
+// Hamamatsu NDPI
+// ------------------------------------------------------------------------------------------
+
+fn ndpi(tiff: &TiffFile, source: &dyn SlideSource) -> Parts {
+    let built = super::ndpi::build(tiff, source);
+    let mut parts = Parts::new();
+    parts.ready_levels = built.levels;
+    parts.extras = built
+        .extras
+        .into_iter()
+        .map(|(kind, index, image)| (kind, Some(index), ExtraPart::Image(image)))
+        .collect();
+    parts.skipped = built.skipped;
+    parts.vendor = built.vendor;
+    parts
 }
 
 // ------------------------------------------------------------------------------------------
