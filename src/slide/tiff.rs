@@ -47,8 +47,14 @@ pub const TAG_ICC_PROFILE: u16 = 34675;
 const MAX_IFDS: usize = 4096;
 /// Most entries one IFD may hold.
 const MAX_ENTRIES: u64 = 4096;
-/// Largest single entry value read (256 MiB): an offset array of a huge level fits.
-const MAX_VALUE_BYTES: u64 = 256 * 1024 * 1024;
+/// Largest single entry value read (64 MiB): the offset array of a level of 8 million tiles
+/// (BigTIFF) fits.
+const MAX_VALUE_BYTES: u64 = 64 * 1024 * 1024;
+/// Most entry value bytes read from one file, all directories together (256 MiB): a guard
+/// against a small file whose many entries point at the same large range.
+const MAX_TOTAL_VALUE_BYTES: u64 = 256 * 1024 * 1024;
+/// Largest tile or strip read (256 MiB).
+const MAX_BLOCK_BYTES: u64 = 256 * 1024 * 1024;
 
 /// One entry's values, widened.
 #[derive(Clone, Debug, PartialEq)]
@@ -144,6 +150,8 @@ struct Reader<'a> {
     source: &'a dyn SlideSource,
     little: bool,
     big: bool,
+    /// Entry value bytes read so far (see [`MAX_TOTAL_VALUE_BYTES`]).
+    value_bytes: std::cell::Cell<u64>,
 }
 
 impl Reader<'_> {
@@ -191,10 +199,10 @@ impl Reader<'_> {
                 "TIFF directory at offset {offset} claims {count} entries"
             )));
         }
-        let body = self.read(
-            offset + count_size as u64,
-            count as usize * entry_size + next_size,
-        )?;
+        let body_offset = offset.checked_add(count_size as u64).ok_or_else(|| {
+            SlideError::Format(format!("TIFF directory offset {offset} is out of range"))
+        })?;
+        let body = self.read(body_offset, count as usize * entry_size + next_size)?;
         let mut entries = BTreeMap::new();
         for index in 0..count as usize {
             let entry = &body[index * entry_size..(index + 1) * entry_size];
@@ -213,6 +221,15 @@ impl Reader<'_> {
                 return Err(SlideError::Format(format!(
                     "TIFF tag {tag} holds {total} bytes, more than this reader accepts"
                 )));
+            }
+            if total > inline.len() as u64 {
+                let read = self.value_bytes.get().saturating_add(total);
+                if read > MAX_TOTAL_VALUE_BYTES {
+                    return Err(SlideError::Format(
+                        "the TIFF's directories hold more data than this reader accepts".into(),
+                    ));
+                }
+                self.value_bytes.set(read);
             }
             let raw = if total <= inline.len() as u64 {
                 inline[..total as usize].to_vec()
@@ -318,6 +335,7 @@ impl TiffFile {
             source,
             little,
             big: false,
+            value_bytes: std::cell::Cell::new(0),
         };
         let version = reader.u16(&head[2..4]);
         reader.big = version == 43;
@@ -432,8 +450,12 @@ impl TiffImage {
         let tiled = ifd.entries.contains_key(&TAG_TILE_WIDTH);
         let (tile_width, tile_height, offsets, byte_counts) = if tiled {
             (
-                ifd.unsigned(TAG_TILE_WIDTH).unwrap_or(0) as u32,
-                ifd.unsigned(TAG_TILE_LENGTH).unwrap_or(0) as u32,
+                ifd.unsigned(TAG_TILE_WIDTH)
+                    .and_then(|v| u32::try_from(v).ok())
+                    .unwrap_or(0),
+                ifd.unsigned(TAG_TILE_LENGTH)
+                    .and_then(|v| u32::try_from(v).ok())
+                    .unwrap_or(0),
                 ifd.unsigned_all(TAG_TILE_OFFSETS).unwrap_or_default(),
                 ifd.unsigned_all(TAG_TILE_BYTE_COUNTS).unwrap_or_default(),
             )
@@ -457,15 +479,17 @@ impl TiffImage {
         let samples_per_pixel = ifd.unsigned(TAG_SAMPLES_PER_PIXEL).unwrap_or(1) as u16;
         let planar_separate =
             ifd.unsigned(TAG_PLANAR_CONFIGURATION) == Some(2) && samples_per_pixel > 1;
-        let across = width.div_ceil(tile_width) as usize;
-        let down = height.div_ceil(tile_height) as usize;
-        let expected = across
-            * down
-            * if planar_separate {
-                samples_per_pixel as usize
-            } else {
-                1
-            };
+        // checked: on 32-bit targets (wasm) a corrupt size could wrap the product
+        let expected = (width.div_ceil(tile_width) as usize)
+            .checked_mul(height.div_ceil(tile_height) as usize)
+            .and_then(|tiles| {
+                tiles.checked_mul(if planar_separate {
+                    samples_per_pixel as usize
+                } else {
+                    1
+                })
+            })
+            .ok_or_else(|| SlideError::Format(format!("TIFF image {path:?} has too many tiles")))?;
         if offsets.len() < expected || byte_counts.len() < offsets.len().min(expected) {
             return Err(SlideError::Format(format!(
                 "TIFF image {path:?} lists {} of its {expected} tile/strip offsets",
@@ -543,7 +567,7 @@ impl TiffImage {
         if offset == 0 || count == 0 {
             return Err(SlideError::MissingTile);
         }
-        if count > MAX_VALUE_BYTES {
+        if count > MAX_BLOCK_BYTES {
             return Err(SlideError::Format(format!(
                 "tile {index} claims {count} bytes"
             )));

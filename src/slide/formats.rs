@@ -14,8 +14,9 @@
 //! - Leica SCN: SCN XML collection; the image whose view covers the whole collection is the
 //!   overview (macro), the largest other image is the slide (others are left out: one region
 //!   per file); each `dimension` is a level, by resolution index, per channel.
-//! - Ventana BIF: XMP (`iScan`) in tag 700; `level=N` directories are levels, `Label Image` and
-//!   `Thumbnail` the label and overview. Tiles are placed on the TIFF grid as stored: the
+//! - Ventana BIF: XMP (`iScan`) in tag 700; `level=N` directories are levels, `Label Image`
+//!   (`Label_Image`; a photograph of the whole slide, label included) the overview and
+//!   `Thumbnail` the thumbnail. Tiles are placed on the TIFF grid as stored: the
 //!   overlap the scanner records between neighbouring tiles (`TileJointInfo`) is not applied,
 //!   so seams can be off by the overlap (a few pixels).
 //! - Generic tiled TIFF: the largest tiled directory is the base, its SubIFDs (or the other
@@ -45,6 +46,18 @@ pub(crate) fn detect(tiff: &TiffFile, name: &str) -> Result<SlideFormat, SlideEr
         ));
     }
     let description = first.description();
+    // Trestle (MedScan) tiles overlap their neighbours by the amounts in OverlapsXY: laid on
+    // the TIFF's grid, as a generic tiled TIFF would be, the slide would come out larger than
+    // it is and repeat a strip of tissue at every tile edge
+    if description.contains("OverlapsXY=")
+        || first
+            .ascii(super::tiff::TAG_SOFTWARE)
+            .is_some_and(|software| software.starts_with("MedScan"))
+    {
+        return Err(SlideError::Unsupported(
+            "Trestle TIFF (overlapping tiles) is not supported".into(),
+        ));
+    }
     let trimmed = description.trim_start();
     if trimmed.starts_with("Aperio") {
         return Ok(SlideFormat::AperioSvs);
@@ -616,7 +629,10 @@ fn ome(tiff: &TiffFile) -> Result<Parts, SlideError> {
         let Some(pixels) = image.child("Pixels") else {
             continue;
         };
-        let size = |name: &str| pixels.attr_u64(name).unwrap_or(1).max(1) as usize;
+        // counts and IFD numbers come from the XML: saturate rather than wrap or panic
+        let size = |name: &str| {
+            usize::try_from(pixels.attr_u64(name).unwrap_or(1).max(1)).unwrap_or(usize::MAX)
+        };
         let (size_z, size_t) = (size("SizeZ"), size("SizeT"));
         let channels: Vec<&Element> = pixels.children_named("Channel").collect();
         let channel_planes = if channels.is_empty() {
@@ -629,17 +645,18 @@ fn ome(tiff: &TiffFile) -> Result<Parts, SlideError> {
             .iter()
             .filter_map(|data| data.attr_u64("IFD"))
             .min()
-            .map(|ifd| ifd as usize)
+            .map(|ifd| usize::try_from(ifd).unwrap_or(usize::MAX))
             .unwrap_or(next_ifd);
         let planes = if tiff_data.iter().any(|d| d.attr("PlaneCount").is_some()) {
-            tiff_data
+            let count = tiff_data
                 .iter()
                 .filter_map(|d| d.attr_u64("PlaneCount"))
-                .sum::<u64>() as usize
+                .fold(0u64, u64::saturating_add);
+            usize::try_from(count).unwrap_or(usize::MAX)
         } else {
-            channel_planes * size_z * size_t
+            channel_planes.saturating_mul(size_z).saturating_mul(size_t)
         };
-        next_ifd = first_ifd + planes.max(1);
+        next_ifd = first_ifd.saturating_add(planes.max(1));
         let name = image.attr("Name").unwrap_or("");
         let id = image.attr("ID").unwrap_or("");
         if first_ifd >= tiff.ifds.len() {
@@ -668,8 +685,10 @@ fn ome(tiff: &TiffFile) -> Result<Parts, SlideError> {
         let path_ifds: Vec<usize> = if base.samples_per_pixel >= 3 || channel_planes <= 1 {
             vec![first_ifd]
         } else if size_z == 1 && size_t == 1 {
-            (first_ifd..first_ifd + channel_planes)
-                .filter(|&i| i < tiff.ifds.len())
+            (first_ifd
+                ..first_ifd
+                    .saturating_add(channel_planes)
+                    .min(tiff.ifds.len()))
                 .collect()
         } else {
             parts.skipped.push((
@@ -945,7 +964,11 @@ fn leica(tiff: &TiffFile) -> Result<Parts, SlideError> {
             });
             let pixels = element
                 .child("pixels")
-                .map(|p| p.attr_u64("sizeX").unwrap_or(0) * p.attr_u64("sizeY").unwrap_or(0))
+                .map(|p| {
+                    p.attr_u64("sizeX")
+                        .unwrap_or(0)
+                        .saturating_mul(p.attr_u64("sizeY").unwrap_or(0))
+                })
                 .unwrap_or(0);
             LeicaImage {
                 element,
@@ -966,7 +989,7 @@ fn leica(tiff: &TiffFile) -> Result<Parts, SlideError> {
                             d.attr_u64("z").unwrap_or(0),
                             d.attr_u64("r").unwrap_or(0),
                             d.attr_u64("sizeX").unwrap_or(0),
-                            d.attr_u64("ifd")? as usize,
+                            usize::try_from(d.attr_u64("ifd")?).ok()?,
                         ))
                     })
                     .collect()
@@ -1037,8 +1060,11 @@ fn leica(tiff: &TiffFile) -> Result<Parts, SlideError> {
             .filter(|d| d.1 == 0 && d.0 == 0)
             .min_by_key(|d| d.2),
     ) {
-        if let (Some(view_x), Some(view_y)) = (view.attr_f64("sizeX"), view.attr_f64("sizeY")) {
-            let base_image = &tiff.ifds[base.4];
+        if let (Some(view_x), Some(view_y), Some(base_image)) = (
+            view.attr_f64("sizeX"),
+            view.attr_f64("sizeY"),
+            tiff.ifds.get(base.4),
+        ) {
             let px = base_image
                 .unsigned(super::tiff::TAG_IMAGE_WIDTH)
                 .unwrap_or(0) as f64;
@@ -1130,13 +1156,18 @@ fn ventana(tiff: &TiffFile) -> Result<Parts, SlideError> {
         };
         let lower = description.to_ascii_lowercase();
         if lower.starts_with("label") {
-            parts
-                .extras
-                .push((WsiExtraKind::Label, Some(index), ExtraPart::Image(image)));
-        } else if lower.starts_with("thumbnail") {
+            // "Label Image" / "Label_Image" is a photograph of the whole slide, label included:
+            // the overview (OpenSlide calls it the macro)
             parts
                 .extras
                 .push((WsiExtraKind::Overview, Some(index), ExtraPart::Image(image)));
+        } else if lower.starts_with("thumbnail") {
+            // a reduced image of the scanned area
+            parts.extras.push((
+                WsiExtraKind::Thumbnail,
+                Some(index),
+                ExtraPart::Image(image),
+            ));
         } else if lower.starts_with("level=") || (description.is_empty() && image.tiled) {
             if image.tiled {
                 parts.levels.push(vec![image]);

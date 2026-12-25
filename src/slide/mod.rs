@@ -359,6 +359,46 @@ impl Slide {
             .unwrap_or(false)
     }
 
+    /// The bytes tile (`column`, `row`) of a level and optical path takes in the file (every
+    /// sample plane of a planar image), 0 when it is not stored.
+    pub(crate) fn stored_tile_bytes(
+        &self,
+        level: usize,
+        column: u32,
+        row: u32,
+        optical_path: usize,
+    ) -> u64 {
+        let Some(image) = self
+            .levels
+            .get(level)
+            .and_then(|level| level.images.get(optical_path))
+        else {
+            return 0;
+        };
+        let planes = if image.planar_separate {
+            image.samples_per_pixel
+        } else {
+            1
+        };
+        (0..planes)
+            .filter_map(|plane| image.tile_index(column, row, plane))
+            .filter_map(|index| image.byte_counts.get(index))
+            .fold(0u64, |total, &count| total.saturating_add(count))
+    }
+
+    /// The bytes an extra image takes in the file, when known.
+    pub(crate) fn stored_extra_bytes(&self, index: usize) -> Option<u64> {
+        match &self.extras.get(index)?.source {
+            SlideExtraSource::Encoded { bytes, .. } => Some(bytes.len() as u64),
+            SlideExtraSource::Image(image) => Some(
+                image
+                    .byte_counts
+                    .iter()
+                    .fold(0u64, |total, &count| total.saturating_add(count)),
+            ),
+        }
+    }
+
     /// An extra image (label, overview, thumbnail) as one frame: passed through when the file
     /// holds it as one JPEG / JPEG 2000 image of its exact size, otherwise decoded and
     /// assembled as raw interleaved samples.
@@ -642,7 +682,12 @@ pub(crate) fn pixel_format_of(
         } else if mct {
             "YBR_ICT"
         } else if compression == tiff::COMPRESSION_APERIO_J2K_YCBCR {
-            "YBR_FULL"
+            // read_block_frame sets the MCT flag of such tiles (see aperio_ycbcr_as_ict)
+            if codec::aperio_ycbcr_as_ict(&mut codestream.to_vec()) {
+                "YBR_ICT"
+            } else {
+                "YBR_FULL"
+            }
         } else {
             "RGB"
         };
@@ -742,7 +787,11 @@ fn read_block_frame(
     }
     if is_j2k_compression(compression) {
         let block = image.read_block(source, index)?;
-        return Ok(codec::j2k_codestream(&block).to_vec());
+        let mut codestream = codec::j2k_codestream(&block).to_vec();
+        if compression == tiff::COMPRESSION_APERIO_J2K_YCBCR {
+            codec::aperio_ycbcr_as_ict(&mut codestream);
+        }
+        return Ok(codestream);
     }
     raw_block(
         source,
@@ -753,6 +802,31 @@ fn read_block_frame(
         frame_width,
         frame_height,
     )
+}
+
+/// Largest pixel buffer a tile, strip or extra image is decoded into (1 GiB).
+const MAX_PIXEL_BUFFER: u64 = 1 << 30;
+
+/// The byte length of a `width` x `height` buffer of `samples` samples of `bytes` bytes, or an
+/// error when it is over [`MAX_PIXEL_BUFFER`] (sizes come from the file, which may be corrupt or
+/// hostile, and a 32-bit target's `usize` would wrap).
+fn pixel_buffer_len(
+    width: u64,
+    height: u64,
+    samples: u64,
+    bytes: u64,
+) -> Result<usize, SlideError> {
+    width
+        .checked_mul(height)
+        .and_then(|n| n.checked_mul(samples))
+        .and_then(|n| n.checked_mul(bytes))
+        .filter(|&n| n <= MAX_PIXEL_BUFFER)
+        .and_then(|n| usize::try_from(n).ok())
+        .ok_or_else(|| {
+            SlideError::Unsupported(format!(
+                "a {width} x {height} image of {samples} samples is larger than this reader decodes"
+            ))
+        })
 }
 
 /// A raw-coded block decompressed to little-endian interleaved samples, padded to the frame size.
@@ -778,7 +852,12 @@ fn raw_block(
             .tile_index(column, row, plane as u16)
             .ok_or(SlideError::MissingTile)?;
         let block = image.read_block(source, index)?;
-        let expected = width * block_rows * per_plane_samples * bytes;
+        let expected = pixel_buffer_len(
+            width as u64,
+            block_rows as u64,
+            per_plane_samples as u64,
+            bytes as u64,
+        )?;
         let mut data = codec::decompress_raw(image, &block, expected)?;
         if image.predictor == 2 {
             codec::undo_horizontal_predictor(
@@ -792,7 +871,15 @@ fn raw_block(
         decoded_planes.push(data);
     }
     let (fw, fh) = (frame_width as usize, frame_height as usize);
-    let mut out = vec![0u8; fw * fh * keep * bytes];
+    let mut out = vec![
+        0u8;
+        pixel_buffer_len(
+            u64::from(frame_width),
+            u64::from(frame_height),
+            keep as u64,
+            bytes as u64
+        )?
+    ];
     for y in 0..block_rows.min(fh) {
         for x in 0..width.min(fw) {
             for s in 0..keep {
@@ -827,6 +914,14 @@ fn read_whole_image(
     little_endian: bool,
 ) -> Result<SlideExtraImage, SlideError> {
     let format = pixel_format_of(source, image)?;
+    // the assembled image (up to 3 samples, whatever its blocks decode to) must fit before
+    // anything is decoded
+    pixel_buffer_len(
+        u64::from(image.width),
+        u64::from(image.height),
+        3,
+        u64::from(format.bits_allocated.div_ceil(8)),
+    )?;
     let single = image.tiles_across() == 1
         && image.tiles_down() == 1
         && image.tile_width == image.width

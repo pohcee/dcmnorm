@@ -389,6 +389,18 @@ fn code(value: &str, scheme: &str, meaning: &str) -> InMemDicomObject {
     item
 }
 
+/// An sRGB ICC profile, for colour images whose file has none (builds with the `render`
+/// feature, which has the colour management library).
+#[cfg(feature = "render")]
+fn srgb_icc_profile() -> Option<Vec<u8>> {
+    moxcms::ColorProfile::new_srgb().encode().ok()
+}
+
+#[cfg(not(feature = "render"))]
+fn srgb_icc_profile() -> Option<Vec<u8>> {
+    None
+}
+
 /// A DS value in at most 16 characters.
 pub(crate) fn format_ds(value: f64) -> String {
     if !value.is_finite() {
@@ -513,6 +525,9 @@ struct Header<'a> {
     sparse_positions: Option<Vec<(u32, u32, usize)>>,
     optical_paths: usize,
     instance_number: usize,
+    /// Bytes of the lossy-compressed data as stored in the slide file (for Lossy Image
+    /// Compression Ratio); `None` when not known.
+    stored_bytes: Option<u64>,
 }
 
 fn build_header(
@@ -704,9 +719,27 @@ fn build_header(
     match pixels.lossy_method {
         Some(method) => {
             put_str(o, tags::LOSSY_IMAGE_COMPRESSION, VR::CS, "01");
+            // Type 1C with Lossy Image Compression 01: uncompressed size over the size stored
+            let uncompressed = header.number_of_frames as f64
+                * f64::from(header.columns)
+                * f64::from(header.rows)
+                * f64::from(pixels.samples_per_pixel)
+                * f64::from(pixels.bits_allocated.div_ceil(8));
+            let ratio = match header.stored_bytes {
+                Some(stored) if stored > 0 => {
+                    (uncompressed / stored as f64 * 100.0).round() / 100.0
+                }
+                _ => 1.0,
+            };
+            put_ds(o, tags::LOSSY_IMAGE_COMPRESSION_RATIO, &[ratio.max(1.0)]);
             put_str(o, tags::LOSSY_IMAGE_COMPRESSION_METHOD, VR::CS, method);
         }
         None => put_str(o, tags::LOSSY_IMAGE_COMPRESSION, VR::CS, "00"),
+    }
+    if pixels.photometric == "MONOCHROME2" {
+        // Type 1C for MONOCHROME2 in this module, with these enumerated values
+        put_ds(o, tags::RESCALE_INTERCEPT, &[0.0]);
+        put_ds(o, tags::RESCALE_SLOPE, &[1.0]);
     }
     if pixels.photometric.starts_with("MONOCHROME") {
         put_str(
@@ -731,6 +764,11 @@ fn build_header(
             tags::IMAGED_VOLUME_HEIGHT,
             (f64::from(header.total_rows) * row) as f32,
         );
+    }
+    if header.kind == "VOLUME" {
+        // Type 1C for VOLUME images; slide files don't record the depth of the imaged volume
+        // (one focal plane), so 0, as other converters write it
+        put_f32(o, tags::IMAGED_VOLUME_DEPTH, 0.0);
     }
     put_u32(o, tags::TOTAL_PIXEL_MATRIX_COLUMNS, header.total_columns);
     put_u32(o, tags::TOTAL_PIXEL_MATRIX_ROWS, header.total_rows);
@@ -763,6 +801,11 @@ fn build_header(
         },
     );
     put_seq(o, tags::ACQUISITION_CONTEXT_SEQUENCE, Vec::new());
+    if header.kind == "LABEL" {
+        // Slide Label module (label images): type 2, empty as nothing is read off the label
+        put_empty(o, tags::LABEL_TEXT, VR::UT);
+        put_empty(o, tags::BARCODE_VALUE, VR::LT);
+    }
     // Optical Path
     let paths: Vec<&super::SlideOpticalPath> = slide
         .optical_paths
@@ -808,8 +851,10 @@ fn build_header(
                 put_ds(&mut item, tags::OBJECTIVE_LENS_POWER, &[power]);
             }
             if color {
-                if let Some(icc) = &slide.icc_profile {
-                    let mut bytes = icc.clone();
+                // Type 1C for colour images: the file's profile, else sRGB (what any viewer
+                // assumes for an untagged image)
+                if let Some(icc) = slide.icc_profile.clone().or_else(srgb_icc_profile) {
+                    let mut bytes = icc;
                     if bytes.len() % 2 == 1 {
                         bytes.push(0);
                     }
@@ -869,6 +914,9 @@ fn build_header(
     let mut shared_group = InMemDicomObject::new_empty();
     if let Some([row, column]) = header.spacing_mm {
         let mut measures = InMemDicomObject::new_empty();
+        // Slice Thickness (depth of field, type 1C but for labels and overviews) is not
+        // recorded by slide files: 0, as for Imaged Volume Depth
+        put_ds(&mut measures, tags::SLICE_THICKNESS, &[0.0]);
         put_ds(&mut measures, tags::PIXEL_SPACING, &[row, column]);
         put_seq(
             &mut shared_group,
@@ -1128,6 +1176,12 @@ fn write_level(
         }),
         optical_paths: paths,
         instance_number,
+        stored_bytes: Some(
+            cells
+                .iter()
+                .map(|&(path, column, row)| slide.stored_tile_bytes(level_index, column, row, path))
+                .fold(0u64, u64::saturating_add),
+        ),
     };
     let sop_instance_uid = (options.new_uid)();
     let info = SlideInstanceInfo {
@@ -1228,6 +1282,7 @@ fn write_extra(
             slide.optical_paths.len().min(1)
         },
         instance_number,
+        stored_bytes: slide.stored_extra_bytes(extra_index),
     };
     let sop_instance_uid = (options.new_uid)();
     let info = SlideInstanceInfo {

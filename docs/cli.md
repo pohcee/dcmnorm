@@ -589,6 +589,11 @@ tile, not one level.
   reversible) instance. Shared JPEGTables are merged into every tile, and an RGB JPEG (no JFIF,
   TIFF Photometric RGB, as Aperio writes) gets an Adobe APP14 marker so decoders don't convert it
   from YCbCr.
+- Aperio 33003 tiles hold YCbCr coded without the JPEG 2000 colour transform. When the chroma is at
+  full resolution the codestream's MCT flag is set, which makes it decode to RGB unchanged, and the
+  instance is `YBR_ICT`. With the chroma subsampled inside the codestream (what Aperio usually
+  writes) no flag can do that: the tiles stay as they are and the instance is `YBR_FULL`, which
+  PS3.5 allows for JPEG 2000 but the VL Whole Slide Microscopy IOD does not list.
 - Uncompressed, LZW, deflate and PackBits tiles are decoded and written as native pixels (Explicit
   VR Little Endian, default), or as lossless JPEG 2000 / HTJ2K with `--raw-encoding jpeg2000|htj2k`.
 - A tiled level whose file leaves tiles out (offset or byte count 0, as Philips writes for
@@ -597,8 +602,13 @@ tile, not one level.
   Type `ORIGINAL\PRIMARY\LABEL|OVERVIEW|THUMBNAIL\NONE`.
 - All instances share a new Study, Series, Frame of Reference and specimen (Container Identifier =
   the end of the Series Instance UID), pixel spacing from the file's µm per pixel, the objective
-  power, the ICC profile when the file has one, and an optical path (brightfield, or one per
-  channel for a fluorescence OME-TIFF).
+  power, the file's ICC profile (sRGB for a colour slide whose file has none), and an optical path
+  (brightfield, or one per channel for a fluorescence OME-TIFF).
+- The IOD's conditional attributes are written: Lossy Image Compression Ratio (the stored tiles'
+  size against the uncompressed frames), Imaged Volume Depth and Slice Thickness (0: slide files
+  don't record them), Rescale Slope / Intercept for MONOCHROME2, and the empty Label Text and
+  Barcode Value of a label. Imaged Volume Width / Height and Pixel Spacing need the file's µm per
+  pixel; a file that doesn't give it gets none.
 - `--attrs` (a JSON file or inline JSON object: keyword, tag `"00100020"` or a path such as
   `"SpecimenDescriptionSequence[0].SpecimenIdentifier"` to a value) sets attributes on every
   instance, after the defaults: patient and study identity, accession number, the container and
@@ -615,14 +625,17 @@ Not supported, or only in part:
 
 - Hamamatsu NDPI, 3DHISTECH MRXS and Zeiss CZI (an NDPI file is recognised and refused).
 - Old-style JPEG (compression 6), floating-point samples and WebP, JPEG XL or Zstandard tiles.
-- Ventana BIF: tile overlaps (`TileJointInfo`) are ignored, so tiles sit on the plain grid.
+- Ventana BIF: tile overlaps (`TileJointInfo`) are ignored, so tiles sit on the plain grid. The
+  `Label Image` / `Label_Image` directory is a photograph of the whole slide, so it becomes the
+  overview; `Thumbnail` the thumbnail.
+- Trestle TIFF (MedScan; tiles overlap by `OverlapsXY`) is refused: laid on the TIFF grid the slide
+  would come out too large, with repeated strips at the tile edges.
 - Leica SCN: the largest image of the collection is the slide; further regions are not converted.
 - OME-TIFF: the first image (series); with several Z planes or time points only the first plane.
   Channels stored as separate grey images become optical paths.
 - Philips TIFF: level sizes are the TIFF's (padded to whole tiles).
 - A native (uncompressed) level over 4 GiB can't be written (no Extended Offset Table); use
   `--raw-encoding jpeg2000` or `htj2k`.
-- No ICC profile is made up when the file has none.
 
 ### Override type detection with `--input-type` / `--output-type`
 

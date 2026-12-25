@@ -184,6 +184,108 @@ pub fn j2k_reversible(codestream: &[u8]) -> Option<bool> {
     }
 }
 
+/// Turns an Aperio 33003 tile (three YCbCr components coded with the irreversible 9-7 wavelet
+/// and no multiple component transformation) into a codestream that decodes to RGB, by setting
+/// the MCT flag of its COD marker segments. Nothing else changes: the irreversible component
+/// transformation (ICT, T.800 G.3) is the same YCbCr transform, and the DC level shift a decoder
+/// applies to unsigned samples maps the stored, offset Cb/Cr to the centred values the inverse
+/// ICT takes, so the decoder's output is the RGB the scanner started from. The DICOM frame is
+/// then YBR_ICT, the photometric interpretation the VL Whole Slide Microscopy IOD allows.
+///
+/// Returns whether the codestream was changed. It is left alone (false) unless it is exactly
+/// that case: three unsigned, unsubsampled components of one precision, the 9-7 wavelet, MCT
+/// off, no COC segment (which could give a component another wavelet), and a well-formed
+/// marker structure up to each tile-part's data.
+pub fn aperio_ycbcr_as_ict(codestream: &mut [u8]) -> bool {
+    let Some(cods) = ycbcr_cod_positions(codestream) else {
+        return false;
+    };
+    for at in cods {
+        codestream[at] = 1;
+    }
+    true
+}
+
+/// The positions of the MCT bytes of every COD segment (main header and tile-part headers) of
+/// a codestream [`aperio_ycbcr_as_ict`] may change, or `None`.
+fn ycbcr_cod_positions(codestream: &[u8]) -> Option<Vec<usize>> {
+    let siz = dcmnorm_jpeg2000::codestream::read_siz(codestream)?;
+    if siz.components() != 3
+        || siz.signed.iter().any(|&s| s)
+        || siz.precisions.iter().any(|&p| p != siz.precisions[0])
+    {
+        return None;
+    }
+    // XRsiz / YRsiz of each component: SOC(2) FF51(2) Lsiz(2) ... Csiz at 4 + 36, then 3 bytes
+    // per component (Ssiz, XRsiz, YRsiz)
+    let components = codestream.get(4 + 38..4 + 38 + 9)?;
+    if components.chunks_exact(3).any(|c| c[1] != 1 || c[2] != 1) {
+        return None;
+    }
+    let mut mct_bytes = Vec::new();
+    // Walks marker segments from `pos` until SOT (main header) or SOD (tile-part header),
+    // recording COD MCT bytes; returns the position of the marker that ended the walk.
+    let walk = |mut pos: usize, end_marker: u8, found: &mut Vec<usize>| -> Option<usize> {
+        loop {
+            let marker = codestream.get(pos..pos + 2)?;
+            if marker[0] != 0xFF {
+                return None;
+            }
+            if marker[1] == end_marker {
+                return Some(pos);
+            }
+            if marker[1] == 0x93 || marker[1] == 0x90 || marker[1] == 0xD9 {
+                return None; // SOD / SOT / EOC out of place
+            }
+            let length = usize::from(u16::from_be_bytes([
+                *codestream.get(pos + 2)?,
+                *codestream.get(pos + 3)?,
+            ]));
+            if length < 2 {
+                return None;
+            }
+            match marker[1] {
+                0x53 => return None, // COC
+                0x52 => {
+                    // Lcod(2) Scod(1) progression(1) layers(2) MCT(1) levels(1) xcb(1) ycb(1)
+                    // style(1) transformation(1)
+                    if length < 12
+                        || *codestream.get(pos + 8)? != 0
+                        || *codestream.get(pos + 13)? != 0
+                    {
+                        return None;
+                    }
+                    found.push(pos + 8);
+                }
+                _ => {}
+            }
+            pos = pos.checked_add(2 + length)?;
+        }
+    };
+    // main header: SIZ ... up to the first SOT
+    let mut sot = walk(2, 0x90, &mut mct_bytes)?;
+    if mct_bytes.is_empty() {
+        return None; // no COD in the main header: not a codestream we understand
+    }
+    // tile-parts: SOT(2) Lsot(2)=10 Isot(2) Psot(4) TPsot(1) TNsot(1), header, SOD, data
+    loop {
+        if codestream.get(sot..sot + 2)? != [0xFF, 0x90] {
+            // the end of the tile-parts: EOC, or a truncated stream after a whole tile-part
+            break;
+        }
+        let psot = u32::from_be_bytes(codestream.get(sot + 6..sot + 10)?.try_into().ok()?);
+        walk(sot + 12, 0x93, &mut mct_bytes)?;
+        if psot == 0 {
+            break; // the last tile-part runs to EOC
+        }
+        sot = sot.checked_add(psot as usize)?;
+        if sot >= codestream.len() {
+            break;
+        }
+    }
+    Some(mct_bytes)
+}
+
 /// Decompresses one block of a raw-coded image (no compression, LZW, deflate, PackBits) and
 /// undoes horizontal differencing. The result is the block's samples in file byte order.
 pub fn decompress_raw(

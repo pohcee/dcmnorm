@@ -72,8 +72,15 @@ impl Element {
     }
 }
 
+/// Deepest element nesting accepted. The tree is walked (and dropped) recursively, so a
+/// hostile document nested a million deep would overflow the stack.
+const MAX_DEPTH: usize = 256;
+/// Most elements accepted (OME-XML of a large multi-plane image has some tens of thousands).
+const MAX_ELEMENTS: usize = 1_000_000;
+
 /// Parses `text` into a synthetic root whose children are the document's top-level elements.
-/// Returns `None` when there is no element at all.
+/// Returns `None` when there is no element at all, or when the document nests deeper than
+/// [`MAX_DEPTH`] or holds more than [`MAX_ELEMENTS`] elements.
 pub fn parse(text: &str) -> Option<Element> {
     let bytes = text.as_bytes();
     let mut stack: Vec<Element> = vec![Element {
@@ -82,6 +89,7 @@ pub fn parse(text: &str) -> Option<Element> {
     }];
     let mut pos = 0;
     let mut saw_element = false;
+    let mut elements = 0usize;
     while pos < bytes.len() {
         if bytes[pos] != b'<' {
             let end = text[pos..].find('<').map_or(text.len(), |i| pos + i);
@@ -133,6 +141,10 @@ pub fn parse(text: &str) -> Option<Element> {
         let inner = inner.trim_end_matches('/');
         let (name, attributes) = parse_start(inner);
         saw_element = true;
+        elements += 1;
+        if elements > MAX_ELEMENTS {
+            return None;
+        }
         let element = Element {
             name,
             attributes,
@@ -141,6 +153,9 @@ pub fn parse(text: &str) -> Option<Element> {
         if self_closing {
             stack.last_mut().expect("root").children.push(element);
         } else {
+            if stack.len() > MAX_DEPTH {
+                return None;
+            }
             stack.push(element);
         }
     }
@@ -254,6 +269,15 @@ mod tests {
         assert!(a.child("c").is_some());
         assert_eq!(a.child("d").unwrap().attr("k"), Some("v"));
         assert_eq!(root.descendants_named("b").len(), 1);
+    }
+
+    #[test]
+    fn hostile_nesting_and_element_counts_are_refused() {
+        // a million unclosed elements: refused, not a stack overflow when walked or dropped
+        assert!(parse(&"<a>".repeat(1_000_000)).is_none());
+        let deep = format!("{}{}", "<a>".repeat(MAX_DEPTH), "</a>".repeat(MAX_DEPTH));
+        assert!(parse(&deep).is_some());
+        assert!(parse(&"<a/>".repeat(MAX_ELEMENTS + 1)).is_none());
     }
 
     #[test]
