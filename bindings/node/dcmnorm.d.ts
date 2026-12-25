@@ -300,9 +300,9 @@ export interface WsiLevelLayout {
   tiles: WsiFullTiles | WsiSparseTiles;
 }
 
-/** A LABEL or OVERVIEW image of the slide. */
+/** A LABEL or OVERVIEW image of the slide (a vendor slide file's layout also has THUMBNAIL). */
 export interface WsiExtraImage {
-  kind: "LABEL" | "OVERVIEW";
+  kind: "LABEL" | "OVERVIEW" | "THUMBNAIL";
   inputIndex: number;
   sopInstanceUid: string;
   columns: number;
@@ -337,6 +337,66 @@ export interface WsiSlideLayout {
  * (TILED_SPARSE), the LABEL/OVERVIEW extras, the level candidates left out and the optical paths.
  */
 export declare function describeWsiLayout(filePaths: string[]): Promise<WsiSlideLayout>;
+
+// ---------------------------------------------------------------------------------------------
+// Vendor whole slide files: describeSlideFile, isSlideFile, convertSlideFile
+// ---------------------------------------------------------------------------------------------
+
+/** What a vendor slide file says about the scan. */
+export interface SlideVendorInfo {
+  /** "aperio-svs" | "tiff" | "ome-tiff" | "philips-tiff" | "leica-scn" | "ventana-bif" */
+  format: string;
+  vendor?: string;
+  scanner?: string;
+  scannerSerial?: string;
+  software?: string;
+  /** Micrometres per pixel at the base level. */
+  mppX?: number;
+  mppY?: number;
+  objectivePower?: number;
+  /** DICOM DT (YYYYMMDDHHMMSS). */
+  acquisitionDateTime?: string;
+  properties: Record<string, string>;
+}
+
+/**
+ * A slide file's layout: describeWsiLayout's shape plus `vendor`. A level's `inputIndex` is its
+ * index in `levels`, an extra's its index in `extras`.
+ */
+export interface SlideLayout extends WsiSlideLayout {
+  vendor: SlideVendorInfo;
+}
+
+/** The layout of a vendor slide file (reads its directories only). */
+export declare function describeSlideFile(path: string): Promise<SlideLayout>;
+
+/** The slide format id from a file's first bytes and name, or null. */
+export declare function isSlideFile(head: Buffer, name: string): string | null;
+
+export interface ConvertedSlideFile {
+  path: string;
+  sopInstanceUid: string;
+  /** "VOLUME" | "LABEL" | "OVERVIEW" | "THUMBNAIL" */
+  kind: string;
+  levelIndex: number | null;
+  extraIndex: number | null;
+  transferSyntaxUid: string;
+  numberOfFrames: number;
+  bytesWritten: number;
+}
+
+/**
+ * Converts a vendor slide file to DICOM VL Whole Slide Microscopy Image files in `outputDir`
+ * (one per level, then label / overview / thumbnail), copying JPEG and JPEG 2000 tiles as they
+ * are. `attrs`: DICOM attributes for every instance (keyword, tag or path to value), an object
+ * or JSON text; UIDs not given are generated.
+ */
+export declare function convertSlideFile(
+  path: string,
+  outputDir: string,
+  attrs?: Record<string, string | number | boolean | null | Array<string | number>> | string | null,
+  options?: { rawEncoding?: "native" | "jpeg2000" | "htj2k"; includeExtras?: boolean },
+): Promise<{ format: string; instances: ConvertedSlideFile[] }>;
 
 // ---------------------------------------------------------------------------------------------
 // Video: videoFrameCountNote, videoConversionNote (the addon's; typed here)
